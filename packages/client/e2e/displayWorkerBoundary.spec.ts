@@ -138,12 +138,10 @@ export const activate: Activate = host => {
   await page.goto(`${server().url}/chats/${made.chat.id}`)
   const stored = bodyOf(page, made.slots[0]!)
   const returned = bodyOf(page, made.slots[1]!)
-  await expect(returned).toContainText("Shown text")
-  await expect(stored).toContainText("Shown text")
-  // The timeline's literal row goes through the same renderer.
-  const row = page.locator(".markdown").filter({ hasText: "Shown text" }).nth(2)
-  await expect(row).toBeVisible()
-  await expect.poll(async () => comparable(await returned.innerHTML())).toBe(comparable(await stored.innerHTML()))
+  // The lazy renderer first shows plain text. Wait for its Markdown output before sampling it.
+  const row = page.locator(".markdown:not(article .markdown)").filter({ hasText: "Shown text" })
+  for (const body of [stored, returned, row]) await expect(body.locator("p").first()).toHaveText("Shown text")
+  expect(comparable(await returned.innerHTML())).toBe(comparable(await stored.innerHTML()))
   expect(comparable(await row.innerHTML())).toBe(comparable(await stored.innerHTML()))
   await expect(failedBanner(page)).toHaveCount(0)
   // Absolute properties of the app page, whatever the sanitiser keeps.

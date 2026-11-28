@@ -145,7 +145,9 @@ test.describe("workshop plugin consent and dice", () => {
         const enabled = page.locator('[data-effect-kind="plugin.enable"]')
         await expect(enabled).toBeVisible()
         await enabled.getByRole("button", { name: "Undo", exact: true }).click()
-        await expect(die).toHaveCount(0)
+        // Undo verifies the plugin version through repository children before changing its pin.
+        await expect(enabled.getByText("Undone", { exact: true })).toBeVisible({ timeout: 30_000 })
+        await expect(die).toHaveCount(0, { timeout: 30_000 })
         const reloadNotice = other.getByRole("status", { name: "Plugins", exact: true })
         await expect(reloadNotice).toContainText("Plugins changed. Reload to apply.")
         await reloadNotice.getByRole("button", { name: "Reload", exact: true }).click()

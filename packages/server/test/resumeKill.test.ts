@@ -372,7 +372,7 @@ it.live(
 
 for (const phase of ["approval", "delegated reply"] as const)
   it.live(
-    `workshop killed during ${phase}: receipts survive several messages and no send repeats`,
+    `workshop killed during ${phase}: receipts and inline prose survive without repeating the delegated request`,
     () => {
       const config = testConfig()
       return Effect.gen(function* () {
@@ -382,7 +382,6 @@ for (const phase of ["approval", "delegated reply"] as const)
         const steps = () =>
           [
             ["create_card", { name: "Crash keeper", description: "A synthetic lighthouse keeper." }, "create"],
-            ["send_message", { message: "The keeper is ready." }, "post"],
             ["rename_chat", { chat: target, name: "Renamed once" }, "rename"],
             ["generate_reply", { chat: target }, "generate"]
           ] as const
@@ -402,6 +401,7 @@ for (const phase of ["approval", "delegated reply"] as const)
               if (!step) return sse(res, completionChunks(["Recovered."], {}))
               const [name, args, id] = step
               return sse(res, [
+                ...(id === "rename" ? [chunk({ role: "assistant", content: "The keeper is ready." })] : []),
                 chunk({
                   role: "assistant",
                   tool_calls: [{ index: 0, id, type: "function", function: { name, arguments: JSON.stringify(args) } }]
@@ -486,8 +486,12 @@ for (const phase of ["approval", "delegated reply"] as const)
             })
             const cut = path.entries.at(-1)!
             assert.strictEqual(cut.version.status, "interrupted")
+            assert.strictEqual(path.entries.at(-2)!.version.content, "Crash workshop task")
             if (phase === "delegated reply")
-              assert.strictEqual(path.entries.at(-2)!.version.content, "The keeper is ready.")
+              assert.deepEqual(
+                cut.version.blocks?.flatMap((block) => (block.kind === "text" ? [block.text] : [])),
+                ["The keeper is ready."]
+              )
             yield* Effect.sleep(1000)
             assert.lengthOf(bodies(mock.requests()), before, "restart never sends")
             const events: Array<ChatEvent> = []
@@ -518,9 +522,10 @@ for (const phase of ["approval", "delegated reply"] as const)
             }
             yield* eventually(() =>
               events.some(
-                (e) => e._tag === "Version" && e.version.content === "Recovered." && e.version.status === "complete"
+                (e) => e._tag === "Version" && e.version.id === entry.version.id && e.version.status === "complete"
               )
             )
+            assert.strictEqual(finished(events, entry.version.id)!.content, "The keeper is ready.\n\nRecovered.")
             assert.lengthOf(
               (yield* api.ListLibrary({ kind: "card" })).filter((c) => c.label === "Crash keeper"),
               1
@@ -543,7 +548,6 @@ for (const phase of ["approval", "delegated reply"] as const)
                 "already committed",
                 "the pending generation receipt explains the crash boundary"
               )
-              assert.strictEqual(finished(events, entry.version.id)!.content, "Recovered.")
             }
           }).pipe(Effect.provide(serverLayer(config)))
         )

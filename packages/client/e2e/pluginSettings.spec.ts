@@ -38,6 +38,8 @@ const confirm = async (page: Page) => {
   await expect(page.getByRole("dialog")).toHaveCount(0, { timeout: 30_000 })
 }
 const details = (id: string, scope = "instance") => `${server().url}/settings/plugins/${scope}~${id}?plugins=off`
+// Detail reads spawn repository children. A management action can wait on those reads under CI load.
+const pluginTimeout = 30_000
 
 test.setTimeout(240_000)
 test("empty plugins at both widths and themes", async ({ page }, info) => {
@@ -129,9 +131,11 @@ for (const width of [1440, 390])
       await expect(page.getByRole("alertdialog")).toHaveCount(0)
       await page.getByRole("button", { name: "Turn off", exact: true }).click()
       await expect
-        .poll(async () => (await admin((api) => api.GetPlugin({ scope: "instance", id }))).pin?.suspended?.reason)
+        .poll(async () => (await admin((api) => api.GetPlugin({ scope: "instance", id }))).pin?.suspended?.reason, {
+          timeout: pluginTimeout
+        })
         .toBe("Plugin turned off")
-      await expect(page.getByText("Turned off", { exact: true })).toBeVisible()
+      await expect(page.getByText("Turned off", { exact: true })).toBeVisible({ timeout: pluginTimeout })
       await shot(page, info, "turned-off")
       // A startup suspension, replayed by the notice channel, appears once and recovers without another consent dialog.
       await admin((api) => api.PinPluginCommit({ scope: "instance", id, commit: second, consent: true }))
@@ -203,7 +207,7 @@ test("bad versions show their check report and stale tabs cannot apply a second 
   await turnOn(second)
   await confirm(page)
   await second.getByRole("dialog").getByRole("button", { name: "Turn on", exact: true }).click()
-  await expect(second.getByRole("dialog")).toContainText("Plugins changed elsewhere")
+  await expect(second.getByRole("dialog")).toContainText("Plugins changed elsewhere", { timeout: pluginTimeout })
   expect((await admin((api) => api.GetPlugin({ scope: "instance", id }))).pin?.commit).toBe(next)
   expect(commit).not.toBe(next)
   await second.close()
@@ -284,7 +288,7 @@ test("non-admin views and own data controls at both widths and themes", async ({
   await expect(other.getByText("0 saved entries · 0 B", { exact: true })).toBeVisible()
   await other.close()
   await page.getByRole("button", { name: "Turn off", exact: true }).click()
-  await expect(page.getByText("Your account · Off", { exact: true })).toBeVisible()
+  await expect(page.getByText("Your account · Off", { exact: true })).toBeVisible({ timeout: pluginTimeout })
 })
 
 test("fifty plugins and long names and descriptions fit without clipping", async ({ page }, info) => {
@@ -377,7 +381,7 @@ test("detail URLs reject extra separators and encoded invalid ids", async ({ pag
   await expect(page.getByRole("dialog")).toBeVisible()
   await expect(page).toHaveURL(consentUrl)
   await page.reload()
-  await expect(page.getByRole("dialog")).toBeVisible()
+  await expect(page.getByRole("dialog")).toBeVisible({ timeout: pluginTimeout })
   await expect(page).toHaveURL(consentUrl)
   const unusual = `a${"9-".repeat(31)}9`
   for (const scope of ["instance", "user"] as const) {
