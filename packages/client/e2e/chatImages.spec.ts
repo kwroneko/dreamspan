@@ -144,6 +144,8 @@ for (const colorScheme of ["light", "dark"] as const) {
       await thumb.click()
       await page.locator("[data-picture-peek]").waitFor()
       const peekColumn = page.getByRole("button", { name: "Open in image column", exact: true })
+      await expect(peekColumn).toBeVisible()
+      await page.mouse.move(0, 0)
       await peekColumn.hover()
       await expect(tooltip(page)).toHaveText("Opens this image in the image column, beside the chat.")
       await peekColumn.click()
