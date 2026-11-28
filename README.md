@@ -36,6 +36,7 @@ See [docker/README.md](docker/README.md) for a Docker Compose setup, reverse-pro
 ## Documentation
 
 - [User guide](docs/GUIDE.md) — connecting models, importing from SillyTavern, summaries, workshops, and exports
+- [Preset macros](docs/MACROS.md) — supported, stubbed, and unsupported SillyTavern `{{macros}}` in presets
 - [Local model servers](docs/LOCAL-MODELS.md) — connecting LM Studio, `llama.cpp`, or MLX
 - [Docker & self-hosting](docker/README.md) — container deployment, HTTPS proxy, and command sandboxing
 - [Upgrade & rollback](docs/ROLLBACK.md) — backups, migrations, and recovery
