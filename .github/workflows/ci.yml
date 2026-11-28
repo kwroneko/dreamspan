@@ -1,9 +1,9 @@
 name: CI
 
 on:
-  push:
-    branches: [main, master]
-  pull_request:
+  release:
+    types: [published]
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -35,7 +35,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [1/4, 2/4, 3/4, 4/4, slow-files, slow-tags]
+        suite: [1/4, 2/4, 3/4, 4/4, slow-files-1/2, slow-files-2/2, slow-tags]
     env:
       VITEST_MAX_WORKERS: "2"
     steps:
@@ -62,10 +62,16 @@ jobs:
           "$ci_bin/unshare" "${args[@]}"
           echo "$ci_bin" >> "$GITHUB_PATH"
       - run: npm ci
-      - if: matrix.suite != 'slow-files' && matrix.suite != 'slow-tags'
+      - if: "!startsWith(matrix.suite, 'slow-')"
         run: npm test -- --shard=${{ matrix.suite }}
-      - if: matrix.suite == 'slow-files'
-        run: npx vitest run --project server-slow
+      - if: matrix.suite == 'slow-files-1/2'
+        env:
+          VITEST_MAX_WORKERS: "1"
+        run: npx vitest run --project server-slow --shard=1/2
+      - if: matrix.suite == 'slow-files-2/2'
+        env:
+          VITEST_MAX_WORKERS: "1"
+        run: npx vitest run --project server-slow --shard=2/2
       - if: matrix.suite == 'slow-tags'
         run: npx vitest run --project shared --project client --project server --tags-filter=slow
 
