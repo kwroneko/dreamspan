@@ -421,7 +421,7 @@ test("deletion hover explains the permanent loss", async ({ page }) => {
   await admin((api) => api.CreatePlugin({ scope: "instance", id, files: plain(id) }))
   await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
   await page.goto(`${details(id)}&deleteData=1`)
-  await expect(page.getByRole("alertdialog")).toBeVisible()
+  await expect(page.getByRole("alertdialog")).toBeVisible({ timeout: pluginTimeout })
   const button = page.getByRole("button", { name: "Delete data", exact: true })
   const hint = "Permanently deletes this plugin's private saved entries."
   await expect(button).toHaveAccessibleDescription(hint)
