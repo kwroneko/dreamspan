@@ -22,7 +22,7 @@ async function checkEmptyPages(page: Page, url: string) {
   const sections = page.getByRole("tablist", { name: "Library sections" })
   for (const section of ["Cards", "Lorebooks", "Presets", "Notes"]) {
     await sections.getByRole("tab", { name: new RegExp(`^${section} · 0$`) }).click()
-    const panel = page.getByRole("tabpanel")
+    const panel = page.getByRole("tabpanel", { name: new RegExp(`^${section} ·`) })
     await expect(panel.getByText(`No ${section.toLowerCase()} yet`, { exact: true })).toBeVisible()
     if (section === "Notes") {
       await expect(panel.getByText(/Use New note to make one/)).toBeVisible()

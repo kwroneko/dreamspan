@@ -45,9 +45,22 @@ const BOX_TEXT = {
 
 /** The button is on the text's row, centred on it, or under it; either way on the box's right. */
 const expectButtonPlacement = async (box: Locator, button: Locator) => {
-  const text = (await box.locator("p").first().boundingBox())!
-  const area = (await box.boundingBox())!
-  const place = (await button.boundingBox())!
+  await expect(box.locator("p").first()).toBeVisible()
+  await expect(button).toBeVisible()
+  // Measure all three elements in one frame so a concurrent scroll or layout shift cannot skew them.
+  const buttonHandle = await button.elementHandle()
+  if (!buttonHandle) throw new Error("resume button disappeared")
+  const { text, area, place } = await box
+    .evaluate((el, btn) => {
+      const rect = (node: Element) => {
+        const r = node.getBoundingClientRect()
+        return { x: r.x, y: r.y, width: r.width, height: r.height }
+      }
+      const p = el.querySelector("p")
+      if (!p) throw new Error("resume box text missing")
+      return { text: rect(p), area: rect(el), place: rect(btn) }
+    }, buttonHandle)
+    .finally(() => buttonHandle.dispose())
   expect(place.height).toBeGreaterThanOrEqual(32)
   expect(Math.abs(area.x + area.width - (place.x + place.width) - 12)).toBeLessThanOrEqual(2)
   const besideText = place.x >= text.x + text.width
