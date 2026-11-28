@@ -35,7 +35,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [1/4, 2/4, 3/4, 4/4, slow]
+        suite: [1/4, 2/4, 3/4, 4/4, slow-files, slow-tags]
     env:
       VITEST_MAX_WORKERS: "2"
     steps:
@@ -62,10 +62,12 @@ jobs:
           "$ci_bin/unshare" "${args[@]}"
           echo "$ci_bin" >> "$GITHUB_PATH"
       - run: npm ci
-      - if: matrix.suite != 'slow'
+      - if: matrix.suite != 'slow-files' && matrix.suite != 'slow-tags'
         run: npm test -- --shard=${{ matrix.suite }}
-      - if: matrix.suite == 'slow'
-        run: npm run test:slow
+      - if: matrix.suite == 'slow-files'
+        run: npx vitest run --project server-slow
+      - if: matrix.suite == 'slow-tags'
+        run: npx vitest run --project shared --project client --project server --tags-filter=slow
 
   check:
     runs-on: ubuntu-latest
@@ -79,7 +81,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     env:
       PLAYWRIGHT_WORKERS: "2"
     steps:
@@ -106,7 +108,7 @@ jobs:
           FONTCONFIG
           test "$(fc-match -f '%{family}' system-ui)" = FreeSans
       - run: npm run build
-      - run: npx playwright test -c packages/client/playwright.config.ts --project=chromium --shard=${{ matrix.shard }}/6
+      - run: npx playwright test -c packages/client/playwright.config.ts --project=chromium --shard=${{ matrix.shard }}/8
         env:
           CI: "true"
       - if: failure()
