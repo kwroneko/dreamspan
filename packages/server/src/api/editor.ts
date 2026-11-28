@@ -745,3 +745,24 @@ export const makeOwnTurnNoteHandlers = Effect.gen(function* () {
       ).pipe(settle("MoveToOwnTurnNote"))
   } satisfies Parameters<typeof import("@dreamspan/shared/editorApi.ts").OwnTurnNoteApi.of>[0]
 })
+
+/** Moves a standalone library lorebook to the recycle bin (and refreshes open chats' warmth). */
+export const makeDeleteLorebookHandlers = Effect.gen(function* () {
+  const reader = yield* Reader
+  const writer = yield* Writer
+  const warmth = yield* CacheWarmth
+  const notices = yield* Notices
+  const userId = Effect.map(CurrentUser, (user) => user.id)
+  return {
+    DeleteLorebook: ({ refId }) =>
+      Effect.gen(function* () {
+        const id = yield* userId
+        const ref = yield* reader.GetLibraryRef({ userId: id, refId })
+        if (ref.kind !== "lorebook") return yield* new NotFound({ entity: "lorebook", id: refId })
+        const item = yield* writer.DeleteEntity({ userId: id, entityId: ref.entityId })
+        notices.publish(id, { _tag: "LibraryChanged" })
+        yield* warmth.refreshUser(id, true)
+        return item
+      }).pipe(settle("DeleteLorebook"))
+  } satisfies Parameters<typeof import("@dreamspan/shared/editorApi.ts").DeleteLorebookApi.of>[0]
+})

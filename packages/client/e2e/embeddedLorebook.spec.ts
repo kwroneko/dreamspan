@@ -436,3 +436,63 @@ test("the first entry of a new embedded book closes and stays closed", async ({ 
   await expect(close).toBeVisible()
   await expect.poll(() => decodeURIComponent(new URL(page.url()).search)).toMatch(/:open=\[\d+\]/)
 })
+
+test("removing a card's embedded lorebook can be restored before saving, and saving clears it from the card and chats", async ({
+  page
+}) => {
+  test.setTimeout(120_000)
+  await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
+  const response = await page.request.post(`${server().url}/library/import?name=removable.json`, {
+    headers: { "content-type": "application/octet-stream", origin: server().url },
+    data: Buffer.from(
+      JSON.stringify({
+        spec: "chara_card_v2",
+        spec_version: "2.0",
+        data: {
+          name: "Removable Book",
+          description: "Synthetic keeper",
+          personality: "",
+          scenario: "",
+          first_mes: "Hello",
+          mes_example: "",
+          character_book: {
+            name: "Harbour Notes",
+            entries: [{ id: 1, keys: ["harbour"], content: "The quay is empty.", comment: "Quay", enabled: true }]
+          }
+        }
+      })
+    )
+  })
+  expect(response.status()).toBe(200)
+  const {
+    library: { ref }
+  } = await response.json()
+  await page.goto(`${server().url}/library/${ref.id}`)
+  await cardFieldsTab(page, "Lorebook")
+  await expect(page.getByRole("button", { name: "Remove lorebook", exact: true })).toBeVisible()
+
+  // Remove before saving, then restore: the book returns and no bogus "undefined" goes to recovered texts.
+  await page.getByRole("button", { name: "Remove lorebook", exact: true }).click()
+  await expect(page.getByText("Lorebook removed, until you save.")).toBeVisible()
+  await page.getByRole("button", { name: "Restore lorebook", exact: true }).click()
+  await expect(page.getByRole("button", { name: "Remove lorebook", exact: true })).toBeVisible()
+  await expect
+    .poll(async () =>
+      (await admin((api) => api.ListRecoveredTexts({ limit: 100, before: null }))).map((r) => r.content)
+    )
+    .not.toContain("undefined")
+
+  // Unsaved edits inside an entry go to recovered texts when the lorebook is removed.
+  await openEntry(page, "Quay")
+  await page.getByRole("textbox", { name: "Entry content" }).fill("Draft before book removal.")
+  await page.getByRole("button", { name: "Remove lorebook", exact: true }).click()
+  await expect(page.getByText("Lorebook removed, until you save.")).toBeVisible()
+  await save(page)
+  await page.reload()
+  await cardFieldsTab(page, "Lorebook")
+  await expect(page.getByText("Removable Book has no lorebook of its own.")).toBeVisible()
+  const opened = await admin((api) => api.OpenEditor({ refId: ref.id }))
+  expect(opened.doc.character_book).toBeUndefined()
+  const cards = await admin((api) => api.ListCards())
+  expect(cards.find((c) => c.entityId === ref.entityId)?.lorebook).toBe(false)
+})

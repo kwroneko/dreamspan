@@ -5,8 +5,9 @@ import { Tooltip } from "../../ui/Tooltip.tsx"
 // entry's EditorStore.
 import { useState } from "react"
 import type { LorebookDoc } from "@dreamspan/shared/docs/lorebook.ts"
-import type { FieldPath } from "@dreamspan/shared/editing.ts"
+import { type FieldPath, getAt, valueField } from "@dreamspan/shared/editing.ts"
 import { Button } from "../../ui/Button.tsx"
+import { Icon } from "../../ui/Icon.tsx"
 import { NumberField, TextField } from "./controls.tsx"
 import { useOpenPlace } from "./durable.tsx"
 import { InheritedSwitch } from "./LorebookEntryDetails.tsx"
@@ -75,6 +76,27 @@ export function BookSettings({ store, root, entries }: { store: EditorStore; roo
   )
 }
 
+/** Shown when a card's saved embedded lorebook has been removed as a draft, until saved. */
+export function RemovedBookNotice({ store, root }: { store: EditorStore; root: FieldPath }) {
+  if (root.length === 0 || getAt(store.head, root) === undefined) return null
+  return (
+    <div
+      role="status"
+      className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md border border-border px-3 py-2 text-sm"
+    >
+      <span className="text-muted">Lorebook removed, until you save.</span>
+      <Button
+        variant="ghost"
+        className="h-7! px-2!"
+        hint="Brings the card's saved lorebook back."
+        onClick={() => void store.discard(valueField(root))}
+      >
+        Restore lorebook
+      </Button>
+    </div>
+  )
+}
+
 /**
  * The book's settings and its entries at `root` in the store's document: `["character_book"]` in
  * a card, the whole document for a standalone lorebook. `book` is undefined only for a card
@@ -84,9 +106,10 @@ export function LorebookForm({ store, root, absent }: { store: EditorStore; root
   const book = useValue<LorebookDoc | undefined>(store, root)
   const [added, setAdded] = useState<number | null>(null)
   if (!book) {
+    const removed = root.length > 0 && getAt(store.head, root) !== undefined
     return (
       <div className="flex min-w-0 flex-col items-start gap-3">
-        <p className="text-sm text-muted">{absent}</p>
+        {removed ? <RemovedBookNotice store={store} root={root} /> : <p className="text-sm text-muted">{absent}</p>}
         <Button hint="Adds an empty entry to this lorebook." onClick={() => setAdded(addEntry(store, root, book))}>
           Add entry
         </Button>
@@ -95,7 +118,22 @@ export function LorebookForm({ store, root, absent }: { store: EditorStore; root
   }
   return (
     <div className="flex min-w-0 flex-col gap-4">
-      <BookSettings store={store} root={root} entries={book.entries.length} />
+      <div className="flex min-w-0 flex-wrap items-start gap-2">
+        <div className="min-w-0 flex-1 basis-60">
+          <BookSettings store={store} root={root} entries={book.entries.length} />
+        </div>
+        {root.length > 0 && (
+          <Button
+            variant="ghost"
+            className="shrink-0 text-danger hover:text-danger"
+            hint="Removes the embedded lorebook from this card once you save. Until then, Restore brings it back."
+            onClick={() => void store.removeField(root)}
+          >
+            <Icon name="trash" />
+            Remove lorebook
+          </Button>
+        )}
+      </div>
       <LorebookTable store={store} root={root} book={book} added={added} />
     </div>
   )

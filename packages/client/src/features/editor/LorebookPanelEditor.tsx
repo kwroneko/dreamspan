@@ -16,14 +16,18 @@ import { SearchReplaceButton } from "../../ui/SearchReplace.tsx"
 // are the table's compact headers (LorebookTable `panel`), each opening to its text and keys,
 // its settings a level further down. What's typed is used as it's typed; Save cuts a revision.
 import type { LorebookDoc } from "@dreamspan/shared/docs/lorebook.ts"
-import type { FieldPath } from "@dreamspan/shared/editing.ts"
+import { type FieldPath, getAt } from "@dreamspan/shared/editing.ts"
 import { useEffect, useRef, useState } from "react"
-import { ErrorAlert } from "../../actions.tsx"
+import { ErrorAlert, useAction } from "../../actions.tsx"
+import { Button } from "../../ui/Button.tsx"
+import { Icon } from "../../ui/Icon.tsx"
 import { InlineRename } from "../../ui/InlineRename.tsx"
+import { showToast } from "../../ui/Toast.tsx"
 import { IconButton, IconLink } from "../../ui/Tooltip.tsx"
+import { useDeletedToast } from "../bin/deleted.ts"
 import { RecoveredNotice, RestoredNotice } from "./controls.tsx"
 import { RefVariants } from "./RefVariants.tsx"
-import { BookSettings } from "./LorebookForm.tsx"
+import { BookSettings, RemovedBookNotice } from "./LorebookForm.tsx"
 import { LorebookTable } from "./LorebookTable.tsx"
 import { RefName } from "./RefDialogs.tsx"
 import { SaveRevision } from "./SaveRevision.tsx"
@@ -115,6 +119,8 @@ function LorebookPanelBody({
   largeHref?: string
 }) {
   const call = useCaller()
+  const deleteAction = useAction()
+  const deleted = useDeletedToast()
   const state = useEditorState(store)
   const book = useValue<LorebookDoc | undefined>(store, root)
   const [searching, setSearching] = useState(false)
@@ -126,6 +132,23 @@ function LorebookPanelBody({
   useLeaveGuard(store)
   if (state.loadError) return <ErrorAlert error={state.loadError} />
   if (!state.snapshot) return <p role="status">Loading the lorebook…</p>
+  const deleteBook = async () => {
+    if (deleteAction.pending) return
+    await store.flush()
+    const result = await deleteAction.run(
+      (client) => client("DeleteLorebook", { refId: store.refId }),
+      ["library", "bin"]
+    )
+    if (result.ok) {
+      deleted(result.value)
+      onClose?.()
+    } else {
+      showToast({
+        title: `Couldn’t delete ${state.snapshot?.ref.label ?? fallbackName}`,
+        description: result.error.message
+      })
+    }
+  }
   return (
     <SearchNavigation value={match}>
       <section
@@ -180,13 +203,31 @@ function LorebookPanelBody({
             <SlotOutlet slot={lorebookEditorSections} only="lorebook.use" props={{ store, call }} />
           </>
         )}
-        {book && <BookSettings store={store} root={root} entries={book.entries.length} />}
+        {book && (
+          <div className="flex min-w-0 flex-wrap items-start gap-2">
+            <div className="min-w-0 flex-1 basis-52">
+              <BookSettings store={store} root={root} entries={book.entries.length} />
+            </div>
+            {root.length > 0 && (
+              <Button
+                variant="ghost"
+                className="h-8! shrink-0 px-2! text-danger hover:text-danger"
+                hint="Removes the embedded lorebook from this card once you save. Until then, Restore brings it back."
+                onClick={() => void store.removeField(root)}
+              >
+                <Icon name="trash" />
+                Remove lorebook
+              </Button>
+            )}
+          </div>
+        )}
         {book ? (
           <LorebookTable
             store={store}
             root={root}
             book={book}
             panel
+            {...(root.length === 0 ? { onDeleteBook: () => void deleteBook() } : {})}
             tools={
               // gap-1: Add entry and five icon actions fit the panel's 1024 px width with its scrollbar.
               <div className="flex items-center gap-1">
@@ -216,6 +257,8 @@ function LorebookPanelBody({
               )
             }
           />
+        ) : root.length > 0 && getAt(store.head, root) !== undefined ? (
+          <RemovedBookNotice store={store} root={root} />
         ) : (
           <p className="text-sm text-muted">This book has no entries.</p>
         )}

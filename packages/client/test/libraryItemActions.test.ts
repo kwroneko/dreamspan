@@ -52,8 +52,16 @@ it("offers each kind its own actions, a lorebook an Edit, a card no merging upda
     // A card takes a new version wholesale through "Import a new version…" (features/cardImport).
     expect(ids(card)).toEqual(["library.chat", "library.edit", "library.archive", "library.persona", "library.export"])
     expect(ids({ ...card, entry: ref({ hasImport: false }) })).not.toContain("library.update")
-    // Every kind opens in its editor's page, a lorebook too.
-    expect(ids({ ...card, entry: ref({ kind: "lorebook" }) })).toEqual(["library.edit", "library.update"])
+    // Every kind opens in its editor's page, a lorebook too; standalone lorebooks can be deleted.
+    expect(ids({ ...card, entry: ref({ kind: "lorebook" }) })).toEqual([
+      "library.edit",
+      "library.update",
+      "library.delete"
+    ])
+    expect(ids({ ...card, entry: ref({ kind: "lorebook", parentEntityId: "parent" as EntityId }) })).toEqual([
+      "library.edit",
+      "library.delete"
+    ])
     // A preset has its archive button beside Edit, as in the preset pickers.
     // A variant merges its original's new versions instead of importing a file.
     expect(ids({ ...card, entry: ref({ kind: "preset", parentEntityId: "parent" as EntityId }) })).toEqual([

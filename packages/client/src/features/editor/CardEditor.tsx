@@ -8,7 +8,7 @@ import { usePlaceParam, usePlaceNotice } from "../../usePlaceParam.ts"
 // add (`cardEditorSections`). Each tab is registered (`cardTabs.ts`). Card modules are card
 // notes (§5.0).
 import type { LorebookDoc } from "@dreamspan/shared/docs/lorebook.ts"
-import { parseField, valueField, type FieldPath } from "@dreamspan/shared/editing.ts"
+import { getAt, parseField, valueField, type FieldPath } from "@dreamspan/shared/editing.ts"
 import type { NoteEntry, SharedNote } from "@dreamspan/shared/editorApi.ts"
 import { type ReactNode, useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore } from "react"
 import { ErrorAlert } from "../../actions.tsx"
@@ -26,7 +26,7 @@ import { CardTextEditor } from "./CardTextEditor.tsx"
 import { CARD_LOREBOOK_SECTION, cardDefinitionSections, cardEditorSections } from "./cardSections.ts"
 import { CARD_TAB_DEFINITION, type CardTabProps, cardEditorTabs } from "./cardTabs.ts"
 import { FieldTools, TextField } from "./controls.tsx"
-import { LorebookForm } from "./LorebookForm.tsx"
+import { LorebookForm, RemovedBookNotice } from "./LorebookForm.tsx"
 import { LorebookPanelEditor } from "./LorebookPanelEditor.tsx"
 import { addEntry } from "./lorebookTable.ts"
 import { NoteList, NoteListControls, useNoteBlocks } from "./NoteList.tsx"
@@ -483,10 +483,15 @@ function LorebookTab({ store, layout, onOpenBook }: CardTabProps) {
         <FieldTools store={store} field={valueField(BOOK)} label="Lorebook" />
       </div>
     )
-  if (!book)
+  if (!book) {
+    const removed = getAt(store.head, BOOK) !== undefined
     return (
       <div className="flex min-w-0 flex-col items-start gap-3">
-        <p className="text-sm text-muted">{name} has no lorebook of its own.</p>
+        {removed ? (
+          <RemovedBookNotice store={store} root={BOOK} />
+        ) : (
+          <p className="text-sm text-muted">{name} has no lorebook of its own.</p>
+        )}
         <Button
           hint="Starts the card's own lorebook with one empty entry."
           onClick={() => {
@@ -497,6 +502,7 @@ function LorebookTab({ store, layout, onOpenBook }: CardTabProps) {
         </Button>
       </div>
     )
+  }
   return (
     <div className="flex min-w-0 flex-col gap-3">
       <LorebookPanelEditor

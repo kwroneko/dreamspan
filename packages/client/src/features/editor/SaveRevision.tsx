@@ -26,7 +26,7 @@ const NO_CONFLICTS: {
 
 /** Whether a draft's content is text or JSON, for putting a picked value back. */
 const contentOf = (field: string, value: unknown) =>
-  parseField(field)?.kind === "value" ? JSON.stringify(value) : typeof value === "string" ? value : ""
+  parseField(field)?.kind === "value" ? (JSON.stringify(value) ?? "undefined") : typeof value === "string" ? value : ""
 
 export function SaveRevision({
   store,

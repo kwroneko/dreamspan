@@ -29,6 +29,7 @@ import { PRESET_LOREBOOKS_FOCUS } from "../editor/PresetLorebooks.tsx"
 import { usePresetWorkspace } from "../editor/PresetWorkspace.tsx"
 import { useCaller } from "../editor/caller.ts"
 import { EditorStore, useEditorState, useLeaveGuard, useValue } from "../editor/store.ts"
+import { onLibraryChange } from "../../libraryChanges.ts"
 import { useSession } from "../../session.ts"
 import { useCast } from "./cast.ts"
 import { useChatPreset } from "./chatPreset.ts"
@@ -205,6 +206,8 @@ export function LorebooksTab({ session, view, active }: { session: ChatSession; 
   const [selectedKey, setSelectedKey] = usePlaceParam("book", "")
   const selected = selectedKey || null
   const setSelected = (next: string | null) => setSelectedKey(next ?? "")
+  // Refresh the chat's cast when a card's lorebook is added or removed and saved.
+  useEffect(() => onLibraryChange(() => void session.rereadCast()), [session])
   // Switches not confirmed yet, by row; each with the latest request's number, so an earlier
   // answer doesn't put a later switch back.
   const [pending, setPending] = useState<ReadonlyMap<string, boolean>>(new Map())

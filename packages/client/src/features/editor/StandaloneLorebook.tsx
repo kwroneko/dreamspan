@@ -1,9 +1,14 @@
 import { Tooltip } from "../../ui/Tooltip.tsx"
 import type { LorebookPreset } from "@dreamspan/shared/chatSetupApi.ts"
 import type { LorebookDoc } from "@dreamspan/shared/docs/lorebook.ts"
-import { Link } from "@tanstack/react-router"
+import { Link, useNavigate } from "@tanstack/react-router"
 import { useEffect, useState } from "react"
+import { useAction } from "../../actions.tsx"
+import { Button } from "../../ui/Button.tsx"
+import { Icon } from "../../ui/Icon.tsx"
 import { Card } from "../../ui/Surface.tsx"
+import { showToast } from "../../ui/Toast.tsx"
+import { useDeletedToast } from "../bin/deleted.ts"
 import type { Caller } from "./caller.ts"
 import { LorebookForm } from "./LorebookForm.tsx"
 import { type EditorStore, useEditorState, useValue } from "./store.ts"
@@ -71,5 +76,38 @@ export function StandaloneLorebook({ store }: { store: EditorStore }) {
     <Card>
       <LorebookForm store={store} root={BOOK} absent="This lorebook is empty." />
     </Card>
+  )
+}
+
+/** Moves a standalone library lorebook to the recycle bin, flushing typed drafts first. */
+export function DeleteLorebookButton({ store, onClose }: { store: EditorStore; onClose?: (() => void) | undefined }) {
+  const action = useAction()
+  const deleted = useDeletedToast()
+  const navigate = useNavigate()
+  const label = useEditorState(store).snapshot?.ref.label ?? "this lorebook"
+  const remove = async () => {
+    if (action.pending) return
+    await store.flush()
+    const result = await action.run((client) => client("DeleteLorebook", { refId: store.refId }), ["library", "bin"])
+    if (result.ok) {
+      deleted(result.value)
+      if (onClose) onClose()
+      else void navigate({ to: "/library", search: { kind: "lorebook" } })
+    } else {
+      showToast({ title: `Couldn’t delete ${label}`, description: result.error.message })
+    }
+  }
+  return (
+    <Button
+      variant="ghost"
+      className="text-danger hover:text-danger"
+      aria-label="Delete"
+      hint="Moves this lorebook to the bin. Undo or restore it from the bin."
+      pending={action.pending}
+      onClick={() => void remove()}
+    >
+      <Icon name="trash" />
+      <span data-narrow-label>Delete</span>
+    </Button>
   )
 }

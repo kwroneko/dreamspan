@@ -41,6 +41,7 @@ import {
   EditorApi,
   OwnTurnNoteApi,
   SharedNoteRefsApi,
+  DeleteLorebookApi,
   WorkshopPresetApi,
   ForkMergeApi,
   GalleryApi,
@@ -467,6 +468,7 @@ export const AuthenticatedCardSourcesApi = CardSourcesApi.middleware(Authenticat
 
 export const AuthenticatedOwnTurnNoteApi = OwnTurnNoteApi.middleware(Authentication)
 export const AuthenticatedSharedNoteRefsApi = SharedNoteRefsApi.middleware(Authentication)
+export const AuthenticatedDeleteLorebookApi = DeleteLorebookApi.middleware(Authentication)
 
 export const AuthenticatedGalleryApi = GalleryApi.middleware(Authentication)
 export const AuthenticatedExternalMediaApi = ExternalMediaApi.middleware(Authentication)
@@ -568,6 +570,7 @@ export class AppApi extends AppCoreApi.merge(AuthenticatedMessageVersionApi)
   .merge(AuthenticatedPluginApi)
   .merge(AuthenticatedOwnTurnNoteApi)
   .merge(AuthenticatedSharedNoteRefsApi)
+  .merge(AuthenticatedDeleteLorebookApi)
   .merge(AuthenticatedForkMergeApi)
   .merge(AuthenticatedWorkshopPresetApi)
   .merge(AuthenticatedChatEventsApi)

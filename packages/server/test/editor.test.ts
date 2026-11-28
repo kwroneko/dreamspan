@@ -1468,4 +1468,79 @@ layer(serverLayer(config), { excludeTestServices: true, timeout: "120 seconds" }
       assert.isTrue(Exit.isFailure(exit))
     })
   )
+
+  it.effect("DeleteLorebook moves standalone lorebooks to the bin, restores with drafts, and refuses other kinds", () =>
+    Effect.gen(function* () {
+      const api = yield* client()
+      const book = yield* api.CreateLorebook({ label: "Temp world" })
+      const card = yield* api.CreateCard({ label: "Keep card", name: "Keep card" })
+      const note = yield* api.CreateCardNote({ cardRefId: card.id, title: "Keep note" })
+      yield* draft(api, book.id, textField(["description"]), "Kept through the bin.")
+
+      assert.strictEqual(yield* outcome(api.DeleteLorebook({ refId: card.id })), "NotFound")
+      assert.strictEqual(yield* outcome(api.DeleteLorebook({ refId: note.id })), "NotFound")
+
+      const binned = yield* api.DeleteLorebook({ refId: book.id })
+      assert.strictEqual(binned.kind, "entity")
+      assert.strictEqual(binned.origin.kind, "lorebook")
+      assert.strictEqual(binned.title, "Temp world")
+      assert.isFalse((yield* api.ListLibrary({ kind: "lorebook" })).some((ref) => ref.id === book.id))
+      assert.strictEqual(yield* outcome(api.OpenEditor({ refId: book.id })), "NotFound")
+      assert.strictEqual(yield* outcome(api.DeleteLorebook({ refId: book.id })), "NotFound")
+
+      yield* api.RestoreBinItem({ itemId: binned.id })
+      assert.isTrue((yield* api.ListLibrary({ kind: "lorebook" })).some((ref) => ref.id === book.id))
+      const restored = yield* api.OpenEditor({ refId: book.id })
+      assert.strictEqual(
+        restored.drafts.find((d) => d.key.field === textField(["description"]))?.content,
+        "Kept through the bin."
+      )
+
+      const binnedAgain = yield* api.DeleteLorebook({ refId: book.id })
+      yield* api.PurgeBinItem({ itemId: binnedAgain.id })
+      assert.strictEqual(yield* outcome(api.OpenEditor({ refId: book.id })), "NotFound")
+    })
+  )
+
+  it.effect(
+    "removing a card's embedded character_book clears card_summaries and stays reversible through history",
+    () =>
+      Effect.gen(function* () {
+        const api = yield* client()
+        const file = stCardV2()
+        ;(file.data as Record<string, unknown>).character_book = {
+          name: "Embedded",
+          entries: [{ id: 1, keys: ["harbour"], content: "Tide rises.", comment: "Tide", enabled: true }]
+        }
+        const response = yield* upload(
+          "/library/import?name=with-book.json",
+          new TextEncoder().encode(JSON.stringify(file))
+        )
+        const imported = Schema.decodeUnknownSync(ImportResult)(yield* Effect.promise(() => response.json()))
+        const ref = imported.library!.ref
+        const beforeRevision = ref.headRevisionId
+        assert.isTrue((yield* api.ListCards()).find((c) => c.entityId === ref.entityId)?.lorebook)
+
+        // Removing as a draft can be reverted before saving.
+        yield* draft(api, ref.id, valueField(["character_book"]), "undefined")
+        yield* api.RevertEditorDrafts({ refId: ref.id })
+        assert.isDefined((yield* doc(api, ref.id)).character_book)
+
+        // Removing and committing drops character_book from the revision and card summary.
+        yield* draft(api, ref.id, valueField(["character_book"]), "undefined")
+        yield* commit(api, ref.id, "Removed embedded lorebook")
+        assert.isUndefined((yield* doc(api, ref.id)).character_book)
+        assert.isFalse((yield* api.ListCards()).find((c) => c.entityId === ref.entityId)?.lorebook)
+
+        // Restoring the earlier revision brings the embedded lorebook back.
+        const opened = yield* api.OpenEditor({ refId: ref.id })
+        yield* api.RestoreRevision({
+          refId: ref.id,
+          revisionId: beforeRevision,
+          expectedRowVersion: opened.ref.rowVersion
+        })
+        assert.isDefined((yield* doc(api, ref.id)).character_book)
+        assert.isTrue((yield* api.ListCards()).find((c) => c.entityId === ref.entityId)?.lorebook)
+      })
+  )
 })

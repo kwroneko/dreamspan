@@ -4206,6 +4206,13 @@ const matrix: { readonly [Tag in Rpc.Tag<AppRpcs>]: Entry } = {
         yield* refused(actor.api.DeleteNote({ noteRefId: owner.chat.noteRefId }), "NotFound")
       })
   },
+  DeleteLorebook: {
+    probe: (actor, owner) =>
+      Effect.gen(function* () {
+        yield* refused(actor.api.DeleteLorebook({ refId: owner.loreRefId }), "NotFound")
+        yield* refused(actor.api.DeleteLorebook({ refId: owner.editor.cardRefId }), "NotFound")
+      })
+  },
   // --- Branches, the recycle bin, the composer, notices
   SwitchBranch: {
     probe: (actor, owner) =>

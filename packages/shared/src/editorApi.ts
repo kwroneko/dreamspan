@@ -618,3 +618,13 @@ export class OwnTurnNoteApi extends RpcGroup.make(
 export class SharedNoteRefsApi extends RpcGroup.make(
   Rpc.make("ListSharedNoteRefs", { success: Schema.Array(LibraryRef), error: ServerError })
 ) {}
+
+/** Deleting a standalone library lorebook (to the bin), in its own group to bound handler inference. */
+export class DeleteLorebookApi extends RpcGroup.make(
+  /** A standalone library lorebook, to the bin like any delete. */
+  Rpc.make("DeleteLorebook", {
+    payload: { refId: RefId },
+    success: BinItem,
+    error: Schema.Union([...Errors])
+  })
+) {}

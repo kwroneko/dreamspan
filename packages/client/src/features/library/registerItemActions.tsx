@@ -1,14 +1,16 @@
 import { ArchiveControl } from "../characters/CardArchive.tsx"
 // The library's own item actions. Each is a separate registration, so a plugin can replace
-// or disable one (`library.chat`, `.edit`, `.archive`, `.persona`, `.update`, `.export`).
+// or disable one (`library.chat`, `.edit`, `.archive`, `.persona`, `.update`, `.export`, `.delete`).
 import { Link } from "@tanstack/react-router"
 import { useAction } from "../../actions.tsx"
 import { buttonClass } from "../../ui/Button.tsx"
-import { MenuCheckboxItem, MenuLinkItem } from "../../ui/Menu.tsx"
+import { MenuCheckboxItem, MenuItem, MenuLinkItem } from "../../ui/Menu.tsx"
 import { showToast } from "../../ui/Toast.tsx"
 import { IconButton, Tooltip } from "../../ui/Tooltip.tsx"
+import { useDeletedToast } from "../bin/deleted.ts"
 import { ExportMenu } from "../cardExport/CardExport.tsx"
 import { PERSONA_FOLDER_HINT, useSetPersona } from "../characters/personaFolder.tsx"
+import { flushOpenEditors } from "../editor/openEditors.ts"
 import { libraryItemActions, type LibraryItemProps } from "./itemActions.tsx"
 
 const compact = "h-8! px-2.5!"
@@ -105,6 +107,29 @@ function ExportItems({ entry, exportFormats }: LibraryItemProps) {
   return <ExportMenu refId={entry.id} label={entry.label} kind={entry.kind} formats={formats} />
 }
 
+function DeleteLorebookItem({ entry, description }: LibraryItemProps) {
+  const action = useAction()
+  const deleted = useDeletedToast()
+  const remove = async () => {
+    if (action.pending) return
+    await flushOpenEditors().catch(() => undefined)
+    const result = await action.run((client) => client("DeleteLorebook", { refId: entry.id }), ["library", "bin"])
+    if (result.ok) deleted(result.value)
+    else showToast({ title: `Couldn’t delete ${entry.label}`, description: result.error.message })
+  }
+  return (
+    <MenuItem
+      icon="trash"
+      tone="danger"
+      disabled={action.pending}
+      description={description}
+      onClick={() => void remove()}
+    >
+      Delete
+    </MenuItem>
+  )
+}
+
 export const registerItemActions = () => [
   libraryItemActions.register({
     id: "library.chat",
@@ -147,5 +172,12 @@ export const registerItemActions = () => [
     order: 50,
     available: ({ entry, exportFormats }) => exportFormats.some((format) => format.kind === entry.kind),
     menu: ExportItems
+  }),
+  libraryItemActions.register({
+    id: "library.delete",
+    order: 60,
+    available: ({ entry }) => entry.kind === "lorebook",
+    menu: DeleteLorebookItem,
+    description: "Moves this lorebook to the bin. Undo or restore it from the bin."
   })
 ]

@@ -101,6 +101,7 @@ export const operationExclusions: Readonly<Record<string, string>> = {
   DeleteConnection: "User-only security, consent, account, credential or network configuration.",
   DeleteCredential: "User-only security, consent, account, credential or network configuration.",
   DeleteFork: "Not exposed in W6: no approved, complete undo adapter for this UI workflow.",
+  DeleteLorebook: "Not exposed in W6: no approved, complete undo adapter for this UI workflow.",
   DeleteMessage: "Not exposed in W6: no approved, complete undo adapter for this UI workflow.",
   DeleteMessages: "Not exposed in W6: no approved, complete undo adapter for this UI workflow.",
   DeleteRecoveredText: "Not exposed in W6: no approved, complete undo adapter for this UI workflow.",

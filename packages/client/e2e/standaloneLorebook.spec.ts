@@ -434,3 +434,38 @@ test("a 400-entry book: rows virtualized, cells edited in place, new entries kep
   })
   expect(book.entries.some((e) => e.comment === "Place 398")).toBe(false)
 })
+
+test("deleting a standalone lorebook from the library and from its editor moves it to the bin with Undo", async ({
+  page
+}) => {
+  test.setTimeout(120_000)
+  await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
+  const book = await admin((api) => api.CreateLorebook({ label: "Disposable Atlas" }))
+
+  // Delete from the Library list's overflow menu, then Undo from the toast.
+  await page.goto(`${server().url}/library?kind=lorebook`)
+  const list = page.getByRole("list", { name: "Lorebooks" })
+  await expect(list.getByRole("link", { name: "Disposable Atlas", exact: true })).toBeVisible()
+  await page.getByRole("button", { name: "More actions for Disposable Atlas", exact: true }).click()
+  await page.getByRole("menuitem", { name: "Delete", exact: true }).click()
+  await expect(list.getByRole("link", { name: "Disposable Atlas", exact: true })).toHaveCount(0)
+  await expect(page.getByText("Disposable Atlas moved to the bin.")).toBeVisible()
+  await page.getByRole("button", { name: "Undo", exact: true }).click()
+  await expect(list.getByRole("link", { name: "Disposable Atlas", exact: true })).toBeVisible()
+
+  // Delete from the standalone lorebook editor toolbar: returns to the Library and appears in the Bin.
+  await page.goto(`${server().url}/library/${book.id}`)
+  await page.getByRole("button", { name: "Delete", exact: true }).click()
+  await expect(page).toHaveURL(/\/library\?.*kind=lorebook/)
+  await expect(page.getByText("Disposable Atlas moved to the bin.")).toBeVisible()
+  await page.goto(`${server().url}/bin`)
+  const row = page.getByRole("listitem", { name: "Disposable Atlas", exact: true })
+  await expect(row).toBeVisible()
+  await expect(row.getByText("Lorebook", { exact: true })).toBeVisible()
+  await row.getByRole("button", { name: "Restore", exact: true }).click()
+  await expect(row.getByText("Restored.")).toBeVisible()
+  await page.goto(`${server().url}/library?kind=lorebook`)
+  await expect(
+    page.getByRole("list", { name: "Lorebooks" }).getByRole("link", { name: "Disposable Atlas", exact: true })
+  ).toBeVisible()
+})

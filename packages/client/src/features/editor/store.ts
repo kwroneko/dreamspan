@@ -1172,6 +1172,27 @@ export class EditorStore {
     await Promise.all(inside.map((key) => this.discard(key)))
   }
 
+  /**
+   * Removes an optional object field (such as a card's `character_book`), ending active drafts
+   * inside it so their text goes to recovered texts. When the saved revision already lacks the
+   * field, discards the field's own draft too rather than leaving a no-op removal draft behind.
+   */
+  async removeField(path: FieldPath) {
+    const inside = [...this.fields.entries()].flatMap(([key, field]) => {
+      if (field.local === null && field.saved === null) return []
+      const parsed = parseField(key)?.path
+      return parsed !== undefined && parsed.length > path.length && path.every((segment, at) => parsed[at] === segment)
+        ? [key]
+        : []
+    })
+    if (getAt(this.head, path) !== undefined) {
+      this.setValue(path, undefined)
+      await Promise.all(inside.map((key) => this.discard(key)))
+    } else {
+      await Promise.all([valueField(path), ...inside].map((key) => this.discard(key)))
+    }
+  }
+
   /** What the server confirmed `beacon` sent, per field, so closing doesn't send it twice. */
   private readonly sent = new WeakSet<Copy>()
   private readonly sendingCopies = new WeakSet<Copy>()

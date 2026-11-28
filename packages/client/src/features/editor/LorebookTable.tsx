@@ -659,10 +659,12 @@ export function LorebookTable(props: {
   tools?: ReactNode
   /** What `tools` open, under the editing row (the Search and replace panel). */
   toolPanel?: ReactNode
+  /** Deletes this standalone lorebook to the bin (panel editor's All entries menu). */
+  onDeleteBook?: () => void
   /** The save cluster, beside Add entry in the editing row (DESIGN §10.1). */
 }) {
   // Parameter defaults currently make React Compiler skip this table and its row callbacks.
-  const { store, book, tools, toolPanel } = props
+  const { store, book, tools, toolPanel, onDeleteBook } = props
   // Some callers recreate this path during URL navigation; equal paths must keep row props stable.
   const rootKey = JSON.stringify(props.root)
   const root = useMemo(() => JSON.parse(rootKey) as FieldPath, [rootKey])
@@ -953,6 +955,32 @@ export function LorebookTable(props: {
         >
           Disable all
         </MenuItem>
+        {root.length > 0 && (
+          <>
+            <MenuSeparator />
+            <MenuItem
+              icon="trash"
+              tone="danger"
+              description="Removes the embedded lorebook from this card once you save. Until then, Restore brings it back."
+              onClick={() => void store.removeField(root)}
+            >
+              Remove lorebook
+            </MenuItem>
+          </>
+        )}
+        {root.length === 0 && onDeleteBook && (
+          <>
+            <MenuSeparator />
+            <MenuItem
+              icon="trash"
+              tone="danger"
+              description="Moves this lorebook to the bin. Undo or restore it from the bin."
+              onClick={onDeleteBook}
+            >
+              Delete lorebook
+            </MenuItem>
+          </>
+        )}
       </Menu>
     </div>
   )

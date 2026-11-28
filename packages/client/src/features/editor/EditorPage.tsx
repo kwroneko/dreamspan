@@ -1,4 +1,4 @@
-import { addedTo } from "./StandaloneLorebook.tsx"
+import { addedTo, DeleteLorebookButton } from "./StandaloneLorebook.tsx"
 import { RefVariants } from "./RefVariants.tsx"
 import { CenterHeaderContent, compactHeaderControls } from "../../ui/CenterHeader.tsx"
 import { DocumentSwitcher } from "./DocumentSwitcher.tsx"
@@ -408,6 +408,7 @@ export function Editor({
                           Make a variant
                         </Button>
                         <SlotOutlet slot={editorActions} props={{ store }} />
+                        {ref.kind === "lorebook" && <DeleteLorebookButton store={store} onClose={onClose} />}
                       </>
                     )
                   ) : (
