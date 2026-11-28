@@ -100,8 +100,8 @@ const useWideScreen = () => useSyncExternalStore(subscribeWide, () => matchMedia
 const PanelToggleHostRef = createContext<(element: HTMLElement | null) => void>(() => {})
 
 /** Save the live layout into the browser tab's URL. */
-const saveToUrl = (layout: Layout) =>
-  writeLayoutParam(WORKBENCH_PARAM, encodeLayout(layout, persistHref, withoutLayoutParams))
+const saveToUrl = (layout: Layout, deferSync?: boolean) =>
+  writeLayoutParam(WORKBENCH_PARAM, encodeLayout(layout, persistHref, withoutLayoutParams), deferSync)
 
 /** Registered in the shell's center column (`centerColumn`). */
 export function Workbench() {

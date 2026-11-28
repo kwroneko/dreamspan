@@ -16,7 +16,7 @@ import { actsOn } from "../src/ui/ResizeHandle.tsx"
 import { shownPlaceValue, spentOverride } from "../src/usePlaceParam.ts"
 import { decodeOpen, encodeOpen, OPEN_LIMIT } from "../src/features/editor/lorebookOpen.ts"
 import { decodeWeights, keptWeights, MAX_WEIGHTS } from "../src/features/chat/ChatPortraitProvider.tsx"
-import { decodeLayout, encodeLayout, WB_LIMIT } from "../src/features/workbench/layoutParam.ts"
+import { decodeLayout, encodeLayout, WB_LIMIT, WORKBENCH_PARAM } from "../src/features/workbench/layoutParam.ts"
 import {
   initialLayout,
   openTab,
@@ -123,6 +123,40 @@ it("keeps layout params off a workbench tab's URL and on the browser's through t
   detach()
   stop()
   vi.runAllTimers()
+})
+
+it("keeps both panes on an immediate reload after switching focus", () => {
+  vi.useFakeTimers()
+  vi.stubGlobal("window", new EventTarget())
+  register([WORKBENCH_PARAM])
+  const browser = createMemoryHistory({ initialEntries: ["/chats/story"] })
+  setLayoutHistory(browser)
+  const store = new WorkbenchStore("user", browser, null, (layout, deferSync) =>
+    writeLayoutParam(
+      WORKBENCH_PARAM,
+      encodeLayout(layout, (href) => href, withoutLayoutParams),
+      deferSync
+    )
+  )
+  const stop = store.start()
+  try {
+    store.setRoom(1000, 600)
+    const storyFrame = store.frames()[0]!.id
+    store.openBesideOf(storyFrame, "/chats/workshop")
+    store.focusFrame(storyFrame)
+    vi.runAllTimers()
+    store.openBesideOf(storyFrame, "/chats/workshop")
+
+    // Use the URL of the very first navigation, before the layout's deferred save runs.
+    const location = browser.location
+    expect(location.pathname).toBe("/chats/workshop")
+    const saved = new URLSearchParams(location.search).get(WORKBENCH_PARAM)
+    const reloaded = restoreLayout(decodeLayout(saved, withoutLayoutParams(location.href)))
+    expect(reloaded && allTabs(reloaded).map((tab) => tab.href)).toEqual(["/chats/story", "/chats/workshop"])
+    expect(reloaded && focusedTab(reloaded)?.href).toBe("/chats/workshop")
+  } finally {
+    stop()
+  }
 })
 
 it("encodes a list's block choices: Expand or Collapse all as a mode, then each block's, capped", () => {

@@ -116,7 +116,7 @@ export const setLayoutHistory = (history: RouterHistory) => {
 }
 
 /** Sets (null: removes) layout params: shown at once, in the browser's URL by replacing its entry. */
-export const writeLayoutParams = (next: Readonly<Record<string, string | null>>) => {
+export const writeLayoutParams = (next: Readonly<Record<string, string | null>>, deferSync = false) => {
   let changed = false
   for (const [key, value] of Object.entries(next))
     if (readLayoutParam(key) !== value) {
@@ -125,10 +125,14 @@ export const writeLayoutParams = (next: Readonly<Record<string, string | null>>)
     }
   if (!changed) return
   notify()
-  if (held === 0) sync()
+  if (held > 0) return
+  // A navigation can carry the new layout with it instead of replacing the outgoing entry first.
+  if (deferSync) queueSync()
+  else sync()
 }
 
-export const writeLayoutParam = (key: string, value: string | null) => writeLayoutParams({ [key]: value })
+export const writeLayoutParam = (key: string, value: string | null, deferSync = false) =>
+  writeLayoutParams({ [key]: value }, deferSync)
 
 /** Holds URL writes during a drag: shown at once, written to the URL once by the returned release. */
 export const holdLayoutWrites = () => {

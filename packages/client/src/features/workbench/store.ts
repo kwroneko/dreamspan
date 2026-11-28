@@ -188,7 +188,7 @@ export class WorkbenchStore {
 
   readonly userId: string
   private readonly browser: RouterHistory
-  private readonly save: (layout: Layout) => void
+  private readonly save: (layout: Layout, deferSync?: boolean) => void
   /** Frames side by side (not a phone): only then do kinds open where their kind shows. */
   private readonly wide: () => boolean
 
@@ -196,7 +196,7 @@ export class WorkbenchStore {
     userId: string,
     browser: RouterHistory,
     saved: unknown,
-    save: (layout: Layout) => void,
+    save: (layout: Layout, deferSync?: boolean) => void,
     wide: () => boolean = () => typeof matchMedia === "function" && matchMedia("(min-width: 1024px)").matches
   ) {
     this.userId = userId
@@ -337,7 +337,12 @@ export class WorkbenchStore {
     for (const listener of this.listeners) listener()
     this.schedule(saveAfter)
     const after = focusedTab(this.layout)
-    if (after && (after.id !== before?.id || after.href !== before?.href)) this.mirror(action)
+    if (after && (after.id !== before?.id || after.href !== before?.href)) {
+      // The browser path stands for the focused tab in the saved layout. Publish both together
+      // so reloading this navigation can't assign the new path to the previously focused tab.
+      this.save(this.layout, true)
+      this.mirror(action)
+    }
   }
 
   /**

@@ -49,6 +49,7 @@ test("the home sidebar receives edits from another client without refetching the
   await expect(sidebar.getByText("Before the edit", { exact: true })).toBeVisible()
   const reads = () =>
     requests.filter((frame) => /"(?:GetShellCards|GetShellForks|WatchShellCards|WatchShellForks)"/.test(frame)).length
+  const forkWatches = () => requests.filter((frame) => frame.includes('"WatchShellForks"')).length
   const before = reads()
   await admin((api) =>
     Effect.gen(function* () {
@@ -71,10 +72,12 @@ test("the home sidebar receives edits from another client without refetching the
   )
   await expect(sidebar.getByText("After the edit", { exact: true })).toBeVisible()
   expect(reads()).toBe(before)
+  const beforeRestart = forkWatches()
   await server().restart()
   await admin((api) => api.RenameChat({ chatId: started.chat.id, name: "Reconnected story" }))
+  // A handshake started during shutdown can take 10s to time out, plus the reconnect backoff.
+  await expect.poll(forkWatches, { timeout: 30_000 }).toBeGreaterThan(beforeRestart)
   await expect(sidebar.getByText("Reconnected story", { exact: true })).toBeVisible()
-  await expect.poll(reads).toBeGreaterThan(before)
 })
 
 test("shell streams resubscribe after transient snapshot errors", async ({ page }) => {

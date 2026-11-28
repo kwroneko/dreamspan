@@ -5,6 +5,7 @@ import { Effect } from "effect"
 import { showActions } from "./support/message.ts"
 import { asUser } from "./support/rpc.ts"
 import { ADMIN, apiLogin, serverPerFile, withAdmin } from "./support/server.ts"
+import { pickReply } from "./support/strip.ts"
 
 const server = serverPerFile({
   ...withAdmin,
@@ -117,12 +118,14 @@ for (const width of [1440, 390]) {
       }
       previews.push(await preview.innerText())
     }
+    // An explicit pick gives this fixture one reply. Auto can start a round of several.
+    await pickReply(page, names[0]!)
     await page.getByLabel("Message", { exact: true }).fill("Hello everyone.")
     await page.getByRole("button", { name: "Send", exact: true }).click()
     await expect(page).toHaveURL(/\/chats\/[^/?]+(?:\?.*)?$/)
-    // Four greetings, the message and the reply to it. A phone mounts only the messages in view
-    // and two beyond (clientperf): the reply is read at the end, the greetings from the top.
-    await expect(replies.last()).toContainText("#6")
+    // Four greetings and the message precede the reply.
+    // A phone reads the mounted replies at the end and the greetings from the top.
+    await expect(replies.last().getByText("#6", { exact: true })).toBeVisible()
     await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0)
     await messages.hover()
     await page.mouse.wheel(0, -10_000)

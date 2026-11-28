@@ -115,7 +115,12 @@ export function AboutHint({
         {children}
       </span>
       <BaseTooltip.Portal>
-        <BaseTooltip.Positioner side="top" sideOffset={6} className="pointer-events-none z-50">
+        <BaseTooltip.Positioner
+          side="top"
+          sideOffset={6}
+          data-layout-overlay="Help tooltip floats above the page"
+          className="pointer-events-none z-50"
+        >
           <BaseTooltip.Popup className={tooltipPopupClass}>{children}</BaseTooltip.Popup>
         </BaseTooltip.Positioner>
       </BaseTooltip.Portal>
