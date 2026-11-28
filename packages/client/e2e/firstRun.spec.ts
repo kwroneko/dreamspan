@@ -126,12 +126,18 @@ test("a composer with no model says so and offers the choice", async ({ page }) 
 
   // A chat not started yet.
   await page.goto(`${server().url}/cards/${ref.entityId}/chat`)
-  await expect(page.getByText("No model chosen")).toBeVisible()
   // In a row of its own above the composer, never squeezing the speaker or the message box.
-  const note = await page.getByRole("status").filter({ hasText: "No model chosen" }).boundingBox()
-  const box = await page.getByTestId("composer").boundingBox()
-  expect(note!.y + note!.height).toBeLessThanOrEqual(box!.y)
-  expect(note!.width).toBeGreaterThan(box!.width / 2)
+  const notice = page.getByRole("status").filter({ hasText: "No model chosen" })
+  const composer = page.getByTestId("composer")
+  await expect(notice).toBeVisible()
+  await expect(composer).toBeVisible()
+  await expect(async () => {
+    const [note, box] = await Promise.all([notice.boundingBox(), composer.boundingBox()])
+    expect(note).not.toBeNull()
+    expect(box).not.toBeNull()
+    expect(note!.y + note!.height).toBeLessThanOrEqual(box!.y)
+    expect(note!.width).toBeGreaterThan(box!.width / 2)
+  }).toPass({ timeout: 10_000 })
   await page.getByRole("button", { name: "Choose a model for all chats" }).click()
   const pendingModel = page.getByRole("radiogroup", { name: "Model", exact: true }).getByRole("radio").first()
   refuseDefault = true

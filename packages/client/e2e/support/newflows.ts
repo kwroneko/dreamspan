@@ -28,13 +28,23 @@ export function newflowTests() {
           })
           for (const kind of ["lorebook", "note"] as const) {
             test(`${kind}: Library and switcher ${suffix}`, async ({ page }, info) => {
-              await page.goto(`${server().url}/library?kind=${kind}`)
-              await page.getByRole("button", { name: `New ${kind}`, exact: true }).click()
+              const library = `${server().url}/library?kind=${kind}`
+              const newDocument = page.getByRole("button", { name: `New ${kind}`, exact: true })
               const dialog = page.getByRole("dialog", { name: `New ${kind}`, exact: true })
-              await expect(dialog.getByRole("button", { name: "Create", exact: true })).toBeDisabled()
-              await dialog.getByLabel("Name", { exact: true }).fill("   ")
-              await expect(dialog.getByRole("button", { name: "Create", exact: true })).toBeDisabled()
-              await dialog.getByLabel("Name", { exact: true }).fill(`Library ${kind} ${suffix}`)
+              const name = dialog.getByLabel("Name", { exact: true })
+              const create = dialog.getByRole("button", { name: "Create", exact: true })
+              const expectEmptyName = async () => {
+                // An empty read-only field can still be loading its saved draft.
+                await expect(name).toBeEditable()
+                await expect(name).toHaveValue("")
+                await expect(create).toBeDisabled()
+              }
+              await page.goto(library)
+              await newDocument.click()
+              await expectEmptyName()
+              await name.fill("   ")
+              await expect(create).toBeDisabled()
+              await name.fill(`Library ${kind} ${suffix}`)
               await expectLayout(page, info, `new-${kind}-${suffix}`, { scope: '[role="dialog"]' })
               await dialog.screenshot({ path: info.outputPath(`new-${kind}.png`) })
               await dialog.getByRole("button", { name: "Cancel", exact: true }).click()
@@ -43,9 +53,9 @@ export function newflowTests() {
                   (ref) => ref.label === `Library ${kind} ${suffix}`
                 )
               ).toBe(false)
-              await page.getByRole("button", { name: `New ${kind}`, exact: true }).click()
-              await dialog.getByLabel("Name", { exact: true }).fill(`Library ${kind} ${suffix}`)
-              await dialog.getByRole("button", { name: "Create", exact: true }).click()
+              await newDocument.click()
+              await name.fill(`Library ${kind} ${suffix}`)
+              await create.click()
               await expect(dialog).toHaveCount(0)
               const first = (await admin((api) => api.ListLibrary({ kind }))).find(
                 (ref) => ref.label === `Library ${kind} ${suffix}`
@@ -55,9 +65,9 @@ export function newflowTests() {
               await expect(page.getByRole("button", { name: `Switch ${kind}`, exact: true })).toContainText(first.label)
               await page.getByRole("button", { name: `Switch ${kind}`, exact: true }).click()
               await page.getByRole("button", { name: `New ${kind}…`, exact: true }).click()
-              await expect(dialog).toBeVisible()
-              await dialog.getByLabel("Name", { exact: true }).fill(`Switcher ${kind} ${suffix}`)
-              await dialog.getByRole("button", { name: "Create", exact: true }).click()
+              await expectEmptyName()
+              await name.fill(`Switcher ${kind} ${suffix}`)
+              await create.click()
               await expect(page.getByRole("button", { name: `Switch ${kind}`, exact: true })).toContainText(
                 `Switcher ${kind} ${suffix}`
               )
@@ -67,6 +77,9 @@ export function newflowTests() {
               const opened = await admin((api) => api.OpenEditor({ refId: made.id }))
               if (kind === "lorebook") expect(opened.doc["entries"]).toEqual([])
               else expect(opened.doc["owner"]).toEqual({ shared: "global" })
+              await page.goto(library)
+              await newDocument.click()
+              await expectEmptyName()
             })
           }
           test(`persona: New card's form, the card editor and the chat's persona ${suffix}`, async ({ page }, info) => {

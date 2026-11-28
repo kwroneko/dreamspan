@@ -273,10 +273,13 @@ test("two views of one chat share the composition", async ({ page }) => {
   await shot(page, "composition-two-views-1440")
 
   // Added as a version in one view: the other closes its composition and shows the version.
-  await right.getByRole("button", { name: "Add as a new swipe" }).click()
+  // Revealing the appended lines can still move the controls while a pointer click lands.
+  const addSwipe = right.getByRole("button", { name: "Add as a new swipe" })
+  await expect(addSwipe).toBeEnabled()
+  await addSwipe.press("Enter")
+  await expect.poll(async () => (await path(chatId)).entries.at(-1)!.version.content).toBe(both)
   await expect(yourVersion(left)).toHaveCount(0)
   await expect(yourVersion(right)).toHaveCount(0)
-  await expect.poll(async () => (await path(chatId)).entries.at(-1)!.version.content).toBe(both)
   await expect(right.getByRole("group", { name: "Swipes" })).toContainText("5/5")
 })
 

@@ -236,6 +236,8 @@ test("a long chat name is limited to two lines and shown in full on hover", asyn
   await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto(`${server().url}/cards/${aria}`)
+  // The asynchronously mounted family section pushes the chat list down.
+  await expect(page.getByRole("main").getByText("this card", { exact: true })).toBeVisible()
   const row = chatLinks(page).filter({ hasText: "The Lantern Inn" })
   const name = row.locator("[data-chat-title]")
   const title = "The Lantern Inn at the End of the Long Road"
@@ -245,8 +247,9 @@ test("a long chat name is limited to two lines and shown in full on hover", asyn
     lineHeight: parseFloat(getComputedStyle(element).lineHeight)
   }))
   expect(geometry.height).toBeLessThanOrEqual(geometry.lineHeight * 2)
-  await row.hover()
-  await expect(page.locator('[data-layout-overlay="Tooltip floats above the page"]')).toContainText(title)
+  await name.hover()
+  const tooltip = page.locator('[data-layout-overlay="Tooltip floats above the page"]').filter({ hasText: title })
+  await expect(tooltip).toBeVisible()
 })
 
 test("a definition folded anew when the window narrows offers Show more, and stays open", async ({ page }) => {

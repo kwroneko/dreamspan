@@ -575,8 +575,15 @@ export class WorkbenchStore {
     }
     const focused = focusedTab(this.layout)?.id === tabId
     const before = this.layout
-    // A tab's view changing the sidebar's keys (Chats with Mira) changes the sidebar.
-    if (focused) this.shellChange = shellDiff(findTab(before, tabId)?.href ?? null, href)
+    // An item opened in a preview takes the link's sidebar scope, even if that same scope
+    // was already in the tab's old URL and the shared sidebar has moved elsewhere.
+    if (focused) {
+      const previous = findTab(before, tabId)?.href ?? null
+      const change = shellDiff(previous, href)
+      if (action === "PUSH" && previous !== null && itemKey(previous) !== key)
+        for (const [param, value] of shellCarried(href)) change.set(param, value)
+      this.shellChange = change
+    }
     this.layout = setTabHref(this.layout, tabId, href)
     if (before !== this.layout) {
       for (const listener of this.listeners) listener()

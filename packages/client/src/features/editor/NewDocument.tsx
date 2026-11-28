@@ -54,12 +54,12 @@ export function NewDocumentDialog({
     if (result.ok) {
       // Created: the name is the document's now, so the next dialog starts empty; this one
       // keeps showing it while the document is attached (and retried).
-      if (!created) {
-        setCreatedName(name)
-        void durable.commit(async () => true)
-      }
       setCreated(result.value)
       setFinishing(true)
+      if (!created) {
+        setCreatedName(name)
+        await durable.commit(async () => true)
+      }
       const finished = await onCreated(result.value)
       setFinishing(false)
       if (finished === false) setFinishError(`The ${kind} was created, but couldn't be attached. Retry to attach it.`)
