@@ -1,4 +1,5 @@
 import { CenterHeaderContent } from "../../ui/CenterHeader.tsx"
+import { AutoLoadMore } from "../../ui/AutoLoadMore.tsx"
 import { PersonaBadge } from "../../ui/PersonaBadge.tsx"
 import { useAtomRefresh } from "@effect/atom-react"
 import { CardSurface } from "../cardForks/surfaces.tsx"
@@ -7,7 +8,7 @@ import { CardFavourite } from "./CardFavourite.tsx"
 // chat), New chat and every chat it's in as peers, then its definition to read, each field
 // folded to a few lines. Its library label is the title; the in-chat name, what `{{char}}`
 // resolves to, is shown apart when it differs.
-import type { CardUsage } from "@dreamspan/shared/chatSetupApi.ts"
+import { type CardUsage, SHELL_SECTION_LIMIT } from "@dreamspan/shared/chatSetupApi.ts"
 import type { Doc } from "@dreamspan/shared/library.ts"
 import { Link, useParams } from "@tanstack/react-router"
 import { useLayoutEffect, useMemo, useRef, useState } from "react"
@@ -177,17 +178,25 @@ function CharacterChats({ card }: { card: CardUsage }) {
         <>
           <ul aria-label="Chats" className="flex flex-col gap-2">
             {rows.map((fork) => (
-              <li key={`${fork.chat.id}/${fork.forkId}`}>
+              <li
+                key={`${fork.chat.id}/${fork.forkId}`}
+                className="[contain-intrinsic-block-size:auto_6rem] [content-visibility:auto]"
+              >
                 <ForkRow fork={fork} details />
               </li>
             ))}
           </ul>
           {!total && <p className="text-sm text-muted">No chat's title or characters have “{search}”.</p>}
-          {rows.length < total && (
-            <Button hint="Loads more chats for this card." variant="ghost" onClick={() => setLimit((n) => n + 50)}>
-              Load more
-            </Button>
-          )}
+          <AutoLoadMore
+            key={needle}
+            hasMore={rows.length < Math.min(total, SHELL_SECTION_LIMIT)}
+            page={rows.length}
+            pending={forks.waiting}
+            failed={forks.failure !== null}
+            label="chats"
+            onLoad={() => setLimit(Math.min(SHELL_SECTION_LIMIT, limit + 50))}
+          />
+          {forks.failure && <FailureView cause={forks.failure.cause} onRetry={refresh} />}
         </>
       )}
     </div>

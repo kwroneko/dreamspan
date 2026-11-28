@@ -11,6 +11,7 @@ import { Effect } from "effect"
 import { card, header, jsonl, message } from "../../server/test/support/stFolder.ts"
 import { expectLayout } from "./support/layoutAudit.ts"
 import { loginCookie, withCookie } from "./support/rpc.ts"
+import { prefetchNextPage } from "./support/scrollPane.ts"
 import { ADMIN, apiLogin, serverPerFile, withAdmin } from "./support/server.ts"
 
 const server = serverPerFile(withAdmin)
@@ -418,4 +419,36 @@ test("Skip all also skips files made quiet by an earlier file's predicted additi
     })
   )
   expect(lengths.every((n) => n === 4)).toBe(true)
+})
+
+test("a re-import preview prefetches the second page of changed messages", async ({ page }) => {
+  const main = "Paged preview"
+  const root = mkdtempSync(join(base, "st-paged-"))
+  const file = `chats/Alice/${main}.jsonl`
+  write(root, {
+    "characters/Alice.png": card("Alice", "Synthetic greeting."),
+    [file]: jsonl([header({}), ...turns(2)])
+  })
+  await admin((api) =>
+    Effect.gen(function* () {
+      const { importId } = yield* api.StartStPathImport({ path: root, prefix: `${USER}/` })
+      for (;;) {
+        if ((yield* api.GetStImport({ importId })).job.status !== "running") break
+        yield* Effect.sleep(50)
+      }
+    })
+  )
+  write(root, { [file]: jsonl([header({}), ...turns(57)]) })
+  await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
+  await page.goto(`${server().url}/import/st`)
+  await page.getByRole("button", { name: "Import ST data again" }).click()
+  await page.getByLabel("Folder path").fill(join(root, "ST/data"))
+  await page.getByRole("button", { name: "Look in this folder" }).click()
+  const preview = page.getByRole("region", { name: "Chats already here" })
+  await preview.getByText("55 changed messages", { exact: true }).click()
+  const rows = preview.getByRole("list", { name: `Changed messages in ${main}` }).getByRole("listitem")
+  await expect(rows).toHaveCount(50)
+  await prefetchNextPage(preview.locator('[data-auto-load-more="changed messages"]'))
+  await expect(rows).toHaveCount(55)
+  await expect(rows.last()).toContainText("Turn 56")
 })

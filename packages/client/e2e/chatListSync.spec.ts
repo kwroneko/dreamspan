@@ -2,6 +2,7 @@ import { logoutFromSettings } from "./support/appMenu.ts"
 // The paged chat list agrees with the server after a delete or an Undo, whichever page the
 // chat was on, and a pending first message survives signing out. The paged list belongs to the
 // Chats page; a card's page lists its forks from the shell.
+import { prefetchNextPage } from "./support/scrollPane.ts"
 import { expect, test } from "@playwright/test"
 import type { EntityId } from "@dreamspan/shared/chat.ts"
 import { Effect } from "effect"
@@ -53,15 +54,15 @@ test("deleting a chat from a later page removes it from the list", async ({ page
   const target = '[data-chat-id="paged-c-010"]'
   await expect(main.locator(target)).toHaveCount(0)
   for (const count of [100, 150]) {
-    await main.getByRole("button", { name: "Load more", exact: true }).click()
+    await prefetchNextPage(main.locator('[data-auto-load-more="chats"]'))
     await expect(links).toHaveCount(count)
   }
   const row = main.getByRole("listitem").filter({ has: page.locator(target) })
   await row.hover()
   await row.getByRole("button", { name: "Delete Paged chat 010", exact: true }).click()
   await expect(main.locator(target)).toHaveCount(0)
-  // The list fills back up from the next page.
-  await expect(links).toHaveCount(150)
+  // Reaching the row approaches the loaded edge, so the rest are prefetched as well.
+  await expect(links).toHaveCount(COUNT - 1)
 })
 
 test("Undo shows the restored chat again in the list it was deleted from", async ({ page }) => {

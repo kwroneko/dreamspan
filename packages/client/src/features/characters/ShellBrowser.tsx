@@ -13,6 +13,7 @@ import { importState } from "@dreamspan/shared/stImportApi.ts"
 import { Link, useNavigate, useParams, useRouter, useSearch } from "@tanstack/react-router"
 import { OPEN_BESIDE_HINT, openBeside, useCanOpenBeside } from "../workbench/OpenBeside.tsx"
 import { openOnPlainClick } from "../../ui/links.ts"
+import { AutoLoadMore } from "../../ui/AutoLoadMore.tsx"
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react"
 import { AsyncResult } from "effect/reactivity"
 import { SHELL_SECTION_LIMIT, type ShellSection } from "@dreamspan/shared/chatSetupApi.ts"
@@ -165,7 +166,7 @@ const forkLink = (fork: ShellFork) => ({
 export function GroupTile({ fork }: { fork: ShellFork }) {
   const open = useOpenFork(fork, true)
   return (
-    <div className="tile-toggle-surface relative flex flex-col overflow-hidden rounded-lg border border-border bg-surface">
+    <div className="tile-toggle-surface relative flex flex-col overflow-hidden rounded-lg border border-border bg-surface [contain-intrinsic-block-size:auto_14rem] [content-visibility:auto]">
       <Tooltip label="Opens this chat.">
         <Link
           {...forkLink(fork)}
@@ -993,19 +994,6 @@ function SortSwitch({
     />
   )
 }
-/** "Show N more of M", for a list read a page at a time. */
-export function ShowMore({ shown, total, onMore }: { shown: number; total: number; onMore: () => void }) {
-  const rest = total - shown
-  if (rest <= 0) return null
-  return (
-    <Tooltip label="Loads more chats.">
-      <button type="button" onClick={onMore} className="mt-1 self-start px-2 py-1 text-xs text-accent">
-        Show {Math.min(rest, PAGE_ROWS).toLocaleString()} more of {rest.toLocaleString()}
-      </button>
-    </Tooltip>
-  )
-}
-
 /** A read's failure in a list, with a retry. */
 function ListFailure({ forks }: { forks: ReturnType<typeof useShellForks> }) {
   const refresh = useAtomRefresh(forks.atom)
@@ -1050,7 +1038,10 @@ export function PinnedChats({
   const pins = forks.section("pinned")
   if (!pins.total) return null
   return (
-    <section aria-label="Pinned chats" className="flex flex-col gap-2">
+    <section
+      aria-label="Pinned chats"
+      className="flex flex-col gap-2 [&>[data-fork-row]]:[contain-intrinsic-block-size:auto_4.25rem] [&>[data-fork-row]]:[content-visibility:auto]"
+    >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Button
           hint={
@@ -1075,7 +1066,15 @@ export function PinnedChats({
           {pins.rows.map((fork) => (
             <ForkRow key={`${fork.chat.id}/${fork.forkId}`} fork={fork} here={fork.chat.id === selected} />
           ))}
-          <ShowMore shown={pins.rows.length} total={pins.total} onMore={() => setLimit((n) => n + PAGE_ROWS)} />
+          <AutoLoadMore
+            hasMore={pins.rows.length < Math.min(pins.total, SHELL_SECTION_LIMIT)}
+            page={pins.rows.length}
+            pending={forks.waiting}
+            failed={forks.failure !== null}
+            label="pinned chats"
+            onLoad={() => setLimit(Math.min(SHELL_SECTION_LIMIT, limit + PAGE_ROWS))}
+          />
+          <ListFailure forks={forks} />
         </>
       )}
       <ErrorAlert error={action.error} />
@@ -1146,10 +1145,10 @@ function Browser() {
   })
   const limitOf = (id: ShellSection) => (limits.key === listKey ? (limits.limits[id] ?? PAGE_ROWS) : PAGE_ROWS)
   const setLimit = (id: ShellSection, limit: number) =>
-    setLimits({
+    setLimits((current) => ({
       key: listKey,
-      limits: { ...(limits.key === listKey ? limits.limits : {}), [id]: limit }
-    })
+      limits: { ...(current.key === listKey ? current.limits : {}), [id]: limit }
+    }))
   const reveal = useSplitRevealRequest(selected)
   const through = kind === "all" && !grid && !messages ? (reveal?.id as ChatId | undefined) : undefined
   const forks = useShellForks({
@@ -1195,7 +1194,11 @@ function Browser() {
     const { rows, total } = forks.section(id)
     return (
       rows.length > 0 && (
-        <section key={id} className="flex flex-col gap-1" aria-label={title}>
+        <section
+          key={id}
+          className="flex flex-col gap-1 [&>[data-fork-row]]:[contain-intrinsic-block-size:auto_4.25rem] [&>[data-fork-row]]:[content-visibility:auto]"
+          aria-label={title}
+        >
           <h3 className="mt-3 truncate text-xs font-semibold text-muted" title={title}>
             {title}
           </h3>
@@ -1209,10 +1212,14 @@ function Browser() {
               here={f.chat.id === selected && (kind !== "chat" || (shown ? f.forkId === shown : f.current))}
             />
           ))}
-          <ShowMore
-            shown={rows.length}
-            total={Math.min(total, SHELL_SECTION_LIMIT)}
-            onMore={() => setLimit(id, Math.min(SHELL_SECTION_LIMIT, rows.length + PAGE_ROWS))}
+          <AutoLoadMore
+            key={listKey}
+            hasMore={rows.length < Math.min(total, SHELL_SECTION_LIMIT)}
+            page={rows.length}
+            pending={forks.waiting}
+            failed={forks.failure !== null}
+            label={title.toLowerCase()}
+            onLoad={() => setLimit(id, Math.min(SHELL_SECTION_LIMIT, rows.length + PAGE_ROWS))}
           />
         </section>
       )

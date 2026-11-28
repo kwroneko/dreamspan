@@ -24,6 +24,7 @@ import { type FormEvent, useState } from "react"
 import { useAction } from "../../actions.tsx"
 import { AppClient } from "../../rpc.ts"
 import { Button } from "../../ui/Button.tsx"
+import { AutoLoadMore } from "../../ui/AutoLoadMore.tsx"
 import { Checkbox } from "../../ui/Choice.tsx"
 import { InlinePanel } from "../../ui/InlinePanel.tsx"
 import { SearchReplace, SearchReplaceButton } from "../../ui/SearchReplace.tsx"
@@ -36,7 +37,7 @@ import { pendingLibraryRefs } from "./libraryPending.ts"
 import { refreshOpenEditors } from "./openEditors.ts"
 
 const PANEL_ID = "library-replace"
-/** Entries listed before "Show more". */
+/** Entries mounted per page. */
 const LISTED = 100
 const kindNames = (kind: LibraryReplaceKind) => libraryReplaceKinds.get(kind) ?? { one: kind, many: kind }
 const INVALIDATES = ["library", "library-edits"]
@@ -96,7 +97,7 @@ function EntryRow({
   return (
     <li
       data-library-hit={entry.refId}
-      className="flex min-w-0 flex-col gap-1 border-b border-border py-2 last:border-b-0"
+      className="flex min-w-0 flex-col gap-1 border-b border-border py-2 last:border-b-0 [contain-intrinsic-block-size:auto_5rem] [content-visibility:auto]"
     >
       <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
         <Checkbox
@@ -507,16 +508,13 @@ export function LibraryReplacePanel() {
               ))}
             </ul>
           )}
-          {preview.entries.length > shown && (
-            <Button
-              variant="ghost"
-              className="self-start"
-              hint="Lists more of the entries found. Replace changes every ticked one, listed or not."
-              onClick={() => setShown(shown + LISTED)}
-            >
-              Show more
-            </Button>
-          )}
+          <AutoLoadMore
+            hasMore={shown < preview.entries.length}
+            page={shown}
+            transition
+            label="entries"
+            onLoad={() => setShown(shown + LISTED)}
+          />
         </section>
       )}
       <RecentReplaces onUndone={(message) => setOutcome({ message })} />

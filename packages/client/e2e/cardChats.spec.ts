@@ -9,6 +9,7 @@ import { textField } from "@dreamspan/shared/editing.ts"
 import { Effect } from "effect"
 import { fixtureSql } from "../../server/test/support/lcmFixtures.ts"
 import { asUser } from "./support/rpc.ts"
+import { prefetchNextPage } from "./support/scrollPane.ts"
 import { ADMIN, apiLogin, serverPerFile, withAdmin } from "./support/server.ts"
 import { expectTextBox } from "./support/textbox.ts"
 
@@ -180,11 +181,25 @@ test("a card's page reaches all its chats a page at a time, and finds those not 
   await main.getByLabel("Find a chat").fill("Nothing like this")
   await expect(main.getByText("No chat's title or characters have “Nothing like this”.")).toBeVisible()
   await main.getByLabel("Find a chat").fill("")
-  for (const count of [100, 150, 200, MANY]) {
-    await main.getByRole("button", { name: "Load more" }).click()
+  await expect(chatLinks(page)).toHaveCount(50)
+  const sentinel = main.locator('[data-auto-load-more="chats"]')
+  // An existing row close to the scrollport keeps its DOM node and position after appending.
+  const anchor = await chatLinks(page).nth(43).elementHandle()
+  const distance = await prefetchNextPage(sentinel)
+  expect(distance).toBeGreaterThan(0)
+  const before = await anchor.boundingBox()
+  await expect(chatLinks(page)).toHaveCount(100)
+  expect(await anchor.evaluate((row) => row.isConnected)).toBe(true)
+  const after = await anchor.boundingBox()
+  expect(before).not.toBeNull()
+  expect(after).not.toBeNull()
+  expect(Math.abs(after!.y - before!.y)).toBeLessThan(2)
+  await anchor.dispose()
+  for (const count of [150, 200, MANY]) {
+    await prefetchNextPage(sentinel)
     await expect(chatLinks(page)).toHaveCount(count)
   }
-  await expect(main.getByRole("button", { name: "Load more" })).toHaveCount(0)
+  await expect(main.locator('[data-auto-load-more="chats"]')).toHaveCount(0)
   // Only the card's chats, on every page; newest first.
   await expect(chatLinks(page).first()).toHaveAttribute("data-chat-id", `scale-${String(MANY - 1).padStart(3, "0")}`)
   await expect(chatLinks(page).last()).toHaveAttribute("data-chat-id", "scale-000")
@@ -195,7 +210,7 @@ test("the phone's chats page loads older chats and finds those not loaded", asyn
   await page.goto(`${server().url}/chats`)
   const main = page.getByRole("main")
   await expect(chatLinks(page)).toHaveCount(50)
-  await main.getByRole("button", { name: "Load more" }).click()
+  await prefetchNextPage(main.locator('[data-auto-load-more="chats"]'))
   await expect(chatLinks(page)).toHaveCount(100)
   await main.getByLabel("Find a chat").fill("Scale chat 000")
   await expect(chatLinks(page)).toHaveCount(1)

@@ -1,4 +1,7 @@
 import { expect, test } from "@playwright/test"
+import { Effect } from "effect"
+import { fixtureSql } from "../../server/test/support/lcmFixtures.ts"
+import { prefetchNextPage } from "./support/scrollPane.ts"
 import { showAppNavigation } from "./support/appMenu.ts"
 import { asUser } from "./support/rpc.ts"
 import { ADMIN, apiLogin, serverPerFile, withAdmin } from "./support/server.ts"
@@ -64,3 +67,44 @@ for (const width of [390, 1440]) {
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   })
 }
+
+test("the bin prefetches older deleted items and recovered text", async ({ page }) => {
+  const user = await admin((api) =>
+    Effect.gen(function* () {
+      yield* Effect.forEach(
+        Array.from({ length: 55 }, (_, i) => i),
+        (i) =>
+          api
+            .CreateChat({ title: `Deleted pagination ${i}` })
+            .pipe(Effect.flatMap((chat) => api.DeleteChat({ chatId: chat.id }))),
+        { concurrency: 4 }
+      )
+      return yield* api.Whoami()
+    })
+  )
+  await Effect.runPromise(
+    fixtureSql(server().dataDir, [
+      {
+        sql: `WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<54)
+          INSERT INTO recovered_texts (id, user_id, source_kind, source_id, source_field, source_label, reason, content, byte_size, created_at)
+          SELECT 'paging-'||i, ?, 'user_field', 'paging:'||i, 'Draft', 'Recovered pagination '||i,
+            'discard', 'Synthetic recovered draft', 25, ?+i FROM n`,
+        params: [user.id, Date.now()]
+      }
+    ])
+  )
+  await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
+  for (const [query, label, rowName] of [
+    ["", "deleted items", /Deleted pagination/],
+    ["?section=recovered", "recovered text", /Recovered pagination/]
+  ] as const) {
+    await page.goto(`${server().url}/bin${query}`)
+    const panel = page.getByRole("tabpanel")
+    const rows = panel.getByRole("listitem", { name: rowName })
+    const sentinel = panel.locator(`[data-auto-load-more="${label}"]`)
+    await expect(rows).toHaveCount(50)
+    await prefetchNextPage(sentinel)
+    await expect(rows).toHaveCount(55)
+    await expect(sentinel).toHaveCount(0)
+  }
+})

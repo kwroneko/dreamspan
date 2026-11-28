@@ -52,7 +52,7 @@ test("Related chats reveals a parent beyond the first sidebar page", async ({ pa
   await page.goto(`${server().url}/chats/${seed.chatId}?fork=${seed.harbor}`)
   const chats = page.getByRole("region", { name: "Chats", exact: true })
   const parent = chats.locator(`[data-chat-id="${seed.chatId}"]`)
-  await expect(chats.getByRole("button", { name: /Show \d+ more/ })).toBeVisible()
+  await expect(chats.locator('[data-auto-load-more="chats"]')).toBeAttached()
   await expect(parent).toHaveCount(0)
   const related = page.getByRole("region", { name: "Related chats", exact: true })
   await related.getByRole("link", { name: "Open chat Split demo · Journeys", exact: true }).click()

@@ -120,7 +120,7 @@ const shellForksAtom = Atom.family((key: string) =>
     (data) => ({ rows: withCast(data), filterCounts: data.filterCounts, progress: data.loading ?? null })
   )
 )
-/** Rows shown at first, and added by each "Show more". */
+/** Rows read per page. */
 export const PAGE_ROWS = 100
 const empty: ShellRows = { rows: [], total: 0 }
 

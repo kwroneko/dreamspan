@@ -8,7 +8,7 @@ import type { EntityId } from "@dreamspan/shared/chat.ts"
 import type { Cast } from "@dreamspan/shared/chatSetupApi.ts"
 import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import { AsyncView } from "../../actions.tsx"
-import { Button } from "../../ui/Button.tsx"
+import { AutoLoadMore } from "../../ui/AutoLoadMore.tsx"
 import { Input } from "../../ui/Field.tsx"
 import { Icon } from "../../ui/Icon.tsx"
 import { Tooltip } from "../../ui/Tooltip.tsx"
@@ -89,7 +89,7 @@ const labelOf = (name: string, status: string | undefined) =>
       ? `${name}: in this chat`
       : `Add ${name} to this chat`
 const fullName = (c: ShellCard) => c.card.label
-/** Tiles shown at first, and added by each Show more: hundreds of tiles at once are slow to make. */
+/** Tiles mounted per page. */
 const PAGE = 60
 
 function AddGrid({
@@ -207,16 +207,14 @@ function AddGrid({
       >
         {said?.text ?? ""}
       </p>
-      {found.length > count && (
-        <Button
-          variant="ghost"
-          className="self-start"
-          hint="Shows the next characters in this order"
-          onClick={() => setShown({ key: pageKey, count: count + PAGE })}
-        >
-          Show {Math.min(PAGE, found.length - count)} more of {(found.length - count).toLocaleString()}
-        </Button>
-      )}
+      <AutoLoadMore
+        key={pageKey}
+        hasMore={count < found.length}
+        page={count}
+        transition
+        label="characters"
+        onLoad={() => setShown({ key: pageKey, count: count + PAGE })}
+      />
     </div>
   )
 }

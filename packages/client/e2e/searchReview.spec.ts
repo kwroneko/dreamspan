@@ -5,6 +5,7 @@ import { Effect } from "effect"
 import { newCardDoc } from "@dreamspan/shared/editing.ts"
 import { fixtureSql } from "../../server/test/support/lcmFixtures.ts"
 import { loginCookie, withCookie } from "./support/rpc.ts"
+import { prefetchNextPage } from "./support/scrollPane.ts"
 import { expectLayout } from "./support/layoutAudit.ts"
 import { ADMIN, apiLogin, serverPerFile, withAdmin } from "./support/server.ts"
 
@@ -88,7 +89,7 @@ for (const width of [1440, 390])
           : page.getByRole("complementary", { name: "Sidebar", exact: true })
       const hits = panel.locator("[data-message-hit]")
       await expect(hits).toHaveCount(20)
-      await panel.getByRole("button", { name: "Show more", exact: true }).click()
+      await prefetchNextPage(panel.locator('[data-auto-load-more="message matches"]'))
       await expect(hits).toHaveCount(40)
       const before = await hits.allTextContents()
       await run((api) =>
@@ -103,7 +104,7 @@ for (const width of [1440, 390])
       // Allow the server's chat invalidation to reach the open browser.
       await page.waitForTimeout(2500)
       expect(await hits.allTextContents()).toEqual(before)
-      await panel.getByRole("button", { name: "Show more", exact: true }).click()
+      await prefetchNextPage(panel.locator('[data-auto-load-more="message matches"]'))
       await expect(hits).toHaveCount(45)
       expect(new Set(await hits.evaluateAll((rows) => rows.map((row) => row.getAttribute("href")))).size).toBe(45)
       await panel.getByRole("textbox", { name: "Find in messages", exact: true }).fill("abyssal")
@@ -167,8 +168,55 @@ for (const width of [1440, 390])
         timeout: 30_000
       })
       await expect(panel.locator("[data-library-hit]")).toHaveCount(100)
-      await panel.getByRole("button", { name: "Show more", exact: true }).click()
+      await prefetchNextPage(panel.locator('[data-auto-load-more="entries"]'))
       await expect(panel.locator("[data-library-hit]")).toHaveCount(200)
       await expect(panel.getByRole("button", { name: "Replace 2,005", exact: true })).toBeEnabled()
       await expectLayout(page, info, `large-library-preview-${width}-${theme}`, { scope: "#library-replace" })
     })
+
+test("empty search pages pause and an explicit stop interrupts a resumed read", async ({ page }) => {
+  const reads: Array<number | null> = []
+  let held: string | number | undefined
+  const cancelled: Array<string | number> = []
+  await page.routeWebSocket("**/rpc", (socket) => {
+    const peer = socket.connectToServer()
+    peer.onMessage((message) => socket.send(message))
+    socket.onMessage((message) => {
+      const frame = JSON.parse(String(message)) as {
+        _tag: string
+        id?: string | number
+        requestId?: string | number
+        tag?: string
+        payload?: { text: string; cursor: { before: number } | null }
+      }
+      if (frame._tag === "Request" && frame.tag === "SearchMessages" && frame.payload?.text === "nomatches") {
+        const before = frame.payload.cursor?.before ?? null
+        reads.push(before)
+        if (before === 298) held = frame.id
+        else
+          socket.send(
+            JSON.stringify({
+              _tag: "Exit",
+              requestId: frame.id,
+              exit: { _tag: "Success", value: { hits: [], next: { before: (before ?? 300) - 1 } } }
+            })
+          )
+        return
+      }
+      if (frame._tag === "Interrupt" && frame.requestId !== undefined) cancelled.push(frame.requestId)
+      peer.send(message)
+    })
+  })
+  await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
+  await page.goto(`${server().url}/?side=chats&sideIn=messages&sideQ=nomatches`)
+  const matches = page.getByRole("list", { name: "Messages found" })
+  await expect.poll(() => reads).toEqual([null, 299])
+  await expect(matches.getByText("Search paused after scanning without a match.")).toBeVisible()
+  expect(reads).toHaveLength(2)
+  await matches.getByRole("button", { name: "Resume search", exact: true }).click()
+  await expect.poll(() => held).toBeDefined()
+  await matches.getByRole("button", { name: "Stop search", exact: true }).click()
+  await expect(matches.getByText("Search stopped.", { exact: true })).toBeVisible()
+  await expect.poll(() => cancelled.includes(held!), { timeout: 30_000 }).toBe(true)
+  expect(reads).toEqual([null, 299, 298])
+})

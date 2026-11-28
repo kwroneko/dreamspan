@@ -65,3 +65,20 @@ export const scrollUntil = async (inside: Locator, target: Locator) => {
     .toBe(true)
   return target
 }
+
+/** Approach the loaded edge while it is still below the scrollport. */
+export const prefetchNextPage = async (sentinel: Locator) => {
+  await expect(sentinel).toBeAttached()
+  return sentinel.evaluate((element) => {
+    let pane = element.parentElement
+    while (
+      pane &&
+      (pane.scrollHeight <= pane.clientHeight || !["auto", "scroll"].includes(getComputedStyle(pane).overflowY))
+    )
+      pane = pane.parentElement
+    const scroller = pane ?? document.documentElement
+    const bottom = pane?.getBoundingClientRect().bottom ?? window.innerHeight
+    scroller.scrollTop += element.getBoundingClientRect().top - bottom - 300
+    return element.getBoundingClientRect().top - bottom
+  })
+}

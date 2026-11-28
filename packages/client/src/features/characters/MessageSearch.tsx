@@ -5,7 +5,7 @@
 // show it (SearchMessages, @dreamspan/shared/messageSearch.ts), and opens the chat on its first branch
 // at that message (`fork` and `slot` in the URL). Each page of results is its own query: a
 // changed text unmounts the old ones, which stops their reads on the server.
-import { useAtomValue } from "@effect/atom-react"
+import { useAtomRefresh, useAtomValue } from "@effect/atom-react"
 import type { ChatId, EntityId } from "@dreamspan/shared/chat.ts"
 import type { ChatBrowse } from "@dreamspan/shared/chatBrowse.ts"
 import {
@@ -20,6 +20,8 @@ import {
 import { Link, useNavigate, useSearch } from "@tanstack/react-router"
 import { AsyncResult } from "effect/reactivity"
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react"
+import { FailureView } from "../../actions.tsx"
+import { AutoLoadMore } from "../../ui/AutoLoadMore.tsx"
 import { AppClient } from "../../rpc.ts"
 import { Button } from "../../ui/Button.tsx"
 import { Icon } from "../../ui/Icon.tsx"
@@ -201,18 +203,35 @@ function Count({ search }: { search: Search }) {
   return AsyncResult.isSuccess(result) ? messageCountText(result.value) : null
 }
 
+// Empty pages can still have a continuation cursor after a bounded server scan.
+const EMPTY_PAGE_BUDGET = 2
+
 function Pages({ search }: { search: Search }) {
   const [pages, setPages] = useState<{
     firstPage?: MessageSearchPage
     cursors: ReadonlyArray<MessageCursor | null>
-  }>({ cursors: [null] })
-  const { firstPage, cursors } = pages
-  const restart = useCallback((firstPage: MessageSearchPage) => setPages({ firstPage, cursors: [null] }), [])
-  const onMore = (next: MessageCursor) => setPages((current) => ({ ...current, cursors: [...current.cursors, next] }))
+    emptyPages: number
+    found: boolean
+  }>({ cursors: [null], emptyPages: 0, found: false })
+  const [stopped, setStopped] = useState(false)
+  const { firstPage, cursors, emptyPages, found } = pages
+  const restart = useCallback(
+    (firstPage: MessageSearchPage) => setPages({ firstPage, cursors: [null], emptyPages: 0, found: false }),
+    []
+  )
+  const onMore = (next: MessageCursor, hasHits: boolean, resume = false) =>
+    setPages((current) => ({
+      ...current,
+      cursors: [...current.cursors, next],
+      emptyPages: hasHits || resume ? 0 : current.emptyPages + 1,
+      found: current.found || hasHits
+    }))
   return (
     <ul aria-label="Messages found" className="flex flex-col gap-1">
       {cursors.map((cursor, i) => {
-        const props = { search, first: i === 0, last: i === cursors.length - 1, onMore }
+        const last = i === cursors.length - 1
+        if (last && stopped) return null
+        const props = { search, last, found, emptyPages, onMore, onStop: () => setStopped(true) }
         return cursor === null && firstPage !== undefined ? (
           <PageRows key="first" page={firstPage} {...props} />
         ) : (
@@ -228,15 +247,25 @@ function Pages({ search }: { search: Search }) {
           />
         )
       })}
+      {stopped && (
+        <li className="flex flex-wrap items-center gap-x-2 px-2 text-sm text-muted">
+          <span role="status">Search stopped.</span>
+          <Button variant="ghost" hint="Resumes the stopped search." onClick={() => setStopped(false)}>
+            Resume search
+          </Button>
+        </li>
+      )}
     </ul>
   )
 }
 
 interface PageRowsProps {
   search: Search
-  first: boolean
   last: boolean
-  onMore: (next: MessageCursor) => void
+  found: boolean
+  emptyPages: number
+  onMore: (next: MessageCursor, hasHits: boolean, resume?: boolean) => void
+  onStop: () => void
 }
 
 function Page({
@@ -250,36 +279,50 @@ function Page({
   // would drop its former last row whenever a new reply arrives. `search` is fixed per list (its key).
   const atom = useMemo(
     () =>
-      AppClient.query("SearchMessages", {
-        text,
-        cursor,
-        sort: search.sort,
-        reversed: search.reversed,
-        filter: search.filter,
-        entity: search.entity
-      }),
+      AppClient.query(
+        "SearchMessages",
+        { text, cursor, sort: search.sort, reversed: search.reversed, filter: search.filter, entity: search.entity },
+        // The atom can be read before React attaches its subscription. Keep that read through commit.
+        { timeToLive: "400 millis" }
+      ),
     [text, cursor, search.sort, search.reversed, search.filter, search.entity]
   )
   const result = useAtomValue(atom)
+  const refresh = useAtomRefresh(atom)
   const page = AsyncResult.isSuccess(result) ? result.value : null
   useEffect(() => {
     if (page?.restarted) restart(page)
   }, [page, restart])
   if (AsyncResult.isFailure(result))
-    return <li className="p-2 text-sm text-danger">The search couldn't be finished. Try again in a moment.</li>
+    return (
+      <li>
+        <FailureView cause={result.cause} onRetry={refresh} still="Still searching your messages…" />
+      </li>
+    )
   if (!page)
     return (
-      <li className="flex items-center gap-2 p-2 text-sm text-muted">
-        <Spinner /> Searching your messages…
+      <li className="flex flex-wrap items-center gap-x-2 px-2 text-sm text-muted">
+        <span role="status" className="flex items-center gap-2">
+          <Spinner /> Searching your messages…
+        </span>
+        <Button
+          variant="ghost"
+          hint="Stops the current search and keeps the matches found so far."
+          onClick={props.onStop}
+        >
+          Stop search
+        </Button>
       </li>
     )
   return page.restarted ? null : <PageRows page={page} {...props} />
 }
 
-function PageRows({ page, search, first, last, onMore }: PageRowsProps & { page: MessageSearchPage }) {
+function PageRows({ page, search, last, found, emptyPages, onMore }: PageRowsProps & { page: MessageSearchPage }) {
+  const next = page.next
+  const hasHits = page.hits.length > 0
   return (
     <>
-      {first && page.hits.length === 0 && page.next === null && (
+      {last && !found && !hasHits && next === null && (
         <li className="p-2 text-sm text-muted">
           No message {search.filter === "all" && search.entity === null ? "in your chats" : "in these chats"} has “
           {search.text}”.
@@ -288,17 +331,22 @@ function PageRows({ page, search, first, last, onMore }: PageRowsProps & { page:
       {page.hits.map((hit) => (
         <HitRow key={hit.versionId} hit={hit} />
       ))}
-      {last && page.next !== null && (
+      {last && next !== null && (
         <li>
-          <Tooltip label="Searches further through your messages.">
-            <button
-              type="button"
-              onClick={() => onMore(page.next!)}
-              className="mt-1 px-2 py-1 text-xs text-accent hover:underline"
-            >
-              {page.hits.length === 0 ? "Search further" : "Show more"}
-            </button>
-          </Tooltip>
+          {!hasHits && emptyPages + 1 >= EMPTY_PAGE_BUDGET ? (
+            <div className="flex flex-wrap items-center gap-x-2 px-2 text-sm text-muted">
+              <span role="status">Search paused after scanning without a match.</span>
+              <Button
+                variant="ghost"
+                hint="Scans the next part of your message history."
+                onClick={() => onMore(next, false, true)}
+              >
+                Resume search
+              </Button>
+            </div>
+          ) : (
+            <AutoLoadMore hasMore page={next.before} onLoad={() => onMore(next, hasHits)} label="message matches" />
+          )}
         </li>
       )}
     </>
@@ -341,7 +389,7 @@ function HitRow({ hit }: { hit: MessageHit }) {
   }
   const branchNames = hit.branches.map((b) => forkLabel(b)).join(", ")
   return (
-    <li>
+    <li className="[contain-intrinsic-block-size:auto_5.5rem] [content-visibility:auto]">
       <Tooltip
         label={`Opens ${hit.chatName} at message #${hit.position} on ${label}.${others > 0 ? ` The message is on ${hit.branchCount.toLocaleString()} branches: ${branchNames}${hit.branchCount > hit.branches.length ? "…" : ""}.` : ""}`}
       >

@@ -6,12 +6,11 @@ import type { BinItem } from "@dreamspan/shared/bin.ts"
 import type { PathEntry } from "@dreamspan/shared/chat.ts"
 import type { MergedMessage, MergeInfo } from "@dreamspan/shared/mergeApi.ts"
 import { Link } from "@tanstack/react-router"
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useState } from "react"
 import { ErrorAlert, useAction } from "../../actions.tsx"
 import type { AppError } from "../../errors.ts"
-import { Button } from "../../ui/Button.tsx"
+import { AutoLoadMore } from "../../ui/AutoLoadMore.tsx"
 import { Icon } from "../../ui/Icon.tsx"
-import { Spinner } from "../../ui/Spinner.tsx"
 import { Badge } from "../../ui/Surface.tsx"
 import { Tooltip } from "../../ui/Tooltip.tsx"
 import { useDeletedToast } from "../bin/deleted.ts"
@@ -33,7 +32,6 @@ export function MergedChatRow({ entry, session }: { entry: PathEntry; session: C
   const [open, setOpen] = useState(false)
   const [messages, setMessages] = useState<ReadonlyArray<MergedMessage>>([])
   const [done, setDone] = useState(false)
-  const started = useRef(false)
   const [error, setError] = useState<AppError | null>(null)
   const reader = useAction()
   const pager = useAction()
@@ -60,15 +58,6 @@ export function MergedChatRow({ entry, session }: { entry: PathEntry; session: C
     if (result.value.length < PAGE) setDone(true)
   }
   const toggle = () => setOpen((shown) => !shown)
-  // The first page once it's open and the merge is known, whichever comes last.
-  const mergeId = info?.id ?? null
-  useEffect(() => {
-    if (!open || mergeId === null || started.current) return
-    started.current = true
-    void more()
-    // `more` reads the current state; it runs once per row.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, mergeId])
   const report = (outcome: Outcome<unknown>) => setError(outcome.ok ? null : outcome.error)
   const toast = (outcome: Outcome<BinItem>) => {
     report(outcome)
@@ -163,16 +152,17 @@ export function MergedChatRow({ entry, session }: { entry: PathEntry; session: C
               <p className="whitespace-pre-wrap text-text [overflow-wrap:anywhere]">{message.content}</p>
             </li>
           ))}
-          {pager.pending && (
-            <li className="flex items-center gap-2 text-sm text-muted">
-              <Spinner /> Loading…
-            </li>
-          )}
-          {!pager.pending && !done && messages.length > 0 && (
+          {info && !done && (
             <li>
-              <Button hint="Shows the next merged messages." onClick={() => void more()}>
-                Show more
-              </Button>
+              <AutoLoadMore
+                hasMore
+                page={messages.length}
+                pending={pager.pending}
+                failed={pager.error !== null}
+                onLoad={() => void more()}
+                onRetry={() => void more()}
+                label="merged messages"
+              />
             </li>
           )}
         </ol>

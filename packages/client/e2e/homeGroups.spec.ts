@@ -5,6 +5,7 @@
 import { expect, type Page, test } from "@playwright/test"
 import type { ChatId, EntityId } from "@dreamspan/shared/chat.ts"
 import { Effect } from "effect"
+import { prefetchNextPage } from "./support/scrollPane.ts"
 import { asUser } from "./support/rpc.ts"
 import { ADMIN, apiLogin, serverPerFile, withAdmin } from "./support/server.ts"
 
@@ -147,4 +148,34 @@ test("long group and member names are readable on a touch screen", async ({ brow
     ).toBe(true)
   }
   await context.close()
+})
+
+test("a large group's chats page prefetches in the page's scrollport", async ({ page }) => {
+  const chatId = await admin((api) =>
+    Effect.gen(function* () {
+      const one = yield* api.CreateCard({ label: "Paging Mira", name: "Paging Mira" })
+      const two = yield* api.CreateCard({ label: "Paging Fen", name: "Paging Fen" })
+      const chats = yield* Effect.forEach(
+        Array.from({ length: 55 }, (_, i) => i),
+        (i) =>
+          api.StartChat({
+            cards: [one.entityId, two.entityId],
+            persona: null,
+            greeting: null,
+            first: { _tag: "Send", content: `An evening at the inn ${i}.`, speakerEntityId: null },
+            title: "Pagination Inn"
+          }),
+        { concurrency: 4 }
+      )
+      return chats.at(-1)!.chat.id
+    })
+  )
+  await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
+  await page.goto(`${server().url}/groups/${chatId}`)
+  const main = page.getByRole("main")
+  const rows = main.getByRole("list", { name: "Chats", exact: true }).getByRole("listitem")
+  await expect(main.getByRole("heading", { name: "Chats (55)" })).toBeVisible()
+  await expect(rows).toHaveCount(50)
+  await prefetchNextPage(main.locator('[data-auto-load-more="chats"]'))
+  await expect(rows).toHaveCount(55)
 })

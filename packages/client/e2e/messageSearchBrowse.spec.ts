@@ -5,6 +5,7 @@
 import { expect, test } from "@playwright/test"
 import { Effect } from "effect"
 import { expectLayout } from "./support/layoutAudit.ts"
+import { prefetchNextPage } from "./support/scrollPane.ts"
 import { asUser } from "./support/rpc.ts"
 import { ADMIN, apiLogin, serverPerFile, withAdmin } from "./support/server.ts"
 
@@ -185,10 +186,9 @@ test("Chat search replaces its loaded page when a rename changes the order", asy
   const hits = results.locator("[data-hit-chat]")
   await expect(hits).toHaveText(Array<string>(20).fill("Bravo"))
   await asUser(server(), ADMIN.handle, ADMIN.password, (api) => api.RenameChat({ chatId: rename, name: "Zulu" }))
-  const more = results.getByRole("button", { name: "Show more" })
-  await more.click()
-  await expect(hits).toHaveText(["Charlie", ...Array<string>(19).fill("Zulu")])
-  await more.click()
+  const more = results.locator('[data-auto-load-more="message matches"]')
+  await prefetchNextPage(more)
+  // The restarted page is still near the loaded edge, so its continuation loads automatically.
   await expect(hits).toHaveText(["Charlie", ...Array<string>(21).fill("Zulu")])
   const text = await results.locator("[data-hit-text]").allTextContents()
   expect(new Set(text).size).toBe(22)

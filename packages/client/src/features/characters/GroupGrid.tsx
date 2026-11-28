@@ -1,13 +1,15 @@
 // Chats of several characters as tiles, read a page at a time: the characters filter's Groups,
 // on the home grid and in the left panel.
+import { SHELL_SECTION_LIMIT } from "@dreamspan/shared/chatSetupApi.ts"
 import { useAtomRefresh } from "@effect/atom-react"
 import { useLayoutEffect, useState } from "react"
 import { FailureView } from "../../actions.tsx"
 import { Loading } from "../../ui/Spinner.tsx"
+import { AutoLoadMore } from "../../ui/AutoLoadMore.tsx"
 import type { CardBrowse } from "./cardBrowse.tsx"
 import type { CardSort } from "./cardRecency.ts"
 import { PAGE_ROWS, useShellForks } from "./shellData.tsx"
-import { GroupTile, ShowMore } from "./ShellBrowser.tsx"
+import { GroupTile } from "./ShellBrowser.tsx"
 
 /**
  * A switch to Groups keeps the tab it came from on screen until the groups' first page is read,
@@ -79,11 +81,16 @@ export function GroupGrid({
         ))}
       </div>
       {!groups.total && <p className="text-sm text-muted">No chats with several characters yet.</p>}
-      <ShowMore
-        shown={groups.rows.length}
-        total={groups.total}
-        onMore={() => setLimit({ key, limit: shown + PAGE_ROWS })}
+      <AutoLoadMore
+        key={key}
+        hasMore={groups.rows.length < Math.min(groups.total, SHELL_SECTION_LIMIT)}
+        page={groups.rows.length}
+        pending={forks.waiting}
+        failed={forks.failure !== null}
+        label="groups"
+        onLoad={() => setLimit({ key, limit: Math.min(SHELL_SECTION_LIMIT, shown + PAGE_ROWS) })}
       />
+      {forks.failure && <FailureView cause={forks.failure.cause} onRetry={refresh} />}
     </div>
   )
 }

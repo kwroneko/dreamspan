@@ -11,6 +11,7 @@ import { useContext, useEffect, useState } from "react"
 import { AsyncView, ErrorAlert, useAction } from "../../actions.tsx"
 import { type AppError, describeCause } from "../../errors.ts"
 import { AppClient } from "../../rpc.ts"
+import { AutoLoadMore } from "../../ui/AutoLoadMore.tsx"
 import { Button } from "../../ui/Button.tsx"
 import { ConfirmDialog, Dialog, DialogActions } from "../../ui/Dialog.tsx"
 import { Textarea } from "../../ui/Field.tsx"
@@ -190,7 +191,10 @@ function ItemRow({ item, onGone }: { item: BinItem; onGone: (item: BinItem) => v
   const chatTitle = typeof item.origin.chatTitle === "string" ? readableChatTitle(item.origin.chatTitle) : null
   const title = binTitle(item)
   return (
-    <li className="flex flex-col gap-2 py-3 first:pt-0 last:pb-0" aria-label={title}>
+    <li
+      className="flex flex-col gap-2 py-3 first:pt-0 last:pb-0 [contain-intrinsic-block-size:auto_7rem] [content-visibility:auto]"
+      aria-label={title}
+    >
       <div className="flex flex-wrap items-center gap-2">
         <Badge>{kindLabel(item)}</Badge>
         <span className="min-w-0 font-medium [overflow-wrap:anywhere]">{title}</span>
@@ -286,7 +290,7 @@ function DeletedItems({ first }: { first: ReadonlyArray<BinItem> }) {
     setEnd(result.value.length < PAGE)
   }
   const shown = items.filter((item) => !gone.has(item.id))
-  if (shown.length === 0) {
+  if (end && shown.length === 0) {
     return (
       <EmptyState title="Nothing deleted">
         <p>What you delete comes here first, to restore or delete for good.</p>
@@ -314,11 +318,15 @@ function DeletedItems({ first }: { first: ReadonlyArray<BinItem> }) {
           <ItemRow key={item.id} item={item} onGone={(it) => setGone(new Set([...gone, it.id]))} />
         ))}
       </ul>
-      {!end && (
-        <Button hint="Loads more deleted items." className="self-start" pending={action.pending} onClick={loadMore}>
-          Load more
-        </Button>
-      )}
+      <AutoLoadMore
+        hasMore={!end}
+        page={items.length}
+        pending={action.pending}
+        failed={action.error !== null}
+        onLoad={() => void loadMore()}
+        onRetry={() => void loadMore()}
+        label="deleted items"
+      />
       <ErrorAlert error={action.error} />
       <ConfirmDialog
         open={emptying !== null}
@@ -357,7 +365,10 @@ function TextRow({ text, onGone }: { text: RecoveredText; onGone: (text: Recover
   const [copied, setCopied] = useState(false)
   const source = recoveredSource(text)
   return (
-    <li className="flex flex-col gap-2 py-3 first:pt-0 last:pb-0" aria-label={`Recovered from ${source}`}>
+    <li
+      className="flex flex-col gap-2 py-3 first:pt-0 last:pb-0 [contain-intrinsic-block-size:auto_7rem] [content-visibility:auto]"
+      aria-label={`Recovered from ${source}`}
+    >
       <div className="flex flex-wrap items-center gap-2">
         <Badge>{text.reason === "discard" ? "Discarded" : "Before a big change"}</Badge>
         <span className="min-w-0 font-medium [overflow-wrap:anywhere]">{source}</span>
@@ -448,7 +459,7 @@ function RecoveredTexts({ first }: { first: ReadonlyArray<RecoveredText> }) {
     setEnd(result.value.length < PAGE)
   }
   const shown = texts.filter((text) => !gone.has(text.id))
-  if (shown.length === 0) {
+  if (end && shown.length === 0) {
     return (
       <EmptyState title="No recovered text">
         <p>Find discarded drafts and text removed while writing here.</p>
@@ -462,11 +473,15 @@ function RecoveredTexts({ first }: { first: ReadonlyArray<RecoveredText> }) {
           <TextRow key={text.id} text={text} onGone={(t) => setGone(new Set([...gone, t.id]))} />
         ))}
       </ul>
-      {!end && (
-        <Button hint="Loads more recovered text." className="self-start" pending={action.pending} onClick={loadMore}>
-          Load more
-        </Button>
-      )}
+      <AutoLoadMore
+        hasMore={!end}
+        page={texts.length}
+        pending={action.pending}
+        failed={action.error !== null}
+        onLoad={() => void loadMore()}
+        onRetry={() => void loadMore()}
+        label="recovered text"
+      />
       <ErrorAlert error={action.error} />
     </div>
   )

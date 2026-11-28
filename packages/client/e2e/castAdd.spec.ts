@@ -8,6 +8,7 @@ import { join } from "node:path"
 import type { EntityId } from "@dreamspan/shared/chat.ts"
 import { expect, type Page, test } from "@playwright/test"
 import { Effect } from "effect"
+import { prefetchNextPage } from "./support/scrollPane.ts"
 import { openPanel } from "./support/panel.ts"
 import { asUser } from "./support/rpc.ts"
 import { ADMIN, apiLogin, serverPerFile, withAdmin } from "./support/server.ts"
@@ -230,3 +231,24 @@ for (const width of [1440, 1024, 390]) {
     }
   })
 }
+
+test("Add characters mounts the next tiles as the grid scrolls", async ({ page }) => {
+  await admin((api) =>
+    Effect.forEach(
+      Array.from({ length: 65 }, (_, i) => `Paging character ${String(i).padStart(2, "0")}`),
+      (name) => api.CreateCard({ label: name, name }),
+      { concurrency: 4 }
+    )
+  )
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
+  await page.goto(`${server().url}/chats/${await chatFor("Paging cast")}`)
+  await openPanel(page, "Cast")
+  await toggle(page).click()
+  await section(page).getByRole("searchbox").fill("Paging character")
+  const links = section(page).getByRole("link", { name: /^Open Paging character/ })
+  await expect(links).toHaveCount(60)
+  await prefetchNextPage(section(page).locator('[data-auto-load-more="characters"]'))
+  await expect(links).toHaveCount(65)
+  await expect(links.filter({ hasText: "Paging character 64" })).toHaveCount(1)
+})

@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test"
 import { Effect } from "effect"
 import { asUser } from "./support/rpc.ts"
+import { prefetchNextPage } from "./support/scrollPane.ts"
 import { ADMIN, apiLogin, serverPerFile, withAdmin } from "./support/server.ts"
 
 const server = serverPerFile(withAdmin)
@@ -18,13 +19,30 @@ test("an expired session in a shell stream returns to login", async ({ page }) =
   )
   await page.setViewportSize({ width: 1440, height: 900 })
   await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
+  let requestedNextPage = false
+  page.on("websocket", (socket) =>
+    socket.on("framesent", ({ payload }) => {
+      const request = JSON.parse(String(payload)) as {
+        tag?: string
+        payload?: { sections?: Array<{ id: string; limit: number }> }
+      }
+      if (
+        request.tag === "WatchShellForks" &&
+        request.payload?.sections?.some((section) => section.id === "chats" && section.limit === 200)
+      )
+        requestedNextPage = true
+    })
+  )
   await page.goto(server().url)
-  const more = page.getByRole("complementary").first().getByRole("button", { name: "Show 1 more of 1", exact: true })
-  await expect(more).toBeVisible()
+  const more = page.getByRole("complementary").first().locator('[data-auto-load-more="chats"]')
+  await expect(more).toBeAttached()
+  await expect(more).not.toBeInViewport()
+  expect(requestedNextPage).toBe(false)
   // Revoke the session independently, as an expiry or another tab's logout would.
   const response = await page.request.post(`${server().url}/auth/logout`, { headers: { origin: server().url } })
   expect(response.status()).toBe(204)
-  await more.click()
+  await prefetchNextPage(more)
+  await expect.poll(() => requestedNextPage).toBe(true)
   await expect(page).toHaveURL(/\/login/)
 })
 

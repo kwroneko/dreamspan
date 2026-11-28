@@ -1,9 +1,9 @@
 // The chat list (DESIGN §2.1): every chat, most recent message first, each with its cast's
 // faces, a readable name (the group's or the character's, never ST's file name), when it
 // started, how long it is and how it ends. It's the sidebar on wide screens, the chats page
-// on phones, a card's chats on its page and a group's on its own. It reads a page at a time, with Load more for
-// older chats; finding a chat asks the server, so it finds chats not loaded yet.
-import { useAtomValue } from "@effect/atom-react"
+// on phones, a card's chats on its page and a group's on its own. It prefetches older chats
+// as the list scrolls. Finding a chat asks the server, so it finds chats beyond the loaded rows.
+import { useAtomRefresh, useAtomValue } from "@effect/atom-react"
 import type { CastCard, Chat, ChatId, ForkId } from "@dreamspan/shared/chat.ts"
 import { SHELL_SECTION_LIMIT } from "@dreamspan/shared/chatSetupApi.ts"
 import { NotFound } from "@dreamspan/shared/errors.ts"
@@ -12,11 +12,11 @@ import { Link, useParams, useSearch } from "@tanstack/react-router"
 import { Effect } from "effect"
 import { AsyncResult } from "effect/reactivity"
 import { type MouseEvent, useEffect, useMemo, useState } from "react"
-import { ErrorAlert, useAction } from "../../actions.tsx"
+import { ErrorAlert, FailureView, useAction } from "../../actions.tsx"
 import { AppClient } from "../../rpc.ts"
 import { carryLink, CHAT_DRAG } from "../../ui/appDrags.ts"
+import { AutoLoadMore } from "../../ui/AutoLoadMore.tsx"
 import { Avatar, AvatarStack } from "../../ui/Avatar.tsx"
-import { Button } from "../../ui/Button.tsx"
 import { Input } from "../../ui/Field.tsx"
 import { Spinner } from "../../ui/Spinner.tsx"
 import { Tooltip } from "../../ui/Tooltip.tsx"
@@ -82,7 +82,10 @@ function Row({
   const pin = group ?? fork
   const others = characters.filter((card) => card.name !== name.name).map((card) => card.name)
   return (
-    <li {...kindRowProps(kindLook)} className="tile-toggle-surface group relative rounded-lg">
+    <li
+      {...kindRowProps(kindLook)}
+      className="tile-toggle-surface group relative rounded-lg [contain-intrinsic-block-size:auto_7.5rem] [content-visibility:auto]"
+    >
       <Tooltip label="Opens this chat.">
         <Link
           to="/chats/$chatId"
@@ -242,6 +245,7 @@ function Pages({ search, offset = 0 }: { search: string; offset?: number }) {
     sort: "recent",
     sections: [{ id: "chats", limit, ...(offset ? { offset } : {}) }]
   })
+  const refresh = useAtomRefresh(forks.atom)
   const { rows, total } = forks.section("chats")
   const { chatId: selected } = useParams({ strict: false }) as { chatId?: ChatId }
   const { fork: shown } = useSearch({ strict: false }) as { fork?: ForkId }
@@ -267,17 +271,17 @@ function Pages({ search, offset = 0 }: { search: string; offset?: number }) {
     setGone((current) => new Map(current).set(row.chat.id, rows))
     deleted(result.value)
   }
-  if (forks.loading && forks.failure) return <p className="px-2 text-sm text-danger">The chats couldn't be loaded.</p>
+  if (forks.loading && forks.failure) return <FailureView cause={forks.failure.cause} onRetry={refresh} />
   if (forks.loading) return <Spinner />
   const visible = rows.filter((row) => gone.get(row.chat.id) !== rows)
   return (
-    <div className="-mx-1 flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-2">
+    <>
       {visible.length === 0 && offset === 0 ? (
         <p className="px-2 py-4 text-sm text-muted">
           {search ? `No chat's title or characters have “${search}”.` : "No chats yet. Pick a character to start one."}
         </p>
       ) : (
-        <ul aria-label={offset === 0 ? "Chats" : "More chats"} className="flex flex-col gap-0.5">
+        <ul aria-label={offset === 0 ? "Chats" : "More chats"} className="flex shrink-0 flex-col gap-0.5">
           {visible.map((row) => (
             <Row
               key={row.chat.id}
@@ -298,23 +302,21 @@ function Pages({ search, offset = 0 }: { search: string; offset?: number }) {
       {next ? (
         <Pages search={search} offset={offset + SHELL_SECTION_LIMIT} />
       ) : (
-        offset + rows.length < total && (
-          <Button
-            hint="Loads more chats."
-            variant="ghost"
-            className="self-center"
-            pending={forks.waiting}
-            onClick={() => {
-              if (limit === SHELL_SECTION_LIMIT) setNext(true)
-              else setLimit(Math.min(SHELL_SECTION_LIMIT, limit + PAGE))
-            }}
-          >
-            Load more
-          </Button>
-        )
+        <AutoLoadMore
+          hasMore={offset + rows.length < total}
+          page={rows.length}
+          pending={forks.waiting}
+          failed={forks.failure !== null}
+          label="chats"
+          onLoad={() => {
+            if (limit === SHELL_SECTION_LIMIT) setNext(true)
+            else setLimit(Math.min(SHELL_SECTION_LIMIT, limit + PAGE))
+          }}
+        />
       )}
+      {forks.failure && <FailureView cause={forks.failure.cause} onRetry={refresh} />}
       <ErrorAlert error={action.error} />
-    </div>
+    </>
   )
 }
 
@@ -326,7 +328,9 @@ function Given({ chats, onDeleted }: { chats: ReadonlyArray<Chat>; onDeleted?: (
   const [gone, setGone] = useState<ReadonlyMap<string, ReadonlyArray<Chat>>>(new Map())
   const action = useAction()
   const deleted = useDeletedToast()
-  const shown = chats.filter((chat) => gone.get(chat.id) !== chats)
+  const [limit, setLimit] = useState(PAGE)
+  const visible = chats.filter((chat) => gone.get(chat.id) !== chats)
+  const shown = visible.slice(0, limit)
   const remove = async (chat: Chat) => {
     const result = await action.run((client) => client("DeleteChat", { chatId: chat.id }), ["chats"])
     if (!result.ok) return
@@ -346,6 +350,7 @@ function Given({ chats, onDeleted }: { chats: ReadonlyArray<Chat>; onDeleted?: (
           ))}
         </ul>
       )}
+      <AutoLoadMore hasMore={limit < visible.length} page={limit} label="chats" onLoad={() => setLimit(limit + PAGE)} />
       <ErrorAlert error={action.error} />
     </div>
   )
@@ -388,7 +393,12 @@ export function ChatList({
           onChange={(event) => setFilter(event.currentTarget.value)}
         />
       )}
-      <Pages key={search} search={search} />
+      <div
+        key={search}
+        className="-mx-1 flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-2 [scrollbar-gutter:stable]"
+      >
+        <Pages search={search} />
+      </div>
     </div>
   )
 }

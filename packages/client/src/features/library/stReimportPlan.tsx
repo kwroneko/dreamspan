@@ -11,8 +11,7 @@ import {
   type StPlanCounts,
   type StPlanFile,
   type StPlanMessage,
-  stPlanAffectedBySkip,
-  PLAN_MESSAGES_PAGE
+  stPlanAffectedBySkip
 } from "@dreamspan/shared/stReimportPlan.ts"
 import { Link } from "@tanstack/react-router"
 import { Context, Effect, Exit } from "effect"
@@ -20,6 +19,7 @@ import { AtomRegistry } from "effect/reactivity"
 import { useContext, useEffect, useMemo, useRef, useState } from "react"
 import { describeCause } from "../../errors.ts"
 import { AppClient } from "../../rpc.ts"
+import { AutoLoadMore } from "../../ui/AutoLoadMore.tsx"
 import { Button } from "../../ui/Button.tsx"
 import { Segmented } from "../../ui/Segmented.tsx"
 import { ProgressBar } from "../../ui/Spinner.tsx"
@@ -35,7 +35,7 @@ export type PlanSource =
 
 /** How often a running preview is read again. */
 const POLL_MS = 400
-/** Files listed before "Show all". */
+/** Files mounted per page. */
 const FILES_SHOWN = 50
 
 const call = <A, E>(registry: AtomRegistry.AtomRegistry, run: (client: AppClient["Service"]) => Effect.Effect<A, E>) =>
@@ -104,22 +104,16 @@ function MessageRows({ planId, path, total }: { planId: string; path: string; to
   const [messages, setMessages] = useState<ReadonlyArray<StPlanMessage>>([])
   const [loading, setLoading] = useState(false)
   const [failed, setFailed] = useState(false)
-  const page = (offset: number) =>
-    call(registry, (client) => client("GetStImportPlanMessages", { planId, path, offset })).then((read) => {
-      if (Exit.isFailure(read)) return setFailed(true)
-      setMessages((shown) => [...shown.slice(0, offset), ...read.value.messages])
-    })
-  const load = async (offset: number) => {
+  const load = async () => {
+    setFailed(false)
     setLoading(true)
-    await page(offset)
+    const read = await call(registry, (client) =>
+      client("GetStImportPlanMessages", { planId, path, offset: messages.length })
+    )
     setLoading(false)
+    if (Exit.isFailure(read) || read.value.messages.length === 0) setFailed(true)
+    else setMessages((shown) => [...shown, ...read.value.messages])
   }
-  // The first page once opened; "Show more" reads the next.
-  useEffect(() => {
-    void page(0)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [planId, path])
-  if (failed) return <p className="text-sm text-muted">The messages couldn't be read. Check the folder again.</p>
   return (
     <div className="flex flex-col gap-2">
       <ol aria-label={`Changed messages in ${fileName(path)}`} className="flex flex-col divide-y divide-border">
@@ -137,16 +131,15 @@ function MessageRows({ planId, path, total }: { planId: string; path: string; to
           </li>
         ))}
       </ol>
-      {messages.length < total && (
-        <Button
-          className="self-start"
-          pending={loading}
-          hint={`Lists the next ${PLAN_MESSAGES_PAGE} changed messages.`}
-          onClick={() => void load(messages.length)}
-        >
-          Show more
-        </Button>
-      )}
+      <AutoLoadMore
+        hasMore={messages.length < total}
+        page={messages.length}
+        pending={loading}
+        failed={failed}
+        onLoad={() => void load()}
+        onRetry={() => void load()}
+        label="changed messages"
+      />
     </div>
   )
 }
@@ -233,7 +226,7 @@ function FileRow({
           title={plural(detail, "changed message", "changed messages")}
           hint="Lists what importing does to each message."
         >
-          <MessageRows planId={plan.planId} path={file.path} total={file.messages} />
+          <MessageRows key={plan.planId} planId={plan.planId} path={file.path} total={file.messages} />
           {file.moreMessages > 0 && (
             <p className="text-sm text-muted">
               {`${plural(file.moreMessages, "more changed message isn't", "more changed messages aren't")} listed.`}
