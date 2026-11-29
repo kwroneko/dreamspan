@@ -163,9 +163,20 @@ const opening = (text: string) => {
  * as the chat sends them (they share its cache), so they are named by their opening words.
  */
 const chunkScope = (snapshot: ContextSnapshot) => {
+  // As sent: with the speaker's name where the preset puts names in the content, and after scripts.
+  const sentText = (piece: Piece, at: number) => {
+    const content = snapshot.request.messages[at]?.content ?? ""
+    const found = piece.text === "" ? -1 : content.indexOf(piece.text)
+    if (found >= 0) return content.slice(content.lastIndexOf("\n", found - 1) + 1)
+    const shared = snapshot.pieces.some((q) => q !== piece && q.text !== "" && q.messages.includes(at))
+    return !shared && content.trim() !== "" ? content : piece.text
+  }
   const sent = snapshot.pieces
     .filter((p) => p.source.kind === "message" && p.messages.length > 0 && p.text.trim() !== "")
-    .map((p) => ({ version: (p.source as { version: string }).version, at: Math.min(...p.messages), text: p.text }))
+    .map((p) => {
+      const at = Math.min(...p.messages)
+      return { version: (p.source as { version: string }).version, at, text: sentText(p, at) }
+    })
     .sort((a, b) => a.at - b.at)
   const versions = [...new Set(sent.map((p) => p.version))]
   if (!versions.length) return ""

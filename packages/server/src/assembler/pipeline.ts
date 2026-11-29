@@ -248,6 +248,12 @@ export interface Cast {
   /** Whose turn it is. Null only in a chat without characters. */
   readonly speaker: CardInput | null
   readonly type: GenerationType
+  /**
+   * A summary over a persona switch (`summaryJob.cast.persona`): the persona each message, by
+   * version id, was written with. A card in `personas` is on the user's side only in its own
+   * messages; absent, every persona's messages are.
+   */
+  readonly personaAt?: ReadonlyMap<string, string>
 }
 
 /**

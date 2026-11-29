@@ -183,3 +183,157 @@ lcmTest("an imported chat's summary sees the persona each part was written as", 
     assert.notInclude(end.text, KIM.description)
   })
 )
+
+/** Cards for a chat (each a name and a description), and a way to append messages to it. */
+const castChat = (h: Harness, cards: ReadonlyArray<readonly [string, string]>) =>
+  Effect.gen(function* () {
+    const ids: Array<EntityId> = []
+    const refs: Array<string> = []
+    for (const [name, description] of cards) {
+      const made = yield* h.writer.CreateEntity({
+        userId: h.userId,
+        kind: "card",
+        label: name,
+        subtitle: "",
+        doc: cardDoc(name, { description }),
+        schemaVersion: 1,
+        origin: "user",
+        sourcePath: null
+      })
+      ids.push(made.entityId as EntityId)
+      refs.push(made.ref.id)
+    }
+    const append = (speaker: EntityId, content: string) =>
+      Effect.tap(
+        h.writer.AppendMessage({
+          userId: h.userId,
+          chatId: h.chat.id,
+          parentSlotId: h.rows.at(-1)?.slotId ?? null,
+          branch: false,
+          commitDraft: null,
+          version: new NewVersion({
+            speakerEntityId: speaker,
+            writer: "human",
+            content,
+            status: "complete",
+            macroMode: "verbatim",
+            origin: "user_written"
+          })
+        }),
+        (row) => Effect.sync(() => void h.rows.push(row))
+      )
+    return { ids, refs, append }
+  })
+
+/** The reply context at message `at`. */
+const reply = (h: Harness, at: number) =>
+  Effect.map(
+    h.reader.AssembleContext({
+      userId: h.userId,
+      chatId: h.chat.id,
+      slotId: h.rows[at]!.slotId,
+      versionId: h.rows[at]!.version.id,
+      frozen: null,
+      now: 1,
+      timeZone: "UTC"
+    }),
+    (built) => JSON.parse(built.snapshot) as ContextSnapshot
+  )
+
+lcmTest("a summary sees a card swapped before its range as a reply does, and its last message's speaker", (server) =>
+  Effect.gen(function* () {
+    const h = yield* lcmHarness(server, { messages: 0 })
+    const {
+      ids: [alma, host, guest],
+      refs: [, hostRef],
+      append
+    } = yield* castChat(h, [
+      ["Alma", "ALMA-PERSONA-DESCRIPTION."],
+      ["Host Wren", "HOST-DESCRIPTION."],
+      ["Guest Oak", "GUEST-DESCRIPTION."]
+    ])
+    yield* h.api.SetPersona({ entityId: alma!, persona: true })
+    for (const id of [host!, guest!])
+      yield* h.api.ChangeCast({ chatId: h.chat.id, slotId: null, change: { _tag: "Join", entityId: id } })
+    yield* h.api.ChangeCast({ chatId: h.chat.id, slotId: null, change: { _tag: "Persona", entityId: alma! } })
+    for (const [n, speaker] of [alma!, host!, alma!, guest!].entries()) yield* append(speaker, `Turn ${n}.`)
+    // "Use another version" / "Fork for this chat": the branch's host is another card of its family from now on.
+    const newHost = (yield* h.api.ForkCard({
+      refId: hostRef as never,
+      name: "Noir Hollis",
+      nickname: "",
+      characterVersion: "rainy"
+    })).entityId as EntityId
+    yield* h.api.ChangeCast({
+      chatId: h.chat.id,
+      slotId: null,
+      change: { _tag: "Swap", entityId: newHost, replaces: host! }
+    })
+
+    const summary = yield* summarize(h, h.chat.id, 0, 3)
+    assert.sameMembers(summary.cards, [alma, newHost, guest])
+    assert.include(summary.snapshot.request.names.char, "Noir Hollis")
+    // The reply at the range's last message is sent the same cards and names, so its prefix can be reused.
+    const answer = yield* reply(h, 3)
+    assert.sameMembers(
+      answer.inputs.cards.map((c) => c.entity as string),
+      summary.cards
+    )
+    assert.deepStrictEqual(summary.snapshot.request.names, answer.request.names)
+    // The speaker is the last message's (Guest Oak), not the range's first character.
+    assert.strictEqual(summary.snapshot.inputs.speaker, guest)
+  })
+)
+
+lcmTest("a character who becomes the persona mid-range speaks on the model's side before it", (server) =>
+  Effect.gen(function* () {
+    const h = yield* lcmHarness(server, { messages: 0 })
+    const {
+      ids: [alma, host, brin],
+      append
+    } = yield* castChat(h, [
+      ["Alma", "ALMA-PERSONA-DESCRIPTION."],
+      ["Host Wren", "HOST-DESCRIPTION."],
+      ["Brin", "BRIN-DESCRIPTION."]
+    ])
+    for (const persona of [alma!, brin!]) yield* h.api.SetPersona({ entityId: persona, persona: true })
+    for (const id of [host!, brin!])
+      yield* h.api.ChangeCast({ chatId: h.chat.id, slotId: null, change: { _tag: "Join", entityId: id } })
+    yield* h.api.ChangeCast({ chatId: h.chat.id, slotId: null, change: { _tag: "Persona", entityId: alma! } })
+    for (const [n, speaker] of [alma!, host!, brin!, host!].entries()) yield* append(speaker, `Turn ${n} said.`)
+    yield* h.api.ChangeCast({
+      chatId: h.chat.id,
+      slotId: h.rows.at(-1)!.slotId,
+      change: { _tag: "Persona", entityId: brin! }
+    })
+    for (const [n, speaker] of [brin!, host!].entries()) yield* append(speaker, `Turn ${n + 4} said.`)
+
+    // A summary model that puts names in the message content.
+    const named = yield* h.api.AddUserModel({
+      connectionId: h.connection.id,
+      key: "named-model",
+      overrides: { context: 32768, settings: { names_behavior: "content" } }
+    })
+    yield* h.api.ChangeGenerationDefaults({ change: { summarizer: { connection: h.connection.id, model: named.id } } })
+    const summary = yield* summarize(h, h.chat.id, 0, 5)
+    assert.sameMembers(summary.cards, [alma, host, brin])
+    assert.strictEqual(summary.snapshot.request.names.user, "Alma, Brin")
+    const roleOf = (turn: number) =>
+      summary.snapshot.request.messages.find((m) => m.content.includes(`Turn ${turn} said.`))?.role
+    // Brin was a character in turn 2 and the persona in turn 4: each message keeps its own side.
+    assert.deepStrictEqual([0, 1, 2, 3, 4, 5].map(roleOf), [
+      "user",
+      "assistant",
+      "assistant",
+      "assistant",
+      "user",
+      "assistant"
+    ])
+    // The instruction quotes the chunk's ends as they are sent, with their speakers' names.
+    const instruction = summary.snapshot.request.messages.at(-1)!.content
+    assert.include(
+      instruction,
+      `from the one beginning "Alma: Turn 0 said." to the one beginning "Host Wren: Turn 5 said."`
+    )
+  })
+)

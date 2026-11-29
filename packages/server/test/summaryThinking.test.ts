@@ -39,7 +39,10 @@ describe("a summary's thinking allowance", () => {
     }
     // Opus 5.x at max effort, which hit the limit with the reply length on top.
     assert.strictEqual(
-      summaryOutput({ inputs: { model: model("anthropic-messages", "claude-opus-5-5", "max") } } as ContextSnapshot, 600),
+      summaryOutput(
+        { inputs: { model: model("anthropic-messages", "claude-opus-5-5", "max") } } as ContextSnapshot,
+        600
+      ),
       1500 + 65536
     )
   })
@@ -47,13 +50,19 @@ describe("a summary's thinking allowance", () => {
   it("budget-based Claude models: pi-ai adds its budget itself, so nothing is added", () => {
     for (const key of ["claude-sonnet-4-5", "claude-haiku-4-5", "claude-3-7-sonnet-latest"])
       assert.strictEqual(thinkingAllowance(model("anthropic-messages", key, "high")), 0)
-    assert.strictEqual(thinkingAllowance(model("bedrock-converse-stream", "anthropic.claude-sonnet-4-5-v1:0", "high")), 0)
+    assert.strictEqual(
+      thinkingAllowance(model("bedrock-converse-stream", "anthropic.claude-sonnet-4-5-v1:0", "high")),
+      0
+    )
     assert.strictEqual(
       thinkingAllowance(model("bedrock-converse-stream", "us.anthropic.claude-opus-5-v1:0", "xhigh")),
       THINKING_TOKENS.xhigh
     )
     assert.strictEqual(
-      summaryOutput({ inputs: { model: model("anthropic-messages", "claude-sonnet-4-5", "high") } } as ContextSnapshot, 600),
+      summaryOutput(
+        { inputs: { model: model("anthropic-messages", "claude-sonnet-4-5", "high") } } as ContextSnapshot,
+        600
+      ),
       1500
     )
   })
@@ -80,7 +89,10 @@ describe("a summary's thinking allowance", () => {
   it("a model that doesn't reason gets none; the room stays within the model's output limit", () => {
     assert.strictEqual(thinkingAllowance(model("openai-completions", "plain", "high", { reasoning: false })), 0)
     assert.strictEqual(
-      summaryOutput({ inputs: { model: model("openai-completions", "plain", "high", { reasoning: false }) } } as ContextSnapshot, 600),
+      summaryOutput(
+        { inputs: { model: model("openai-completions", "plain", "high", { reasoning: false }) } } as ContextSnapshot,
+        600
+      ),
       1500
     )
     // Older snapshots without the mapping: reasoning only with a level set.
@@ -88,7 +100,9 @@ describe("a summary's thinking allowance", () => {
     assert.strictEqual(thinkingAllowance(unmapped as Model), 0)
     assert.strictEqual(
       summaryOutput(
-        { inputs: { model: model("anthropic-messages", "claude-opus-5-5", "max", { maxOutput: 32000 }) } } as ContextSnapshot,
+        {
+          inputs: { model: model("anthropic-messages", "claude-opus-5-5", "max", { maxOutput: 32000 }) }
+        } as ContextSnapshot,
         600
       ),
       32000

@@ -120,6 +120,7 @@ import {
 import {
   AssemblyFailed,
   type CardInput,
+  type ContextSnapshot,
   type GenerationType,
   type HistoryEntry,
   characterNoteText,
@@ -181,15 +182,24 @@ const cardSource = (assembly: Assembly, card: CardInput, field: string): Source 
 const recorded = (entry: HistoryEntry, cast: Cast) =>
   entry.speaker === null ? undefined : [...cast.characters, ...cast.personas].find((c) => c.entity === entry.speaker)
 
+/** Whether `card` was the persona in `entry`: the user played it there (`Cast.personaAt`). */
+const playedIn = (entry: HistoryEntry, cast: Cast, card: CardInput) => {
+  const at = cast.personaAt?.get(entry.versionId)
+  return at === undefined ? cast.personas.includes(card) : at === card.entity
+}
+
 /** The user's side or the model's: a card the user plays speaks on the user's side. */
 const sideOf = (entry: HistoryEntry, cast: Cast) => {
   const card = recorded(entry, cast)
-  return card ? (cast.personas.includes(card) ? "user" : "assistant") : entry.side
+  return card ? (playedIn(entry, cast, card) ? "user" : "assistant") : entry.side
 }
 
 /** The card a message belongs to: its recorded speaker, else the first of its side. */
 const speakerOf = (entry: HistoryEntry, cast: Cast): CardInput | undefined =>
-  recorded(entry, cast) ?? (entry.side === "user" ? cast.personas[0] : cast.characters[0])
+  recorded(entry, cast) ??
+  (entry.side === "user"
+    ? (cast.personas.find((p) => p.entity === cast.personaAt?.get(entry.versionId)) ?? cast.personas[0])
+    : cast.characters[0])
 
 const pathStage: AssemblerStage = {
   id: "path",
@@ -240,22 +250,32 @@ const castOf = (state: ChatState, speakerId: string | null, ordinal: number) =>
 
 /**
  * A summary's cast: who its range's messages were written with, as their versions recorded
- * (`summaryJob.cast`, db/lcmRangeCast.ts), every persona of the range among the personas.
+ * (`summaryJob.cast`, db/lcmRangeCast.ts, already through the branch's swaps), every persona of
+ * the range among the personas. Its speaker is the range's last speaking character (its last
+ * message's speaker unless that was the persona), else the first character present.
  */
-const recordedCastOf = (
-  state: ChatState,
-  recorded: { characters: ReadonlyArray<string>; personas: ReadonlyArray<string> }
-) =>
+const recordedCastOf = (state: ChatState, recorded: NonNullable<NonNullable<ContextSnapshot["summaryJob"]>["cast"]>) =>
   Effect.gen(function* () {
     const sources = yield* AssemblySources
-    const wanted = [...new Set([...recorded.characters, ...recorded.personas])]
+    const speakerId = recorded.speaker ?? null
+    const wanted = [...new Set([...recorded.characters, ...recorded.personas, ...(speakerId ? [speakerId] : [])])]
     const cards = new Map((yield* sources.cards(wanted, state.cardBindings)).map((c) => [c.entity, c]))
     const characters = recorded.characters.flatMap((e) => cards.get(e) ?? [])
     const personas = recorded.personas.flatMap((e) => cards.get(e) ?? [])
     const away = awayAt(state)
     const absent = new Set([...state.absent, ...(AWAY_ACTS_AS_MUTED ? away : [])])
-    const speaker = characters.find((c) => !absent.has(c.entity) && !away.includes(c.entity)) ?? null
-    const cast: Cast = { characters, personas, absent, speaker, type: "quiet" }
+    const speaker =
+      (speakerId ? cards.get(speakerId) : undefined) ??
+      characters.find((c) => !absent.has(c.entity) && !away.includes(c.entity)) ??
+      null
+    const cast: Cast = {
+      characters,
+      personas,
+      absent,
+      speaker,
+      type: "quiet",
+      ...(recorded.persona ? { personaAt: new Map(Object.entries(recorded.persona)) } : {})
+    }
     return cast
   })
 
@@ -983,7 +1003,7 @@ const rolesStage = sync("roles", (assembly) => {
   assembly.projected = need(assembly, "resolved").map(({ entry, piece }): ProjectedEntry => {
     const speaker = speakerOf(entry, cast)
     const side = sideOf(entry, cast)
-    const persona = speaker ? cast.personas.includes(speaker) : side === "user"
+    const persona = speaker ? playedIn(entry, cast, speaker) : side === "user"
     // A speaker who has left still names its own messages; otherwise the side's first card does.
     const named =
       (entry.speaker && !recorded(entry, cast) ? assembly.departed?.get(entry.speaker) : undefined) ?? speaker

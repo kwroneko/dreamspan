@@ -3,19 +3,28 @@
 // cast now. Each version pins its cast (`cast_json`) and its speaker (§3.8); which of them was
 // the persona comes from the positional state where the message was written, or, for an ST
 // import, whose state events all sit at the chat's start, from the personas its user-side
-// messages were mapped to. Reader-side only (AssembleSummary).
+// messages were mapped to. Recorded cards go through the branch's card swaps (`card.swap`, as a
+// reply's cast does), so the summary is sent the cards a reply would be. Reader-side only
+// (AssembleSummary).
 import { Effect } from "effect"
 import type { SqlClient } from "effect/sql"
 import type { UserId } from "@dreamspan/shared/domain.ts"
-import { branchOwned, type ChatState, foldState } from "@dreamspan/shared/state.ts"
+import { branchOwned, type ChatState, foldState, swappedCard } from "@dreamspan/shared/state.ts"
 import type { PositionedEvent } from "../assembler/pipeline.ts"
 import { originalSql } from "./forkState.ts"
 import { lcmPath, type LcmSlot } from "./lcmPath.ts"
 
 export interface RangeCast {
-  /** In order of first appearance in the range. */
+  /** In the chat's join order at the range's end, then in order of first appearance. */
   readonly characters: ReadonlyArray<string>
   readonly personas: ReadonlyArray<string>
+  /**
+   * The persona each message was written with, by version id, when the range has more than one:
+   * a card is on the user's side only in the messages where it was the persona.
+   */
+  readonly persona?: Readonly<Record<string, string>>
+  /** The range's last speaking character: its last message's speaker, unless that was the persona. */
+  readonly speaker?: string
 }
 
 interface Recorded {
@@ -37,6 +46,10 @@ const recordedOf = (sql: SqlClient.SqlClient, chatId: string, ids: ReadonlyArray
 
 /** The persona an imported user-side message was mapped to (`speaker_entity_id`), when it was. */
 const mappedPersona = (row: Recorded | undefined) => (row && row.imported && row.user && row.speaker) || null
+
+/** How many slots the walk back from a range reads first, and at most at a time. */
+const LOOK_BACK_FIRST = 32
+const LOOK_BACK_MAX = 2048
 
 /**
  * The cast of `chain`'s messages. `events` are the state events on the path to its last message,
@@ -61,6 +74,17 @@ export const rangeCast = (
       )).map((r) => [r.id, r])
     )
 
+    // A card as the branch uses it now: through its swaps ("Fork for this chat", "Use another
+    // version"), which a reply applies to the whole history (the assembler's `cast` stage).
+    const all = events.map((e) => e.event)
+    const swapped = new Map<string, string>()
+    const current = (id: string) => {
+      let to = swapped.get(id)
+      if (to === undefined) swapped.set(id, (to = swappedCard(all, id) ?? id))
+      return to
+    }
+    const currentOrNull = (id: string | null) => (id === null ? null : current(id))
+
     // The state where each message was written: positional events before it, then the branch's own.
     const positional = events.filter((e) => !branchOwned.has(e.event.data.key))
     const branch = events.filter((e) => branchOwned.has(e.event.data.key)).map((e) => e.event)
@@ -69,9 +93,9 @@ export const rangeCast = (
     let folded: ChatState = empty
     for (const e of positional) {
       folded = foldState([e.event], folded)
-      for (const id of folded.playedByMe) everPlayed.add(id)
+      for (const id of folded.playedByMe) everPlayed.add(current(id))
     }
-    for (const id of foldState(branch, folded).playedByMe) everPlayed.add(id)
+    for (const id of foldState(branch, folded).playedByMe) everPlayed.add(current(id))
     folded = empty
     let next = 0
     const stateAt = (position: number) => {
@@ -81,44 +105,58 @@ export const rangeCast = (
     }
 
     // An imported message with no persona of its own was written with the one the user last
-    // wrote as: before it in the range, else before the range on the path, else the first after.
+    // wrote as: before it in the range, else the nearest user-side message before the range on
+    // the path (read back a window at a time, not the whole path), else the first after.
     let before: string | null | undefined
     const lookBack = () =>
       Effect.gen(function* () {
         if (before !== undefined) return before
         before = null
-        const previous = chain[0]!.previous
-        if (previous === null) return before
-        const path = yield* lcmPath(sql, userId, chatId, previous, undefined, Number.MAX_SAFE_INTEGER, undefined, false)
-        const ids = path.flatMap((s) => (s.versionId ? [s.versionId] : []))
-        if (ids.length === 0) return before
-        const order = new Map<string, number>(ids.map((id, n) => [id, n]))
-        const found = (yield* recordedOf(sql, chatId, ids))
-          .filter((r) => mappedPersona(r))
-          .sort((a, b) => order.get(b.id)! - order.get(a.id)!)
-        before = found[0]?.speaker ?? null
+        let leaf = chain[0]!.previous
+        let limit = LOOK_BACK_FIRST
+        while (leaf !== null) {
+          const path = yield* lcmPath(sql, userId, chatId, leaf, undefined, limit, undefined, false)
+          if (path.length === 0) break
+          const ids = path.flatMap((s) => (s.versionId ? [s.versionId] : []))
+          const found = new Map(ids.length ? (yield* recordedOf(sql, chatId, ids)).map((r) => [r.id, r]) : [])
+          for (const id of [...ids].reverse()) {
+            const row = found.get(id)
+            if (row?.imported && row.user) {
+              before = currentOrNull(mappedPersona(row))
+              return before
+            }
+          }
+          leaf = path[0]!.previous
+          limit = Math.min(limit * 4, LOOK_BACK_MAX)
+        }
         return before
       })
-    const firstMapped = messages.map((m) => mappedPersona(rows.get(m.versionId))).find((p) => p !== null) ?? null
+    const firstMapped = currentOrNull(
+      messages.map((m) => mappedPersona(rows.get(m.versionId))).find((p) => p !== null) ?? null
+    )
 
     const characters: Array<string> = []
     const personas: Array<string> = []
+    const personaOf: Record<string, string> = {}
     let last: string | null = null
+    let speaker: string | null = null
     for (const message of messages) {
       const row = rows.get(message.versionId)
       const state = stateAt(message.position)
-      const played = state.playedByMe.at(-1) ?? null
-      const cast: ReadonlyArray<string> | null = row?.cast_json ? (JSON.parse(row.cast_json) as Array<string>) : null
+      const played = currentOrNull(state.playedByMe.at(-1) ?? null)
+      const cast: ReadonlyArray<string> | null = row?.cast_json
+        ? [...new Set((JSON.parse(row.cast_json) as Array<string>).map(current))]
+        : null
       let persona: string | null
       let own: ReadonlyArray<string>
       if (row?.imported) {
-        const mapped = mappedPersona(row)
+        const mapped = currentOrNull(mappedPersona(row))
         if (mapped) last = mapped
         persona = mapped ?? last ?? (yield* lookBack()) ?? firstMapped ?? played
         // The file's cast lists every persona that spoke anywhere in it; those that left at the
         // chat's start were never its characters.
         own = (cast ?? state.participants).filter((id) => state.participants.includes(id) && id !== played)
-        if (!row.user && row.speaker) own = [...own, row.speaker]
+        if (!row.user && row.speaker) own = [...own, current(row.speaker)]
       } else {
         // Written here: the persona selected at its position, unless its pinned cast says that
         // was a different one (a swipe written after a switch). A greeting's cast, pinned when the
@@ -129,9 +167,24 @@ export const rangeCast = (
         persona = candidates.length === 0 || candidates.includes(played ?? "") ? played : candidates[0]!
         own = cast ?? state.participants.filter((id) => id !== played)
       }
-      if (persona !== null && !personas.includes(persona)) personas.push(persona)
+      const spoke = currentOrNull(row?.speaker ?? null)
+      if (spoke !== null && spoke !== persona) speaker = spoke
+      if (persona !== null) {
+        personaOf[message.versionId] = persona
+        if (!personas.includes(persona)) personas.push(persona)
+      }
       for (const id of own) if (id !== persona && !characters.includes(id)) characters.push(id)
     }
     if (characters.length === 0 && personas.length === 0) return null
-    return { characters: characters.filter((id) => !personas.includes(id)), personas } satisfies RangeCast
+    // In the reply's order (its cast is in join order), so a reply prefix's names can match.
+    const joined = foldState(all).participants
+    const rank = (id: string) => (joined.includes(id) ? joined.indexOf(id) : joined.length)
+    return {
+      // A card that was the persona somewhere in the range is sent once, as a persona; its
+      // messages from where it wasn't stay on the model's side (`persona`, the assembler's roles).
+      characters: characters.filter((id) => !personas.includes(id)).sort((a, b) => rank(a) - rank(b)),
+      personas,
+      ...(personas.length > 1 ? { persona: personaOf } : {}),
+      ...(speaker !== null ? { speaker } : {})
+    } satisfies RangeCast
   })
