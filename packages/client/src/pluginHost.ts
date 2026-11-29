@@ -39,6 +39,12 @@ import React from "react"
 export { React }
 export { default } from "react"
 export { jsx, jsxs } from "react/jsx-runtime"
-export type { Activate, ClientHost, ComposerContext, PanelContext } from "../../plugin-api/src/client.ts"
+export type {
+  Activate,
+  ClientHost,
+  ComposerContext,
+  PanelContext,
+  SettingsSectionContext
+} from "../../plugin-api/src/client.ts"
 export { ui, rpc, Switch, Alert } from "./pluginUi.tsx"
 export { syncClientPlugins } from "./pluginLifecycle.ts"

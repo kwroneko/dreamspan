@@ -15,7 +15,8 @@ import {
   type PluginDetails,
   type BuiltinPart,
   type BuiltinComparison,
-  type CopyBuiltinResult
+  type CopyBuiltinResult,
+  type PluginSetting
 } from "@dreamspan/shared/plugins.ts"
 import type { User, UserId } from "@dreamspan/shared/domain.ts"
 import { hasServerCode, pluginAccessGrows } from "@dreamspan/shared/pluginConsent.ts"
@@ -94,6 +95,12 @@ export class PluginHost extends Context.Service<
     readonly enable: (actor: User, target: Version) => Effect.Effect<PluginReport, Failure | unknown>
     readonly disable: (actor: User, target: Target) => Effect.Effect<void, Failure | unknown>
     readonly deleteData: (actor: User, target: Target) => Effect.Effect<void, Failure | unknown>
+    /** The running plugin's own registered setting keys (instance plugins only: only they run worker code). */
+    readonly settings: (actor: User, target: Target) => Effect.Effect<ReadonlyArray<PluginSetting>, Failure | unknown>
+    readonly setSetting: (
+      actor: User,
+      input: Target & { readonly key: string; readonly value: unknown; readonly expectedRevision: number }
+    ) => Effect.Effect<number, Failure | unknown>
   }
 >()("rp/plugins/PluginHost") {
   static readonly layer = Layer.effect(
@@ -743,7 +750,22 @@ export class PluginHost extends Context.Service<
               if (owner) notify(owner as UserId, target.id, "Plugins changed")
               else for (const user of yield* reader.ListUsers()) notify(user.id, target.id, "Plugins changed")
             })
-          )
+          ),
+        // A private plugin has no worker code, so it has no keys; an instance one has them only while on.
+        settings: (actor, target) =>
+          target.scope === "instance" && active.has(keyOf("", target.id))
+            ? reader.PluginSettings({ userId: actor.id, pluginId: target.id })
+            : Effect.succeed([]),
+        setSetting: (actor, input) =>
+          input.scope === "instance" && active.has(keyOf("", input.id))
+            ? writer.SetPluginSetting({
+                userId: actor.id,
+                pluginId: input.id,
+                key: input.key,
+                value: input.value,
+                expectedRevision: input.expectedRevision
+              })
+            : Effect.fail(new PluginRejected({ message: "This setting isn't available." }))
       })
       const dirty = (actor: User, target: Target) =>
         Effect.gen(function* () {

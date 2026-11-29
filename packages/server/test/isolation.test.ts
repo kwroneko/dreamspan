@@ -244,6 +244,14 @@ const matrix: { readonly [Tag in Rpc.Tag<AppRpcs>]: Entry } = {
   },
   GetPlugin: { createOnly: "User plugin targets derive the owner from CurrentUser; no owner id is accepted." },
   ListClientPlugins: { createOnly: "Returns instance plugins and the caller's own enabled client entries." },
+  GetPluginSettings: {
+    createOnly:
+      "Reads a running instance plugin's own keys: user keys for the caller's id from CurrentUser, app keys shared."
+  },
+  SetPluginSetting: {
+    createOnly:
+      "Writes the caller's own value of a plugin's user key; app keys need an admin (pluginSettingsSection.test)."
+  },
   CreatePlugin: {
     adminOnly: (actor) =>
       Effect.all([

@@ -33,6 +33,8 @@ export const makePluginHandlers = Effect.gen(function* () {
     GoBackPlugin: (target) => boundary(Effect.flatMap(CurrentUser, (user) => host.goBack(user, target))),
     DisablePlugin: (target) => boundary(Effect.flatMap(CurrentUser, (user) => host.disable(user, target))),
     DeletePluginData: (target) => boundary(Effect.flatMap(CurrentUser, (user) => host.deleteData(user, target))),
+    GetPluginSettings: (target) => boundary(Effect.flatMap(CurrentUser, (user) => host.settings(user, target))),
+    SetPluginSetting: (input) => boundary(Effect.flatMap(CurrentUser, (user) => host.setSetting(user, input))),
     ListClientPlugins: () => boundary(Effect.flatMap(CurrentUser, (user) => host.clients(user)))
   } satisfies Parameters<typeof PluginApi.of>[0]
 })

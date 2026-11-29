@@ -55,6 +55,18 @@ export const PluginData = Schema.Struct({
   revision: Schema.Int,
   updatedAt: Schema.Number
 })
+/**
+ * A setting key a plugin registered under its own id (`<id>/name`) and the current value for the
+ * signed-in account (`user`) or the whole app (`app`). `value` is null until something is saved.
+ */
+export const PluginSetting = Schema.Struct({
+  key: Schema.String,
+  scope: Schema.Literals(["user", "app"]),
+  value: Schema.Unknown,
+  revision: Schema.Int,
+  writable: Schema.Boolean
+})
+export type PluginSetting = typeof PluginSetting.Type
 const PluginTarget = { scope: PluginScope, id: PluginId }
 const PluginVersion = { ...PluginTarget, commit: PluginCommit }
 export const BuiltinPart = Schema.Struct({
@@ -133,6 +145,14 @@ export class PluginApi extends RpcGroup.make(
   }),
   Rpc.make("DisablePlugin", { payload: PluginTarget, success: Schema.Void, error: Error }),
   Rpc.make("DeletePluginData", { payload: PluginTarget, success: Schema.Void, error: Error }),
+  /** The plugin's own registered setting keys, for its settings section; empty while it is off. */
+  Rpc.make("GetPluginSettings", { payload: PluginTarget, success: Schema.Array(PluginSetting), error: Error }),
+  /** Writes one of the plugin's own keys; StaleWrite when `expectedRevision` is not the stored one. */
+  Rpc.make("SetPluginSetting", {
+    payload: { ...PluginTarget, key: Schema.String, value: Schema.Unknown, expectedRevision: Schema.Int },
+    success: Schema.Int,
+    error: Error
+  }),
   Rpc.make("ListClientPlugins", {
     success: Schema.Array(Schema.Struct({ ...PluginVersion, manifest: PluginManifest })),
     error: Error
