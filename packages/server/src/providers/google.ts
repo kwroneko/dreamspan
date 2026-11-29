@@ -30,6 +30,7 @@ import { getPiUserAgent } from "@earendil-works/pi-ai/utils/pi-user-agent"
 import { sanitizeSurrogates } from "@earendil-works/pi-ai/utils/sanitize-unicode"
 import { Schema } from "effect"
 import { googleRequest } from "./googleRequest.ts"
+import { gemini4 as isGemini4, googleBudget } from "./googleThinking.ts"
 import { uuidv7 } from "@dreamspan/shared/id.ts"
 
 type RestGoogleOptions = Omit<GoogleOptions, "thinking"> & {
@@ -337,22 +338,11 @@ export const stream: StreamFunction<"google-generative-ai", RestGoogleOptions> =
 }
 
 // pi-ai 1.0.3 predates Gemini 4's thinkingLevel control and xhigh.
-const gemini4 = (model: { readonly id: string }) => /^(?:models\/)?gemini-4-/i.test(model.id)
+const gemini4 = (model: { readonly id: string }) => isGemini4(model.id)
 const usesGoogleThinkingLevel = (model: Parameters<typeof piUsesThinkingLevel>[0]) =>
   gemini4(model) || piUsesThinkingLevel(model)
 const getDisabledGoogleThinkingConfig = (model: Parameters<typeof piDisabledThinkingConfig>[0]) =>
   gemini4(model) ? { thinkingLevel: "LOW" } : piDisabledThinkingConfig(model)
-
-const googleBudget = (model: string, level: string) => {
-  const budgets = model.includes("2.5-pro")
-    ? [128, 2048, 8192, 32768]
-    : model.includes("2.5-flash-lite")
-      ? [512, 2048, 8192, 24576]
-      : model.includes("2.5-flash")
-        ? [128, 2048, 8192, 24576]
-        : null
-  return budgets?.[["minimal", "low", "medium", "high"].indexOf(level)] ?? -1
-}
 
 export const streamSimple: StreamFunction<"google-generative-ai", SimpleStreamOptions> = (
   model,
