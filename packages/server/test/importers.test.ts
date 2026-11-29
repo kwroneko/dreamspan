@@ -22,6 +22,9 @@ describe("format detection", () => {
     const found = sniff(new TextEncoder().encode(text))
     assert.strictEqual(found.container, "json")
     assert.deepStrictEqual([...found.keys], ["spec", "data", 'a"b', "z"])
+    // A run of backslashes before a quote: an even one ends the string, an odd one escapes it.
+    const runs = `{"a\\\\": {"in": 1}, "b\\\\\\"c": "\\\\\\\\", "d": 2}`
+    assert.deepStrictEqual([...sniff(new TextEncoder().encode(runs)).keys], ["a\\", 'b\\"c', "d"])
     assert.strictEqual(sniff(png()).container, "png")
     assert.strictEqual(sniff(zip([{ name: "card.json", data: json({}) }])).container, "zip")
     assert.strictEqual(sniff(json([1, 2])).container, "unknown")

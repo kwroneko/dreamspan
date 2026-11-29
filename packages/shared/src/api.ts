@@ -14,7 +14,7 @@ import { CostSettings, CostRules } from "@dreamspan/shared/costFormulas.ts"
 import { SnippetsApi } from "./snippetsApi.ts"
 import { HistoryApi } from "./historyApi.ts"
 import { MessagesApi, MoveApi } from "./messagesApi.ts"
-import { ExportFormatInfo } from "./libraryImport.ts"
+import { ExportFormatInfo, MAX_PRESET_BYTES } from "./libraryImport.ts"
 import { StSettingsImport } from "./modelSettings.ts"
 import { LcmApi, LcmSettingsInvalid, SummaryRequestApi } from "./lcm.ts"
 import { ModelChoice } from "./lcmSettings.ts"
@@ -380,7 +380,8 @@ export class AppCoreApi extends RpcGroup.make(
   /** The model and preset the user's chats generate with when they don't choose. */
   Rpc.make("PreviewStSettings", {
     payload: {
-      text: Schema.String.check(Schema.isMaxLength(2_000_000)),
+      // Characters, never more than the file's UTF-8 bytes, so a file within the cap fits.
+      text: Schema.String.check(Schema.isMaxLength(MAX_PRESET_BYTES)),
       surface: Schema.Literals(["model", "connection"])
     },
     success: StSettingsImport,

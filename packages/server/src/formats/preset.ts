@@ -28,6 +28,7 @@ import {
 } from "@dreamspan/shared/presetConditions.ts"
 import { CONTINUE_NUDGE, endOfRequestText, GROUP_NUDGE, IMPERSONATION_PROMPT } from "@dreamspan/shared/endOfRequest.ts"
 import { defaultLimits, FormatError, parseJson } from "./safety.ts"
+import { MAX_PRESET_BYTES } from "@dreamspan/shared/libraryImport.ts"
 
 const ST_PRESET_FORMAT = "st-chat-completion-preset"
 
@@ -264,10 +265,13 @@ const isObject = (v: unknown): v is Json => typeof v === "object" && v !== null 
  */
 const primitiveOr = (v: unknown, fallback: unknown): unknown => (typeof v === "object" && v !== null ? fallback : v)
 
-// ST's bundled default chat-completion preset is 8 KB and its largest bundled JSON file 27 KB,
-// so 2 MB leaves room for presets with long prompts and many regex scripts while keeping an
-// import under a second of CPU. The other JSON limits are the shared ones (safety.ts).
-export const MAX_PRESET_BYTES = 2 * 1024 * 1024
+// 32 MiB, as for a card file: room for presets with thousands of long prompts and regex
+// scripts. ST's bundled default chat-completion preset is 8 KB. The import runs in a format
+// worker (importer/Formats.ts), never on the main thread. On a test machine a realistic
+// 31 MiB preset parses in 70 ms and its whole import job takes about 0.5 s; the worst files
+// within the shared caps (safety.ts), which bound the parse work whatever the size, take about
+// 5 s, within the worker's deadline.
+export { MAX_PRESET_BYTES }
 const done = (r: ReportBuilder, format: string, document: PresetDoc | null): PresetImport => ({
   document,
   report: r.build(format)

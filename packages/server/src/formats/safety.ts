@@ -84,6 +84,23 @@ export const attempt = <A>(parse: () => A): Effect.Effect<A, FormatError> =>
 export type Path = ReadonlyArray<string | number>
 
 /**
+ * The index of the quote that ends the JSON string opening at `start`, or the length if none
+ * does. Found with the native search for a quote, not byte by byte: a quote ends the string
+ * unless an odd run of backslashes precedes it.
+ */
+export const jsonStringEnd = (bytes: Uint8Array, start: number) => {
+  let i = start
+  for (;;) {
+    const end = bytes.indexOf(0x22, i + 1)
+    if (end === -1) return bytes.length
+    let backslashes = 0
+    while (bytes[end - 1 - backslashes] === 0x5c) backslashes++
+    if (backslashes % 2 === 0) return end
+    i = end
+  }
+}
+
+/**
  * Counts nesting, containers and values in the raw bytes, so a document that would cost too
  * much to parse is refused before `JSON.parse` builds it. Every value and key but the first
  * in a container follows a comma or colon, so those count them (one short per container, as
@@ -93,14 +110,11 @@ const scanJson = (bytes: Uint8Array, limits: Limits) => {
   let depth = 0
   let containers = 0
   let values = 0
-  let inString = false
   for (let i = 0; i < bytes.length; i++) {
     const byte = bytes[i]
-    if (inString) {
-      if (byte === 0x5c) i++
-      else if (byte === 0x22) inString = false
-    } else if (byte === 0x22) {
-      inString = true
+    if (byte === 0x22) {
+      // A string's text holds most of a large file, so it's skipped in one native search.
+      i = jsonStringEnd(bytes, i)
     } else if (byte === 0x7b || byte === 0x5b) {
       if (++depth > limits.maxJsonDepth) {
         fail("json.too_deep", `The JSON is nested more than ${limits.maxJsonDepth} levels deep.`)
