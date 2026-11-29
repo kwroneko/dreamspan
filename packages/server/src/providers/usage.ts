@@ -16,7 +16,8 @@ import {
 import { Option, Predicate, Schema } from "effect"
 import { priceBound } from "./priceSources.ts"
 import type { CostFormula, PriceSources, RequestTarget } from "./registry.ts"
-import { userCostFormula, userGeneralCostFormula } from "./userCosts.ts"
+import { type UserPricing, userCostFormula, userGeneralCostFormula } from "./userCosts.ts"
+import type { BoundRates } from "@dreamspan/shared/lcm.ts"
 
 /** What a request's raw provider events told us, beyond pi's normalized message. */
 export interface Capture {
@@ -370,6 +371,73 @@ export const costOf = (
     if (cost !== null) return { ...cost, formula: cost.formula ?? formula.id }
   }
   return null
+}
+
+/**
+ * A request's admission bound (ARCHITECTURE §16): the `upperBound` of the newest formula that
+ * reserves the request or prices it at `size`, at any size; null when that formula has none. The
+ * provider-reported formula never bounds, since nothing is reported before dispatch.
+ */
+export const admissionBound = (
+  formulas: ReadonlyArray<CostFormula>,
+  target: RequestTarget & { readonly model: string },
+  input: { readonly pricing: UserPricing; readonly price: Price | null; readonly sources: PriceSources },
+  size: { readonly inputTokens: number; readonly outputTokens: number }
+) => {
+  const formula = [...formulas]
+    .reverse()
+    .filter((f) => f.appliesTo(target) && f.id !== "reported")
+    .find(
+      (f) =>
+        f.reserves?.({ pricing: input.pricing }) ||
+        f.cost({
+          pricing: input.pricing,
+          counts: {
+            inputUncached: size.inputTokens,
+            cacheRead: 0,
+            cacheWrite: 0,
+            cacheWriteLong: 0,
+            output: size.outputTokens,
+            reasoning: null
+          },
+          capture: emptyCapture(),
+          price: input.price,
+          sources: input.sources
+        }) !== null
+    )
+  if (!formula?.upperBound) return null
+  return (inputTokens: number, outputTokens: number) =>
+    formula.upperBound!({
+      inputTokens,
+      outputTokens,
+      pricing: input.pricing,
+      price: input.price,
+      sources: input.sources
+    })
+}
+
+/** Tokens the bound rates are measured over: large enough that every tier a request reaches is counted. */
+const RATE_PROBE = 1_000_000
+
+/**
+ * The rates an admission bound charges (`BoundRates`): its fee for an empty request, and what a
+ * million tokens of input or of output add to it. Null when the bound has no single-currency
+ * figure.
+ */
+export const boundRates = (
+  bound: ((inputTokens: number, outputTokens: number) => Omit<Cost, "formula"> | null) | null
+): BoundRates | null => {
+  if (!bound) return null
+  const fee = bound(0, 0)
+  const input = bound(RATE_PROBE, 0)
+  const output = bound(0, RATE_PROBE)
+  if (!fee || !input || !output || input.currency !== fee.currency || output.currency !== fee.currency) return null
+  return {
+    input: Math.max(0, input.amount - fee.amount) / RATE_PROBE,
+    output: Math.max(0, output.amount - fee.amount) / RATE_PROBE,
+    request: fee.amount,
+    currency: fee.currency
+  }
 }
 
 /**

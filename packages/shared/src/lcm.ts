@@ -316,12 +316,28 @@ export type BackfillBasis = typeof BackfillBasis.Type
 
 const BackfillState = Schema.Literals(["waiting", "running", "paused", "capped", "done"])
 
+/**
+ * A model's prices as its admission bound counts them (`boundRates`): the highest rate per token of
+ * input (cache reads and writes included) and of output, and the fee per request, in `currency`.
+ * Comparing the rates a backfill was approved at with a request's own tells admission how much
+ * dearer the request is than the approved estimate.
+ */
+export const BoundRates = Schema.Struct({
+  input: Schema.Number,
+  output: Schema.Number,
+  request: Schema.Number,
+  currency: Schema.String
+})
+export type BoundRates = typeof BoundRates.Type
+
 /** What the writer needs of an estimate to hold the work to it: its billed tokens and money, and its jobs. */
 export const BackfillApproval = Schema.Struct({
   jobs: Schema.Int,
   tokens: Schema.Int,
   cost: Schema.NullOr(Schema.Number),
-  currency: Schema.NullOr(Schema.String)
+  currency: Schema.NullOr(Schema.String),
+  /** The summarizing model's bound rates when the estimate was priced; null when it has none. */
+  rates: Schema.optionalKey(Schema.NullOr(BoundRates))
 })
 export type BackfillApproval = typeof BackfillApproval.Type
 

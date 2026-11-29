@@ -6,6 +6,7 @@ import { viewAt } from "./forkState.ts"
 // left is estimated again from the chat when it is shown.
 import { Effect } from "effect"
 import type { SqlClient } from "effect/sql"
+import type { BoundRates } from "@dreamspan/shared/lcm.ts"
 import { requestInputTokens } from "./requestInput.ts"
 
 export const BACKFILL_KIND = "lcm-backfill"
@@ -40,6 +41,12 @@ export interface BackfillPayload {
    */
   readonly expectedTokens?: number
   readonly expectedCost?: number | null
+  /**
+   * The summarizing model's bound rates when `expectedCost` was priced (`BoundRates`). The money
+   * share is at those prices; a request dispatched at dearer ones counts it scaled by how much
+   * dearer (`priceFactor`). Absent or null: in-flight money counts reservations.
+   */
+  readonly expectedRates?: BoundRates | null
 }
 
 /** The estimate's share per request, for counting requests in flight against the cap. */
@@ -47,10 +54,32 @@ export const expectedPerRequest = (approved: {
   readonly jobs: number
   readonly tokens: number
   readonly cost: number | null
+  readonly currency: string | null
+  readonly rates?: BoundRates | null | undefined
 }) => ({
   expectedTokens: Math.ceil(approved.tokens / Math.max(1, approved.jobs)),
-  expectedCost: approved.cost === null ? null : approved.cost / Math.max(1, approved.jobs)
+  expectedCost: approved.cost === null ? null : approved.cost / Math.max(1, approved.jobs),
+  expectedRates: approved.rates && approved.rates.currency === approved.currency ? approved.rates : null
 })
+
+/**
+ * How many times dearer a request's prices (`now`) are than those its share was priced at
+ * (`then`): the largest ratio of any rate, so whatever mix of input, output and requests the
+ * share holds, it costs at most this much more. Infinite when either is unknown, the currencies
+ * differ, or a rate that was free no longer is.
+ */
+const priceFactor = (then: BoundRates | null | undefined, now: BoundRates | null | undefined) => {
+  if (!then || !now || then.currency !== now.currency) return Number.POSITIVE_INFINITY
+  let factor = 0
+  for (const key of ["input", "output", "request"] as const) {
+    const [a, b] = [then[key], now[key]]
+    if (!Number.isFinite(a) || !Number.isFinite(b) || a < 0 || b < 0) return Number.POSITIVE_INFINITY
+    if (b === 0) continue
+    if (a === 0) return Number.POSITIVE_INFINITY
+    factor = Math.max(factor, b / a)
+  }
+  return factor
+}
 
 export interface BackfillRow extends BackfillPayload {
   readonly id: string
@@ -108,6 +137,11 @@ export const spentSince = (sql: SqlClient.SqlClient, chatId: string, since: numb
  * less. The reservation is the worst case, kept for a request that never reports its usage; a
  * request's settled usage replaces it. So at high reasoning effort a run is held only once actual
  * spending nears the cap, and the first request of a run always fits its approved estimate.
+ *
+ * The money share was priced when the work was approved; the reservation is priced as the
+ * request will be billed. When the prices at dispatch are dearer (a changed price rule, a route
+ * override, another model), the share scales by `priceFactor`, and when they can't be compared
+ * the reservation counts. So a price change never admits a request at the old prices.
  */
 export const admitRequest = Effect.fnUntraced(function* (
   sql: SqlClient.SqlClient,
@@ -116,7 +150,12 @@ export const admitRequest = Effect.fnUntraced(function* (
     chatId: string | null
     rolloutId: string | null
     purpose: string
-    reservation?: { tokens: number; cost: number | null; currency: string | null }
+    reservation?: {
+      tokens: number
+      cost: number | null
+      currency: string | null
+      rates?: BoundRates | null | undefined
+    }
   }
 ) {
   if (!request.chatId) return { allowed: true, backfillId: null }
@@ -133,14 +172,16 @@ export const admitRequest = Effect.fnUntraced(function* (
   if (!row || row.status === "complete" || row.ownerUserId !== userId) return { allowed: true, backfillId: null }
   if (row.paused || row.capped) return { allowed: false, backfillId: row.id }
   const spent = yield* spentSince(sql, row.chatId, row.startedAt, row.forkId)
+  const bound = request.reservation
   const shareTokens = row.expectedTokens ?? Number.MAX_SAFE_INTEGER
-  const shareCost = row.expectedCost ?? Number.MAX_VALUE
+  const factor = priceFactor(row.expectedRates, bound?.rates)
+  const scaled = row.expectedCost == null || !Number.isFinite(factor) ? Number.MAX_VALUE : row.expectedCost * factor
+  const shareCost = Number.isFinite(scaled) ? scaled : Number.MAX_VALUE
   const [pending] = yield* sql<{
     tokens: number
     cost: number
   }>`SELECT coalesce(sum(min(reserved_tokens, ${shareTokens})), 0) AS tokens,
     coalesce(sum(min(reserved_cost, ${shareCost})), 0) AS cost FROM llm_requests WHERE backfill_id = ${row.id} AND status = 'running'`
-  const bound = request.reservation
   if (
     !bound ||
     spent.tokens + pending!.tokens + Math.min(bound.tokens, shareTokens) > row.capTokens ||

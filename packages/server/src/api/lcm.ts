@@ -5,6 +5,7 @@ import { DraftKey } from "@dreamspan/shared/drafts.ts"
 import {
   type BackfillCounts,
   type BackfillEstimate,
+  type BoundRates,
   LcmEstimateChanged,
   LcmBackfill,
   LcmEnableOffer
@@ -97,12 +98,21 @@ const lcmShared = Effect.gen(function* () {
           })
         )
       : Effect.void
-  const approval = (e: BackfillEstimate) => ({
+  /**
+   * What the writer holds the work to. `rates` are the summarizing model's bound rates now, from
+   * the server's own estimate (`current`), so a request later priced dearer counts as dearer.
+   */
+  const approval = (e: BackfillEstimate, rates: BoundRates | null) => ({
     jobs: e.l1Jobs + e.condensations,
     tokens: billed(e),
     cost: e.cost?.amount ?? null,
-    currency: e.cost?.currency ?? null
+    currency: e.cost?.currency ?? null,
+    rates
   })
+  const ratesOf = (id: UserId, e: BackfillCounts): Effect.Effect<BoundRates | null> =>
+    e.model === null
+      ? Effect.succeed(null)
+      : providers.boundRates(id, e.model.connection, e.model.model).pipe(Effect.catch(() => Effect.succeed(null)))
   /** The chat's backfill as the UI shows it, with what is left priced; null when it never had one. */
   const backfillOf = (id: UserId, chatId: ChatId, leafSlotId: SlotId, forkId?: ForkId | null) =>
     Effect.gen(function* () {
@@ -147,7 +157,7 @@ const lcmShared = Effect.gen(function* () {
       Effect.sync(() => hub.publish(chatId as never, { _tag: "Lcm" })),
       warmth.refreshUser(id)
     )
-  return { priced, validateApproval, approval, backfillOf, changed }
+  return { priced, validateApproval, approval, ratesOf, backfillOf, changed }
 })
 
 export const makeLcmHandlers = Effect.gen(function* () {
@@ -156,7 +166,7 @@ export const makeLcmHandlers = Effect.gen(function* () {
   const hub = yield* ChatHub
   const summarizer = yield* Summarizer
   const userId = Effect.map(CurrentUser, (user) => user.id)
-  const { priced, validateApproval, approval, backfillOf, changed } = yield* lcmShared
+  const { priced, validateApproval, approval, ratesOf, backfillOf, changed } = yield* lcmShared
   return {
     GetSummaryDetails: (params) =>
       Effect.flatMap(CurrentUser, (user) => reader.GetSummaryDetails({ userId: user.id, ...params })).pipe(
@@ -240,7 +250,7 @@ export const makeLcmHandlers = Effect.gen(function* () {
           leafSlotId,
           ...(forkId != null ? { forkId } : {}),
           choice,
-          approved: approval(approved!),
+          approved: approval(approved!, null),
           imported
         })
         while (!staged.ready)
@@ -250,7 +260,7 @@ export const makeLcmHandlers = Effect.gen(function* () {
             leafSlotId,
             ...(forkId != null ? { forkId } : {}),
             choice,
-            approved: approval(approved!),
+            approved: approval(approved!, null),
             imported,
             runId: staged.runId
           })
@@ -264,6 +274,7 @@ export const makeLcmHandlers = Effect.gen(function* () {
         const finalCounts = choice === "adopt" ? refreshed.adopted : refreshed.fromScratch
         if (!finalCounts) return yield* new NotFound({ entity: "imported summary", id: chatId })
         yield* validateApproval(approved, yield* priced(id, finalCounts))
+        const rates = yield* ratesOf(id, finalCounts)
         const done = yield* writer.EnableLcm({
           forkId: forkId ?? null,
           runId: staged.runId,
@@ -271,7 +282,7 @@ export const makeLcmHandlers = Effect.gen(function* () {
           chatId,
           leafSlotId,
           choice,
-          approved: approval(approved!),
+          approved: approval(approved!, rates),
           ...(refreshed.summaryNotesOn?.length ? { switchOff: refreshed.summaryNotesOn } : {})
         })
         // The run is shown again: open tabs read the chat anew.
@@ -293,7 +304,7 @@ export const makeLcmHandlers = Effect.gen(function* () {
             chatId,
             forkId: forkId ?? null,
             action,
-            approved: approval(approved!)
+            approved: approval(approved!, yield* ratesOf(id, basis.fromScratch))
           })
         } else
           yield* writer.SetBackfill({
@@ -420,7 +431,7 @@ export const makeResetSummariesHandlers = Effect.gen(function* () {
   const hub = yield* ChatHub
   const summarizer = yield* Summarizer
   const userId = Effect.map(CurrentUser, (user) => user.id)
-  const { priced, validateApproval, approval, backfillOf, changed } = yield* lcmShared
+  const { priced, validateApproval, approval, ratesOf, backfillOf, changed } = yield* lcmShared
   return {
     ResetSummaries: ({ chatId, leafSlotId, forkId, approved }) =>
       Effect.gen(function* () {
@@ -439,7 +450,7 @@ export const makeResetSummariesHandlers = Effect.gen(function* () {
           chatId,
           leafSlotId,
           forkId: forkId ?? null,
-          approved: approval(approved!)
+          approved: approval(approved!, yield* ratesOf(id, basis.fromScratch))
         })
         // Work already sent stops; its jobs ended in the write, so nothing records it.
         yield* summarizer.stop(done.stopped)

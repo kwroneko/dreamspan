@@ -119,6 +119,7 @@ import {
   SummaryChild,
   SummaryChange,
   BackfillApproval,
+  BoundRates,
   BackfillBasis,
   BackfillStatus,
   EnableChoice,
@@ -497,7 +498,13 @@ const OpenLlmRequest = Schema.Struct({
   modelKey: Schema.String,
   startedAt: Schema.Number,
   reservation: Schema.optionalKey(
-    Schema.Struct({ tokens: Schema.Int, cost: Schema.NullOr(Schema.Number), currency: Schema.NullOr(Schema.String) })
+    Schema.Struct({
+      tokens: Schema.Int,
+      cost: Schema.NullOr(Schema.Number),
+      currency: Schema.NullOr(Schema.String),
+      /** The request's bound rates at dispatch, against the backfill's approved ones. */
+      rates: Schema.optionalKey(Schema.NullOr(BoundRates))
+    })
   )
 })
 

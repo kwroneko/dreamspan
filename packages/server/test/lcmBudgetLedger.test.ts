@@ -2,7 +2,7 @@ import { assert } from "@effect/vitest"
 import { uuidv7 } from "@dreamspan/shared/id.ts"
 import type { LlmRequestId } from "@dreamspan/shared/usage.ts"
 import { Effect } from "effect"
-import { lcmHarness, lcmTest } from "./support/lcmHarness.ts"
+import { lcmHarness, type lcmServer, lcmTest } from "./support/lcmHarness.ts"
 import { summaryJob } from "./support/lcmFixtures.ts"
 
 lcmTest("atomic admission counts concurrent reservations, reconciles usage and retains crash exposure", (server) =>
@@ -80,19 +80,27 @@ lcmTest("atomic admission counts concurrent reservations, reconciles usage and r
   }).pipe(Effect.scoped)
 )
 
-lcmTest("requests in flight count the estimate's share per request, and settled ones their usage", (server) =>
+/** The bound rates a backfill is approved at, per token, and the same prices as a request sees them. */
+const RATES = { input: 3e-6, output: 15e-6, request: 0, currency: "USD" }
+
+/** A backfill of four requests estimated at 100 tokens and $1 each: the cap is 600 tokens and $6. */
+const fourJobs = (server: ReturnType<typeof lcmServer>) =>
   Effect.gen(function* () {
     const h = yield* lcmHarness(server, { messages: 1 })
     const leaf = h.rows[0]!.slotId
-    // Four requests estimated at 100 tokens and $1 each: the cap is 600 tokens and $6.
     yield* h.writer.EnableLcm({
       userId: h.userId,
       chatId: h.chat.id,
       leafSlotId: leaf,
       choice: "scratch",
-      approved: { jobs: 4, tokens: 400, cost: 4, currency: "USD" }
+      approved: { jobs: 4, tokens: 400, cost: 4, currency: "USD", rates: RATES }
     })
-    const job = yield* summaryJob(h.dataDir, h.chat.id, leaf, leaf)
+    return { h, job: yield* summaryJob(h.dataDir, h.chat.id, leaf, leaf) }
+  })
+
+lcmTest("requests in flight count the estimate's share per request, and settled ones their usage", (server) =>
+  Effect.gen(function* () {
+    const { h, job } = yield* fourJobs(server)
     // Each reserves its whole output limit, as a request at high reasoning effort does.
     const open = Effect.gen(function* () {
       const id = uuidv7() as LlmRequestId
@@ -110,7 +118,7 @@ lcmTest("requests in flight count the estimate's share per request, and settled 
           provider: "openai",
           modelKey: "primary-model",
           startedAt: Date.now(),
-          reservation: { tokens: 5000, cost: 50, currency: "USD" }
+          reservation: { tokens: 5000, cost: 50, currency: "USD", rates: RATES }
         }
       })
       return { id, allowed }
@@ -144,3 +152,66 @@ lcmTest("requests in flight count the estimate's share per request, and settled 
     assert.strictEqual((yield* h.reader.GetBackfill({ userId: h.userId, chatId: h.chat.id }))!.state, "capped")
   }).pipe(Effect.scoped)
 )
+
+lcmTest("a request priced dearer than the approved estimate counts its share at its own prices", (server) =>
+  Effect.gen(function* () {
+    const { h, job } = yield* fourJobs(server)
+    const open = (rates: typeof RATES | null, cost = 50) =>
+      Effect.gen(function* () {
+        const allowed = yield* h.writer.OpenLlmRequest({
+          userId: h.userId,
+          request: {
+            id: uuidv7() as LlmRequestId,
+            connectionId: h.connection.id,
+            modelId: h.primary.model,
+            chatId: h.chat.id,
+            rolloutId: job.rolloutId,
+            versionId: null,
+            purpose: "summarize",
+            api: "openai-completions",
+            provider: "openai",
+            modelKey: "primary-model",
+            startedAt: Date.now(),
+            reservation: { tokens: 5000, cost, currency: "USD", rates }
+          }
+        })
+        return allowed
+      })
+    // Output now costs three times as much: each request counts $3 of its share, so two fit $6.
+    const dearer = { ...RATES, output: RATES.output * 3 }
+    assert.isTrue(yield* open(dearer))
+    assert.isTrue(yield* open(dearer))
+    assert.isFalse(yield* open(dearer), "two in flight at $3 leave no room for a third under $6")
+    const capped = yield* h.reader.GetBackfill({ userId: h.userId, chatId: h.chat.id })
+    assert.strictEqual(capped!.state, "capped")
+  }).pipe(Effect.scoped)
+)
+
+for (const [why, rates] of [
+  ["unknown", null],
+  ["in another currency", { ...RATES, currency: "EUR" }],
+  ["with a fee that was free", { ...RATES, request: 0.01 }]
+] as const)
+  lcmTest(`prices ${why} count the reservation, not the approved share`, (server) =>
+    Effect.gen(function* () {
+      const { h, job } = yield* fourJobs(server)
+      const allowed = yield* h.writer.OpenLlmRequest({
+        userId: h.userId,
+        request: {
+          id: uuidv7() as LlmRequestId,
+          connectionId: h.connection.id,
+          modelId: h.primary.model,
+          chatId: h.chat.id,
+          rolloutId: job.rolloutId,
+          versionId: null,
+          purpose: "summarize",
+          api: "openai-completions",
+          provider: "openai",
+          modelKey: "primary-model",
+          startedAt: Date.now(),
+          reservation: { tokens: 5000, cost: 50, currency: "USD", rates }
+        }
+      })
+      assert.isFalse(allowed, "a $50 reservation is past the $6 cap")
+    }).pipe(Effect.scoped)
+  )

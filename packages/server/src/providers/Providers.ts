@@ -118,6 +118,8 @@ import { TokenCountError, type TextCountRequest } from "./textCounters.ts"
 import { countingModelKey } from "./countingModel.ts"
 import { parseServiceAccount } from "./vertex.ts"
 import {
+  admissionBound,
+  boundRates,
   type Capture,
   captureUsageHeaders,
   costOf,
@@ -144,6 +146,7 @@ const sourcesOf = (
     Date.now()
   )
 import { readDecisionUsage, unwrapEnvelope } from "@dreamspan/shared/decisions.ts"
+import type { BoundRates } from "@dreamspan/shared/lcm.ts"
 
 export { ProviderError } from "./errors.ts"
 
@@ -739,6 +742,16 @@ export interface ProvidersShape {
     modelId: ModelId,
     counts: TokenCounts
   ) => Effect.Effect<Cost | null, ProviderError | ServerError>
+  /**
+   * The rates a request to this model would be admitted at now (`boundRates` of its admission
+   * bound, ARCHITECTURE §16): recorded with an approved backfill, so admission can tell a request
+   * priced dearer since. Null when no formula bounds this model. Nothing is sent.
+   */
+  readonly boundRates: (
+    userId: UserId,
+    connectionId: ConnectionId,
+    modelId: ModelId
+  ) => Effect.Effect<BoundRates | null, ProviderError | ServerError>
   /** The provider kinds in effect, built-in and from plugins, in picker order. */
   readonly kinds: () => ReadonlyArray<ProviderKindInfo>
   /** The providers a new connection starts from, with an API type in effect, in picker order. */
@@ -1972,30 +1985,14 @@ export const layer = (options: ProvidersOptions = {}) =>
               ...(limits.length ? limits : [request.options?.maxTokens ?? piModel.maxTokens])
             )
             const target = { kind: prepared.kind.id, api: prepared.api, model: model.key }
-            const formulas = [...registry.costs.list()]
-              .reverse()
-              .filter((f) => f.appliesTo(target) && f.id !== "reported")
             const sources = sourcesOf(prepared, model)
-            const price = firstPrice(sources)
-            const formula = formulas.find(
-              (f) =>
-                f.reserves?.({ pricing }) ||
-                f.cost({
-                  pricing,
-                  counts: {
-                    inputUncached: inputTokens,
-                    cacheRead: 0,
-                    cacheWrite: 0,
-                    cacheWriteLong: 0,
-                    output: outputTokens,
-                    reasoning: null
-                  },
-                  capture: emptyCapture(),
-                  price,
-                  sources
-                }) !== null
+            const bounding = admissionBound(
+              registry.costs.list(),
+              target,
+              { pricing, price: firstPrice(sources), sources },
+              { inputTokens, outputTokens }
             )
-            const bound = formula?.upperBound?.({ inputTokens, outputTokens, pricing, price, sources }) ?? null
+            const bound = bounding?.(inputTokens, outputTokens) ?? null
             const allowed = yield* fromStorage(
               writer.OpenLlmRequest({
                 userId: request.userId,
@@ -2014,7 +2011,8 @@ export const layer = (options: ProvidersOptions = {}) =>
                   reservation: {
                     tokens: Math.min(Number.MAX_SAFE_INTEGER, inputTokens + outputTokens),
                     cost: bound?.amount ?? null,
-                    currency: bound?.currency ?? null
+                    currency: bound?.currency ?? null,
+                    rates: boundRates(bounding)
                   }
                 }
               })
@@ -3241,6 +3239,33 @@ export const layer = (options: ProvidersOptions = {}) =>
           )
         })
 
+      const boundRatesOf: ProvidersShape["boundRates"] = (userId, connectionId, modelId) =>
+        Effect.gen(function* () {
+          const connection = yield* fromStorage(reader.GetConnection({ userId, connectionId }))
+          const model = yield* fromStorage(reader.GetModel({ userId, modelId }))
+          const kind = registry.kinds.get(connection.kind)
+          if (model.connectionId !== connection.id || !kind) return null
+          // As a dispatch bounds it (`open` in `attempt`), at a size that reaches every tier.
+          const sources = sourcesOf(
+            { kind, settings: resolveProviderSettings(providerOf(connection), connection.providerSettings) },
+            model
+          )
+          const pricing = {
+            settings: yield* fromStorage(reader.GetCostSettings({ userId })),
+            kind: connection.kind,
+            connectionId,
+            model: model.key
+          }
+          return boundRates(
+            admissionBound(
+              registry.costs.list(),
+              { kind: connection.kind, api: connection.api, model: model.key },
+              { pricing, price: firstPrice(sources), sources },
+              { inputTokens: 1_000_000, outputTokens: 1_000_000 }
+            )
+          )
+        })
+
       /**
        * Where a count goes: the chat's own connection, or the one the user chose to count with
        * (`via`), whose model of the same name is asked (`countingModel.ts`). Local counters
@@ -3353,6 +3378,7 @@ export const layer = (options: ProvidersOptions = {}) =>
 
       return Providers.of({
         estimateCost,
+        boundRates: boundRatesOf,
         countImageTokens,
         countTextTokens,
         decide,
