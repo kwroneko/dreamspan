@@ -121,6 +121,99 @@ export function EstimateList({
   )
 }
 
+/**
+ * Reset summaries (DESIGN §8): asks first, showing what writing this branch's summaries again
+ * from its first message costs, with the same spending limit as enabling. Other branches keep theirs.
+ */
+export function ResetSummariesDialog({
+  session,
+  onOpenChange
+}: {
+  session: ChatSession
+  onOpenChange: (open: boolean) => void
+}) {
+  const [offer, setOffer] = useState<LcmEnableOffer | null>(null)
+  const [error, setError] = useState<AppError | null>(null)
+  const [pending, setPending] = useState(false)
+  const cast = useSyncExternalStore(session.subscribe, () => session.snapshot().cast)
+  // The branch shown when the dialog opened is the one reset.
+  const [forkId] = useState(() => session.snapshot().forkId)
+  const [leafSlotId] = useState(() => session.snapshot().leafSlotId)
+  useEffect(() => {
+    if (leafSlotId === null) return
+    let live = true
+    void session
+      .call((client) => client("GetLcmEnableOffer", { chatId: session.id, leafSlotId, forkId, reset: true }))
+      .then((result) => {
+        if (!live) return
+        if (result.ok) setOffer(result.value)
+        else setError(result.error)
+      })
+    return () => {
+      live = false
+    }
+  }, [session, leafSlotId, forkId])
+  const reset = async () => {
+    if (offer === null) return
+    setPending(true)
+    const result = await session.call((client) =>
+      client("ResetSummaries", {
+        chatId: session.id,
+        leafSlotId: offer.leafSlotId,
+        forkId,
+        approved: offer.fromScratch
+      })
+    )
+    setPending(false)
+    if (result.ok) onOpenChange(false)
+    else {
+      setError(result.error)
+      if (result.error.tag === "LcmEstimateChanged") {
+        const updated = await session.call((client) =>
+          client("GetLcmEnableOffer", { chatId: session.id, leafSlotId: offer.leafSlotId, forkId, reset: true })
+        )
+        if (updated.ok) setOffer(updated.value)
+      }
+    }
+  }
+  return (
+    <Dialog
+      open
+      onOpenChange={onOpenChange}
+      title="Reset summaries"
+      description="This branch's summaries are deleted and written again from the first message, starting now. Other branches keep theirs."
+    >
+      {offer === null ? (
+        error ? (
+          <Alert tone="danger">{error.message}</Alert>
+        ) : leafSlotId === null ? (
+          <Alert tone="warning">The chat has no messages to summarize yet.</Alert>
+        ) : (
+          <Loading label="Working out what it would take…" />
+        )
+      ) : (
+        <>
+          <EstimateList estimate={offer.fromScratch} title="Estimate" cast={cast} />
+          {error && <Alert tone="danger">{error.message}</Alert>}
+          <DialogActions>
+            <Button hint="Closes this dialog and keeps the summaries." onClick={() => onOpenChange(false)}>
+              Cancel
+            </Button>
+            <Button
+              hint="Deletes this branch's summaries and starts writing them again now."
+              variant="primary"
+              pending={pending}
+              onClick={() => void reset()}
+            >
+              Reset and summarize
+            </Button>
+          </DialogActions>
+        </>
+      )}
+    </Dialog>
+  )
+}
+
 export function EnableLcmDialog({
   session,
   onOpenChange

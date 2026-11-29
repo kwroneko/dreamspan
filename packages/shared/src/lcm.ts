@@ -497,7 +497,13 @@ export class LcmApi extends RpcGroup.make(
   }),
   /** What enabling LCM on this chat would do and cost, for the dialog. Reads only. */
   Rpc.make("GetLcmEnableOffer", {
-    payload: { chatId: ChatId, forkId: Schema.optionalKey(Schema.NullOr(ForkId)), leafSlotId: SlotId },
+    payload: {
+      chatId: ChatId,
+      forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
+      leafSlotId: SlotId,
+      /** For Reset summaries: the work of summarizing the branch again from its first message. */
+      reset: Schema.optionalKey(Schema.Boolean)
+    },
     success: LcmEnableOffer,
     error: Schema.Union([NotFound, ServerError])
   }),
@@ -603,5 +609,25 @@ export class LcmApi extends RpcGroup.make(
     },
     success: Draft,
     error: Schema.Union([NotFound, StaleWrite, ServerError])
+  })
+) {}
+
+/** Reset summaries, in a group of its own: AppCoreApi is at TypeScript's instantiation depth. */
+export class ResetSummariesApi extends RpcGroup.make(
+  /**
+   * Reset summaries: this branch stops using every summary it has (failed ones too), its queued
+   * and running summary work stops, and it is summarized again from the first message at once,
+   * as after enabling from scratch and Summarize now. Other branches keep theirs. `approved` is
+   * the offer's `fromScratch` with `reset`; a higher estimate is refused as for EnableLcm.
+   */
+  Rpc.make("ResetSummaries", {
+    payload: {
+      chatId: ChatId,
+      forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
+      leafSlotId: SlotId,
+      approved: Schema.optionalKey(BackfillEstimate)
+    },
+    success: Schema.NullOr(LcmBackfill),
+    error: Schema.Union([NotFound, ServerError, LcmEstimateChanged])
   })
 ) {}

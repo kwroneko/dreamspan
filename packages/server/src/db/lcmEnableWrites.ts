@@ -13,9 +13,13 @@ import {
   shownIn,
   shownVersionDeletedIn,
   slotDeletedIn,
-  viewAt
+  viewAt,
+  writeOverride
 } from "./forkState.ts"
 import { gatheredImages } from "./lcmImages.ts"
+import { insertedOnPath, pathView } from "./lcmDisplay.ts"
+import { rerunRequests } from "./lcmFork.ts"
+import { pathSegments } from "./pathSegments.ts"
 import { uuidv7 } from "@dreamspan/shared/id.ts"
 import { Effect } from "effect"
 import { SqlClient } from "effect/sql"
@@ -305,6 +309,95 @@ export const makeLcmEnableWriteHandlers = (bin: Bin) =>
           }
           return { unhidden, summaryId }
         }).pipe(inFork(sql, chatId, forkId, leafSlotId), transaction(sql, "EnableLcm")),
+
+      // Reset summaries (DESIGN §8): this fork's view only. Rows stay for the forks that select them.
+      ResetSummaries: ({ userId, chatId, leafSlotId, forkId, approved }) =>
+        Effect.gen(function* () {
+          yield* ownedChat(userId, chatId, leafSlotId)
+          yield* requireSummaries(sql, chatId)
+          const fork = (yield* viewAt(sql, chatId, leafSlotId))!
+          const [tip] = yield* sql<{ tip: string | null }>`SELECT tip_slot_id AS tip FROM forks WHERE id = ${fork}`
+          // The whole branch: its tip's path, else the leaf's, with the slots it shows inserted.
+          const leaf = tip?.tip ?? leafSlotId
+          const shown = yield* pathView(sql, chatId, leaf)
+          const summaries = yield* sql<{ id: string; first_slot_id: string }>`${pathSegments(sql, chatId, leaf, null)},
+            path(id) AS MATERIALIZED (
+              SELECT p.id FROM segments g CROSS JOIN slots p ON p.chain_id = g.chain_id AND p.depth BETWEEN g.lo AND g.hi
+            ) SELECT s.id, s.first_slot_id FROM ${shown ? sql`(SELECT id FROM path UNION SELECT value FROM json_each(${insertedOnPath(shown)})) path` : sql`path`}
+              CROSS JOIN summaries s INDEXED BY summaries_last_slot ON s.last_slot_id = path.id
+            WHERE s.chat_id = ${chatId} AND s.sealed = 1 ORDER BY s.rowid`
+          // Superseded by itself: unselected and covering nothing in this fork (readSummary's `retired`).
+          for (const summary of summaries)
+            yield* writeOverride(
+              sql,
+              { id: fork, chatId },
+              {
+                kind: "summary_superseded",
+                targetId: summary.id,
+                slotId: summary.first_slot_id,
+                valueId: summary.id,
+                flag: null
+              }
+            )
+          for (const request of yield* rerunRequests(sql, chatId))
+            yield* writeOverride(
+              sql,
+              { id: fork, chatId },
+              {
+                kind: "summary_rerun",
+                targetId: request.summary_id ?? request.job_id!,
+                slotId: null,
+                valueId: null,
+                flag: 0
+              }
+            )
+          const now = Date.now()
+          const running = yield* sql<{
+            id: string
+            rollout_id: string | null
+          }>`SELECT id, rollout_id FROM summarization_jobs
+            WHERE chat_id = ${chatId} AND fork_id = ${fork} AND status = 'processing'`
+          for (const job of running)
+            if (job.rollout_id !== null)
+              yield* sql`UPDATE rollouts SET status = 'interrupted', completed_at = ${now}, updated_at = ${now}
+                WHERE id = ${job.rollout_id} AND status = 'running'`
+          // Queued, running and failed work of this fork ends, with no result, so nothing reads it as a
+          // replacement. Legacy jobs without a fork are shared and stay.
+          yield* sql`UPDATE summarization_jobs SET status = 'complete', rollout_id = NULL, result_summary_id = NULL, updated_at = ${now}
+            WHERE chat_id = ${chatId} AND fork_id = ${fork} AND status IN ('pending', 'processing', 'failed')`
+          yield* sql`UPDATE jobs SET status = 'complete', updated_at = ${now}
+            WHERE kind = ${BACKFILL_KIND} AND status = 'processing' AND json_extract(payload_json, '$.chatId') = ${chatId}
+              AND coalesce(json_extract(payload_json,'$.forkId'),(SELECT current_fork_id FROM chats WHERE id=${chatId})) IS ${fork}`
+          // As enabling from scratch and then Summarize now: begun and driven at once.
+          if (approved.jobs > 0) {
+            const payload: BackfillPayload = {
+              chatId,
+              forkId: fork,
+              leafSlotId,
+              choice: "scratch",
+              startedAt: now,
+              armed: false,
+              paused: false,
+              capped: false,
+              drive: true,
+              approvedTokens: approved.tokens,
+              approvedCost: approved.cost,
+              currency: approved.currency,
+              ...capFor(approved, { tokens: 0, cost: 0 })
+            }
+            yield* sql`INSERT INTO jobs ${sql.insert({
+              id: uuidv7(),
+              owner_user_id: userId,
+              kind: BACKFILL_KIND,
+              status: "processing",
+              request_class: "background",
+              payload_json: JSON.stringify(payload),
+              created_at: now,
+              updated_at: now
+            })}`
+          }
+          return { retired: summaries.length, stopped: running.map((j) => j.id) }
+        }).pipe(inFork(sql, chatId, forkId, leafSlotId), transaction(sql, "ResetSummaries")),
 
       SetBackfill: ({ userId, chatId, forkId, action, approved }) =>
         Effect.gen(function* () {

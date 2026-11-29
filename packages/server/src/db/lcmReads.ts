@@ -30,10 +30,14 @@ const summaryRows = (
   fork: string | null,
   revision?: string
 ) =>
+  // `retired`: Reset summaries took it out of this fork (it is superseded by itself here), or another
+  // fork wrote it after its own reset, which this fork doesn't share: that fork's rewrite is its
+  // own, and this fork keeps the summaries it had (DESIGN §8, branches independent).
   sql<{
     replacement: number
     choice: number
     superseded: number
+    retired: number
     base_revision_valid: number
     id: Summary["id"]
     chat_id: Summary["chatId"]
@@ -66,6 +70,11 @@ const summaryRows = (
               WHERE bc.summary_id=s.id AND coalesce(bo.value_id,bc.chosen_id,s.id)<>s.id)
               OR coalesce(co.value_id,s.id)<>s.id AS choice,
             EXISTS(SELECT 1 FROM fork_overrides so WHERE so.id=${effectiveOverride(sql, "summary_superseded", fork, "s.id")}) AS superseded,
+            (EXISTS(SELECT 1 FROM fork_overrides so WHERE so.id=${effectiveOverride(sql, "summary_superseded", fork, "s.id")} AND so.value_id=s.id)
+              OR EXISTS(SELECT 1 FROM summarization_jobs fj WHERE fj.result_summary_id=s.id AND fj.fork_id IS NOT NULL AND fj.fork_id IS NOT ${fork}
+                AND NOT EXISTS(SELECT 1 FROM fork_overrides fs WHERE fs.fork_id=fj.fork_id AND fs.kind='summary_superseded' AND fs.target_id=s.id AND fs.value_id=s.id)
+                AND EXISTS(SELECT 1 FROM fork_overrides fo WHERE fo.fork_id=fj.fork_id AND fo.kind='summary_superseded' AND fo.value_id=fo.target_id
+                  AND NOT EXISTS(SELECT 1 FROM fork_overrides fv WHERE fv.id=${effectiveOverride(sql, "summary_superseded", fork, "fo.target_id")} AND fv.value_id=fo.target_id)))) AS retired,
             (SELECT count(*) FROM summary_revisions p WHERE p.summary_id = s.id AND p.seq <= r.seq) AS revision_number, a.depth AS first_depth, b.depth AS last_depth, a.chain_id AS first_chain, b.chain_id AS last_chain
           FROM json_each(${JSON.stringify(ids)}) requested CROSS JOIN summaries s ON s.id=requested.value
           JOIN chats c ON c.id = s.chat_id
@@ -623,6 +632,7 @@ export const primeSummaryReads = (sql: SqlClient.SqlClient, userId: UserId, chat
       const resolved = parts.map((p) => materialize(p.parent_id))
       if (resolved.some((p) => p === undefined)) return undefined
       const fresh =
+        !row.retired &&
         !row.choice &&
         !(row.replacement && row.origin === "generated") &&
         (proof?.fresh ?? 1) === 1 &&
@@ -642,7 +652,7 @@ export const primeSummaryReads = (sql: SqlClient.SqlClient, userId: UserId, chat
         content: row.content,
         tokens: row.token_count,
         origin: row.origin,
-        status: row.superseded ? "superseded" : row.status,
+        status: row.superseded || row.retired ? "superseded" : row.status,
         error: row.error_json,
         batchId: row.batch_id,
         rowVersion: row.row_version,
@@ -815,7 +825,7 @@ export const readSummary = (
       if (fresh && !(yield* imagesMatch(sql, row.chat_id, row.id, row.images_json, fork))) fresh = false
       // An explicit rerun establishes an active generated replacement. Old lineage remains
       // pinned for replay, while live generated ancestors must incorporate the replacement.
-      if (row.choice || (row.replacement && row.origin === "generated")) fresh = false
+      if (row.retired || row.choice || (row.replacement && row.origin === "generated")) fresh = false
       for (const child of children) {
         const parent = yield* read(child.parent_id)
         const [sameGroup] =
@@ -884,7 +894,7 @@ export const readSummary = (
         content: row.content,
         tokens: row.token_count,
         origin: row.origin,
-        status: row.superseded ? "superseded" : row.status,
+        status: row.superseded || row.retired ? "superseded" : row.status,
         error: row.error_json,
         batchId: row.batch_id,
         rowVersion: row.row_version,

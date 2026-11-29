@@ -124,7 +124,8 @@ export const lcmServer = (config: AppConfigShape = testConfig(), pool = false) =
           }),
         beforeReply: (position) => captured!.beforeReply(position),
         planNow: (position, reason) => captured!.planNow(position, reason),
-        runJob: (job) => captured!.runJob(job)
+        runJob: (job) => captured!.runJob(job),
+        stop: (jobIds) => captured!.stop(jobIds)
       })
     })
   )

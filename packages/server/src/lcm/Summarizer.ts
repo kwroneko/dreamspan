@@ -6,7 +6,7 @@ import type { ChatId, ForkId, SlotId, VersionId } from "@dreamspan/shared/chat.t
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import { uuidv7 } from "@dreamspan/shared/id.ts"
 import type { ConnectionId, ModelId } from "@dreamspan/shared/providers.ts"
-import { Cause, Context, Effect, Exit, Layer, Stream } from "effect"
+import { Cause, Context, Effect, Exit, Fiber, Layer, Stream } from "effect"
 import type { ContextSnapshot, Generation } from "../assembler/types.ts"
 import { providerRequest } from "../assembler/wire.ts"
 import { rolloutRequest } from "../agent/wire.ts"
@@ -63,13 +63,16 @@ export class Summarizer extends Context.Service<
     readonly runJob: (job: SummaryJob) => Effect.Effect<void>
     /** Plans and enqueues now, as after a reply; the jobs it made. */
     readonly planNow: (position: Position, reason?: PlanReason) => Effect.Effect<ReadonlyArray<SummaryJob>>
+    /** Stops these jobs' running attempts (Reset summaries ended the jobs already). */
+    readonly stop: (jobIds: ReadonlyArray<string>) => Effect.Effect<void>
   }
 >()("rp/lcm/Summarizer") {
   static readonly none = Layer.succeed(Summarizer)({
     afterReply: () => Effect.void,
     beforeReply: () => Effect.succeed(false),
     runJob: () => Effect.void,
-    planNow: () => Effect.succeed([])
+    planNow: () => Effect.succeed([]),
+    stop: () => Effect.void
   })
   static readonly layer = Layer.effect(Summarizer, makeSummarizer(true))
   /** The same service without its background pool: whoever holds it claims and runs jobs itself (tests). */
@@ -88,6 +91,7 @@ export function makeSummarizer(pool: boolean) {
       hub = yield* ChatHub
     const scope = yield* Effect.scope
     const running = new Map<string, SummaryJob>()
+    const attempts = new Map<string, Fiber.Fiber<void>>()
     let planning = false
     const users = new Set<UserId>(),
       due = new Map<string, { position: Position; at: number; reason: PlanReason | undefined }>()
@@ -286,7 +290,12 @@ export function makeSummarizer(pool: boolean) {
                   failure.value instanceof ProviderError &&
                   failure.value.reason === "budget_held"
                 if (Cause.hasInterruptsOnly(exit.cause) || held)
-                  yield* safe(writer.ReleaseSummaryJob({ userId: job.userId, jobId: job.id, attempt: job.epoch }))
+                  yield* safe(
+                    writer
+                      .ReleaseSummaryJob({ userId: job.userId, jobId: job.id, attempt: job.epoch })
+                      // A job Reset summaries ended has nothing to release.
+                      .pipe(Effect.catchTag("NotFound", () => Effect.void))
+                  )
                 else
                   yield* safe(
                     writer.FailSummaryAttempt({
@@ -465,17 +474,19 @@ export function makeSummarizer(pool: boolean) {
                 if (!job) break
                 running.set(job.id, job)
                 yield* changed(job.chatId)
-                yield* Effect.forkIn(
+                const attempt = yield* Effect.forkIn(
                   safe(run(job)).pipe(
                     Effect.ensuring(
                       Effect.sync(() => {
                         running.delete(job.id)
+                        attempts.delete(job.id)
                         hub.publish(job.chatId, { _tag: "Lcm" })
                       })
                     )
                   ),
                   scope
                 )
+                if (running.has(job.id)) attempts.set(job.id, attempt)
               }
             }
             yield* Effect.sleep(250)
@@ -514,7 +525,13 @@ export function makeSummarizer(pool: boolean) {
         Effect.sync(() => {
           if (pool) schedule(position, "reply")
         }),
-      beforeReply: pool ? waitForRunway : () => Effect.succeed(false)
+      beforeReply: pool ? waitForRunway : () => Effect.succeed(false),
+      stop: (jobIds) =>
+        Effect.forEach(
+          jobIds.flatMap((id) => attempts.get(id) ?? []),
+          (attempt) => Fiber.interrupt(attempt),
+          { discard: true }
+        )
     })
   })
 }

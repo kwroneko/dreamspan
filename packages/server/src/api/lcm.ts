@@ -29,14 +29,12 @@ const billed = (e: BackfillCounts) => e.uncachedInput + e.cachedInput + e.cacheW
 const summaryDraftKey = (summaryId: string, forkId?: ForkId | null) =>
   new DraftKey({ targetKind: "summary_edit", targetId: summaryId, field: forkId ?? "" })
 
-export const makeLcmHandlers = Effect.gen(function* () {
+/** Pricing, approval and the backfill as the UI shows it, shared by the LCM handler layers. */
+const lcmShared = Effect.gen(function* () {
   const reader = yield* Reader
-  const writer = yield* Writer
   const warmth = yield* CacheWarmth
   const hub = yield* ChatHub
   const providers = yield* Providers.Providers
-  const summarizer = yield* Summarizer
-  const userId = Effect.map(CurrentUser, (user) => user.id)
   /** The counts through the summarizer's cost formulas; unpriced when none applies. */
   const priced = (id: UserId, counts: BackfillCounts): Effect.Effect<BackfillEstimate> =>
     Effect.gen(function* () {
@@ -148,6 +146,16 @@ export const makeLcmHandlers = Effect.gen(function* () {
       Effect.sync(() => hub.publish(chatId as never, { _tag: "Lcm" })),
       warmth.refreshUser(id)
     )
+  return { priced, validateApproval, approval, backfillOf, changed }
+})
+
+export const makeLcmHandlers = Effect.gen(function* () {
+  const reader = yield* Reader
+  const writer = yield* Writer
+  const hub = yield* ChatHub
+  const summarizer = yield* Summarizer
+  const userId = Effect.map(CurrentUser, (user) => user.id)
+  const { priced, validateApproval, approval, backfillOf, changed } = yield* lcmShared
   return {
     GetSummaryDetails: (params) =>
       Effect.flatMap(CurrentUser, (user) => reader.GetSummaryDetails({ userId: user.id, ...params })).pipe(
@@ -185,14 +193,15 @@ export const makeLcmHandlers = Effect.gen(function* () {
         yield* writer.SetSummaryRerun({ userId: id, ...params })
         yield* changed(params.chatId, id)
       }).pipe(internal("SetSummaryRerun")),
-    GetLcmEnableOffer: ({ chatId, leafSlotId, forkId }) =>
+    GetLcmEnableOffer: ({ chatId, leafSlotId, forkId, reset }) =>
       Effect.gen(function* () {
         const id = yield* userId
         const basis = yield* reader.EstimateBackfill({
           userId: id,
           chatId,
           leafSlotId,
-          ...(forkId != null ? { forkId } : {})
+          ...(forkId != null ? { forkId } : {}),
+          ...(reset ? { reset } : {})
         })
         return new LcmEnableOffer({
           chatId,
@@ -400,5 +409,44 @@ export const makeSummaryRequestHandlers = Effect.gen(function* () {
       Effect.flatMap(CurrentUser, (user) => reader.GetSummaryRevisionRequest({ userId: user.id, ...params })).pipe(
         internal("GetSummaryRevisionRequest")
       )
+  } satisfies Partial<Parameters<typeof AppApi.of>[0]>
+})
+
+/** Reset summaries (DESIGN §8), in its own layer for the same reason. */
+export const makeResetSummariesHandlers = Effect.gen(function* () {
+  const reader = yield* Reader
+  const writer = yield* Writer
+  const hub = yield* ChatHub
+  const summarizer = yield* Summarizer
+  const userId = Effect.map(CurrentUser, (user) => user.id)
+  const { priced, validateApproval, approval, backfillOf, changed } = yield* lcmShared
+  return {
+    ResetSummaries: ({ chatId, leafSlotId, forkId, approved }) =>
+      Effect.gen(function* () {
+        const id = yield* userId
+        // The figures the user saw bound the allowance, as for enabling.
+        const basis = yield* reader.EstimateBackfill({
+          userId: id,
+          chatId,
+          leafSlotId,
+          ...(forkId != null ? { forkId } : {}),
+          reset: true
+        })
+        yield* validateApproval(approved, yield* priced(id, basis.fromScratch))
+        const done = yield* writer.ResetSummaries({
+          userId: id,
+          chatId,
+          leafSlotId,
+          forkId: forkId ?? null,
+          approved: approval(approved!)
+        })
+        // Work already sent stops; its jobs ended in the write, so nothing records it.
+        yield* summarizer.stop(done.stopped)
+        if (approved!.l1Jobs + approved!.condensations > 0)
+          yield* summarizer.planNow({ userId: id, chatId, leafSlotId, ...(forkId ? { forkId } : {}) }, "completion")
+        hub.publish(chatId, { _tag: "State" })
+        yield* changed(chatId, id)
+        return yield* backfillOf(id, chatId, leafSlotId, forkId)
+      }).pipe(internal("ResetSummaries"))
   } satisfies Partial<Parameters<typeof AppApi.of>[0]>
 })
