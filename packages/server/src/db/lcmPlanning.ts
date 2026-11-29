@@ -30,6 +30,7 @@ import { readDefaults } from "./generationSettings.ts"
 import { backfillOf, overCap, spentSince } from "./lcmBackfill.ts"
 import { jobColumns, type SummaryJob } from "./lcmJobs.ts"
 import { lcmPath, slotInput } from "./lcmPath.ts"
+import { rangeCast } from "./lcmRangeCast.ts"
 import { pathView } from "./lcmDisplay.ts"
 import { readingOnce, readSummary } from "./lcmReads.ts"
 import type { Summary } from "@dreamspan/shared/lcm.ts"
@@ -339,6 +340,8 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
           defaults = yield* readDefaults(sql, userId)
         if (!state.lcm?.enabled)
           return yield* new AssemblyFailed({ reason: "invalid_document", message: "LCM is disabled." })
+        // Who the range's messages were written with, not the chat's cast now (ARCHITECTURE §16).
+        const cast = yield* rangeCast(sql, userId, job.chatId, chain, events)
         const [pinned] = yield* sql<{
           prefix_json: string | null
         }>`SELECT prefix_json FROM summarization_jobs WHERE id=${jobId}`
@@ -418,7 +421,8 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
               style,
               ...(settings.withPreset === "raw" ? { withPreset: false } : {}),
               ...(prefix ? { prefix } : {}),
-              ...(identities ? { audience: identities } : {})
+              ...(identities ? { audience: identities } : {}),
+              ...(cast ? { cast } : {})
             }
           })
           .pipe(Effect.provide(sources.layer))

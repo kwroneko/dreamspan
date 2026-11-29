@@ -39,7 +39,9 @@ export const applySummaryPrefix = (snapshot: ContextSnapshot, prefix?: SummaryPr
     // the view that assembled it, even when the model and preset are the same.
     (prefix.inputs.viewer ?? null) !== (snapshot.inputs.viewer ?? null) ||
     JSON.stringify(prefix.inputs.model) !== JSON.stringify(snapshot.inputs.model) ||
-    JSON.stringify(prefix.inputs.preset) !== JSON.stringify(snapshot.inputs.preset)
+    JSON.stringify(prefix.inputs.preset) !== JSON.stringify(snapshot.inputs.preset) ||
+    // The reply's names are the chat's cast now; a summary's are its range's (db/lcmRangeCast.ts).
+    JSON.stringify(prefix.request.names) !== JSON.stringify(snapshot.request.names)
   )
     return snapshot
   // A frozen reply prefix can hold own-turn notes, even in shared context. Reuse

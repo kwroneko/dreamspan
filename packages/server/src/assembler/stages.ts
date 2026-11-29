@@ -238,11 +238,37 @@ const castOf = (state: ChatState, speakerId: string | null, ordinal: number) =>
     return cast
   })
 
+/**
+ * A summary's cast: who its range's messages were written with, as their versions recorded
+ * (`summaryJob.cast`, db/lcmRangeCast.ts), every persona of the range among the personas.
+ */
+const recordedCastOf = (
+  state: ChatState,
+  recorded: { characters: ReadonlyArray<string>; personas: ReadonlyArray<string> }
+) =>
+  Effect.gen(function* () {
+    const sources = yield* AssemblySources
+    const wanted = [...new Set([...recorded.characters, ...recorded.personas])]
+    const cards = new Map((yield* sources.cards(wanted, state.cardBindings)).map((c) => [c.entity, c]))
+    const characters = recorded.characters.flatMap((e) => cards.get(e) ?? [])
+    const personas = recorded.personas.flatMap((e) => cards.get(e) ?? [])
+    const away = awayAt(state)
+    const absent = new Set([...state.absent, ...(AWAY_ACTS_AS_MUTED ? away : [])])
+    const speaker = characters.find((c) => !absent.has(c.entity) && !away.includes(c.entity)) ?? null
+    const cast: Cast = { characters, personas, absent, speaker, type: "quiet" }
+    return cast
+  })
+
 const castStage: AssemblerStage = {
   id: "cast",
   run: (assembly) =>
     Effect.gen(function* () {
       const target = need(assembly, "target")
+      const recorded = assembly.request.summarizing ? assembly.request.summaryJob?.cast : undefined
+      if (recorded) {
+        assembly.cast = yield* recordedCastOf(need(assembly, "state"), recorded)
+        return assembly
+      }
       assembly.cast = yield* castOf(
         need(assembly, "state"),
         swappedCard(
@@ -531,9 +557,10 @@ const namesFor = (state: ChatState, cast: Cast): Names => {
   const pinned = state.macroBindings
   const join = (cards: ReadonlyArray<CardInput>) => cards.map((c) => modelName(c.doc)).join(", ")
   const everyone = [...cast.characters, ...cast.personas]
-  const persona = cast.personas.at(-1)
+  // One persona for a reply; a summary over a persona switch names each it was written with.
+  const persona = join(cast.personas)
   return {
-    user: pinned["user"] ?? (persona ? modelName(persona.doc) || "User" : "User"),
+    user: pinned["user"] ?? (persona || "User"),
     char: pinned["char"] ?? join(cast.characters),
     group: join(cast.characters),
     groupNotMuted: join(cast.characters.filter((c) => !cast.absent.has(c.entity))),

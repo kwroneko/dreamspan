@@ -448,6 +448,12 @@ export interface ContextSnapshot {
      * knowledge its material is filtered by. Absent: the whole path.
      */
     readonly audience?: ReadonlyArray<string>
+    /**
+     * Who the range's messages were written with (`db/lcmRangeCast.ts`): the characters and
+     * personas their versions recorded, across the whole range. Absent (older snapshots, or
+     * nothing recorded): the chat's cast at the job's last message.
+     */
+    readonly cast?: { readonly characters: ReadonlyArray<string>; readonly personas: ReadonlyArray<string> }
   }
   readonly lcm?: {
     readonly cursor: string | null
