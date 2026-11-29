@@ -11,13 +11,15 @@ import { useChatCards } from "./chatCards.ts"
 // separate contexts not seeing what's said meanwhile; spec/CHARACTER-CONTEXT.md §2.1, unit CU2;
 // a narrator has none) and Speak now. Everything else is under each row's ⋯: write as them, the
 // card's actions (`chatCardActions`, so a plugin's join them), Narrator (§6), make them the
-// persona, remove them. Under them, Add characters (CastAdd.tsx, a `castSections` entry).
+// persona, remove them. Then who wrote on this branch and is no longer in the chat ("Earlier in
+// this chat": a persona played before, a character who left), each opening their card. Under
+// them, Add characters (CastAdd.tsx, a `castSections` entry).
 // Changes to who's here are state events at the leaf shown, so they apply from the latest
 // message on, on this branch.
 import type { CastCard } from "@dreamspan/shared/chat.ts"
 import type { CastChange, ChatCard } from "@dreamspan/shared/chatSetupApi.ts"
 import { AsyncResult } from "effect/reactivity"
-import { useMemo, useState, useSyncExternalStore } from "react"
+import { useId, useMemo, useState, useSyncExternalStore } from "react"
 import type { AppError } from "../../errors.ts"
 import { Avatar } from "../../ui/Avatar.tsx"
 import { Menu, MenuCheckboxItem, MenuItem } from "../../ui/Menu.tsx"
@@ -45,7 +47,9 @@ function MemberMore({
   onChange,
   onPersona,
   persona = false,
-  narrator = false
+  narrator = false,
+  open,
+  onOpenChange
 }: {
   session: ChatSession
   card: CastCard
@@ -55,11 +59,20 @@ function MemberMore({
   persona?: boolean
   /** Their role in this chat is the narrator (`cast.role`). */
   narrator?: boolean
+  /** Controlled by the row, whose right click opens it too. */
+  open?: boolean
+  onOpenChange?: (open: boolean) => void
 }) {
   const showPanel = useShowPanel()
   const name = card.name
   return (
-    <Menu trigger={<IconButton icon="more" label={`More for ${name}`} />} label={name} keepMounted>
+    <Menu
+      trigger={<IconButton icon="more" label={`More for ${name}`} />}
+      label={name}
+      keepMounted
+      open={open}
+      {...(onOpenChange ? { onOpenChange: (next: boolean) => onOpenChange(next) } : {})}
+    >
       <MenuItem
         description={`The composer writes as ${name}: what you send is their message.`}
         onClick={() => writeAs(session, card.entityId)}
@@ -100,6 +113,60 @@ function MemberMore({
   )
 }
 
+/**
+ * One cast row (the characters, a pending chat's, those earlier in the chat): the portrait, the
+ * name opening their tab in the panel, the version and badges, then the row's buttons. With
+ * `onMenu`, a right click on the row opens its ⋯, as rows across the app do.
+ */
+function CastRow({
+  card,
+  dimmed = false,
+  badges,
+  onMenu,
+  children
+}: {
+  card: CastCard
+  dimmed?: boolean
+  badges?: ReactNode
+  onMenu?: () => void
+  children: ReactNode
+}) {
+  const showPanel = useShowPanel()
+  const name = card.name
+  return (
+    <li
+      aria-label={name}
+      className="flex items-center gap-3 py-2"
+      onContextMenu={(event) => {
+        // A portrait's own menu keeps its place.
+        if (onMenu === undefined || event.defaultPrevented) return
+        event.preventDefault()
+        onMenu()
+      }}
+    >
+      <span className={dimmed ? "opacity-50" : ""}>
+        <Avatar id={card.entityId} name={name} mediaId={card.avatarMediaId} crop={card.avatarCrop} size="lg" preview />
+      </span>
+      <div className="flex min-w-0 flex-1 flex-col items-start gap-0.5">
+        <Tooltip label="Opens this character’s card in the panel.">
+          <button
+            type="button"
+            title={name}
+            aria-label={`${name}: open their card`}
+            onClick={() => showPanel(`card:${card.entityId}`)}
+            className={`line-clamp-2 max-w-full rounded-sm text-left font-medium [overflow-wrap:anywhere] outline-none hover:underline focus-visible:ring-2 focus-visible:ring-focus ${dimmed ? "text-muted" : ""}`}
+          >
+            {name}
+          </button>
+        </Tooltip>
+        <CardVersion card={card} />
+        {badges}
+      </div>
+      {children}
+    </li>
+  )
+}
+
 function Member({
   session,
   card,
@@ -126,7 +193,7 @@ function Member({
   onError: (error: AppError | null) => void
 }) {
   const [speaking, setSpeaking] = useState(false)
-  const showPanel = useShowPanel()
+  const [menu, setMenu] = useState(false)
   const name = card.name
   const speak = async () => {
     setSpeaking(true)
@@ -136,24 +203,12 @@ function Member({
     onError(outcome.ok ? null : outcome.error)
   }
   return (
-    <li aria-label={name} className="flex items-center gap-3 py-2">
-      <span className={muted || away ? "opacity-50" : ""}>
-        <Avatar id={card.entityId} name={name} mediaId={card.avatarMediaId} crop={card.avatarCrop} size="lg" preview />
-      </span>
-      <div className="flex min-w-0 flex-1 flex-col items-start gap-0.5">
-        <Tooltip label="Opens this character’s card in the panel.">
-          <button
-            type="button"
-            title={name}
-            aria-label={`${name}: open their card`}
-            onClick={() => showPanel(`card:${card.entityId}`)}
-            className={`line-clamp-2 max-w-full rounded-sm text-left font-medium [overflow-wrap:anywhere] outline-none hover:underline focus-visible:ring-2 focus-visible:ring-focus ${muted || away ? "text-muted" : ""}`}
-          >
-            {name}
-          </button>
-        </Tooltip>
-        <CardVersion card={card} />
-        {(writing || muted || away || narrator || card.inBin) && (
+    <CastRow
+      card={card}
+      dimmed={muted || away}
+      onMenu={() => setMenu(true)}
+      badges={
+        (writing || muted || away || narrator || card.inBin) && (
           <span className="flex flex-wrap items-center gap-1">
             {writing && <Badge tone="success">writing…</Badge>}
             {narrator && <Badge tone="accent">Narrator</Badge>}
@@ -161,8 +216,9 @@ function Member({
             {muted && <Badge tone="warning">Muted</Badge>}
             {card.inBin && <Badge tone="danger">in the bin</Badge>}
           </span>
-        )}
-      </div>
+        )
+      }
+    >
       {/* Muting stops them being picked to reply (DESIGN §3.5); they can still be made to speak. */}
       <IconButton
         icon={muted ? "muted" : "volume"}
@@ -203,8 +259,74 @@ function Member({
         onChange={onChange}
         onPersona={onPersona}
         narrator={narrator}
+        open={menu}
+        onOpenChange={setMenu}
       />
-    </li>
+    </CastRow>
+  )
+}
+
+/**
+ * Someone who wrote on this branch and is no longer in the chat (a persona played before, a
+ * character who left): the same row, opening their card, with the card's own actions and the
+ * ways back into the chat. Nothing here changes what they wrote.
+ */
+function PastMember({
+  session,
+  card,
+  info,
+  onChange,
+  onPersona
+}: {
+  session: ChatSession
+  card: CastCard
+  info: ChatCard | undefined
+  onChange: (change: CastChange) => void
+  onPersona: () => void
+}) {
+  const [menu, setMenu] = useState(false)
+  const showPanel = useShowPanel()
+  const name = card.name
+  return (
+    <CastRow
+      card={card}
+      onMenu={() => setMenu(true)}
+      badges={
+        (card.persona || card.inBin) && (
+          <span className="flex flex-wrap items-center gap-1">
+            {card.persona && <PersonaBadge />}
+            {card.inBin && <Badge tone="danger">in the bin</Badge>}
+          </span>
+        )
+      }
+    >
+      <Menu
+        trigger={<IconButton icon="more" label={`More for ${name}`} />}
+        label={name}
+        keepMounted
+        open={menu}
+        onOpenChange={setMenu}
+      >
+        <SlotOutlet slot={castMemberNavigation} props={{ session, card }} />
+        <MenuItem description="Edit their card here." onClick={() => showPanel(`card:${card.entityId}`)}>
+          Edit the card here
+        </MenuItem>
+        <ChatCardActions session={session} card={card} info={info} past surface="cast" />
+        {!card.inBin && (
+          <>
+            <MenuItem description={`You play ${name} in this chat again: {{user}} is them.`} onClick={onPersona}>
+              Use as my persona
+            </MenuItem>
+            <MenuItem
+              description={`${name} joins the chat again as a character, from the latest message on.`}
+              onClick={() => onChange({ _tag: "Join", entityId: card.entityId })}
+            >
+              Add to chat
+            </MenuItem>
+          </>
+        )}
+      </Menu>
+    </CastRow>
   )
 }
 
@@ -322,6 +444,12 @@ export function CastTab({ session }: { session: ChatSession }) {
     await change({ _tag: "Persona", entityId: card.entityId })
   }
   const persona = playedByMe[0] ?? null
+  // Who wrote on this branch and isn't in the chat now, most recent first (`Cast.pastMembers`).
+  const past = (cast?.pastMembers ?? []).flatMap((id) => {
+    const card = view.cards.get(id)
+    return card === undefined ? [] : [card]
+  })
+  const pastHeading = useId()
 
   if (cast === null) return <p className="text-sm text-muted">Loading who's here…</p>
   return (
@@ -379,6 +507,28 @@ export function CastTab({ session }: { session: ChatSession }) {
           </ul>
         )}
       </div>
+      {past.length > 0 && (
+        <section aria-labelledby={pastHeading} className="flex flex-col gap-1">
+          <h2 id={pastHeading} className="border-t border-border pt-3 text-sm font-semibold">
+            Earlier in this chat
+          </h2>
+          <ul
+            aria-label="Earlier in this chat"
+            className="grid gap-x-6 @3xl:grid-cols-[repeat(auto-fill,minmax(22rem,1fr))]"
+          >
+            {past.map((card) => (
+              <PastMember
+                key={card.entityId}
+                session={session}
+                card={card}
+                info={info.get(card.entityId)}
+                onChange={(next) => void change(next)}
+                onPersona={() => void choosePersona(card)}
+              />
+            ))}
+          </ul>
+        </section>
+      )}
       <SlotOutlet
         slot={castSections}
         except={REPLY_SETTINGS}
@@ -411,25 +561,17 @@ function PendingMember({
   onRemove: () => void
 }) {
   const showPanel = useShowPanel()
+  const [menu, setMenu] = useState(false)
   const name = card.name
   return (
-    <li aria-label={name} className="flex items-center gap-3 py-2">
-      <Avatar id={card.entityId} name={name} mediaId={card.avatarMediaId} crop={card.avatarCrop} size="lg" preview />
-      <div className="flex min-w-0 flex-1 flex-col items-start gap-0.5">
-        <Tooltip label="Opens this character’s card in the panel.">
-          <button
-            type="button"
-            title={name}
-            aria-label={`${name}: open their card`}
-            onClick={() => showPanel(`card:${card.entityId}`)}
-            className="line-clamp-2 max-w-full rounded-sm text-left font-medium [overflow-wrap:anywhere] outline-none hover:underline focus-visible:ring-2 focus-visible:ring-focus"
-          >
-            {name}
-          </button>
-        </Tooltip>
-        <CardVersion card={card} />
-      </div>
-      <Menu trigger={<IconButton icon="more" label={`More for ${name}`} />} label={name} keepMounted>
+    <CastRow card={card} onMenu={() => setMenu(true)}>
+      <Menu
+        trigger={<IconButton icon="more" label={`More for ${name}`} />}
+        label={name}
+        keepMounted
+        open={menu}
+        onOpenChange={setMenu}
+      >
         <MenuItem
           description="Opens their card's fields in this panel."
           onClick={() => showPanel(`card:${card.entityId}`)}
@@ -447,7 +589,7 @@ function PendingMember({
           </MenuItem>
         )}
       </Menu>
-    </li>
+    </CastRow>
   )
 }
 

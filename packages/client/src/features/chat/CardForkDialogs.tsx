@@ -37,6 +37,8 @@ export interface ChatCardActionProps {
   persona?: boolean | undefined
   /** Where it's shown, when more than its card's tab shows it (the cast's menu): a dialog it opens is that place's. */
   surface?: "cast" | undefined
+  /** No longer in the chat on this branch (it wrote earlier): actions on its place in the cast leave it out. */
+  past?: boolean | undefined
 }
 
 /** The full card editor, over the chat (the chat stays as it was); without the workspace, its page. */
@@ -85,13 +87,13 @@ export function EditChatCard({ session, card, info, presentation }: ChatCardActi
     </MenuAction>
   )
 }
-export function ForkChatCard({ session, card, info, persona, surface }: ChatCardActionProps) {
+export function ForkChatCard({ session, card, info, persona, surface, past }: ChatCardActionProps) {
   // A URL place (editor/durable.tsx): a reload opens the dialog again, with its names as typed.
   // The cast's menu stays mounted beside the card's tab, so each surface has its own.
   const [open, setOpen] = useOpenPlace(
     `card-fork:${session?.id ?? "pending"}:${card.entityId}${surface ? `:${surface}` : ""}`
   )
-  if (persona || session === null) return null
+  if (persona || past || session === null) return null
   return (
     <>
       <MenuAction
@@ -108,9 +110,9 @@ export function ForkChatCard({ session, card, info, persona, surface }: ChatCard
     </>
   )
 }
-export function ChooseChatCard({ session, card, info, persona }: ChatCardActionProps) {
+export function ChooseChatCard({ session, card, info, persona, past }: ChatCardActionProps) {
   const [open, setOpen] = useState(false)
-  if (persona || session === null) return null
+  if (persona || past || session === null) return null
   return (
     <>
       <MenuAction

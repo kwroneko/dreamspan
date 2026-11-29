@@ -85,10 +85,11 @@ export function PendingCharacterTab({ pending, view, tab }: PendingPanelProps) {
 }
 
 function ChatCharacterPanel({ session, view, entityId }: { session: ChatSession; view: ChatView; entityId: EntityId }) {
-  const card = view.cast?.participants.includes(entityId)
-    ? view.cast.cards.find((item) => item.entityId === entityId)
-    : view.cast?.playedByMe.includes(entityId)
-      ? view.cast.cards.find((item) => item.entityId === entityId)
+  // In the cast, or earlier in this chat (it wrote on this branch and left): its card opens alike.
+  const past = view.cast?.pastMembers?.includes(entityId) ?? false
+  const card =
+    view.cast?.participants.includes(entityId) || view.cast?.playedByMe.includes(entityId) || past
+      ? view.cast!.cards.find((item) => item.entityId === entityId)
       : undefined
   const live = card !== undefined && !card.inBin
   const persona = view.cast?.playedByMe.includes(entityId) ?? false
@@ -101,7 +102,9 @@ function ChatCharacterPanel({ session, view, entityId }: { session: ChatSession;
       </p>
     )
   if (info && live)
-    return <CardPanel key={info.refId} session={session} view={view} card={card} info={info} persona={persona} />
+    return (
+      <CardPanel key={info.refId} session={session} view={view} card={card} info={info} persona={persona} past={past} />
+    )
   return (
     <div className="flex flex-col gap-4">
       <CardHeader
@@ -193,7 +196,8 @@ function CardPanel({
   view,
   card,
   info,
-  persona
+  persona,
+  past = false
 }: {
   /** Null in a chat not made yet, which `pending` is. */
   session: ChatSession | null
@@ -203,6 +207,8 @@ function CardPanel({
   info: ChatCardInfo & Partial<Pick<ChatCard, "definition">>
   /** The card you play: saving changes it wherever you play it. */
   persona: boolean
+  /** It wrote earlier on this branch and is no longer in the chat. */
+  past?: boolean
 }) {
   const choices = session === null ? pending : composerChoice(session)
   const remote = remoteOf(card.entityId) !== null
@@ -293,7 +299,7 @@ function CardPanel({
                     <SlotOutlet
                       slot={chatCardActions}
                       only="card.edit"
-                      props={{ session, card, info, persona, presentation: "header" }}
+                      props={{ session, card, info, persona, past, presentation: "header" }}
                     />
                   </>
                 }
@@ -315,7 +321,7 @@ function CardPanel({
           {remote ? (
             <RemoteCardActions card={card} />
           ) : (
-            <SlotOutlet slot={chatCardActions} except={["card.edit"]} props={{ session, card, info, persona }} />
+            <SlotOutlet slot={chatCardActions} except={["card.edit"]} props={{ session, card, info, persona, past }} />
           )}
         </div>
         {!remote && <SlotOutlet slot={chatCharacterRows} props={{ card, persona, single }} />}

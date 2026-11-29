@@ -63,11 +63,18 @@ export function CardChatsLink({ entityId, label }: CardSurfaceContext) {
   )
 }
 
-/** The wording follows who the user plays in this chat, independent of the persona folder. */
+/**
+ * The wording follows who the user plays in this chat, independent of the persona folder; for
+ * one earlier in the chat (no longer in it), a persona-folder card was played: "Chats as".
+ */
 export function CastChatsLink({ session, card }: { session: ChatSession; card: CastCard }) {
-  const persona = useSyncExternalStore(session.subscribe, () =>
-    session.snapshot().cast?.playedByMe.includes(card.entityId)
-  )
+  const persona = useSyncExternalStore(session.subscribe, () => {
+    const cast = session.snapshot().cast
+    return (
+      cast?.playedByMe.includes(card.entityId) === true ||
+      (card.persona && cast?.pastMembers?.includes(card.entityId) === true)
+    )
+  })
   const { open } = useCardChats(card.entityId)
   return (
     <MenuItem description={hint(card.name)} onClick={open}>

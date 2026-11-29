@@ -1,4 +1,5 @@
-// The Cast tab and each character tab read the same live definitions at the viewed tip.
+// The Cast tab and each character tab read the same live definitions at the viewed tip: the
+// cast's cards, and those earlier in the chat (`Cast.pastMembers`), whose tabs edit them too.
 import { useAtomValue } from "@effect/atom-react"
 import type { ChatId, EntityId, ForkId, SlotId } from "@dreamspan/shared/chat.ts"
 import type { ChatCard } from "@dreamspan/shared/chatSetupApi.ts"
@@ -26,7 +27,10 @@ export function useChatCards(session: ChatSession) {
       cast?.cards
         .filter(
           (card) =>
-            !card.inBin && (cast.participants.includes(card.entityId) || cast.playedByMe.includes(card.entityId))
+            !card.inBin &&
+            (cast.participants.includes(card.entityId) ||
+              cast.playedByMe.includes(card.entityId) ||
+              cast.pastMembers?.includes(card.entityId) === true)
         )
         .map((card) => card.entityId)
         .sort() ?? []
