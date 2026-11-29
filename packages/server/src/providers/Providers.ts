@@ -93,7 +93,7 @@ import {
   providerError,
   RETRYABLE
 } from "./errors.ts"
-import { samePayloadLimits } from "./outputLimit.ts"
+import { replyShortenedNote, samePayloadLimits, withReplyRoom } from "./outputLimit.ts"
 import { TEST_MODEL_KEYS } from "@dreamspan/shared/providerApi.ts"
 import { ConnectionForRequest } from "../db/ops.ts"
 import { fetchEndpoints, ModelListError } from "./modelLists.ts"
@@ -182,6 +182,12 @@ export interface StreamRequest {
     readonly replyTool?: string
     readonly reasoning?: ThinkingLevel
     readonly maxTokens?: number
+    /**
+     * The output the context leaves room for, below the Reply length (an agent run's later
+     * request, grown by tool results: agent/session.ts `replyRoom`). The request is limited to
+     * it on every API's field, and the request inspector's notes say so.
+     */
+    readonly replyRoom?: { readonly tokens: number; readonly replyLength: number }
     readonly outputBudget?: { remaining: number }
     /**
      * The chat sends earlier replies' reasoning back (assembler/reasoningReplay.ts): on a model
@@ -324,11 +330,15 @@ const TRANSPORT_AUTH = "authorized-by-transport"
 const isPlain = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value)
 
-/** The caller's fields over pi-ai's body: objects merge key by key (Google's `config`), anything else replaces. */
+/**
+ * The caller's fields over pi-ai's body: objects merge key by key (Google's `config`), anything
+ * else replaces, and `undefined` removes the key (as JSON would), so no later step finds it.
+ */
 const merged = (base: unknown, over: Readonly<Record<string, unknown>>): Record<string, unknown> => {
   const out: Record<string, unknown> = isPlain(base) ? { ...base } : {}
   for (const [key, value] of Object.entries(over)) {
-    out[key] = isPlain(value) && isPlain(out[key]) ? merged(out[key], value) : value
+    if (value === undefined) delete out[key]
+    else out[key] = isPlain(value) && isPlain(out[key]) ? merged(out[key], value) : value
   }
   return out
 }
@@ -2186,13 +2196,24 @@ export const layer = (options: ProvidersOptions = {}) =>
               })
               // pi-ai's managed effort puts a system message before the reply and before each
               // earlier reply it knows the effort of; those are part of a bound block's prefix.
-              const streamModel =
+              // And pi-ai never lowers the reply length to its own estimate of the room left
+              // (outputLimit.ts `withReplyRoom`): the assembler reserved it within the window,
+              // and an agent run's later request says how much is left (`replyRoom`).
+              const room = options.replyRoom ? Math.max(1, Math.floor(options.replyRoom.tokens)) : undefined
+              const maxTokens =
+                room !== undefined && options.maxTokens !== undefined
+                  ? Math.min(room, options.maxTokens)
+                  : options.maxTokens
+              const streamModel = withReplyRoom(
                 options.replayReasoning &&
-                (piModel.compat as { readonly supportsMidConvoEffort?: boolean } | undefined)
-                  ?.supportsMidConvoEffort === true &&
-                terms.prefix
+                  (piModel.compat as { readonly supportsMidConvoEffort?: boolean } | undefined)
+                    ?.supportsMidConvoEffort === true &&
+                  terms.prefix
                   ? ({ ...piModel, compat: { ...piModel.compat, supportsMidConvoEffort: false } } as PiModel<Api>)
-                  : piModel
+                  : piModel,
+                transcript,
+                maxTokens
+              )
               if (!prepared.kind.acceptsFetch) heardAt = Date.now()
               const events = prepared.kind.streams.streamSimple(streamModel, transcript, {
                 // A keyless local server still needs a value; pi's direct calls require one. A
@@ -2217,7 +2238,7 @@ export const layer = (options: ProvidersOptions = {}) =>
                     }
                   : {}),
                 ...(options.reasoning !== undefined ? { reasoning: options.reasoning } : {}),
-                ...(options.maxTokens !== undefined ? { maxTokens: options.maxTokens } : {}),
+                ...(maxTokens !== undefined ? { maxTokens } : {}),
                 ...(options.temperature !== undefined ? { temperature: options.temperature } : {}),
                 ...(options.sessionId !== undefined ? { sessionId: options.sessionId } : {}),
                 ...(options.cacheRetention !== undefined ? { cacheRetention: options.cacheRetention } : {}),
@@ -2314,13 +2335,17 @@ export const layer = (options: ProvidersOptions = {}) =>
                   const budget = options.outputBudget
                   if (budget && (!prepared.kind.limitOutput || budget.remaining < 1))
                     throw new Error("The reply's token limit is exhausted or this provider cannot enforce it.")
-                  const final = budget ? prepared.kind.limitOutput!(netted, budget.remaining) : netted
+                  // The room an agent run's context leaves, on every API's field (a Chat
+                  // Completions body carries the reply length in its own fields).
+                  const roomed =
+                    room !== undefined && prepared.kind.limitOutput ? prepared.kind.limitOutput(netted, room) : netted
+                  const final = budget ? prepared.kind.limitOutput!(roomed, budget.remaining) : roomed
                   // The limit is the run's when it binds: the payload differs from one limited to no
                   // effective ceiling (a smaller limit of the reply's own is kept by both).
                   if (budget)
                     state.budgetCut = !samePayloadLimits(
                       final,
-                      prepared.kind.limitOutput!(netted, Number.MAX_SAFE_INTEGER)
+                      prepared.kind.limitOutput!(roomed, Number.MAX_SAFE_INTEGER)
                     )
                   state.binding = binding
                   state.sent = final
@@ -2335,6 +2360,16 @@ export const layer = (options: ProvidersOptions = {}) =>
                       : history
                         ? [{ kind: "reasoning_left_out" as const, message: HISTORY_DROP_NOTES[bound.reason] }]
                         : [{ kind: "thinking_left_out" as const, message: DROP_NOTES[bound.reason] }]
+                  // A reply length lowered to the room left is the request inspector's to show.
+                  const roomNotes =
+                    room === undefined
+                      ? []
+                      : [
+                          {
+                            kind: "reply_shortened" as const,
+                            message: replyShortenedNote(room, options.replyRoom!.replyLength)
+                          }
+                        ]
                   await runProviderEffect(open(final), { signal })
                   const policy = documentedCachePolicy(
                     { provider: prepared.cacheContract ?? "", api: prepared.api, model: model.key },
@@ -2404,7 +2439,8 @@ export const layer = (options: ProvidersOptions = {}) =>
                                           kind: "compatibility" as const,
                                           message
                                         })),
-                                        ...thinkingNotes
+                                        ...thinkingNotes,
+                                        ...roomNotes
                                       ]
                                     },
                                     prepared.scrub

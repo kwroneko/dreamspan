@@ -155,7 +155,9 @@ export const ContextIssue = Schema.Struct({
     // Thinking kept out of a request: hidden by the user, or signed thinking the provider would refuse.
     "thinking_left_out",
     // Earlier replies' reasoning the preset sends back but this request couldn't: inspector only.
-    "reasoning_left_out"
+    "reasoning_left_out",
+    // A reply length lowered to the room an agent run's context left: inspector only.
+    "reply_shortened"
   ]),
   message: Schema.String
 })
