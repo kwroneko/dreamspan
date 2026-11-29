@@ -9,6 +9,7 @@ import { registerEditCaret } from "../../ui/editCaret.ts"
 import { registerMessageCopy } from "../../ui/messageCopy.tsx"
 import { CardHeader } from "../../ui/Surface.tsx"
 import { appTools, useTitle } from "../shell.tsx"
+import { CustomCssPreference, ThemePreference } from "./Appearance.tsx"
 import { ChatWidthPreference } from "./ChatWidth.tsx"
 import { MessageColorPreferences } from "./MessageColors.tsx"
 import { MessageToolbarPreferences } from "./MessageToolbarPreferences.tsx"
@@ -47,7 +48,7 @@ export const registerDisplay = () => [
     nav: {
       label: "Interface",
       order: 20,
-      description: "How chats look and send: their width, what Enter does, and how messages show."
+      description: "How the app and chats look: theme, custom CSS, chat width, what Enter does, and how messages show."
     }
   }),
   routes.register({
@@ -59,6 +60,9 @@ export const registerDisplay = () => [
   messageRenderers.register({ id: "markdown", order: 0, component: StMarkdown }),
   // HTML in messages (ui/html/parts.ts): the inline schema and the document-block classifier.
   ...registerHtmlParts(),
+  // The account's theme and custom CSS on every authenticated page (Appearance.tsx).
+  appTools.register({ id: "display.theme", order: 0, component: ThemePreference }),
+  appTools.register({ id: "display.custom-css", order: 0, component: CustomCssPreference }),
   appTools.register({ id: "display.message-colors", order: 0, component: MessageColorPreferences }),
   appTools.register({ id: "display.chat-width", order: 0, component: ChatWidthPreference }),
   // Which message actions show as buttons, from the account (messageActions.tsx).

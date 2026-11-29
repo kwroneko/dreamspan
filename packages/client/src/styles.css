@@ -55,7 +55,7 @@
 }
 
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
+  :root:where(:not([data-theme="light"])) {
     --message-main-default: #dcdcd2;
     --message-italics-default: #919191;
     --message-underline-default: #bce7cf;
@@ -88,7 +88,7 @@
   }
 }
 
-:root[data-theme="dark"] {
+:root:where([data-theme="dark"]) {
   --message-main-default: #dcdcd2;
   --message-italics-default: #919191;
   --message-underline-default: #bce7cf;
@@ -758,7 +758,7 @@ main:has(> [data-fill]) {
   --prompt-chatHistory: oklch(43% 0.11 260);
 }
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
+  :root:where(:not([data-theme="light"])) {
     --prompt-main: oklch(80% 0.1 265);
     --prompt-jailbreak: oklch(80% 0.1 15);
     --prompt-nsfw: oklch(80% 0.1 330);
@@ -776,7 +776,7 @@ main:has(> [data-fill]) {
     --prompt-chatHistory: oklch(80% 0.1 260);
   }
 }
-:root[data-theme="dark"] {
+:root:where([data-theme="dark"]) {
   --prompt-main: oklch(80% 0.1 265);
   --prompt-jailbreak: oklch(80% 0.1 15);
   --prompt-nsfw: oklch(80% 0.1 330);
@@ -1002,11 +1002,11 @@ main:has(> [data-fill]) {
   --prompt-notes: oklch(43% 0.11 65);
 }
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
+  :root:where(:not([data-theme="light"])) {
     --prompt-notes: oklch(80% 0.1 65);
   }
 }
-:root[data-theme="dark"] {
+:root:where([data-theme="dark"]) {
   --prompt-notes: oklch(80% 0.1 65);
 }
 [data-note-slot] {

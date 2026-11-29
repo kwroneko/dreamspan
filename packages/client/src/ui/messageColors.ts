@@ -12,7 +12,7 @@ const subscribeTheme = (changed: () => void) => {
   const media = window.matchMedia("(prefers-color-scheme: dark)")
   media.addEventListener("change", changed)
   const observer = new MutationObserver(changed)
-  observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] })
+  observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-custom-css"] })
   return () => {
     media.removeEventListener("change", changed)
     observer.disconnect()

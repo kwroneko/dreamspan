@@ -125,9 +125,21 @@ const choicesById = Schema.Record(Schema.String, Schema.Boolean).check(
     expected: "ids of at most 200 characters"
   })
 )
+/** "Theme" (owner, 2026-11-29): follow the system's light or dark, or keep one of them. */
+export const ThemeChoice = Schema.Literals(["system", "light", "dark"])
+export type ThemeChoice = typeof ThemeChoice.Type
+/** The most characters the account's custom CSS keeps (owner, 2026-11-29). */
+export const CUSTOM_CSS_MAX = 65_536
 /** The user's display choices that follow them across devices (`settings`). */
 const messageColor = Schema.NullOr(Schema.String.check(Schema.isPattern(/^#[\da-f]{6}$/i)))
 const displayFields = {
+  theme: ThemeChoice,
+  /**
+   * The user's own stylesheet over the app's (owner, 2026-11-29): applied after it, in every
+   * authenticated page, while `customCssEnabled`. Only its length is checked.
+   */
+  customCss: Schema.String.check(Schema.isMaxLength(CUSTOM_CSS_MAX)),
+  customCssEnabled: Schema.Boolean,
   mainTextColor: messageColor,
   italicsTextColor: messageColor,
   underlineTextColor: messageColor,
@@ -208,6 +220,9 @@ const displayFields = {
 export const DisplayPrefs = Schema.Struct(displayFields)
 /** Writes merge only the named choices, so independent controls never reset each other. */
 export const DisplayPrefsChange = Schema.Struct({
+  theme: Schema.optionalKey(displayFields.theme),
+  customCss: Schema.optionalKey(displayFields.customCss),
+  customCssEnabled: Schema.optionalKey(displayFields.customCssEnabled),
   mainTextColor: Schema.optionalKey(displayFields.mainTextColor),
   italicsTextColor: Schema.optionalKey(displayFields.italicsTextColor),
   underlineTextColor: Schema.optionalKey(displayFields.underlineTextColor),
@@ -247,6 +262,9 @@ export const DisplayPrefsChange = Schema.Struct({
 })
 export type DisplayPrefsChange = typeof DisplayPrefsChange.Type
 export const DEFAULT_DISPLAY_PREFS: DisplayPrefs = {
+  theme: "system",
+  customCss: "",
+  customCssEnabled: true,
   mainTextColor: null,
   italicsTextColor: null,
   underlineTextColor: null,

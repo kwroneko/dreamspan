@@ -361,7 +361,7 @@ export function DocumentFrame({ index, source, sourceMap }: DocumentBlockProps) 
     const attributes = new MutationObserver(themeChanged)
     attributes.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ["data-theme", "class", "style"]
+      attributeFilter: ["data-theme", "data-custom-css", "class", "style"]
     })
     const resized = () => post({ type: "dreamspan:vh", vh: columnHeight(frame.current) })
     window.addEventListener("resize", resized)

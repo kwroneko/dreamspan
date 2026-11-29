@@ -1,7 +1,7 @@
 import { assert, it } from "@effect/vitest"
-import { CHAT_WIDTH, DEFAULT_DISPLAY_PREFS, DisplayPrefsChange } from "@dreamspan/shared/chatApi.ts"
+import { CHAT_WIDTH, CUSTOM_CSS_MAX, DEFAULT_DISPLAY_PREFS, DisplayPrefsChange } from "@dreamspan/shared/chatApi.ts"
 import { Effect, Schema } from "effect"
-import { client, testConfig, withServer } from "./support/config.ts"
+import { client, serverPort, testConfig, withServer } from "./support/config.ts"
 import { generateReply, eventually, finished } from "./support/generation.ts"
 import { completionChunks, sse, startMockProvider } from "./support/mockProvider.ts"
 import { fixtureSql } from "./support/lcmFixtures.ts"
@@ -239,4 +239,61 @@ it.live("message spacing leaves the complete model request byte-identical", () =
       before
     )
   }).pipe(Effect.scoped, withServer(testConfig()))
+)
+
+/** SetDisplayPrefs sent as raw JSON on the RPC socket, past the client's own encoding: the exit's tag. */
+const rawSetDisplayPrefs = (prefs: unknown) =>
+  Effect.flatMap(serverPort, (port) =>
+    Effect.callback<string>((resume) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${port}/rpc`, {
+        headers: { Origin: `http://127.0.0.1:${port}` }
+      } as unknown as Array<string>)
+      ws.onopen = () =>
+        ws.send(JSON.stringify({ _tag: "Request", id: "1", tag: "SetDisplayPrefs", payload: { prefs }, headers: [] }))
+      ws.onmessage = (event) => {
+        const message = JSON.parse(String(event.data)) as { _tag: string; exit?: { _tag: string } }
+        if (message._tag !== "Exit") return
+        ws.close()
+        resume(Effect.succeed(message.exit!._tag))
+      }
+      ws.onerror = () => resume(Effect.succeed("refused"))
+    })
+  )
+
+it.live("theme and custom CSS persist per account, keep other choices, and the server caps the CSS", () =>
+  Effect.gen(function* () {
+    const alice = yield* client()
+    const before = yield* alice.GetDisplayPrefs({})
+    assert.strictEqual(before.theme, "system")
+    assert.strictEqual(before.customCss, "")
+    assert.strictEqual(before.customCssEnabled, true)
+    yield* alice.SetDisplayPrefs({ prefs: { chatDensity: "compact" } })
+    yield* alice.SetDisplayPrefs({ prefs: { theme: "dark" } })
+    const css = ":root { --accent: #c0f; }\n.markdown { letter-spacing: 0.01em; }"
+    yield* alice.SetDisplayPrefs({ prefs: { customCss: css } })
+    yield* alice.SetDisplayPrefs({ prefs: { customCssEnabled: false } })
+    const other = yield* client()
+    const saved = yield* other.GetDisplayPrefs({})
+    assert.strictEqual(saved.theme, "dark")
+    assert.strictEqual(saved.customCss, css)
+    assert.strictEqual(saved.customCssEnabled, false)
+    assert.strictEqual(saved.chatDensity, "compact")
+    // Turning it back on keeps the text; the largest stylesheet allowed saves whole.
+    const largest = `/*${"x".repeat(CUSTOM_CSS_MAX - 4)}*/`
+    assert.strictEqual(largest.length, CUSTOM_CSS_MAX)
+    const written = yield* other.SetDisplayPrefs({ prefs: { customCssEnabled: true, customCss: largest } })
+    assert.strictEqual(written.customCss, largest)
+    assert.strictEqual(written.theme, "dark")
+    // One character more is refused by the server itself, leaving what was stored.
+    assert.strictEqual(yield* rawSetDisplayPrefs({ customCss: `${largest} ` }), "Failure")
+    assert.strictEqual(yield* rawSetDisplayPrefs({ theme: "sepia" }), "Failure")
+    assert.strictEqual(yield* rawSetDisplayPrefs({ theme: "light" }), "Success")
+    const after = yield* alice.GetDisplayPrefs({})
+    assert.strictEqual(after.customCss, largest)
+    assert.strictEqual(after.theme, "light")
+    const decode = Schema.decodeUnknownOption(DisplayPrefsChange)
+    for (const value of ["auto", "", null, 1]) assert.strictEqual(decode({ theme: value })._tag, "None")
+    assert.strictEqual(decode({ customCss: "x".repeat(CUSTOM_CSS_MAX + 1) })._tag, "None")
+    assert.strictEqual(decode({ customCss: null })._tag, "None")
+  }).pipe(withServer(testConfig()))
 )
