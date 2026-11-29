@@ -2,7 +2,9 @@
 // and the app tools that put them on every authenticated page (ui/appearance.ts).
 import { CUSTOM_CSS_MAX } from "@dreamspan/shared/chatApi.ts"
 import { Fragment, useCallback, useEffect, useRef, useState } from "react"
+import { useSession } from "../../session.ts"
 import { CustomCssSheet, ThemeApplier, customCssSuspended, customCssToApply } from "../../ui/appearance.ts"
+import { CustomCssBackups } from "../../ui/customCssBackup.ts"
 import { RadioGroup, Switch } from "../../ui/Choice.tsx"
 import { CodeEditor } from "../../ui/CodeEditor.tsx"
 import { Fieldset } from "../../ui/Field.tsx"
@@ -10,10 +12,18 @@ import { useViewPrefs } from "../../ui/viewPrefs.ts"
 
 const themeApplier = typeof document === "undefined" ? null : new ThemeApplier(document.documentElement)
 
-/** Mounted through app.tools: the account's theme on the page, in this tab and as others change it. */
+/**
+ * Mounted through app.tools: the account's theme on the page, in this tab and as others change
+ * it, taken off when unmounted (signed out), as the custom CSS is.
+ */
 export function ThemePreference() {
+  const userId = useSession().user.id
   const { prefs, ready } = useViewPrefs()
   const theme = prefs.theme
+  useEffect(() => {
+    themeApplier?.signIn(userId)
+    return () => themeApplier?.signOut()
+  }, [userId])
   useEffect(() => {
     // Until the account's choice is read, the paint hint's stands.
     if (ready) themeApplier?.apply(theme)
@@ -29,10 +39,28 @@ const customSheet =
     : new CustomCssSheet(document, () => new CSSStyleSheet())
 let customRevision = 0
 
-/** Mounted through app.tools: the account's custom CSS after the app's, taken off when unmounted. */
+const cssBackups = new CustomCssBackups()
+/** Users whose left-behind CSS this page load has looked for. */
+const restoredFor = new Set<string>()
+
+/**
+ * Mounted through app.tools: the account's custom CSS after the app's, taken off when unmounted.
+ * Once per page load it sends CSS an earlier page typed and couldn't save (`customCssBackup.ts`).
+ */
 export function CustomCssPreference() {
-  const { prefs, ready } = useViewPrefs()
+  const userId = useSession().user.id
+  const { prefs, ready, change } = useViewPrefs()
   const css = ready ? customCssToApply(prefs, suspended) : ""
+  const saved = prefs.customCss
+  useEffect(() => {
+    if (!ready || restoredFor.has(userId)) return
+    restoredFor.add(userId)
+    const copy = cssBackups.toRestore(userId, saved)
+    if (copy)
+      void change({ customCss: copy.text }).then((result) => {
+        if (result.ok) cssBackups.drop(userId, copy)
+      })
+  }, [ready, userId, saved, change])
   useEffect(() => {
     customSheet?.apply(css)
     // Observers of the root's theme (message colour swatches, HTML panels) read tokens again.
@@ -88,6 +116,7 @@ const TOKENS = [
 ]
 
 export function CustomCssSetting() {
+  const userId = useSession().user.id
   const viewer = useViewPrefs()
   const saved = viewer.prefs.customCss
   const [draft, setDraft] = useState<string | null>(null)
@@ -97,13 +126,19 @@ export function CustomCssSetting() {
   useEffect(() => {
     change.current = viewer.change
   })
+  // A save can wait behind an earlier one past a reload or a closed tab; the browser copy
+  // (kept at each keystroke) carries the text to the next load until the server has it.
   const send = useCallback(() => {
     if (timer.current !== null) clearTimeout(timer.current)
     timer.current = null
     const text = unsent.current
     unsent.current = null
-    if (text !== null && text.length <= CUSTOM_CSS_MAX) void change.current({ customCss: text })
-  }, [])
+    if (text === null || text.length > CUSTOM_CSS_MAX) return
+    cssBackups.sent(userId, text)
+    void change.current({ customCss: text }).then((result) => {
+      if (result.ok) cssBackups.saved(userId, text)
+    })
+  }, [userId])
   useEffect(() => {
     window.addEventListener("pagehide", send)
     return () => {
@@ -162,6 +197,7 @@ export function CustomCssSetting() {
             </span>
           }
           onChange={(value) => {
+            cssBackups.keep(userId, value, text)
             setDraft(value)
             unsent.current = value
             if (timer.current !== null) clearTimeout(timer.current)

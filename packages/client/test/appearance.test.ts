@@ -1,12 +1,17 @@
 import { describe, expect, it } from "vitest"
+import { CUSTOM_CSS_MAX } from "@dreamspan/shared/chatApi.ts"
 import {
   CustomCssSheet,
-  THEME_HINT_KEY,
+  THEME_USER_KEY,
   ThemeApplier,
   customCssSuspended,
   customCssToApply,
-  readThemeHint
+  forgetThemeUser,
+  readThemeHint,
+  readThemeUser,
+  themeHintKey
 } from "../src/ui/appearance.ts"
+import { CustomCssBackups, customCssBackupKey } from "../src/ui/customCssBackup.ts"
 
 const memoryStore = (initial: Record<string, string> = {}) => {
   const items = new Map(Object.entries(initial))
@@ -28,38 +33,86 @@ const root = (theme?: string) => {
 }
 
 describe("theme", () => {
-  it("puts light or dark on the root and keeps it as the paint hint", () => {
+  it("puts light or dark on the root and keeps it as the signed-in account's paint hint", () => {
     const store = memoryStore()
     const html = root()
     const theme = new ThemeApplier(html, store)
+    theme.signIn("ann")
+    expect(readThemeUser(store)).toBe("ann")
     theme.apply("dark")
     expect(html.attributes.get("data-theme")).toBe("dark")
-    expect(store.items.get(THEME_HINT_KEY)).toBe("dark")
+    expect(store.items.get(themeHintKey("ann"))).toBe("dark")
     theme.apply("light")
     expect(html.attributes.get("data-theme")).toBe("light")
-    expect(readThemeHint(store)).toBe("light")
+    expect(readThemeHint("ann", store)).toBe("light")
     theme.apply("system")
     expect(html.attributes.has("data-theme")).toBe(false)
-    expect(store.items.has(THEME_HINT_KEY)).toBe(false)
+    expect(store.items.has(themeHintKey("ann"))).toBe(false)
   })
 
   it("takes away the hint's theme when the account follows the system", () => {
     // theme.js set dark from the hint before the page painted.
-    const store = memoryStore({ [THEME_HINT_KEY]: "dark" })
+    const store = memoryStore({ [THEME_USER_KEY]: "ann", [themeHintKey("ann")]: "dark" })
     const html = root("dark")
-    new ThemeApplier(html, store).apply("system")
+    const theme = new ThemeApplier(html, store)
+    theme.signIn("ann")
+    expect(html.attributes.get("data-theme")).toBe("dark")
+    theme.apply("system")
     expect(html.attributes.has("data-theme")).toBe(false)
-    expect(readThemeHint(store)).toBeNull()
+    expect(readThemeHint("ann", store)).toBeNull()
   })
 
-  it("leaves a data-theme it didn't set while the account follows the system", () => {
+  it("keeps each account's hint apart, and never shows another's", () => {
+    // Ann left dark as the hint; Bea signs in without Ann signing out first (an expired session).
+    const store = memoryStore({
+      [THEME_USER_KEY]: "ann",
+      [themeHintKey("ann")]: "dark",
+      [themeHintKey("bea")]: "light"
+    })
+    const html = root("dark")
+    const theme = new ThemeApplier(html, store)
+    theme.signIn("bea")
+    expect(html.attributes.get("data-theme")).toBe("light")
+    expect(readThemeUser(store)).toBe("bea")
+    theme.apply("system")
+    expect(readThemeHint("ann", store)).toBe("dark")
+    expect(readThemeHint("bea", store)).toBeNull()
+    // Ann's hint painted, Bea with none: nothing on the page.
+    const page = root("dark")
+    new ThemeApplier(page, memoryStore({ [THEME_USER_KEY]: "ann", [themeHintKey("ann")]: "dark" })).signIn("bea")
+    expect(page.attributes.has("data-theme")).toBe(false)
+  })
+
+  it("on sign-out takes its theme off the page and forgets the account for the next load", () => {
+    const store = memoryStore()
+    const html = root()
+    const theme = new ThemeApplier(html, store)
+    theme.signIn("ann")
+    theme.apply("dark")
+    theme.signOut()
+    expect(html.attributes.has("data-theme")).toBe(false)
+    expect(readThemeUser(store)).toBeNull()
+    // The account's own hint stays for its next sign-in.
+    expect(readThemeHint("ann", store)).toBe("dark")
+    theme.signIn("ann")
+    expect(html.attributes.get("data-theme")).toBe("dark")
+    forgetThemeUser(store)
+    expect(store.items.has(THEME_USER_KEY)).toBe(false)
+  })
+
+  it("leaves a data-theme it didn't set while the account follows the system, and on sign-out", () => {
     const html = root("light")
-    new ThemeApplier(html, memoryStore()).apply("system")
+    const theme = new ThemeApplier(html, memoryStore())
+    theme.signIn("ann")
+    theme.apply("system")
+    expect(html.attributes.get("data-theme")).toBe("light")
+    theme.signOut()
     expect(html.attributes.get("data-theme")).toBe("light")
   })
 
   it("reads only light or dark from the hint, and survives blocked storage", () => {
-    expect(readThemeHint(memoryStore({ [THEME_HINT_KEY]: "sepia" }))).toBeNull()
+    expect(readThemeHint("ann", memoryStore({ [themeHintKey("ann")]: "sepia" }))).toBeNull()
+    expect(readThemeHint(null, memoryStore({ [themeHintKey("ann")]: "dark" }))).toBeNull()
     const blocked = {
       getItem: () => {
         throw new Error("blocked")
@@ -71,10 +124,101 @@ describe("theme", () => {
         throw new Error("blocked")
       }
     }
-    expect(readThemeHint(blocked)).toBeNull()
+    expect(readThemeHint("ann", blocked)).toBeNull()
+    expect(readThemeUser(blocked)).toBeNull()
     const html = root()
-    new ThemeApplier(html, blocked).apply("dark")
+    const theme = new ThemeApplier(html, blocked)
+    theme.signIn("ann")
+    theme.apply("dark")
     expect(html.attributes.get("data-theme")).toBe("dark")
+    theme.signOut()
+    expect(html.attributes.has("data-theme")).toBe(false)
+  })
+})
+
+describe("custom CSS browser copy", () => {
+  it("keeps each keystroke and takes it away once the server has that exact text", () => {
+    const store = memoryStore()
+    const tab = new CustomCssBackups(store, "tab-1")
+    tab.keep("ann", "a", "")
+    tab.keep("ann", "ab", "a")
+    expect(tab.read("ann")?.text).toBe("ab")
+    tab.sent("ann", "a")
+    // An earlier text acknowledged: the newer one stays.
+    tab.saved("ann", "a")
+    expect(tab.read("ann")?.text).toBe("ab")
+    tab.sent("ann", "ab")
+    tab.saved("ann", "ab")
+    expect(store.items.has(customCssBackupKey("ann"))).toBe(false)
+  })
+
+  it("restores text left behind when a reload came before an earlier save resolved", () => {
+    const store = memoryStore()
+    const before = new CustomCssBackups(store, "old-page")
+    before.keep("ann", "a {", "")
+    before.sent("ann", "a {")
+    before.keep("ann", "a { color: red; }", "a {")
+    // The page went away: the first save may or may not have arrived, the second never left.
+    const after = new CustomCssBackups(store, "new-page")
+    expect(after.toRestore("ann", "")?.text).toBe("a { color: red; }")
+    expect(after.toRestore("ann", "a {")?.text).toBe("a { color: red; }")
+    // Another user's copy is apart.
+    expect(after.toRestore("bea", "")).toBeNull()
+    const copy = after.toRestore("ann", "a {")!
+    after.drop("ann", copy)
+    expect(store.items.has(customCssBackupKey("ann"))).toBe(false)
+  })
+
+  it("drops a copy already saved, too long to save, or typed over a value the account moved on from", () => {
+    const store = memoryStore()
+    const page = new CustomCssBackups(store, "old-page")
+    page.keep("ann", "b", "a")
+    const next = new CustomCssBackups(store, "new-page")
+    expect(next.toRestore("ann", "b")).toBeNull()
+    expect(store.items.size).toBe(0)
+    page.keep("ann", "b", "a")
+    // Another device saved "z" since.
+    expect(next.toRestore("ann", "z")).toBeNull()
+    expect(store.items.size).toBe(0)
+    page.keep("ann", "x".repeat(CUSTOM_CSS_MAX + 1), "a")
+    expect(next.toRestore("ann", "a")).toBeNull()
+    expect(store.items.size).toBe(0)
+  })
+
+  it("lets a tab take away only its own copy", () => {
+    const store = memoryStore()
+    const one = new CustomCssBackups(store, "one")
+    const two = new CustomCssBackups(store, "two")
+    one.keep("ann", "same", "")
+    two.keep("ann", "same", "")
+    one.saved("ann", "same")
+    expect(two.read("ann")?.tab).toBe("two")
+    // A send by a tab whose copy was replaced doesn't touch the other's.
+    one.sent("ann", "other")
+    expect(two.read("ann")?.over).toHaveLength(1)
+    two.saved("ann", "same")
+    expect(store.items.size).toBe(0)
+  })
+
+  it("survives blocked or garbled storage", () => {
+    const blocked = {
+      getItem: () => {
+        throw new Error("blocked")
+      },
+      setItem: () => {
+        throw new Error("blocked")
+      },
+      removeItem: () => {
+        throw new Error("blocked")
+      }
+    }
+    const tab = new CustomCssBackups(blocked, "tab")
+    tab.keep("ann", "a", "")
+    tab.sent("ann", "a")
+    tab.saved("ann", "a")
+    expect(tab.toRestore("ann", "")).toBeNull()
+    const garbled = new CustomCssBackups(memoryStore({ [customCssBackupKey("ann")]: "{not json" }), "tab")
+    expect(garbled.toRestore("ann", "")).toBeNull()
   })
 })
 

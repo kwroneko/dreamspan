@@ -129,6 +129,93 @@ for (const width of [1250, 1920, 390])
       await reset()
     })
 
+test("custom CSS typed before a reload survives a save still on its way", async ({ page }) => {
+  test.setTimeout(90_000)
+  await reset()
+  // Saves of the custom CSS go nowhere while held: the first waits forever, and the
+  // account's queued writes keep the next one behind it.
+  let holding = true
+  let held = 0
+  await page.routeWebSocket(/\/rpc$/, (socket) => {
+    const upstream = socket.connectToServer()
+    upstream.onMessage((data) => socket.send(data))
+    socket.onMessage((data) => {
+      const request = typeof data === "string" ? (JSON.parse(data) as { tag?: string }) : null
+      if (holding && request?.tag === "SetDisplayPrefs") {
+        held++
+        return
+      }
+      upstream.send(data)
+    })
+  })
+  await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
+  await page.goto(`${server().url}/settings/interface`)
+  const editor = page.getByRole("textbox", { name: "Custom CSS" })
+  await editor.click()
+  await page.keyboard.insertText(":root {")
+  await expect.poll(() => held).toBe(1)
+  await page.keyboard.insertText(` --accent: ${MARK}; }`)
+  await expect.poll(() => token(page, "--accent")).toBe(MARK)
+  // Past the debounce: the last edit's save is queued behind the held one.
+  await page.waitForTimeout(800)
+  expect(held).toBe(1)
+  holding = false
+  await page.reload()
+  await expect.poll(async () => (await prefs()).customCss).toBe(CSS)
+  await expect.poll(() => token(page, "--accent")).toBe(MARK)
+  await expect(page.getByRole("textbox", { name: "Custom CSS" })).toContainText(CSS)
+  // Saved, the browser copy is gone.
+  await expect
+    .poll(() =>
+      page.evaluate(() => Object.keys(localStorage).filter((key) => key.startsWith("dreamspan.customCssDraft:")))
+    )
+    .toEqual([])
+  await reset()
+})
+
+test("signing out takes the theme away, and another account never paints with it", async ({ page }) => {
+  test.setTimeout(90_000)
+  await reset()
+  await admin((api) =>
+    api.CreateUser({ handle: "theme-other", displayName: "Other", role: "user", password: "theme-other-password-1" })
+  )
+  await page.emulateMedia({ colorScheme: "light" })
+  await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
+  await page.goto(`${server().url}/settings/interface`)
+  await page.getByRole("radio", { name: /^Dark/ }).click()
+  await expect.poll(async () => (await prefs()).theme).toBe("dark")
+  await page.reload({ waitUntil: "commit" })
+  await page.waitForFunction(() => document.body !== null)
+  expect(await dataTheme(page)).toBe("dark")
+
+  await page.goto(`${server().url}/settings/account`)
+  await page.getByRole("button", { name: "Log out" }).click()
+  await page.waitForURL(/\/login/)
+  // The sign-in page follows the system from its first paint.
+  expect(await dataTheme(page)).toBeNull()
+  await page.reload({ waitUntil: "commit" })
+  await page.waitForFunction(() => document.body !== null)
+  expect(await dataTheme(page)).toBeNull()
+
+  // The other account (following the system) never has the first one's dark, from the first paint on.
+  await apiLogin(page.request, server(), "theme-other", "theme-other-password-1")
+  await page.goto(`${server().url}/settings/interface`, { waitUntil: "commit" })
+  await page.waitForFunction(() => document.body !== null)
+  expect(await dataTheme(page)).toBeNull()
+  await expect(page.getByRole("radio", { name: /^System/ })).toBeChecked()
+  expect(await dataTheme(page)).toBeNull()
+
+  // A session that changes hands without a sign-out (the hint still names the first account):
+  // the second account's page drops the first one's theme as soon as the app runs.
+  await page.evaluate(() => localStorage.setItem("dreamspan.themeUser", "someone-else"))
+  await page.evaluate(() => localStorage.setItem("dreamspan.themeHint:someone-else", "dark"))
+  await page.reload({ waitUntil: "commit" })
+  await expect(page.getByRole("radio", { name: /^System/ })).toBeChecked()
+  expect(await dataTheme(page)).toBeNull()
+  expect(await page.evaluate(() => localStorage.getItem("dreamspan.themeUser"))).not.toBe("someone-else")
+  await reset()
+})
+
 test("another tab of the account follows the theme and the custom CSS", async ({ page, context }) => {
   test.setTimeout(90_000)
   await reset()

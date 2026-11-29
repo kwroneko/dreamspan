@@ -4,6 +4,7 @@ import type { Session } from "@dreamspan/shared/api.ts"
 import { createContext, useContext } from "react"
 import { browserOnly, flushCopies } from "./features/editor/backup.ts"
 import { AppClient } from "./rpc.ts"
+import { forgetThemeUser } from "./ui/appearance.ts"
 
 export const sessionAtom = AppClient.query("GetSession", undefined)
 
@@ -62,6 +63,8 @@ export const logout = async (userId: string): Promise<{ readonly error: string; 
     return failed("Can't reach the server, so you're still logged in.")
   }
   if (!response.ok) return failed(`The server couldn't log you out (${response.status}), so you're still logged in.`)
+  // The sign-in page this leads to paints with the system's theme, not this account's.
+  forgetThemeUser()
   return { error: "", recovered }
 }
 

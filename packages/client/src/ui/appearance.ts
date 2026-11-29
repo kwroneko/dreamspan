@@ -1,10 +1,14 @@
 // The account's theme and custom CSS on the page (owner, 2026-11-29). The account's display
-// preferences hold both; this browser keeps only the last theme it showed, as a hint that
-// `public/theme.js` reads before the first paint, so a reload doesn't flash the other theme.
+// preferences hold both; this browser keeps only the last theme each account showed, as a hint
+// that `public/theme.js` reads before the first paint, so a reload doesn't flash the other theme.
+// theme.js runs before the app knows who is signed in, so the browser also keeps the account
+// that's signed in; signing out forgets it, and the sign-in page follows the system.
 import type { ThemeChoice } from "@dreamspan/shared/chatApi.ts"
 
-/** The paint hint's key. `public/theme.js` reads the same one. */
-export const THEME_HINT_KEY = "dreamspan.themeHint"
+/** The paint hint's key for one account. `public/theme.js` reads the same one. */
+export const themeHintKey = (userId: string) => `dreamspan.themeHint:${userId}`
+/** The account signed in in this browser, whose hint `public/theme.js` paints with. */
+export const THEME_USER_KEY = "dreamspan.themeUser"
 
 interface ThemeRoot {
   getAttribute(name: string): string | null
@@ -25,24 +29,36 @@ const storage = (): HintStore | null => {
   }
 }
 
-/** The hint this browser kept, as `theme.js` read it: light, dark or none (the system's). */
-export const readThemeHint = (store: HintStore | null = storage()): "light" | "dark" | null => {
+const quietly = (run: () => void) => {
   try {
-    const value = store?.getItem(THEME_HINT_KEY)
+    run()
+  } catch {
+    // Private windows and blocked storage: the account still holds the choice.
+  }
+}
+
+/** The account the paint hint is for, as `theme.js` reads it. */
+export const readThemeUser = (store: HintStore | null = storage()): string | null => {
+  try {
+    return store?.getItem(THEME_USER_KEY) || null
+  } catch {
+    return null
+  }
+}
+
+/** An account's hint in this browser, as `theme.js` reads it: light, dark or none (the system's). */
+export const readThemeHint = (userId: string | null, store: HintStore | null = storage()): "light" | "dark" | null => {
+  if (userId === null) return null
+  try {
+    const value = store?.getItem(themeHintKey(userId))
     return value === "light" || value === "dark" ? value : null
   } catch {
     return null
   }
 }
 
-const writeThemeHint = (choice: ThemeChoice, store: HintStore | null) => {
-  try {
-    if (choice === "system") store?.removeItem(THEME_HINT_KEY)
-    else store?.setItem(THEME_HINT_KEY, choice)
-  } catch {
-    // Private windows and blocked storage: the account still holds the choice.
-  }
-}
+/** Signed out: the next page load (the sign-in page) paints with no account's theme. */
+export const forgetThemeUser = (store: HintStore | null = storage()) => quietly(() => store?.removeItem(THEME_USER_KEY))
 
 /**
  * Puts the account's theme on the root: `data-theme` for light or dark, none for the system's.
@@ -51,23 +67,47 @@ const writeThemeHint = (choice: ThemeChoice, store: HintStore | null) => {
  */
 export class ThemeApplier {
   private applied: "light" | "dark" | null
+  private userId: string | null
   private readonly root: ThemeRoot
   private readonly store: HintStore | null
   constructor(root: ThemeRoot, store: HintStore | null = storage()) {
     this.root = root
     this.store = store
-    this.applied = readThemeHint(store)
+    // What theme.js painted with.
+    this.userId = readThemeUser(store)
+    this.applied = readThemeHint(this.userId, store)
   }
-  apply(choice: ThemeChoice) {
-    if (choice === "system") {
+  private show(theme: "light" | "dark" | null) {
+    if (theme === null) {
       if (this.applied !== null && this.root.getAttribute("data-theme") === this.applied)
         this.root.removeAttribute("data-theme")
-      this.applied = null
-    } else {
-      this.root.setAttribute("data-theme", choice)
-      this.applied = choice
-    }
-    writeThemeHint(choice, this.store)
+    } else this.root.setAttribute("data-theme", theme)
+    this.applied = theme
+  }
+  /**
+   * The signed-in account: kept for theme.js, and until its choice is read, its own hint on the
+   * page, never one another account left (a sign-in after an expired session, say).
+   */
+  signIn(userId: string) {
+    quietly(() => this.store?.setItem(THEME_USER_KEY, userId))
+    if (this.userId === userId) return
+    this.userId = userId
+    this.show(readThemeHint(userId, this.store))
+  }
+  apply(choice: ThemeChoice) {
+    this.show(choice === "system" ? null : choice)
+    const userId = this.userId
+    if (userId === null) return
+    quietly(() => {
+      if (choice === "system") this.store?.removeItem(themeHintKey(userId))
+      else this.store?.setItem(themeHintKey(userId), choice)
+    })
+  }
+  /** Signed out: the account's theme leaves the page, and the next load follows the system. */
+  signOut() {
+    this.show(null)
+    this.userId = null
+    forgetThemeUser(this.store)
   }
 }
 
