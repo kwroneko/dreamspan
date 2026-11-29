@@ -2814,10 +2814,14 @@ const matrix: { readonly [Tag in Rpc.Tag<AppRpcs>]: Entry } = {
           "model",
           "preset",
           "presetContext",
+          "recentLimit",
           "size",
           "summarizedThrough",
           "warmth"
         ])
+        // The recent-messages limit is two numbers from the owner's own summary settings on this
+        // chat, fitted to the owner's model: nothing names or counts anyone else's data.
+        if (own.recentLimit) assert.deepStrictEqual(Object.keys(own.recentLimit).sort(), ["maximum", "target"])
         if (own.presetContext) {
           assert.deepStrictEqual(Object.keys(own.presetContext).sort(), [
             "blocks",
