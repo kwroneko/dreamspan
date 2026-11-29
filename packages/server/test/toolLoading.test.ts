@@ -88,6 +88,35 @@ describe("inspector tool capture", () => {
     ])
   })
 
+  it("sends a failed self-loading call's Anthropic result as a plain one: an error result holds only text", () => {
+    const loading = {
+      api: "anthropic-messages",
+      deferred: [read],
+      loads: [{ toolCallId: "call", names: [read.name] }]
+    }
+    const payload = applyAnthropicToolLoading(
+      {
+        tools: [],
+        messages: [
+          {
+            role: "user",
+            content: [{ type: "tool_result", tool_use_id: "call", content: "Wrong arguments.", is_error: true }]
+          }
+        ]
+      },
+      loading
+    )
+    assert.deepStrictEqual((payload.messages as Array<{ content: unknown }>)[0]!.content, [
+      {
+        type: "tool_result",
+        tool_use_id: "call",
+        content: [{ type: "tool_reference", tool_name: read.name }],
+        is_error: false
+      },
+      { type: "text", text: "Wrong arguments." }
+    ])
+  })
+
   it("reads OpenAI Responses schemas from the tool search output at their load point", () => {
     const loading = { api: "openai-responses", deferred: [read, unused], loads: [] }
     const tools = [immediate, read, unused].map((tool) => ({ ...tool, type: "function" }))

@@ -76,6 +76,10 @@ export const applyAnthropicToolLoading = (payload: Json, loading: ToolLoadingReq
           .map((c) => ({ type: "text", text: (c as Json).text }))
       )
       block.content = names.map((name) => ({ type: "tool_reference", tool_name: name }))
+      // An error result can hold only text (measured: 400 "all content must be type `text` if
+      // `is_error` is true"), so a failed self-loading call's result is sent as a plain one. Its
+      // error text follows, as the moved text above, and says what failed.
+      if (block.is_error === true) block.is_error = false
     }
     if (moved.length === 0) continue
     const blocks = message.content as Array<unknown>

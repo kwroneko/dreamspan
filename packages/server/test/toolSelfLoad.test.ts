@@ -248,6 +248,8 @@ it.live("native: edit_card called unloaded with wrong arguments loads its defini
       .map((r) => r.body as unknown as AnthropicBody)
     const load = toolResults(bodies[1]!).find((b) => b.tool_use_id === "toolu_bad")!
     assert.deepStrictEqual(load.content, [{ type: "tool_reference", tool_name: "edit_card" }])
+    // Anthropic refuses anything but text in an error result: the reference goes in a plain one.
+    assert.notStrictEqual(load.is_error, true)
     assert.notInclude(JSON.stringify(bodies[1]!.messages), "isn't loaded yet")
     // Only one load point: the second call found it loaded.
     assert.notInclude(
