@@ -1,11 +1,11 @@
 import { builtinCopyStem } from "@dreamspan/shared/builtinParts.ts"
 import { Field, Input } from "../../ui/Field.tsx"
-import { RegistryContext } from "@effect/atom-react"
+import { RegistryContext, useAtomValue } from "@effect/atom-react"
 import { formatByteSize } from "@dreamspan/shared/byteSize.ts"
 import { hasServerCode, pluginAccessGrows, pluginConsent, pluginSurfaces } from "@dreamspan/shared/pluginConsent.ts"
 import type { BuiltinPart, PluginDetails, PluginReport, PluginView } from "@dreamspan/shared/plugins.ts"
 import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router"
-import { useContext, useEffect, useRef, useState, useSyncExternalStore } from "react"
+import { type ReactNode, useContext, useEffect, useRef, useState, useSyncExternalStore } from "react"
 import { AsyncView, ErrorAlert, invalidateKeys, useAction } from "../../actions.tsx"
 import { syncClientPlugins } from "../../pluginLifecycle.ts"
 import { AppClient } from "../../rpc.ts"
@@ -23,6 +23,7 @@ import { usePlaceValue } from "../../usePlaceParam.ts"
 import { uuid } from "../../uuid.ts"
 import { openWithoutPlugins } from "../../plugins.tsx"
 import { sectionSettingsAtom, settingsSections } from "./sections.tsx"
+import { Option } from "effect"
 import { Atom, AsyncResult } from "effect/reactivity"
 
 type View = typeof PluginView.Type
@@ -662,18 +663,17 @@ function SuspendedPlugins() {
       }
     })
   }, [registry])
+  // A banner, so it says nothing until there is a suspended plugin to report: no loading or
+  // failure line at the top of every page. The Plugins page shows a failed read.
+  const plugins = Option.getOrElse(AsyncResult.value(useAtomValue(pluginsAtom)), () => [])
   return (
-    <AsyncView atom={pluginsAtom} loading="Reading plugin status…">
-      {(plugins) => (
-        <>
-          {plugins
-            .filter((p) => p.pin?.suspended && p.pin.suspended.reason !== "Plugin turned off")
-            .map((p) => (
-              <SuspendedNotice key={`${routeId(p)}:${p.pin!.suspended!.at}`} plugin={p} />
-            ))}
-        </>
-      )}
-    </AsyncView>
+    <>
+      {plugins
+        .filter((p) => p.pin?.suspended && p.pin.suspended.reason !== "Plugin turned off")
+        .map((p) => (
+          <SuspendedNotice key={`${routeId(p)}:${p.pin!.suspended!.at}`} plugin={p} />
+        ))}
+    </>
   )
 }
 function SuspendedNotice({ plugin }: { plugin: View }) {
@@ -722,7 +722,7 @@ function Recovery({ plugin }: { plugin: View }) {
   return (
     <>
       {admin && plugin.pin?.previousCommit && (
-        <AsyncView atom={AppClient.query("GetPlugin", targetOf(plugin), { reactivityKeys: [KEY] })}>
+        <GoBackDetail plugin={plugin}>
           {(detail) => (
             <Button
               hint="Checks and turns on the previous enabled version."
@@ -758,12 +758,17 @@ function Recovery({ plugin }: { plugin: View }) {
               Go back
             </Button>
           )}
-        </AsyncView>
+        </GoBackDetail>
       )}
       <ErrorAlert error={action.error} />
       {report && !report.ok && <CheckReport report={report} />}
     </>
   )
+}
+/** The suspended plugin's versions, for Go back. Shows nothing until they are read: it sits in a banner. */
+function GoBackDetail({ plugin, children }: { plugin: View; children: (detail: Detail) => ReactNode }) {
+  const result = useAtomValue(AppClient.query("GetPlugin", targetOf(plugin), { reactivityKeys: [KEY] }))
+  return AsyncResult.isSuccess(result) ? children(result.value) : null
 }
 export const register = () => {
   settingsGroups.register({ id: "plugins", label: "Plugins", order: 25, pages: ["settings.plugins"] })
