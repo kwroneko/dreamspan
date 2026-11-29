@@ -162,8 +162,12 @@ it.live("dispatches through canonical approvals, receipts, step edits, capabilit
         "call_tool"
       ]
     )
-    assert.include(bodies[1]!.messages.at(-1)!.content, "Tool read_card not found")
+    // Called before it was loaded: it ran, and its result carries its definition.
+    assert.notInclude(bodies[1]!.messages.at(-1)!.content, "not found")
+    assert.include(bodies[1]!.messages.at(-1)!.content, DISPATCH_DEFINITIONS)
+    assert.include(bodies[1]!.messages.at(-1)!.content, '"name":"read_card"')
     assert.include(bodies[2]!.messages.at(-1)!.content, DISPATCH_DEFINITIONS)
+    assert.include(bodies[2]!.messages.at(-1)!.content, "Already available: read_card")
     assert.include(bodies[3]!.messages.at(-1)!.content, "arguments don't fit")
     assert.include(bodies[4]!.messages.at(-1)!.content, "Tool list_library not found")
     assert.include(bodies[5]!.messages.at(-1)!.content, TOOL_DATA_NOTICE)

@@ -63,7 +63,7 @@ A loading tool's successful result stores `details.loaded` (names). Only a resul
 - Editing a loading call's arguments runs it again under a new id: a new load.
 - A capped last request (sent without tools) carries no load points.
 
-A call to a deferred tool before it's loaded returns, as an error result: “read_card” isn't loaded yet. Load it with tool_search or load_skill first.
+A call to a deferred tool before it's loaded returns, as an error result: “read_card” isn't loaded yet. Load it with tool_search or load_skill first. (Superseded, selfload 2026-11-29: such a call now loads the tool itself and runs; see ARCHITECTURE.md “Self-loading deferred tools”.)
 
 ## 5. The loaders and skills
 

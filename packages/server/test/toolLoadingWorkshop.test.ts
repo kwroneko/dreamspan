@@ -1,6 +1,6 @@
 import { TOOL_DATA_NOTICE } from "../src/agent/toolData.ts"
-// A workshop run on Anthropic's API with deferred tools (spec/TOOL-LOADING.md): an unloaded tool is
-// refused, tool_search loads it, and every request declares the same tools with the same bytes.
+// A workshop run on Anthropic's API with deferred tools (spec/TOOL-LOADING.md): a tool called before
+// it was loaded loads itself and runs, and every request declares the same tools with the same bytes.
 import { assert, it } from "@effect/vitest"
 import type { Chat } from "@dreamspan/shared/chat.ts"
 import type { ChatEvent } from "@dreamspan/shared/chatApi.ts"
@@ -138,15 +138,19 @@ it.live("loads a deferred tool mid-run without changing the declared tools", () 
       tools.filter((t) => t.cache_control !== undefined).map((t) => t.name),
       []
     )
-    // Called before it was loaded: refused, and nothing was read.
-    const refused = lastResult(bodies[1]!)!
-    assert.include(JSON.stringify(refused), "isn&apos;t loaded yet")
-    // The load point carries the reference the provider expands.
-    const load = lastResult(bodies[2]!)!
+    // Called before it was loaded: it ran, and its own result is the load point, carrying the
+    // reference the provider expands; the result's text follows the tool results.
+    const load = lastResult(bodies[1]!)!
     assert.deepStrictEqual(
-      load.content!.filter((c) => c.type === "tool_reference").map((c) => c.tool_name),
-      ["read_card"]
+      load.content!.map((c) => [c.type, c.tool_name]),
+      [["tool_reference", "read_card"]]
     )
+    assert.include(JSON.stringify(bodies[1]!.messages.at(-1)), TOOL_DATA_NOTICE)
+    assert.notInclude(JSON.stringify(bodies[1]!.messages), "loaded yet")
+    // Loading it again finds it loaded: no second load point.
+    const again = lastResult(bodies[2]!)!
+    assert.notInclude(JSON.stringify(again), "tool_reference")
+    assert.include(JSON.stringify(bodies[2]!.messages.at(-1)), "Already available: read_card")
     // Loaded: it ran with the same data-only boundary as other transports.
     assert.include(JSON.stringify(lastResult(bodies[3]!)), TOOL_DATA_NOTICE)
     assert.notInclude(JSON.stringify(lastResult(bodies[3]!)), "isn't loaded yet")
@@ -171,14 +175,14 @@ it.live("loads a deferred tool mid-run without changing the declared tools", () 
     assert.include(JSON.stringify(nextBody.messages), "tool_search")
     assert.include(JSON.stringify(nextBody.messages), "Continue the same task.")
     assert.isUndefined((yield* api.GetRunContext({ versionId: next.entry.version.id })).continuity)
-    // An edited load result preserves its references and frozen definitions on resume.
+    // An edited result at a load point preserves its references and frozen definitions on resume.
     const { Reader } = yield* Effect.promise(() => import("../src/db/Database.ts"))
     const me = yield* api.Whoami()
     const slot = yield* (yield* Reader).GetSlot({ userId: me.id, slotId: version.slotId })
     const editFrom = mock.requests().length
     const edited = yield* api.ResumeFromStep({
       versionId: version.id,
-      step: 1,
+      step: 0,
       edit: { kind: "result", text: "Edited loading result." },
       expectedRowVersion: slot.entry.rowVersion
     })

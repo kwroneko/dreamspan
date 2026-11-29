@@ -277,12 +277,22 @@ export const frozenOffer = (
   freeze: (tool: RolloutTool<never>) => FrozenTool
 ): Array<FrozenTool> => tools.map((t) => (deferred.has(t.id) ? { ...freeze(t), deferred: true } : freeze(t)))
 
-/** What one loading call loaded, from its result (session.ts writes `details.loaded`). */
-const loadedBy = (message: AgentMessage | Message): ReadonlyArray<string> => {
-  if (message.role !== "toolResult" || message.isError || !LOADERS.has(message.toolName)) return []
-  const loaded = (message.details as { loaded?: unknown } | null | undefined)?.loaded
-  return Array.isArray(loaded) ? loaded.filter((n): n is string => typeof n === "string") : []
+/**
+ * What one call loaded, from its result (session.ts writes `details.loaded`): a successful
+ * loading call's names, or a deferred tool called before it was loaded, which loads itself
+ * (its own name only, also when its arguments didn't fit, so the model gets the definition).
+ */
+export const loadedBy = (message: AgentMessage | Message): ReadonlyArray<string> => {
+  if (message.role !== "toolResult") return []
+  const raw = (message.details as { loaded?: unknown } | null | undefined)?.loaded
+  const loaded = Array.isArray(raw) ? raw.filter((n): n is string => typeof n === "string") : []
+  if (LOADERS.has(message.toolName)) return message.isError ? [] : loaded
+  return loaded.filter((n) => n === message.toolName)
 }
+
+/** Added to a failed first call of a deferred tool, whose result just loaded its definition. */
+export const selfLoaded = (name: string) =>
+  `${name} is loaded now: its definition is available. Call it again with arguments that fit it.`
 
 /** Each load point in the transcript: the loading call and the deferred tools it loaded. */
 export const loadPoints = (
@@ -308,7 +318,7 @@ export const loadPoints = (
 
 /**
  * The loaded set is derived from the transcript, never stored beside it: the deferred tools some
- * successful loading result names. Resume, step edits and carried turns
+ * successful loading result names, and those that loaded themselves when first called. Resume, step edits and carried turns
  * recompute it from what they keep, so a replay loads the same tools at the same points.
  */
 export const loadedSet = (messages: ReadonlyArray<AgentMessage | Message>, deferred: ReadonlySet<string>) =>

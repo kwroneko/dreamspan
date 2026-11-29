@@ -2,6 +2,7 @@ import { escapeToolData } from "./toolData.ts"
 import { decodeToolData } from "@dreamspan/shared/toolData.ts"
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import type { Message } from "@earendil-works/pi-ai"
+import { loadedBy } from "./toolLoading.ts"
 
 export interface RunSummary {
   readonly role: "rpCompaction"
@@ -202,12 +203,7 @@ export const compactedTranscript = (messages: ReadonlyArray<AgentMessage>): Arra
       const range = messages.slice(summary.from, summary.through)
       for (let n = 0; n < range.length; n++) {
         const result = range[n]!
-        if (
-          result.role !== "toolResult" ||
-          result.isError ||
-          !Array.isArray((result.details as { loaded?: unknown } | null)?.loaded)
-        )
-          continue
+        if (result.role !== "toolResult" || loadedBy(result).length === 0) continue
         const assistant = range
           .slice(0, n)
           .findLast(

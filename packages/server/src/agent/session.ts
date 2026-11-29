@@ -22,7 +22,9 @@ import {
   type Message,
   type Model,
   type Tool,
-  Type
+  type ToolCall,
+  Type,
+  validateToolArguments
 } from "@earendil-works/pi-ai"
 import type { ConnectionId, ModelId } from "@dreamspan/shared/providers.ts"
 import { Cause, Deferred, Effect, Exit, Fiber, Option, Queue, Result, Stream } from "effect"
@@ -68,7 +70,7 @@ import {
 } from "./dispatcher.ts"
 import { cutAnswersIn, liveSuffix, nudgesIn, sendOnlyTranscript } from "./messages.ts"
 import { contractAttempts, runOutcome } from "./contract.ts"
-import { loadedSet, loadPoints, type Skill, type ToolLoadingWire } from "./toolLoading.ts"
+import { loadedSet, loadPoints, selfLoaded, type Skill, type ToolLoadingWire } from "./toolLoading.ts"
 import { executionRegistry } from "../execution.ts"
 import { DEFAULT_MAX_IMAGES } from "../assembler/images.ts"
 import { claudeBoundThinking } from "../providers/claudeThinking.ts"
@@ -708,7 +710,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
             done = { ...done, content }
           }
           if (Exit.isSuccess(exit) && done) {
-            if (dispatch) done = resolveDispatch(done, frozen, loadedSet(agent.state.messages, deferred), rawArguments)
+            if (dispatch) done = resolveDispatch(done, frozen, rawArguments)
             const reason = done.stopReason === "toolUse" || done.stopReason === "length" ? done.stopReason : "stop"
             events.push({ type: "done", reason, message: done })
             events.end(done)
@@ -730,9 +732,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
             stopReason: aborted ? "aborted" : "error",
             errorMessage: aborted ? "Stopped." : failure!.message
           }
-          const canonical = dispatch
-            ? resolveDispatch(message, frozen, loadedSet(agent.state.messages, deferred))
-            : message
+          const canonical = dispatch ? resolveDispatch(message, frozen) : message
           events.push({ type: "error", reason: aborted ? "aborted" : "error", error: canonical })
           events.end(canonical)
         })
@@ -897,9 +897,9 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
         name: tool.id,
         label: tool.label,
         description: tool.description,
-        parameters: dispatch ? Type.Any() : tool.parameters,
+        parameters: dispatch || deferred.has(tool.id) ? Type.Any() : tool.parameters,
         executionMode: "sequential",
-        execute: async (toolCallId, params, signal) => {
+        execute: async (toolCallId, rawParams, signal) => {
           const call =
             dispatch || tool.validateArguments
               ? agent.state.messages
@@ -919,21 +919,33 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
               details: null,
               isError: true
             }
-          // A deferred tool runs only once a loading call made it callable; loading grants nothing,
-          // so everything below applies to it exactly as to a tool sent from the start.
-          if (deferred.has(tool.id) && !loadedSet(agent.state.messages, deferred).has(tool.id))
-            return {
-              content: [
-                {
-                  type: "text",
-                  text: dispatch
-                    ? missingTool(tool.id)
-                    : `“${tool.id}” isn't loaded yet. Load it with tool_search or load_skill first.`
-                }
-              ],
-              details: null,
-              isError: true
+          // A deferred tool called before any loading call loaded it loads itself: its result is
+          // the load point, so the model has its definition from there on, also when these
+          // arguments don't fit. Loading grants nothing, so everything below applies to it exactly
+          // as to a tool sent from the start.
+          const autoLoad = deferred.has(tool.id) && !loadedSet(agent.state.messages, deferred).has(tool.id)
+          let params = rawParams
+          // Without the dispatcher a deferred tool's arguments are checked here, not by pi-agent,
+          // so a call the model made without the definition still reaches its load point.
+          if (!dispatch && deferred.has(tool.id)) {
+            try {
+              params = validateToolArguments(
+                { name: tool.id, description: tool.description, parameters: tool.parameters as Tool["parameters"] },
+                { type: "toolCall", id: toolCallId, name: tool.id, arguments: rawParams as ToolCall["arguments"] }
+              )
+            } catch (error) {
+              return {
+                content: [
+                  {
+                    type: "text",
+                    text: `${error instanceof Error ? error.message : BAD_ARGS}${autoLoad ? `\n\n${selfLoaded(tool.id)}` : ""}`
+                  }
+                ],
+                details: autoLoad ? { loaded: [tool.id] } : null,
+                isError: true
+              }
             }
+          }
           const dangling = seed !== undefined && danglingCalls(seed).some((call) => call.id === toolCallId)
           const validate = () => {
             if (offered && (refusal === BAD_ARGS || !fitsTool(offered, params))) return BAD_ARGS
@@ -1004,7 +1016,10 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
               details: signal?.aborted ? INTERRUPTED : null,
               isError: true
             }
-          const raw = exit.value
+          const own = exit.value
+          // A capability turned Off answers as an unknown tool: that call loads nothing.
+          const selfLoads = autoLoad && own.text !== missingTool(tool.id)
+          const raw = selfLoads && own.isError ? { ...own, text: `${own.text}\n\n${selfLoaded(tool.id)}` } : own
           // Skills are the intentionally approved instruction channel; loading returns app-owned
           // frozen definitions. Every other fresh workshop result crosses the same data boundary.
           // An MCP server's result is quoted data in a story too (spec/MCP.md §9).
@@ -1013,7 +1028,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
             serverData &&
             !(["tool_search", "load_skill"].includes(tool.id) && !raw.isError && !raw.dataOnly) &&
             !raw.replayed &&
-            ![BAD_ARGS, missingTool(tool.id)].includes(raw.text)
+            ![BAD_ARGS, missingTool(tool.id)].includes(own.text)
           const result =
             quote && !raw.dataOnly && cache.get(`tool-data:${toolCallId}`) !== raw.text
               ? { ...raw, text: toolData(raw.text, raw.frame), dataOnly: true as const }
@@ -1095,13 +1110,18 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
             // What a loading call loaded is part of the transcript: replay derives the loaded set from it.
             details:
               sentText !== fullText ||
+              selfLoads ||
               result.loaded?.length ||
               result.presentation ||
               result.subagent ||
               result.background
                 ? {
                     ...(sentText !== fullText ? { sentText } : {}),
-                    ...(result.loaded?.length && !result.isError ? { loaded: [...result.loaded] } : {}),
+                    ...(selfLoads
+                      ? { loaded: [tool.id] }
+                      : result.loaded?.length && !result.isError
+                        ? { loaded: [...result.loaded] }
+                        : {}),
                     ...(result.presentation ? { presentation: result.presentation } : {}),
                     // The subagent this call started, kept with its result (never sent to a model).
                     ...(result.subagent ? { subagent: result.subagent } : {}),

@@ -1192,8 +1192,7 @@ it.effect("sidechat2: every registered workshop tool declares how it reads story
         offer.tools.map((t) => ({
           ...frozenTool(t),
           ...(offer.deferred.has(t.id) ? { deferred: true as const } : {})
-        })),
-        new Set(["get_cast"])
+        }))
       )
       const call = resolved.content[0]!
       assert.isTrue(call.type === "toolCall" && call.name === "get_cast" && dispatchRefusal(call) === undefined)

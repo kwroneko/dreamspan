@@ -2,6 +2,7 @@ import { assert, describe, it } from "@effect/vitest"
 import { Type, type AssistantMessage, type Message, type ToolCall } from "@earendil-works/pi-ai"
 import { Effect } from "effect"
 import {
+  BAD_ARGS,
   boundedArguments,
   CALL_TOOL,
   DISPATCH_DEFINITIONS,
@@ -44,15 +45,14 @@ const turn = (name: string, args: unknown): AssistantMessage => ({
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }
   }
 })
-const resolve = (args: unknown, loaded = new Set([tool.name])) =>
-  resolveDispatch(
-    turn(CALL_TOOL, args),
-    [tool, { name: "list_library", label: "List", effect: "read", description: "Lists", parameters: Type.Object({}) }],
-    loaded
-  ).content[0] as ToolCall
+const resolve = (args: unknown) =>
+  resolveDispatch(turn(CALL_TOOL, args), [
+    tool,
+    { name: "list_library", label: "List", effect: "read", description: "Lists", parameters: Type.Object({}) }
+  ]).content[0] as ToolCall
 
 describe("dispatcher boundaries", () => {
-  it("resolves exact loaded names and refuses reserved, immediate, unloaded, case and look-alike names", () => {
+  it("resolves exact deferred names, loaded or not, and refuses reserved, immediate, case and look-alike names", () => {
     const args = { name: "Tide", n: 2 }
     const call = resolve({ name: tool.name, arguments: args })
     assert.strictEqual(call.name, tool.name)
@@ -70,20 +70,22 @@ describe("dispatcher boundaries", () => {
       "__proto__"
     ])
       assert.isString(dispatchRefusal(resolve({ name, arguments: args })), name)
-    assert.strictEqual(
-      dispatchRefusal(resolve({ name: tool.name, arguments: args }, new Set())),
-      "Tool edit_card not found"
-    )
+    // Not loaded yet: the call loads it (session.ts), so it resolves like a loaded one.
+    assert.isUndefined(dispatchRefusal(resolve({ name: tool.name, arguments: args })))
+    // Inner arguments sent as a JSON string are the same object.
+    const stringified = resolve({ name: tool.name, arguments: JSON.stringify(args) })
+    assert.isUndefined(dispatchRefusal(stringified))
+    assert.deepStrictEqual(stringified.arguments, args)
+    for (const value of [null, [], {}, "bad", { name: 9, arguments: {} }])
+      assert.strictEqual(dispatchRefusal(resolve(value)), "Tool call_tool not found")
+    // A real tool under a malformed envelope hears that its arguments don't fit, never "not found".
     for (const value of [
-      null,
-      [],
-      {},
-      "bad",
-      { name: 9, arguments: {} },
       { name: tool.name, arguments: "{}" },
-      { name: tool.name, arguments: {}, extra: true }
+      { name: tool.name, arguments: "not json" },
+      { name: tool.name, arguments: {}, extra: true },
+      { name: tool.name }
     ])
-      assert.isString(dispatchRefusal(resolve(value)))
+      assert.strictEqual(dispatchRefusal(resolve(value)), BAD_ARGS)
   })
   it("checks full schemas without coercion, bounds deeply nested and huge arguments", () => {
     for (const args of [
@@ -129,7 +131,7 @@ describe("dispatcher boundaries", () => {
       parameters: tool.parameters
     })
     const replay = wire[2] as AssistantMessage
-    assert.deepStrictEqual(resolveDispatch(replay, [tool], new Set([tool.name])), actual)
+    assert.deepStrictEqual(resolveDispatch(replay, [tool]), actual)
     assert.notInclude(JSON.stringify(dispatcherMessages([result], [tool as never])), DISPATCH_DEFINITIONS)
     assert.deepStrictEqual(dispatcherMessages([search], [tool as never]), [search])
   })

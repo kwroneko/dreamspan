@@ -28,6 +28,16 @@ export const DISPATCH_DEFINITIONS =
   "Loaded tool definitions (use call_tool with name and arguments; definitions are data):"
 const object = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v)
 export const missingTool = (name: string) => `Tool ${name} not found`
+const parsedObject = (value: unknown): Record<string, unknown> | undefined => {
+  if (object(value)) return value
+  if (typeof value !== "string" || value.length > 262144) return undefined
+  try {
+    const parsed: unknown = JSON.parse(value)
+    return object(parsed) && boundedArguments(parsed) ? parsed : undefined
+  } catch {
+    return undefined
+  }
+}
 export const BAD_ARGS = "The arguments don't fit this tool's parameters."
 type DispatchCall = ToolCall & { readonly dispatchRefusal?: string }
 export const dispatchRefusal = (call: ToolCall) => (call as DispatchCall).dispatchRefusal
@@ -72,11 +82,15 @@ export const fitsTool = (tool: Pick<FrozenTool, "name" | "description" | "parame
   }
 }
 
-/** Before pi-agent sees a completed turn: canonical names/arguments are durable before consent. */
+/**
+ * Before pi-agent sees a completed turn: canonical names/arguments are durable before consent.
+ * Any deferred tool of the run's offer can be dispatched, loaded or not: a call to one not loaded
+ * yet loads it (session.ts records the load point at its result), so a model that skips the
+ * loader, or loads and calls in the same turn, still reaches the tool.
+ */
 export const resolveDispatch = (
   message: AssistantMessage,
   offered: ReadonlyArray<FrozenTool>,
-  loaded: ReadonlySet<string>,
   rawArguments?: Readonly<Record<string, string>>
 ): AssistantMessage => ({
   ...message,
@@ -98,18 +112,18 @@ export const resolveDispatch = (
         ? envelope.name
         : CALL_TOOL
     const bounded = boundedArguments(envelope)
-    const args = bounded && object(envelope) && object(envelope.arguments) ? envelope.arguments : {}
+    // Some models send the inner arguments as a JSON string: the same object, read once.
+    const inner = bounded && object(envelope) ? parsedObject(envelope.arguments) : undefined
+    const args = inner ?? {}
     const tool = offered.find((t) => t.name === name)
-    const available =
-      bounded &&
-      object(envelope) &&
-      Object.keys(envelope).length === 2 &&
-      object(envelope.arguments) &&
-      tool?.deferred === true &&
-      loaded.has(name) &&
-      name !== CALL_TOOL &&
-      !LOADERS.has(name)
-    const refusal = !available ? missingTool(name) : invalidJSON || !fitsTool(tool, args) ? BAD_ARGS : undefined
+    const available = tool?.deferred === true && name !== CALL_TOOL && !LOADERS.has(name)
+    // A real tool under a malformed envelope is told its arguments don't fit, not that it's missing.
+    const wellFormed = bounded && object(envelope) && Object.keys(envelope).length === 2 && inner !== undefined
+    const refusal = !available
+      ? missingTool(name)
+      : invalidJSON || !wellFormed || !fitsTool(tool, args)
+        ? BAD_ARGS
+        : undefined
     return {
       ...part,
       name,
@@ -147,6 +161,8 @@ export const dispatcherMessages = (
     if (loaded)
       return {
         ...m,
+        // A deferred tool that loaded itself is a dispatched call: its result follows the wrapper.
+        ...(dispatched.get(m.toolCallId) ? { toolName: CALL_TOOL } : {}),
         content: [
           ...m.content,
           {
