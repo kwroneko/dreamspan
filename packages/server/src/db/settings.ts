@@ -12,7 +12,7 @@ import { MediaHosts } from "@dreamspan/shared/savedMedia.ts"
 import { Effect, Schema } from "effect"
 import type { SqlClient } from "effect/sql"
 import { makeRegistry } from "@dreamspan/shared/registry.ts"
-import { DisplayPrefs } from "@dreamspan/shared/chatApi.ts"
+import { CustomCssCopies, DisplayPrefs } from "@dreamspan/shared/chatApi.ts"
 import { BinLimits } from "@dreamspan/shared/bin.ts"
 import { SourceAdminSettings, SourcePrefs } from "@dreamspan/shared/cardSources.ts"
 import { CostRules } from "@dreamspan/shared/costFormulas.ts"
@@ -26,8 +26,10 @@ import { StorageError } from "./ops.ts"
 /** Allow always for an assistant card, and in every workshop (spec/WORKSHOP-CARDS.md §2.5). */
 export const CARD_GRANTS = "workshop.cardGrants"
 export const ALWAYS_GRANTS = "workshop.alwaysGrants"
+/** The app's copies of the account's custom CSS's fonts, images and stylesheets. */
+export const CUSTOM_CSS_COPIES = "display.customCssCopies"
 /** Settings no agent writes, whatever a registration says: the assistant can't give itself anything. */
-export const USER_ONLY_SETTINGS: ReadonlySet<string> = new Set([CARD_GRANTS, ALWAYS_GRANTS])
+export const USER_ONLY_SETTINGS: ReadonlySet<string> = new Set([CARD_GRANTS, ALWAYS_GRANTS, CUSTOM_CSS_COPIES])
 
 type SettingScope = "app" | "user" | "device"
 export interface SettingDefinition {
@@ -53,6 +55,9 @@ const definitions: ReadonlyArray<SettingDefinition> = [
   { id: "media.saved.hosts", scope: "user", schema: MediaHosts },
   { id: BACKGROUNDS_KEY, scope: "user", schema: BackgroundHolds },
   { id: "display", scope: "user", schema: DisplayPrefs, agent: { description: "How chats are displayed." } },
+  // The app's copies of what the account's custom CSS loads from the web (api/customCssCopies.ts):
+  // only the copying writes them, never an agent (no `agent` entry) or a client.
+  { id: CUSTOM_CSS_COPIES, scope: "user", schema: CustomCssCopies },
   // One-time notices shown, by notice. Nothing writes it since the impersonation notice was
   // removed (2026-11-21); kept registered so rows already stored still read.
   { id: "notices", scope: "user", schema: Schema.Record(Schema.String, Schema.Array(Schema.String)) },

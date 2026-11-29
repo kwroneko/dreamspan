@@ -1,3 +1,4 @@
+import { CustomCssCopies } from "./customCssCopies.ts"
 import { Notices } from "../chat/Notices.ts"
 import { WorkshopFiles } from "../files/WorkshopFiles.ts"
 import { EffectUndoRefused } from "@dreamspan/shared/errors.ts"
@@ -100,6 +101,7 @@ export const makeChatHandlers = Effect.gen(function* () {
   const files = yield* WorkshopFiles
   const sendAttachments = yield* makeAttachmentSend
   const notices = yield* Notices
+  const cssCopies = yield* CustomCssCopies
   const hub = yield* ChatHub
   const warmth = yield* CacheWarmth
   const generations = yield* Generations
@@ -1087,9 +1089,11 @@ export const makeChatHandlers = Effect.gen(function* () {
 
     SetDisplayPrefs: ({ prefs }) =>
       Effect.flatMap(userId, (id) =>
-        writer
-          .SetDisplayPrefs({ userId: id, prefs })
-          .pipe(Effect.tap(() => Effect.sync(() => notices.publish(id, { _tag: "DisplayPrefsChanged" }))))
+        writer.SetDisplayPrefs({ userId: id, prefs }).pipe(
+          Effect.tap(() => Effect.sync(() => notices.publish(id, { _tag: "DisplayPrefsChanged" }))),
+          // The CSS's fonts and images are copied once typing has paused (api/customCssCopies.ts).
+          Effect.tap(() => (prefs.customCss === undefined ? Effect.void : cssCopies.schedule(id)))
+        )
       ).pipe(internal("SetDisplayPrefs")),
 
     ListBranches: ({ slotId, forkId }) =>

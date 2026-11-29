@@ -1,6 +1,7 @@
 import { commitPendingChat } from "./pendingChats.ts"
 import { makeExternalMediaWriteHandlers } from "./externalMedia.ts"
 import { makeSavedMediaWriteHandlers } from "./savedMedia.ts"
+import { makeCustomCssWriteHandlers } from "./customCssFiles.ts"
 import { chatKinds } from "@dreamspan/shared/chatKinds.ts"
 import { putUserSetting, writeSetting } from "./settings.ts"
 import { nextSeq, eventApplies } from "./forkState.ts"
@@ -97,6 +98,7 @@ export const makeGenerationWriteHandlers = Effect.gen(function* () {
     ...(yield* makeDisplayPrefsWriteHandlers),
     ...(yield* makeExternalMediaWriteHandlers),
     ...(yield* makeSavedMediaWriteHandlers),
+    ...(yield* makeCustomCssWriteHandlers),
     ...(yield* makeSourcePrefsWriteHandlers),
     ...(yield* makeTokenCountingWriteHandlers),
     AuthorizeAutoRequest: ({ userId, token, configuration }) =>

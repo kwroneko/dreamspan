@@ -13,6 +13,7 @@ import { PasswordCost } from "../../src/auth/passwords.ts"
 import { AppConfig, type AppConfigShape } from "../../src/config.ts"
 import { serverWith } from "../../src/server.ts"
 import { SavedMedia } from "../../src/api/savedMedia.ts"
+import { CustomCssCopies } from "../../src/api/customCssCopies.ts"
 import { testBundles, testWorkerMode } from "./bundles.ts"
 import { tempDir } from "./tempDir.ts"
 
@@ -80,7 +81,12 @@ export const serverLayer = (
 ) =>
   // Saved card media never reaches the internet from a test: its transport is off unless a
   // test registers its own (savedMedia.test.ts).
-  Layer.effectDiscard(Effect.flatMap(SavedMedia, (saved) => saved.fetchers.disable("media.saved"))).pipe(
+  Layer.effectDiscard(
+    Effect.flatMap(SavedMedia, (saved) => saved.fetchers.disable("media.saved")).pipe(
+      // Nor does custom CSS copying (customCssCopies.test.ts registers its own).
+      Effect.andThen(Effect.flatMap(CustomCssCopies, (copies) => copies.fetchers.disable("media.custom-css")))
+    )
+  ).pipe(
     Layer.provideMerge(serverWith(generator ?? ContextGenerator.layer, summaries, undefined, undefined, sources)),
     Layer.provide([Layer.succeed(AppConfig)(config), testPasswordCost, testBundles])
   )

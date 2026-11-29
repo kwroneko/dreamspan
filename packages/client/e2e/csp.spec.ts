@@ -4,7 +4,7 @@
 import { expect, type Page, test } from "@playwright/test"
 import { ADMIN, apiLogin, serverPerFile, withAdmin } from "./support/server.ts"
 import { cardFieldsTab } from "./support/cardEditor.ts"
-import { asUser } from "./support/rpc.ts"
+import { asUser, loginCookie, withCookie } from "./support/rpc.ts"
 
 /** A 1×1 PNG. */
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
@@ -133,17 +133,16 @@ test("every screen runs under the Content-Security-Policy", async ({ page }) => 
   expect(violations).toEqual([])
 })
 
-// The account's custom CSS may load from other sites (owner, 2026-11-29); the page's policy adds
-// only the sites it names, and a message's image from one of them is still blocked by the renderer
-// while "Images from other sites" is off.
-test("custom CSS from other sites leaves a message's remote images blocked", async ({ page }) => {
+// The account's custom CSS may use fonts and images from other sites (owner, 2026-11-29): the
+// server copies them when it's saved and the page loads the copies, so the page's policy stays
+// the app's own, and a message's remote images stay blocked while "Images from other sites" is off.
+test("custom CSS's web images load as the app's copies, and a message's stay blocked", async ({ page }) => {
   test.setTimeout(90_000)
   const violations = await watchViolations(page)
   const requested: string[] = []
-  await page.route(/^https:\/\/[a-z]+\.example\.test\//, async (route) => {
-    const url = new URL(route.request().url())
-    requested.push(`${url.hostname}${url.pathname}`)
-    await route.fulfill({ contentType: "image/png", body: Buffer.from(PNG, "base64") })
+  page.on("request", (request) => {
+    const url = new URL(request.url())
+    if (url.protocol !== "data:" && url.origin !== new URL(server().url).origin) requested.push(request.url())
   })
   await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
   await asUser(server(), ADMIN.handle, ADMIN.password, (api) =>
@@ -152,12 +151,23 @@ test("custom CSS from other sites leaves a message's remote images blocked", asy
   await asUser(server(), ADMIN.handle, ADMIN.password, (api) =>
     api.SetDisplayPrefs({ prefs: { customCss: "body { background-image: url(https://img.example.test/bg.png); }" } })
   )
+  // Copied once the server sees the text has settled (the browser tests' sites are synthetic).
+  const cookie = await loginCookie(server(), ADMIN.handle, ADMIN.password)
+  await expect
+    .poll(
+      async () =>
+        (await withCookie(server(), cookie, (api) => api.GetCustomCssCopies({}))).files[
+          "https://img.example.test/bg.png"
+        ] ?? "",
+      { timeout: 20_000 }
+    )
+    .toMatch(/^\/media\/css\//)
   const response = await page.goto(`${server().url}/chats`)
   const csp = response!.headers()["content-security-policy"]!
-  expect(csp).toContain("img-src 'self' blob: data: https://img.example.test;")
+  expect(csp).toContain("img-src 'self' blob: data:;")
   expect(csp).toContain("style-src 'self';")
-  expect(csp).toContain("font-src 'self' blob: data: https://img.example.test;")
-  await expect.poll(() => requested).toContain("img.example.test/bg.png")
+  expect(csp).toContain("font-src 'self' blob: data:;")
+  await expect(page.locator("body")).toHaveCSS("background-image", /\/media\/css\/[0-9a-f]{64}/)
 
   await page.getByLabel("Title of the new chat").fill("Remote gulls")
   await page.getByRole("button", { name: "New chat" }).click()
@@ -179,8 +189,8 @@ test("custom CSS from other sites leaves a message's remote images blocked", asy
   await expect(article.getByText("Gulls over the bay.")).toBeVisible()
   await expect(article.getByText("Images from other sites are blocked.", { exact: true })).toBeVisible()
   await expect(page.getByText("generating", { exact: true })).toHaveCount(0, { timeout: 20_000 })
-  // Only the account's own background ever went out.
-  expect([...new Set(requested)]).toEqual(["img.example.test/bg.png"])
+  // The page asked no other site for anything.
+  expect(requested).toEqual([])
   expect(violations).toEqual([])
   await asUser(server(), ADMIN.handle, ADMIN.password, (api) => api.SetDisplayPrefs({ prefs: { customCss: "" } }))
 })

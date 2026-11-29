@@ -30,7 +30,10 @@ interface ExternalMediaFile {
   readonly mime: string
 }
 /** Why an address was refused, in words the user can read (saved media shows them). */
-export class ExternalMediaRefused extends Error {}
+export class ExternalMediaRefused extends Error {
+  /** The site's HTTP status, when it answered with an error. */
+  status?: number
+}
 
 /** What saved card media keeps (spec/SAVED-MEDIA.md §3.3): no SVG, no page, no script. */
 export const SAVED_MEDIA_TYPES: ReadonlySet<string> = new Set([
@@ -132,6 +135,17 @@ interface Limits {
   readonly declaredType?: boolean
   /** A smaller cap for some sniffed types (fonts). */
   readonly maxBytesFor?: (mime: string) => number
+  /**
+   * Decides the file's type in place of the media sniffing (`types`, `declaredType`) from the
+   * response's declared type and the stored bytes, refusing with `ExternalMediaRefused`.
+   */
+  readonly classify?: (file: {
+    readonly path: string
+    readonly size: number
+    readonly declared: string
+  }) => Promise<string>
+  /** Fixed request headers over the defaults (a browser's User-Agent, its Accept). */
+  readonly headers?: Readonly<Record<string, string>>
 }
 export interface FetchOptions {
   /** Each hop's host must pass, the first included; redirects to another origin then follow too. */
@@ -142,13 +156,30 @@ export interface FetchOptions {
   readonly timeoutMs?: number
 }
 
+const normalize = (type: string) => {
+  const base = type.split(";")[0]!.trim()
+  return base === "image/apng"
+    ? "image/png"
+    : base === "audio/x-wav"
+      ? "audio/wav"
+      : base === "audio/x-m4a"
+        ? "audio/mp4"
+        : base
+}
+
+/** The media type a stored file's bytes show (a bounded sample only), or "" for none. */
+export const sniffMediaFile = async (path: string, size: number) => {
+  const detected = await fileTypeFromBuffer(await mediaSample(path, size))
+  return detected ? normalize(detected.mime) : ""
+}
+
 /** Fixed headers only: never cookies, authorization, referrers, ranges or upstream cache validators. */
 export const makeExternalFetcher = (network: Pick<NetworkShape, "fetchFor">, limits: Limits = {}) => {
   const resolve = limits.resolve ?? resolveOffPool(limits.dnsServers)
   const maxBytes = limits.maxBytes ?? 16 * 1024 * 1024
   const timeoutMs = limits.timeoutMs ?? 15_000
   const types = limits.types ?? TYPES
-  const declaredType = limits.declaredType ?? true
+  const declaredType = limits.classify ? false : (limits.declaredType ?? true)
   return async (url: string, signal: AbortSignal, options: FetchOptions = {}): Promise<ExternalMediaFile> => {
     const controller = new AbortController()
     const allowHost = options.allowHost
@@ -209,15 +240,17 @@ export const makeExternalFetcher = (network: Pick<NetworkShape, "fetchFor">, lim
         credentials: "omit",
         redirect: "manual",
         signal: controller.signal,
-        headers: { accept: [...types].join(", "), "accept-encoding": "identity" }
+        headers: { accept: [...types].join(", "), ...limits.headers, "accept-encoding": "identity" }
       })
       const mime = response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() ?? ""
       const length = Number(response.headers.get("content-length"))
       if (!response.ok || (declaredType && !types.has(mime)) || length > maxBytes) {
         await response.body?.cancel()
-        throw new ExternalMediaRefused(
+        const refused = new ExternalMediaRefused(
           "The address did not return a supported image or audio file within the size limit"
         )
+        if (!response.ok) refused.status = response.status
+        throw refused
       }
       let byob: ReadableStreamBYOBReader | undefined
       try {
@@ -260,20 +293,13 @@ export const makeExternalFetcher = (network: Pick<NetworkShape, "fetchFor">, lim
               at += bytesWritten
             }
           }
-        const detected = await fileTypeFromBuffer(await mediaSample(path, size))
-        const normalize = (type: string) => {
-          const base = type.split(";")[0]!.trim()
-          return base === "image/apng"
-            ? "image/png"
-            : base === "audio/x-wav"
-              ? "audio/wav"
-              : base === "audio/x-m4a"
-                ? "audio/mp4"
-                : base
+        let sniffed: string
+        if (limits.classify) sniffed = await limits.classify({ path, size, declared: mime })
+        else {
+          sniffed = await sniffMediaFile(path, size)
+          if (!types.has(sniffed) || (declaredType && sniffed !== normalize(mime)))
+            throw new ExternalMediaRefused("The media bytes do not match a supported image or audio type")
         }
-        const sniffed = detected ? normalize(detected.mime) : ""
-        if (!types.has(sniffed) || (declaredType && sniffed !== normalize(mime)))
-          throw new ExternalMediaRefused("The media bytes do not match a supported image or audio type")
         if (limits.maxBytesFor && size > limits.maxBytesFor(sniffed))
           throw new ExternalMediaRefused("The media file is too large")
         controller.signal.throwIfAborted()

@@ -456,6 +456,38 @@ export const migrationDefinitions = {
           OR NEW.native_finish_reason IS NOT OLD.native_finish_reason)
         BEGIN SELECT RAISE(ABORT, 'a closed request is a record; only its cost can be recomputed'); END`
     ]
+  },
+  // DESIGN §7.4 [D] (owner, 2026-11-29): the app's copies of what an account's custom CSS loads
+  // from the web, one row per account and address: the stored file, or why it wasn't copied.
+  // The copies hold their files, so the staged-attachment cleanup keeps them too.
+  "0038_custom_css_files": {
+    statements: [
+      `CREATE TABLE custom_css_files (
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        url TEXT NOT NULL CHECK (length(url) <= 8192),
+        media_id TEXT REFERENCES media_assets(id),
+        failure TEXT CHECK (failure IS NULL OR length(failure) <= 500),
+        fetched_at INTEGER NOT NULL,
+        CHECK ((media_id IS NULL) <> (failure IS NULL)),
+        PRIMARY KEY (user_id, url)
+      ) STRICT, WITHOUT ROWID`,
+      "CREATE INDEX custom_css_files_media ON custom_css_files(media_id) WHERE media_id IS NOT NULL",
+      "DROP TRIGGER composer_images_discard_staged",
+      `CREATE TRIGGER composer_images_discard_staged AFTER DELETE ON composer_images
+      WHEN OLD.staged = 1 AND OLD.media_id IS NOT NULL
+      BEGIN
+        DELETE FROM media_assets WHERE id = OLD.media_id
+          AND NOT EXISTS (SELECT 1 FROM media_refs WHERE media_id = OLD.media_id)
+          AND NOT EXISTS (SELECT 1 FROM file_versions WHERE media_id = OLD.media_id)
+          AND NOT EXISTS (SELECT 1 FROM saved_media WHERE media_id = OLD.media_id)
+          AND NOT EXISTS (SELECT 1 FROM chats WHERE cover_media_id = OLD.media_id)
+          AND NOT EXISTS (SELECT 1 FROM forks WHERE cover_media_id = OLD.media_id)
+          AND NOT EXISTS (SELECT 1 FROM version_attachments WHERE media_id = OLD.media_id)
+          AND NOT EXISTS (SELECT 1 FROM composer_images WHERE media_id = OLD.media_id)
+          AND NOT EXISTS (SELECT 1 FROM swept_composer_files WHERE media_id = OLD.media_id)
+          AND NOT EXISTS (SELECT 1 FROM custom_css_files WHERE media_id = OLD.media_id);
+      END`
+    ]
   }
 } satisfies Readonly<Record<string, MigrationDefinition>>
 

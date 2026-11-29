@@ -249,6 +249,7 @@ export const operationExclusions: Readonly<Record<string, string>> = {
   ListVersions: "Not in W6's first exposures; use the bounded workshop read tools.",
   ListWorkshopCapabilities: "Not in W6's first exposures; use the bounded workshop read tools.",
   LookupSavedMedia: "The renderer's own lookup of saved files; not a model operation.",
+  GetCustomCssCopies: "The page's own read of its custom CSS copies; not a model operation.",
   LorebookPresets: "Not exposed in W6: no approved, complete undo adapter for this UI workflow.",
   MergeChat: "Not exposed in W6: no approved, complete undo adapter for this UI workflow.",
   MergeMessages: "Not exposed in W6: no approved, complete undo adapter for this UI workflow.",

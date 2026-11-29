@@ -1999,6 +1999,15 @@ const matrix: { readonly [Tag in Rpc.Tag<AppRpcs>]: Entry } = {
         assert.deepStrictEqual(yield* owner.api.GetDisplayPrefs({}), before)
       })
   },
+  GetCustomCssCopies: {
+    probe: (actor, owner) =>
+      Effect.gen(function* () {
+        const before = yield* actor.api.GetCustomCssCopies({})
+        yield* owner.api.SetDisplayPrefs({ prefs: { customCss: "body { background: url(https://owner.test/a.png) }" } })
+        yield* owner.api.GetCustomCssCopies({})
+        assert.deepStrictEqual(yield* actor.api.GetCustomCssCopies({}), before)
+      })
+  },
   Round: {
     probe: (actor, owner) =>
       Effect.all([

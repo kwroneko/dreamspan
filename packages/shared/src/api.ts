@@ -23,7 +23,7 @@ import { Context, Schema } from "effect"
 import { DatabaseStartup } from "./databaseStartup.ts"
 import { Rpc, RpcGroup, RpcMiddleware } from "effect/rpc"
 import { BinItem } from "./bin.ts"
-import { ChatApi, ChatEventsApi, MessageVersionApi } from "./chatApi.ts"
+import { ChatApi, ChatEventsApi, CustomCssApi, MessageVersionApi } from "./chatApi.ts"
 import { AgentApi } from "./agentApi.ts"
 import { DecisionApi } from "./decisionApi.ts"
 import { ThinkingApi } from "./thinkingApi.ts"
@@ -475,6 +475,8 @@ export const AuthenticatedGalleryApi = GalleryApi.middleware(Authentication)
 export const AuthenticatedExternalMediaApi = ExternalMediaApi.middleware(Authentication)
 /** Saved card media (savedMedia.ts): approved sites, approvals and lookups. */
 export const AuthenticatedSavedMediaApi = SavedMediaApi.middleware(Authentication)
+/** The custom CSS's copies of fonts and images (chatApi.ts `CustomCssCopies`). */
+export const AuthenticatedCustomCssApi = CustomCssApi.middleware(Authentication)
 export const AuthenticatedPanelApprovalApi = PanelApprovalApi.middleware(Authentication)
 /** What a panel's scripts may read (panelDataApi.ts). */
 export const AuthenticatedPanelDataApi = PanelDataApi.middleware(Authentication)
@@ -591,6 +593,7 @@ export class AppApi extends AppCoreApi.merge(AuthenticatedMessageVersionApi)
   .merge(AuthenticatedPanelDataApi)
   .merge(AuthenticatedExternalMediaApi)
   .merge(AuthenticatedSavedMediaApi)
+  .merge(AuthenticatedCustomCssApi)
   .merge(AuthenticatedSummaryRequestApi)
   .merge(AuthenticatedResetSummariesApi)
   .merge(AuthenticatedSplitChatApi)

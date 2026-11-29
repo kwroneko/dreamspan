@@ -166,6 +166,7 @@ import {
   Branch,
   ChatCursor,
   ChatSearch,
+  CustomCssCopies,
   DisplayPrefs,
   DisplayPrefsChange,
   NotAmendable,
@@ -635,6 +636,18 @@ const AgentPortrait = Schema.Struct({
 /** A stored file, at `path` under the data directory. */
 const StoredFile = Schema.Struct({ path: Schema.String, mime: Schema.String, byteSize: Schema.Int })
 
+/**
+ * One address an account's custom CSS loads from the web: the copy stored (`file`), or why it
+ * wasn't copied, and when the app last asked its site.
+ */
+export const CustomCssFileRow = Schema.Struct({
+  url: Schema.String,
+  file: Schema.NullOr(Schema.Struct({ sha256: Sha256, mime: Schema.String, byteSize: Schema.Int })),
+  failure: Schema.NullOr(Schema.String),
+  fetchedAt: Schema.Int
+})
+export type CustomCssFileRow = typeof CustomCssFileRow.Type
+
 /** A queued revision and the media its document names (savedMedia/extract.ts). */
 export const SavedMediaScan = Schema.Struct({
   revisionId: Schema.String,
@@ -928,7 +941,24 @@ const SavedMediaWriteOps = RpcGroup.make(
     error: StorageError
   }),
   /** Addresses no revision names any more, and files nothing else uses; the sweep removes their bytes. */
-  Rpc.make("PruneSavedMedia", { success: Schema.Int, error: StorageError })
+  Rpc.make("PruneSavedMedia", { success: Schema.Int, error: StorageError }),
+  /**
+   * The copies of what the account's custom CSS loads from the web (api/customCssCopies.ts), made
+   * for `source`: every address's file or failure replaces the account's rows, files no row names
+   * any more go, and the copies the page applies are stored. Nothing is written, and false
+   * returned, when the account's CSS is no longer `source`.
+   */
+  Rpc.make("RecordCustomCssCopies", {
+    payload: {
+      userId: UserId,
+      source: Schema.String,
+      files: Schema.Array(CustomCssFileRow),
+      copies: CustomCssCopies,
+      at: Schema.Int
+    },
+    success: Schema.Boolean,
+    error: StorageError
+  })
 )
 
 /**
@@ -7411,6 +7441,18 @@ const ReadOpsOwn = RpcGroup.make(
   /** A saved file the user's own saved addresses name. */
   Rpc.make("GetSavedMediaFile", {
     payload: { userId: UserId, mediaId: Schema.String },
+    success: Schema.NullOr(StoredFile),
+    error: StorageError
+  }),
+  /** The account's custom CSS copies (`copies`, null before any) and every address's row. */
+  Rpc.make("GetCustomCssCopies", {
+    payload: { userId: UserId },
+    success: Schema.Struct({ copies: Schema.NullOr(CustomCssCopies), files: Schema.Array(CustomCssFileRow) }),
+    error: StorageError
+  }),
+  /** A copy the account's custom CSS names, by its bytes' SHA-256. */
+  Rpc.make("GetCustomCssFile", {
+    payload: { userId: UserId, sha256: Sha256 },
     success: Schema.NullOr(StoredFile),
     error: StorageError
   }),

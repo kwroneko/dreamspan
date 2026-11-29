@@ -6,6 +6,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Effect, Layer } from "effect"
 import { SavedMedia } from "../api/savedMedia.ts"
+import { fakeCustomCssSites } from "./fakeCustomCssSites.ts"
 
 const PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=",
@@ -21,24 +22,30 @@ export const FAKE_WEBM = Buffer.from(
 /** Whether a `FAKE_SAVED_MEDIA` value asks for the stand-in. */
 export const fakeSavedMediaWanted = (value: string | undefined) => value === "on"
 
-/** Replaces the fetcher of the server it's provided over. */
-export const fakeSavedMedia = Layer.effectDiscard(
-  Effect.flatMap(SavedMedia, (saved) =>
-    saved.fetchers.register({
-      id: "media.saved",
-      fetch: async (_url, _signal, options = {}) => {
-        if (options.allowHost && !options.allowHost(new URL(_url).hostname.toLowerCase()))
-          throw new Error("It moved to a site you haven't approved.")
-        const dir = await mkdtemp(join(tmpdir(), "rp-fake-media-"))
-        const path = join(dir, "file")
-        const video = new URL(_url).pathname.endsWith(".webm")
-        await writeFile(path, video ? FAKE_WEBM : PNG)
-        return {
-          path,
-          mime: video ? "video/webm" : "image/png",
-          dispose: () => rm(dir, { recursive: true, force: true })
+/**
+ * Replaces the fetcher of the server it's provided over, and custom CSS copying's transport
+ * with synthetic sites (dev/fakeCustomCssSites.ts).
+ */
+export const fakeSavedMedia = Layer.merge(
+  fakeCustomCssSites,
+  Layer.effectDiscard(
+    Effect.flatMap(SavedMedia, (saved) =>
+      saved.fetchers.register({
+        id: "media.saved",
+        fetch: async (_url, _signal, options = {}) => {
+          if (options.allowHost && !options.allowHost(new URL(_url).hostname.toLowerCase()))
+            throw new Error("It moved to a site you haven't approved.")
+          const dir = await mkdtemp(join(tmpdir(), "rp-fake-media-"))
+          const path = join(dir, "file")
+          const video = new URL(_url).pathname.endsWith(".webm")
+          await writeFile(path, video ? FAKE_WEBM : PNG)
+          return {
+            path,
+            mime: video ? "video/webm" : "image/png",
+            dispose: () => rm(dir, { recursive: true, force: true })
+          }
         }
-      }
-    })
+      })
+    )
   )
 )

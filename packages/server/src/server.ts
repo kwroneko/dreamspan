@@ -1,5 +1,4 @@
 import { AuthenticatedNoticeApi } from "@dreamspan/shared/api.ts"
-import { customCssSites, type CustomCssSites, NO_CUSTOM_CSS_SITES } from "@dreamspan/shared/customCssSources.ts"
 import { TransportApi, type TransportRpcs } from "@dreamspan/shared/transportApi.ts"
 import { installCardSourceCommands } from "./agent/cardSourceCommands.ts"
 import { pluginRoutes } from "./plugins/serve.ts"
@@ -9,8 +8,13 @@ import { AttachmentPublicationRecovery } from "./files/sendAttachments.ts"
 import { makePluginHandlers } from "./api/plugins.ts"
 import { AuthenticatedPluginApi } from "@dreamspan/shared/api.ts"
 import { ExternalMedia, externalMediaRoute, makeExternalMediaHandlers } from "./api/externalMedia.ts"
-import { AuthenticatedExternalMediaApi, AuthenticatedSavedMediaApi } from "@dreamspan/shared/api.ts"
+import {
+  AuthenticatedCustomCssApi,
+  AuthenticatedExternalMediaApi,
+  AuthenticatedSavedMediaApi
+} from "@dreamspan/shared/api.ts"
 import { makeSavedMediaHandlers, SavedMedia, savedMediaRoute } from "./api/savedMedia.ts"
+import { CUSTOM_CSS_ROUTE, CustomCssCopies, customCssRoute, makeCustomCssHandlers } from "./api/customCssCopies.ts"
 import { operationWriter, installOperationRuntime } from "./agent/operations.ts"
 import { installLibraryImport } from "./agent/libraryImport.ts"
 import { makeWorkshopHandlers } from "./api/workshop.ts"
@@ -311,6 +315,7 @@ const HandlerLayers = Layer.mergeAll(
   AuthenticatedMcpApi.toLayer(makeMcpHandlers),
   AuthenticatedExternalMediaApi.toLayer(makeExternalMediaHandlers),
   AuthenticatedSavedMediaApi.toLayer(makeSavedMediaHandlers),
+  AuthenticatedCustomCssApi.toLayer(makeCustomCssHandlers),
 
   AuthenticatedTextSearchApi.toLayer(makeTextSearchHandlers),
   AuthenticatedDraftPreviewApi.toLayer(makeDraftPreviewHandlers),
@@ -391,22 +396,16 @@ const HOST = /^[A-Za-z0-9.-]+(?::\d{1,5})?$|^\[[0-9A-Fa-f:.]+\](?::\d{1,5})?$/
  * on the host the browser used; `'self'` covers the WebSocket in current browsers, the
  * explicit origins cover older ones. No form submits natively (every form of the app's handles
  * its submit), so none may: a form that slipped past sanitizing can't post to the app's routes.
- *
- * An app page of an account whose custom CSS loads from other sites (`customCssSites`) adds those
- * sites, and only those: stylesheets from its imports' sites, images and fonts from every site it
- * names, and fonts from any https site once it imports a stylesheet (a web font's CSS names its own
- * font host). A remote image in a message stays refused unless its site is one of them.
  */
-const contentSecurityPolicy = (host: string | undefined, sites: CustomCssSites = NO_CUSTOM_CSS_SITES) => {
+const contentSecurityPolicy = (host: string | undefined) => {
   const socket = host !== undefined && HOST.test(host) ? ` ws://${host} wss://${host}` : ""
-  const add = (list: ReadonlyArray<string>) => list.map((site) => ` ${site}`).join("")
   return [
     "default-src 'self'",
     "script-src 'self'",
-    `style-src 'self'${add(sites.style)}`,
-    `img-src 'self' blob: data:${add(sites.media)}`,
+    "style-src 'self'",
+    "img-src 'self' blob: data:",
     "media-src 'self' blob: data:",
-    `font-src 'self' blob: data:${sites.anyFont ? " https:" : add(sites.media)}`,
+    "font-src 'self' blob: data:",
     `connect-src 'self'${socket}`,
     "object-src 'none'",
     "base-uri 'none'",
@@ -548,20 +547,6 @@ const RequestGuard = HttpRouter.middleware(
         "Proxy mode without PUBLIC_ORIGINS: browsers are refused unless the proxy forwards the Host they used"
       )
     }
-    const accounts = yield* Accounts
-    const reader = yield* Database.Reader
-    /**
-     * The sites the signed-in account's custom CSS loads from, while it's on and the page wasn't
-     * opened with `?customCss=off`. Anything that fails (no session, storage) adds none.
-     */
-    const customCssSitesOf = (headers: Readonly<Record<string, string | undefined>>, url: string) =>
-      new URLSearchParams(url.split("?")[1] ?? "").get("customCss") === "off"
-        ? Effect.succeed(NO_CUSTOM_CSS_SITES)
-        : accounts.resolve(headers).pipe(
-            Effect.flatMap(({ user }) => reader.GetDisplayPrefs({ userId: user.id })),
-            Effect.map((prefs) => (prefs.customCssEnabled ? customCssSites(prefs.customCss) : NO_CUSTOM_CSS_SITES)),
-            Effect.orElseSucceed(() => NO_CUSTOM_CSS_SITES)
-          )
     return (httpEffect) =>
       Effect.flatMap(HttpServerRequest.HttpServerRequest, (request) => {
         const path = request.url.split("?")[0]!
@@ -588,6 +573,7 @@ const RequestGuard = HttpRouter.middleware(
               (path === FRAME_PANEL ||
                 path === "/media/external" ||
                 path.startsWith("/media/saved/") ||
+                path.startsWith(CUSTOM_CSS_ROUTE) ||
                 path === FILES_ROUTES.raw ||
                 path === FILES_ROUTES.attachment) &&
               response.headers["content-security-policy"] !== undefined
@@ -603,30 +589,7 @@ const RequestGuard = HttpRouter.middleware(
             onSome: (address) => Headers.set(withoutPeer, PEER_HEADER, address)
           })
         })
-        // An app page (or its 304, whose headers replace the cached page's) gets the account's sites.
-        const appPage = (response: HttpServerResponse.HttpServerResponse) =>
-          (request.method === "GET" || request.method === "HEAD") &&
-          !path.startsWith("/frame/") &&
-          !hashedAsset(path) &&
-          (response.status === 304 ||
-            (
-              response.headers["content-type"] ??
-              ("contentType" in response.body ? response.body.contentType : undefined) ??
-              ""
-            ).startsWith("text/html"))
-        return Effect.provideService(httpEffect, HttpServerRequest.HttpServerRequest, peered).pipe(
-          Effect.flatMap((response) =>
-            appPage(response)
-              ? Effect.map(customCssSitesOf(peered.headers, request.url), (sites) =>
-                  HttpServerResponse.setHeader(
-                    response,
-                    "content-security-policy",
-                    contentSecurityPolicy(request.headers.host, sites)
-                  )
-                )
-              : Effect.succeed(csp(response))
-          )
-        )
+        return Effect.provideService(httpEffect, HttpServerRequest.HttpServerRequest, peered).pipe(Effect.map(csp))
       })
   }),
   { global: true }
@@ -918,6 +881,7 @@ export const serverWith = <E>(
       SourceImageRoute,
       externalMediaRoute,
       savedMediaRoute,
+      customCssRoute,
       SourceNewerFileRoute,
       StaticRoutes,
       InterruptedRequests,
@@ -962,6 +926,8 @@ export const serverWith = <E>(
           Layer.provideMerge(ChatHub.layer)
         )
     ),
+    // The custom CSS's copies of fonts and images (DESIGN §7.4): downloads between writer transactions.
+    Layer.provideMerge(CustomCssCopies.layer),
     Layer.provideMerge(
       PluginHost.layer.pipe(
         // The workshop's file tools and commands (spec/FILES-AND-ENVIRONMENT.md §5).
