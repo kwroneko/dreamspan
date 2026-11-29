@@ -267,7 +267,8 @@ function PluginPage() {
   const [scope, id = ""] = pluginId.split("~")
   if (pluginId !== `${scope}~${id}` || (scope !== "instance" && scope !== "user") || !/^[a-z][a-z0-9-]{0,63}$/.test(id))
     return <EmptyState title="This plugin doesn't exist" />
-  return <PluginLoader scope={scope} id={id} />
+  // Keyed, so moving to another plugin's page decides again whether to wait for its settings card.
+  return <PluginLoader key={pluginId} scope={scope} id={id} />
 }
 const detailAtom = (scope: "instance" | "user", id: string) =>
   AppClient.query("GetPlugin", { scope, id }, { reactivityKeys: [KEY] })
