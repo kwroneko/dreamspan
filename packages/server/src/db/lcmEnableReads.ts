@@ -20,6 +20,7 @@ import { AssemblySources, type PositionedEvent } from "../assembler/pipeline.ts"
 import { AssemblyFailed } from "../assembler/types.ts"
 import { estimateTokens, tokensOf } from "../assembler/st.ts"
 import { backfillSeconds, estimateBackfill, layerTokens } from "../lcm/backfill.ts"
+import { expectedThinking } from "../lcm/request.ts"
 import { sqlSources } from "./assemblySources.ts"
 import { backfillOf, overCap, spentSince } from "./lcmBackfill.ts"
 import { importedSummary, importedSummaryNotes } from "./lcmImported.ts"
@@ -48,6 +49,18 @@ const recentSpeed = (sql: SqlClient.SqlClient, userId: string, modelId: string) 
       ? { latencyS: row.latency, tokensPerSecond: row.tps }
       : null
   })
+
+/**
+ * The thinking the model's recent summaries returned, on average per request, from the ledger
+ * (its reported or estimated reasoning tokens); null before any summary of this model recorded it.
+ */
+const measuredThinking = (sql: SqlClient.SqlClient, userId: string, modelId: string) =>
+  Effect.map(
+    sql<{ thinking: number | null }>`SELECT avg(reasoning) AS thinking FROM (SELECT reasoning FROM llm_requests
+      WHERE owner_user_id = ${userId} AND model_id = ${modelId} AND purpose IN ('summarize', 'condense')
+        AND status = 'complete' AND reasoning IS NOT NULL ORDER BY started_at DESC LIMIT 30)`,
+    ([row]) => row?.thinking ?? null
+  )
 
 export const makeLcmEnableReadHandlers = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
@@ -318,6 +331,7 @@ export const makeLcmEnableReadHandlers = Effect.gen(function* () {
           prefix = built.request.messages.reduce((n, m, at) => n + (notPrefix.has(at) ? 0 : tokensOf(m)), 0)
         }
         const speed = yield* recentSpeed(sql, userId, model.modelId)
+        const thinking = expectedThinking(model, yield* measuredThinking(sql, userId, model.modelId))
         const [priced] = yield* sql<{ write: number | null }>`
           SELECT json_extract(upstream_json, '$.price.cacheWrite') AS write FROM models WHERE id = ${model.modelId}`
         const sizes = summaries.summaries.map((s) => s.tokens)
@@ -338,7 +352,8 @@ export const makeLcmEnableReadHandlers = Effect.gen(function* () {
               fanout: state.lcm?.fanout ?? 5,
               condenseTarget: state.lcm?.condenseTarget ?? 800,
               cached: settings.withPreset === "current" && (model.cacheTtlS ?? 0) > 0,
-              cacheWrites: (priced?.write ?? 0) > 0
+              cacheWrites: (priced?.write ?? 0) > 0,
+              thinking: thinking.tokens
             })
             return {
               messages: rest.tokens > 0 ? Math.round((rest.n * totals.summarized) / rest.tokens) : 0,
@@ -350,6 +365,7 @@ export const makeLcmEnableReadHandlers = Effect.gen(function* () {
               cachedInput: totals.cachedInput,
               cacheWrite: totals.cacheWrite,
               output: totals.output,
+              ...(totals.thinking > 0 ? { thinking: totals.thinking, thinkingMeasured: thinking.measured } : {}),
               cached: settings.withPreset === "current" && (model.cacheTtlS ?? 0) > 0,
               model: info,
               blocked: null,
@@ -393,6 +409,7 @@ export const makeLcmEnableReadHandlers = Effect.gen(function* () {
             cachedInput: sum((c) => c.cachedInput),
             cacheWrite: sum((c) => c.cacheWrite),
             output: sum((c) => c.output),
+            ...(shared.thinking ? { thinking: sum((c) => c.thinking ?? 0) } : {}),
             seconds: seconds.every((n) => n !== null) ? seconds.reduce((n, s) => n + s, 0) : null,
             views: views.map((v) => ({
               entity: v.entity,

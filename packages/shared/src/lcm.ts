@@ -168,7 +168,13 @@ export type RerunTarget = typeof RerunTarget.Type
 export const BackfillCounts = Schema.Struct({
   plannedRequests: Schema.optionalKey(
     Schema.Array(
-      Schema.Struct({ uncachedInput: Schema.Int, cachedInput: Schema.Int, cacheWrite: Schema.Int, output: Schema.Int })
+      Schema.Struct({
+        uncachedInput: Schema.Int,
+        cachedInput: Schema.Int,
+        cacheWrite: Schema.Int,
+        output: Schema.Int,
+        thinking: Schema.optionalKey(Schema.Int)
+      })
     )
   ),
   /** Messages and estimated tokens before the window that no summary covers yet. */
@@ -180,7 +186,12 @@ export const BackfillCounts = Schema.Struct({
   uncachedInput: Schema.Int,
   cachedInput: Schema.Int,
   cacheWrite: Schema.Int,
+  /** Tokens returned, the model's thinking included, as the ledger counts output. */
   output: Schema.Int,
+  /** The part of `output` expected to be thinking: absent or 0 for a model that doesn't think. */
+  thinking: Schema.optionalKey(Schema.Int),
+  /** The thinking is the average measured on this model's recent summaries, not the default share of its room. */
+  thinkingMeasured: Schema.optionalKey(Schema.Boolean),
   /** The model has a cache lifetime, so the preset and the summaries so far are counted as cache reads. */
   cached: Schema.Boolean,
   /** The summarizer's model; null when none is chosen, and then nothing can be summarized. */

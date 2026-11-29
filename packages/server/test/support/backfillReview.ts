@@ -62,7 +62,12 @@ export const environment = (
   names: ReadonlyArray<string>,
   handler = cachingProvider(),
   folderOptions = {},
-  transform = (files: ReadonlyMap<string, Uint8Array>) => files
+  transform = (files: ReadonlyMap<string, Uint8Array>) => files,
+  /** The test model's settings in place of the 8k defaults, and the summary knobs added to the chat's. */
+  options: {
+    readonly overrides?: import("@dreamspan/shared/providers.ts").ModelOverrides
+    readonly knobs?: Readonly<Record<string, unknown>>
+  } = {}
 ) =>
   Effect.gen(function* () {
     const mock = yield* Effect.acquireRelease(
@@ -109,7 +114,12 @@ export const environment = (
     const model = yield* api.AddUserModel({
       connectionId: connection.id,
       key: "primary-model",
-      overrides: { context: 8192, settings: { samplers: { openai_max_context: 8192, openai_max_tokens: 512 } } }
+      // The fake provider doesn't think, so the model isn't a reasoning one.
+      overrides: options.overrides ?? {
+        context: 8192,
+        reasoning: false,
+        settings: { samplers: { openai_max_context: 8192, openai_max_tokens: 512 } }
+      }
     })
     yield* fixtureSql(server.config.dataDir, [
       {
@@ -138,7 +148,14 @@ export const environment = (
     const chats = yield* api.ListChats({ limit: 50, before: null })
     const chatNamed = (name: string) => chats.find((c) => c.title === name)!
 
-    const knobs = { enabled: false, leafInput: 600, leafTarget: L1_TOKENS, fanout: 3, condenseTarget: CONDENSED_TOKENS }
+    const knobs = {
+      enabled: false,
+      leafInput: 600,
+      leafTarget: L1_TOKENS,
+      fanout: 3,
+      condenseTarget: CONDENSED_TOKENS,
+      ...options.knobs
+    }
     const prepare = (name: string) =>
       Effect.gen(function* () {
         const chat = chatNamed(name)

@@ -4,7 +4,8 @@
 // (ARCHITECTURE §16): recent messages are kept down to their target, a pass is triggered above
 // the midpoint of their target and maximum, a pass plans at most `MAX_JOBS_PER_PLAN` chunks, a chunk takes whole messages
 // until it holds `leafInput` tokens, and `fanout` summaries of a level are condensed into one by
-// the next pass, after its chunks.
+// the next pass, after its chunks. A reasoning model also returns its thinking with each request,
+// counted as output (and priced at the output rate) from `thinking`.
 
 import { tokensOf } from "../assembler/st.ts"
 import { MAX_CHUNK_SLOTS } from "../db/lcmLimits.ts"
@@ -45,13 +46,18 @@ export interface BackfillInput {
   readonly cached: boolean
   /** The price charges for cache writes (explicit-breakpoint providers). */
   readonly cacheWrites: boolean
+  /** The thinking each request is expected to return besides its text (`expectedThinking`); none when absent. */
+  readonly thinking?: number
 }
 
 interface PlannedRequest {
   readonly uncachedInput: number
   readonly cachedInput: number
   readonly cacheWrite: number
+  /** Returned tokens, thinking included, as the ledger counts output. */
   readonly output: number
+  /** The part of `output` expected to be thinking. */
+  readonly thinking: number
 }
 
 export interface BackfillTotals {
@@ -62,6 +68,8 @@ export interface BackfillTotals {
   readonly cachedInput: number
   readonly cacheWrite: number
   readonly output: number
+  /** The part of `output` expected to be thinking. */
+  readonly thinking: number
   /** Requests made, for the duration. */
   readonly requests: number
   /** Tokens of messages the work summarizes. */
@@ -76,6 +84,7 @@ const EMPTY: BackfillTotals = {
   cachedInput: 0,
   cacheWrite: 0,
   output: 0,
+  thinking: 0,
   requests: 0,
   summarized: 0
 }
@@ -139,6 +148,8 @@ export const estimateBackfill = (input: BackfillInput): BackfillTotals => {
   let read = 0
   let write = 0
   let output = 0
+  let thinking = 0
+  const thought = Math.max(0, Math.round(input.thinking ?? 0))
   let condensations = 0
   let summarized = 0
   const sentLayer = (parts: ReadonlyArray<Simulated>) => {
@@ -166,12 +177,14 @@ export const estimateBackfill = (input: BackfillInput): BackfillTotals => {
       read += shared
     }
     previous = parts
-    output += returned
+    output += returned + thought
+    thinking += thought
     plannedRequests.push({
       uncachedInput: Math.round(uncached - before[0]!),
       cachedInput: Math.round(read - before[1]!),
       cacheWrite: Math.round(write - before[2]!),
-      output: returned
+      output: returned + thought,
+      thinking: thought
     })
   }
   for (let pass = 0; ; pass++) {
@@ -211,6 +224,7 @@ export const estimateBackfill = (input: BackfillInput): BackfillTotals => {
     cachedInput: Math.round(read),
     cacheWrite: Math.round(write),
     output: Math.round(output),
+    thinking: Math.round(thinking),
     requests,
     summarized: Math.round(summarized)
   }

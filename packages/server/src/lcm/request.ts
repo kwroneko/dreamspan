@@ -256,6 +256,32 @@ export const thinkingAllowance = (model: ContextSnapshot["inputs"]["model"]): nu
 }
 
 /**
+ * The thinking a summary request is expected to use when nothing has been measured yet, as a
+ * share of its room: an eighth of each level's tokens (256 at low, 2,048 at high, 8,192 at max).
+ * A summary takes far less thinking than its room allows; the room is the worst case.
+ */
+export const EXPECTED_THINKING_SHARE = 1 / 8
+
+/**
+ * The thinking tokens a summary request with this model is expected to return, for the backfill
+ * estimate: the average the ledger measured for the model's recent summaries (`measured`) when
+ * there is one, else `EXPECTED_THINKING_SHARE` of its room (`thinkingAllowance`); for a
+ * budget-based Claude model, whose budget pi-ai adds, the share of its level's tokens. None when
+ * the model doesn't think at this setting.
+ */
+export const expectedThinking = (model: ContextSnapshot["inputs"]["model"], measured: number | null) => {
+  if (!model) return { tokens: 0, measured: false }
+  const level = model.settings?.samplers?.reasoning_effort
+  const set = isReasoningEffort(level) ? level : null
+  const room =
+    thinkingAllowance(model) || (set !== null && model.mapping?.reasoning !== false ? THINKING_TOKENS[set] : 0)
+  if (room === 0) return { tokens: 0, measured: false }
+  if (measured !== null && Number.isFinite(measured) && measured >= 0)
+    return { tokens: Math.min(room, Math.round(measured)), measured: true }
+  return { tokens: Math.round(room * EXPECTED_THINKING_SHARE), measured: false }
+}
+
+/**
  * The output a summary may use: its own allowance (2.5 times the target), and room for the
  * model's thinking on top (`thinkingAllowance`), since providers count reasoning in the same
  * limit (with the allowance alone, thinking used it up and every summary stopped at the limit,

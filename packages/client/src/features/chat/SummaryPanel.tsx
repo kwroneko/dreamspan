@@ -636,7 +636,7 @@ function Backfill({ session, lcm }: { session: ChatSession; lcm: LcmState }) {
         {jobs > 0 && <span className="text-xs text-muted">{backfill.remaining.messages} messages left</span>}
       </div>
       <Tooltip
-        label={`Spending stops at ${countText(backfill.capTokens)} tokens${money(backfill.capCost)}, 150% of the estimate, until you continue. Each request counts at the most it could cost before it's sent.`}
+        label={`Spending stops at ${countText(backfill.capTokens)} tokens${money(backfill.capCost)}, 150% of the estimate, until you continue. A request still running counts as its share of the estimate.`}
       >
         <p
           tabIndex={0}

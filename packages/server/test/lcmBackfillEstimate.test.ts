@@ -105,6 +105,23 @@ describe("estimateBackfill", () => {
     assert.strictEqual(reads[9], 40)
   })
 
+  it("counts a reasoning model's expected thinking as output of every request, and leaves input alone", () => {
+    const plain = estimateBackfill(story)
+    const thinking = estimateBackfill({ ...story, thinking: 2048 })
+    assert.strictEqual(plain.thinking, 0)
+    assert.strictEqual(thinking.thinking, thinking.requests * 2048)
+    assert.strictEqual(thinking.output, plain.output + thinking.requests * 2048)
+    assert.strictEqual(thinking.uncachedInput, plain.uncachedInput)
+    assert.strictEqual(thinking.cachedInput, plain.cachedInput)
+    for (const [at, r] of thinking.plannedRequests.entries()) {
+      assert.strictEqual(r.thinking, 2048)
+      assert.strictEqual(r.output, plain.plannedRequests[at]!.output + 2048)
+    }
+    // The duration includes the thinking the model writes.
+    const speed = { latencyS: 2, tokensPerSecond: 50 }
+    assert.isAbove(backfillSeconds(thinking, speed)!, backfillSeconds(plain, speed)!)
+  })
+
   it("handles an empty chat and a missing window", () => {
     assert.strictEqual(estimateBackfill({ ...story, tokens: 0, messages: 0 }).l1Jobs, 0)
     assert.strictEqual(estimateBackfill({ ...story, recentTarget: 0, recentMax: 0 }).l1Jobs, 0)

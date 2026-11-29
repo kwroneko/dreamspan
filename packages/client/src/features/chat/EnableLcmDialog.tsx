@@ -90,7 +90,12 @@ export function EstimateList({
           {estimate.cacheWrite > 0 ? `; ${countText(estimate.cacheWrite)} written to it` : ""}
         </dd>
         <dt className="text-muted">Tokens written</dt>
-        <dd>{countText(estimate.output)}</dd>
+        <dd>
+          {countText(estimate.output)}
+          {estimate.thinking
+            ? `, about ${countText(estimate.thinking)} of them thinking${estimate.thinkingMeasured ? "" : " (guessed from the reasoning effort)"}`
+            : ""}
+        </dd>
         <dt className="text-muted">Cost</dt>
         <dd data-testid="estimate-cost">
           {estimate.cost ? moneyText(estimate.cost.amount, estimate.cost.currency) : "Not priced for this model"}

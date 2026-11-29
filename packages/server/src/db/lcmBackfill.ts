@@ -32,7 +32,25 @@ export interface BackfillPayload {
   /** Where spending since `startedAt` stops, in the same measures. */
   readonly capTokens: number
   readonly capCost: number | null
+  /**
+   * What one request of the approved work is expected to bill: the estimate's tokens and money
+   * shared over its requests (`expectedPerRequest`). A request in flight counts this much against
+   * the cap, or its reservation when that is less, until it settles with its usage. Absent on
+   * backfills recorded before (2026-11-29), which count reservations.
+   */
+  readonly expectedTokens?: number
+  readonly expectedCost?: number | null
 }
+
+/** The estimate's share per request, for counting requests in flight against the cap. */
+export const expectedPerRequest = (approved: {
+  readonly jobs: number
+  readonly tokens: number
+  readonly cost: number | null
+}) => ({
+  expectedTokens: Math.ceil(approved.tokens / Math.max(1, approved.jobs)),
+  expectedCost: approved.cost === null ? null : approved.cost / Math.max(1, approved.jobs)
+})
 
 export interface BackfillRow extends BackfillPayload {
   readonly id: string
@@ -82,7 +100,15 @@ export const spentSince = (sql: SqlClient.SqlClient, chatId: string, since: numb
     Effect.map(([row]) => row!)
   )
 
-/** Admission and reservation happen in OpenLlmRequest's transaction, shared by every dispatch. */
+/**
+ * Admission and reservation happen in OpenLlmRequest's transaction, shared by every dispatch.
+ * The cap follows actual spending: settled requests count their usage (`spentSince`), and each
+ * request in flight, the new one included, counts the estimate's share per request or its
+ * reservation (payload bytes and the whole output limit, thinking room included) when that is
+ * less. The reservation is the worst case, kept for a request that never reports its usage; a
+ * request's settled usage replaces it. So at high reasoning effort a run is held only once actual
+ * spending nears the cap, and the first request of a run always fits its approved estimate.
+ */
 export const admitRequest = Effect.fnUntraced(function* (
   sql: SqlClient.SqlClient,
   userId: string,
@@ -107,16 +133,21 @@ export const admitRequest = Effect.fnUntraced(function* (
   if (!row || row.status === "complete" || row.ownerUserId !== userId) return { allowed: true, backfillId: null }
   if (row.paused || row.capped) return { allowed: false, backfillId: row.id }
   const spent = yield* spentSince(sql, row.chatId, row.startedAt, row.forkId)
-  const [pending] = yield* sql<{ tokens: number; cost: number }>`SELECT coalesce(sum(reserved_tokens), 0) AS tokens,
-    coalesce(sum(reserved_cost), 0) AS cost FROM llm_requests WHERE backfill_id = ${row.id} AND status = 'running'`
+  const shareTokens = row.expectedTokens ?? Number.MAX_SAFE_INTEGER
+  const shareCost = row.expectedCost ?? Number.MAX_VALUE
+  const [pending] = yield* sql<{
+    tokens: number
+    cost: number
+  }>`SELECT coalesce(sum(min(reserved_tokens, ${shareTokens})), 0) AS tokens,
+    coalesce(sum(min(reserved_cost, ${shareCost})), 0) AS cost FROM llm_requests WHERE backfill_id = ${row.id} AND status = 'running'`
   const bound = request.reservation
   if (
     !bound ||
-    spent.tokens + pending!.tokens + bound.tokens > row.capTokens ||
+    spent.tokens + pending!.tokens + Math.min(bound.tokens, shareTokens) > row.capTokens ||
     (row.capCost !== null &&
       (bound.cost === null ||
         bound.currency !== row.currency ||
-        (spent.cost ?? 0) + pending!.cost + bound.cost > row.capCost))
+        (spent.cost ?? 0) + pending!.cost + Math.min(bound.cost, shareCost) > row.capCost))
   ) {
     const { id, ownerUserId: _owner, status: _status, ...payload } = row
     yield* sql`UPDATE jobs SET payload_json = ${JSON.stringify({ ...payload, capped: true })}, updated_at = ${Date.now()} WHERE id = ${id}`

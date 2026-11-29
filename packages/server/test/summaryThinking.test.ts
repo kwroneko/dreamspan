@@ -5,7 +5,7 @@
 import { assert, describe, it } from "@effect/vitest"
 import type { ReasoningEffort } from "@dreamspan/shared/modelSettings.ts"
 import type { ContextSnapshot } from "../src/assembler/types.ts"
-import { summaryOutput, THINKING_TOKENS, thinkingAllowance } from "../src/lcm/request.ts"
+import { expectedThinking, summaryOutput, THINKING_TOKENS, thinkingAllowance } from "../src/lcm/request.ts"
 
 type Model = NonNullable<ContextSnapshot["inputs"]["model"]>
 
@@ -107,5 +107,28 @@ describe("a summary's thinking allowance", () => {
       ),
       32000
     )
+  })
+
+  it("the estimate expects a measured average of thinking, else an eighth of the room, never more than the room", () => {
+    const opus = (effort: ReasoningEffort | null) => model("anthropic-messages", "claude-opus-5-5", effort)
+    assert.deepStrictEqual(expectedThinking(opus("high"), null), { tokens: 2048, measured: false })
+    assert.deepStrictEqual(expectedThinking(opus("max"), null), { tokens: 8192, measured: false })
+    assert.deepStrictEqual(expectedThinking(opus("low"), null), { tokens: 256, measured: false })
+    assert.deepStrictEqual(expectedThinking(opus("high"), 1000.4), { tokens: 1000, measured: true })
+    assert.deepStrictEqual(expectedThinking(opus("low"), 9000), { tokens: 2048, measured: true })
+    // A budget-based Claude model thinks within the budget pi-ai adds: an eighth of its level.
+    assert.deepStrictEqual(expectedThinking(model("anthropic-messages", "claude-sonnet-4-5", "high"), null), {
+      tokens: 2048,
+      measured: false
+    })
+    // No thinking at this setting, whatever was measured before.
+    assert.deepStrictEqual(expectedThinking(model("openai-completions", "plain", "high", { reasoning: false }), 800), {
+      tokens: 0,
+      measured: false
+    })
+    assert.deepStrictEqual(expectedThinking(model("google-generative-ai", "gemini-2.5-flash", "auto"), 800), {
+      tokens: 0,
+      measured: false
+    })
   })
 })

@@ -39,6 +39,7 @@ const lcmShared = Effect.gen(function* () {
   const priced = (id: UserId, counts: BackfillCounts): Effect.Effect<BackfillEstimate> =>
     Effect.gen(function* () {
       if (counts.model === null || counts.blocked !== null) return { ...counts, cost: null }
+      // Thinking is part of each request's output and priced at the output rate, as it is billed.
       const costs = yield* Effect.forEach(counts.plannedRequests ?? [], (request) =>
         providers
           .estimateCost(id, counts.model!.connection, counts.model!.model, {
@@ -60,7 +61,7 @@ const lcmShared = Effect.gen(function* () {
         ? yield* Effect.forEach(requests, (request) =>
             providers
               .estimateCost(id, judge.connection, judge.model, {
-                inputUncached: judgeInputTokens(request.output),
+                inputUncached: judgeInputTokens(request.output - (request.thinking ?? 0)),
                 cacheRead: 0,
                 cacheWrite: 0,
                 cacheWriteLong: 0,
@@ -71,7 +72,7 @@ const lcmShared = Effect.gen(function* () {
           )
         : []
       costs.push(...judged)
-      const judgeInput = judge ? requests.reduce((n, r) => n + judgeInputTokens(r.output), 0) : 0
+      const judgeInput = judge ? requests.reduce((n, r) => n + judgeInputTokens(r.output - (r.thinking ?? 0)), 0) : 0
       const measured = {
         ...counts,
         uncachedInput: counts.uncachedInput + judgeInput,

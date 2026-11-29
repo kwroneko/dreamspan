@@ -26,7 +26,14 @@ import { SqlClient } from "effect/sql"
 import { tokensOf } from "../assembler/st.ts"
 import type { Bin } from "./bin.ts"
 import { makeGraphWrites } from "./graphWrites.ts"
-import { BACKFILL_KIND, type BackfillPayload, backfillOf, capFor, spentSince } from "./lcmBackfill.ts"
+import {
+  BACKFILL_KIND,
+  type BackfillPayload,
+  backfillOf,
+  capFor,
+  expectedPerRequest,
+  spentSince
+} from "./lcmBackfill.ts"
 import type { ImportedSummary } from "./lcmImported.ts"
 import { NotFound, StorageError, type WriteOps } from "./ops.ts"
 import { LcmSettingsInvalid } from "@dreamspan/shared/lcm.ts"
@@ -294,7 +301,8 @@ export const makeLcmEnableWriteHandlers = (bin: Bin) =>
               approvedTokens: approved.tokens,
               approvedCost: approved.cost,
               currency: approved.currency,
-              ...capFor(approved, { tokens: 0, cost: 0 })
+              ...capFor(approved, { tokens: 0, cost: 0 }),
+              ...expectedPerRequest(approved)
             }
             yield* sql`INSERT INTO jobs ${sql.insert({
               id: uuidv7(),
@@ -389,7 +397,8 @@ export const makeLcmEnableWriteHandlers = (bin: Bin) =>
               approvedTokens: approved.tokens,
               approvedCost: approved.cost,
               currency: approved.currency,
-              ...capFor(approved, { tokens: 0, cost: 0 })
+              ...capFor(approved, { tokens: 0, cost: 0 }),
+              ...expectedPerRequest(approved)
             }
             yield* sql`INSERT INTO jobs ${sql.insert({
               id: uuidv7(),
@@ -432,7 +441,8 @@ export const makeLcmEnableWriteHandlers = (bin: Bin) =>
               approvedTokens: spent.tokens + approved.tokens,
               approvedCost:
                 row.approvedCost === null || approved.cost === null ? null : (spent.cost ?? 0) + approved.cost,
-              ...capFor(approved, { tokens: spent.tokens, cost: spent.cost })
+              ...capFor(approved, { tokens: spent.tokens, cost: spent.cost }),
+              ...expectedPerRequest(approved)
             })
           }
         }).pipe(inFork(sql, chatId, forkId, null), transaction(sql, "SetBackfill"))

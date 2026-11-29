@@ -56,7 +56,8 @@ const cachingProvider = () => {
 
 /** Dollars per million tokens for the test model, through the built-in formula. */
 // Accuracy is measured to completion under a deliberately generous, explicitly approved
-// allowance. Hard admission uses a byte bound, so the normal forecast can hold sooner.
+// allowance. Requests in flight count the estimate's share per request, so the normal forecast holds
+// only when actual spending nears the cap.
 const testAllowance = (e: import("@dreamspan/shared/lcm.ts").BackfillEstimate) => ({
   ...e,
   uncachedInput: e.uncachedInput * 10,
@@ -118,7 +119,12 @@ const environment = (server: ReturnType<typeof lcmServer>, names: ReadonlyArray<
     const model = yield* api.AddUserModel({
       connectionId: connection.id,
       key: "primary-model",
-      overrides: { context: 8192, settings: { samplers: { openai_max_context: 8192, openai_max_tokens: 512 } } }
+      // The fake provider doesn't think, so the model isn't a reasoning one.
+      overrides: {
+        context: 8192,
+        reasoning: false,
+        settings: { samplers: { openai_max_context: 8192, openai_max_tokens: 512 } }
+      }
     })
     yield* fixtureSql(server.config.dataDir, [
       {
@@ -309,27 +315,27 @@ lcmTest(
       // --- The cap: spending stops at 150% of the estimate until the user continues.
       const capped = yield* prepare(names[2]!)
       yield* api.EnableLcm({ chatId: capped.chatId, leafSlotId: capped.leaf, choice: "scratch" })
-      // Lower the cap so a few summaries reach it. Admission holds a request whose reservation (its
-      // payload's bytes and its whole output limit, thinking room included) would pass the cap, so
-      // the cap follows the reservations of the same-sized chat started over above: room for the
-      // largest and half as much again, which a few requests' reported spending uses up.
-      const [reserved] = yield* fixtureSql(
+      // Lower the cap so a few summaries reach it. Admission counts settled requests at their
+      // usage and a request in flight at the estimate's share per request (or its reservation, if
+      // less), so the cap and that share follow what the same-sized chat started over above really
+      // spent per request: room for three such requests and half again.
+      const [used] = yield* fixtureSql(
         server.config.dataDir,
         [
           {
-            sql: "SELECT max(reserved_tokens) AS tokens FROM llm_requests WHERE chat_id = ? AND purpose IN ('summarize', 'condense')",
+            sql: "SELECT max(input_uncached + coalesce(cache_read, 0) + coalesce(cache_write, 0) + output) AS tokens FROM llm_requests WHERE chat_id = ? AND purpose IN ('summarize', 'condense') AND status = 'complete'",
             params: [scratch.chatId]
           }
         ],
         { readOnly: true }
       )
-      const largest = Number(reserved![0]!["tokens"])
+      const largest = Number(used![0]!["tokens"])
       assert.isAbove(largest, 0)
-      const cap = Math.ceil(largest * 1.5)
+      const cap = Math.ceil(largest * 3.5)
       yield* fixtureSql(server.config.dataDir, [
         {
-          sql: "UPDATE jobs SET payload_json = json_set(payload_json, '$.capTokens', ?, '$.capCost', NULL) WHERE kind = 'lcm-backfill' AND json_extract(payload_json, '$.chatId') = ?",
-          params: [cap, capped.chatId]
+          sql: "UPDATE jobs SET payload_json = json_set(payload_json, '$.capTokens', ?, '$.capCost', NULL, '$.expectedTokens', ?, '$.expectedCost', NULL) WHERE kind = 'lcm-backfill' AND json_extract(payload_json, '$.chatId') = ?",
+          params: [cap, largest, capped.chatId]
         }
       ])
       // "Summarize now" plans without a reply, and the work goes on without waiting for each one.
