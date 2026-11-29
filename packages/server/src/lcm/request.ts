@@ -3,6 +3,7 @@ import type { SummaryInstruction } from "./instructionPolicies.ts"
 import { AssemblyFailed } from "../assembler/types.ts"
 import { Effect } from "effect"
 import { summaryWords } from "@dreamspan/shared/lcmSettings.ts"
+import { isReasoningEffort } from "@dreamspan/shared/modelSettings.ts"
 import type { AssemblyTransform } from "../assembler/pipeline.ts"
 import type { ContextSnapshot, Piece, RequestMessage } from "../assembler/types.ts"
 import { DIRECT_INSTRUCTION, TOOL_INSTRUCTION } from "./instructions.ts"
@@ -145,6 +146,66 @@ const summaryRequest = (snapshot: ContextSnapshot): ContextSnapshot => {
     : summaryTail(applySummaryPrefix(snapshot, snapshot.summaryJob?.prefix))
 }
 
+/** A message's opening words, on one line, to name it in the instruction. */
+const opening = (text: string) => {
+  const flat = text.replace(/\s+/g, " ").trim()
+  const words = flat.split(" ").slice(0, 8).join(" ")
+  const short = words.length > 60 ? words.slice(0, 60).trimEnd() : words
+  return `"${short.replace(/"/g, "'")}${short.length < flat.length ? "…" : ""}"`
+}
+
+/**
+ * Which messages a level-1 summary covers, said after the instruction (DESIGN §8 [P]): the full
+ * preset puts the cards, the setting and earlier summaries before the chunk, and an instruction
+ * to summarize "the story so far" otherwise reads them as material. The chunk's messages are sent
+ * as the chat sends them (they share its cache), so they are named by their opening words.
+ */
+const chunkScope = (snapshot: ContextSnapshot) => {
+  const sent = snapshot.pieces
+    .filter((p) => p.source.kind === "message" && p.messages.length > 0 && p.text.trim() !== "")
+    .map((p) => ({ version: (p.source as { version: string }).version, at: Math.min(...p.messages), text: p.text }))
+    .sort((a, b) => a.at - b.at)
+  const versions = [...new Set(sent.map((p) => p.version))]
+  if (!versions.length) return ""
+  const first = sent.find((p) => p.version === versions[0])!,
+    last = sent.findLast((p) => p.version === versions.at(-1))!
+  const earlier = snapshot.pieces.some((p) => p.source.kind === "summary" && p.text !== "")
+  const one = versions.length === 1
+  const after = earlier ? " after the last summary" : ""
+  const span = one
+    ? `only the one chat message${after}, the one beginning ${opening(first.text)}`
+    : `only the ${versions.length} chat messages${after}, from the one beginning ${opening(first.text)} to the one beginning ${opening(last.text)}`
+  // Without the preset only earlier summaries come before the chunk.
+  const before =
+    snapshot.summaryJob?.withPreset !== false
+      ? `instructions, character descriptions, background${earlier ? ", earlier summaries" : ""}`
+      : earlier
+        ? "earlier summaries"
+        : ""
+  return (
+    `\nSummarize ${span}.` +
+    (before ? ` Everything before ${one ? "it" : "them"} (${before}) is reference: don't summarize or restate it.` : "")
+  )
+}
+
+/**
+ * The output a summary may use: its own allowance (2.5 times the target), and, unless the model
+ * is known not to reason, the model's reply length on top for its thinking, since providers count
+ * reasoning in the same limit (with the allowance alone, thinking used it up and every summary
+ * stopped at the limit, cut short); within the model's output limit. Fitted
+ * to the context afterwards (`fitSummaryOutput`). A reply text longer than the allowance is
+ * still clipped and kept as cut short by the summarizer.
+ */
+const summaryOutput = (snapshot: ContextSnapshot, target: number) => {
+  const allowance = Math.ceil(target * 2.5)
+  const model = snapshot.inputs.model
+  const reasons = model?.mapping
+    ? model.mapping.reasoning
+    : isReasoningEffort(model?.settings?.samplers?.reasoning_effort)
+  if (!model || !reasons) return allowance
+  return Math.max(allowance, Math.min(allowance + snapshot.request.samplers.max_tokens, model.maxOutput ?? Infinity))
+}
+
 /** The registered default owns instruction rendering, prefix reuse and raw/full shaping. */
 export const makeSummaryRequestTransform = (instructions: Registry<SummaryInstruction>): AssemblyTransform => ({
   id: "summary-request",
@@ -171,11 +232,12 @@ export const makeSummaryRequestTransform = (instructions: Registry<SummaryInstru
             ...job,
             tail:
               text.replace(/\{\{words\}\}/gi, String(summaryWords(instruction.target))) +
+              (id === "leaf" ? chunkScope(snapshot) : "") +
               (instruction.output ?? (job.style === "tool" ? TOOL_INSTRUCTION : DIRECT_INSTRUCTION))
           },
           request: {
             ...snapshot.request,
-            samplers: { ...snapshot.request.samplers, max_tokens: Math.ceil(instruction.target * 2.5) }
+            samplers: { ...snapshot.request.samplers, max_tokens: summaryOutput(snapshot, instruction.target) }
           }
         }
       }
