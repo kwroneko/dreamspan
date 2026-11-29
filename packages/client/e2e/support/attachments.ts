@@ -17,14 +17,11 @@ export const composerPlaces = (page: Page) =>
       return { top: Math.round(box.top), bottom: Math.round(box.bottom), left: Math.round(box.left) }
     }
     const at = (selector: string) => place(document.querySelector(selector)!)
-    // The chat composer's text box is an editor in a shadow root (its box is `data-composer-text`,
+    // The chat composer's text box is an editor (its box is `data-composer-text`,
     // its scroll the editor's scroller); a new chat's is a textarea.
     const wrapper = document.querySelector("[data-composer-text]")
-    const content = wrapper
-      ? [...wrapper.querySelectorAll("*")]
-          .map((host) => host.shadowRoot?.querySelector('[data-testid="composer"]'))
-          .find((found) => found !== null && found !== undefined)!
-      : document.querySelector('[data-testid="composer"]')!
+    const content =
+      wrapper?.querySelector('[data-testid="composer"]') ?? document.querySelector('[data-testid="composer"]')!
     return {
       text: place(wrapper ?? content),
       scroll: (content.closest(".cm-scroller") ?? content).scrollTop,

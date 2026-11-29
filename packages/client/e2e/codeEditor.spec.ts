@@ -313,7 +313,7 @@ test("realistic synthetic folder walkthrough", async ({ page }) => {
     await page.setViewportSize({ width, height: 1000 })
     await box.evaluate((element) => {
       element.parentElement!.scrollTop = 0
-      const host = (element.getRootNode() as ShadowRoot).host
+      const host = element.closest(".cm-editor")!.parentElement!
       window.scrollTo(0, 0)
       const main = document.querySelector("main#content")!
       main.scrollTop += host.getBoundingClientRect().top - main.getBoundingClientRect().top - 220

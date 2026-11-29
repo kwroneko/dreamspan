@@ -185,8 +185,69 @@ const sameAttributes = (a: CodeEditorProps["contentAttributes"], b: CodeEditorPr
   return keys.length === Object.keys(b ?? {}).length && keys.every((key) => a?.[key] === b?.[key])
 }
 
+const adoptedStyleTargets = new WeakMap<Document, Document>()
+let adoptedStylesPatched = false
+
+/**
+ * `style-mod` only uses `adoptedStyleSheets` when `!root.head` (a ShadowRoot); on `Document` it
+ * injects a `<style>` element, which our strict `style-src 'self'` CSP refuses. Redirecting
+ * `Document` mounts to a head-less adapter lets CodeMirror live in the light DOM (where mobile
+ * virtual keyboards, selection and autocorrect work natively) while still mounting every theme
+ * through `document.adoptedStyleSheets`.
+ */
+function adoptedStyleTarget(doc: Document): Document {
+  let target = adoptedStyleTargets.get(doc)
+  if (!target) {
+    target = {
+      ownerDocument: doc,
+      get adoptedStyleSheets() {
+        return doc.adoptedStyleSheets
+      },
+      set adoptedStyleSheets(sheets: ReadonlyArray<CSSStyleSheet>) {
+        doc.adoptedStyleSheets = [...sheets]
+      }
+    } as unknown as Document
+    adoptedStyleTargets.set(doc, target)
+  }
+  return target
+}
+
+function enableAdoptedDocumentStyles() {
+  if (adoptedStylesPatched) return
+  adoptedStylesPatched = true
+  const proto = EditorView.prototype as unknown as {
+    _root: Document | ShadowRoot
+    mountStyles: (this: { _root: Document | ShadowRoot }) => void
+  }
+  const original = proto.mountStyles
+  // A @codemirror/view release that renames these would leave editors unstyled (the CSP refuses
+  // the `<style>` fallback): say so loudly. composerKeyboard.spec.ts checks the themes apply.
+  if (typeof original !== "function") {
+    console.error("CodeEditorView: EditorView.prototype.mountStyles is gone; editor themes won't mount")
+    return
+  }
+  proto.mountStyles = function () {
+    const root = this._root
+    if (
+      root.nodeType === 9 &&
+      "adoptedStyleSheets" in root &&
+      typeof (root as Document).defaultView?.CSSStyleSheet === "function"
+    ) {
+      this._root = adoptedStyleTarget(root as Document)
+      try {
+        original.call(this)
+      } finally {
+        this._root = root
+      }
+      return
+    }
+    original.call(this)
+  }
+}
+
 function mountEditor(host: HTMLElement, initial: CodeEditorProps, onSelected: (text: string) => void) {
-  const root = host.shadowRoot ?? host.attachShadow({ mode: "open" })
+  enableAdoptedDocumentStyles()
+  const root = host.ownerDocument
   const options = new Compartment()
   const contributions = new Compartment()
   const syntax = new Compartment()
@@ -196,26 +257,48 @@ function mountEditor(host: HTMLElement, initial: CodeEditorProps, onSelected: (t
   let deferred: string | null = null
   /** The active press in the text: its focus places its own caret. */
   let pressed: number | null = null
+  /**
+   * Touch browsers focus a contenteditable element after `pointerup`/`touchend`, not during
+   * `pointerdown`. Remember a touch press on an unfocused editor so `focus` lets the tap place
+   * its own caret instead of calling `editor.focus()` and snapping back to the old selection.
+   */
+  let touchFocus = false
   const pointerEvents = new AbortController()
+  const clearTouchFocus = (event: PointerEvent) => {
+    if (event.pointerId !== pressed) touchFocus = false
+  }
   const releasePress = (event: PointerEvent) => {
-    if (event.pointerId === pressed) pressed = null
+    if (event.pointerId !== pressed) return
+    pressed = null
+    if (event.type === "pointercancel") touchFocus = false
+  }
+  const clearOnKey = () => {
+    touchFocus = false
   }
   const pointerOptions = { capture: true, signal: pointerEvents.signal }
-  host.ownerDocument.addEventListener("pointerup", releasePress, pointerOptions)
-  host.ownerDocument.addEventListener("pointercancel", releasePress, pointerOptions)
-  const attributes = () => [
-    EditorState.readOnly.of(props.readOnly ?? false),
-    EditorView.contentAttributes.of({
-      ...props.contentAttributes,
-      "aria-label": props.label,
-      "aria-multiline": "true",
-      spellcheck: String(!props.mono)
-    }),
-    props.placeholder ? placeholder(props.placeholder) : []
-  ]
+  root.addEventListener("pointerdown", clearTouchFocus, pointerOptions)
+  root.addEventListener("pointerup", releasePress, pointerOptions)
+  root.addEventListener("pointercancel", releasePress, pointerOptions)
+  root.addEventListener("keydown", clearOnKey, pointerOptions)
+  const attributes = () => {
+    const prose = !props.mono
+    return [
+      EditorState.readOnly.of(props.readOnly ?? false),
+      EditorView.contentAttributes.of({
+        ...props.contentAttributes,
+        "aria-label": props.label,
+        "aria-multiline": "true",
+        spellcheck: String(prose),
+        autocorrect: prose ? "on" : "off",
+        autocapitalize: prose ? "sentences" : "off",
+        writingsuggestions: String(prose)
+      }),
+      props.placeholder ? placeholder(props.placeholder) : []
+    ]
+  }
   const view = new EditorView({
     root,
-    parent: root,
+    parent: host,
     state: EditorState.create({
       doc: initial.value,
       extensions: [
@@ -245,19 +328,23 @@ function mountEditor(host: HTMLElement, initial: CodeEditorProps, onSelected: (t
           }
         }),
         EditorView.domEventHandlers({
-          pointerdown: (event) => {
+          pointerdown: (event, editor) => {
             pressed = event.pointerId
+            touchFocus = event.pointerType === "touch" && !editor.hasFocus
           },
           // Focus that isn't a press in the text (Tab, a command, a closing dialog, the panel focus
           // guard) keeps the editor's caret and selection, as a textarea's does. The browser keeps
           // no caret in an unfocused editor whose lines were redrawn (a guidance toggle restyles
           // them) and places one at a line's start, which typing would then go to: the editor's
-          // own focus writes its selection back. A press places the caret itself.
+          // own focus writes its selection back. A press or touch tap places the caret itself.
           focus: (_event, editor) => {
-            if (pressed === null) editor.focus()
+            const fromPointer = pressed !== null || touchFocus
             pressed = null
+            touchFocus = false
+            if (!fromPointer) editor.focus()
           },
           blur: () => {
+            touchFocus = false
             props.onBlur?.()
           }
         }),
@@ -272,6 +359,15 @@ function mountEditor(host: HTMLElement, initial: CodeEditorProps, onSelected: (t
       ]
     })
   })
+  // Tapping padding or the scroller outside `.cm-content` (or a mobile tap that didn't focus
+  // `.cm-content` directly) focuses the editor inside the trusted click gesture so the keyboard opens.
+  host.addEventListener(
+    "click",
+    () => {
+      if (!props.readOnly && !view.hasFocus) view.focus()
+    },
+    { signal: pointerEvents.signal }
+  )
   let extensionVersion = 0
   const refreshExtensions = () => {
     const version = ++extensionVersion

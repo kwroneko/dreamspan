@@ -138,7 +138,16 @@ export function ComposerBox({
       )}
       {/* Above the text: attaching grows the box upward, and the text and controls stay put. */}
       {attachments && <div className="px-2 pt-1">{attachments}</div>}
-      <div className="grid min-w-0 p-2">{children}</div>
+      <div
+        className="grid min-w-0 cursor-text p-2"
+        onClick={(event) => {
+          if (event.target instanceof Element && event.target.closest("[contenteditable='true'], textarea, input"))
+            return
+          event.currentTarget.querySelector<HTMLElement>("[contenteditable='true'], textarea, input")?.focus()
+        }}
+      >
+        {children}
+      </div>
       <div data-testid="composer-controls" className="flex min-w-0 flex-wrap items-center gap-1.5 p-2">
         <div className="flex min-w-0 items-center gap-1.5">{start}</div>
         {/* Its gap is a variable: Generate in guidance mode takes Send's width and this gap too (WIDE_GENERATE). */}
@@ -809,8 +818,7 @@ export function Composer({
   const contentAttributes: Record<string, string> = {
     "data-testid": "composer",
     "aria-busy": String(!textReady),
-    // What the text is for, read with the box (a description by id can't reach into the editor's
-    // shadow root); the guidance switch's tooltip shows it.
+    // What the text is for, read with the box; the guidance switch's tooltip shows it.
     "aria-description": controls.hint,
     ...(hasAttachments ? { "data-has-attachments": "true" } : {}),
     ...(empty ? { "data-empty": "true" } : {})

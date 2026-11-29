@@ -83,6 +83,125 @@ test("quick guidance toggles keep the selection when focus returns to the compos
   await expectTextBox(box, "Replacement")
 })
 
+test("mobile composer lives in light DOM with prose autocorrect and touch tap focus", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const chat = await admin((api) => api.CreateChat({ title: "Mobile composer" }))
+  await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
+  await page.goto(`${server().url}/chats/${chat.id}`)
+  const box = page.getByTestId("composer")
+  await expect(box).toBeEditable()
+
+  // Light DOM with prose autocorrect/autocapitalize attributes and no injected `<style>` tags.
+  const attrs = await box.evaluate((element) => ({
+    inLightDom: element.getRootNode() === document,
+    contenteditable: element.getAttribute("contenteditable"),
+    spellcheck: element.getAttribute("spellcheck"),
+    autocorrect: element.getAttribute("autocorrect"),
+    autocapitalize: element.getAttribute("autocapitalize"),
+    writingsuggestions: element.getAttribute("writingsuggestions"),
+    injectedStyles: document.querySelectorAll("style").length,
+    adoptedSheets: document.adoptedStyleSheets.length
+  }))
+  expect(attrs).toEqual({
+    inLightDom: true,
+    contenteditable: "true",
+    spellcheck: "true",
+    autocorrect: "on",
+    autocapitalize: "sentences",
+    writingsuggestions: "true",
+    injectedStyles: 0,
+    adoptedSheets: expect.any(Number)
+  })
+  expect(attrs.adoptedSheets).toBeGreaterThan(0)
+
+  // Tapping the composer text wrapper's padding focuses the editor.
+  await page.locator("body").click({ position: { x: 10, y: 10 } })
+  const wrapper = page.locator('[data-testid="composer-box"] > div:has([data-composer-text])')
+  await wrapper.click({ position: { x: 2, y: 2 } })
+  await expect(box).toBeFocused()
+
+  // Touch focus arrives after pointerup: a touch tap places the caret where tapped instead of
+  // snapping back to the previous selection.
+  await box.fill("hello world")
+  await box.press("ControlOrMeta+End")
+  await page.getByRole("switch", { name: "Guidance", exact: true }).focus()
+  await expect(box).not.toBeFocused()
+  await box.evaluate((editor) => {
+    const line = editor.querySelector(".cm-line")!
+    const text = line.firstChild!
+    editor.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerId: 7, pointerType: "touch" }))
+    editor.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerId: 7, pointerType: "touch" }))
+    const selection = document.getSelection()!
+    const range = document.createRange()
+    range.setStart(text, 2)
+    range.collapse(true)
+    selection.removeAllRanges()
+    selection.addRange(range)
+    editor.focus()
+  })
+  await expect(box).toBeFocused()
+  await page.keyboard.insertText("X")
+  await expectTextBox(box, "heXllo world")
+})
+
+test("a real touch tap on a phone focuses the composer, places its caret and keeps themes mounted", async ({
+  browser
+}) => {
+  const chat = await admin((api) => api.CreateChat({ title: "Touch composer" }))
+  const context = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    hasTouch: true,
+    isMobile: true,
+    deviceScaleFactor: 2
+  })
+  const page = await context.newPage()
+  try {
+    await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
+    await page.goto(`${server().url}/chats/${chat.id}`)
+    const box = page.getByTestId("composer")
+    await expect(box).toBeEditable()
+    // The editor's themes reach it through document.adoptedStyleSheets (CodeEditorView's
+    // mountStyles redirect): the base theme lays the editor out as a column, the bare composer
+    // theme pads the content (0.5rem) and not the lines (the base theme's would be 6px). None of
+    // it holds if style-mod fell back to a (CSP-refused) `<style>` element.
+    const styles = await box.evaluate((element) => ({
+      editor: getComputedStyle(element.closest(".cm-editor")!).flexDirection,
+      content: getComputedStyle(element).paddingLeft,
+      line: getComputedStyle(element.querySelector(".cm-line")!).paddingLeft,
+      injected: document.querySelectorAll("style").length,
+      adopted: [...document.adoptedStyleSheets].some((sheet) =>
+        [...sheet.cssRules].some((rule) => rule.cssText.includes(".cm-content"))
+      )
+    }))
+    expect(styles).toEqual({ editor: "column", content: "8px", line: "0px", injected: 0, adopted: true })
+
+    // A tap opens the keyboard only if it focuses the contenteditable itself.
+    await box.tap()
+    await expect(box).toBeFocused()
+    await page.keyboard.insertText("hello world")
+    await expectTextBox(box, "hello world")
+
+    // Away and back: the tap's own caret, not the old one at the end.
+    await page.getByRole("heading", { level: 1 }).tap()
+    await expect(box).not.toBeFocused()
+    const at = await box.evaluate((element) => {
+      const text = element.querySelector(".cm-line")!.firstChild!
+      const range = document.createRange()
+      range.setStart(text, 2)
+      range.setEnd(text, 2)
+      const rect = range.getBoundingClientRect()
+      const own = element.getBoundingClientRect()
+      return { x: rect.left - own.left + 1, y: rect.top - own.top + rect.height / 2 }
+    })
+    await box.tap({ position: at })
+    await expect(box).toBeFocused()
+    await page.keyboard.insertText("X")
+    await expectTextBox(box, "heXllo world")
+  } finally {
+    await context.close()
+  }
+})
+
 const setup = (human = false) =>
   admin((api) =>
     Effect.gen(function* () {

@@ -224,9 +224,8 @@ export function messageStyling(html: boolean, place: StylingPlace = {}): Extensi
 }
 
 /**
- * The look of the message's text (styles.css "Message text"), in the editor's shadow root where
- * the page's rules don't reach: the same tokens, so a theme or a chosen message color applies to
- * both.
+ * The look of the message's text (styles.css "Message text"), mounted with the editor's theme:
+ * the same tokens, so a theme or a chosen message color applies to both.
  */
 const messageTextTheme = EditorView.theme({
   "&.rp-message-text": { color: "var(--color-message-main)" },

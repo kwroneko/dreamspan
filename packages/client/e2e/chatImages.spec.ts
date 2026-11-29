@@ -238,10 +238,8 @@ test("paste, chat drop, removal, upload retry, and image-only send", async ({ pa
         data.items.add(new File([bytes], name, { type: "image/png" }))
         const target =
           kind === "paste"
-            ? // The composer's editor content, in its editor's shadow root: the editor sees the paste first.
-              [...document.querySelector("[data-composer-text]")!.querySelectorAll("*")]
-                .map((element) => element.shadowRoot?.querySelector('[data-testid="composer"]'))
-                .find((element) => element)!
+            ? // The composer's editor content: the editor sees the paste first.
+              document.querySelector('[data-composer-text] [data-testid="composer"]')!
             : document.querySelector('[data-testid="messages"]')!
         target.dispatchEvent(
           kind === "paste"

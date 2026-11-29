@@ -1,7 +1,8 @@
 import { EditorState, RangeSetBuilder } from "@codemirror/state"
 import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view"
 
-// A shadow root lets style-mod use a constructed stylesheet under our strict CSP.
+// Mounted through constructed stylesheets (document.adoptedStyleSheets for editors, shadow root
+// for read-only diffs) so strict `style-src 'self'` CSP holds with no inline `<style>` tags.
 // All colors and fonts inherit the app's semantic tokens, including live theme changes.
 export const proseTheme = EditorView.theme({
   "&": {
@@ -27,7 +28,9 @@ export const proseTheme = EditorView.theme({
     padding: "8px 0 calc(8px - var(--editor-grip-room, 0px))",
     minHeight: "calc(var(--editor-min-height, 6rem) - var(--editor-grip-room, 0px))",
     caretColor: "var(--text)",
-    overflowWrap: "anywhere"
+    overflowWrap: "anywhere",
+    userSelect: "text",
+    WebkitUserSelect: "text"
   },
   ".cm-line": { padding: "0 10px" },
   ".cm-cursor, .cm-dropCursor": { borderLeftColor: "var(--text)" },

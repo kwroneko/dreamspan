@@ -730,17 +730,20 @@ export async function layoutAudit(page: Page, options: { inset?: number; scope?:
       // is a field frame, or else the text entry whose border holds the button.
       const textEntry =
         "textarea, [contenteditable=''], [contenteditable=true], input:not([type=checkbox], [type=radio], [type=button], [type=submit], [type=reset], [type=range], [type=color], [type=file], [type=image], [type=hidden])"
-      const within = (a: DOMRect, b: DOMRect) =>
-        a.left >= b.left - 1 && a.right <= b.right + 1 && a.top >= b.top - 1 && a.bottom <= b.bottom + 1
+      const within = (
+        a: { left: number; right: number; top: number; bottom: number },
+        b: { left: number; right: number; top: number; bottom: number }
+      ) => a.left >= b.left - 1 && a.right <= b.right + 1 && a.top >= b.top - 1 && a.bottom <= b.bottom + 1
       const fieldOf = (el: HTMLElement): HTMLElement | null => {
         const frame = el.closest<HTMLElement>("[data-field-frame]")
         if (frame) return frame
         // The nearest ancestor holding a text entry is the only place its box can be.
+        // Clip the entry to its ancestor scrollports so scrolled-out content cannot match buttons above it.
         for (const p of ancestors(parent(el))) {
           if (p === document.body) return null
           const entries = [...p.querySelectorAll<HTMLElement>(textEntry)]
           if (entries.length === 0) continue
-          return entries.find((t) => visible(t) && within(rect(el), rect(t))) ?? null
+          return entries.find((t) => visible(t) && fragments(t).some((b) => within(rect(el), b))) ?? null
         }
         return null
       }

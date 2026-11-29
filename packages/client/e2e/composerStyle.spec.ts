@@ -76,8 +76,7 @@ const state = (page: Page) =>
       // The caret's line: its x moves within the line as italics and bold take their own widths.
       caretTop: caret ? Math.round(caret.top * 10) / 10 : null,
       scrollTop: view.scrollDOM.scrollTop,
-      focused:
-        content.getRootNode() instanceof ShadowRoot && (content.getRootNode() as ShadowRoot).activeElement === content,
+      focused: document.activeElement === content,
       composing: view.composing,
       text_box: rect(document.querySelector("[data-composer-text]")!),
       composer_box: rect(document.querySelector('[data-testid="composer-box"]')!),
@@ -245,11 +244,7 @@ test("the composer's box is drawn in the page's first frame, never its loading l
       const composer = document.querySelector('[data-testid="composer-box"]')
       if (composer) {
         const host = composer.querySelector("[data-composer-text]")
-        const content = host
-          ? [...host.querySelectorAll("*")]
-              .map((element) => element.shadowRoot?.querySelector(".cm-content"))
-              .find(Boolean)
-          : null
+        const content = host?.querySelector(".cm-content") ?? null
         w.seen_.push(
           composer.textContent?.includes("Loading editor") ? "loading line" : content ? "editor" : "no editor"
         )

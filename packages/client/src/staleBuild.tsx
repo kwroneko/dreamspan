@@ -63,15 +63,8 @@ export const checkBuild = async () => {
   return build
 }
 
-/** The page's text fields, and the chat composer's, whose editor is in a shadow root. */
-const textFields = () => [
-  ...document.querySelectorAll<HTMLElement>("textarea, [contenteditable='true'], input"),
-  ...[...document.querySelectorAll("[data-composer-text]")].flatMap((box) =>
-    [...box.querySelectorAll("*")].flatMap((host) =>
-      host.shadowRoot ? [...host.shadowRoot.querySelectorAll<HTMLElement>("[contenteditable='true']")] : []
-    )
-  )
-]
+/** The page's text fields, including CodeMirror editors in the light DOM. */
+const textFields = () => document.querySelectorAll<HTMLElement>("textarea, [contenteditable='true'], input")
 
 const hasUnsavedText = () => {
   if (unsavedEditorRefs().length > 0) return true

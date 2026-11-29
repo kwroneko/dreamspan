@@ -37,8 +37,7 @@ const append = async (box: Locator, text: string) => {
 /** The tab's own box: as tall as the tab leaves it, scrolling inside, nothing around it scrolling. */
 const expectFillsAndScrollsInside = async (frame: Locator) => {
   const measured = await frame.locator("[data-field-tab]").evaluate((tab) => {
-    const host = [...tab.querySelectorAll("div")].find((element) => element.shadowRoot)!
-    const scroller = host.shadowRoot!.querySelector(".cm-scroller") as HTMLElement
+    const scroller = tab.querySelector(".cm-scroller") as HTMLElement
     const frame = tab.closest("[data-frame]")!
     const scrolling: Array<string> = []
     for (let at: Element | null = tab; at && at !== frame; at = at.parentElement)
