@@ -5930,6 +5930,16 @@ const ReadOpsOwn = RpcGroup.make(
     error: StorageError
   }),
   /**
+   * Who wrote on fork `forkId`'s display path (to its tip; null: the fork at `slotId`): the
+   * speakers of its retained versions, any swipe, most recent first. The Cast tab's "Earlier in
+   * this chat" reads it (GetCast at the display end), whatever join or leave events say.
+   */
+  Rpc.make("PathAuthors", {
+    payload: { userId: UserId, chatId: ChatId, forkId: Schema.NullOr(ForkId), slotId: Schema.NullOr(SlotId) },
+    success: Schema.Array(EntityId),
+    error: StorageError
+  }),
+  /**
    * These cards as the live chat uses them where `bindings` (the chat's `card.binding`s
    * there) were folded: library entry, its "used by N chats", the chat's override, and the
    * definition the context assembler reads, picked by its rules (assemblySources.ts). A card

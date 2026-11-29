@@ -430,7 +430,13 @@ export class Cast extends Schema.Class<Cast>("Cast")({
   /** MCP servers this branch turns on or off (`agent.mcp`), by connection id; absent: none chosen. */
   agentMcp: Schema.optionalKey(Schema.Record(Schema.String, Schema.Boolean)),
   /** Active and departed cards, including former personas, to retain historical names and portraits. */
-  cards: Schema.Array(CastCard)
+  cards: Schema.Array(CastCard),
+  /**
+   * Cards that wrote a message or swipe on this branch's path and are no longer in the cast
+   * (neither a participant nor played), most recent first; their cards are in `cards`. Only
+   * GetCast at the display end reads it; absent: none.
+   */
+  pastMembers: Schema.optionalKey(Schema.Array(EntityId))
 }) {}
 
 import { FirstTurn, StartChatInput } from "./chatStart.ts"

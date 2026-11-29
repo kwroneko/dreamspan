@@ -353,6 +353,33 @@ export const makeChatSetupReadHandlers = Effect.gen(function* () {
         )
       }).pipe(query("CastCards")),
 
+    // One pass over the path's slots and their retained versions (versions_shell), grouped by
+    // speaker: the latest position each wrote at orders them.
+    PathAuthors: ({ userId, chatId, forkId, slotId }) =>
+      Effect.gen(function* () {
+        const [owned] = yield* sql<{ id: string }>`SELECT id FROM chats WHERE id = ${chatId}
+          AND owner_user_id = ${userId} AND deleted_at IS NULL`
+        if (!owned) return []
+        const fork = forkId ?? (yield* forkAt(sql, chatId, slotId))
+        const [view] = yield* sql<{ tip_slot_id: string | null }>`SELECT tip_slot_id FROM forks
+          WHERE id = ${fork} AND chat_id = ${chatId} AND deleted_at IS NULL`
+        if (!view || view.tip_slot_id === null) return []
+        const pieces = (yield* pathPieces(sql, chatId, fork, view.tip_slot_id)).map((p) =>
+          p.kind === "run" ? [p.chainId, p.lo, p.hi, p.start] : [p.chainId, p.depth, p.depth, p.start]
+        )
+        const rows = yield* sql<{ entity_id: string }>`
+          WITH g(chain, lo, hi, start) AS (
+            SELECT value ->> 0, value ->> 1, value ->> 2, value ->> 3 FROM json_each(${JSON.stringify(pieces)}))
+          SELECT v.speaker_entity_id AS entity_id FROM g
+            CROSS JOIN slots s ON s.chain_id = g.chain AND s.depth BETWEEN g.lo AND g.hi
+            CROSS JOIN versions v ON v.slot_id = s.id
+          WHERE s.chat_id = ${chatId} AND s.purged_at IS NULL AND v.purged_at IS NULL
+            AND v.speaker_entity_id IS NOT NULL
+          GROUP BY v.speaker_entity_id
+          ORDER BY MAX(g.start + s.depth - g.lo) DESC`
+        return rows.map((row) => row.entity_id as EntityId)
+      }).pipe(query("PathAuthors")),
+
     // A handful of cards per chat: a few indexed reads each, and the usage count's scan of
     // the user's chats, as the editor makes it.
     ChatCards: ({ userId, chatId, entityIds, bindings }) =>

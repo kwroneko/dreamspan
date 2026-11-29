@@ -475,22 +475,34 @@ export const makeChatSetupHandlers = Effect.gen(function* () {
    * The fold of the chat's state after `slotId`, with every card it names, by the name and
    * avatar of the version the chat uses there (its own version's, say).
    */
-  const castAt = (user: UserId, chatId: ChatId, slotId: SlotId | null, forkId?: ForkId | null, displayEnd = true) =>
-    Effect.map(castsAt(user, chatId, [slotId], forkId, displayEnd), ([cast]) => cast!)
+  const castAt = (
+    user: UserId,
+    chatId: ChatId,
+    slotId: SlotId | null,
+    forkId?: ForkId | null,
+    displayEnd = true,
+    past = false
+  ) => Effect.map(castsAt(user, chatId, [slotId], forkId, displayEnd, past), ([cast]) => cast!)
 
   /**
    * The casts at several positions of one fork, as `castAt` reads each: the state at each, then
    * the cards once for every position that binds them alike, and the role projections once.
-   * A chat's messages display at their own positions, one cast each (GetCasts).
+   * A chat's messages display at their own positions, one cast each (GetCasts). With `past`
+   * (GetCast at the display end), each cast also names who wrote on the fork's path and is no
+   * longer in it (`pastMembers`), with their cards.
    */
   const castsAt = (
     user: UserId,
     chatId: ChatId,
     slotIds: ReadonlyArray<SlotId | null>,
     forkId?: ForkId | null,
-    displayEnd = true
+    displayEnd = true,
+    past = false
   ) =>
     Effect.gen(function* () {
+      const authors = past
+        ? yield* reader.PathAuthors({ userId: user, chatId, forkId: forkId ?? null, slotId: slotIds[0] ?? null })
+        : []
       const positions = yield* Effect.forEach(
         slotIds,
         (slotId) =>
@@ -500,7 +512,9 @@ export const makeChatSetupHandlers = Effect.gen(function* () {
           ),
         { concurrency: 2 }
       )
-      const idsOf = ({ events, state }: (typeof positions)[number]) => castIds(events, state)
+      const idsOf = ({ events, state }: (typeof positions)[number]) => [
+        ...new Set([...castIds(events, state), ...authors])
+      ]
       // One read of the cards for each set of version bindings among the positions.
       const groups = new Map<
         string,
@@ -541,7 +555,14 @@ export const makeChatSetupHandlers = Effect.gen(function* () {
         const ids = idsOf(position)
         const all = read.get(JSON.stringify(bindingsOf(position.state)))!
         const cards = all.filter((card) => ids.includes(card.entityId))
-        return castOf(position.slotId, position.state, cards, roleProjections, mergeLayouts, contextViews)
+        const cast = castOf(position.slotId, position.state, cards, roleProjections, mergeLayouts, contextViews)
+        const pastMembers = authors.filter(
+          (id) =>
+            !position.state.participants.includes(id) &&
+            !position.state.playedByMe.includes(id) &&
+            cards.some((card) => card.entityId === id)
+        )
+        return pastMembers.length === 0 ? cast : new Cast({ ...cast, pastMembers })
       })
     })
 
@@ -850,7 +871,8 @@ export const makeChatSetupHandlers = Effect.gen(function* () {
         const call = yield* OperationCall
         const exact = (call?.expected as { proof?: { storyAt?: unknown } } | undefined)?.proof?.storyAt !== undefined
         const id = yield* userId
-        const cast = yield* castAt(id, chatId, slotId, forkId, !exact)
+        // Who wrote earlier and left (the Cast tab's "Earlier in this chat"), at the display end only.
+        const cast = yield* castAt(id, chatId, slotId, forkId, !exact, !exact)
         if (cast.background?.mode !== "image") return cast
         const available = yield* reader
           .GetMediaFile({ userId: id, mediaId: cast.background.mediaId, backgroundOnly: true })

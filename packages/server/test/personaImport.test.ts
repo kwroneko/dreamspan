@@ -131,6 +131,8 @@ layer(serverLayer(testConfig()), { excludeTestServices: true, timeout: "180 seco
           assert.strictEqual(cast.macroNames.user, "Bo")
           // Ada is the user's too: she joined for her message and left, never a character.
           assert.notInclude(cast.participants, ada)
+          // The Cast tab lists her earlier in the chat, her card with the rest (Cast.pastMembers).
+          assert.deepStrictEqual(cast.pastMembers, [ada])
           const path = yield* api.ReadPath({
             chatId: record.chatId,
             forkId: record.forkId,
@@ -160,6 +162,38 @@ layer(serverLayer(testConfig()), { excludeTestServices: true, timeout: "180 seco
             )
           assert.isAtLeast((yield* api.OpenEditor({ refId: used.card.refId })).usedByChats, 2)
         }
+      })
+    )
+
+    it.effect("lists who wrote earlier without joining, as a group's former member, among past members", () =>
+      Effect.gen(function* () {
+        const api = yield* client()
+        const files = new Map<string, Uint8Array>([
+          ["settings.json", encode({ power_user: { personas: { "a.png": "Ada" }, default_persona: "a.png" } })],
+          ["User Avatars/a.png", png()],
+          ["characters/Bot.png", card("Bot", "Hello.")],
+          ["characters/Gone.png", card("Gone", "Hi.")],
+          ["groups/g.json", encode({ id: "g", name: "Group", members: ["Bot.png"], chats: ["left"] })],
+          [
+            "group chats/left.jsonl",
+            jsonl([
+              header({ persona: "a.png" }),
+              message({ name: "Gone", mes: "Before leaving", minute: 1, avatar: "Gone.png" }),
+              message({ name: "Ada", user: true, mes: "Hello", minute: 2, persona: "a.png" }),
+              message({ name: "Bot", mes: "Reply", minute: 3, avatar: "Bot.png" })
+            ])
+          ]
+        ])
+        const { answers } = yield* importStFolder(files, { prefix: "", partBytes: 400 })
+        assert.isFalse([...answers.values()].some((r) => r.outcome === "failed"))
+        const user = yield* api.Whoami()
+        const sources = yield* (yield* Reader).StImportSources({ userId: user.id })
+        const record = sources.chats.find((r) => r.source.endsWith("/left.jsonl"))!
+        const cast = yield* api.GetCast({ chatId: record.chatId, slotId: null, forkId: record.forkId })
+        const gone = cast.cards.find((c) => c.name === "Gone")
+        assert.isDefined(gone, "a speaker with a card but no join event still has its card")
+        assert.notInclude(cast.participants, gone!.entityId)
+        assert.deepStrictEqual(cast.pastMembers, [gone!.entityId])
       })
     )
   }
