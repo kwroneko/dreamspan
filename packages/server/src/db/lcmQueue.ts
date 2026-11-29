@@ -87,6 +87,41 @@ export const makeLcmQueueHandlers = Effect.gen(function* () {
         return a <= last && b >= first ? [{ ...j, span: b - a + 1 }] : []
       })
     })
+  /**
+   * Whether a finished job already wrote this source revision again over this exact range, and its
+   * summary is still fresh: a second job would only pay to write the same thing. A new request
+   * (`rerunIds`) is always answered; a stale result may be repaired.
+   */
+  const alreadyRewritten = (
+    userId: UserId,
+    chatId: string,
+    fork: string | null,
+    audience: string | null,
+    work: {
+      readonly level: number
+      readonly first: string
+      readonly last: string
+      readonly sourceSummaryId?: string | undefined
+      readonly sourceRevisionId?: string | undefined
+      readonly rerunIds?: ReadonlyArray<string> | undefined
+    },
+    view: Parameters<typeof readSummary>[5]
+  ) =>
+    Effect.gen(function* () {
+      if (work.rerunIds?.length || !work.sourceSummaryId || !work.sourceRevisionId) return false
+      const done = yield* sql<{ result: string }>`SELECT result_summary_id AS result FROM summarization_jobs
+        WHERE chat_id=${chatId} AND (fork_id IS NULL OR fork_id=${fork}) AND audience_json IS ${audience}
+          AND source_summary_id=${work.sourceSummaryId} AND source_revision_id=${work.sourceRevisionId}
+          AND level=${work.level} AND first_slot_id=${work.first} AND last_slot_id=${work.last}
+          AND status='complete' AND result_summary_id IS NOT NULL`
+      for (const row of done) {
+        const result = yield* readSummary(sql, userId, row.result, undefined, undefined, view).pipe(
+          Effect.catchTag("NotFound", () => Effect.succeed(null))
+        )
+        if (result && (result.status === "complete" || result.status === "truncated") && result.fresh) return true
+      }
+      return false
+    })
   return {
     SaveLcmMaintenance: ({ userId, chatId, leafSlotId, forkId, pins, audience }) =>
       Effect.gen(function* () {
@@ -156,6 +191,18 @@ export const makeLcmQueueHandlers = Effect.gen(function* () {
             JSON.stringify(chain.map(slotInput)) !== JSON.stringify(chunk.inputs)
           )
             return yield* reject("EnqueueSummaries", "The summary chain or its inputs changed; plan again.")
+          // Written again already, by a job that finished after this plan was read.
+          if (
+            yield* alreadyRewritten(
+              userId,
+              chatId,
+              fork,
+              audience,
+              { ...chunk, level: 1, first: chain[0]!.id, last: chain.at(-1)!.id },
+              shown ?? undefined
+            )
+          )
+            continue
           // Already summarized: a fresh level-1 summary over any of these slots. A rewrite of a stale
           // summary is its own range's business, so overlapping fresh ones don't make it redundant.
           if (!chunk.refresh) {
@@ -338,6 +385,17 @@ export const makeLcmQueueHandlers = Effect.gen(function* () {
             )
               return yield* reject("EnqueueCondensations", "Absorption must reduce the parent's own parts again.")
           }
+          if (
+            yield* alreadyRewritten(
+              userId,
+              chatId,
+              fork,
+              audience,
+              { ...job, first: first.firstSlotId, last: last.lastSlotId },
+              shown ?? undefined
+            )
+          )
+            continue
           // A live job of this level that starts on this chain at or before the last part and ends at or after the first.
           const [clash] = shown
             ? yield* nearInDisplay(

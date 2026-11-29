@@ -192,7 +192,8 @@ describe("0002_files", () => {
           "staged_attachments",
           "attachment_recovery",
           "st_stock_summary",
-          "path_authors"
+          "path_authors",
+          "unheld_reruns"
         ]
       )
       // The existing row is kept, an image by default.
@@ -558,7 +559,8 @@ it.effect("fresh defaults include composer guidance, branch additions and global
       "0032_staged_attachments",
       "0033_attachment_recovery",
       "0034_st_stock_summary",
-      "0035_path_authors"
+      "0035_path_authors",
+      "0036_unheld_reruns"
     ])
   }).pipe(Effect.provide(layer()))
 )
@@ -1148,6 +1150,46 @@ describe("0034_st_stock_summary", () => {
       )
       // State events are immutable again afterwards.
       assert.isTrue(Exit.isFailure(yield* Effect.exit(sql`UPDATE state_events SET value_json = '{}' WHERE id = 'o0'`)))
+    }).pipe(Effect.provide(layer()))
+  )
+})
+
+describe("0036_unheld_reruns", () => {
+  it.effect("deletes the redo requests no branch holds and keeps the held ones", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient
+      yield* migrate(upTo(35))
+      yield* sql`INSERT INTO users (id, handle, display_name, role, created_at) VALUES ('u', 'u', 'Owner', 'user', 0)`
+      yield* sql`INSERT INTO chats (id, owner_user_id, kind, status, created_at) VALUES ('c', 'u', 'rp', 'active', 1)`
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          yield* sql`INSERT INTO version_records
+            (id, slot_id, ordinal, status, writer, macro_mode, origin, created_at, updated_at, authoring_fork_id)
+            VALUES ('v1', 's1', 0, 'complete', 'human', 'verbatim', 'user_written', 0, 0, 'c')`
+          yield* sql`INSERT INTO slots (id, chat_id, depth, selected_version_id, created_at, fork_id)
+            VALUES ('s1', 'c', 0, 'v1', 0, 'c')`
+        })
+      )
+      // A chat's first branch has its id: "consumed" and "cancelled" were withdrawn there, "held" stands.
+      for (const job of ["j1", "j2", "j3"])
+        yield* sql`INSERT INTO summarization_jobs (id, chat_id, level, first_slot_id, last_slot_id, status, target_token_count, created_at, updated_at)
+          VALUES (${job}, 'c', 1, 's1', 's1', 'failed', 100, 1, 1)`
+      for (const [id, job] of [
+        ["consumed", "j1"],
+        ["held", "j2"],
+        ["cancelled", "j3"],
+        ["replaced", "j3"]
+      ] as const)
+        yield* sql`INSERT INTO summary_reruns (id, chat_id, job_id, requested_at) VALUES (${id}, 'c', ${job}, 1)`
+      yield* sql`INSERT INTO fork_overrides (id, chat_id, fork_id, seq, kind, target_id, value_id, flag) VALUES
+        ('o1', 'c', 'c', 1, 'summary_rerun', 'j1', NULL, 0),
+        ('o2', 'c', 'c', 2, 'summary_rerun', 'j2', 'held', 1),
+        ('o3', 'c', 'c', 3, 'summary_rerun', 'j3', NULL, 0)`
+      yield* migrate(migrationDefinitions)
+      assert.deepStrictEqual(
+        (yield* sql<{ id: string }>`SELECT id FROM summary_reruns ORDER BY id`).map((r) => r.id),
+        ["held"]
+      )
     }).pipe(Effect.provide(layer()))
   )
 })

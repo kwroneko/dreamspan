@@ -70,4 +70,16 @@ export const withdrawReruns = (sql: SqlClient.SqlClient, chatId: string, ids: Re
         { kind: "summary_rerun", targetId: request.summary_id ?? request.job_id!, slotId: null, valueId: null, flag: 0 }
       )
     }
+    yield* dropUnheldReruns(sql, chatId, ids)
   })
+
+/**
+ * Deletes the requests among `ids` that no fork holds any more (consumed or cancelled wherever
+ * they stood). A fork made while one stood still holds it, through its own override row.
+ */
+export const dropUnheldReruns = (sql: SqlClient.SqlClient, chatId: string, ids: ReadonlyArray<string>) =>
+  ids.length
+    ? sql`DELETE FROM summary_reruns WHERE chat_id=${chatId} AND id IN ${sql.in(ids)}
+        AND NOT EXISTS (SELECT 1 FROM fork_overrides o WHERE o.target_id=coalesce(summary_reruns.summary_id,summary_reruns.job_id)
+          AND o.kind='summary_rerun' AND o.value_id=summary_reruns.id)`
+    : Effect.void

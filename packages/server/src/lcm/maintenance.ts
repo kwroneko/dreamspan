@@ -105,6 +105,21 @@ export const planMaintenance = (input: MaintenanceInput): Maintenance => {
     live.some(
       (o) => o.id !== s.id && o.from === s.from && o.to === s.to && o.level >= s.level && o.fresh && selectable(o)
     )
+  // A fresh summary of the same range written by a batch that is still running will take its
+  // place once the batch is done: its work is in hand, so a pass between the batch's jobs must
+  // not write it again (a finished redo makes its source stale at once).
+  const replacing = (s: Candidate) =>
+    !protectedChoice(s) &&
+    live.some(
+      (o) =>
+        o.id !== s.id &&
+        o.from === s.from &&
+        o.to === s.to &&
+        o.level >= s.level &&
+        o.fresh &&
+        o.status !== "superseded" &&
+        o.batchLive
+    )
 
   // Whether something fresh at this level or above already stands over exactly this range.
   const covered = (level: number, range: Range) =>
@@ -136,6 +151,7 @@ export const planMaintenance = (input: MaintenanceInput): Maintenance => {
     if (s.fresh || replaced(s)) return "current"
     const known = standing.get(s.id)
     if (known) return known
+    if (replacing(s)) return "pending"
     standing.set(s.id, "pending") // a cycle in malformed lineage ends here
     const result = settle(s)
     standing.set(s.id, result)

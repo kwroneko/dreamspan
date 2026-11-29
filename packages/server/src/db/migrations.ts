@@ -431,6 +431,15 @@ export const migrationDefinitions = {
         WHERE speaker_entity_id IS NOT NULL AND purged_at IS NULL AND deleted_at IS NULL
           AND fork_id IS NULL AND status <> 'failed'`
     ]
+  },
+  // Redo requests (summary_reruns) that no branch holds any more: consumed by their job or
+  // cancelled. Consuming one now deletes it in the same transaction (db/lcmFork.ts).
+  "0036_unheld_reruns": {
+    statements: [
+      `DELETE FROM summary_reruns WHERE NOT EXISTS (SELECT 1 FROM fork_overrides o
+        WHERE o.target_id=coalesce(summary_reruns.summary_id,summary_reruns.job_id)
+          AND o.kind='summary_rerun' AND o.value_id=summary_reruns.id)`
+    ]
   }
 } satisfies Readonly<Record<string, MigrationDefinition>>
 

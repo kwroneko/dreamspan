@@ -18,7 +18,7 @@ import {
 } from "./forkState.ts"
 import { gatheredImages } from "./lcmImages.ts"
 import { insertedOnPath, pathView } from "./lcmDisplay.ts"
-import { rerunRequests } from "./lcmFork.ts"
+import { dropUnheldReruns, rerunRequests } from "./lcmFork.ts"
 import { pathSegments } from "./pathSegments.ts"
 import { uuidv7 } from "@dreamspan/shared/id.ts"
 import { Effect } from "effect"
@@ -339,7 +339,8 @@ export const makeLcmEnableWriteHandlers = (bin: Bin) =>
                 flag: null
               }
             )
-          for (const request of yield* rerunRequests(sql, chatId))
+          const requests = yield* rerunRequests(sql, chatId)
+          for (const request of requests)
             yield* writeOverride(
               sql,
               { id: fork, chatId },
@@ -351,6 +352,11 @@ export const makeLcmEnableWriteHandlers = (bin: Bin) =>
                 flag: 0
               }
             )
+          yield* dropUnheldReruns(
+            sql,
+            chatId,
+            requests.map((r) => r.id)
+          )
           const now = Date.now()
           const running = yield* sql<{
             id: string
