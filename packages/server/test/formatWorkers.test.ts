@@ -7,6 +7,8 @@ import * as Importers from "../src/importer/importers.ts"
 import { inject } from "vitest"
 import { cardChunk, json, png, stCardV2 } from "./formats/support.ts"
 import { stalls } from "./support/liveness.ts"
+import { bigPreset } from "./support/bigPreset.ts"
+import { MAX_PRESET_BYTES } from "../src/formats/preset.ts"
 
 /** Largest gap between 5 ms timer ticks on this thread while `effect` runs. */
 const mainThreadLag = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
@@ -56,6 +58,43 @@ describe("format workers", () => {
         assert.isBelow(offMain.maxLagMs, Math.min(250, onMain.maxLagMs / 4), `main thread lag: ${lags}`)
       }).pipe(Effect.provide(Formats.layer({ workers: "source", size: 1 }))),
     { timeout: 60_000, tags: ["slow"] }
+  )
+
+  it.live(
+    "import a preset near the size cap off the main thread, and refuse one over it with its size",
+    () =>
+      Effect.gen(function* () {
+        const formats = yield* Formats.Formats
+        yield* formats.parse(card(), "warm-up.png")
+        const big = bigPreset(28 * 1024 * 1024)
+        const bytes = new TextEncoder().encode(big.text)
+        const parsed = yield* mainThreadLag(formats.parse(bytes, "big.json"))
+        assert.strictEqual(parsed.result.library?.kind, "preset")
+        assert.deepStrictEqual(
+          parsed.result.report.issues.filter((issue) => issue.level === "error"),
+          [],
+          "no errors"
+        )
+        const doc = JSON.parse(parsed.result.library!.docJson) as { prompts: Array<unknown>; regex: Array<unknown> }
+        assert.isAtLeast(doc.prompts.length, big.prompts)
+        assert.strictEqual(doc.regex.length, big.scripts)
+        // Loose: the host is shared. On the main thread this file's import job takes about 0.6 s.
+        assert.isBelow(parsed.maxLagMs, 250, `main thread lag: ${parsed.maxLagMs.toFixed(0)} ms`)
+
+        const over = new TextEncoder().encode(big.text.padEnd(MAX_PRESET_BYTES + 1, " "))
+        const refused = yield* formats.parse(over, "over.json")
+        assert.isNull(refused.library)
+        assert.deepStrictEqual(
+          refused.report.issues.filter((issue) => issue.level === "error").map((issue) => [issue.code, issue.message]),
+          [["json.too_large", "The JSON is larger than 32 MB."]]
+        )
+        const settings = yield* formats.previewStSettings(big.text.padEnd(MAX_PRESET_BYTES + 1, " "), "model")
+        assert.deepStrictEqual(
+          settings.report.issues.map((issue) => issue.code),
+          ["json.too_large"]
+        )
+      }).pipe(Effect.provide(Formats.layer({ workers: "source", size: 1 }))),
+    { timeout: 120_000, tags: ["slow"] }
   )
 
   it.live(

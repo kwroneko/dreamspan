@@ -56,3 +56,10 @@ export type ExportFormatInfo = typeof ExportFormatInfo.Type
 
 /** The largest file an import takes (ARCHITECTURE.md §8), so the client can say so before uploading. */
 export const MAX_IMPORT_BYTES = 64 * 1024 * 1024
+
+/**
+ * The largest SillyTavern preset an import reads, in bytes (ARCHITECTURE.md §9), the same as
+ * a card file upload: the library import and the model and connection settings import both
+ * refuse a larger file before parsing it.
+ */
+export const MAX_PRESET_BYTES = 32 * 1024 * 1024

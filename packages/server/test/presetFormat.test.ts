@@ -12,6 +12,7 @@ import { readFileSync } from "node:fs"
 import { describe, expect, it } from "vitest"
 import { exportStPreset, importStPreset, MAX_PRESET_BYTES, type PresetImport } from "../src/formats/preset.ts"
 import { defaultLimits } from "../src/formats/safety.ts"
+import { bigPreset } from "./support/bigPreset.ts"
 
 const fixture = (name: string) => readFileSync(new URL(`fixtures/presets/${name}.json`, import.meta.url), "utf8")
 
@@ -475,6 +476,7 @@ describe("hardening: the file is untrusted", () => {
       const result = importStPreset(input)
       expect(result.document).toBeNull()
       expect(codes(result)).toEqual(["json.too_large"])
+      expect(result.report.issues[0]?.message).toBe("The JSON is larger than 32 MB.")
     }
     // Measured in bytes, not characters.
     const wide = valid.slice(0, -1) + `,"x":"${"é".repeat(MAX_PRESET_BYTES / 2)}"}`
@@ -494,6 +496,10 @@ describe("hardening: the file is untrusted", () => {
     expect(codes(result)).toEqual(["json.too_deep"])
     const brackets = JSON.stringify(preset({ prompts: [{ identifier: "a", content: '\\"' + "[{".repeat(500) }] }))
     expect(importStPreset(brackets).document).not.toBeNull()
+    // A string ending in an escaped backslash ends there: the nesting after it still counts.
+    const afterBackslash = nested(defaultLimits.maxJsonDepth - 1).replace('{"x":', '{"y":"a\\\\\\\\","x":')
+    expect(afterBackslash).toContain('"y":"a\\\\\\\\"')
+    expect(codes(importStPreset(afterBackslash))).toEqual(["json.too_deep"])
   })
 
   it("drops prototype keys at any depth and reports each, so none reaches an object", () => {
@@ -580,8 +586,20 @@ describe("hardening: the file is untrusted", () => {
     expect(dropped).toMatch(/: \?, \?, .* and \d+ more\.$/)
   })
 
-  it("caps files at 2 MB, room for 250 times ST's own default preset", () => {
-    expect(MAX_PRESET_BYTES).toBe(2 * 1024 * 1024)
+  it("caps files at 32 MiB, as for a card file", () => {
+    expect(MAX_PRESET_BYTES).toBe(32 * 1024 * 1024)
+  })
+
+  it("imports a large preset of many long prompts and regex scripts within the shared caps", () => {
+    const big = bigPreset(28 * 1024 * 1024)
+    const size = Buffer.byteLength(big.text)
+    expect(size).toBeGreaterThan(24 * 1024 * 1024)
+    expect(size).toBeLessThanOrEqual(MAX_PRESET_BYTES)
+    const { doc, report } = load(big.text)
+    expect(codes({ report }, "error")).toEqual([])
+    expect(doc.prompts.filter((p) => /^p\d+$/.test(p.identifier))).toHaveLength(big.prompts)
+    expect(doc.regex).toHaveLength(big.scripts)
+    expect(prompt(doc, `p${big.prompts - 1}`)?.content).toContain("日本語")
   })
 
   it("never returns a document the schema refuses, whatever the file holds", () => {

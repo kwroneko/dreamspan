@@ -2,6 +2,7 @@
 // bytes, and for JSON the keys at the top level, read without parsing the file. Importers
 // decide from this which of them reads it; the file name is never consulted.
 import { isPng } from "../formats/png.ts"
+import { jsonStringEnd } from "../formats/safety.ts"
 import { isZip } from "../formats/zip.ts"
 
 export interface Sniffed {
@@ -11,7 +12,6 @@ export interface Sniffed {
 }
 
 const QUOTE = 0x22
-const BACKSLASH = 0x5c
 const SPACE = new Set([0x20, 0x09, 0x0a, 0x0d])
 /** Keys longer than this aren't any format's markers, so they aren't read. */
 const MAX_KEY_BYTES = 256
@@ -35,8 +35,8 @@ const topLevelKeys = (bytes: Uint8Array): Set<string> | undefined => {
   for (; i < bytes.length; i++) {
     const byte = bytes[i]!
     if (byte === QUOTE) {
-      const start = i++
-      while (i < bytes.length && bytes[i] !== QUOTE) i += bytes[i] === BACKSLASH ? 2 : 1
+      const start = i
+      i = jsonStringEnd(bytes, i)
       if (depth === 1 && expectKey) {
         expectKey = false
         if (i - start <= MAX_KEY_BYTES && keys.size < MAX_KEYS) {

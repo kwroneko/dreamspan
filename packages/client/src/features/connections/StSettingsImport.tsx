@@ -4,6 +4,7 @@ import { useState } from "react"
 import { ErrorAlert, useAction } from "../../actions.tsx"
 import { Button } from "../../ui/Button.tsx"
 import { formatByteSize } from "@dreamspan/shared/byteSize.ts"
+import { MAX_PRESET_BYTES } from "@dreamspan/shared/libraryImport.ts"
 import { Field, Input } from "../../ui/Field.tsx"
 import { Alert } from "../../ui/Surface.tsx"
 
@@ -82,8 +83,8 @@ export function StSettingsImporter({
             setApplied(false)
             setProblem(null)
             if (!file) return
-            if (file.size > 2_000_000) {
-              setProblem(`Choose a JSON file no larger than ${formatByteSize(2_000_000)}.`)
+            if (file.size > MAX_PRESET_BYTES) {
+              setProblem(`Choose a JSON file no larger than ${formatByteSize(MAX_PRESET_BYTES)}.`)
               return
             }
             try {
