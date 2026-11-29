@@ -17,7 +17,8 @@ An agentic roleplay harness and web app to replace SillyTavern. Read `README.md`
 - **SQLite never runs on the main thread.** Add storage operations to `packages/server/src/db/ops.ts` and implement them in the writer or reader worker. A write operation is one synchronous transaction with no non-database work inside.
 - **Client styling uses semantic tokens only** (the default Tailwind palette is removed). Feature code imports UI from `packages/client/src/ui/`, never from Base UI directly.
 - Pin dependencies to exact versions, and only to releases at least 5 days old.
-- Run `npm run check` before committing: static checks and the fast tests. `npm run test:slow` runs the scale, model-based, timing and process-spawn tests that `npm test` leaves out (ARCHITECTURE.md §1); the coordinator runs it before a deploy. `npm run build` builds the client and the database worker bundles.
+- **Targeted tests only (HARD RULE):** **NEVER** run the full test suite (`npm test`, `npm run check`, `npm run test:slow`) unless explicitly requested, after very major changes or milestones, or during a release. Always run targeted tests for the changed files/features only, and keep a **5-minute wall-clock cap** on running tests whenever the user is waiting for a change. `npm run build` builds the client and the database worker bundles.
+- **Always ship cleanly (HARD RULE):** Always commit changes before finishing — **NEVER** terminate leaving the repository dirty. Nothing is considered finished until it is committed, pushed, and deployed to production.
 
 ## Privacy
 

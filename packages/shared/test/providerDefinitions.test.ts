@@ -128,7 +128,7 @@ describe("provider capability defaults", () => {
     expect(resolve("deepseek-flash", {}, { vision: false }).source).toBe("user")
   })
 
-  it("assumes a 64K output limit within the window when no source reports one, keeping RP defaults at 4,096", () => {
+  it("assumes a 64K output limit within the window and sizes default reply length up to 64K within a quarter of context", () => {
     expect(resolveModel("unknown-1m", { context: 1_048_576 }, {}).maxOutput).toEqual({
       value: ASSUMED_MAX_OUTPUT,
       source: "unknown"
@@ -150,10 +150,13 @@ describe("provider capability defaults", () => {
       source: "user"
     })
     const basePreset = {} as LegacyPresetDoc
-    expect(withModelSettings(basePreset, {}, ASSUMED_CONTEXT, null).samplers.openai_max_tokens).toBe(DEFAULT_RESPONSE)
+    expect(withModelSettings(basePreset, {}, ASSUMED_CONTEXT, null).samplers.openai_max_tokens).toBe(32_000)
     expect(withModelSettings(basePreset, {}, 1_048_576, ASSUMED_MAX_OUTPUT).samplers.openai_max_tokens).toBe(
       DEFAULT_RESPONSE
     )
+    expect(withModelSettings(basePreset, {}, 1_000_000, 943_718).samplers.openai_max_tokens).toBe(DEFAULT_RESPONSE)
+    expect(withModelSettings(basePreset, {}, 1_048_576, 8192).samplers.openai_max_tokens).toBe(8192)
+    expect(withModelSettings(basePreset, {}, 16_384, null).samplers.openai_max_tokens).toBe(4096)
     expect(
       withModelSettings(basePreset, { samplers: { openai_max_tokens: 32_768 } }, 1_048_576, null).samplers
         .openai_max_tokens

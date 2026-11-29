@@ -3,7 +3,12 @@
 // value is a control: the stored overrides and settings are edited path by path, and what has no
 // control of its own is kept as it was.
 import { useAtomValue } from "@effect/atom-react"
-import { DEFAULT_RESPONSE, ModelSettings, supportedEfforts } from "@dreamspan/shared/modelSettings.ts"
+import {
+  DEFAULT_RESPONSE,
+  defaultReplyLength,
+  ModelSettings,
+  supportedEfforts
+} from "@dreamspan/shared/modelSettings.ts"
 import {
   type CatalogMatch,
   ENDPOINTS_RETRY_MS,
@@ -620,7 +625,7 @@ export function ModelFields({
 
   const contextSetting = sampler("openai_max_context")
   const size = Math.min(typeof contextSetting === "number" ? contextSetting : window, window)
-  const replyDefault = Math.max(1, Math.min(maxOutput, DEFAULT_RESPONSE, Math.floor(size / 2)))
+  const replyDefault = defaultReplyLength(size, maxOutput)
   const limitSource = (resolved: typeof effective.context, what: string) =>
     resolved.source === "unknown"
       ? `Assumed: nothing reports this model’s ${what}. Set it with the pencil, or Refresh from provider to match it in a catalog.`
@@ -769,7 +774,7 @@ export function ModelFields({
                 "openai_max_tokens",
                 <RangeField
                   label="Reply length"
-                  about={`The most tokens a reply may have (max_tokens). Up to the model’s output limit; empty uses ${DEFAULT_RESPONSE.toLocaleString()}, within the limit and half the context.`}
+                  about={`The most tokens a reply may have (max_tokens). Up to the model’s output limit; empty uses ${DEFAULT_RESPONSE.toLocaleString()}, within the limit and a quarter of the context.`}
                   field="openai_max_tokens"
                   text={textAt("settings.samplers.openai_max_tokens", "settings", ["samplers", "openai_max_tokens"])}
                   value={

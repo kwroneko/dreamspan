@@ -54,8 +54,15 @@ export const ASSUMED_CONTEXT = 128_000
  * a catalog): a modern ceiling within the context window, always shown as assumed.
  */
 export const ASSUMED_MAX_OUTPUT = 65_536
-/** The response length a model without its own gets, within its output limit and half its context. */
-export const DEFAULT_RESPONSE = 4096
+/**
+ * The response length a model without its own gets, within its output limit and a quarter of its
+ * context (so the reply reserve never crowds out history).
+ */
+export const DEFAULT_RESPONSE = 65_536
+
+/** Default reply length when the model sets none: up to `DEFAULT_RESPONSE`, within its output limit and a quarter of its context. */
+export const defaultReplyLength = (size: number, maxOutput: number | null | undefined): number =>
+  Math.max(1, Math.min(maxOutput ?? DEFAULT_RESPONSE, DEFAULT_RESPONSE, Math.floor(size / 4)))
 
 /**
  * Compatibility view for the ST composer; never persisted as a prompt document. `context` and
@@ -78,7 +85,7 @@ export const withModelSettings = (
     samplers: {
       ...DEFAULT_SAMPLERS,
       openai_max_context: window,
-      openai_max_tokens: Math.max(1, Math.min(maxOutput ?? DEFAULT_RESPONSE, DEFAULT_RESPONSE, Math.floor(size / 2))),
+      openai_max_tokens: defaultReplyLength(size, maxOutput),
       ...settings.samplers
     },
     names_behavior: settings.names_behavior ?? "default",

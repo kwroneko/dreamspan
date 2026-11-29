@@ -1025,11 +1025,14 @@ describe("the context assembler", () => {
       snapshot.issues.filter((issue) => issue.kind === "examples_truncated" || issue.kind === "history_truncated")
 
     it("sends everything to a model with a big window, whatever the preset's own context size", async () => {
-      for (const context of [1_000_000, null]) {
+      for (const [context, expectedReserve] of [
+        [1_000_000, 65_536],
+        [null, 32_000]
+      ] as const) {
         const snapshot = await assembled({ ...withExamples, model: model({ context, settings: {} }) })
         expect(cuts(snapshot)).toEqual([])
         expect(snapshot.contextBudget?.maximum).toBe(context ?? 128_000)
-        expect(snapshot.contextBudget?.responseReserve).toBe(4096)
+        expect(snapshot.contextBudget?.responseReserve).toBe(expectedReserve)
       }
     })
 

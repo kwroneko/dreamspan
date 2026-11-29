@@ -179,7 +179,7 @@ layer(serverLayer(testConfig()), { excludeTestServices: true, timeout: "90 secon
       assert.deepInclude(next.budget, {
         maximum: 128_000,
         target: 102_400,
-        responseReserve: 4096,
+        responseReserve: 32_000,
         presetName: "Default (built-in)",
         builtinPreset: true
       })
