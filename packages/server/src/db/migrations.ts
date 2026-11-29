@@ -15,6 +15,7 @@ import { guidanceTargetMigration } from "./migrationGuidanceTarget.ts"
 import { reasoningStatsMigration } from "./migrationReasoningStats.ts"
 import { nativeReasoningMigration } from "./migrationNativeReasoning.ts"
 import { pendingChatsMigration } from "./migrationPendingChats.ts"
+import { stStockSummaryMigration } from "./migrationStStockSummary.ts"
 import { rebuildTable, type OutsideStep } from "./tableRebuild.ts"
 import { preMigrationBackup } from "./preMigrationBackup.ts"
 
@@ -416,7 +417,10 @@ export const migrationDefinitions = {
         UNIQUE (user_id, path)
       ) STRICT, WITHOUT ROWID`
     ]
-  }
+  },
+  // DESIGN §8 [P] (summarytail1, owner 2026-11-29): ST's stock Summarize prompt removed where an
+  // import stored it as a chat's or the account's instruction.
+  "0034_st_stock_summary": { statements: stStockSummaryMigration }
 } satisfies Readonly<Record<string, MigrationDefinition>>
 
 const runAll = (statements: ReadonlyArray<string>) =>

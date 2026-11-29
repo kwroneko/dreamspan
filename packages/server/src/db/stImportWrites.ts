@@ -36,6 +36,7 @@ import { NOTE_SCHEMA_VERSION, type NoteDoc } from "@dreamspan/shared/docs/note.t
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import { validateDoc } from "@dreamspan/shared/editing.ts"
 import { uuidv7 } from "@dreamspan/shared/id.ts"
+import { isStStockSummaryPrompt } from "@dreamspan/shared/lcmSettings.ts"
 import { unfinishedTitle } from "@dreamspan/shared/stImportApi.ts"
 import type { StateEventData } from "@dreamspan/shared/state.ts"
 import { Effect, Schema } from "effect"
@@ -1085,7 +1086,8 @@ export const makeStImportWriteHandlers = Effect.fnUntraced(function* (prefix: St
       Effect.gen(function* () {
         yield* current(userId, importId, importId)
         yield* putUserSetting(sql, userId, "import.st.memory", JSON.parse(settings))
-        if (prompt === null) return
+        // ST's own stock prompt isn't one the user chose: the built-in instruction stays.
+        if (prompt === null || isStStockSummaryPrompt(prompt)) return
         // Re-importing keeps an instruction the user has chosen since the import.
         const { value } = yield* readSetting(sql, "user", userId, "generation.lcm")
         const stored = (value ?? {}) as Record<string, unknown>

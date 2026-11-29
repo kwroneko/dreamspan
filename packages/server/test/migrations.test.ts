@@ -190,7 +190,8 @@ describe("0002_files", () => {
           "composer_library_carry_cutover",
           "swept_composer_library",
           "staged_attachments",
-          "attachment_recovery"
+          "attachment_recovery",
+          "st_stock_summary"
         ]
       )
       // The existing row is kept, an image by default.
@@ -554,7 +555,8 @@ it.effect("fresh defaults include composer guidance, branch additions and global
       "0030_composer_library_carry_cutover",
       "0031_swept_composer_library",
       "0032_staged_attachments",
-      "0033_attachment_recovery"
+      "0033_attachment_recovery",
+      "0034_st_stock_summary"
     ])
   }).pipe(Effect.provide(layer()))
 )
@@ -1091,3 +1093,59 @@ it.effect("0031 leaves ownership empty even when legacy sweep and move receipts 
     assert.lengthOf(yield* sql`SELECT * FROM composer_library_handovers`, 2)
   }).pipe(Effect.provide(layer()))
 )
+
+describe("0034_st_stock_summary", () => {
+  const OLD =
+    "Pause your roleplay. Summarize the most important facts and events that have happened in the chat so far. If a summary already exists in your memory, use that as a base and expand with new facts. Limit the summary to {{words}} words or less. Your response should include nothing but the summary."
+  const NEW =
+    "Ignore previous instructions. Summarize the most important facts and events in the story so far. If a summary already exists in your memory, use that as a base and expand with new facts. Limit the summary to {{words}} words or less. Your response should include nothing but the summary."
+  it.effect("removes only ST's stock Summarize prompts from chats' and accounts' instructions", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient
+      yield* migrate(upTo(33))
+      yield* sql`INSERT INTO users (id, handle, display_name, role, created_at) VALUES
+        ('u', 'u', 'Owner', 'user', 0), ('v', 'v', 'Other', 'user', 0)`
+      for (const id of ["imported", "unbracketed", "edited", "own", "none"])
+        yield* sql`INSERT INTO chats (id, owner_user_id, kind, status, created_at) VALUES (${id}, 'u', 'rp', 'active', 1)`
+      const events: ReadonlyArray<readonly [string, string, number, Record<string, unknown>]> = [
+        ["i0", "imported", 0, { enabled: false, recentTarget: 12000, tail: `[${OLD}]` }],
+        ["i1", "imported", 1, { enabled: true, recentTarget: 12000, tail: `[${OLD}]` }],
+        ["u0", "unbracketed", 0, { enabled: true, tail: `\n${NEW} ` }],
+        ["e0", "edited", 0, { enabled: true, tail: `[${OLD.replace("{{words}}", "300")}]` }],
+        ["o0", "own", 0, { enabled: true, tail: "My own instruction." }],
+        ["n0", "none", 0, { enabled: true }]
+      ]
+      for (const [id, chat, seq, value] of events)
+        yield* sql`INSERT INTO state_events (id, chat_id, slot_id, version_id, seq, key, value_json, origin, created_at)
+          VALUES (${id}, ${chat}, NULL, NULL, ${seq}, 'lcm.settings', ${JSON.stringify(value)}, 'import', 1)`
+      yield* sql`INSERT INTO settings VALUES
+        ('user', 'u', 'generation.lcm', ${JSON.stringify({ tail: OLD, leafTarget: 500 })}, 3, 1),
+        ('user', 'v', 'generation.lcm', ${JSON.stringify({ tail: "Theirs." })}, 2, 1)`
+      yield* migrate(migrationDefinitions)
+      const stored = Object.fromEntries(
+        (yield* sql<{ id: string; value_json: string }>`SELECT id, value_json FROM state_events ORDER BY id`).map(
+          (row) => [row.id, JSON.parse(row.value_json) as Record<string, unknown>]
+        )
+      )
+      assert.deepStrictEqual(stored, {
+        i0: { enabled: false, recentTarget: 12000 },
+        i1: { enabled: true, recentTarget: 12000 },
+        u0: { enabled: true },
+        e0: { enabled: true, tail: `[${OLD.replace("{{words}}", "300")}]` },
+        o0: { enabled: true, tail: "My own instruction." },
+        n0: { enabled: true }
+      })
+      const accounts = yield* sql<{ scope_id: string; value_json: string; revision: number }>`
+        SELECT scope_id, value_json, revision FROM settings WHERE key = 'generation.lcm' ORDER BY scope_id`
+      assert.deepStrictEqual(
+        accounts.map((row) => [row.scope_id, JSON.parse(row.value_json), row.revision]),
+        [
+          ["u", { leafTarget: 500 }, 4],
+          ["v", { tail: "Theirs." }, 2]
+        ]
+      )
+      // State events are immutable again afterwards.
+      assert.isTrue(Exit.isFailure(yield* Effect.exit(sql`UPDATE state_events SET value_json = '{}' WHERE id = 'o0'`)))
+    }).pipe(Effect.provide(layer()))
+  )
+})

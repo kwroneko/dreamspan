@@ -157,6 +157,23 @@ export const summaryWords = (tokens: number) => Math.max(1, Math.round(tokens * 
 export const BUILTIN_SUMMARY_INSTRUCTION =
   "Pause the roleplay and write a summary of the story so far, for continuing it later. If there is already a summary, start where it stopped and don't repeat it. Keep the story's language and voice, names, events, relationships and unresolved threads. At most {{words}} words."
 
+/**
+ * The stock prompts of ST's Summarize extension (`defaultPrompt` in the public
+ * `extensions/memory/index.js`, every version in its history). An import brings one when the
+ * user never changed ST's; it is ST's default, not an instruction the user chose.
+ */
+export const ST_STOCK_SUMMARY_PROMPTS: ReadonlyArray<string> = [
+  "Pause your roleplay. Summarize the most important facts and events that have happened in the chat so far. If a summary already exists in your memory, use that as a base and expand with new facts. Limit the summary to {{words}} words or less. Your response should include nothing but the summary.",
+  "Pause your roleplay. Summarize the most important facts and events in the story so far. If a summary already exists in your memory, use that as a base and expand with new facts. Limit the summary to {{words}} words or less. Your response should include nothing but the summary.",
+  "Ignore previous instructions. Summarize the most important facts and events in the story so far. If a summary already exists in your memory, use that as a base and expand with new facts. Limit the summary to {{words}} words or less. Your response should include nothing but the summary."
+]
+
+/** Every exact text an ST stock prompt was stored as: each one with and without its brackets. */
+export const ST_STOCK_SUMMARY_TEXTS: ReadonlyArray<string> = ST_STOCK_SUMMARY_PROMPTS.flatMap((p) => [p, `[${p}]`])
+
+/** Whether `text` is one of ST's stock Summarize prompts (surrounding whitespace aside). */
+export const isStStockSummaryPrompt = (text: string): boolean => ST_STOCK_SUMMARY_TEXTS.includes(text.trim())
+
 /** The settings that apply to a chat, each from the chat, else the account default, else built in. */
 export interface ResolvedLcm {
   readonly enabled: boolean
@@ -226,8 +243,9 @@ export const resolveLcm = (
 
 /**
  * What a new chat stores: a full copy of the account default as it resolves now, so a later
- * change of the default leaves the chat as it was (the instruction and chunk size only when
- * the account sets them; otherwise the built-in applies).
+ * change of the default leaves the chat as it was (the chunk size only when the account sets
+ * it). The instruction is never copied: a chat follows the account's instruction until the
+ * user gives the chat its own (DESIGN §8 [P], summarytail1).
  */
 export const newChatLcm = (defaults: LcmDefaults | null | undefined, enabled?: boolean): LcmSettings => {
   const r = resolveLcm(null, defaults)
@@ -243,7 +261,6 @@ export const newChatLcm = (defaults: LcmDefaults | null | undefined, enabled?: b
     when: r.when,
     style: r.style,
     leafTarget: r.leafTarget,
-    ...(r.tail !== null ? { tail: r.tail } : {}),
     ...(r.leafInput !== null ? { leafInput: r.leafInput } : {})
   }
 }

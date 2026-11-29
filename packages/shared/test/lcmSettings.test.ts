@@ -1,7 +1,14 @@
 // The summarization settings' small rules (DESIGN §8): a maximum lowered past its target takes
 // the target with it, and the instruction asks for the summary length in words.
 import { describe, expect, it } from "vitest"
-import { loweredTarget, newChatLcm, resolveLcm, summaryWords } from "../src/lcmSettings.ts"
+import {
+  isStStockSummaryPrompt,
+  loweredTarget,
+  newChatLcm,
+  resolveLcm,
+  ST_STOCK_SUMMARY_PROMPTS,
+  summaryWords
+} from "../src/lcmSettings.ts"
 
 describe("loweredTarget", () => {
   it("keeps the target while it is below the new maximum", () => {
@@ -66,5 +73,24 @@ describe("summary style", () => {
     expect(resolveLcm({}, { style: "tool" }).from.style).toBe("account")
     expect(resolveLcm({ style: "direct" }, { style: "tool" }).style).toBe("direct")
     expect(newChatLcm({ style: "tool" }).style).toBe("tool")
+  })
+})
+
+describe("the instruction", () => {
+  it("is never copied into a new chat, which follows the account's", () => {
+    const chat = newChatLcm({ tail: "My instruction." })
+    expect(chat.tail).toBeUndefined()
+    expect(resolveLcm(chat, { tail: "Changed later." }).tail).toBe("Changed later.")
+    expect(resolveLcm(chat, { tail: "Changed later." }).from.tail).toBe("account")
+  })
+  it("recognizes ST's stock Summarize prompts, with or without brackets", () => {
+    for (const prompt of ST_STOCK_SUMMARY_PROMPTS) {
+      expect(isStStockSummaryPrompt(prompt)).toBe(true)
+      expect(isStStockSummaryPrompt(`[${prompt}]`)).toBe(true)
+      expect(isStStockSummaryPrompt(` [${prompt}]\n`)).toBe(true)
+      expect(isStStockSummaryPrompt(prompt.replace("{{words}}", "200"))).toBe(false)
+    }
+    expect(ST_STOCK_SUMMARY_PROMPTS).toHaveLength(3)
+    expect(isStStockSummaryPrompt("Summarize the story.")).toBe(false)
   })
 })

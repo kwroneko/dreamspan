@@ -92,7 +92,8 @@ export const readDefaults = (sql: SqlClient.SqlClient, userId: UserId) =>
 
 /**
  * The `lcm.settings` a new chat stores: a full copy of the account default as it resolves now
- * (DESIGN §8), so changing the default later leaves the chat as it was. An imported chat
+ * (DESIGN §8), so changing the default later leaves the chat as it was; the instruction isn't
+ * copied, so the chat follows the account's (`newChatLcm`). An imported chat
  * starts off whatever the default says.
  */
 export const newChatLcmSettings = (sql: SqlClient.SqlClient, userId: UserId, enabled?: boolean) =>
