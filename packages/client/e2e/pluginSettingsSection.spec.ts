@@ -214,3 +214,68 @@ test("a broken card hides alone, and a plugin off or opened without plugins show
   await expect(page.getByText("Every account · Off", { exact: true })).toBeVisible({ timeout: 30_000 })
   await expect(card(page)).toHaveCount(0)
 })
+
+// A version whose settings declaration is malformed lists with the reason and can't be turned on.
+const misdeclared = (settings: unknown) => ({
+  "dreamspan-plugin.json": JSON.stringify({
+    ...JSON.parse(manifest("misdeclared", false, ["client:settingsSections"])),
+    settings
+  }),
+  "client.tsx": `import type { Activate } from "@dreamspan/plugin-api/client"
+export const activate: Activate = () => {}`
+})
+const badReason = /^The setting key "Greeting" isn't allowed\. A key starts with a lowercase letter/
+const malformedPage = async (page: Page, width: number, theme: "light" | "dark") => {
+  await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
+  await page.setViewportSize({ width, height: 1100 })
+  await page.emulateMedia({ colorScheme: theme })
+  await page.goto(details("misdeclared"))
+  const row = page.getByRole("listitem").filter({ hasText: "A version with a bad setting" })
+  await expect(row.getByText(/^Can't be turned on\. The setting key "Greeting" isn't allowed\./)).toBeVisible()
+  await expect(row.getByRole("button", { name: "Turn on", exact: true })).toBeDisabled()
+  return row
+}
+test.describe("a malformed settings declaration", () => {
+  test.beforeAll(async () => {
+    const good = [{ key: "greeting", label: "Greeting", type: "boolean", default: true }]
+    await admin((api) => api.CreatePlugin({ scope: "instance", id: "misdeclared", files: misdeclared(good) }))
+    const bad = [{ key: "Greeting", label: "Greeting", type: "boolean", default: true }]
+    const commit = await admin((api) =>
+      api.CommitPlugin({
+        scope: "instance",
+        id: "misdeclared",
+        files: misdeclared(bad),
+        message: "A version with a bad setting"
+      })
+    )
+    const report = await admin((api) => api.CheckPlugin({ scope: "instance", id: "misdeclared", commit }))
+    expect(report).toMatchObject({ ok: false, step: "manifest" })
+    expect(report.detail).toMatch(badReason)
+  })
+
+  test("its version shows why it can't be turned on, and Checks shows the detail", async ({ page }) => {
+    const row = await malformedPage(page, 1250, "light")
+    // The earlier, well-formed version can still be turned on.
+    await expect(
+      page
+        .getByRole("listitem")
+        .filter({ hasNotText: "A version with a bad setting" })
+        .filter({ has: page.getByRole("button", { name: "Turn on", exact: true }) })
+        .getByRole("button", { name: "Turn on", exact: true })
+    ).toBeEnabled()
+    await expect(row.getByText("Can't be turned on.", { exact: false })).toHaveCount(1)
+    const checks = page.locator("section, div").filter({
+      has: page.getByRole("heading", { name: "Checks", exact: true })
+    })
+    await expect(checks.getByText("Checks failed", { exact: true }).first()).toBeVisible()
+    await expect(checks.getByText(badReason).first()).toBeVisible()
+  })
+
+  for (const width of [1250, 1920, 2560])
+    for (const theme of ["light", "dark"] as const)
+      test(`layout ${width} ${theme}`, async ({ page }, info) => {
+        await malformedPage(page, width, theme)
+        await expect(page.getByText("Checks failed", { exact: true })).toBeVisible()
+        await shot(page, info, `malformed-${width}-${theme}`)
+      })
+})

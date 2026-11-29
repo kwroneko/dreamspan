@@ -108,7 +108,7 @@ export const settingDeclarationShapeProblem = (settings: unknown): string | null
     const { key } = setting
     if (typeof key !== "string") return `Setting ${index + 1} in the plugin's settings has no key.`
     if (!fits(declared.key, key))
-      return `The setting key ${JSON.stringify(key.length > 40 ? `${key.slice(0, 40)}…` : key)} isn't allowed. A key starts with a lowercase letter and uses only letters, digits, ".", "_" or "-", up to 64 characters.`
+      return `The setting key ${JSON.stringify(key.length > 40 ? `${key.slice(0, 40)}…` : key)} isn't allowed. A key starts with a lowercase letter and uses only letters, digits, dots, underscores and dashes, up to 64 characters.`
     const name = `The setting "${key}"`
     if (!fits(declared.label, setting.label)) return `${name} needs a label of 1 to 80 characters.`
     switch (setting.type) {
