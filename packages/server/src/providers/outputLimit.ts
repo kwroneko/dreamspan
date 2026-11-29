@@ -22,3 +22,23 @@ export const outputLimiters: Readonly<Record<string, Limiter>> = {
     }
   }
 }
+
+const plain = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value)
+
+/**
+ * Whether two limiter results of one payload set the same limits: values compared as they are,
+ * plain objects one level down (Google's `config`). A limiter changes only its own fields, so
+ * everything else is the same reference in both.
+ */
+export const samePayloadLimits = (a: Record<string, unknown>, b: Record<string, unknown>, depth = 1): boolean => {
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)])
+  for (const key of keys) {
+    const x = a[key]
+    const y = b[key]
+    if (x === y) continue
+    if (depth > 0 && plain(x) && plain(y) && samePayloadLimits(x, y, depth - 1)) continue
+    return false
+  }
+  return true
+}

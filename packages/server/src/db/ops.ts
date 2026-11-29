@@ -530,6 +530,9 @@ const CloseLlmRequest = Schema.Struct({
   firstReplyAt: Schema.optionalKey(Schema.NullOr(Schema.Number)),
   responseModel: Schema.NullOr(Schema.String),
   upstream: Schema.NullOr(Schema.String),
+  /** The provider's raw stop reason, and the routed provider's own where a router passes it on. */
+  finishReason: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  nativeFinishReason: Schema.optionalKey(Schema.NullOr(Schema.String)),
   counts: TokenCounts,
   /** `counts.reasoning` is the app's count: the provider gave none. */
   reasoningEstimated: Schema.optionalKey(Schema.Boolean),

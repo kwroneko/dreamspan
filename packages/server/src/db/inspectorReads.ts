@@ -189,12 +189,33 @@ export const rolloutUsage = (sql: SqlClient.SqlClient, userId: UserId, rolloutId
       | "usage_source"
       | "cost"
       | "cost_currency"
-    >
+    > & { readonly finish_reason: string | null; readonly native_finish_reason: string | null }
   >`
     SELECT id, status, started_at, first_token_at, ended_at, estimated_input, input_uncached, cache_read, cache_write, output,
-      ${recordedPromptTotal(sql)} AS input_total, usage_source, cost, cost_currency
+      ${recordedPromptTotal(sql)} AS input_total, usage_source, cost, cost_currency, finish_reason, native_finish_reason
     FROM llm_requests INDEXED BY llm_requests_rollout WHERE rollout_id = ${rolloutId} AND owner_user_id = ${userId}
     ORDER BY started_at, id`
+
+/** A ledger row of `rolloutUsage` as the inspector shows it. */
+export const inspectorUsageOf = (r: Effect.Success<ReturnType<typeof rolloutUsage>>[number]): InspectorUsage => ({
+  id: r.id as InspectorUsage["id"],
+  estimatedInput: r.estimated_input,
+  status: r.status,
+  startedAt: r.started_at,
+  firstTokenAt: r.first_token_at,
+  endedAt: r.ended_at,
+  usageSource: r.usage_source,
+  counts: {
+    ...(r.input_total == null ? {} : { inputTotal: r.input_total }),
+    inputUncached: r.input_uncached,
+    cacheRead: r.cache_read,
+    cacheWrite: r.cache_write,
+    output: r.output
+  },
+  cost: r.cost === null ? null : { amount: r.cost, currency: r.cost_currency! },
+  finishReason: r.finish_reason,
+  nativeFinishReason: r.native_finish_reason
+})
 
 /** Raw display metadata leaves the reader only with generation, never through the public inspector. */
 export const inspectionInputs = (
@@ -561,23 +582,7 @@ export const makeInspectorReadHandlers = Effect.gen(function* () {
           preset: { label: null, scope: "unavailable" },
           issues: []
         }),
-        requests: requests.map((r): InspectorUsage => ({
-          id: r.id as InspectorUsage["id"],
-          estimatedInput: r.estimated_input,
-          status: r.status,
-          startedAt: r.started_at,
-          firstTokenAt: r.first_token_at,
-          endedAt: r.ended_at,
-          usageSource: r.usage_source,
-          counts: {
-            ...(r.input_total == null ? {} : { inputTotal: r.input_total }),
-            inputUncached: r.input_uncached,
-            cacheRead: r.cache_read,
-            cacheWrite: r.cache_write,
-            output: r.output
-          },
-          cost: r.cost === null ? null : { amount: r.cost, currency: r.cost_currency! }
-        }))
+        requests: requests.map(inspectorUsageOf)
       })
     }).pipe(query("RunContext"))
   }

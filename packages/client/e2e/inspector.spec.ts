@@ -723,7 +723,16 @@ for (const { name, viewport, shares, table: wide } of widths)
             if (Array.isArray(object.messages) && object.samplers && object.builtAt) {
               const requests = object.requests as Array<Record<string, unknown>>
               if (requests[0])
-                object.requests = [{ ...requests[0], id: "retried", usageSource: "estimated" }, ...requests]
+                object.requests = [
+                  {
+                    ...requests[0],
+                    id: "retried",
+                    usageSource: "estimated",
+                    finishReason: "length",
+                    nativeFinishReason: "MAX_TOKENS"
+                  },
+                  ...requests
+                ]
               const model = object.model as Record<string, unknown> | null
               if (model) model.model = "an-unusually-long-synthetic-model-identifier-with-no-spaces-2026-11-23"
               object.issues = [
@@ -780,12 +789,16 @@ for (const { name, viewport, shares, table: wide } of widths)
       const stacked = page.getByLabel("Usage by attempt")
       const table = page.locator("table").filter({ hasText: "Tokens/s" })
       if (wide) {
-        await expect(table.locator("tbody tr")).toHaveCount(2)
+        await expect(table.locator("tbody tr:not([data-stop-reason])")).toHaveCount(2)
         await expect(stacked).toBeHidden()
       } else {
         await expect(stacked.locator("dl")).toHaveCount(2)
         await expect(table).toBeHidden()
       }
+      // The retried attempt's stop reasons, the routed provider's beside the one it was mapped to.
+      await expect(
+        (wide ? table : stacked).getByText("length (routed provider: MAX_TOKENS)", { exact: true })
+      ).toBeVisible()
       await shoot(page, `inspector-width-${name}-${theme}`)
       await expectLayout(page, info, `inspector-width-${name}-${theme}`, { scope: "[data-request-inspector]" })
     })

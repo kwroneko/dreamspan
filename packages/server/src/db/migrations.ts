@@ -440,6 +440,22 @@ export const migrationDefinitions = {
         WHERE o.target_id=coalesce(summary_reruns.summary_id,summary_reruns.job_id)
           AND o.kind='summary_rerun' AND o.value_id=summary_reruns.id)`
     ]
+  },
+  // Why a request's reply ended, as the provider named it (`finish_reason`, pi-ai's
+  // `rawStopReason`), and the routed provider's own reason where a router passes it on
+  // (OpenRouter's `native_finish_reason`), for the request inspector. Rows from before have
+  // neither. Frozen with the rest of a closed row.
+  "0037_stop_reasons": {
+    statements: [
+      `ALTER TABLE llm_requests ADD COLUMN finish_reason TEXT CHECK (finish_reason IS NULL OR length(finish_reason) <= 256)`,
+      `ALTER TABLE llm_requests ADD COLUMN native_finish_reason TEXT
+        CHECK (native_finish_reason IS NULL OR length(native_finish_reason) <= 256)`,
+      `CREATE TRIGGER llm_requests_closed_frozen_stop BEFORE UPDATE OF finish_reason, native_finish_reason
+        ON llm_requests
+        WHEN OLD.status <> 'running' AND (NEW.finish_reason IS NOT OLD.finish_reason
+          OR NEW.native_finish_reason IS NOT OLD.native_finish_reason)
+        BEGIN SELECT RAISE(ABORT, 'a closed request is a record; only its cost can be recomputed'); END`
+    ]
   }
 } satisfies Readonly<Record<string, MigrationDefinition>>
 

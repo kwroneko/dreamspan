@@ -93,6 +93,7 @@ import {
   providerError,
   RETRYABLE
 } from "./errors.ts"
+import { samePayloadLimits } from "./outputLimit.ts"
 import { TEST_MODEL_KEYS } from "@dreamspan/shared/providerApi.ts"
 import { ConnectionForRequest } from "../db/ops.ts"
 import { fetchEndpoints, ModelListError } from "./modelLists.ts"
@@ -1751,7 +1752,9 @@ export const layer = (options: ProvidersOptions = {}) =>
           sent: null as Record<string, unknown> | null,
           signed: { sent: false, dropped: false },
           /** The network route the request took, once one was chosen. */
-          route: null as RequestRoute | null
+          route: null as RequestRoute | null,
+          /** An Auto run's token limit set the reply's output limit (lower than any it had). */
+          budgetCut: false
         }
         /** What the request produced so far, for a close after an interruption or a defect. */
         const partialMessage = (stopReason: "aborted" | "error", errorMessage?: string): AssistantMessage => ({
@@ -1916,6 +1919,8 @@ export const layer = (options: ProvidersOptions = {}) =>
                     message.responseModel ?? (message.model !== model.key ? message.model : null)
                   ),
                   upstream: metadata(state.capture.upstream),
+                  finishReason: metadata(message.rawStopReason ?? null),
+                  nativeFinishReason: metadata(state.capture.nativeFinishReason),
                   cacheStagger:
                     state.gate?.leader && state.release
                       ? {
@@ -2310,6 +2315,13 @@ export const layer = (options: ProvidersOptions = {}) =>
                   if (budget && (!prepared.kind.limitOutput || budget.remaining < 1))
                     throw new Error("The reply's token limit is exhausted or this provider cannot enforce it.")
                   const final = budget ? prepared.kind.limitOutput!(netted, budget.remaining) : netted
+                  // The limit is the run's when it binds: the payload differs from one limited to no
+                  // effective ceiling (a smaller limit of the reply's own is kept by both).
+                  if (budget)
+                    state.budgetCut = !samePayloadLimits(
+                      final,
+                      prepared.kind.limitOutput!(netted, Number.MAX_SAFE_INTEGER)
+                    )
                   state.binding = binding
                   state.sent = final
                   state.signed = {
@@ -2513,7 +2525,8 @@ export const layer = (options: ProvidersOptions = {}) =>
                     { status: state.status, retryAfterMs: state.retryAfterMs, category: state.capture.refusalCategory },
                     knownContext,
                     state.firstTokenAt !== null,
-                    attribution.purpose !== "generation"
+                    attribution.purpose !== "generation",
+                    state.budgetCut
                   )
           const error = classified === null ? null : scrubbed(prepared, withStatedLimit(classified))
           return { message, error }

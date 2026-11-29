@@ -26,6 +26,8 @@ export interface Capture {
   reportedCost: number | null
   upstream: string | null
   refusalCategory: string | null
+  /** The routed provider's own stop reason, where a router passes it on (OpenRouter). */
+  nativeFinishReason: string | null
 }
 
 export const emptyCapture = (): Capture => ({
@@ -33,7 +35,8 @@ export const emptyCapture = (): Capture => ({
   rawUsage: null,
   reportedCost: null,
   upstream: null,
-  refusalCategory: null
+  refusalCategory: null,
+  nativeFinishReason: null
 })
 
 const decodeHeaderCount = Schema.decodeUnknownOption(
@@ -63,6 +66,10 @@ export const usageObservers: Record<string, (data: unknown, capture: Capture) =>
     }
     // OpenRouter names the provider it routed to on every chunk.
     if (Predicate.isString(event.provider)) capture.upstream = event.provider
+    // And, on the last choice chunk, that provider's own stop reason beside the mapped one.
+    const choices = event.choices
+    const native = Array.isArray(choices) ? record(choices[0])?.native_finish_reason : undefined
+    if (Predicate.isString(native) && native.length > 0) capture.nativeFinishReason = native
   },
   "openai-responses": (data, capture) => {
     const usage = record(record(record(data)?.response)?.usage)

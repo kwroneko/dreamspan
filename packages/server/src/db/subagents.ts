@@ -4,7 +4,6 @@
 // Owner-scoped like every rollout read; the migration 0003_subagents holds the link.
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import type { ChildStep, SubagentRow, SubagentStatus } from "@dreamspan/shared/agent.ts"
-import type { InspectorUsage } from "@dreamspan/shared/inspectorApi.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import type { VersionId } from "@dreamspan/shared/chat.ts"
 import { Effect } from "effect"
@@ -14,7 +13,7 @@ import { stepsOf } from "../agent/steps.ts"
 import type { FrozenTool } from "../agent/tools.ts"
 import { transcriptEntries } from "./transcriptEntries.ts"
 import { ownedModel } from "./generationSettings.ts"
-import { requestToolDisplay, rolloutUsage } from "./inspectorReads.ts"
+import { inspectorUsageOf, requestToolDisplay, rolloutUsage } from "./inspectorReads.ts"
 import { WorkerAssembler } from "../assembler/assembler.ts"
 import type { ModelInput } from "../assembler/types.ts"
 import { prepareTextTokens } from "../assembler/textTokens.ts"
@@ -570,23 +569,7 @@ export const makeSubagentReadHandlers = Effect.gen(function* () {
             tools.length,
             snapshot.agent?.turnCap ?? Number.MAX_SAFE_INTEGER
           ),
-          requests: requests.map((r): InspectorUsage => ({
-            id: r.id as InspectorUsage["id"],
-            estimatedInput: r.estimated_input,
-            status: r.status,
-            startedAt: r.started_at,
-            firstTokenAt: r.first_token_at,
-            endedAt: r.ended_at,
-            usageSource: r.usage_source,
-            counts: {
-              ...(r.input_total == null ? {} : { inputTotal: r.input_total }),
-              inputUncached: r.input_uncached,
-              cacheRead: r.cache_read,
-              cacheWrite: r.cache_write,
-              output: r.output
-            },
-            cost: r.cost === null ? null : { amount: r.cost, currency: r.cost_currency! }
-          })),
+          requests: requests.map(inspectorUsageOf),
           error: child.error
         }
       }).pipe(query("SubagentRun"))

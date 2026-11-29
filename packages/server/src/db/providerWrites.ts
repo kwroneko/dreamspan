@@ -567,6 +567,8 @@ export const makeProviderWriteHandlers = Effect.gen(function* () {
           first_reply_at: request.firstReplyAt ?? null,
           response_model: request.responseModel,
           upstream: request.upstream,
+          finish_reason: request.finishReason ?? null,
+          native_finish_reason: request.nativeFinishReason ?? null,
           estimated_input: request.textEstimate?.tokens ?? null,
           input_tokenizer: request.textEstimate?.tokenizer ?? null,
           input_uncached: counts.inputUncached,

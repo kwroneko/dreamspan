@@ -625,6 +625,20 @@ const timings = (request: InspectorUsage) => {
   }
 }
 
+/** Why an attempt's reply ended, as its provider named it, with a routed provider's own reason; null: not recorded. */
+const stopText = (request: InspectorUsage): string | null => {
+  const { finishReason, nativeFinishReason } = request
+  if (finishReason == null && nativeFinishReason == null) return null
+  const own =
+    nativeFinishReason != null && nativeFinishReason.toLowerCase() !== finishReason?.toLowerCase()
+      ? nativeFinishReason
+      : null
+  if (finishReason == null) return `routed provider: ${own}`
+  return own === null ? finishReason : `${finishReason} (routed provider: ${own})`
+}
+const STOP_HINT =
+  "Why the reply ended, in the provider's own words. Through a router, the provider it chose may give its own reason too."
+
 /**
  * Each attempt's usage, by its own width, not the window's (a workbench frame can be narrow on
  * a wide screen): a table where its nine columns fit (about 680 px with a retried attempt),
@@ -652,11 +666,23 @@ function Usage({ requests }: { requests: ReadonlyArray<InspectorUsage> }) {
               ["Cost", request.cost ? `${request.cost.amount.toFixed(4)} ${request.cost.currency}` : "unknown"],
               ["Time", timings(request).time],
               ["First token", timings(request).firstToken],
-              ["Tokens/s", timings(request).speed]
+              ["Tokens/s", timings(request).speed],
+              ...(stopText(request) === null ? [] : [["Stop reason", stopText(request)!]])
             ].map(([label, value]) => (
-              <div key={label} className={label === "Attempt" ? "col-span-full" : ""}>
-                <dt className="text-muted">{label}</dt>
-                <dd className="whitespace-nowrap">{value}</dd>
+              <div
+                key={label}
+                className={label === "Attempt" ? "col-span-full" : label === "Stop reason" ? "col-span-2" : ""}
+              >
+                <dt className="text-muted">
+                  {label === "Stop reason" ? (
+                    <Tooltip label={STOP_HINT}>
+                      <span>{label}</span>
+                    </Tooltip>
+                  ) : (
+                    label
+                  )}
+                </dt>
+                <dd className={label === "Stop reason" ? "break-words" : "whitespace-nowrap"}>{value}</dd>
               </div>
             ))}
           </dl>
@@ -681,7 +707,7 @@ function Usage({ requests }: { requests: ReadonlyArray<InspectorUsage> }) {
           </tr>
         </thead>
         <tbody>
-          {requests.map((request, i) => (
+          {requests.map((request, i) => [
             <tr key={request.id} className="border-t border-border">
               <td className="py-1 pr-3">
                 {i + 1}: {requestStatusText(request.status)}
@@ -697,8 +723,19 @@ function Usage({ requests }: { requests: ReadonlyArray<InspectorUsage> }) {
               <td className="py-1 pr-3">{timings(request).time}</td>
               <td className="py-1 pr-3">{timings(request).firstToken}</td>
               <td className="py-1">{timings(request).speed}</td>
-            </tr>
-          ))}
+            </tr>,
+            // On a line of its own under the attempt: a tenth column wouldn't fit the page's column.
+            stopText(request) === null ? null : (
+              <tr key={`${request.id}-stop`} data-stop-reason>
+                <td colSpan={9} className="pb-1 text-muted">
+                  <Tooltip label={STOP_HINT}>
+                    <span>Stop reason</span>
+                  </Tooltip>
+                  : <span className="text-text">{stopText(request)}</span>
+                </td>
+              </tr>
+            )
+          ])}
         </tbody>
       </table>
     </div>

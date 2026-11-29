@@ -198,7 +198,14 @@ export const InspectorUsage = Schema.Struct({
     output: fields.output
   })),
   usageSource: UsageSource,
-  cost: Schema.NullOr(Schema.Struct({ amount: Schema.Number, currency: Schema.String }))
+  cost: Schema.NullOr(Schema.Struct({ amount: Schema.Number, currency: Schema.String })),
+  /**
+   * Why the reply ended, as the provider named it (`stop`, `length`, `end_turn`, `MAX_TOKENS`…),
+   * and the routed provider's own reason where a router passes it on (OpenRouter's
+   * `native_finish_reason`). Null when none was given; absent from requests recorded before.
+   */
+  finishReason: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  nativeFinishReason: Schema.optionalKey(Schema.NullOr(Schema.String))
 })
 export type InspectorUsage = typeof InspectorUsage.Type
 

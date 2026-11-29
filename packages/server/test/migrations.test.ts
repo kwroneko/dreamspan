@@ -193,7 +193,8 @@ describe("0002_files", () => {
           "attachment_recovery",
           "st_stock_summary",
           "path_authors",
-          "unheld_reruns"
+          "unheld_reruns",
+          "stop_reasons"
         ]
       )
       // The existing row is kept, an image by default.
@@ -560,7 +561,8 @@ it.effect("fresh defaults include composer guidance, branch additions and global
       "0033_attachment_recovery",
       "0034_st_stock_summary",
       "0035_path_authors",
-      "0036_unheld_reruns"
+      "0036_unheld_reruns",
+      "0037_stop_reasons"
     ])
   }).pipe(Effect.provide(layer()))
 )
@@ -1190,6 +1192,32 @@ describe("0036_unheld_reruns", () => {
         (yield* sql<{ id: string }>`SELECT id FROM summary_reruns ORDER BY id`).map((r) => r.id),
         ["held"]
       )
+    }).pipe(Effect.provide(layer()))
+  )
+})
+
+describe("0037_stop_reasons", () => {
+  it.effect("adds the raw and routed stop reasons, nullable, frozen once closed", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient
+      yield* migrate(upTo(36))
+      yield* migrate(migrationDefinitions)
+      const columns = (yield* sql<{
+        name: string
+        notnull: number
+        dflt_value: string | null
+      }>`PRAGMA table_info(llm_requests)`).filter((c) => ["finish_reason", "native_finish_reason"].includes(c.name))
+      assert.deepStrictEqual(
+        columns.map((c) => [c.name, c.notnull, c.dflt_value]),
+        [
+          ["finish_reason", 0, null],
+          ["native_finish_reason", 0, null]
+        ]
+      )
+      const [trigger] = yield* sql<{
+        sql: string
+      }>`SELECT sql FROM sqlite_master WHERE name = 'llm_requests_closed_frozen_stop'`
+      assert.include(trigger!.sql, "OLD.status <> 'running'")
     }).pipe(Effect.provide(layer()))
   )
 })

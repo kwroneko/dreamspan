@@ -118,6 +118,41 @@ describe("continue and reasoning", () => {
     )
   }
 
+  it.live("a length stop after only thinking says so and keeps the raw stop reasons for the inspector", () => {
+    const config = testConfig()
+    return Effect.gen(function* () {
+      const mock = yield* Effect.acquireRelease(
+        Effect.promise(() =>
+          startMockProvider((_request, res) =>
+            sse(res, [
+              { ...chunk({ role: "assistant", reasoning_content: "Weigh the tide tables; " }), provider: "Google" },
+              { ...chunk({ reasoning_content: "then the moon." }), provider: "Google" },
+              {
+                ...chunk({}, "length"),
+                provider: "Google",
+                choices: [{ index: 0, delta: {}, finish_reason: "length", native_finish_reason: "MAX_TOKENS" }]
+              },
+              usage
+            ])
+          )
+        ),
+        (m) => Effect.promise(() => m.close())
+      )
+      const api = yield* client()
+      const { version } = yield* generateReply(api, {
+        connection: { kind: "openai-chat", baseUrl: `${mock.url}/v1` },
+        model: { prefill: "assistant" }
+      })
+      assert.strictEqual(version.status, "failed")
+      assert.strictEqual(version.error?.class, "length_cutoff")
+      assert.include(version.error?.message ?? "", "whole reply length on thinking")
+      assert.notInclude(version.error?.message ?? "", "Continue")
+      const run = yield* api.GetRunContext({ versionId: version.id })
+      assert.strictEqual(run.requests[0]!.finishReason, "length")
+      assert.strictEqual(run.requests[0]!.nativeFinishReason, "MAX_TOKENS")
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
+  })
+
   it.live("keeps streamed reasoning on the version and continues a reply through a prefill", () => {
     const config = testConfig()
     return Effect.gen(function* () {
