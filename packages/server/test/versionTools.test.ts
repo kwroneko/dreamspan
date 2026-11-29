@@ -655,18 +655,20 @@ describe("version tools", () => {
     }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
   })
 
-  it.live("refuses to revert to a document beyond the workshop byte limit", () => {
+  // The card's size never limits a revert: the app holds cards of megabytes (synthetic text).
+  it.live("reverts on a card of any size", () => {
     const config = testConfig()
     return Effect.gen(function* () {
       const api = yield* client()
       const f = yield* fixture(config.dataDir, api)
-      yield* f.save(f.card, { description: "🪶".repeat(66_000) })
+      const large = "🪶".repeat(300_000)
+      yield* f.save(f.card, { description: large })
       yield* f.save(f.card, { description: ORIGINAL })
       const response = yield* f.call("revert_change", { kind: "card", item: f.card, revision: "3" }, "large")
-      assert.isTrue(response.isError)
-      assert.include(response.text, "262144 bytes")
-      assert.lengthOf(yield* f.revisions(), 3)
-      assert.isEmpty(yield* api.ListRolloutEffects({ chatId: f.chat.id }))
+      assert.isUndefined(response.isError, response.text)
+      assert.isTrue(JSON.parse(response.text).reverted)
+      assert.strictEqual((yield* api.OpenEditor({ refId: f.card })).doc.description, large)
+      assert.lengthOf(yield* f.revisions(), 4)
     }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
   })
 

@@ -827,12 +827,6 @@ export const makeWorkshopEffectHandlers = (ops: Operations, bin: Bin) =>
       yield* markWorkshopMediaCharged(sql, userId, [portrait.sha256])
       return { avatar_media_id, addedBytes }
     })
-    const checkDocument = (doc: unknown) =>
-      Buffer.byteLength(JSON.stringify(doc), "utf8") <= limits.documentBytes
-        ? Effect.void
-        : Effect.fail(
-            new InvalidDocument({ problems: [`Workshop documents are limited to ${limits.documentBytes} bytes.`] })
-          )
     const creation = (refId: RefId) =>
       Effect.gen(function* () {
         const ref = (yield* lib.refsWhere("r.id = ?", [refId]))[0]!
@@ -1022,7 +1016,6 @@ export const makeWorkshopEffectHandlers = (ops: Operations, bin: Bin) =>
                   })
                   if (safe === null)
                     return yield* refuseOperation("This card carries its own skills. Add it from its page.")
-                  yield* checkDocument(JSON.parse(safe.json))
                   const result = (yield* handler!({
                     ...(payload as object),
                     file: { ...file, docJson: safe.json, docHash: safe.hash, searchText: safe.searchText }
@@ -1115,12 +1108,6 @@ export const makeWorkshopEffectHandlers = (ops: Operations, bin: Bin) =>
                         ? {}
                         : { notesDocJson: (value.notesDocJson as ReadonlyArray<unknown>).map(note) })
                     }
-                    for (const json of [
-                      imported.docJson,
-                      imported.noteDocJson,
-                      ...((imported.notesDocJson ?? []) as unknown[])
-                    ])
-                      if (typeof json === "string") yield* checkDocument(JSON.parse(json))
                   }
                   const chargedMedia = input.cardFileImport
                     ? (payload as Parameters<Handlers["ImportFile"]>[0]).media
@@ -1339,7 +1326,6 @@ export const makeWorkshopEffectHandlers = (ops: Operations, bin: Bin) =>
           input,
           "library.write",
           Effect.gen(function* () {
-            yield* checkDocument(input.doc)
             const valid = validateDoc(
               input.kind,
               withHtmlApprovals(
@@ -1361,7 +1347,6 @@ export const makeWorkshopEffectHandlers = (ops: Operations, bin: Bin) =>
               doc.avatar_media_id = picture.avatar_media_id
               addedBytes = picture.addedBytes
             }
-            yield* checkDocument(doc)
             const { ref } = yield* ops.CreateEntity({
               userId: input.userId,
               kind: input.kind,
@@ -1389,7 +1374,6 @@ export const makeWorkshopEffectHandlers = (ops: Operations, bin: Bin) =>
           input,
           "library.write",
           Effect.gen(function* () {
-            yield* checkDocument(input.doc)
             const before = yield* lib.ownedRef(input.userId, input.refId)
             const doc = { ...input.doc }
             if (input.portrait) {
@@ -1488,7 +1472,6 @@ export const makeWorkshopEffectHandlers = (ops: Operations, bin: Bin) =>
             const head = yield* lib.loadDoc(before.head_revision_id)
             const valid = validateAgentDocument(before.kind, head, plan.doc)
             if (!valid.ok) return yield* new InvalidDocument({ problems: valid.problems })
-            yield* checkDocument(valid.doc)
             const change = yield* ops.EditRef({
               userId: input.userId,
               refId: input.refId,
@@ -1548,22 +1531,6 @@ export const makeWorkshopEffectHandlers = (ops: Operations, bin: Bin) =>
           "library.write",
           Effect.gen(function* () {
             const source = yield* lib.ownedRef(input.userId, input.refId)
-            // Bound the whole fork before it copies any notes or moves any drafts.
-            const [size] = yield* sql<{ n: number; bytes: number; largest: number }>`SELECT count(*) AS n,
-              coalesce(sum(length(CAST(h.doc_json AS BLOB)) + (SELECT coalesce(sum(length(CAST(d.content AS BLOB))), 0)
-                FROM drafts d WHERE d.user_id = ${input.userId} AND d.target_kind = 'entity_field' AND d.target_id = r.id AND d.status = 'active')), 0) AS bytes,
-              coalesce(max(length(CAST(h.doc_json AS BLOB))), 0) AS largest
-              FROM entity_refs r JOIN entities e ON e.id = r.entity_id JOIN entity_revisions h ON h.id = r.head_revision_id
-              WHERE e.owner_user_id = ${input.userId} AND e.deleted_at IS NULL
-                AND (e.id = ${source.entity_id} OR (e.kind = 'note' AND json_extract(h.doc_json, '$.owner.card') = ${source.entity_id}))`
-            if (
-              size!.n > limits.listItems + 1 ||
-              size!.bytes > limits.cloneBytes ||
-              size!.largest > limits.documentBytes
-            )
-              return yield* new EffectUndoRefused({
-                message: `A workshop clone allows at most ${limits.listItems} notes, ${limits.documentBytes} bytes per document and ${limits.cloneBytes} bytes in total including drafts. Clone this card in the library instead.`
-              })
             const old = yield* sql<{
               id: string
               content: string
@@ -1583,7 +1550,6 @@ export const makeWorkshopEffectHandlers = (ops: Operations, bin: Bin) =>
         AND (e.id = ${ref.entityId} OR (e.kind = 'note' AND json_extract(h.doc_json, '$.owner.card') = ${ref.entityId})) ORDER BY e.kind = 'card' DESC, e.id`
             const effects = []
             for (const row of made) {
-              yield* checkDocument(yield* lib.loadDoc((yield* lib.ownedRef(input.userId, row.id)).head_revision_id))
               effects.push(yield* creation(row.id))
             }
             const carries = []
@@ -1609,18 +1575,11 @@ export const makeWorkshopEffectHandlers = (ops: Operations, bin: Bin) =>
           input,
           "chats.setup",
           Effect.gen(function* () {
-            const greetings = input.greeters.flatMap((greeter) => greeter.options)
-            if (
-              input.cards.length > limits.castCards ||
-              input.greeters.length > limits.castCards ||
-              input.greeters.some((greeter) => greeter.options.length > limits.listItems + 1) ||
-              greetings.length > limits.effects ||
-              greetings.some((greeting) => greeting.text.length > limits.textChars) ||
-              Buffer.byteLength(JSON.stringify(input.greeters), "utf8") > limits.cloneBytes
-            )
+            // The cast is the call's own argument; the greetings are the cards' own, as many and as
+            // long as the cards hold, exactly as the library's start would post them.
+            if (input.cards.length > limits.castCards || input.greeters.length > limits.castCards)
               return yield* new EffectUndoRefused({
-                message:
-                  "The selected greetings exceed the workshop's setup limits. Start this chat from the library instead."
+                message: `A chat set up here can have at most ${limits.castCards} cards. Start this chat from the library instead.`
               })
             const chat = yield* ops.StartGreetingChat(input)
             let binding: {

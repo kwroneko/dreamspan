@@ -133,6 +133,7 @@ const realName = (ctx: ToolContext, kind: "card" | "preset" | "lorebook", name: 
 const text = Type.String({ maxLength: limits.textChars })
 const name = Type.String({ minLength: 1, maxLength: limits.nameChars })
 const shortText = Type.String({ maxLength: limits.nameChars })
+const greetingNumber = Type.Integer({ minimum: 1, description: "An alternate greeting's number, from 1." })
 const strict = { additionalProperties: false } as const
 /** A revision's message (spec/WORKSHOP-CARDS.md §9): what the change is, in a short line. */
 const message = Type.Optional(
@@ -267,11 +268,39 @@ type CardChanges = ReadonlyArray<
       readonly find?: string
       readonly replace?: string
       readonly items?: ReadonlyArray<string>
+      /** One alternate greeting, numbered from 1 as read_card numbers them. */
+      readonly greeting?: number
+      readonly add?: string
+      readonly before?: number
+      readonly remove?: number
     }
   | CardSkillChange
 >
-/** The other greetings, as one text an approval can show before and after. */
-const greetingsShown = (value: unknown) => (Array.isArray(value) ? value.map(String).join("\n\n---\n\n") : "")
+/**
+ * The alternate greetings an edit changes, as one text an approval can show before and after:
+ * only the stretch between the unchanged greetings at either end, so adding one greeting to a
+ * card with many shows that greeting rather than all of them.
+ */
+const greetingsChange = (saved: unknown, edited: unknown) => {
+  const before = Array.isArray(saved) ? saved.map(String) : []
+  const after = Array.isArray(edited) ? edited.map(String) : []
+  let start = 0
+  while (start < before.length && start < after.length && before[start] === after[start]) start++
+  let end = 0
+  while (
+    end < before.length - start &&
+    end < after.length - start &&
+    before[before.length - 1 - end] === after[after.length - 1 - end]
+  )
+    end++
+  if (start === before.length && start === after.length) return null
+  const shown = (list: ReadonlyArray<string>) =>
+    list
+      .slice(start, list.length - end)
+      .map((greeting, i) => `(${start + i + 1}) ${greeting}`)
+      .join("\n\n---\n\n")
+  return { field: "alternate_greetings", before: shown(before), after: shown(after) }
+}
 /** A card's saved document with the changes made, or why they can't be. */
 const changed = (saved: Record<string, unknown>, changes: CardChanges) => {
   const doc = { ...saved }
@@ -290,6 +319,33 @@ const changed = (saved: Record<string, unknown>, changes: CardChanges) => {
     if (change.items !== undefined) {
       if (field !== "alternate_greetings") return { error: "Only alternate_greetings takes a list of items." }
       doc[field] = [...change.items]
+      continue
+    }
+    // One greeting at a time, so a card with any number of greetings stays editable by
+    // changes that each carry only the greeting they touch.
+    if (change.greeting !== undefined || change.add !== undefined || change.remove !== undefined) {
+      if (field !== "alternate_greetings") return { error: "Only alternate_greetings takes greeting, add or remove." }
+      const greetings = Array.isArray(doc.alternate_greetings) ? doc.alternate_greetings.map(String) : []
+      const at = change.greeting ?? change.remove ?? change.before
+      if (at !== undefined && (at < 1 || at > greetings.length + (change.add !== undefined ? 1 : 0)))
+        return {
+          error:
+            greetings.length === 0
+              ? "This card has no alternate greetings: add one."
+              : `This card has ${greetings.length} alternate greeting${greetings.length === 1 ? "" : "s"}: give a number from 1 to ${greetings.length}.`
+        }
+      if (change.add !== undefined) greetings.splice((change.before ?? greetings.length + 1) - 1, 0, change.add)
+      else if (change.remove !== undefined) greetings.splice(change.remove - 1, 1)
+      else if (change.text !== undefined) greetings[change.greeting! - 1] = change.text
+      else {
+        const current = greetings[change.greeting! - 1]!
+        if (!change.find || current.split(change.find).length !== 2)
+          return {
+            error: `Find must occur exactly once in alternate greeting ${change.greeting}. Read the card again.`
+          }
+        greetings[change.greeting! - 1] = current.replace(change.find, () => change.replace ?? "")
+      }
+      doc.alternate_greetings = greetings
       continue
     }
     if (!fields.includes(field)) return { error: `The text field ${change.field} cannot be edited by this tool.` }
@@ -326,7 +382,7 @@ const editCard: RolloutTool<{
   effect: "library",
   capability: "library.write",
   description:
-    'Edits a library card by name or id. Set a field with text, replace one exact find with replace, or set alternate_greetings with items. For field "skills", add takes skill, edit takes name and replacement skill, and remove takes name. A skill is {name, description, instructions, tools?} or {use} for an installed skill reference. portrait replaces the picture of the card from an image you can read (an attachment path /attachments/<id> or a /files path; PNG, JPEG, GIF or WebP), with the default cutout. Saves all changes together on the head read. Card-authored skill loads require approval for their exact content.',
+    'Edits a library card by name or id. Set a field with text, replace one exact find with replace, or set alternate_greetings with items. One alternate greeting, numbered from 1 as read_card numbers them: greeting with text sets it, greeting with find/replace edits it, add inserts one (before a number, or last), remove deletes one; changes apply in order, each to the list the previous left. Any card can be edited whatever its size, so change only what should change. For field "skills", add takes skill, edit takes name and replacement skill, and remove takes name. A skill is {name, description, instructions, tools?} or {use} for an installed skill reference. portrait replaces the picture of the card from an image you can read (an attachment path /attachments/<id> or a /files path; PNG, JPEG, GIF or WebP), with the default cutout. Saves all changes together on the head read. Card-authored skill loads require approval for their exact content.',
   parameters: Type.Object(
     {
       card: name,
@@ -342,6 +398,21 @@ const editCard: RolloutTool<{
               { field: Type.Literal("alternate_greetings"), items: Type.Array(text, { maxItems: limits.listItems }) },
               strict
             ),
+            Type.Object({ field: Type.Literal("alternate_greetings"), greeting: greetingNumber, text }, strict),
+            Type.Object(
+              {
+                field: Type.Literal("alternate_greetings"),
+                greeting: greetingNumber,
+                find: Type.String({ minLength: 1, maxLength: limits.textChars }),
+                replace: text
+              },
+              strict
+            ),
+            Type.Object(
+              { field: Type.Literal("alternate_greetings"), add: text, before: Type.Optional(greetingNumber) },
+              strict
+            ),
+            Type.Object({ field: Type.Literal("alternate_greetings"), remove: greetingNumber }, strict),
             cardSkillChange
           ]),
           { minItems: 1, maxItems: limits.listItems }
@@ -368,9 +439,8 @@ const editCard: RolloutTool<{
       const changes = Object.keys(result.doc)
         .filter((field) => fields.includes(field) && String(saved.doc[field] ?? "") !== String(result.doc[field] ?? ""))
         .map((field) => ({ field, before: String(saved.doc[field] ?? ""), after: String(result.doc[field] ?? "") }))
-      const greetings = [greetingsShown(saved.doc.alternate_greetings), greetingsShown(result.doc.alternate_greetings)]
-      if (greetings[0] !== greetings[1])
-        changes.push({ field: "alternate_greetings", before: greetings[0]!, after: greetings[1]! })
+      const greetings = greetingsChange(saved.doc.alternate_greetings, result.doc.alternate_greetings)
+      if (greetings) changes.push(greetings)
       if (args.portrait !== undefined)
         changes.push({
           field: "portrait",

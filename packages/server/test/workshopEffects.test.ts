@@ -7,6 +7,8 @@ import type { Chat, SlotId, VersionId } from "@dreamspan/shared/chat.ts"
 import type { ChatEvent } from "@dreamspan/shared/chatApi.ts"
 import type { RefId } from "@dreamspan/shared/library.ts"
 import { newCardDoc, textField } from "@dreamspan/shared/editing.ts"
+import { newLorebookEntry } from "@dreamspan/shared/docs/lorebook.ts"
+import { docFor } from "./support/docs.ts"
 import { Reader, Writer } from "../src/db/Database.ts"
 import { ExecutionRegistry, toolForKind } from "../src/execution.ts"
 import type { ToolContext } from "../src/agent/tools.ts"
@@ -866,7 +868,7 @@ describe("workshop setup effects", () => {
     }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
   })
 
-  it.live("bounds persisted documents and the number of setup calls in one rollout", () => {
+  it.live("bounds what one call writes and the number of setup calls in one rollout", () => {
     const config = testConfig()
     return Effect.gen(function* () {
       const api = yield* client()
@@ -878,27 +880,93 @@ describe("workshop setup effects", () => {
         "huge"
       )
       assert.isTrue(oversized.isError)
-      const source = yield* api.CreateCard({
-        label: "Large source",
-        name: "Large source",
-        description: "é".repeat(131_073)
-      })
-      assert.isTrue((yield* f.run("clone_card", { card: source.id, name: "Too large a copy" }, "huge-clone")).isError)
-      const greeting = yield* api.CreateCard({ label: "Many greetings", name: "Many greetings" })
-      yield* f.writer.EditRef({
-        userId: f.user.id,
-        refId: greeting.id,
-        expectedRowVersion: greeting.rowVersion,
-        doc: { ...newCardDoc("Many greetings"), first_mes: "Hi", alternate_greetings: Array(33).fill("Hi again") },
-        message: null,
-        commitDraft: null
-      })
-      assert.isTrue((yield* f.run("start_chat", { cards: [greeting.id] }, "many-greetings")).isError)
       for (let i = 0; i < 32; i++)
         assert.isUndefined((yield* f.run("create_card", { name: `Bounded ${i}` }, `bounded-${i}`)).isError)
       const excess = yield* f.run("create_card", { name: "One too many" }, "excess")
       assert.isTrue(excess.isError)
       assert.lengthOf(yield* api.ListRolloutEffects({ chatId: f.chat.id, limit: 200 }), 32)
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
+  })
+
+  // An imported card can be megabytes: a big embedded lorebook and dozens of long greetings.
+  // Only what a call writes is bounded, never the size of the card it edits (synthetic data).
+  it.live("edits, clones and starts a chat with a card of several megabytes", () => {
+    const config = testConfig()
+    return Effect.gen(function* () {
+      const api = yield* client()
+      const f = yield* fixture(config.dataDir, api)
+      const greetings = Array.from(
+        { length: 40 },
+        (_, i) => `Greeting ${i + 1}. ${"The tide comes in. ".repeat(1_500)}`
+      )
+      const book = {
+        ...docFor("lorebook", "Harbor lore"),
+        entries: Array.from({ length: 300 }, (_, uid) => ({
+          ...newLorebookEntry(uid),
+          keys: [`place ${uid}`],
+          comment: `Place ${uid}`,
+          content: `Place ${uid}. ${"Fog over the quay. ".repeat(160)}`
+        }))
+      }
+      const made = yield* api.CreateCard({ label: "Harbor keeper", name: "Harbor keeper" })
+      yield* f.writer.EditRef({
+        userId: f.user.id,
+        refId: made.id,
+        expectedRowVersion: made.rowVersion,
+        doc: {
+          ...newCardDoc("Harbor keeper"),
+          description: "She keeps the harbor.",
+          first_mes: "Welcome to the harbor.",
+          alternate_greetings: greetings,
+          character_book: book
+        } as never,
+        message: null,
+        commitDraft: null
+      })
+      const size = (doc: unknown) => Buffer.byteLength(JSON.stringify(doc), "utf8")
+      const before = yield* api.OpenEditor({ refId: made.id })
+      assert.isAbove(size(before.doc), 2 * 1024 * 1024)
+      const ok = (result: { readonly isError?: boolean; readonly text: string }) => {
+        assert.isUndefined(result.isError, result.text)
+        return result
+      }
+      ok(
+        yield* f.run(
+          "edit_card",
+          {
+            card: made.id,
+            changes: [
+              { field: "description", text: "She keeps the harbor, and its lights." },
+              { field: "alternate_greetings", add: "Greeting 41. The lamps are lit." },
+              { field: "alternate_greetings", add: "Greeting 0. Before the others.", before: 1 },
+              { field: "alternate_greetings", greeting: 3, find: "Greeting 2.", replace: "Greeting two." },
+              { field: "alternate_greetings", remove: 40 }
+            ]
+          },
+          "big-edit"
+        )
+      )
+      const after = (yield* api.OpenEditor({ refId: made.id })).doc
+      assert.strictEqual(after.description, "She keeps the harbor, and its lights.")
+      const kept = after.alternate_greetings as ReadonlyArray<string>
+      assert.lengthOf(kept, 41)
+      assert.strictEqual(kept[0], "Greeting 0. Before the others.")
+      assert.isTrue(kept[2]!.startsWith("Greeting two."))
+      assert.strictEqual(kept[38], greetings[37])
+      assert.strictEqual(kept[39], greetings[39])
+      assert.strictEqual(kept[40], "Greeting 41. The lamps are lit.")
+      assert.deepStrictEqual(after.character_book, before.doc.character_book)
+      const wrong = yield* f.run(
+        "edit_card",
+        { card: made.id, changes: [{ field: "alternate_greetings", remove: 42 }] },
+        "big-wrong"
+      )
+      assert.isTrue(wrong.isError)
+      assert.include(wrong.text, "from 1 to 41")
+      ok(yield* f.run("clone_card", { card: made.id, name: "Harbor keeper copy" }, "big-clone"))
+      const copy = (yield* api.ListLibrary({ kind: "card" })).find((card) => card.label === "Harbor keeper copy")!
+      assert.deepStrictEqual((yield* api.OpenEditor({ refId: copy.id })).doc.character_book, book)
+      ok(yield* f.run("start_chat", { cards: [made.id], greeting: 41 }, "big-chat"))
     }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
   })
 
