@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest"
-import { createElement } from "react"
+import { createElement, type ReactElement } from "react"
 import { renderToStaticMarkup } from "react-dom/server"
 import type { ClientPlugin } from "@dreamspan/shared/pluginClient.ts"
 import type { PluginSettingsV1, SettingsSectionContext } from "../../plugin-api/src/client.ts"
@@ -11,12 +11,23 @@ const settings: PluginSettingsV1 = vi.hoisted(() => ({
   get: () => undefined,
   set: async () => ({ ok: true, revision: 3 })
 }))
+// The host's live state each card handed its settings, and the detail route's parameter.
+const seen = vi.hoisted(() => ({ live: [] as Array<() => boolean>, pluginId: "" }))
 vi.mock("../src/features/plugins/sections.tsx", async (original) => ({
   ...(await original<typeof import("../src/features/plugins/sections.tsx")>()),
-  usePluginSettings: () => settings
+  usePluginSettings: (_target: unknown, live: () => boolean) => {
+    seen.live.push(live)
+    return settings
+  }
+}))
+vi.mock("@tanstack/react-router", async (original) => ({
+  ...(await original<typeof import("@tanstack/react-router")>()),
+  useParams: () => ({ pluginId: seen.pluginId })
 }))
 import { clientPluginHost, loadClientPlugin } from "../src/plugins.tsx"
-import { settingsSections, settingWrite } from "../src/features/plugins/sections.tsx"
+import { settingsContext, settingsSections, settingWrite } from "../src/features/plugins/sections.tsx"
+import { register as registerPlugins } from "../src/features/plugins/index.tsx"
+import { routes } from "../src/routes.tsx"
 
 const fixture = (id: string, scope: "instance" | "user" = "user", surfaces = ["settingsSections"]): ClientPlugin => ({
   scope,
@@ -141,4 +152,54 @@ it("reports revision conflicts and refused values without the server's wording",
     reason: "unavailable"
   })
   expect(settingWrite(error("ServerError", "Plugin operation failed."))).toEqual({ ok: false, reason: "unavailable" })
+})
+
+it("stops a revoked plugin's settings context from writing", async () => {
+  dom()
+  const scope = clientPluginHost(fixture("revoked"))
+  let kept: PluginSettingsV1 | undefined
+  scope.host.registries.settingsSections!.register({
+    id: "revoked",
+    component: (context) => {
+      kept = context.settings
+      return null
+    }
+  })
+  seen.live.length = 0
+  renderToStaticMarkup(createElement(settingsSections.get("user~revoked")!.component))
+  expect(kept).toBe(settings)
+  const [live] = seen.live
+  expect(live!()).toBe(true)
+  scope.close()
+  expect(live!()).toBe(false)
+
+  // The context itself: once the host isn't live, a save never reaches the server.
+  let on = true
+  const save = vi.fn(async () => ({ ok: true as const, value: 3 }))
+  const context = settingsContext(
+    { ready: true, pending: false, list: [{ key: "revoked/a", scope: "user", value: 1, revision: 2, writable: true }] },
+    () => on,
+    save
+  )
+  expect(await context.set("revoked/a", 5)).toEqual({ ok: true, revision: 3 })
+  expect(save).toHaveBeenCalledWith({ key: "revoked/a", value: 5, expectedRevision: 2 })
+  on = false
+  expect(await context.set("revoked/a", 6)).toEqual({ ok: false, reason: "unavailable" })
+  expect(save).toHaveBeenCalledTimes(1)
+})
+
+it("remounts the plugin page's loader when the route moves to another plugin", () => {
+  registerPlugins()
+  const Page = routes.get("settings.plugins.detail")!.component as () => ReactElement<{ id: string }>
+  seen.pluginId = "instance~first"
+  const first = Page()
+  seen.pluginId = "instance~second"
+  const second = Page()
+  seen.pluginId = "user~first"
+  const own = Page()
+  // One loader component, keyed per plugin: React mounts a fresh one (and so decides again
+  // whether to wait for the settings card) instead of reusing the previous plugin's.
+  expect(second.type).toBe(first.type)
+  expect([first.key, second.key, own.key]).toEqual(["instance~first", "instance~second", "user~first"])
+  expect(first.props.id).toBe("first")
 })

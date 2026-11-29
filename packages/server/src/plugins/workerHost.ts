@@ -20,16 +20,13 @@ export const installWorkerState =
       const registries: Record<string, RegistrationRegistry> = {
         storageKinds: kinds,
         // `<id>/…` keys belong to plugin `<id>`: its settings section reads and writes exactly those.
+        // No built-in key has a `/`, so there is nothing such a key could replace.
         settingsRegistry: {
           ...settings,
           register: (value: never) => {
             const entry = value as Parameters<typeof settings.register>[0]
             const slash = entry.id.indexOf("/")
-            if (
-              slash >= 0 &&
-              entry.id.slice(0, slash) !== manifest.id &&
-              !manifest.replaces.includes(`settingsRegistry:${entry.id}`)
-            )
+            if (slash >= 0 && entry.id.slice(0, slash) !== manifest.id)
               return Effect.die(new Error("Plugin setting key belongs to another plugin"))
             return settings.register(entry)
           }

@@ -40,34 +40,52 @@ export const settingWrite = (written: ActionResult<number>): SettingWriteV1 =>
               : "unavailable"
       }
 
+type Target = { readonly scope: "instance" | "user"; readonly id: string }
+type SettingsList = PluginSettingsV1["list"]
+type SaveSetting = (input: {
+  readonly key: string
+  readonly value: unknown
+  readonly expectedRevision: number
+}) => Promise<ActionResult<number>>
+
+/**
+ * The context a card receives. `live` is the plugin's tab-local state: once the tab revoked the
+ * plugin, a context it kept still reads but no longer writes.
+ */
+export const settingsContext = (
+  state: { readonly ready: boolean; readonly pending: boolean; readonly list: SettingsList },
+  live: () => boolean,
+  save: SaveSetting
+): PluginSettingsV1 =>
+  Object.freeze({
+    ...state,
+    get: (name: string) => state.list.find((setting) => setting.key === name),
+    // Against the revision this render read, unless the plugin names one.
+    set: async (name: string, value: unknown, revision?: number): Promise<SettingWriteV1> =>
+      live()
+        ? settingWrite(
+            await save({
+              key: name,
+              value,
+              expectedRevision: revision ?? state.list.find((setting) => setting.key === name)?.revision ?? 0
+            })
+          )
+        : { ok: false, reason: "unavailable" }
+  })
+
 /** The settings context handed to a plugin's card: only that plugin's registered keys. */
-export function usePluginSettings(target: {
-  readonly scope: "instance" | "user"
-  readonly id: string
-}): PluginSettingsV1 {
+export function usePluginSettings(target: Target, live: () => boolean): PluginSettingsV1 {
   const key = settingsKey(target)
   const result = useAtomValue(sectionSettingsAtom(target))
   const action = useAction()
-  const list = AsyncResult.isSuccess(result) ? result.value : []
-  return Object.freeze({
-    ready: !AsyncResult.isInitial(result),
-    pending: action.pending,
-    list,
-    get: (name: string) => list.find((setting) => setting.key === name),
-    // Against the revision this render read, unless the plugin names one.
-    set: async (name: string, value: unknown, revision?: number): Promise<SettingWriteV1> =>
-      settingWrite(
-        await action.run(
-          (client) =>
-            client("SetPluginSetting", {
-              scope: target.scope,
-              id: target.id,
-              key: name,
-              value,
-              expectedRevision: revision ?? list.find((setting) => setting.key === name)?.revision ?? 0
-            }),
-          [key]
-        )
-      )
-  })
+  return settingsContext(
+    {
+      ready: !AsyncResult.isInitial(result),
+      pending: action.pending,
+      list: AsyncResult.isSuccess(result) ? result.value : []
+    },
+    live,
+    (input) =>
+      action.run((client) => client("SetPluginSetting", { scope: target.scope, id: target.id, ...input }), [key])
+  )
 }

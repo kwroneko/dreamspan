@@ -427,7 +427,8 @@ export const clientPluginHost = (p: ClientPlugin, display?: DisplayBridge) => {
             const Body = entry.component
             const target = { scope: p.scope, id: p.id }
             function PluginSettingsCard() {
-              const settings = usePluginSettings(target)
+              // A context the plugin kept past turning off can't write any more.
+              const settings = usePluginSettings(target, () => live)
               // Only a page this plugin itself registered, and only while it's registered.
               const owned = () =>
                 routes.list().some((route) => fullPath(route) === page && claims.get(`routes:${route.id}`) === key)

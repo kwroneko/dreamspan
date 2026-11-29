@@ -100,14 +100,19 @@ it(
             password: "synthetic-user-password"
           })
           const userApi = yield* client({ cookie: (yield* login(user.handle, "synthetic-user-password")).cookie })
+          // App values are instance-wide: another account sees the key, but not its value.
           const seen = yield* userApi.GetPluginSettings(target)
           expect(seen.map((s) => [s.key, s.value, s.revision, s.writable])).toEqual([
             ["tuned/greeting", null, 0, true],
-            ["tuned/mode", "bold", 1, false]
+            ["tuned/mode", null, 0, false]
           ])
-          expect(
-            yield* tag(userApi.SetPluginSetting({ ...target, key: "tuned/mode", value: "calm", expectedRevision: 1 }))
-          ).toBe("PluginRejected")
+          for (const revision of [0, 1])
+            expect(
+              yield* tag(
+                userApi.SetPluginSetting({ ...target, key: "tuned/mode", value: "calm", expectedRevision: revision })
+              )
+            ).toBe("PluginRejected")
+          expect((yield* api.GetPluginSettings(target)).find((s) => s.key === "tuned/mode")?.value).toBe("bold")
           expect(
             yield* userApi.SetPluginSetting({ ...target, key: "tuned/greeting", value: "Mine", expectedRevision: 0 })
           ).toBe(1)

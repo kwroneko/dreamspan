@@ -196,19 +196,24 @@ export const readSetting = (sql: SqlClient.SqlClient, scope: SettingScope, scope
     }))
   )
 
-/** Must run in the caller's writer transaction; patches read/merge there, replacements pass a revision. */
+/**
+ * Must run in the caller's writer transaction; patches read/merge there, replacements pass a revision.
+ * `checked` is the value's JSON from a caller that validated it against the registered schema before
+ * its transaction, so neither the validation nor the encoding runs inside it.
+ */
 export const writeSetting = Effect.fnUntraced(function* (
   sql: SqlClient.SqlClient,
   scope: SettingScope,
   scopeId: string,
   key: string,
   value: unknown,
-  expectedRevision?: number
+  expectedRevision?: number,
+  checked?: { readonly json: string }
 ) {
   const definition = isLocalBackgroundKey(key)
     ? { scope: "user", accepts: Schema.is(LocalBackgroundHolds) }
     : settingsRegistry.get(key)
-  if (!definition || definition.scope !== scope || !definition.accepts(value))
+  if (!definition || definition.scope !== scope || (!checked && !definition.accepts(value)))
     return yield* new StorageError({
       operation: "writeSetting",
       reason: "constraint",
@@ -248,7 +253,7 @@ export const writeSetting = Effect.fnUntraced(function* (
   }
   const revision = stored.revision + 1
   yield* sql`INSERT INTO settings (scope, scope_id, key, value_json, revision, updated_at)
-    VALUES (${scope}, ${scopeId}, ${key}, ${JSON.stringify(value)}, ${revision}, ${Date.now()})
+    VALUES (${scope}, ${scopeId}, ${key}, ${checked?.json ?? JSON.stringify(value)}, ${revision}, ${Date.now()})
     ON CONFLICT (scope, scope_id, key) DO UPDATE SET value_json = excluded.value_json,
       revision = excluded.revision, updated_at = excluded.updated_at`
   return revision
