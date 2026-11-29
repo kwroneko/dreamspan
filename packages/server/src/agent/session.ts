@@ -501,6 +501,33 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
             text
           })
         )
+      /**
+       * The output the next request's context leaves room for, when the run's tool results grew
+       * it past the window less the Reply length; undefined while the whole reply fits. The
+       * assembler fitted the reply beside the request itself (ARCHITECTURE §15 "Stepped
+       * history"); this keeps the later requests within the window too, with a note
+       * (Providers `replyRoom`), never silently. `CountRolloutContext` counts each message's
+       * JSON framing as well, so the context is taken as the smaller of that count and the
+       * assembled room plus what the run added (the count less the request's alone).
+       */
+      let replyRoom: { readonly tokens: number; readonly replyLength: number } | undefined
+      const roomFor = (messages: ReadonlyArray<AgentMessage>, tools: ReadonlyArray<FrozenTool>) =>
+        Effect.gen(function* () {
+          if (!liveSuffix(messages).some((m) => m.role === "toolResult")) return undefined
+          const reply = generation.request.samplers.max_tokens
+          const window = model.context ?? 128_000
+          const count = (transcript: ReadonlyArray<AgentMessage>) =>
+            run.reader.CountRolloutContext({
+              model: JSON.stringify(model),
+              request: JSON.stringify(generation.request),
+              transcript: JSON.stringify(transcript),
+              tools: JSON.stringify(tools)
+            })
+          const alone = yield* count([])
+          const grown = yield* count(messages)
+          const context = Math.min(grown, window - reply + Math.max(0, grown - alone))
+          return context + reply > window ? { tokens: Math.max(1, window - context), replyLength: reply } : undefined
+        }).pipe(Effect.orElseSucceed(() => undefined))
       // A resumed run counts the requests it made before, so its turn cap still holds.
       let requests = seed?.slice(historical).filter((m) => m.role === "assistant").length ?? 0
       /** Text a stop cut off: the first request sends it as the reply's start, and its output goes on from it. */
@@ -599,6 +626,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                 ...(request.outputBudget ? { outputBudget: request.outputBudget } : {}),
                 ...(prefix.temperature !== undefined ? { temperature: prefix.temperature } : {}),
                 ...(prefix.maxTokens !== undefined ? { maxTokens: prefix.maxTokens } : {}),
+                ...(replyRoom !== undefined ? { replyRoom } : {}),
                 ...(prefix.reasoning ? { reasoning: prefix.reasoning } : {}),
                 sessionId: request.chatId,
                 payload: cappedWithTools ? { ...wire.payload, ...finalRequest } : wire.payload,
@@ -1234,7 +1262,23 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
               ]
         },
         prepareRequest: async ({ context }, signal) => {
-          if (!execution.chatKinds.get(run.kind ?? "")?.summaryTranscript) return
+          const tools = countedTools(
+            frozen,
+            deferred,
+            context.messages,
+            dispatch
+              ? (run.offered?.find((t) => t.name === CALL_TOOL) ?? {
+                  ...dispatcherDefinition,
+                  label: "Called a loaded tool",
+                  effect: "read"
+                })
+              : null
+          ).concat(sends ? [sendTool as unknown as FrozenTool] : [])
+          // A workshop's summaries keep its run within the room for the reply (workshopCompactor.ts).
+          if (!execution.chatKinds.get(run.kind ?? "")?.summaryTranscript) {
+            replyRoom = await runPromise(roomFor(context.messages, tools), { signal })
+            return
+          }
           const compactor = execution.runCompactors.get("workshop")
           if (!compactor) throw new Error("Workshop summaries are unavailable.")
           try {
@@ -1248,18 +1292,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                 prefix: generation.request,
                 recentPrefix: run.recentPrefix,
                 messages: context.messages,
-                tools: countedTools(
-                  frozen,
-                  deferred,
-                  context.messages,
-                  dispatch
-                    ? (run.offered?.find((t) => t.name === CALL_TOOL) ?? {
-                        ...dispatcherDefinition,
-                        label: "Called a loaded tool",
-                        effect: "read"
-                      })
-                    : null
-                ).concat(sends ? [sendTool as unknown as FrozenTool] : []),
+                tools,
                 reserve: generation.request.samplers.max_tokens,
                 leafSlotId: generation.leafSlotId as import("@dreamspan/shared/chat.ts").SlotId | null,
                 // A subagent's summary requests count toward its request cap, leaving this
