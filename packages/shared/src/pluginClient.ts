@@ -8,7 +8,8 @@ export const CLIENT_PLUGIN_SURFACES: ReadonlyArray<string> = [
   "displayTransforms",
   "displayScriptLists",
   "timelineTransforms",
-  "settingsSections"
+  "settingsSections",
+  "settingsPages"
 ]
 export interface ClientPlugin {
   readonly scope: "instance" | "user"

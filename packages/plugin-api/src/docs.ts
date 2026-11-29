@@ -94,6 +94,21 @@ function Greeting({ settings }: SettingsSectionContext) {
 export const activate: Activate = host => { host.registries.settingsSections!.register({ id: host.id, component: Greeting }) }`
   },
   {
+    topic: "settingsPages",
+    side: "client",
+    types: ["SettingsPageEntry", "SettingsSectionContext", "PluginSettingsV1", "PluginSettingV1", "SettingWriteV1"],
+    description:
+      'client:settingsPages. Pages of this plugin\'s own in the Settings sidebar, each at /settings/<plugin id>~<page id>, so its URL can be linked and reloaded. label is its sidebar name and page title; description is the link\'s hover explanation. group names a sidebar group ("models", "tools", "chatting", "cards", "plugins", "account" or "admin"); none, or one this user doesn\'t see, puts it under Plugins. order places it in the group (built-in pages use 10–100; default after them). The component receives the same settings as client:settingsSections and renders inside the page\'s card under its title; its children stack with the card\'s spacing. Pages can\'t replace or hide built-in or other plugins\' pages, and an id another loaded plugin with the same id already uses is refused. Turned off, failed to start or broken, its pages leave the sidebar and their URLs show the not-found page. Pages appear and go without a reload.',
+    example: `import { Switch, type Activate, type SettingsSectionContext } from "@dreamspan/plugin-api/client"
+function Forecast({ settings }: SettingsSectionContext) {
+  const metric = settings.get("example/metric")
+  return <Switch checked={metric?.value !== false} onCheckedChange={(next) => void settings.set("example/metric", next)}>Metric units</Switch>
+}
+export const activate: Activate = host => {
+  host.registries.settingsPages!.register({ id: "forecast", label: "Forecast", description: "Where the forecast comes from and its units.", group: "chatting", component: Forecast })
+}`
+  },
+  {
     topic: "noticeChannels",
     side: "client",
     types: ["NoticeChannelEntry", "ClientRegistry"],

@@ -141,6 +141,23 @@ export interface SettingsSectionEntry {
   readonly page?: string
   readonly component: ComponentType<SettingsSectionContext>
 }
+/** A page of this plugin's own in the Settings sidebar, at /settings/<plugin id>~<id>. */
+export interface SettingsPageEntry {
+  /** Lowercase letters, digits and dashes; unique among this plugin's pages. */
+  readonly id: string
+  /** Its name in the sidebar and the page's title. */
+  readonly label: string
+  /** One sentence on what the page is for: its link's hover explanation. */
+  readonly description: string
+  /**
+   * The sidebar group it sits under: "models", "tools", "chatting", "cards", "plugins",
+   * "account" or "admin". None, or one this user doesn't see, puts it under Plugins.
+   */
+  readonly group?: string
+  /** Its place within the group; built-in pages use 10–100. Defaults to after them. */
+  readonly order?: number
+  readonly component: ComponentType<SettingsSectionContext>
+}
 export interface ClientRegistry<A> {
   readonly register: (entry: A) => () => void
   readonly disable: (id: string) => () => void
@@ -156,6 +173,7 @@ export interface ClientHost {
     readonly appBanners?: ClientRegistry<BannerEntry>
     readonly noticeChannels?: ClientRegistry<NoticeChannelEntry>
     readonly settingsSections?: ClientRegistry<SettingsSectionEntry>
+    readonly settingsPages?: ClientRegistry<SettingsPageEntry>
     readonly timelineTransforms?: DisplayRegistryV1<TimelineTransformV1>
     readonly displayTransforms?: DisplayRegistryV1<DisplayTransformV1>
     readonly displayScriptLists?: DisplayRegistryV1<DisplayScriptListV1>
