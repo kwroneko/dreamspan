@@ -4,6 +4,7 @@
 // theme.js runs before the app knows who is signed in, so the browser also keeps the account
 // that's signed in; signing out forgets it, and the sign-in page follows the system.
 import type { ThemeChoice } from "@dreamspan/shared/chatApi.ts"
+import { type CustomCssImport, parseCustomCss } from "@dreamspan/shared/customCssSources.ts"
 
 /** The paint hint's key for one account. `public/theme.js` reads the same one. */
 export const themeHintKey = (userId: string) => `dreamspan.themeHint:${userId}`
@@ -125,28 +126,91 @@ interface SheetHost {
   adoptedStyleSheets: ReadonlyArray<CSSStyleSheet> | CSSStyleSheet[]
 }
 
+/** Where the stylesheet's `@import`s go: shown in order, before the stylesheet itself. */
+export interface ImportLinks {
+  show(imports: ReadonlyArray<CustomCssImport>): void
+}
+
+/** Whether the browser meets an import's `supports(…)` condition. */
+const supported = (condition: string) => {
+  try {
+    return CSS.supports(condition) || CSS.supports(`(${condition})`)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * The imports as `<link rel="stylesheet">` elements at the end of the head, after the app's
+ * stylesheet. Document stylesheets come before adopted ones, so they come before the account's
+ * own rules too, where an `@import` would. A link that stays is kept, so typing doesn't reload it.
+ * Cascade layers of an import aren't kept. Each link that loads calls `loaded`.
+ */
+export class DocumentImportLinks implements ImportLinks {
+  private links: Array<{ readonly key: string; readonly element: HTMLLinkElement }> = []
+  private readonly doc: Document
+  private readonly loaded: () => void
+  constructor(doc: Document, loaded: () => void = () => {}) {
+    this.doc = doc
+    this.loaded = loaded
+  }
+  show(imports: ReadonlyArray<CustomCssImport>) {
+    const wanted = imports.filter((rule) => rule.supports === null || supported(rule.supports))
+    const keys = wanted.map((rule) => JSON.stringify([rule.url, rule.media]))
+    if (keys.length === this.links.length && keys.every((key, i) => this.links[i]!.key === key)) return
+    const spare = [...this.links]
+    this.links = wanted.map((rule, i) => {
+      const at = spare.findIndex((link) => link.key === keys[i])
+      if (at !== -1) return spare.splice(at, 1)[0]!
+      const element = this.doc.createElement("link")
+      element.rel = "stylesheet"
+      element.referrerPolicy = "no-referrer"
+      element.setAttribute("data-custom-css-import", "")
+      if (rule.media !== "") element.media = rule.media
+      element.addEventListener("load", this.loaded)
+      element.href = rule.url
+      return { key: keys[i]!, element }
+    })
+    for (const link of spare) link.element.remove()
+    // At the end of the head, in order; links already in order aren't moved.
+    for (const { element } of this.links) if (element.parentNode !== this.doc.head) this.doc.head.append(element)
+    const inOrder = this.links.every(
+      ({ element }, i) =>
+        i === 0 ||
+        (this.links[i - 1]!.element.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+    )
+    if (!inOrder) for (const { element } of this.links) this.doc.head.append(element)
+  }
+}
+
 /**
  * The account's CSS as a constructed stylesheet, last of the document's adopted sheets, so it
  * comes after the app's own and can override its tokens and rules. A constructed sheet is what
- * the page's CSP allows (it refuses `<style>` elements). Empty text takes it off the document.
+ * the page's CSP allows (it refuses `<style>` elements). A constructed sheet drops `@import`, so
+ * the leading imports go to `links` instead. Empty text takes both off the document.
  */
 export class CustomCssSheet {
   private sheet: CSSStyleSheet | null = null
   private readonly host: SheetHost
   private readonly make: () => CSSStyleSheet
-  constructor(host: SheetHost, make: () => CSSStyleSheet) {
+  private readonly links: ImportLinks | null
+  constructor(host: SheetHost, make: () => CSSStyleSheet, links: ImportLinks | null = null) {
     this.host = host
     this.make = make
+    this.links = links
   }
   apply(css: string) {
     const others = this.host.adoptedStyleSheets.filter((sheet) => sheet !== this.sheet)
     if (css.trim() === "") {
+      this.links?.show([])
       if (this.sheet && others.length !== this.host.adoptedStyleSheets.length) this.host.adoptedStyleSheets = others
       return
     }
+    const { imports, rules } = parseCustomCss(css)
+    this.links?.show(imports)
     this.sheet ??= this.make()
-    // Rules it can't parse are dropped, as a stylesheet's are; @import isn't loaded.
-    this.sheet.replaceSync(css)
+    // Rules it can't parse are dropped, as a stylesheet's are.
+    this.sheet.replaceSync(rules)
     this.host.adoptedStyleSheets = [...others, this.sheet]
   }
 }

@@ -5,6 +5,7 @@ import { DEFAULT_DISPLAY_PREFS } from "@dreamspan/shared/chatApi.ts"
 import { expectLayout } from "./support/layoutAudit.ts"
 import { loginCookie, withCookie, type Client } from "./support/rpc.ts"
 import { ADMIN, apiLogin, serverPerFile, withAdmin } from "./support/server.ts"
+import { SYNTHETIC_TTF } from "./support/syntheticFont.ts"
 import type { Effect } from "effect"
 
 const server = serverPerFile(withAdmin)
@@ -236,5 +237,88 @@ test("another tab of the account follows the theme and the custom CSS", async ({
   await expect.poll(() => token(second, "--accent")).not.toBe(MARK)
   await page.getByRole("radio", { name: /^System/ }).click()
   await expect.poll(() => dataTheme(second)).toBeNull()
+  await reset()
+})
+
+/** A 1×1 PNG. */
+const PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+  "base64"
+)
+const TTF = Buffer.from(SYNTHETIC_TTF.split(",")[1]!, "base64")
+
+test("custom CSS loads fonts, stylesheets and images from other sites", async ({ page }) => {
+  test.setTimeout(90_000)
+  await reset()
+  // Other sites, stubbed: nothing leaves the machine.
+  const requested: string[] = []
+  await page.route(/^https:\/\/[a-z]+\.example\.test\//, async (route) => {
+    const url = new URL(route.request().url())
+    requested.push(`${url.hostname}${url.pathname}`)
+    const cors = { "access-control-allow-origin": "*" }
+    if (url.hostname === "fonts.example.test")
+      return route.fulfill({
+        contentType: "text/css",
+        headers: cors,
+        body: '@font-face { font-family: Wren; src: url(https://fontfiles.example.test/wren.ttf) format("truetype"); }\n.imported-mark { outline-color: rgb(1, 2, 3); }'
+      })
+    if (url.hostname === "fontfiles.example.test" || url.hostname === "type.example.test")
+      return route.fulfill({ contentType: "font/ttf", headers: cors, body: TTF })
+    return route.fulfill({ contentType: "image/png", body: PNG })
+  })
+  const violations: string[] = []
+  page.on("console", (message) => {
+    if (message.text().includes("Content Security Policy")) violations.push(message.text())
+  })
+  const css = [
+    '@import url("https://fonts.example.test/css2?family=Wren");',
+    '@font-face { font-family: Lark; src: url(https://type.example.test/lark.ttf) format("truetype"); }',
+    "body { background-image: url(https://img.example.test/bg.png); }",
+    `:root { --accent: ${MARK}; }`
+  ].join("\n")
+  await admin((api) => api.SetDisplayPrefs({ prefs: { customCss: css } }))
+  await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
+  const response = await page.goto(`${server().url}/settings/interface`)
+  const policy = response!.headers()["content-security-policy"]!
+  expect(policy).toContain("style-src 'self' https://fonts.example.test;")
+  expect(policy).toContain("font-src 'self' blob: data: https:;")
+  expect(policy).toContain(
+    "img-src 'self' blob: data: https://fonts.example.test https://type.example.test https://img.example.test;"
+  )
+  await expect.poll(() => token(page, "--accent")).toBe(MARK)
+
+  // The import is a stylesheet link after the app's, and its rules apply.
+  const link = page.locator("head link[data-custom-css-import]")
+  await expect(link).toHaveAttribute("href", "https://fonts.example.test/css2?family=Wren")
+  await page.evaluate(() => {
+    const probe = document.createElement("span")
+    probe.className = "imported-mark"
+    probe.id = "imported-probe"
+    document.body.append(probe)
+  })
+  await expect(page.locator("#imported-probe")).toHaveCSS("outline-color", "rgb(1, 2, 3)")
+  // Its web font, and the account's own @font-face, load.
+  const loaded = (family: string) =>
+    page.evaluate(async (family) => (await document.fonts.load(`16px ${family}`)).length, family)
+  await expect.poll(() => loaded("Wren")).toBe(1)
+  await expect.poll(() => loaded("Lark")).toBe(1)
+  await expect.poll(() => requested).toContain("img.example.test/bg.png")
+  expect(await page.evaluate(() => getComputedStyle(document.body).backgroundImage)).toContain(
+    "https://img.example.test/bg.png"
+  )
+  expect(requested).toEqual(
+    expect.arrayContaining(["fonts.example.test/css2", "fontfiles.example.test/wren.ttf", "type.example.test/lark.ttf"])
+  )
+
+  // Switched off, the imported stylesheet leaves with the rest.
+  await page.getByRole("switch", { name: "Use custom CSS" }).click()
+  await expect(link).toHaveCount(0)
+  await expect.poll(() => token(page, "--accent")).not.toBe(MARK)
+  await expect.poll(async () => (await prefs()).customCssEnabled).toBe(false)
+  // And the next page's policy is the plain one again.
+  const plain = (await page.reload())!.headers()["content-security-policy"]!
+  expect(plain).toContain("style-src 'self';")
+  expect(plain).toContain("img-src 'self' blob: data:;")
+  expect(violations).toEqual([])
   await reset()
 })

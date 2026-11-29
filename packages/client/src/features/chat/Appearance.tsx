@@ -3,7 +3,13 @@
 import { CUSTOM_CSS_MAX } from "@dreamspan/shared/chatApi.ts"
 import { Fragment, useCallback, useEffect, useRef, useState } from "react"
 import { useSession } from "../../session.ts"
-import { CustomCssSheet, ThemeApplier, customCssSuspended, customCssToApply } from "../../ui/appearance.ts"
+import {
+  CustomCssSheet,
+  DocumentImportLinks,
+  ThemeApplier,
+  customCssSuspended,
+  customCssToApply
+} from "../../ui/appearance.ts"
 import { CustomCssBackups } from "../../ui/customCssBackup.ts"
 import { RadioGroup, Switch } from "../../ui/Choice.tsx"
 import { CodeEditor } from "../../ui/CodeEditor.tsx"
@@ -33,11 +39,18 @@ export function ThemePreference() {
 
 /** Read once per page load: a tab opened with `?customCss=off` keeps it off until it reloads. */
 const suspended = typeof location !== "undefined" && customCssSuspended(location.search)
+let customRevision = 0
+/** Observers of the root's theme (message colour swatches, HTML panels) read tokens again. */
+const customCssChanged = () => document.documentElement.setAttribute("data-custom-css", String(++customRevision))
 const customSheet =
   typeof document === "undefined" || typeof CSSStyleSheet === "undefined"
     ? null
-    : new CustomCssSheet(document, () => new CSSStyleSheet())
-let customRevision = 0
+    : new CustomCssSheet(
+        document,
+        () => new CSSStyleSheet(),
+        // An imported stylesheet that arrives can change tokens too.
+        new DocumentImportLinks(document, customCssChanged)
+      )
 
 const cssBackups = new CustomCssBackups()
 /** Users whose left-behind CSS this page load has looked for. */
@@ -63,8 +76,7 @@ export function CustomCssPreference() {
   }, [ready, userId, saved, change])
   useEffect(() => {
     customSheet?.apply(css)
-    // Observers of the root's theme (message colour swatches, HTML panels) read tokens again.
-    document.documentElement.setAttribute("data-custom-css", String(++customRevision))
+    customCssChanged()
   }, [css])
   useEffect(
     () => () => {
@@ -165,7 +177,10 @@ export function CustomCssSetting() {
               <span className="whitespace-nowrap">{token}</span>
             </Fragment>
           ))}
-          .
+          . It can use fonts and images from the web, for example{" "}
+          <code className="break-all">{"@import url(https://fonts.googleapis.com/css2?family=Lora);"}</code> with{" "}
+          <code className="whitespace-nowrap">{"--font-sans: Lora;"}</code>. A site it adds loads once the page is
+          reloaded.
         </>
       }
     >

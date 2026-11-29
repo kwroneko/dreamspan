@@ -4,6 +4,7 @@
 import { expect, type Page, test } from "@playwright/test"
 import { ADMIN, apiLogin, serverPerFile, withAdmin } from "./support/server.ts"
 import { cardFieldsTab } from "./support/cardEditor.ts"
+import { asUser } from "./support/rpc.ts"
 
 /** A 1×1 PNG. */
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
@@ -130,6 +131,58 @@ test("every screen runs under the Content-Security-Policy", async ({ page }) => 
   // Its new chat, the card in the side panel's character tab, as in any chat.
   await expect(page.getByRole("link", { name: "Open Wren in the full editor", exact: true })).toBeVisible()
   expect(violations).toEqual([])
+})
+
+// The account's custom CSS may load from other sites (owner, 2026-11-29); the page's policy adds
+// only the sites it names, and a message's image from one of them is still blocked by the renderer
+// while "Images from other sites" is off.
+test("custom CSS from other sites leaves a message's remote images blocked", async ({ page }) => {
+  test.setTimeout(90_000)
+  const violations = await watchViolations(page)
+  const requested: string[] = []
+  await page.route(/^https:\/\/[a-z]+\.example\.test\//, async (route) => {
+    const url = new URL(route.request().url())
+    requested.push(`${url.hostname}${url.pathname}`)
+    await route.fulfill({ contentType: "image/png", body: Buffer.from(PNG, "base64") })
+  })
+  await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
+  await asUser(server(), ADMIN.handle, ADMIN.password, (api) =>
+    api.SetExternalMedia({ target: { _tag: "Default" }, allow: false })
+  )
+  await asUser(server(), ADMIN.handle, ADMIN.password, (api) =>
+    api.SetDisplayPrefs({ prefs: { customCss: "body { background-image: url(https://img.example.test/bg.png); }" } })
+  )
+  const response = await page.goto(`${server().url}/chats`)
+  const csp = response!.headers()["content-security-policy"]!
+  expect(csp).toContain("img-src 'self' blob: data: https://img.example.test;")
+  expect(csp).toContain("style-src 'self';")
+  expect(csp).toContain("font-src 'self' blob: data: https://img.example.test;")
+  await expect.poll(() => requested).toContain("img.example.test/bg.png")
+
+  await page.getByLabel("Title of the new chat").fill("Remote gulls")
+  await page.getByRole("button", { name: "New chat" }).click()
+  await expect(page.getByRole("heading", { level: 1, name: "Remote gulls" })).toBeVisible()
+  const message = [
+    "Gulls over the bay.",
+    "",
+    "![a gull](https://img.example.test/gull.png)",
+    "",
+    '<img alt="Raw gull" src="https://img.example.test/raw.png" width="8" height="8">',
+    "",
+    '<style>.tide{background-image:url("https://img.example.test/tide.png");width:8px;height:8px}</style><div class="tide"></div>',
+    "",
+    '<img alt="Elsewhere" src="https://other.example.test/x.png" width="8" height="8">'
+  ].join("\n")
+  await page.getByLabel("Message", { exact: true }).fill(message)
+  await page.getByRole("button", { name: "Send" }).click()
+  const article = page.getByRole("article", { name: "Your message" })
+  await expect(article.getByText("Gulls over the bay.")).toBeVisible()
+  await expect(article.getByText("Images from other sites are blocked.", { exact: true })).toBeVisible()
+  await expect(page.getByText("generating", { exact: true })).toHaveCount(0, { timeout: 20_000 })
+  // Only the account's own background ever went out.
+  expect([...new Set(requested)]).toEqual(["img.example.test/bg.png"])
+  expect(violations).toEqual([])
+  await asUser(server(), ADMIN.handle, ADMIN.password, (api) => api.SetDisplayPrefs({ prefs: { customCss: "" } }))
 })
 
 // Every form of the app's handles its own submit; one that slipped past sanitizing (or a script's)
