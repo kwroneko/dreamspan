@@ -1,0 +1,97 @@
+// A summary's output limit leaves room for the model's thinking as its provider counts it
+// (lcm/request.ts `thinkingAllowance`, ARCHITECTURE §16 "Output limit"): effort-based models
+// count reasoning inside the limit, so the request's level sizes the room; budget-based Claude
+// models get pi-ai's own budget added, so nothing more; a model that doesn't reason gets none.
+import { assert, describe, it } from "@effect/vitest"
+import type { ReasoningEffort } from "@dreamspan/shared/modelSettings.ts"
+import type { ContextSnapshot } from "../src/assembler/types.ts"
+import { summaryOutput, THINKING_TOKENS, thinkingAllowance } from "../src/lcm/request.ts"
+
+type Model = NonNullable<ContextSnapshot["inputs"]["model"]>
+
+const model = (
+  api: string,
+  key: string,
+  effort: ReasoningEffort | "auto" | null,
+  extra: { reasoning?: boolean; maxOutput?: number } = {}
+): Model =>
+  ({
+    api,
+    key,
+    kind: api,
+    modelId: key,
+    connectionId: "c",
+    prefill: "none",
+    cacheBreakpoints: "auto",
+    context: 1_000_000,
+    maxOutput: extra.maxOutput ?? null,
+    presetOverride: null,
+    mapping: { reasoning: extra.reasoning ?? true, supportsDeveloperRole: true, revision: "r" },
+    ...(effort === null ? {} : { settings: { samplers: { reasoning_effort: effort } } })
+  }) as unknown as Model
+
+describe("a summary's thinking allowance", () => {
+  it("Anthropic adaptive models: the effort level's tokens, high when none is set", () => {
+    for (const key of ["claude-opus-5-5", "claude-opus-4-7", "claude-fable-5-2", "claude-mythos-5-1"]) {
+      assert.strictEqual(thinkingAllowance(model("anthropic-messages", key, "max")), THINKING_TOKENS.max)
+      assert.strictEqual(thinkingAllowance(model("anthropic-messages", key, "high")), 16384)
+      assert.strictEqual(thinkingAllowance(model("anthropic-messages", key, "auto")), 16384)
+    }
+    // Opus 5.x at max effort, which hit the limit with the reply length on top.
+    assert.strictEqual(
+      summaryOutput({ inputs: { model: model("anthropic-messages", "claude-opus-5-5", "max") } } as ContextSnapshot, 600),
+      1500 + 65536
+    )
+  })
+
+  it("budget-based Claude models: pi-ai adds its budget itself, so nothing is added", () => {
+    for (const key of ["claude-sonnet-4-5", "claude-haiku-4-5", "claude-3-7-sonnet-latest"])
+      assert.strictEqual(thinkingAllowance(model("anthropic-messages", key, "high")), 0)
+    assert.strictEqual(thinkingAllowance(model("bedrock-converse-stream", "anthropic.claude-sonnet-4-5-v1:0", "high")), 0)
+    assert.strictEqual(
+      thinkingAllowance(model("bedrock-converse-stream", "us.anthropic.claude-opus-5-v1:0", "xhigh")),
+      THINKING_TOKENS.xhigh
+    )
+    assert.strictEqual(
+      summaryOutput({ inputs: { model: model("anthropic-messages", "claude-sonnet-4-5", "high") } } as ContextSnapshot, 600),
+      1500
+    )
+  })
+
+  it("OpenAI Chat and Responses count reasoning in the limit: the level's tokens, medium when none is set", () => {
+    for (const api of ["openai-responses", "openai-completions"]) {
+      assert.strictEqual(thinkingAllowance(model(api, "gpt-5.5", "high")), 16384)
+      assert.strictEqual(thinkingAllowance(model(api, "gpt-5.5", "minimal")), 1024)
+      assert.strictEqual(thinkingAllowance(model(api, "gpt-5.5", "auto")), 8192)
+      assert.strictEqual(thinkingAllowance(model(api, "gpt-5.5", null)), 8192)
+    }
+  })
+
+  it("Gemini: a 2.5 model's level budget, a level model's level tokens, off with no level on 2.5", () => {
+    const google = "google-generative-ai"
+    assert.strictEqual(thinkingAllowance(model(google, "gemini-2.5-flash", "medium")), 8192)
+    assert.strictEqual(thinkingAllowance(model(google, "gemini-2.5-pro", "high")), 32768)
+    assert.strictEqual(thinkingAllowance(model(google, "gemini-2.5-flash", "max")), 24576)
+    assert.strictEqual(thinkingAllowance(model(google, "gemini-2.5-flash", "auto")), 0)
+    assert.strictEqual(thinkingAllowance(model(google, "gemini-4-pro", "auto")), 16384)
+    assert.strictEqual(thinkingAllowance(model(google, "gemini-3-pro-preview", "low")), 2048)
+  })
+
+  it("a model that doesn't reason gets none; the room stays within the model's output limit", () => {
+    assert.strictEqual(thinkingAllowance(model("openai-completions", "plain", "high", { reasoning: false })), 0)
+    assert.strictEqual(
+      summaryOutput({ inputs: { model: model("openai-completions", "plain", "high", { reasoning: false }) } } as ContextSnapshot, 600),
+      1500
+    )
+    // Older snapshots without the mapping: reasoning only with a level set.
+    const { mapping: _mapping, ...unmapped } = model("openai-completions", "old", null)
+    assert.strictEqual(thinkingAllowance(unmapped as Model), 0)
+    assert.strictEqual(
+      summaryOutput(
+        { inputs: { model: model("anthropic-messages", "claude-opus-5-5", "max", { maxOutput: 32000 }) } } as ContextSnapshot,
+        600
+      ),
+      32000
+    )
+  })
+})

@@ -44,7 +44,7 @@ const longChat = (server: Parameters<typeof lcmHarness>[0], reasoning: boolean) 
           samplers: {
             openai_max_context: 8192,
             openai_max_tokens: 512,
-            ...(reasoning ? { reasoning_effort: "high" as const } : {})
+            ...(reasoning ? { reasoning_effort: "low" as const } : {})
           }
         }
       }
@@ -118,7 +118,7 @@ lcmTest(
 )
 
 lcmTest(
-  "a reasoning summary model gets its reply length for thinking on top of the summary's allowance",
+  "a reasoning summary model gets room for its effort's thinking on top of the summary's allowance",
   (server) =>
     Effect.gen(function* () {
       const { h, sent } = yield* longChat(server, true)
@@ -129,8 +129,8 @@ lcmTest(
       ])
       assert.isAbove(rows!.length, 3)
       for (const row of rows!) assert.strictEqual(row.status, "complete")
-      // 375 for the summary, and the model's 512-token reply length for its reasoning.
-      for (const r of sent) assert.strictEqual(r.body?.max_tokens, 375 + 512)
+      // 375 for the summary, and 2,048 for thinking at low effort (lcm/request.ts THINKING_TOKENS).
+      for (const r of sent) assert.strictEqual(r.body?.max_tokens, 375 + 2048)
     }),
   { timeout: 120_000 }
 )

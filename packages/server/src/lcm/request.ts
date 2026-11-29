@@ -3,7 +3,9 @@ import type { SummaryInstruction } from "./instructionPolicies.ts"
 import { AssemblyFailed } from "../assembler/types.ts"
 import { Effect } from "effect"
 import { summaryWords } from "@dreamspan/shared/lcmSettings.ts"
-import { isReasoningEffort } from "@dreamspan/shared/modelSettings.ts"
+import { isReasoningEffort, type ReasoningEffort } from "@dreamspan/shared/modelSettings.ts"
+import { claudeThinkingForm } from "../providers/claudeThinking.ts"
+import { gemini4, googleBudget } from "../providers/googleThinking.ts"
 import type { AssemblyTransform } from "../assembler/pipeline.ts"
 import type { ContextSnapshot, Piece, RequestMessage } from "../assembler/types.ts"
 import { DIRECT_INSTRUCTION, TOOL_INSTRUCTION } from "./instructions.ts"
@@ -189,21 +191,73 @@ const chunkScope = (snapshot: ContextSnapshot) => {
 }
 
 /**
- * The output a summary may use: its own allowance (2.5 times the target), and, unless the model
- * is known not to reason, the model's reply length on top for its thinking, since providers count
- * reasoning in the same limit (with the allowance alone, thinking used it up and every summary
- * stopped at the limit, cut short); within the model's output limit. Fitted
- * to the context afterwards (`fitSummaryOutput`). A reply text longer than the allowance is
- * still clipped and kept as cut short by the summarizer.
+ * The thinking tokens each reasoning level is given room for: pi-ai's thinking budgets for the
+ * levels it has budgets for (`DEFAULT_THINKING_BUDGETS`, what the provider layer sends a
+ * budget-based model for them), doubling for each level above. Effort-based models have no
+ * budget to read, so they get the budget of the same level.
  */
-const summaryOutput = (snapshot: ContextSnapshot, target: number) => {
+export const THINKING_TOKENS: Readonly<Record<ReasoningEffort, number>> = {
+  minimal: 1024,
+  low: 2048,
+  medium: 8192,
+  high: 16384,
+  xhigh: 32768,
+  max: 65536
+}
+
+/**
+ * How many tokens a summary request's thinking may take inside its output limit, from the
+ * reasoning the provider layer sends (assembler/wire.ts `providerRequest`; providers/*):
+ * - none for a model known not to reason (or, on a snapshot without the mapping, with no level);
+ * - none for a budget-based model on Anthropic Messages (`claudeThinkingForm` null: older Claude
+ *   models and other models on that API) or a budget-based Claude model on Bedrock: pi-ai adds
+ *   the thinking budget to max_tokens itself (`adjustMaxTokensForThinking`), and with no level
+ *   set sends no thinking;
+ * - a Gemini 2.5 model: its level's budget as google.ts sends it (`googleBudget`), and with no
+ *   level set thinking is off; Gemini 4 with no level keeps its own default (high); other Gemini
+ *   level models with no level get their lowest level (minimal's tokens);
+ * - every other reasoning model counts its thinking inside the output limit (Anthropic adaptive
+ *   thinking: effort, max_tokens untouched; OpenAI Chat and Responses: reasoning tokens count in
+ *   `max_completion_tokens`/`max_output_tokens`; Gemini level models: `maxOutputTokens` includes
+ *   thought tokens): the level's tokens, and with no level set the provider's default level
+ *   (Anthropic and Gemini high, OpenAI and others medium).
+ */
+export const thinkingAllowance = (model: ContextSnapshot["inputs"]["model"]): number => {
+  if (!model) return 0
+  const level = model.settings?.samplers?.reasoning_effort
+  const set = isReasoningEffort(level) ? level : null
+  if (model.mapping ? !model.mapping.reasoning : set === null) return 0
+  const key = model.catalogKey ?? model.key
+  // pi-ai sends Anthropic Messages adaptive thinking only where the model takes it (the forms
+  // claudeThinking.ts knows), otherwise a budget it adds itself; on Bedrock, budgets are Claude's.
+  const adaptive = claudeThinkingForm(key) !== null
+  if (model.api === "anthropic-messages") return adaptive ? THINKING_TOKENS[set ?? "high"] : 0
+  if (model.api === "bedrock-converse-stream")
+    return /claude/i.test(key) && !adaptive ? 0 : THINKING_TOKENS[set ?? "high"]
+  if (model.api === "google-generative-ai") {
+    // Gemini 2.5 takes budgets for minimal to high (higher levels clamp to high).
+    const budgeted = googleBudget(key, "high") > 0
+    if (set === null) return gemini4(key) ? THINKING_TOKENS.high : budgeted ? 0 : THINKING_TOKENS.minimal
+    const budget = googleBudget(key, set === "xhigh" || set === "max" ? "high" : set)
+    return budget > 0 ? budget : THINKING_TOKENS[set]
+  }
+  return THINKING_TOKENS[set ?? "medium"]
+}
+
+/**
+ * The output a summary may use: its own allowance (2.5 times the target), and room for the
+ * model's thinking on top (`thinkingAllowance`), since providers count reasoning in the same
+ * limit (with the allowance alone, thinking used it up and every summary stopped at the limit,
+ * cut short); within the model's output limit. Fitted to the context afterwards
+ * (`fitSummaryOutput`). A reply text longer than the allowance is still clipped and kept as cut
+ * short by the summarizer.
+ */
+export const summaryOutput = (snapshot: ContextSnapshot, target: number) => {
   const allowance = Math.ceil(target * 2.5)
   const model = snapshot.inputs.model
-  const reasons = model?.mapping
-    ? model.mapping.reasoning
-    : isReasoningEffort(model?.settings?.samplers?.reasoning_effort)
-  if (!model || !reasons) return allowance
-  return Math.max(allowance, Math.min(allowance + snapshot.request.samplers.max_tokens, model.maxOutput ?? Infinity))
+  const thinking = thinkingAllowance(model)
+  if (!model || thinking === 0) return allowance
+  return Math.max(allowance, Math.min(allowance + thinking, model.maxOutput ?? Infinity))
 }
 
 /** The registered default owns instruction rendering, prefix reuse and raw/full shaping. */
