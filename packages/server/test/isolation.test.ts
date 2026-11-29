@@ -747,6 +747,14 @@ const matrix: { readonly [Tag in Rpc.Tag<AppRpcs>]: Entry } = {
     probe: (actor, owner) =>
       refused(actor.api.GetLcmBackfill({ chatId: owner.chat.chatId, leafSlotId: owner.chat.slotId }), "NotFound")
   },
+  ResetSummaries: {
+    probe: (actor, owner) =>
+      Effect.all([
+        refused(actor.api.ResetSummaries({ chatId: owner.chat.chatId, leafSlotId: owner.chat.slotId }), "NotFound"),
+        // Their own chat with the other's leaf: still nothing.
+        refused(actor.api.ResetSummaries({ chatId: actor.chat.chatId, leafSlotId: owner.chat.slotId }), "NotFound")
+      ]).pipe(Effect.asVoid)
+  },
   SetLcmBackfill: {
     probe: (actor, owner) =>
       Effect.all(
@@ -5643,6 +5651,16 @@ const storage: Record<
     ),
   SetBackfill: (_reader, actor, owner, writer) =>
     refused(writer.SetBackfill({ userId: actor.user.id, chatId: owner.chat.chatId, action: "pause" }), "NotFound"),
+  ResetSummaries: (_reader, actor, owner, writer) =>
+    refused(
+      writer.ResetSummaries({
+        userId: actor.user.id,
+        chatId: owner.chat.chatId,
+        leafSlotId: owner.chat.slotId,
+        approved: { jobs: 1, tokens: 1, cost: null, currency: null }
+      }),
+      "NotFound"
+    ),
   EditSummary: (_reader, actor, owner, writer) =>
     refused(
       writer.EditSummary({

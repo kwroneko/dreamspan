@@ -1556,6 +1556,23 @@ const WriteOpsChatOwn = RpcGroup.make(
     },
     error: Schema.Union([StorageError, NotFound])
   }),
+  /**
+   * Reset summaries (DESIGN §8): in the fork alone, retires every summary on its path (each
+   * superseded by itself, failed ones too), ends its summary jobs and rerun requests, and starts
+   * a driven backfill from the first message with the approved spend. Returns the jobs that were
+   * running, for the summarizer to stop.
+   */
+  Rpc.make("ResetSummaries", {
+    payload: {
+      userId: UserId,
+      chatId: ChatId,
+      forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
+      leafSlotId: SlotId,
+      approved: BackfillApproval
+    },
+    success: Schema.Struct({ retired: Schema.Int, stopped: Schema.Array(Schema.String) }),
+    error: Schema.Union([StorageError, NotFound])
+  }),
   /** Answers once the writer has opened the database and run migrations. */
   Rpc.make("Ready"),
   /** The user with this handle, created on first sight. A disabled user is refused. */
@@ -5291,7 +5308,14 @@ const ReadOpsOwn = RpcGroup.make(
     error: Schema.Union([StorageError, NotFound])
   }),
   Rpc.make("EstimateBackfill", {
-    payload: { userId: UserId, chatId: ChatId, forkId: Schema.optionalKey(Schema.NullOr(ForkId)), leafSlotId: SlotId },
+    payload: {
+      userId: UserId,
+      chatId: ChatId,
+      forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
+      leafSlotId: SlotId,
+      /** Measured as if the fork had no summaries: what Reset summaries would summarize again. */
+      reset: Schema.optionalKey(Schema.Boolean)
+    },
     success: BackfillBasis,
     error: Schema.Union([StorageError, NotFound])
   }),

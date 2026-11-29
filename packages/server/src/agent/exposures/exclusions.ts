@@ -279,6 +279,7 @@ export const operationExclusions: Readonly<Record<string, string>> = {
   RenameHistoryTargets: "Not exposed in W6: no approved, complete undo adapter for this UI workflow.",
   RenameThread: "Not exposed in W6: no approved, complete undo adapter for this UI workflow.",
   ReplaceCredentialKey: "User-only security, consent, account, credential or network configuration.",
+  ResetSummaries: "Not exposed in W6: no approved, complete undo adapter for this UI workflow.",
   ResolveUpdate: "Not in W6's first exposures; use the bounded workshop read tools.",
   RestoreBinItem: "Not exposed in W6: no approved, complete undo adapter for this UI workflow.",
   RestoreBinItems: "Not exposed in W6: no approved, complete undo adapter for this UI workflow.",

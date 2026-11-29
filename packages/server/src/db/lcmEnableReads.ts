@@ -12,7 +12,7 @@ import { contextExcludedIn } from "./lcmVisibility.ts"
 import { foldState, noteSwitches } from "@dreamspan/shared/state.ts"
 import type { EntityId } from "@dreamspan/shared/chat.ts"
 import { inFork, shownIn, shownVersionDeletedIn, slotDeletedIn, viewAt } from "./forkState.ts"
-import type { BackfillCounts } from "@dreamspan/shared/lcm.ts"
+import type { BackfillCounts, Summary } from "@dreamspan/shared/lcm.ts"
 import { Effect, Layer } from "effect"
 import { SqlClient } from "effect/sql"
 import { WorkerAssembler } from "../assembler/assembler.ts"
@@ -203,7 +203,7 @@ export const makeLcmEnableReadHandlers = Effect.gen(function* () {
         }
       }).pipe(inFork(sql, chatId, forkId, null), query("GetBackfill")),
 
-    EstimateBackfill: ({ userId, chatId, leafSlotId, forkId }) =>
+    EstimateBackfill: ({ userId, chatId, leafSlotId, forkId, reset }) =>
       Effect.gen(function* () {
         yield* lcmPath(sql, userId, chatId, leafSlotId, leafSlotId)
         yield* requireSummaries(sql, chatId)
@@ -246,8 +246,10 @@ export const makeLcmEnableReadHandlers = Effect.gen(function* () {
         const switches = noteSwitches(events.map((e) => e.event))
         const notesOn = (yield* importedSummaryNotes(sql, userId, chatId)).filter((id) => switches.get(id) === true)
         const noted = notesOn.length ? { summaryNotesOn: notesOn as Array<EntityId> } : {}
-        const summaries = yield* selectSummaryLayer(sql, userId, chatId, leafSlotId)
-        const imported = yield* importedSummary(sql, userId, chatId, leafSlotId)
+        // Reset summaries measures the work as if the fork had none, and offers no imported summary.
+        const empty = { summaries: [] as Array<Summary>, cursor: null, cursorDepth: -1 }
+        const summaries = reset ? empty : yield* selectSummaryLayer(sql, userId, chatId, leafSlotId)
+        const imported = reset ? null : yield* importedSummary(sql, userId, chatId, leafSlotId)
         const [lastRow] = imported
           ? yield* sql<{ depth: number }>`SELECT depth FROM slots WHERE id = ${imported.lastSlotId}`
           : []
@@ -367,7 +369,7 @@ export const makeLcmEnableReadHandlers = Effect.gen(function* () {
           ),
           (view) =>
             Effect.gen(function* () {
-              const own = yield* selectSummaryLayer(sql, userId, chatId, leafSlotId, false, view)
+              const own = reset ? empty : yield* selectSummaryLayer(sql, userId, chatId, leafSlotId, false, view)
               const counts = yield* work(
                 Math.max(own.cursorDepth, view.unknownFrom - 1),
                 -1,

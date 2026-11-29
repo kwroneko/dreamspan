@@ -355,7 +355,13 @@ export const makeLcmUiReadHandlers = Effect.gen(function* () {
           ),
           shown
         )
-        const allFailed = yield* forViewer(pathFailed, chatId, leafSlotId, identities)
+        // A failure Reset summaries retired in this fork is no longer shown there.
+        const allFailed = yield* forViewer(
+          pathFailed.filter((s) => s.status !== "superseded"),
+          chatId,
+          leafSlotId,
+          identities
+        )
         const firstMissed =
           identities === undefined ? null : yield* firstUnknownPosition(sql, chatId, leafSlotId, identities)
         const visibleJobs: Array<(typeof jobRows)[number]> = []

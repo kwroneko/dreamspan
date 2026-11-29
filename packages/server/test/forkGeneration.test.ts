@@ -27,7 +27,8 @@ describe("generation in a fork", () => {
           return gate === null ? Effect.succeed(false) : Deferred.await(gate).pipe(Effect.as(false))
         }),
       runJob: () => Effect.void,
-      planNow: () => Effect.succeed([])
+      planNow: () => Effect.succeed([]),
+      stop: () => Effect.void
     })
     return Effect.gen(function* () {
       const mock = yield* Effect.acquireRelease(

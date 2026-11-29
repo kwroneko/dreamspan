@@ -18,7 +18,7 @@ import { Menu, MenuItem } from "../../ui/Menu.tsx"
 import { RevisionComparison } from "../../ui/RevisionDiff.tsx"
 import { Alert, Disclosure } from "../../ui/Surface.tsx"
 import { IconButton, Tooltip } from "../../ui/Tooltip.tsx"
-import { EstimateList } from "./EnableLcmDialog.tsx"
+import { EstimateList, ResetSummariesDialog } from "./EnableLcmDialog.tsx"
 import {
   boundaryText,
   countText,
@@ -722,6 +722,7 @@ export function SummaryPanel({
 }) {
   const viewer = useViewPrefs()
   const [rail, setRail] = useCoverageRail()
+  const [resetting, setResetting] = useState(false)
   const inUse = useMemo(() => new Set<string>(lcm.layer.map((s) => s.id)), [lcm.layer])
   const version = useSyncExternalStore(session.subscribe, session.snapshot).lcmVersion
   const [fetched, setFetched] = useState<LcmSummary | null>(null)
@@ -795,6 +796,12 @@ export function SummaryPanel({
                 </Switch>
               </span>
             </Tooltip>
+            <Button
+              hint="Delete this chat's summaries and write them again from the start."
+              onClick={() => setResetting(true)}
+            >
+              Reset summaries
+            </Button>
           </div>
         ) : (
           <Alert
@@ -819,6 +826,7 @@ export function SummaryPanel({
         )}
         {viewer.error && <Problem error={viewer.error} />}
         {lcm.enabled && <SummaryViewer session={session} />}
+        {resetting && <ResetSummariesDialog session={session} onOpenChange={setResetting} />}
       </div>
       {lcm.enabled && <Backfill session={session} lcm={lcm} />}
       {unfinished.length > 0 && (

@@ -22,7 +22,8 @@ for (const style of ["direct", "tool"] as const) {
         afterReply: () => Effect.void,
         beforeReply: () => Effect.succeed(false),
         runJob: () => Effect.void,
-        planNow: () => Effect.succeed([])
+        planNow: () => Effect.succeed([]),
+        stop: () => Effect.void
       })
     })
   )

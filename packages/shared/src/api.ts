@@ -16,7 +16,7 @@ import { HistoryApi } from "./historyApi.ts"
 import { MessagesApi, MoveApi } from "./messagesApi.ts"
 import { ExportFormatInfo, MAX_PRESET_BYTES } from "./libraryImport.ts"
 import { StSettingsImport } from "./modelSettings.ts"
-import { LcmApi, LcmSettingsInvalid, SummaryRequestApi } from "./lcm.ts"
+import { LcmApi, LcmSettingsInvalid, ResetSummariesApi, SummaryRequestApi } from "./lcm.ts"
 import { ModelChoice } from "./lcmSettings.ts"
 // The client-facing contract. Every UI action is an RPC in this group (DESIGN §7.7).
 import { Context, Schema } from "effect"
@@ -479,6 +479,7 @@ export const AuthenticatedPanelApprovalApi = PanelApprovalApi.middleware(Authent
 /** What a panel's scripts may read (panelDataApi.ts). */
 export const AuthenticatedPanelDataApi = PanelDataApi.middleware(Authentication)
 export const AuthenticatedSummaryRequestApi = SummaryRequestApi.middleware(Authentication)
+export const AuthenticatedResetSummariesApi = ResetSummariesApi.middleware(Authentication)
 
 export const AuthenticatedShellUpdatesApi = ShellUpdatesApi.middleware(Authentication)
 
@@ -591,6 +592,7 @@ export class AppApi extends AppCoreApi.merge(AuthenticatedMessageVersionApi)
   .merge(AuthenticatedExternalMediaApi)
   .merge(AuthenticatedSavedMediaApi)
   .merge(AuthenticatedSummaryRequestApi)
+  .merge(AuthenticatedResetSummariesApi)
   .merge(AuthenticatedSplitChatApi)
   .merge(AuthenticatedMessageSelectionApi)
   .merge(AuthenticatedChatMergeApi)
