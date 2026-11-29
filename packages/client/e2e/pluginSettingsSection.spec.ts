@@ -146,6 +146,56 @@ for (const width of [1250, 1920, 2560])
       await shot(page, info, `${width}-${theme}`)
     })
 
+// A private plugin has no server code: its manifest declares the setting, saved for this account.
+const keepsake = {
+  "dreamspan-plugin.json": JSON.stringify({
+    ...JSON.parse(manifest("keepsake", false, ["client:settingsSections"])),
+    settings: [{ key: "note", label: "Note", type: "string", maxLength: 40, default: "Nothing yet" }]
+  }),
+  "client.tsx": `import { ui, useState, type Activate, type SettingsSectionContext } from "@dreamspan/plugin-api/client"
+function Section({ settings }: SettingsSectionContext) {
+  const saved = settings.get("note")
+  const [text, setText] = useState<string | null>(null)
+  const [status, setStatus] = useState("")
+  const value = text ?? (typeof saved?.value === "string" ? saved.value : "")
+  return <>
+    <ui.Field label={saved?.label ?? "Note"}>
+      <ui.Input value={value} onChange={(event) => { setText(event.currentTarget.value); setStatus("") }} />
+    </ui.Field>
+    <ui.Actions>
+      <ui.Button hint="Saves the note for your account" disabled={!saved || settings.pending} onClick={async () => {
+        const result = await settings.set("note", value)
+        setText(null)
+        setStatus(result.ok ? "Saved" : "Not saved")
+      }}>Save</ui.Button>
+      {status && <span role="status">{status}</span>}
+    </ui.Actions>
+  </>
+}
+export const activate: Activate = host => { host.registries.settingsSections!.register({ id: host.id, component: Section }) }`
+}
+test("a private plugin saves a declared setting and still has it after a reload", async ({ page }) => {
+  const commit = await admin((api) => api.CreatePlugin({ scope: "user", id: "keepsake", files: keepsake }))
+  expect(
+    await admin((api) => api.EnablePlugin({ scope: "user", id: "keepsake", commit, consent: true }))
+  ).toMatchObject({ ok: true })
+  await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
+  await page.setViewportSize({ width: 1250, height: 1000 })
+  await page.goto(`${server().url}/settings/plugins/user~keepsake`)
+  const note = card(page).getByLabel("Note", { exact: true })
+  await expect(note).toHaveValue("Nothing yet")
+  await note.fill("Remember the lighthouse")
+  await card(page).getByRole("button", { name: "Save", exact: true }).click()
+  await expect(card(page).getByRole("status")).toHaveText("Saved")
+  await page.reload()
+  await expect(card(page).getByLabel("Note", { exact: true })).toHaveValue("Remember the lighthouse")
+  // Its saved value is listed with its size among the plugin's stored data.
+  await expect(page.getByText(/^Setting note · /)).toBeVisible()
+  expect(await admin((api) => api.GetPluginSettings({ scope: "user", id: "keepsake" }))).toMatchObject([
+    { key: "note", value: "Remember the lighthouse", revision: 1 }
+  ])
+})
+
 test("a broken card hides alone, and a plugin off or opened without plugins shows none", async ({ page }) => {
   await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
   await page.setViewportSize({ width: 1250, height: 1000 })

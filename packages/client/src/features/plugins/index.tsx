@@ -564,8 +564,8 @@ function PluginDetail({ plugin }: { plugin: Detail }) {
         {plugin.data && plugin.data.length > 0 && (
           <ul className="mb-4 flex flex-col gap-1 text-sm text-muted">
             {plugin.data.map((row) => (
-              <li key={row.key}>
-                {row.key} · {formatByteSize(row.bytes)}
+              <li key={`${row.setting ? "setting" : "data"}:${row.key}`}>
+                {row.setting ? `Setting ${row.key}` : row.key} · {formatByteSize(row.bytes)}
               </li>
             ))}
           </ul>

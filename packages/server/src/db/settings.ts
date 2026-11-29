@@ -203,11 +203,15 @@ export const writeSetting = Effect.fnUntraced(function* (
   scopeId: string,
   key: string,
   value: unknown,
-  expectedRevision?: number
+  expectedRevision?: number,
+  /** A plugin's manifest-declared key, which is never in the registry (db/pluginData.ts). */
+  declared?: { readonly scope: SettingScope; readonly accepts: (value: unknown) => boolean }
 ) {
-  const definition = isLocalBackgroundKey(key)
-    ? { scope: "user", accepts: Schema.is(LocalBackgroundHolds) }
-    : settingsRegistry.get(key)
+  const definition =
+    declared ??
+    (isLocalBackgroundKey(key)
+      ? { scope: "user", accepts: Schema.is(LocalBackgroundHolds) }
+      : settingsRegistry.get(key))
   if (!definition || definition.scope !== scope || !definition.accepts(value))
     return yield* new StorageError({
       operation: "writeSetting",

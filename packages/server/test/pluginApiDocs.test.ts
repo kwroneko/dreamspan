@@ -23,7 +23,8 @@ for (const doc of pluginDocumentation)
         overrides: [],
         replaces: "replaces" in doc ? doc.replaces : [],
         base: null,
-        network: false
+        network: false,
+        ...("settings" in doc ? { settings: doc.settings } : {})
       }),
       [entry]: doc.example
     }

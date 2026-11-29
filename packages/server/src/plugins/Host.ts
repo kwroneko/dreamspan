@@ -16,7 +16,8 @@ import {
   type BuiltinPart,
   type BuiltinComparison,
   type CopyBuiltinResult,
-  type PluginSetting
+  type PluginSetting,
+  type PluginSettingDeclaration
 } from "@dreamspan/shared/plugins.ts"
 import type { User, UserId } from "@dreamspan/shared/domain.ts"
 import { hasServerCode, pluginAccessGrows } from "@dreamspan/shared/pluginConsent.ts"
@@ -95,7 +96,7 @@ export class PluginHost extends Context.Service<
     readonly enable: (actor: User, target: Version) => Effect.Effect<PluginReport, Failure | unknown>
     readonly disable: (actor: User, target: Target) => Effect.Effect<void, Failure | unknown>
     readonly deleteData: (actor: User, target: Target) => Effect.Effect<void, Failure | unknown>
-    /** The running plugin's own registered setting keys (instance plugins only: only they run worker code). */
+    /** The running plugin's own settings: manifest-declared keys, plus an instance plugin's registered keys. */
     readonly settings: (actor: User, target: Target) => Effect.Effect<ReadonlyArray<PluginSetting>, Failure | unknown>
     readonly setSetting: (
       actor: User,
@@ -122,6 +123,8 @@ export class PluginHost extends Context.Service<
         claims = new Map<string, string>(),
         reports = new Map<string, PluginReport>()
       const replacements = new Map<string, { owner: string; parts: ReadonlyArray<string> }>()
+      // The running version's manifest-declared settings, by plugin, while it is active.
+      const declaredSettings = new Map<string, ReadonlyArray<PluginSettingDeclaration>>()
       const lock = yield* Semaphore.make(1)
       const assetChecks = yield* Semaphore.make(4)
       const keyOf = (owner: string, id: string) => `${owner}/${id}`
@@ -173,6 +176,7 @@ export class PluginHost extends Context.Service<
             scope = active.get(key)
           active.delete(key)
           replacements.delete(key)
+          declaredSettings.delete(key)
           if (scope) yield* Scope.close(scope, Exit.void)
         })
       const suspend = (actor: User, owner: string, id: string, report: PluginReport) =>
@@ -267,6 +271,7 @@ export class PluginHost extends Context.Service<
           yield* Scope.provide(effect, scope).pipe(Effect.onError((cause) => Scope.close(scope, Exit.failCause(cause))))
           active.set(keyOf(owner, id), scope)
           replacements.set(keyOf(owner, id), { owner, parts: manifest.replaces })
+          declaredSettings.set(keyOf(owner, id), manifest.settings ?? [])
           yield* Scope.addFinalizer(lifetime, Scope.close(scope, Exit.void))
         })
       const check = (actor: User, target: Version) =>
@@ -751,21 +756,28 @@ export class PluginHost extends Context.Service<
               else for (const user of yield* reader.ListUsers()) notify(user.id, target.id, "Plugins changed")
             })
           ),
-        // A private plugin has no worker code, so it has no keys; an instance one has them only while on.
-        settings: (actor, target) =>
-          target.scope === "instance" && active.has(keyOf("", target.id))
-            ? reader.PluginSettings({ userId: actor.id, pluginId: target.id })
-            : Effect.succeed([]),
-        setSetting: (actor, input) =>
-          input.scope === "instance" && active.has(keyOf("", input.id))
+        // Only while on: an instance plugin's keys, or the caller's own private plugin's (never
+        // another account's). Declared keys come from the running version's manifest.
+        settings: (actor, target) => {
+          const declared = declaredSettings.get(keyOf(target.scope === "instance" ? "" : actor.id, target.id))
+          return declared
+            ? reader.PluginSettings({ userId: actor.id, pluginId: target.id, scope: target.scope, declared })
+            : Effect.succeed([])
+        },
+        setSetting: (actor, input) => {
+          const declared = declaredSettings.get(keyOf(input.scope === "instance" ? "" : actor.id, input.id))
+          return declared
             ? writer.SetPluginSetting({
                 userId: actor.id,
                 pluginId: input.id,
+                scope: input.scope,
+                declared,
                 key: input.key,
                 value: input.value,
                 expectedRevision: input.expectedRevision
               })
             : Effect.fail(new PluginRejected({ message: "This setting isn't available." }))
+        }
       })
       const dirty = (actor: User, target: Target) =>
         Effect.gen(function* () {

@@ -9,7 +9,7 @@ import { snapshot } from "./repo.ts"
 import { runPluginChild } from "./process.ts"
 import { checkNetworkFilter } from "./checkNetwork.ts"
 import { CLIENT_PLUGIN_SURFACES } from "@dreamspan/shared/pluginClient.ts"
-import type { PluginReport } from "@dreamspan/shared/plugins.ts"
+import { settingDeclarationProblem, type PluginReport } from "@dreamspan/shared/plugins.ts"
 import { rewriteImports } from "./importPolicy.ts"
 import { builtinReplacement } from "@dreamspan/shared/builtinParts.ts"
 
@@ -104,6 +104,11 @@ try {
   ) {
     message = "Display rules run only in the browser and need a separate plugin from page controls."
     throw new Error("Mixed display plugin")
+  }
+  const settingsProblem = settingDeclarationProblem(manifest.settings ?? [])
+  if (settingsProblem) {
+    message = settingsProblem
+    throw new Error("Invalid settings declaration")
   }
   const sources: Array<string> = []
   const visit = async (dir: string) => {

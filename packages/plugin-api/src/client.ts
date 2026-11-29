@@ -100,26 +100,32 @@ export interface NoticeChannelEntry {
   readonly activate: () => void
   readonly receive: () => void
 }
-/** One of this plugin's own setting keys, which its worker code registered as `<plugin id>/name`. */
+/**
+ * One of this plugin's own setting keys: a name its manifest's `settings` declares (no "/"), or,
+ * for an instance plugin, a key its worker code registered as `<plugin id>/name`.
+ */
 export interface PluginSettingV1 {
   readonly key: string
   /** "user": the signed-in account's value. "app": one value for every account, changed only by admins. */
   readonly scope: "user" | "app"
-  /** null until a value is saved. */
+  /** A declared key's default until a value is saved; a registered key's is null. */
   readonly value: unknown
   /** 0 until a value is saved; each save adds one. */
   readonly revision: number
   readonly writable: boolean
+  /** Declared keys only: the manifest's label and default. */
+  readonly label?: string
+  readonly default?: unknown
 }
 export type SettingWriteV1 =
   | { readonly ok: true; readonly revision: number }
   /**
    * changed: saved elsewhere since it was read (the settings are read again; retry with the new
-   * revision). invalid: the key's registered schema refused the value. unavailable: not one of
+   * revision). invalid: the key's declared type or registered schema refused the value. unavailable: not one of
    * this plugin's keys, an app key for a regular account, or the plugin is off.
    */
   | { readonly ok: false; readonly reason: "changed" | "invalid" | "unavailable" }
-/** Reads and writes only this plugin's own registered user and app keys, through the app's settings. */
+/** Reads and writes only this plugin's own declared and registered keys, through the app's settings. */
 export interface PluginSettingsV1 {
   /** False until the first read finishes. */
   readonly ready: boolean
