@@ -191,7 +191,8 @@ describe("0002_files", () => {
           "swept_composer_library",
           "staged_attachments",
           "attachment_recovery",
-          "st_stock_summary"
+          "st_stock_summary",
+          "path_authors"
         ]
       )
       // The existing row is kept, an image by default.
@@ -556,7 +557,8 @@ it.effect("fresh defaults include composer guidance, branch additions and global
       "0031_swept_composer_library",
       "0032_staged_attachments",
       "0033_attachment_recovery",
-      "0034_st_stock_summary"
+      "0034_st_stock_summary",
+      "0035_path_authors"
     ])
   }).pipe(Effect.provide(layer()))
 )

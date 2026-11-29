@@ -23,7 +23,7 @@ import { StartChatInput } from "@dreamspan/shared/chatStart.ts"
 import { cardTextOfDoc } from "../db/cards.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import { awayAt } from "@dreamspan/shared/knowledge.ts"
-import { type ChatState, foldState, type StateEventData } from "@dreamspan/shared/state.ts"
+import { type ChatState, foldState, type StateEventData, swappedCard } from "@dreamspan/shared/state.ts"
 import { Effect, Option, Queue, Schema, Semaphore, Stream } from "effect"
 import { ChatHub } from "../chat/ChatHub.ts"
 import { Generations } from "../chat/Generations.ts"
@@ -556,7 +556,11 @@ export const makeChatSetupHandlers = Effect.gen(function* () {
         const all = read.get(JSON.stringify(bindingsOf(position.state)))!
         const cards = all.filter((card) => ids.includes(card.entityId))
         const cast = castOf(position.slotId, position.state, cards, roleProjections, mergeLayouts, contextViews)
-        const pastMembers = authors.filter(
+        // A card the fork swapped out (Fork for this chat, Use another version) still names the
+        // messages it wrote before; they are its replacement's now, as a reply reads them, so
+        // the replacement stands for it here, and it isn't listed in its own right.
+        const replaced = [...new Set(authors.map((id) => swappedCard(position.events, id) as EntityId))]
+        const pastMembers = replaced.filter(
           (id) =>
             !position.state.participants.includes(id) &&
             !position.state.playedByMe.includes(id) &&

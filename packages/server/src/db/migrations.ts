@@ -420,7 +420,18 @@ export const migrationDefinitions = {
   },
   // DESIGN §8 [P] (summarytail1, owner 2026-11-29): ST's stock Summarize prompt removed where an
   // import stored it as a chat's or the account's instruction.
-  "0034_st_stock_summary": { statements: stStockSummaryMigration }
+  "0034_st_stock_summary": { statements: stStockSummaryMigration },
+  // The Cast tab's earlier members (PathAuthors): each message's distinct speakers among its
+  // live versions, by slot, without opening the version records. Partial, so failed, purged,
+  // deleted-everywhere and fork-copy versions and those without a speaker take no entry; the
+  // predicate's columns are in it (null or short there), so the read is covered.
+  "0035_path_authors": {
+    statements: [
+      `CREATE INDEX versions_path_authors ON versions(slot_id, speaker_entity_id, status, fork_id, deleted_at, purged_at)
+        WHERE speaker_entity_id IS NOT NULL AND purged_at IS NULL AND deleted_at IS NULL
+          AND fork_id IS NULL AND status <> 'failed'`
+    ]
+  }
 } satisfies Readonly<Record<string, MigrationDefinition>>
 
 const runAll = (statements: ReadonlyArray<string>) =>

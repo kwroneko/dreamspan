@@ -65,6 +65,18 @@ const setup = Effect.gen(function* () {
   return { api, writer, userId, card, host, chatId: chat.id, forkId, append, event, castAt }
 })
 
+/** A turn by `speaker` that failed, with what went wrong, as a provider error leaves one. */
+const failedTurn = (speaker: EntityId) =>
+  new NewVersion({
+    speakerEntityId: speaker,
+    writer: "model",
+    content: "",
+    status: "failed",
+    macroMode: "verbatim",
+    origin: "generated",
+    error: { class: "server", message: "The connection dropped." }
+  })
+
 const run = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   effect.pipe(Effect.scoped, Effect.provide(serverLayer(testConfig(), Generator.none)))
 
@@ -135,6 +147,117 @@ describe("past cast members", () => {
         const other = yield* t.append(first.slotId, t.host.entityId, fork.id, true)
         const branched = yield* t.castAt(other.slotId, fork.id)
         assert.isUndefined(branched.pastMembers, "a branch made before the message doesn't list its author")
+      })
+    )
+  )
+
+  it.live("lists no card the branch swapped out, and the character once, by the card its leave names", () =>
+    run(
+      Effect.gen(function* () {
+        const t = yield* setup
+        const first = yield* t.append(null, t.host.entityId)
+        const second = yield* t.append(first.slotId, t.host.entityId)
+        // Fork for this chat: Host's messages keep Host as their speaker; the branch plays the copy.
+        const copy = yield* t.api.ForkCardForChat({
+          chatId: t.chatId,
+          forkId: t.forkId,
+          slotId: second.slotId,
+          entityId: t.host.entityId,
+          name: "Host",
+          nickname: "",
+          characterVersion: "this chat"
+        })
+        const swapped = yield* t.castAt(second.slotId)
+        assert.deepStrictEqual(swapped.participants, [copy.entityId])
+        assert.isUndefined(swapped.pastMembers, "the swapped-out card isn't an earlier member")
+        // Use another version: another swap, from the copy to another card of its family.
+        const other = yield* t.api.ForkCard({ refId: copy.id, name: "Host", nickname: "", characterVersion: "older" })
+        yield* t.api.ChangeCast({
+          chatId: t.chatId,
+          forkId: t.forkId,
+          slotId: second.slotId,
+          change: { _tag: "Swap", entityId: other.entityId, replaces: copy.entityId }
+        })
+        assert.isUndefined((yield* t.castAt(second.slotId)).pastMembers, "nor is any card on the way")
+        // The character leaves. A leave is recorded on the card the branch swapped out, so the
+        // swaps no longer apply: that card is listed, once, and Add to chat joins it, which the
+        // branch's swaps make its replacement again.
+        yield* t.event(second.slotId, "participant.leave", other.entityId)
+        const left = yield* t.castAt(second.slotId)
+        assert.deepStrictEqual(left.participants, [])
+        assert.deepStrictEqual(left.pastMembers, [t.host.entityId])
+        yield* t.api.ChangeCast({
+          chatId: t.chatId,
+          forkId: t.forkId,
+          slotId: second.slotId,
+          change: { _tag: "Join", entityId: t.host.entityId }
+        })
+        const back = yield* t.castAt(second.slotId)
+        assert.deepStrictEqual(back.participants, [other.entityId])
+        assert.isUndefined(back.pastMembers)
+      })
+    )
+  )
+
+  it.live("counts no author whose versions failed or were deleted on this branch", () =>
+    run(
+      Effect.gen(function* () {
+        const t = yield* setup
+        const failing = yield* t.card("Failing")
+        const deleted = yield* t.card("Deleted")
+        const swiped = yield* t.card("Swiped")
+        const elsewhere = yield* t.card("Elsewhere")
+        const first = yield* t.append(null, t.host.entityId)
+        // Only a failed turn.
+        const failed = yield* t.writer.AppendMessage({
+          userId: t.userId,
+          chatId: t.chatId,
+          forkId: t.forkId,
+          parentSlotId: first.slotId,
+          branch: false,
+          version: failedTurn(failing.entityId),
+          commitDraft: null
+        })
+        // A message deleted on this branch: its reply stays.
+        const gone = yield* t.append(failed.slotId, deleted.entityId)
+        const after = yield* t.append(gone.slotId, t.host.entityId)
+        // A swipe deleted on this branch, the message's other version kept.
+        const swipe = yield* t.writer.AddVersion({
+          userId: t.userId,
+          slotId: after.slotId,
+          forkId: t.forkId,
+          version: new NewVersion({
+            speakerEntityId: swiped.entityId,
+            writer: "human",
+            content: "Another take.",
+            status: "complete",
+            macroMode: "verbatim",
+            origin: "user_written"
+          }),
+          select: false,
+          commitDraft: null
+        })
+        // A message another branch deleted: still on this one's path, so it counts here.
+        const kept = yield* t.append(after.slotId, elsewhere.entityId)
+        const tip = yield* t.append(kept.slotId, t.host.entityId)
+        const { fork } = yield* t.api.CreateFork({ chatId: t.chatId, fromForkId: t.forkId, atSlotId: tip.slotId })
+        yield* t.api.DeleteMessage({ slotId: kept.slotId, forkId: fork.id })
+        assert.deepStrictEqual((yield* t.castAt(tip.slotId)).pastMembers, [
+          elsewhere.entityId,
+          swiped.entityId,
+          deleted.entityId
+        ])
+        assert.deepStrictEqual(
+          (yield* t.castAt(tip.slotId, fork.id)).pastMembers,
+          [swiped.entityId, deleted.entityId],
+          "the branch that deleted it doesn't count its author"
+        )
+        yield* t.api.DeleteMessage({ slotId: gone.slotId, forkId: t.forkId })
+        yield* t.api.DeleteVersion({ versionId: swipe.id, forkId: t.forkId })
+        const cast = yield* t.castAt(tip.slotId)
+        assert.deepStrictEqual(cast.pastMembers, [elsewhere.entityId], "failed and deleted authors aren't listed")
+        // The branch made before those deletions keeps them: the deletions were the original's.
+        assert.deepStrictEqual((yield* t.castAt(tip.slotId, fork.id)).pastMembers, [swiped.entityId, deleted.entityId])
       })
     )
   )

@@ -31,7 +31,15 @@ import { chatQueue } from "./queueRows.ts"
 import { type ChatRow, toChat } from "./rows.ts"
 import { query } from "./tx.ts"
 import { withoutPurged } from "./stateRefs.ts"
-import { forkAt, selectedInSql, shownIn, shownInSql, slotDeletedInSql } from "./forkState.ts"
+import {
+  forkAt,
+  selectedInSql,
+  shownIn,
+  shownInSql,
+  slotDeletedIn,
+  slotDeletedInSql,
+  versionDeletedIn
+} from "./forkState.ts"
 import { lastShown, lastText } from "./forks.ts"
 import { previewText } from "./previewText.ts"
 import { displayLength, displayThrough, pathPieces, rearranges } from "./displayPath.ts"
@@ -353,8 +361,12 @@ export const makeChatSetupReadHandlers = Effect.gen(function* () {
         )
       }).pipe(query("CastCards")),
 
-    // One pass over the path's slots and their retained versions (versions_shell), grouped by
-    // speaker: the latest position each wrote at orders them.
+    // The path's slots (slots_shell_chain), then each slot's distinct speakers, skipping through
+    // the partial covering index of live authored message versions (versions_path_authors,
+    // migration 0035): a probe for each speaker a slot has and one more, however many swipes it
+    // holds, and no version record opened except a version some fork deleted. Grouping every
+    // swipe instead built a temporary B-tree of all of them. The latest position each speaker
+    // wrote at orders them.
     PathAuthors: ({ userId, chatId, forkId, slotId }) =>
       Effect.gen(function* () {
         const [owned] = yield* sql<{ id: string }>`SELECT id FROM chats WHERE id = ${chatId}
@@ -367,16 +379,35 @@ export const makeChatSetupReadHandlers = Effect.gen(function* () {
         const pieces = (yield* pathPieces(sql, chatId, fork, view.tip_slot_id)).map((p) =>
           p.kind === "run" ? [p.chainId, p.lo, p.hi, p.start] : [p.chainId, p.depth, p.depth, p.start]
         )
+        // Failed versions and those deleted on this fork (its own deletions, its lineage's, and
+        // those no fork shows any more) wrote nothing here. A message or swipe only another fork
+        // deleted (in the bin from there) is still on this one's path, so it counts. The fork's
+        // deletion is probed only for what some fork of the chat deleted.
+        const live = sql`v.speaker_entity_id IS NOT NULL AND v.purged_at IS NULL AND v.deleted_at IS NULL
+          AND v.fork_id IS NULL AND v.status <> 'failed'
+          AND (v.seq NOT IN (SELECT d.seq FROM fork_overrides o CROSS JOIN versions d ON d.id = o.target_id
+              WHERE o.chat_id = ${chatId} AND o.kind = 'delete_version' AND o.flag = 1)
+            OR NOT EXISTS (SELECT 1 FROM versions d WHERE d.seq = v.seq AND ${versionDeletedIn(sql, fork, "d")}))`
         const rows = yield* sql<{ entity_id: string }>`
-          WITH g(chain, lo, hi, start) AS (
-            SELECT value ->> 0, value ->> 1, value ->> 2, value ->> 3 FROM json_each(${JSON.stringify(pieces)}))
-          SELECT v.speaker_entity_id AS entity_id FROM g
-            CROSS JOIN slots s ON s.chain_id = g.chain AND s.depth BETWEEN g.lo AND g.hi
-            CROSS JOIN versions v ON v.slot_id = s.id
-          WHERE s.chat_id = ${chatId} AND s.purged_at IS NULL AND v.purged_at IS NULL
-            AND v.speaker_entity_id IS NOT NULL
-          GROUP BY v.speaker_entity_id
-          ORDER BY MAX(g.start + s.depth - g.lo) DESC`
+          WITH RECURSIVE g(chain, lo, hi, start) AS (
+            SELECT value ->> 0, value ->> 1, value ->> 2, value ->> 3 FROM json_each(${JSON.stringify(pieces)})),
+          p(slot, pos) AS MATERIALIZED (
+            SELECT s.id, g.start + s.depth - g.lo FROM g
+              CROSS JOIN slots s INDEXED BY slots_shell_chain ON s.chain_id = g.chain AND s.depth BETWEEN g.lo AND g.hi
+            WHERE s.chat_id = ${chatId} AND s.purged_at IS NULL AND s.deleted_at IS NULL
+              AND (s.id NOT IN (SELECT target_id FROM fork_overrides
+                  WHERE chat_id = ${chatId} AND kind = 'delete_slot' AND flag = 1)
+                OR NOT ${slotDeletedIn(sql, fork, "s")})),
+          a(slot, pos, entity_id) AS (
+            SELECT p.slot, p.pos, (SELECT v.speaker_entity_id FROM versions v INDEXED BY versions_path_authors
+              WHERE v.slot_id = p.slot AND ${live} ORDER BY v.speaker_entity_id LIMIT 1) FROM p
+            UNION ALL
+            SELECT a.slot, a.pos, (SELECT v.speaker_entity_id FROM versions v INDEXED BY versions_path_authors
+              WHERE v.slot_id = a.slot AND v.speaker_entity_id > a.entity_id AND ${live}
+              ORDER BY v.speaker_entity_id LIMIT 1) FROM a WHERE a.entity_id IS NOT NULL)
+          SELECT entity_id FROM a WHERE entity_id IS NOT NULL
+          GROUP BY entity_id
+          ORDER BY MAX(pos) DESC`
         return rows.map((row) => row.entity_id as EntityId)
       }).pipe(query("PathAuthors")),
 
