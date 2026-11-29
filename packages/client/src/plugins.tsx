@@ -13,7 +13,8 @@ import type {
   RouteEntry,
   BannerEntry,
   NoticeChannelEntry,
-  SettingsSectionEntry
+  SettingsSectionEntry,
+  SettingsPageEntry
 } from "../../plugin-api/src/client.ts"
 import { startDisplayPlugin, isDisplayPlugin, DisplaySuperseded, type DisplayBridge } from "./displayPlugin.ts"
 import { displayInput, displayResult, displayListInput, displayListResult, timelineResult } from "./displayAdapter.ts"
@@ -24,7 +25,8 @@ import type { DisplayTransformV1, DisplayScriptListV1, TimelineTransformV1 } fro
 import { composerControls } from "./features/chat/composerControls.tsx"
 import { composerTextbox } from "./features/chat/composerFocus.ts"
 import { chatPanels } from "./features/chat/panels.tsx"
-import { appBanners } from "./features/shell.tsx"
+import { appBanners, useTitle } from "./features/shell.tsx"
+import { settingsPages } from "./features/settings/groups.ts"
 import { shellSearchKeys } from "./features/workbench/kinds.ts"
 import { fullPath, routes } from "./routes.tsx"
 import { userNoticeReceivers, noticeChannels } from "./features/noticeContributions.tsx"
@@ -32,9 +34,9 @@ import { Button, buttonClass } from "./ui/Button.tsx"
 import { Card, CardHeader } from "./ui/Surface.tsx"
 import { Tooltip } from "./ui/Tooltip.tsx"
 import { Link } from "@tanstack/react-router"
-import { sectionId, settingsSections, usePluginSettings } from "./features/plugins/sections.tsx"
+import { sectionId, sectionSettingsAtom, settingsSections, usePluginSettings } from "./features/plugins/sections.tsx"
 import { Popover } from "./ui/Popover.tsx"
-import { useAction } from "./actions.tsx"
+import { AsyncView, useAction } from "./actions.tsx"
 import { sessionAtom } from "./session.ts"
 import { flushOpenEditors } from "./features/editor/openEditors.ts"
 import { installPluginSync, listenForPluginChanges } from "./pluginLifecycle.ts"
@@ -470,6 +472,82 @@ export const clientPluginHost = (p: ClientPlugin, display?: DisplayBridge) => {
           },
           list: () =>
             settingsSections.list().flatMap(({ id }) => (id === sectionId(p) ? [Object.freeze({ id: p.id })] : []))
+        })
+        break
+      case "client:settingsPages":
+        // Pages in the Settings sidebar at /settings/<plugin id>~<page id>: the plugin's id in
+        // the URL keeps them clear of core pages (no "~") and of every other plugin's.
+        registries.settingsPages = Object.freeze({
+          register: (entry: SettingsPageEntry) => {
+            if (!live) throw new Error("Plugin is off")
+            if (typeof entry.id !== "string" || !/^[a-z][a-z0-9-]{0,63}$/.test(entry.id))
+              throw new Error("Invalid entry id")
+            const label = typeof entry.label === "string" ? entry.label.trim() : ""
+            const description = typeof entry.description === "string" ? entry.description.trim() : ""
+            if (!label || label.length > 60) throw new Error("A settings page needs a short label")
+            if (!description || description.length > 200) throw new Error("A settings page needs a description")
+            if (entry.order !== undefined && !Number.isFinite(entry.order)) throw new Error("Invalid order")
+            if (entry.group !== undefined && typeof entry.group !== "string") throw new Error("Invalid group")
+            const id = `${p.id}~${entry.id}`
+            const claim = `settingsPages:${id}`
+            if (
+              claims.has(claim) ||
+              settingsPages.get(id) ||
+              routes.list().some((route) => fullPath(route) === `/settings/${id}`)
+            )
+              throw new Error("Plugin entry already owned")
+            const Body = entry.component
+            const target = { scope: p.scope, id: p.id }
+            function PluginSettingsPage() {
+              useTitle(label)
+              const settings = usePluginSettings(target, () => live)
+              return (
+                <div data-plugin-settings-page={id} className="flex min-w-0 flex-col gap-4">
+                  <Card>
+                    <CardHeader center title={label} />
+                    <div className="flex min-w-0 flex-col gap-4">
+                      <Body settings={settings} />
+                    </div>
+                  </Card>
+                </div>
+              )
+            }
+            // A broken page leaves the sidebar, and its URL is then an unknown page.
+            let stop = () => undefined as void
+            const Bounded = wrap(PluginSettingsPage, () => {
+              if (!live) return
+              report(p, entry.id, "settingsPages")
+              queueMicrotask(() => stop())
+            })
+            // The page appears with its settings read, rather than filling in afterwards.
+            const component = () => (
+              <AsyncView atom={sectionSettingsAtom(target)} loading="Reading settings…">
+                {() => <Bounded />}
+              </AsyncView>
+            )
+            claims.set(claim, key)
+            stop = settingsPages.register({
+              id,
+              label,
+              description,
+              order: entry.order ?? 1000,
+              ...(entry.group === undefined ? {} : { group: entry.group }),
+              component
+            })
+            return own(() => {
+              stop()
+              if (claims.get(claim) === key) claims.delete(claim)
+            })
+          },
+          disable: () => {
+            throw new Error("Settings pages can't hide another's")
+          },
+          list: () =>
+            settingsPages
+              .list()
+              .flatMap(({ id }) =>
+                claims.get(`settingsPages:${id}`) === key ? [Object.freeze({ id: id.slice(p.id.length + 1) })] : []
+              )
         })
         break
       case "client:appBanners":

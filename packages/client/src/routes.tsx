@@ -9,6 +9,7 @@ import {
   createRouter,
   ErrorComponent,
   Link,
+  notFound,
   type ErrorComponentProps,
   Outlet,
   retainSearchParams,
@@ -58,6 +59,11 @@ export interface RouteEntry {
    * taking a tab's whole height (a field's own tab), as an editor opened from a chat does.
    */
   readonly fillBelowHeader?: boolean
+  /**
+   * A screen whose path parameters may name nothing: false shows the app's not-found page,
+   * as an unknown URL does. Asked on every navigation and when the router is invalidated.
+   */
+  readonly found?: (params: Readonly<Record<string, string>>) => boolean
 }
 
 declare module "@tanstack/react-router" {
@@ -163,10 +169,18 @@ export const buildRouter = (
         const search = entry.retainSearch
           ? { search: { middlewares: [retainSearchParams([...entry.retainSearch])] } }
           : {}
+        const found = entry.found
         const shared = {
           component: component(entry),
           staticData: { fill: entry.fill === true, fillBelowHeader: entry.fillBelowHeader === true },
-          ...search
+          ...search,
+          ...(found
+            ? {
+                beforeLoad: ({ params }: { params: Record<string, string> }) => {
+                  if (!found(params)) throw notFound()
+                }
+              }
+            : {})
         }
         const route =
           entry.path === undefined

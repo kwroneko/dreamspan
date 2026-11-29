@@ -8,6 +8,7 @@ const surfaces: Readonly<Record<string, string>> = {
   "client:routes": "Adds pages to the app. Reload to use changed pages.",
   "client:appBanners": "Adds notices across the app.",
   "client:settingsSections": "Shows its own settings on its page in Plugins.",
+  "client:settingsPages": "Adds pages to Settings.",
   "client:timelineTransforms":
     "Changes the displayed message rows and summary dividers. Model requests stay as written.",
   "client:displayTransforms":

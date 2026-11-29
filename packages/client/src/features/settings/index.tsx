@@ -2,14 +2,14 @@ import { CenterHeaderContent } from "../../ui/CenterHeader.tsx"
 // Settings: its pages are the "settings" route's children, listed in groups. On a wide screen
 // the groups are a column beside the open page; on a phone /settings is the list and each page
 // opens on its own, with a way back to the list.
-import { Link, Navigate, Outlet, useLocation } from "@tanstack/react-router"
-import { useId, useSyncExternalStore } from "react"
+import { Link, Navigate, Outlet, useLocation, useParams, useRouter } from "@tanstack/react-router"
+import { useEffect, useId, useSyncExternalStore } from "react"
 import { fullPath, routes, type RouteEntry } from "../../routes.tsx"
 import { useSession } from "../../session.ts"
 import { Icon } from "../../ui/Icon.tsx"
 import { Tooltip } from "../../ui/Tooltip.tsx"
 import { useTitle } from "../shell.tsx"
-import { settingsGroups, settingsNav } from "./groups.ts"
+import { settingsGroups, settingsNav, settingsPages } from "./groups.ts"
 
 // Tailwind's `md`: where the list sits beside the page.
 const WIDE = "(min-width: 768px)"
@@ -20,11 +20,12 @@ const subscribeWide = (listener: () => void) => {
 }
 const useWide = () => useSyncExternalStore(subscribeWide, () => matchMedia(WIDE).matches)
 
-/** The groups and pages this user sees, again whenever a group is registered or removed. */
+/** The groups and pages this user sees, again whenever a group or an added page comes or goes. */
 const useSettingsNav = () => {
   const session = useSession()
-  useSyncExternalStore(settingsGroups.subscribe, settingsGroups.snapshot)
-  return settingsNav(session.user.role === "admin")
+  const groups = useSyncExternalStore(settingsGroups.subscribe, settingsGroups.snapshot)
+  const pages = useSyncExternalStore(settingsPages.subscribe, settingsPages.snapshot)
+  return settingsNav(session.user.role === "admin", groups, pages)
 }
 
 /**
@@ -145,6 +146,20 @@ function SettingsIndex() {
   return wide && first ? <Navigate to={fullPath(first)} replace /> : null
 }
 
+/**
+ * /settings/<id> for a page added while the app runs. One that's gone (its plugin turned off
+ * or failed) asks the router again, which then shows the not-found page as for any unknown URL.
+ */
+function AddedPage() {
+  const { settingsPage = "" }: { settingsPage?: string } = useParams({ strict: false })
+  const page = useSyncExternalStore(settingsPages.subscribe, () => settingsPages.get(settingsPage))
+  const router = useRouter()
+  useEffect(() => {
+    if (!page) void router.invalidate()
+  }, [page, router])
+  return page ? <page.component key={page.id} /> : null
+}
+
 export const register = () => {
   routes.register({
     id: "settings",
@@ -154,6 +169,13 @@ export const register = () => {
     nav: { label: "Settings", icon: "sliders", description: "Change your account and app preferences.", order: 90 }
   })
   routes.register({ id: "settings.index", parent: "settings", path: "/", component: SettingsIndex })
+  routes.register({
+    id: "settings.page",
+    parent: "settings",
+    path: "$settingsPage",
+    component: AddedPage,
+    found: (params) => settingsPages.get(params["settingsPage"] ?? "") !== undefined
+  })
   settingsGroups.register({
     id: "models",
     label: "Models",
