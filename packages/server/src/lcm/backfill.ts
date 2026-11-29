@@ -3,9 +3,10 @@
 // chat's measurements, the main thread prices the counts. It follows the planner's rules
 // (ARCHITECTURE §16): recent messages are kept down to their target, a pass is triggered above
 // the midpoint of their target and maximum, a pass plans at most `MAX_JOBS_PER_PLAN` chunks, a chunk takes whole messages
-// until it holds `leafInput` tokens, and `fanout` summaries of a level are condensed into one by
-// the next pass, after its chunks. A reasoning model also returns its thinking with each request,
-// counted as output (and priced at the output rate) from `thinking`.
+// until it holds `backlogInput` tokens while more than `leafInput` lie before the kept part, else
+// `leafInput`, and `fanout` summaries of a level are condensed into one by the next pass, after its
+// chunks. A reasoning model also returns its thinking with each request, counted as output (and
+// priced at the output rate) from `thinking`.
 
 import { tokensOf } from "../assembler/st.ts"
 import { MAX_CHUNK_SLOTS } from "../db/lcmLimits.ts"
@@ -40,6 +41,9 @@ export interface BackfillInput {
   readonly layer: number
   readonly leafInput: number
   readonly leafTarget: number
+  /** Chunks of older history, while more than `leafInput` lies before the kept part, and their length. */
+  readonly backlogInput?: number
+  readonly backlogTarget?: number
   readonly fanout: number
   readonly condenseTarget: number
   /** The model has a cache lifetime. */
@@ -120,17 +124,23 @@ export const estimateBackfill = (input: BackfillInput): BackfillTotals => {
   // A chunk ends once it holds `leafInput` tokens, so it overshoots by half a message on average.
   const average = input.tokens / input.messages
   const chunk = Math.min(leafInput + average / 2, MAX_CHUNK_SLOTS * average)
+  const backlog =
+    input.backlogInput !== undefined && input.backlogInput > leafInput
+      ? Math.min(input.backlogInput + average / 2, MAX_CHUNK_SLOTS * average)
+      : chunk
+  const backlogTarget = backlog === chunk ? input.leafTarget : (input.backlogTarget ?? input.leafTarget)
   // Passes: each plans up to four chunks from what lies before the kept target, until recent
   // messages are under their trigger. The last chunk of a pass is whatever is left, so it can be small.
   let total = input.tokens
-  const passes: Array<Array<number>> = []
+  const passes: Array<Array<{ readonly body: number; readonly target: number }>> = []
   let l1Jobs = 0
   while (total > trigger && l1Jobs < MAX_L1) {
     let room = total - keep
-    const pass: Array<number> = []
+    const pass: Array<{ readonly body: number; readonly target: number }> = []
     while (room > 0 && pass.length < MAX_JOBS_PER_PLAN) {
-      const size = Math.min(chunk, room)
-      pass.push(size)
+      const wide = room > leafInput
+      const size = Math.min(wide ? backlog : chunk, room)
+      pass.push({ body: size, target: wide ? backlogTarget : input.leafTarget })
       room -= size
       total -= size
     }
@@ -202,10 +212,10 @@ export const estimateBackfill = (input: BackfillInput): BackfillTotals => {
     groups.splice(MAX_JOBS_PER_PLAN)
     const chunks = passes[pass] ?? []
     if (!chunks.length && !groups.length) break
-    for (const body of chunks) {
+    for (const { body, target } of chunks) {
       summarized += body
-      request(body + tailTokens, layer.slice(), input.leafTarget)
-      layer.push({ level: 1, tokens: input.leafTarget + SUMMARY_TAGS })
+      request(body + tailTokens, layer.slice(), target)
+      layer.push({ level: 1, tokens: target + SUMMARY_TAGS })
     }
     // One at a time, each in the layer as the ones before it left it.
     for (const first of groups) {

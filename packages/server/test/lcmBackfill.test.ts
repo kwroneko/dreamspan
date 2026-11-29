@@ -156,6 +156,8 @@ const environment = (server: ReturnType<typeof lcmServer>, names: ReadonlyArray<
     const knobs = {
       enabled: false,
       leafInput: 600,
+      // Older history in the same small chunks: this test is of the backfill's mechanics.
+      backlogInput: 600,
       leafTarget: L1_TOKENS,
       fanout: 3,
       condenseTarget: CONDENSED_TOKENS,

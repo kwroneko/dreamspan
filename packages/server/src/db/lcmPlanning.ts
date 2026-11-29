@@ -1,4 +1,4 @@
-import { planningContext, summaryChunkBudget } from "./lcmModelBudget.ts"
+import { backlogChunk, planningContext, summaryChunkBudget } from "./lcmModelBudget.ts"
 import { resolveSummaryModel } from "../assembler/summaryModel.ts"
 import { workshopText, workshopTranscript } from "./workshopTranscript.ts"
 import { chatKinds } from "@dreamspan/shared/chatKinds.ts"
@@ -156,10 +156,10 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
         const windowMax = recent.maximum
         const settings = resolveLcm(state.lcm, defaults.lcm)
         const configured = chunkSize(settings.leafInput, recent)
-        // A chunk that doesn't fit twice in the band plans nothing: the Summaries section says so
-        // under the chunk size, and it's the user's setting, not a failure.
-        if (configured < 1 || configured * 2 > recent.maximum - recent.target) return empty
-        const { room } = yield* summaryChunkBudget({
+        // A chunk larger than the band plans nothing: the Summaries section says so under the
+        // chunk size, and it's the user's setting, not a failure.
+        if (configured < 1 || configured > recent.maximum - recent.target) return empty
+        const budgetInput = {
           sql,
           assembler,
           layer: sources.layer,
@@ -168,7 +168,8 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
           settings,
           configuredStyle: state.lcm?.style ?? defaults.lcm?.style,
           chatId
-        })
+        }
+        const { room } = yield* summaryChunkBudget(budgetInput)
         const leafInput = Math.min(configured, room)
         if (leafInput < 1) return empty
         const leafPlanner = assembler.leafPlanners.get("leaf")
@@ -198,6 +199,18 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
         const raw = path.filter((s) => s.position > layer.cursorDepth)
         const cost = slotCost
         const total = raw.reduce((n, s) => n + cost(s), 0)
+        // Older history beyond one pass's worth before the kept part (a backfill, a reset, a long
+        // stretch) is cut into larger chunks, fitted to the summary model (DESIGN §8, 2026-11-29).
+        // Measured only then: it is one more local assembly.
+        const wide =
+          total - recent.target > leafInput
+            ? yield* backlogChunk({
+                ...budgetInput,
+                leafInput,
+                layerMax: built.lcm?.layerBudget?.maximum ?? 0
+              })
+            : null
+        const backlog = wide?.applies ? { leafInput: wide.chunk, target: wide.length } : undefined
         const partialBatch = total > windowMax
         const available = partialBatch ? yield* selectSummaryLayer(sql, userId, chatId, leafSlotId, true, view) : layer
         const remaining = path.filter((s) => s.position > available.cursorDepth)
@@ -245,7 +258,8 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
             covered,
             held,
             ...(cuts.size ? { cuts } : {}),
-            limit: MAX_JOBS_PER_PLAN
+            limit: MAX_JOBS_PER_PLAN,
+            ...(backlog ? { backlog } : {})
           })
         ].slice(0, MAX_JOBS_PER_PLAN)
         return { ...result, chunks, backfill: settled({ ...result, chunks }) }

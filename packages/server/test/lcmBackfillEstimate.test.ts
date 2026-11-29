@@ -2,6 +2,7 @@
 // example of the spec, and the rules it follows from the planner.
 import { assert, describe, it } from "@effect/vitest"
 import { backfillSeconds, estimateBackfill } from "../src/lcm/backfill.ts"
+import { MAX_CHUNK_SLOTS } from "../src/db/lcmLimits.ts"
 
 /** 750k tokens before the window, and the window (three quarters of 120k) after them. */
 const story = {
@@ -71,9 +72,31 @@ describe("estimateBackfill", () => {
     assert.isAbove(seconds, 1800)
   })
 
-  it("includes the planner's 128-slot limit when messages are short", () => {
-    const totals = estimateBackfill({ ...story, tokens: 400_000, messages: 100_000 })
-    assert.isAtLeast(totals.l1Jobs, Math.ceil(totals.summarized / (128 * 4)))
+  it("includes the planner's slot limit when messages are short", () => {
+    // One token a message: a chunk ends at the slot limit long before its tokens.
+    const totals = estimateBackfill({ ...story, tokens: 400_000, messages: 400_000 })
+    assert.isAtLeast(totals.l1Jobs, Math.ceil(totals.summarized / MAX_CHUNK_SLOTS))
+  })
+
+  it("cuts older history into backlog chunks, and only the last stretch before the kept part into the band's", () => {
+    const steady = estimateBackfill(story)
+    const wide = estimateBackfill({ ...story, backlogInput: 32_000, backlogTarget: 2400 })
+    // 780k before the kept 60k: about 24 chunks of 32k, against about 190 of 4k.
+    assert.closeTo(wide.l1Jobs, 25, 3)
+    assert.isBelow(wide.l1Jobs * 5, steady.l1Jobs)
+    // Both end with recent messages between their target and the trigger.
+    assert.isAtLeast(wide.summarized, story.tokens - 90_000)
+    assert.isAtMost(wide.summarized, story.tokens - 60_000)
+    const outputs = wide.plannedRequests.map((r) => r.output)
+    // Backlog summaries ask for the longer length; the work as a whole is far fewer requests.
+    assert.isAbove(outputs.filter((o) => o === 2400).length, 20)
+    assert.isBelow(wide.requests, steady.requests / 4)
+    // A chat whose stretch before the kept part is less than one band chunk uses the band chunk alone.
+    const small = { ...story, tokens: 95_000, messages: 380, leafInput: 40_000 }
+    assert.deepStrictEqual(
+      estimateBackfill({ ...small, backlogInput: 50_000, backlogTarget: 2400 }).plannedRequests,
+      estimateBackfill(small).plannedRequests
+    )
   })
 
   it("condenses as the planner does: a pass's condensations run after its chunks, over the layer up to their parts", () => {

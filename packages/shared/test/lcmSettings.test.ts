@@ -2,7 +2,10 @@
 // the target with it, and the instruction asks for the summary length in words.
 import { describe, expect, it } from "vitest"
 import {
+  backlogLength,
+  chunkSize,
   isStStockSummaryPrompt,
+  lcmMisfits,
   loweredTarget,
   newChatLcm,
   resolveLcm,
@@ -92,5 +95,30 @@ describe("the instruction", () => {
     }
     expect(ST_STOCK_SUMMARY_PROMPTS).toHaveLength(3)
     expect(isStStockSummaryPrompt("Summarize the story.")).toBe(false)
+  })
+})
+
+describe("chunk sizes", () => {
+  const owner = { target: 12_000, maximum: 20_000 }
+  it("is the whole recent band when automatic: one summary a round", () => {
+    expect(chunkSize(null, owner)).toBe(8000)
+    expect(chunkSize(3000, owner)).toBe(3000)
+  })
+  it("says so only when the chunk is more than the band", () => {
+    const r = { recentTarget: 12_000, recentMax: 20_000, layerTarget: 14_000, layerMax: 18_000 }
+    expect(lcmMisfits({ ...r, leafInput: 8000 }, null)).toEqual([])
+    expect(lcmMisfits({ ...r, leafInput: 8001 }, null).map((m) => m.field)).toEqual(["leafInput"])
+  })
+  it("older history is 32,000 built in and asks for a longer summary, capped at four times", () => {
+    expect(resolveLcm(null, null).backlogInput).toBe(32_000)
+    expect(backlogLength(600, 32_000)).toBe(2400)
+    expect(backlogLength(600, 16_000)).toBe(1200)
+    expect(backlogLength(600, 4000)).toBe(600)
+    expect(backlogLength(600, 100_000)).toBe(2400)
+    expect(backlogLength(1000, 12_000)).toBe(1500)
+  })
+  it("a new chat copies the older-history size only when the account sets it", () => {
+    expect(newChatLcm(null).backlogInput).toBeUndefined()
+    expect(newChatLcm({ backlogInput: 20_000 }).backlogInput).toBe(20_000)
   })
 })

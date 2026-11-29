@@ -1,4 +1,4 @@
-import { planningContext, summaryChunkBudget } from "./lcmModelBudget.ts"
+import { backlogChunk, planningContext, summaryChunkBudget } from "./lcmModelBudget.ts"
 import { resolveSummaryModel } from "../assembler/summaryModel.ts"
 import { chatKinds } from "@dreamspan/shared/chatKinds.ts"
 import { workshopText, workshopTranscript } from "./workshopTranscript.ts"
@@ -33,7 +33,7 @@ import { lcmPath } from "./lcmPath.ts"
 import { NotFound, type ReadOps, StorageError } from "./ops.ts"
 import { query } from "./tx.ts"
 import { readDefaults } from "./generationSettings.ts"
-import { chunkSize, lcmMisfits, resolveLcm } from "@dreamspan/shared/lcmSettings.ts"
+import { backlogLength, chunkSize, lcmMisfits, resolveLcm } from "@dreamspan/shared/lcmSettings.ts"
 import { endOfRequestText } from "@dreamspan/shared/endOfRequest.ts"
 
 /** The speed of the model's last requests, for how long the work takes; null without any. */
@@ -119,20 +119,47 @@ export const makeLcmEnableReadHandlers = Effect.gen(function* () {
           ...base,
           events: (slot) => Effect.map(base.events(slot), (read) => [...read, forced])
         })
-        const built = yield* assembler
+        const snapshot = yield* assembler
           .assemble({ now: Date.now(), timeZone: "UTC", frozen: {}, random: Math.random })
           .pipe(
             Effect.provide(layer),
-            Effect.map((snapshot) => snapshot.lcm ?? null),
             Effect.catchTag("AssemblyFailed", () => Effect.succeed(null))
           )
+        const built = snapshot?.lcm ?? null
         const measure = built?.measure
+        // The chunk for older history as the summary model fits it, as planning measures it.
+        const backlogOf = (chunk: number) =>
+          Effect.gen(function* () {
+            const { model } = yield* resolveSummaryModel(base, state.modelBindings)
+            if (!model || !snapshot) return null
+            return yield* backlogChunk({
+              sql,
+              assembler,
+              layer,
+              model,
+              reply: snapshot,
+              settings: resolved,
+              configuredStyle: state.lcm?.style ?? account?.style,
+              chatId,
+              leafInput: chunk,
+              layerMax: built?.layerBudget?.maximum ?? 0
+            })
+          }).pipe(Effect.catchTag("AssemblyFailed", () => Effect.succeed(null)))
+        const chunk = built?.recentBudget ? chunkSize(resolved.leafInput, built.recentBudget) : 0
+        const wide = built?.recentBudget && built.layerBudget && measure ? yield* backlogOf(chunk) : null
         const fitted =
           built?.recentBudget && built.layerBudget && measure
             ? {
                 recent: { ...built.recentBudget, clamped: measure.recentClamped },
                 layer: { ...built.layerBudget, clamped: measure.layerClamped },
-                chunk: chunkSize(resolved.leafInput, built.recentBudget)
+                chunk,
+                backlog: wide
+                  ? { chunk: wide.chunk, length: wide.length, clamped: wide.clamped }
+                  : {
+                      chunk: resolved.backlogInput,
+                      length: backlogLength(resolved.leafTarget, resolved.backlogInput),
+                      clamped: false
+                    }
               }
             : null
         const room = measure ? { context: measure.context, fixed: measure.fixed, reply: measure.reply } : null
@@ -308,7 +335,7 @@ export const makeLcmEnableReadHandlers = Effect.gen(function* () {
           countPrefix: settings.withPreset === "specific"
         })
         const leafInput = Math.min(chunkSize(settings.leafInput, recent), summaryBudget.room)
-        if (leafInput < 1 || leafInput * 2 > recent.maximum - recent.target) {
+        if (leafInput < 1 || leafInput > recent.maximum - recent.target) {
           const blocked = blockedWith("runway")
           return { enabled, imported: offer, fromScratch: blocked, adopted: offer ? blocked : null, ...noted }
         }
@@ -330,6 +357,19 @@ export const makeLcmEnableReadHandlers = Effect.gen(function* () {
           for (const [message, only] of replyOnly) if (only) notPrefix.add(message)
           prefix = built.request.messages.reduce((n, m, at) => n + (notPrefix.has(at) ? 0 : tokensOf(m)), 0)
         }
+        // Older history is cut into larger chunks, as the planner cuts it (DESIGN §8, 2026-11-29).
+        const wide = yield* backlogChunk({
+          sql,
+          assembler,
+          layer,
+          model,
+          reply: built,
+          settings,
+          configuredStyle: state.lcm?.style ?? defaults.lcm?.style,
+          chatId,
+          leafInput,
+          layerMax: built.lcm?.layerBudget?.maximum ?? 0
+        })
         const speed = yield* recentSpeed(sql, userId, model.modelId)
         const thinking = expectedThinking(model, yield* measuredThinking(sql, userId, model.modelId))
         const [priced] = yield* sql<{ write: number | null }>`
@@ -349,6 +389,7 @@ export const makeLcmEnableReadHandlers = Effect.gen(function* () {
               layer: layerBefore,
               leafInput,
               leafTarget: settings.leafTarget,
+              ...(wide.applies ? { backlogInput: wide.chunk, backlogTarget: wide.length } : {}),
               fanout: state.lcm?.fanout ?? 5,
               condenseTarget: state.lcm?.condenseTarget ?? 800,
               cached: settings.withPreset === "current" && (model.cacheTtlS ?? 0) > 0,

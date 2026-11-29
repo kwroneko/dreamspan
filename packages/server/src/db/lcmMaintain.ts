@@ -1,7 +1,7 @@
 import type { MaintenancePlanner } from "../lcm/planning.ts"
 import { rerunRequests, summaryChoices } from "./lcmFork.ts"
 import { viewAt } from "./forkState.ts"
-import { MAX_CHUNK_SLOTS } from "./lcmLimits.ts"
+import { MAX_REFRESH_SLOTS } from "./lcmLimits.ts"
 import { createHash } from "node:crypto"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import type { Summary } from "@dreamspan/shared/lcm.ts"
@@ -375,8 +375,8 @@ export const maintain = (
     const chunkFor = (chain: ReadonlyArray<LcmSlot>, ask?: Ask, source?: Summary) =>
       !chain.length || chain.some((c) => c.generating) || !chain.some((c) => c.versionId !== null)
         ? []
-        : Array.from({ length: Math.ceil(chain.length / MAX_CHUNK_SLOTS) }, (_, n) => ({
-            inputs: chain.slice(n * MAX_CHUNK_SLOTS, (n + 1) * MAX_CHUNK_SLOTS).map(slotInput),
+        : Array.from({ length: Math.ceil(chain.length / MAX_REFRESH_SLOTS) }, (_, n) => ({
+            inputs: chain.slice(n * MAX_REFRESH_SLOTS, (n + 1) * MAX_REFRESH_SLOTS).map(slotInput),
             target: options.leafTarget,
             clipTokens: options.clipTokens,
             refresh: true,
@@ -386,7 +386,7 @@ export const maintain = (
           })).filter(
             (chunk) =>
               !source ||
-              source.slotCount <= MAX_CHUNK_SLOTS ||
+              source.slotCount <= MAX_REFRESH_SLOTS ||
               !completed
                 .get(`${source.id}:${ask?.id ?? ""}`)
                 ?.some(
@@ -449,7 +449,7 @@ export const maintain = (
               largeRequests: Object.fromEntries(
                 [...forced].filter(([id]) => {
                   const source = byId.get(id)
-                  return source?.level === 1 && source.slotCount > MAX_CHUNK_SLOTS
+                  return source?.level === 1 && source.slotCount > MAX_REFRESH_SLOTS
                 })
               ),
               explicit: [...explicit],

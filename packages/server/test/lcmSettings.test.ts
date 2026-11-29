@@ -94,12 +94,12 @@ lcmTest("a new chat copies the account default, its fields fall back to it, and 
   })
 )
 
-lcmTest("a chunk that doesn't fit twice in the recent band plans nothing, without failing", (server) =>
+lcmTest("a chunk larger than the recent band plans nothing, without failing", (server) =>
   Effect.gen(function* () {
-    // A band of 1,000 tokens and a chunk of 800: the Summaries section says so under the chunk size.
+    // A band of 1,000 tokens and a chunk of 1,200: the Summaries section says so under the chunk size.
     const h = yield* lcmHarness(server, {
       messages: 0,
-      settings: { recentTarget: 2_000, recentMax: 3_000, layerTarget: 1_000, layerMax: 1_500, leafInput: 800 }
+      settings: { recentTarget: 2_000, recentMax: 3_000, layerTarget: 1_000, layerMax: 1_500, leafInput: 1_200 }
     })
     for (let n = 0; n < 40; n++) yield* h.append(message(n))
     const plan = yield* h.reader.PlanSummaries({
@@ -187,9 +187,7 @@ lcmTest("pairs that don't fit are scaled down and said so, and the reply still a
     assert.isBelow(view.fitted!.recent.target, view.fitted!.recent.maximum)
     // The chunk the settings name is too large for the scaled band: said under it.
     assert.isTrue(
-      view.fit.some(
-        (m) => m.field === "leafInput" && m.message.startsWith("Chunk size 4,000 needs a gap of at least 8,000 tokens.")
-      )
+      view.fit.some((m) => m.field === "leafInput" && m.message.startsWith("Chunk size 4,000 is more than the "))
     )
     assert.isNotNull(view.now)
     const last = h.rows.at(-1)!
@@ -211,7 +209,8 @@ lcmTest("pairs that don't fit are scaled down and said so, and the reply still a
     yield* h.api.ChangeLcmSettings({ chatId: h.chat.id, change: { leafInput: null } })
     const fitting = yield* h.api.GetLcmSettings({ chatId: h.chat.id, leafSlotId: last.slotId })
     assert.deepStrictEqual(fitting.fit, [])
-    assert.strictEqual(fitting.fitted!.chunk, 500)
+    // Automatic: the whole band, 3,000 − 2,000.
+    assert.strictEqual(fitting.fitted!.chunk, 1000)
     assert.isFalse(fitting.fitted!.recent.clamped)
   })
 )

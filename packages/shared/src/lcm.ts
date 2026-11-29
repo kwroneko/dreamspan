@@ -248,13 +248,24 @@ export const LcmSettingsView = Schema.Struct({
     when: LcmWhen,
     style: Schema.String,
     leafInput: Schema.NullOr(Schema.Int),
+    backlogInput: Schema.Int,
     leafTarget: Schema.Int,
     from: Schema.Record(Schema.String, Source)
   }),
   /** The account default, for "Reset to account default". */
   account: Schema.NullOr(LcmDefaults),
-  /** The pairs as assembly uses them, scaled to what the model leaves, and the chunk; null without a model. */
-  fitted: Schema.NullOr(Schema.Struct({ recent: Pair, layer: Pair, chunk: Schema.Int })),
+  /**
+   * The pairs as assembly uses them, scaled to what the model leaves, the chunk, and the chunk for
+   * older history fitted to the summary model with the summary length it asks for; null without a model.
+   */
+  fitted: Schema.NullOr(
+    Schema.Struct({
+      recent: Pair,
+      layer: Pair,
+      chunk: Schema.Int,
+      backlog: Schema.Struct({ chunk: Schema.Int, length: Schema.Int, clamped: Schema.Boolean })
+    })
+  ),
   /** The model's room: its context, the fixed part (preset, cards, notes) and the reply reserve. */
   room: Schema.NullOr(Schema.Struct({ context: Schema.Int, fixed: Schema.Int, reply: Schema.Int })),
   /** The current figures of the next context: recent messages kept as written and the summary block. */

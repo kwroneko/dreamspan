@@ -40,6 +40,8 @@ const sizes = {
   tail: Schema.optionalKey(Schema.String),
   /** Chunk size: the tokens of messages one summary covers. */
   leafInput: Schema.optionalKey(Tokens),
+  /** The chunk size for older history that's already there (a backfill, a reset, a long stretch). */
+  backlogInput: Schema.optionalKey(Tokens),
   /** Summary length, in tokens; the instruction asks for it in words (`summaryWords`). */
   leafTarget: Schema.optionalKey(Tokens)
 }
@@ -108,6 +110,7 @@ export type LcmField =
   | "when"
   | "style"
   | "leafInput"
+  | "backlogInput"
   | "leafTarget"
 
 /** A change to a chat's settings: a field set, or null to follow the account default again. */
@@ -124,6 +127,7 @@ export const LcmSettingsChange = Schema.Struct({
   when: Schema.optionalKey(Schema.NullOr(LcmWhen)),
   style: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)))),
   leafInput: Schema.optionalKey(Schema.NullOr(Tokens)),
+  backlogInput: Schema.optionalKey(Schema.NullOr(Tokens)),
   leafTarget: Schema.optionalKey(Schema.NullOr(Tokens))
 })
 export type LcmSettingsChange = typeof LcmSettingsChange.Type
@@ -131,8 +135,9 @@ export type LcmSettingsChange = typeof LcmSettingsChange.Type
 /**
  * The built-in values (DESIGN §8). Recent messages 12,000/20,000 and the summaries 14,000/18,000
  * tokens: summaries cover all the older history, and recent chat grows faster, so it gets the
- * wider band. The chunk size has no fixed default: it is min(4,000, half the recent band) once
- * the pair is fitted to the model.
+ * wider band. The chunk size has no fixed default: it is the recent band (target to maximum)
+ * once the pair is fitted to the model. Older history that's already there is cut into chunks of
+ * 32,000 tokens (`backlogInput`), fitted to the summary model (DESIGN §8, 2026-11-29).
  */
 export const LCM_BUILTIN = {
   enabled: true,
@@ -144,6 +149,7 @@ export const LCM_BUILTIN = {
   layerMax: 18_000,
   when: "after-reply" as LcmWhen,
   style: "direct",
+  backlogInput: 32_000,
   leafTarget: 600
 } as const
 
@@ -188,8 +194,10 @@ export interface ResolvedLcm {
   readonly layerMax: number
   readonly when: LcmWhen
   readonly style: string
-  /** Null: min(4,000, half the recent band). */
+  /** Null: the recent band, maximum − target. */
   readonly leafInput: number | null
+  /** The chunk size for older history that's already there, before it is fitted to the summary model. */
+  readonly backlogInput: number
   readonly leafTarget: number
   /** Where each field comes from. */
   readonly from: Readonly<Record<LcmField, "chat" | "account" | "builtin">>
@@ -236,6 +244,7 @@ export const resolveLcm = (
     when: pick("when", LCM_BUILTIN.when) as LcmWhen,
     style: pick("style", LCM_BUILTIN.style) as string,
     leafInput: pick("leafInput", null) as number | null,
+    backlogInput: pick("backlogInput", LCM_BUILTIN.backlogInput) as number,
     leafTarget: pick("leafTarget", LCM_BUILTIN.leafTarget) as number,
     from
   }
@@ -243,8 +252,8 @@ export const resolveLcm = (
 
 /**
  * What a new chat stores: a full copy of the account default as it resolves now, so a later
- * change of the default leaves the chat as it was (the chunk size only when the account sets
- * it). The instruction is never copied: a chat follows the account's instruction until the
+ * change of the default leaves the chat as it was (the two chunk sizes only when the account
+ * sets them). The instruction is never copied: a chat follows the account's instruction until the
  * user gives the chat its own (DESIGN §8 [P], summarytail1).
  */
 export const newChatLcm = (defaults: LcmDefaults | null | undefined, enabled?: boolean): LcmSettings => {
@@ -261,7 +270,8 @@ export const newChatLcm = (defaults: LcmDefaults | null | undefined, enabled?: b
     when: r.when,
     style: r.style,
     leafTarget: r.leafTarget,
-    ...(r.leafInput !== null ? { leafInput: r.leafInput } : {})
+    ...(r.leafInput !== null ? { leafInput: r.leafInput } : {}),
+    ...(r.from.backlogInput === "account" ? { backlogInput: r.backlogInput } : {})
   }
 }
 
@@ -282,9 +292,24 @@ export const loweredTarget = (target: number, maximum: number, newMaximum: numbe
   return Math.max(1, share > 0 && share < newMaximum ? share : newMaximum - 1)
 }
 
-/** The chunk size: the setting, else min(4,000, half the recent band). */
+/**
+ * The chunk size of a running chat's pass: the setting, else the whole recent band. Planning
+ * starts at the band's midpoint, so a pass is one summary of what lies before the target then
+ * (about half the band), and the other half is the time it has to be ready before the maximum.
+ */
 export const chunkSize = (leafInput: number | null, recent: { readonly target: number; readonly maximum: number }) =>
-  leafInput ?? Math.min(4000, Math.floor((recent.maximum - recent.target) / 2))
+  leafInput ?? Math.max(0, Math.floor(recent.maximum - recent.target))
+
+/** Summary length grows with a chunk of older history past this many tokens (`backlogLength`). */
+export const LENGTH_PER_TOKENS = 8000
+
+/**
+ * The summary length asked for a chunk of older history (DESIGN §8 [P]): the summary length for
+ * every `LENGTH_PER_TOKENS` tokens of the chunk, in hundreds, at least the summary length and at
+ * most four times it. With the built-in 600, a 32,000-token chunk asks for 2,400.
+ */
+export const backlogLength = (leafTarget: number, chunk: number) =>
+  Math.min(leafTarget * 4, Math.max(leafTarget, Math.round((leafTarget * chunk) / LENGTH_PER_TOKENS / 100) * 100))
 
 /** A setting that doesn't fit: one plain sentence, keyed by the field it is shown under. */
 export interface LcmMisfit {
@@ -296,13 +321,13 @@ const n = (value: number) => Math.round(value).toLocaleString("en-US")
 
 /**
  * The fit check (DESIGN §8: "the section shows when the pairs don't fit"): both maxima beside
- * the fixed part and the reply against the model's context; the chunk twice inside the recent
+ * the fixed part and the reply against the model's context; the chunk inside the recent
  * band; each target below its maximum.
  */
 export const lcmMisfits = (
   r: Pick<ResolvedLcm, "recentTarget" | "recentMax" | "layerTarget" | "layerMax" | "leafInput">,
   room: { readonly context: number; readonly fixed: number; readonly reply: number } | null,
-  /** The recent pair as fitted to the model, which the chunk must fit twice; the settings' own without a model. */
+  /** The recent pair as fitted to the model, which the chunk must fit in; the settings' own without a model. */
   recent: { readonly target: number; readonly maximum: number } = { target: r.recentTarget, maximum: r.recentMax }
 ): ReadonlyArray<LcmMisfit> => {
   const out: Array<LcmMisfit> = []
@@ -326,10 +351,10 @@ export const lcmMisfits = (
       })
   }
   const chunk = chunkSize(r.leafInput, recent)
-  if (recent.target < recent.maximum && (chunk < 1 || chunk * 2 > recent.maximum - recent.target))
+  if (recent.target < recent.maximum && (chunk < 1 || chunk > recent.maximum - recent.target))
     out.push({
       field: "leafInput",
-      message: `Chunk size ${n(chunk)} needs a gap of at least ${n(chunk * 2)} tokens. The recent target and maximum are ${n(recent.maximum - recent.target)} apart.`
+      message: `Chunk size ${n(chunk)} is more than the ${n(recent.maximum - recent.target)} tokens between the recent target and maximum.`
     })
   return out
 }

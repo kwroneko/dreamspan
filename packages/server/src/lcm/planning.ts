@@ -16,6 +16,11 @@ interface LeafPlanningInput {
   /** Slots a chunk ends before: where a separate context's view diverges (unit C7). */
   readonly cuts?: ReadonlySet<string>
   readonly limit: number
+  /**
+   * Older history that's already there (DESIGN §8, 2026-11-29): while more than one `leafInput`
+   * chunk lies before the kept part, chunks are cut at this size and ask for this length.
+   */
+  readonly backlog?: { readonly leafInput: number; readonly target: number }
 }
 interface LeafChunk {
   readonly inputs: ReturnType<typeof slotInput>[]
@@ -34,21 +39,31 @@ export const slotCost = (s: LcmSlot) => tokensOf(s)
 
 export const defaultLeafPlanner: LeafPlanner = {
   id: "leaf",
-  plan: ({ raw, recent, leafInput, target, covered, held, cuts, limit }) => {
+  plan: ({ raw, recent, leafInput, target, covered, held, cuts, limit, backlog }) => {
     if (raw.reduce((n, s) => n + slotCost(s), 0) <= (recent.target + recent.maximum) / 2) return []
     let keep = 0,
       end = raw.length
     while (end > 0 && keep < recent.target) keep += slotCost(raw[--end]!)
+    // The tokens still to summarize from each slot to the kept part.
+    const left: Array<number> = new Array(end + 1).fill(0)
+    for (let at = end - 1; at >= 0; at--)
+      left[at] = left[at + 1]! + (covered.has(raw[at]!.id) || held.has(raw[at]!.id) ? 0 : slotCost(raw[at]!))
+    const steady = { leafInput, target }
     const chunks: LeafChunk[] = []
     let chunk: LcmSlot[] = [],
-      tokens = 0
+      tokens = 0,
+      size = steady
     const flush = () => {
       if (chunk.length)
-        chunks.push({ inputs: chunk.map(slotInput), target, clipTokens: Math.max(1, Math.floor(leafInput * 1.5)) })
+        chunks.push({
+          inputs: chunk.map(slotInput),
+          target: size.target,
+          clipTokens: Math.max(1, Math.floor(size.leafInput * 1.5))
+        })
       chunk = []
       tokens = 0
     }
-    for (const s of raw.slice(0, end)) {
+    for (const [at, s] of raw.slice(0, end).entries()) {
       if (chunks.length >= limit) break
       if (covered.has(s.id) || held.has(s.id)) {
         flush()
@@ -57,9 +72,16 @@ export const defaultLeafPlanner: LeafPlanner = {
       if (s.generating) break
       if (cuts?.has(s.id)) flush()
       if (chunks.length >= limit) break
+      // A chunk's size is chosen where it starts: older history beyond one pass's worth takes the
+      // backlog size, the rest the running chat's.
+      if (!chunk.length) size = backlog && left[at]! > leafInput ? backlog : steady
       chunk.push(s)
       tokens += slotCost(s)
-      if (chunk.length >= MAX_CHUNK_SLOTS || tokens >= leafInput || (s.children >= 2 && tokens >= leafInput / 4))
+      if (
+        chunk.length >= MAX_CHUNK_SLOTS ||
+        tokens >= size.leafInput ||
+        (s.children >= 2 && tokens >= size.leafInput / 4)
+      )
         flush()
     }
     if (chunks.length < limit) flush()

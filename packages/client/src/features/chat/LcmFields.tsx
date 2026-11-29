@@ -618,7 +618,7 @@ export function LcmFields({
         {errorFor("when") && <p className="text-sm text-danger">{errorFor("when")}</p>}
       </Fieldset>
       <details className="group" open={advanced} onToggle={(event) => setAdvanced(event.currentTarget.open)}>
-        <Tooltip label="Shows chunk size and summary length settings.">
+        <Tooltip label="Shows the chunk sizes and the summary length.">
           <summary className="cursor-pointer text-sm font-medium text-text">Advanced</summary>
         </Tooltip>
         <div className="mt-3 flex flex-col gap-4">
@@ -643,6 +643,32 @@ export function LcmFields({
               onReset={() => void write({ leafInput: null })}
             />
             <Problems misfits={fit.filter((m) => m.field === "leafInput")} />
+          </div>
+          <div className="flex flex-col gap-1">
+            <TokensInput
+              place={place}
+              label="Older history"
+              about="Choose how many tokens of messages one summary covers when the messages are already there, such as when summaries are turned on in a long chat."
+              value={resolved.backlogInput}
+              disabled={disabled}
+              invalid={false}
+              onCommit={(value) => write({ backlogInput: value })}
+            />
+            {fitted && (
+              <p className="text-sm text-muted">
+                {fitted.backlog.clamped ? "Made smaller for the summary model: " : "Older history now: "}
+                {tokens(fitted.backlog.chunk)} tokens, each summary up to {tokens(summaryWords(fitted.backlog.length))}{" "}
+                words.
+              </p>
+            )}
+            <Origin
+              scope={scope}
+              from={resolved.from.backlogInput ?? "builtin"}
+              same={resolved.backlogInput === Number(fallback.backlogInput ?? LCM_BUILTIN.backlogInput)}
+              fallback={tokens(Number(fallback.backlogInput ?? LCM_BUILTIN.backlogInput))}
+              disabled={disabled}
+              onReset={() => void write({ backlogInput: null })}
+            />
           </div>
           <div className="flex flex-col gap-1">
             <TokensInput

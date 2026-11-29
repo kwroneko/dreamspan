@@ -171,6 +171,8 @@ export const lcmHarness = (
     readonly judge?: (request: Recorded) => Reply
     readonly fallback?: (request: Recorded) => Reply
     readonly settings?: Record<string, unknown>
+    /** The models' context window; 8,192 by default. */
+    readonly context?: number
   } = {}
 ) =>
   Effect.gen(function* () {
@@ -219,10 +221,10 @@ export const lcmHarness = (
           connectionId: connection.id,
           key,
           overrides: {
-            context: 8192,
+            context: options.context ?? 8192,
             tools: true,
             // The response length the old preset fixture set, now the model's own setting.
-            settings: { samplers: { openai_max_context: 8192, openai_max_tokens: 512 } }
+            settings: { samplers: { openai_max_context: options.context ?? 8192, openai_max_tokens: 512 } }
           }
         }),
         (m) => ({ connection: connection.id, model: m.id })
@@ -238,8 +240,9 @@ export const lcmHarness = (
       schemaVersion: 1,
       origin: "user",
       sourcePath: null,
-      doc: importStPreset(JSON.stringify({ frequency_penalty: 0, openai_max_context: 8192, openai_max_tokens: 512 }))
-        .document!
+      doc: importStPreset(
+        JSON.stringify({ frequency_penalty: 0, openai_max_context: options.context ?? 8192, openai_max_tokens: 512 })
+      ).document!
     })
     const defaults = (extra: { judge?: typeof judge; fallback?: typeof fallback; spendAhead?: boolean } = {}) =>
       api.SetGenerationDefaults({
@@ -274,6 +277,8 @@ export const lcmHarness = (
           enabled: true,
           leafInput: 500,
           leafTarget: 100,
+          // Older history in chunks of the same size, unless a test of the backlog sets its own.
+          backlogInput: 500,
           ...PAIRS_8K,
           ...options.settings
         }

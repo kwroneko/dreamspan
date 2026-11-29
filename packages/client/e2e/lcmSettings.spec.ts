@@ -14,6 +14,7 @@ import { ADMIN, apiLogin, serverPerFile, withAdmin } from "./support/server.ts"
 import { type Client, loginCookie, withCookie } from "./support/rpc.ts"
 import { startProvider, type FakeProvider } from "./support/provider.ts"
 import { closePanel, openPanel, openSummarySettings } from "./support/panel.ts"
+import { expectLayout } from "./support/layoutAudit.ts"
 
 const server = serverPerFile({ ...withAdmin, FAKE_GENERATOR_TPS: "60" })
 test.describe.configure({ mode: "serial" })
@@ -195,6 +196,12 @@ for (const width of [1440, 390])
     await expect(section).toContainText("This chat's own; the account default is 600.")
     // The instruction asks for the length in words.
     await expect(section).toContainText("{{words}} now: 375.")
+    // Older history: its own chunk size, 32,000 built in, with the size and length it comes to.
+    const older = section.getByLabel("Older history", { exact: true })
+    await expect(older).toHaveValue("32000")
+    await expect(section).toContainText(/(Older history now|Made smaller for the summary model): [\d,]+ tokens/)
+    await setNumber(older, "20000")
+    await expect(section).toContainText("This chat's own; the account default is 32,000.")
     await page.reload()
     section = await summaries(page)
     await expect(section.getByRole("button", { name: "Instruction and messages only" })).toHaveAttribute(
@@ -207,6 +214,7 @@ for (const width of [1440, 390])
     // Advanced stays open through the reload.
     await expect(section.getByLabel("Chunk size", { exact: true })).toHaveValue("3000")
     await expect(section.getByLabel("Summary length", { exact: true })).toHaveValue("500")
+    await expect(section.getByLabel("Older history", { exact: true })).toHaveValue("20000")
     // Back to the defaults for the next viewport.
     await resetAll(section)
     await section.getByLabel("Chunk size", { exact: true }).fill("")
@@ -214,6 +222,7 @@ for (const width of [1440, 390])
     await expect(section.getByRole("button", { name: "Reset to account default" })).toHaveCount(0)
     const settings = await admin((api) => api.GetLcmSettings({ chatId, leafSlotId: null }))
     expect(settings.resolved.leafInput).toBeNull()
+    expect(settings.resolved.backlogInput).toBe(32_000)
     expect(settings.resolved.withPreset).toBe("current")
     expect(settings.resolved.withNotes).toBe(false)
     expect(settings.resolved.style).toBe("direct")
@@ -319,6 +328,26 @@ for (const width of [390, 1440])
       const filled = await openPanel(page, "Prompt preset")
       await expect(filled.getByText(/\{\{summary\}\}: Summary \(from ST\) note \(~[\d,]+ tokens\)/)).toBeVisible()
     }
+  })
+
+for (const [width, colorScheme] of [
+  [1250, "dark"],
+  [1920, "light"],
+  [1920, "dark"]
+] as const)
+  test(`Advanced lays out both chunk sizes at ${width} ${colorScheme}`, async ({ page }, info) => {
+    await open(page, width, colorScheme)
+    const section = await summaries(page)
+    const advanced = section.getByText("Advanced", { exact: true })
+    if (!(await section.getByLabel("Older history", { exact: true }).isVisible())) await advanced.click()
+    const older = section.getByLabel("Older history", { exact: true })
+    await older.scrollIntoViewIfNeeded()
+    await expect(section).toContainText(/(Older history now|Made smaller for the summary model): [\d,]+ tokens/)
+    await expectLayout(page, info, `summary-advanced-${width}-${colorScheme}`, {
+      scope: 'section[aria-label="Summary settings"]'
+    })
+    await shoot(page, `summaries-advanced-backlog-${width}-${colorScheme}`)
+    await closePanel(page)
   })
 
 for (const width of [1440, 390])

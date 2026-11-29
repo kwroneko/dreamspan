@@ -148,9 +148,11 @@ export const environment = (
     const chats = yield* api.ListChats({ limit: 50, before: null })
     const chatNamed = (name: string) => chats.find((c) => c.title === name)!
 
+    // Older history in the same small chunks: these tests are of the backfill's mechanics.
     const knobs = {
       enabled: false,
       leafInput: 600,
+      backlogInput: 600,
       leafTarget: L1_TOKENS,
       fanout: 3,
       condenseTarget: CONDENSED_TOKENS,
