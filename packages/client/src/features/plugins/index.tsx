@@ -234,6 +234,7 @@ function CheckReport({ report }: { report: PluginReport | null }) {
                       ready: "This version couldn't run."
                     }[report.step]}
           </p>
+          {!report.ok && report.detail && <p className="[overflow-wrap:anywhere]">{report.detail}</p>}
           <p className="text-xs text-muted">Version {report.commit.slice(0, 8)}</p>
         </Alert>
       ) : (
@@ -517,6 +518,9 @@ function PluginDetail({ plugin }: { plugin: Detail }) {
                   {entry.commit.slice(0, 8)}
                   {plugin.pin?.enabledCommits?.includes(entry.commit) ? " · Enabled before" : ""}
                 </p>
+                {entry.problem && (
+                  <p className="text-sm text-danger [overflow-wrap:anywhere]">Can't be turned on. {entry.problem}</p>
+                )}
                 {admin && (
                   <div>
                     <Button

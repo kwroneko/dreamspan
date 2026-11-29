@@ -5,7 +5,7 @@ import { lstat, mkdir, opendir, readdir, readFile, realpath, writeFile, rm } fro
 import { join, resolve, sep } from "node:path"
 import git from "isomorphic-git"
 import { Schema } from "effect"
-import { PluginCommit, PluginId, PluginManifest } from "@dreamspan/shared/plugins.ts"
+import { PluginCommit, PluginId, PluginManifest, settingDeclarationShapeProblem } from "@dreamspan/shared/plugins.ts"
 
 export const limits = { file: 512 * 1024, bytes: 8 * 1024 * 1024, files: 256, directories: 512, depth: 24 }
 export const validPath = (path: string) => {
@@ -174,6 +174,18 @@ export const sameTree = (a: Map<string, Uint8Array>, b: Map<string, Uint8Array>)
     return other !== undefined && Buffer.from(value).equals(other)
   })
 
+/** A manifest whose settings declaration is malformed; the message is plain and safe to show. */
+export class SettingsDeclarationError extends Error {}
+/** Decodes a committed manifest, naming a malformed settings declaration instead of a schema error. */
+export const decodeManifest = (raw: Uint8Array) => {
+  const parsed: unknown = JSON.parse(Buffer.from(raw).toString("utf8"))
+  const problem =
+    typeof parsed === "object" && parsed !== null && "settings" in parsed
+      ? settingDeclarationShapeProblem(parsed.settings)
+      : null
+  if (problem) throw new SettingsDeclarationError(problem)
+  return Schema.decodeUnknownSync(PluginManifest)(parsed)
+}
 export const snapshot = async (
   dataDir: string,
   owner: string,
@@ -201,7 +213,7 @@ export const snapshot = async (
     if (tree.has(reserved)) throw new Error("Reserved plugin build filename")
   const raw = tree.get("dreamspan-plugin.json")
   if (!raw) throw new Error("Missing plugin manifest")
-  const manifest = Schema.decodeUnknownSync(PluginManifest)(JSON.parse(Buffer.from(raw).toString("utf8")))
+  const manifest = decodeManifest(raw)
   if (manifest.id !== id) throw new Error("Plugin id does not match folder")
   for (const entry of [manifest.server, manifest.worker, manifest.client])
     if (entry && !tree.has(validPath(entry))) throw new Error("Missing plugin entry")
@@ -294,11 +306,15 @@ export const repoVersions = async (folder: string, extra: ReadonlyArray<string>)
       try {
         const files = await commitFiles(folder, commit)
         const raw = files.get("dreamspan-plugin.json")
-        const manifest = raw
-          ? Schema.decodeUnknownSync(PluginManifest)(JSON.parse(Buffer.from(raw).toString("utf8")))
-          : null
         const message = log.find((v) => v.commit === commit)?.message ?? "Previously enabled version"
-        return { commit, message, manifest }
+        try {
+          return { commit, message, manifest: raw ? decodeManifest(raw) : null }
+        } catch (error) {
+          // Still listed, with the reason, so the person sees what to fix.
+          if (error instanceof SettingsDeclarationError)
+            return { commit, message, manifest: null, problem: error.message }
+          throw error
+        }
       } catch {
         return { commit, message: "Version unavailable", manifest: null }
       }
