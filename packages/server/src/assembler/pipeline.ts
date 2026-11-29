@@ -399,6 +399,11 @@ export interface Assembly {
   /** Speakers of those messages who have left the cast, by entity: their messages keep their names. */
   departed?: ReadonlyMap<string, CardInput>
   projected?: ReadonlyArray<ProjectedEntry>
+  /**
+   * How a history line gets its speaker's name in its content (the preset's names behavior),
+   * installed by the `names.label` stage; absent: the plain label, always added.
+   */
+  nameLabel?: (name: string, text: string) => string
   /** Installed by the registered end stage; compose expands it after other text, before prefill. */
   renderEndOfRequest?: () => StMessage | undefined
   /** The end-of-request message (DESIGN §2.2), the request's last; absent: none this turn. */

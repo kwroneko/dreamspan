@@ -6,6 +6,13 @@
 /** A history line with its speaker's name before it (the preset's names behavior). */
 export const speakerLabel = (name: string, text: string) => `${name}: ${text}`
 
+/**
+ * The speaker label once (`names.label`): a text that already starts with exactly "<name>:", as
+ * a reply that wrote its own name does, keeps it as it is instead of getting a second one.
+ */
+export const speakerLabelOnce = (name: string, text: string) =>
+  name !== "" && text.startsWith(`${name}:`) ? text : speakerLabel(name, text)
+
 /** A card's own block, its text between tags named after it (a note sent on its own turns). */
 export const nameBlock = (name: string, text: string) => `<${name}>\n${text}\n</${name}>`
 

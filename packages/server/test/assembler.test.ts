@@ -1558,6 +1558,66 @@ describe("several characters (DESIGN §5.0–§5.4)", () => {
     expect(text).not.toContain("Selene sails.")
   })
 
+  it("names a line once when its text already starts with its speaker's name (names.label)", async () => {
+    const fixture = (names_behavior?: number) =>
+      group({
+        messages: [
+          { side: "assistant", content: "Mira: Ledger's open.", speaker: "mira" },
+          { side: "assistant", content: "Mira:Exact.", speaker: "mira" },
+          { side: "assistant", content: "Mira: says Oren, Ferry's shut.", speaker: "oren" },
+          { side: "assistant", content: "Oren keeps the ferry.", speaker: "oren" },
+          { side: "assistant", content: "oren: lower case.", speaker: "oren" },
+          { side: "user", content: "Tobin: Both of you, listen." }
+        ],
+        preset: preset({
+          group_nudge_prompt: "[Write the next reply only as {{char}}.]",
+          ...(names_behavior === undefined ? {} : { names_behavior })
+        })
+      })
+    const lines = (snapshot: ContextSnapshot) => contents(snapshot).filter((m) => !m.startsWith("system:"))
+    // ST's group default: the characters' lines are named, the user's isn't.
+    expect(lines(await assembled(fixture())).slice(0, 6)).toEqual([
+      "assistant: Mira: Ledger's open.",
+      "assistant: Mira:Exact.",
+      "assistant: Oren: Mira: says Oren, Ferry's shut.",
+      "assistant: Oren: Oren keeps the ferry.",
+      "assistant: Oren: oren: lower case.",
+      "user: Tobin: Both of you, listen."
+    ])
+    // Names in the content: the user's line too, once.
+    const inContent = await assembled(fixture(2))
+    expect(lines(inContent).slice(0, 6)).toEqual([
+      "assistant: Mira: Ledger's open.",
+      "assistant: Mira:Exact.",
+      "assistant: Oren: Mira: says Oren, Ferry's shut.",
+      "assistant: Oren: Oren keeps the ferry.",
+      "assistant: Oren: oren: lower case.",
+      "user: Tobin: Both of you, listen."
+    ])
+    // A summary request reads the history the same way.
+    const summary = await assembled(fixture(2), { summarizing: true })
+    expect(lines(summary)).toContain("assistant: Mira: Ledger's open.")
+    expect(lines(summary).join("\n")).not.toContain("Mira: Mira:")
+    // Names as the message's name field: the content is the stored text.
+    expect(lines(await assembled(fixture(1))).slice(0, 2)).toEqual([
+      "assistant: Mira: Ledger's open.",
+      "assistant: Mira:Exact."
+    ])
+    // Without the stage, the plain label is always added.
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const own = yield* makeAssembler
+        yield* own.stages.disable("names.label")
+        const disabled = yield* assembleFixture(fixture(2), { assembler: own })
+        expect(lines(disabled).slice(0, 2)).toEqual([
+          "assistant: Mira: Mira: Ledger's open.",
+          "assistant: Mira: Mira:Exact."
+        ])
+        expect(lines(disabled)[5]).toBe("user: Tobin: Tobin: Both of you, listen.")
+      }).pipe(Effect.scoped)
+    )
+  })
+
   it("puts each card, wrapped as <Name>, at the Definitions marker, with stable bindings and the speaker named at the tail", async () => {
     const snapshot = await assembled(
       group({

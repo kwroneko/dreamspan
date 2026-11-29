@@ -9,7 +9,7 @@ import { gapLinesStage } from "./gapLines.ts"
 import { budgetTokens } from "@dreamspan/shared/imageTokens.ts"
 import { replySectionsOf, sectionsPrefix } from "@dreamspan/shared/replySections.ts"
 import { modelName } from "@dreamspan/shared/cardNames.ts"
-import { nameBlock, speakerLabel } from "./contextMarkup.ts"
+import { nameBlock, speakerLabel, speakerLabelOnce } from "./contextMarkup.ts"
 import { ASSUMED_MAX_OUTPUT, withModelSettings } from "@dreamspan/shared/modelSettings.ts"
 import { fitPair, resolveLcm, summaryMacroPrompts } from "@dreamspan/shared/lcmSettings.ts"
 import {
@@ -1429,7 +1429,7 @@ const chatLine = (
   }
   const named = (prefix: boolean): ChatLine => ({
     role: projected.role,
-    content: prefix ? speakerLabel(projected.name, text) : text,
+    content: prefix ? (assembly.nameLabel ?? speakerLabel)(projected.name, text) : text,
     ...images,
     pieces,
     // A depth-bounded regex script changes it as the chat grows: it isn't part of the stable prefix.
@@ -2204,7 +2204,10 @@ const composeStage = sync("compose", (assembly) => {
     cast.type === "normal" && sendIfEmpty?.text
       ? {
           role: "user" as const,
-          content: doc.names_behavior === "content" ? speakerLabel(names.user, sendIfEmpty.text) : sendIfEmpty.text,
+          content:
+            doc.names_behavior === "content"
+              ? (assembly.nameLabel ?? speakerLabel)(names.user, sendIfEmpty.text)
+              : sendIfEmpty.text,
           ...(doc.names_behavior === "completion" ? { name: sanitizeName(names.user) } : {}),
           pieces: [sendIfEmpty.piece],
           kind: "volatile" as const
@@ -3271,6 +3274,19 @@ const htmlDepthStage = sync("context.htmlDepth", (assembly) => {
   assembly.scripted = scripted
 })
 
+/**
+ * The speaker's name in a history line's content (`names.label`), where the preset's names
+ * behavior adds it: ST's setOpenAIMessages adds "<name>: " to every line, and its cleanUpMessage
+ * has already taken a reply's own leading "<name>:" off when it was saved (the default "Show
+ * {{char}}: in responses" off). Stored text here keeps what the model wrote, so a line that
+ * already starts with exactly "<name>:" keeps it as it is and the request reads as ST's would,
+ * with the name once. Every other line is labeled exactly as before. Without this stage the
+ * plain label is always added.
+ */
+const nameLabelStage = sync("names.label", (assembly) => {
+  assembly.nameLabel = speakerLabelOnce
+})
+
 const builtinStages: ReadonlyArray<AssemblerStage> = [
   pathStage,
   stateStage,
@@ -3335,6 +3351,7 @@ const builtinStages: ReadonlyArray<AssemblerStage> = [
   loreActivationStage,
   htmlDepthStage,
   endOfRequestStage,
+  nameLabelStage,
   workshopInstructionsStage,
   composeStage,
   messagesStage,
