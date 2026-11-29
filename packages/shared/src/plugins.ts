@@ -9,6 +9,86 @@ const PluginScope = Schema.Literals(["instance", "user"])
 const Entry = Schema.NullOr(
   Schema.String.check(Schema.isPattern(/^(?!\/)(?!.*(?:^|\/)\.\.?\/)[a-zA-Z0-9_./-]+\.(?:ts|tsx|js|mjs)$/))
 )
+/**
+ * A saved setting a plugin declares in its manifest, without any server code: one value per
+ * account. `key` is the plugin's own short name; the checker refuses duplicates, defaults that the
+ * declared type refuses, and more than {@link MAX_DECLARED_SETTINGS} keys.
+ */
+const declared = {
+  key: Schema.String.check(Schema.isPattern(/^[a-z][a-zA-Z0-9_.-]{0,63}$/)),
+  label: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80))
+}
+export const PluginSettingDeclaration = Schema.Union([
+  Schema.Struct({ ...declared, type: Schema.Literal("boolean"), default: Schema.Boolean }),
+  Schema.Struct({
+    ...declared,
+    type: Schema.Literal("number"),
+    default: Schema.Finite,
+    min: Schema.optionalKey(Schema.Finite),
+    max: Schema.optionalKey(Schema.Finite),
+    integer: Schema.optionalKey(Schema.Boolean)
+  }),
+  Schema.Struct({
+    ...declared,
+    type: Schema.Literal("string"),
+    default: Schema.String,
+    maxLength: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65536 }))
+  }),
+  Schema.Struct({
+    ...declared,
+    type: Schema.Literal("choice"),
+    default: Schema.String,
+    options: Schema.Array(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120))).check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(50)
+    )
+  })
+])
+export type PluginSettingDeclaration = typeof PluginSettingDeclaration.Type
+export const MAX_DECLARED_SETTINGS = 32
+/** The schema every saved value of a declared setting must pass. */
+export const declaredSettingSchema = (declaration: PluginSettingDeclaration): Schema.Schema<unknown> => {
+  switch (declaration.type) {
+    case "boolean":
+      return Schema.Boolean as Schema.Schema<unknown>
+    case "number": {
+      const { min, max, integer } = declaration
+      return Schema.Finite.check(
+        Schema.makeFilter(
+          (value: number) =>
+            (!integer || Number.isInteger(value)) &&
+            (min === undefined || value >= min) &&
+            (max === undefined || value <= max)
+        )
+      ) as Schema.Schema<unknown>
+    }
+    case "string":
+      return Schema.String.check(Schema.isMaxLength(declaration.maxLength)) as Schema.Schema<unknown>
+    case "choice":
+      return Schema.Literals(declaration.options) as Schema.Schema<unknown>
+  }
+}
+/** Why a manifest's settings declaration can't be used, or null when it can. */
+export const settingDeclarationProblem = (settings: ReadonlyArray<PluginSettingDeclaration>): string | null => {
+  if (settings.length > MAX_DECLARED_SETTINGS) return `A plugin can declare at most ${MAX_DECLARED_SETTINGS} settings.`
+  const keys = new Set<string>()
+  for (const setting of settings) {
+    if (keys.has(setting.key)) return `The setting "${setting.key}" is declared twice.`
+    keys.add(setting.key)
+    if (
+      setting.type === "number" &&
+      setting.min !== undefined &&
+      setting.max !== undefined &&
+      setting.min > setting.max
+    )
+      return `The setting "${setting.key}" has a minimum above its maximum.`
+    if (setting.type === "choice" && new Set(setting.options).size !== setting.options.length)
+      return `The setting "${setting.key}" lists an option twice.`
+    if (!Schema.is(declaredSettingSchema(setting))(setting.default))
+      return `The default of the setting "${setting.key}" isn't one of its accepted values.`
+  }
+  return null
+}
 export const PluginManifest = Schema.Struct({
   id: PluginId,
   name: Schema.String.check(Schema.isMaxLength(120)),
@@ -20,7 +100,9 @@ export const PluginManifest = Schema.Struct({
   overrides: Schema.Array(Schema.String),
   network: Schema.Boolean,
   replaces: Schema.Array(Schema.String),
-  base: Schema.NullOr(Schema.Struct({ app: Schema.String, path: Schema.String, sha256: Schema.String }))
+  base: Schema.NullOr(Schema.Struct({ app: Schema.String, path: Schema.String, sha256: Schema.String })),
+  /** Saved settings, one value per account, for the plugin's settings section (no server code needed). */
+  settings: Schema.optionalKey(Schema.Array(PluginSettingDeclaration))
 })
 export type PluginManifest = typeof PluginManifest.Type
 export const PluginPin = Schema.Struct({
@@ -58,13 +140,17 @@ export const PluginData = Schema.Struct({
 /**
  * A setting key a plugin registered under its own id (`<id>/name`) and the current value for the
  * signed-in account (`user`) or the whole app (`app`). `value` is null until something is saved.
+ * A key declared in the manifest has its bare name, a `label` and a `default`, which is also its
+ * `value` until something is saved.
  */
 export const PluginSetting = Schema.Struct({
   key: Schema.String,
   scope: Schema.Literals(["user", "app"]),
   value: Schema.Unknown,
   revision: Schema.Int,
-  writable: Schema.Boolean
+  writable: Schema.Boolean,
+  label: Schema.optionalKey(Schema.String),
+  default: Schema.optionalKey(Schema.Unknown)
 })
 export type PluginSetting = typeof PluginSetting.Type
 const PluginTarget = { scope: PluginScope, id: PluginId }
@@ -97,7 +183,10 @@ export const PluginDetails = Schema.Struct({
   versions: Schema.Array(
     Schema.Struct({ commit: PluginCommit, message: Schema.String, manifest: Schema.NullOr(PluginManifest) })
   ),
-  data: Schema.NullOr(Schema.Array(Schema.Struct({ key: Schema.String, bytes: Schema.Int })))
+  /** `setting`: a declared setting's saved values (its key is the setting's name). */
+  data: Schema.NullOr(
+    Schema.Array(Schema.Struct({ key: Schema.String, bytes: Schema.Int, setting: Schema.optionalKey(Schema.Boolean) }))
+  )
 })
 const PluginFiles = Schema.Record(Schema.String, Schema.String)
 const Error = Schema.Union([PluginRejected, Forbidden, ServerError, StaleWrite])

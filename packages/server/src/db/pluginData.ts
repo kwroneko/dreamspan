@@ -1,6 +1,12 @@
 import { Context, Effect, Schema } from "effect"
 import { SqlClient } from "effect/sql"
-import { PluginPins, PluginRejected } from "@dreamspan/shared/plugins.ts"
+import {
+  declaredSettingSchema,
+  PluginPins,
+  PluginRejected,
+  type PluginSetting,
+  type PluginSettingDeclaration
+} from "@dreamspan/shared/plugins.ts"
 import { StaleWrite } from "@dreamspan/shared/errors.ts"
 import { query, transaction } from "./tx.ts"
 import { readSetting, settingsRegistry, writeSetting } from "./settings.ts"
@@ -54,6 +60,40 @@ const ownSettings = (pluginId: string) =>
         ? [{ key: entry.id, scope: entry.scope }]
         : []
     )
+/**
+ * Where a manifest-declared setting is stored: a user-scope row under the account's id. The
+ * `plugin:<scope>:` prefix is no core key, and no worker can register it (workerHost refuses a
+ * `…/` key whose prefix isn't its own plugin id), so an instance and a private plugin of one
+ * name, other plugins and core settings never share a row.
+ */
+export const declaredSettingKey = (scope: "instance" | "user", pluginId: string, name: string) =>
+  `plugin:${scope}:${pluginId}/${name}`
+/** The stored-key prefix of a plugin's declared settings, by the plugin data owner ("" = instance). */
+const declaredPrefix = (owner: string, pluginId: string) =>
+  declaredSettingKey(owner ? "user" : "instance", pluginId, "")
+const declaredSetting = (
+  sql: SqlClient.SqlClient,
+  scope: "instance" | "user",
+  userId: string,
+  pluginId: string,
+  declaration: PluginSettingDeclaration
+) =>
+  Effect.map(
+    readSetting(sql, "user", userId, declaredSettingKey(scope, pluginId, declaration.key)),
+    (stored): PluginSetting => {
+      // A value saved under an earlier declaration that this one refuses reads as the default.
+      const saved = stored.value !== null && Schema.is(declaredSettingSchema(declaration))(stored.value)
+      return {
+        key: declaration.key,
+        scope: "user",
+        value: saved ? stored.value : declaration.default,
+        revision: stored.revision,
+        writable: true,
+        label: declaration.label,
+        default: declaration.default
+      }
+    }
+  )
 const activeRole = (sql: SqlClient.SqlClient, userId: string) =>
   Effect.gen(function* () {
     const [actor] = yield* sql<{ role: string; disabled_at: number | null }>`SELECT role, disabled_at
@@ -108,8 +148,15 @@ export const makePluginReadHandlers = Effect.gen(function* () {
     PluginDataInfo: ({ userId, pluginId, owner }) =>
       Effect.gen(function* () {
         yield* authorize(sql, userId, owner, pluginId)
-        return yield* sql<{ key: string; bytes: number }>`SELECT key, length(CAST(value_json AS BLOB)) AS bytes
+        const data = yield* sql<{ key: string; bytes: number }>`SELECT key, length(CAST(value_json AS BLOB)) AS bytes
           FROM plugin_data WHERE plugin_id = ${pluginId} AND owner_user_id = ${owner} ORDER BY key LIMIT 1000`
+        // Declared settings' saved values: the owner's, or every account's for an instance plugin.
+        const prefix = declaredPrefix(owner, pluginId)
+        const settings = yield* sql<{ key: string; bytes: number }>`SELECT substr(key, ${prefix.length + 1}) AS key,
+          sum(length(CAST(value_json AS BLOB))) AS bytes FROM settings
+          WHERE scope = 'user' AND substr(key, 1, ${prefix.length}) = ${prefix} AND (${owner} = '' OR scope_id = ${owner})
+          GROUP BY key ORDER BY key`
+        return [...data, ...settings.map((row) => ({ ...row, setting: true }))]
       }).pipe(query("PluginDataInfo")),
     ListPluginData: ({ userId, pluginId, owner }) =>
       Effect.gen(function* () {
@@ -118,12 +165,17 @@ export const makePluginReadHandlers = Effect.gen(function* () {
         WHERE plugin_id = ${pluginId} AND owner_user_id = ${owner} ORDER BY key LIMIT 1000`
         return rows.map(dataView)
       }).pipe(query("ListPluginData")),
-    PluginSettings: ({ userId, pluginId }) =>
+    PluginSettings: ({ userId, pluginId, scope: pluginScope, declared }) =>
       Effect.gen(function* () {
+        const own = yield* Effect.forEach(declared, (declaration) =>
+          declaredSetting(sql, pluginScope, userId, pluginId, declaration)
+        )
+        // Worker-registered keys belong to instance plugins only: a private one never runs worker code.
+        if (pluginScope === "user") return own
         const admin = (yield* activeRole(sql, userId)) === "admin"
         // App values are instance-wide, like instance plugin data: only admins read them. Others
         // see the key listed, with no value, and can't change it.
-        return yield* Effect.forEach(ownSettings(pluginId), ({ key, scope }) =>
+        const registered = yield* Effect.forEach(ownSettings(pluginId), ({ key, scope }) =>
           scope === "app" && !admin
             ? Effect.succeed({ key, scope, value: null, revision: 0, writable: false })
             : Effect.map(readSetting(sql, scope, scope === "user" ? userId : "", key), (stored) => ({
@@ -134,6 +186,7 @@ export const makePluginReadHandlers = Effect.gen(function* () {
                 writable: true
               }))
         )
+        return [...own, ...registered]
       }).pipe(query("PluginSettings"))
   } satisfies Pick<
     Handlers<typeof ReadOps>,
@@ -189,6 +242,10 @@ export const makePluginWriteHandlers = Effect.gen(function* () {
         yield* authorize(sql, userId, owner, pluginId)
         if (key === null) {
           yield* sql`DELETE FROM plugin_data WHERE plugin_id = ${pluginId} AND owner_user_id = ${owner}`
+          // With its declared settings' saved values: the owner's, or every account's for an instance plugin.
+          const prefix = declaredPrefix(owner, pluginId)
+          yield* sql`DELETE FROM settings WHERE scope = 'user' AND substr(key, 1, ${prefix.length}) = ${prefix}
+            AND (${owner} = '' OR scope_id = ${owner})`
           return
         }
         const rows =
@@ -196,18 +253,25 @@ export const makePluginWriteHandlers = Effect.gen(function* () {
         if (!rows.length)
           return yield* new StaleWrite({ entity: "plugin data", id: key, expected: revision, actual: 0 })
       }).pipe(transaction(sql, "DeletePluginData")),
-    SetPluginSetting: ({ userId, pluginId, key, value, expectedRevision }) =>
+    SetPluginSetting: ({ userId, pluginId, scope: pluginScope, declared, key, value, expectedRevision }) =>
       // The key lookup, encoding, size and schema checks need no database, so they run before the
       // transaction; inside it are only the account check and the revision-checked write.
       Effect.suspend(() => {
-        const setting = ownSettings(pluginId).find((entry) => entry.key === key)
+        // Declared names have no "/", registered keys always do: a key is one or the other.
+        const declaration = declared.find((entry) => entry.key === key)
+        const setting = declaration
+          ? { key: declaredSettingKey(pluginScope, pluginId, key), scope: "user" as const }
+          : pluginScope === "instance"
+            ? ownSettings(pluginId).find((entry) => entry.key === key)
+            : undefined
         if (!setting) return Effect.fail(new PluginRejected({ message: "This setting isn't available." }))
+        const declaredDefinition = declaration && {
+          scope: "user" as const,
+          accepts: Schema.is(declaredSettingSchema(declaration))
+        }
+        const definition = declaredDefinition ?? settingsRegistry.get(key)
         const json = JSON.stringify(value)
-        if (
-          json === undefined ||
-          Buffer.byteLength(json) > 524288 ||
-          settingsRegistry.get(key)?.accepts(value) !== true
-        )
+        if (json === undefined || Buffer.byteLength(json) > 524288 || definition?.accepts(value) !== true)
           return Effect.fail(new PluginRejected({ message: "This value isn't accepted." }))
         return Effect.gen(function* () {
           const role = yield* activeRole(sql, userId)
@@ -217,10 +281,10 @@ export const makePluginWriteHandlers = Effect.gen(function* () {
             sql,
             setting.scope,
             setting.scope === "user" ? userId : "",
-            key,
+            setting.key,
             value,
             expectedRevision,
-            { json }
+            { json, declared: declaredDefinition }
           ).pipe(
             Effect.catchTag("StorageError", (error): Effect.Effect<never, PluginRejected | StorageError> =>
               error.reason === "constraint"

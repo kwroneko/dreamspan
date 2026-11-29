@@ -15,7 +15,14 @@ import {
   McpTool,
   McpToolChoices
 } from "@dreamspan/shared/mcp.ts"
-import { PluginId, PluginPins, PluginData, PluginRejected, PluginSetting } from "@dreamspan/shared/plugins.ts"
+import {
+  PluginId,
+  PluginPins,
+  PluginData,
+  PluginRejected,
+  PluginSetting,
+  PluginSettingDeclaration
+} from "@dreamspan/shared/plugins.ts"
 import { ExternalMediaPrefs, ExternalMediaTarget } from "@dreamspan/shared/externalMedia.ts"
 import {
   MediaApprovalHost,
@@ -2594,14 +2601,18 @@ const WriteOpsLibraryOwn = RpcGroup.make(
     error: Schema.Union([PluginRejected, StaleWrite, StorageError])
   }),
   /**
-   * One of an instance plugin's own setting keys (`<pluginId>/…`, registered by its worker code):
-   * the account's value for a user key, the app's for an app key (admins only). The registered
-   * schema validates; StaleWrite when `expectedRevision` isn't the stored revision.
+   * One of a plugin's own setting keys: a name its manifest declares (`declared`, from the running
+   * version; the account's value, validated by the declared type), or for an instance plugin a
+   * `<pluginId>/…` key its worker code registered (the account's value for a user key, the app's
+   * for an app key, admins only; the registered schema validates). StaleWrite when
+   * `expectedRevision` isn't the stored revision.
    */
   Rpc.make("SetPluginSetting", {
     payload: {
       userId: UserId,
       pluginId: PluginId,
+      scope: Schema.Literals(["instance", "user"]),
+      declared: Schema.Array(PluginSettingDeclaration),
       key: Schema.String,
       value: Schema.Unknown,
       expectedRevision: Schema.Int
@@ -5059,7 +5070,10 @@ const ReadOpsOwn = RpcGroup.make(
   }),
   Rpc.make("PluginDataInfo", {
     payload: { userId: UserId, pluginId: PluginId, owner: Schema.String },
-    success: Schema.Array(Schema.Struct({ key: Schema.String, bytes: Schema.Int })),
+    /** With each declared setting's saved bytes (`setting`, summed over accounts for an instance plugin). */
+    success: Schema.Array(
+      Schema.Struct({ key: Schema.String, bytes: Schema.Int, setting: Schema.optionalKey(Schema.Boolean) })
+    ),
     error: Schema.Union([PluginRejected, StorageError])
   }),
   Rpc.make("ListPluginData", {
@@ -5067,9 +5081,17 @@ const ReadOpsOwn = RpcGroup.make(
     success: Schema.Array(PluginData),
     error: Schema.Union([PluginRejected, StorageError])
   }),
-  /** An instance plugin's own registered user and app setting keys with their current values. */
+  /**
+   * A running plugin's own settings with their current values: the names its manifest declares
+   * (`declared`), then, for an instance plugin, its registered `<pluginId>/…` user and app keys.
+   */
   Rpc.make("PluginSettings", {
-    payload: { userId: UserId, pluginId: PluginId },
+    payload: {
+      userId: UserId,
+      pluginId: PluginId,
+      scope: Schema.Literals(["instance", "user"]),
+      declared: Schema.Array(PluginSettingDeclaration)
+    },
     success: Schema.Array(PluginSetting),
     error: Schema.Union([PluginRejected, StorageError])
   }),

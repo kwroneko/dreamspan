@@ -79,16 +79,18 @@ export const activate: Activate = host => { host.registries.appBanners!.register
     topic: "settingsSections",
     side: "client",
     types: ["SettingsSectionEntry", "SettingsSectionContext", "PluginSettingsV1", "PluginSettingV1", "SettingWriteV1"],
+    // Added to the recipe's manifest by its check (pluginApiDocs.test.ts).
+    settings: [{ key: "greeting", label: "Greeting", type: "string", maxLength: 200, default: "Hello" }],
     description:
-      'client:settingsSections. One "Settings" card on this plugin\'s own page in Settings → Plugins, above its management details; register it with id host.id. settings lists, reads and writes only this plugin\'s registered keys: its worker code registers them through worker:settingsRegistry as "<plugin id>/name", user or app scope (only admins change app keys), and their schema validates every save. set() saves against the revision last read; reason "changed" means another tab saved first and the values were read again. page optionally links one of this plugin\'s own client:routes paths. Hidden while the plugin is off or failed to start in this tab; a render failure hides only this card. Children stack with the card\'s spacing; use ui.Field, ui.Input, ui.Select, Switch, ui.Actions and ui.Button.',
+      'client:settingsSections. One "Settings" card on this plugin\'s own page in Settings → Plugins, above its management details; register it with id host.id. settings lists, reads and writes only this plugin\'s own keys. Any plugin, private ones included, declares saved settings in dreamspan-plugin.json, without server code: "settings": [{ "key": "greeting", "label": "Greeting", "type": "string", "maxLength": 200, "default": "Hello" }]. Types: "boolean"; "number" with optional "min", "max" and "integer"; "string" with a required "maxLength" (at most 65536); "choice" with "options" (1 to 50 strings). Keys are short names without "/" (letters, digits, "_", "." and "-", starting with a lowercase letter), at most 32 per plugin; the default must be an accepted value. Each account has its own value, which reads as the default (revision 0) until saved; the declared type validates every save. Turning the plugin off keeps the values; deleting its data removes them. An instance plugin\'s worker code may also register keys through worker:settingsRegistry as "<plugin id>/name", user or app scope (only admins change app keys), validated by their schema. set() saves against the revision last read; reason "changed" means another tab saved first and the values were read again. page optionally links one of this plugin\'s own client:routes paths. Hidden while the plugin is off or failed to start in this tab; a render failure hides only this card. Children stack with the card\'s spacing; use ui.Field, ui.Input, ui.Select, Switch, ui.Actions and ui.Button.',
     example: `import { ui, useState, type Activate, type SettingsSectionContext } from "@dreamspan/plugin-api/client"
 function Greeting({ settings }: SettingsSectionContext) {
-  const saved = settings.get("example/greeting")
+  const saved = settings.get("greeting")
   const [text, setText] = useState<string | null>(null)
   const value = text ?? (typeof saved?.value === "string" ? saved.value : "")
   return <>
-    <ui.Field label="Greeting"><ui.Input value={value} disabled={!saved?.writable} onChange={(event) => setText(event.currentTarget.value)} /></ui.Field>
-    <ui.Actions><ui.Button hint="Saves the greeting for your account" disabled={!saved || settings.pending} onClick={async () => { if ((await settings.set("example/greeting", value)).ok) setText(null) }}>Save</ui.Button></ui.Actions>
+    <ui.Field label={saved?.label ?? "Greeting"}><ui.Input value={value} disabled={!saved?.writable} onChange={(event) => setText(event.currentTarget.value)} /></ui.Field>
+    <ui.Actions><ui.Button hint="Saves the greeting for your account" disabled={!saved || settings.pending} onClick={async () => { if ((await settings.set("greeting", value)).ok) setText(null) }}>Save</ui.Button></ui.Actions>
   </>
 }
 export const activate: Activate = host => { host.registries.settingsSections!.register({ id: host.id, component: Greeting }) }`

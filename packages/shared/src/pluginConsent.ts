@@ -55,6 +55,9 @@ export const pluginConsent = (manifest: PluginManifest, scope: "instance" | "use
     ? "Runs on the server with full access, including stored keys and every user's chats."
     : "Runs only in your browser. It can do anything you can do in the app.",
   ...pluginSurfaces(manifest),
+  ...(manifest.settings?.length
+    ? [scope === "user" ? "Saves its own settings in your account." : "Saves its own settings for each account."]
+    : []),
   ...new Set(
     manifest.replaces.map((part) => {
       const known = builtinReplacement(part)
@@ -75,5 +78,6 @@ export const pluginAccessGrows = (before: PluginManifest | null | undefined, aft
   (hasServerCode(after) && !hasServerCode(before)) ||
   (after.network && !before.network) ||
   after.surfaces.some((value) => !before.surfaces.includes(value)) ||
+  Boolean(after.settings?.length && !before.settings?.length) ||
   after.overrides.some((value) => !before.overrides.includes(value)) ||
   after.replaces.some((value) => !before.replaces.includes(value))

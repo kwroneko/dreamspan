@@ -198,8 +198,9 @@ export const readSetting = (sql: SqlClient.SqlClient, scope: SettingScope, scope
 
 /**
  * Must run in the caller's writer transaction; patches read/merge there, replacements pass a revision.
- * `checked` is the value's JSON from a caller that validated it against the registered schema before
- * its transaction, so neither the validation nor the encoding runs inside it.
+ * `checked` is the value's JSON from a caller that validated it against the registered schema (or, for
+ * a declared key, `checked.declared`) before its transaction, so neither the validation nor the
+ * encoding runs inside it.
  */
 export const writeSetting = Effect.fnUntraced(function* (
   sql: SqlClient.SqlClient,
@@ -208,11 +209,17 @@ export const writeSetting = Effect.fnUntraced(function* (
   key: string,
   value: unknown,
   expectedRevision?: number,
-  checked?: { readonly json: string }
+  checked?: {
+    readonly json: string
+    /** A plugin's manifest-declared key, which is never in the registry (db/pluginData.ts). */
+    readonly declared?: { readonly scope: SettingScope; readonly accepts: (value: unknown) => boolean } | undefined
+  }
 ) {
-  const definition = isLocalBackgroundKey(key)
-    ? { scope: "user", accepts: Schema.is(LocalBackgroundHolds) }
-    : settingsRegistry.get(key)
+  const definition =
+    checked?.declared ??
+    (isLocalBackgroundKey(key)
+      ? { scope: "user", accepts: Schema.is(LocalBackgroundHolds) }
+      : settingsRegistry.get(key))
   if (!definition || definition.scope !== scope || (!checked && !definition.accepts(value)))
     return yield* new StorageError({
       operation: "writeSetting",
