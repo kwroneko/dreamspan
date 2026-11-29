@@ -89,6 +89,66 @@ export const settingDeclarationProblem = (settings: ReadonlyArray<PluginSettingD
   }
   return null
 }
+const record = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value)
+const finite = (value: unknown) => typeof value === "number" && Number.isFinite(value)
+// Not a type guard: a failed check mustn't narrow the value away.
+const fits = (schema: Schema.Top, value: unknown): boolean => Schema.is(schema)(value)
+/**
+ * Why a manifest's raw `settings` field doesn't match {@link PluginSettingDeclaration}, in plain
+ * words naming the setting, or null when its shape is fine (or it is absent). A key that is itself
+ * malformed is quoted, shortened; other plugin text never appears.
+ */
+export const settingDeclarationShapeProblem = (settings: unknown): string | null => {
+  if (settings === undefined) return null
+  if (!Array.isArray(settings)) return "The plugin's settings must be a list."
+  for (const [index, setting] of settings.entries()) {
+    if (fits(PluginSettingDeclaration, setting)) continue
+    if (!record(setting)) return `Setting ${index + 1} in the plugin's settings isn't described properly.`
+    const { key } = setting
+    if (typeof key !== "string") return `Setting ${index + 1} in the plugin's settings has no key.`
+    if (!fits(declared.key, key))
+      return `The setting key ${JSON.stringify(key.length > 40 ? `${key.slice(0, 40)}…` : key)} isn't allowed. A key starts with a lowercase letter and uses only letters, digits, ".", "_" or "-", up to 64 characters.`
+    const name = `The setting "${key}"`
+    if (!fits(declared.label, setting.label)) return `${name} needs a label of 1 to 80 characters.`
+    switch (setting.type) {
+      case "boolean":
+        if (typeof setting.default !== "boolean") return `${name} needs a default of true or false.`
+        break
+      case "number":
+        if (!finite(setting.default)) return `${name} needs a number as its default.`
+        if ((setting.min !== undefined && !finite(setting.min)) || (setting.max !== undefined && !finite(setting.max)))
+          return `${name} has a minimum or maximum that isn't a number.`
+        if (setting.integer !== undefined && typeof setting.integer !== "boolean")
+          return `${name} has a whole-number rule that isn't true or false.`
+        break
+      case "string":
+        if (setting.maxLength === undefined) return `${name} needs a maximum length.`
+        if (
+          !Number.isInteger(setting.maxLength) ||
+          (setting.maxLength as number) < 1 ||
+          (setting.maxLength as number) > 65536
+        )
+          return `${name} needs a maximum length from 1 to 65,536.`
+        if (typeof setting.default !== "string") return `${name} needs text as its default.`
+        break
+      case "choice":
+        if (
+          !Array.isArray(setting.options) ||
+          setting.options.length < 1 ||
+          setting.options.length > 50 ||
+          !setting.options.every((option) => typeof option === "string" && option.length >= 1 && option.length <= 120)
+        )
+          return `${name} needs 1 to 50 options, each 1 to 120 characters.`
+        if (typeof setting.default !== "string") return `${name} needs one of its options as its default.`
+        break
+      default:
+        return `${name} has an unknown type. Use boolean, number, string or choice.`
+    }
+    return `${name} isn't described properly.`
+  }
+  return null
+}
 export const PluginManifest = Schema.Struct({
   id: PluginId,
   name: Schema.String.check(Schema.isMaxLength(120)),
@@ -125,6 +185,8 @@ export const PluginReport = Schema.Struct({
   message: Schema.String,
   at: Schema.Number,
   cached: Schema.optionalKey(Schema.Boolean),
+  /** A plain explanation for the person, shown under the failed step (a settings declaration's problem). */
+  detail: Schema.optionalKey(Schema.String),
   steps: Schema.optionalKey(Schema.Array(Schema.Struct({ step: Schema.String, ok: Schema.Boolean })))
 })
 export type PluginReport = typeof PluginReport.Type
@@ -181,7 +243,13 @@ export const PluginDetails = Schema.Struct({
   revision: Schema.Int,
   original: Schema.optionalKey(Schema.NullOr(BuiltinComparison)),
   versions: Schema.Array(
-    Schema.Struct({ commit: PluginCommit, message: Schema.String, manifest: Schema.NullOr(PluginManifest) })
+    Schema.Struct({
+      commit: PluginCommit,
+      message: Schema.String,
+      manifest: Schema.NullOr(PluginManifest),
+      /** Why this version's manifest can't be used, in plain words (a settings declaration's problem). */
+      problem: Schema.optionalKey(Schema.String)
+    })
   ),
   /** `setting`: a declared setting's saved values (its key is the setting's name). */
   data: Schema.NullOr(

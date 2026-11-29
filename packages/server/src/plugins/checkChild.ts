@@ -5,7 +5,7 @@ import { join, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import ts from "typescript"
 import { build } from "rolldown"
-import { snapshot } from "./repo.ts"
+import { SettingsDeclarationError, snapshot } from "./repo.ts"
 import { runPluginChild } from "./process.ts"
 import { checkNetworkFilter } from "./checkNetwork.ts"
 import { CLIENT_PLUGIN_SURFACES } from "@dreamspan/shared/pluginClient.ts"
@@ -18,6 +18,7 @@ const [dataDir, owner, id, commit, folder, appStamp, previous, expectedReport, s
 let cached = false
 let step: PluginReport["step"] = "snapshot"
 let message = "Plugin tree is invalid or differs from its commit"
+let detail: string | undefined
 const root = fileURLToPath(new URL("../../../../", import.meta.url))
 try {
   const manifest = await snapshot(
@@ -28,7 +29,14 @@ try {
     folder,
     sourceMode === "working",
     sourceMode === "historical"
-  )
+  ).catch((error: unknown) => {
+    // The tree is intact; only the manifest's settings declaration is malformed.
+    if (error instanceof SettingsDeclarationError) {
+      step = "manifest"
+      message = detail = error.message
+    }
+    throw error
+  })
   step = "manifest"
   message = "Plugin manifest or declared surface is unsupported"
   const server = [
@@ -107,7 +115,7 @@ try {
   }
   const settingsProblem = settingDeclarationProblem(manifest.settings ?? [])
   if (settingsProblem) {
-    message = settingsProblem
+    message = detail = settingsProblem
     throw new Error("Invalid settings declaration")
   }
   const sources: Array<string> = []
@@ -354,6 +362,7 @@ const report: PluginReport = {
   message,
   at: Date.now(),
   cached,
+  ...(detail === undefined ? {} : { detail }),
   steps: order
     .slice(0, order.indexOf(step) + 1)
     .filter((current) => actorRole !== "regular" || !["probe", "tests"].includes(current))

@@ -5,10 +5,11 @@ import {
   declaredSettingSchema,
   PluginManifest,
   settingDeclarationProblem,
+  settingDeclarationShapeProblem,
   type PluginSettingDeclaration
 } from "@dreamspan/shared/plugins.ts"
 import { pluginAccessGrows, pluginConsent } from "@dreamspan/shared/pluginConsent.ts"
-import { saveFiles } from "../src/plugins/repo.ts"
+import { pluginFolder, repoVersions, saveFiles } from "../src/plugins/repo.ts"
 import { checkPlugin } from "../src/plugins/check.ts"
 import { client, login, serverLayer, testConfig } from "./support/config.ts"
 import { tempDir } from "./support/tempDir.ts"
@@ -121,9 +122,61 @@ describe("declared settings", () => {
     expect(await checkPlugin(dir, "", "tuned", commit)).toMatchObject({
       ok: false,
       step: "manifest",
-      message: 'The setting "greeting" is declared twice.'
+      message: 'The setting "greeting" is declared twice.',
+      detail: 'The setting "greeting" is declared twice.'
     })
   })
+  const malformed = [
+    [
+      "an uppercase key",
+      { key: "Greeting", label: "Greeting", type: "boolean", default: true },
+      /^The setting key "Greeting" isn't allowed\. A key starts with a lowercase letter/
+    ],
+    [
+      "a string with no maximum length",
+      { key: "text", label: "Text", type: "string", default: "" },
+      /^The setting "text" needs a maximum length\.$/
+    ],
+    [
+      "a label over 80 characters",
+      { key: "long", label: "L".repeat(81), type: "boolean", default: true },
+      /^The setting "long" needs a label of 1 to 80 characters\.$/
+    ]
+  ] as const
+  it("names a malformed declaration's key and problem in plain words", () => {
+    for (const [name, setting, reason] of malformed)
+      expect(settingDeclarationShapeProblem([setting]), name).toMatch(reason)
+    expect(settingDeclarationShapeProblem(undefined)).toBeNull()
+    expect(settingDeclarationShapeProblem(declarations)).toBeNull()
+    expect(settingDeclarationShapeProblem({})).toMatch(/must be a list/)
+    expect(settingDeclarationShapeProblem([declarations[0], 3])).toMatch(/^Setting 2 /)
+    expect(settingDeclarationShapeProblem([{ key: "c", label: "C", type: "colour", default: "red" }])).toMatch(
+      /unknown type/
+    )
+    // A long malformed key is shortened.
+    expect(
+      settingDeclarationShapeProblem([{ key: "X".repeat(500), label: "X", type: "boolean", default: true }])!.length
+    ).toBeLessThan(200)
+  })
+  it(
+    "fails the check of a malformed declaration with that reason and still lists the version",
+    { timeout: 120_000, tags: ["slow"] },
+    async () => {
+      const dir = tempDir("plugin-malformed-settings")
+      for (const [name, setting, reason] of malformed) {
+        const id = `bad-${malformed.findIndex(([other]) => other === name)}`
+        const commit = await saveFiles(dir, "", id, plugin(id, { settings: [setting] }), true, `Version with ${name}`)
+        const report = await checkPlugin(dir, "", id, commit)
+        expect(report, name).toMatchObject({ ok: false, step: "manifest" })
+        expect(report.message, name).toMatch(reason)
+        expect(report.detail, name).toMatch(reason)
+        const versions = await repoVersions(pluginFolder(dir, "", id), [])
+        expect(versions, name).toEqual([
+          { commit, message: `Version with ${name}\n`, manifest: null, problem: expect.stringMatching(reason) }
+        ])
+      }
+    }
+  )
 })
 
 const tag = <A, E>(effect: Effect.Effect<A, E>) =>
@@ -273,6 +326,54 @@ it(
           expect((yield* values(api, instance)).greeting).toEqual(["Hi", 0])
           expect((yield* values(otherApi, instance)).greeting).toEqual(["Hi", 0])
           expect((yield* values(otherApi, mine)).greeting).toEqual(["Theirs", 1])
+        })
+      ).pipe(Effect.provide(serverLayer(config)))
+    )
+  }
+)
+
+it(
+  "reads a stored value a later version refuses as the default and saves over it with the stored revision",
+  { timeout: 240_000, tags: ["slow"] },
+  async () => {
+    const config = testConfig()
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const local = yield* client(),
+            admin = yield* local.Whoami()
+          yield* local.SetPassword({ userId: admin.id, currentPassword: null, newPassword: "synthetic-admin-password" })
+          const api = yield* client({ cookie: (yield* login(admin.handle, "synthetic-admin-password")).cookie })
+          const target = { scope: "user" as const, id: "narrowed" }
+          const values = Effect.map(api.GetPluginSettings(target), (list) =>
+            Object.fromEntries(list.map((s) => [s.key, [s.value, s.revision]]))
+          )
+          const first = yield* api.CreatePlugin({ ...target, files: plugin(target.id) })
+          expect((yield* api.EnablePlugin({ ...target, commit: first, consent: true })).ok).toBe(true)
+          expect(yield* api.SetPluginSetting({ ...target, key: "level", value: 4, expectedRevision: 0 })).toBe(1)
+          expect(yield* api.SetPluginSetting({ ...target, key: "mood", value: "bold", expectedRevision: 0 })).toBe(1)
+
+          // The next version narrows the maximum and drops the stored option.
+          const second = yield* api.CommitPlugin({
+            ...target,
+            files: plugin(target.id, {
+              settings: [
+                { key: "level", label: "Level", type: "number", min: 0, max: 3, integer: true, default: 1 },
+                { key: "mood", label: "Mood", type: "choice", options: ["calm", "quiet"], default: "calm" }
+              ]
+            }),
+            message: "Narrower settings"
+          })
+          expect((yield* api.EnablePlugin({ ...target, commit: second, consent: true })).ok).toBe(true)
+          expect(yield* values).toEqual({ level: [1, 1], mood: ["calm", 1] })
+
+          // The stored revision still guards the save over the refused value.
+          expect(yield* tag(api.SetPluginSetting({ ...target, key: "level", value: 2, expectedRevision: 0 }))).toBe(
+            "StaleWrite"
+          )
+          expect(yield* api.SetPluginSetting({ ...target, key: "level", value: 2, expectedRevision: 1 })).toBe(2)
+          expect(yield* api.SetPluginSetting({ ...target, key: "mood", value: "quiet", expectedRevision: 1 })).toBe(2)
+          expect(yield* values).toEqual({ level: [2, 2], mood: ["quiet", 2] })
         })
       ).pipe(Effect.provide(serverLayer(config)))
     )
