@@ -20,7 +20,7 @@ import { completionChunks, type Recorded, sse, startMockProvider } from "./mockP
 
 /** What a model answers: text, a provider's refusal, or an HTTP failure. */
 export type Reply = (
-  | { readonly text: string }
+  | { readonly text: string; readonly finish?: "stop" | "length" }
   | { readonly refusal: true }
   | { readonly status: number }
   | { readonly tool: { readonly name: string; readonly arguments: Record<string, string | boolean> } }
@@ -76,7 +76,15 @@ const reply = (res: ServerResponse, answer: Reply) => {
         choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }]
       }
     ])
-  else sse(res, completionChunks([answer.text], answer.usage ?? { prompt_tokens: 100, completion_tokens: 12 }))
+  else
+    sse(
+      res,
+      completionChunks([answer.text], answer.usage ?? { prompt_tokens: 100, completion_tokens: 12 }).map((chunk) =>
+        answer.finish === "length" && chunk.choices[0]?.finish_reason === "stop"
+          ? { ...chunk, choices: [{ ...chunk.choices[0], finish_reason: "length" }] }
+          : chunk
+      )
+    )
 }
 
 export const lastText = (request: Recorded) => {

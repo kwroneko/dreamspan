@@ -251,10 +251,16 @@ lcmTest("without the preset a summary ends with a user instruction after continu
       (r) => r.body!.messages as Array<{ role: string; content: string }>
     )
     assert.lengthOf(sent, 3)
-    const instruction =
-      BUILTIN_SUMMARY_INSTRUCTION.replace("{{words}}", "75") + "\nReturn only the summary, without commentary."
-    for (const messages of sent) {
-      assert.deepStrictEqual(messages.at(-1), { role: "user", content: instruction })
+    const opening = (n: number) => `"Message ${n}. The road ran on. The road…"`
+    const instruction = (from: number) =>
+      BUILTIN_SUMMARY_INSTRUCTION.replace("{{words}}", "75") +
+      (from === 0
+        ? `\nSummarize only the 3 chat messages, from the one beginning ${opening(0)} to the one beginning ${opening(2)}.`
+        : `\nSummarize only the 3 chat messages after the last summary, from the one beginning ${opening(from)} to the one beginning ${opening(from + 2)}.` +
+          " Everything before them (earlier summaries) is reference: don't summarize or restate it.") +
+      "\nReturn only the summary, without commentary."
+    for (const [n, messages] of sent.entries()) {
+      assert.deepStrictEqual(messages.at(-1), { role: "user", content: instruction(n * 3) })
       // Nothing of the preset: its main prompt is not there.
       assert.isFalse(messages.some((m) => m.content.includes("in a fictional chat")))
     }
@@ -316,9 +322,13 @@ lcmTest("with the full preset the instruction follows the chat as before", (serv
     )
     assert.notStrictEqual(messages![0]!.content.slice(0, 20), BUILTIN_SUMMARY_INSTRUCTION.slice(0, 20))
     assert.strictEqual(messages!.at(-1)!.role, "user")
+    // The instruction, which messages it covers (the cards and setting before them are reference), the output.
     assert.strictEqual(
       messages!.at(-1)!.content,
-      BUILTIN_SUMMARY_INSTRUCTION.replace("{{words}}", "75") + "\nReturn only the summary, without commentary."
+      BUILTIN_SUMMARY_INSTRUCTION.replace("{{words}}", "75") +
+        '\nSummarize only the 2 chat messages, from the one beginning "Message 0. The road ran on. The road…" to the one beginning "Message 1. The road ran on. The road…".' +
+        " Everything before them (instructions, character descriptions, background) is reference: don't summarize or restate it." +
+        "\nReturn only the summary, without commentary."
     )
   })
 )

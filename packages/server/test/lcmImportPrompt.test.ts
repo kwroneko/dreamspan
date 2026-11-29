@@ -48,10 +48,15 @@ lcmTest("HTTP folder imports keep ST's instruction as an editable default used a
         yield* h.runNext
       })
     yield* run()
-    assert.strictEqual(
-      lastText(requestsTo(h.mock, "primary-model").at(-1)!),
-      // A length of 75 tokens asks for 56 words (DESIGN §8).
-      prompt.replace("{{words}}", "56") + "\nReturn only the summary, without commentary."
+    // A length of 75 tokens asks for 56 words (DESIGN §8); then the chunk it covers, then the output line.
+    const sentInstruction = lastText(requestsTo(h.mock, "primary-model").at(-1)!)
+    assert.isTrue(
+      sentInstruction.startsWith(prompt.replace("{{words}}", "56") + "\nSummarize only the 2 chat messages")
+    )
+    assert.isTrue(
+      sentInstruction.endsWith(
+        " is reference: don't summarize or restate it.\nReturn only the summary, without commentary."
+      )
     )
     yield* h.api.SetGenerationDefaults({
       defaults: { ...defaults, lcm: { ...defaults.lcm, tail: "My new instruction." } }

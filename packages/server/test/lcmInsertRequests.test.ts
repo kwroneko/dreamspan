@@ -34,10 +34,13 @@ const harness = (server: Parameters<typeof lcmHarness>[0]) =>
     const h = yield* lcmHarness(server, {
       messages: 6,
       // Names the raw messages it was sent ("Message 2. …"), not those in summaries it was sent.
-      // A condensation names what its parts named.
+      // A condensation names what its parts named. The instruction (the last message) quotes
+      // the chunk's first and last messages, so it isn't read.
       summarizer: (request) => {
-        const sent = [...texts(request).matchAll(/(Message \d|Inserted \w+)\. /g)].map((m) => m[1])
-        const parts = [...texts(request).matchAll(/SUMMARY\(([^)]*)\)/g)].map((m) => m[1])
+        const messages = (request.body?.messages ?? []) as Array<unknown>
+        const material = texts({ ...request, body: { ...request.body, messages: messages.slice(0, -1) } })
+        const sent = [...material.matchAll(/(Message \d|Inserted \w+)\. /g)].map((m) => m[1])
+        const parts = [...material.matchAll(/SUMMARY\(([^)]*)\)/g)].map((m) => m[1])
         return { text: `SUMMARY(${(sent.length ? sent : parts).join(",")})` }
       }
     })
