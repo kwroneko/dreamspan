@@ -5,7 +5,6 @@ import { DEFAULT_DISPLAY_PREFS } from "@dreamspan/shared/chatApi.ts"
 import { expectLayout } from "./support/layoutAudit.ts"
 import { loginCookie, withCookie, type Client } from "./support/rpc.ts"
 import { ADMIN, apiLogin, serverPerFile, withAdmin } from "./support/server.ts"
-import { SYNTHETIC_TTF } from "./support/syntheticFont.ts"
 import type { Effect } from "effect"
 
 const server = serverPerFile(withAdmin)
@@ -32,6 +31,15 @@ const canvasOf = (page: Page) => page.evaluate(() => getComputedStyle(document.b
 
 const MARK = "rgb(204, 0, 255)"
 const CSS = `:root { --accent: ${MARK}; }`
+/**
+ * Addresses the server can't copy. The browser tests' server answers `*.example.test` from
+ * synthetic files (FAKE_SAVED_MEDIA, dev/fakeCustomCssSites.ts): a missing one is "not found",
+ * and `private.example.test` resolves to a private address.
+ */
+const WEB_FAILURES = [
+  ".gone { background: url(https://img.example.test/missing-background.png); }",
+  ".inside { background: url(https://private.example.test/inside.png); }"
+].join("\n")
 
 test.describe.configure({ mode: "serial" })
 
@@ -115,6 +123,22 @@ for (const width of [1250, 1920, 390])
       await expectLayout(page, info, `settings-interface-${slug}-css-off`)
       await use.click()
       await expect.poll(() => token(page, "--accent")).toBe(MARK)
+
+      // Addresses that couldn't be copied are listed under the field, with why.
+      await admin((api) => api.SetDisplayPrefs({ prefs: { customCss: `${CSS}\n${WEB_FAILURES}` } }))
+      await page.reload()
+      const failures = page.getByText("Not copied, so not shown:")
+      await expect(failures).toBeVisible({ timeout: 20_000 })
+      const listed = page.getByRole("listitem")
+      await expect(listed.filter({ hasText: "https://img.example.test/missing-background.png" })).toContainText(
+        "The site answered with an error (404)."
+      )
+      await expect(listed.filter({ hasText: "https://private.example.test/inside.png" })).toContainText(
+        "Its address isn't a public web address."
+      )
+      await failures.scrollIntoViewIfNeeded()
+      await expectLayout(page, info, `settings-interface-${slug}-not-copied`)
+      await page.screenshot({ path: info.outputPath(`interface-${slug}-not-copied.png`), fullPage: false })
 
       // A stylesheet that hides the page: the address's customCss=off loads without it.
       await admin((api) => api.SetDisplayPrefs({ prefs: { customCss: "main { display: none !important; }" } }))
@@ -240,56 +264,45 @@ test("another tab of the account follows the theme and the custom CSS", async ({
   await reset()
 })
 
-/** A 1×1 PNG. */
-const PNG = Buffer.from(
-  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
-  "base64"
-)
-const TTF = Buffer.from(SYNTHETIC_TTF.split(",")[1]!, "base64")
-
-test("custom CSS loads fonts, stylesheets and images from other sites", async ({ page }) => {
+// Fonts, images and imported stylesheets on the web are copied by the server when the CSS is
+// saved (owner, 2026-11-29), and the page loads them from the app under its own policy. The
+// browser tests' server answers `*.example.test` from synthetic files (dev/fakeCustomCssSites.ts).
+test("custom CSS's fonts, stylesheets and images are copied and load from the app", async ({ page }) => {
   test.setTimeout(90_000)
   await reset()
-  // Other sites, stubbed: nothing leaves the machine.
-  const requested: string[] = []
-  await page.route(/^https:\/\/[a-z]+\.example\.test\//, async (route) => {
-    const url = new URL(route.request().url())
-    requested.push(`${url.hostname}${url.pathname}`)
-    const cors = { "access-control-allow-origin": "*" }
-    if (url.hostname === "fonts.example.test")
-      return route.fulfill({
-        contentType: "text/css",
-        headers: cors,
-        body: '@font-face { font-family: Wren; src: url(https://fontfiles.example.test/wren.ttf) format("truetype"); }\n.imported-mark { outline-color: rgb(1, 2, 3); }'
-      })
-    if (url.hostname === "fontfiles.example.test" || url.hostname === "type.example.test")
-      return route.fulfill({ contentType: "font/ttf", headers: cors, body: TTF })
-    return route.fulfill({ contentType: "image/png", body: PNG })
+  const elsewhere: string[] = []
+  page.on("request", (request) => {
+    if (new URL(request.url()).origin !== new URL(server().url).origin && !request.url().startsWith("data:"))
+      elsewhere.push(request.url())
   })
   const violations: string[] = []
   page.on("console", (message) => {
     if (message.text().includes("Content Security Policy")) violations.push(message.text())
   })
-  const css = [
-    '@import url("https://fonts.example.test/css2?family=Wren");',
-    '@font-face { font-family: Lark; src: url(https://type.example.test/lark.ttf) format("truetype"); }',
-    "body { background-image: url(https://img.example.test/bg.png); }",
-    `:root { --accent: ${MARK}; }`
-  ].join("\n")
-  await admin((api) => api.SetDisplayPrefs({ prefs: { customCss: css } }))
   await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
   const response = await page.goto(`${server().url}/settings/interface`)
   const policy = response!.headers()["content-security-policy"]!
-  expect(policy).toContain("style-src 'self' https://fonts.example.test;")
-  expect(policy).toContain("font-src 'self' blob: data: https:;")
-  expect(policy).toContain(
-    "img-src 'self' blob: data: https://fonts.example.test https://type.example.test https://img.example.test;"
-  )
-  await expect.poll(() => token(page, "--accent")).toBe(MARK)
+  expect(policy).toContain("style-src 'self';")
+  expect(policy).toContain("img-src 'self' blob: data:;")
+  expect(policy).toContain("font-src 'self' blob: data:;")
 
-  // The import is a stylesheet link after the app's, and its rules apply.
-  const link = page.locator("head link[data-custom-css-import]")
-  await expect(link).toHaveAttribute("href", "https://fonts.example.test/css2?family=Wren")
+  const css = [
+    '@import url("https://fonts.example.test/css2?family=Wren");',
+    '@font-face { font-family: Lark; src: url(https://type.example.test/lark.ttf) format("truetype"); }',
+    "body { background-image: url(https://img.example.test/bg.png), url(https://img.example.test/shape.svg); }",
+    `:root { --accent: ${MARK}; }`
+  ].join("\n")
+  const editor = page.getByRole("textbox", { name: "Custom CSS" })
+  await editor.click()
+  await page.keyboard.insertText(css)
+  // Applied at once; the web files follow once the server has copied them.
+  await expect.poll(() => token(page, "--accent")).toBe(MARK)
+  await expect(page.getByText("Copying fonts and images…")).toBeVisible()
+  await expect(page.getByText("Copying fonts and images…")).toBeHidden({ timeout: 20_000 })
+  await expect(page.getByText("Not copied, so not shown:")).toHaveCount(0)
+
+  // The imported stylesheet's rules apply, its web font and the account's own font load, and
+  // the background images are the app's copies.
   await page.evaluate(() => {
     const probe = document.createElement("span")
     probe.className = "imported-mark"
@@ -297,28 +310,34 @@ test("custom CSS loads fonts, stylesheets and images from other sites", async ({
     document.body.append(probe)
   })
   await expect(page.locator("#imported-probe")).toHaveCSS("outline-color", "rgb(1, 2, 3)")
-  // Its web font, and the account's own @font-face, load.
   const loaded = (family: string) =>
     page.evaluate(async (family) => (await document.fonts.load(`16px ${family}`)).length, family)
   await expect.poll(() => loaded("Wren")).toBe(1)
   await expect.poll(() => loaded("Lark")).toBe(1)
-  await expect.poll(() => requested).toContain("img.example.test/bg.png")
-  expect(await page.evaluate(() => getComputedStyle(document.body).backgroundImage)).toContain(
-    "https://img.example.test/bg.png"
+  const backgrounds = await page.evaluate(() => getComputedStyle(document.body).backgroundImage)
+  expect(backgrounds.match(/\/media\/css\/[0-9a-f]{64}/g)).toHaveLength(2)
+  expect(backgrounds).not.toContain("example.test")
+  const loads = await page.evaluate(() =>
+    performance
+      .getEntriesByType("resource")
+      .map((entry) => entry.name)
+      .filter((name) => name.includes("/media/css/"))
   )
-  expect(requested).toEqual(
-    expect.arrayContaining(["fonts.example.test/css2", "fontfiles.example.test/wren.ttf", "type.example.test/lark.ttf"])
-  )
+  expect(loads.length).toBeGreaterThanOrEqual(4)
 
-  // Switched off, the imported stylesheet leaves with the rest.
+  // The editor keeps what was typed; a reload applies the copies before anything is typed.
+  await expect(editor).toContainText("https://fonts.example.test/css2?family=Wren")
+  await page.reload()
+  await expect.poll(() => loaded("Wren")).toBe(1)
+  await expect(page.locator("body")).toHaveCSS("background-image", /\/media\/css\//)
+
+  // Switched off, the copies leave with the rest.
   await page.getByRole("switch", { name: "Use custom CSS" }).click()
-  await expect(link).toHaveCount(0)
   await expect.poll(() => token(page, "--accent")).not.toBe(MARK)
+  await expect(page.locator("body")).not.toHaveCSS("background-image", /\/media\/css\//)
   await expect.poll(async () => (await prefs()).customCssEnabled).toBe(false)
-  // And the next page's policy is the plain one again.
-  const plain = (await page.reload())!.headers()["content-security-policy"]!
-  expect(plain).toContain("style-src 'self';")
-  expect(plain).toContain("img-src 'self' blob: data:;")
+
+  expect(elsewhere).toEqual([])
   expect(violations).toEqual([])
   await reset()
 })

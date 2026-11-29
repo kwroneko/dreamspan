@@ -1,7 +1,8 @@
 // What an account's custom CSS loads from other sites (owner, 2026-11-29: "It's the user's custom
-// CSS"). The client puts its `@import`s on the page as `<link>` elements, since a constructed
-// stylesheet drops them; the server lets the page's policy load from the sites the text names,
-// and from no others, so a remote image in a message stays blocked by the policy as well.
+// CSS"), and the stylesheet the page applies instead: the server copies every font, image and
+// imported stylesheet when the CSS is saved (api/customCssCopies.ts), and the page names only
+// those copies, so it keeps the app's own Content-Security-Policy. The same scanner reads the
+// account's text (the page) and the imported stylesheets (the server).
 
 /** One `@import` of the stylesheet: its address and the conditions it's loaded under. */
 export interface CustomCssImport {
@@ -10,6 +11,8 @@ export interface CustomCssImport {
   readonly media: string
   /** A `supports(…)` condition, or null. */
   readonly supports: string | null
+  /** Its cascade layer: a name, "" for an anonymous one, or null for none. */
+  readonly layer: string | null
 }
 
 export interface CustomCssParts {
@@ -125,8 +128,7 @@ const readImport = (prelude: string): CustomCssImport | null => {
   else return null
   if (address.value === "") return null
   let rest = stripComments(prelude.slice(address.end)).trim()
-  // Cascade layers aren't kept: the imported sheet loads unlayered, before the account's own rules.
-  const layer = /^layer(?:\s*\([^)]*\))?(?=\s|$|supports\b)/i.exec(rest)
+  const layer = /^layer(?:\s*\(([^)]*)\))?(?=\s|$|supports\b)/i.exec(rest)
   if (layer) rest = rest.slice(layer[0].length).trim()
   let supports: string | null = null
   if (/^supports\s*\(/i.test(rest)) {
@@ -140,7 +142,12 @@ const readImport = (prelude: string): CustomCssImport | null => {
     supports = rest.slice(open + 1, k).trim()
     rest = rest.slice(k + 1).trim()
   }
-  return { url: address.value, media: rest.replace(/\s+/g, " "), supports }
+  return {
+    url: address.value,
+    media: rest.replace(/\s+/g, " "),
+    supports,
+    layer: layer ? (layer[1] ?? "").trim() : null
+  }
 }
 
 /** Splits custom CSS into its leading `@import`s and its rules, and lists the addresses it names. */
@@ -211,54 +218,129 @@ export const parseCustomCss = (css: string): CustomCssParts => {
   return { imports, rules, urls }
 }
 
-/** At most this many sites per directive are added to the page's policy. */
-export const CUSTOM_CSS_SITES_MAX = 32
-
-/** An origin a CSP source expression can name: https, a host name or IPv4 address, and a port. */
-const ORIGIN = /^https:\/\/(?:[a-z0-9-]+\.)*[a-z0-9-]+(?::\d{1,5})?$/
-
-/** The https origin of an absolute or scheme-relative address, as a policy names it, or null. */
-export const httpsOrigin = (address: string): string | null => {
-  const trimmed = address.trim()
-  const absolute = trimmed.startsWith("//") ? `https:${trimmed}` : trimmed
-  if (!/^https:\/\//i.test(absolute)) return null
+/**
+ * The address a `url()` names on the web, absolute, without its fragment: https and http
+ * addresses, scheme-relative ones as https, and, with `base` (an imported stylesheet's own
+ * address), relative ones. Null for what loads nothing from the web: `data:`, `blob:`, a
+ * fragment, the app's own paths, other schemes.
+ */
+export const remoteAddress = (value: string, base?: string): string | null => {
+  const trimmed = value.trim()
+  if (trimmed === "" || trimmed.startsWith("#") || /^(?:data|blob):/i.test(trimmed)) return null
+  if (base === undefined && !/^(?:https?:)?\/\//i.test(trimmed)) return null
   try {
-    const origin = new URL(absolute).origin
-    return ORIGIN.test(origin) ? origin : null
+    const url = new URL(trimmed.startsWith("//") ? `https:${trimmed}` : trimmed, base)
+    if (url.protocol !== "https:" && url.protocol !== "http:") return null
+    url.hash = ""
+    return url.href
   } catch {
     return null
   }
 }
 
-const origins = (addresses: ReadonlyArray<string>) => {
-  const found = new Set<string>()
-  for (const address of addresses) {
-    const origin = httpsOrigin(address)
-    if (origin !== null) found.add(origin)
-    if (found.size === CUSTOM_CSS_SITES_MAX) break
+/** A `url()`'s value written back as a quoted CSS string. */
+const quoted = (value: string) => `"${value.replace(/["\\\n\r\f]/g, (c) => `\\${c.charCodeAt(0).toString(16)} `)}"`
+
+/**
+ * The text with each `url()` whose value `replace` maps (to a non-null value) written as that
+ * value instead; comments, strings and everything else stay as they are.
+ */
+export const rewriteCssUrls = (css: string, replace: (value: string) => string | null): string => {
+  let out = ""
+  let from = 0
+  let i = 0
+  while (i < css.length) {
+    const c = css[i]!
+    if (c === "/" && css[i + 1] === "*") i = skipComment(css, i)
+    else if (c === '"' || c === "'") i = readString(css, i).end
+    else if (c === "\\") i = readEscape(css, i).end
+    else if (startsUrl(css, i)) {
+      const url = readUrl(css, i + 4)
+      const next = replace(url.value)
+      if (next !== null) {
+        out += `${css.slice(from, i)}url(${quoted(next)})`
+        from = url.end
+      }
+      i = url.end
+    } else i++
   }
-  return [...found]
+  return out + css.slice(from)
 }
 
-/** The sites a page's policy adds for an account's custom CSS. */
-export interface CustomCssSites {
-  /** Stylesheets: the imports' sites. */
-  readonly style: ReadonlyArray<string>
-  /** Images and fonts: every site the text names. */
-  readonly media: ReadonlyArray<string>
-  /** Whether fonts load from any https site: an imported stylesheet names its own (a web font's). */
-  readonly anyFont: boolean
+/** What a `url()` the app couldn't copy becomes: an address that loads nothing and asks no site. */
+export const NOT_COPIED = "data:,"
+
+/** An import's identity: the same address under the same conditions is the same import. */
+export const customCssImportKey = (rule: CustomCssImport) =>
+  JSON.stringify([rule.url, rule.media, rule.supports, rule.layer])
+
+/** An imported stylesheet's text in the place of its `@import`, under the import's conditions. */
+export const wrapImported = (css: string, rule: CustomCssImport) => {
+  let out = css
+  if (rule.media !== "") out = `@media ${rule.media} {\n${out}\n}`
+  if (rule.supports !== null) out = `@supports (${rule.supports}) {\n${out}\n}`
+  if (rule.layer !== null) out = `@layer${rule.layer === "" ? "" : ` ${rule.layer}`} {\n${out}\n}`
+  return out
 }
 
-export const NO_CUSTOM_CSS_SITES: CustomCssSites = { style: [], media: [], anyFont: false }
+/**
+ * The account's copies of what its custom CSS loads from the web (owner, 2026-11-29): made by
+ * the server when the CSS is saved, so the page loads only the app's own files.
+ */
+export interface CustomCssCopies {
+  /** The text they were made for. */
+  readonly source: string
+  /** Each import (`customCssImportKey`) as the CSS that takes its place, its own addresses copied. */
+  readonly imports: Readonly<Record<string, string>>
+  /** Each address of the account's own rules (`remoteAddress`) and the app's copy of it. */
+  readonly files: Readonly<Record<string, string>>
+  /** The addresses that couldn't be copied, and why, in words for the user. */
+  readonly failures: ReadonlyArray<{ readonly url: string; readonly reason: string }>
+}
 
-export const customCssSites = (css: string): CustomCssSites => {
-  if (!/url\(|@import/i.test(css)) return NO_CUSTOM_CSS_SITES
+export const NO_CUSTOM_CSS_COPIES: CustomCssCopies = { source: "", imports: {}, files: {}, failures: [] }
+
+/**
+ * The stylesheet the page applies for `css`: each import replaced by its copied text, each
+ * address on the web by the app's copy, and anything not copied (yet) by an address that loads
+ * nothing. Copies made for earlier text still apply, so typing elsewhere changes nothing.
+ */
+export const applyCustomCss = (css: string, copies: CustomCssCopies): string => {
+  if (!/url\(|@import/i.test(css)) return css
+  const { imports, rules } = parseCustomCss(css)
+  const head = imports.flatMap((rule) => {
+    const copied = copies.imports[customCssImportKey(rule)]
+    return copied ? [copied] : []
+  })
+  const body = rewriteCssUrls(rules, (value) => {
+    const address = remoteAddress(value)
+    return address === null ? null : (copies.files[address] ?? NOT_COPIED)
+  })
+  return head.length === 0 ? body : `${head.join("\n")}\n${body}`
+}
+
+/** Every address on the web the text names: its imports' and its rules' (not what imports name). */
+export const customCssAddresses = (css: string) => {
+  if (!/url\(|@import/i.test(css))
+    return { imports: [] as Array<{ rule: CustomCssImport; address: string }>, files: [] as Array<string> }
   const parts = parseCustomCss(css)
-  const style = origins(parts.imports.map((rule) => rule.url))
-  return {
-    style,
-    media: origins([...parts.imports.map((rule) => rule.url), ...parts.urls]),
-    anyFont: style.length > 0
-  }
+  const imports = parts.imports.flatMap((rule) => {
+    const address = remoteAddress(rule.url)
+    return address === null ? [] : [{ rule, address }]
+  })
+  const files = [...new Set(parts.urls.flatMap((value) => remoteAddress(value) ?? []))]
+  return { imports, files }
+}
+
+/**
+ * Whether the copies still miss something the text names: an import or address that no copy
+ * or failure answers yet, so the server is still copying it.
+ */
+export const customCssCopying = (css: string, copies: CustomCssCopies) => {
+  const { imports, files } = customCssAddresses(css)
+  const failed = new Set(copies.failures.map((failure) => failure.url))
+  return (
+    imports.some(({ rule, address }) => !(customCssImportKey(rule) in copies.imports) && !failed.has(address)) ||
+    files.some((address) => !(address in copies.files) && !failed.has(address))
+  )
 }

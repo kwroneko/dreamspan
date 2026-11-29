@@ -3,6 +3,7 @@ import { sectionsPrefix } from "@dreamspan/shared/replySections.ts"
 import { modelName } from "@dreamspan/shared/cardNames.ts"
 import { makeExternalMediaReadHandlers } from "./externalMedia.ts"
 import { makeSavedMediaReadHandlers } from "./savedMedia.ts"
+import { makeCustomCssReadHandlers } from "./customCssFiles.ts"
 import type { ContinuousSnapshot } from "../agent/continuity.ts"
 import { prepareTextTokens } from "../assembler/textTokens.ts"
 import { tokensOf } from "../assembler/st.ts"
@@ -179,6 +180,7 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
     ...(yield* makeDisplayPrefsReadHandlers),
     ...(yield* makeExternalMediaReadHandlers),
     ...(yield* makeSavedMediaReadHandlers),
+    ...(yield* makeCustomCssReadHandlers),
     ...(yield* makeSourcePrefsReadHandlers),
     ...(yield* makeCardOriginReadHandlers),
     ...(yield* makeTokenCountingReadHandlers),

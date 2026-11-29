@@ -1,16 +1,12 @@
 // The account's theme and custom CSS (owner, 2026-11-29): the choices in Settings → Interface,
 // and the app tools that put them on every authenticated page (ui/appearance.ts).
-import { CUSTOM_CSS_MAX } from "@dreamspan/shared/chatApi.ts"
-import { Fragment, useCallback, useEffect, useRef, useState } from "react"
+import { CUSTOM_CSS_MAX, type CustomCssCopies } from "@dreamspan/shared/chatApi.ts"
+import { applyCustomCss, customCssAddresses, customCssCopying } from "@dreamspan/shared/customCssSources.ts"
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useSession } from "../../session.ts"
-import {
-  CustomCssSheet,
-  DocumentImportLinks,
-  ThemeApplier,
-  customCssSuspended,
-  customCssToApply
-} from "../../ui/appearance.ts"
+import { CustomCssSheet, ThemeApplier, customCssSuspended, customCssToApply } from "../../ui/appearance.ts"
 import { CustomCssBackups } from "../../ui/customCssBackup.ts"
+import { useCustomCssCopies } from "../../ui/customCssCopies.ts"
 import { RadioGroup, Switch } from "../../ui/Choice.tsx"
 import { CodeEditor } from "../../ui/CodeEditor.tsx"
 import { Fieldset } from "../../ui/Field.tsx"
@@ -39,18 +35,11 @@ export function ThemePreference() {
 
 /** Read once per page load: a tab opened with `?customCss=off` keeps it off until it reloads. */
 const suspended = typeof location !== "undefined" && customCssSuspended(location.search)
-let customRevision = 0
-/** Observers of the root's theme (message colour swatches, HTML panels) read tokens again. */
-const customCssChanged = () => document.documentElement.setAttribute("data-custom-css", String(++customRevision))
 const customSheet =
   typeof document === "undefined" || typeof CSSStyleSheet === "undefined"
     ? null
-    : new CustomCssSheet(
-        document,
-        () => new CSSStyleSheet(),
-        // An imported stylesheet that arrives can change tokens too.
-        new DocumentImportLinks(document, customCssChanged)
-      )
+    : new CustomCssSheet(document, () => new CSSStyleSheet())
+let customRevision = 0
 
 const cssBackups = new CustomCssBackups()
 /** Users whose left-behind CSS this page load has looked for. */
@@ -58,12 +47,16 @@ const restoredFor = new Set<string>()
 
 /**
  * Mounted through app.tools: the account's custom CSS after the app's, taken off when unmounted.
- * Once per page load it sends CSS an earlier page typed and couldn't save (`customCssBackup.ts`).
+ * Its fonts, images and imports are the app's copies (`applyCustomCss`), so the page asks no
+ * other site for anything. Once per page load it sends CSS an earlier page typed and couldn't
+ * save (`customCssBackup.ts`).
  */
 export function CustomCssPreference() {
   const userId = useSession().user.id
   const { prefs, ready, change } = useViewPrefs()
-  const css = ready ? customCssToApply(prefs, suspended) : ""
+  const text = ready ? customCssToApply(prefs, suspended) : ""
+  const { copies } = useCustomCssCopies((copies) => customCssCopying(text, copies))
+  const css = useMemo(() => applyCustomCss(text, copies), [text, copies])
   const saved = prefs.customCss
   useEffect(() => {
     if (!ready || restoredFor.has(userId)) return
@@ -76,7 +69,8 @@ export function CustomCssPreference() {
   }, [ready, userId, saved, change])
   useEffect(() => {
     customSheet?.apply(css)
-    customCssChanged()
+    // Observers of the root's theme (message colour swatches, HTML panels) read tokens again.
+    document.documentElement.setAttribute("data-custom-css", String(++customRevision))
   }, [css])
   useEffect(
     () => () => {
@@ -127,6 +121,21 @@ const TOKENS = [
   "--font-mono"
 ]
 
+/**
+ * What the copies couldn't copy that the text still names: its own addresses and imports, and
+ * what its imported stylesheets name while it still imports one.
+ */
+const failuresFor = (text: string, copies: CustomCssCopies) => {
+  if (copies.failures.length === 0) return []
+  const named = customCssAddresses(text)
+  const own = new Set([...named.files, ...named.imports.map((entry) => entry.address)])
+  const before = customCssAddresses(copies.source)
+  const ownBefore = new Set([...before.files, ...before.imports.map((entry) => entry.address)])
+  return copies.failures.filter((failure) =>
+    ownBefore.has(failure.url) ? own.has(failure.url) : named.imports.length > 0
+  )
+}
+
 export function CustomCssSetting() {
   const userId = useSession().user.id
   const viewer = useViewPrefs()
@@ -164,6 +173,10 @@ export function CustomCssSetting() {
   }, [draft, saved])
   const text = draft ?? saved
   const tooLong = text.length > CUSTOM_CSS_MAX
+  const { copies } = useCustomCssCopies((copies) => customCssCopying(text, copies))
+  const copying = customCssCopying(text, copies)
+  const notCopied = copying ? [] : failuresFor(text, copies)
+  const count = `${text.length.toLocaleString()} of ${CUSTOM_CSS_MAX.toLocaleString()} characters`
   return (
     <Fieldset
       legend="Custom CSS"
@@ -177,10 +190,7 @@ export function CustomCssSetting() {
               <span className="whitespace-nowrap">{token}</span>
             </Fragment>
           ))}
-          . It can use fonts and images from the web, for example{" "}
-          <code className="break-all">{"@import url(https://fonts.googleapis.com/css2?family=Lora);"}</code> with{" "}
-          <code className="whitespace-nowrap">{"--font-sans: Lora;"}</code>. A site it adds loads once the page is
-          reloaded.
+          . Fonts, images and stylesheets from the web are copied to the app when you save.
         </>
       }
     >
@@ -205,11 +215,13 @@ export function CustomCssSetting() {
           readOnly={!viewer.ready}
           placeholder=":root { --accent: #c0f; }"
           status={
-            <span className={tooLong ? "text-danger" : undefined} {...(tooLong ? { role: "alert" } : {})}>
-              {tooLong
-                ? `Too long to save: ${text.length.toLocaleString()} of ${CUSTOM_CSS_MAX.toLocaleString()} characters`
-                : `${text.length.toLocaleString()} of ${CUSTOM_CSS_MAX.toLocaleString()} characters`}
-            </span>
+            tooLong ? (
+              <span className="text-danger" role="alert">
+                Too long to save: {count}
+              </span>
+            ) : (
+              <span role="status">{copying ? `${count} · Copying fonts and images…` : count}</span>
+            )
           }
           onChange={(value) => {
             cssBackups.keep(userId, value, text)
@@ -219,6 +231,19 @@ export function CustomCssSetting() {
             timer.current = setTimeout(send, SAVE_AFTER_MS)
           }}
         />
+        {notCopied.length > 0 && (
+          <div className="mt-2 text-sm">
+            <p className="text-danger">Not copied, so not shown:</p>
+            <ul className="mt-1 flex flex-col gap-2">
+              {notCopied.map((failure) => (
+                <li key={failure.url} className="flex min-w-0 flex-col">
+                  <span className="break-all font-mono text-xs text-text-muted">{failure.url}</span>
+                  <span>{failure.reason}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
       </div>
       {viewer.error && (
         <p role="alert" className="text-sm text-danger">

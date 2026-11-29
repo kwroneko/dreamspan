@@ -12,7 +12,7 @@ import { AddressResolver, makeAddressSet, type Resolve } from "../src/net/addres
 import { crossSiteProblem, type ExposureConfig, exposurePolicy, parsePublicOrigins } from "../src/net/exposure.ts"
 import { ServerLive } from "../src/server.ts"
 import { testBundles } from "./support/bundles.ts"
-import { client, serverPort, testConfig, withServer } from "./support/config.ts"
+import { serverPort, testConfig, withServer } from "./support/config.ts"
 import { tempDir } from "./support/tempDir.ts"
 
 interface PolicyConfig extends ExposureConfig {
@@ -480,49 +480,6 @@ describe("content security policy", () => {
       assert.strictEqual(refused.status, 403)
       assert.include(refused.csp, "script-src 'self'")
     }).pipe(withServer(config))
-  })
-
-  it.live("an account's custom CSS adds the sites it loads from to its pages, and no others", () => {
-    const clientDist = tempDir("client")
-    writeFileSync(join(clientDist, "index.html"), "<!doctype html><title>t</title>")
-    writeFileSync(join(clientDist, "theme.js"), "")
-    const config = testConfig({ clientDist })
-    const directivesOf = (csp: string) =>
-      new Map(csp.split("; ").map((d) => [d.split(" ")[0]!, d.split(" ").slice(1).join(" ")] as const))
-    return Effect.gen(function* () {
-      const api = yield* client()
-      const page = (path = "/settings/interface") =>
-        Effect.map(cspOf(path, { Accept: "text/html" }), ({ csp }) => directivesOf(csp))
-      // Nothing from other sites: the page's policy as before.
-      yield* api.SetDisplayPrefs({ prefs: { customCss: ":root { --accent: #c0f; }" } })
-      assert.strictEqual((yield* page()).get("img-src"), "'self' blob: data:")
-      yield* api.SetDisplayPrefs({
-        prefs: {
-          customCss: [
-            '@import url("https://fonts.example.test/css2?family=Wren");',
-            "@font-face { font-family: Lark; src: url(https://type.example.test/lark.woff2); }",
-            "body { background-image: url(https://img.example.test/bg.png); }"
-          ].join("\n")
-        }
-      })
-      const widened = yield* page()
-      assert.strictEqual(widened.get("style-src"), "'self' https://fonts.example.test")
-      assert.strictEqual(
-        widened.get("img-src"),
-        "'self' blob: data: https://fonts.example.test https://type.example.test https://img.example.test"
-      )
-      // An imported web font's stylesheet names its own font host.
-      assert.strictEqual(widened.get("font-src"), "'self' blob: data: https:")
-      assert.strictEqual(widened.get("script-src"), "'self'")
-      assert.strictEqual(widened.get("connect-src")?.includes("https"), false)
-      // Not on files that aren't pages, nor with ?customCss=off, nor with the switch off.
-      assert.strictEqual(directivesOf((yield* cspOf("/theme.js")).csp).get("img-src"), "'self' blob: data:")
-      assert.strictEqual((yield* page("/settings/interface?customCss=off")).get("style-src"), "'self'")
-      yield* api.SetDisplayPrefs({ prefs: { customCssEnabled: false } })
-      assert.strictEqual((yield* page()).get("style-src"), "'self'")
-      yield* api.SetDisplayPrefs({ prefs: { customCssEnabled: true, customCss: "" } })
-      assert.strictEqual((yield* page()).get("font-src"), "'self' blob: data:")
-    }).pipe(Effect.scoped, withServer(config))
   })
 
   it.live("the panel frame's page has its own: only the bootstrap runs, and Origin null is refused", () => {

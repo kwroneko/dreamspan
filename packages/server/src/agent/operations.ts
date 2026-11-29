@@ -9,6 +9,7 @@ import type { TSchema } from "@earendil-works/pi-ai"
 import { validateToolArguments } from "@earendil-works/pi-ai"
 import { makeRegistry } from "@dreamspan/shared/registry.ts"
 import { Reader, Writer } from "../db/Database.ts"
+import { CustomCssCopies } from "../api/customCssCopies.ts"
 import { runCommand, makeCommand, type Command } from "../commands.ts"
 import type { Registry } from "../registry.ts"
 import type { RolloutTool, ToolContext, ToolOutput, WorkshopStoryRead } from "./tools.ts"
@@ -340,6 +341,7 @@ export const installOperationRuntime = (runtime: OperationRuntime, commands: Reg
   Effect.gen(function* () {
     const writer = yield* Writer
     const importReader = yield* Reader
+    const cssCopies = yield* CustomCssCopies
     yield* commands.register(
       makeCommand({
         id: "settings.read",
@@ -363,12 +365,18 @@ export const installOperationRuntime = (runtime: OperationRuntime, commands: Reg
             const call = yield* OperationCall
             const user = yield* CurrentUser
             if (!call) return yield* Effect.fail(new Error("This command needs a workshop call."))
-            return yield* writer.RunWorkshopOperation({
+            const result = yield* writer.RunWorkshopOperation({
               ...call,
               userId: user.id,
               operation: "SetAgentSetting",
               payload: { ...input, userId: user.id }
             })
+            if (input.key !== "display") return result
+            // The display choices hold the custom CSS: its fonts and images are copied before the
+            // change answers, and what couldn't be copied is said.
+            const copies = yield* cssCopies.copyNow(user.id).pipe(Effect.option)
+            const failed = copies._tag === "Some" ? copies.value.failures : []
+            return failed.length === 0 ? result : { result, customCssNotCopied: failed }
           })
       })
     )

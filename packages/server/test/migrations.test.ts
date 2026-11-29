@@ -194,7 +194,8 @@ describe("0002_files", () => {
           "st_stock_summary",
           "path_authors",
           "unheld_reruns",
-          "stop_reasons"
+          "stop_reasons",
+          "custom_css_files"
         ]
       )
       // The existing row is kept, an image by default.
@@ -562,7 +563,8 @@ it.effect("fresh defaults include composer guidance, branch additions and global
       "0034_st_stock_summary",
       "0035_path_authors",
       "0036_unheld_reruns",
-      "0037_stop_reasons"
+      "0037_stop_reasons",
+      "0038_custom_css_files"
     ])
   }).pipe(Effect.provide(layer()))
 )

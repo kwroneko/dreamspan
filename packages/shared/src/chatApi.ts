@@ -261,6 +261,22 @@ export const DisplayPrefsChange = Schema.Struct({
   panelTabOrder: Schema.optionalKey(displayFields.panelTabOrder)
 })
 export type DisplayPrefsChange = typeof DisplayPrefsChange.Type
+/**
+ * The app's copies of what the account's custom CSS loads from the web (owner, 2026-11-29;
+ * `customCssSources.ts` `CustomCssCopies`): the server makes them when the CSS is saved. Never
+ * written by a client: only the server's copying writes them.
+ */
+export const CustomCssCopies = Schema.Struct({
+  source: Schema.String,
+  imports: Schema.Record(Schema.String, Schema.String),
+  files: Schema.Record(Schema.String, Schema.String),
+  failures: Schema.Array(Schema.Struct({ url: Schema.String, reason: Schema.String }))
+})
+export type CustomCssCopies = typeof CustomCssCopies.Type
+export class CustomCssApi extends RpcGroup.make(
+  /** The app's copies of the fonts, images and stylesheets the account's custom CSS names. */
+  Rpc.make("GetCustomCssCopies", { payload: {}, success: CustomCssCopies, error: ServerError })
+) {}
 export const DEFAULT_DISPLAY_PREFS: DisplayPrefs = {
   theme: "system",
   customCss: "",
