@@ -3049,7 +3049,9 @@ const matrix: { readonly [Tag in Rpc.Tag<AppRpcs>]: Entry } = {
               "endedAt",
               "counts",
               "usageSource",
-              "cost"
+              "cost",
+              "finishReason",
+              "nativeFinishReason"
             ].sort()
           )
         }
