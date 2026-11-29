@@ -100,6 +100,47 @@ export interface NoticeChannelEntry {
   readonly activate: () => void
   readonly receive: () => void
 }
+/** One of this plugin's own setting keys, which its worker code registered as `<plugin id>/name`. */
+export interface PluginSettingV1 {
+  readonly key: string
+  /** "user": the signed-in account's value. "app": one value for every account, changed only by admins. */
+  readonly scope: "user" | "app"
+  /** null until a value is saved. */
+  readonly value: unknown
+  /** 0 until a value is saved; each save adds one. */
+  readonly revision: number
+  readonly writable: boolean
+}
+export type SettingWriteV1 =
+  | { readonly ok: true; readonly revision: number }
+  /**
+   * changed: saved elsewhere since it was read (the settings are read again; retry with the new
+   * revision). invalid: the key's registered schema refused the value. unavailable: not one of
+   * this plugin's keys, an app key for a regular account, or the plugin is off.
+   */
+  | { readonly ok: false; readonly reason: "changed" | "invalid" | "unavailable" }
+/** Reads and writes only this plugin's own registered user and app keys, through the app's settings. */
+export interface PluginSettingsV1 {
+  /** False until the first read finishes. */
+  readonly ready: boolean
+  /** True while a save is in flight. */
+  readonly pending: boolean
+  readonly list: ReadonlyArray<PluginSettingV1>
+  readonly get: (key: string) => PluginSettingV1 | undefined
+  /** Saves against `revision`, or the revision last read for that key. */
+  readonly set: (key: string, value: unknown, revision?: number) => Promise<SettingWriteV1>
+}
+export interface SettingsSectionContext {
+  readonly settings: PluginSettingsV1
+}
+/** The "Settings" card on this plugin's page in Settings → Plugins. One per plugin. */
+export interface SettingsSectionEntry {
+  /** This plugin's own id. */
+  readonly id: string
+  /** Optional: one of this plugin's own client:routes paths, linked from the card as a full page. */
+  readonly page?: string
+  readonly component: ComponentType<SettingsSectionContext>
+}
 export interface ClientRegistry<A> {
   readonly register: (entry: A) => () => void
   readonly disable: (id: string) => () => void
@@ -114,6 +155,7 @@ export interface ClientHost {
     readonly routes?: ClientRegistry<RouteEntry>
     readonly appBanners?: ClientRegistry<BannerEntry>
     readonly noticeChannels?: ClientRegistry<NoticeChannelEntry>
+    readonly settingsSections?: ClientRegistry<SettingsSectionEntry>
     readonly timelineTransforms?: DisplayRegistryV1<TimelineTransformV1>
     readonly displayTransforms?: DisplayRegistryV1<DisplayTransformV1>
     readonly displayScriptLists?: DisplayRegistryV1<DisplayScriptListV1>
@@ -135,10 +177,44 @@ interface ButtonProps extends Omit<ComponentProps<"button">, "title"> {
   readonly hint: string
   readonly variant?: "primary" | "secondary" | "ghost" | "danger"
 }
+interface FieldProps {
+  readonly label: ReactNode
+  /** Standing guidance or state under the control. */
+  readonly description?: ReactNode
+  /** Shown under the control, and marks it invalid. */
+  readonly error?: string | null
+  readonly children: ReactNode
+}
+interface InputProps extends Omit<ComponentProps<"input">, "size"> {
+  /** Opt in only when a single-line value needs the card's whole width. */
+  readonly fullWidth?: boolean
+}
+interface SelectItem<Value> {
+  readonly value: Value
+  readonly label: string
+  /** What choosing it means, shown beside the highlighted option. */
+  readonly description?: string
+  readonly disabled?: boolean
+}
+interface SelectProps<Value> {
+  readonly items: ReadonlyArray<SelectItem<Value>>
+  readonly value: Value | null
+  readonly onValueChange: (value: Value) => void
+  readonly placeholder?: string
+  readonly disabled?: boolean
+  /** Its name when no ui.Field labels it. */
+  readonly ariaLabel?: string
+}
 /** Components are supplied by /plugin-host.mjs, sharing the application's UI and React. */
 export declare const ui: {
   readonly Button: ComponentType<ButtonProps>
   readonly IconButton: ComponentType<ButtonProps>
+  /** A row of buttons that wraps on narrow screens. */
+  readonly Actions: ComponentType<{ readonly children: ReactNode }>
+  /** A labelled control: put one ui.Input or ui.Select inside. */
+  readonly Field: ComponentType<FieldProps>
+  readonly Input: ComponentType<InputProps>
+  readonly Select: <Value>(props: SelectProps<Value>) => ReactNode
 }
 export declare const rpc: {
   readonly useAction: () => {

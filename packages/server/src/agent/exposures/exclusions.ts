@@ -49,6 +49,10 @@ export const operationExclusions: Readonly<Record<string, string>> = {
   DisablePlugin: "Plugin management is user-only in P1; P4 supplies scoped tools and explicit consent.",
   DeletePluginData: "Plugin management is user-only in P1; P4 supplies scoped tools and explicit consent.",
   ListClientPlugins: "Plugin management is user-only in P1; P4 supplies scoped tools and explicit consent.",
+  GetPluginSettings:
+    "A plugin's own settings section reads these on its Settings → Plugins page; not an assistant operation.",
+  SetPluginSetting:
+    "A plugin's own settings section writes these on its Settings → Plugins page; not an assistant operation.",
 
   AddRemoteVersionAsCard: "Not exposed in W6: no approved, complete undo adapter for this UI workflow.",
   AddUserModel: "User-only security, consent, account, credential or network configuration.",

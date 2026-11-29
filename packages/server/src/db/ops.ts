@@ -15,7 +15,7 @@ import {
   McpTool,
   McpToolChoices
 } from "@dreamspan/shared/mcp.ts"
-import { PluginId, PluginPins, PluginData, PluginRejected } from "@dreamspan/shared/plugins.ts"
+import { PluginId, PluginPins, PluginData, PluginRejected, PluginSetting } from "@dreamspan/shared/plugins.ts"
 import { ExternalMediaPrefs, ExternalMediaTarget } from "@dreamspan/shared/externalMedia.ts"
 import {
   MediaApprovalHost,
@@ -2593,6 +2593,22 @@ const WriteOpsLibraryOwn = RpcGroup.make(
     success: Schema.Void,
     error: Schema.Union([PluginRejected, StaleWrite, StorageError])
   }),
+  /**
+   * One of an instance plugin's own setting keys (`<pluginId>/…`, registered by its worker code):
+   * the account's value for a user key, the app's for an app key (admins only). The registered
+   * schema validates; StaleWrite when `expectedRevision` isn't the stored revision.
+   */
+  Rpc.make("SetPluginSetting", {
+    payload: {
+      userId: UserId,
+      pluginId: PluginId,
+      key: Schema.String,
+      value: Schema.Unknown,
+      expectedRevision: Schema.Int
+    },
+    success: Schema.Int,
+    error: Schema.Union([PluginRejected, StaleWrite, StorageError])
+  }),
   // --- Library import (ARCHITECTURE.md §11). The file was parsed in a format worker;
   // documents cross as JSON text, which costs the main thread a copy, not a walk.
   /**
@@ -5049,6 +5065,12 @@ const ReadOpsOwn = RpcGroup.make(
   Rpc.make("ListPluginData", {
     payload: { userId: UserId, pluginId: PluginId, owner: Schema.String },
     success: Schema.Array(PluginData),
+    error: Schema.Union([PluginRejected, StorageError])
+  }),
+  /** An instance plugin's own registered user and app setting keys with their current values. */
+  Rpc.make("PluginSettings", {
+    payload: { userId: UserId, pluginId: PluginId },
+    success: Schema.Array(PluginSetting),
     error: Schema.Union([PluginRejected, StorageError])
   }),
   /** What a merge would bring (spec/CHAT-MERGE.md §3), as `MergeChat` computes it. */

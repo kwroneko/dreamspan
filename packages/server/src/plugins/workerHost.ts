@@ -19,7 +19,21 @@ export const installWorkerState =
       const scope = yield* Effect.scope
       const registries: Record<string, RegistrationRegistry> = {
         storageKinds: kinds,
-        settingsRegistry: settings
+        // `<id>/…` keys belong to plugin `<id>`: its settings section reads and writes exactly those.
+        settingsRegistry: {
+          ...settings,
+          register: (value: never) => {
+            const entry = value as Parameters<typeof settings.register>[0]
+            const slash = entry.id.indexOf("/")
+            if (
+              slash >= 0 &&
+              entry.id.slice(0, slash) !== manifest.id &&
+              !manifest.replaces.includes(`settingsRegistry:${entry.id}`)
+            )
+              return Effect.die(new Error("Plugin setting key belongs to another plugin"))
+            return settings.register(entry)
+          }
+        }
       }
       // Activate once per runtime half: the other half's handles record and dispose no-op entries.
       for (const name of ["macros", "stages", "projections", "transforms", "leafPlanners", "maintenancePlanners"])

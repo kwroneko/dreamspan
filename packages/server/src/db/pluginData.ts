@@ -3,8 +3,8 @@ import { SqlClient } from "effect/sql"
 import { PluginPins, PluginRejected } from "@dreamspan/shared/plugins.ts"
 import { StaleWrite } from "@dreamspan/shared/errors.ts"
 import { query, transaction } from "./tx.ts"
-import { readSetting, writeSetting } from "./settings.ts"
-import type { ReadOps, WriteOps } from "./ops.ts"
+import { readSetting, settingsRegistry, writeSetting } from "./settings.ts"
+import type { ReadOps, WriteOps, StorageError } from "./ops.ts"
 import type { OpsOf } from "./opsOf.ts"
 import type { Rpc } from "effect/rpc"
 
@@ -41,6 +41,26 @@ const authorize = (
         !(managePins && actor.role === "admin"))
     )
       return yield* new PluginRejected({ message: "Plugin data is unavailable" })
+  })
+/**
+ * A plugin's own settings: user and app keys named `<pluginId>/…` registered by its worker code
+ * in this request's module stack (workerHost refuses another plugin's prefix). Off, it has none.
+ */
+const ownSettings = (pluginId: string) =>
+  settingsRegistry
+    .list()
+    .flatMap((entry) =>
+      entry.id.startsWith(pluginId + "/") && (entry.scope === "user" || entry.scope === "app")
+        ? [{ key: entry.id, scope: entry.scope }]
+        : []
+    )
+const activeRole = (sql: SqlClient.SqlClient, userId: string) =>
+  Effect.gen(function* () {
+    const [actor] = yield* sql<{ role: string; disabled_at: number | null }>`SELECT role, disabled_at
+      FROM users WHERE id = ${userId}`
+    if (!actor || actor.disabled_at !== null)
+      return yield* new PluginRejected({ message: "Plugin settings are unavailable." })
+    return actor.role
   })
 const checkKey = (key: string) => key.length > 0 && key.length <= 200 && !key.includes("\0")
 interface DataRow {
@@ -97,10 +117,23 @@ export const makePluginReadHandlers = Effect.gen(function* () {
         const rows = yield* sql<DataRow>`SELECT key, value_json, revision, updated_at FROM plugin_data
         WHERE plugin_id = ${pluginId} AND owner_user_id = ${owner} ORDER BY key LIMIT 1000`
         return rows.map(dataView)
-      }).pipe(query("ListPluginData"))
+      }).pipe(query("ListPluginData")),
+    PluginSettings: ({ userId, pluginId }) =>
+      Effect.gen(function* () {
+        const role = yield* activeRole(sql, userId)
+        return yield* Effect.forEach(ownSettings(pluginId), ({ key, scope }) =>
+          Effect.map(readSetting(sql, scope, scope === "user" ? userId : "", key), (stored) => ({
+            key,
+            scope,
+            value: stored.value,
+            revision: stored.revision,
+            writable: scope === "user" || role === "admin"
+          }))
+        )
+      }).pipe(query("PluginSettings"))
   } satisfies Pick<
     Handlers<typeof ReadOps>,
-    "GetPluginPins" | "AllPluginPins" | "GetPluginData" | "ListPluginData" | "PluginDataInfo"
+    "GetPluginPins" | "AllPluginPins" | "GetPluginData" | "ListPluginData" | "PluginDataInfo" | "PluginSettings"
   >
 })
 export const makePluginWriteHandlers = Effect.gen(function* () {
@@ -154,6 +187,34 @@ export const makePluginWriteHandlers = Effect.gen(function* () {
           yield* sql`DELETE FROM plugin_data WHERE plugin_id = ${pluginId} AND owner_user_id = ${owner} AND key = ${key} AND revision = ${revision} RETURNING key`
         if (!rows.length)
           return yield* new StaleWrite({ entity: "plugin data", id: key, expected: revision, actual: 0 })
-      }).pipe(transaction(sql, "DeletePluginData"))
-  } satisfies Pick<Handlers<typeof WriteOps>, "SetPluginPins" | "SetPluginData" | "DeletePluginData">
+      }).pipe(transaction(sql, "DeletePluginData")),
+    SetPluginSetting: ({ userId, pluginId, key, value, expectedRevision }) =>
+      Effect.gen(function* () {
+        const role = yield* activeRole(sql, userId)
+        const setting = ownSettings(pluginId).find((entry) => entry.key === key)
+        if (!setting) return yield* new PluginRejected({ message: "This setting isn't available." })
+        if (setting.scope === "app" && role !== "admin")
+          return yield* new PluginRejected({ message: "Only an admin can change this setting." })
+        const encoded = JSON.stringify(value)
+        if (encoded === undefined || Buffer.byteLength(encoded) > 524288)
+          return yield* new PluginRejected({ message: "This value isn't accepted." })
+        return yield* writeSetting(
+          sql,
+          setting.scope,
+          setting.scope === "user" ? userId : "",
+          key,
+          value,
+          expectedRevision
+        ).pipe(
+          Effect.catchTag("StorageError", (error): Effect.Effect<never, PluginRejected | StorageError> =>
+            error.reason === "constraint"
+              ? Effect.fail(new PluginRejected({ message: "This value isn't accepted." }))
+              : Effect.fail(error)
+          )
+        )
+      }).pipe(transaction(sql, "SetPluginSetting"))
+  } satisfies Pick<
+    Handlers<typeof WriteOps>,
+    "SetPluginPins" | "SetPluginData" | "DeletePluginData" | "SetPluginSetting"
+  >
 })

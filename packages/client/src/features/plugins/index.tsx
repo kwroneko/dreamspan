@@ -5,7 +5,7 @@ import { formatByteSize } from "@dreamspan/shared/byteSize.ts"
 import { hasServerCode, pluginAccessGrows, pluginConsent, pluginSurfaces } from "@dreamspan/shared/pluginConsent.ts"
 import type { BuiltinPart, PluginDetails, PluginReport, PluginView } from "@dreamspan/shared/plugins.ts"
 import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router"
-import { useContext, useEffect, useRef, useState } from "react"
+import { useContext, useEffect, useRef, useState, useSyncExternalStore } from "react"
 import { AsyncView, ErrorAlert, invalidateKeys, useAction } from "../../actions.tsx"
 import { syncClientPlugins } from "../../pluginLifecycle.ts"
 import { AppClient } from "../../rpc.ts"
@@ -22,6 +22,8 @@ import { settingsGroups } from "../settings/groups.ts"
 import { usePlaceValue } from "../../usePlaceParam.ts"
 import { uuid } from "../../uuid.ts"
 import { openWithoutPlugins } from "../../plugins.tsx"
+import { sectionSettingsAtom, settingsSections } from "./sections.tsx"
+import { Atom, AsyncResult } from "effect/reactivity"
 
 type View = typeof PluginView.Type
 type Detail = typeof PluginDetails.Type
@@ -265,12 +267,38 @@ function PluginPage() {
   const [scope, id = ""] = pluginId.split("~")
   if (pluginId !== `${scope}~${id}` || (scope !== "instance" && scope !== "user") || !/^[a-z][a-z0-9-]{0,63}$/.test(id))
     return <EmptyState title="This plugin doesn't exist" />
-  const atom = AppClient.query("GetPlugin", { scope, id }, { reactivityKeys: [KEY] })
+  return <PluginLoader scope={scope} id={id} />
+}
+const detailAtom = (scope: "instance" | "user", id: string) =>
+  AppClient.query("GetPlugin", { scope, id }, { reactivityKeys: [KEY] })
+// With a settings card in this tab, the page waits for its first read too: the card then
+// appears with the page rather than pushing the details down after it.
+const pluginAtom = Atom.family((key: string) => {
+  const [scope, id = ""] = key.split("~") as ["instance" | "user", string]
+  const plugin = detailAtom(scope, id)
+  const settings = sectionSettingsAtom({ scope, id })
+  return Atom.readable(
+    (get): Atom.Type<typeof plugin> => (AsyncResult.isInitial(get(settings)) ? AsyncResult.initial() : get(plugin)),
+    (refresh) => {
+      refresh(plugin)
+      refresh(settings)
+    }
+  )
+})
+function PluginLoader({ scope, id }: { readonly scope: "instance" | "user"; readonly id: string }) {
+  // Only on opening: a card added later (turned on here) appears without reloading the page.
+  const [section] = useState(() => settingsSections.get(`${scope}~${id}`) !== undefined)
+  const atom = section ? pluginAtom(`${scope}~${id}`) : detailAtom(scope, id)
   return (
     <AsyncView atom={atom} loading="Reading the plugin…">
       {(plugin) => <PluginDetail key={routeId(plugin)} plugin={plugin} />}
     </AsyncView>
   )
+}
+/** The plugin's own Settings card, when it's on and loaded in this tab; nothing otherwise. */
+function PluginSection({ plugin }: { plugin: Detail }) {
+  const entry = useSyncExternalStore(settingsSections.subscribe, () => settingsSections.get(routeId(plugin)))
+  return status(plugin) === "On" && entry ? <entry.component /> : null
 }
 function PluginDetail({ plugin }: { plugin: Detail }) {
   useTitle(label(plugin))
@@ -366,6 +394,7 @@ function PluginDetail({ plugin }: { plugin: Detail }) {
           {plugin.scope === "instance" ? "Every account" : "Your account"} · {status(plugin)}
         </p>
       </div>
+      <PluginSection plugin={plugin} />
       <Card>
         <CardHeader title="Plugin" actions={<SafeStart />} />
         {plugin.manifest && (

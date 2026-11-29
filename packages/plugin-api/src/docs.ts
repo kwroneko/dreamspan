@@ -76,6 +76,24 @@ export const activate: Activate = host => { host.registries.routes!.register({ i
 export const activate: Activate = host => { host.registries.appBanners!.register({ id: "example.banner", order: 80, component: () => <p>Example notice</p> }) }`
   },
   {
+    topic: "settingsSections",
+    side: "client",
+    types: ["SettingsSectionEntry", "SettingsSectionContext", "PluginSettingsV1", "PluginSettingV1", "SettingWriteV1"],
+    description:
+      'client:settingsSections. One "Settings" card on this plugin\'s own page in Settings → Plugins, above its management details; register it with id host.id. settings lists, reads and writes only this plugin\'s registered keys: its worker code registers them through worker:settingsRegistry as "<plugin id>/name", user or app scope (only admins change app keys), and their schema validates every save. set() saves against the revision last read; reason "changed" means another tab saved first and the values were read again. page optionally links one of this plugin\'s own client:routes paths. Hidden while the plugin is off or failed to start in this tab; a render failure hides only this card. Children stack with the card\'s spacing; use ui.Field, ui.Input, ui.Select, Switch, ui.Actions and ui.Button.',
+    example: `import { ui, useState, type Activate, type SettingsSectionContext } from "@dreamspan/plugin-api/client"
+function Greeting({ settings }: SettingsSectionContext) {
+  const saved = settings.get("example/greeting")
+  const [text, setText] = useState<string | null>(null)
+  const value = text ?? (typeof saved?.value === "string" ? saved.value : "")
+  return <>
+    <ui.Field label="Greeting"><ui.Input value={value} disabled={!saved?.writable} onChange={(event) => setText(event.currentTarget.value)} /></ui.Field>
+    <ui.Actions><ui.Button hint="Saves the greeting for your account" disabled={!saved || settings.pending} onClick={async () => { if ((await settings.set("example/greeting", value)).ok) setText(null) }}>Save</ui.Button></ui.Actions>
+  </>
+}
+export const activate: Activate = host => { host.registries.settingsSections!.register({ id: host.id, component: Greeting }) }`
+  },
+  {
     topic: "noticeChannels",
     side: "client",
     types: ["NoticeChannelEntry", "ClientRegistry"],

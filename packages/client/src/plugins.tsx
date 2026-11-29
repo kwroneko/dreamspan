@@ -12,7 +12,8 @@ import type {
   PanelEntry,
   RouteEntry,
   BannerEntry,
-  NoticeChannelEntry
+  NoticeChannelEntry,
+  SettingsSectionEntry
 } from "../../plugin-api/src/client.ts"
 import { startDisplayPlugin, isDisplayPlugin, DisplaySuperseded, type DisplayBridge } from "./displayPlugin.ts"
 import { displayInput, displayResult, displayListInput, displayListResult, timelineResult } from "./displayAdapter.ts"
@@ -27,7 +28,11 @@ import { appBanners } from "./features/shell.tsx"
 import { shellSearchKeys } from "./features/workbench/kinds.ts"
 import { fullPath, routes } from "./routes.tsx"
 import { userNoticeReceivers, noticeChannels } from "./features/noticeContributions.tsx"
-import { Button } from "./ui/Button.tsx"
+import { Button, buttonClass } from "./ui/Button.tsx"
+import { Card, CardHeader } from "./ui/Surface.tsx"
+import { Tooltip } from "./ui/Tooltip.tsx"
+import { Link } from "@tanstack/react-router"
+import { sectionId, settingsSections, usePluginSettings } from "./features/plugins/sections.tsx"
 import { Popover } from "./ui/Popover.tsx"
 import { useAction } from "./actions.tsx"
 import { sessionAtom } from "./session.ts"
@@ -84,6 +89,7 @@ export const clientPluginHost = (p: ClientPlugin, display?: DisplayBridge) => {
             lifetimeListeners.delete(listener)
           }
         },
+        () => live,
         () => live
       )
       return enabled ? <Bounded {...props} /> : null
@@ -405,6 +411,65 @@ export const clientPluginHost = (p: ClientPlugin, display?: DisplayBridge) => {
             return { id: entry.id, parent: "app", path: entry.path, component: () => <Content /> }
           }
         )
+        break
+      case "client:settingsSections":
+        // One card per plugin, under its own route id: the entry id must be the plugin's own.
+        registries.settingsSections = Object.freeze({
+          register: (entry: SettingsSectionEntry) => {
+            if (!live) throw new Error("Plugin is off")
+            if (entry.id !== p.id) throw new Error("A plugin can add only its own settings section")
+            const page = entry.page
+            if (page !== undefined && !/^\/extensions\/[a-z][a-z0-9-]*(?:\/[a-z][a-z0-9-]*)*$/.test(page))
+              throw new Error("Unsupported route path")
+            const id = sectionId(p)
+            const claim = `settingsSections:${id}`
+            if (claims.has(claim) || settingsSections.get(id)) throw new Error("Plugin entry already owned")
+            const Body = entry.component
+            const target = { scope: p.scope, id: p.id }
+            function PluginSettingsCard() {
+              const settings = usePluginSettings(target)
+              // Only a page this plugin itself registered, and only while it's registered.
+              const owned = () =>
+                routes.list().some((route) => fullPath(route) === page && claims.get(`routes:${route.id}`) === key)
+              const linked = useSyncExternalStore(routes.subscribe, owned, owned)
+              return (
+                <div data-plugin-settings={id}>
+                  <Card>
+                    <CardHeader
+                      title="Settings"
+                      actions={
+                        linked && page ? (
+                          <Tooltip label="Opens this plugin's own page.">
+                            <Link to={page} className={buttonClass("secondary")}>
+                              Open page
+                            </Link>
+                          </Tooltip>
+                        ) : undefined
+                      }
+                    />
+                    <div className="flex min-w-0 flex-col gap-4">
+                      <Body settings={settings} />
+                    </div>
+                  </Card>
+                </div>
+              )
+            }
+            const component = wrap(PluginSettingsCard, () => {
+              if (live) report(p, entry.id, "settingsSections")
+            })
+            claims.set(claim, key)
+            const stop = settingsSections.register({ id, component })
+            return own(() => {
+              stop()
+              if (claims.get(claim) === key) claims.delete(claim)
+            })
+          },
+          disable: () => {
+            throw new Error("Settings sections can't replace another plugin's")
+          },
+          list: () =>
+            settingsSections.list().flatMap(({ id }) => (id === sectionId(p) ? [Object.freeze({ id: p.id })] : []))
+        })
         break
       case "client:appBanners":
         registries.appBanners = adapter<BannerEntry, Parameters<typeof appBanners.register>[0]>(
