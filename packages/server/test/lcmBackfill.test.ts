@@ -309,11 +309,27 @@ lcmTest(
       // --- The cap: spending stops at 150% of the estimate until the user continues.
       const capped = yield* prepare(names[2]!)
       yield* api.EnableLcm({ chatId: capped.chatId, leafSlotId: capped.leaf, choice: "scratch" })
-      // Lower the cap so a few summaries reach it.
+      // Lower the cap so a few summaries reach it. Admission holds a request whose reservation (its
+      // payload's bytes and its whole output limit, thinking room included) would pass the cap, so
+      // the cap follows the reservations of the same-sized chat started over above: room for the
+      // largest and half as much again, which a few requests' reported spending uses up.
+      const [reserved] = yield* fixtureSql(
+        server.config.dataDir,
+        [
+          {
+            sql: "SELECT max(reserved_tokens) AS tokens FROM llm_requests WHERE chat_id = ? AND purpose IN ('summarize', 'condense')",
+            params: [scratch.chatId]
+          }
+        ],
+        { readOnly: true }
+      )
+      const largest = Number(reserved![0]!["tokens"])
+      assert.isAbove(largest, 0)
+      const cap = Math.ceil(largest * 1.5)
       yield* fixtureSql(server.config.dataDir, [
         {
-          sql: "UPDATE jobs SET payload_json = json_set(payload_json, '$.capTokens', 11000, '$.capCost', NULL) WHERE kind = 'lcm-backfill' AND json_extract(payload_json, '$.chatId') = ?",
-          params: [capped.chatId]
+          sql: "UPDATE jobs SET payload_json = json_set(payload_json, '$.capTokens', ?, '$.capCost', NULL) WHERE kind = 'lcm-backfill' AND json_extract(payload_json, '$.chatId') = ?",
+          params: [cap, capped.chatId]
         }
       ])
       // "Summarize now" plans without a reply, and the work goes on without waiting for each one.
@@ -327,7 +343,7 @@ lcmTest(
       yield* settle(capped.chatId, capped.leaf, "completion")
       const stopped = yield* api.GetLcmBackfill({ chatId: capped.chatId, leafSlotId: capped.leaf })
       assert.strictEqual(stopped?.state, "capped")
-      assert.isAtMost(stopped!.spentTokens, 11000)
+      assert.isAtMost(stopped!.spentTokens, cap)
       // A request that cannot fit is held before dispatch, including its output allowance.
       const spentAtCap = mock.requests().length - requestsBefore
       assert.isAbove(spentAtCap, 0)
