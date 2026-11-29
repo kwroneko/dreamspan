@@ -732,6 +732,12 @@ export const NextContext = Schema.Struct({
   /** The titles of the imported ST summary notes the next request sends ("Summary (from ST)"). */
   summaryNotes: Schema.optionalKey(Schema.Array(Schema.String)),
   summarizedThrough: Schema.NullOr(Schema.Int),
+  /**
+   * With summaries on, the limit on recent messages kept as written that the next request
+   * applied, as fitted to the model (DESIGN §8): messages past it that aren't summarized yet
+   * wait to be summarized, not cut by the context budget. Absent with summaries off.
+   */
+  recentLimit: Schema.optionalKey(Schema.Struct({ target: Schema.Int, maximum: Schema.Int })),
   /** The images the next request leaves out and why; absent when it can't be assembled. */
   images: Schema.optionalKey(ImagesLeftOut),
   /** Which replies' thinking the next request sends back; absent when the preset sends none or it can't be assembled. */

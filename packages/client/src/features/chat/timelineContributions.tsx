@@ -13,7 +13,7 @@ import { timelineBoundaries, timelineSummaries } from "./presentation.tsx"
 import type { TimelineTransformV1, TimelineInputV1, TimelineRowV1 } from "../../../../plugin-api/src/display.ts"
 import { mergeTimeline, historyTimeline, lcmTimeline } from "./timelineParts.ts"
 import { Markdown } from "../../ui/Markdown.tsx"
-import { hiddenLineText } from "./historyLines.ts"
+import { hiddenLineText, recentLineText } from "./historyLines.ts"
 import type { ChatSession, ChatView } from "./session.ts"
 
 interface RenderContext {
@@ -211,6 +211,9 @@ const builtinTimelineBodies: ReadonlyArray<Parameters<typeof timelineBodies.regi
     row: (_body, context, fields) => {
       const budget = context.view.history?.budget
       if (!budget || context.view.history?.assemblyError) throw new Error("Unknown history budget")
+      // With summaries on, the recent-messages limit cut them, not the budget (DESIGN §8).
+      const recent = context.view.history?.recentLimit
+      if (recent) return { ...fields, render: () => <Alert tone="neutral">{recentLineText(recent)}</Alert> }
       return {
         ...fields,
         render: () => (

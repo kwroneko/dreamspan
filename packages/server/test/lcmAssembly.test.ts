@@ -187,6 +187,9 @@ for (const [mode, anthropic] of [
         const warm = yield* reader.CacheWarmth({ userId: user.id, chatId: chat.id })
         assert.isNull(warm.warmth?.changed)
         assert.strictEqual(warm.summarizedThrough, second.depth)
+        // With summaries on, the boundary carries the recent-messages limit the request applied.
+        assert.deepStrictEqual(warm.recentLimit, snapshot.lcm?.recentBudget)
+        assert.isDefined(warm.recentLimit)
         const changed = yield* api.EditSummary({
           summaryId: summary.id,
           content: "The summary was replaced.",

@@ -1325,6 +1325,7 @@ export class ChatSession {
           leafSlotId: event.leafSlotId,
           historyStart: event.historyStart,
           summarizedThrough: event.summarizedThrough,
+          ...(event.recentLimit === undefined ? {} : { recentLimit: event.recentLimit }),
           ...(event.summaryNotes === undefined ? {} : { summaryNotes: event.summaryNotes }),
           ...(event.presetContext === undefined ? {} : { presetContext: event.presetContext }),
           ...(event.budget === undefined ? {} : { budget: event.budget }),

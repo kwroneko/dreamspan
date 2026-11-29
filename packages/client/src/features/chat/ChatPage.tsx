@@ -70,7 +70,7 @@ import { type ContextMark, Message } from "./Message.tsx"
 import { useRenderCount } from "./perf.ts"
 import { ChatSession, type ChatView } from "./session.ts"
 import { boundaryIndex, placeOf } from "./summaryBoundary.ts"
-import { historyLines } from "./historyLines.ts"
+import { droppedReason, historyLines } from "./historyLines.ts"
 import { atNativeEnd, NATIVE_END_PX, trackScrollInput } from "./followScroll.ts"
 import { flashWhenShown } from "./jumpFlash.ts"
 import { kindRootProps, summarizes, useChatKindLook } from "./kindLooks.ts"
@@ -181,17 +181,10 @@ export function MessageList({
     history?.historyStart != null &&
     placeOf(entry) < history.historyStart.depth &&
     placeOf(entry) > (through ?? -1)
-  const budget = history?.budget
-  /** Why a message left the context, said the same way on each (DESIGN §5.5). */
-  const droppedReason = history?.historyStart
-    ? `Not sent to the model: the history sent starts at #${history.historyStart.depth + 1}${
-        budget
-          ? `, to fit the model’s context budget (at most ${budget.maximum.toLocaleString()} tokens; when it's full, older messages leave until it's down to ${budget.target.toLocaleString()})`
-          : ""
-      }.${lcm === null && through === null ? " Summaries are off, so nothing stands in for it." : ""}`
-    : "Not sent to the model: it's before where the history sent starts."
+  /** Why a message left the context, said the same way on each (DESIGN §5.5, §8). */
+  const reasonDropped = droppedReason(history, lcm === null && through === null)
   // The same object while the reason holds, so rows that didn't change don't render again.
-  const droppedMark = useMemo<ContextMark>(() => ({ kind: "dropped", reason: droppedReason }), [droppedReason])
+  const droppedMark = useMemo<ContextMark>(() => ({ kind: "dropped", reason: reasonDropped }), [reasonDropped])
   const contextOf = (entry: PathEntry): ContextMark | null =>
     entry.contextExcluded
       ? null

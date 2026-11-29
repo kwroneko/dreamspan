@@ -5,7 +5,7 @@
 import { createElement } from "react"
 import { renderToStaticMarkup } from "react-dom/server"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
-import { historyLines } from "../src/features/chat/historyLines.ts"
+import { droppedReason, historyLines } from "../src/features/chat/historyLines.ts"
 import { registerPresentation } from "../src/features/chat/registerPresentation.tsx"
 import { messageRows, timelineTransforms } from "../src/features/chat/timelineContributions.tsx"
 import type { ChatView } from "../src/features/chat/session.ts"
@@ -135,4 +135,31 @@ it("a size cut with hidden messages between it and the start puts the size line 
 it("a context read without the gap keeps the size line at the start", () => {
   const { lines } = rendered(view(800, 0, { depth: 820 }))
   expect(lines).toEqual({ size: 20, hidden: -1 })
+})
+
+// Summaries on (owner, 2026-11-29): the messages after the summarized part and before the start
+// wait to be summarized, cut by the recent-messages limit, not by a budget they're far below.
+it("with summaries on, the reason and the size line name the recent-messages limit, not the budget", () => {
+  const base = view(800, 0, { depth: 857, cutThrough: 856, hiddenBefore: null })
+  const v = {
+    ...base,
+    history: { ...base.history, summarizedThrough: 820, recentLimit: { target: 12_000, maximum: 20_000 } }
+  } as unknown as ChatView
+  const reason = droppedReason(v.history, false)
+  expect(reason).toBe(
+    "Not sent to the model yet: it's waiting to be summarized. The history sent starts at #858, to fit the limit on recent messages kept as written (at most 20,000 tokens; when it's full, older messages leave until it's down to 12,000)."
+  )
+  expect(reason).not.toContain("1,000,000")
+  const { size } = rendered(v)
+  expect(size).toContain("Messages above this aren’t sent to the model yet: they’re waiting to be summarized.")
+  expect(size).toContain("up to 20,000 tokens")
+  expect(size).not.toContain("context budget")
+  expect(size).not.toContain("<button")
+})
+
+it("with summaries off, the reason keeps the context budget's wording", () => {
+  const v = view(800, 0, { depth: 857, cutThrough: 856, hiddenBefore: null })
+  expect(droppedReason(v.history, true)).toBe(
+    "Not sent to the model: the history sent starts at #858, to fit the model’s context budget (at most 1,000,000 tokens; when it's full, older messages leave until it's down to 800,000). Summaries are off, so nothing stands in for it."
+  )
 })

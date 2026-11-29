@@ -484,6 +484,7 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
           historyStart: start ? { slotId: start.slotId, depth: start.depth, ...(gap ?? {}) } : null,
           ...(summaryNotes.length > 0 ? { summaryNotes } : {}),
           summarizedThrough,
+          ...(next instanceof AssemblyFailed || !next.lcm?.recentBudget ? {} : { recentLimit: next.lcm.recentBudget }),
           // The next request's images, and those whose model hasn't counted them (for ImageTokenCounts).
           ...imagePreview,
           ...(next instanceof AssemblyFailed || !next.imagesLeftOut ? {} : { images: next.imagesLeftOut }),

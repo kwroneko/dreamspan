@@ -68,3 +68,28 @@ export const hiddenLineText = (summaryNotes: ReadonlyArray<string> | undefined) 
   const names = notes.length === 1 ? notes[0]! : `${notes.slice(0, -1).join(", ")} and ${notes.at(-1)!}`
   return `Messages above this are hidden. ${names} ${notes.length === 1 ? "is" : "are"} sent in their place.`
 }
+
+/**
+ * Why a message between the summarized part and the history start isn't sent, said the same way
+ * on each (DESIGN §5.5, §8). With summaries on, the recent-messages limit cut it and it waits to
+ * be summarized; the context budget is the reason only with them off (owner, 2026-11-29: a chat
+ * with summaries on blamed a 1,000,000-token budget it was nowhere near).
+ * `summariesOff`: summaries are off and nothing is summarized, so nothing stands in for it.
+ */
+export const droppedReason = (history: ChatView["history"], summariesOff: boolean): string => {
+  const start = history?.historyStart
+  if (!start) return "Not sent to the model: it's before where the history sent starts."
+  const recent = history?.recentLimit
+  if (recent)
+    return `Not sent to the model yet: it's waiting to be summarized. The history sent starts at #${start.depth + 1}, to fit the limit on recent messages kept as written (at most ${recent.maximum.toLocaleString()} tokens; when it's full, older messages leave until it's down to ${recent.target.toLocaleString()}).`
+  const budget = history?.budget
+  return `Not sent to the model: the history sent starts at #${start.depth + 1}${
+    budget
+      ? `, to fit the model’s context budget (at most ${budget.maximum.toLocaleString()} tokens; when it's full, older messages leave until it's down to ${budget.target.toLocaleString()})`
+      : ""
+  }.${summariesOff ? " Summaries are off, so nothing stands in for it." : ""}`
+}
+
+/** The size line's text when summaries are on: the recent-messages limit, not the budget, cut them. */
+export const recentLineText = (recent: { readonly target: number; readonly maximum: number }) =>
+  `Messages above this aren’t sent to the model yet: they’re waiting to be summarized. Recent messages are kept as written up to ${recent.maximum.toLocaleString()} tokens; past that, the oldest leave until they’re down to ${recent.target.toLocaleString()}.`
