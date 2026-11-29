@@ -123,7 +123,7 @@ export const loreActivationStage: AssemblerStage = {
         ...(book.card
           ? {
               names: { char: modelName(book.card.doc) },
-              card: cardFields(book.card, cast.personas[0], undefined, replacements)
+              card: cardFields(book.card, cast.personas, undefined, replacements)
             }
           : {})
       })
@@ -159,7 +159,7 @@ export const loreActivationStage: AssemblerStage = {
       const continuing = need(assembly, "target").continues
       if (continuing?.text) messages.unshift(`${cast.speaker ? modelName(cast.speaker.doc) : ""}: ${continuing.text}`)
       const char = cast.characters[0]
-      const fields = cardFields(char, cast.personas[0], undefined, replacements)
+      const fields = cardFields(char, cast.personas, undefined, replacements)
       const preview = (field: string, text: string) => env.preview(`lore:scan:${field}`, text, { sharedWork })
       // Due notes with `scan_lore`, whole and expanded, as ST's `addInject` scans its extension
       // prompts: whatever their placement and the scan depth. A card's is expanded as it's sent

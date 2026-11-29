@@ -450,16 +450,19 @@ export interface ContextSnapshot {
     readonly audience?: ReadonlyArray<string>
     /**
      * Who the range's messages were written with (`db/lcmRangeCast.ts`): the characters and
-     * personas their versions recorded, across the whole range, through the branch's card swaps;
-     * with more than one persona, which one each message (by version id) was written with.
+     * personas their versions recorded, across the whole range, as they were then (cards swapped
+     * in later aren't applied); with more than one persona, which one each message (by version
+     * id) was written with.
      * Absent (older snapshots, or nothing recorded): the chat's cast at the job's last message.
      */
     readonly cast?: {
       readonly characters: ReadonlyArray<string>
       readonly personas: ReadonlyArray<string>
       readonly persona?: Readonly<Record<string, string>>
-      /** The range's last speaking character (through the swaps); absent: none spoke. */
+      /** The range's last speaking character; absent: none spoke. */
       readonly speaker?: string
+      /** Each card's revision when it last appears in the range; absent (older snapshots): the current one. */
+      readonly revisions?: Readonly<Record<string, { readonly ref: string; readonly revision: string }>>
     }
   }
   readonly lcm?: {

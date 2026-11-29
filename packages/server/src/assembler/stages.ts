@@ -249,8 +249,8 @@ const castOf = (state: ChatState, speakerId: string | null, ordinal: number) =>
   })
 
 /**
- * A summary's cast: who its range's messages were written with, as their versions recorded
- * (`summaryJob.cast`, db/lcmRangeCast.ts, already through the branch's swaps), every persona of
+ * A summary's cast: who its range's messages were written with, as their versions recorded them
+ * then (`summaryJob.cast`, db/lcmRangeCast.ts), each card at its revision then, every persona of
  * the range among the personas. Its speaker is the range's last speaking character (its last
  * message's speaker unless that was the persona), else the first character present.
  */
@@ -259,7 +259,9 @@ const recordedCastOf = (state: ChatState, recorded: NonNullable<NonNullable<Cont
     const sources = yield* AssemblySources
     const speakerId = recorded.speaker ?? null
     const wanted = [...new Set([...recorded.characters, ...recorded.personas, ...(speakerId ? [speakerId] : [])])]
-    const cards = new Map((yield* sources.cards(wanted, state.cardBindings)).map((c) => [c.entity, c]))
+    // Each card at its revision then (owner, 2026-11-29: "as they were then"), not its current one.
+    const bindings = { ...state.cardBindings, ...recorded.revisions }
+    const cards = new Map((yield* sources.cards(wanted, bindings)).map((c) => [c.entity, c]))
     const characters = recorded.characters.flatMap((e) => cards.get(e) ?? [])
     const personas = recorded.personas.flatMap((e) => cards.get(e) ?? [])
     const away = awayAt(state)
@@ -600,7 +602,7 @@ const macroCard = (cast: Cast, notes: ReadonlyArray<NoteInput> | undefined) => {
   const card = cast.characters[0]
   return cardFields(
     card,
-    cast.personas[0],
+    cast.personas,
     characterNoteText(notes, card?.entity),
     notes?.filter((note) => noteConditionHolds(note, cast))
   )

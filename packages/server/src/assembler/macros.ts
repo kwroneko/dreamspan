@@ -5,6 +5,8 @@ import type { VariableEffect } from "@dreamspan/shared/macros/variables.ts"
 import type { Assembly } from "./pipeline.ts"
 import { noteCard, type CardInput, type HistoryEntry, type Source, type NoteInput } from "./types.ts"
 import { readReplaceTarget, targetCard } from "@dreamspan/shared/docs/note.ts"
+import { modelName } from "@dreamspan/shared/cardNames.ts"
+import { speakerLabel } from "./contextMarkup.ts"
 
 /** Macros that read this generation's speaker or direction (conservatively, by name). */
 const PER_TURN = /\{\{[^}]*\b(?:speaker|direction)\b/i
@@ -79,7 +81,8 @@ export interface MessagePosition {
 /** A card's fields as macros read them, stored text, unexpanded (ARCHITECTURE §10). */
 export const cardFields = (
   card: CardInput | undefined,
-  persona: CardInput | undefined,
+  /** The persona, or a summary's personas (each it was written with), `{{persona}}` covering each. */
+  persona: CardInput | ReadonlyArray<CardInput> | undefined,
   depthPrompt?: string,
   notes: ReadonlyArray<NoteInput> = []
 ) => {
@@ -103,9 +106,18 @@ export const cardFields = (
     return { ...value, doc }
   }
   card = effective(card)
-  persona = effective(persona)
+  const personas = (persona === undefined ? [] : "doc" in persona ? [persona] : persona).flatMap(
+    (p) => effective(p) ?? []
+  )
   const fields: CardFields = {
-    persona: persona?.doc.description ?? "",
+    // One persona: its description. Several (a summary over a switch): each, named, as it was then.
+    persona:
+      personas.length > 1
+        ? personas
+            .filter((p) => p.doc.description.trim() !== "")
+            .map((p) => speakerLabel(modelName(p.doc), p.doc.description))
+            .join("\n\n")
+        : (personas[0]?.doc.description ?? ""),
     ...(card
       ? {
           description: card.doc.description,
