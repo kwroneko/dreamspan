@@ -48,7 +48,8 @@ import { Avatar } from "../../ui/Avatar.tsx"
 import { Button } from "../../ui/Button.tsx"
 import { Icon, type IconName } from "../../ui/Icon.tsx"
 import { Markdown } from "../../ui/Markdown.tsx"
-import { type CaretSpot, caretSpotAt, type EditCaret, locateEditCaret } from "../../ui/editCaret.ts"
+import { caretSpotAt, type EditCaret } from "../../ui/editCaret.ts"
+import { canEditFrom, locateSpot, onControl, SAME_SPOT_PX, TRIPLE_CLICK_MS } from "./editGesture.ts"
 import { MessageBody } from "../../ui/messageCopy.tsx"
 import { HtmlMessageContext } from "../../ui/html/messageHtml.ts"
 import { openThinking, thinkingKey, thinkingPanel, useThinkingEditor } from "./editThinking.tsx"
@@ -737,25 +738,10 @@ const useEditor = (session: ChatSession, key: MessageEditorKey) =>
     useCallback(() => session.editor(key), [session, key])
   )
 
-/** Whether a double-click may open Edit here: not on a control, the version arrows or an image. */
-const canEditFrom = (target: EventTarget | null) =>
-  !onControl(target) &&
-  !(target instanceof Element && target.closest("[role='group'][aria-label='Swipes'], [data-text-tool], img, label"))
-
-/** Whether a click or tap landed on something that acts on its own. */
-const onControl = (target: EventTarget | null) =>
-  target instanceof Element &&
-  target.closest("button, a, input, textarea, select, summary, [role='menuitem'], [role='button']")
-
-/** A double-click this close to its first press is on the spot pressed. */
-const SAME_SPOT_PX = 8
 const inEditFocusScope = (article: HTMLElement, node: Node | null) =>
   node instanceof Element &&
   article.contains(node) &&
   node.closest("[data-message-edit-text], [data-message-edit-controls]") !== null
-
-/** Where an edit of `source` opens for a double-click on `spot` (ui/editCaret.ts); null where unknown. */
-const locateSpot = (spot: CaretSpot | null, source: string): EditCaret | null => spot && locateEditCaret(spot, source)
 
 /** A thinking panel a press landed in: its kind. */
 interface ThinkingSpot {
@@ -787,9 +773,6 @@ const editFrom = (row: Element, target: EventTarget | null): ThinkingSpot | "tex
   const text = target.closest("[data-reply-text]")
   return text !== null && row.contains(text) ? "text" : null
 }
-
-/** A third click within this long of a double-click selects a paragraph instead of editing. */
-const TRIPLE_CLICK_MS = 450
 
 /**
  * Whether a touch starting at `target` may be a swipe: not on a control, and not in an editor

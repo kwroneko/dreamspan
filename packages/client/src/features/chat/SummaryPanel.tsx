@@ -224,11 +224,11 @@ function SummaryRow({
       data-summary={summary.id}
       data-level={summary.level}
       data-health={health}
-      className={`flex flex-col gap-2 rounded-md border bg-surface px-3 py-2 ${
+      className={`@container/summary flex flex-col gap-2 rounded-md border bg-surface px-3 py-2 ${
         focused ? "border-accent ring-2 ring-accent/40" : failed ? "border-danger/40" : "border-border"
       }`}
     >
-      <div className="flex items-start gap-1">
+      <div className="flex items-start gap-1 @max-[36rem]/summary:flex-wrap">
         <div className="my-1 flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 text-sm">
           <LevelBadge level={summary.level} />
           <Tooltip label="Shows its first message in the chat.">
@@ -251,7 +251,7 @@ function SummaryRow({
             </HintBadge>
           )}
         </div>
-        <div className="flex shrink-0 items-center">
+        <div className="ml-auto flex shrink-0 items-center @max-[36rem]/summary:w-full @max-[36rem]/summary:justify-end">
           {failed ? (
             <Tooltip
               label={

@@ -157,26 +157,27 @@ for (const [name, viewport] of [
         await expect(top).toBeInViewport({ timeout: 30_000 })
         await expect(page.locator('[data-timeline-summary] button[aria-expanded="true"]')).toHaveCount(0)
         await expect(target).toHaveCount(0)
-        await top.getByRole("button", { name: "Expand messages 1–20", exact: true }).click()
+        await top
+          .getByRole("button", { name: /^Show the / })
+          .first()
+          .click()
         await top
           .locator(`[data-timeline-summary="${chat.second.id}"]`)
-          .getByRole("button", { name: "Expand messages 11–20", exact: true })
+          .getByRole("button", { name: /^Show the / })
+          .first()
           .click()
         await expect(target).toBeVisible()
-        await expect(top.getByRole("button", { name: "Collapse messages 1–20", exact: true }).first()).toHaveAttribute(
-          "aria-expanded",
-          "true"
-        )
+        await expect(top.getByRole("button", { name: /^Hide the / }).first()).toHaveAttribute("aria-expanded", "true")
         // The level-1 summary's own end folds it, and brings its header back into view.
         const second = top.locator(`[data-timeline-summary="${chat.second.id}"]`)
         await second.getByRole("button", { name: "Collapse messages 11–20", exact: true }).last().click()
         await expect(target).toHaveCount(0)
-        await expect(second.getByRole("button", { name: "Expand messages 11–20", exact: true })).toBeInViewport()
-        // The header is the toggle again, and says so.
+        await expect(second.getByRole("button", { name: /^Show the / }).first()).toBeInViewport()
+        // The toggle under its text is there again, and says so.
         await hint(
           page,
-          second.getByRole("button", { name: "Expand messages 11–20", exact: true }),
-          "Show its messages"
+          second.getByRole("button", { name: /^Show the / }).first(),
+          "Show its messages under this summary"
         )
         // Its state badges are those of the panel, and it opens there.
         await top.getByRole("button", { name: "Open the summary of messages 1–20 in the Summaries tab" }).click()
