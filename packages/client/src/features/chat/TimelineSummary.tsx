@@ -3,13 +3,24 @@
 import { positionOf } from "./position.ts"
 import type { PathEntry, SlotId } from "@dreamspan/shared/chat.ts"
 import type { LcmSummary, Summary } from "@dreamspan/shared/lcm.ts"
-import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react"
+import {
+  type MouseEvent,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore
+} from "react"
 import { SlotOutlet } from "../../slots.tsx"
 import { Button } from "../../ui/Button.tsx"
+import { contextOffset } from "../../ui/caretContext.ts"
+import { caretSpotAt, type CaretSpot, type EditCaret } from "../../ui/editCaret.ts"
 import { Icon } from "../../ui/Icon.tsx"
 import { Markdown } from "../../ui/Markdown.tsx"
-import { IconButton, ToggleIconButton, Tooltip } from "../../ui/Tooltip.tsx"
-import { usePlaceParam } from "../../usePlaceParam.ts"
+import { IconButton, Tooltip } from "../../ui/Tooltip.tsx"
+import { canEditFrom, locateSpot, SAME_SPOT_PX, selectingText, TRIPLE_CLICK_MS } from "./editGesture.ts"
 import { rangeText, tokensText } from "./lcm.ts"
 import { summaryPreviews } from "./presentation.tsx"
 import type { ChatSession } from "./session.ts"
@@ -32,7 +43,11 @@ type Row = Pick<
   | "status"
   | "tokens"
   | "rowVersion"
->
+  | "slotCount"
+> & {
+  /** What it condenses, a level down (ids, or as its parent pinned them): counted for its toggle. */
+  readonly children: ReadonlyArray<unknown>
+}
 /** A summary a level down, as its parent condensed it: `pinned` when that's an earlier text than the one in use. */
 interface Child {
   readonly summary: Summary
@@ -49,6 +64,69 @@ const expansions = (session: ChatSession) => {
   let map = remembered.get(session)
   if (!map) remembered.set(session, (map = new Map()))
   return map
+}
+
+/**
+ * Whose edits are open, per chat session, so a row the list drops and mounts again comes back
+ * editing. Not in the URL: a new history entry made the chat place its list again, moving the
+ * summary under the reader (owner, 2026-11-30); a message's edit isn't in it either.
+ */
+const openEdits = new WeakMap<ChatSession, Set<string>>()
+const editsOf = (session: ChatSession) => {
+  let set = openEdits.get(session)
+  if (!set) openEdits.set(session, (set = new Set()))
+  return set
+}
+
+/**
+ * Keeps `element` at the screen y it has now for a moment, while the list measures the rows
+ * around it again (an edit opening or closing, a summary's sources unfolding below it): what the
+ * reader clicked stays under the pointer. The reader scrolling or pressing takes over at once.
+ */
+function holdInPlace(element: HTMLElement | null) {
+  let list = element?.parentElement ?? null
+  while (list && !/(auto|scroll)/.test(getComputedStyle(list).overflowY)) list = list.parentElement
+  if (!element || !list) return
+  const scroller = list
+  const top = element.getBoundingClientRect().top
+  const until = performance.now() + 800
+  let held = true
+  const inputs = ["wheel", "touchmove", "pointerdown"] as const
+  const release = () => {
+    held = false
+    for (const event of inputs) scroller.removeEventListener(event, release)
+  }
+  for (const event of inputs) scroller.addEventListener(event, release, { passive: true })
+  const hold = () => {
+    if (!held || !element.isConnected) return release()
+    const drift = element.getBoundingClientRect().top - top
+    if (Math.abs(drift) > 0.5) scroller.scrollTop += drift
+    if (performance.now() < until) requestAnimationFrame(hold)
+    else release()
+  }
+  requestAnimationFrame(hold)
+}
+
+/** The end of the rendered text, as an edit's caret: its offset in `source`, and its last line's y now. */
+function endOf(text: HTMLElement | null, source: string): EditCaret | undefined {
+  if (!text) return undefined
+  const range = document.createRange()
+  range.selectNodeContents(text)
+  const last = [...range.getClientRects()].filter((rect) => rect.height > 0).at(-1)
+  return last ? { offset: source.length, top: last.top } : undefined
+}
+
+/** Where a double-click in the rendered text puts the caret: the message's locators, else the words around it. */
+function caretIn(text: HTMLElement, spot: CaretSpot | null, source: string): EditCaret | undefined {
+  if (!spot || !text.contains(spot.point.node)) return undefined
+  const located = locateSpot(spot, source)
+  if (located) return located
+  const before = document.createRange()
+  before.selectNodeContents(text)
+  const after = before.cloneRange()
+  before.setEnd(spot.point.node, spot.point.offset)
+  after.setStart(spot.point.node, spot.point.offset)
+  return { offset: contextOffset(source, before.toString(), after.toString()), top: spot.top }
 }
 
 export function TimelineSummary({
@@ -101,19 +179,73 @@ export function TimelineSummary({
   const [retry, setRetry] = useState(0)
   const range = rangeText(summary.from, summary.to)
 
-  // Its edit, in place of its text (owner, 2026-11-30), as a message's (InPlaceEdit.tsx): the
-  // pane's own place, so it outlives the list dropping the row and a reload. The same draft as
-  // the Summaries tab's edit of it (SummaryEditor.tsx), apart from whether that one is open.
-  const [edit, setEdit] = usePlaceParam<"" | "edit">(`summaryEdit:${summary.id}`, "", ["", "edit"])
-  const editing = editable && edit === "edit"
+  // Its edit, in place of its text (owner, 2026-11-30), as a message's (InPlaceEdit.tsx), open
+  // per chat session (`openEdits`). The same draft as the Summaries tab's edit of it
+  // (SummaryEditor.tsx), apart from whether that one is open. Opening, closing and saving keep
+  // the summary where it is on screen (`holdInPlace`), and the caret opens where its line was
+  // drawn (`caret`), so the editor taking focus scrolls nothing.
+  const section = useRef<HTMLElement>(null)
+  const [edit, setEditOpen] = useState(() => editsOf(session).has(summary.id))
+  const [caret, setCaret] = useState<EditCaret | undefined>(undefined)
+  const editing = editable && edit
   /** The reader opened the edit in this row just now: only then does its box take the focus. */
   const [openedHere, setOpenedHere] = useState(false)
+  const textBox = useRef<HTMLDivElement>(null)
+  // The text a save wrote arrives with the layer read after it, which can take longer than the
+  // hold: a new text within a few seconds of the edit is held in place too.
+  const settling = useRef(0)
+  useLayoutEffect(() => {
+    if (performance.now() < settling.current) holdInPlace(section.current)
+  }, [summary.content])
+  const setEdit = useCallback(
+    (next: boolean, at?: EditCaret) => {
+      holdInPlace(section.current)
+      settling.current = performance.now() + 5000
+      if (next) editsOf(session).add(summary.id)
+      else editsOf(session).delete(summary.id)
+      setCaret(next ? (at ?? endOf(textBox.current, summary.content ?? "")) : undefined)
+      setOpenedHere(next)
+      setEditOpen(next)
+    },
+    [session, summary.id, summary.content]
+  )
+  // A double-click on the text opens the edit with the caret where it landed, as on a message
+  // (Message.tsx, editGesture.ts): not on a link or control, it waits out a triple-click, and a
+  // selection spanning words (a double-click drag) is the reader copying, not editing.
+  const pressed = useRef<{ x: number; y: number; caret: EditCaret | undefined } | null>(null)
+  const pendingEdit = useRef<ReturnType<typeof setTimeout> | null>(null)
+  useEffect(() => () => clearTimeout(pendingEdit.current ?? undefined), [])
+  const onTextMouseDown = (event: MouseEvent<HTMLDivElement>) => {
+    if (event.detail <= 1 && !editing && textBox.current)
+      pressed.current = {
+        x: event.clientX,
+        y: event.clientY,
+        caret: caretIn(textBox.current, caretSpotAt(event.clientX, event.clientY), summary.content ?? "")
+      }
+    if (pendingEdit.current === null) return
+    clearTimeout(pendingEdit.current)
+    pendingEdit.current = null
+  }
+  const onTextDoubleClick = (event: MouseEvent<HTMLDivElement>) => {
+    if (!editable || editing || !textBox.current || !canEditFrom(event.target)) return
+    const first = pressed.current
+    const at =
+      first && Math.hypot(first.x - event.clientX, first.y - event.clientY) <= SAME_SPOT_PX
+        ? first.caret
+        : caretIn(textBox.current, caretSpotAt(event.clientX, event.clientY), summary.content ?? "")
+    clearTimeout(pendingEdit.current ?? undefined)
+    pendingEdit.current = setTimeout(() => {
+      pendingEdit.current = null
+      if (selectingText()) return
+      window.getSelection()?.removeAllRanges()
+      setEdit(true, at)
+    }, TRIPLE_CLICK_MS)
+  }
   // Where the edit puts its history, comparison, Save and Revert: the header, while editing.
   const [controls, setControls] = useState<HTMLSpanElement | null>(null)
   // The box is as tall as the text was when it opened: its height is read in the layout of the
   // render that opens it, before the box is drawn, and the text stays mounted under it, hidden,
   // to show again as it was when the edit closes. Opened with the row (a reload), it has none.
-  const textBox = useRef<HTMLDivElement>(null)
   const [held, setHeld] = useState<{ readonly height: number | null } | null>(() => (editing ? { height: null } : null))
   if (!editing && held !== null) setHeld(null)
   useLayoutEffect(() => {
@@ -124,7 +256,7 @@ export function TimelineSummary({
   const [shown, setShown] = useState(false)
   const showEditor = useCallback(() => setShown(true), [])
   if (held === null && shown) setShown(false)
-  const closeEdit = useCallback(() => setEdit(""), [setEdit])
+  const closeEdit = useCallback(() => setEdit(false), [setEdit])
 
   useEffect(() => {
     if (!open) return
@@ -272,7 +404,6 @@ export function TimelineSummary({
           : null
       )
   }
-  const section = useRef<HTMLElement>(null)
   const toggle = () => setExpansion({ target, open: !open })
   // Folding from the end of a long expansion brings the summary back into view. Its header
   // stays where it was in the list; the list itself keeps its distance from the end as a row
@@ -307,56 +438,66 @@ export function TimelineSummary({
     requestAnimationFrame(hold)
   }
   const what = summary.level > 1 ? "the summaries it condenses" : "its messages"
+  // The toggle under its text: "Show the 48 messages", "Show the 3 summaries".
+  const parts = summary.level > 1 ? summary.children.length : summary.slotCount
+  const sources =
+    summary.level > 1
+      ? parts === 1
+        ? "the summary"
+        : `the ${parts.toLocaleString()} summaries`
+      : parts === 1
+        ? "the message"
+        : `the ${parts.toLocaleString()} messages`
   return (
     <section
       ref={section}
       data-timeline-summary={summary.id}
       data-level={summary.level}
       aria-label={`Level ${summary.level} summary: ${range}`}
-      className="flex flex-col gap-2 rounded-md border border-accent/40 bg-accent/5 px-3 py-2"
+      className="@container/summary flex flex-col gap-2 rounded-md border border-accent/40 bg-accent/5 px-3 py-2"
     >
-      <div className="flex items-start gap-1">
-        <Tooltip label={open ? `Hide ${what}` : `Show ${what}`}>
-          <button
-            type="button"
-            aria-expanded={open}
-            aria-label={`${open ? "Collapse" : "Expand"} ${range.toLowerCase()}`}
-            onClick={toggle}
-            className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-md px-1 py-1 text-left text-sm outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-focus"
+      <div className="flex items-start gap-1 @max-[40rem]/summary:flex-wrap">
+        {/* What it is, explained on hover; its sources open from under its text (below). */}
+        <Tooltip label={`The model reads this summary in place of ${what}: ${tokensText(summary.tokens)}.`}>
+          <span
+            tabIndex={0}
+            className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-md px-1 py-1 text-sm outline-none focus-visible:ring-2 focus-visible:ring-focus"
           >
-            <Icon
-              name="right"
-              size={14}
-              className={`text-muted transition-transform motion-reduce:transition-none ${open ? "rotate-90" : ""}`}
-            />
             <span className="font-medium">{range}</span>
             <span className="text-xs text-muted">{tokensText(summary.tokens)}</span>
-          </button>
+          </span>
         </Tooltip>
         <div className="flex min-w-0 flex-wrap items-center gap-1 py-1">
           <LevelBadge level={summary.level} />
           <SummaryBadges summary={summary} />
         </div>
-        {/* Its buttons side by side with no gap, one square each, as a message's actions are. */}
-        <div className="ml-auto flex shrink-0 items-center">
-          {/* The edit's history, comparison, Save and Revert, before the pencil so it stays put (as in the Summaries tab). */}
+        {/* Its buttons side by side with no gap, one square each, as a message's actions are. In a
+            narrow row (a phone) they have a line of their own from the start, as a message's footer
+            row: the edit's controls fill room that's there, and the range and badges never wrap for them. */}
+        <div className="ml-auto flex shrink-0 items-center @max-[40rem]/summary:w-full @max-[40rem]/summary:justify-end">
+          {/* Editing, its history, comparison, Save and Revert, then Close in Edit's place, as a
+              message's Save and Cancel take its actions' place (InPlaceEdit.tsx). */}
           {editing && <span ref={setControls} className="inline-flex h-8 items-center [&>[role=group]]:gap-0" />}
-          {editable && (
-            <ToggleIconButton
-              quiet
-              icon="edit"
-              label={`Edit the summary of ${range.toLowerCase()}`}
-              hint={
-                editing
-                  ? "Closes the editor (Esc). Unsaved text stays as a draft for when you edit it again."
-                  : "Edit the text here"
-              }
-              pressed={editing}
-              onClick={() => {
-                setOpenedHere(!editing)
-                setEdit(editing ? "" : "edit")
-              }}
-            />
+          {editing ? (
+            <Button
+              variant="ghost"
+              className="h-8! px-2 @max-[40rem]/summary:w-8 @max-[40rem]/summary:px-0"
+              aria-label={`Close the edit of the summary of ${range.toLowerCase()}`}
+              hint="Closes the editor (Esc). What you typed stays as a draft, there when you edit it again."
+              onClick={closeEdit}
+            >
+              <Icon name="close" />
+              <span className="@max-[40rem]/summary:sr-only">Close</span>
+            </Button>
+          ) : (
+            editable && (
+              <IconButton
+                icon="edit"
+                label={`Edit the summary of ${range.toLowerCase()}`}
+                hint="Edit the text here (or double-click it)"
+                onClick={() => setEdit(true)}
+              />
+            )
           )}
           <SlotOutlet slot={summaryPreviews} props={{ summary, session }} />
           {onOpen && (
@@ -383,19 +524,47 @@ export function TimelineSummary({
               summary={summary}
               controls={controls}
               height={held.height}
+              caret={caret}
               focus={openedHere}
               onShown={showEditor}
               onDone={closeEdit}
             />
           </div>
         )}
-        <div ref={textBox} data-summary-text hidden={held !== null && shown}>
+        <div
+          ref={textBox}
+          data-summary-text
+          hidden={held !== null && shown}
+          onMouseDown={onTextMouseDown}
+          onDoubleClick={onTextDoubleClick}
+        >
           <Markdown text={summary.content ?? ""} streaming={false} />
         </div>
       </div>
+      {/* Its sources open from here, under its text, where they unfold (owner, 2026-11-30): this
+          stays where it was clicked. */}
+      <Button
+        hint={open ? `Hide ${what} again` : `Show ${what} under this summary`}
+        variant="ghost"
+        aria-expanded={open}
+        aria-controls={`summary-sources-${summary.id}`}
+        className="h-7 self-start px-2 text-xs"
+        onClick={(event) => {
+          holdInPlace(event.currentTarget)
+          toggle()
+        }}
+      >
+        <Icon
+          name="right"
+          size={14}
+          className={`transition-transform motion-reduce:transition-none ${open ? "rotate-90" : ""}`}
+        />
+        {open ? "Hide" : "Show"} {sources}
+      </Button>
       {open && (
         <div
           role="region"
+          id={`summary-sources-${summary.id}`}
           aria-label={`Contents of ${range.toLowerCase()}`}
           className="flex min-w-0 flex-col gap-2 border-l-2 border-accent/40 pl-2"
         >

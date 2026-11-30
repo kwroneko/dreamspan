@@ -8,7 +8,7 @@ import type { ChatSession } from "./session.ts"
 import type { MessageImages, PathEntry, Version } from "@dreamspan/shared/chat.ts"
 import type { DraftState } from "@dreamspan/shared/drafts.ts"
 import type { VersionAmendment } from "@dreamspan/shared/chatApi.ts"
-import { CodeEditor, type CodeEditorProps } from "../../ui/CodeEditor.tsx"
+import type { CodeEditorProps } from "../../ui/CodeEditor.tsx"
 import { MessageTextEditor } from "../../ui/MessageTextEditor.tsx"
 import { RevisionComparison, RevisionDiff } from "../../ui/RevisionDiff.tsx"
 import { defineSlot } from "../../slots.tsx"
@@ -376,7 +376,8 @@ function Amendments({ session, entry, closeDialog, report }: MessageActionProps)
 
 export const registerEditorHistory = () => [
   messageTextEditor.register({ id: "message.code-editor", order: 10, component: MessageTextEditor }),
-  summaryTextEditor.register({ id: "summary.code-editor", order: 10, component: CodeEditor }),
+  // Styled as the chat shows the summary (its quotes, emphasis), as a message's edit is (owner, 2026-11-30).
+  summaryTextEditor.register({ id: "summary.code-editor", order: 10, component: MessageTextEditor }),
   summaryEditorTools.register({ id: "summary.current-changes", order: 20, component: CurrentChanges }),
   messageEditorTools.register({ id: "message.edit-history", order: 10, component: EditHistoryMenu }),
   summaryEditorStrip.register({ id: "summary.draft-history", order: 10, component: SummaryEditHistory }),

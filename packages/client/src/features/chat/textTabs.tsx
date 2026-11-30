@@ -119,6 +119,7 @@ function SummaryText({ target, summary }: { target: SummaryTabTarget; summary: S
           base: base ?? "",
           readOnly: view.loading || base === null,
           onChange: (value) => store.setText(value),
+          messageField: "message",
           fill: true,
           minHeight: "100%",
           tools: <SlotOutlet slot={summaryEditorStrip} props={{ draft: store }} />

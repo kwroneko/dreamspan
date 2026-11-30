@@ -20,6 +20,7 @@ import type { AppError } from "../../errors.ts"
 import { useSession } from "../../session.ts"
 import { SlotOutlet } from "../../slots.tsx"
 import { Button } from "../../ui/Button.tsx"
+import type { EditCaret } from "../../ui/editCaret.ts"
 import { popupOpen } from "../../ui/openPopups.ts"
 import { SaveControls } from "../../ui/SaveControls.tsx"
 import { summaryTabHref } from "../editor/fieldTab.ts"
@@ -53,7 +54,8 @@ export function SummaryEditor({
   layout = "box",
   height = null,
   focus = true,
-  onShown
+  onShown,
+  caret
 }: {
   /**
    * In place: the box takes the focus as it opens. Only when the reader opened it just now: a
@@ -71,6 +73,12 @@ export function SummaryEditor({
   height?: number | null
   /** In place: the box has drawn its text, before the frame is painted, so the rendered text can go. */
   onShown?: () => void
+  /**
+   * In place: where the caret opens (an offset in the text) and the screen y its line had, which
+   * the editor keeps it at: focusing it never scrolls the chat (owner, 2026-11-30). A double-click's
+   * spot, or Edit's end of the text where it was drawn.
+   */
+  caret?: EditCaret | undefined
 }) {
   const userId = useSession().user.id
   // The same draft as the summary's own tab and its other place, when those are open.
@@ -105,6 +113,8 @@ export function SummaryEditor({
     if (outcome.ok) onDone()
   }
   const inPlace = layout === "inPlace"
+  // Where it opened: the editor takes the caret once, as it mounts.
+  const [initialCaret] = useState(caret)
   // In place, typing hasn't changed the text yet: the box is exactly the text's height.
   const [opened, setOpened] = useState<string | null>(view.loading ? null : view.text)
   if (opened === null && !view.loading) setOpened(view.text)
@@ -185,6 +195,9 @@ export function SummaryEditor({
                   base,
                   bare: true,
                   autoFocus: focus,
+                  ...(initialCaret
+                    ? { caret: Math.min(initialCaret.offset, view.text.length), caretTop: initialCaret.top }
+                    : {}),
                   suspend: true,
                   ...(onShown ? { onReady: onShown } : {}),
                   onChange: (value) => store.setText(value)
@@ -203,6 +216,7 @@ export function SummaryEditor({
             readOnly: view.loading || base === null,
             onChange: (value) => store.setText(value),
             expandTab: tab,
+            messageField: "message",
             tools: <SlotOutlet slot={summaryEditorStrip} props={{ draft: store }} />
           }}
         />

@@ -372,17 +372,22 @@ test("repeated switches back and forth land at the same place, with summaries fo
   test.setTimeout(180_000)
   const chat = await fixture("Back and forth", SIX)
   const s = chat.summaries
-  // The third summary is being edited (the pane's place), the second and sixth are open.
-  await open(page, chat, `timeline=summaries&summaryEdit:${s[2]!.id}=edit`)
+  // The second and sixth summaries are open, the third is being edited.
+  const sources = (id: string) => summary(page, id).locator(`button[aria-controls="summary-sources-${id}"]`)
+  await open(page, chat, "timeline=summaries")
   await release(page)
   for (const i of [5, 1]) {
     const row = summary(page, s[i]!.id)
     await reach(page, row, true)
-    await row.getByRole("button", { name: /^Expand messages/ }).click()
+    await sources(s[i]!.id).click()
     await expect(row.locator("article[data-slot]").first()).toBeVisible()
   }
-  await reach(page, summary(page, s[2]!.id), true)
-  await expect(summary(page, s[2]!.id).locator(".message-edit-text")).toHaveCount(1)
+  const third = summary(page, s[2]!.id)
+  await reach(page, third, true)
+  await third.getByRole("button", { name: /^Edit the summary of messages 13/ }).click()
+  await expect(third.getByRole("button", { name: /^Close the edit of the summary/ })).toBeVisible()
+  // Opening the edit holds the summary in place until the reader scrolls: a turn of the wheel.
+  await release(page)
   // The fifth summary (25 to 30) on top, under the bar.
   const fifth = summary(page, s[4]!.id)
   await reach(page, fifth, false)
@@ -394,17 +399,20 @@ test("repeated switches back and forth land at the same place, with summaries fo
     await tab(page, "Summaries").click()
     await landsUnderBar(page, summary(page, s[4]!.id))
     // Still open, still edited: a switch changes no summary's state.
-    await expect(
-      summary(page, s[5]!.id)
-        .getByRole("button", { name: /^Collapse messages/ })
-        .first()
-    ).toBeAttached()
+    await expect(sources(s[5]!.id)).toHaveAttribute("aria-expanded", "true")
   }
   // Back and forth at once, without waiting for a landing: the last one counts.
   await tab(page, "Messages").click()
   await tab(page, "Summaries").click()
   await tab(page, "Messages").click()
   await landsUnderBar(page, article(page, chat.entries[24]!.slotId))
+  // Through all of it the summaries kept their state: the second open, the third edited.
+  await tab(page, "Summaries").click()
+  await landsUnderBar(page, summary(page, s[4]!.id))
+  await reach(page, third, true)
+  await expect(third.getByRole("button", { name: /^Close the edit of the summary/ })).toBeAttached()
+  await reach(page, sources(s[1]!.id), true)
+  await expect(sources(s[1]!.id)).toHaveAttribute("aria-expanded", "true")
 })
 
 test("a switch right after scrolling lands at what's in sight then, at the top, middle and end", async ({ page }) => {

@@ -29,7 +29,8 @@ test.beforeAll(async () => {
 
 const FIFTH =
   "At the fifth and sixth messages the keeper rowed out past the breakwater, counted the moored boats twice, and " +
-  "found one missing.\n\nShe wrote the name in the ledger and left a lamp burning in the window."
+  'found one missing. "Who is out there?" she called.\n\nShe wrote the name in the ' +
+  "[ledger](https://example.com/ledger) and left a lamp burning in the window."
 
 /**
  * Ten messages: 1–2 and 3–4 condensed into a level 2, 5–6 a level 1 of two paragraphs, 7–8 a level 1
@@ -131,7 +132,7 @@ const makeChat = async (title: string) => {
 }
 
 const open = async (page: Page, chatId: string, width: number) => {
-  await page.setViewportSize({ width, height: 1000 })
+  await page.setViewportSize({ width, height: width < 640 ? 844 : 1000 })
   await page.emulateMedia({ colorScheme: "dark" })
   await page.addInitScript(() => localStorage.setItem("dreamspan.theme", "dark"))
   await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
@@ -163,11 +164,38 @@ const placeOf = (row: Locator) =>
       header: box(section.firstElementChild),
       text: box(text),
       next: box(section.closest("[data-index]")?.nextElementSibling ?? null),
-      // In the header, the badges after the range and the pencil at the end don't move either.
+      // In the header, the badges after the range and the last button don't move either.
       badges: left(section.firstElementChild?.children[1]),
-      pencil: left(section.querySelector('[aria-label^="Edit the summary"]'))
+      end: left(section.firstElementChild?.lastElementChild?.lastElementChild)
     }
   })
+
+/** The row's top on screen, to the half pixel. */
+const topOf = async (row: Locator) => Math.round((await row.boundingBox())!.y * 2) / 2
+
+/** Scrolls the chat so the row stands in the middle of the window: its top a third of the way down. */
+const toMiddle = async (page: Page, row: Locator) => {
+  await row.scrollIntoViewIfNeeded()
+  // With the wheel, as the reader does: the chat follows its end until the reader scrolls.
+  const list = (await page.getByTestId("messages").boundingBox())!
+  await page.mouse.move(list.x + list.width / 2, list.y + list.height / 2)
+  for (let i = 0; i < 4; i++) {
+    const delta = (await row.boundingBox())!.y - page.viewportSize()!.height / 3
+    if (Math.abs(delta) < 4) break
+    await page.mouse.wheel(0, delta)
+    await page.waitForTimeout(300)
+  }
+  // Settled: the list has placed its rows around it.
+  await page.waitForTimeout(400)
+}
+
+/** Where the caret is in a CodeMirror box. */
+const caretOf = (box: Locator) =>
+  box.evaluate(
+    (element) =>
+      (element as HTMLElement & { cmTile: { root: { view: { state: { selection: { main: { head: number } } } } } } })
+        .cmTile.root.view.state.selection.main.head
+  )
 
 const timelineRow = (page: Page, id: string) => page.getByTestId("messages").locator(`[data-timeline-summary="${id}"]`)
 const summaryText = (id: string) => admin((api) => api.GetSummary({ summaryId: id as never }))
@@ -181,11 +209,12 @@ for (const width of [1250, 1920, 2560])
     await open(page, chat.id, width)
     const row = timelineRow(page, chat.fifth.id)
     await expect(row).toBeVisible()
-    await row.scrollIntoViewIfNeeded()
+    await toMiddle(page, row)
     const pencil = row.getByRole("button", { name: "Edit the summary of messages 5–6" })
+    const close = row.getByRole("button", { name: "Close the edit of the summary of messages 5–6" })
     // Every control explains itself on hover.
     await pencil.hover()
-    await expect(page.getByText("Edit the text here", { exact: true })).toBeVisible()
+    await expect(page.getByText("Edit the text here (or double-click it)", { exact: true })).toBeVisible()
     await row.getByRole("button", { name: /^Open the summary of messages 5–6 in the Summaries tab/ }).hover()
     await expect(page.getByText(/^Show it in the Summaries tab/)).toBeVisible()
     await page.mouse.move(0, 0)
@@ -195,9 +224,14 @@ for (const width of [1250, 1920, 2560])
     const box = row.getByRole("textbox", { name: "Text of the summary of messages 5–6" })
     await expect(box).toBeFocused()
     await expectTextBox(box, FIFTH)
-    // The box takes the text's place exactly: the row, its header, the text and the row after stay put.
+    // The box takes the text's place exactly, the chat doesn't scroll: the row, its header, the
+    // text and the row after stay put, and stay so once it has settled.
     expect(await placeOf(row)).toEqual(before)
-    await expect(pencil).toHaveAttribute("aria-pressed", "true")
+    await page.waitForTimeout(500)
+    expect(await placeOf(row)).toEqual(before)
+    // Styled as the chat shows it (owner, 2026-11-30): the dialogue in the quote colour.
+    await expect(row.locator(".cm-editor.rp-message-text .rp-md-quote").first()).toBeVisible()
+    await expect(pencil).toHaveCount(0)
     const save = row.getByRole("button", { name: "Save", exact: true })
     const revert = row.getByRole("button", { name: "Revert", exact: true })
     const history = row.getByRole("button", { name: "Edit history of Summary text" })
@@ -206,7 +240,7 @@ for (const width of [1250, 1920, 2560])
       [save, "No changes to the text in use."],
       [compare, "Nothing to compare yet: the text matches the one in use."],
       [history, "Shows earlier text of this field, from any device."],
-      [pencil, /^Closes the editor \(Esc\)/]
+      [close, /^Closes the editor \(Esc\)\. What you typed stays as a draft/]
     ] as const) {
       await control.hover()
       await expect(page.getByText(hint).filter({ visible: true }).first()).toBeVisible()
@@ -215,23 +249,22 @@ for (const width of [1250, 1920, 2560])
     await shoot(page, `timeline-summary-editing-${width}-dark`)
     if (process.env.LAYOUT_AUDIT) await expectLayout(page, test.info(), `timeline-summary-editing-${width}-dark`)
     // Closed unchanged, it's the text again, where it was.
-    await pencil.click()
+    await close.click()
     await expect(box).toHaveCount(0)
     expect(await placeOf(row)).toEqual(before)
+    await page.waitForTimeout(500)
+    expect(await placeOf(row)).toEqual(before)
 
-    // Typed, kept as a draft across a reload (the edit is the pane's place), compared, saved.
+    // Typed, kept as a draft across a reload, compared, saved: the summary's top stays put.
     await pencil.click()
     const typed = "The keeper rowed out, counted the boats and found one missing."
     await replaceEditorText(box, typed)
     await expect(save).toBeEnabled()
-    await expect
-      .poll(
-        async () =>
-          (await admin((api) => api.GetSummaryDraft({ forkId: chat.forkId, summaryId: chat.fifth.id as never })))
-            ?.content
-      )
-      .toBe(typed)
+    await expect.poll(() => draftText(chat.forkId, chat.fifth.id)).toBe(typed)
     await page.reload()
+    await expect(row).toBeVisible()
+    await toMiddle(page, row)
+    await pencil.click()
     await expectTextBox(box, typed)
     await compare.click()
     const diff = page.getByRole("dialog", { name: "Compare with saved text" })
@@ -240,9 +273,13 @@ for (const width of [1250, 1920, 2560])
     await page.keyboard.press("Escape")
     await expect(diff).toHaveCount(0)
     await shoot(page, `timeline-summary-typed-${width}-dark`)
+    const top = await topOf(row)
     await save.click()
     await expect(box).toHaveCount(0)
     await expect(row.locator("[data-summary-text]")).toHaveText(typed)
+    expect(Math.abs((await topOf(row)) - top)).toBeLessThanOrEqual(1)
+    await page.waitForTimeout(500)
+    expect(Math.abs((await topOf(row)) - top)).toBeLessThanOrEqual(1)
     await expect.poll(async () => (await summaryText(chat.fifth.id)).content).toBe(typed)
     await expect(row.getByText("Edited", { exact: true })).toBeVisible()
 
@@ -272,6 +309,183 @@ for (const width of [1250, 1920, 2560])
     await expect.poll(() => draftText(chat.forkId, chat.fifth.id)).toBe("Kept as a draft.")
     await pencil.click()
     await expectTextBox(box, "Kept as a draft.")
+    await close.click()
+  })
+
+// A double-click on a summary's text edits it as one on a message does (owner, 2026-11-30): the
+// caret where it landed, the chat unmoved; not on a link, and not a triple-click's paragraph.
+test("a double-click on a summary's text edits it there", async ({ page }) => {
+  const chat = await makeChat("Double-click")
+  await open(page, chat.id, 1440)
+  const row = timelineRow(page, chat.fifth.id)
+  await expect(row).toBeVisible()
+  await toMiddle(page, row)
+  const text = row.locator("[data-summary-text]")
+  const box = row.getByRole("textbox", { name: "Text of the summary of messages 5–6" })
+  // On the link: the link's, not an edit.
+  await text.getByRole("link", { name: "ledger" }).dispatchEvent("dblclick", { bubbles: true, detail: 2 })
+  await page.waitForTimeout(700)
+  await expect(box).toHaveCount(0)
+  // A triple-click selects the paragraph to copy: no edit.
+  await text.getByText(/breakwater/).click({ clickCount: 3 })
+  await page.waitForTimeout(700)
+  await expect(box).toHaveCount(0)
+  await page.mouse.click(0, 0)
+  // On a word: the edit, its caret in that word, nothing moved.
+  const before = await placeOf(row)
+  const word = await text.evaluate((element) => {
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT)
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const at = node.textContent!.indexOf("breakwater")
+      if (at < 0) continue
+      const range = document.createRange()
+      range.setStart(node, at + 3)
+      range.setEnd(node, at + 4)
+      const rect = range.getBoundingClientRect()
+      return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
+    }
+    return null
+  })
+  await page.mouse.dblclick(word!.x, word!.y)
+  await expect(box).toBeFocused()
+  const at = FIFTH.indexOf("breakwater")
+  const caret = await caretOf(box)
+  expect(caret).toBeGreaterThanOrEqual(at)
+  expect(caret).toBeLessThanOrEqual(at + "breakwater".length)
+  expect(await placeOf(row)).toEqual(before)
+  await page.waitForTimeout(500)
+  expect(await placeOf(row)).toEqual(before)
+})
+
+// A summary's sources open from under its text (owner, 2026-11-30): the control stays where it
+// was clicked and they unfold below it; the header no longer toggles.
+test("a summary's sources open from under its text, the control staying put", async ({ page }) => {
+  const chat = await makeChat("Sources")
+  await open(page, chat.id, 1440)
+  const top = timelineRow(page, chat.top.id)
+  await expect(top).toBeVisible()
+  // The chat's first row: the list at its start.
+  const list = (await page.getByTestId("messages").boundingBox())!
+  await page.mouse.move(list.x + list.width / 2, list.y + list.height / 2)
+  for (let i = 0; i < 3; i++) await page.mouse.wheel(0, -4000)
+  await page.waitForTimeout(600)
+  const show = top.getByRole("button", { name: "Show the 2 summaries", exact: true })
+  await expect(show).toHaveAttribute("aria-expanded", "false")
+  // Below the text, not in the header.
+  const [textBox, showBox] = [(await top.locator("[data-summary-text]").boundingBox())!, (await show.boundingBox())!]
+  expect(showBox.y).toBeGreaterThanOrEqual(textBox.y + textBox.height)
+  await show.hover()
+  await expect(
+    page.getByText("Show the summaries it condenses under this summary").filter({ visible: true })
+  ).toBeVisible()
+  const y = (await show.boundingBox())!.y
+  await show.click()
+  const hide = top.getByRole("button", { name: "Hide the 2 summaries", exact: true })
+  await expect(hide).toHaveAttribute("aria-expanded", "true")
+  const region = top.getByRole("region", { name: "Contents of messages 1–4" })
+  await expect(region).toBeVisible()
+  expect(Math.abs((await hide.boundingBox())!.y - y)).toBeLessThanOrEqual(1)
+  await page.waitForTimeout(500)
+  expect(Math.abs((await hide.boundingBox())!.y - y)).toBeLessThanOrEqual(1)
+  expect((await region.boundingBox())!.y).toBeGreaterThan(y)
+  // A level 1 below: its own messages, counted.
+  const child = top.locator(`[data-timeline-summary]`).first()
+  await expect(child.getByRole("button", { name: "Show the 2 messages", exact: true })).toBeVisible()
+  await page.mouse.move(0, 0)
+  await shoot(page, "timeline-summary-sources-open-1440-dark")
+  await hide.click()
+  await expect(region).toHaveCount(0)
+  expect(Math.abs((await show.boundingBox())!.y - y)).toBeLessThanOrEqual(1)
+})
+
+/**
+ * Where the header and everything in it stand, its buttons apart (the edit adds its own among
+ * them): the range, the size, the badges, and the last button, which stays where it was.
+ */
+const headerOf = (row: Locator) =>
+  row.evaluate((section) => {
+    const header = section.firstElementChild!
+    const at = (element: Element) => {
+      const rect = element.getBoundingClientRect()
+      return [Math.round(rect.left * 2) / 2, Math.round(rect.top * 2) / 2, Math.round(rect.height * 2) / 2]
+    }
+    const controls = header.lastElementChild!
+    const parts = [...header.children].filter((child) => child !== controls)
+    return {
+      header: at(header),
+      parts: parts.flatMap((part) => [at(part), ...[...part.querySelectorAll("*")].map(at)]),
+      end: at(controls.lastElementChild!)
+    }
+  })
+
+// A phone, and a narrow window: the row's buttons have a line of their own from the start, so the
+// edit's controls fill room that's there; nothing in the header wraps or moves (owner, 2026-11-30).
+for (const width of [390, 415])
+  test(`a summary is edited in place on a narrow screen without the header wrapping, at ${width} dark`, async ({
+    page
+  }) => {
+    const chat = await makeChat(`Narrow timeline edit ${width}`)
+    await open(page, chat.id, width)
+    const row = timelineRow(page, chat.fifth.id)
+    await expect(row).toBeVisible()
+    await toMiddle(page, row)
+    const pencil = row.getByRole("button", { name: "Edit the summary of messages 5–6" })
+    const close = row.getByRole("button", { name: "Close the edit of the summary of messages 5–6" })
+    const before = await placeOf(row)
+    const header = await headerOf(row)
+    await shoot(page, `timeline-summary-narrow-${width}-dark`)
+    await pencil.click()
+    const box = row.getByRole("textbox", { name: "Text of the summary of messages 5–6" })
+    await expectTextBox(box, FIFTH)
+    await expect(row.getByRole("button", { name: "Save", exact: true })).toBeVisible()
+    expect(await placeOf(row)).toEqual(before)
+    expect(await headerOf(row)).toEqual(header)
+    // Every edit control on screen, inside the row.
+    const bounds = (await row.boundingBox())!
+    for (const name of [
+      "Edit history of Summary text",
+      "Compare with saved text",
+      "Save",
+      "Revert",
+      "Close the edit of the summary of messages 5–6"
+    ]) {
+      const control = (await row.getByRole("button", { name, exact: true }).boundingBox())!
+      expect(control.x).toBeGreaterThanOrEqual(bounds.x)
+      expect(control.x + control.width).toBeLessThanOrEqual(bounds.x + bounds.width)
+    }
+    await shoot(page, `timeline-summary-narrow-editing-${width}-dark`)
+    if (process.env.LAYOUT_AUDIT) await expectLayout(page, test.info(), `timeline-summary-narrow-editing-${width}-dark`)
+    // Typed and saved, closed, and closed unchanged: the header as it was.
+    await replaceEditorText(box, "Short now.")
+    await row.getByRole("button", { name: "Save", exact: true }).click()
+    await expect(box).toHaveCount(0)
+    await expect(row.getByText("Edited", { exact: true })).toBeVisible()
+    await pencil.click()
+    await expect(box).toBeVisible()
+    const editing = await headerOf(row)
+    await close.click()
+    await expect(box).toHaveCount(0)
+    expect(await headerOf(row)).toEqual(editing)
+  })
+
+// The Summaries tab at its narrow width beside the chat (about 415 px) and as a phone's sheet: its
+// row's size ("~11 tokens") used to wrap to a line of its own when Save and Revert came.
+for (const width of [1920, 390])
+  test(`a summary edited in the Summaries tab keeps its header, at ${width} dark`, async ({ page }) => {
+    const chat = await makeChat(`Narrow tab edit ${width}`)
+    await open(page, chat.id, width)
+    const panel = await openPanel(page, "Summaries")
+    const row = panel.locator(`[data-summary="${chat.top.id}"]`)
+    await row.scrollIntoViewIfNeeded()
+    const rowWidth = (await row.boundingBox())!.width
+    if (width === 1920) expect(rowWidth).toBeLessThan(420)
+    const header = await headerOf(row)
+    await row.getByRole("button", { name: "Edit the summary of messages 1–4" }).click()
+    await expect(row.getByRole("textbox", { name: "Text of the summary of messages 1–4" })).toBeVisible()
+    await expect(row.getByRole("button", { name: "Save", exact: true })).toBeVisible()
+    expect(await headerOf(row)).toEqual(header)
+    await shoot(page, `summaries-tab-editing-${width}-dark`)
+    if (process.env.LAYOUT_AUDIT) await expectLayout(page, test.info(), `summaries-tab-editing-${width}-dark`)
   })
 
 test("the same summary edited in the Summaries view and the Summaries tab at once is one draft", async ({ page }) => {
