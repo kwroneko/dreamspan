@@ -7,9 +7,9 @@
 // (timelineParts.ts `lcm-tabs`), so nothing moves when it shows; what it covers while stuck is
 // what scrolls under it, and a switch lands what it goes to just below it.
 //
-// A switch keeps the reader's place: from the messages, at the summary over the topmost
-// message in sight; from the summaries, at the first message of the topmost summary in sight.
-// What's in sight outside the summarized part stays where it is on screen.
+// A switch keeps the reader's place: from the messages, at the summary over the message being
+// read; from the summaries, at the first message of the summary being read (switchAnchor.ts says
+// which one that is). One outside the summarized part stays where it is on screen.
 import type { PathEntry, SlotId } from "@dreamspan/shared/chat.ts"
 import type { LcmState } from "@dreamspan/shared/lcm.ts"
 import type { CSSProperties, RefObject } from "react"
@@ -19,6 +19,7 @@ import { timelineSwitchers } from "./presentation.tsx"
 import type { ReadingPosition } from "./ChatPage.tsx"
 import { type Beside, SUMMARY_BAR_CLASS } from "./SummaryTabs.tsx"
 import type { TimelineRow } from "./timelineContributions.tsx"
+import { switchAnchor } from "./switchAnchor.ts"
 
 /** Where a list showing the messages or the summaries opens, for the reader's place in this one. */
 export interface Arrival {
@@ -56,21 +57,27 @@ export function summarizedRows(rows: ReadonlyArray<TimelineRow>, cursor: number 
 /** A summary in sight in the list, not one inside another's expansion. */
 const topLevel = (element: Element) => element.parentElement?.closest("[data-timeline-summary]") == null
 
-/** The topmost of `selector`'s elements (not inside a summary's expansion) in sight below the bar. */
-const topmost = (list: HTMLElement, bar: HTMLElement | null, selector: string) => {
+/**
+ * The item of `selector`'s (not inside a summary's expansion) the reader is reading
+ * (`switchAnchor`): in the area between the bar's bottom and the list's bottom, the composer's top.
+ */
+const anchorIn = (list: HTMLElement, bar: HTMLElement | null, selector: string) => {
   const box = list.getBoundingClientRect()
   const barBox = bar?.getBoundingClientRect()
   const covered = barBox !== undefined && barBox.bottom > box.top && barBox.top < box.bottom
-  const top = covered ? Math.max(box.top, barBox.bottom) : box.top
-  return [...list.querySelectorAll<HTMLElement>(selector)].filter(topLevel).find((element) => {
-    const rect = element.getBoundingClientRect()
-    return rect.bottom > top + 1 && rect.top < box.bottom
-  })
+  const area = { top: covered ? Math.max(box.top, barBox.bottom) : box.top, bottom: box.bottom }
+  const items = [...list.querySelectorAll<HTMLElement>(selector)].filter(topLevel)
+  return items[
+    switchAnchor(
+      items.map((item) => item.getBoundingClientRect()),
+      area
+    )
+  ]
 }
 
 /**
- * Where a list showing the summaries (`to`) or the messages should open for the topmost message
- * or summary in sight below the bar in this one, which shows the summaries when `shown`. The
+ * Where a list showing the summaries (`to`) or the messages should open for the message or
+ * summary being read in this one (`anchorIn`), which shows the summaries when `shown`. The
  * other view: the summary over that message, or that summary's first message, at the top just
  * below the bar. The same view (the frame beside): that message or summary where it is now.
  * Anything outside the summarized part: where it is now. `key`: the reading position's own.
@@ -96,7 +103,7 @@ export function placeFor(
 ): Arrival | null {
   const box = list.getBoundingClientRect()
   const room = bar?.offsetHeight ?? 0
-  const top = topmost(list, bar, shown ? "article[data-slot], [data-timeline-summary]" : "article[data-slot]")
+  const top = anchorIn(list, bar, shown ? "article[data-slot], [data-timeline-summary]" : "article[data-slot]")
   if (!top) return null
   const now = top.getBoundingClientRect().top - box.top
   const summaryId = top.dataset["timelineSummary"]

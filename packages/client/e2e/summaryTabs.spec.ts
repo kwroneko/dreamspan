@@ -169,8 +169,8 @@ test("Messages to Summaries lands at the summary over the topmost message, flash
   // The jump's own flash is over first.
   await page.waitForTimeout(1600)
   await expect(list(page).locator("[data-flashing]")).toHaveCount(0, { timeout: 5000 })
-  // Its top under the stuck bar, the rest of it the topmost message in sight.
-  await scrollTo(page, article(page, target.slotId), 20)
+  // Its top just under the stuck bar (36px): the message in front of the reader.
+  await scrollTo(page, article(page, target.slotId), 40)
   await settle(page)
   await bar(page).getByRole("tab", { name: "Summaries", exact: true }).click()
   const landed = summary(page, chat.summaries[2]!.id)
@@ -193,7 +193,7 @@ test("Summaries to Messages lands at the top of the topmost summary's first mess
   const shown = summary(page, chat.summaries[3]!.id)
   await release(page)
   await reach(page, shown, true)
-  await scrollTo(page, shown, 20)
+  await scrollTo(page, shown, 40)
   await settle(page)
   await bar(page).getByRole("tab", { name: "Messages", exact: true }).click()
   await expect(list(page).locator("[data-timeline-summary]")).toHaveCount(0)
@@ -251,7 +251,7 @@ test("each tab opens its view in the frame beside, using that frame again", asyn
   await beside(frames.nth(0), "Summaries").hover()
   await expect(page.getByText("Show the summaries in the frame beside this one.").first()).toBeVisible()
   // Message 21 on top: the summaries beside open at the one over it (17 to 24), under their bar.
-  await scrollTo(page, article(page, chat.entries[20]!.slotId), 20)
+  await scrollTo(page, article(page, chat.entries[20]!.slotId), 40)
   await settle(page)
   await beside(frames.nth(0), "Summaries").click()
   await expect(frames).toHaveCount(2)
@@ -370,16 +370,34 @@ const lineUnderBar = async (page: Page, summaryId: string, first: SlotId) => {
   expect(message.y - (lineBox.y + lineBox.height)).toBeLessThan(24)
 }
 /** The topmost message or summary (`summaries`) in sight below the bar, as the reader sees it. */
+/**
+ * The message or summary (`summaries`) being read, as the reader sees it (the owner's rule,
+ * switchAnchor.ts): the first whose top is in the upper half of the area under the bar, else the
+ * one crossing a third of the way down.
+ */
 const topmostShown = (page: Page, summaries: boolean) =>
   list(page).evaluate((el, summaries) => {
     const box = el.getBoundingClientRect()
     const barBox = el.querySelector("[data-summary-bar]")?.getBoundingClientRect()
     const top = barBox && barBox.bottom > box.top ? Math.max(box.top, barBox.bottom) : box.top
-    const shown = [...el.querySelectorAll<HTMLElement>(summaries ? "[data-timeline-summary]" : "article[data-slot]")]
-      .filter((item) => !item.parentElement?.closest("[data-timeline-summary]"))
-      .find((item) => item.getBoundingClientRect().bottom > top + 1)
+    const items = [
+      ...el.querySelectorAll<HTMLElement>(summaries ? "[data-timeline-summary]" : "article[data-slot]")
+    ].filter((item) => !item.parentElement?.closest("[data-timeline-summary]"))
+    const rects = items.map((item) => item.getBoundingClientRect())
+    const half = top + (box.bottom - top) / 2
+    const third = top + (box.bottom - top) / 3
+    let at = rects.findIndex((r) => r.top >= top - 0.5 && r.top < half)
+    if (at < 0) at = rects.findIndex((r) => r.top <= third && r.bottom > third)
+    const shown = items[at]
     return (summaries ? shown?.dataset["timelineSummary"] : shown?.dataset["slot"]) ?? null
   }, summaries)
+/** Scrolls so `previous`'s bottom shows `peek` px under the bar: the item after it is the one in front. */
+const peekUnderBar = (page: Page, previous: Locator, peek: number) =>
+  previous.evaluate((element, peek) => {
+    const scroller = element.closest<HTMLElement>("[data-testid=messages]")!
+    const barBottom = scroller.querySelector("[data-summary-bar]")!.getBoundingClientRect().bottom
+    scroller.scrollTop += element.getBoundingClientRect().bottom - (barBottom + peek)
+  }, peek)
 const wheel = async (page: Page, dy: number) => {
   const at = await box(list(page))
   await page.mouse.move(at.x + at.width / 2, at.y + at.height / 2)
@@ -413,7 +431,7 @@ test("repeated switches back and forth land at the same place, with summaries fo
   // The fifth summary (25 to 30) on top, under the bar.
   const fifth = summary(page, s[4]!.id)
   await reach(page, fifth, false)
-  await scrollTo(page, fifth, 20)
+  await scrollTo(page, fifth, 40)
   await settle(page)
   for (let round = 0; round < 3; round++) {
     await tab(page, "Messages").click()
@@ -481,6 +499,31 @@ test("a switch right after scrolling lands at what's in sight then, at the top, 
     await expect.poll(async () => Math.abs((await box(kept)).y - before)).toBeLessThanOrEqual(2)
     await still(page, kept)
   }
+})
+
+// Owner, 2026-11-30: "topmost visible" picked the item whose bottom barely peeked in under the
+// bar, so a switch aligned to the previous summary or message instead of the one being read.
+test("a switch keys on the item in front, not the previous one peeking 40px under the bar", async ({ page }) => {
+  test.setTimeout(180_000)
+  const chat = await fixture("Peeking", SIX)
+  const s = chat.summaries
+  await open(page, chat, `timeline=originals&slot=${chat.entries[24]!.slotId}`)
+  await expect(article(page, chat.entries[24]!.slotId)).toBeVisible()
+  await page.waitForTimeout(1600)
+  // Messages: message 24 (the fourth summary's last) shows 40px, message 25 (the fifth's first) in front.
+  await reach(page, article(page, chat.entries[23]!.slotId), true)
+  await peekUnderBar(page, article(page, chat.entries[23]!.slotId), 40)
+  await settle(page)
+  expect(await topmostShown(page, false)).toBe(chat.entries[24]!.slotId)
+  await tab(page, "Summaries").click()
+  await landsUnderBar(page, summary(page, s[4]!.id))
+  // Summaries: the fourth summary shows 40px, the fifth in front.
+  await peekUnderBar(page, summary(page, s[3]!.id), 40)
+  await settle(page)
+  expect(await topmostShown(page, true)).toBe(s[4]!.id)
+  await tab(page, "Messages").click()
+  await expect(article(page, chat.entries[24]!.slotId)).toHaveAttribute("data-flashing", "")
+  await lineUnderBar(page, s[4]!.id, chat.entries[24]!.slotId)
 })
 
 test("no bar in a chat without summaries", async ({ page }) => {
