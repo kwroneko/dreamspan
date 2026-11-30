@@ -16,16 +16,7 @@ import { Menu, MenuItem } from "../../ui/Menu.tsx"
 import { Alert, Disclosure } from "../../ui/Surface.tsx"
 import { ToggleIconButton, Tooltip } from "../../ui/Tooltip.tsx"
 import { EstimateList, ResetSummariesDialog } from "./EnableLcmDialog.tsx"
-import {
-  boundaryText,
-  countText,
-  failureText,
-  healthOf,
-  moneyText,
-  rangeText,
-  sameAudience,
-  sameWork
-} from "./lcm.ts"
+import { boundaryText, countText, failureText, healthOf, moneyText, rangeText, sameAudience, sameWork } from "./lcm.ts"
 import { SummarySwipes } from "./SummarySwipes.tsx"
 import { ClampedText, HintBadge, LevelBadge, SummaryBadges, SummarySize } from "./summaryParts.tsx"
 import type { ChatSession } from "./session.ts"

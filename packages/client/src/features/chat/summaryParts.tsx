@@ -73,8 +73,7 @@ export function SummarySize({ summary }: { summary: Pick<LcmSummary, "level" | "
   )
 }
 
-type Row = Pick<LcmSummary, "status" | "fresh" | "origin"> &
-  Partial<Pick<LcmSummary, "resolved" | "rerun">>
+type Row = Pick<LcmSummary, "status" | "fresh" | "origin"> & Partial<Pick<LcmSummary, "resolved" | "rerun">>
 
 /** A summary's state: only what differs from a fresh summary the model wrote. */
 export function SummaryBadges({ summary }: { summary: Row }) {

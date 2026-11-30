@@ -48,9 +48,9 @@ type Row = Pick<
   | "slotCount"
 > &
   Partial<Pick<LcmSummary, "swipeNumber" | "swipeCount" | "rerun">> & {
-  /** What it condenses, a level down (ids, or as its parent pinned them): counted for its toggle. */
-  readonly children: ReadonlyArray<unknown>
-}
+    /** What it condenses, a level down (ids, or as its parent pinned them): counted for its toggle. */
+    readonly children: ReadonlyArray<unknown>
+  }
 /** A summary a level down, as its parent condensed it: `pinned` when that's an earlier text than the one in use. */
 interface Child {
   readonly summary: Summary

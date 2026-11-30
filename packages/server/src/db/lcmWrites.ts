@@ -344,7 +344,13 @@ export const makeLcmWriteHandlers = (bin: Bin) =>
             yield* writeOverride(
               sql,
               { id: (yield* viewAt(sql, before.chatId, null))!, chatId: before.chatId },
-              { kind: "summary_replace", targetId: amends, slotId: group.first_slot_id, valueId: revisionId, flag: null }
+              {
+                kind: "summary_replace",
+                targetId: amends,
+                slotId: group.first_slot_id,
+                valueId: revisionId,
+                flag: null
+              }
             )
           yield* pickSwipe(sql, before.chatId, group, summaryId, revisionId)
           const { recovered } = yield* bin.drafts.commit(userId, commitDraft, {

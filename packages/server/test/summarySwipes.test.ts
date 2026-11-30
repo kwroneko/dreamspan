@@ -18,9 +18,8 @@ const summarized = (server: Parameters<typeof lcmHarness>[0]) =>
     yield* h.drain
     const leaf = h.rows.at(-1)!.slotId
     const shown = (forkId: ForkId) =>
-      Effect.map(
-        h.api.GetLcmState({ chatId: h.chat.id, forkId, leafSlotId: leaf }),
-        (state): LcmSummary => state.layer.find((s) => s.from === 1)!
+      Effect.map(h.api.GetLcmState({ chatId: h.chat.id, forkId, leafSlotId: leaf }), (state): LcmSummary =>
+        state.layer.find((s) => s.from === 1)!
       )
     const fork = (from: ForkId) =>
       Effect.map(
@@ -62,8 +61,7 @@ const summarized = (server: Parameters<typeof lcmHarness>[0]) =>
           commitDraft: null
         })
       })
-    const view = (forkId: ForkId) =>
-      Effect.map(shown(forkId), (s) => [s.content, s.swipeNumber, s.swipeCount] as const)
+    const view = (forkId: ForkId) => Effect.map(shown(forkId), (s) => [s.content, s.swipeNumber, s.swipeCount] as const)
     return { h, main, leaf, shown, fork, newSwipe, pick, edit, view }
   })
 
@@ -161,7 +159,10 @@ lcmTest("a repair adds a swipe, and never replaces text the user wrote", (server
       })
     yield* changeInput("Changed input.")
     assert.isFalse((yield* t.shown(t.main)).fresh)
-    yield* t.h.summarizer.planNow({ userId: t.h.userId, chatId: t.h.chat.id, leafSlotId: t.leaf, forkId: t.main }, "reply")
+    yield* t.h.summarizer.planNow(
+      { userId: t.h.userId, chatId: t.h.chat.id, leafSlotId: t.leaf, forkId: t.main },
+      "reply"
+    )
     yield* t.h.drain
     // The repair is a new swipe, picked here because this branch showed the swipe it replaced.
     assert.deepEqual(yield* t.view(t.main), ["Summary 2.", 2, 2])

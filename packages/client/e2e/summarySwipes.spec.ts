@@ -70,7 +70,10 @@ const seed = async (title: string) => {
           sql: "INSERT INTO rollouts(id,chat_id,fork_id,kind,status,role,request_class,created_at,updated_at,started_at,completed_at) VALUES(?,?,?,'summarize','completed','summarizer','background',?,?,?,?)",
           params: [rollout, fixture.chat.id, fixture.chat.currentForkId, at, at + 500, at, at + 500]
         },
-        { sql: "INSERT INTO rollout_payloads(rollout_id,sent_context_json) VALUES(?,?)", params: [rollout, JSON.stringify(wire)] },
+        {
+          sql: "INSERT INTO rollout_payloads(rollout_id,sent_context_json) VALUES(?,?)",
+          params: [rollout, JSON.stringify(wire)]
+        },
         {
           sql: "INSERT INTO summary_revisions(id,summary_id,content,token_count,origin,rollout_id,created_at) VALUES(?,?,?,12,'generated',?,?)",
           params: [revision, id, text, rollout, at + 500]
@@ -133,7 +136,9 @@ for (const [width, scheme] of [
     await expect(row(page)).toHaveAttribute("data-summary", fixture.one)
     await expect(row(page).getByRole("button", { name: /^Swipe 1 of 2/ })).toBeVisible()
     await expect(row(page)).not.toContainText("lit the lamp")
-    await row(page).getByRole("button", { name: /^Details of the summary/ }).click()
+    await row(page)
+      .getByRole("button", { name: /^Details of the summary/ })
+      .click()
     await expect(details.getByText("model-one", { exact: true })).toBeVisible()
     await details.getByRole("link", { name: "Open request in inspector" }).click()
     await expect(page).toHaveURL(new RegExp(`/chats/${fixture.chat.id}/summaries/${fixture.one}/request`))
@@ -141,7 +146,9 @@ for (const [width, scheme] of [
     await page.goBack()
     await openPanel(page, "Summaries")
     // The picker lists both, each with the model that wrote it, and › shows the second again.
-    await row(page).getByRole("button", { name: /^Swipe 1 of 2/ }).click()
+    await row(page)
+      .getByRole("button", { name: /^Swipe 1 of 2/ })
+      .click()
     const list = page.getByRole("list", { name: "Swipes" })
     await expect(list.getByRole("listitem")).toHaveCount(2)
     await expect(list.getByText("model-two", { exact: true })).toBeVisible()
@@ -153,7 +160,9 @@ for (const [width, scheme] of [
     const ask = row(page).getByRole("button", { name: "Ask for a new swipe" })
     await expect(ask).toHaveAttribute("aria-pressed", "false")
     // An edit of the model's swipe saves as a new swipe; the model's stays.
-    await row(page).getByRole("button", { name: /^Edit the summary of messages 1–2/ }).click()
+    await row(page)
+      .getByRole("button", { name: /^Edit the summary of messages 1–2/ })
+      .click()
     const box = page.getByRole("textbox", { name: /Text of the summary of messages 1–2/ })
     await box.fill("The keeper counted the boats, by hand.")
     await page.getByRole("tabpanel", { name: "Summaries" }).getByRole("button", { name: "Save", exact: true }).click()

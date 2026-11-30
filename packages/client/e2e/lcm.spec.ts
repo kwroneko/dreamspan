@@ -546,9 +546,9 @@ test("rail child rerun exposes cancel action", async ({ page }) => {
     row.getByText("Your own summary over these messages is used instead, so this one isn't sent.")
   ).toBeVisible()
   // Beneath the user's own condensation a new swipe would change nothing: › is disabled, explained.
-  await expect(panel(page).locator(`[data-summary="${fixture.first.id}"]`).getByRole("button", { name: "Ask for a new swipe" })).toHaveAttribute(
-    "data-disabled"
-  )
+  await expect(
+    panel(page).locator(`[data-summary="${fixture.first.id}"]`).getByRole("button", { name: "Ask for a new swipe" })
+  ).toHaveAttribute("data-disabled")
 })
 
 // A summary's edit keeps its text through the same races as every other field (ARCHITECTURE §3.10).
