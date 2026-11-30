@@ -25,6 +25,7 @@ for (const [registry, entries] of Object.entries({
     ["timeline.merges", "Merged chat rows"],
     ["timeline.history-budget", "History budget divider"],
     ["timeline.lcm", "Summary rows and divider"],
+    ["timeline.summary-groups", "Summary group lines"],
     ["timeline.threads", "Parallel thread dividers"]
   ],
   displayTransforms: [

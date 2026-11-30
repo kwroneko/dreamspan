@@ -160,6 +160,11 @@ export interface TimelineInputV1 {
       readonly to: number
       readonly lastSlotId: string
     }>
+    /**
+     * The finished level-1 summaries over the loaded messages, in path order and without overlaps
+     * (one-based `from`..`to`), for the lines between their groups in the Messages view. Absent: none.
+     */
+    readonly groups?: ReadonlyArray<{ readonly id: string; readonly from: number; readonly to: number }>
   } | null
   readonly threads: ReadonlyArray<{ readonly splitId: string; readonly slotId: string }>
 }

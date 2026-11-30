@@ -11,7 +11,8 @@ import { MergedChatRow } from "./MergedChatRow.tsx"
 import { SummaryTabs } from "./SummaryTabs.tsx"
 import { timelineBoundaries, timelineSummaries } from "./presentation.tsx"
 import type { TimelineTransformV1, TimelineInputV1, TimelineRowV1 } from "../../../../plugin-api/src/display.ts"
-import { mergeTimeline, historyTimeline, lcmTimeline } from "./timelineParts.ts"
+import { mergeTimeline, historyTimeline, lcmTimeline, summaryGroupsTimeline } from "./timelineParts.ts"
+import { SummaryGroupHeader, type SummaryGroup } from "./SummaryGroupHeader.tsx"
 import { Markdown } from "../../ui/Markdown.tsx"
 import { hiddenLineText, recentLineText } from "./historyLines.ts"
 import type { ChatSession, ChatView } from "./session.ts"
@@ -41,7 +42,25 @@ export interface TimelineContext {
   readonly historyDivider: number
   /** Where the hidden line goes (historyLines.ts); absent or -1: none. */
   readonly hiddenDivider?: number
+  /** The level-1 summaries over the loaded messages, for the lines between their groups (SummaryGroupHeader.tsx). */
+  readonly groups?: ReadonlyArray<SummaryGroup>
 }
+const groupInput = (context: TimelineContext) =>
+  context.groups?.length ? { groups: context.groups.map((g) => ({ id: g.id, from: g.from, to: g.to })) } : {}
+const groupBody = (edge: "start" | "end") => ({
+  id: `summary-${edge}`,
+  source: import.meta.url,
+  row: (body: NonNullable<TimelineRowV1["body"]>, context: TimelineContext, fields: Omit<TimelineRow, "render">) => {
+    const group = context.groups?.find((g) => g.id === body.ref)
+    if (!group) throw new Error("Unknown summary group")
+    return {
+      ...fields,
+      render: ({ onOpenSummaries }: RenderContext) => (
+        <SummaryGroupHeader group={group} edge={edge} onOpen={onOpenSummaries} />
+      )
+    }
+  }
+})
 export interface TimelineTransform {
   readonly id: string
   readonly order: number
@@ -128,7 +147,8 @@ export const timelineInput = (rows: ReadonlyArray<TimelineRow>, context: Timelin
     lcm: context.lcm
       ? {
           cursor: lcmCursor(context.lcm),
-          layer: context.lcm.layer.map((s) => ({ id: s.id, from: s.from, to: s.to, lastSlotId: s.lastSlotId }))
+          layer: context.lcm.layer.map((s) => ({ id: s.id, from: s.from, to: s.to, lastSlotId: s.lastSlotId })),
+          ...groupInput(context)
         }
       : null,
     threads: timelineDataSources.list().flatMap((source) => source.threads(context.view))
@@ -309,14 +329,22 @@ export const timelinePart = (
       ...timelineInput([], { ...context, view: { ...context.view, entries: [] } }),
       rows,
       entries: context.view.entries,
-      lcm: context.lcm ? { cursor: lcmCursor(context.lcm), layer: context.lcm.layer } : null
+      lcm: context.lcm
+        ? {
+            cursor: lcmCursor(context.lcm),
+            layer: context.lcm.layer,
+            ...(context.groups?.length ? { groups: context.groups } : {})
+          }
+        : null
     }
     return timelineRows(part.transform(input), rows, context, true)
   }
 })
 export const registerTimelineTransforms = () => [
-  ...builtinTimelineBodies.map((body) => timelineBodies.register(body)),
-  ...[mergeTimeline, historyTimeline, lcmTimeline].map((part) => timelineTransforms.register(timelinePart(part)))
+  ...[...builtinTimelineBodies, groupBody("start"), groupBody("end")].map((body) => timelineBodies.register(body)),
+  ...[mergeTimeline, historyTimeline, lcmTimeline, summaryGroupsTimeline].map((part) =>
+    timelineTransforms.register(timelinePart(part))
+  )
 ]
 
 /** The unchanged synchronous path remains the only path without copies. */

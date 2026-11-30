@@ -111,6 +111,7 @@ const displayCopies = [
   ["timelineTransforms", "timeline.merges", "Merged chat rows", "timelineParts.ts", "mergeTimeline"],
   ["timelineTransforms", "timeline.history-budget", "History budget divider", "timelineParts.ts", "historyTimeline"],
   ["timelineTransforms", "timeline.lcm", "Summary rows and divider", "timelineParts.ts", "lcmTimeline"],
+  ["timelineTransforms", "timeline.summary-groups", "Summary group lines", "timelineParts.ts", "summaryGroupsTimeline"],
   ["timelineTransforms", "timeline.threads", "Parallel thread dividers", "timelineParts.ts", "threadsTimeline"],
   ["displayTransforms", "display.macros", "Display macros", "displayParts.ts", "macroDisplayPart"],
   ["displayTransforms", "display.regex", "Display regex", "displayParts.ts", "regexDisplayPart"],

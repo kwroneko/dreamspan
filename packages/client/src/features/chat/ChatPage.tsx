@@ -63,6 +63,7 @@ import { ChatDensityContext } from "./ChatDensity.tsx"
 import { castCharacters, chatDisplayName } from "./chatTitle.ts"
 import { EnableLcmDialog } from "./EnableLcmDialog.tsx"
 import { LANE_PX, useCoverage } from "./CoverageRail.tsx"
+import { summaryGroups } from "./SummaryGroupHeader.tsx"
 import { useViewPrefs } from "../../ui/viewPrefs.ts"
 import { ANCHORED_SCROLL, AnchoredScrollEvent } from "../../ui/anchorScroll.ts"
 import type { CSSProperties } from "react"
@@ -222,9 +223,18 @@ export function MessageList({
   const transforms = useTimelineTransforms()
   // A transform's own inputs (the threads' sets) changed: the rows are made again.
   const inputs = useTimelineInputs()
+  // What the summaries cover, for the rail and, in the Messages view, the lines between groups.
+  const showRail = rail && lcm !== null && railSlots.entries.length > 0
+  const groupsOn = !summaries && lcm !== null && lcm.layer.length > 0
+  const railRows = useCoverage(session, entries, lcm, view.lcmVersion, showRail || groupsOn)
+  const layer = lcm?.layer
+  const groups = useMemo(
+    () => (groupsOn && layer ? summaryGroups(railRows, layer) : undefined),
+    [groupsOn, layer, railRows]
+  )
   const timelineContext = useMemo(
-    () => ({ view, lcm, summaries, divider, historyDivider, hiddenDivider }),
-    [view, lcm, summaries, divider, historyDivider, hiddenDivider]
+    () => ({ view, lcm, summaries, divider, historyDivider, hiddenDivider, ...(groups ? { groups } : {}) }),
+    [view, lcm, summaries, divider, historyDivider, hiddenDivider, groups]
   )
   const rows = useTransformedRows(entries, transforms.entries, timelineContext, inputs)
   const rowCount = rows.length
@@ -743,9 +753,6 @@ export function MessageList({
     if (last >= rowCount - EDGE) void session.loadNewer()
   })
 
-  // What the summaries cover, for the marks on the messages and the rail.
-  const showRail = rail && lcm !== null && railSlots.entries.length > 0
-  const railRows = useCoverage(session, entries, lcm, view.lcmVersion, showRail)
   const railLevels = Math.max(
     1,
     ...(lcm?.layer.map((s) => s.level) ?? []),
