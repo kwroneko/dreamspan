@@ -25,6 +25,8 @@ const lowerBound = (entries: ReadonlyArray<PathEntry>, depth: number) => {
   return lo
 }
 
+const NO_COVERAGE: ReadonlyArray<LcmSummary> = []
+
 /** The summaries over the loaded window, kept while the next read is in flight. */
 export function useCoverage(
   session: ChatSession,
@@ -50,7 +52,7 @@ export function useCoverage(
       clearTimeout(timer)
     }
   }, [session, on, first, last, leaf, version])
-  return coverage !== null && coverage.leaf === leaf ? coverage.rows : []
+  return coverage !== null && coverage.leaf === leaf ? coverage.rows : NO_COVERAGE
 }
 
 interface Bar {

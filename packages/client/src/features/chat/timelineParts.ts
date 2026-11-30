@@ -109,6 +109,59 @@ export const lcmTimeline = {
     return [...top, ...result]
   }
 } satisfies TimelineTransformV1
+// Between level-1 summaries' messages in the Messages view (owner, 2026-11-30): a line under a
+// group's last message naming the summary above, and one over the next group's first naming the
+// summary below. Only where a group really ends or starts: a window that begins or ends inside a
+// group shows no line at that edge. Each goes right beside its message, so other lines (the
+// summary divider) stay between the two.
+export const summaryGroupsTimeline = {
+  api: 1,
+  id: "timeline.summary-groups",
+  order: 25,
+  source: import.meta.url,
+  transform: (input) => {
+    const groups = input.lcm?.groups
+    if (input.summaries || !groups?.length) return input.rows
+    let g = 0
+    /** The group a message at this zero-based position belongs to, -1: none; positions only increase. */
+    const groupAt = (position: number) => {
+      while (g < groups.length && groups[g]!.to - 1 < position) g++
+      return g < groups.length && groups[g]!.from - 1 <= position ? g : -1
+    }
+    const line = (at: number, edge: "start" | "end"): TimelineRowV1 => ({
+      key: `summary-${edge}-${groups[at]!.id}`,
+      estimate: 28,
+      from: Infinity,
+      to: -1,
+      body: { kind: `summary-${edge}`, ref: groups[at]!.id }
+    })
+    const result: TimelineRowV1[] = []
+    /** Where a line under the previous message goes, its group and its position. */
+    let afterPrevious = -1
+    let previous = -1
+    let previousPosition = -1
+    for (const row of input.rows) {
+      if (!row.entry) {
+        result.push(row)
+        continue
+      }
+      const position = row.entry.position ?? row.entry.depth
+      const group = groupAt(position)
+      if (group !== previous || afterPrevious < 0) {
+        if (afterPrevious >= 0 && previous >= 0) result.splice(afterPrevious, 0, line(previous, "end"))
+        if (group >= 0 && (afterPrevious >= 0 || position === groups[group]!.from - 1))
+          result.push(line(group, "start"))
+      }
+      result.push(row)
+      afterPrevious = result.length
+      previous = group
+      previousPosition = position
+    }
+    if (previous >= 0 && previousPosition === groups[previous]!.to - 1)
+      result.splice(afterPrevious, 0, line(previous, "end"))
+    return result
+  }
+} satisfies TimelineTransformV1
 export const threadsTimeline = {
   api: 1,
   id: "timeline.threads",
