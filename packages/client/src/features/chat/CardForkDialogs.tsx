@@ -14,7 +14,7 @@ import { ErrorAlert, useAction } from "../../actions.tsx"
 import { AppClient } from "../../rpc.ts"
 import { IconButton, IconLink } from "../../ui/Tooltip.tsx"
 import { MenuAction } from "../../ui/Menu.tsx"
-import { Button } from "../../ui/Button.tsx"
+import { Button, buttonFocusRing } from "../../ui/Button.tsx"
 import { Dialog, DialogActions } from "../../ui/Dialog.tsx"
 import { Field, Input } from "../../ui/Field.tsx"
 import { useCardNameCheck } from "../editor/cardNameCheck.ts"
@@ -69,9 +69,9 @@ export function EditChatCard({ session, card, info, presentation }: ChatCardActi
     : null
   return presentation === "header" ? (
     href ? (
-      <IconLink label={label} hint={hint} icon="expand" href={href} onOpen={open} />
+      <IconLink label={label} hint={hint} icon="expand" href={href} onOpen={open} className={buttonFocusRing} />
     ) : (
-      <IconButton label={label} hint={hint} icon="expand" disabled onClick={open} />
+      <IconButton label={label} hint={hint} icon="expand" disabled onClick={open} className={buttonFocusRing} />
     )
   ) : (
     <MenuAction

@@ -39,7 +39,7 @@ function usePersonaFolder(entityId: string): boolean | null {
 }
 
 /** Persona membership is shown at once, until the shell read agrees. */
-export function PersonaFolderSwitch({ entityId }: CardSurfaceContext) {
+export function PersonaFolderSwitch({ entityId, compact = false }: CardSurfaceContext) {
   const listed = usePersonaFolder(entityId)
   const { set, pending } = useSetPersona()
   const [shown, setShown] = useState<boolean | null>(null)
@@ -54,6 +54,7 @@ export function PersonaFolderSwitch({ entityId }: CardSurfaceContext) {
       <PersonaToggle
         pressed={on}
         pending={pending}
+        compact={compact}
         onPressedChange={(next) => {
           setShown(next)
           void set(entityId, next).then((ok) => {

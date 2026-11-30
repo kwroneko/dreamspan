@@ -162,8 +162,35 @@ async function structure(header: Locator, panel = true, allowWrap = false) {
     expect(counts.y - bounds.y - bounds.height).toBeGreaterThanOrEqual(4)
     if (!allowWrap) expect(bounds.y + bounds.height / 2).toBeCloseTo((nickname.y + nickname.height + counts.y) / 2, 0)
     if (!allowWrap) expect(counts.y + counts.height).toBeCloseTo(boxes.portraitBottom, 0)
-    expect(bounds.height).toBe(28)
-    expect(bounds.width).toBe(boxes.pressed ? 88 : 32)
+    // In the side panel Persona is one of the save cluster's icon buttons: their 32 px square, pressed or not.
+    expect(bounds.height).toBe(32)
+    expect(bounds.width).toBe(32)
+    const looks = await header.evaluate((root) => {
+      const look = (button: Element) => {
+        const style = getComputedStyle(button)
+        const { width, height } = button.getBoundingClientRect()
+        return { width, height, radius: style.borderRadius, colour: style.color }
+      }
+      const persona = root.querySelector(
+        '[data-card-header-row="persona"] button:not([data-card-header-actions] button)'
+      )!
+      const revert = root.querySelector('[data-card-header-actions] button[aria-label="Revert"]')!
+      const expand = root.querySelector("[data-card-header-actions] a")!
+      return {
+        persona: look(persona),
+        revert: look(revert),
+        expand: look(expand),
+        pressed: persona.getAttribute("aria-pressed")
+      }
+    })
+    expect({ ...looks.persona, colour: null }).toEqual({ ...looks.expand, colour: null })
+    expect([looks.persona.width, looks.persona.height, looks.persona.radius]).toEqual([
+      looks.revert.width,
+      looks.revert.height,
+      looks.revert.radius
+    ])
+    // On, it's marked in the accent colour, unlike every neighbour.
+    if (looks.pressed === "true") expect(looks.persona.colour).not.toBe(looks.expand.colour)
   }
 }
 
@@ -230,7 +257,7 @@ for (const width of [390, 1024, 1440])
           await expect(toggle).toHaveAccessibleDescription(OFF)
           await toggle.hover()
           await expect(page.getByText(OFF, { exact: true }).filter({ visible: true })).toBeVisible()
-          await expect(toggle).toHaveCSS("transition-property", "none")
+          if (view !== "panel") await expect(toggle).toHaveCSS("transition-property", "none")
           if (width === 1440 && view === "full" && index === 0) {
             await page.emulateMedia({ reducedMotion: "no-preference" })
             await expect(toggle).toHaveCSS("transition-duration", "0.15s")
@@ -249,9 +276,9 @@ for (const width of [390, 1024, 1440])
                 await page.keyboard.press("Shift+Tab")
                 await expect(toggle).toBeFocused()
                 expect(await toggle.evaluate((el) => el.matches(":focus-visible"))).toBe(true)
-                await expect(toggle).toHaveCSS("--tw-ring-inset", "inset")
-                await expect(toggle).toHaveCSS("--tw-ring-offset-width", "0px")
-                if (!persona) {
+                // The icon buttons' own focus ring, as the link beside it has.
+                expect(await toggle.evaluate((button) => getComputedStyle(button).boxShadow)).not.toBe("none")
+                if (view !== "panel" && !persona) {
                   const ring = await toggle.evaluate((button) => {
                     const bounds = button.getBoundingClientRect()
                     const icon = button.querySelector("svg")!.getBoundingClientRect()
@@ -272,8 +299,6 @@ for (const width of [390, 1024, 1440])
                   expect(ring.shadow).toContain("inset")
                   expect(ring.shadow).not.toBe("none")
                   expect(ring.overflow).toBe("visible")
-                } else {
-                  expect(await toggle.evaluate((button) => getComputedStyle(button).boxShadow)).toContain("inset")
                 }
               }
               if (!persona) await expect(toggle).toHaveCSS("background-color", "rgba(0, 0, 0, 0)")
@@ -326,8 +351,13 @@ for (const width of [390, 1024, 1440])
           await page.mouse.move(0, 0)
           await toggle.hover()
           await expect(page.getByText(ON, { exact: true }).filter({ visible: true })).toBeVisible()
-          await expect.poll(async () => (await toggle.boundingBox())!.width).toBeGreaterThan(off.width)
-          await expect(toggle.locator("span").filter({ hasText: "Persona" })).toHaveCSS("opacity", "1")
+          if (view === "panel") {
+            // Pressing it moves nothing: it keeps its square.
+            expect((await toggle.boundingBox())!.width).toBe(off.width)
+          } else {
+            await expect.poll(async () => (await toggle.boundingBox())!.width).toBeGreaterThan(off.width)
+            await expect(toggle.locator("span").filter({ hasText: "Persona" })).toHaveCSS("opacity", "1")
+          }
           await structure(header, view === "panel")
           await expect(toggle).toBeEnabled()
           if (work) {

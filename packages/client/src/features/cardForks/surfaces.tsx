@@ -18,6 +18,8 @@ export interface CardSurfaceContext {
   readonly whenForked?: boolean
   /** Classes the place gives a control it shows inline (a tile's toggle over its picture). */
   readonly className?: string
+  /** The place shows it among icon buttons (the side panel's save cluster): an icon button too. */
+  readonly compact?: boolean
 }
 /** What a card's menu entry and its dialog receive: the dialog is mounted outside the menu. */
 export interface CardMenuProps extends CardSurfaceContext {

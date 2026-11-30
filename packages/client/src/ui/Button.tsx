@@ -28,6 +28,10 @@ const sizes: Record<Size, string> = {
   chip: "h-6 gap-1.5 rounded-full pr-2.5 pl-1.5 text-xs"
 }
 
+/** A button's focus ring, for an icon button that sits among buttons (the side panel's save cluster). */
+export const buttonFocusRing =
+  "focus-visible:ring-2 focus-visible:ring-focus! focus-visible:ring-offset-1 focus-visible:ring-offset-canvas"
+
 /** For links that look like buttons. */
 export const buttonClass = (variant: Variant = "secondary", size: Size = "default") =>
   `inline-flex shrink-0 items-center justify-center ${sizes[size]} font-medium whitespace-nowrap outline-none transition-colors select-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-1 focus-visible:ring-offset-canvas disabled:pointer-events-none disabled:opacity-50 data-disabled:pointer-events-none data-disabled:opacity-50 ${variants[variant]}`

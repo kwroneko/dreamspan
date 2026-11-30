@@ -150,16 +150,18 @@ export function CardTokensRow({
       className={`flex min-h-7 min-w-0 items-center ${panel ? "flex-1" : "h-7"} ${actions ? "flex-wrap gap-1" : ""}`}
     >
       {actions && (
-        // Left of Persona, whose growth when pressed then moves nothing; each 32 × 28 px, as Persona is,
-        // and pulled left so the first icon lines up with the names above.
-        <div
-          data-card-header-actions
-          className="-ml-2 flex items-center gap-1 [&_:is(button,a.size-8)]:h-7! [&_:is(button,a.size-8)]:w-8!"
-        >
+        // Before Persona, an icon button as they are (32 px squares); pulled left so the first icon
+        // lines up with the names above.
+        <div data-card-header-actions className="-ml-2 flex items-center gap-1">
           {actions}
         </div>
       )}
-      <CardSurface placement="header" entityId={entityId as EntityId} label={label} />
+      <CardSurface
+        placement="header"
+        entityId={entityId as EntityId}
+        label={label}
+        {...(actions ? { compact: true } : {})}
+      />
     </div>
   )
   const chats = <CardSurface placement="chats" entityId={entityId as EntityId} label={label} />
