@@ -425,6 +425,20 @@ export const makeSummaryRequestHandlers = Effect.gen(function* () {
 })
 
 /** Reset summaries (DESIGN §8), in its own layer for the same reason. */
+export const makeSummaryDraftStateHandlers = Effect.gen(function* () {
+  const reader = yield* Reader
+  const userId = Effect.map(CurrentUser, (user) => user.id)
+  return {
+    SummaryDraftState: ({ summaryId, forkId, seq }) =>
+      Effect.flatMap(userId, (id) =>
+        reader.GetDraftState({ userId: id, key: summaryDraftKey(summaryId, forkId), seq })
+      ).pipe(
+        Effect.map((state) => state.content),
+        internal("SummaryDraftState")
+      )
+  } satisfies Partial<Parameters<typeof AppApi.of>[0]>
+})
+
 export const makeResetSummariesHandlers = Effect.gen(function* () {
   const reader = yield* Reader
   const writer = yield* Writer

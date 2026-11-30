@@ -9,6 +9,7 @@ import { SummaryDraft } from "../src/features/chat/summaryDraft.ts"
 import {
   registerEditorHistory,
   messageEditorTools,
+  summaryEditorStrip,
   summaryEditorTools,
   messageTextEditor,
   summaryTextEditor
@@ -158,11 +159,11 @@ it("editor history and saved amendments are removable registered contributions",
   disable()
   replace()
   expect(messageTextEditor.get(original.id)).toBe(original)
-  expect(summaryEditorTools.get("summary.draft-history")).toBeDefined()
+  expect(summaryEditorStrip.get("summary.draft-history")).toBeDefined()
   expect(messageActions.get("message.amendments")?.dialog).toBeDefined()
   for (const dispose of disposers.reverse()) dispose()
   expect(messageEditorTools.get("message.edit-history")).toBeUndefined()
-  expect(summaryEditorTools.get("summary.draft-history")).toBeUndefined()
+  expect(summaryEditorStrip.get("summary.draft-history")).toBeUndefined()
   expect(messageActions.get("message.amendments")).toBeUndefined()
   expect(messageTextEditor.get("message.code-editor")).toBeUndefined()
   expect(summaryTextEditor.get("summary.code-editor")).toBeUndefined()
