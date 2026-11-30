@@ -24,9 +24,11 @@ import { canEditFrom, locateSpot, SAME_SPOT_PX, selectingText, TRIPLE_CLICK_MS }
 import { rangeText, tokensText } from "./lcm.ts"
 import { summaryPreviews } from "./presentation.tsx"
 import type { ChatSession } from "./session.ts"
-import { SummaryEditor } from "./SummaryEditor.tsx"
+import { Problem, SummaryEditor } from "./SummaryEditor.tsx"
+import type { AppError } from "../../errors.ts"
 import { LevelBadge, SummaryBadges } from "./summaryParts.tsx"
 import { revealSummary } from "./summaryReveal.ts"
+import { SummarySwipes } from "./SummarySwipes.tsx"
 
 type Row = Pick<
   LcmSummary,
@@ -44,7 +46,8 @@ type Row = Pick<
   | "tokens"
   | "rowVersion"
   | "slotCount"
-> & {
+> &
+  Partial<Pick<LcmSummary, "swipeNumber" | "swipeCount" | "rerun">> & {
   /** What it condenses, a level down (ids, or as its parent pinned them): counted for its toggle. */
   readonly children: ReadonlyArray<unknown>
 }
@@ -189,6 +192,7 @@ export function TimelineSummary({
   const [error, setError] = useState<string | null>(null)
   const [pending, setPending] = useState(false)
   const [retry, setRetry] = useState(0)
+  const [swipeError, setSwipeError] = useState<AppError | null>(null)
   const range = rangeText(summary.from, summary.to)
 
   // Its edit, in place of its text (owner, 2026-11-30), as a message's (InPlaceEdit.tsx), open
@@ -505,6 +509,20 @@ export function TimelineSummary({
         <div className="ml-auto flex shrink-0 items-center @max-[40rem]/summary:w-full @max-[40rem]/summary:justify-end">
           {/* Editing, its history, comparison, Save and Revert, then Close in Edit's place, as a
               message's Save and Cancel take its actions' place (InPlaceEdit.tsx). */}
+          {/* Its swipes, as a message's (spec/LCM-SWIPES.md): the layer's summaries have them, the
+              parts a condensation pinned don't. */}
+          {editable && summary.swipeCount !== undefined && summary.swipeNumber !== undefined && (
+            <SummarySwipes
+              session={session}
+              summary={{
+                ...summary,
+                swipeCount: summary.swipeCount,
+                swipeNumber: summary.swipeNumber,
+                rerun: summary.rerun ?? false
+              }}
+              onError={setSwipeError}
+            />
+          )}
           {editing && <span ref={setControls} className="inline-flex h-8 items-center [&>[role=group]]:gap-0" />}
           {editing ? (
             <Button
@@ -532,7 +550,7 @@ export function TimelineSummary({
             <IconButton
               icon="summary"
               label={`Open the summary of ${range.toLowerCase()} in the Summaries tab`}
-              hint="Show it in the Summaries tab: revisions, re-summarize"
+              hint="Show it in the Summaries tab, among the chat's other summaries"
               onClick={() => {
                 revealSummary(session, summary.id)
                 onOpen(summary.id)
@@ -541,6 +559,7 @@ export function TimelineSummary({
           )}
         </div>
       </div>
+      <Problem error={swipeError} />
       {/* While its edit's box is being drawn, one cell holds both (above). */}
       <div className={held !== null && !shown ? "grid *:min-w-0 *:[grid-area:1/1]" : "contents"}>
         {held !== null && (

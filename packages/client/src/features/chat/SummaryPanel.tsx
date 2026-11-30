@@ -3,17 +3,16 @@ import { usePlaceParam } from "../../usePlaceParam.ts"
 import { showToast } from "../../ui/Toast.tsx"
 import { SlotOutlet } from "../../slots.tsx"
 // The summaries in use on the path shown (DESIGN §8.1, ARCHITECTURE §16): by level and
-// range, each with its state and what can be done to it. Nothing here generates: asking for
-// a summary to be made again is a request the planner finds with the next reply.
+// range, each with its state, its swipes (spec/LCM-SWIPES.md) and what can be done to it.
+// Nothing here generates: asking for a new swipe is a request the planner finds with the next reply.
 import { useSyncExternalStore, useEffect, useMemo, useRef, useState } from "react"
 import type { SlotId } from "@dreamspan/shared/chat.ts"
-import type { LcmBackfill, LcmJob, LcmState, LcmSummary, SummaryRevision } from "@dreamspan/shared/lcm.ts"
+import type { LcmBackfill, LcmJob, LcmState, LcmSummary } from "@dreamspan/shared/lcm.ts"
 import type { AppError } from "../../errors.ts"
 import { Button } from "../../ui/Button.tsx"
 import { Switch } from "../../ui/Choice.tsx"
 import { Icon } from "../../ui/Icon.tsx"
 import { Menu, MenuItem } from "../../ui/Menu.tsx"
-import { RevisionComparison } from "../../ui/RevisionDiff.tsx"
 import { Alert, Disclosure } from "../../ui/Surface.tsx"
 import { ToggleIconButton, Tooltip } from "../../ui/Tooltip.tsx"
 import { EstimateList, ResetSummariesDialog } from "./EnableLcmDialog.tsx"
@@ -23,12 +22,11 @@ import {
   failureText,
   healthOf,
   moneyText,
-  originText,
   rangeText,
   sameAudience,
-  sameWork,
-  tokensText
+  sameWork
 } from "./lcm.ts"
+import { SummarySwipes } from "./SummarySwipes.tsx"
 import { ClampedText, HintBadge, LevelBadge, SummaryBadges, SummarySize } from "./summaryParts.tsx"
 import type { ChatSession } from "./session.ts"
 import { useCoverageRail } from "./chatViewParams.ts"
@@ -37,79 +35,6 @@ import { audienceName, SummaryViewer } from "./SummaryViewer.tsx"
 import { summaryPreviews } from "./presentation.tsx"
 import { Problem, SummaryEditor } from "./SummaryEditor.tsx"
 import { useSummaryReveal } from "./summaryReveal.ts"
-
-function Revisions({ session, summary }: { session: ChatSession; summary: LcmSummary }) {
-  const [revisions, setRevisions] = useState<ReadonlyArray<SummaryRevision> | null>(null)
-  const [error, setError] = useState<AppError | null>(null)
-  useEffect(() => {
-    let live = true
-    void session
-      .call((client) => client("ListSummaryRevisions", { forkId: session.snapshot().forkId, summaryId: summary.id }))
-      .then((result) => {
-        if (!live) return
-        if (result.ok) setRevisions(result.value)
-        else setError(result.error)
-      })
-    return () => {
-      live = false
-    }
-  }, [session, summary.id, summary.rowVersion])
-  const use = async (revision: SummaryRevision) => {
-    const result = await session.call((client) =>
-      client("SelectSummaryRevision", {
-        forkId: session.snapshot().forkId,
-        summaryId: summary.id,
-        revisionId: revision.id,
-        expectedRowVersion: summary.rowVersion
-      })
-    )
-    setError(result.ok ? null : result.error)
-  }
-  if (revisions === null)
-    return error ? <Problem error={error} /> : <p className="text-sm text-muted">Loading the revisions…</p>
-  return (
-    <div className="flex flex-col gap-2">
-      <ol aria-label="Revisions" className="flex flex-col divide-y divide-border rounded-md border border-border">
-        {revisions.map((revision) => (
-          <li key={revision.id} className="flex flex-col gap-1 p-2">
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
-              <span className="font-medium">Revision {revision.number}</span>
-              <span className="text-xs text-muted">
-                {originText(revision.origin)}, {tokensText(revision.tokens)}
-              </span>
-              <span className="ml-auto">
-                {revision.selected ? (
-                  <HintBadge tone="accent" hint="The text the model is sent for these messages.">
-                    In use
-                  </HintBadge>
-                ) : (
-                  <Tooltip label="Makes this text the summary again. The one in use stays among the revisions.">
-                    <Button
-                      variant="ghost"
-                      className="h-7 px-2"
-                      aria-label={`Use revision ${revision.number}`}
-                      onClick={() => void use(revision)}
-                    >
-                      Use
-                    </Button>
-                  </Tooltip>
-                )}
-              </span>
-            </div>
-            {!revision.selected && (
-              <RevisionComparison
-                label={`Compare revision ${revision.number} with the text in use`}
-                before={revision.content}
-                after={summary.content ?? ""}
-              />
-            )}
-          </li>
-        ))}
-      </ol>
-      <Problem error={error} />
-    </div>
-  )
-}
 
 /** The summaries one condenses, a level down. */
 function Children({
@@ -156,7 +81,7 @@ function Children({
   )
 }
 
-type Mode = "view" | "edit" | "revisions" | "children"
+type Mode = "view" | "edit" | "children"
 
 function SummaryRow({
   session,
@@ -171,12 +96,8 @@ function SummaryRow({
   blockedByManual?: boolean
   onJump: (slot: SlotId) => void
 }) {
-  const [mode, setMode] = usePlaceParam<Mode>(`summaryMode:${summary.id}`, "view", [
-    "view",
-    "edit",
-    "revisions",
-    "children"
-  ])
+  // Kept per summary, whichever of its swipes it shows.
+  const [mode, setMode] = usePlaceParam<Mode>(`summaryMode:${summary.groupId}`, "view", ["view", "edit", "children"])
   const [error, setError] = useState<AppError | null>(null)
   const [loaded, setLoaded] = useState<string | null>(null)
   // Where the editor puts its Save and Revert: in the header, while editing.
@@ -256,7 +177,7 @@ function SummaryRow({
             <Tooltip
               label={
                 retryBlocked
-                  ? "Your own summary of these messages is used instead, so trying again changes nothing. Re-summarize that one to replace it."
+                  ? "Your own summary of these messages is used instead, so trying again changes nothing. Ask for a new swipe of that one to replace it."
                   : summary.rerun
                     ? "Leaves it failed: it isn't tried again."
                     : "Tries it again with your next reply."
@@ -268,7 +189,7 @@ function SummaryRow({
                 aria-pressed={summary.rerun}
                 disabled={retryBlocked}
                 focusableWhenDisabled
-                aria-label={`${summary.rerun ? "Cancel re-summarizing" : "Re-summarize"} ${range.toLowerCase()} with the next reply`}
+                aria-label={`${summary.rerun ? "Cancel the retry of" : "Retry"} ${range.toLowerCase()} with the next reply`}
                 onClick={() => void rerun(!summary.rerun)}
               >
                 {summary.rerun ? "Cancel retry" : "Retry"}
@@ -276,6 +197,7 @@ function SummaryRow({
             </Tooltip>
           ) : (
             <>
+              <SummarySwipes session={session} summary={summary} blocked={retryBlocked} onError={setError} />
               {/* The editor's Save and Revert, before the pencil so it stays put (as a note's header). */}
               {mode === "edit" && (
                 // The header's buttons sit flush: the cluster's own gap would make its spacing uneven.
@@ -296,7 +218,7 @@ function SummaryRow({
             </>
           )}
           <SlotOutlet slot={summaryPreviews} props={{ summary, session }} />
-          {!failed && (
+          {!failed && summary.level > 1 && (
             <Menu
               label={`Actions for the summary of ${range.toLowerCase()}`}
               trigger={
@@ -309,48 +231,19 @@ function SummaryRow({
                   hint={
                     mode === "edit"
                       ? "Finish editing this summary to use its other actions."
-                      : "Revisions and re-summarizing for this summary."
+                      : "The summaries this one condenses."
                   }
                 >
                   <Icon name="more" />
                 </Button>
               }
             >
-              {summary.revisionCount > 1 && (
-                <MenuItem
-                  icon="history"
-                  description="Shows this summary’s revisions for comparison or selection."
-                  aria-label={`Revisions of the summary of ${range.toLowerCase()}`}
-                  onClick={() => setMode(mode === "revisions" ? "view" : "revisions")}
-                >
-                  {mode === "revisions" ? "Hide revisions" : `Revisions (${summary.revisionCount})`}
-                </MenuItem>
-              )}
-              {summary.level > 1 && (
-                <MenuItem
-                  icon="layers"
-                  description="The summaries a level down that this one condenses."
-                  onClick={() => setMode(mode === "children" ? "view" : "children")}
-                >
-                  {mode === "children" ? "Hide its parts" : `Condensed from ${summary.children.length}`}
-                </MenuItem>
-              )}
               <MenuItem
-                icon="regenerate"
-                disabled={retryBlocked}
-                description={
-                  retryBlocked
-                    ? "Your own summary over these messages is used instead. Re-summarize that one."
-                    : summary.rerun
-                      ? "Keeps it as it is: it isn't written again."
-                      : summary.origin === "generated"
-                        ? "Writes it again from its messages with your next reply."
-                        : "Writes it again with your next reply. Your text stays in use; the new one waits in Revisions."
-                }
-                aria-label={`${summary.rerun ? "Cancel re-summarizing" : "Re-summarize"} ${range.toLowerCase()} with the next reply`}
-                onClick={() => void rerun(!summary.rerun)}
+                icon="layers"
+                description="The summaries a level down that this one condenses."
+                onClick={() => setMode(mode === "children" ? "view" : "children")}
               >
-                {summary.rerun ? "Cancel re-summarize" : "Re-summarize"}
+                {mode === "children" ? "Hide its parts" : `Condensed from ${summary.children.length}`}
               </MenuItem>
             </Menu>
           )}
@@ -373,7 +266,6 @@ function SummaryRow({
       ) : (
         content !== null && content !== "" && <ClampedText text={content} />
       )}
-      {mode === "revisions" && <Revisions session={session} summary={summary} />}
       {mode === "children" && <Children session={session} summary={summary} onJump={onJump} />}
       <Problem error={error} />
     </li>
@@ -766,7 +658,7 @@ export function SummaryPanel({
           <ul aria-label="Failed summaries" className="flex flex-col gap-2">
             {lcm.failed.map((summary) => (
               <SummaryRow
-                key={`${session.snapshot().forkId}:${summary.id}`}
+                key={`${session.snapshot().forkId}:${summary.groupId}`}
                 session={session}
                 summary={summary}
                 focused={summary.id === focus}
@@ -806,7 +698,7 @@ export function SummaryPanel({
           <ul aria-label="Summaries in use" className="flex flex-col gap-2">
             {lcm.layer.map((summary) => (
               <SummaryRow
-                key={`${session.snapshot().forkId}:${summary.id}`}
+                key={`${session.snapshot().forkId}:${summary.groupId}`}
                 session={session}
                 summary={summary}
                 focused={summary.id === focus}

@@ -91,22 +91,20 @@ for (const [name, viewport] of [
         await expect(top.getByText("Line 1:", { exact: false })).toBeVisible()
         await expect(top.getByRole("button", { name: "Show all" })).toBeVisible()
         await expect(top.getByRole("button", { name: /^Re-summarize/ })).toHaveCount(0)
+        await expect(top.getByRole("button", { name: /Revisions/ })).toHaveCount(0)
         await expect(top.getByRole("button", { name: "Details", exact: true })).toHaveCount(0)
         await top.getByRole("button", { name: "Show all" }).click()
         await expect(top.getByText(/Line 12:/)).toBeVisible()
-        // The header: pencil, Details, ⋯; the menu says what each item does.
+        // The header: its swipes, pencil, Details, ⋯; each explained on hover.
+        await expect(top.getByRole("button", { name: /^Swipe 1 of 1/ })).toBeVisible()
+        await hint(page, top.getByRole("button", { name: "Ask for a new swipe" }), /written from the messages as they are now/)
         await expect(top.getByRole("button", { name: "Edit the summary of messages 1–20" })).toBeVisible()
         await expect(top.getByRole("button", { name: "Details of the summary of messages 1–20" })).toBeVisible()
         await top.getByRole("button", { name: "Actions for the summary of messages 1–20" }).click()
-        const resummarize = page.getByRole("menuitem", { name: /^Re-summarize messages 1–20/ })
-        await expect(resummarize).toBeVisible()
-        await expect(page.getByRole("menuitem", { name: "Condensed from 2" })).toBeVisible()
-        await resummarize.hover()
-        // Beside the menu (explain's menu items), and the item's description.
-        await expect(
-          page.getByText("Writes it again from its messages with your next reply.").filter({ visible: true })
-        ).toBeVisible()
-        await expect(resummarize).toHaveAccessibleDescription("Writes it again from its messages with your next reply.")
+        const parts = page.getByRole("menuitem", { name: "Condensed from 2" })
+        await expect(parts).toBeVisible()
+        await expect(page.getByRole("menuitem", { name: /^Re-summarize/ })).toHaveCount(0)
+        await expect(parts).toHaveAccessibleDescription("The summaries a level down that this one condenses.")
         await page.keyboard.press("Escape")
         // A badge says what it means.
         await hint(page, top.getByText("Level 2", { exact: true }), /a summary of level-1 summaries/)
@@ -114,7 +112,8 @@ for (const [name, viewport] of [
         const failed = panel.locator(`[data-summary="${chat.failed.id}"]`)
         await expect(failed).toContainText("The provider was busy: The upstream model is overloaded. (HTTP 500)")
         await expect(failed).not.toContainText('{"')
-        await expect(failed.getByRole("button", { name: /^Re-summarize messages 21–30/ })).toHaveText("Retry")
+        await expect(failed.getByRole("button", { name: /^Retry messages 21–30/ })).toHaveText("Retry")
+        await expect(failed.getByRole("button", { name: "Ask for a new swipe" })).toHaveCount(0)
         // The head keeps the rail's switch, explained on hover; what the chat shows is the
         // chat's own Messages and Summaries tabs (owner, 2026-11-18).
         await expect(panel.getByRole("switch", { name: "Summaries in chat" })).toHaveCount(0)

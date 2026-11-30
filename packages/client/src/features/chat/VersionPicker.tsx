@@ -5,10 +5,9 @@
 // sort orders them (written, newest, longest, shortest, starred first); both are this tab's
 // while the message is on screen, never stored. The counter `k/n` opens it: a popover on a
 // wide screen, a sheet on a phone.
-import { positionOf } from "./position.ts"
 import { Atom } from "effect/reactivity"
 import { useAtomValue } from "@effect/atom-react"
-import type { PathEntry, Version } from "@dreamspan/shared/chat.ts"
+import type { Version } from "@dreamspan/shared/chat.ts"
 import { type ReactNode, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import { Button, buttonClass } from "../../ui/Button.tsx"
 import { Dialog } from "../../ui/Dialog.tsx"
@@ -134,7 +133,9 @@ interface PickerView {
 }
 
 /** Who wrote a version, or with which model: what tells versions apart besides their text. */
-const writerOf = (version: Version, numberOf: (id: Version["id"]) => number | undefined) => {
+export type Describe = (version: Version, numberOf: (id: Version["id"]) => number | undefined) => string
+
+const writerOf: Describe = (version: Version, numberOf: (id: Version["id"]) => number | undefined) => {
   if (version.origin === "edited") {
     const source = version.sourceVersionId === null ? undefined : numberOf(version.sourceVersionId)
     return source === undefined ? "Edited by you" : `Edited from #${source}`
@@ -163,9 +164,17 @@ function StatusBadges({ version }: { version: Version }) {
 
 type Flags = { readonly starred?: boolean; readonly hidden?: boolean }
 
+/**
+ * What the picker lists: a message's versions, or a summary's swipes shaped as versions
+ * (spec/LCM-SWIPES.md §7), which have no star or hide (`flags` false) and say who wrote them
+ * their own way (`describe`).
+ */
 interface PickerProps {
-  readonly entry: PathEntry
+  /** The swipe shown, which the list marks. */
+  readonly shownId: string
   readonly versions: ReadonlyArray<Version> | null
+  readonly flags?: boolean | undefined
+  readonly describe?: Describe | undefined
   readonly onPick: (version: Version) => void
   readonly onFlag: (version: Version, flags: Flags) => void
 }
@@ -179,6 +188,7 @@ function Row({
   writer,
   comparing,
   ticked,
+  flags,
   onPick,
   onTick,
   onFlag
@@ -190,6 +200,7 @@ function Row({
   writer: string
   comparing: boolean
   ticked: boolean
+  flags: boolean
   onPick: () => void
   onTick: () => void
   onFlag: (flags: Flags) => void
@@ -251,7 +262,7 @@ function Row({
           </button>
         </Tooltip>
       )}
-      {!comparing && (
+      {!comparing && flags && (
         <div className={`flex shrink-0 items-center py-0.5 ${rowActionInsetClass}`}>
           <IconButton
             label={version.starred ? `Unstar swipe ${number}` : `Star swipe ${number}`}
@@ -276,8 +287,10 @@ function Row({
 
 /** The picker's content: the filter, the list with its hidden part, and picking two to compare. */
 function PickerBody({
-  entry,
+  shownId,
   versions,
+  flags = true,
+  describe = writerOf,
   onPick,
   onFlag,
   onCompare,
@@ -317,7 +330,7 @@ function PickerBody({
     if (!open || versions === null) return
     const frame = requestAnimationFrame(() => {
       const box = list.current
-      const row = box?.querySelector<HTMLElement>(`[data-version="${entry.version.id}"]`)
+      const row = box?.querySelector<HTMLElement>(`[data-version="${shownId}"]`)
       if (box && row) box.scrollTop = row.offsetTop - (box.clientHeight - row.offsetHeight) / 2
     })
     return () => cancelAnimationFrame(frame)
@@ -347,10 +360,11 @@ function PickerBody({
       version={version}
       query={needle}
       number={numbers.get(version.id)!}
-      current={version.id === entry.version.id}
-      writer={writerOf(version, numberOf)}
+      current={version.id === shownId}
+      writer={describe(version, numberOf)}
       comparing={comparing}
       ticked={ticked?.includes(version.id) ?? false}
+      flags={flags}
       onPick={() => onPick(version)}
       onTick={() => tick(version.id)}
       onFlag={(flags) => onFlag(version, flags)}
@@ -359,23 +373,27 @@ function PickerBody({
   return (
     <>
       <div className="flex flex-wrap items-center gap-2">
-        <Segmented
-          label="Show"
-          value={filter}
-          onValueChange={setFilter}
-          options={[
-            { value: "all", label: `All ${versions.length}` },
-            {
-              value: "starred",
-              label: (
-                <>
-                  <Icon name="star" size={14} filled={starred > 0} />
-                  Starred {starred}
-                </>
-              )
-            }
-          ]}
-        />
+        {flags ? (
+          <Segmented
+            label="Show"
+            value={filter}
+            onValueChange={setFilter}
+            options={[
+              { value: "all", label: `All ${versions.length}` },
+              {
+                value: "starred",
+                label: (
+                  <>
+                    <Icon name="star" size={14} filled={starred > 0} />
+                    Starred {starred}
+                  </>
+                )
+              }
+            ]}
+          />
+        ) : (
+          <span className="text-sm text-muted">{versions.length} swipes</span>
+        )}
         <span className="flex-1" />
         {comparing ? (
           <Button
@@ -423,7 +441,7 @@ function PickerBody({
             </Button>
           }
         >
-          {VERSION_SORTS.map((sort) => (
+          {VERSION_SORTS.filter((sort) => flags || sort !== "starred").map((sort) => (
             <MenuCheckboxItem
               key={sort}
               checked={sort === view.sort}
@@ -473,11 +491,13 @@ function PickerBody({
 function Compare({
   pair,
   numberOf,
+  describe,
   onClose,
   onPick
 }: {
   pair: readonly [Version, Version]
   numberOf: (id: Version["id"]) => number | undefined
+  describe: Describe
   onClose: () => void
   onPick: (version: Version) => void
 }) {
@@ -490,7 +510,7 @@ function Compare({
       <section key={version.id} aria-label={`Swipe ${number}`} className="flex min-w-0 flex-col gap-2">
         <header className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
           <span className="font-semibold tabular-nums">#{number}</span>
-          <span className="min-w-0 text-xs text-muted [overflow-wrap:anywhere]">{writerOf(version, numberOf)}</span>
+          <span className="min-w-0 text-xs text-muted [overflow-wrap:anywhere]">{describe(version, numberOf)}</span>
           <span className="text-xs text-muted">{formatWhen(version.createdAt)}</span>
           {version.starred && (
             <span className="text-warning" role="img" aria-label="Starred">
@@ -548,13 +568,24 @@ function Compare({
  * cycle; the counter numbers every version, so #4 is #4 wherever it's seen.
  */
 export function VersionPicker({
-  entry,
+  shownId,
+  count,
+  title,
+  flags,
+  describe,
   versions,
   position,
   onOpen,
   onPick,
   onFlag
-}: PickerProps & { position: number; onOpen: () => void }) {
+}: PickerProps & {
+  /** How many swipes there are, before the list is read. */
+  count: number
+  /** The list's title: "Swipes of message #4". */
+  title: string
+  position: number
+  onOpen: () => void
+}) {
   const narrow = useNarrow()
   const [open, setOpen] = useState(false)
   const [pairIds, setPairIds] = useState<readonly [Version["id"], Version["id"]] | null>(null)
@@ -563,14 +594,12 @@ export function VersionPicker({
   const first = versions?.find((version) => version.id === pairIds?.[0])
   const second = versions?.find((version) => version.id === pairIds?.[1])
   const pair = first && second ? ([first, second] as const) : null
-  const count = entry.versionCount
   const hiddenCount = versions?.filter((v) => v.hidden).length ?? 0
   const counter = count === 1 ? "1/1" : position >= 0 ? `${position + 1}/${count}` : `${count}`
   const label =
     (count === 1 ? "Swipe 1 of 1" : position >= 0 ? `Swipe ${position + 1} of ${count}` : `${count} swipes`) +
     (hiddenCount > 0 ? `, ${hiddenCount} hidden` : "") +
     ": choose a swipe"
-  const title = `Swipes of message #${positionOf(entry) + 1}`
   const openChange = (next: boolean) => {
     setOpen(next)
     if (next) onOpen()
@@ -578,8 +607,10 @@ export function VersionPicker({
   const numbers = new Map(versions?.map((v, i) => [v.id, i + 1]) ?? [])
   const body = (
     <PickerBody
-      entry={entry}
+      shownId={shownId}
       versions={versions}
+      flags={flags}
+      describe={describe}
       open={open}
       view={view}
       onView={setView}
@@ -642,6 +673,7 @@ export function VersionPicker({
         <Compare
           pair={pair}
           numberOf={(id) => numbers.get(id)}
+          describe={describe ?? writerOf}
           onClose={() => setPairIds(null)}
           onPick={(version) => {
             setPairIds(null)

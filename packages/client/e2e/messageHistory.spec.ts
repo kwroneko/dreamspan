@@ -265,13 +265,16 @@ for (const width of [1440, 390])
       await panel.getByText("Compare with saved text", { exact: true }).scrollIntoViewIfNeeded()
       await page.screenshot({ animations: "disabled", path: `${screens}/summary-editor-${width}-${theme}.png` })
       await panel.getByRole("button", { name: "Save", exact: true }).click()
-      await panel.getByRole("button", { name: /^Actions for the summary/ }).click()
-      await page.getByRole("menuitem", { name: /Revisions of the summary/ }).click()
-      // The summary's editor closed (the tab's Summary settings keep an editor of their own, ftabs).
-      await expect(panel.locator("[data-summary] .cm-editor")).toHaveCount(0)
-      await panel.getByText("Compare revision 1 with the text in use", { exact: true }).click()
-      await expectTextBox(panel.getByRole("textbox", { name: width > 639 ? "After" : "Changes", exact: true }), oldText)
-      await page.screenshot({ animations: "disabled", path: `${screens}/summary-revisions-${width}-${theme}.png` })
+      // The save is a new swipe (spec/LCM-SWIPES.md §4.3); its picker compares it with the model's.
+      const counter = panel.getByRole("button", { name: /^Swipe 2 of 2/ })
+      await expect(counter).toBeVisible()
+      await counter.click()
+      await page.getByRole("button", { name: "Compare", exact: true }).click()
+      await page.getByRole("checkbox", { name: "Compare swipe 1" }).check()
+      await page.getByRole("checkbox", { name: "Compare swipe 2" }).check()
+      await page.getByRole("radio", { name: "What changed" }).click()
+      await page.screenshot({ animations: "disabled", path: `${screens}/summary-swipes-${width}-${theme}.png` })
+      await page.keyboard.press("Escape")
     })
   }
 

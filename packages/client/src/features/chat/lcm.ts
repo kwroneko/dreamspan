@@ -51,15 +51,6 @@ export type SummaryHealth = "failed" | "stale" | "fresh" | "resolved"
 export const healthOf = (summary: Pick<LcmSummary, "status" | "fresh" | "resolved">): SummaryHealth =>
   summary.status === "failed" ? (summary.resolved ? "resolved" : "failed") : summary.fresh ? "fresh" : "stale"
 
-export const originText = (origin: LcmSummary["origin"]) =>
-  origin === "user"
-    ? "edited by you"
-    : origin === "imported"
-      ? "imported with the chat"
-      : origin === "changeset"
-        ? "changed by an agent"
-        : "written by the model"
-
 /** The kinds of failure a job records (`JobError.class`), said plainly. */
 const failureClasses: Record<string, string> = {
   unusable: "The connection can't be used",

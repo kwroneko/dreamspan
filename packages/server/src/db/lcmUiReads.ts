@@ -69,10 +69,10 @@ export const makeLcmUiReadHandlers = Effect.gen(function* () {
    */
   const extras = (summaries: ReadonlyArray<Summary>, chatId: string) =>
     Effect.gen(function* () {
-      const swipes = new Map<string, { count: number; number: number }>()
+      const swipes = new Map<string, { count: number; number: number; root: string }>()
       const reruns = new Set<string>()
       if (summaries.length === 0) return { swipes, reruns }
-      const rows = yield* sql<{ shown_id: string; swipe: string; n: number; count: number }>`
+      const rows = yield* sql<{ shown_id: string; root: string; swipe: string; n: number; count: number }>`
         WITH shown AS MATERIALIZED (
           SELECT s.id AS shown_id, coalesce(s.swipe_of, s.id) AS root, coalesce(sr.amends_revision_id, sr.id) AS swipe
           FROM json_each(${JSON.stringify(summaries.map((x) => [x.id, x.revisionId]))}) j
@@ -86,8 +86,8 @@ export const makeLcmUiReadHandlers = Effect.gen(function* () {
             count(*) OVER (PARTITION BY mb.shown_id) AS count
           FROM members mb JOIN summary_revisions r ON r.summary_id = mb.row_id
           WHERE r.amends_revision_id IS NULL
-        ) SELECT l.shown_id, l.id AS swipe, l.n, l.count FROM listed l JOIN shown sh ON sh.shown_id = l.shown_id AND sh.swipe = l.id`
-      for (const row of rows) swipes.set(row.shown_id, { count: row.count, number: row.n })
+        ) SELECT l.shown_id, sh.root, l.id AS swipe, l.n, l.count FROM listed l JOIN shown sh ON sh.shown_id = l.shown_id AND sh.swipe = l.id`
+      for (const row of rows) swipes.set(row.shown_id, { count: row.count, number: row.n, root: row.root })
       const ids = new Set(summaries.map((x) => x.id as string))
       for (const row of yield* rerunRequests(sql, chatId))
         if (row.summary_id && ids.has(row.summary_id)) reruns.add(row.summary_id)
@@ -112,6 +112,7 @@ export const makeLcmUiReadHandlers = Effect.gen(function* () {
         ...(s.inputTokens === undefined ? {} : { inputTokens: s.inputTokens }),
         origin: s.origin,
         revisionNumber: s.revisionNumber,
+        groupId: (swipes.get(s.id)?.root ?? s.id) as LcmSummary["groupId"],
         swipeNumber: swipes.get(s.id)?.number ?? 1,
         swipeCount: swipes.get(s.id)?.count ?? 1,
         rowVersion: s.rowVersion,

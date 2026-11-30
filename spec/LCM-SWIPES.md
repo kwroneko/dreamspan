@@ -1,6 +1,6 @@
 # Summary swipes
 
-**Status**: Proposed, 2026-11-30 (job lcm-swipes). Items are marked as in DESIGN.md: **[D]** the owner stated or confirmed it, **[P]** proposed here and not confirmed, **[O]** open. The [D] items new to this document are the owner's points of 2026-11-30, quoted or condensed in §0 and entered in DESIGN §8; every other [D] cited is an existing DESIGN entry and binding.
+**Status**: Built, 2026-11-30 (job lcm-swipes); obsolete as an implementation proposal: ARCHITECTURE §16 "Summary swipes" records what is implemented. The [P] decisions below stay Proposed until the owner confirms them. Proposed, 2026-11-30. Items are marked as in DESIGN.md: **[D]** the owner stated or confirmed it, **[P]** proposed here and not confirmed, **[O]** open. The [D] items new to this document are the owner's points of 2026-11-30, quoted or condensed in §0 and entered in DESIGN §8; every other [D] cited is an existing DESIGN entry and binding.
 
 Scope: summaries (LCM, ARCHITECTURE §16) get the versioning semantics and the UI of messages' swipes. This document maps every summary concept that exists today to its swipe equivalent, says what is stored, what each action writes, and what each branch sees.
 
@@ -98,7 +98,7 @@ The editors (timeline in place, side panel box, the summary's text tab) are unch
 - **a generated or imported swipe**: a new revision of origin `user` on the same row, a new swipe at the end of the list, picked in the branch (`summary_revision`, `summary_swipe`). It keeps the row's inputs, so its freshness is the swipe it was edited from: editing a summary doesn't make it fresh.
 - **a swipe the user wrote** (origin `user`, or text a history edit changed): an amendment (§3.3): a new revision with `amends_revision_id` the swipe, `summary_replace` and `summary_revision` in the branch. The swipe count doesn't change; other branches keep the earlier text.
 
-The draft commits with the save and keeps its history, as today (`committed_revision`). "Saved as swipe N" shows for a moment after a save that made a new swipe, as for a message.
+The draft commits with the save and keeps its history, as today (`committed_revision`). The counter shows the new swipe ("3/3"); a message's "Saved as swipe N" note isn't repeated for summaries.
 
 ### 4.4 What else stays
 
@@ -133,9 +133,9 @@ What isn't covered: a higher-level summary picks its parts' revisions at the tim
 
 - **Stale mark**: per swipe as the branch shows it (`fresh`). Swipes of one group can differ: an older swipe over the old text of a message is stale, the new one fresh. Switching to an older swipe shows its mark; nothing is written to make it fresh.
 - **Higher levels**: a condensation is fresh only while every part shows the swipe it condensed. Switching a part's swipe makes the condensations over it stale in the branch; the next reply's pass writes them again as new swipes (§5), unless the user wrote the condensation's shown swipe, which is flagged. Switching back makes them fresh again with no request (LCM.md §3 "A swipe back makes it fresh again").
-- **Provenance popover and request inspector**: for a generated swipe, its own generation (`GetSummaryRevisionRequest` with the swipe's revision) and the inspector link with `?revision=`; for a swipe the user wrote, the generation of the row it was edited from, labelled as that.
+- **Provenance popover and request inspector**: a generated swipe is its own row, so Details and the inspector link of the summary shown are that swipe's generation; for a swipe the user wrote, the generation of the row it was edited from.
 - **"~X tokens from ~N"**: X is the swipe's text; N is what its row compacted (`summaries.input_token_count`), the same for every swipe of a row and its edits, and each row's own (a new swipe of a level 1 counts the messages as they are now).
-- **The counter's list** shows for each swipe its number, who wrote it (the model, "Written by you", "Imported", "Changed by Search and replace"), when, its size and its stale state, with Compare, as for messages. Star and Hide aren't offered: summaries have no flags, and no new storage is added for them **[P]**.
+- **The counter's list** shows for each swipe its number, who wrote it (the model, "Written by you", "Imported", "Changed by Search and replace"), when and its text, with text search, sort and Compare, as for messages. Stale shows on the swipe shown only: a swipe's freshness is read where it is used. Star and Hide aren't offered: summaries have no flags, and no new storage is added for them **[P]**.
 
 ## 8. Reset summaries **[D]**
 

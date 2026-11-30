@@ -70,7 +70,9 @@ export const LcmSummary = Schema.Struct({
   inputTokens: Schema.optionalKey(Schema.Int),
   origin: SummaryOrigin,
   revisionNumber: Schema.Int,
-  /** The swipe it shows, one-based, and how many it has (spec/LCM-SWIPES.md §3.1): "2/3". */
+  /** The summary whichever swipe it shows: its swipe group's first row (spec/LCM-SWIPES.md §3.1). */
+  groupId: SummaryId,
+  /** The swipe it shows, one-based, and how many it has: "2/3". */
   swipeNumber: Schema.Int,
   swipeCount: Schema.Int,
   rowVersion: Schema.Int,

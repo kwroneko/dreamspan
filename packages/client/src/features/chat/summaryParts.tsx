@@ -74,7 +74,7 @@ export function SummarySize({ summary }: { summary: Pick<LcmSummary, "level" | "
 }
 
 type Row = Pick<LcmSummary, "status" | "fresh" | "origin"> &
-  Partial<Pick<LcmSummary, "resolved" | "replacementAvailable" | "rerun">>
+  Partial<Pick<LcmSummary, "resolved" | "rerun">>
 
 /** A summary's state: only what differs from a fresh summary the model wrote. */
 export function SummaryBadges({ summary }: { summary: Row }) {
@@ -86,8 +86,8 @@ export function SummaryBadges({ summary }: { summary: Row }) {
           tone="warning"
           hint={
             summary.origin === "generated"
-              ? "Stale: its messages changed since it was written. It's written again with a reply that sends it."
-              : "Stale: its messages changed since. It stays as it is until you edit or re-summarize it."
+              ? "Stale: its messages changed since it was written. A new swipe is written with a reply that sends it."
+              : "Stale: its messages changed since. Your text stays; › past the last swipe asks for a new one from the messages as they are now."
           }
         >
           Stale
@@ -116,14 +116,9 @@ export function SummaryBadges({ summary }: { summary: Row }) {
       {summary.status === "truncated" && (
         <HintBadge hint="The model stopped before the summary was finished.">Cut short</HintBadge>
       )}
-      {summary.replacementAvailable && (
-        <HintBadge hint="A newer summary of these messages was written. Revisions has it, to use instead.">
-          Newer text
-        </HintBadge>
-      )}
-      {summary.rerun && (
-        <HintBadge tone="accent" hint="You asked for it to be written again. That happens with your next reply.">
-          Redo next reply
+      {summary.rerun && summary.status === "failed" && (
+        <HintBadge tone="accent" hint="You asked for it to be tried again. That happens with your next reply.">
+          Retry next reply
         </HintBadge>
       )}
     </>

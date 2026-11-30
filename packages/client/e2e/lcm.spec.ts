@@ -240,7 +240,7 @@ for (const [name, viewport] of [
       }
     })
 
-    test("an edit goes through a draft and becomes a revision; any revision can be used again", async ({ page }) => {
+    test("an edit goes through a draft and becomes a new swipe; ‹ shows the model's again", async ({ page }) => {
       const fixture = await makeChat(`edit-${name}`)
       await open(page, fixture)
       await page.getByTestId("lcm-boundary").click()
@@ -259,17 +259,15 @@ for (const [name, viewport] of [
       await dialog.getByRole("button", { name: "Save", exact: true }).click()
       await expect(row).toContainText("The road flooded. Mira saved the ledger.")
       await expect(row.getByText("Edited", { exact: true })).toBeVisible()
-      // Revisions: the first is one click away.
-      await row.getByRole("button", { name: /^Actions for the summary of messages 1–8/ }).click()
-      await page.getByRole("menuitem", { name: /Revisions of the summary of messages 1–8/ }).click()
-      const revisions = row.getByRole("list", { name: "Revisions" })
-      await expect(revisions.getByRole("listitem")).toHaveCount(2)
-      await row.getByRole("button", { name: "Use revision 1" }).click()
+      // The edit is a new swipe (spec/LCM-SWIPES.md §4.3): the model's is one swipe back.
+      await expect(row.getByRole("button", { name: /^Swipe 2 of 2/ })).toBeVisible()
+      await row.getByRole("button", { name: "Previous swipe" }).click()
+      await expect(row.getByRole("button", { name: /^Swipe 1 of 2/ })).toBeVisible()
       await expect(row.getByText("Edited", { exact: true })).toHaveCount(0)
       await expect(row.getByText("A flood closed the road; Mira saved the ledger.").first()).toBeVisible()
     })
 
-    test("a stale summary is marked; re-summarize only queues it for the next reply", async ({ page }) => {
+    test("a stale summary is marked; › only asks for a new swipe with the next reply", async ({ page }) => {
       const fixture = await makeChat(`stale-${name}`)
       await open(page, fixture)
       await expect(page.getByTestId("lcm-boundary")).not.toContainText("stale")
@@ -288,18 +286,16 @@ for (const [name, viewport] of [
       // The fresh summary of 5–8 stands at the end, so the stale one over 1–4 is the one shown.
       const row = panel(page).locator(`[data-summary="${fixture.first.id}"]`)
       await expect(row.getByText("Stale", { exact: true })).toBeVisible()
-      await row.getByRole("button", { name: /^Actions for the summary of messages 1–4/ }).click()
-      await page.getByRole("menuitem", { name: /^Re-summarize messages 1–4 with the next reply/ }).click()
-      await expect(row.getByText("Redo next reply")).toBeVisible()
+      await row.getByRole("button", { name: "Ask for a new swipe" }).click()
+      await expect(row.getByRole("button", { name: "Cancel the new swipe" })).toHaveAttribute("aria-pressed", "true")
       await expect(page.getByTestId("lcm-boundary")).toContainText("1 to redo")
       // Nothing was started: no job, no request to the provider.
       await page.waitForTimeout(1000)
       expect(await count(server().dataDir, "summarization_jobs")).toBe(jobs)
       expect(provider.completions.length).toBe(requests)
       expect(await requested(fixture)).toBe(1)
-      await row.getByRole("button", { name: /^Actions for the summary of messages 1–4/ }).click()
-      await page.getByRole("menuitem", { name: /^Cancel re-summarizing messages 1–4/ }).click()
-      await expect(row.getByText("Redo next reply")).toHaveCount(0)
+      await row.getByRole("button", { name: "Cancel the new swipe" }).click()
+      await expect(row.getByRole("button", { name: "Ask for a new swipe" })).toHaveAttribute("aria-pressed", "false")
       expect(await requested(fixture)).toBe(0)
     })
 
@@ -523,17 +519,11 @@ test("rail child rerun exposes cancel action", async ({ page }) => {
     .getByRole("button", { name: /Level 1, messages 1–4/ })
     .click()
   const row = panel(page).locator(`[data-summary="${fixture.first.id}"]`)
-  const actions = row.getByRole("button", { name: /^Actions for the summary of messages 1–4/ })
-  await actions.click()
-  await page.getByRole("menuitem", { name: /Re-summarize messages 1–4 with the next reply/ }).click()
+  await row.getByRole("button", { name: "Ask for a new swipe" }).click()
   await expect.poll(() => requested(fixture)).toBe(1)
-  await actions.click()
-  await expect(page.getByRole("menuitem", { name: /Cancel re-summarizing messages 1–4/ })).toBeVisible()
-  await page.getByRole("menuitem", { name: /Cancel re-summarizing messages 1–4/ }).click()
+  await row.getByRole("button", { name: "Cancel the new swipe" }).click()
   await expect.poll(() => requested(fixture)).toBe(0)
-  await actions.click()
-  await expect(page.getByRole("menuitem", { name: /Re-summarize messages 1–4 with the next reply/ })).toBeVisible()
-  await page.keyboard.press("Escape")
+  await expect(row.getByRole("button", { name: "Ask for a new swipe" })).toBeVisible()
   await admin((api) =>
     api.EditSummary({
       summaryId: fixture.first.id as never,
@@ -555,11 +545,10 @@ test("rail child rerun exposes cancel action", async ({ page }) => {
   await expect(
     row.getByText("Your own summary over these messages is used instead, so this one isn't sent.")
   ).toBeVisible()
-  await actions.click()
-  await expect(page.getByRole("menuitem", { name: /Re-summarize messages 1–4 with the next reply/ })).toHaveAttribute(
+  // Beneath the user's own condensation a new swipe would change nothing: › is disabled, explained.
+  await expect(panel(page).locator(`[data-summary="${fixture.first.id}"]`).getByRole("button", { name: "Ask for a new swipe" })).toHaveAttribute(
     "data-disabled"
   )
-  await page.keyboard.press("Escape")
 })
 
 // A summary's edit keeps its text through the same races as every other field (ARCHITECTURE §3.10).
