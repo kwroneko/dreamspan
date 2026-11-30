@@ -15,7 +15,7 @@ import { defineSlot } from "../../slots.tsx"
 import { Button } from "../../ui/Button.tsx"
 import { Dialog } from "../../ui/Dialog.tsx"
 import { Menu, MenuItem } from "../../ui/Menu.tsx"
-import { iconButtonClass, Tooltip } from "../../ui/Tooltip.tsx"
+import { IconButton, iconButtonClass, Tooltip } from "../../ui/Tooltip.tsx"
 import { HistoryIcon } from "./icons.tsx"
 import type { MessageDraft } from "./messageDraft.ts"
 import type { SummaryDraft } from "./summaryDraft.ts"
@@ -31,9 +31,19 @@ export const messageEditorTools = defineSlot<{
   /** The version an edit edits, once read; absent for a version the user writes. */
   source?: Version | undefined
 }>("message.editor.tools")
-export const summaryEditorTools = defineSlot<{ draft: SummaryDraft; base: string }>("summary.editor.tools")
-/** A summary edit's controls in its box's strip, beside the text actions (`CodeEditor` `tools`). */
-export const summaryEditorStrip = defineSlot<{ draft: SummaryDraft }>("summary.editor.strip")
+/**
+ * What a summary edit offers beside its text (the comparison with the text in use): under its box
+ * (`layout` absent), or in a row of buttons where the edit sits in place of the text (`"row"`,
+ * SummaryEditor.tsx), with the row's sized buttons and nothing under the text.
+ */
+export const summaryEditorTools = defineSlot<{ draft: SummaryDraft; base: string; layout?: "row" | undefined }>(
+  "summary.editor.tools"
+)
+/**
+ * A summary edit's controls in its box's strip, beside the text actions (`CodeEditor` `tools`), or
+ * in the header row of an edit in place of the text (`size: "row"`), as tall as that row's buttons.
+ */
+export const summaryEditorStrip = defineSlot<{ draft: SummaryDraft; size?: "row" | undefined }>("summary.editor.strip")
 
 /**
  * More ways to save an edit of a message, beside its Save (spec/PLUGINS.md §8): threads' "Save in
@@ -76,9 +86,45 @@ const EARLIER_DRAFTS =
 /** How many states a page of the history lists. */
 const HISTORY_PAGE = 100
 
-function CurrentChanges({ draft, base }: { draft: MessageDraft | SummaryDraft; base: string }) {
+function CurrentChanges({
+  draft,
+  base,
+  layout
+}: {
+  draft: MessageDraft | SummaryDraft
+  base: string
+  layout?: "row" | undefined
+}) {
   const text = useSyncExternalStore(draft.subscribe, () => draft.snapshot().text)
-  return <RevisionComparison label="Compare with saved text" before={base} after={text} />
+  const [open, setOpen] = useState(false)
+  if (layout !== "row") return <RevisionComparison label="Compare with saved text" before={base} after={text} />
+  // In a row of buttons: one that opens the comparison, as a message edit's history menu does.
+  const same = text === base
+  return (
+    <>
+      <IconButton
+        icon="compare"
+        label="Compare with saved text"
+        hint={
+          same
+            ? "Nothing to compare yet: the text matches the one in use."
+            : "Compare with saved text: this edit beside the text in use, its changes marked."
+        }
+        disabled={same}
+        focusableWhenDisabled
+        onClick={() => setOpen(true)}
+      />
+      <Dialog
+        open={open && !same}
+        onOpenChange={setOpen}
+        wide
+        title="Compare with saved text"
+        description="The text in use, and this edit as it is now."
+      >
+        {open && !same && <RevisionDiff before={base} after={text} beforeLabel="Saved" afterLabel="This edit" />}
+      </Dialog>
+    </>
+  )
 }
 
 /** What a call gave, as `ui/EditHistory` takes it. */
@@ -91,7 +137,7 @@ const loaded = <A,>(
  * A summary edit's history in its box's strip, as a note field has it (`ui/EditHistory`): every
  * state the draft had, from any device and past its saves; picking one puts it in the box.
  */
-function SummaryEditHistory({ draft }: { draft: SummaryDraft }) {
+function SummaryEditHistory({ draft, size }: { draft: SummaryDraft; size?: "row" | undefined }) {
   const load = useCallback(async (before?: number) => loaded(await draft.history(before, 50)), [draft])
   const read = useCallback(async (seq: number) => loaded(await draft.stateText(seq)), [draft])
   const restore = useCallback(
@@ -107,7 +153,15 @@ function SummaryEditHistory({ draft }: { draft: SummaryDraft }) {
           },
     [draft]
   )
-  return <EditHistory label="Summary text" load={load} read={read} restore={restore} className={chromeButton} />
+  return (
+    <EditHistory
+      label="Summary text"
+      load={load}
+      read={read}
+      restore={restore}
+      className={size === "row" ? "" : chromeButton}
+    />
+  )
 }
 
 /** The draft's earlier states, read as it opens (it's mounted only while open); any can be restored. */

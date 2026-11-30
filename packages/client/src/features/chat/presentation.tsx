@@ -207,7 +207,8 @@ export const pendingChatHeaderActions =
   defineSlot<import("./ChatHeader.tsx").PendingHeaderActionProps>("chat.pending-header-actions")
 export const messagePreviews = defineSlot<{ entry: PathEntry; session: ChatSession }>("message.previews")
 export const summaryPreviews = defineSlot<{
-  summary: import("@dreamspan/shared/lcm.ts").LcmSummary
+  /** The summary, as both a row of the Summaries tab and one in the chat's Summaries view have it. */
+  summary: Pick<import("@dreamspan/shared/lcm.ts").LcmSummary, "id" | "level" | "from" | "to" | "revisionId">
   session: ChatSession
 }>("summary.previews")
 

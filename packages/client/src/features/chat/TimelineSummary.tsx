@@ -3,14 +3,19 @@
 import { positionOf } from "./position.ts"
 import type { PathEntry, SlotId } from "@dreamspan/shared/chat.ts"
 import type { LcmSummary, Summary } from "@dreamspan/shared/lcm.ts"
-import { type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from "react"
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react"
+import { SlotOutlet } from "../../slots.tsx"
 import { Button } from "../../ui/Button.tsx"
 import { Icon } from "../../ui/Icon.tsx"
 import { Markdown } from "../../ui/Markdown.tsx"
-import { IconButton, Tooltip } from "../../ui/Tooltip.tsx"
+import { IconButton, ToggleIconButton, Tooltip } from "../../ui/Tooltip.tsx"
+import { usePlaceParam } from "../../usePlaceParam.ts"
 import { rangeText, tokensText } from "./lcm.ts"
+import { summaryPreviews } from "./presentation.tsx"
 import type { ChatSession } from "./session.ts"
+import { SummaryEditor } from "./SummaryEditor.tsx"
 import { LevelBadge, SummaryBadges } from "./summaryParts.tsx"
+import { revealSummary } from "./summaryReveal.ts"
 
 type Row = Pick<
   LcmSummary,
@@ -26,7 +31,13 @@ type Row = Pick<
   | "origin"
   | "status"
   | "tokens"
+  | "rowVersion"
 >
+/** A summary a level down, as its parent condensed it: `pinned` when that's an earlier text than the one in use. */
+interface Child {
+  readonly summary: Summary
+  readonly pinned: boolean
+}
 
 interface Expansion {
   readonly target: PathEntry | null
@@ -45,7 +56,8 @@ export function TimelineSummary({
   summary,
   renderMessage,
   target: linked = null,
-  onOpen
+  onOpen,
+  editable = true
 }: {
   session: ChatSession
   summary: Row
@@ -53,6 +65,8 @@ export function TimelineSummary({
   renderMessage: (entry: PathEntry) => ReactNode
   /** Opens this summary in the Summaries tab. */
   onOpen?: (summaryId: string) => void
+  /** False for a part shown as its parent condensed it, an earlier text than the one in use: editing would edit another text. */
+  editable?: boolean
 }) {
   // Each summary starts folded and opens only when the reader opens it (owner, 2026-11-30):
   // a link to, or the reading position at, a message it holds never opens it. The link only
@@ -78,7 +92,7 @@ export function TimelineSummary({
   // Advances whenever a read starts or replaces the rows: a page response from before
   // (another link's window, or rows since refreshed) mustn't land in the current rows.
   const generation = useRef(0)
-  const [children, setChildren] = useState<ReadonlyArray<Summary> | null>(null)
+  const [children, setChildren] = useState<ReadonlyArray<Child> | null>(null)
   const [messages, setMessages] = useState<ReadonlyArray<PathEntry> | null>(null)
   const [before, setBefore] = useState<PathEntry["slotId"] | null>(null)
   const [after, setAfter] = useState<SlotId | null>(null)
@@ -86,6 +100,29 @@ export function TimelineSummary({
   const [pending, setPending] = useState(false)
   const [retry, setRetry] = useState(0)
   const range = rangeText(summary.from, summary.to)
+
+  // Its edit, in place of its text (owner, 2026-11-30), as a message's (InPlaceEdit.tsx): the
+  // pane's own place, so it outlives the list dropping the row and a reload. The same draft as
+  // the Summaries tab's edit of it (SummaryEditor.tsx), apart from whether that one is open.
+  const [edit, setEdit] = usePlaceParam<"" | "edit">(`summaryEdit:${summary.id}`, "", ["", "edit"])
+  const editing = editable && edit === "edit"
+  // Where the edit puts its history, comparison, Save and Revert: the header, while editing.
+  const [controls, setControls] = useState<HTMLSpanElement | null>(null)
+  // The box is as tall as the text was when it opened: its height is read in the layout of the
+  // render that opens it, before the box is drawn, and the text stays mounted under it, hidden,
+  // to show again as it was when the edit closes. Opened with the row (a reload), it has none.
+  const textBox = useRef<HTMLDivElement>(null)
+  const [held, setHeld] = useState<{ readonly height: number | null } | null>(() => (editing ? { height: null } : null))
+  if (!editing && held !== null) setHeld(null)
+  useLayoutEffect(() => {
+    if (editing && held === null) setHeld({ height: textBox.current?.getBoundingClientRect().height ?? null })
+  }, [editing, held])
+  // The text stays on screen until the box has drawn its text (which may wait for the editor's
+  // code): until then the box lies over it, unseen, and both swap in the frame it's drawn.
+  const [shown, setShown] = useState(false)
+  const showEditor = useCallback(() => setShown(true), [])
+  if (held === null && shown) setShown(false)
+  const closeEdit = useCallback(() => setEdit(""), [setEdit])
 
   useEffect(() => {
     if (!open) return
@@ -104,7 +141,9 @@ export function TimelineSummary({
             const current = await session.call((client) =>
               client("GetSummary", { forkId: session.snapshot().forkId, summaryId: child.summaryId })
             )
-            if (!current.ok || current.value.revisionId === child.revisionId) return current
+            if (!current.ok) return current
+            if (current.value.revisionId === child.revisionId)
+              return { ok: true as const, value: { summary: current.value, pinned: false } }
             // Condensation pins its inputs. An edit of a child must not rewrite what
             // this parent actually condensed when the user expands its provenance.
             const revisions = await session.call((client) =>
@@ -116,12 +155,15 @@ export function TimelineSummary({
             return {
               ok: true as const,
               value: {
-                ...current.value,
-                content: pinned.content,
-                tokens: pinned.tokens,
-                revisionId: pinned.id,
-                revisionNumber: pinned.number,
-                fresh: false
+                summary: {
+                  ...current.value,
+                  content: pinned.content,
+                  tokens: pinned.tokens,
+                  revisionId: pinned.id,
+                  revisionNumber: pinned.number,
+                  fresh: false
+                },
+                pinned: true
               }
             }
           })
@@ -278,7 +320,7 @@ export function TimelineSummary({
             aria-expanded={open}
             aria-label={`${open ? "Collapse" : "Expand"} ${range.toLowerCase()}`}
             onClick={toggle}
-            className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 rounded-md px-1 py-1 text-left text-sm outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-focus"
+            className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-md px-1 py-1 text-left text-sm outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-focus"
           >
             <Icon
               name="right"
@@ -289,20 +331,62 @@ export function TimelineSummary({
             <span className="text-xs text-muted">{tokensText(summary.tokens)}</span>
           </button>
         </Tooltip>
-        <div className="flex shrink-0 flex-wrap items-center justify-end gap-1 py-1">
+        <div className="flex min-w-0 flex-wrap items-center gap-1 py-1">
           <LevelBadge level={summary.level} />
           <SummaryBadges summary={summary} />
         </div>
-        {onOpen && (
-          <IconButton
-            icon="summary"
-            label={`Open the summary of ${range.toLowerCase()} in the Summaries tab`}
-            hint="Open in the Summaries tab: edit, revisions, re-summarize"
-            onClick={() => onOpen(summary.id)}
-          />
-        )}
+        {/* Its buttons side by side with no gap, one square each, as a message's actions are. */}
+        <div className="ml-auto flex shrink-0 items-center">
+          {/* The edit's history, comparison, Save and Revert, before the pencil so it stays put (as in the Summaries tab). */}
+          {editing && <span ref={setControls} className="inline-flex h-8 items-center [&>[role=group]]:gap-0" />}
+          {editable && (
+            <ToggleIconButton
+              quiet
+              icon="edit"
+              label={`Edit the summary of ${range.toLowerCase()}`}
+              hint={
+                editing
+                  ? "Closes the editor (Esc). Unsaved text stays as a draft for when you edit it again."
+                  : "Edit the text here"
+              }
+              pressed={editing}
+              onClick={() => setEdit(editing ? "" : "edit")}
+            />
+          )}
+          <SlotOutlet slot={summaryPreviews} props={{ summary, session }} />
+          {onOpen && (
+            <IconButton
+              icon="summary"
+              label={`Open the summary of ${range.toLowerCase()} in the Summaries tab`}
+              hint="Show it in the Summaries tab: revisions, re-summarize"
+              onClick={() => {
+                revealSummary(session, summary.id)
+                onOpen(summary.id)
+              }}
+            />
+          )}
+        </div>
       </div>
-      <Markdown text={summary.content ?? ""} streaming={false} />
+      {/* While its edit's box is being drawn, one cell holds both (above). */}
+      <div className={held !== null && !shown ? "grid *:min-w-0 *:[grid-area:1/1]" : "contents"}>
+        {held !== null && (
+          <div className={shown ? "contents" : "pointer-events-none opacity-0"}>
+            <SummaryEditor
+              key={session.snapshot().forkId}
+              layout="inPlace"
+              session={session}
+              summary={summary}
+              controls={controls}
+              height={held.height}
+              onShown={showEditor}
+              onDone={closeEdit}
+            />
+          </div>
+        )}
+        <div ref={textBox} data-summary-text hidden={held !== null && shown}>
+          <Markdown text={summary.content ?? ""} streaming={false} />
+        </div>
+      </div>
       {open && (
         <div
           role="region"
@@ -321,12 +405,13 @@ export function TimelineSummary({
             children === null ? (
               !error && <p className="text-sm text-muted">Loading summaries…</p>
             ) : (
-              children.map((child) => (
+              children.map(({ summary: child, pinned }) => (
                 <TimelineSummary
                   key={child.id}
                   session={session}
                   summary={child}
                   renderMessage={renderMessage}
+                  editable={!pinned}
                   {...(onOpen ? { onOpen } : {})}
                   target={
                     target && positionOf(target) >= child.from - 1 && positionOf(target) < child.to ? target : null

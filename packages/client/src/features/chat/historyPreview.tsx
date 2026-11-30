@@ -56,7 +56,13 @@ export function HistoryMessagePreview({ entry, session }: { entry: PathEntry; se
 }
 
 /** The retained search remains previewable when its result opens the Summaries tab. */
-export function HistorySummaryPreview({ summary, session }: { summary: LcmSummary; session: ChatSession }) {
+export function HistorySummaryPreview({
+  summary,
+  session
+}: {
+  summary: Pick<LcmSummary, "id" | "revisionId">
+  session: ChatSession
+}) {
   const panels = useChatPanels()
   const preview = useContext(HistoryPreviewContext).hits.find(
     (hit) => hit.kind === "summary_revision" && hit.targetId === summary.id && hit.beforeId === summary.revisionId
