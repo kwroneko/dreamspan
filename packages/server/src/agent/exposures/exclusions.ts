@@ -185,6 +185,7 @@ export const operationExclusions: Readonly<Record<string, string>> = {
   GetSummaryDraft: "Not in W6's first exposures; use the bounded workshop read tools.",
   GetFileDraft: "The editor's own unsaved text of a file; the assistant changes files with its file tools.",
   GetSummaryRevisionRequest: "Not in W6's first exposures; use the bounded workshop read tools.",
+  GetSummaryRunContext: "The request inspector's own read of a summary's request.",
   GetTokenCounting: "User-only security, consent, account, credential or network configuration.",
   GetUserDraft: "User-only security, consent, account, credential or network configuration.",
   GetVersionMetrics: "Not in W6's first exposures; use the bounded workshop read tools.",

@@ -8,12 +8,17 @@ import { contextImage, wireImages } from "../assembler/imageTokens.ts"
 // The request inspector's reads (DESIGN §7.4; ARCHITECTURE §15): a version's context as it
 // was sent, from its rollout's stored snapshot, with each piece's source named for the user.
 import { createHash } from "node:crypto"
-import type { ChatId, SlotId, SpeakerPick, VersionId } from "@dreamspan/shared/chat.ts"
+import type { ChatId, ForkId, SlotId, SpeakerPick, VersionId } from "@dreamspan/shared/chat.ts"
+import { SummaryRunContext } from "@dreamspan/shared/lcm.ts"
+import type { RequestPurpose } from "@dreamspan/shared/usage.ts"
+import { readSummary } from "./lcmReads.ts"
+import { inSummaryFork } from "./lcmFork.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import { NotFound } from "@dreamspan/shared/errors.ts"
 import {
   type ContextMessage,
   type ContextSource,
+  type InspectedRequest,
   type RequestFigures,
   type RequestTools,
   RunContext,
@@ -461,36 +466,75 @@ function legacyRequestToolCapture(
   }
 }
 
+type ResponsePart = SummaryRunContext["summary"]["responses"][number]["parts"][number]
+
+/**
+ * A stored summary response (`providers/summaryResponse.ts`: its content parts, stop reason and
+ * error) in the inspector's parts; text that isn't that envelope is one text part.
+ */
+const parsedEnvelope = (
+  stored: string
+): { readonly content: Array<Record<string, unknown>>; readonly error?: unknown } | null => {
+  try {
+    const parsed = JSON.parse(stored) as unknown
+    return parsed !== null && typeof parsed === "object" && Array.isArray((parsed as { content?: unknown }).content)
+      ? (parsed as { content: Array<Record<string, unknown>>; error?: unknown })
+      : null
+  } catch {
+    return null
+  }
+}
+
+export const summaryResponseParts = (
+  stored: string
+): { readonly parts: Array<ResponsePart>; readonly error: string | null } => {
+  const envelope = parsedEnvelope(stored)
+  if (envelope === null) return { parts: [{ kind: "text", text: stored }], error: null }
+  const parts = envelope.content.flatMap((part): Array<ResponsePart> => {
+    if (part?.type === "text" && typeof part.text === "string") return [{ kind: "text", text: part.text }]
+    if (part?.type === "thinking" && typeof part.thinking === "string")
+      return [{ kind: "reasoning", text: part.thinking }]
+    if (part?.type === "toolCall" || typeof part?.name === "string")
+      return [
+        {
+          kind: "tool",
+          text: JSON.stringify(part.arguments ?? {}, null, 2),
+          ...(typeof part.name === "string" ? { name: part.name } : {})
+        }
+      ]
+    return []
+  })
+  return { parts, error: typeof envelope.error === "string" ? envelope.error : null }
+}
+
 export const makeInspectorReadHandlers = Effect.gen(function* () {
   const assembler = yield* WorkerAssembler
   const sql = yield* SqlClient.SqlClient
-  const readRun = (userId: import("@dreamspan/shared/domain.ts").UserId, versionId: VersionId) => {
-    return Effect.gen(function* () {
-      const [row] = yield* sql<{
-        chat_id: string
-        fork_id: string | null
-        slot_id: string
-        rollout_id: string
-        status: string
-        snapshot: string
-        sent_context_json: string | null
-        speaker_pick_json: string | null
-      }>`
-        SELECT s.chat_id, r.fork_id, v.slot_id, r.id AS rollout_id, r.status, p.context_snapshot_json AS snapshot, p.sent_context_json,
-          v.speaker_pick_json
-        FROM versions v JOIN slots s ON s.id = v.slot_id JOIN chats c ON c.id = s.chat_id
-        JOIN rollouts r ON r.id = v.rollout_id JOIN rollout_payloads p ON p.rollout_id = r.id
-        WHERE v.id = ${versionId} AND c.owner_user_id = ${userId} AND p.context_snapshot_json IS NOT NULL
-          AND v.deleted_at IS NULL AND s.deleted_at IS NULL AND c.deleted_at IS NULL`
-      if (!row) return yield* new NotFound({ entity: "context", id: versionId })
-      const snapshot = JSON.parse(row.snapshot) as ContinuousSnapshot
+  /**
+   * One rollout's captured request as the inspector shows it, whoever sent it: a reply's
+   * (`readRun`) or a summary's (`readSummaryRun`). Without a snapshot (a capture written
+   * without one) the messages are counted without a model and carry no images.
+   */
+  const inspect = (
+    userId: import("@dreamspan/shared/domain.ts").UserId,
+    row: {
+      readonly chat_id: string
+      readonly fork_id: string | null
+      readonly rollout_id: string
+      readonly status: string
+      readonly started_at: number | null
+      readonly sent_context_json: string | null
+    },
+    snapshot: ContinuousSnapshot | null
+  ) =>
+    Effect.gen(function* () {
       const chatId = row.chat_id as ChatId
       const requests = yield* rolloutUsage(sql, userId, row.rollout_id)
       const wire = row.sent_context_json ? (JSON.parse(row.sent_context_json) as WireContext) : null
       const display = wire?.display
-      const frozenTools = snapshot.agent?.tools ?? []
+      const frozenTools = snapshot?.agent?.tools ?? []
       let capturedTools = wire?.toolDeclarations
-      if (display && capturedTools === undefined && frozenTools.length > 0) {
+      if (snapshot && display && capturedTools === undefined && frozenTools.length > 0) {
         const [legacy] = yield* sql<{ transcript_json: string | null }>`
           SELECT transcript_json FROM rollout_payloads WHERE rollout_id = ${row.rollout_id}`
         capturedTools = legacyRequestToolCapture(
@@ -501,24 +545,24 @@ export const makeInspectorReadHandlers = Effect.gen(function* () {
           snapshot.inputs.model
         )
       }
+      const model = snapshot?.inputs.model ?? null
       const toolDeclarations =
-        display && capturedTools
-          ? yield* requestToolDisplay(capturedTools, frozenTools, assembler, snapshot.inputs.model)
-          : undefined
+        display && capturedTools ? yield* requestToolDisplay(capturedTools, frozenTools, assembler, model) : undefined
       // Captured wire messages are text; their images are the snapshot's, with its estimates.
-      const images = wire ? wireImages(wire.messages, snapshot.request) : []
+      const images = wire && snapshot ? wireImages(wire.messages, snapshot.request) : []
       const texts = (wire?.messages ?? []).map((m) => m.content + (m.name ?? ""))
+      const builtAt = snapshot?.inputs.now ?? row.started_at ?? 0
       const textCounts = yield* textDisplay(
         sql,
         userId,
-        snapshot.inputs.model,
+        model,
         assembler,
         [...texts, ...(wire?.extraMessageText ?? [])],
-        snapshot.inputs.now
+        builtAt
       )
       const current = new Map<string, { readonly revisionId: string; readonly fresh: boolean }>()
-      yield* Effect.gen(function* () {
-        if (snapshot.lcm?.selected.length) {
+      if (snapshot?.lcm?.selected.length)
+        yield* Effect.gen(function* () {
           const [settings] = yield* sql<{
             enabled: number
           }>`SELECT json_extract(value_json, '$.enabled') AS enabled FROM state_events e
@@ -527,9 +571,8 @@ export const makeInspectorReadHandlers = Effect.gen(function* () {
             for (const summary of (yield* selectSummaryLayer(sql, userId, chatId, snapshot.inputs.leafSlotId))
               .summaries)
               current.set(summary.id, summary)
-        }
-      }).pipe(inFork(sql, chatId, row.fork_id, snapshot.inputs.leafSlotId))
-      const separateContext = yield* separateContextOf(sql, snapshot)
+        }).pipe(inFork(sql, chatId, row.fork_id, snapshot.inputs.leafSlotId))
+      const separateContext = snapshot ? yield* separateContextOf(sql, snapshot) : undefined
       const messages = display
         ? contextMessages(wire!, images, textCounts.counts, (source) => {
             if (!source.summary) return source
@@ -549,6 +592,49 @@ export const makeInspectorReadHandlers = Effect.gen(function* () {
             n + (wire?.toolDeclarations && message.prefill?.protocol === "tool_schema" ? 0 : message.tokens),
           0
         ) + textCounts.counts.slice(texts.length).reduce((n, count) => n + count, 0)
+      return {
+        chatId,
+        builtAt,
+        status: row.status,
+        type: snapshot?.inputs.type ?? "quiet",
+        mode: snapshot?.inputs.mode ?? "layouts",
+        capture: display ? "captured" : "unavailable",
+        tokenizer: textCounts.tokenizer,
+        ...(separateContext ? { separateContext } : {}),
+        messages,
+        ...(display ? { messageTokens } : {}),
+        ...(toolDeclarations ? { toolDeclarations } : {}),
+        samplers: display ? { ...wire!.samplers } : {},
+        ...(display ?? {
+          model: null,
+          preset: { label: null, scope: "unavailable" },
+          issues: []
+        }),
+        requests: requests.map(inspectorUsageOf)
+      } satisfies InspectedRequest
+    })
+  const readRun = (userId: import("@dreamspan/shared/domain.ts").UserId, versionId: VersionId) => {
+    return Effect.gen(function* () {
+      const [row] = yield* sql<{
+        chat_id: string
+        fork_id: string | null
+        slot_id: string
+        rollout_id: string
+        status: string
+        started_at: number | null
+        snapshot: string
+        sent_context_json: string | null
+        speaker_pick_json: string | null
+      }>`
+        SELECT s.chat_id, r.fork_id, v.slot_id, r.id AS rollout_id, r.status, r.started_at, p.context_snapshot_json AS snapshot,
+          p.sent_context_json, v.speaker_pick_json
+        FROM versions v JOIN slots s ON s.id = v.slot_id JOIN chats c ON c.id = s.chat_id
+        JOIN rollouts r ON r.id = v.rollout_id JOIN rollout_payloads p ON p.rollout_id = r.id
+        WHERE v.id = ${versionId} AND c.owner_user_id = ${userId} AND p.context_snapshot_json IS NOT NULL
+          AND v.deleted_at IS NULL AND s.deleted_at IS NULL AND c.deleted_at IS NULL`
+      if (!row) return yield* new NotFound({ entity: "context", id: versionId })
+      const snapshot = JSON.parse(row.snapshot) as ContinuousSnapshot
+      const request = yield* inspect(userId, row, snapshot)
       return new RunContext({
         ...(snapshot.continuity
           ? {
@@ -561,33 +647,90 @@ export const makeInspectorReadHandlers = Effect.gen(function* () {
               }
             }
           : {}),
-        chatId,
         slotId: row.slot_id as SlotId,
         versionId,
-        builtAt: snapshot.inputs.now,
-        status: row.status,
-        type: snapshot.inputs.type,
-        mode: snapshot.inputs.mode,
-        capture: display ? "captured" : "unavailable",
-        tokenizer: textCounts.tokenizer,
         ...speakerPickOf(row.speaker_pick_json),
         ...decisionsOffOf(snapshot),
-        ...(separateContext ? { separateContext } : {}),
-        messages,
-        ...(display ? { messageTokens } : {}),
-        ...(toolDeclarations ? { toolDeclarations } : {}),
-        samplers: display ? { ...wire!.samplers } : {},
-        ...(display ?? {
-          model: null,
-          preset: { label: null, scope: "unavailable" },
-          issues: []
-        }),
-        requests: requests.map(inspectorUsageOf)
+        ...request
       })
     }).pipe(query("RunContext"))
   }
+  /**
+   * A summary's request in the same shape: the rollout that wrote its selected revision (or
+   * `revisionId`'s), with what only a summary has. NotFound when nothing was sent for it.
+   */
+  const readSummaryRun = (
+    userId: import("@dreamspan/shared/domain.ts").UserId,
+    summaryId: SummaryRunContext["summary"]["summaryId"],
+    revisionId: NonNullable<SummaryRunContext["summary"]["revisionId"]> | undefined
+  ) =>
+    Effect.gen(function* () {
+      const [row] = yield* sql<{
+        chat_id: string
+        fork_id: string | null
+        rollout_id: string | null
+        status: string
+        started_at: number | null
+        snapshot: string | null
+        sent_context_json: string | null
+        attempts: number | null
+        target: number | null
+        clip_tokens: number | null
+        parts: number
+      }>`SELECT s.chat_id, r.fork_id, r.id AS rollout_id, r.status, r.started_at, p.context_snapshot_json AS snapshot,
+          p.sent_context_json, j.attempts, j.target_token_count AS target, j.clip_tokens,
+          (SELECT count(*) FROM summary_parents sp WHERE sp.summary_id = s.id) AS parts
+        FROM summaries s JOIN chats c ON c.id = s.chat_id
+        LEFT JOIN summary_revisions revision ON revision.id = ${revisionId ?? null} AND revision.summary_id = s.id
+        LEFT JOIN rollouts r ON r.id = CASE WHEN ${revisionId ?? null} IS NULL THEN s.rollout_id ELSE revision.rollout_id END
+        LEFT JOIN rollout_payloads p ON p.rollout_id = r.id
+        LEFT JOIN summarization_jobs j ON j.id = coalesce((SELECT job_id FROM summary_attempts WHERE rollout_id = r.id),
+          (SELECT id FROM summarization_jobs WHERE result_summary_id = s.id ORDER BY created_at DESC, id DESC LIMIT 1))
+        WHERE s.id = ${summaryId} AND c.owner_user_id = ${userId} AND c.deleted_at IS NULL
+          AND (${revisionId ?? null} IS NULL OR revision.id IS NOT NULL)`
+      if (!row || row.rollout_id === null)
+        return yield* new NotFound({ entity: "summary request", id: revisionId ?? summaryId })
+      const snapshot = row.snapshot === null ? null : (JSON.parse(row.snapshot) as ContinuousSnapshot)
+      const request = yield* inspect(userId, { ...row, rollout_id: row.rollout_id }, snapshot)
+      const summary = yield* readSummary(sql, userId, summaryId).pipe(
+        inSummaryFork(sql, userId, summaryId, row.fork_id)
+      )
+      const ledger = yield* sql<{
+        id: string
+        purpose: RequestPurpose
+        model_key: string
+        response_model: string | null
+        response: string | null
+      }>`SELECT q.id, q.purpose, q.model_key, q.response_model, a.response FROM llm_requests q
+        LEFT JOIN summary_responses a ON a.request_id = q.id
+        WHERE q.owner_user_id = ${userId} AND q.rollout_id = ${row.rollout_id} ORDER BY q.started_at, q.id`
+      const last = ledger.findLast((q) => q.purpose === "summarize" || q.purpose === "condense") ?? ledger.at(-1)
+      const attempts = yield* sql<{ n: number }>`SELECT count(*) AS n FROM summary_attempts
+        WHERE job_id = (SELECT job_id FROM summary_attempts WHERE rollout_id = ${row.rollout_id})
+          AND epoch <= (SELECT epoch FROM summary_attempts WHERE rollout_id = ${row.rollout_id})`
+      return new SummaryRunContext({
+        ...request,
+        summary: {
+          summaryId,
+          revisionId: revisionId ?? null,
+          forkId: row.fork_id as ForkId | null,
+          level: summary.level,
+          from: summary.from,
+          to: summary.to,
+          parts: row.parts,
+          model: last ? (last.response_model ?? last.model_key) : (request.model?.model ?? null),
+          target: snapshot?.summaryAssembly?.instruction?.target ?? row.target,
+          clipTokens: snapshot?.summaryJob?.clipTokens ?? row.clip_tokens,
+          attempts: attempts[0]?.n || row.attempts,
+          responses: ledger.flatMap((q) =>
+            q.response === null ? [] : [{ requestId: q.id, ...summaryResponseParts(q.response) }]
+          )
+        }
+      })
+    }).pipe(query("SummaryRunContext"))
   const handlers = {
     RunContext: ({ userId, versionId }) => readRun(userId, versionId),
+    SummaryRunContext: ({ userId, summaryId, revisionId }) => readSummaryRun(userId, summaryId, revisionId),
 
     // A version's generation requests and those of the versions it continued, followed through
     // `source_version_id`. UNION deduplicates identities, including any cycle. Only roots with requests count:
