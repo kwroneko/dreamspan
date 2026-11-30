@@ -1,7 +1,9 @@
 // A summary's swipes (spec/LCM-SWIPES.md, DESIGN §8 [D] 2026-11-30): the message's `‹ 2/3 ›`
 // and its picker, for a summary. ‹ and › and the picker show another swipe in this branch;
 // › on the last one asks for a new swipe, written from the messages as they are now with the
-// next reply, and pressed again takes the ask back. Nothing here generates.
+// next reply, and pressed again takes the ask back. Once the reply takes the ask up, › stays
+// pressed and disabled while the swipe is queued or written (`newSwipe`): a queued job can't be
+// taken back. Nothing here generates.
 import { useEffect, useRef, useState } from "react"
 import type { Version } from "@dreamspan/shared/chat.ts"
 import type { LcmSummary, SummarySwipe } from "@dreamspan/shared/lcm.ts"
@@ -14,7 +16,8 @@ import type { Describe } from "./VersionPicker.tsx"
 type Shown = Pick<
   LcmSummary,
   "id" | "from" | "to" | "rowVersion" | "revisionId" | "swipeNumber" | "swipeCount" | "rerun" | "status"
->
+> &
+  Partial<Pick<LcmSummary, "newSwipe">>
 
 /** A swipe as the picker lists versions: no star or hide, always finished. */
 const asVersion = (swipe: SummarySwipe): Version =>
@@ -101,12 +104,19 @@ export function SummarySwipes({
     )
     onError(result.ok ? null : result.error)
   }
-  const position = swipes ? swipes.findIndex((s) => s.selected) : summary.swipeNumber - 1
+  // The swipe shown: the one the list marks, else the summary's own number, so › is named and
+  // acts from the same place (a list read before a pick or a new swipe landed may mark none).
+  const at = (list: ReadonlyArray<SummarySwipe> | null) => {
+    const marked = list ? list.findIndex((s) => s.selected) : -1
+    return marked >= 0 ? marked : summary.swipeNumber - 1
+  }
+  const position = at(swipes)
+  const writing = summary.newSwipe !== undefined
   const step = async (direction: -1 | 1) => {
-    if (direction === 1 && position >= summary.swipeCount - 1) return ask(!summary.rerun)
+    const last = (swipes?.length ?? summary.swipeCount) - 1
+    if (direction === 1 && position >= last) return writing ? undefined : ask(!summary.rerun)
     const list = swipes ?? (await load())
-    const at = list?.findIndex((s) => s.selected) ?? -1
-    const target = list?.[at + direction]
+    const target = list?.[at(list) + direction]
     if (target) await pick(target)
   }
   const range = rangeText(summary.from, summary.to).toLowerCase()
@@ -115,32 +125,46 @@ export function SummarySwipes({
       count={summary.swipeCount}
       shownId={summary.revisionId}
       title={`Swipes of the summary of ${range}`}
-      generated={!blocked || summary.rerun}
+      generated={!writing && (!blocked || summary.rerun)}
       versions={swipes?.map(asVersion) ?? null}
       position={position}
       flags={false}
       describe={writerOf(swipes ?? [])}
       next={
-        summary.rerun
+        summary.newSwipe === "processing"
           ? {
-              label: "Cancel the new swipe",
-              hint: "A new swipe is written with your next reply. Click to take the ask back.",
+              label: "New swipe being written",
+              hint: "A new swipe is being written. It shows here when it's done.",
               pressed: true,
               after: "Shows the next swipe."
             }
-          : blocked
+          : summary.newSwipe === "pending"
             ? {
-                label: "Ask for a new swipe",
-                hint: "Your own summary over these messages is used instead, so a new swipe here would change nothing.",
-                pressed: false,
+                label: "New swipe queued",
+                hint: "A new swipe is queued to be written. It shows here when it's done.",
+                pressed: true,
                 after: "Shows the next swipe."
               }
-            : {
-                label: "Ask for a new swipe",
-                hint: "Asks for a new swipe, written from the messages as they are now with your next reply.",
-                pressed: false,
-                after: "Shows the next swipe."
-              }
+            : summary.rerun
+              ? {
+                  label: "Cancel the new swipe",
+                  hint: "A new swipe is written with your next reply. Click to take the ask back.",
+                  pressed: true,
+                  after: "Shows the next swipe."
+                }
+              : blocked
+                ? {
+                    label: "Ask for a new swipe",
+                    hint: "Your own summary over these messages is used instead, so a new swipe here would change nothing.",
+                    pressed: false,
+                    after: "Shows the next swipe."
+                  }
+                : {
+                    label: "Ask for a new swipe",
+                    hint: "Asks for a new swipe, written from the messages as they are now with your next reply.",
+                    pressed: false,
+                    after: "Shows the next swipe."
+                  }
       }
       onStep={(direction) => void step(direction)}
       onPick={(version) => {

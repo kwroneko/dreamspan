@@ -47,7 +47,7 @@ type Row = Pick<
   | "rowVersion"
   | "slotCount"
 > &
-  Partial<Pick<LcmSummary, "swipeNumber" | "swipeCount" | "rerun">> & {
+  Partial<Pick<LcmSummary, "swipeNumber" | "swipeCount" | "rerun" | "newSwipe">> & {
     /** What it condenses, a level down (ids, or as its parent pinned them): counted for its toggle. */
     readonly children: ReadonlyArray<unknown>
   }
