@@ -20,12 +20,14 @@ const count = (value: number | null) => (value === null ? "Unknown" : value.toLo
 const time = (value: number | null) => (value === null ? "Unknown" : new Date(value).toLocaleString())
 
 /** The request's purpose and how it ended, in words: "Condensing 5 summaries, finished". */
-function requestLine(request: Details["requests"][number], details: Details, summary: LcmSummary) {
+type Shown = Pick<LcmSummary, "id" | "from" | "to">
+
+function requestLine(request: Details["requests"][number], details: Details, summary: Shown) {
   const about = { from: summary.from, to: summary.to, summaries: details.parts }
   return `${requestPurposeText(request.purpose, about)}, ${requestStatusText(request.status)}`
 }
 
-function Provenance({ details, summary }: { details: Details; summary: LcmSummary }) {
+function Provenance({ details, summary }: { details: Details; summary: Shown }) {
   return (
     <div className="flex flex-col gap-2 text-sm" aria-label="Summary generation details">
       <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 [overflow-wrap:anywhere]">
@@ -74,7 +76,7 @@ function Provenance({ details, summary }: { details: Details; summary: LcmSummar
   )
 }
 
-function SummaryProvenance({ session, summary }: { session: ChatSession; summary: LcmSummary }) {
+function SummaryProvenance({ session, summary }: { session: ChatSession; summary: Shown }) {
   const [open, setOpen] = useState(false)
   const [details, setDetails] = useState<Details | null>(null)
   const [error, setError] = useState<string | null>(null)

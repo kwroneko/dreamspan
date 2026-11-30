@@ -65,19 +65,40 @@ export function useSummaryBase(host: SummaryDraftHost, store: SummaryDraft) {
 }
 
 /** How the draft stands, under its box. */
-export function SummaryDraftStatus({ view, fresh }: { view: SummaryDraftView; fresh: boolean }) {
+export function SummaryDraftStatus({
+  view,
+  fresh,
+  quiet = false
+}: {
+  view: SummaryDraftView
+  fresh: boolean
+  /**
+   * In place of the text (the chat's Summaries view): only what needs saying, a draft the server
+   * hasn't got, so the edit adds no line under the text; Save shows whether it changed.
+   */
+  quiet?: boolean
+}) {
   return (
     <>
-      <p className="text-xs text-muted" aria-live="polite">
-        {view.unsaved
-          ? view.error
-            ? "Not on the server yet: kept in this browser, and sent again when you open this edit."
-            : "Keeping your text…"
-          : view.changed
-            ? "Draft kept. Save to use it."
-            : "Unchanged."}
-        {fresh ? "" : " Once saved, it stays as you write it, though its messages changed."}
-      </p>
+      {quiet ? (
+        view.unsaved &&
+        view.error && (
+          <p className="text-xs text-muted" aria-live="polite">
+            Not on the server yet: kept in this browser, and sent again when you open this edit.
+          </p>
+        )
+      ) : (
+        <p className="text-xs text-muted" aria-live="polite">
+          {view.unsaved
+            ? view.error
+              ? "Not on the server yet: kept in this browser, and sent again when you open this edit."
+              : "Keeping your text…"
+            : view.changed
+              ? "Draft kept. Save to use it."
+              : "Unchanged."}
+          {fresh ? "" : " Once saved, it stays as you write it, though its messages changed."}
+        </p>
+      )}
       {view.outdated && (
         <Alert tone="warning">
           This draft started from an older text than the one in use. Saving replaces that one.
