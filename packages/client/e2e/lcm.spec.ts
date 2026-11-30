@@ -119,6 +119,31 @@ const open = async (page: Page, fixture: Fixture, search = "") => {
 const article = (page: Page, fixture: Fixture, n: number) =>
   page.locator(`article[data-slot="${fixture.entries[n - 1]!.slotId}"]`)
 
+/**
+ * Scrolls the messages up with the wheel, as a reader does, until message `n` is wholly in the
+ * list. The list mounts only the rows in view and two beyond, and the group line under message 8
+ * and the divider fill those two above message 9, so message 8 may sit just outside them at the
+ * end. A programmatic scroll won't do: the list holds its end until the reader scrolls.
+ */
+const scrollToMessage = async (page: Page, fixture: Fixture, n: number) => {
+  const target = article(page, fixture, n)
+  const list = page.getByTestId("messages")
+  const inView = async () => {
+    const [box, row] = await Promise.all([
+      list.boundingBox(),
+      target.count().then((c) => (c > 0 ? target.boundingBox() : null))
+    ])
+    return !!box && !!row && row.y >= box.y - 1 && row.y + row.height <= box.y + box.height + 1
+  }
+  const box = (await list.boundingBox())!
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+  for (let i = 0; i < 30 && !(await inView()); i++) {
+    await page.mouse.wheel(0, -120)
+    await page.waitForTimeout(150)
+  }
+  await expect.poll(inView).toBe(true)
+}
+
 const panel = (page: Page) => page.getByRole("tabpanel", { name: "Summaries" })
 
 for (const [name, viewport] of [
@@ -137,16 +162,24 @@ for (const [name, viewport] of [
       await expect(boundary).toContainText("Older messages: 1 summary")
       // After message 8 and before message 9.
       await expect(article(page, fixture, 9)).toBeVisible()
-      const [above, line, below] = await Promise.all([
-        article(page, fixture, 8).boundingBox(),
-        boundary.boundingBox(),
-        article(page, fixture, 9).boundingBox()
-      ])
-      expect(line!.y).toBeGreaterThanOrEqual(above!.y + above!.height - 1)
-      expect(line!.y + line!.height).toBeLessThanOrEqual(below!.y + 1)
+      await scrollToMessage(page, fixture, 8)
+      // Rows the scroll mounted are measured and placed again: read once they've settled.
+      await expect
+        .poll(async () => {
+          const [above, line, below] = await Promise.all([
+            article(page, fixture, 8).boundingBox(),
+            boundary.boundingBox(),
+            article(page, fixture, 9).boundingBox()
+          ])
+          if (!above || !line || !below) return "not mounted"
+          return [line.y >= above.y + above.height - 1, line.y + line.height <= below.y + 1]
+        })
+        .toEqual([true, true])
       await expect(article(page, fixture, 8)).toHaveAttribute("data-summarized", "true")
       await expect(article(page, fixture, 9)).not.toHaveAttribute("data-summarized")
-      await expect(article(page, fixture, 8).getByRole("img", { name: /^Summarized/ })).toBeVisible()
+      // The icon opens its summary, so it sits in a button, which hides its image role from the
+      // accessibility tree: found by its attribute.
+      await expect(article(page, fixture, 8).locator('[role="img"][aria-label^="Summarized"]')).toBeVisible()
       // Only the icon shows: the mark is on every message above the divider, and the edge says it too.
       await expect(article(page, fixture, 8).getByText("Summarized", { exact: true })).toHaveClass(/sr-only/)
     })
@@ -336,6 +369,10 @@ for (const [name, viewport] of [
       await toggle.click()
       await expect(toggle).not.toBeChecked()
       await expect(page.getByTestId("lcm-boundary")).toHaveCount(0)
+      // On a phone the panel is a sheet over the messages.
+      await closePanel(page)
+      await scrollToMessage(page, fixture, 8)
+      await expect(article(page, fixture, 8)).toBeVisible()
       await expect(article(page, fixture, 8)).not.toHaveAttribute("data-summarized")
       await expect((await openPanel(page, "Summaries")).getByText("Summaries are off for this chat.")).toBeVisible()
       await (await openPanel(page, "This chat")).getByRole("switch", { name: /Summarize older messages/ }).click()
@@ -348,6 +385,7 @@ for (const [name, viewport] of [
       await expect(enable).toHaveCount(0)
       await closePanel(page)
       await expect(page.getByTestId("lcm-boundary")).toBeVisible()
+      await scrollToMessage(page, fixture, 8)
       await expect(article(page, fixture, 8)).toHaveAttribute("data-summarized", "true")
     })
 
