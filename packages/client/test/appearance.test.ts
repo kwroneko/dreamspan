@@ -263,5 +263,19 @@ describe("custom CSS", () => {
     expect(made).toBe(1)
     custom.apply("")
     expect(host.adoptedStyleSheets).toEqual([app, later])
+
+    // Imported copies and the account's rules: a sheet each, in order, after the others.
+    custom.apply(["@media print {\n.a { color: red}\n}", "", ":root { --accent: red; }"])
+    expect(host.adoptedStyleSheets).toHaveLength(4)
+    expect(host.adoptedStyleSheets.slice(2).map((sheet) => (sheet as unknown as Sheet).text)).toEqual([
+      "@media print {\n.a { color: red}\n}",
+      ":root { --accent: red; }"
+    ])
+    custom.apply([":root { --accent: blue; }"])
+    expect(host.adoptedStyleSheets).toHaveLength(3)
+    expect((host.adoptedStyleSheets[2] as unknown as Sheet).text).toBe(":root { --accent: blue; }")
+    expect(made).toBe(2)
+    custom.apply([])
+    expect(host.adoptedStyleSheets).toEqual([app, later])
   })
 })

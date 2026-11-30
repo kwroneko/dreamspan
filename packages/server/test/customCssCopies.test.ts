@@ -13,12 +13,16 @@ import { Effect } from "effect"
 import {
   CustomCssCopies,
   type CopyInputs,
+  Limiter,
   looksLikeSvg,
   makeCopies,
   makeCustomCssFetcher,
+  MAX_CONCURRENT_DOWNLOADS,
   MAX_FILES,
+  MAX_HOURLY_BYTES,
   RETRY_FAILED_MS
 } from "../src/api/customCssCopies.ts"
+import { ExternalMediaRefused } from "../src/net/externalMedia.ts"
 import type { ToolContext } from "../src/agent/tools.ts"
 import { Reader, Writer } from "../src/db/Database.ts"
 import { ExecutionRegistry, toolForKind } from "../src/execution.ts"
@@ -35,6 +39,7 @@ const SVG = Buffer.from(
   '<?xml version="1.0"?>\n<svg xmlns="http://www.w3.org/2000/svg"><rect width="1" height="1"/></svg>'
 )
 const PUBLIC = "93.184.216.34"
+const MiB = 1024 * 1024
 
 interface Seen {
   readonly host: string
@@ -73,7 +78,16 @@ const sites = () => {
     else if (path === "/page.png") send("image/png", Buffer.from("<!doctype html><title>not an image</title>"))
     else if (path === "/page.css") send("text/css", Buffer.from("<!doctype html><title>not a stylesheet</title>"))
     else if (path === "/big.png") send("image/png", Buffer.concat([PNG, Buffer.alloc(9 * 1024 * 1024, 1)]))
+    else if (path === "/unclosed.css") send("text/css", Buffer.from(".u { color: red"))
+    else if (path === "/escape.css") send("text/css", Buffer.from("} .esc { color: red } }"))
+    else if (path === "/layered.css")
+      send(
+        "text/css",
+        Buffer.from("@layer low, high;\n@import url(/high.css) layer(high);\n@layer low { .l { color: red } }")
+      )
+    else if (path === "/high.css") send("text/css", Buffer.from(".l { color: blue }"))
     else if (path === "/to-private.png") response.writeHead(302, { location: "https://private.test/bg.png" }).end()
+    else if (path === "/to-http.png") response.writeHead(302, { location: "http://img.test/bg.png" }).end()
     else if (path === "/elsewhere.png") response.writeHead(302, { location: "https://cdn.test/bg.png" }).end()
     else response.writeHead(404).end()
   })
@@ -160,8 +174,10 @@ describe("custom CSS copies", () => {
       // the font service was asked as a browser.
       const imports = Object.values(copies.imports)
       assert.lengthOf(imports, 1)
-      const imported = imports[0]!
-      assert.match(imported, /^@media screen \{/)
+      // Its own import's sheet, then its own: each a sheet apart, under the import's media.
+      assert.lengthOf(imports[0]!, 2)
+      for (const sheet of imports[0]!) assert.match(sheet, /^@media screen \{/)
+      const imported = imports[0]!.join("\n")
       assert.notInclude(imported, "@import")
       assert.notInclude(imported, "@charset")
       assert.match(imported, /font-family: 'Wren'; src: url\("\/media\/css\/[0-9a-f]{64}"\)/)
@@ -194,7 +210,7 @@ describe("custom CSS copies", () => {
       assert.isFalse(seen.some((s) => s.host === "private.test"))
 
       // The page's stylesheet names only the app's own files.
-      const applied = applyCustomCss(CSS, copies)
+      const applied = applyCustomCss(CSS, copies).join("\n")
       assert.notMatch(applied.replace(/http:\/\/www\.w3\.org/g, ""), /https?:\/\//)
 
       // Served to the account from the app, cached for good, never as a page; nobody else's.
@@ -263,6 +279,110 @@ describe("custom CSS copies", () => {
       // Nothing else holds the bytes, so the store's row went too and the sweep removes the file.
       assert.isFalse(yield* reader.IsMediaRecorded({ sha256: sha }))
     }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+
+  it.live("keeps imported sheets apart, their blocks closed and the author's layer order first", () =>
+    Effect.gen(function* () {
+      const { seen, copier } = yield* listen
+      const alice = yield* client({ "Remote-User": "alice" })
+      yield* alice.Whoami()
+      const css = [
+        "@import url(https://sheets.test/unclosed.css) print;",
+        "@import url(https://sheets.test/escape.css) print;",
+        "@import url(https://sheets.test/layered.css);",
+        ".h { background: url(https://img.test/to-http.png) }",
+        ":root { --accent: #c0f; }"
+      ].join("\n")
+      yield* alice.SetDisplayPrefs({ prefs: { customCss: css } })
+      yield* copier.settle
+      const copies = yield* alice.GetCustomCssCopies({})
+      const sheets = applyCustomCss(css, copies)
+      assert.deepStrictEqual(sheets.slice(0, 5), [
+        // An unclosed rule closed inside its own sheet's wrapper.
+        "@media print {\n.u { color: red}\n}",
+        // A stray } can't leave its media.
+        "@media print {\n .esc { color: red } \n}",
+        // The imported sheet's layer statement before the layer it imports.
+        "@layer low, high;",
+        "@layer high {\n.l { color: blue }\n}",
+        // Its own rules: the statement again (declaring it twice changes nothing).
+        "@layer low, high;\n\n@layer low { .l { color: red } }"
+      ])
+      // The account's rules: a sheet of their own, whole.
+      assert.include(sheets[5]!, ":root { --accent: #c0f; }")
+      // A redirect to http is refused before any request goes there.
+      assert.strictEqual(
+        copies.failures.find((failure) => failure.url === "https://img.test/to-http.png")?.reason,
+        "It moved to an address that isn't https."
+      )
+      assert.isFalse(seen.some((s) => s.path === "/bg.png"))
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+
+  it.live("counts refused downloads' bytes, keeps to the account's hourly allowance and shares download slots", () =>
+    Effect.gen(function* () {
+      const base = {
+        known: new Map(),
+        readStored: () => Promise.reject(new Error("none stored")),
+        signal: new AbortController().signal,
+        now: Date.now
+      }
+      const urls = (n: number, tag: string) =>
+        Array.from({ length: n }, (_, i) => `.${tag}${i} { background: url(https://img.test/${tag}${i}.png) }`).join(
+          "\n"
+        )
+      const reasonOf = (made: Awaited<ReturnType<typeof makeCopies>>, url: string) =>
+        made.copies.failures.find((failure) => failure.url === url)?.reason
+
+      // Two downloads of 20 MiB each, the first refused for its type: its bytes still count.
+      const refused = yield* Effect.promise(() =>
+        makeCopies(urls(2, "t"), {
+          ...base,
+          fetch: async (_url, _kind, _signal, onBytes) => {
+            onBytes(20 * MiB)
+            throw new ExternalMediaRefused("not a font or image")
+          }
+        })
+      )
+      assert.strictEqual(reasonOf(refused, "https://img.test/t0.png"), "It isn't a font or an image.")
+      assert.strictEqual(reasonOf(refused, "https://img.test/t1.png"), "Your copies would take more than 32 MB.")
+      assert.strictEqual(refused.downloaded, 40 * MiB)
+
+      // Past the account's allowance for the hour, a download stops.
+      const hourly = yield* Effect.promise(() =>
+        makeCopies(urls(1, "h"), {
+          ...base,
+          allowance: 10 * MiB,
+          fetch: async (_url, _kind, _signal, onBytes) => {
+            onBytes(6 * MiB)
+            onBytes(6 * MiB)
+            throw new Error("unreachable")
+          }
+        })
+      )
+      assert.include(reasonOf(hourly, "https://img.test/h0.png") ?? "", "this hour")
+      assert.strictEqual(hourly.downloaded, 12 * MiB)
+      assert.isAbove(MAX_HOURLY_BYTES, 32 * MiB)
+
+      // Two accounts' copyings at once share the server's download slots.
+      const shared = new Limiter(3)
+      let running = 0
+      let peak = 0
+      const slow: Parameters<typeof makeCopies>[1]["fetch"] = async () => {
+        peak = Math.max(peak, ++running)
+        await new Promise((resume) => setTimeout(resume, 20))
+        running--
+        throw new ExternalMediaRefused("not a font or image")
+      }
+      yield* Effect.promise(() =>
+        Promise.all([
+          makeCopies(urls(4, "a"), { ...base, fetch: slow, downloads: shared }),
+          makeCopies(urls(4, "b"), { ...base, fetch: slow, downloads: shared })
+        ])
+      )
+      assert.strictEqual(peak, 3)
+      assert.isBelow(MAX_CONCURRENT_DOWNLOADS, 2 * 4 + 1)
+    })
   )
 
   it.live("copies at most so many files", () =>
@@ -353,8 +473,8 @@ describe("custom CSS copies", () => {
       return { result, fetched, ms: performance.now() - started }
     }
     const filler = (bytes: number) => ".a{color:red}\n".repeat(Math.ceil(bytes / 14))
-    const total = (imports: Readonly<Record<string, string>>) =>
-      Object.values(imports).reduce((sum, css) => sum + css.length, 0)
+    const total = (imports: Readonly<Record<string, ReadonlyArray<string>>>) =>
+      Object.values(imports).reduce((sum, sheets) => sum + sheets.join("").length, 0)
 
     it("inlines a stylesheet that imports itself many times once", async () => {
       // A 200 KB stylesheet importing itself 60 times took 45 s and 2.6 GB before.
@@ -365,8 +485,10 @@ describe("custom CSS copies", () => {
       assert.isBelow(ms, 2_000)
       const imports = Object.values(result.copies.imports)
       assert.strictEqual(imports.length, 1)
-      assert.isBelow(imports[0]!.length, 210_000)
-      assert.notInclude(imports[0]!, "@import")
+      // One sheet: the repeats take none.
+      assert.strictEqual(imports[0]!.length, 1)
+      assert.isBelow(imports[0]![0]!.length, 210_000)
+      assert.notInclude(imports[0]![0]!, "@import")
       assert.deepStrictEqual(result.copies.failures, [])
     })
 
@@ -381,9 +503,12 @@ describe("custom CSS copies", () => {
         (url) => sheets[url]!
       )
       const [first, second] = Object.values(result.copies.imports)
-      assert.strictEqual(first!.replace(/\s+/g, ""), ".c{}.b{}.a{}")
+      assert.deepStrictEqual(
+        first!.map((sheet) => sheet.replace(/\s+/g, "")),
+        [".c{}", ".b{}", ".a{}"]
+      )
       // Already inlined by the first import, so the second takes nothing (but is answered).
-      assert.strictEqual(second, "")
+      assert.deepStrictEqual(second, [])
       assert.deepStrictEqual(result.copies.failures, [])
     })
 

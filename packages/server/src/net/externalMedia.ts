@@ -146,6 +146,8 @@ interface Limits {
   }) => Promise<string>
   /** Fixed request headers over the defaults (a browser's User-Agent, its Accept). */
   readonly headers?: Readonly<Record<string, string>>
+  /** Every hop must be https, redirects included (custom CSS copies); http is refused. */
+  readonly httpsOnly?: boolean
 }
 export interface FetchOptions {
   /** Each hop's host must pass, the first included; redirects to another origin then follow too. */
@@ -201,6 +203,8 @@ export const makeExternalFetcher = (network: Pick<NetworkShape, "fetchFor">, lim
           (target.port !== "" && !["80", "443"].includes(target.port))
         if (bad || target.href.length > 8192)
           throw new ExternalMediaRefused("Only public HTTP and HTTPS media addresses without credentials are allowed")
+        if (limits.httpsOnly && target.protocol !== "https:")
+          throw new ExternalMediaRefused("Only HTTPS addresses are allowed")
         if (allowHost && !(await allowHost(hostOf(target))))
           throw new ExternalMediaRefused("It moved to a site you haven't approved.")
         const hostname = target.hostname.replace(/^\[(.*)\]$/, "$1")

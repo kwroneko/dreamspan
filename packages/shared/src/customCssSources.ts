@@ -22,6 +22,12 @@ export interface CustomCssParts {
   readonly rules: string
   /** Every `url(…)` address in the rules (not the imports'). */
   readonly urls: ReadonlyArray<string>
+  /**
+   * The leading `@layer` statements (`@layer base, theme;`), each with how many imports come
+   * before it: they declare layer order, so they keep their place among the imports. They stay
+   * in `rules` too (declaring a layer again changes nothing).
+   */
+  readonly layers: ReadonlyArray<{ readonly text: string; readonly before: number }>
 }
 
 const isSpace = (c: string | undefined) => c === " " || c === "\t" || c === "\n" || c === "\r" || c === "\f"
@@ -154,6 +160,7 @@ const readImport = (prelude: string): CustomCssImport | null => {
 export const parseCustomCss = (css: string): CustomCssParts => {
   const imports: Array<CustomCssImport> = []
   const urls: Array<string> = []
+  const layers: Array<{ text: string; before: number }> = []
   const removed: Array<readonly [number, number]> = []
   // `@import` counts only before every other rule but `@charset` and `@layer` statements.
   let importsOpen = true
@@ -197,7 +204,7 @@ export const parseCustomCss = (css: string): CustomCssParts => {
           const rule = readImport(css.slice(start, prelude.end))
           if (rule) imports.push(rule)
           removed.push([i, end])
-        }
+        } else if (name === "layer") layers.push({ text: `${css.slice(i, prelude.end)};`, before: imports.length })
         i = end
       } else {
         importsOpen = false
@@ -215,7 +222,7 @@ export const parseCustomCss = (css: string): CustomCssParts => {
     from = end
   }
   rules += css.slice(from)
-  return { imports, rules, urls }
+  return { imports, rules, urls, layers }
 }
 
 /**
@@ -274,14 +281,90 @@ export const NOT_COPIED = "data:,"
 export const customCssImportKey = (rule: CustomCssImport) =>
   JSON.stringify([rule.url, rule.media, rule.supports, rule.layer])
 
-/** An imported stylesheet's text in the place of its `@import`, under the import's conditions. */
+/**
+ * The text with every block it opens closed, and every `}` that would close a block it didn't
+ * open dropped: an imported sheet that ends inside a rule (`.a { color: red`) or closes more than
+ * it opens can't reach outside the conditions it's wrapped in.
+ */
+export const closeCssBlocks = (css: string): string => {
+  const open: Array<string> = []
+  let out = ""
+  let from = 0
+  let tail = ""
+  let i = 0
+  while (i < css.length) {
+    const c = css[i]!
+    if (c === "/" && css[i + 1] === "*") {
+      const end = css.indexOf("*/", i + 2)
+      if (end === -1) {
+        tail = "*/"
+        break
+      }
+      i = end + 2
+    } else if (c === '"' || c === "'") i = readString(css, i).end
+    else if (c === "\\") i = readEscape(css, i).end
+    else if (startsUrl(css, i)) {
+      let j = i + 4
+      while (isSpace(css[j])) j++
+      if (css[j] === '"' || css[j] === "'") {
+        // A quoted url() is a function: its `)` closes it, and a `}` inside it ends no block.
+        open.push(")")
+        i += 4
+        continue
+      }
+      while (j < css.length && css[j] !== ")") j = css[j] === "\\" ? readEscape(css, j).end : j + 1
+      if (j >= css.length) {
+        tail = ")"
+        break
+      }
+      i = j + 1
+    } else if (c === "{" || c === "(" || c === "[") {
+      open.push(c === "{" ? "}" : c === "(" ? ")" : "]")
+      i++
+    } else if (c === "}" || c === ")" || c === "]") {
+      if (open.at(-1) === c) open.pop()
+      else if (c === "}" && open.length === 0) {
+        out += css.slice(from, i)
+        from = i + 1
+      }
+      i++
+    } else i++
+  }
+  return out + css.slice(from) + tail + open.reverse().join("")
+}
+
+/** A condition that can't change what it wraps: no braces or semicolons, and balanced. */
+const plainCondition = (text: string) => !/[{};]/.test(text) && closeCssBlocks(text) === text
+
+/**
+ * An imported stylesheet's text under its import's conditions, for a stylesheet of its own:
+ * its blocks closed (`closeCssBlocks`), so nothing in it reaches outside them. Empty when a
+ * condition isn't plain.
+ */
 export const wrapImported = (css: string, rule: CustomCssImport) => {
-  let out = css
+  if (!plainCondition(rule.media) || !plainCondition(rule.supports ?? "") || !plainCondition(rule.layer ?? ""))
+    return ""
+  let out = closeCssBlocks(css)
   if (rule.media !== "") out = `@media ${rule.media} {\n${out}\n}`
   if (rule.supports !== null) out = `@supports (${rule.supports}) {\n${out}\n}`
   if (rule.layer !== null) out = `@layer${rule.layer === "" ? "" : ` ${rule.layer}`} {\n${out}\n}`
   return out
 }
+
+/**
+ * The stylesheets that take the place of a stylesheet's imports, in order: each import's
+ * (`sheetsOf`), after the leading `@layer` statements that precede it as a sheet of their own,
+ * so the layer order the author declared comes first.
+ */
+export const importedSheets = (
+  parts: CustomCssParts,
+  sheetsOf: (rule: CustomCssImport, index: number) => ReadonlyArray<string>
+): Array<string> =>
+  parts.imports.flatMap((rule, index) => {
+    const layers = parts.layers.filter((layer) => layer.before === index).map((layer) => layer.text)
+    const sheets = sheetsOf(rule, index).filter((sheet) => sheet.trim() !== "")
+    return [...(layers.length === 0 ? [] : [layers.join("\n")]), ...sheets]
+  })
 
 /**
  * The account's copies of what its custom CSS loads from the web (owner, 2026-11-29): made by
@@ -290,8 +373,11 @@ export const wrapImported = (css: string, rule: CustomCssImport) => {
 export interface CustomCssCopies {
   /** The text they were made for. */
   readonly source: string
-  /** Each import (`customCssImportKey`) as the CSS that takes its place, its own addresses copied. */
-  readonly imports: Readonly<Record<string, string>>
+  /**
+   * Each import (`customCssImportKey`) as the stylesheets that take its place, in order, each
+   * applied as a sheet of its own under the import's conditions, its own addresses copied.
+   */
+  readonly imports: Readonly<Record<string, ReadonlyArray<string>>>
   /** Each address of the account's own rules (`remoteAddress`) and the app's copy of it. */
   readonly files: Readonly<Record<string, string>>
   /** The addresses that couldn't be copied, and why, in words for the user. */
@@ -301,22 +387,21 @@ export interface CustomCssCopies {
 export const NO_CUSTOM_CSS_COPIES: CustomCssCopies = { source: "", imports: {}, files: {}, failures: [] }
 
 /**
- * The stylesheet the page applies for `css`: each import replaced by its copied text, each
- * address on the web by the app's copy, and anything not copied (yet) by an address that loads
- * nothing. Copies made for earlier text still apply, so typing elsewhere changes nothing.
+ * The stylesheets the page applies for `css`, in order: each import's copied sheets (after the
+ * `@layer` statements that precede it), then the account's own rules, each address on the web
+ * pointing at the app's copy and anything not copied (yet) at an address that loads nothing.
+ * Each is a sheet of its own, so no imported text can reach the account's rules. Copies made
+ * for earlier text still apply, so typing elsewhere changes nothing.
  */
-export const applyCustomCss = (css: string, copies: CustomCssCopies): string => {
-  if (!/url\(|@import/i.test(css)) return css
-  const { imports, rules } = parseCustomCss(css)
-  const head = imports.flatMap((rule) => {
-    const copied = copies.imports[customCssImportKey(rule)]
-    return copied ? [copied] : []
-  })
-  const body = rewriteCssUrls(rules, (value) => {
+export const applyCustomCss = (css: string, copies: CustomCssCopies): ReadonlyArray<string> => {
+  if (!/url\(|@import/i.test(css)) return [css]
+  const parts = parseCustomCss(css)
+  const head = importedSheets(parts, (rule) => copies.imports[customCssImportKey(rule)] ?? [])
+  const body = rewriteCssUrls(parts.rules, (value) => {
     const address = remoteAddress(value)
     return address === null ? null : (copies.files[address] ?? NOT_COPIED)
   })
-  return head.length === 0 ? body : `${head.join("\n")}\n${body}`
+  return [...head, body]
 }
 
 /** Every address on the web the text names: its imports' and its rules' (not what imports name). */

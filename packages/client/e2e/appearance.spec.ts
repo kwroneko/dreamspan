@@ -287,7 +287,14 @@ test("custom CSS's fonts, stylesheets and images are copied and load from the ap
   expect(policy).toContain("font-src 'self' blob: data:;")
 
   const css = [
+    "@layer house, mood;",
     '@import url("https://fonts.example.test/css2?family=Wren");',
+    // An imported sheet that ends inside a rule, one whose stray } tries to leave its media, and
+    // one filling the layer declared above.
+    '@import url("https://sheets.example.test/unclosed.css");',
+    '@import url("https://sheets.example.test/escape.css") print;',
+    '@import url("https://sheets.example.test/theme.css") layer(mood);',
+    "@layer house { .layer-probe { outline-color: rgb(1, 1, 1); } }",
     '@font-face { font-family: Lark; src: url(https://type.example.test/lark.ttf) format("truetype"); }',
     "body { background-image: url(https://img.example.test/bg.png), url(https://img.example.test/shape.svg); }",
     `:root { --accent: ${MARK}; }`
@@ -304,12 +311,21 @@ test("custom CSS's fonts, stylesheets and images are copied and load from the ap
   // The imported stylesheet's rules apply, its web font and the account's own font load, and
   // the background images are the app's copies.
   await page.evaluate(() => {
-    const probe = document.createElement("span")
-    probe.className = "imported-mark"
-    probe.id = "imported-probe"
-    document.body.append(probe)
+    for (const name of ["imported-mark", "imported-unclosed", "imported-escaped", "layer-probe"]) {
+      const probe = document.createElement("span")
+      probe.className = name
+      probe.id = `${name}-probe`
+      document.body.append(probe)
+    }
   })
-  await expect(page.locator("#imported-probe")).toHaveCSS("outline-color", "rgb(1, 2, 3)")
+  await expect(page.locator("#imported-mark-probe")).toHaveCSS("outline-color", "rgb(1, 2, 3)")
+  // Each imported sheet stands apart: the unclosed one applies and the account's rules after it
+  // still do; the stray } doesn't take a print rule to the screen; the declared layer order holds
+  // (mood after house, so mood's rule wins).
+  await expect(page.locator("#imported-unclosed-probe")).toHaveCSS("outline-color", "rgb(4, 5, 6)")
+  expect(await token(page, "--accent")).toBe(MARK)
+  await expect(page.locator("#imported-escaped-probe")).not.toHaveCSS("outline-color", "rgb(7, 8, 9)")
+  await expect(page.locator("#layer-probe-probe")).toHaveCSS("outline-color", "rgb(2, 2, 2)")
   const loaded = (family: string) =>
     page.evaluate(async (family) => (await document.fonts.load(`16px ${family}`)).length, family)
   await expect.poll(() => loaded("Wren")).toBe(1)

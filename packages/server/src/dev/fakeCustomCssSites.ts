@@ -24,12 +24,23 @@ const FONT_CSS = [
   ".imported-mark { outline-color: rgb(1, 2, 3); }"
 ].join("\n")
 
+const SHEETS: Readonly<Record<string, string>> = {
+  "/unclosed.css": ".imported-unclosed { outline-color: rgb(4, 5, 6)",
+  "/escape.css": "} .imported-escaped { outline-color: rgb(7, 8, 9) }",
+  "/theme.css": ".layer-probe { outline-color: rgb(2, 2, 2) }"
+}
+
 const answer = (url: URL): Response => {
   const send = (type: string, body: Uint8Array) =>
     new Response(new Uint8Array(body), { status: 200, headers: { "content-type": type } })
   if (!url.hostname.endsWith(".example.test")) return new Response(null, { status: 404 })
   if (url.pathname.startsWith("/missing")) return new Response(null, { status: 404 })
   if (url.hostname === "fonts.example.test") return send("text/css; charset=utf-8", Buffer.from(FONT_CSS))
+  // Stylesheets that end inside a rule, close more than they open, or fill a declared layer.
+  if (url.hostname === "sheets.example.test") {
+    const sheet = SHEETS[url.pathname]
+    return sheet === undefined ? new Response(null, { status: 404 }) : send("text/css", Buffer.from(sheet))
+  }
   if (url.pathname.endsWith(".ttf")) return send("font/ttf", TTF)
   if (url.pathname.endsWith(".svg")) return send("image/svg+xml", SVG)
   if (url.pathname.endsWith(".png")) return send("image/png", PNG)

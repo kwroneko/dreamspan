@@ -126,27 +126,30 @@ interface SheetHost {
 }
 
 /**
- * The account's CSS as a constructed stylesheet, last of the document's adopted sheets, so it
- * comes after the app's own and can override its tokens and rules. A constructed sheet is what
- * the page's CSP allows (it refuses `<style>` elements). Empty text takes it off the document.
+ * The account's CSS as constructed stylesheets, in order, last of the document's adopted
+ * sheets, so they come after the app's own and can override its tokens and rules. A
+ * constructed sheet is what the page's CSP allows (it refuses `<style>` elements). Each text is
+ * a sheet of its own (an imported stylesheet's copy, the account's rules), parsed apart, so
+ * one's unbalanced text can't reach the next. Empty text takes them off the document.
  */
 export class CustomCssSheet {
-  private sheet: CSSStyleSheet | null = null
+  private readonly sheets: Array<CSSStyleSheet> = []
   private readonly host: SheetHost
   private readonly make: () => CSSStyleSheet
   constructor(host: SheetHost, make: () => CSSStyleSheet) {
     this.host = host
     this.make = make
   }
-  apply(css: string) {
-    const others = this.host.adoptedStyleSheets.filter((sheet) => sheet !== this.sheet)
-    if (css.trim() === "") {
-      if (this.sheet && others.length !== this.host.adoptedStyleSheets.length) this.host.adoptedStyleSheets = others
+  apply(css: string | ReadonlyArray<string>) {
+    const texts = (typeof css === "string" ? [css] : css).filter((text) => text.trim() !== "")
+    const others = this.host.adoptedStyleSheets.filter((sheet) => !this.sheets.includes(sheet))
+    if (texts.length === 0) {
+      if (others.length !== this.host.adoptedStyleSheets.length) this.host.adoptedStyleSheets = others
       return
     }
-    this.sheet ??= this.make()
-    // Rules it can't parse are dropped, as a stylesheet's are; @import isn't loaded.
-    this.sheet.replaceSync(css)
-    this.host.adoptedStyleSheets = [...others, this.sheet]
+    while (this.sheets.length < texts.length) this.sheets.push(this.make())
+    // Rules a sheet can't parse are dropped, as a stylesheet's are; @import isn't loaded.
+    texts.forEach((text, i) => this.sheets[i]!.replaceSync(text))
+    this.host.adoptedStyleSheets = [...others, ...this.sheets.slice(0, texts.length)]
   }
 }

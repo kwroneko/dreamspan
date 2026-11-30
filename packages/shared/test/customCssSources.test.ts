@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest"
 import {
   applyCustomCss,
+  closeCssBlocks,
   customCssAddresses,
   customCssCopying,
   customCssImportKey,
@@ -116,14 +117,16 @@ describe("applyCustomCss", () => {
   const rule = parseCustomCss(css).imports[0]!
   const copies = {
     source: css,
-    imports: { [customCssImportKey(rule)]: wrapImported("@font-face { src: url(/media/css/f) }", rule) },
+    imports: { [customCssImportKey(rule)]: [wrapImported("@font-face { src: url(/media/css/f) }", rule)] },
     files: { "https://type.test/lark.ttf": "/media/css/l", "https://img.test/bg.png": "/media/css/b" },
     failures: [{ url: "https://img.test/later.png", reason: "The site answered with an error (404)." }]
   }
 
   it("puts each import's copy in its place and points every web address at its copy", () => {
-    const applied = applyCustomCss(css, copies)
-    expect(applied.startsWith("@media screen {\n@font-face { src: url(/media/css/f) }\n}")).toBe(true)
+    const sheets = applyCustomCss(css, copies)
+    expect(sheets).toHaveLength(2)
+    expect(sheets[0]).toBe("@media screen {\n@font-face { src: url(/media/css/f) }\n}")
+    const applied = sheets.join("\n")
     expect(applied).not.toContain("@import")
     expect(applied).toContain('url("/media/css/l")')
     expect(applied).toContain('url("/media/css/b")')
@@ -134,7 +137,7 @@ describe("applyCustomCss", () => {
   })
 
   it("loads nothing from the web before the copies come", () => {
-    const applied = applyCustomCss(css, NO_CUSTOM_CSS_COPIES)
+    const applied = applyCustomCss(css, NO_CUSTOM_CSS_COPIES).join("\n")
     expect(applied).not.toMatch(/https?:|\/\/img/)
     expect(customCssCopying(css, NO_CUSTOM_CSS_COPIES)).toBe(true)
     expect(customCssCopying(css, copies)).toBe(false)
@@ -143,7 +146,7 @@ describe("applyCustomCss", () => {
 
   it("leaves CSS that loads nothing as it is", () => {
     const plain = ":root { --accent: #c0f; }"
-    expect(applyCustomCss(plain, NO_CUSTOM_CSS_COPIES)).toBe(plain)
+    expect(applyCustomCss(plain, NO_CUSTOM_CSS_COPIES)).toEqual([plain])
     expect(customCssAddresses(plain)).toEqual({ imports: [], files: [] })
   })
 
@@ -152,5 +155,62 @@ describe("applyCustomCss", () => {
       "@import url(https://x.test/g.css) layer(grid) supports(display: grid) print;"
     ).imports
     expect(wrapImported("a{}", grid!)).toBe("@layer grid {\n@supports (display: grid) {\n@media print {\na{}\n}\n}\n}")
+  })
+
+  it("keeps an unclosed imported sheet from eating the account's rules", () => {
+    const text = "@import url(https://x.test/broken.css) print;\n:root { --accent: #c0f; }"
+    const [broken] = parseCustomCss(text).imports
+    const applied = applyCustomCss(text, {
+      ...NO_CUSTOM_CSS_COPIES,
+      source: text,
+      imports: { [customCssImportKey(broken!)]: [wrapImported(".a { color: red", broken!)] }
+    })
+    // Its own sheet, its block closed inside the wrapper; the account's rules a sheet apart.
+    expect(applied).toEqual(["@media print {\n.a { color: red}\n}", "\n:root { --accent: #c0f; }"])
+  })
+
+  it("keeps an imported sheet's stray } from escaping its conditions", () => {
+    const [print] = parseCustomCss("@import url(https://x.test/a.css) print;").imports
+    expect(wrapImported("} body { color: red } }", print!)).toBe("@media print {\n body { color: red } \n}")
+    // A } inside parentheses or a quoted url() ends no block; what they leave open is closed.
+    expect(closeCssBlocks("a { b: f(}) }")).toBe("a { b: f(}) }")
+    expect(closeCssBlocks('a { b: url("x" }')).toBe('a { b: url("x" })}')
+    expect(closeCssBlocks("a { b: url(x")).toBe("a { b: url(x)}")
+    expect(closeCssBlocks("a { /* }")).toBe("a { /* }*/}")
+    expect(closeCssBlocks('a { content: "}" } }')).toBe('a { content: "}" } ')
+    // A condition that could reach its text isn't used at all.
+    expect(wrapImported("a{}", { url: "x", media: "print } b", supports: null, layer: null })).toBe("")
+    expect(wrapImported("a{}", { url: "x", media: "(print", supports: null, layer: null })).toBe("")
+  })
+
+  it("declares the author's layer order before the imported layers", () => {
+    const text = [
+      "@layer base, theme;",
+      "@import url(https://x.test/theme.css) layer(theme);",
+      "@layer extra;",
+      "@import url(https://x.test/more.css);",
+      "@layer base { a { color: red } }"
+    ].join("\n")
+    const parts = parseCustomCss(text)
+    expect(parts.layers).toEqual([
+      { text: "@layer base, theme;", before: 0 },
+      { text: "@layer extra;", before: 1 }
+    ])
+    const [theme, more] = parts.imports
+    const applied = applyCustomCss(text, {
+      ...NO_CUSTOM_CSS_COPIES,
+      source: text,
+      imports: {
+        [customCssImportKey(theme!)]: [wrapImported("a { color: blue }", theme!)],
+        [customCssImportKey(more!)]: ["b {}"]
+      }
+    })
+    expect(applied.slice(0, 4)).toEqual([
+      "@layer base, theme;",
+      "@layer theme {\na { color: blue }\n}",
+      "@layer extra;",
+      "b {}"
+    ])
+    expect(applied[4]).toContain("@layer base { a { color: red } }")
   })
 })

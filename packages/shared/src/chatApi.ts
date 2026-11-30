@@ -268,7 +268,7 @@ export type DisplayPrefsChange = typeof DisplayPrefsChange.Type
  */
 export const CustomCssCopies = Schema.Struct({
   source: Schema.String,
-  imports: Schema.Record(Schema.String, Schema.String),
+  imports: Schema.Record(Schema.String, Schema.Array(Schema.String)),
   files: Schema.Record(Schema.String, Schema.String),
   failures: Schema.Array(Schema.Struct({ url: Schema.String, reason: Schema.String }))
 })

@@ -21,6 +21,7 @@ import { CustomCssApi, type CustomCssCopies as Copies } from "@dreamspan/shared/
 import {
   type CustomCssImport,
   customCssImportKey,
+  importedSheets,
   NO_CUSTOM_CSS_COPIES,
   NOT_COPIED,
   parseCustomCss,
@@ -68,6 +69,37 @@ const MAX_IMPORT_DEPTH = 3
 /** One copying of an account's CSS, every download included. */
 const RUN_MS = 60_000
 const PER_RUN_DOWNLOADS = 4
+/**
+ * Copyings running at once across accounts; more wait their turn. Each holds at most
+ * `MAX_TOTAL_BYTES` of downloads in memory until stored, so together at most twice that.
+ */
+const MAX_CONCURRENT_RUNS = 2
+/** Downloads at once across accounts, every copying's together. */
+export const MAX_CONCURRENT_DOWNLOADS = 6
+/** What an account's copyings may download in an hour, failed downloads included. */
+export const MAX_HOURLY_BYTES = 64 * MiB
+const HOUR_MS = 60 * 60_000
+
+/** At most `size` holders at once; the others wait, first come first served. */
+export class Limiter {
+  private running = 0
+  private readonly waiting: Array<() => void> = []
+  private readonly size: number
+  constructor(size: number) {
+    this.size = size
+  }
+  async take(): Promise<() => void> {
+    while (this.running >= this.size) await new Promise<void>((resume) => this.waiting.push(resume))
+    this.running++
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      this.running--
+      this.waiting.shift()?.()
+    }
+  }
+}
 
 /** Where the page reads a copy. */
 export const CUSTOM_CSS_ROUTE = "/media/css/"
@@ -151,6 +183,7 @@ export const makeCustomCssFetcher = (
     maxBytes: MAX_STYLESHEET_BYTES,
     classify: classifyStylesheet,
     headers: { "user-agent": BROWSER_AGENT, accept: "text/css,*/*;q=0.1" },
+    httpsOnly: true,
     ...limits
   })
   const files = makeExternalFetcher(network, {
@@ -161,6 +194,7 @@ export const makeCustomCssFetcher = (
       "user-agent": BROWSER_AGENT,
       accept: "font/woff2,font/woff,image/avif,image/webp,image/svg+xml,image/*;q=0.8,*/*;q=0.5"
     },
+    httpsOnly: true,
     ...limits
   })
   // Redirects to another site are followed: every hop's address is checked as the first's.
@@ -178,6 +212,7 @@ export const failureReason = (error: unknown, kind: CopyKind): string => {
   if (error instanceof ExternalMediaRefused) {
     const message = error.message
     if (error.status !== undefined) return `The site answered with an error (${error.status}).`
+    if (/Only HTTPS/.test(message)) return "It moved to an address that isn't https."
     if (/not public|Only public/.test(message)) return "Its address isn't a public web address."
     if (/too large|size limit/.test(message)) return "The file is too large."
     if (/too long/.test(message)) return "The site took too long to answer."
@@ -197,9 +232,15 @@ export interface CopyInputs {
   readonly fetch: CustomCssFetch["fetch"] | null
   readonly signal: AbortSignal
   readonly now: () => number
+  /** The downloads every copying shares (`MAX_CONCURRENT_DOWNLOADS`); this copying's alone if absent. */
+  readonly downloads?: Limiter
+  /** What the account may still download (`MAX_HOURLY_BYTES` less the last hour's); no limit if absent. */
+  readonly allowance?: number
 }
 
 export interface CopyResult {
+  /** Every byte downloaded, failed downloads included, for the account's hourly allowance. */
+  readonly downloaded: number
   readonly copies: Copies
   /** Every address the text uses, its copy or failure: the account's rows from now on. */
   readonly rows: ReadonlyArray<CustomCssFileRow>
@@ -215,14 +256,16 @@ export const makeCopies = async (source: string, inputs: CopyInputs): Promise<Co
   const extra: Array<{ url: string; reason: string }> = []
   let files = 0
   let bytes = 0
-  let running = 0
-  const waiting: Array<() => void> = []
+  let downloaded = 0
+  const allowance = inputs.allowance ?? Number.POSITIVE_INFINITY
+  const perRun = new Limiter(PER_RUN_DOWNLOADS)
+  // This copying's turn first, then one of the downloads every copying shares.
   const slot = async () => {
-    while (running >= PER_RUN_DOWNLOADS) await new Promise<void>((resume) => waiting.push(resume))
-    running++
+    const mine = await perRun.take()
+    const shared = await inputs.downloads?.take()
     return () => {
-      running--
-      waiting.shift()?.()
+      shared?.()
+      mine()
     }
   }
   const failed = (url: string, reason: string): CustomCssFileRow => ({
@@ -236,10 +279,14 @@ export const makeCopies = async (source: string, inputs: CopyInputs): Promise<Co
     const release = await slot()
     let received = 0
     try {
+      inputs.signal.throwIfAborted()
+      // Every byte received counts, also of a download refused afterwards (wrong type, too large).
       const file = await inputs.fetch(url, kind, inputs.signal, (chunk) => {
         received += chunk
         bytes += chunk
+        downloaded += chunk
         if (bytes > MAX_TOTAL_BYTES) throw new Budget(`Your copies would take more than ${MAX_TOTAL_BYTES / MiB} MB.`)
+        if (downloaded > allowance) throw new Budget("You've copied a lot from the web this hour. Try again later.")
       })
       try {
         const data = await readFile(file.path)
@@ -251,7 +298,6 @@ export const makeCopies = async (source: string, inputs: CopyInputs): Promise<Co
         await file.dispose()
       }
     } catch (error) {
-      bytes -= received
       return failed(url, inputs.signal.aborted ? "Copying took too long." : failureReason(error, kind))
     } finally {
       release()
@@ -325,11 +371,19 @@ export const makeCopies = async (source: string, inputs: CopyInputs): Promise<Co
     return out
   }
   /**
-   * An imported stylesheet as the CSS that takes its import's place: "" when it's inlined
-   * elsewhere already, null if it wasn't copied.
+   * An import's conditions for wrapping one of its sheets: an anonymous layer gets a name of
+   * its own, so its sheets share the one layer the import made.
    */
-  const sheet = async (url: string, depth: number): Promise<string | null> => {
-    if (inlined.has(url)) return ""
+  let anonymous = 0
+  const layered = (rule: CustomCssImport): CustomCssImport =>
+    rule.layer === "" ? { ...rule, layer: `dreamspan-anonymous-${++anonymous}` } : rule
+  /**
+   * An imported stylesheet as the stylesheets that take its import's place, in order (each
+   * parsed apart: its imports', then its own rules): none when it's inlined elsewhere already,
+   * null if it wasn't copied.
+   */
+  const sheet = async (url: string, depth: number): Promise<Array<string> | null> => {
+    if (inlined.has(url)) return []
     inlined.add(url)
     if (++sheets > MAX_IMPORTS) {
       extra.push({ url, reason: `Too many imported stylesheets: at most ${MAX_IMPORTS} are copied.` })
@@ -372,10 +426,16 @@ export const makeCopies = async (source: string, inputs: CopyInputs): Promise<Co
     // depend on which site answers first.
     let ahead = MAX_IMPORTS - sheets
     for (const { address } of children) if (!inlined.has(address) && ahead-- > 0) void row(address, "stylesheet")
-    const nested: Array<string> = []
+    // Each import's sheets by its rule, so they keep their place among the `@layer` statements.
+    const nested = new Map<CustomCssImport, Array<string>>()
     for (const { rule, address } of children) {
       const inner = await sheet(address, depth + 1)
-      if (inner) nested.push(wrapImported(inner, rule))
+      const conditions = layered(rule)
+      if (inner)
+        nested.set(
+          rule,
+          inner.map((text) => wrapImported(text, conditions))
+        )
     }
     const { css } = await rewrite(parts.rules.replace(/^\s*@charset\s+[^;]*;/i, ""), url)
     importedText += css.length
@@ -383,15 +443,18 @@ export const makeCopies = async (source: string, inputs: CopyInputs): Promise<Co
       extra.push({ url, reason: tooLarge })
       return null
     }
-    return [...nested, css].join("\n")
+    return [...importedSheets(parts, (rule) => nested.get(rule) ?? []), css]
   }
 
   const parts = parseCustomCss(source)
-  const imports: Record<string, string> = {}
+  const imports: Record<string, ReadonlyArray<string>> = {}
   for (const { rule, address } of importsOf(parts.imports, undefined)) {
-    const css = await sheet(address, 1)
-    if (css === null) continue
-    imports[customCssImportKey(rule)] = css === "" ? "" : wrapImported(css, rule)
+    const made = await sheet(address, 1)
+    if (made === null) continue
+    const conditions = layered(rule)
+    imports[customCssImportKey(rule)] = made
+      .map((text) => wrapImported(text, conditions))
+      .filter((text) => text.trim() !== "")
   }
   const own = await rewrite(parts.rules, undefined)
   const used = await Promise.all(rows.values())
@@ -402,7 +465,8 @@ export const makeCopies = async (source: string, inputs: CopyInputs): Promise<Co
   return {
     copies: { source, imports, files: Object.fromEntries(own.copies), failures },
     rows: used,
-    fresh
+    fresh,
+    downloaded
   }
 }
 
@@ -440,6 +504,20 @@ export class CustomCssCopies extends Context.Service<CustomCssCopies, CustomCssC
       }
       const due = new Map<string, number>()
       let active = 0
+      // Across accounts: copyings at once (what they hold in memory with them), and downloads.
+      const runs = Semaphore.makeUnsafe(MAX_CONCURRENT_RUNS)
+      const downloads = new Limiter(MAX_CONCURRENT_DOWNLOADS)
+      /** Each account's downloads of the last hour: when, and how many bytes. */
+      const spent = new Map<string, Array<{ readonly at: number; readonly bytes: number }>>()
+      const allowanceOf = (userId: string, now: number) => {
+        const recent = (spent.get(userId) ?? []).filter((entry) => now - entry.at < HOUR_MS)
+        if (recent.length === 0) spent.delete(userId)
+        else spent.set(userId, recent)
+        return MAX_HOURLY_BYTES - recent.reduce((total, entry) => total + entry.bytes, 0)
+      }
+      const spend = (userId: string, bytes: number) => {
+        if (bytes > 0) spent.set(userId, [...(spent.get(userId) ?? []), { at: Date.now(), bytes }])
+      }
 
       /** One copying: false when the text changed meanwhile (its own copying records it). */
       const once = (userId: UserId) =>
@@ -449,20 +527,29 @@ export class CustomCssCopies extends Context.Service<CustomCssCopies, CustomCssC
           const source = prefs.customCss
           if (state.copies?.source === source) return state.copies
           if (source === "" && state.copies === null && state.files.length === 0) return NO_CUSTOM_CSS_COPIES
+          // Held until the downloads are stored: the copying's bytes are in memory till then.
+          return yield* runs.withPermits(1)(copy(userId, source, state.files))
+        })
+
+      const copy = (userId: UserId, source: string, files: ReadonlyArray<CustomCssFileRow>) =>
+        Effect.gen(function* () {
           const fetcher = fetchers.get("media.custom-css")
           const made = yield* Effect.tryPromise({
             try: (signal) => {
               const run = AbortSignal.any([signal, AbortSignal.timeout(RUN_MS)])
               return makeCopies(source, {
-                known: new Map(state.files.map((file) => [file.url, file])),
+                known: new Map(files.map((file) => [file.url, file])),
                 readStored: (sha256) => readFile(join(config.dataDir, mediaPath(sha256))),
                 fetch: fetcher?.fetch ?? null,
                 signal: run,
-                now: Date.now
+                now: Date.now,
+                downloads,
+                allowance: allowanceOf(userId, Date.now())
               })
             },
             catch: (error) => error
           })
+          spend(userId, made.downloaded)
           const hashes = [...made.fresh.keys()]
           const recorded = yield* holds.holding(
             hashes,
