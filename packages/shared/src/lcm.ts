@@ -706,6 +706,16 @@ export class LcmApi extends RpcGroup.make(
   })
 ) {}
 
+/** One state's whole text in a summary edit's history, in a group of its own: AppCoreApi is at TypeScript's instantiation depth. */
+export class SummaryDraftStateApi extends RpcGroup.make(
+  /** For the edit history to show (`ui/EditHistory`), as `EditorDraftState` for a note's field. */
+  Rpc.make("SummaryDraftState", {
+    payload: { forkId: Schema.optionalKey(Schema.NullOr(ForkId)), summaryId: SummaryId, seq: Schema.Int },
+    success: Schema.String,
+    error: Schema.Union([NotFound, ServerError])
+  })
+) {}
+
 /** Reset summaries, in a group of its own: AppCoreApi is at TypeScript's instantiation depth. */
 export class ResetSummariesApi extends RpcGroup.make(
   /**

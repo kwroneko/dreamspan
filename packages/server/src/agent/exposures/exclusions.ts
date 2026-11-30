@@ -385,6 +385,7 @@ export const operationExclusions: Readonly<Record<string, string>> = {
   SubscribeChat: "Streaming UI subscription; a tool must return a bounded result.",
   SubscribeNotices: "Streaming UI subscription; a tool must return a bounded result.",
   SummaryDraftHistory: "Not exposed in W6: no approved, complete undo adapter for this UI workflow.",
+  SummaryDraftState: "Not exposed in W6: no approved, complete undo adapter for this UI workflow.",
   SwitchBranch: "Not exposed in W6: no approved, complete undo adapter for this UI workflow.",
   SetRemoteUpdatesIgnored: "Not exposed in W6: no approved, complete undo adapter for this UI workflow.",
   TakeRemoteVersion: "Not exposed in W6: no approved, complete undo adapter for this UI workflow.",

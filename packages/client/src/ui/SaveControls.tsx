@@ -25,7 +25,9 @@ export function SaveControls({
   failed = null,
   onSave,
   onRevert,
-  adds = null
+  adds = null,
+  message = true,
+  explain = {}
 }: {
   /** What's saved, unique to it (a ref's id): the revision message's open state and text are kept under it. */
   place: string
@@ -37,8 +39,14 @@ export function SaveControls({
   onRevert: () => Promise<unknown>
   /** A card not in the user's cards yet, which saving adds (spec/CARD-SOURCES.md §4.5): its name. */
   adds?: string | null
+  /** False: no "Save with message…", for what's saved without a revision message (a summary). */
+  message?: boolean
+  /** What Save, Revert and the unchanged state do here, where it differs from a document's revisions. */
+  explain?: { readonly save?: string; readonly revert?: string; readonly clean?: string }
 }) {
-  const saveHint = adds === null ? hints.save : `Saves your changes and adds ${adds} to your cards.`
+  const saveHint = explain.save ?? (adds === null ? hints.save : `Saves your changes and adds ${adds} to your cards.`)
+  const revertHint = explain.revert ?? hints.revert
+  const cleanHint = explain.clean ?? hints.clean
   const messageHint =
     adds === null ? hints.message : `Saves your changes with a note saying what changed and adds ${adds} to your cards.`
   const [writing, setWriting] = useDurableFields().useOpen(`save-message:${place}`)
@@ -89,24 +97,26 @@ export function SaveControls({
         focusableWhenDisabled
         aria-busy={pending || undefined}
         className={`${square} ${pending ? "data-disabled:pointer-events-auto! data-disabled:opacity-100!" : actionable ? "" : inert}`}
-        hint={actionable ? saveHint : hints.clean}
+        hint={actionable ? saveHint : blocked && changed ? blocked : cleanHint}
         onClick={() => actionable && void save(null)}
       >
         {pending ? <Spinner /> : <Icon name="save" />}
       </Button>
-      <Button
-        ref={messageButton}
-        variant="ghost"
-        aria-label="Save with message…"
-        aria-pressed={writing}
-        disabled={!actionable}
-        focusableWhenDisabled
-        className={`${square} ${actionable ? "" : inert}`}
-        hint={actionable ? messageHint : hints.clean}
-        onClick={() => actionable && setWriting(!writing)}
-      >
-        <Icon name="save-message" />
-      </Button>
+      {message && (
+        <Button
+          ref={messageButton}
+          variant="ghost"
+          aria-label="Save with message…"
+          aria-pressed={writing}
+          disabled={!actionable}
+          focusableWhenDisabled
+          className={`${square} ${actionable ? "" : inert}`}
+          hint={actionable ? messageHint : cleanHint}
+          onClick={() => actionable && setWriting(!writing)}
+        >
+          <Icon name="save-message" />
+        </Button>
+      )}
       <Button
         variant="ghost"
         aria-label="Revert"
@@ -114,7 +124,7 @@ export function SaveControls({
         disabled={!revertable}
         focusableWhenDisabled
         className={`${square} ${revertable ? "" : inert}`}
-        hint={revertable ? hints.revert : hints.clean}
+        hint={revertable ? revertHint : cleanHint}
         onClick={() => {
           if (!revertable) return
           setReverting(true)
@@ -130,7 +140,7 @@ export function SaveControls({
       >
         {failed ? `Couldn't save: ${failed}` : justSaved && !changed ? "Revision saved." : ""}
       </span>
-      {writing && (
+      {message && writing && (
         <span
           data-layout-overlay="Revision message opens below the save buttons"
           className="absolute top-full right-0 z-20 mt-1 flex w-64 flex-col gap-2 rounded-md border border-border bg-surface-raised p-2 shadow-lg"

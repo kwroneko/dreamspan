@@ -2,11 +2,13 @@ import { isPendingChat, notStarted } from "./chatStarted.ts"
 import { usePlaceParam } from "../../usePlaceParam.ts"
 import { showToast } from "../../ui/Toast.tsx"
 import { SlotOutlet } from "../../slots.tsx"
-import { summaryEditorTools, summaryTextEditor } from "./editorHistory.tsx"
+import { summaryEditorStrip, summaryEditorTools, summaryTextEditor } from "./editorHistory.tsx"
 // The summaries in use on the path shown (DESIGN §8.1, ARCHITECTURE §16): by level and
 // range, each with its state and what can be done to it. Nothing here generates: asking for
 // a summary to be made again is a request the planner finds with the next reply.
 import { useSyncExternalStore, useEffect, useMemo, useRef, useState } from "react"
+import { createPortal } from "react-dom"
+import { SaveControls } from "../../ui/SaveControls.tsx"
 import type { SlotId } from "@dreamspan/shared/chat.ts"
 import type { LcmBackfill, LcmJob, LcmState, LcmSummary, SummaryRevision } from "@dreamspan/shared/lcm.ts"
 import type { AppError } from "../../errors.ts"
@@ -17,7 +19,7 @@ import { Icon } from "../../ui/Icon.tsx"
 import { Menu, MenuItem } from "../../ui/Menu.tsx"
 import { RevisionComparison } from "../../ui/RevisionDiff.tsx"
 import { Alert, Disclosure } from "../../ui/Surface.tsx"
-import { IconButton, Tooltip } from "../../ui/Tooltip.tsx"
+import { ToggleIconButton, Tooltip } from "../../ui/Tooltip.tsx"
 import { EstimateList, ResetSummariesDialog } from "./EnableLcmDialog.tsx"
 import {
   boundaryText,
@@ -50,8 +52,22 @@ function Problem({ error }: { error: AppError | null }) {
   ) : null
 }
 
-/** The text of a summary being edited, saved as a draft while typing and as a revision on Save. */
-function Editor({ session, summary, onDone }: { session: ChatSession; summary: LcmSummary; onDone: () => void }) {
+/**
+ * The text of a summary being edited, saved as a draft while typing and as a revision on Save.
+ * Save and Revert are the editors' revision cluster (`ui/SaveControls`), put in the summary's
+ * header (`controls`) as a note has them in its own, so opening the comparison below never moves them.
+ */
+function Editor({
+  session,
+  summary,
+  controls,
+  onDone
+}: {
+  session: ChatSession
+  summary: LcmSummary
+  controls: HTMLElement | null
+  onDone: () => void
+}) {
   const userId = useSession().user.id
   // The same draft as the summary's own tab, when that's open (summaryEdit.tsx).
   const store = useSharedSummaryDraft(session, userId, summary)
@@ -68,24 +84,42 @@ function Editor({ session, summary, onDone }: { session: ChatSession; summary: L
     })
   )
   const [pending, setPending] = useState(false)
-  const finish = async (action: () => Promise<{ ok: boolean }>) => {
+  const save = async () => {
     setPending(true)
-    const outcome = await action()
+    const outcome = await store.commit()
     setPending(false)
+    // Text typed while the revision was being saved keeps the edit open.
+    const done = outcome.ok && outcome.value.done
+    if (done) onDone()
+    return done
+  }
+  // Ends the edit unsaved: the text goes back to the saved revision, what was typed one step
+  // back in the edit's history. Text typed meanwhile keeps the edit open.
+  const revert = async () => {
+    const outcome = await store.discard()
     if (outcome.ok) onDone()
   }
   return (
-    <form
-      className="flex flex-col gap-2"
-      onSubmit={(event) => {
-        event.preventDefault()
-        // Text typed while the revision was being saved keeps the edit open.
-        void finish(async () => {
-          const outcome = await store.commit()
-          return { ok: outcome.ok && outcome.value.done }
-        })
-      }}
-    >
+    <div className="flex flex-col gap-2">
+      {controls &&
+        createPortal(
+          <SaveControls
+            place={`summary:${summary.id}`}
+            changed={view.changed}
+            pending={pending}
+            blocked={view.text.trim() === "" ? "A summary can't be empty: type its text to save it." : null}
+            message={false}
+            explain={{
+              save: "Uses this text for the summary from now on, as a new revision.",
+              revert:
+                "Goes back to the text in use and closes the editor. What you typed stays in the text's edit history.",
+              clean: "No changes to the text in use."
+            }}
+            onSave={save}
+            onRevert={revert}
+          />,
+          controls
+        )}
       <SlotOutlet
         slot={summaryTextEditor}
         props={{
@@ -94,7 +128,8 @@ function Editor({ session, summary, onDone }: { session: ChatSession; summary: L
           base: base ?? "",
           readOnly: view.loading || base === null,
           onChange: (value) => store.setText(value),
-          expandTab: tab
+          expandTab: tab,
+          tools: <SlotOutlet slot={summaryEditorStrip} props={{ draft: store }} />
         }}
       />
       <SummaryDraftStatus view={view} fresh={summary.fresh} />
@@ -108,28 +143,7 @@ function Editor({ session, summary, onDone }: { session: ChatSession; summary: L
         </>
       )}
       <Problem error={view.error} />
-      <div className="flex flex-wrap gap-2">
-        <Tooltip label="Uses this text for the summary from now on, as a new revision.">
-          <Button type="submit" variant="primary" pending={pending} disabled={!view.changed || view.text.trim() === ""}>
-            Save
-          </Button>
-        </Tooltip>
-        <Tooltip label="Takes back the last change to the text.">
-          <Button onClick={() => void store.undo()} disabled={view.loading}>
-            Undo
-          </Button>
-        </Tooltip>
-        <Tooltip label="Discards the summary edit.">
-          <Button
-            onClick={() => void finish(() => store.discard())}
-            pending={pending}
-            aria-label="Discard the summary edit"
-          >
-            Discard
-          </Button>
-        </Tooltip>
-      </div>
-    </form>
+    </div>
   )
 }
 
@@ -274,6 +288,8 @@ function SummaryRow({
   ])
   const [error, setError] = useState<AppError | null>(null)
   const [loaded, setLoaded] = useState<string | null>(null)
+  // Where the editor puts its Save and Revert: in the header, while editing.
+  const [controls, setControls] = useState<HTMLSpanElement | null>(null)
   const ref = useRef<HTMLLIElement>(null)
   useEffect(() => {
     if (focused) ref.current?.scrollIntoView({ block: "nearest" })
@@ -366,14 +382,25 @@ function SummaryRow({
               </Button>
             </Tooltip>
           ) : (
-            <IconButton
-              icon="edit"
-              label={`Edit the summary of ${range.toLowerCase()}`}
-              hint={mode === "edit" ? "This summary is already open for editing." : "Edit the text"}
-              disabled={mode === "edit"}
-              focusableWhenDisabled
-              onClick={() => setMode("edit")}
-            />
+            <>
+              {/* The editor's Save and Revert, before the pencil so it stays put (as a note's header). */}
+              {mode === "edit" && (
+                // The header's buttons sit flush: the cluster's own gap would make its spacing uneven.
+                <span ref={setControls} className="inline-flex h-8 items-center [&>[role=group]]:gap-0" />
+              )}
+              <ToggleIconButton
+                quiet
+                icon="edit"
+                label={`Edit the summary of ${range.toLowerCase()}`}
+                hint={
+                  mode === "edit"
+                    ? "Closes the editor. Unsaved text stays as a draft for when you edit it again."
+                    : "Edit the text"
+                }
+                pressed={mode === "edit"}
+                onClick={() => setMode(mode === "edit" ? "view" : "edit")}
+              />
+            </>
           )}
           <SlotOutlet slot={summaryPreviews} props={{ summary, session }} />
           {!failed && (
@@ -447,6 +474,7 @@ function SummaryRow({
           key={session.snapshot().forkId}
           session={session}
           summary={{ ...summary, content }}
+          controls={controls}
           onDone={() => setMode("view")}
         />
       ) : (
