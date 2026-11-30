@@ -74,6 +74,16 @@ export const settingsPlaces = [
     shown: (page) => page.getByLabel("Summarization instruction", { exact: true })
   }),
   place({
+    name: "Settings, interface: custom CSS",
+    source: "features/chat/Appearance.tsx:207",
+    setup: async () => null,
+    open: async (page, _, ctx) => {
+      await go(page, ctx, "/settings/interface")
+      return page.getByRole("textbox", { name: "Custom CSS", exact: true })
+    },
+    shown: (page) => page.getByRole("textbox", { name: "Custom CSS", exact: true })
+  }),
+  place({
     name: "Save a key: addresses",
     source: "features/credentials.tsx:307",
     setup: async () => null,
