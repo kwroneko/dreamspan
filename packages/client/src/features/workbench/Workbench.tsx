@@ -268,6 +268,13 @@ const scrolled = (root: HTMLElement) => {
   return kept
 }
 
+/**
+ * Tab elements' scroll positions, noted by the frame they were in while still in the page. A
+ * frame that goes (a split puts it under a new parent, so React makes it anew) takes its body
+ * out with the tab still inside, and a detached element's scroll reads 0.
+ */
+const notedScroll = new WeakMap<Element, Array<[Element, number, number]>>()
+
 function TabHost({ tab, store, target }: { tab: Tab; store: WorkbenchStore; target: HTMLElement | null }) {
   const [container] = useState(() => {
     const element = document.createElement("div")
@@ -314,7 +321,9 @@ function TabHost({ tab, store, target }: { tab: Tab; store: WorkbenchStore; targ
     }
     kept.current = []
     return () => {
-      kept.current = scrolled(container)
+      // Out of the page already, its frame gone first: what the frame noted.
+      kept.current = container.isConnected ? scrolled(container) : (notedScroll.get(container) ?? [])
+      notedScroll.delete(container)
       container.remove()
     }
   }, [target, container])
@@ -373,7 +382,16 @@ type SlotRef = (frameId: string, element: HTMLElement) => () => void
 
 /** Registers a frame's body as its tabs' place while mounted. */
 function useSlot(slotRef: SlotRef, frameId: string, element: HTMLElement | null) {
-  const register = useEffectEvent(() => (element ? slotRef(frameId, element) : undefined))
+  const register = useEffectEvent(() => {
+    if (!element) return undefined
+    const release = slotRef(frameId, element)
+    return () => {
+      // Before React takes the frame's body out of the page, while its tab's scroll still reads.
+      for (const child of element.children)
+        if (child instanceof HTMLElement && child.dataset["workbenchTab"]) notedScroll.set(child, scrolled(child))
+      release()
+    }
+  })
   useLayoutEffect(() => register(), [frameId, element])
 }
 
