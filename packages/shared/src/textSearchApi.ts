@@ -16,6 +16,7 @@ import {
 import { EntityId } from "./chat.ts"
 import { CHAT_FILTERS } from "./chatBrowse.ts"
 import { MessageCount, MessageCursor, MessageQuery, MessageSearchPage, MessageSort } from "./messageSearch.ts"
+import { CARD_TEXT_PARTS, CardTextHit, CardTextPart, CardTextQuery } from "./cardTextSearch.ts"
 
 /**
  * Which chats a message search looks through: those the Chats tab's filter shows (`filter`,
@@ -48,6 +49,18 @@ export class TextSearchApi extends RpcGroup.make(
   Rpc.make("CountMessages", {
     payload: { text: MessageQuery, ...SearchScope },
     success: MessageCount,
+    error: ServerError
+  }),
+  /**
+   * The user's cards (archived ones too; the lists filter them) whose `parts` have `text` as one
+   * piece anywhere, ignoring case, each with the line around its first match (cardTextSearch.ts).
+   */
+  Rpc.make("SearchCardText", {
+    payload: {
+      text: CardTextQuery,
+      parts: Schema.Array(CardTextPart).check(Schema.isMinLength(1), Schema.isMaxLength(CARD_TEXT_PARTS.length))
+    },
+    success: Schema.Array(CardTextHit),
     error: ServerError
   }),
   /** Every entry of the chosen kinds with a match, by field, as its editor shows it now. */

@@ -1,5 +1,6 @@
 import type { CardBrowse } from "./cardBrowse.tsx"
 import type { SourceFilterValue } from "@dreamspan/shared/cardSources.ts"
+import { type CardSearchPart, readCardSearchParts, writeCardSearchParts } from "@dreamspan/shared/cardTextSearch.ts"
 
 /** The characters' filters, in their order (`cardBrowse.tsx`), here so the URL's parsing needs no UI. */
 export const CARD_FILTERS = ["all", "used", "unused", "favourites", "personas", "groups", "archived"] as const
@@ -17,6 +18,8 @@ export const homeSearch = [
   // Group forks (cardFamilies.ts): `group=true`.
   "group",
   "q",
+  // The parts the search looks in besides names (cardTextMatches.ts): `qin=description,tags`, `qin=all`.
+  "qin",
   "pinsSort",
   // The family shown open under Group forks (cardFamilies.ts).
   "family",
@@ -40,6 +43,8 @@ export interface RemoteBrowse {
 
 export interface HomeBrowse extends CardBrowse {
   readonly search: string
+  /** The parts of a card the search looks in ("In:"); the names alone by default. */
+  readonly parts: ReadonlyArray<CardSearchPart>
   readonly pinsSort: "recent" | "created" | "name"
   /** The fork family listed open (its first card's id), under Group forks; null: every family one tile. */
   readonly family: string | null
@@ -77,6 +82,7 @@ export const readHomeSearch = (search: Record<string, unknown>): HomeBrowse => {
     withPersonas: search.personas === true,
     grouped: search.group === true,
     search: typeof search.q === "string" ? search.q : "",
+    parts: readCardSearchParts(search.qin),
     pinsSort: (["recent", "created", "name"] as const).find((v) => v === search.pinsSort) ?? "recent",
     family: typeof search.family === "string" && search.family !== "" ? search.family.slice(0, 64) : null,
     source,
@@ -99,6 +105,7 @@ export const writeHomeSearch = (state: HomeBrowse) => ({
   personas: state.withPersonas || undefined,
   group: state.grouped || undefined,
   q: state.search || undefined,
+  qin: writeCardSearchParts(state.parts),
   pinsSort: state.pinsSort === "recent" ? undefined : state.pinsSort,
   family: state.family ?? undefined,
   sq: state.remote.text || undefined,

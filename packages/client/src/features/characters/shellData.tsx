@@ -28,6 +28,7 @@ import { Avatar } from "../../ui/Avatar.tsx"
 import { PICTURE_TOGGLE, Tooltip } from "../../ui/Tooltip.tsx"
 import { FavouriteStar, SortDate } from "./cardBrowse.tsx"
 import type { CardSort } from "./cardRecency.ts"
+import { CARD_SEARCH_PART_LABELS, type CardTextHit } from "@dreamspan/shared/cardTextSearch.ts"
 import { type FamilyPlace } from "./cardFamilies.ts"
 import { Icon } from "../../ui/Icon.tsx"
 import { rememberPanel } from "../chat/ChatPanels.tsx"
@@ -336,6 +337,7 @@ export function CharacterGrid({
   status,
   markPersonas = false,
   families,
+  excerpts,
   className,
   children
 }: {
@@ -349,6 +351,8 @@ export function CharacterGrid({
    * family's id) opens to its members; `onToggle` opens one or closes it (null). Absent: every card its own tile.
    */
   families?: CardFamilies | undefined
+  /** The search's match in a card's text (textExcerpts in cardBrowse.tsx), by entity id: its line on the tile. */
+  excerpts?: ReadonlyMap<string, CardTextHit> | undefined
   className: string
   children?: ReactNode
 }) {
@@ -364,6 +368,7 @@ export function CharacterGrid({
           {...(pick ? { pick } : {})}
           status={status?.get(c.card.entityId)}
           marked={markPersonas && c.persona}
+          found={excerpts?.get(c.card.entityId)}
           {...("family" in tile && tile.family && families ? { family: tile.family, onFamily: families.onToggle } : {})}
         />
       ))}
@@ -455,6 +460,29 @@ export function TileFace({
   )
 }
 
+/** A text match's line: the words around it, the match marked. */
+function TileExcerpt({ hit }: { hit: CardTextHit }) {
+  const { text, at, length, before } = hit.excerpt
+  const lead = `${before ? "…" : ""}${text.slice(0, at)}`
+  // On a narrow tile the words before give way first, from their start, so the match stays in view.
+  return (
+    <>
+      {lead && (
+        <span
+          data-layout-audit-ignore="text: The words before a match give way from their start so the match stays in view"
+          className="flex max-w-[35%] min-w-0 shrink-0 justify-end overflow-hidden whitespace-pre"
+        >
+          <span>{lead}</span>
+        </span>
+      )}
+      <span className="min-w-0 flex-1 truncate whitespace-pre">
+        <mark className="rounded-sm bg-warning/30 text-text">{text.slice(at, at + length)}</mark>
+        {text.slice(at + length)}
+      </span>
+    </>
+  )
+}
+
 /**
  * A character's tile: its picture, names and use, with its favourite star and archive toggle
  * over the picture's top corners.
@@ -466,6 +494,7 @@ function CharacterTile({
   pick,
   status,
   marked,
+  found,
   family,
   onFamily
 }: {
@@ -475,6 +504,8 @@ function CharacterTile({
   status: string | undefined
   /** A persona in a mixed list: the "Persona" badge on its picture. */
   marked: boolean
+  /** Where the search found it in its text: shown in place of its use and date, on the same line. */
+  found?: CardTextHit | undefined
   /** Its place in a family shown as one tile (cardFamilies.ts). */
   family?: FamilyPlace
   onFamily?: (family: string | null) => void
@@ -499,11 +530,20 @@ function CharacterTile({
       // A pick's tooltip names it already.
       title={pick ? undefined : c.label}
     >
-      {/* The date a date sort orders by shares the last line, so tiles keep their height. */}
-      <span className="mt-auto flex min-w-0 items-baseline justify-between gap-1.5 text-xs text-muted">
-        <span className="shrink-0">{c.chats ? `${c.chats} ${c.chats === 1 ? "chat" : "chats"}` : "Never used"}</span>
-        <SortDate card={card} sort={sort} />
-      </span>
+      {/* The date a date sort orders by shares the last line, so tiles keep their height. A
+          match in the card's text takes that line while the search finds it there, so no tile
+          grows or moves as a search starts or ends. */}
+      {found ? (
+        <span data-tile-excerpt className="mt-auto flex min-w-0 text-xs text-muted">
+          <span className="sr-only">Found in {CARD_SEARCH_PART_LABELS[found.part]}: </span>
+          <TileExcerpt hit={found} />
+        </span>
+      ) : (
+        <span className="mt-auto flex min-w-0 items-baseline justify-between gap-1.5 text-xs text-muted">
+          <span className="shrink-0">{c.chats ? `${c.chats} ${c.chats === 1 ? "chat" : "chats"}` : "Never used"}</span>
+          <SortDate card={card} sort={sort} />
+        </span>
+      )}
     </TileFace>
   )
   // Dropped on a frame, the card's full-size editor opens there (owner, 2026-11-07): the

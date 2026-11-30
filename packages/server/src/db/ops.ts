@@ -301,6 +301,7 @@ import {
 import { AvatarCrop } from "@dreamspan/shared/media.ts"
 import { ModelPatches, ModelPatchResult } from "@dreamspan/shared/modelPatch.ts"
 import { Schema } from "effect"
+import { CardTextHit, CardTextPart, CardTextQuery } from "@dreamspan/shared/cardTextSearch.ts"
 import { Rpc, RpcGroup } from "effect/rpc"
 import { mergeOps } from "./opsOf.ts"
 import { CastCard, ChatSummary, FrozenMacros, QueuedMessage } from "@dreamspan/shared/chat.ts"
@@ -6502,6 +6503,15 @@ const ReadOpsOwn = RpcGroup.make(
     payload: { userId: UserId, search: LibrarySearch, choices: Schema.Array(LibraryChoice) },
     success: LibraryReplacePlan,
     error: Schema.Union([LibraryReplaceRejected, StorageError])
+  }),
+  /**
+   * The user's live cards whose `parts` have `text` (cardTextSearch.ts, ARCHITECTURE §5
+   * "Characters"), archived ones too, each with the line around its first match.
+   */
+  Rpc.make("SearchCardText", {
+    payload: { userId: UserId, text: CardTextQuery, parts: Schema.Array(CardTextPart) },
+    success: Schema.Array(CardTextHit),
+    error: StorageError
   }),
   /** The user's latest library-wide replaces. */
   Rpc.make("ListLibraryEdits", {

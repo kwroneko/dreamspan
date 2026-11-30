@@ -34,6 +34,7 @@ import { makeAgentReadHandlers } from "./agentReads.ts"
 import { makeSubagentReadHandlers } from "./subagents.ts"
 import { makeSubagentSettingReadHandlers } from "./subagentSettings.ts"
 import { makeMessageSearchHandlers } from "./messageSearch.ts"
+import { makeCardTextSearchHandlers } from "./cardTextSearch.ts"
 import { makeLibraryReplaceReadHandlers } from "./libraryReplace.ts"
 import { makeWorkshopGrantReadHandlers } from "./workshopGrants.ts"
 import { makeWorkshopSightReadHandlers } from "./workshopSight.ts"
@@ -85,6 +86,7 @@ RpcServer.layer<OpsOf<typeof ReadOps>>(ReadOps, { concurrency: 1, disableFatalDe
               makeMergeReadHandlers,
               makeAgentReadHandlers,
               makeMessageSearchHandlers,
+              makeCardTextSearchHandlers,
               makeLibraryReplaceReadHandlers,
               makeWorkshopGrantReadHandlers,
               makeWorkshopSightReadHandlers,
@@ -118,6 +120,7 @@ RpcServer.layer<OpsOf<typeof ReadOps>>(ReadOps, { concurrency: 1, disableFatalDe
               merges,
               agent,
               messageSearch,
+              cardTextSearch,
               libraryReplace,
               grants,
               sight,
@@ -155,6 +158,7 @@ RpcServer.layer<OpsOf<typeof ReadOps>>(ReadOps, { concurrency: 1, disableFatalDe
                       ...merges,
                       ...agent,
                       ...messageSearch,
+                      ...cardTextSearch,
                       ...libraryReplace,
                       ...grants,
                       ...sight,

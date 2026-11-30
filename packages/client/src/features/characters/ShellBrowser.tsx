@@ -37,7 +37,9 @@ import { IconButton, PICTURE_TOGGLE, Tooltip } from "../../ui/Tooltip.tsx"
 import { forkLabel, formatMoment, OPENS_HERE_HINT } from "../chat/forks.ts"
 import { Badge } from "../../ui/Surface.tsx"
 import { rowActionInsetClass } from "../../ui/rowSpacing.ts"
-import { browseCards, mixesPersonas, useGroupedFamilies } from "./cardBrowse.tsx"
+import { browseCards, mixesPersonas, textExcerpts, useGroupedFamilies } from "./cardBrowse.tsx"
+import { useCardTextMatches } from "./cardTextMatches.ts"
+import { CardSearchParts } from "./CardSearchParts.tsx"
 import { useSidebarBrowse } from "./useSidebarBrowse.ts"
 import { CardBrowseBar } from "./CardBrowseBar.tsx"
 import { CardGridEmpty } from "./CardGridEmpty.tsx"
@@ -1124,6 +1126,8 @@ function Browser() {
   const card = data && [...data.cards, ...data.personas].find((c) => c.card.entityId === scope.entity)
   const cardLabel = card ? card.card.label : data ? "Character not found" : "…"
   const needle = search.trim().toLowerCase()
+  // The Characters tab's search in card text besides names ("In:" beside the box, cardTextMatches.ts).
+  const text = useCardTextMatches(grid ? search : "", browse.parts, data)
   const kind = scope.chat ? "chat" : scope.entity ? "character" : "all"
   // The search looks through message text (MessageSearch.tsx): in the list of all chats or a character's.
   const [inMessages] = useMessageSearch()
@@ -1226,7 +1230,7 @@ function Browser() {
     )
   }
   const none = !forks.loading && sections.every(([id]) => forks.section(id).total === 0)
-  const sideCards = grid && data && !source ? browseCards(browsable(data), tabs.shown, needle) : []
+  const sideCards = grid && data && !source ? browseCards(browsable(data), tabs.shown, needle, text) : []
   const archivedView = grid && !source && tabs.shown.filter === "archived"
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2">
@@ -1252,7 +1256,8 @@ function Browser() {
               onChange={(e) => sources.change({ text: e.currentTarget.value })}
             />
           ) : (
-            <div className="flex min-w-0 items-center gap-1">
+            // On the Characters tab, "In:" follows the box; it takes the next line only where both don't fit.
+            <div className={`flex min-w-0 items-center ${grid ? "flex-wrap gap-2" : "gap-1"}`}>
               <Input
                 aria-label={
                   grid
@@ -1264,13 +1269,24 @@ function Browser() {
                         : "Find a chat"
                 }
                 placeholder={
-                  messages ? "Find in messages" : kind === "chat" && !grid ? "Find a branch" : "Find by name"
+                  messages
+                    ? "Find in messages"
+                    : kind === "chat" && !grid
+                      ? "Find a branch"
+                      : grid && !(browse.parts.length === 1 && browse.parts[0] === "name")
+                        ? "Find in cards"
+                        : "Find by name"
                 }
                 clearable
-                frameClassName="min-w-0 flex-1"
+                frameClassName={grid ? "min-w-[min(9rem,100%)] flex-1 basis-0" : "min-w-0 flex-1"}
                 value={fieldValue}
                 onChange={(e) => setField(e.currentTarget.value)}
               />
+              {grid && (
+                <div className="flex max-w-[min(8rem,100%)] min-w-0">
+                  <CardSearchParts parts={browse.parts} onChange={(parts) => setBrowse({ parts })} />
+                </div>
+              )}
               {kind !== "chat" && <SlotOutlet slot={sidebarSearchTools} props={{ grid }} />}
             </div>
           )}
@@ -1410,6 +1426,7 @@ function Browser() {
                   families={
                     grouped ? { expanded: tabs.shown.family, onToggle: (family) => setBrowse({ family }) } : undefined
                   }
+                  excerpts={textExcerpts(sideCards, needle, text)}
                   className="grid grid-cols-2 gap-2 @sm:grid-cols-[repeat(auto-fill,minmax(8.5rem,1fr))]"
                 >
                   {!sideCards.length && <CardGridEmpty filter={tabs.shown.filter} needle={needle} place="sidebar" />}
@@ -1422,7 +1439,7 @@ function Browser() {
                 )}
                 <SlotOutlet
                   slot={cardSearchExtras}
-                  props={{ data, browse: tabs.shown, search: needle, className: "grid grid-cols-2 gap-2" }}
+                  props={{ data, browse: tabs.shown, search: needle, text, className: "grid grid-cols-2 gap-2" }}
                 />
               </>
             )}

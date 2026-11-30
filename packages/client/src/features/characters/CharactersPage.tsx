@@ -6,7 +6,8 @@ import { SlotOutlet } from "../../slots.tsx"
 import { useTitle } from "../shell.tsx"
 import { useTabPlace } from "../workbench/tab.tsx"
 import { homeHeaderActions, homeHeaderTitleActions, homeIntro } from "./homeSlots.ts"
-import { browseCards, mixesPersonas, useGroupedFamilies } from "./cardBrowse.tsx"
+import { browseCards, mixesPersonas, textExcerpts, useGroupedFamilies } from "./cardBrowse.tsx"
+import { useCardTextMatches } from "./cardTextMatches.ts"
 import { useHomeBrowse } from "./useHomeBrowse.ts"
 import type { HomeBrowse } from "./homeSearch.ts"
 import { SourceResultLine, SourceResults, useSourceBrowse } from "../cardSources/browse.tsx"
@@ -86,6 +87,8 @@ function Home({ data }: { data: ShellLibrary }) {
           search={search}
           onSearch={(search) => setBrowse({ search })}
           searchLabel="Search characters and groups"
+          parts={browse.parts}
+          onParts={(parts) => setBrowse({ parts })}
           sources={sources}
           onSource={(id) => setBrowse({ source: id })}
           filtersId={source !== null ? "home-source-filters" : undefined}
@@ -115,7 +118,8 @@ function LocalCards({ data, browse }: { data: ShellLibrary; browse: HomeBrowse }
   const [, setBrowse] = useHomeBrowse()
   const { search } = browse
   const needle = search.trim().toLowerCase()
-  const cards = browseCards(browsable(data), browse, search)
+  const text = useCardTextMatches(search, browse.parts, data)
+  const cards = browseCards(browsable(data), browse, search, text)
   const grouped = useGroupedFamilies(browse, search)
   return (
     <>
@@ -125,6 +129,7 @@ function LocalCards({ data, browse }: { data: ShellLibrary; browse: HomeBrowse }
           sort={browse.sort}
           markPersonas={mixesPersonas(browse)}
           families={grouped ? { expanded: browse.family, onToggle: (family) => setBrowse({ family }) } : undefined}
+          excerpts={textExcerpts(cards, search, text)}
           className={COLUMNS}
         >
           {!cards.length && <CardGridEmpty filter={browse.filter} needle={needle} place="home" />}
@@ -136,7 +141,7 @@ function LocalCards({ data, browse }: { data: ShellLibrary; browse: HomeBrowse }
           <SlotOutlet slot={archivedCardActions} props={{ place: "home" }} />
         </div>
       )}
-      <SlotOutlet slot={cardSearchExtras} props={{ data, browse, search, className: COLUMNS }} />
+      <SlotOutlet slot={cardSearchExtras} props={{ data, browse, search, text, className: COLUMNS }} />
     </>
   )
 }

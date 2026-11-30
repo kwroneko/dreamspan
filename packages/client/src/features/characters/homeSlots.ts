@@ -1,4 +1,5 @@
 import type { CardBrowse } from "./cardBrowse.tsx"
+import type { CardTextMatches } from "./cardTextMatches.ts"
 import { defineSlot } from "../../slots.tsx"
 import type { ShellLibrary } from "./shellData.tsx"
 import type { EntityId } from "@dreamspan/shared/chat.ts"
@@ -48,5 +49,7 @@ export const cardSearchExtras = defineSlot<{
   data: ShellLibrary
   browse: CardBrowse
   search: string
+  /** What the search matched besides names ("In:", cardTextMatches.ts); names alone when absent. */
+  text?: CardTextMatches
   className: string
 }>("cards.search-extras")

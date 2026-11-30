@@ -61,3 +61,15 @@ test("a card source's browsing round-trips, and choosing one of the user's own f
   expect(changeHomeBrowse(state, { filter: "groups" }).source).toBeNull()
   expect(changeHomeBrowse(state, { sort: "name" }).source).toBe("cardex")
 })
+
+test("the search's parts round-trip: absent for names, all, or the parts by comma", () => {
+  expect(readHomeSearch({}).parts).toEqual(["name"])
+  expect(writeHomeSearch(readHomeSearch({})).qin).toBeUndefined()
+  expect(readHomeSearch({ qin: "all" }).parts).toHaveLength(7)
+  expect(writeHomeSearch(readHomeSearch({ qin: "all" })).qin).toBe("all")
+  // Any order in, the parts' order out; unknown parts dropped; nothing known is names.
+  expect(readHomeSearch({ qin: "tags,name,description" }).parts).toEqual(["name", "description", "tags"])
+  expect(writeHomeSearch(readHomeSearch({ qin: "tags,description,bogus" })).qin).toBe("description,tags")
+  expect(readHomeSearch({ qin: "bogus" }).parts).toEqual(["name"])
+  expect(readHomeSearch({ qin: 5 }).parts).toEqual(["name"])
+})

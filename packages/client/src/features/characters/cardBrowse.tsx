@@ -18,6 +18,8 @@ import { Select } from "../../ui/Select.tsx"
 import { IconButton, Tooltip } from "../../ui/Tooltip.tsx"
 import { type CardSort, shortAgo, sortCards, sortDate } from "./cardRecency.ts"
 import { CARD_FILTERS } from "./homeSearch.ts"
+import type { CardTextHit } from "@dreamspan/shared/cardTextSearch.ts"
+import { type CardTextMatches, NAMES_ONLY } from "./cardTextMatches.ts"
 import type { ShellLibrary } from "./shellData.tsx"
 
 type ShellCard = ShellLibrary["cards"][number]
@@ -97,14 +99,41 @@ const considered = (cards: ReadonlyArray<ShellCard>, browse: Pick<CardBrowse, "f
     ? cards
     : cards.filter((c) => !c.persona)
 
-/** The characters a place shows: its filter and the search, in its order. */
-export const browseCards = (cards: ReadonlyArray<ShellCard>, browse: CardBrowse, search: string) => {
+/** Whether a card matches the search: by name when names are searched, or by the other parts' matches. */
+const matches = (c: ShellCard, needle: string, text: CardTextMatches) =>
+  needle === "" || (text.names && matchesName(c, needle)) || text.hits.has(c.card.entityId)
+
+/**
+ * The characters a place shows: its filter and the search, in its order. `text`: what "In:"
+ * asked beside names (cardTextMatches.ts); names alone without it.
+ */
+export const browseCards = (
+  cards: ReadonlyArray<ShellCard>,
+  browse: CardBrowse,
+  search: string,
+  text: CardTextMatches = NAMES_ONLY
+) => {
   const needle = search.trim().toLowerCase()
   return sortCards(
-    considered(cards, browse).filter((c) => inFilter(c, browse.filter) && matchesName(c, needle)),
+    considered(cards, browse).filter((c) => inFilter(c, browse.filter) && matches(c, needle, text)),
     browse.sort,
     browse.reversed
   )
+}
+
+/**
+ * The excerpt each listed card shows: its text match, for the cards found only by text other
+ * than their names (a name match says enough by itself).
+ */
+export const textExcerpts = (cards: ReadonlyArray<ShellCard>, search: string, text: CardTextMatches) => {
+  const needle = search.trim().toLowerCase()
+  const shown = new Map<string, CardTextHit>()
+  if (needle === "" || text.hits.size === 0) return shown
+  for (const c of cards) {
+    const hit = text.hits.get(c.card.entityId)
+    if (hit && !(text.names && matchesName(c, needle))) shown.set(c.card.entityId, hit)
+  }
+  return shown
 }
 
 /** Each filter's count over all the characters, whatever the search: what choosing it would show without one. */

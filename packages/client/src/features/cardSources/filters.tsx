@@ -24,6 +24,7 @@ import { Checkbox, RadioGroup } from "../../ui/Choice.tsx"
 import { Field, Input } from "../../ui/Field.tsx"
 import { Icon } from "../../ui/Icon.tsx"
 import { Popover } from "../../ui/Popover.tsx"
+import { SearchParts } from "../../ui/SearchParts.tsx"
 import { Segmented } from "../../ui/Segmented.tsx"
 import { Sheet } from "../../ui/Sheet.tsx"
 import { LOG_POSITIONS, logScale, significant } from "../../ui/logScale.ts"
@@ -1387,7 +1388,6 @@ function SearchOptions({
   filters: ReadonlyArray<SourceFilter>
   set: SetFilters
 }) {
-  const [open, setOpen] = useState(false)
   const filters = browse.remote.filters
   return (
     <>
@@ -1395,54 +1395,18 @@ function SearchOptions({
         if (filter.kind !== "choice") return null
         if (filter.multi) {
           const value = filters[filter.id]
-          const chosen = Array.isArray(value) ? value : []
-          const summary =
-            chosen.length === 0 || chosen.length === filter.options.length
-              ? "All text"
-              : chosen.length <= 2
-                ? chosen.map((v) => filter.options.find((o) => o.value === v)?.label ?? v).join(" + ")
-                : `${chosen.length} of ${filter.options.length} parts`
+          // Every part is searched unless some are unticked (nothing stored).
+          const all = filter.options.map((x) => x.value)
+          const chosen = Array.isArray(value) && value.length > 0 ? value : all
           return (
-            <Popover
+            <SearchParts
               key={filter.id}
-              open={open}
-              onOpenChange={setOpen}
-              title={filter.label}
-              closeButton={false}
-              fit
-              triggerLabel={`${filter.label}: ${summary}`}
-              triggerClassName={`${buttonClass("secondary")} max-w-full font-normal!`}
+              label={filter.label}
               hint={filter.about ?? "The parts of a card the words are looked for in."}
-              side="bottom"
-              trigger={
-                <span className="truncate">
-                  <span className="text-muted">In: </span>
-                  {summary}
-                </span>
-              }
-            >
-              {/* Every part is searched unless some are unticked; the last one stays ticked. */}
-              <div role="group" aria-label={filter.label} className="flex flex-col gap-2.5">
-                {filter.options.map((o) => {
-                  const on = chosen.length === 0 || chosen.includes(o.value)
-                  const all = filter.options.map((x) => x.value)
-                  const current = chosen.length === 0 ? all : chosen
-                  return (
-                    <Checkbox
-                      key={o.value}
-                      checked={on}
-                      disabled={on && current.length === 1}
-                      onCheckedChange={(next) => {
-                        const after = all.filter((v) => (v === o.value ? next : current.includes(v)))
-                        set({ [filter.id]: after.length === all.length || after.length === 0 ? undefined : after })
-                      }}
-                    >
-                      {o.label}
-                    </Checkbox>
-                  )
-                })}
-              </div>
-            </Popover>
+              options={filter.options}
+              chosen={chosen}
+              onChange={(after) => set({ [filter.id]: after.length === all.length ? undefined : [...after] })}
+            />
           )
         }
         const value = filters[filter.id]

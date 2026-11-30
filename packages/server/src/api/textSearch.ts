@@ -80,6 +80,10 @@ export const makeTextSearchHandlers = Effect.gen(function* () {
         const scope = yield* chatsOf(id, filter, entity, false)
         return yield* reader.CountMessages({ userId: id, text, ...scope })
       }).pipe(internal("CountMessages")),
+    SearchCardText: ({ text, parts }) =>
+      Effect.flatMap(userId, (id) => reader.SearchCardText({ userId: id, text, parts })).pipe(
+        internal("SearchCardText")
+      ),
     PreviewLibraryReplace: ({ search }) =>
       Effect.flatMap(userId, (id) => reader.PreviewLibraryReplace({ userId: id, search })).pipe(
         internal("PreviewLibraryReplace")

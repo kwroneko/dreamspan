@@ -39,9 +39,9 @@ for (const theme of ["light", "dark"] as const)
           const input = page
             .getByRole("textbox", { name: view === "Chats" ? "Find a chat" : "Find a character", exact: true })
             .filter({ visible: true })
-          // The chats' field shares its row with the message-text toggle: the row is the field's place.
+          // Each field shares its row with a tool (the message-text toggle, "In:"): the row is its place.
           // (The row, not the clear button's span around the field.)
-          const field = view === "Chats" ? input.locator("xpath=ancestor::div[1]") : input
+          const field = input.locator("xpath=ancestor::div[1]")
           const before = { switcher: await box(switcher), input: await box(field) }
           if (!process.env.LEFTSEARCH_BEFORE) {
             const host = await box(switcher.locator("../.."))

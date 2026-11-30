@@ -308,6 +308,7 @@ export const operationExclusions: Readonly<Record<string, string>> = {
   SaveUserDraft: "User-only security, consent, account, credential or network configuration.",
   ScanStFolder: "Not exposed in W6: no approved, complete undo adapter for this UI workflow.",
   SearchMessages: "Not in W6's first exposures; use the bounded workshop read tools.",
+  SearchCardText: "The library search box's own read; not a model operation.",
   SeenStImport: "Not exposed in W6: no approved, complete undo adapter for this UI workflow.",
   SelectSummaryRevision: "Not exposed in W6: no approved, complete undo adapter for this UI workflow.",
   SelectVersion: "Not exposed in W6: no approved, complete undo adapter for this UI workflow.",

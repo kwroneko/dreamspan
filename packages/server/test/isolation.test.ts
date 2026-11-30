@@ -3926,6 +3926,20 @@ const matrix: { readonly [Tag in Rpc.Tag<AppRpcs>]: Entry } = {
         }
       })
   },
+  SearchCardText: {
+    // The actor's card described as a lighthouse keeper is found by the actor, never by the owner.
+    probe: (actor, owner) =>
+      Effect.gen(function* () {
+        const description = "A lighthouse keeper on a cold coast"
+        const theirs = yield* actor.api.CreateCard({ label: "Keeper", name: "Keeper", description })
+        const found = (hits: ReadonlyArray<{ entityId: string }>) => hits.map((h) => h.entityId)
+        const search = { text: "lighthouse", parts: ["description" as const] }
+        const page = found(yield* actor.api.SearchCardText(search))
+        assert.include(page, theirs.entityId)
+        assert.notInclude(page, owner.cardId)
+        assert.notInclude(found(yield* owner.api.SearchCardText(search)), theirs.entityId)
+      })
+  },
   CountMessages: {
     // The owner's messages are never counted for another account, nor in the owner's card's scope.
     probe: (actor, owner) =>

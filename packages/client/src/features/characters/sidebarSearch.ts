@@ -13,6 +13,8 @@ export const sidebarSearch = [
   "sideShow",
   // sideSort, sideReverse, sidePersonas, sideGroup are layout params (useSidebarBrowse.ts).
   "sideQ",
+  // The parts the character search looks in besides names (cardTextMatches.ts).
+  "sideQin",
   // The chat search looks through message text (MessageSearch.tsx).
   "sideIn",
   // Its order (MessageSearch.tsx `useMessageSort`): the sort and the Chat sort's Z to A.

@@ -17,6 +17,7 @@ import { nativeReasoningMigration } from "./migrationNativeReasoning.ts"
 import { pendingChatsMigration } from "./migrationPendingChats.ts"
 import { stStockSummaryMigration } from "./migrationStStockSummary.ts"
 import { summaryReplaceClearedMigration, summarySwipesMigration } from "./migrationSummarySwipes.ts"
+import { cardTextsMigration } from "./migrationCardTexts.ts"
 import { rebuildTable, type OutsideStep } from "./tableRebuild.ts"
 import { preMigrationBackup } from "./preMigrationBackup.ts"
 
@@ -513,7 +514,9 @@ export const migrationDefinitions = {
   "0040_summary_swipes": { statements: summarySwipesMigration },
   // A branch's summary_replace may name no amendment: an Undo of a Search and replace gives the
   // swipe its own text back there (db/historyWrites.ts).
-  "0041_summary_replace_cleared": { statements: summaryReplaceClearedMigration }
+  "0041_summary_replace_cleared": { statements: summaryReplaceClearedMigration },
+  // The text the library's search looks in besides card names, indexed (migrationCardTexts.ts).
+  "0042_card_texts": { statements: cardTextsMigration }
 } satisfies Readonly<Record<string, MigrationDefinition>>
 
 const runAll = (statements: ReadonlyArray<string>) =>

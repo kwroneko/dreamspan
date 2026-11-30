@@ -6,6 +6,8 @@ import { useId, useLayoutEffect, useRef } from "react"
 import { Input } from "../../ui/Field.tsx"
 import { type SourceBrowse, SourceSortControl } from "../cardSources/browse.tsx"
 import { SourceSearchOptions } from "../cardSources/filters.tsx"
+import type { CardSearchPart } from "@dreamspan/shared/cardTextSearch.ts"
+import { CardSearchParts } from "./CardSearchParts.tsx"
 import { type CardBrowse, CardFilterControl, CardSortControl, IncludePersonas } from "./cardBrowse.tsx"
 import { SlotOutlet } from "../../slots.tsx"
 import { cardGridActions } from "./homeSlots.ts"
@@ -18,6 +20,8 @@ export function CardGridControls({
   search,
   onSearch,
   searchLabel,
+  parts,
+  onParts,
   sources,
   onSource,
   filtersId
@@ -28,6 +32,9 @@ export function CardGridControls({
   search: string
   onSearch: (search: string) => void
   searchLabel: string
+  /** The parts of a card the search looks in ("In:" beside the box, CardSearchParts.tsx). */
+  parts: ReadonlyArray<CardSearchPart>
+  onParts: (parts: ReadonlyArray<CardSearchPart>) => void
   /**
    * The card sources Show offers; while one is shown, the search and sort work on it
    * (spec/CARD-SOURCES.md §3.2), and Include personas and Group forks stay, disabled: every tab
@@ -45,6 +52,8 @@ export function CardGridControls({
   const name = `card-grid-${useId().replace(/[^a-zA-Z0-9-]/g, "")}`
   const root = useRef<HTMLDivElement>(null)
   const groups = useGroupCount()
+  // Which search options sit beside the box: "In:" on the user's cards, a source's once its capabilities are read.
+  const optionsKey = `${shown?.id ?? ""}/${sources?.caps ? 1 : 0}`
   useLayoutEffect(() => {
     const sheet = new CSSStyleSheet()
     document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet]
@@ -66,12 +75,16 @@ export function CardGridControls({
         scroller.toggleAttribute("data-scrolling", scroller.scrollWidth > scroller.clientWidth)
       const gap = parseFloat(getComputedStyle(node.querySelector(".card-grid-controls")!).columnGap)
       const sortWidth = sort.getBoundingClientRect().width
-      // With a source's search options beside the box, the row holds the box at its smallest
-      // (20rem, as the other tabs' box), the options and the whole sort; narrower, the sort takes
-      // its own row above, right-aligned as on the other tabs.
+      // With search options beside the box ("In:", a source's options), the row holds the box at
+      // its smallest (20rem; 14rem beside "In:"), the options and the whole sort; narrower, the
+      // sort takes its own row above, right-aligned. "In:" is measured at its widest (its
+      // `data-reserve`), so changing the choice never moves the sort.
       const options = node.querySelector<HTMLElement>("[data-search-options]")
+      const reserve = Number(options?.dataset.reserve ?? 0)
       const medium = options
-        ? Math.ceil(320 + gap + options.getBoundingClientRect().width + gap + sortWidth)
+        ? Math.ceil(
+            (reserve ? 224 : 320) + gap + Math.max(reserve, options.getBoundingClientRect().width) + gap + sortWidth
+          )
         : Math.ceil(search.getBoundingClientRect().width + sortWidth + gap)
       const wide = Math.ceil(filters.getBoundingClientRect().width + sortWidth + gap)
       // Constructed sheets follow the app's CSP, which disallows inline style elements.
@@ -99,7 +112,8 @@ export function CardGridControls({
       observer.disconnect()
       document.adoptedStyleSheets = document.adoptedStyleSheets.filter((entry) => entry !== sheet)
     }
-  }, [name])
+    // Another search (the user's cards or a source's) has options of its own to measure.
+  }, [name, optionsKey])
   return (
     <div ref={root} data-card-grid-controls style={{ containerType: "inline-size", containerName: name }}>
       <div aria-hidden="true" className="card-grid-search-size invisible absolute h-0 w-xs" />
@@ -160,8 +174,8 @@ export function CardGridControls({
           </div>
         </div>
         <div
-          className={`card-grid-search w-full min-w-0 ${shown && sources && filtersId !== undefined ? "flex flex-wrap items-center gap-2" : ""}`}
-          {...(shown && sources && filtersId !== undefined ? { "data-with-options": "" } : {})}
+          className={`card-grid-search w-full min-w-0 ${!shown || (sources && filtersId !== undefined) ? "flex flex-wrap items-center gap-2" : ""}`}
+          {...(!shown || (sources && filtersId !== undefined) ? { "data-with-options": "" } : {})}
         >
           {shown && sources ? (
             <>
@@ -178,13 +192,19 @@ export function CardGridControls({
               {filtersId !== undefined && <SourceSearchOptions browse={sources} filtersId={filtersId} />}
             </>
           ) : (
-            <Input
-              type="search"
-              aria-label={searchLabel}
-              placeholder="Search by name"
-              value={search}
-              onChange={(event) => onSearch(event.currentTarget.value)}
-            />
+            <>
+              <Input
+                type="search"
+                aria-label={searchLabel}
+                placeholder={parts.length === 1 && parts[0] === "name" ? "Search by name" : "Search"}
+                value={search}
+                onChange={(event) => onSearch(event.currentTarget.value)}
+                className="min-w-[min(10rem,100%)] flex-1 basis-40 max-w-none!"
+              />
+              <div data-search-options data-reserve="176" className="flex max-w-[min(11rem,100%)] min-w-0 items-center">
+                <CardSearchParts parts={parts} onChange={onParts} />
+              </div>
+            </>
           )}
         </div>
       </div>
