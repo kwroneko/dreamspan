@@ -69,9 +69,9 @@ for (const width of [1440, 390]) {
         .locator("[data-timeline-summary]")
         .evaluateAll((nodes) => nodes.map((n) => n.getAttribute("data-level")))
     ).toEqual(["2", "1"])
-    await expect(top).toContainText("Messages 1–4")
+    await expect(top).toContainText("Messages 1–4 Summary")
     await expect(top).toContainText("Condensed first four messages.")
-    await expect(tail).toContainText("Messages 5–6")
+    await expect(tail).toContainText("Messages 5–6 Summary")
     await expect(originals(page, chat.entries[5]!)).toHaveCount(0)
     await expect(originals(page, chat.entries[6]!)).toBeVisible()
     await top
