@@ -197,7 +197,8 @@ describe("0002_files", () => {
           "stop_reasons",
           "custom_css_files",
           "summary_input_tokens",
-          "summary_swipes"
+          "summary_swipes",
+          "summary_replace_cleared"
         ]
       )
       // The existing row is kept, an image by default.
@@ -568,7 +569,8 @@ it.effect("fresh defaults include composer guidance, branch additions and global
       "0037_stop_reasons",
       "0038_custom_css_files",
       "0039_summary_input_tokens",
-      "0040_summary_swipes"
+      "0040_summary_swipes",
+      "0041_summary_replace_cleared"
     ])
   }).pipe(Effect.provide(layer()))
 )

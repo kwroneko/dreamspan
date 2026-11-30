@@ -194,3 +194,60 @@ lcmTest("a repair adds a swipe, and never replaces text the user wrote", (server
     assert.deepEqual([kept.content, kept.swipeNumber, kept.swipeCount, kept.fresh], ["My own summary.", 3, 3, false])
   })
 )
+
+lcmTest(
+  "a Search and replace keeps its text on the swipe it changed, through swipes away and back, until undone",
+  (server) =>
+    Effect.gen(function* () {
+      const t = yield* summarized(server)
+      yield* t.newSwipe(t.main)
+      const sibling = yield* t.fork(t.main)
+      const shown = yield* t.shown(t.main)
+      const applied = yield* t.h.writer.ApplyHistoryEdits({
+        userId: t.h.userId,
+        title: "Rename",
+        applications: [
+          {
+            chatId: t.h.chat.id,
+            forkId: t.main,
+            summariesIncluded: true,
+            edits: [
+              {
+                kind: "summary_revision",
+                targetId: shown.id,
+                beforeId: shown.revisionId,
+                before: shown.content!,
+                after: "Summary 2, replaced."
+              }
+            ]
+          }
+        ]
+      })
+      assert.deepEqual(yield* t.view(t.main), ["Summary 2, replaced.", 2, 2])
+      // The change is to the text of swipe 2, not a swipe: it stays when the branch swipes away and back.
+      yield* t.pick(t.main, 1)
+      const listed = yield* t.h.api.ListSummarySwipes({ summaryId: (yield* t.shown(t.main)).id, forkId: t.main })
+      assert.deepEqual(
+        listed.map((w) => w.content),
+        ["Summary 1.", "Summary 2, replaced."]
+      )
+      yield* t.pick(t.main, 2)
+      assert.deepEqual(yield* t.view(t.main), ["Summary 2, replaced.", 2, 2])
+      // Another branch keeps the text it had.
+      assert.deepEqual(yield* t.view(sibling), ["Summary 2.", 2, 2])
+      yield* t.pick(sibling, 1)
+      yield* t.pick(sibling, 2)
+      assert.deepEqual(yield* t.view(sibling), ["Summary 2.", 2, 2])
+      // Undo restores the swipe's own text, also after swiping away and back.
+      yield* t.h.writer.UndoHistoryEdit({
+        userId: t.h.userId,
+        chatId: t.h.chat.id,
+        forkId: t.main,
+        changesetId: applied.changesetIds[0]!
+      })
+      assert.deepEqual(yield* t.view(t.main), ["Summary 2.", 2, 2])
+      yield* t.pick(t.main, 1)
+      yield* t.pick(t.main, 2)
+      assert.deepEqual(yield* t.view(t.main), ["Summary 2.", 2, 2])
+    })
+)

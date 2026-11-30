@@ -52,6 +52,24 @@ export const makeHistoryWriteHandlers = Effect.gen(function* () {
       yield* sql`INSERT INTO fork_overrides (id, chat_id, fork_id, seq, kind, target_id, slot_id, slot_depth, value_id, changeset_id)
         VALUES (${uuidv7()}, ${fork.chat_id}, ${fork.id}, ${seq}, 'summary_revision', ${edit.targetId}, ${slotId},
           (SELECT depth FROM slots WHERE id=${slotId}), ${valueId}, ${changesetId})`
+      // The change is the text of the swipe the branch shows, wherever it picks that swipe, as a
+      // message's history edit replaces its text (spec/LCM-SWIPES.md §3.3, §4.4): its amendment,
+      // or, on an Undo back to the swipe's own text, none (migration 0041).
+      const [shown] = yield* sql<{ swipe: string; amendment: number }>`SELECT coalesce(amends_revision_id, id) AS swipe,
+          amends_revision_id IS NOT NULL AS amendment FROM summary_revisions WHERE id=${valueId} AND summary_id=${edit.targetId}`
+      if (shown)
+        yield* writeOverride(
+          sql,
+          { id: fork.id, chatId: fork.chat_id },
+          {
+            kind: "summary_replace",
+            targetId: shown.swipe,
+            slotId,
+            valueId: shown.amendment ? valueId : null,
+            flag: null,
+            changesetId
+          }
+        )
     }
   })
   const handlers = {

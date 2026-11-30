@@ -77,3 +77,23 @@ export const summarySwipesMigration: ReadonlyArray<string> = [
   `CREATE TRIGGER fork_overrides_summary_replace_update BEFORE UPDATE OF value_id, target_id ON fork_overrides WHEN ${replaceTarget("NEW")}
     BEGIN SELECT RAISE(ABORT, 'a summary amendment stands in for its own swipe'); END`
 ]
+
+// 0041_summary_replace_cleared: a branch's `summary_replace` may name no amendment (NULL), so
+// the swipe shows its own text there again. An Undo of a Search and replace writes it when the
+// swipe's text before the change was the swipe itself; readers already take NULL as the swipe.
+// Frozen like 0040's texts.
+const replaceTargetOrCleared = (row: string) => `${row}.kind = 'summary_replace' AND (NOT EXISTS (
+      SELECT 1 FROM summary_revisions r JOIN summaries s ON s.id = r.summary_id
+      WHERE r.id = ${row}.target_id AND r.amends_revision_id IS NULL AND s.chat_id = ${row}.chat_id
+        AND s.first_slot_id = ${row}.slot_id)
+    OR (${row}.value_id IS NOT NULL AND NOT EXISTS (
+      SELECT 1 FROM summary_revisions a WHERE a.id = ${row}.value_id AND a.amends_revision_id = ${row}.target_id)))`
+
+export const summaryReplaceClearedMigration: ReadonlyArray<string> = [
+  "DROP TRIGGER fork_overrides_summary_replace",
+  "DROP TRIGGER fork_overrides_summary_replace_update",
+  `CREATE TRIGGER fork_overrides_summary_replace BEFORE INSERT ON fork_overrides WHEN ${replaceTargetOrCleared("NEW")}
+    BEGIN SELECT RAISE(ABORT, 'a summary amendment stands in for its own swipe'); END`,
+  `CREATE TRIGGER fork_overrides_summary_replace_update BEFORE UPDATE OF value_id, target_id ON fork_overrides WHEN ${replaceTargetOrCleared("NEW")}
+    BEGIN SELECT RAISE(ABORT, 'a summary amendment stands in for its own swipe'); END`
+]
