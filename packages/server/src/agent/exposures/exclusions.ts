@@ -352,7 +352,6 @@ export const operationExclusions: Readonly<Record<string, string>> = {
   SetSnippetScope: "Not exposed in W6: no approved, complete undo adapter for this UI workflow.",
   SetSourceCacheCap: "Not exposed in W6: no approved, complete undo adapter for this UI workflow.",
   SetSplitChat: "Not exposed in W6: no approved, complete undo adapter for this UI workflow.",
-  SetSummaryRerun: "Not exposed in W6: no approved, complete undo adapter for this UI workflow.",
   SetTokenCounting: "User-only security, consent, account, credential or network configuration.",
   SetUserDisabled: "User-only security, consent, account, credential or network configuration.",
   SetVersionFlags: "Not exposed in W6: no approved, complete undo adapter for this UI workflow.",

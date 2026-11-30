@@ -1,7 +1,7 @@
 import { assert, it } from "@effect/vitest"
 import { Effect } from "effect"
 import { lcmHarness, lcmTest } from "./support/lcmHarness.ts"
-import { completeFixture, fixtureSql } from "./support/lcmFixtures.ts"
+import { completeFixture, fixtureSql, rerunStanding } from "./support/lcmFixtures.ts"
 import { assembleFixture, type AssemblyFixture } from "./support/assemblySources.ts"
 import { importStPreset } from "../src/formats/preset.ts"
 import { cardDoc } from "./support/docs.ts"
@@ -132,7 +132,12 @@ lcmTest("hand edit after automatic refresh enqueue is retained", (server) =>
     assert.isFalse(state.layer[0]!.fresh)
     // The repair landed after the edit: a new swipe, not picked over the user's (spec/LCM-SWIPES.md §5).
     assert.deepEqual([state.layer[0]!.swipeNumber, state.layer[0]!.swipeCount], [2, 3])
-    yield* h.api.SetSummaryRerun({ chatId: h.chat.id, target: { _tag: "Summary", summaryId: old.id }, requested: true })
+    yield* h.writer.SetSummaryRerun({
+      userId: h.userId,
+      chatId: h.chat.id,
+      target: { _tag: "Summary", summaryId: old.id },
+      requested: true
+    })
     yield* h.plan("reply")
     yield* h.drain
     // Asked for: picked, even over the user's swipe.
@@ -168,7 +173,12 @@ lcmTest("rerun with spendAhead disabled is answered", (server) =>
     yield* h.drain
     const old = (yield* h.api.GetLcmState({ chatId: h.chat.id, leafSlotId: h.rows.at(-1)!.slotId })).layer[0]!
     yield* h.defaults({ spendAhead: false })
-    yield* h.api.SetSummaryRerun({ chatId: h.chat.id, target: { _tag: "Summary", summaryId: old.id }, requested: true })
+    yield* h.writer.SetSummaryRerun({
+      userId: h.userId,
+      chatId: h.chat.id,
+      target: { _tag: "Summary", summaryId: old.id },
+      requested: true
+    })
     const planned = yield* h.reader.PlanSummaries({
       userId: h.userId,
       chatId: h.chat.id,
@@ -191,7 +201,8 @@ lcmTest("successful retry clears current failure display", (server) =>
     yield* h.enqueue(0, 1)
     yield* h.drain
     let state = yield* h.api.GetLcmState({ chatId: h.chat.id, leafSlotId: h.rows.at(-1)!.slotId })
-    yield* h.api.SetSummaryRerun({
+    yield* h.writer.SetSummaryRerun({
+      userId: h.userId,
       chatId: h.chat.id,
       target: { _tag: "Summary", summaryId: state.failed[0]!.id },
       requested: true
@@ -302,7 +313,8 @@ lcmTest("rerunning a condensed child updates the context", (server) =>
     const before = yield* h.api.GetLcmState({ chatId: h.chat.id, leafSlotId: h.rows.at(-1)!.slotId })
     const top = yield* h.api.GetSummary({ summaryId: before.layer[0]!.id })
     yield* h.defaults({ spendAhead: false })
-    yield* h.api.SetSummaryRerun({
+    yield* h.writer.SetSummaryRerun({
+      userId: h.userId,
       chatId: h.chat.id,
       target: { _tag: "Summary", summaryId: top.children[0]!.summaryId },
       requested: true
@@ -365,7 +377,8 @@ lcmTest("a failed summary retry is admitted with spending ahead off", (server) =
     yield* h.drain
     yield* h.defaults({ spendAhead: false })
     const failed = (yield* h.api.GetLcmState({ chatId: h.chat.id, leafSlotId: h.rows.at(-1)!.slotId })).failed[0]!
-    yield* h.api.SetSummaryRerun({
+    yield* h.writer.SetSummaryRerun({
+      userId: h.userId,
       chatId: h.chat.id,
       target: { _tag: "Summary", summaryId: failed.id },
       requested: true
@@ -428,7 +441,12 @@ lcmTest("a long legacy manual leaf reruns in bounded parts without repeating pai
       commitDraft: null
     })
     yield* h.defaults({ spendAhead: false })
-    yield* h.api.SetSummaryRerun({ chatId: h.chat.id, target: { _tag: "Summary", summaryId: old.id }, requested: true })
+    yield* h.writer.SetSummaryRerun({
+      userId: h.userId,
+      chatId: h.chat.id,
+      target: { _tag: "Summary", summaryId: old.id },
+      requested: true
+    })
     const ran = yield* h.settle
     assert.lengthOf(ran, 5, "the same reply finishes all five capped parts exactly once")
     assert.strictEqual(
@@ -490,14 +508,20 @@ lcmTest("a failed explicit redo remains current until a later successful retry",
     yield* h.drain
     const old = (yield* h.api.GetLcmState({ chatId: h.chat.id, leafSlotId: h.rows.at(-1)!.slotId })).layer[0]!
     refuse = true
-    yield* h.api.SetSummaryRerun({ chatId: h.chat.id, target: { _tag: "Summary", summaryId: old.id }, requested: true })
+    yield* h.writer.SetSummaryRerun({
+      userId: h.userId,
+      chatId: h.chat.id,
+      target: { _tag: "Summary", summaryId: old.id },
+      requested: true
+    })
     yield* h.plan("reply")
     yield* h.drain
     let state = yield* h.api.GetLcmState({ chatId: h.chat.id, leafSlotId: h.rows.at(-1)!.slotId })
     assert.lengthOf(state.failed, 1, "older successful coverage does not resolve a later failure")
     assert.strictEqual(state.layer[0]!.id, old.id)
     refuse = false
-    yield* h.api.SetSummaryRerun({
+    yield* h.writer.SetSummaryRerun({
+      userId: h.userId,
       chatId: h.chat.id,
       target: { _tag: "Summary", summaryId: state.failed[0]!.id },
       requested: true
@@ -524,10 +548,15 @@ lcmTest("an explicit request admits its already queued automatic refresh with sp
     const queued = yield* h.plan("reply")
     assert.lengthOf(queued, 1)
     yield* h.defaults({ spendAhead: false })
-    yield* h.api.SetSummaryRerun({ chatId: h.chat.id, target: { _tag: "Summary", summaryId: old.id }, requested: true })
+    yield* h.writer.SetSummaryRerun({
+      userId: h.userId,
+      chatId: h.chat.id,
+      target: { _tag: "Summary", summaryId: old.id },
+      requested: true
+    })
     const answered = yield* h.plan("reply")
     assert.isTrue(answered.some((j) => j.id === queued[0]!.id))
     assert.lengthOf(yield* h.drain, 1)
-    assert.isFalse((yield* h.api.GetLcmState({ chatId: h.chat.id, leafSlotId: h.rows.at(-1)!.slotId })).layer[0]!.rerun)
+    assert.isFalse(yield* rerunStanding(h.dataDir, h.chat.currentForkId!, old.id))
   })
 )

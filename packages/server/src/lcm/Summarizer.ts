@@ -64,12 +64,12 @@ export class Summarizer extends Context.Service<
     /** Plans and enqueues now, as after a reply; the jobs it made. */
     readonly planNow: (position: Position, reason?: PlanReason) => Effect.Effect<ReadonlyArray<SummaryJob>>
     /**
-     * Enqueues the job answering a new swipe's request (`AskSummarySwipe`) now, for the pool to
+     * Enqueues the job answering a click's request (`AskSummaryNow`: › or Retry) now, for the pool to
      * claim first: `started`; `held` (the chat's summarizing is paused or at its cap); `no_model` or
      * `no_room`, as the plan is blocked; or `none`
      * (summaries are off, or nothing could be planned for it).
      */
-    readonly startSwipe: (
+    readonly startRequest: (
       position: Position,
       request: string
     ) => Effect.Effect<"started" | "held" | "none" | "no_model" | "no_room">
@@ -82,7 +82,7 @@ export class Summarizer extends Context.Service<
     beforeReply: () => Effect.succeed(false),
     runJob: () => Effect.void,
     planNow: () => Effect.succeed([]),
-    startSwipe: () => Effect.succeed("none" as const),
+    startRequest: () => Effect.succeed("none" as const),
     stop: () => Effect.void
   })
   static readonly layer = Layer.effect(Summarizer, makeSummarizer(true))
@@ -532,7 +532,7 @@ export function makeSummarizer(pool: boolean) {
           Effect.map((p) => p.jobs),
           Effect.orDie
         ),
-      startSwipe: (position, request) =>
+      startRequest: (position, request) =>
         Effect.gen(function* () {
           users.add(position.userId)
           // Planned as a reply plans the request, but only the job that answers this one is

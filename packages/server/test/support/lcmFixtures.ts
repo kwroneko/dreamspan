@@ -4,6 +4,7 @@ import { uuidv7 } from "@dreamspan/shared/id.ts"
 import type { Summary } from "@dreamspan/shared/lcm.ts"
 import { databaseFile } from "../../src/db/connection.ts"
 import type { Writer } from "../../src/db/Database.ts"
+import { effectiveOverrideSql } from "../../src/db/forkState.ts"
 
 export const fixtureSql = (
   dataDir: string,
@@ -31,6 +32,28 @@ export const fixtureSql = (
           else resolve(result.results)
         })
       })
+  )
+
+/** A synthetic id as an SQL literal. */
+const quoted = (id: string) => `'${id.replaceAll("'", "''")}'`
+
+/**
+ * Whether a request to do a summary or a job again stands in the fork, by the lineage rule the
+ * planner reads it with (`effectiveOverrideSql`). Only the server writes one now: a click answers
+ * its own at once; stored ones wait for the next reply.
+ */
+export const rerunStanding = (dataDir: string, forkId: string, targetId: string) =>
+  Effect.map(
+    fixtureSql(
+      dataDir,
+      [
+        {
+          sql: `SELECT flag FROM fork_overrides WHERE id = ${effectiveOverrideSql("summary_rerun", quoted(forkId), quoted(targetId))}`
+        }
+      ],
+      { readOnly: true }
+    ),
+    ([rows]) => rows![0]?.["flag"] === 1
   )
 
 export const summaryJob = (

@@ -77,13 +77,12 @@ export const LcmSummary = Schema.Struct({
   swipeCount: Schema.Int,
   rowVersion: Schema.Int,
   revisionId: SummaryRevisionId,
-  /** Asked to be made again with the next reply (SetSummaryRerun): a failed summary's Retry. */
-  rerun: Schema.Boolean,
   /**
-   * A new swipe of it is queued (`pending`) or being written (`processing`) in this branch: a
-   * live job writing into its swipe group, after the ask was taken up. Absent: none.
+   * It is being written again in this branch, queued (`pending`) or running (`processing`): a
+   * live job over its level, range and view, a new swipe of it or, for a failed one, its retry.
+   * Absent: none.
    */
-  newSwipe: Schema.optionalKey(Schema.Literals(["pending", "processing"])),
+  writing: Schema.optionalKey(Schema.Literals(["pending", "processing"])),
   resolved: Schema.optionalKey(Schema.Boolean),
   content: Schema.NullOr(Schema.String),
   /** The summaries this one condenses, in order; empty at level 1. */
@@ -102,8 +101,8 @@ export const LcmJob = Schema.Struct({
   firstSlotId: SlotId,
   status: Schema.Literals(["pending", "processing", "failed"]),
   error: Schema.NullOr(Schema.String),
-  /** Asked to be tried again with the next reply (SetSummaryRerun). */
-  rerun: Schema.Boolean,
+  /** A failed job tried again (Retry), the retry queued or running in this branch, as `LcmSummary.writing`. */
+  writing: Schema.optionalKey(Schema.Literals(["pending", "processing"])),
   /** A separate context's own work: its character's identities, as `LcmSummary.audience`. Absent: shared. */
   audience: Schema.optionalKey(Schema.Array(Schema.String))
 })
@@ -604,22 +603,6 @@ export class LcmApi extends RpcGroup.make(
     success: Schema.Array(SummaryRevision),
     error: Schema.Union([NotFound, ServerError])
   }),
-  /**
-   * Asks for a summary to be made again with the next reply, or takes the ask back. Nothing
-   * is generated now: the request waits for the planner, which no click ever runs.
-   */
-  Rpc.make("SetSummaryRerun", {
-    payload: {
-      forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
-      chatId: ChatId,
-      target: RerunTarget,
-      requested: Schema.Boolean,
-      /** Optional rerun model override; otherwise the chat's summarizer. */
-      model: Schema.optionalKey(ModelChoice)
-    },
-    success: Schema.Void,
-    error: Schema.Union([NotFound, ServerError])
-  }),
   /** What enabling LCM on this chat would do and cost, for the dialog. Reads only. */
   Rpc.make("GetLcmEnableOffer", {
     payload: {
@@ -756,6 +739,23 @@ export class SummarySwipesApi extends RpcGroup.make(
       chatId: ChatId,
       leafSlotId: SlotId,
       summaryId: SummaryId
+    },
+    success: Schema.Void,
+    error: Schema.Union([NotFound, ServerError])
+  }),
+  /**
+   * Retry: a failed summary, or a job that gave up, written again now through the same path as ›
+   * (an explicit user action never waits for a reply). Nothing new while its retry is already
+   * queued or running; a ServerError says why it couldn't start.
+   */
+  Rpc.make("RetrySummary", {
+    payload: {
+      forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
+      chatId: ChatId,
+      leafSlotId: SlotId,
+      target: RerunTarget,
+      /** A model to write it with instead of the chat's summarizer. */
+      model: Schema.optionalKey(ModelChoice)
     },
     success: Schema.Void,
     error: Schema.Union([NotFound, ServerError])

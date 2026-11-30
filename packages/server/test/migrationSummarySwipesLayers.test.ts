@@ -65,7 +65,8 @@ lcmTest(
       // A branch made before any redo.
       const before = yield* fork(main)
       // In the main branch X is written again, and the condensation over it after it.
-      yield* h.api.SetSummaryRerun({
+      yield* h.writer.SetSummaryRerun({
+        userId: h.userId,
         chatId: h.chat.id,
         forkId: main,
         target: { _tag: "Summary", summaryId: x! },

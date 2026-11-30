@@ -5,8 +5,8 @@ import { countsOf, failureText, healthOf, sameWork, userTextKept } from "../src/
 test("a terminal summary and its failed job count as one failed range", () => {
   const state = {
     layer: [],
-    failed: [{ level: 1, from: 1, to: 4, rerun: false }],
-    jobs: [{ id: "failed-attempt", level: 1, from: 1, to: 4, status: "failed", rerun: false }]
+    failed: [{ level: 1, from: 1, to: 4 }],
+    jobs: [{ id: "failed-attempt", level: 1, from: 1, to: 4, status: "failed" }]
   } as unknown as LcmState
   expect(countsOf(state).failed).toBe(1)
   expect(countsOf({ ...state, jobs: [...state.jobs, { ...state.jobs[0]!, id: "other-level", level: 2 }] }).failed).toBe(
@@ -16,9 +16,9 @@ test("a terminal summary and its failed job count as one failed range", () => {
 
 test("a failed redo of a summary the user edited isn't counted on the divider: the user's text stays in use", () => {
   const state = {
-    layer: [{ level: 1, from: 1, to: 4, origin: "user", rerun: false, fresh: true, status: "complete" }],
-    failed: [{ level: 1, from: 1, to: 4, rerun: false }],
-    jobs: [{ id: "failed-redo", level: 1, from: 1, to: 4, status: "failed", rerun: false }]
+    layer: [{ level: 1, from: 1, to: 4, origin: "user", fresh: true, status: "complete" }],
+    failed: [{ level: 1, from: 1, to: 4 }],
+    jobs: [{ id: "failed-redo", level: 1, from: 1, to: 4, status: "failed" }]
   } as unknown as LcmState
   // Owner, 2026-11-02: it's listed only in the Summaries tab, under Failed, with Retry.
   expect(countsOf(state).failed).toBe(0)
@@ -36,14 +36,14 @@ test("a shared summary and a character's own over the same messages are two piec
   // With separate contexts Wren reads her own summary of 1–4 where the shared one of 1–4 also exists.
   const wren = ["wren-old", "wren"]
   const state = {
-    layer: [{ level: 1, from: 1, to: 4, origin: "user", rerun: false, fresh: true, status: "complete" }],
+    layer: [{ level: 1, from: 1, to: 4, origin: "user", fresh: true, status: "complete" }],
     failed: [
-      { level: 1, from: 1, to: 4, rerun: false },
-      { level: 1, from: 1, to: 4, rerun: false, audience: wren }
+      { level: 1, from: 1, to: 4 },
+      { level: 1, from: 1, to: 4, audience: wren }
     ],
     jobs: [
-      { id: "shared-redo", level: 1, from: 1, to: 4, status: "failed", rerun: false },
-      { id: "wren-redo", level: 1, from: 1, to: 4, status: "failed", rerun: false, audience: [...wren].reverse() }
+      { id: "shared-redo", level: 1, from: 1, to: 4, status: "failed" },
+      { id: "wren-redo", level: 1, from: 1, to: 4, status: "failed", audience: [...wren].reverse() }
     ]
   } as unknown as LcmState
   // The user's shared text keeps the shared redo off the divider, not Wren's.

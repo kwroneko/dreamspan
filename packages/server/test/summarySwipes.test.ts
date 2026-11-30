@@ -103,7 +103,7 @@ lcmTest("› generates a new swipe at once, in its branch only, and a click whil
     // first in line, and leaves no request for a reply to answer.
     yield* t.generate(t.main)
     const queued = yield* t.shown(t.main)
-    assert.deepEqual([queued.rerun, queued.newSwipe], [false, "pending"])
+    assert.strictEqual(queued.writing, "pending")
     const state = yield* t.h.api.GetLcmState({ chatId: t.h.chat.id, forkId: t.main, leafSlotId: t.leaf })
     assert.deepEqual(
       state.jobs.map((j) => [j.from, j.to, j.status]),
@@ -121,10 +121,10 @@ lcmTest("› generates a new swipe at once, in its branch only, and a click whil
     yield* t.generate(t.main)
     const again = yield* t.h.api.GetLcmState({ chatId: t.h.chat.id, forkId: t.main, leafSlotId: t.leaf })
     assert.strictEqual(again.jobs.length, 1)
-    assert.isFalse((yield* t.shown(t.main)).rerun)
+
     assert.deepEqual(yield* read("SELECT count(*) AS n FROM summary_reruns"), [{ n: 0 }])
     // Only in the branch that asked; the coverage read says the same.
-    assert.isUndefined((yield* t.shown(sibling)).newSwipe)
+    assert.isUndefined((yield* t.shown(sibling)).writing)
     const coverage = yield* t.h.api.GetLcmCoverage({
       chatId: t.h.chat.id,
       forkId: t.main,
@@ -132,7 +132,7 @@ lcmTest("› generates a new swipe at once, in its branch only, and a click whil
       fromDepth: 0,
       toDepth: 7
     })
-    assert.strictEqual(coverage.summaries.find((s) => s.id === queued.id)?.newSwipe, "pending")
+    assert.strictEqual(coverage.summaries.find((s) => s.id === queued.id)?.writing, "pending")
     // Each swipe is listed with the one shown marked, before and after it lands.
     const listed = yield* t.h.api.ListSummarySwipes({ summaryId: queued.id, forkId: t.main })
     assert.deepEqual(
@@ -142,7 +142,7 @@ lcmTest("› generates a new swipe at once, in its branch only, and a click whil
     yield* t.h.drain
     const landed = yield* t.shown(t.main)
     assert.deepEqual(
-      [landed.content, landed.swipeNumber, landed.swipeCount, landed.newSwipe],
+      [landed.content, landed.swipeNumber, landed.swipeCount, landed.writing],
       ["Summary 2.", 2, 2, undefined]
     )
   })

@@ -1419,7 +1419,8 @@ describe("summaries kept per view (unit C7)", () => {
             params: [h.chat.id, h.chat.currentForkId!, h.rows[50]!.slotId, h.rows[51]!.slotId, JSON.stringify([wren])]
           }
         ])
-        yield* h.api.SetSummaryRerun({
+        yield* h.writer.SetSummaryRerun({
+          userId: h.userId,
           chatId: h.chat.id,
           target: { _tag: "Job", jobId: "own-failed" },
           requested: true

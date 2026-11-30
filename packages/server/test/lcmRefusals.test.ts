@@ -159,7 +159,7 @@ lcmTest("a judge that fails or gives no verdict fails the attempt: nothing unche
 )
 
 lcmTest(
-  "Retry with… another model is a request the next reply answers: the click starts nothing, the failure stays",
+  "a stored retry request with another model (made before Retry started at once) is answered by the next reply",
   (server) =>
     Effect.gen(function* () {
       const h = yield* lcmHarness(server, { summarizer: () => ({ status: 400 }) })
@@ -170,7 +170,7 @@ lcmTest(
       assert.strictEqual(failed!.status, "failed")
       const calls = () => requestsTo(h.mock, "fallback-model").length
       const asked = (target: { _tag: "Summary"; summaryId: never } | { _tag: "Job"; jobId: string }) =>
-        h.api.SetSummaryRerun({ chatId: h.chat.id, target, requested: true, model: h.fallback })
+        h.writer.SetSummaryRerun({ userId: h.userId, chatId: h.chat.id, target, requested: true, model: h.fallback })
       yield* asked({ _tag: "Summary", summaryId: failed!.id as never })
       const jobs = () =>
         fixtureSql(h.dataDir, [
@@ -200,6 +200,59 @@ lcmTest(
       // A job that gave up is retried the same way (the first job's row, which ended in the failed summary).
       yield* asked({ _tag: "Job", jobId: first.id })
       assert.lengthOf(yield* h.plan("reply"), 1)
+    })
+)
+
+lcmTest(
+  "Retry writes a failed summary, or a job that gave up, again at once with no reply; a click while it's written adds none",
+  (server) =>
+    Effect.gen(function* () {
+      const h = yield* lcmHarness(server, { summarizer: () => ({ status: 400 }) })
+      yield* h.api.ChangeGenerationDefaults({ change: { summarizer: h.primary } })
+      const first = yield* h.enqueue(0, 5)
+      yield* h.drain
+      const [failed] = yield* summaries(h.dataDir, h.chat.id)
+      assert.strictEqual(failed!.status, "failed")
+      const leafSlotId = h.rows.at(-1)!.slotId
+      const state = () => h.api.GetLcmState({ chatId: h.chat.id, leafSlotId })
+      const live = () =>
+        fixtureSql(h.dataDir, [
+          {
+            sql: "SELECT request_class, explicit_requested FROM summarization_jobs WHERE chat_id=? AND status='pending'",
+            params: [h.chat.id]
+          }
+        ]).pipe(Effect.map(([rows]) => rows!))
+      const retry = (target: { _tag: "Summary"; summaryId: never } | { _tag: "Job"; jobId: string }) =>
+        h.api.RetrySummary({ chatId: h.chat.id, leafSlotId, target, model: h.fallback })
+      // The job that gave up: its retry is queued now, first in line, and the job and the failed
+      // summary it left over the same messages both say so.
+      assert.strictEqual((yield* state()).jobs.find((j) => j.id === first.id)?.status, "failed")
+      yield* retry({ _tag: "Job", jobId: first.id })
+      assert.deepStrictEqual(yield* live(), [{ request_class: "interactive", explicit_requested: 1 }])
+      assert.strictEqual((yield* state()).jobs.find((j) => j.id === first.id)?.writing, "pending")
+      assert.strictEqual((yield* state()).failed.find((s) => s.id === failed!.id)?.writing, "pending")
+      // Clicked again while it's queued, on either: nothing more.
+      yield* retry({ _tag: "Job", jobId: first.id })
+      yield* retry({ _tag: "Summary", summaryId: failed!.id as never })
+      assert.lengthOf(yield* live(), 1)
+      const standing = () =>
+        fixtureSql(h.dataDir, [
+          { sql: "SELECT count(*) AS n FROM summary_reruns WHERE chat_id=?", params: [h.chat.id] }
+        ]).pipe(Effect.map(([rows]) => Number(rows![0]!.n)))
+      assert.strictEqual(yield* standing(), 0, "no request is left for a reply")
+      // It runs on the chosen model and lands; the failure is resolved.
+      yield* h.drain
+      const rows = yield* summaries(h.dataDir, h.chat.id)
+      assert.deepStrictEqual(
+        rows.map((r) => r.status),
+        ["failed", "complete"]
+      )
+      assert.strictEqual(rows[1]!.content, "A fallback summary.")
+      assert.strictEqual(requestsTo(h.mock, "fallback-model").length, 1)
+      // A failed summary's Retry, the same way: queued at once with no reply, nothing left standing.
+      yield* retry({ _tag: "Summary", summaryId: failed!.id as never })
+      assert.lengthOf(yield* live(), 1)
+      assert.strictEqual(yield* standing(), 0)
     })
 )
 

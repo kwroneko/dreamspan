@@ -10,6 +10,7 @@ import { fixtureSql } from "../../server/test/support/lcmFixtures.ts"
 import { expectLayout } from "./support/layoutAudit.ts"
 import { openPanel } from "./support/panel.ts"
 import { startProvider } from "./support/provider.ts"
+import { level1 } from "./support/summaries.ts"
 import { asUser } from "./support/rpc.ts"
 import { ADMIN, apiLogin, serverPerFile, withAdmin } from "./support/server.ts"
 
@@ -179,17 +180,17 @@ for (const [width, scheme] of [
 
 /**
  * The server's replies as the test wants them: the summaries of the group read with a new swipe
- * on its way (`newSwipe`), and swipe lists that mark none as shown. Requests are counted by tag.
+ * on its way (`writing`), and swipe lists that mark none as shown. Requests are counted by tag.
  */
 const rewrite = async (page: Page, group: string) => {
-  const state = { newSwipe: null as "pending" | "processing" | null, noneSelected: false, sent: [] as string[] }
+  const state = { writing: null as "pending" | "processing" | null, noneSelected: false, sent: [] as string[] }
   const walk = (value: unknown): unknown => {
     if (Array.isArray(value)) return value.map(walk)
     if (value === null || typeof value !== "object") return value
     const object = Object.fromEntries(Object.entries(value).map(([k, v]) => [k, walk(v)])) as Record<string, unknown>
-    if (object.groupId === group && "swipeCount" in object) {
-      delete object.newSwipe
-      if (state.newSwipe) object.newSwipe = state.newSwipe
+    if ((object.groupId === group || object.id === group) && "swipeCount" in object) {
+      delete object.writing
+      if (state.writing) object.writing = state.writing
     }
     if (state.noneSelected && "swipeId" in object && "selected" in object) object.selected = false
     return object
@@ -202,7 +203,7 @@ const rewrite = async (page: Page, group: string) => {
       upstream.send(data)
     })
     upstream.onMessage((data) => {
-      if (typeof data !== "string" || (!state.newSwipe && !state.noneSelected)) return socket.send(data)
+      if (typeof data !== "string" || (!state.writing && !state.noneSelected)) return socket.send(data)
       socket.send(JSON.stringify(walk(JSON.parse(data))))
     })
   })
@@ -236,7 +237,7 @@ for (const [width, scheme] of [
       ["pending", "New swipe queued", "A new swipe is queued to be written."],
       ["processing", "New swipe being written", "A new swipe is being written."]
     ] as const) {
-      state.newSwipe = status
+      state.writing = status
       await open()
       const next = row(page).getByRole("button", { name, exact: true })
       await expect(next).toHaveAttribute("aria-pressed", "true")
@@ -253,7 +254,7 @@ for (const [width, scheme] of [
         await expectLayout(page, info, `summary swipe queued ${width}`, { scope: '[role="tabpanel"]' })
     }
     // Landed or gone: › generates again.
-    state.newSwipe = null
+    state.writing = null
     await open()
     await expect(row(page).getByRole("button", { name: "Generate another swipe" })).toHaveAttribute(
       "aria-pressed",
@@ -358,4 +359,54 @@ test("› past a summary's last swipe generates one now, and a click while it's 
     provider.release()
     await provider.stop()
   }
+})
+
+test("Retry on a failed summary starts at once and shows its retry being written, a click then adding nothing", async ({
+  page
+}, info) => {
+  test.setTimeout(120_000)
+  await page.setViewportSize({ width: 1250, height: 900 })
+  await page.emulateMedia({ colorScheme: "dark" })
+  const fixture = await seed("Retry at once")
+  const failed = await level1(server().dataDir, fixture.chat.id, fixture.entries.slice(2, 4), "", {
+    status: "failed",
+    error: JSON.stringify({ class: "refusal", message: "Synthetic refusal." })
+  })
+  const state = await rewrite(page, failed.id)
+  await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
+  const open = async () => {
+    await page.goto(`${server().url}/chats/${fixture.chat.id}`)
+    await openPanel(page, "Summaries")
+  }
+  const row = () => page.getByRole("tabpanel", { name: "Summaries" }).locator(`[data-summary="${failed.id}"]`)
+  await open()
+  const retry = row().getByRole("button", { name: "Retry messages 3–4", exact: true })
+  await expect(retry).toHaveAttribute("aria-pressed", "false")
+  await retry.hover()
+  await expect(page.locator("body > *").getByText("Tries it again now.", { exact: true }).last()).toBeVisible()
+  /** Where the button sits in its row: the page may load with other things above the row. */
+  const inRow = async (button: typeof retry) => {
+    const [box, frame] = [(await button.boundingBox())!, (await row().boundingBox())!]
+    return { x: box.x - frame.x, y: box.y - frame.y, width: box.width, height: box.height }
+  }
+  const place = await inRow(retry)
+  // The click starts it now (this chat has no summary model, so the server says it can't).
+  await retry.click()
+  await expect.poll(() => state.sent.filter((tag) => tag === "RetrySummary").length).toBe(1)
+  // While its retry is written: pressed, disabled, in place, said on hover; a click adds nothing.
+  state.writing = "processing"
+  await open()
+  const writing = row().getByRole("button", { name: "Retry of messages 3–4 being written", exact: true })
+  await expect(writing).toHaveAttribute("aria-pressed", "true")
+  await expect(writing).toHaveAttribute("aria-disabled", "true")
+  await expect(writing).toHaveText("Retry")
+  expect(await inRow(writing)).toEqual(place)
+  await writing.hover()
+  await expect(page.locator("body > *").getByText("Its retry is being written.", { exact: false }).last()).toBeVisible()
+  await expectLayout(page, info, "summary retry being written 1250", { scope: '[role="tabpanel"]' })
+  await writing.click({ force: true })
+  await page.waitForTimeout(300)
+  expect(state.sent.filter((tag) => tag === "RetrySummary")).toHaveLength(1)
+  if (process.env.SCREENSHOT_DIR)
+    await page.screenshot({ path: `${process.env.SCREENSHOT_DIR}/summary-retry-writing-1250-dark.png` })
 })

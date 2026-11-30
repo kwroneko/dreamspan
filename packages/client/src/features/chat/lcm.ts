@@ -133,7 +133,6 @@ export interface BoundaryCounts {
   readonly failed: number
   readonly running: ReadonlyArray<LcmJob>
   readonly queued: number
-  readonly rerun: number
 }
 
 /**
@@ -177,9 +176,5 @@ export const countsOf = (lcm: LcmState): BoundaryCounts => ({
       .map((range) => `${range.level}:${range.from}:${range.to}:${audienceKey(range)}`)
   ).size,
   running: lcm.jobs.filter((j) => j.status === "processing"),
-  queued: lcm.jobs.filter((j) => j.status === "pending").length,
-  rerun:
-    lcm.layer.filter((s) => s.rerun).length +
-    lcm.jobs.filter((j) => j.rerun).length +
-    lcm.failed.filter((s) => s.rerun).length
+  queued: lcm.jobs.filter((j) => j.status === "pending").length
 })

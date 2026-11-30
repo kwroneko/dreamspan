@@ -47,7 +47,7 @@ type Row = Pick<
   | "rowVersion"
   | "slotCount"
 > &
-  Partial<Pick<LcmSummary, "swipeNumber" | "swipeCount" | "rerun" | "newSwipe">> & {
+  Partial<Pick<LcmSummary, "swipeNumber" | "swipeCount" | "writing">> & {
     /** What it condenses, a level down (ids, or as its parent pinned them): counted for its toggle. */
     readonly children: ReadonlyArray<unknown>
   }
@@ -517,8 +517,7 @@ export function TimelineSummary({
               summary={{
                 ...summary,
                 swipeCount: summary.swipeCount,
-                swipeNumber: summary.swipeNumber,
-                rerun: summary.rerun ?? false
+                swipeNumber: summary.swipeNumber
               }}
               onError={setSwipeError}
             />

@@ -11,6 +11,8 @@ import {
   LcmEnableOffer
 } from "@dreamspan/shared/lcm.ts"
 import type { ChatId, SlotId } from "@dreamspan/shared/chat.ts"
+import type { RerunTarget } from "@dreamspan/shared/lcm.ts"
+import type { ModelChoice } from "@dreamspan/shared/lcmSettings.ts"
 import { NotFound, ServerError } from "@dreamspan/shared/errors.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import { Effect, Option } from "effect"
@@ -198,12 +200,6 @@ export const makeLcmHandlers = Effect.gen(function* () {
       Effect.flatMap(userId, (id) => reader.ListSummaryRevisions({ userId: id, ...params })).pipe(
         internal("ListSummaryRevisions")
       ),
-    SetSummaryRerun: (params) =>
-      Effect.gen(function* () {
-        const id = yield* userId
-        yield* writer.SetSummaryRerun({ userId: id, ...params })
-        yield* changed(params.chatId, id)
-      }).pipe(internal("SetSummaryRerun")),
     GetLcmEnableOffer: ({ chatId, leafSlotId, forkId, reset }) =>
       Effect.gen(function* () {
         const id = yield* userId
@@ -448,41 +444,50 @@ export const makeSummarySwipesHandlers = Effect.gen(function* () {
   const writer = yield* Writer
   const summarizer = yield* Summarizer
   const { changed } = yield* lcmShared
-  /** Why a new swipe couldn't start, in the user's words. */
+  /** Why the work couldn't start, in the user's words. */
   const unstarted = {
-    held: "Summarizing is paused in this chat, so a new swipe can't start now.",
+    held: "Summarizing is paused in this chat, so it can't start now.",
     no_model: "Choose a model to summarize with first.",
     no_room: "The summary model's context is too small to write this summary.",
-    none: "A new swipe of this summary can't be written now."
+    none: "This summary can't be written now."
   } as const
+  /**
+   * An explicit click never waits for a reply (owner, 2026-11-30): the request the planner answers
+   * is written and answered in one go, its job enqueued for the pool to claim first. Nothing while
+   * the same work is already queued or running in the branch; withdrawn, with the reason, when it
+   * can't start.
+   */
+  const startNow = (params: {
+    readonly chatId: ChatId
+    readonly forkId?: ForkId | null | undefined
+    readonly leafSlotId: SlotId
+    readonly target: RerunTarget
+    readonly model?: typeof ModelChoice.Type | undefined
+  }) =>
+    Effect.gen(function* () {
+      const { id } = yield* CurrentUser
+      const { chatId, leafSlotId, target, model } = params
+      const fork = params.forkId == null ? {} : { forkId: params.forkId }
+      const request = yield* writer.AskSummaryNow({ userId: id, chatId, target, ...fork, ...(model ? { model } : {}) })
+      if (request === null) return
+      const started = yield* summarizer.startRequest({ userId: id, chatId, leafSlotId, ...fork }, request)
+      if (started !== "started") {
+        yield* writer.SetSummaryRerun({ userId: id, chatId, target, requested: false, ...fork })
+        yield* changed(chatId, id)
+        return yield* new ServerError({ message: unstarted[started] })
+      }
+      yield* changed(chatId, id)
+    })
   return {
     ListSummarySwipes: (params) =>
       Effect.flatMap(CurrentUser, (user) => reader.ListSummarySwipes({ userId: user.id, ...params })).pipe(
         internal("ListSummarySwipes")
       ),
-    // Owner, 2026-11-30: › past the last swipe generates now, as a message's does. The request the
-    // planner answers is written and answered in one go, its job enqueued for the pool to claim first.
-    GenerateSummarySwipe: ({ chatId, forkId, leafSlotId, summaryId }) =>
-      Effect.gen(function* () {
-        const { id } = yield* CurrentUser
-        const fork = forkId == null ? {} : { forkId }
-        const request = yield* writer.AskSummarySwipe({ userId: id, chatId, summaryId, ...fork })
-        // One is already on its way in this branch: the click adds nothing.
-        if (request === null) return
-        const started = yield* summarizer.startSwipe({ userId: id, chatId, leafSlotId, ...fork }, request)
-        if (started !== "started") {
-          yield* writer.SetSummaryRerun({
-            userId: id,
-            chatId,
-            target: { _tag: "Summary", summaryId },
-            requested: false,
-            ...fork
-          })
-          yield* changed(chatId, id)
-          return yield* new ServerError({ message: unstarted[started] })
-        }
-        yield* changed(chatId, id)
-      }).pipe(internal("GenerateSummarySwipe"))
+    // › past the last swipe generates now, as a message's does.
+    GenerateSummarySwipe: ({ summaryId, ...params }) =>
+      startNow({ ...params, target: { _tag: "Summary", summaryId } }).pipe(internal("GenerateSummarySwipe")),
+    // Retry on a failed summary or a job that gave up, through the same path.
+    RetrySummary: (params) => startNow(params).pipe(internal("RetrySummary"))
   } satisfies Partial<Parameters<typeof AppApi.of>[0]>
 })
 

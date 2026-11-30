@@ -677,31 +677,31 @@ const matrix: { readonly [Tag in Rpc.Tag<AppRpcs>]: Entry } = {
   ListSummaryRevisions: {
     probe: (actor, owner) => refused(actor.api.ListSummaryRevisions({ summaryId: owner.summary.id }), "NotFound")
   },
-  SetSummaryRerun: {
+  RetrySummary: {
     probe: (actor, owner) =>
       Effect.all([
         refused(
-          actor.api.SetSummaryRerun({
+          actor.api.RetrySummary({
             chatId: owner.chat.chatId,
-            target: { _tag: "Summary", summaryId: owner.summary.id },
-            requested: true
+            leafSlotId: owner.chat.slotId,
+            target: { _tag: "Summary", summaryId: owner.summary.id }
           }),
           "NotFound"
         ),
         refused(
-          actor.api.SetSummaryRerun({
+          actor.api.RetrySummary({
             chatId: owner.chat.chatId,
-            target: { _tag: "Job", jobId: owner.summaryJob.jobId },
-            requested: true
+            leafSlotId: owner.chat.slotId,
+            target: { _tag: "Job", jobId: owner.summaryJob.jobId }
           }),
           "NotFound"
         ),
         // Their own chat with the other's summary: still nothing.
         refused(
-          actor.api.SetSummaryRerun({
+          actor.api.RetrySummary({
             chatId: actor.chat.chatId,
-            target: { _tag: "Summary", summaryId: owner.summary.id },
-            requested: true
+            leafSlotId: actor.chat.slotId,
+            target: { _tag: "Summary", summaryId: owner.summary.id }
           }),
           "NotFound"
         )

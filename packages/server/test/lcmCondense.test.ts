@@ -356,7 +356,12 @@ lcmTest(
         commitDraft: null
       })
       const ask = (id: unknown, requested = true) =>
-        h.api.SetSummaryRerun({ chatId: h.chat.id, target: { _tag: "Summary", summaryId: id as never }, requested })
+        h.writer.SetSummaryRerun({
+          userId: h.userId,
+          chatId: h.chat.id,
+          target: { _tag: "Summary", summaryId: id as never },
+          requested
+        })
       const calls = () => requestsTo(h.mock, "primary-model").length
       yield* ask(mine!.id)
       yield* ask(other!.id)
@@ -399,7 +404,8 @@ lcmTest(
       yield* h.drain
       const top = (yield* rowsOf(h)).find((r) => r.level === 2)!
       assert.strictEqual(top.slotCount, 140)
-      yield* h.api.SetSummaryRerun({
+      yield* h.writer.SetSummaryRerun({
+        userId: h.userId,
         chatId: h.chat.id,
         target: { _tag: "Summary", summaryId: top.id as never },
         requested: true

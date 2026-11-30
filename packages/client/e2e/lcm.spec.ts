@@ -100,14 +100,8 @@ const makeChat = async (title: string): Promise<Fixture> => {
   return { chatId, forkId, entries, first, second, top }
 }
 
-const requested = async (fixture: Fixture) => {
-  const position = { chatId: fixture.chatId, forkId: fixture.forkId, leafSlotId: fixture.entries.at(-1)!.slotId }
-  const coverage = await admin((api) =>
-    api.GetLcmCoverage({ ...position, fromDepth: 0, toDepth: fixture.entries.length })
-  )
-  const state = await admin((api) => api.GetLcmState(position))
-  return coverage.summaries.filter((s) => s.rerun).length + state.jobs.filter((j) => j.rerun).length
-}
+/** Requests left standing for a reply to answer: none, once a click has started its work. */
+const requested = (fixture: Fixture) => count(server().dataDir, "summary_reruns", fixture.chatId)
 
 const open = async (page: Page, fixture: Fixture, search = "") => {
   await signIn(page)
@@ -300,7 +294,7 @@ for (const [name, viewport] of [
       ).toBeVisible()
     })
 
-    test("a job that gave up is shown as failed and can be asked to retry with the next reply", async ({ page }) => {
+    test("a job that gave up is shown as failed, and Retry writes it again at once", async ({ page }) => {
       const fixture = await makeChat(`failed-${name}`)
       await failedJob(server().dataDir, fixture.chatId, fixture.entries.slice(8, 11), "The model refused three times.")
       await open(page, fixture)
@@ -310,9 +304,25 @@ for (const [name, viewport] of [
       const job = jobs.getByRole("listitem").filter({ hasText: "Messages 9–11" })
       await expect(job.getByText("Failed", { exact: true })).toBeVisible()
       await expect(jobs).toContainText("The model refused three times.")
-      await jobs.getByRole("button", { name: /^Retry messages 9–11 with the next reply/ }).click()
-      await expect(jobs.getByText("Retry next reply")).toBeVisible()
-      expect(await requested(fixture)).toBeGreaterThan(0)
+      const requests = provider.completions.length
+      provider.hold()
+      try {
+        await job.getByRole("button", { name: "Retry messages 9–11", exact: true }).click()
+        // Started now, with no reply: the failed job's Retry shows its retry being written, and a
+        // click then adds nothing.
+        const writing = job.getByRole("button", { name: /^Retry of messages 9–11 (queued|being written)$/ })
+        await expect(writing).toHaveAttribute("aria-pressed", "true")
+        await expect(writing).toHaveAttribute("aria-disabled", "true")
+        await expect.poll(() => provider.completions.length).toBe(requests + 1)
+        await writing.click({ force: true })
+        await page.waitForTimeout(500)
+        expect(provider.completions.length).toBe(requests + 1)
+        expect(await requested(fixture)).toBe(0)
+      } finally {
+        provider.release()
+      }
+      // Written: the range is summarized and the failure is resolved.
+      await expect(page.getByTestId("lcm-boundary")).not.toContainText("failed")
     })
 
     test("the coverage rail draws a bar per summary by level; stale ones are marked; a click opens the summary", async ({

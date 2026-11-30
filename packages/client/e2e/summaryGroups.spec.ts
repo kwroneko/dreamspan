@@ -140,16 +140,16 @@ for (const width of [1250, 2560]) {
     await page.mouse.move(0, 0)
     const reading = (await article(27).boundingBox())!.y
     const c = await level1(dataDir, chat.id, chat.entries.slice(20, 25), text)
-    // The server says the summaries changed (as a finished job does): a request to redo one, then not.
+    // The server says the summaries changed (as a finished job does): a new swipe asked for, which
+    // can't start here (no summary model) and still tells open chats.
     await withCookie(server(), cookie, (api) =>
-      Effect.gen(function* () {
-        for (const requested of [true, false])
-          yield* api.SetSummaryRerun({
-            chatId: chat.id,
-            target: { _tag: "Summary", summaryId: c.id as never },
-            requested
-          })
-      })
+      Effect.ignore(
+        api.GenerateSummarySwipe({
+          chatId: chat.id,
+          leafSlotId: chat.entries.at(-1)!.slotId,
+          summaryId: c.id as never
+        })
+      )
     )
     await expect(line(page, "end", c.id)).toBeAttached()
     await page.waitForTimeout(400)

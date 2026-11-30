@@ -25,7 +25,7 @@ describe("Generations and the send queue", () => {
           beforeReply: () => Effect.succeed(false),
           runJob: () => Effect.void,
           planNow: () => Effect.succeed([]),
-          startSwipe: () => Effect.succeed("none" as const),
+          startRequest: () => Effect.succeed("none" as const),
           stop: () => Effect.void
         }),
         Layer.succeed(RefusalJudge)({ judge: () => Effect.succeed("unjudged") }),

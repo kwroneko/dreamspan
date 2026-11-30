@@ -40,7 +40,8 @@ for (const phase of ["reply", "completion"] as const)
       // The imported chat copied the default when it was made: its own setting changes too.
       yield* h.api.ChangeLcmSettings({ chatId: p.chatId, change: { when: "next-reply" } })
       const source = (yield* h.api.GetLcmState(at)).layer[0]!
-      yield* h.api.SetSummaryRerun({
+      yield* h.writer.SetSummaryRerun({
+        userId: h.userId,
         chatId: p.chatId,
         target: { _tag: "Summary", summaryId: source.id },
         requested: true

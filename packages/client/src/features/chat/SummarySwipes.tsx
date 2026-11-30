@@ -2,7 +2,7 @@
 // and its picker, for a summary. ‹ and › and the picker show another swipe in this branch;
 // › on the last one generates another now (owner, 2026-11-30), as a message's does: its job
 // starts at once in this branch, and › stays pressed and disabled while it is queued or written
-// (`newSwipe`), so a click then adds nothing.
+// (`writing`), so a click then adds nothing.
 import { useEffect, useRef, useState } from "react"
 import type { Version } from "@dreamspan/shared/chat.ts"
 import type { LcmSummary, SummarySwipe } from "@dreamspan/shared/lcm.ts"
@@ -14,9 +14,9 @@ import type { Describe } from "./VersionPicker.tsx"
 
 type Shown = Pick<
   LcmSummary,
-  "id" | "from" | "to" | "rowVersion" | "revisionId" | "swipeNumber" | "swipeCount" | "rerun" | "status"
+  "id" | "from" | "to" | "rowVersion" | "revisionId" | "swipeNumber" | "swipeCount" | "status"
 > &
-  Partial<Pick<LcmSummary, "newSwipe">>
+  Partial<Pick<LcmSummary, "writing">>
 
 /** A swipe as the picker lists versions: no star or hide, always finished. */
 const asVersion = (swipe: SummarySwipe): Version =>
@@ -116,7 +116,7 @@ export function SummarySwipes({
     return marked >= 0 ? marked : summary.swipeNumber - 1
   }
   const position = at(swipes)
-  const writing = summary.newSwipe !== undefined || starting
+  const writing = summary.writing !== undefined || starting
   const step = async (direction: -1 | 1) => {
     const last = (swipes?.length ?? summary.swipeCount) - 1
     if (direction === 1 && position >= last) return writing || blocked ? undefined : generate()
@@ -136,14 +136,14 @@ export function SummarySwipes({
       flags={false}
       describe={writerOf(swipes ?? [])}
       next={
-        summary.newSwipe === "pending"
+        summary.writing === "pending"
           ? {
               label: "New swipe queued",
               hint: "A new swipe is queued to be written. It shows here when it's done.",
               pressed: true,
               after: "Shows the next swipe."
             }
-          : summary.newSwipe === "processing" || starting
+          : summary.writing === "processing" || starting
             ? {
                 label: "New swipe being written",
                 hint: "A new swipe is being written. It shows here when it's done.",

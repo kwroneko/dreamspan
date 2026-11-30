@@ -70,26 +70,25 @@ export const makeLcmUiWriteHandlers = Effect.gen(function* () {
         inFork(sql, chatId, forkId, null),
         transaction(sql, "SetSummaryRerun")
       ),
-    AskSummarySwipe: ({ userId, chatId, forkId, summaryId }) =>
+    AskSummaryNow: ({ userId, chatId, forkId, target, model }) =>
       Effect.gen(function* () {
         const [chat] =
           yield* sql`SELECT 1 FROM chats WHERE id = ${chatId} AND owner_user_id = ${userId} AND deleted_at IS NULL`
         if (!chat) return yield* new NotFound({ entity: "chat", id: chatId })
-        // A new swipe already on its way in this fork (a live job from a row of the group over
-        // its level, range and view, as `LcmSummary.newSwipe` reads it): a click adds none.
+        // Work over the target's level, range and view already queued or running in this fork
+        // (as `LcmSummary.writing` and `LcmJob.writing` read it): a click adds none.
         const fork = yield* viewAt(sql, chatId, null)
-        const [live] =
-          yield* sql`WITH root AS (SELECT coalesce(swipe_of, id) AS id FROM summaries WHERE id=${summaryId}),
-            members AS (SELECT id FROM root UNION SELECT m.id FROM summaries m JOIN root ON m.swipe_of = root.id)
-          SELECT 1 FROM members mb JOIN summaries src ON src.id = mb.id
-            JOIN summarization_jobs j ON j.source_summary_id = src.id
-          WHERE j.chat_id = ${chatId} AND j.status IN ('pending', 'processing')
-            AND (j.fork_id IS NULL OR j.fork_id = ${fork}) AND j.level = src.level
-            AND j.first_slot_id = src.first_slot_id AND j.last_slot_id = src.last_slot_id
-            AND j.audience_json IS src.audience_json
+        const [live] = yield* sql`WITH target AS (${
+          target._tag === "Summary"
+            ? sql`SELECT level, first_slot_id, last_slot_id, audience_json FROM summaries WHERE id=${target.summaryId} AND chat_id=${chatId}`
+            : sql`SELECT level, first_slot_id, last_slot_id, audience_json FROM summarization_jobs WHERE id=${target.jobId} AND chat_id=${chatId}`
+        })
+          SELECT 1 FROM target t JOIN summarization_jobs j ON j.chat_id = ${chatId} AND j.level = t.level
+            AND j.first_slot_id = t.first_slot_id AND j.last_slot_id = t.last_slot_id AND j.audience_json IS t.audience_json
+          WHERE j.status IN ('pending', 'processing') AND (j.fork_id IS NULL OR j.fork_id = ${fork})
           LIMIT 1`
         if (live) return null
-        return yield* setRerun(userId, chatId, { _tag: "Summary", summaryId }, true, undefined)
-      }).pipe(inFork(sql, chatId, forkId, null), transaction(sql, "AskSummarySwipe"))
+        return yield* setRerun(userId, chatId, target, true, model)
+      }).pipe(inFork(sql, chatId, forkId, null), transaction(sql, "AskSummaryNow"))
   } satisfies Partial<Parameters<typeof WriteOps.of>[0]>
 })

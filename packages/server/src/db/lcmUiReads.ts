@@ -1,4 +1,4 @@
-import { inSummaryFork, rerunRequests, summaryChoices } from "./lcmFork.ts"
+import { inSummaryFork, summaryChoices } from "./lcmFork.ts"
 import { effectiveOverride, eventApplies, inFork, viewAt } from "./forkState.ts"
 // What the summary UI reads (ARCHITECTURE §16): the layer in use with the failures and
 // unfinished work on the path, a window of coverage for the rail, and a summary's revisions.
@@ -63,16 +63,15 @@ export const makeLcmUiReadHandlers = Effect.gen(function* () {
   })
 
   /**
-   * Each shown summary's swipes and rerun requests (spec/LCM-SWIPES.md §3.1): the swipes of its
+   * Each shown summary's swipes and the work writing it again (spec/LCM-SWIPES.md §3.1): the swipes of its
    * group (the revisions of its rows that aren't amendments, in the order they were written),
    * and which of them the summary shows: the swipe its shown revision is, or amends.
    */
   const extras = (summaries: ReadonlyArray<Summary>, chatId: string) =>
     Effect.gen(function* () {
       const swipes = new Map<string, { count: number; number: number; root: string }>()
-      const reruns = new Set<string>()
       const writing = new Map<string, "pending" | "processing">()
-      if (summaries.length === 0) return { swipes, reruns, writing }
+      if (summaries.length === 0) return { swipes, writing }
       const rows = yield* sql<{ shown_id: string; root: string; swipe: string; n: number; count: number }>`
         WITH shown AS MATERIALIZED (
           SELECT s.id AS shown_id, coalesce(s.swipe_of, s.id) AS root, coalesce(sr.amends_revision_id, sr.id) AS swipe
@@ -89,32 +88,23 @@ export const makeLcmUiReadHandlers = Effect.gen(function* () {
           WHERE r.amends_revision_id IS NULL
         ) SELECT l.shown_id, sh.root, l.id AS swipe, l.n, l.count FROM listed l JOIN shown sh ON sh.shown_id = l.shown_id AND sh.swipe = l.id`
       for (const row of rows) swipes.set(row.shown_id, { count: row.count, number: row.n, root: row.root })
-      const ids = new Set(summaries.map((x) => x.id as string))
-      for (const row of yield* rerunRequests(sql, chatId))
-        if (row.summary_id && ids.has(row.summary_id)) reruns.add(row.summary_id)
-      // A new swipe on its way: a live job of this branch from a row of the group, over that
-      // row's level, range and view, which CompleteSummary puts in the group.
+      // Written again now: a live job of this branch over its level, range and view (a new
+      // swipe, which CompleteSummary puts in the group, or a failed one's retry).
       const fork = yield* viewAt(sql, chatId, null)
       for (const row of yield* sql<{ shown_id: string; running: number }>`
-        WITH shown AS (SELECT j.value ->> '$[0]' AS shown_id, j.value ->> '$[1]' AS root
-          FROM json_each(${JSON.stringify(summaries.map((s) => [s.id, swipes.get(s.id)?.root ?? s.id]))}) j),
-        members AS (SELECT shown_id, root AS id FROM shown
-          UNION SELECT sh.shown_id, m.id FROM shown sh JOIN summaries m ON m.swipe_of = sh.root)
-        SELECT mb.shown_id, max(j.status = 'processing') AS running
-        FROM members mb JOIN summaries src ON src.id = mb.id
-          JOIN summarization_jobs j ON j.source_summary_id = src.id
-        WHERE j.chat_id = ${chatId} AND j.status IN ('pending', 'processing')
-          AND (j.fork_id IS NULL OR j.fork_id = ${fork}) AND j.level = src.level
-          AND j.first_slot_id = src.first_slot_id AND j.last_slot_id = src.last_slot_id
-          AND j.audience_json IS src.audience_json
-        GROUP BY mb.shown_id`)
+        SELECT s.id AS shown_id, max(j.status = 'processing') AS running
+        FROM json_each(${JSON.stringify(summaries.map((s) => s.id))}) x JOIN summaries s ON s.id = x.value
+          JOIN summarization_jobs j ON j.chat_id = s.chat_id AND j.level = s.level
+            AND j.first_slot_id = s.first_slot_id AND j.last_slot_id = s.last_slot_id AND j.audience_json IS s.audience_json
+        WHERE j.status IN ('pending', 'processing') AND (j.fork_id IS NULL OR j.fork_id = ${fork})
+        GROUP BY s.id`)
         writing.set(row.shown_id, row.running ? "processing" : "pending")
-      return { swipes, reruns, writing }
+      return { swipes, writing }
     })
 
   const toRows = (summaries: ReadonlyArray<Summary>, withContent: boolean) =>
     Effect.gen(function* () {
-      const { swipes, reruns, writing } = yield* extras(summaries, summaries[0]?.chatId ?? "")
+      const { swipes, writing } = yield* extras(summaries, summaries[0]?.chatId ?? "")
       return summaries.map((s): LcmSummary => ({
         id: s.id,
         level: s.level,
@@ -135,8 +125,7 @@ export const makeLcmUiReadHandlers = Effect.gen(function* () {
         swipeCount: swipes.get(s.id)?.count ?? 1,
         rowVersion: s.rowVersion,
         revisionId: s.revisionId,
-        rerun: reruns.has(s.id),
-        ...(writing.has(s.id) ? { newSwipe: writing.get(s.id)! } : {}),
+        ...(writing.has(s.id) ? { writing: writing.get(s.id)! } : {}),
         content: withContent ? s.content : null,
         ...(s.audience ? { audience: s.audience } : {}),
         children: s.children.map((c) => c.summaryId)
@@ -482,7 +471,23 @@ export const makeLcmUiReadHandlers = Effect.gen(function* () {
             (r.status !== "failed" ||
               !resolved(r.first_depth + 1, r.last_depth + 1, fresh, { time: r.updated_at, id: r.id }))
         )
-        const reruns = new Set((yield* rerunRequests(sql, chatId)).map((r) => r.job_id))
+        // A failed job tried again: a live job of this fork over its level, range and view.
+        const retryOf = (j: (typeof rawJobs)[number]) =>
+          j.status !== "failed"
+            ? undefined
+            : rawJobs
+                .filter(
+                  (k) =>
+                    k.status !== "failed" &&
+                    k.level === j.level &&
+                    k.first_slot_id === j.first_slot_id &&
+                    k.last_slot_id === j.last_slot_id &&
+                    k.audience_json === j.audience_json
+                )
+                .reduce<"pending" | "processing" | undefined>(
+                  (was, k) => (was === "processing" || k.status === "processing" ? "processing" : "pending"),
+                  undefined
+                )
         const [kind] = yield* sql<{ kind: string }>`SELECT kind FROM chats WHERE id=${chatId}`
         let runSummaries:
           Array<{ id: string; from: number; through: number; content: string; model?: string }> | undefined
@@ -514,7 +519,7 @@ export const makeLcmUiReadHandlers = Effect.gen(function* () {
             firstSlotId: j.first_slot_id as never,
             status: j.status,
             error: j.error,
-            rerun: reruns.has(j.id),
+            ...(retryOf(j) ? { writing: retryOf(j)! } : {}),
             ...(j.audience_json === null ? {} : { audience: audienceIds(j.audience_json) })
           })),
           cursorDepth:

@@ -136,8 +136,8 @@ it.live("the layer, coverage, revisions, reruns, the switch and the edit draft",
     const layer = yield* state()
     // The level-2 summary stands in for both; the layer holds one.
     assert.deepStrictEqual(
-      layer.layer.map((s) => [s.level, s.from, s.to, s.fresh, s.swipeCount, s.rerun]),
-      [[2, 1, 4, true, 1, false]]
+      layer.layer.map((s) => [s.level, s.from, s.to, s.fresh, s.swipeCount]),
+      [[2, 1, 4, true, 1]]
     )
     assert.deepStrictEqual(layer.layer[0]!.children, [a.id, b.id])
     assert.strictEqual(layer.cursorDepth, 3)
@@ -239,13 +239,39 @@ it.live("the layer, coverage, revisions, reruns, the switch and the edit draft",
     assert.strictEqual(discarded.content, top.content)
     assert.strictEqual(discarded.recovered, 0)
 
-    // A rerun is a request, and withdrawing it removes it. Nothing was queued or run.
+    // A rerun is a request (only the server writes one now: a click answers it at once), and
+    // withdrawing it removes it. Nothing was queued or run.
+    const standing = (target: string) =>
+      Effect.map(
+        fixtureSql(config.dataDir, [
+          {
+            sql: "SELECT flag FROM fork_overrides WHERE kind = 'summary_rerun' AND target_id = ? ORDER BY seq DESC LIMIT 1",
+            params: [target]
+          }
+        ]),
+        ([rows]) => rows![0]?.["flag"] === 1
+      )
     const jobsBefore = yield* fixtureSql(config.dataDir, [{ sql: "SELECT count(*) AS n FROM summarization_jobs" }])
-    yield* api.SetSummaryRerun({ chatId: chat.id, target: { _tag: "Summary", summaryId: top.id }, requested: true })
-    yield* api.SetSummaryRerun({ chatId: chat.id, target: { _tag: "Summary", summaryId: top.id }, requested: true })
-    assert.isTrue((yield* state()).layer[0]!.rerun)
-    yield* api.SetSummaryRerun({ chatId: chat.id, target: { _tag: "Summary", summaryId: top.id }, requested: false })
-    assert.isFalse((yield* state()).layer[0]!.rerun)
+    yield* writer.SetSummaryRerun({
+      userId: user.id,
+      chatId: chat.id,
+      target: { _tag: "Summary", summaryId: top.id },
+      requested: true
+    })
+    yield* writer.SetSummaryRerun({
+      userId: user.id,
+      chatId: chat.id,
+      target: { _tag: "Summary", summaryId: top.id },
+      requested: true
+    })
+    assert.isTrue(yield* standing(top.id))
+    yield* writer.SetSummaryRerun({
+      userId: user.id,
+      chatId: chat.id,
+      target: { _tag: "Summary", summaryId: top.id },
+      requested: false
+    })
+    assert.isFalse(yield* standing(top.id))
     assert.deepStrictEqual(
       yield* fixtureSql(config.dataDir, [{ sql: "SELECT count(*) AS n FROM summarization_jobs" }]),
       jobsBefore
@@ -258,11 +284,16 @@ it.live("the layer, coverage, revisions, reruns, the switch and the edit draft",
     ])
     const jobs = (yield* state()).jobs
     assert.deepStrictEqual(
-      jobs.map((j) => [j.status, j.from, j.to, j.error, j.rerun]),
-      [["failed", 5, 6, "refused", false]]
+      jobs.map((j) => [j.status, j.from, j.to, j.error]),
+      [["failed", 5, 6, "refused"]]
     )
-    yield* api.SetSummaryRerun({ chatId: chat.id, target: { _tag: "Job", jobId: pending.jobId }, requested: true })
-    assert.isTrue((yield* state()).jobs[0]!.rerun)
+    yield* writer.SetSummaryRerun({
+      userId: user.id,
+      chatId: chat.id,
+      target: { _tag: "Job", jobId: pending.jobId },
+      requested: true
+    })
+    assert.isTrue(yield* standing(pending.jobId))
     // A job on another branch isn't on this path.
     const side = yield* writer.AppendMessage({
       userId: user.id,
@@ -276,7 +307,12 @@ it.live("the layer, coverage, revisions, reruns, the switch and the edit draft",
     assert.deepStrictEqual(other.jobs, [])
     assert.strictEqual(
       yield* outcome(
-        api.SetSummaryRerun({ chatId: chat.id, target: { _tag: "Job", jobId: "nope" }, requested: true }),
+        writer.SetSummaryRerun({
+          userId: user.id,
+          chatId: chat.id,
+          target: { _tag: "Job", jobId: "nope" },
+          requested: true
+        }),
         () => "allowed"
       ),
       "NotFound"
@@ -300,12 +336,22 @@ it.live("the layer, coverage, revisions, reruns, the switch and the edit draft",
       ])
     )
     assert.isTrue(crossed._tag === "Failure")
-    yield* api.SetSummaryRerun({ chatId: chat.id, target: { _tag: "Summary", summaryId: top.id }, requested: true })
+    yield* writer.SetSummaryRerun({
+      userId: user.id,
+      chatId: chat.id,
+      target: { _tag: "Summary", summaryId: top.id },
+      requested: true
+    })
     const moved = yield* Effect.exit(
       fixtureSql(config.dataDir, [{ sql: "UPDATE summary_reruns SET chat_id = ?", params: [elsewhere.id] }])
     )
     assert.isTrue(moved._tag === "Failure")
-    yield* api.SetSummaryRerun({ chatId: chat.id, target: { _tag: "Summary", summaryId: top.id }, requested: false })
+    yield* writer.SetSummaryRerun({
+      userId: user.id,
+      chatId: chat.id,
+      target: { _tag: "Summary", summaryId: top.id },
+      requested: false
+    })
 
     // The switch keeps the other settings, and hides the layer.
     yield* fixtureSql(config.dataDir, [
@@ -366,8 +412,8 @@ it.live("open chats are told when summaries change", () =>
     yield* eventually(() => events.length > 0)
     const seen = (tag: ChatEvent["_tag"]) => events.filter((e) => e._tag === tag).length
     assert.strictEqual(seen("Lcm"), 0)
-    yield* api.SetSummaryRerun({ chatId: chat.id, target: { _tag: "Summary", summaryId: summary.id }, requested: true })
-    // The rerun request can also start a summary job whose failure (no summarizer model) adds Lcm events of its own.
+    // A new swipe asked for: with no summarizer model it can't start, and still tells open chats.
+    yield* Effect.ignore(api.GenerateSummarySwipe({ chatId: chat.id, leafSlotId: entry.slotId, summaryId: summary.id }))
     yield* eventually(() => seen("Lcm") >= 1)
     const before = seen("Lcm")
     yield* api.SetLcmEnabled({ chatId: chat.id, enabled: false })

@@ -73,7 +73,7 @@ export function SummarySize({ summary }: { summary: Pick<LcmSummary, "level" | "
   )
 }
 
-type Row = Pick<LcmSummary, "status" | "fresh" | "origin"> & Partial<Pick<LcmSummary, "resolved" | "rerun">>
+type Row = Pick<LcmSummary, "status" | "fresh" | "origin"> & Partial<Pick<LcmSummary, "resolved">>
 
 /** A summary's state: only what differs from a fresh summary the model wrote. */
 export function SummaryBadges({ summary }: { summary: Row }) {
@@ -114,11 +114,6 @@ export function SummaryBadges({ summary }: { summary: Row }) {
       {summary.origin === "changeset" && <HintBadge hint="Changed by an agent.">Changed by agent</HintBadge>}
       {summary.status === "truncated" && (
         <HintBadge hint="The model stopped before the summary was finished.">Cut short</HintBadge>
-      )}
-      {summary.rerun && summary.status === "failed" && (
-        <HintBadge tone="accent" hint="You asked for it to be tried again. That happens with your next reply.">
-          Retry next reply
-        </HintBadge>
       )}
     </>
   )

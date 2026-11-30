@@ -49,7 +49,12 @@ for (const fanout of [10, 2])
       for (const s of state.layer) yield* collect(s.id)
       assert.lengthOf(leaves, 4)
       for (const summaryId of leaves)
-        yield* h.api.SetSummaryRerun({ chatId: h.chat.id, target: { _tag: "Summary", summaryId }, requested: true })
+        yield* h.writer.SetSummaryRerun({
+          userId: h.userId,
+          chatId: h.chat.id,
+          target: { _tag: "Summary", summaryId },
+          requested: true
+        })
       // The reply's pass, then completions each followed by another pass, as the pool does.
       yield* h.plan("reply")
       for (let pass = 0; pass < 12; pass++) {

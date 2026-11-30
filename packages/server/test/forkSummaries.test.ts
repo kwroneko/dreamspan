@@ -6,7 +6,7 @@ import { Effect } from "effect"
 import { Reader, Writer } from "../src/db/Database.ts"
 import type { Summary } from "@dreamspan/shared/lcm.ts"
 import { client, outcome, testConfig } from "./support/config.ts"
-import { completeFixture, fixtureSql, summaryJob } from "./support/lcmFixtures.ts"
+import { completeFixture, fixtureSql, rerunStanding, summaryJob } from "./support/lcmFixtures.ts"
 const config = testConfig()
 const server = lcmServer(config)
 
@@ -191,7 +191,8 @@ describe("summary fork overrides", () => {
       const h = yield* summarized
       const g = yield* h.fork(h.main, h.m1.slotId)
       const ask = (forkId: ForkId, requested: boolean) =>
-        h.api.SetSummaryRerun({
+        h.writer.SetSummaryRerun({
+          userId: h.userId,
           chatId: h.chatId,
           forkId,
           target: { _tag: "Summary", summaryId: h.summary.id },
@@ -200,10 +201,10 @@ describe("summary fork overrides", () => {
       const state = (forkId: ForkId) => h.api.GetLcmState({ chatId: h.chatId, forkId, leafSlotId: h.m1.slotId })
       yield* ask(h.main, true)
       const later = yield* h.fork(h.main, h.m1.slotId)
-      assert.isFalse((yield* state(g)).layer[0]!.rerun)
-      assert.isTrue((yield* state(later)).layer[0]!.rerun)
+      assert.isFalse(yield* rerunStanding(config.dataDir, g, h.summary.id))
+      assert.isTrue(yield* rerunStanding(config.dataDir, later, h.summary.id))
       yield* ask(h.main, false)
-      assert.isTrue((yield* state(later)).layer[0]!.rerun)
+      assert.isTrue(yield* rerunStanding(config.dataDir, later, h.summary.id))
       const [request] = yield* h.rows("SELECT id FROM summary_reruns WHERE summary_id=?", h.summary.id)
       yield* h.writer.EnqueueSummaries({
         userId: h.userId,
@@ -213,7 +214,7 @@ describe("summary fork overrides", () => {
         requestClass: "interactive",
         chunks: [{ inputs: h.summary.inputs, target: 100, refresh: true, rerunIds: [request!.id as string] }]
       })
-      assert.isFalse((yield* state(later)).layer[0]!.rerun)
+      assert.isFalse(yield* rerunStanding(config.dataDir, later, h.summary.id))
       assert.lengthOf((yield* state(later)).jobs, 1)
       assert.lengthOf((yield* state(g)).jobs, 0)
       assert.lengthOf((yield* state(h.main)).jobs, 0)
@@ -406,7 +407,8 @@ describe("summary fork overrides", () => {
       )
       assert.strictEqual(
         yield* outcome(
-          h.api.SetSummaryRerun({
+          h.writer.SetSummaryRerun({
+            userId: h.userId,
             chatId: h.chatId,
             forkId,
             target: { _tag: "Summary", summaryId: h.summary.id },

@@ -211,7 +211,8 @@ lcmTest(
         "ask for a rerun",
         // A per-fork rerun row (an override that no message has) moves it, as every such kind does.
         true,
-        h.api.SetSummaryRerun({
+        h.writer.SetSummaryRerun({
+          userId: h.userId,
           chatId: h.chat.id,
           forkId: main,
           target: { _tag: "Summary", summaryId: top.id },

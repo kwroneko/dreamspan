@@ -7,7 +7,7 @@ import { SlotOutlet } from "../../slots.tsx"
 // Nothing here generates: asking for a new swipe is a request the planner finds with the next reply.
 import { useSyncExternalStore, useEffect, useMemo, useRef, useState } from "react"
 import type { SlotId } from "@dreamspan/shared/chat.ts"
-import type { LcmBackfill, LcmJob, LcmState, LcmSummary } from "@dreamspan/shared/lcm.ts"
+import type { LcmBackfill, LcmJob, LcmState, LcmSummary, RerunTarget } from "@dreamspan/shared/lcm.ts"
 import type { AppError } from "../../errors.ts"
 import { Button } from "../../ui/Button.tsx"
 import { Switch } from "../../ui/Choice.tsx"
@@ -114,22 +114,11 @@ function SummaryRow({
     }
   }, [session, summary.id, summary.content])
   const health = healthOf(summary)
-  const rerun = async (requested: boolean) => {
-    const result = await session.call((client) =>
-      client("SetSummaryRerun", {
-        forkId: session.snapshot().forkId,
-        chatId: session.id,
-        target: { _tag: "Summary", summaryId: summary.id },
-        requested
-      })
-    )
-    setError(result.ok ? null : result.error)
-  }
   const range = rangeText(summary.from, summary.to)
   const cast = useSyncExternalStore(session.subscribe, () => session.snapshot().cast)
   const owner = audienceName(summary, cast)
   const failed = health === "failed"
-  const retryBlocked = blockedByManual && !summary.rerun
+  const retryBlocked = blockedByManual
   return (
     <li
       ref={ref}
@@ -165,27 +154,14 @@ function SummaryRow({
         </div>
         <div className="ml-auto flex shrink-0 items-center @max-[36rem]/summary:w-full @max-[36rem]/summary:justify-end">
           {failed ? (
-            <Tooltip
-              label={
-                retryBlocked
-                  ? "Your own summary of these messages is used instead, so trying again changes nothing. Generate another swipe of that one to replace it."
-                  : summary.rerun
-                    ? "Leaves it failed: it isn't tried again."
-                    : "Tries it again with your next reply."
-              }
-            >
-              <Button
-                variant="ghost"
-                className="h-8 px-2"
-                aria-pressed={summary.rerun}
-                disabled={retryBlocked}
-                focusableWhenDisabled
-                aria-label={`${summary.rerun ? "Cancel the retry of" : "Retry"} ${range.toLowerCase()} with the next reply`}
-                onClick={() => void rerun(!summary.rerun)}
-              >
-                {summary.rerun ? "Cancel retry" : "Retry"}
-              </Button>
-            </Tooltip>
+            <RetryButton
+              session={session}
+              target={{ _tag: "Summary", summaryId: summary.id }}
+              range={range}
+              writing={summary.writing}
+              blocked={retryBlocked}
+              onError={setError}
+            />
           ) : (
             <>
               <SummarySwipes session={session} summary={summary} blocked={retryBlocked} onError={setError} />
@@ -263,19 +239,76 @@ function SummaryRow({
   )
 }
 
+/**
+ * Retry on a failed summary or a job that gave up: written again now, through the same path as
+ * a summary's › (owner, 2026-11-30: an explicit click never waits for a reply). While the retry
+ * is queued or written it stays pressed and disabled, its hover saying which; a click then adds
+ * nothing. Its text never changes, so nothing beside it moves.
+ */
+function RetryButton({
+  session,
+  target,
+  range,
+  writing,
+  blocked = false,
+  onError
+}: {
+  session: ChatSession
+  target: RerunTarget
+  range: string
+  writing: "pending" | "processing" | undefined
+  /** Your own summary over these messages is used instead: trying again would change nothing. */
+  blocked?: boolean
+  onError: (error: AppError | null) => void
+}) {
+  // Until the read after the click shows the retry on its way, a second click adds nothing.
+  const [starting, setStarting] = useState(false)
+  const busy = writing ?? (starting ? "processing" : undefined)
+  const retry = async () => {
+    const leafSlotId = session.snapshot().leafSlotId
+    if (busy || blocked || !leafSlotId) return
+    setStarting(true)
+    const result = await session.call((client) =>
+      client("RetrySummary", { forkId: session.snapshot().forkId, chatId: session.id, leafSlotId, target })
+    )
+    setStarting(false)
+    onError(result.ok ? null : result.error)
+  }
+  return (
+    <Tooltip
+      label={
+        blocked
+          ? "Your own summary of these messages is used instead, so trying again changes nothing. Generate another swipe of that one to replace it."
+          : busy === "pending"
+            ? "Its retry is queued to be written. It shows here when it's done."
+            : busy === "processing"
+              ? "Its retry is being written. It shows here when it's done."
+              : "Tries it again now."
+      }
+    >
+      <Button
+        variant="ghost"
+        className="h-8 shrink-0 px-2"
+        aria-pressed={busy !== undefined}
+        disabled={blocked || busy !== undefined}
+        focusableWhenDisabled
+        aria-label={
+          busy === "pending"
+            ? `Retry of ${range.toLowerCase()} queued`
+            : busy === "processing"
+              ? `Retry of ${range.toLowerCase()} being written`
+              : `Retry ${range.toLowerCase()}`
+        }
+        onClick={() => void retry()}
+      >
+        Retry
+      </Button>
+    </Tooltip>
+  )
+}
+
 function JobRow({ session, job, onJump }: { session: ChatSession; job: LcmJob; onJump: (slot: SlotId) => void }) {
   const [error, setError] = useState<AppError | null>(null)
-  const ask = async (requested: boolean) => {
-    const result = await session.call((client) =>
-      client("SetSummaryRerun", {
-        forkId: session.snapshot().forkId,
-        chatId: session.id,
-        target: { _tag: "Job", jobId: job.id },
-        requested
-      })
-    )
-    setError(result.ok ? null : result.error)
-  }
   const range = rangeText(job.from, job.to)
   const status =
     job.status === "failed"
@@ -309,26 +342,15 @@ function JobRow({ session, job, onJump }: { session: ChatSession; job: LcmJob; o
           <HintBadge tone={status.tone} hint={status.hint}>
             {status.label}
           </HintBadge>
-          {job.rerun && (
-            <HintBadge tone="accent" hint="You asked for it to be tried again. That happens with your next reply.">
-              Retry next reply
-            </HintBadge>
-          )}
         </div>
         {job.status === "failed" && (
-          <Tooltip
-            label={job.rerun ? "Leaves it failed: it isn't tried again." : "Tries it again with your next reply."}
-          >
-            <Button
-              variant="ghost"
-              className="h-8 shrink-0 px-2"
-              aria-pressed={job.rerun}
-              aria-label={`${job.rerun ? "Cancel the retry of" : "Retry"} ${range.toLowerCase()} with the next reply`}
-              onClick={() => void ask(!job.rerun)}
-            >
-              {job.rerun ? "Cancel retry" : "Retry"}
-            </Button>
-          </Tooltip>
+          <RetryButton
+            session={session}
+            target={{ _tag: "Job", jobId: job.id }}
+            range={range}
+            writing={job.writing}
+            onError={setError}
+          />
         )}
       </div>
       {job.error && <p className="text-sm break-words text-danger">{failureText(job.error)}</p>}

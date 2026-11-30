@@ -1537,7 +1537,12 @@ const WriteOpsChatOwn = RpcGroup.make(
     success: Summary,
     error: Schema.Union([StorageError, NotFound, StaleWrite])
   }),
-  /** Asks for a summary or a failed job to be done again with the next reply, or withdraws the ask. */
+  /**
+   * Writes the fork's request to do a summary or a failed job again, or withdraws it. No click
+   * leaves one standing: `AskSummaryNow` writes the request its click answers at once, and the
+   * API withdraws it here when the work couldn't start. Requests stored before (owner,
+   * 2026-11-30) are still answered by the next reply.
+   */
   Rpc.make("SetSummaryRerun", {
     payload: {
       forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
@@ -1550,16 +1555,17 @@ const WriteOpsChatOwn = RpcGroup.make(
     error: Schema.Union([StorageError, NotFound])
   }),
   /**
-   * The request a new swipe of a summary starts from (spec/LCM-SWIPES.md §4.2): the rerun request
-   * `SetSummaryRerun` writes, for the job the click enqueues at once. Null, with nothing written,
-   * while a new swipe of it is already queued or being written in the fork.
+   * The request a click answers at once (› past a summary's last swipe, Retry; spec/LCM-SWIPES.md
+   * §4.2): the one `SetSummaryRerun` writes. Null, with nothing written, while a job over the
+   * target's level, range and view is already queued or running in the fork.
    */
-  Rpc.make("AskSummarySwipe", {
+  Rpc.make("AskSummaryNow", {
     payload: {
       forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
       userId: UserId,
       chatId: ChatId,
-      summaryId: SummaryId
+      target: RerunTarget,
+      model: Schema.optionalKey(ModelChoice)
     },
     success: Schema.NullOr(Schema.String),
     error: Schema.Union([StorageError, NotFound])

@@ -11,7 +11,6 @@ export function LcmBoundary({ lcm, onOpen }: { lcm: LcmState; onOpen: () => void
   const states = [
     counts.stale > 0 && `${counts.stale} stale: their messages changed since they were written`,
     counts.failed > 0 && `${counts.failed} failed: those messages are sent as they are while they fit`,
-    counts.rerun > 0 && `${counts.rerun} to be written again with your next reply`,
     running && `${jobText(running)}`,
     !running && counts.queued > 0 && `${counts.queued} queued`
   ].filter((state): state is string => typeof state === "string")
@@ -32,7 +31,6 @@ export function LcmBoundary({ lcm, onOpen }: { lcm: LcmState; onOpen: () => void
         <span className="font-medium">{boundaryText(lcm)}</span>
         {counts.stale > 0 && <Badge tone="warning">{counts.stale} stale</Badge>}
         {counts.failed > 0 && <Badge tone="danger">{counts.failed} failed</Badge>}
-        {counts.rerun > 0 && <Badge tone="accent">{counts.rerun} to redo</Badge>}
         {running && <Badge tone="accent">{jobText(running)}</Badge>}
         {!running && counts.queued > 0 && <Badge tone="accent">{counts.queued} queued</Badge>}
       </button>
