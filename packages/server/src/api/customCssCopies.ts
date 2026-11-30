@@ -19,6 +19,7 @@ import { join } from "node:path"
 import { CurrentUser } from "@dreamspan/shared/api.ts"
 import { CustomCssApi, type CustomCssCopies as Copies } from "@dreamspan/shared/chatApi.ts"
 import {
+  type CustomCssImport,
   customCssImportKey,
   NO_CUSTOM_CSS_COPIES,
   NOT_COPIED,
@@ -58,6 +59,10 @@ export const MAX_FONT_BYTES = 4 * MiB
 export const MAX_IMAGE_BYTES = 8 * MiB
 /** The imported stylesheets' text, copied, at most. */
 const MAX_IMPORTED_TEXT = 512 * KiB
+/** Distinct stylesheets one stylesheet (or the account's CSS) may import. */
+const MAX_IMPORTS_PER_SHEET = 16
+/** Distinct stylesheets one copying inlines, every depth together. */
+const MAX_IMPORTS = 32
 /** An import's import's import, and no deeper. */
 const MAX_IMPORT_DEPTH = 3
 /** One copying of an account's CSS, every download included. */
@@ -294,8 +299,42 @@ export const makeCopies = async (source: string, inputs: CopyInputs): Promise<Co
       copies
     }
   }
-  /** An imported stylesheet as the CSS that takes its import's place, or null if it wasn't copied. */
+  // Each distinct stylesheet is inlined once per run: a repeat import of one already inlined (or
+  // being inlined: a cycle) takes nothing, so no stylesheet can make the work grow faster than
+  // the text it adds. The text is counted as it's made, and nothing is read past the cap.
+  const inlined = new Set<string>()
+  let sheets = 0
+  let importedText = 0
+  const tooLarge = "The imported stylesheets are too large together."
+  /** The imports of a stylesheet to inline: its first `MAX_IMPORTS_PER_SHEET` distinct new ones. */
+  const importsOf = (rules: ReadonlyArray<CustomCssImport>, base: string | undefined) => {
+    const seen = new Set<string>()
+    const out: Array<{ rule: CustomCssImport; address: string }> = []
+    for (const rule of rules) {
+      const address = remoteAddress(rule.url, base)
+      if (address === null) continue
+      if (seen.has(address) || inlined.has(address)) {
+        out.push({ rule, address })
+        continue
+      }
+      seen.add(address)
+      if (seen.size > MAX_IMPORTS_PER_SHEET)
+        extra.push({ url: address, reason: `A stylesheet imports more than ${MAX_IMPORTS_PER_SHEET} others.` })
+      else out.push({ rule, address })
+    }
+    return out
+  }
+  /**
+   * An imported stylesheet as the CSS that takes its import's place: "" when it's inlined
+   * elsewhere already, null if it wasn't copied.
+   */
   const sheet = async (url: string, depth: number): Promise<string | null> => {
+    if (inlined.has(url)) return ""
+    inlined.add(url)
+    if (++sheets > MAX_IMPORTS) {
+      extra.push({ url, reason: `Too many imported stylesheets: at most ${MAX_IMPORTS} are copied.` })
+      return null
+    }
     let copy = await row(url, "stylesheet")
     if (!copy.file) return null
     let text: string
@@ -312,38 +351,47 @@ export const makeCopies = async (source: string, inputs: CopyInputs): Promise<Co
       if (!copy.file) return null
       text = await textOf(copy)
     }
+    if (inputs.signal.aborted) {
+      extra.push({ url, reason: "Copying took too long." })
+      return null
+    }
+    if (importedText + text.length > MAX_IMPORTED_TEXT) {
+      extra.push({ url, reason: tooLarge })
+      return null
+    }
+    // Let other requests run between stylesheets.
+    await new Promise<void>((resume) => setImmediate(resume))
     const parts = parseCustomCss(text)
-    const nested = await Promise.all(
-      parts.imports.map(async (rule) => {
-        const address = remoteAddress(rule.url, url)
-        if (address === null) return ""
-        if (depth >= MAX_IMPORT_DEPTH) {
-          extra.push({ url: address, reason: "Its stylesheets import each other too deeply." })
-          return ""
-        }
-        const inner = await sheet(address, depth + 1)
-        return inner === null ? "" : wrapImported(inner, rule)
-      })
-    )
+    const children = importsOf(parts.imports, url)
+    if (depth >= MAX_IMPORT_DEPTH) {
+      for (const { address } of children)
+        if (!inlined.has(address)) extra.push({ url: address, reason: "Its stylesheets import each other too deeply." })
+      children.length = 0
+    }
+    // Downloads start together; the stylesheets are inlined in order, so the result doesn't
+    // depend on which site answers first.
+    let ahead = MAX_IMPORTS - sheets
+    for (const { address } of children) if (!inlined.has(address) && ahead-- > 0) void row(address, "stylesheet")
+    const nested: Array<string> = []
+    for (const { rule, address } of children) {
+      const inner = await sheet(address, depth + 1)
+      if (inner) nested.push(wrapImported(inner, rule))
+    }
     const { css } = await rewrite(parts.rules.replace(/^\s*@charset\s+[^;]*;/i, ""), url)
-    return [...nested.filter((part) => part !== ""), css].join("\n")
+    importedText += css.length
+    if (importedText > MAX_IMPORTED_TEXT) {
+      extra.push({ url, reason: tooLarge })
+      return null
+    }
+    return [...nested, css].join("\n")
   }
 
   const parts = parseCustomCss(source)
   const imports: Record<string, string> = {}
-  let importedText = 0
-  for (const rule of parts.imports) {
-    const address = remoteAddress(rule.url)
-    if (address === null) continue
+  for (const { rule, address } of importsOf(parts.imports, undefined)) {
     const css = await sheet(address, 1)
     if (css === null) continue
-    const wrapped = wrapImported(css, rule)
-    importedText += wrapped.length
-    if (importedText > MAX_IMPORTED_TEXT) {
-      extra.push({ url: address, reason: "The imported stylesheets are too large together." })
-      continue
-    }
-    imports[customCssImportKey(rule)] = wrapped
+    imports[customCssImportKey(rule)] = css === "" ? "" : wrapImported(css, rule)
   }
   const own = await rewrite(parts.rules, undefined)
   const used = await Promise.all(rows.values())
