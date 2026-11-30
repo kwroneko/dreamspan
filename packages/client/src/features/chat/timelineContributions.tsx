@@ -8,7 +8,7 @@ import { SlotOutlet } from "../../slots.tsx"
 import { ChangeContextSize, contextOrigin, reserveOrigin, targetOrigin, withOrigin } from "./budgetSources.tsx"
 import { Alert } from "../../ui/Surface.tsx"
 import { MergedChatRow } from "./MergedChatRow.tsx"
-import { SummaryTabs } from "./SummaryTabs.tsx"
+import { SUMMARY_BAR_CLASS } from "./SummaryTabs.tsx"
 import { timelineBoundaries, timelineSummaries } from "./presentation.tsx"
 import type { TimelineTransformV1, TimelineInputV1, TimelineRowV1 } from "../../../../plugin-api/src/display.ts"
 import { mergeTimeline, historyTimeline, lcmTimeline } from "./timelineParts.ts"
@@ -249,7 +249,11 @@ const builtinTimelineBodies: ReadonlyArray<Parameters<typeof timelineBodies.regi
   {
     id: "lcm-tabs",
     source: import.meta.url,
-    row: (_body, _context, fields) => ({ ...fields, render: () => <SummaryTabs at="start" /> })
+    // Room for the Messages and Summaries bar, which rests over it (ChatPage.tsx `SummaryBar`).
+    row: (_body, _context, fields) => ({
+      ...fields,
+      render: () => <div aria-hidden="true" data-summary-bar-room="" className={SUMMARY_BAR_CLASS} />
+    })
   },
   {
     id: "lcm-boundary",

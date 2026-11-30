@@ -3,7 +3,8 @@
 // at a message (a message link, the character's tile, a search or history match, a summary's
 // range, the split link, the bin's branch links) ends as the URL's `slot`, and the list then
 // flashes that message with the shared flash (ui/reveal.ts `flashItem`), once, and leaves it
-// unmarked. A message just inserted flashes the same way.
+// unmarked. A message just inserted flashes the same way, and so does what a switch between
+// the chat's Messages and Summaries lands on (owner, 2026-11-30).
 import type { SlotId } from "@dreamspan/shared/chat.ts"
 import { flashItem } from "../../ui/reveal.ts"
 
@@ -36,7 +37,17 @@ const covered = (list: HTMLElement) => !list.isConnected || list.closest('[inert
  * shows the card's panel over it first). `onFlash` runs when it starts. Returns a cancel.
  */
 export function flashWhenShown(list: HTMLElement, slot: SlotId, onFlash?: () => void) {
-  const selector = `article[data-slot="${CSS.escape(slot)}"]`
+  return flashMatchWhenShown(list, `article[data-slot="${CSS.escape(slot)}"]`, onFlash)
+}
+
+/** What a Messages and Summaries switch lands on, flashed as a jump's message is (ChatPage.tsx). */
+export const arrivalSelector = (target: { readonly summary: string } | { readonly slot: SlotId }) =>
+  "summary" in target
+    ? `[data-timeline-summary="${CSS.escape(target.summary)}"]`
+    : `article[data-slot="${CSS.escape(target.slot)}"]`
+
+/** `flashWhenShown` for the first element `selector` finds in `list`: a summary in the chat, say. */
+export function flashMatchWhenShown(list: HTMLElement, selector: string, onFlash?: () => void) {
   let flashed: HTMLElement | null = null
   let started = false
   let frame = 0

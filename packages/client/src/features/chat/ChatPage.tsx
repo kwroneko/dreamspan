@@ -14,6 +14,7 @@ import {
   timelineRails,
   timelineBoundaries,
   timelineSummaries,
+  timelineSwitchers,
   messageStream
 } from "./presentation.tsx"
 import { useChatCommandKeys } from "./commands.tsx"
@@ -72,26 +73,37 @@ import { ChatSession, type ChatView } from "./session.ts"
 import { boundaryIndex, placeOf } from "./summaryBoundary.ts"
 import { droppedReason, historyLines } from "./historyLines.ts"
 import { atNativeEnd, NATIVE_END_PX, trackScrollInput } from "./followScroll.ts"
-import { flashWhenShown } from "./jumpFlash.ts"
+import { arrivalSelector, flashMatchWhenShown, flashWhenShown } from "./jumpFlash.ts"
+import { type Arrival, placeFor, SummaryBar, summarizedRows } from "./SummaryBar.tsx"
 import { kindRootProps, summarizes, useChatKindLook } from "./kindLooks.ts"
 import { composerChoice } from "./speaker.ts"
 
-interface ReadingPosition {
+export interface ReadingPosition {
   key: string
   slot: SlotId | null
   offset: number
+  /**
+   * With summaries shown, the summary read (SummaryBar.tsx): the list opens at it rather than
+   * at `slot`, which is then its last message, for the window to open around.
+   */
+  summary?: string | undefined
 }
 const readingAt = (reading: ReadingPosition | undefined, userId: string, chatId: ChatId, fork: ForkId | null) =>
   fork !== null &&
   reading?.key === `${userId}/${chatId}/${fork}` &&
   (reading.slot === null || (typeof reading.slot === "string" && reading.slot.length > 0)) &&
+  (reading.summary === undefined || (typeof reading.summary === "string" && reading.summary.length > 0)) &&
   Number.isFinite(reading.offset)
     ? reading
     : null
+/** What a reading position opens the list at: its summary, else its message. */
+const readingAnchorOf = (reading: ReadingPosition) => (reading.summary as SlotId | undefined) ?? reading.slot
 
 declare module "@tanstack/react-router" {
   interface HistoryState {
     chatReading?: ReadingPosition | undefined
+    /** The entry was opened at `chatReading` (the chat's other view beside it, SummaryBar.tsx). */
+    chatOpensAt?: true | undefined
   }
 }
 
@@ -99,7 +111,11 @@ declare module "@tanstack/react-router" {
 export interface Flashes {
   opened: number
   repeat: { index: number; fork: ForkId | null; slot: SlotId } | null
+  /** What a switch between Messages and Summaries landed on, flashed by the list it made (SummaryBar.tsx). */
+  arrival?: { readonly selector: string; readonly at: number } | null
 }
+/** How long a switch's landing waits to be flashed, the window opening at it included. */
+const ARRIVAL_MS = 10_000
 
 /** Load more history when the first or last rendered message is this close to the loaded edge. */
 const EDGE = 5
@@ -121,10 +137,13 @@ export function MessageList({
   rail,
   onBranch,
   onOpenSummaries,
+  onSwitch,
   restore,
   beforeComposerSubmit,
   embedded = false
 }: {
+  /** A switch between Messages and Summaries is about to remake the list: where it should land. */
+  onSwitch?: (arrival: Arrival) => void
   session: ChatSession
   view: ChatView
   embedded?: boolean
@@ -168,6 +187,13 @@ export function MessageList({
     timelineBoundaries.snapshot
   )
   const railSlots = useSyncExternalStore(timelineRails.subscribe, timelineRails.snapshot, timelineRails.snapshot)
+  const switcherSlots = useSyncExternalStore(
+    timelineSwitchers.subscribe,
+    timelineSwitchers.snapshot,
+    timelineSwitchers.snapshot
+  )
+  /** The Messages and Summaries bar (SummaryBar.tsx). */
+  const bar = useRef<HTMLDivElement>(null)
   const [summariesInChat] = useSummariesInChat(view.lcm?.enabled === true)
   const summaries = summariesInChat && summarySlots.entries.length > 0
   useRenderCount("listRenders")
@@ -232,7 +258,9 @@ export function MessageList({
   const rowOf = (entry: number) =>
     rows.findIndex((row) => positionOf(entries[entry]!) >= row.from && positionOf(entries[entry]!) <= row.to)
   const requested =
-    restore !== null ? restore.slot : (anchor ?? (summaries ? (lcm?.layer.at(-1)?.lastSlotId ?? null) : null))
+    restore !== null
+      ? readingAnchorOf(restore)
+      : (anchor ?? (summaries ? (lcm?.layer.at(-1)?.lastSlotId ?? null) : null))
   const requestedEntry = requested === null ? -1 : entries.findIndex((entry) => entry.slotId === requested)
   const requestedRow =
     requested === null
@@ -240,10 +268,14 @@ export function MessageList({
       : requestedEntry >= 0
         ? rowOf(requestedEntry)
         : rows.findIndex((row) => row.key === requested || row.lastSlotId === requested)
+  // With summaries in the chat, a link waits for the layer (below); its row may be a summary
+  // that isn't there yet (SummaryBar.tsx), and until then the list doesn't hold to the end.
+  const layerPending =
+    summaries && anchor !== null && (view.lcm === null || (view.lcm.enabled && view.lcm.leafSlotId !== view.leafSlotId))
   // A newly opened window starts at its destination. Only input completion updates that window's choice.
   const newFollow = () => ({
     opened: view.opened,
-    on: requestedRow < 0 && view.newer === null,
+    on: requestedRow < 0 && !layerPending && view.newer === null,
     moving: false,
     anchors: 0,
     get pinned(): boolean {
@@ -488,8 +520,6 @@ export function MessageList({
   // the list would keep that offset when the layer replaces them, far from the summary that
   // holds the message, which then never renders, so never expands to it.
   // A layer that can't be read doesn't hold the link for long.
-  const layerPending =
-    summaries && anchor !== null && (view.lcm === null || (view.lcm.enabled && view.lcm.leafSlotId !== view.leafSlotId))
   const [waitedFor, setWaitedFor] = useState(0)
   useEffect(() => {
     if (!layerPending) return
@@ -557,6 +587,16 @@ export function MessageList({
     const list = parent.current
     if (list !== null && view.highlight !== null) return flashWhenShown(list, view.highlight)
   }, [view.highlight])
+  // What a switch between Messages and Summaries landed on flashes as a jump's message does,
+  // in the list the switch made (it's keyed by the mode), once.
+  useEffect(() => {
+    const list = parent.current
+    const arrival = flashes.current.arrival
+    if (list === null || !arrival || Date.now() - arrival.at > ARRIVAL_MS) return
+    return flashMatchWhenShown(list, arrival.selector, () => {
+      if (flashes.current.arrival === arrival) flashes.current.arrival = null
+    })
+  }, [flashes])
 
   // Row contributions and summary expansions load asynchronously. Position the linked
   // article each time a new one mounts, after the virtualizer measures its row:
@@ -589,7 +629,10 @@ export function MessageList({
         : item.start < (instance.scrollOffset ?? 0) + instance.scrollAdjustments
     }
     const reveal = () => {
-      const article = list.querySelector(`article[data-slot="${CSS.escape(anchor)}"]`)
+      // A switch into the summaries opens at a summary (SummaryBar.tsx `Arrival`).
+      const article = list.querySelector(
+        `article[data-slot="${CSS.escape(anchor)}"], [data-timeline-summary="${CSS.escape(anchor)}"]`
+      )
       if (!article || article === shown) return
       shown = article
       cancelAnimationFrame(frame)
@@ -598,7 +641,9 @@ export function MessageList({
           // Replace the pending summary-row scroll with an offset inside that row.
           // Otherwise its measurement pass can scroll back to the summary's edge.
           const inset =
-            restore?.slot === anchor ? restore.offset : (list.clientHeight - article.getBoundingClientRect().height) / 2
+            restore && readingAnchorOf(restore) === anchor
+              ? restore.offset
+              : (list.clientHeight - article.getBoundingClientRect().height) / 2
           const offset = list.scrollTop + article.getBoundingClientRect().top - list.getBoundingClientRect().top - inset
           virtualizer.scrollToOffset(Math.max(0, offset))
         })
@@ -760,6 +805,46 @@ export function MessageList({
     return item ? { start: item.start, end: item.end } : null
   }
 
+  // The Messages and Summaries bar, over the summarized rows loaded (SummaryBar.tsx), while
+  // summaries exist on the path.
+  const rowInset: CSSProperties = railPx > 0 ? { left: railPx, width: `calc(100% - ${railPx}px)` } : {}
+  const part =
+    lcm !== null && lcm.layer.length > 0 && switcherSlots.entries.length > 0 && summarySlots.entries.length > 0
+      ? summarizedRows(rows, cursor)
+      : null
+  const partStart = part && virtualizer.measurementsCache[part.first]
+  const partEnd = part && virtualizer.measurementsCache[part.last]
+  const partBox = partStart && partEnd ? { top: partStart.start, height: partEnd.end - partStart.start } : null
+  /** Where a list showing the summaries (`to`) or the messages opens for the reader's place here. */
+  const placeIn = (to: boolean) => {
+    const list = parent.current
+    return list === null
+      ? null
+      : placeFor(list, bar.current, {
+          shown: summaries,
+          to,
+          entries,
+          lcm,
+          cursor,
+          key: `${userId}/${session.id}/${view.forkId ?? ""}`
+        })
+  }
+  const switchView = () => {
+    const arrival = placeIn(!summaries)
+    if (arrival && onSwitch) onSwitch(arrival)
+  }
+  // This chat in the frame beside, showing the one or the other, opened at the reader's place
+  // here as a restored reading position (its tab's history state).
+  const beside = (to: boolean) => {
+    if (view.forkId === null) return null
+    const params = new URLSearchParams({ fork: view.forkId, timeline: to ? "summaries" : "originals" })
+    const arrival = placeIn(to)
+    return {
+      href: `/chats/${session.id}?${params.toString()}`,
+      state: arrival ? { chatReading: arrival.reading, chatOpensAt: true } : {}
+    }
+  }
+
   const renderMessage = (entry: PathEntry) => (
     <>
       {view.older === null && entries[0]?.slotId === entry.slotId && (
@@ -805,15 +890,13 @@ export function MessageList({
                   className="chat-row absolute left-0 w-full"
                   // Placed by `top`, not a transform: a transformed row would keep a reply's sticky
                   // Stop (Message.tsx) from holding to the bottom of the view.
-                  style={{
-                    top: item.start,
-                    ...(railPx > 0 ? { left: railPx, width: `calc(100% - ${railPx}px)` } : {})
-                  }}
+                  style={{ top: item.start, ...rowInset }}
                 >
                   {row.render({ session, anchor, renderMessage, onOpenSummaries })}
                 </div>
               )
             })}
+            {partBox && <SummaryBar area={partBox} inset={rowInset} bar={bar} onSwitch={switchView} beside={beside} />}
           </div>
         </div>
       </TooltipProvider>
@@ -959,7 +1042,18 @@ function ChatSurface({
       if (action.type !== "REPLACE") traversal.current = action.type === "PUSH" ? undefined : location.state.__TSR_key
     })
   }, [router])
-  const flashes = useRef<Flashes>({ opened: 0, repeat: null })
+  const flashes = useRef<Flashes>({ opened: 0, repeat: null, arrival: null })
+  // A switch between Messages and Summaries (SummaryBar.tsx): the list it makes opens where the
+  // reader was, as a restored reading position does, at the message's top or the summary's,
+  // just below the bar; a message outside the loaded window opens the window at it.
+  const switchView = useCallback(
+    (arrival: Arrival) => {
+      flashes.current.arrival = arrival.flash ? { selector: arrivalSelector(arrival.flash), at: Date.now() } : null
+      setReading(arrival.reading)
+      if (arrival.open) void session.open(arrival.reading.slot)
+    },
+    [session]
+  )
   // An explicit jump replaces a restored reading position, even at the URL's existing slot.
   const reopen = useCallback(
     (target: SlotId) => {
@@ -996,7 +1090,13 @@ function ChatSurface({
     if (fork !== before.fork && !already) {
       setReading(destinationReading)
       session.showFork(fork, destinationReading ? destinationReading.slot : slot)
-    } else if (slot !== before.slot || fresh || (wasTraversal && destinationReading)) {
+    } else if (
+      slot !== before.slot ||
+      fresh ||
+      (wasTraversal && destinationReading) ||
+      // A place to open at, pushed into a tab that shows the chat already (SummaryBar.tsx).
+      (changedEntry && destinationReading && entry.chatOpensAt === true)
+    ) {
       setReading(destinationReading)
       void session.open(destinationReading ? destinationReading.slot : slot)
     }
@@ -1189,7 +1289,7 @@ function ChatSurface({
                 key={summariesInChat ? "summaries" : "originals"}
                 session={session}
                 view={view}
-                anchor={reading ? reading.slot : slot}
+                anchor={reading ? readingAnchorOf(reading) : slot}
                 jump={reading ? null : slot}
                 flashes={flashes}
                 restore={reading}
@@ -1197,6 +1297,7 @@ function ChatSurface({
                 rail={rail}
                 onBranch={switchBranch}
                 onOpenSummaries={openSummaries}
+                onSwitch={switchView}
               />
             )}
             <SlotOutlet slot={chatComposerNotes} props={{ view, session }} />

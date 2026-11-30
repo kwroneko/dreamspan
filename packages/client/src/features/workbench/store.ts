@@ -841,6 +841,16 @@ export class WorkbenchStore {
       this.focusTab(existing.id)
       return existing.id
     }
+    return this.openNextTo(frameId, href)
+  }
+  /**
+   * Opens an item in the frame next to a frame, even one the frame itself shows (the chat's
+   * messages beside its summaries, owner 2026-11-30): a neighbouring frame (the right one first)
+   * is used again rather than another split, its tab of the item shown at the new URL if it has
+   * one; with none, the frame is split to the right. The frame's own tabs stay. `state`: the
+   * history state the item opens with (a chat's place to open at).
+   */
+  openNextTo(frameId: string | undefined, href: string, state?: HistoryState) {
     const from = (frameId && this.frames().find((f) => f.id === frameId)?.id) || focusedFrame(this.layout).id
     const near = neighbours(this.layout, from)
     let frame = near.right ?? near.left ?? near.down ?? near.up ?? this.frames().find((f) => f.id !== from)?.id
@@ -855,7 +865,7 @@ export class WorkbenchStore {
       .find((f) => f.id === frame)
       ?.tabs.find((t) => t.preview)
     if (preview) this.layout = pinTab(this.layout, preview.id)
-    return this.open(href, { frame, preview: false, affinity: false })
+    return this.open(href, { frame, preview: false, affinity: false, ...(state ? { state } : {}) })
   }
   /**
    * Moves a tab into a new frame beside a frame (its own by default): `before` puts it on the

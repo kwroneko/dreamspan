@@ -33,9 +33,11 @@ import {
   timelineBoundaries,
   timelineRails,
   timelineSummaries,
+  timelineSwitchers,
   versionFailureActions
 } from "./presentation.tsx"
 import { LcmBoundary } from "./LcmBoundary.tsx"
+import { SummaryTabs } from "./SummaryTabs.tsx"
 import { CoverageRail } from "./CoverageRail.tsx"
 import { HistoryMessagePreview, HistorySummaryPreview, HistoryPreviewProvider } from "./historyPreview.tsx"
 import { ChatPortraitProvider } from "./ChatPortraitProvider.tsx"
@@ -188,6 +190,7 @@ export const registerPresentation = () => [
     )
   }),
   timelineRails.register({ id: "timeline.coverage", order: 10, component: CoverageRail }),
+  timelineSwitchers.register({ id: "timeline.summary-tabs", order: 10, component: SummaryTabs }),
   messageVersions.register({
     id: "message.versions",
     order: 10,

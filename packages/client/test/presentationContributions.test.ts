@@ -224,8 +224,8 @@ it("keeps the LCM divider before a coincident history divider and projects cover
         (rows, entry) => entry.transform(rows, { view, lcm, summaries, divider: 1, historyDivider: 1 }),
         messageRows(entries)
       )
-  // Summaries exist and the window starts at the first message: the Messages and Summaries tabs
-  // above it (owner, 2026-11-18).
+  // Summaries exist and the window starts in the summarized part: room for the Messages and
+  // Summaries bar at its start (owner, 2026-11-30).
   expect(project(false).map((row) => row.key)).toEqual([
     "lcm-tabs",
     "slot-0",
@@ -246,7 +246,7 @@ it("keeps the LCM divider before a coincident history divider and projects cover
   expect(rows[1]).toMatchObject({ from: 0, to: 0, lastSlotId: "slot-0" })
 })
 
-it("shows the Messages and Summaries tabs at the start even when the first message was deleted", () => {
+it("leaves room for the Messages and Summaries bar where the summarized part starts", () => {
   const entries = [1, 2].map((position) => ({
     depth: position,
     position,
@@ -265,8 +265,23 @@ it("shows the Messages and Summaries tabs at the start even when the first messa
         historyDivider: -1
       })
       .map((row) => row.key)
+  // The first message deleted, or older messages still to load: the window starts summarized.
   expect(project(null)).toEqual(["lcm-tabs", "slot-1", "lcm-boundary", "slot-2"])
-  expect(project("older-slot")).toEqual(["slot-1", "lcm-boundary", "slot-2"])
+  expect(project("older-slot")).toEqual(["lcm-tabs", "slot-1", "lcm-boundary", "slot-2"])
+  // A window that starts after the summarized part has none; with summaries shown, they start it.
+  const after = (summaries: boolean) =>
+    timelineTransforms
+      .get("timeline.lcm")!
+      .transform(messageRows(entries.slice(1)), {
+        view: { entries: entries.slice(1), older: "older-slot" } as unknown as ChatView,
+        lcm,
+        summaries,
+        divider: 0,
+        historyDivider: -1
+      })
+      .map((row) => row.key)
+  expect(after(false)).toEqual(["lcm-boundary", "slot-2"])
+  expect(after(true)).toEqual(["lcm-tabs", "synthetic-summary", "lcm-boundary", "slot-2"])
 })
 
 it("anchors built-in dividers to messages after an earlier plugin inserts a row", () => {

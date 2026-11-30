@@ -9,6 +9,7 @@ import type { Versions } from "./VersionControls.tsx"
 import type { LcmBoundary } from "./LcmBoundary.tsx"
 import type { TimelineSummary } from "./TimelineSummary.tsx"
 import type { CoverageRail } from "./CoverageRail.tsx"
+import type { SummaryTabs } from "./SummaryTabs.tsx"
 import type { LcmFields } from "./LcmFields.tsx"
 import type { ChatSession, ChatView } from "./session.ts"
 
@@ -72,6 +73,8 @@ export const summarySettingFields = defineSlot<ComponentProps<typeof LcmFields>>
 export const timelineBoundaries = defineSlot<ComponentProps<typeof LcmBoundary>>("chat.timeline-boundaries")
 export const timelineSummaries = defineSlot<ComponentProps<typeof TimelineSummary>>("chat.timeline-summaries")
 export const timelineRails = defineSlot<ComponentProps<typeof CoverageRail>>("chat.timeline-rails")
+/** What sticks below the chat's header over its summarized part: the Messages and Summaries tabs. */
+export const timelineSwitchers = defineSlot<ComponentProps<typeof SummaryTabs>>("chat.timeline-switchers")
 /**
  * In a message's header, after its name and its message details (messageDetails.tsx: time,
  * model): badges such as the rewrite mark. A detail the user can hide is a message detail instead.

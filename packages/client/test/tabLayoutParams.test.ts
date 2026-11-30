@@ -159,6 +159,42 @@ it("keeps both panes on an immediate reload after switching focus", () => {
   }
 })
 
+it("opens a chat's other view next to its own frame, using that frame again the next time", () => {
+  vi.useFakeTimers()
+  vi.stubGlobal("window", new EventTarget())
+  register([WORKBENCH_PARAM])
+  const browser = createMemoryHistory({ initialEntries: ["/chats/story?timeline=originals"] })
+  setLayoutHistory(browser)
+  const store = new WorkbenchStore("user", browser, null, (layout, deferSync) =>
+    writeLayoutParam(
+      WORKBENCH_PARAM,
+      encodeLayout(layout, (href) => href, withoutLayoutParams),
+      deferSync
+    )
+  )
+  const stop = store.start()
+  try {
+    store.setRoom(1400, 800)
+    const own = store.frames()[0]!.id
+    // The same chat, which its own frame shows already: beside it, not focused where it is.
+    store.openNextTo(own, "/chats/story?timeline=summaries")
+    expect(store.frames()).toHaveLength(2)
+    const side = store.frames()[1]!
+    expect(side.tabs.map((tab) => tab.href)).toEqual(["/chats/story?timeline=summaries"])
+    expect(store.frames()[0]!.tabs.map((tab) => tab.href)).toEqual(["/chats/story?timeline=originals"])
+    // Again, from the left: the side frame's tab of the chat shows the new view, no third frame.
+    store.openNextTo(own, "/chats/story?timeline=originals&slot=s1")
+    expect(store.frames()).toHaveLength(2)
+    expect(store.frames()[1]!.tabs.map((tab) => tab.href)).toEqual(["/chats/story?timeline=originals&slot=s1"])
+    // From the side frame: its neighbour on the left takes it.
+    store.openNextTo(side.id, "/chats/story?timeline=summaries")
+    expect(store.frames()).toHaveLength(2)
+    expect(store.frames()[0]!.tabs.map((tab) => tab.href)).toEqual(["/chats/story?timeline=summaries"])
+  } finally {
+    stop()
+  }
+})
+
 it("encodes a list's block choices: Expand or Collapse all as a mode, then each block's, capped", () => {
   const each = new Map([
     ["a", true],

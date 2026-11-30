@@ -123,6 +123,7 @@ export function Tabs<Value extends string>({
  * marked at the bottom; `hang="up"` hangs from what is above it (owner, 2026-11-18: the chat's
  * Messages and Summaries tabs, "connected to the *top*"), its line on top, the chosen tab
  * marked there and joined to it. Arrow keys (Home and End to the ends) choose the next tab as they move to it.
+ * A tab's `after` sits at its end, inside its marker, and is a Tab stop of its own.
  */
 export function TabRow<Value extends string>({
   tabs,
@@ -138,6 +139,8 @@ export function TabRow<Value extends string>({
     readonly label: string
     /** What choosing it shows, in a tooltip on hover and focus. */
     readonly description: string
+    /** A control of the tab's own at its end (a small icon button), under the same marker. */
+    readonly after?: ReactNode
   }>
   value: Value
   onValueChange: (value: Value) => void
@@ -155,21 +158,37 @@ export function TabRow<Value extends string>({
         activateOnFocus
         className={`flex min-w-0 flex-wrap gap-x-1 border-border ${up ? "border-t" : "border-b"} ${align === "center" ? "justify-center" : ""}`}
       >
-        {tabs.map((tab) => (
-          <Tooltip key={tab.value} label={tab.description}>
-            <BaseTabs.Tab
+        {tabs.map((tab) => {
+          const marker = up
+            ? "-mt-px rounded-b-md border-t-2 border-transparent"
+            : "-mb-px rounded-t-md border-b-2 border-transparent"
+          const button = (
+            <Tooltip key={tab.value} label={tab.description}>
+              <BaseTabs.Tab
+                data-layout-audit-ignore="inset: Tabs meet the line they hang from"
+                value={tab.value}
+                className={`relative py-1.5 text-sm whitespace-nowrap text-muted outline-none hover:text-text focus-visible:ring-2 focus-visible:ring-focus data-active:border-accent data-active:text-text ${
+                  tab.after === undefined ? `px-3 ${marker}` : "rounded-md pr-1 pl-3"
+                }`}
+              >
+                {tab.label}
+              </BaseTabs.Tab>
+            </Tooltip>
+          )
+          if (tab.after === undefined) return button
+          // The marker spans the tab and its control, which read as one.
+          return (
+            <span
+              key={tab.value}
+              data-tab-group={tab.value}
               data-layout-audit-ignore="inset: Tabs meet the line they hang from"
-              value={tab.value}
-              className={`relative px-3 py-1.5 text-sm whitespace-nowrap text-muted outline-none hover:text-text focus-visible:ring-2 focus-visible:ring-focus data-active:border-accent data-active:text-text ${
-                up
-                  ? "-mt-px rounded-b-md border-t-2 border-transparent"
-                  : "-mb-px rounded-t-md border-b-2 border-transparent"
-              }`}
+              className={`flex items-center pr-0.5 has-data-active:border-accent ${marker}`}
             >
-              {tab.label}
-            </BaseTabs.Tab>
-          </Tooltip>
-        ))}
+              {button}
+              {tab.after}
+            </span>
+          )
+        })}
       </BaseTabs.List>
     </BaseTabs.Root>
   )

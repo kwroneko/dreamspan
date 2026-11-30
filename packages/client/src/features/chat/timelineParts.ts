@@ -57,11 +57,19 @@ export const lcmTimeline = {
   source: import.meta.url,
   transform: (input) => {
     const { entries, lcm, summaries, divider, historyDivider } = input
-    // Above the chat's first message, the Messages and Summaries tabs (owner, 2026-11-18), when
-    // summaries exist and the boundary isn't the first row anyway.
-    const start = !!lcm?.layer.length && entries.length > 0 && input.atHistoryStart === true && divider !== 0
+    // Where the summarized part of the chat starts, room for the Messages and Summaries tabs
+    // (owner, 2026-11-30): the bar rests here and sticks below the chat's header while the
+    // summarized part scrolls under it (ChatPage.tsx `SummaryBar`). With summaries shown it's
+    // always their start; with the messages, when the first message loaded is summarized.
+    const first = entries[0]
+    const start =
+      !!lcm?.layer.length &&
+      first !== undefined &&
+      (summaries
+        ? lcm.layer[0]!.from <= (entries.at(-1)!.position ?? entries.at(-1)!.depth) + 1
+        : (first.position ?? first.depth) <= lcm.cursor)
     const top: ReadonlyArray<TimelineRowV1> = start
-      ? [{ key: "lcm-tabs", estimate: 44, from: Infinity, to: -1, body: { kind: "lcm-tabs" } }]
+      ? [{ key: "lcm-tabs", estimate: 36, from: Infinity, to: -1, body: { kind: "lcm-tabs" } }]
       : []
     if ((divider < 0 || !lcm) && (!summaries || !lcm?.layer.length)) return start ? [...top, ...input.rows] : input.rows
     const original = [...input.rows]
