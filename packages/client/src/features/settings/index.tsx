@@ -3,7 +3,7 @@ import { CenterHeaderContent } from "../../ui/CenterHeader.tsx"
 // the groups are a column beside the open page; on a phone /settings is the list and each page
 // opens on its own, with a way back to the list.
 import { Link, Navigate, Outlet, useLocation, useParams, useRouter } from "@tanstack/react-router"
-import { useEffect, useId, useSyncExternalStore } from "react"
+import { useEffect, useId, useLayoutEffect, useRef, useSyncExternalStore } from "react"
 import { fullPath, routes, type RouteEntry } from "../../routes.tsx"
 import { useSession } from "../../session.ts"
 import { Icon } from "../../ui/Icon.tsx"
@@ -98,6 +98,38 @@ function ListTitle() {
   return null
 }
 
+/**
+ * Beside the page, the list stays in view as the page scrolls and scrolls on its own when it's
+ * taller than the window: at most the page's scroller less its inset above and below, with the
+ * open page's link kept in view in it.
+ */
+function useNavColumnFit(pathname: string) {
+  const column = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const element = column.current
+    const scroller = element?.closest<HTMLElement>("[data-page-scroll]")
+    if (!element || !scroller) return
+    const fit = () => {
+      const inset = parseFloat(getComputedStyle(element).top) || 0
+      element.style.setProperty("--settings-nav-max", `${Math.max(0, scroller.clientHeight - 2 * inset)}px`)
+    }
+    fit()
+    const observer = new ResizeObserver(fit)
+    observer.observe(scroller)
+    return () => observer.disconnect()
+  }, [])
+  useLayoutEffect(() => {
+    const element = column.current
+    const active = element?.querySelector<HTMLElement>('[aria-current="page"]')
+    if (!element || !active || element.scrollHeight <= element.clientHeight) return
+    const box = element.getBoundingClientRect()
+    const link = active.getBoundingClientRect()
+    if (link.top < box.top) element.scrollBy({ top: link.top - box.top })
+    else if (link.bottom > box.bottom) element.scrollBy({ top: link.bottom - box.bottom })
+  }, [pathname])
+  return column
+}
+
 function SettingsLayout() {
   const pathname = useLocation({ select: (location) => location.pathname })
   const atList = /^\/settings\/?$/.test(pathname)
@@ -108,10 +140,15 @@ function SettingsLayout() {
     .flatMap((section) => section.pages)
     .find((entry) => path === fullPath(entry) || path.startsWith(`${fullPath(entry)}/`))
   const inside = open !== undefined && path !== fullPath(open)
+  const column = useNavColumnFit(pathname)
   return (
     <div className="flex flex-col gap-4 md:flex-row md:gap-8">
       {atList && <ListTitle />}
-      <div className={`md:sticky md:top-0 md:block md:w-48 md:shrink-0 md:self-start ${atList ? "" : "hidden"}`}>
+      <div
+        ref={column}
+        data-settings-nav-column
+        className={`md:sticky md:top-6 md:block md:max-h-(--settings-nav-max) md:w-48 md:shrink-0 md:self-start md:overflow-y-auto md:[scrollbar-width:thin] ${atList ? "" : "hidden"}`}
+      >
         {atList && (
           <CenterHeaderContent>
             <h1 className="text-base font-semibold">Settings</h1>
