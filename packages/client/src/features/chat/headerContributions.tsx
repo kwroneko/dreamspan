@@ -78,7 +78,7 @@ export const registerChatHeader = () => [
     // Its new chat's name is typed text: a reload opens the dialog again (editor/durable.tsx).
     dialogInUrl: true,
     label: "Make this branch its own chat",
-    description: "Moves this branch and the branches made from it into a chat of their own.",
+    description: "Promotes this branch and its child branches into being its own independent chat. Useful if you want to cleanly separate different story paths.",
     order: 2.5,
     icon: "branch",
     available: ({ view, splitRootId }) =>

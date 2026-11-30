@@ -291,7 +291,7 @@ for (const width of [1440, 1024, 390])
     await expect(branchRow(page, unnamed).getByRole("button", { name: /its own chat$/ })).toBeVisible()
     await button.hover()
     await expect(
-      page.getByText("Moves this branch and the branches made from it into a chat of their own.", { exact: true })
+      page.getByText("Promotes this branch and its child branches into being its own independent chat. Useful if you want to cleanly separate different story paths.", { exact: true })
     ).toBeVisible()
     // The bottom-right corner, under the pin, as a chat row's branch list button sits.
     const row = (await branchRow(page, unnamed).boundingBox())!

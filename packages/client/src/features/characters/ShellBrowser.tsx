@@ -252,7 +252,7 @@ function SplitBranchButton({ fork, label }: { fork: ShellFork; label: string }) 
     <>
       <IconButton
         label={`Make ${label} its own chat`}
-        hint="Moves this branch and the branches made from it into a chat of their own."
+        hint="Promotes this branch and its child branches into being its own independent chat. Useful if you want to cleanly separate different story paths."
         icon="split"
         aria-haspopup="dialog"
         onClick={() => setOpen(true)}
