@@ -2,14 +2,19 @@
 // transactions and a local HTTP server with synthetic files: no request leaves the machine.
 // Host names resolve through a test resolver; the transport sends each checked hop to the local
 // server, as Network does (a hop to a private address is refused before any connection).
+import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { createServer, type Server } from "node:http"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { assert, describe, it } from "@effect/vitest"
 import type { SlotId, VersionId } from "@dreamspan/shared/chat.ts"
 import { applyCustomCss } from "@dreamspan/shared/customCssSources.ts"
 import { Effect } from "effect"
 import {
   CustomCssCopies,
+  type CopyInputs,
   looksLikeSvg,
+  makeCopies,
   makeCustomCssFetcher,
   MAX_FILES,
   RETRY_FAILED_MS
@@ -324,5 +329,75 @@ describe("custom CSS copies", () => {
       assert.strictEqual(copies.source, css)
       assert.match(copies.files["https://img.test/bg.png"]!, /^\/media\/css\//)
     }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
+  })
+
+  describe("imports that repeat or fan out", () => {
+    /** Copies `source` with stylesheets served from `sheets` by address, counting downloads. */
+    const copyWith = async (source: string, sheets: (url: string) => string) => {
+      const fetched: Array<string> = []
+      const inputs: CopyInputs = {
+        known: new Map(),
+        readStored: () => Promise.reject(new Error("none")),
+        fetch: async (url) => {
+          fetched.push(url)
+          const dir = await mkdtemp(join(tmpdir(), "css-copies-"))
+          const path = join(dir, "f")
+          await writeFile(path, sheets(url))
+          return { path, mime: "text/css", dispose: () => rm(dir, { recursive: true, force: true }) }
+        },
+        signal: new AbortController().signal,
+        now: Date.now
+      }
+      const started = performance.now()
+      const result = await makeCopies(source, inputs)
+      return { result, fetched, ms: performance.now() - started }
+    }
+    const filler = (bytes: number) => ".a{color:red}\n".repeat(Math.ceil(bytes / 14))
+    const total = (imports: Readonly<Record<string, string>>) =>
+      Object.values(imports).reduce((sum, css) => sum + css.length, 0)
+
+    it("inlines a stylesheet that imports itself many times once", async () => {
+      // A 200 KB stylesheet importing itself 60 times took 45 s and 2.6 GB before.
+      const self = "https://evil.test/s.css"
+      const text = `${`@import url(${self});\n`.repeat(60)}${filler(200_000)}`
+      const { result, fetched, ms } = await copyWith(`@import url(${self});`, () => text)
+      assert.deepStrictEqual(fetched, [self])
+      assert.isBelow(ms, 2_000)
+      const imports = Object.values(result.copies.imports)
+      assert.strictEqual(imports.length, 1)
+      assert.isBelow(imports[0]!.length, 210_000)
+      assert.notInclude(imports[0]!, "@import")
+      assert.deepStrictEqual(result.copies.failures, [])
+    })
+
+    it("breaks cycles and drops repeats, inlining each stylesheet once in order", async () => {
+      const sheets: Record<string, string> = {
+        "https://a.test/a.css": "@import url(b.css); @import url(c.css); .a{}",
+        "https://a.test/b.css": "@import url(a.css); @import url(c.css); .b{}",
+        "https://a.test/c.css": "@import url(b.css); .c{}"
+      }
+      const { result } = await copyWith(
+        "@import url(https://a.test/a.css); @import url(https://a.test/c.css) print;",
+        (url) => sheets[url]!
+      )
+      const [first, second] = Object.values(result.copies.imports)
+      assert.strictEqual(first!.replace(/\s+/g, ""), ".c{}.b{}.a{}")
+      // Already inlined by the first import, so the second takes nothing (but is answered).
+      assert.strictEqual(second, "")
+      assert.deepStrictEqual(result.copies.failures, [])
+    })
+
+    it("caps the imports and their text as it's made", async () => {
+      // Each stylesheet imports 40 others of 100 KB: the per-sheet, total and size caps stop it.
+      const fan = (prefix: string) =>
+        Array.from({ length: 40 }, (_, i) => `@import url(https://f.test/${prefix}${i}.css);`).join("\n")
+      const { result, fetched, ms } = await copyWith(fan("t"), (url) => `${fan(url.slice(15, -4))}\n${filler(100_000)}`)
+      assert.isBelow(ms, 2_000)
+      assert.isAtMost(fetched.length, MAX_FILES)
+      assert.isAtMost(total(result.copies.imports), 520 * 1024)
+      const reasons = new Set(result.copies.failures.map((failure) => failure.reason))
+      assert.isTrue(reasons.has("A stylesheet imports more than 16 others."))
+      assert.isTrue(reasons.has("The imported stylesheets are too large together."))
+    })
   })
 })
