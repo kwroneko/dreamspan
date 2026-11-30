@@ -406,9 +406,12 @@ export function MessageList({
   // fires, and the rows between the real offset and its own would never mount.
   // Report a correction, not active scrolling: React flushes a layout-effect update before
   // paint itself; a scroll event would make the adapter call flushSync during that commit.
+  // Not while the list is out of the page: a frame being split takes its tab out for a moment
+  // (Workbench.tsx), and the list's scroll reads 0 there, which mounted the first rows and
+  // measured them at 0 px, so the place kept showed rows further down once it was back.
   const syncOffset = useCallback(() => {
     const list = parent.current
-    if (list === null) return
+    if (list === null || !list.isConnected) return
     const actual = list.scrollTop
     const expected = virtualizer.scrollOffset ?? 0
     if (Math.abs(expected - actual) < 1) return
