@@ -1550,6 +1550,21 @@ const WriteOpsChatOwn = RpcGroup.make(
     error: Schema.Union([StorageError, NotFound])
   }),
   /**
+   * The request a new swipe of a summary starts from (spec/LCM-SWIPES.md §4.2): the rerun request
+   * `SetSummaryRerun` writes, for the job the click enqueues at once. Null, with nothing written,
+   * while a new swipe of it is already queued or being written in the fork.
+   */
+  Rpc.make("AskSummarySwipe", {
+    payload: {
+      forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
+      userId: UserId,
+      chatId: ChatId,
+      summaryId: SummaryId
+    },
+    success: Schema.NullOr(Schema.String),
+    error: Schema.Union([StorageError, NotFound])
+  }),
+  /**
    * Enables LCM on a chat (spec/LCM.md §2.7): shows the run an imported summary covers and, if
    * `adopt`, records that summary as the first level over it; writes the switch; and, when the
    * work has jobs, records the backfill with the approved spend. Nothing is generated.

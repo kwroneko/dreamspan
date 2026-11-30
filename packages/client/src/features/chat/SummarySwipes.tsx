@@ -1,9 +1,8 @@
 // A summary's swipes (spec/LCM-SWIPES.md, DESIGN §8 [D] 2026-11-30): the message's `‹ 2/3 ›`
 // and its picker, for a summary. ‹ and › and the picker show another swipe in this branch;
-// › on the last one asks for a new swipe, written from the messages as they are now with the
-// next reply, and pressed again takes the ask back. Once the reply takes the ask up, › stays
-// pressed and disabled while the swipe is queued or written (`newSwipe`): a queued job can't be
-// taken back. Nothing here generates.
+// › on the last one generates another now (owner, 2026-11-30), as a message's does: its job
+// starts at once in this branch, and › stays pressed and disabled while it is queued or written
+// (`newSwipe`), so a click then adds nothing.
 import { useEffect, useRef, useState } from "react"
 import type { Version } from "@dreamspan/shared/chat.ts"
 import type { LcmSummary, SummarySwipe } from "@dreamspan/shared/lcm.ts"
@@ -93,15 +92,21 @@ export function SummarySwipes({
     )
     onError(result.ok ? null : result.error)
   }
-  const ask = async (requested: boolean) => {
+  // Until the read after the click shows it on its way, a second click adds nothing.
+  const [starting, setStarting] = useState(false)
+  const generate = async () => {
+    const leafSlotId = session.snapshot().leafSlotId
+    if (starting || !leafSlotId) return
+    setStarting(true)
     const result = await session.call((client) =>
-      client("SetSummaryRerun", {
+      client("GenerateSummarySwipe", {
         forkId: session.snapshot().forkId,
         chatId: session.id,
-        target: { _tag: "Summary", summaryId: summary.id },
-        requested
+        leafSlotId,
+        summaryId: summary.id
       })
     )
+    setStarting(false)
     onError(result.ok ? null : result.error)
   }
   // The swipe shown: the one the list marks, else the summary's own number, so › is named and
@@ -111,10 +116,10 @@ export function SummarySwipes({
     return marked >= 0 ? marked : summary.swipeNumber - 1
   }
   const position = at(swipes)
-  const writing = summary.newSwipe !== undefined
+  const writing = summary.newSwipe !== undefined || starting
   const step = async (direction: -1 | 1) => {
     const last = (swipes?.length ?? summary.swipeCount) - 1
-    if (direction === 1 && position >= last) return writing ? undefined : ask(!summary.rerun)
+    if (direction === 1 && position >= last) return writing || blocked ? undefined : generate()
     const list = swipes ?? (await load())
     const target = list?.[at(list) + direction]
     if (target) await pick(target)
@@ -125,46 +130,39 @@ export function SummarySwipes({
       count={summary.swipeCount}
       shownId={summary.revisionId}
       title={`Swipes of the summary of ${range}`}
-      generated={!writing && (!blocked || summary.rerun)}
+      generated={!writing && !blocked}
       versions={swipes?.map(asVersion) ?? null}
       position={position}
       flags={false}
       describe={writerOf(swipes ?? [])}
       next={
-        summary.newSwipe === "processing"
+        summary.newSwipe === "pending"
           ? {
-              label: "New swipe being written",
-              hint: "A new swipe is being written. It shows here when it's done.",
+              label: "New swipe queued",
+              hint: "A new swipe is queued to be written. It shows here when it's done.",
               pressed: true,
               after: "Shows the next swipe."
             }
-          : summary.newSwipe === "pending"
+          : summary.newSwipe === "processing" || starting
             ? {
-                label: "New swipe queued",
-                hint: "A new swipe is queued to be written. It shows here when it's done.",
+                label: "New swipe being written",
+                hint: "A new swipe is being written. It shows here when it's done.",
                 pressed: true,
                 after: "Shows the next swipe."
               }
-            : summary.rerun
+            : blocked
               ? {
-                  label: "Cancel the new swipe",
-                  hint: "A new swipe is written with your next reply. Click to take the ask back.",
-                  pressed: true,
+                  label: "Generate another swipe",
+                  hint: "Your own summary over these messages is used instead, so a new swipe here would change nothing.",
+                  pressed: false,
                   after: "Shows the next swipe."
                 }
-              : blocked
-                ? {
-                    label: "Ask for a new swipe",
-                    hint: "Your own summary over these messages is used instead, so a new swipe here would change nothing.",
-                    pressed: false,
-                    after: "Shows the next swipe."
-                  }
-                : {
-                    label: "Ask for a new swipe",
-                    hint: "Asks for a new swipe, written from the messages as they are now with your next reply.",
-                    pressed: false,
-                    after: "Shows the next swipe."
-                  }
+              : {
+                  label: "Generate another swipe",
+                  hint: "Generate another swipe of this summary, written now from the messages as they are.",
+                  pressed: false,
+                  after: "Shows the next swipe; past the last, generates another."
+                }
       }
       onStep={(direction) => void step(direction)}
       onPick={(version) => {

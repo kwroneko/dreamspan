@@ -9,6 +9,7 @@ import { uuidv7 } from "@dreamspan/shared/id.ts"
 import { fixtureSql } from "../../server/test/support/lcmFixtures.ts"
 import { expectLayout } from "./support/layoutAudit.ts"
 import { openPanel } from "./support/panel.ts"
+import { startProvider } from "./support/provider.ts"
 import { asUser } from "./support/rpc.ts"
 import { ADMIN, apiLogin, serverPerFile, withAdmin } from "./support/server.ts"
 
@@ -156,8 +157,8 @@ for (const [width, scheme] of [
     await page.keyboard.press("Escape")
     await row(page).getByRole("button", { name: "Next swipe" }).click()
     await expect(row(page)).toHaveAttribute("data-summary", fixture.two)
-    // On the last swipe, › asks for a new one, explained on hover; it isn't written now.
-    const ask = row(page).getByRole("button", { name: "Ask for a new swipe" })
+    // On the last swipe, › generates another, explained on hover (not clicked here: no model).
+    const ask = row(page).getByRole("button", { name: "Generate another swipe" })
     await expect(ask).toHaveAttribute("aria-pressed", "false")
     // An edit of the model's swipe saves as a new swipe; the model's stays.
     await row(page)
@@ -227,7 +228,7 @@ for (const [width, scheme] of [
       await expect(row(page).getByRole("button", { name: /^Swipe 2 of 2/ })).toBeVisible()
     }
     await open()
-    const asking = row(page).getByRole("button", { name: "Ask for a new swipe" })
+    const asking = row(page).getByRole("button", { name: "Generate another swipe" })
     await expect(asking).toHaveAttribute("aria-pressed", "false")
     const place = await asking.boundingBox()
     // Taken up by the reply: queued, then being written. › stays pressed and does nothing.
@@ -247,14 +248,14 @@ for (const [width, scheme] of [
         await page.screenshot({ path: `${process.env.SCREENSHOT_DIR}/summary-swipe-${status}-${width}-${scheme}.png` })
       await next.click({ force: true })
       await page.waitForTimeout(300)
-      expect(state.sent).not.toContain("SetSummaryRerun")
+      expect(state.sent).not.toContain("GenerateSummarySwipe")
       if (status === "pending")
         await expectLayout(page, info, `summary swipe queued ${width}`, { scope: '[role="tabpanel"]' })
     }
-    // Landed or gone: › asks again.
+    // Landed or gone: › generates again.
     state.newSwipe = null
     await open()
-    await expect(row(page).getByRole("button", { name: "Ask for a new swipe" })).toHaveAttribute(
+    await expect(row(page).getByRole("button", { name: "Generate another swipe" })).toHaveAttribute(
       "aria-pressed",
       "false"
     )
@@ -281,11 +282,80 @@ test("› is named and acts from the same swipe when the list marks none as show
   await page.keyboard.press("Escape")
   await row(page).getByRole("button", { name: "Next swipe" }).click()
   await expect(row(page)).toHaveAttribute("data-summary", fixture.two)
-  // On the last swipe it asks, as it says, instead of showing the first.
-  await row(page).getByRole("button", { name: "Ask for a new swipe" }).click()
-  await expect(row(page).getByRole("button", { name: "Cancel the new swipe" })).toHaveAttribute("aria-pressed", "true")
+  // On the last swipe it generates, as it says, instead of showing the first (this chat has no
+  // summary model, so the server says it can't start).
+  await row(page).getByRole("button", { name: "Generate another swipe" }).click()
+  await expect.poll(() => state.sent.includes("GenerateSummarySwipe")).toBe(true)
   await expect(row(page)).toHaveAttribute("data-summary", fixture.two)
   expect(state.sent.filter((tag) => tag === "SelectSummaryRevision")).toHaveLength(2)
-  await row(page).getByRole("button", { name: "Cancel the new swipe" }).click()
-  await expect(row(page).getByRole("button", { name: "Ask for a new swipe" })).toHaveAttribute("aria-pressed", "false")
+})
+
+test("› past a summary's last swipe generates one now, and a click while it's written does nothing", async ({
+  page
+}) => {
+  test.setTimeout(120_000)
+  await page.setViewportSize({ width: 1250, height: 900 })
+  await page.emulateMedia({ colorScheme: "dark" })
+  const provider = await startProvider({ reply: "The keeper rang the bell at dusk." })
+  try {
+    const fixture = await seed("Swipe generated now")
+    // A summary model, summaries on, and nothing written ahead of a reply: only the click starts work.
+    await asUser(server(), ADMIN.handle, ADMIN.password, (api) =>
+      Effect.gen(function* () {
+        const connection = yield* api.CreateConnection({
+          kind: "openai-chat",
+          settings: {
+            name: "Summary model server",
+            baseUrl: provider.baseUrl,
+            compat: {},
+            cacheTtlS: null,
+            maxConcurrent: null,
+            presetOverrideRefId: null
+          },
+          apiKey: "sk-swipe-test-0001"
+        })
+        const model = yield* api.AddUserModel({ connectionId: connection.id, key: "fake-small", overrides: {} })
+        yield* api.SetGenerationDefaults({
+          defaults: { model: { connection: connection.id, model: model.id }, preset: null }
+        })
+        yield* api.ChangeLcmSettings({ chatId: fixture.chat.id, change: { enabled: true, when: "next-reply" } })
+      })
+    )
+    const state = await rewrite(page, "none")
+    await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
+    await page.goto(`${server().url}/chats/${fixture.chat.id}`)
+    await openPanel(page, "Summaries")
+    await expect(row(page).getByRole("button", { name: /^Swipe 2 of 2/ })).toBeVisible()
+    const generate = row(page).getByRole("button", { name: "Generate another swipe" })
+    await generate.hover()
+    await expect(
+      page.locator("body > *").getByText("Generate another swipe of this summary", { exact: false }).last()
+    ).toBeVisible()
+    const place = await generate.boundingBox()
+    provider.hold()
+    await generate.click()
+    // Being written now, with no reply: › stays pressed and in place, and a click adds nothing.
+    const writing = row(page).getByRole("button", { name: "New swipe being written", exact: true })
+    await expect(writing).toHaveAttribute("aria-pressed", "true")
+    await expect(writing).toHaveAttribute("aria-disabled", "true")
+    expect(await writing.boundingBox()).toEqual(place)
+    await expect.poll(() => provider.completions.length).toBe(1)
+    await writing.click({ force: true })
+    await page.waitForTimeout(500)
+    expect(state.sent.filter((tag) => tag === "GenerateSummarySwipe")).toHaveLength(1)
+    if (process.env.SCREENSHOT_DIR)
+      await page.screenshot({ path: `${process.env.SCREENSHOT_DIR}/summary-swipe-writing-1250-dark.png` })
+    // It lands picked, as swipe 3, and › generates again.
+    provider.release()
+    await expect(row(page).getByRole("button", { name: /^Swipe 3 of 3/ })).toBeVisible()
+    await expect(row(page)).toContainText("The keeper rang the bell at dusk.")
+    await expect(row(page).getByRole("button", { name: "Generate another swipe" })).toHaveAttribute(
+      "aria-pressed",
+      "false"
+    )
+    expect(provider.completions).toHaveLength(1)
+  } finally {
+    provider.release()
+    await provider.stop()
+  }
 })

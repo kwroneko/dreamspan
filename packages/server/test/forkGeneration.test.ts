@@ -28,6 +28,7 @@ describe("generation in a fork", () => {
         }),
       runJob: () => Effect.void,
       planNow: () => Effect.succeed([]),
+      startSwipe: () => Effect.succeed("none" as const),
       stop: () => Effect.void
     })
     return Effect.gen(function* () {

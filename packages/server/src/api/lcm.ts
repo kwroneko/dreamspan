@@ -11,7 +11,7 @@ import {
   LcmEnableOffer
 } from "@dreamspan/shared/lcm.ts"
 import type { ChatId, SlotId } from "@dreamspan/shared/chat.ts"
-import { NotFound } from "@dreamspan/shared/errors.ts"
+import { NotFound, ServerError } from "@dreamspan/shared/errors.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import { Effect, Option } from "effect"
 import { ChatHub } from "../chat/ChatHub.ts"
@@ -445,11 +445,44 @@ export const makeSummaryDraftStateHandlers = Effect.gen(function* () {
 
 export const makeSummarySwipesHandlers = Effect.gen(function* () {
   const reader = yield* Reader
+  const writer = yield* Writer
+  const summarizer = yield* Summarizer
+  const { changed } = yield* lcmShared
+  /** Why a new swipe couldn't start, in the user's words. */
+  const unstarted = {
+    held: "Summarizing is paused in this chat, so a new swipe can't start now.",
+    no_model: "Choose a model to summarize with first.",
+    no_room: "The summary model's context is too small to write this summary.",
+    none: "A new swipe of this summary can't be written now."
+  } as const
   return {
     ListSummarySwipes: (params) =>
       Effect.flatMap(CurrentUser, (user) => reader.ListSummarySwipes({ userId: user.id, ...params })).pipe(
         internal("ListSummarySwipes")
-      )
+      ),
+    // Owner, 2026-11-30: › past the last swipe generates now, as a message's does. The request the
+    // planner answers is written and answered in one go, its job enqueued for the pool to claim first.
+    GenerateSummarySwipe: ({ chatId, forkId, leafSlotId, summaryId }) =>
+      Effect.gen(function* () {
+        const { id } = yield* CurrentUser
+        const fork = forkId == null ? {} : { forkId }
+        const request = yield* writer.AskSummarySwipe({ userId: id, chatId, summaryId, ...fork })
+        // One is already on its way in this branch: the click adds nothing.
+        if (request === null) return
+        const started = yield* summarizer.startSwipe({ userId: id, chatId, leafSlotId, ...fork }, request)
+        if (started !== "started") {
+          yield* writer.SetSummaryRerun({
+            userId: id,
+            chatId,
+            target: { _tag: "Summary", summaryId },
+            requested: false,
+            ...fork
+          })
+          yield* changed(chatId, id)
+          return yield* new ServerError({ message: unstarted[started] })
+        }
+        yield* changed(chatId, id)
+      }).pipe(internal("GenerateSummarySwipe"))
   } satisfies Partial<Parameters<typeof AppApi.of>[0]>
 })
 

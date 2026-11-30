@@ -63,6 +63,16 @@ export class Summarizer extends Context.Service<
     readonly runJob: (job: SummaryJob) => Effect.Effect<void>
     /** Plans and enqueues now, as after a reply; the jobs it made. */
     readonly planNow: (position: Position, reason?: PlanReason) => Effect.Effect<ReadonlyArray<SummaryJob>>
+    /**
+     * Enqueues the job answering a new swipe's request (`AskSummarySwipe`) now, for the pool to
+     * claim first: `started`; `held` (the chat's summarizing is paused or at its cap); `no_model` or
+     * `no_room`, as the plan is blocked; or `none`
+     * (summaries are off, or nothing could be planned for it).
+     */
+    readonly startSwipe: (
+      position: Position,
+      request: string
+    ) => Effect.Effect<"started" | "held" | "none" | "no_model" | "no_room">
     /** Stops these jobs' running attempts (Reset summaries ended the jobs already). */
     readonly stop: (jobIds: ReadonlyArray<string>) => Effect.Effect<void>
   }
@@ -72,6 +82,7 @@ export class Summarizer extends Context.Service<
     beforeReply: () => Effect.succeed(false),
     runJob: () => Effect.void,
     planNow: () => Effect.succeed([]),
+    startSwipe: () => Effect.succeed("none" as const),
     stop: () => Effect.void
   })
   static readonly layer = Layer.effect(Summarizer, makeSummarizer(true))
@@ -521,6 +532,43 @@ export function makeSummarizer(pool: boolean) {
           Effect.map((p) => p.jobs),
           Effect.orDie
         ),
+      startSwipe: (position, request) =>
+        Effect.gen(function* () {
+          users.add(position.userId)
+          // Planned as a reply plans the request, but only the job that answers this one is
+          // enqueued: nothing else a reply would start, record or answer is touched.
+          const answers = (c: { readonly rerunIds?: ReadonlyArray<string> | undefined }) =>
+            c.rerunIds?.includes(request) === true
+          const shared = yield* reader.PlanSummaries({ ...position, reason: "reply" })
+          if (!shared.enabled) return "none" as const
+          if (shared.blocked) return shared.blocked
+          if (shared.backfill?.held) return "held" as const
+          for (const audience of [undefined, ...(shared.views ?? [])]) {
+            const p =
+              audience === undefined ? shared : yield* reader.PlanSummaries({ ...position, reason: "reply", audience })
+            const chunks = p.refresh.filter(answers),
+              condensations = p.condensations.filter(answers)
+            if (!chunks.length && !condensations.length) continue
+            const scope = audience === undefined ? {} : { audience }
+            const made = [
+              ...(chunks.length
+                ? yield* writer.EnqueueSummaries({ ...position, chunks, requestClass: "interactive", ...scope })
+                : []),
+              ...(condensations.length
+                ? yield* writer.EnqueueCondensations({
+                    ...position,
+                    jobs: condensations,
+                    requestClass: "interactive",
+                    ...scope
+                  })
+                : [])
+            ]
+            yield* changed(position.chatId)
+            if (pool && made.some((j) => j.status === "complete")) schedule(position, "completion")
+            return made.length ? ("started" as const) : ("none" as const)
+          }
+          return "none" as const
+        }).pipe(Effect.orDie),
       afterReply: (position) =>
         Effect.sync(() => {
           if (pool) schedule(position, "reply")

@@ -267,7 +267,7 @@ for (const [name, viewport] of [
       await expect(row.getByText("A flood closed the road; Mira saved the ledger.").first()).toBeVisible()
     })
 
-    test("a stale summary is marked; › only asks for a new swipe with the next reply", async ({ page }) => {
+    test("a stale summary is marked; › generates a new swipe at once, with no reply", async ({ page }) => {
       const fixture = await makeChat(`stale-${name}`)
       await open(page, fixture)
       await expect(page.getByTestId("lcm-boundary")).not.toContainText("stale")
@@ -286,17 +286,18 @@ for (const [name, viewport] of [
       // The fresh summary of 5–8 stands at the end, so the stale one over 1–4 is the one shown.
       const row = panel(page).locator(`[data-summary="${fixture.first.id}"]`)
       await expect(row.getByText("Stale", { exact: true })).toBeVisible()
-      await row.getByRole("button", { name: "Ask for a new swipe" }).click()
-      await expect(row.getByRole("button", { name: "Cancel the new swipe" })).toHaveAttribute("aria-pressed", "true")
-      await expect(page.getByTestId("lcm-boundary")).toContainText("1 to redo")
-      // Nothing was started: no job, no request to the provider.
-      await page.waitForTimeout(1000)
-      expect(await count(server().dataDir, "summarization_jobs")).toBe(jobs)
-      expect(provider.completions.length).toBe(requests)
-      expect(await requested(fixture)).toBe(1)
-      await row.getByRole("button", { name: "Cancel the new swipe" }).click()
-      await expect(row.getByRole("button", { name: "Ask for a new swipe" })).toHaveAttribute("aria-pressed", "false")
+      await row.getByRole("button", { name: "Generate another swipe" }).click()
+      // Started now (owner, 2026-11-30): a job and a request to the provider, and no ask left for a reply.
+      await expect.poll(() => provider.completions.length).toBeGreaterThan(requests)
+      expect(await count(server().dataDir, "summarization_jobs")).toBeGreaterThan(jobs)
       expect(await requested(fixture)).toBe(0)
+      // It lands as the second swipe, picked, from the messages as they are now.
+      await expect(
+        panel(page)
+          .locator("[data-summary]")
+          .filter({ has: page.getByRole("button", { name: /^Messages 1–4/ }) })
+          .getByRole("button", { name: /^Swipe 2 of 2/ })
+      ).toBeVisible()
     })
 
     test("a job that gave up is shown as failed and can be asked to retry with the next reply", async ({ page }) => {
@@ -510,7 +511,9 @@ for (const [name, viewport] of [
   })
 }
 
-test("rail child rerun exposes cancel action", async ({ page }) => {
+test("a child opened from the rail offers a new swipe until the user's own condensation covers it", async ({
+  page
+}) => {
   const fixture = await makeChat("review-child-rerun")
   await open(page, fixture)
   await (await openPanel(page, "Summaries")).getByRole("switch", { name: /Coverage rail/ }).click()
@@ -519,11 +522,7 @@ test("rail child rerun exposes cancel action", async ({ page }) => {
     .getByRole("button", { name: /Level 1, messages 1–4/ })
     .click()
   const row = panel(page).locator(`[data-summary="${fixture.first.id}"]`)
-  await row.getByRole("button", { name: "Ask for a new swipe" }).click()
-  await expect.poll(() => requested(fixture)).toBe(1)
-  await row.getByRole("button", { name: "Cancel the new swipe" }).click()
-  await expect.poll(() => requested(fixture)).toBe(0)
-  await expect(row.getByRole("button", { name: "Ask for a new swipe" })).toBeVisible()
+  await expect(row.getByRole("button", { name: "Generate another swipe" })).not.toHaveAttribute("data-disabled")
   await admin((api) =>
     api.EditSummary({
       summaryId: fixture.first.id as never,
@@ -547,7 +546,7 @@ test("rail child rerun exposes cancel action", async ({ page }) => {
   ).toBeVisible()
   // Beneath the user's own condensation a new swipe would change nothing: › is disabled, explained.
   await expect(
-    panel(page).locator(`[data-summary="${fixture.first.id}"]`).getByRole("button", { name: "Ask for a new swipe" })
+    panel(page).locator(`[data-summary="${fixture.first.id}"]`).getByRole("button", { name: "Generate another swipe" })
   ).toHaveAttribute("data-disabled")
 })
 

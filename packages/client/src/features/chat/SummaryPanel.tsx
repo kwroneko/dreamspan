@@ -168,7 +168,7 @@ function SummaryRow({
             <Tooltip
               label={
                 retryBlocked
-                  ? "Your own summary of these messages is used instead, so trying again changes nothing. Ask for a new swipe of that one to replace it."
+                  ? "Your own summary of these messages is used instead, so trying again changes nothing. Generate another swipe of that one to replace it."
                   : summary.rerun
                     ? "Leaves it failed: it isn't tried again."
                     : "Tries it again with your next reply."

@@ -77,7 +77,7 @@ export const LcmSummary = Schema.Struct({
   swipeCount: Schema.Int,
   rowVersion: Schema.Int,
   revisionId: SummaryRevisionId,
-  /** A new swipe is asked for, written with the next reply (SetSummaryRerun). */
+  /** Asked to be made again with the next reply (SetSummaryRerun): a failed summary's Retry. */
   rerun: Schema.Boolean,
   /**
    * A new swipe of it is queued (`pending`) or being written (`processing`) in this branch: a
@@ -743,6 +743,21 @@ export class SummarySwipesApi extends RpcGroup.make(
   Rpc.make("ListSummarySwipes", {
     payload: { forkId: Schema.optionalKey(Schema.NullOr(ForkId)), summaryId: SummaryId },
     success: Schema.Array(SummarySwipe),
+    error: Schema.Union([NotFound, ServerError])
+  }),
+  /**
+   * Generates another swipe of a shown summary now (owner, 2026-11-30), as a message's › does: its
+   * job is enqueued at once in the fork and lands picked there. Nothing new while one is already
+   * queued or being written; a ServerError says why it couldn't start.
+   */
+  Rpc.make("GenerateSummarySwipe", {
+    payload: {
+      forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
+      chatId: ChatId,
+      leafSlotId: SlotId,
+      summaryId: SummaryId
+    },
+    success: Schema.Void,
     error: Schema.Union([NotFound, ServerError])
   })
 ) {}

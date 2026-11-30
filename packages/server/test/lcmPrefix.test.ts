@@ -23,6 +23,7 @@ for (const style of ["direct", "tool"] as const) {
         beforeReply: () => Effect.succeed(false),
         runJob: () => Effect.void,
         planNow: () => Effect.succeed([]),
+        startSwipe: () => Effect.succeed("none" as const),
         stop: () => Effect.void
       })
     })

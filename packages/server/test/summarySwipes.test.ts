@@ -6,6 +6,7 @@ import { assert } from "@effect/vitest"
 import { Effect } from "effect"
 import type { ForkId } from "@dreamspan/shared/chat.ts"
 import type { LcmSummary } from "@dreamspan/shared/lcm.ts"
+import { fixtureSql } from "./support/lcmFixtures.ts"
 import { lcmHarness, lcmTest } from "./support/lcmHarness.ts"
 
 /** A chat of 8 messages whose first two are summarized in its first branch, with helpers per branch. */
@@ -26,19 +27,13 @@ const summarized = (server: Parameters<typeof lcmHarness>[0]) =>
         h.writer.CreateFork({ userId: h.userId, chatId: h.chat.id, fromForkId: from, atSlotId: leaf }),
         (made) => made.fork.id as ForkId
       )
-    /** Asks for a new swipe in `forkId` and answers it as that branch's next reply does. */
-    const newSwipe = (forkId: ForkId) =>
+    /** › past the last swipe in `forkId`: the new swipe's job is enqueued at once, then run. */
+    const generate = (forkId: ForkId) =>
       Effect.gen(function* () {
         const summary = yield* shown(forkId)
-        yield* h.api.SetSummaryRerun({
-          chatId: h.chat.id,
-          forkId,
-          target: { _tag: "Summary", summaryId: summary.id },
-          requested: true
-        })
-        yield* h.summarizer.planNow({ userId: h.userId, chatId: h.chat.id, leafSlotId: leaf, forkId }, "reply")
-        yield* h.drain
+        yield* h.api.GenerateSummarySwipe({ chatId: h.chat.id, forkId, leafSlotId: leaf, summaryId: summary.id })
       })
+    const newSwipe = (forkId: ForkId) => Effect.andThen(generate(forkId), h.drain)
     const pick = (forkId: ForkId, number: number) =>
       Effect.gen(function* () {
         const summary = yield* shown(forkId)
@@ -62,7 +57,7 @@ const summarized = (server: Parameters<typeof lcmHarness>[0]) =>
         })
       })
     const view = (forkId: ForkId) => Effect.map(shown(forkId), (s) => [s.content, s.swipeNumber, s.swipeCount] as const)
-    return { h, main, leaf, shown, fork, newSwipe, pick, edit, view }
+    return { h, main, leaf, shown, fork, generate, newSwipe, pick, edit, view }
   })
 
 lcmTest("a new swipe and a pick in one branch leave another branch's layer as it was", (server) =>
@@ -100,25 +95,34 @@ lcmTest("a new swipe and a pick in one branch leave another branch's layer as it
   })
 )
 
-lcmTest("a new swipe taken up by the reply reads as on its way in its branch until it lands", (server) =>
+lcmTest("› generates a new swipe at once, in its branch only, and a click while it's written adds none", (server) =>
   Effect.gen(function* () {
     const t = yield* summarized(server)
     const sibling = yield* t.fork(t.main)
-    const summary = yield* t.shown(t.main)
-    yield* t.h.api.SetSummaryRerun({
-      chatId: t.h.chat.id,
-      forkId: t.main,
-      target: { _tag: "Summary", summaryId: summary.id },
-      requested: true
-    })
-    assert.deepEqual([(yield* t.shown(t.main)).rerun, (yield* t.shown(t.main)).newSwipe], [true, undefined])
-    // The reply's pass takes the ask up: the ask is gone, the job is queued, and the summary says so.
-    yield* t.h.summarizer.planNow(
-      { userId: t.h.userId, chatId: t.h.chat.id, leafSlotId: t.leaf, forkId: t.main },
-      "reply"
-    )
+    // No reply: the click enqueues the job now, explicit (claimed whatever "when" says) and
+    // first in line, and leaves no request for a reply to answer.
+    yield* t.generate(t.main)
     const queued = yield* t.shown(t.main)
     assert.deepEqual([queued.rerun, queued.newSwipe], [false, "pending"])
+    const state = yield* t.h.api.GetLcmState({ chatId: t.h.chat.id, forkId: t.main, leafSlotId: t.leaf })
+    assert.deepEqual(
+      state.jobs.map((j) => [j.from, j.to, j.status]),
+      [[1, 2, "pending"]]
+    )
+    const read = (query: string) =>
+      Effect.map(fixtureSql(t.h.dataDir, [{ sql: query }], { readOnly: true }), ([rows]) => rows!)
+    assert.deepEqual(
+      yield* read(
+        "SELECT request_class, explicit_requested, source_summary_id FROM summarization_jobs WHERE status = 'pending'"
+      ),
+      [{ request_class: "interactive", explicit_requested: 1, source_summary_id: queued.id }]
+    )
+    // Clicked again while it's queued: nothing more is enqueued or asked for.
+    yield* t.generate(t.main)
+    const again = yield* t.h.api.GetLcmState({ chatId: t.h.chat.id, forkId: t.main, leafSlotId: t.leaf })
+    assert.strictEqual(again.jobs.length, 1)
+    assert.isFalse((yield* t.shown(t.main)).rerun)
+    assert.deepEqual(yield* read("SELECT count(*) AS n FROM summary_reruns"), [{ n: 0 }])
     // Only in the branch that asked; the coverage read says the same.
     assert.isUndefined((yield* t.shown(sibling)).newSwipe)
     const coverage = yield* t.h.api.GetLcmCoverage({
@@ -141,6 +145,30 @@ lcmTest("a new swipe taken up by the reply reads as on its way in its branch unt
       [landed.content, landed.swipeNumber, landed.swipeCount, landed.newSwipe],
       ["Summary 2.", 2, 2, undefined]
     )
+  })
+)
+
+lcmTest("a new swipe that can't start says why and leaves nothing for a reply to answer", (server) =>
+  Effect.gen(function* () {
+    const t = yield* summarized(server)
+    const summary = yield* t.shown(t.main)
+    yield* t.h.api.SetLcmEnabled({ chatId: t.h.chat.id, forkId: t.main, enabled: false })
+    const refused = yield* Effect.flip(
+      t.h.api.GenerateSummarySwipe({ chatId: t.h.chat.id, forkId: t.main, leafSlotId: t.leaf, summaryId: summary.id })
+    )
+    assert.strictEqual(refused._tag, "ServerError")
+    const [requests] = yield* fixtureSql(t.h.dataDir, [{ sql: "SELECT count(*) AS n FROM summary_reruns" }], {
+      readOnly: true
+    })
+    assert.deepEqual(requests, [{ n: 0 }])
+    // Turned on again, a reply writes nothing new for it.
+    yield* t.h.api.SetLcmEnabled({ chatId: t.h.chat.id, forkId: t.main, enabled: true })
+    yield* t.h.summarizer.planNow(
+      { userId: t.h.userId, chatId: t.h.chat.id, leafSlotId: t.leaf, forkId: t.main },
+      "reply"
+    )
+    yield* t.h.drain
+    assert.deepEqual(yield* t.view(t.main), ["Summary 1.", 1, 1])
   })
 )
 

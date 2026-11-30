@@ -97,7 +97,11 @@ for (const [name, viewport] of [
         await expect(top.getByText(/Line 12:/)).toBeVisible()
         // The header: its swipes, pencil, Details, ⋯; each explained on hover.
         await expect(top.getByRole("button", { name: /^Swipe 1 of 1/ })).toBeVisible()
-        await hint(page, top.getByRole("button", { name: "Ask for a new swipe" }), /written from the messages as they are now/)
+        await hint(
+          page,
+          top.getByRole("button", { name: "Generate another swipe" }),
+          /Generate another swipe of this summary/
+        )
         await expect(top.getByRole("button", { name: "Edit the summary of messages 1–20" })).toBeVisible()
         await expect(top.getByRole("button", { name: "Details of the summary of messages 1–20" })).toBeVisible()
         await top.getByRole("button", { name: "Actions for the summary of messages 1–20" }).click()
@@ -113,7 +117,7 @@ for (const [name, viewport] of [
         await expect(failed).toContainText("The provider was busy: The upstream model is overloaded. (HTTP 500)")
         await expect(failed).not.toContainText('{"')
         await expect(failed.getByRole("button", { name: /^Retry messages 21–30/ })).toHaveText("Retry")
-        await expect(failed.getByRole("button", { name: "Ask for a new swipe" })).toHaveCount(0)
+        await expect(failed.getByRole("button", { name: "Generate another swipe" })).toHaveCount(0)
         // The head keeps the rail's switch, explained on hover; what the chat shows is the
         // chat's own Messages and Summaries tabs (owner, 2026-11-18).
         await expect(panel.getByRole("switch", { name: "Summaries in chat" })).toHaveCount(0)
