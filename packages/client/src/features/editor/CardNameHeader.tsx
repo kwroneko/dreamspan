@@ -126,6 +126,16 @@ function CardTokens({ store }: { store: EditorStore }) {
 }
 
 /**
+ * Beside the save cluster, Persona's line is chosen by the row's own width against what it needs
+ * when on (owner, 2026-11-30: "If there's not enough space to fit it as on, it goes on its own line
+ * even when off"): the cluster's 140 px less its 8 px pull, a 4 px gap and the pressed toggle's
+ * 88 px make 224 px (14rem). A container query on the row, so pressing it never changes the
+ * choice, and a resize crosses the threshold once.
+ */
+const PERSONA_ROW_FIT =
+  "@container/persona-row flex-wrap gap-1 @max-[14rem]/persona-row:[&_[data-persona-folder]]:basis-full"
+
+/**
  * The shared Persona and chats/token rows; the side panel centres Persona above the bottom counts.
  * `actions`: the save cluster, given to the Persona row (the side panel's) so the name has its row to itself.
  */
@@ -147,12 +157,16 @@ export function CardTokensRow({
     <div
       data-card-header-row="persona"
       data-persona-align-start={panel || undefined}
-      className={`flex min-h-7 min-w-0 items-center ${panel ? "flex-1" : "h-7"} ${actions ? "flex-wrap gap-1" : ""}`}
+      className={`flex min-h-7 min-w-0 items-center ${panel ? "flex-1" : "h-7"} ${actions ? PERSONA_ROW_FIT : ""}`}
     >
       {actions && (
         // Before Persona, an icon button as they are (32 px squares); pulled left so the first icon
-        // lines up with the names above.
-        <div data-card-header-actions className="-ml-2 flex items-center gap-1">
+        // lines up with the names above. At the panel minimum (a row under the cluster's 132 px) the
+        // buttons drop their gaps rather than run past the row.
+        <div
+          data-card-header-actions
+          className="-ml-2 flex items-center gap-1 @max-[8.25rem]/persona-row:gap-0 @max-[8.25rem]/persona-row:[&_[role=group]]:gap-0"
+        >
           {actions}
         </div>
       )}
