@@ -42,19 +42,27 @@ export const parseRetryAfter = (value: string | undefined, now = Date.now()): nu
   return Number.isNaN(date) ? null : Math.max(0, date - now)
 }
 
+/** A limit below the reply's own that set its output limit: an Auto run's, or its context's room. */
+export type OutputCut = "budget" | "room" | null
+
 /**
  * What a length stop on a reply says, by what came before it: reply text (or a tool call) to
- * continue, only thinking, or nothing; and whether an Auto run's token limit was the limit.
+ * continue, only thinking, or nothing; and whose limit it hit (`OutputCut`): an Auto run's token
+ * limit, the room an agent run's context left (Providers `replyRoom`), or the reply's own.
  */
-export const lengthCutoffText = (message: AssistantMessage, budgetCut: boolean): string => {
+export const lengthCutoffText = (message: AssistantMessage, cut: OutputCut): string => {
   const wrote = message.content.some(
     (block) => (block.type === "text" && block.text.trim() !== "") || block.type === "toolCall"
   )
   const thought = message.content.some((block) => block.type === "thinking")
-  if (budgetCut)
+  if (cut === "budget")
     return wrote
       ? "The Auto run's token limit cut this reply. Partial text is kept."
       : "The Auto run's token limit ran out before the reply was written."
+  if (cut === "room")
+    return wrote
+      ? "The chat's context was too full to leave this reply its full length. Partial text is kept."
+      : "The chat's context was too full to leave room for this reply."
   if (wrote)
     return "The reply reached its output length limit. Partial text is kept; use Continue to write on with a model that supports prefill."
   return thought
@@ -71,8 +79,8 @@ export const classify = (
   afterTokens: boolean,
   /** Non-reply requests retain their existing truncated-output handling. */
   allowLength = false,
-  /** An Auto run's token limit set the output limit the reply hit. */
-  budgetCut = false
+  /** Whose limit set the output limit the reply hit, when it wasn't the reply's own. */
+  cut: OutputCut = null
 ): ProviderError | null => {
   const text = message.errorMessage ?? message.rawStopReason ?? "request failed"
   const extra = { status: seen.status, retryAfterMs: seen.retryAfterMs, category: seen.category, afterTokens }
@@ -81,7 +89,7 @@ export const classify = (
     return providerError("refused", text, extra)
   }
   if (message.stopReason === "length" && !allowLength)
-    return providerError("length_cutoff", lengthCutoffText(message, budgetCut), extra)
+    return providerError("length_cutoff", lengthCutoffText(message, cut), extra)
   // An ordinary completion is not failed from usage alone. pi-ai can also
   // flag a "silent" overflow from usage alone, but against a guessed context window that
   // fails ordinary long requests, and the output is there either way.

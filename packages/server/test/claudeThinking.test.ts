@@ -185,6 +185,51 @@ describe("the thinking request per Claude family", () => {
     }).pipe(Effect.provide(layer()))
   )
 
+  it.live("a room too small for a thinking budget isn't sent and says why; a larger one keeps answer room", () =>
+    Effect.gen(function* () {
+      const server = yield* Effect.acquireRelease(
+        Effect.promise(() => startMockProvider((_request, res) => anthropicSse(res, reply))),
+        (s) => Effect.promise(() => s.close())
+      )
+      const writer = yield* Database.Writer
+      const providers = yield* Providers.Providers
+      const userId = (yield* writer.EnsureUser({ handle: "ana", displayName: "Ana" })).id as UserId
+      const connection = yield* providers.createConnection({
+        userId,
+        kind: "anthropic",
+        settings: settings(server.url),
+        apiKey: "sk-ant-made-up-for-tests-0000"
+      })
+      const model = yield* writer.AddUserModel({
+        userId,
+        connectionId: connection.id,
+        key: "claude-haiku-4-5-20251001",
+        overrides: { reasoning: true }
+      })
+      const send = (tokens: number) =>
+        Stream.runCollect(
+          providers.stream({
+            userId,
+            connectionId: connection.id,
+            modelId: model.id,
+            context,
+            options: { reasoning: "medium", maxTokens: 4_000, replyRoom: { tokens, replyLength: 4_000 } },
+            attribution: { purpose: "generation" }
+          })
+        ).pipe(Effect.result)
+      const sent = () => server.requests().filter((r) => r.path.startsWith("/v1/messages"))
+      const small = yield* send(1_500)
+      assert.isTrue(small._tag === "Failure", JSON.stringify(small))
+      assert.include(JSON.stringify(small), "too few for this model to think")
+      assert.strictEqual(sent().length, 0)
+      yield* send(3_000)
+      const body = sent().at(-1)!.body as unknown as { max_tokens: number; thinking: { budget_tokens: number } }
+      assert.strictEqual(body.max_tokens, 3_000)
+      assert.isAtMost(body.thinking.budget_tokens, 3_000 - 1_024)
+      assert.isAtLeast(body.thinking.budget_tokens, 1_024)
+    }).pipe(Effect.scoped, Effect.provide(layer()))
+  )
+
   it.live("the model's own effort mapping wins over the family's", () =>
     Effect.gen(function* () {
       const body = yield* bodyFor("claude-fable-5-2", "low", { reasoning: true, thinkingLevels: { low: "medium" } })

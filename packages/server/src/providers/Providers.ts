@@ -93,7 +93,7 @@ import {
   providerError,
   RETRYABLE
 } from "./errors.ts"
-import { replyShortenedNote, samePayloadLimits, withReplyRoom } from "./outputLimit.ts"
+import { replyShortenedNote, samePayloadLimits, ThinkingRoomError, withReplyRoom } from "./outputLimit.ts"
 import { TEST_MODEL_KEYS } from "@dreamspan/shared/providerApi.ts"
 import { ConnectionForRequest } from "../db/ops.ts"
 import { fetchEndpoints, ModelListError } from "./modelLists.ts"
@@ -1764,7 +1764,9 @@ export const layer = (options: ProvidersOptions = {}) =>
           /** The network route the request took, once one was chosen. */
           route: null as RequestRoute | null,
           /** An Auto run's token limit set the reply's output limit (lower than any it had). */
-          budgetCut: false
+          budgetCut: false,
+          /** An agent run's room set the reply's output limit, below its Reply length (`replyRoom`). */
+          roomCut: false
         }
         /** What the request produced so far, for a close after an interruption or a defect. */
         const partialMessage = (stopReason: "aborted" | "error", errorMessage?: string): AssistantMessage => ({
@@ -2337,9 +2339,17 @@ export const layer = (options: ProvidersOptions = {}) =>
                     throw new Error("The reply's token limit is exhausted or this provider cannot enforce it.")
                   // The room an agent run's context leaves, on every API's field (a Chat
                   // Completions body carries the reply length in its own fields).
-                  const roomed =
-                    room !== undefined && prepared.kind.limitOutput ? prepared.kind.limitOutput(netted, room) : netted
-                  const final = budget ? prepared.kind.limitOutput!(roomed, budget.remaining) : roomed
+                  // A limit too small for a thinking budget isn't sent (outputLimit.ts `ThinkingRoomError`).
+                  const limitOutput = (payload: Record<string, unknown>, limit: number) => {
+                    try {
+                      return prepared.kind.limitOutput!(payload, limit)
+                    } catch (error) {
+                      if (error instanceof ThinkingRoomError) state.refused = error.message
+                      throw error
+                    }
+                  }
+                  const roomed = room !== undefined && prepared.kind.limitOutput ? limitOutput(netted, room) : netted
+                  const final = budget ? limitOutput(roomed, budget.remaining) : roomed
                   // The limit is the run's when it binds: the payload differs from one limited to no
                   // effective ceiling (a smaller limit of the reply's own is kept by both).
                   if (budget)
@@ -2347,6 +2357,8 @@ export const layer = (options: ProvidersOptions = {}) =>
                       final,
                       prepared.kind.limitOutput!(roomed, Number.MAX_SAFE_INTEGER)
                     )
+                  // Otherwise the room is the limit whenever one was given: it's below the Reply length.
+                  state.roomCut = room !== undefined && room < options.replyRoom!.replyLength
                   state.binding = binding
                   state.sent = final
                   state.signed = {
@@ -2562,7 +2574,7 @@ export const layer = (options: ProvidersOptions = {}) =>
                     knownContext,
                     state.firstTokenAt !== null,
                     attribution.purpose !== "generation",
-                    state.budgetCut
+                    state.budgetCut ? "budget" : state.roomCut ? "room" : null
                   )
           const error = classified === null ? null : scrubbed(prepared, withStatedLimit(classified))
           return { message, error }

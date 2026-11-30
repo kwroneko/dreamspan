@@ -35,6 +35,8 @@ import { GenerationFailed, type GenerationChunk, type GenerationRequest } from "
 import type { ReplyOutputStrategy } from "../chat/replyOutput.ts"
 import type { Providers, ProviderError } from "../providers/Providers.ts"
 import { ProviderRegistry } from "../providers/registry.ts"
+import { declaredTools, replyRoomFor, type ReplyRoom } from "./replyRoom.ts"
+import { contextSize } from "@dreamspan/shared/modelSettings.ts"
 import type { AgentPlan } from "./modes.ts"
 import { countSteps, NO_REPLY, SEND_MESSAGE, stepsOf } from "./steps.ts"
 import { SEND_NUDGES, sendNudgeText } from "@dreamspan/shared/agentInstructions.ts"
@@ -488,7 +490,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
       /** The typed failure behind an `error` turn, for the version's failure class. */
       let failure: GenerationFailed | undefined
       const seed = run.resume?.transcript as ReadonlyArray<AgentMessage> | undefined
-      const room = (model.context ?? 128_000) - generation.request.samplers.max_tokens
+      const room = contextSize(model.settings, model.context) - generation.request.samplers.max_tokens
       let resultTurn = -1
       let resultTokens = 0
       const textTokens = (text: string) =>
@@ -501,39 +503,14 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
             text
           })
         )
-      /**
-       * The output the next request's context leaves room for, when the run's tool results grew
-       * it past the window less the Reply length; undefined while the whole reply fits. The
-       * assembler fitted the reply beside the request itself (ARCHITECTURE §15 "Stepped
-       * history"); this keeps the later requests within the window too, with a note
-       * (Providers `replyRoom`), never silently. `CountRolloutContext` counts each message's
-       * JSON framing as well, so the context is taken as the smaller of that count and the
-       * assembled room plus what the run added (the count less the request's alone).
-       */
-      let replyRoom: { readonly tokens: number; readonly replyLength: number } | undefined
-      const roomFor = (messages: ReadonlyArray<AgentMessage>, tools: ReadonlyArray<FrozenTool>) =>
-        Effect.gen(function* () {
-          if (!liveSuffix(messages).some((m) => m.role === "toolResult")) return undefined
-          const reply = generation.request.samplers.max_tokens
-          const window = model.context ?? 128_000
-          const count = (transcript: ReadonlyArray<AgentMessage>) =>
-            run.reader.CountRolloutContext({
-              model: JSON.stringify(model),
-              request: JSON.stringify(generation.request),
-              transcript: JSON.stringify(transcript),
-              tools: JSON.stringify(tools)
-            })
-          const alone = yield* count([])
-          const grown = yield* count(messages)
-          const context = Math.min(grown, window - reply + Math.max(0, grown - alone))
-          return context + reply > window ? { tokens: Math.max(1, window - context), replyLength: reply } : undefined
-        }).pipe(Effect.orElseSucceed(() => undefined))
       // A resumed run counts the requests it made before, so its turn cap still holds.
       let requests = seed?.slice(historical).filter((m) => m.role === "assistant").length ?? 0
       /** Text a stop cut off: the first request sends it as the reply's start, and its output goes on from it. */
       // Under the send tool alone, text is never the reply, so it's never carried on (Resume
       // writes the turn again with its tools, api/agent.ts): this only guards that.
       let continuation = plan.contract === "send_message" ? undefined : run.resume?.continuation
+      /** The room the next request leaves the reply when the run grew its context (replyRoom.ts). */
+      let replyRoom: ReplyRoom | undefined
       /** Whether this turn streamed any output into the body. */
       const body = { text: false }
       let partialSavedAt = Date.now()
@@ -1262,21 +1239,40 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
               ]
         },
         prepareRequest: async ({ context }, signal) => {
-          const tools = countedTools(
-            frozen,
-            deferred,
-            context.messages,
-            dispatch
-              ? (run.offered?.find((t) => t.name === CALL_TOOL) ?? {
-                  ...dispatcherDefinition,
-                  label: "Called a loaded tool",
-                  effect: "read"
-                })
-              : null
-          ).concat(sends ? [sendTool as unknown as FrozenTool] : [])
+          const tools = declaredTools(
+            countedTools(
+              frozen,
+              deferred,
+              context.messages,
+              dispatch
+                ? (run.offered?.find((t) => t.name === CALL_TOOL) ?? {
+                    ...dispatcherDefinition,
+                    label: "Called a loaded tool",
+                    effect: "read"
+                  })
+                : null
+            ),
+            [sends ? sendTool : undefined, passTool]
+          )
           // A workshop's summaries keep its run within the room for the reply (workshopCompactor.ts).
           if (!execution.chatKinds.get(run.kind ?? "")?.summaryTranscript) {
-            replyRoom = await runPromise(roomFor(context.messages, tools), { signal })
+            try {
+              replyRoom = await runPromise(
+                replyRoomFor({
+                  reader: run.reader,
+                  model,
+                  request: generation.request,
+                  messages: context.messages,
+                  tools,
+                  // The carried text goes out with the next request (`streamFn`).
+                  continuation
+                }),
+                { signal }
+              )
+            } catch (error) {
+              if (error instanceof GenerationFailed) failure = error
+              throw error
+            }
             return
           }
           const compactor = execution.runCompactors.get("workshop")

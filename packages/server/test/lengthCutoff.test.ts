@@ -3,7 +3,7 @@
 // stop reason read from OpenRouter's stream chunks.
 import { assert, describe, it } from "@effect/vitest"
 import type { AssistantMessage } from "@earendil-works/pi-ai"
-import { classify } from "../src/providers/errors.ts"
+import { classify, type OutputCut } from "../src/providers/errors.ts"
 import { outputLimiters, samePayloadLimits } from "../src/providers/outputLimit.ts"
 import { emptyCapture, usageObservers } from "../src/providers/usage.ts"
 
@@ -28,8 +28,8 @@ const stopped = (content: AssistantMessage["content"]): AssistantMessage => ({
 const seen = { status: null, retryAfterMs: null, category: null }
 const thinking = { type: "thinking" as const, thinking: "Weigh the tide tables first." }
 const text = { type: "text" as const, text: "Mira opens the" }
-const said = (message: AssistantMessage, budgetCut = false) => {
-  const error = classify(message, seen, undefined, true, false, budgetCut)
+const said = (message: AssistantMessage, cut: OutputCut = null) => {
+  const error = classify(message, seen, undefined, true, false, cut)
   assert.strictEqual(error?.reason, "length_cutoff")
   return error!.message
 }
@@ -57,17 +57,29 @@ describe("length stop wording", () => {
 
   it("an Auto run's token limit says it cut the reply", () => {
     assert.strictEqual(
-      said(stopped([thinking, text]), true),
+      said(stopped([thinking, text]), "budget"),
       "The Auto run's token limit cut this reply. Partial text is kept."
     )
     assert.strictEqual(
-      said(stopped([thinking]), true),
+      said(stopped([thinking]), "budget"),
       "The Auto run's token limit ran out before the reply was written."
     )
   })
 
+  it("a limit the context's room set says the context was too full, never to raise Reply length", () => {
+    assert.strictEqual(
+      said(stopped([thinking, text]), "room"),
+      "The chat's context was too full to leave this reply its full length. Partial text is kept."
+    )
+    for (const content of [[thinking], []]) {
+      const message = said(stopped(content), "room")
+      assert.strictEqual(message, "The chat's context was too full to leave room for this reply.")
+      assert.notInclude(message, "Reply length")
+    }
+  })
+
   it("non-reply requests keep their own length handling", () => {
-    assert.isNull(classify(stopped([thinking]), seen, undefined, true, true, true))
+    assert.isNull(classify(stopped([thinking]), seen, undefined, true, true, "budget"))
   })
 })
 

@@ -6,8 +6,29 @@ type Limiter = (payload: Record<string, unknown>, limit: number) => Record<strin
 const isLimit = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value > 0
 const cap = (value: unknown, limit: number) => (isLimit(value) ? Math.min(value, limit) : limit)
 
-/** Anthropic's smallest thinking budget, and the answer room pi-ai leaves beside one. */
+/** Anthropic's smallest thinking budget (`budget_tokens` must be at least this and below `max_tokens`). */
 const ANTHROPIC_MIN_THINKING = 1_024
+/**
+ * The answer room a lowered limit keeps beside a thinking budget: a quarter of the limit, never
+ * less than pi-ai's 1,024 (`MIN_ANSWER_TOKENS`), so thinking can't take nearly all of it.
+ */
+const answerRoom = (limit: number) => Math.max(ANTHROPIC_MIN_THINKING, Math.floor(limit / 4))
+
+/**
+ * A lowered limit too small for Anthropic's smallest thinking budget and an answer beside it
+ * (below 2,048). The request isn't sent, so nothing is billed and no 400 comes back. Thinking
+ * isn't dropped instead: that would switch it off within the run's turn, which Anthropic refuses
+ * in a tool-use loop, and would answer without the thinking the preset asked for.
+ */
+export class ThinkingRoomError extends Error {
+  readonly limit: number
+  constructor(limit: number) {
+    super(
+      `Only ${limit.toLocaleString("en-US")} tokens are left for this reply, too few for this model to think before it answers. Turn reasoning off for this model, or make room in the chat's context.`
+    )
+    this.limit = limit
+  }
+}
 
 export const outputLimiters: Readonly<Record<string, Limiter>> = {
   // Only the fields holding a limit are capped: a key present without one (an `undefined` the
@@ -19,23 +40,21 @@ export const outputLimiters: Readonly<Record<string, Limiter>> = {
     return bounded
   },
   "openai-responses": (payload, limit) => ({ ...payload, max_output_tokens: cap(payload["max_output_tokens"], limit) }),
-  // A thinking budget stays below the lowered limit, as Anthropic requires, leaving 1,024 for the
-  // answer as pi-ai does, and never below Anthropic's minimum budget.
+  // A thinking budget stays below a lowered limit, as Anthropic requires, and at most the limit
+  // less its answer room (`answerRoom`); a limit too small for any valid budget fails
+  // (`ThinkingRoomError`). A limit that doesn't lower `max_tokens` leaves pi-ai's budget alone.
   "anthropic-messages": (payload, limit) => {
-    const maxTokens = cap(payload["max_tokens"], limit)
+    const held = payload["max_tokens"]
+    const maxTokens = cap(held, limit)
     const thinking = payload["thinking"] as Record<string, unknown> | undefined
     const budget = thinking?.["type"] === "enabled" ? thinking["budget_tokens"] : undefined
+    if (!isLimit(budget) || (isLimit(held) && maxTokens >= held)) return { ...payload, max_tokens: maxTokens }
+    const most = maxTokens - answerRoom(maxTokens)
+    if (most < ANTHROPIC_MIN_THINKING) throw new ThinkingRoomError(maxTokens)
     return {
       ...payload,
       max_tokens: maxTokens,
-      ...(isLimit(budget) && budget >= maxTokens
-        ? {
-            thinking: {
-              ...thinking,
-              budget_tokens: Math.max(ANTHROPIC_MIN_THINKING, maxTokens - ANTHROPIC_MIN_THINKING)
-            }
-          }
-        : {})
+      ...(budget > most ? { thinking: { ...thinking, budget_tokens: most } } : {})
     }
   },
   "google-generative-ai": (payload, limit) => {
@@ -91,6 +110,23 @@ export const withReplyRoom = <M extends { readonly contextWindow: number }>(
   const needed = estimateContextTokens(context).tokens + PI_CONTEXT_SAFETY + maxTokens
   return needed <= model.contextWindow ? model : { ...model, contextWindow: needed }
 }
+
+/**
+ * The tokens an agent run's later request keeps free beside its counted context when it lowers
+ * the reply to the room left (agent/session.ts `roomFor`), so counted context plus room never
+ * fills the window exactly: pi-ai's 4,096, or a 32nd of a smaller window. Where the count is
+ * approximate (no tokenizer of the model's own: Claude, Gemini, counted with o200k_base, which
+ * undercounts them) a fifth of what the run added since the assembled request is kept free too;
+ * the assembled request itself is the assembler's fit, sent as it is by the run's first request.
+ */
+export const contextMargin = (window: number, growth: number, exact: boolean) =>
+  Math.min(PI_CONTEXT_SAFETY, Math.floor(window / 32)) + (exact ? 0 : Math.ceil(Math.max(0, growth) / 5))
+
+/**
+ * The smallest room worth a request: below it the request isn't sent and the run fails with a
+ * context-overflow message (agent/session.ts `roomFor`). 1,024 tokens, or half a shorter Reply length.
+ */
+export const minimumReplyRoom = (replyLength: number) => Math.min(1_024, Math.ceil(replyLength / 2))
 
 /** The request inspector's note on a reply length lowered to the room the context left. */
 export const replyShortenedNote = (room: number, replyLength: number) =>

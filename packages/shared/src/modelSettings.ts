@@ -65,6 +65,14 @@ export const defaultReplyLength = (size: number, maxOutput: number | null | unde
   Math.max(1, Math.min(maxOutput ?? DEFAULT_RESPONSE, DEFAULT_RESPONSE, Math.floor(size / 4)))
 
 /**
+ * The context size a request is fitted to (the assembler's budget, `contextBudget`, and an agent
+ * run's later requests): the model's own "Context to send", within its reported window; without
+ * a setting, the window, or `ASSUMED_CONTEXT` when nothing reports one.
+ */
+export const contextSize = (settings: ModelSettings | undefined, context: number | null | undefined): number =>
+  Math.min(settings?.samplers?.openai_max_context ?? context ?? ASSUMED_CONTEXT, context ?? Number.POSITIVE_INFINITY)
+
+/**
  * Compatibility view for the ST composer; never persisted as a prompt document. `context` and
  * `maxOutput` are the model's reported limits (null when unknown); the model's own context size
  * and response length win over the defaults derived from them.
@@ -78,8 +86,7 @@ export const withModelSettings = (
   const { context_target, ...text } = doc
   void context_target
   const window = context ?? ASSUMED_CONTEXT
-  // The context size the budget will use: the model's own, within its reported window.
-  const size = Math.min(settings.samplers?.openai_max_context ?? window, context ?? Number.POSITIVE_INFINITY)
+  const size = contextSize(settings, context)
   return {
     ...text,
     samplers: {
