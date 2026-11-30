@@ -107,13 +107,25 @@ function holdInPlace(element: HTMLElement | null) {
   requestAnimationFrame(hold)
 }
 
-/** The end of the rendered text, as an edit's caret: its offset in `source`, and its last line's y now. */
-function endOf(text: HTMLElement | null, source: string): EditCaret | undefined {
+/**
+ * Where Edit (the pencil) puts the caret: somewhere on screen, as a double-click does, so the
+ * editor taking focus scrolls nothing (owner, 2026-11-30: a long summary's end, far below the
+ * window, scrolled the chat to it). The end of the text when its last line shows, else the
+ * start of the first line that shows; with its line's y now.
+ */
+function caretOnScreen(text: HTMLElement | null, source: string): EditCaret | undefined {
   if (!text) return undefined
+  let list = text.parentElement
+  while (list && !/(auto|scroll)/.test(getComputedStyle(list).overflowY)) list = list.parentElement
+  const view = list?.getBoundingClientRect() ?? { top: 0, bottom: innerHeight }
   const range = document.createRange()
   range.selectNodeContents(text)
-  const last = [...range.getClientRects()].filter((rect) => rect.height > 0).at(-1)
-  return last ? { offset: source.length, top: last.top } : undefined
+  const lines = [...range.getClientRects()].filter((rect) => rect.height > 0)
+  const last = lines.at(-1)
+  if (last && last.top >= view.top && last.bottom <= view.bottom) return { offset: source.length, top: last.top }
+  const first = lines.find((rect) => rect.top >= view.top + 8)
+  if (!first) return undefined
+  return caretIn(text, caretSpotAt(first.left + 1, first.top + first.height / 2), source) ?? undefined
 }
 
 /** Where a double-click in the rendered text puts the caret: the message's locators, else the words around it. */
@@ -201,7 +213,7 @@ export function TimelineSummary({
       settling.current = performance.now() + 5000
       if (next) editsOf(session).add(summary.id)
       else editsOf(session).delete(summary.id)
-      setCaret(next ? (at ?? endOf(textBox.current, summary.content ?? "")) : undefined)
+      setCaret(next ? (at ?? caretOnScreen(textBox.current, summary.content ?? "")) : undefined)
       setEditOpen(next)
     },
     [session, summary.id, summary.content]
@@ -253,7 +265,21 @@ export function TimelineSummary({
   const [shown, setShown] = useState(false)
   const showEditor = useCallback(() => setShown(true), [])
   if (held === null && shown) setShown(false)
-  const closeEdit = useCallback(() => setEdit(false), [setEdit])
+  // Closing takes away the edit (and Close) that had focus: focus goes to the pencil back in its
+  // place, without scrolling, rather than to the page.
+  const refocus = useRef(false)
+  const closeEdit = useCallback(() => {
+    const within = section.current?.contains(document.activeElement) ?? false
+    refocus.current = within
+    setEdit(false)
+  }, [setEdit])
+  useEffect(() => {
+    if (editing || !refocus.current) return
+    refocus.current = false
+    section.current
+      ?.querySelector<HTMLElement>('[aria-label^="Edit the summary"]')
+      ?.focus({ preventScroll: true, focusVisible: false } as FocusOptions)
+  }, [editing])
 
   useEffect(() => {
     if (!open) return

@@ -312,6 +312,60 @@ for (const width of [1250, 1920, 2560])
     await close.click()
   })
 
+/** The chat's scroll position. */
+const scrollOf = (page: Page) => page.getByTestId("messages").evaluate((list) => list.scrollTop)
+
+/** A press at the middle of a control with the mouse, where it is now: no scrolling it into view first. */
+const press = async (page: Page, control: Locator) => {
+  const box = (await control.boundingBox())!
+  expect(box.y).toBeGreaterThanOrEqual(0)
+  expect(box.y + box.height).toBeLessThanOrEqual(page.viewportSize()!.height)
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+  await page.mouse.down()
+  await page.mouse.up()
+}
+
+const LONG = Array.from(
+  { length: 24 },
+  (_, n) => `Paragraph ${n + 1} of a long summary: the keeper counted the boats and wrote the names down again.`
+).join("\n\n")
+
+// The pencil, clicked with the mouse where it is, opens the edit with the chat unmoved, as a
+// double-click does (owner, 2026-11-30: only the pencil still scrolled), a short summary and one
+// running far below the window; closing with Close, also with the mouse, likewise.
+for (const length of ["short", "long"] as const)
+  test(`the pencil opens the edit without scrolling the chat, a ${length} summary`, async ({ page }) => {
+    const chat = await makeChat(`Pencil ${length}`)
+    if (length === "long")
+      await admin((api) =>
+        api.EditSummary({ summaryId: chat.fifth.id as never, content: LONG, expectedRowVersion: 1, commitDraft: null })
+      )
+    await open(page, chat.id, 1440)
+    const row = timelineRow(page, chat.fifth.id)
+    await expect(row).toBeVisible()
+    await toMiddle(page, row)
+    const scroll = await scrollOf(page)
+    const top = await topOf(row)
+    await press(page, row.getByRole("button", { name: "Edit the summary of messages 5–6" }))
+    const box = row.getByRole("textbox", { name: "Text of the summary of messages 5–6" })
+    await expect(box).toBeFocused()
+    for (const wait of [0, 700]) {
+      await page.waitForTimeout(wait)
+      expect(await scrollOf(page)).toBe(scroll)
+      expect(Math.abs((await topOf(row)) - top)).toBeLessThanOrEqual(1)
+    }
+    // Typing goes where the caret is, on screen.
+    await page.keyboard.type(" Typed.")
+    expect(Math.abs((await topOf(row)) - top)).toBeLessThanOrEqual(1)
+    await press(page, row.getByRole("button", { name: "Close the edit of the summary of messages 5–6" }))
+    await expect(box).toHaveCount(0)
+    for (const wait of [0, 700]) {
+      await page.waitForTimeout(wait)
+      expect(await scrollOf(page)).toBe(scroll)
+      expect(Math.abs((await topOf(row)) - top)).toBeLessThanOrEqual(1)
+    }
+  })
+
 // A double-click on a summary's text edits it as one on a message does (owner, 2026-11-30): the
 // caret where it landed, the chat unmoved; not on a link, and not a triple-click's paragraph.
 test("a double-click on a summary's text edits it there", async ({ page }) => {
