@@ -868,7 +868,8 @@ export const Message = memo(function Message({
   const side = messageSide(entry, cast.cast, speakerId)
   const model = side === "assistant"
   // A model writes its versions: a reply, or a turn on the user's side the model wrote (an
-  // impersonation), so its › generates another, written as its speaker.
+  // impersonation). It picks the menu's actions; › past the last version generates on every
+  // message, the user's own turns too (VersionControls.tsx).
   const generated = model || version.writer === "model" || versions?.at(-1)?.writer === "model"
   const name = speaker?.name ?? (model ? "Model" : "You")
   // "Who replies next" (DESIGN §2.3): until the decision model has chosen, the reply names no one,
@@ -886,7 +887,7 @@ export const Message = memo(function Message({
       )
   }
 
-  const defaultStep = (step: -1 | 1) => stepVersion(entry, session, !!generated, report, step, load)
+  const defaultStep = (step: -1 | 1) => stepVersion(entry, session, report, step, load)
   const versionNavigation = useVersionNavigation()
   const swipe = (step: -1 | 1) => versionNavigation?.step?.({ entry, session, defaultStep }, step)
   const flag = async (target: Version, flags: { starred?: boolean; hidden?: boolean }) => {

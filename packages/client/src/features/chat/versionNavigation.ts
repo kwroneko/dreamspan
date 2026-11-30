@@ -11,7 +11,6 @@ export const versionNavigationAvailable = () => navigation() !== undefined
 export const stepVersion = async (
   entry: PathEntry,
   session: ChatSession,
-  generated: boolean,
   report: (outcome: Outcome<unknown>) => void,
   step: -1 | 1,
   load: () => Promise<ReadonlyArray<Version> | null> = async () => {
@@ -39,15 +38,17 @@ export const stepVersion = async (
     all.findIndex((v) => v.id === entry.version.id),
     step
   )
+  // Past the last version › always generates one, whoever wrote the shown version: the model
+  // writes it as the message's speaker, the persona's turn on the user's side (Regenerate).
   if (target) report(await session.select(entry, target))
-  else if (step === 1 && generated) report(await session.regenerate(entry))
+  else if (step === 1) report(await session.regenerate(entry))
 }
 export const invokeVersionStep = (context: MessageActionContext, direction: -1 | 1) =>
   navigation()?.step?.(
     {
       entry: context.entry,
       session: context.session,
-      defaultStep: (step) => stepVersion(context.entry, context.session, context.generated, context.report, step)
+      defaultStep: (step) => stepVersion(context.entry, context.session, context.report, step)
     },
     direction
   )

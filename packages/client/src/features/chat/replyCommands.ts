@@ -138,7 +138,7 @@ export const registerReplyCommands = () => [
       shortcut: { key: direction === -1 ? "ArrowLeft" : "ArrowRight", mod: false },
       available: (context) => {
         const target = latestContext(context)
-        return target !== null && target.generated && !target.generating && versionNavigationAvailable()
+        return target !== null && !target.generating && versionNavigationAvailable()
       },
       run: (context) => stepLast(context, direction)
     })

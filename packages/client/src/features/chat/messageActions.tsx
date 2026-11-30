@@ -29,6 +29,7 @@ import { linkMenuProps } from "../../ui/linkMenuState.ts"
 import { IconButton, iconButtonClass, Tooltip } from "../../ui/Tooltip.tsx"
 import type { ChatSession, ChatView, Outcome } from "./session.ts"
 import { notStarted } from "./chatStarted.ts"
+import { messageSide } from "./cast.ts"
 
 export interface MessageActionContext {
   readonly entry: PathEntry
@@ -487,7 +488,8 @@ function LoadedMessageDialog({
           entry,
           session,
           branchFork: forkId,
-          generated: entry.version.writer === "model",
+          // As the message and the reply commands read it: spoken on the model's side, or model-written.
+          generated: messageSide(entry, view.cast) === "assistant" || entry.version.writer === "model",
           generating: entry.version.status === "generating",
           hidden: entry.contextExcluded,
           report,
