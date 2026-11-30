@@ -1,6 +1,11 @@
 import { EditorState, RangeSetBuilder } from "@codemirror/state"
 import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view"
 
+// CodeMirror binds an EditContext to its editors on Android Chrome only; on real phones a tap
+// there left the virtual keyboard closed. Every editor (each imports this module) uses the
+// contenteditable input path the other browsers use instead. composerKeyboard.spec.ts checks it.
+;(EditorView as unknown as { EDIT_CONTEXT: boolean }).EDIT_CONTEXT = false
+
 // Mounted through constructed stylesheets (document.adoptedStyleSheets for editors, shadow root
 // for read-only diffs) so strict `style-src 'self'` CSP holds with no inline `<style>` tags.
 // All colors and fonts inherit the app's semantic tokens, including live theme changes.

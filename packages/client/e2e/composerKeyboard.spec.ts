@@ -1,5 +1,5 @@
 // Synthetic replies only: keyboard controls must preserve drafts and share visible actions.
-import { expect, test } from "@playwright/test"
+import { devices, expect, test } from "@playwright/test"
 import { Effect } from "effect"
 import { typeInto } from "./support/composer.ts"
 import { startContinueProvider } from "./support/continueProvider.ts"
@@ -490,4 +490,45 @@ test("composer and Enter sends display at desktop and phone widths in both theme
       await page.screenshot({ path: `${process.env.RP_SCREENS}/enter-sends-${width}-${theme}.png` })
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
     }
+})
+
+// Android Chrome: CodeMirror's Android path would bind an EditContext to the editor, which on
+// real phones left the virtual keyboard closed on a tap. Editors use the contenteditable path.
+test("on Android Chrome a tap focuses the composer and a side-panel editor without an EditContext", async ({
+  browser
+}) => {
+  const { chat, card } = await admin((api) =>
+    Effect.gen(function* () {
+      const card = yield* api.CreateCard({ label: "Android card", name: "Android card" })
+      const chat = yield* api.CreateChat({ title: "Android composer" })
+      yield* api.ChangeCast({ chatId: chat.id, slotId: null, change: { _tag: "Join", entityId: card.entityId } })
+      return { chat, card }
+    })
+  )
+  const { defaultBrowserType: _, ...pixel } = devices["Pixel 7"]
+  const context = await browser.newContext(pixel)
+  const page = await context.newPage()
+  try {
+    expect(await page.evaluate(() => /Android\b/.test(navigator.userAgent) && "EditContext" in window)).toBe(true)
+    await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
+    for (const [path, box, text] of [
+      [`/chats/${chat.id}`, page.getByTestId("composer"), "Typed on a phone"],
+      [
+        `/chats/${chat.id}?panel=card:${card.entityId}`,
+        page.getByRole("textbox", { name: "Description", exact: true }),
+        "A described card"
+      ]
+    ] as const) {
+      await page.goto(`${server().url}${path}`)
+      await expect(box).toBeEditable()
+      expect(await box.evaluate((element) => "editContext" in element && element.editContext !== null)).toBe(false)
+      await box.tap()
+      await expect(box).toBeFocused()
+      expect(await box.evaluate((element) => element.classList.contains("cm-content"))).toBe(true)
+      await page.keyboard.insertText(text)
+      await expectTextBox(box, text)
+    }
+  } finally {
+    await context.close()
+  }
 })
