@@ -284,7 +284,11 @@ export const makeLcmUiReadHandlers = Effect.gen(function* () {
             cursorDepth: -1,
             ...stretchViews
           })
-        const layer = yield* selectSummaryLayer(sql, userId, chatId, leafSlotId, false, identities && { identities })
+        // Every finished summary shows, and its messages count as summarized, as soon as it ends:
+        // also one whose batch still has jobs running. Only a reply's context holds a batch's
+        // summaries back until its last job ends (spec/LCM.md §2.6); the panel and the
+        // chat view read this one layer, so they never disagree.
+        const layer = yield* selectSummaryLayer(sql, userId, chatId, leafSlotId, true, identities && { identities })
         // In a fork that shows inserted slots, numbers are positions on its display path (spec/MESSAGE-INSERT.md §3.4).
         const shown = yield* pathView(sql, chatId, leafSlotId)
 
