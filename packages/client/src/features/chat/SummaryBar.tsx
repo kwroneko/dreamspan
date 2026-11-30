@@ -38,6 +38,9 @@ export function summarizedRows(rows: ReadonlyArray<TimelineRow>, cursor: number 
   const inPart = (row: TimelineRow) =>
     row.key === "lcm-tabs" ||
     row.body?.kind === "summary" ||
+    // The lines between summaries' groups of messages (timeline.summary-groups).
+    row.body?.kind === "summary-start" ||
+    row.body?.kind === "summary-end" ||
     (row.entry !== undefined && cursor !== null && positionOf(row.entry) <= cursor)
   const first = rows.findIndex(inPart)
   if (first < 0) return null

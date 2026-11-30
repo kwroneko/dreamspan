@@ -45,6 +45,8 @@ import { AppClient } from "../../rpc.ts"
 import { Alert, Badge, Card, CardHeader, Disclosure } from "../../ui/Surface.tsx"
 import { ImageEstimate, ImagesInTags, SentImagesScope } from "./imageTokens.tsx"
 import { requestStatusText } from "./requestWords.ts"
+import { rangeText } from "./lcm.ts"
+import type { SummaryRunContext } from "@dreamspan/shared/lcm.ts"
 import { useTitle } from "../shell.tsx"
 import { SlotOutlet } from "../../slots.tsx"
 import { runInspectorSections, runInspectorTranscript } from "./presentation.tsx"
@@ -869,7 +871,93 @@ function Messages({ run }: { run: Pick<RunContext, "messages"> & { chatId: ChatI
   )
 }
 
-function Inspector({ run }: { run: RunContext }) {
+/** "Messages 4–9, level 1"; a condensation names its parts: "Messages 1–40, 5 summaries condensed, level 2". */
+const summaryText = (summary: SummaryRunContext["summary"]) =>
+  `${rangeText(summary.from, summary.to)}${summary.parts > 0 ? `, ${summary.parts.toLocaleString()} ${summary.parts === 1 ? "summary" : "summaries"} condensed` : ""}, level ${summary.level}`
+
+/** The facts only a summary's request has, among the request's own: its range, model, asked length and cap. */
+function SummaryFacts({ summary }: { summary: SummaryRunContext["summary"] }) {
+  return (
+    <>
+      <dt className="text-muted">Summary</dt>
+      <dd>{summaryText(summary)}</dd>
+      <dt className="text-muted">Written by</dt>
+      <dd>{summary.model ?? "unknown"}</dd>
+      <dt className="text-muted">
+        <Tooltip label="The length the summary instruction asked for.">
+          <span tabIndex={0}>Length asked</span>
+        </Tooltip>
+      </dt>
+      <dd>{summary.target === null ? "unknown" : `~${counted(summary.target, "token")}`}</dd>
+      <dt className="text-muted">
+        <Tooltip label="The most of the chat one summary request may carry; longer material is cut to fit.">
+          <span tabIndex={0}>Material cap</span>
+        </Tooltip>
+      </dt>
+      <dd>{summary.clipTokens === null ? "unknown" : counted(summary.clipTokens, "token")}</dd>
+      <dt className="text-muted">Job attempts</dt>
+      <dd>{summary.attempts ?? "unknown"}</dd>
+    </>
+  )
+}
+
+type ResponsePart = SummaryRunContext["summary"]["responses"][number]["parts"][number]
+const partTitle = (part: ResponsePart) =>
+  part.kind === "text" ? "Text" : part.kind === "reasoning" ? "Reasoning" : `Tool call: ${part.name ?? "unnamed"}`
+
+/** What the summary model sent back to each request, as it came. A reply's is the message itself. */
+function Responses({ run }: { run: SummaryRunContext }) {
+  const { responses } = run.summary
+  return (
+    <section aria-label="Response" className="flex flex-col gap-2">
+      <Tooltip label="What the model sent back, before it was saved as the summary.">
+        <h2 className="w-fit text-base font-semibold">Response</h2>
+      </Tooltip>
+      {responses.length === 0 ? (
+        <p className="text-sm text-muted">No response was kept.</p>
+      ) : (
+        responses.map((response) => {
+          const attempt = run.requests.findIndex((request) => request.id === response.requestId)
+          return (
+            <div key={response.requestId} className="flex flex-col gap-1">
+              {responses.length > 1 && (
+                <span className="text-sm text-muted">Attempt {attempt < 0 ? "unknown" : attempt + 1}</span>
+              )}
+              {response.parts.map((part, i) => (
+                <section
+                  key={i}
+                  aria-label={partTitle(part)}
+                  className="overflow-hidden rounded-md border border-border"
+                >
+                  <header className="border-b border-border bg-surface-raised px-2.5 py-1.5 font-sans text-xs font-medium text-text">
+                    {partTitle(part)}
+                  </header>
+                  <div className="bg-canvas px-2.5 py-2">
+                    <PromptText text={part.text} />
+                  </div>
+                </section>
+              ))}
+              {response.error && (
+                <Alert tone="danger" title="The provider's error">
+                  {response.error}
+                </Alert>
+              )}
+            </div>
+          )
+        })
+      )}
+    </section>
+  )
+}
+
+/**
+ * A reply's request or a summary's: one view. A summary adds its own facts to the request's and
+ * its response after the messages; a reply's registered sections (its attempts, steps) are its own.
+ */
+function Inspector({ run }: { run: RunContext | SummaryRunContext }) {
+  const reply = "versionId" in run ? run : null
+  const summary = "summary" in run ? run : null
+  const requestKey = reply ? reply.versionId : `${summary!.summary.summaryId}:${summary!.summary.revisionId ?? ""}`
   const tools = toolsForRequest(run.toolDeclarations) ?? []
   const messages = run.messageTokens ?? run.messages.reduce((sum, m) => sum + m.tokens, 0)
   const several = Object.keys(run.toolDeclarations?.attempts ?? {}).length > 1
@@ -889,22 +977,22 @@ function Inspector({ run }: { run: RunContext }) {
             </>
           }
         />
-        {run.continuity && (
+        {reply?.continuity && (
           <p className="text-sm text-muted">
-            {run.continuity.parentVersionId ? (
+            {reply.continuity.parentVersionId ? (
               <Link
                 to="/chats/$chatId/context/$versionId"
-                params={{ chatId: run.chatId, versionId: run.continuity.parentVersionId }}
+                params={{ chatId: run.chatId, versionId: reply.continuity.parentVersionId }}
                 className="underline underline-offset-2"
                 title="Open the previous turn’s run"
               >
                 Carried on from the previous turn’s run
               </Link>
             ) : (
-              run.continuity.reason
+              reply.continuity.reason
             )}
-            {run.continuity.elided
-              ? ` Older tool results were left out to make room (${counted(run.continuity.elided, "result")}); the assistant can read them again.`
+            {reply.continuity.elided
+              ? ` Older tool results were left out to make room (${counted(reply.continuity.elided, "result")}); the assistant can read them again.`
               : ""}
           </p>
         )}
@@ -915,15 +1003,16 @@ function Inspector({ run }: { run: RunContext }) {
           <dd>
             {run.preset.label ?? BUILTIN_PRESET_LABEL} ({run.preset.scope})
           </dd>
-          {run.speakerPick && (
+          {summary && <SummaryFacts summary={summary.summary} />}
+          {reply?.speakerPick && (
             <>
               <dt className="text-muted">Speaker</dt>
               <dd>
-                The decision model picked {run.speakerPick.name} ({Math.round(run.speakerPick.confidence * 100)}%)
+                The decision model picked {reply.speakerPick.name} ({Math.round(reply.speakerPick.confidence * 100)}%)
               </dd>
             </>
           )}
-          {run.decisionsOff?.map((point) => (
+          {reply?.decisionsOff?.map((point) => (
             <Fragment key={point.id}>
               <dt className="text-muted">{point.label}</dt>
               <dd data-decision-off={point.id}>
@@ -958,7 +1047,7 @@ function Inspector({ run }: { run: RunContext }) {
           </ul>
         </Alert>
       )}
-      <SlotOutlet slot={runInspectorSections} props={{ run }} />
+      {reply && <SlotOutlet slot={runInspectorSections} props={{ run: reply }} />}
       <NotSent run={run} />
       {tools.length > 0 ? (
         <section aria-label="Usage" className="rounded-md border border-border bg-surface px-2.5 py-1.5">
@@ -980,7 +1069,7 @@ function Inspector({ run }: { run: RunContext }) {
           <Usage requests={run.requests} />
         </Card>
       )}
-      <RequestTools key={run.versionId} tools={tools} />
+      <RequestTools key={requestKey} tools={tools} />
       <section aria-label="Messages" className="flex flex-col gap-2">
         <Tooltip label="The message blocks of this request in provider order.">
           <h2 className="w-fit text-base font-semibold">Messages</h2>
@@ -988,10 +1077,11 @@ function Inspector({ run }: { run: RunContext }) {
         {run.capture === "unavailable" ? (
           <p className="text-sm text-muted">Not sent, or the exact request wasn't kept.</p>
         ) : (
-          <Messages key={run.versionId} run={run} />
+          <Messages key={requestKey} run={run} />
         )}
       </section>
-      <SlotOutlet slot={runInspectorTranscript} props={{ run }} />
+      {reply && <SlotOutlet slot={runInspectorTranscript} props={{ run: reply }} />}
+      {summary && <Responses run={summary} />}
     </div>
   )
 }
@@ -1080,6 +1170,75 @@ export function ContextPage() {
   return <ReplyContext chatId={chatId} versionId={versionId} search={search} />
 }
 
+/**
+ * /chats/$chatId/summaries/$summaryId/request: the request that wrote a summary (`?revision=`:
+ * one revision's), on the same page as a reply's.
+ */
+export function SummaryRequestPage() {
+  const { chatId, summaryId } = useParams({ strict: false }) as {
+    chatId: ChatId
+    summaryId: SummaryRunContext["summary"]["summaryId"]
+  }
+  const search = useSearch({ strict: false }) as { revision?: unknown }
+  const revisionId =
+    typeof search.revision === "string"
+      ? (search.revision as NonNullable<SummaryRunContext["summary"]["revisionId"]>)
+      : undefined
+  useTitle("Request")
+  const atom = useMemo(
+    () => AppClient.query("GetSummaryRunContext", { summaryId, ...(revisionId ? { revisionId } : {}) }),
+    [summaryId, revisionId]
+  )
+  return (
+    <InspectorPage title="The request a summary was written from">
+      <AsyncView atom={atom} loading="Loading the context…">
+        {(run) =>
+          run.chatId !== chatId ? (
+            <Navigate
+              to="/chats/$chatId/summaries/$summaryId/request"
+              params={{ chatId: run.chatId, summaryId }}
+              search={revisionId ? { revision: revisionId } : {}}
+              replace
+            />
+          ) : (
+            <ViewedFork.Provider value={run.summary.forkId ? { fork: run.summary.forkId } : {}}>
+              <Tooltip label="Returns to the summary.">
+                <Link
+                  to="/chats/$chatId"
+                  params={{ chatId: run.chatId }}
+                  search={{
+                    ...(run.summary.forkId ? { fork: run.summary.forkId } : {}),
+                    panel: "summaries",
+                    summary: summaryId
+                  }}
+                  className="text-sm text-muted hover:text-text"
+                >
+                  ← Back to the summary
+                </Link>
+              </Tooltip>
+              <Inspector run={run} />
+            </ViewedFork.Provider>
+          )
+        }
+      </AsyncView>
+    </InspectorPage>
+  )
+}
+
+/** The inspector's page: its heading in the center header, the request below it. */
+function InspectorPage({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <div data-request-inspector className="mx-auto flex w-full max-w-3xl flex-col gap-4">
+      <header className="flex flex-wrap items-center gap-3">
+        <CenterHeaderContent>
+          <h1 className="text-lg font-semibold">{title}</h1>
+        </CenterHeaderContent>
+      </header>
+      {children}
+    </div>
+  )
+}
+
 function ReplyContext({
   chatId,
   versionId,
@@ -1096,12 +1255,7 @@ function ReplyContext({
   useTitle("Request")
   const atom = useMemo(() => AppClient.query("GetRunContext", { versionId }), [versionId])
   return (
-    <div data-request-inspector className="mx-auto flex w-full max-w-3xl flex-col gap-4">
-      <header className="flex flex-wrap items-center gap-3">
-        <CenterHeaderContent>
-          <h1 className="text-lg font-semibold">The request a reply was generated from</h1>
-        </CenterHeaderContent>
-      </header>
+    <InspectorPage title="The request a reply was generated from">
       <AsyncView atom={atom} loading="Loading the context…">
         {(run) =>
           run.chatId !== chatId ? (
@@ -1123,6 +1277,6 @@ function ReplyContext({
           )
         }
       </AsyncView>
-    </div>
+    </InspectorPage>
   )
 }

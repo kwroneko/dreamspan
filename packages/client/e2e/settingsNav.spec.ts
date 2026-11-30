@@ -43,6 +43,47 @@ test("beside the page: the groups, the first page at /settings, and a link lands
   await context.close()
 })
 
+test("beside a long page in a short window: the list scrolls on its own to its last link, the page stays put", async ({
+  browser
+}) => {
+  const context = await browser.newContext({ viewport: { width: 1250, height: 700 }, colorScheme: "dark" })
+  const page = await context.newPage()
+  await apiLogin(context.request, server(), ADMIN.handle, ADMIN.password)
+  await page.goto(`${server().url}/settings/plugins`)
+  const nav = page.getByRole("navigation", { name: "Settings" })
+  const column = page.locator("[data-settings-nav-column]")
+  const scroller = page.locator("[data-page-scroll]")
+  const last = nav.getByRole("link").last()
+  await expect(last).toBeAttached()
+  const within = async () => {
+    const [box, link, port] = await Promise.all([column.boundingBox(), last.boundingBox(), scroller.boundingBox()])
+    return (
+      box !== null &&
+      link !== null &&
+      port !== null &&
+      link.y >= box.y - 0.5 &&
+      link.y + link.height <= box.y + box.height + 0.5 &&
+      box.y + box.height <= port.y + port.height + 0.5
+    )
+  }
+  // The list is taller than the space beside the page here: it overflows its own column.
+  expect(await column.evaluate((element) => element.scrollHeight > element.clientHeight)).toBe(true)
+  expect(await within()).toBe(false)
+  const box = (await column.boundingBox())!
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+  await page.mouse.wheel(0, 2000)
+  await expect.poll(within).toBe(true)
+  expect(await scroller.evaluate((element) => element.scrollTop)).toBe(0)
+
+  // Opening the last page from its address shows its link, current, in the list.
+  const href = await last.getAttribute("href")
+  expect(href).toMatch(/^\/settings\//)
+  await page.goto(`${server().url}${href}`)
+  await expect(last).toHaveAttribute("aria-current", "page")
+  await expect.poll(within).toBe(true)
+  await context.close()
+})
+
 test("on a phone: the list, a page alone under the way back, and back to the list", async ({ browser }) => {
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
   const page = await context.newPage()

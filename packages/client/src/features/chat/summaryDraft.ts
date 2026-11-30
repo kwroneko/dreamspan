@@ -107,10 +107,6 @@ export class SummaryDraft {
     this.summary = summary
   }
 
-  get historyKey() {
-    return this.backupId
-  }
-
   readonly subscribe = (listener: () => void) => {
     this.listeners.add(listener)
     return () => {
@@ -346,6 +342,13 @@ export class SummaryDraft {
     )
   }
 
+  /** One state's whole text, for the edit history to show. */
+  stateText(seq: number) {
+    return this.session.call((client) =>
+      client("SummaryDraftState", { forkId: this.forkId, summaryId: this.summary.id, seq })
+    )
+  }
+
   async restoreState(seq: number): Promise<boolean> {
     const picked = this.view.text
     await this.flush()
@@ -370,13 +373,6 @@ export class SummaryDraft {
       this.refresh({ error: null })
       return true
     })
-  }
-
-  /** One step back in the draft's history. */
-  async undo(): Promise<void> {
-    const states = await this.history()
-    if (!states.ok) return this.refresh({ error: states.error })
-    if (states.value[1]) await this.restoreState(states.value[1].seq)
   }
 
   /**

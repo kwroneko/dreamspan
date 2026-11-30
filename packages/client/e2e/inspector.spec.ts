@@ -189,7 +189,8 @@ test("usage headers fit without clipping on a 390px phone", async ({ page }) => 
     "Cost",
     "Time",
     "First token",
-    "Tokens/s"
+    "Tokens/s",
+    "Stop reason"
   ])
   await expect(usage.locator("dd").nth(1)).toContainText(/120 \(~[\d,]+\)/)
   const values = usage.locator("dd")
@@ -204,6 +205,7 @@ test("usage headers fit without clipping on a 390px phone", async ({ page }) => 
   )
   expect(wrapping.every(({ lines, fits }) => lines === 1 && fits)).toBe(true)
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
+  await values.last().scrollIntoViewIfNeeded()
   await shoot(page, "inspector-phone")
 })
 

@@ -56,7 +56,12 @@ import { makeDecisionHandlers } from "./api/decisions.ts"
 import { makeThinkingHandlers } from "./api/thinking.ts"
 import { SummaryChecks } from "./lcm/OutputChecks.ts"
 import { Summarizer } from "./lcm/Summarizer.ts"
-import { makeLcmHandlers, makeResetSummariesHandlers, makeSummaryRequestHandlers } from "./api/lcm.ts"
+import {
+  makeLcmHandlers,
+  makeResetSummariesHandlers,
+  makeSummaryDraftStateHandlers,
+  makeSummaryRequestHandlers
+} from "./api/lcm.ts"
 // Composition of the HTTP server: the RPC endpoint over a WebSocket, login and logout,
 // a health route, and the client build served as a single-page app.
 import { createServer } from "node:http"
@@ -84,6 +89,7 @@ import {
   AuthenticatedCardSourcesApi,
   AuthenticatedSummaryRequestApi,
   AuthenticatedResetSummariesApi,
+  AuthenticatedSummaryDraftStateApi,
   AuthenticatedForkMergeApi,
   AuthenticatedWorkshopPresetApi,
   AuthenticatedShellUpdatesApi,
@@ -292,6 +298,7 @@ const HandlerLayers = Layer.mergeAll(
   ),
   AuthenticatedSummaryRequestApi.toLayer(makeSummaryRequestHandlers),
   AuthenticatedResetSummariesApi.toLayer(makeResetSummariesHandlers),
+  AuthenticatedSummaryDraftStateApi.toLayer(makeSummaryDraftStateHandlers),
   AuthenticatedSplitChatApi.toLayer(makeSplitChatHandlers),
   AuthenticatedMessageSelectionApi.toLayer(makeMessageSelectionHandlers),
   AuthenticatedChatContextsApi.toLayer(makeChatContextsHandlers),

@@ -164,7 +164,8 @@ test("Messages to Summaries lands at the summary over the topmost message, flash
   await open(page, chat, `timeline=originals&slot=${target.slotId}`)
   await expect(article(page, target.slotId)).toBeVisible()
   // The jump's own flash is over first.
-  await expect(article(page, target.slotId)).not.toHaveAttribute("data-flashing", { timeout: 5000 })
+  await page.waitForTimeout(1600)
+  await expect(list(page).locator("[data-flashing]")).toHaveCount(0, { timeout: 5000 })
   // Its top under the stuck bar, the rest of it the topmost message in sight.
   await scrollTo(page, article(page, target.slotId), 20)
   await settle(page)
@@ -219,8 +220,10 @@ test("a switch with a message after the summarized part on top leaves it where i
   const after = chat.entries[49]!
   await open(page, chat, `timeline=originals&slot=${after.slotId}`)
   await expect(article(page, after.slotId)).toBeVisible()
-  await expect(article(page, after.slotId)).not.toHaveAttribute("data-flashing", { timeout: 5000 })
+  await page.waitForTimeout(1600)
+  await expect(list(page).locator("[data-flashing]")).toHaveCount(0, { timeout: 5000 })
   // The bar pushed up by the end of the summarized part, still in sight; message 49 under it.
+  await reach(page, page.getByTestId("lcm-boundary"), true)
   await scrollTo(page, page.getByTestId("lcm-boundary"), 24)
   await settle(page)
   expect((await box(bar(page))).y).toBeLessThan((await box(list(page))).y)
@@ -337,7 +340,8 @@ for (const width of [1250, 1920, 2560])
     await page.emulateMedia({ colorScheme: "dark" })
     await page.addInitScript(() => localStorage.setItem("dreamspan.theme", "dark"))
     await open(page, chat, `timeline=originals&slot=${chat.entries[0]!.slotId}`, width, width >= 2560 ? 1300 : 1000)
-    await expect(article(page, chat.entries[0]!.slotId)).not.toHaveAttribute("data-flashing", { timeout: 5000 })
+    await page.waitForTimeout(1600)
+    await expect(list(page).locator("[data-flashing]")).toHaveCount(0, { timeout: 5000 })
     const dir = process.env.SCREENSHOT_DIR
     const shoot = async (name: string) => {
       await page.mouse.move(0, 0)

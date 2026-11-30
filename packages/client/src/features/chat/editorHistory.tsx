@@ -1,6 +1,8 @@
 import { usePlaceParam } from "../../usePlaceParam.ts"
 import { editorKey } from "./messageDraft.ts"
-import { type ComponentType, useEffect, useState, useSyncExternalStore } from "react"
+import { type ComponentType, useCallback, useEffect, useState, useSyncExternalStore } from "react"
+import { EditHistory, type Loaded } from "../../ui/EditHistory.tsx"
+import { chromeButton } from "../../ui/FieldFrame.tsx"
 import { makeRegistry } from "../../registry.ts"
 import type { ChatSession } from "./session.ts"
 import type { MessageImages, PathEntry, Version } from "@dreamspan/shared/chat.ts"
@@ -30,6 +32,8 @@ export const messageEditorTools = defineSlot<{
   source?: Version | undefined
 }>("message.editor.tools")
 export const summaryEditorTools = defineSlot<{ draft: SummaryDraft; base: string }>("summary.editor.tools")
+/** A summary edit's controls in its box's strip, beside the text actions (`CodeEditor` `tools`). */
+export const summaryEditorStrip = defineSlot<{ draft: SummaryDraft }>("summary.editor.strip")
 
 /**
  * More ways to save an edit of a message, beside its Save (spec/PLUGINS.md §8): threads' "Save in
@@ -77,32 +81,37 @@ function CurrentChanges({ draft, base }: { draft: MessageDraft | SummaryDraft; b
   return <RevisionComparison label="Compare with saved text" before={base} after={text} />
 }
 
-function DraftHistory({ draft }: { draft: MessageDraft | SummaryDraft }) {
-  const key = "target" in draft ? editorKey(draft.target) : draft.historyKey
-  const [place, setPlace] = usePlaceParam("draftHistory", "")
-  const open = place === key
-  const setOpen = (on: boolean) => setPlace(on ? key : "")
-  return (
-    <>
-      <Button hint={EARLIER_DRAFTS} onClick={() => setOpen(true)}>
-        Earlier draft text
-      </Button>
-      {open && <DraftHistoryDialog draft={draft} subject="summary" onClose={() => setOpen(false)} />}
-    </>
+/** What a call gave, as `ui/EditHistory` takes it. */
+const loaded = <A,>(
+  result:
+    { readonly ok: true; readonly value: A } | { readonly ok: false; readonly error: { readonly message: string } }
+): Loaded<A> => (result.ok ? result : { ok: false, error: { message: result.error.message } })
+
+/**
+ * A summary edit's history in its box's strip, as a note field has it (`ui/EditHistory`): every
+ * state the draft had, from any device and past its saves; picking one puts it in the box.
+ */
+function SummaryEditHistory({ draft }: { draft: SummaryDraft }) {
+  const load = useCallback(async (before?: number) => loaded(await draft.history(before, 50)), [draft])
+  const read = useCallback(async (seq: number) => loaded(await draft.stateText(seq)), [draft])
+  const restore = useCallback(
+    async (seq: number): Promise<Loaded<unknown>> =>
+      (await draft.restoreState(seq))
+        ? { ok: true, value: null }
+        : {
+            ok: false,
+            error: {
+              message:
+                draft.snapshot().error?.message ?? "Couldn't put this text in the box: it changed meanwhile. Try again."
+            }
+          },
+    [draft]
   )
+  return <EditHistory label="Summary text" load={load} read={read} restore={restore} className={chromeButton} />
 }
 
 /** The draft's earlier states, read as it opens (it's mounted only while open); any can be restored. */
-function DraftHistoryDialog({
-  draft,
-  subject,
-  onClose
-}: {
-  draft: MessageDraft | SummaryDraft
-  /** What the user is editing, as the dialog names it. */
-  subject: "message" | "summary"
-  onClose: () => void
-}) {
+function DraftHistoryDialog({ draft, onClose }: { draft: MessageDraft; onClose: () => void }) {
   const [states, setStates] = useState<ReadonlyArray<DraftState> | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -135,11 +144,7 @@ function DraftHistoryDialog({
       open
       onOpenChange={(next) => !next && onClose()}
       title="Earlier draft text"
-      description={
-        subject === "message"
-          ? "Restore any earlier text and images you typed for this message. Restoring keeps the current text in this list."
-          : "Restore any earlier text you typed for this summary. Restoring keeps the current text in this list."
-      }
+      description="Restore any earlier text and images you typed for this message. Restoring keeps the current text in this list."
     >
       {error && (
         <p role="alert" className="text-sm text-danger">
@@ -162,7 +167,7 @@ function DraftHistoryDialog({
               </p>
               <Button
                 disabled={busy}
-                hint={`Loads this text into the ${subject} editor.`}
+                hint="Loads this text into the message editor."
                 onClick={async () => {
                   setBusy(true)
                   const restored = await draft.restoreState(state.seq)
@@ -226,7 +231,7 @@ function EditHistoryMenu({ draft, base }: { draft: MessageDraft; base: string })
           Compare with saved text…
         </MenuItem>
       </Menu>
-      {open === "drafts" && <DraftHistoryDialog draft={draft} subject="message" onClose={() => setOpen(null)} />}
+      {open === "drafts" && <DraftHistoryDialog draft={draft} onClose={() => setOpen(null)} />}
       <Dialog
         open={open === "changes"}
         onOpenChange={(next) => setOpen(next ? "changes" : null)}
@@ -320,7 +325,7 @@ export const registerEditorHistory = () => [
   summaryTextEditor.register({ id: "summary.code-editor", order: 10, component: CodeEditor }),
   summaryEditorTools.register({ id: "summary.current-changes", order: 20, component: CurrentChanges }),
   messageEditorTools.register({ id: "message.edit-history", order: 10, component: EditHistoryMenu }),
-  summaryEditorTools.register({ id: "summary.draft-history", order: 10, component: DraftHistory }),
+  summaryEditorStrip.register({ id: "summary.draft-history", order: 10, component: SummaryEditHistory }),
   messageActions.register({
     id: "message.amendments",
     order: 15,

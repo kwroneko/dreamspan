@@ -31,7 +31,7 @@ import {
 import { UserDraftNotices, UserDraftUndo, useUserDraft } from "../editor/userDraft.tsx"
 import { useTitle } from "../shell.tsx"
 import { useTabRegion } from "../workbench/tab.tsx"
-import { summaryEditorTools, summaryTextEditor } from "./editorHistory.tsx"
+import { summaryEditorStrip, summaryEditorTools, summaryTextEditor } from "./editorHistory.tsx"
 import { INSTRUCTION_FIELD, instructionTarget } from "./instructionDraft.ts"
 import { type SummaryDraftHost, useSharedSummaryDraft } from "./summaryDraft.ts"
 import { SummaryDraftStatus, summaryTextLabel, useSummaryBase } from "./summaryEdit.tsx"
@@ -120,7 +120,8 @@ function SummaryText({ target, summary }: { target: SummaryTabTarget; summary: S
           readOnly: view.loading || base === null,
           onChange: (value) => store.setText(value),
           fill: true,
-          minHeight: "100%"
+          minHeight: "100%",
+          tools: <SlotOutlet slot={summaryEditorStrip} props={{ draft: store }} />
         }}
       />
       <SummaryDraftStatus view={view} fresh={summary.fresh} />

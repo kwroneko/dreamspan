@@ -64,6 +64,7 @@ import { ChatDensityContext } from "./ChatDensity.tsx"
 import { castCharacters, chatDisplayName } from "./chatTitle.ts"
 import { EnableLcmDialog } from "./EnableLcmDialog.tsx"
 import { LANE_PX, useCoverage } from "./CoverageRail.tsx"
+import { summaryGroups } from "./SummaryGroupHeader.tsx"
 import { useViewPrefs } from "../../ui/viewPrefs.ts"
 import { ANCHORED_SCROLL, AnchoredScrollEvent } from "../../ui/anchorScroll.ts"
 import type { CSSProperties } from "react"
@@ -75,6 +76,7 @@ import { droppedReason, historyLines } from "./historyLines.ts"
 import { atNativeEnd, NATIVE_END_PX, trackScrollInput } from "./followScroll.ts"
 import { arrivalSelector, flashMatchWhenShown, flashWhenShown } from "./jumpFlash.ts"
 import { type Arrival, placeFor, SummaryBar, summarizedRows } from "./SummaryBar.tsx"
+import { flashItem } from "../../ui/reveal.ts"
 import { kindRootProps, summarizes, useChatKindLook } from "./kindLooks.ts"
 import { composerChoice } from "./speaker.ts"
 
@@ -116,6 +118,22 @@ export interface Flashes {
 }
 /** How long a switch's landing waits to be flashed, the window opening at it included. */
 const ARRIVAL_MS = 10_000
+
+/**
+ * The Summaries tab's row of `summaryId`, once the tab shows it: scrolled into view and flashed
+ * like a message jumped to, also when it was the one already chosen.
+ */
+const flashSummaryRow = (summaryId: string) => {
+  const until = performance.now() + 4000
+  const look = () => {
+    const row = document.querySelector<HTMLElement>(`li[data-summary="${CSS.escape(summaryId)}"]`)
+    if (row && row.closest('[inert], [aria-hidden="true"]') === null) {
+      row.scrollIntoView({ block: "nearest" })
+      flashItem(row)
+    } else if (performance.now() < until) requestAnimationFrame(look)
+  }
+  requestAnimationFrame(look)
+}
 
 /** Load more history when the first or last rendered message is this close to the loaded edge. */
 const EDGE = 5
@@ -211,11 +229,30 @@ export function MessageList({
   const reasonDropped = droppedReason(history, lcm === null && through === null)
   // The same object while the reason holds, so rows that didn't change don't render again.
   const droppedMark = useMemo<ContextMark>(() => ({ kind: "dropped", reason: reasonDropped }), [reasonDropped])
+  // One mark per summary in use, the same object while the layer holds: its icon opens that
+  // summary in the Summaries tab.
+  const layer = lcm?.layer
+  const openSummary = useRef(onOpenSummaries)
+  useLayoutEffect(() => {
+    openSummary.current = onOpenSummaries
+  })
+  const summaryMarks = useMemo(
+    () =>
+      new Map<string, ContextMark>(
+        (layer ?? []).map((summary) => [summary.id, { ...SUMMARIZED, open: () => openSummary.current(summary.id) }])
+      ),
+    [layer]
+  )
+  const summarizedMark = (entry: PathEntry): ContextMark => {
+    const place = placeOf(entry)
+    const holder = layer?.find((summary) => place >= summary.from - 1 && place < summary.to)
+    return (holder && summaryMarks.get(holder.id)) ?? SUMMARIZED
+  }
   const contextOf = (entry: PathEntry): ContextMark | null =>
     entry.contextExcluded
       ? null
       : through !== null && placeOf(entry) <= through
-        ? SUMMARIZED
+        ? summarizedMark(entry)
         : outOfContext(entry)
           ? droppedMark
           : null
@@ -248,9 +285,17 @@ export function MessageList({
   const transforms = useTimelineTransforms()
   // A transform's own inputs (the threads' sets) changed: the rows are made again.
   const inputs = useTimelineInputs()
+  // What the summaries cover, for the rail and, in the Messages view, the lines between groups.
+  const showRail = rail && lcm !== null && railSlots.entries.length > 0
+  const groupsOn = !summaries && lcm !== null && lcm.layer.length > 0
+  const railRows = useCoverage(session, entries, lcm, view.lcmVersion, showRail || groupsOn)
+  const groups = useMemo(
+    () => (groupsOn && layer ? summaryGroups(railRows, layer) : undefined),
+    [groupsOn, layer, railRows]
+  )
   const timelineContext = useMemo(
-    () => ({ view, lcm, summaries, divider, historyDivider, hiddenDivider }),
-    [view, lcm, summaries, divider, historyDivider, hiddenDivider]
+    () => ({ view, lcm, summaries, divider, historyDivider, hiddenDivider, ...(groups ? { groups } : {}) }),
+    [view, lcm, summaries, divider, historyDivider, hiddenDivider, groups]
   )
   const rows = useTransformedRows(entries, transforms.entries, timelineContext, inputs)
   const rowCount = rows.length
@@ -788,9 +833,6 @@ export function MessageList({
     if (last >= rowCount - EDGE) void session.loadNewer()
   })
 
-  // What the summaries cover, for the marks on the messages and the rail.
-  const showRail = rail && lcm !== null && railSlots.entries.length > 0
-  const railRows = useCoverage(session, entries, lcm, view.lcmVersion, showRail)
   const railLevels = Math.max(
     1,
     ...(lcm?.layer.map((s) => s.level) ?? []),
@@ -1147,6 +1189,7 @@ function ChatSurface({
     (summaryId: string | null) => {
       setFocus(summaryId)
       show("summaries")
+      if (summaryId !== null) flashSummaryRow(summaryId)
     },
     [show, setFocus]
   )

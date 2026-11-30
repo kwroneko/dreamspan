@@ -84,7 +84,10 @@ for (const withPreset of [true, false]) {
           "AssembleContext",
           "CacheWarmth",
           "PlanSummaries",
+          // Each also fits the older-history chunk to the summary model with a summary assembly.
           "EstimateBackfill",
+          "EstimateBackfill",
+          "LcmSettingsAt",
           "LcmSettingsAt",
           "AssembleSummary",
           "RebuildContext"
