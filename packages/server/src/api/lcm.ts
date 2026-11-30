@@ -443,6 +443,16 @@ export const makeSummaryDraftStateHandlers = Effect.gen(function* () {
   } satisfies Partial<Parameters<typeof AppApi.of>[0]>
 })
 
+export const makeSummarySwipesHandlers = Effect.gen(function* () {
+  const reader = yield* Reader
+  return {
+    ListSummarySwipes: (params) =>
+      Effect.flatMap(CurrentUser, (user) => reader.ListSummarySwipes({ userId: user.id, ...params })).pipe(
+        internal("ListSummarySwipes")
+      )
+  } satisfies Partial<Parameters<typeof AppApi.of>[0]>
+})
+
 export const makeResetSummariesHandlers = Effect.gen(function* () {
   const reader = yield* Reader
   const writer = yield* Writer

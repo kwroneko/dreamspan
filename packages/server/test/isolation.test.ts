@@ -855,6 +855,9 @@ const matrix: { readonly [Tag in Rpc.Tag<AppRpcs>]: Entry } = {
     probe: (actor, owner) =>
       refused(actor.api.SummaryDraftHistory({ summaryId: owner.summary.id, limit: 10 }), "NotFound")
   },
+  ListSummarySwipes: {
+    probe: (actor, owner) => refused(actor.api.ListSummarySwipes({ summaryId: owner.summary.id }), "NotFound")
+  },
   SummaryDraftState: {
     probe: (actor, owner) => refused(actor.api.SummaryDraftState({ summaryId: owner.summary.id, seq: 0 }), "NotFound")
   },

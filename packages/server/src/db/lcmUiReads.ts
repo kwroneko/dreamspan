@@ -62,39 +62,41 @@ export const makeLcmUiReadHandlers = Effect.gen(function* () {
     return kept
   })
 
-  /** Revision counts and rerun requests for some summaries, in one query each. */
-  const extras = (ids: ReadonlyArray<string>, chatId: string) =>
+  /**
+   * Each shown summary's swipes and rerun requests (spec/LCM-SWIPES.md §3.1): the swipes of its
+   * group (the revisions of its rows that aren't amendments, in the order they were written),
+   * and which of them the summary shows: the swipe its shown revision is, or amends.
+   */
+  const extras = (summaries: ReadonlyArray<Summary>, chatId: string) =>
     Effect.gen(function* () {
-      const counts = new Map<string, number>()
+      const swipes = new Map<string, { count: number; number: number }>()
       const reruns = new Set<string>()
-      const replacements = new Set<string>()
-      if (ids.length === 0) return { counts, reruns, replacements }
-      const marks = ids.map(() => "?").join(",")
-      for (const row of yield* sql.unsafe<{ id: string; n: number }>(
-        `SELECT summary_id AS id, count(*) AS n FROM summary_revisions WHERE summary_id IN (${marks}) GROUP BY summary_id`,
-        ids
-      ))
-        counts.set(row.id, row.n)
+      if (summaries.length === 0) return { swipes, reruns }
+      const rows = yield* sql<{ shown_id: string; swipe: string; n: number; count: number }>`
+        WITH shown AS MATERIALIZED (
+          SELECT s.id AS shown_id, coalesce(s.swipe_of, s.id) AS root, coalesce(sr.amends_revision_id, sr.id) AS swipe
+          FROM json_each(${JSON.stringify(summaries.map((x) => [x.id, x.revisionId]))}) j
+            JOIN summaries s ON s.id = j.value ->> '$[0]' JOIN summary_revisions sr ON sr.id = j.value ->> '$[1]'
+        ), members AS (
+          SELECT shown_id, root AS row_id FROM shown
+          UNION SELECT sh.shown_id, m.id FROM shown sh JOIN summaries m ON m.swipe_of = sh.root
+            WHERE m.status <> 'failed'
+        ), listed AS (
+          SELECT mb.shown_id, r.id, row_number() OVER (PARTITION BY mb.shown_id ORDER BY r.seq) AS n,
+            count(*) OVER (PARTITION BY mb.shown_id) AS count
+          FROM members mb JOIN summary_revisions r ON r.summary_id = mb.row_id
+          WHERE r.amends_revision_id IS NULL
+        ) SELECT l.shown_id, l.id AS swipe, l.n, l.count FROM listed l JOIN shown sh ON sh.shown_id = l.shown_id AND sh.swipe = l.id`
+      for (const row of rows) swipes.set(row.shown_id, { count: row.count, number: row.n })
+      const ids = new Set(summaries.map((x) => x.id as string))
       for (const row of yield* rerunRequests(sql, chatId))
-        if (row.summary_id && ids.includes(row.summary_id)) reruns.add(row.summary_id)
-      for (const row of yield* sql.unsafe<{ id: string; n: number }>(
-        `SELECT j.source_summary_id AS id,count(r.id) AS n FROM summarization_jobs j
-          JOIN summaries s ON s.id=j.result_summary_id JOIN summary_revisions r ON r.summary_id=s.id
-          WHERE j.source_summary_id IN (${marks}) AND j.status='complete' GROUP BY j.source_summary_id`,
-        ids
-      )) {
-        replacements.add(row.id)
-        counts.set(row.id, (counts.get(row.id) ?? 0) + row.n)
-      }
-      return { counts, reruns, replacements }
+        if (row.summary_id && ids.has(row.summary_id)) reruns.add(row.summary_id)
+      return { swipes, reruns }
     })
 
   const toRows = (summaries: ReadonlyArray<Summary>, withContent: boolean) =>
     Effect.gen(function* () {
-      const { counts, reruns, replacements } = yield* extras(
-        summaries.map((s) => s.id),
-        summaries[0]?.chatId ?? ""
-      )
+      const { swipes, reruns } = yield* extras(summaries, summaries[0]?.chatId ?? "")
       return summaries.map((s): LcmSummary => ({
         id: s.id,
         level: s.level,
@@ -110,11 +112,11 @@ export const makeLcmUiReadHandlers = Effect.gen(function* () {
         ...(s.inputTokens === undefined ? {} : { inputTokens: s.inputTokens }),
         origin: s.origin,
         revisionNumber: s.revisionNumber,
-        revisionCount: counts.get(s.id) ?? s.revisionNumber,
+        swipeNumber: swipes.get(s.id)?.number ?? 1,
+        swipeCount: swipes.get(s.id)?.count ?? 1,
         rowVersion: s.rowVersion,
         revisionId: s.revisionId,
         rerun: reruns.has(s.id),
-        replacementAvailable: replacements.has(s.id),
         content: withContent ? s.content : null,
         ...(s.audience ? { audience: s.audience } : {}),
         children: s.children.map((c) => c.summaryId)
@@ -260,6 +262,59 @@ export const makeLcmUiReadHandlers = Effect.gen(function* () {
           requests: requests.filter((q) => q.rollout_id === r.rollout_id).map(toLlmRequest)
         }))
       }).pipe(inSummaryFork(sql, userId, summaryId, forkId), query("ListSummaryRevisions")),
+
+    // A summary's swipes in the fork (spec/LCM-SWIPES.md §4.1, §7): every swipe of its group in
+    // the order written, each with the text this fork shows for it (its amendment here, or, for
+    // the swipe shown, the shown text), its row's figures and its generation's requests.
+    ListSummarySwipes: ({ userId, summaryId, forkId }) =>
+      Effect.gen(function* () {
+        const shown = yield* readSummary(sql, userId, summaryId)
+        const fork = yield* viewAt(sql, shown.chatId, null)
+        const rows = yield* sql<{
+          swipe: string
+          summary_id: string
+          id: string
+          origin: "generated" | "user" | "changeset" | "imported"
+          token_count: number
+          content: string
+          created_at: number
+          rollout_id: string | null
+          input_token_count: number | null
+          amended: number
+        }>`WITH root AS (SELECT coalesce(swipe_of, id) AS id FROM summaries WHERE id=${summaryId}),
+          shown AS (SELECT coalesce(amends_revision_id, id) AS swipe FROM summary_revisions WHERE id=${shown.revisionId}),
+          members AS (SELECT id FROM root UNION SELECT m.id FROM summaries m JOIN root ON m.swipe_of=root.id WHERE m.status <> 'failed'),
+          swipes AS (SELECT w.id AS swipe, w.seq, w.summary_id,
+              CASE WHEN w.id=(SELECT swipe FROM shown) AND w.summary_id=${summaryId} THEN ${shown.revisionId}
+                ELSE coalesce(o.value_id, w.id) END AS text_id
+            FROM members mb JOIN summary_revisions w ON w.summary_id=mb.id AND w.amends_revision_id IS NULL
+            LEFT JOIN fork_overrides o ON o.id=${effectiveOverride(sql, "summary_replace", fork, "w.id")})
+          SELECT sw.swipe, sw.summary_id, t.id, t.origin, t.token_count, t.content, t.created_at, t.rollout_id,
+            s.input_token_count, t.id <> sw.swipe AS amended
+          FROM swipes sw JOIN summary_revisions t ON t.id=sw.text_id JOIN summaries s ON s.id=sw.summary_id
+          ORDER BY sw.seq`
+        const shownSwipe = rows.find((r) => r.summary_id === summaryId && r.id === shown.revisionId)?.swipe
+        const rollouts = rows.flatMap((r) => (r.rollout_id ? [r.rollout_id] : []))
+        const requests = rollouts.length
+          ? yield* sql<LlmRequestRow & { rollout_id: string }>`SELECT * FROM llm_requests WHERE owner_user_id=${userId}
+              AND rollout_id IN (SELECT value FROM json_each(${JSON.stringify(rollouts)})) ORDER BY started_at,id`
+          : []
+        return rows.map((r, n) => ({
+          id: r.id as never,
+          swipeId: r.swipe as never,
+          summaryId: r.summary_id as never,
+          number: n + 1,
+          origin: r.origin,
+          tokens: r.token_count,
+          ...(r.input_token_count === null ? {} : { inputTokens: r.input_token_count }),
+          content: r.content,
+          createdAt: r.created_at,
+          selected: r.swipe === shownSwipe,
+          amended: r.amended === 1,
+          rolloutId: r.rollout_id,
+          requests: requests.filter((q) => q.rollout_id === r.rollout_id).map(toLlmRequest)
+        }))
+      }).pipe(inSummaryFork(sql, userId, summaryId, forkId), query("ListSummarySwipes")),
 
     GetLcmState: ({ userId, chatId, leafSlotId, forkId, viewer }) =>
       Effect.gen(function* () {

@@ -115,6 +115,7 @@ import {
   SummaryRunContext,
   SummaryId,
   SummaryRevision,
+  SummarySwipe,
   SummaryRevisionId,
   SummaryInput,
   SummaryChild,
@@ -5346,6 +5347,12 @@ const ReadOpsOwn = RpcGroup.make(
   Rpc.make("ListSummaryRevisions", {
     payload: { forkId: Schema.optionalKey(Schema.NullOr(ForkId)), userId: UserId, summaryId: SummaryId },
     success: Schema.Array(SummaryRevision),
+    error: Schema.Union([StorageError, NotFound])
+  }),
+  /** A shown summary's swipes in the fork (spec/LCM-SWIPES.md §4.1). */
+  Rpc.make("ListSummarySwipes", {
+    payload: { forkId: Schema.optionalKey(Schema.NullOr(ForkId)), userId: UserId, summaryId: SummaryId },
+    success: Schema.Array(SummarySwipe),
     error: Schema.Union([StorageError, NotFound])
   }),
   /** The imported summary a chat could adopt and the work enabling LCM would do, measured (priced by the caller). */

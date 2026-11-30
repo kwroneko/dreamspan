@@ -1,4 +1,4 @@
-import { inJobFork, inSummaryFork, summaryChoices } from "./lcmFork.ts"
+import { inJobFork, inSummaryFork, pickSwipe, summaryChoices, swipeGroupOf, swipeTextIn } from "./lcmFork.ts"
 import { viewAt, writeOverride } from "./forkState.ts"
 import type { ContextSnapshot } from "../assembler/types.ts"
 import { uuidv7 } from "@dreamspan/shared/id.ts"
@@ -254,6 +254,16 @@ export const makeLcmWriteHandlers = (bin: Bin) =>
                   sum(CASE WHEN v.content_length > 0 THEN (v.content_length + 3) / 4 + 3 ELSE 0 END) AS n
                 FROM json_each(${JSON.stringify(inputs.flatMap((i) => (i.versionId ? [i.versionId] : [])))}) i
                 JOIN versions v ON v.id = i.value`
+          // A summary written again over its source's level, range and view is a swipe of it
+          // (spec/LCM-SWIPES.md §3.1): it joins the source's group, used only where picked.
+          const [source] =
+            job.source_summary_id === null
+              ? []
+              : yield* sql<{ root: string }>`SELECT coalesce(s.swipe_of, s.id) AS root FROM summaries s
+                  WHERE s.id=${job.source_summary_id} AND s.chat_id=${job.chat_id} AND s.level=${job.level}
+                    AND s.first_slot_id=${job.first_slot_id} AND s.last_slot_id=${job.last_slot_id}
+                    AND s.audience_json IS ${job.audience_json} AND s.status IN ('complete','truncated','superseded')`
+          const swipeOf = source?.root ?? null
           const id = uuidv7(),
             revisionId = uuidv7(),
             now = Date.now()
@@ -272,7 +282,9 @@ export const makeLcmWriteHandlers = (bin: Bin) =>
             created_at: now,
             images_json: images,
             audience_json: job.audience_json,
-            input_token_count: compacted?.n ?? null
+            input_token_count: compacted?.n ?? null,
+            swipe_of: swipeOf,
+            swipe_pinned: swipeOf === null ? 0 : 1
           })}`
           for (const [ordinal, input] of inputs.entries())
             yield* sql`INSERT INTO summary_inputs ${sql.insert({ summary_id: id, ordinal, slot_id: input.slotId, version_id: input.versionId, amend_count: input.amendCount })}`
@@ -284,7 +296,19 @@ export const makeLcmWriteHandlers = (bin: Bin) =>
             if (protectedSummary.origin === "user" || protectedSummary.origin === "imported") continue
             yield* choose(job.chat_id, summaryId, "summary_superseded", id)
           }
-          if (job.source_summary_id !== null) {
+          if (swipeOf !== null) {
+            // Asked for (›, or a reply to an ask): picked in the job's fork. A repair: picked only
+            // while the fork still shows the swipe it was written from; else it is added unpicked.
+            const from = yield* readSummary(sql, userId, job.source_summary_id!)
+            const [asked] = yield* sql<{
+              explicit_requested: number
+            }>`SELECT explicit_requested FROM summarization_jobs WHERE id=${jobId}`
+            if (
+              asked?.explicit_requested === 1 ||
+              (from.status !== "superseded" && from.revisionId === job.source_revision_id)
+            )
+              yield* pickSwipe(sql, job.chat_id, { root: swipeOf, first_slot_id: job.first_slot_id }, id, revisionId)
+          } else if (job.source_summary_id !== null) {
             const source = yield* readSummary(sql, userId, job.source_summary_id)
             if (source.origin === "generated" && source.revisionId === job.source_revision_id)
               for (const choice of yield* summaryChoices(sql, job.chat_id))
@@ -308,10 +332,21 @@ export const makeLcmWriteHandlers = (bin: Bin) =>
       EditSummary: ({ userId, summaryId, forkId, content, expectedRowVersion, commitDraft }) =>
         Effect.gen(function* () {
           const before = yield* current(userId, summaryId, expectedRowVersion)
+          const group = (yield* swipeGroupOf(sql, summaryId))!
+          // Messages' rule (spec/LCM-SWIPES.md §4.3): text the user wrote is amended, in this fork
+          // (revisions are never overwritten); a model's or an import's swipe gets a new one.
+          const [shown] = yield* sql<{ origin: string; swipe: string }>`SELECT origin,
+              coalesce(amends_revision_id, id) AS swipe FROM summary_revisions WHERE id=${before.revisionId}`
+          const amends = shown && (shown.origin === "user" || shown.origin === "changeset") ? shown.swipe : null
           const revisionId = uuidv7()
-          yield* sql`INSERT INTO summary_revisions ${sql.insert({ id: revisionId, summary_id: summaryId, content, token_count: tokensOf({ content }), origin: "user", created_at: Date.now() })}`
-          yield* choose(before.chatId, summaryId, "summary_revision", revisionId)
-          yield* choose(before.chatId, summaryId, "summary_choice", summaryId)
+          yield* sql`INSERT INTO summary_revisions ${sql.insert({ id: revisionId, summary_id: summaryId, content, token_count: tokensOf({ content }), origin: "user", created_at: Date.now(), amends_revision_id: amends })}`
+          if (amends !== null)
+            yield* writeOverride(
+              sql,
+              { id: (yield* viewAt(sql, before.chatId, null))!, chatId: before.chatId },
+              { kind: "summary_replace", targetId: amends, slotId: group.first_slot_id, valueId: revisionId, flag: null }
+            )
+          yield* pickSwipe(sql, before.chatId, group, summaryId, revisionId)
           const { recovered } = yield* bin.drafts.commit(userId, commitDraft, {
             targetKind: "summary_edit",
             targetId: summaryId,
@@ -320,26 +355,19 @@ export const makeLcmWriteHandlers = (bin: Bin) =>
           })
           return { summary: yield* readSummary(sql, userId, summaryId), recovered }
         }).pipe(inSummaryFork(sql, userId, summaryId, forkId), transaction(sql, "EditSummary")),
+      // Picks a swipe (spec/LCM-SWIPES.md §4.1): any revision of any row of the summary's group,
+      // read as the swipe it belongs to, shown with this fork's amendment of it.
       SelectSummaryRevision: ({ userId, summaryId, forkId, revisionId, expectedRowVersion }) =>
         Effect.gen(function* () {
           const before = yield* current(userId, summaryId, expectedRowVersion)
-          const [revision] = yield* sql<{
-            summary_id: string
-          }>`SELECT summary_id FROM summary_revisions WHERE id=${revisionId}`
-          const target = revision?.summary_id
-          if (!target) return yield* new NotFound({ entity: "summary revision", id: revisionId })
-          if (target !== summaryId) {
-            const [replacement] = yield* sql`SELECT 1 FROM summarization_jobs
-              WHERE source_summary_id=${summaryId} AND result_summary_id=${target} AND status='complete'`
-            if (!replacement) return yield* new NotFound({ entity: "summary revision", id: revisionId })
-            yield* readSummary(sql, userId, target, revisionId)
-            yield* choose(before.chatId, summaryId, "summary_choice", target)
-          } else {
-            yield* readSummary(sql, userId, summaryId, revisionId)
-            yield* choose(before.chatId, summaryId, "summary_choice", summaryId)
-          }
-          yield* choose(before.chatId, target, "summary_revision", revisionId)
-          return yield* readSummary(sql, userId, target)
+          const group = (yield* swipeGroupOf(sql, summaryId))!
+          const swipe = yield* swipeTextIn(sql, before.chatId, revisionId)
+          const target = swipe ? yield* swipeGroupOf(sql, swipe.summary_id) : undefined
+          if (!swipe || target?.root !== group.root)
+            return yield* new NotFound({ entity: "summary revision", id: revisionId })
+          yield* readSummary(sql, userId, swipe.summary_id, swipe.shown)
+          yield* pickSwipe(sql, before.chatId, group, swipe.summary_id, swipe.shown)
+          return yield* readSummary(sql, userId, swipe.summary_id)
         }).pipe(inSummaryFork(sql, userId, summaryId, forkId), transaction(sql, "SelectSummaryRevision"))
     } satisfies Partial<Parameters<typeof WriteOps.of>[0]>
   })

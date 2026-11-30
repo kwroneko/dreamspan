@@ -70,12 +70,13 @@ export const LcmSummary = Schema.Struct({
   inputTokens: Schema.optionalKey(Schema.Int),
   origin: SummaryOrigin,
   revisionNumber: Schema.Int,
-  revisionCount: Schema.Int,
+  /** The swipe it shows, one-based, and how many it has (spec/LCM-SWIPES.md §3.1): "2/3". */
+  swipeNumber: Schema.Int,
+  swipeCount: Schema.Int,
   rowVersion: Schema.Int,
   revisionId: SummaryRevisionId,
-  /** Asked to be summarized again with the next reply (SetSummaryRerun). */
+  /** A new swipe is asked for, written with the next reply (SetSummaryRerun). */
   rerun: Schema.Boolean,
-  replacementAvailable: Schema.optionalKey(Schema.Boolean),
   resolved: Schema.optionalKey(Schema.Boolean),
   content: Schema.NullOr(Schema.String),
   /** The summaries this one condenses, in order; empty at level 1. */
@@ -156,6 +157,29 @@ export const SummaryRevision = Schema.Struct({
   requests: Schema.optionalKey(Schema.Array(LlmRequest))
 })
 export type SummaryRevision = typeof SummaryRevision.Type
+
+/**
+ * One swipe of a summary as a fork shows it (spec/LCM-SWIPES.md §7): `id` is the text shown for
+ * it there (the swipe, or its amendment), `swipeId` the swipe itself, `summaryId` the row it is
+ * on, whose figures it has (`inputTokens`: what that row compacted).
+ */
+export const SummarySwipe = Schema.Struct({
+  id: SummaryRevisionId,
+  swipeId: SummaryRevisionId,
+  summaryId: SummaryId,
+  number: Schema.Int,
+  origin: SummaryOrigin,
+  tokens: Schema.Int,
+  inputTokens: Schema.optionalKey(Schema.Int),
+  content: Schema.String,
+  createdAt: Schema.Number,
+  selected: Schema.Boolean,
+  /** Its text was changed after it was written (an edit of the user's swipe, Search and replace). */
+  amended: Schema.Boolean,
+  rolloutId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  requests: Schema.optionalKey(Schema.Array(LlmRequest))
+})
+export type SummarySwipe = typeof SummarySwipe.Type
 
 /** What is asked to be done again: a summary (stale, edited, failed) or a job that failed. */
 export const RerunTarget = Schema.Union([
@@ -703,6 +727,16 @@ export class LcmApi extends RpcGroup.make(
     },
     success: Draft,
     error: Schema.Union([NotFound, StaleWrite, ServerError])
+  })
+) {}
+
+/** A summary's swipes (spec/LCM-SWIPES.md), in a group of its own: AppCoreApi is at TypeScript's instantiation depth. */
+export class SummarySwipesApi extends RpcGroup.make(
+  /** A shown summary's swipes in the fork, in the order written, each with the text the fork shows for it. */
+  Rpc.make("ListSummarySwipes", {
+    payload: { forkId: Schema.optionalKey(Schema.NullOr(ForkId)), summaryId: SummaryId },
+    success: Schema.Array(SummarySwipe),
+    error: Schema.Union([NotFound, ServerError])
   })
 ) {}
 

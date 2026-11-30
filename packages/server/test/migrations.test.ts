@@ -196,7 +196,8 @@ describe("0002_files", () => {
           "unheld_reruns",
           "stop_reasons",
           "custom_css_files",
-          "summary_input_tokens"
+          "summary_input_tokens",
+          "summary_swipes"
         ]
       )
       // The existing row is kept, an image by default.
@@ -566,7 +567,8 @@ it.effect("fresh defaults include composer guidance, branch additions and global
       "0036_unheld_reruns",
       "0037_stop_reasons",
       "0038_custom_css_files",
-      "0039_summary_input_tokens"
+      "0039_summary_input_tokens",
+      "0040_summary_swipes"
     ])
   }).pipe(Effect.provide(layer()))
 )
@@ -1287,6 +1289,88 @@ describe("0039_summary_input_tokens", () => {
           { id: "top", input_token_count: 65 }
         ]
       )
+    }).pipe(Effect.provide(layer()))
+  )
+})
+
+describe("0040_summary_swipes", () => {
+  it.effect("puts rows written again over the same range in their first row's group, unpinned, and keeps every revision a swipe", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient
+      yield* migrate(upTo(39))
+      yield* sql`INSERT INTO users (id, handle, display_name, role, created_at) VALUES ('u', 'u', 'Owner', 'user', 0)`
+      yield* sql`INSERT INTO chats (id, owner_user_id, kind, status, created_at) VALUES ('c', 'u', 'rp', 'active', 1)`
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          for (const n of [0, 1, 2]) {
+            yield* sql`INSERT INTO version_records
+              (id, slot_id, ordinal, status, writer, macro_mode, origin, created_at, updated_at, authoring_fork_id, content)
+              VALUES (${`v${n}`}, ${`s${n}`}, 0, 'complete', 'human', 'verbatim', 'user_written', 0, 0, 'c', ${`Message ${n}`})`
+            yield* sql`INSERT INTO slots (id, chat_id, depth, selected_version_id, created_at, fork_id, parent_slot_id)
+              VALUES (${`s${n}`}, 'c', ${n}, ${`v${n}`}, 0, 'c', ${n ? `s${n - 1}` : null})`
+          }
+          // x, written again as y, y as z (a chain), x in a shorter range as w; x also has an edit.
+          const summary = (id: string, last: number) =>
+            Effect.gen(function* () {
+              yield* sql`INSERT INTO summary_revisions (id, summary_id, content, token_count, origin, created_at)
+                VALUES (${`r${id}`}, ${id}, 'Synthetic', 5, 'generated', 0)`
+              yield* sql`INSERT INTO summaries
+                (id, chat_id, level, selected_revision_id, first_slot_id, last_slot_id, slot_count, status, created_at, sealed)
+                VALUES (${id}, 'c', 1, ${`r${id}`}, 's0', ${`s${last}`}, ${last + 1}, 'complete', 0, 0)`
+              for (let n = 0; n <= last; n++)
+                yield* sql`INSERT INTO summary_inputs (summary_id, ordinal, slot_id, version_id)
+                  VALUES (${id}, ${n}, ${`s${n}`}, ${`v${n}`})`
+              yield* sql`UPDATE summaries SET sealed = 1 WHERE id = ${id}`
+            })
+          for (const [id, last] of [["x", 2], ["y", 2], ["z", 2], ["w", 1]] as const) yield* summary(id, last)
+          yield* sql`INSERT INTO summary_revisions (id, summary_id, content, token_count, origin, created_at)
+            VALUES ('rx-user', 'x', 'Edited', 1, 'user', 1)`
+          for (const [job, source, result, last] of [["j1", "x", "y", 2], ["j2", "y", "z", 2], ["j3", "x", "w", 1]] as const)
+            yield* sql`INSERT INTO summarization_jobs (id, chat_id, level, first_slot_id, last_slot_id, status,
+                target_token_count, created_at, updated_at, source_summary_id, result_summary_id)
+              VALUES (${job}, 'c', 1, 's0', ${`s${last}`}, 'complete', 100, 0, 0, ${source}, ${result})`
+        })
+      )
+      yield* migrate(migrationDefinitions)
+      assert.deepStrictEqual(
+        yield* sql<{ id: string; swipe_of: string | null; swipe_pinned: number }>`SELECT id, swipe_of, swipe_pinned FROM summaries ORDER BY id`,
+        [
+          { id: "w", swipe_of: null, swipe_pinned: 0 },
+          { id: "x", swipe_of: null, swipe_pinned: 0 },
+          { id: "y", swipe_of: "x", swipe_pinned: 0 },
+          { id: "z", swipe_of: "x", swipe_pinned: 0 }
+        ]
+      )
+      assert.deepStrictEqual(
+        (yield* sql<{ n: number }>`SELECT count(*) AS n FROM summary_revisions WHERE amends_revision_id IS NULL`)[0]!.n,
+        5
+      )
+      // The group is part of a summary's identity.
+      const refused = (statement: Effect.Effect<unknown, unknown, never>) =>
+        Effect.map(Effect.exit(statement), (exit) => exit._tag === "Failure")
+      assert.isTrue(yield* refused(sql`UPDATE summaries SET swipe_of = NULL WHERE id = 'y'`))
+      assert.isTrue(yield* refused(sql`UPDATE summaries SET swipe_pinned = 1 WHERE id = 'y'`))
+      // A pick names a row of the group, at its root; an amendment a swipe of its own row.
+      yield* sql`INSERT INTO forks (id, chat_id, created_at) VALUES ('f', 'c', 0)`.pipe(Effect.ignore)
+      assert.isTrue(
+        yield* refused(sql`INSERT INTO fork_overrides (id, chat_id, fork_id, seq, kind, target_id, slot_id, value_id)
+          VALUES ('o1', 'c', 'c', 1, 'summary_swipe', 'x', 's0', 'w')`)
+      )
+      assert.isTrue(
+        yield* refused(sql`INSERT INTO fork_overrides (id, chat_id, fork_id, seq, kind, target_id, slot_id, value_id)
+          VALUES ('o2', 'c', 'c', 2, 'summary_swipe', 'y', 's0', 'z')`)
+      )
+      assert.isTrue(
+        yield* refused(sql`INSERT INTO summary_revisions (id, summary_id, content, token_count, origin, created_at, amends_revision_id)
+          VALUES ('bad', 'y', 'Edited', 1, 'user', 2, 'rx')`)
+      )
+      // The same rows in their right places are accepted.
+      yield* sql`INSERT INTO fork_overrides (id, chat_id, fork_id, seq, kind, target_id, slot_id, value_id)
+        VALUES ('o3', 'c', 'c', 3, 'summary_swipe', 'x', 's0', 'z')`
+      yield* sql`INSERT INTO summary_revisions (id, summary_id, content, token_count, origin, created_at, amends_revision_id)
+        VALUES ('rx-amended', 'x', 'Edited again', 2, 'user', 2, 'rx-user')`
+      yield* sql`INSERT INTO fork_overrides (id, chat_id, fork_id, seq, kind, target_id, slot_id, value_id)
+        VALUES ('o4', 'c', 'c', 4, 'summary_replace', 'rx-user', 's0', 'rx-amended')`
     }).pipe(Effect.provide(layer()))
   )
 })

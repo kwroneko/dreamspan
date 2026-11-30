@@ -31,6 +31,11 @@ export const inJobFork =
       return yield* effect.pipe(inFork(sql, job.chat_id, job.fork_id, null))
     })
 
+/**
+ * The legacy redirects (`summary_choice`, `lcm_summary_choices`) still in force: none for a
+ * swipe group the fork picked a row of (`summary_swipe`, spec/LCM-SWIPES.md §3.2), whose pick
+ * alone decides.
+ */
 export const summaryChoices = (sql: SqlClient.SqlClient, chatId: string) =>
   Effect.gen(function* () {
     const fork = yield* viewAt(sql, chatId, null)
@@ -45,7 +50,8 @@ export const summaryChoices = (sql: SqlClient.SqlClient, chatId: string) =>
       ) SELECT s.id AS summary_id,
     coalesce(o.value_id,b.chosen_id,s.id) AS chosen_id FROM candidates requested CROSS JOIN summaries s ON s.id=requested.id
     LEFT JOIN fork_overrides o ON o.id=${effectiveOverride(sql, "summary_choice", fork, "s.id")}
-    LEFT JOIN lcm_summary_choices b ON b.summary_id=s.id WHERE s.chat_id=${chatId} AND (o.id IS NOT NULL OR b.summary_id IS NOT NULL)`
+    LEFT JOIN lcm_summary_choices b ON b.summary_id=s.id WHERE s.chat_id=${chatId} AND (o.id IS NOT NULL OR b.summary_id IS NOT NULL)
+      AND ${effectiveOverride(sql, "summary_swipe", fork, "coalesce(s.swipe_of,s.id)")} IS NULL`
   })
 
 export const rerunRequests = (sql: SqlClient.SqlClient, chatId: string) =>
@@ -83,3 +89,55 @@ export const dropUnheldReruns = (sql: SqlClient.SqlClient, chatId: string, ids: 
         AND NOT EXISTS (SELECT 1 FROM fork_overrides o WHERE o.target_id=coalesce(summary_reruns.summary_id,summary_reruns.job_id)
           AND o.kind='summary_rerun' AND o.value_id=summary_reruns.id)`
     : Effect.void
+
+/** A summary's swipe group (spec/LCM-SWIPES.md §3.1): its root (itself, or the row it was written again from) and where overrides on it sit. */
+export const swipeGroupOf = (sql: SqlClient.SqlClient, summaryId: string) =>
+  Effect.map(
+    sql<{ root: string; first_slot_id: string }>`SELECT coalesce(s.swipe_of, s.id) AS root, s.first_slot_id
+      FROM summaries s WHERE s.id=${summaryId}`,
+    ([row]) => row
+  )
+
+/**
+ * The fork in view picks a swipe on `rowId`, a row of `group`: the row (`summary_swipe`,
+ * exclusive) and the text it shows (`summary_revision`). Called inside a fork scope (`inFork`).
+ */
+export const pickSwipe = (
+  sql: SqlClient.SqlClient,
+  chatId: string,
+  group: { readonly root: string; readonly first_slot_id: string },
+  rowId: string,
+  shownRevisionId: string
+) =>
+  Effect.gen(function* () {
+    const fork = { id: (yield* viewAt(sql, chatId, null))!, chatId }
+    yield* writeOverride(sql, fork, {
+      kind: "summary_swipe",
+      targetId: group.root,
+      slotId: group.first_slot_id,
+      valueId: rowId,
+      flag: null
+    })
+    yield* writeOverride(sql, fork, {
+      kind: "summary_revision",
+      targetId: rowId,
+      slotId: group.first_slot_id,
+      valueId: shownRevisionId,
+      flag: null
+    })
+  })
+
+/**
+ * The swipe a revision belongs to (itself, or the swipe it amends) and the text the fork in
+ * view shows for that swipe wherever it is picked: its amendment there, else the swipe.
+ */
+export const swipeTextIn = (sql: SqlClient.SqlClient, chatId: string, revisionId: string) =>
+  Effect.gen(function* () {
+    const fork = yield* viewAt(sql, chatId, null)
+    const [row] = yield* sql<{ summary_id: string; swipe: string; shown: string }>`SELECT w.summary_id, w.id AS swipe,
+        coalesce(o.value_id, w.id) AS shown
+      FROM summary_revisions r JOIN summary_revisions w ON w.id=coalesce(r.amends_revision_id, r.id)
+      LEFT JOIN fork_overrides o ON o.id=${effectiveOverride(sql, "summary_replace", fork, "w.id")}
+      WHERE r.id=${revisionId}`
+    return row
+  })

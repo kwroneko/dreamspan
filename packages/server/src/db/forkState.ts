@@ -285,6 +285,8 @@ interface OverrideValue {
     | "summary_choice"
     | "summary_rerun"
     | "summary_superseded"
+    | "summary_swipe"
+    | "summary_replace"
     | "insert"
     | "move"
     | "presence_range"

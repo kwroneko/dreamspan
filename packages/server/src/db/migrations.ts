@@ -16,6 +16,7 @@ import { reasoningStatsMigration } from "./migrationReasoningStats.ts"
 import { nativeReasoningMigration } from "./migrationNativeReasoning.ts"
 import { pendingChatsMigration } from "./migrationPendingChats.ts"
 import { stStockSummaryMigration } from "./migrationStStockSummary.ts"
+import { summarySwipesMigration } from "./migrationSummarySwipes.ts"
 import { rebuildTable, type OutsideStep } from "./tableRebuild.ts"
 import { preMigrationBackup } from "./preMigrationBackup.ts"
 
@@ -506,7 +507,10 @@ export const migrationDefinitions = {
           WHERE p.summary_id = summaries.id) END
         WHERE status IN ('complete', 'truncated', 'superseded')`
     ]
-  }
+  },
+  // Summary swipes (spec/LCM-SWIPES.md §10): the swipe group, the branch's exclusive pick and
+  // amendments; existing rows join their source's group unpinned, every revision stays a swipe.
+  "0040_summary_swipes": { statements: summarySwipesMigration }
 } satisfies Readonly<Record<string, MigrationDefinition>>
 
 const runAll = (statements: ReadonlyArray<string>) =>

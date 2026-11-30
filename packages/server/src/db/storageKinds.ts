@@ -154,6 +154,9 @@ export const storageKinds = makeRegistry<StorageKind>([
       "summary_choice",
       "summary_rerun",
       "summary_superseded",
+      // A branch's pick of one row of a summary's swipe group, and a user swipe's amendment there (spec/LCM-SWIPES.md §3).
+      "summary_swipe",
+      "summary_replace",
       "suppress_event",
       "insert",
       // A message shown out of its place in a branch (MoveMessage; owner, 2026-11-16).

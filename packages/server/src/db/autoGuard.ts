@@ -119,8 +119,8 @@ const trigger = (name: string, event: string, table: string, body: string, when?
     ${when === undefined ? "" : `WHEN ${when}`} BEGIN ${body} END`
 
 const overrideTouch = (row: "NEW" | "OLD") =>
-  `${touch(FORK, `${row}.chat_id`, `${row}.fork_id`, `${row}.kind NOT IN ('summary_revision', 'summary_choice', 'summary_superseded')`)}
-   ${touch(SUMMARY, `${row}.chat_id`, `${row}.fork_id`, `${row}.kind IN ('summary_revision', 'summary_choice', 'summary_superseded')`)}`
+  `${touch(FORK, `${row}.chat_id`, `${row}.fork_id`, `${row}.kind NOT IN ('summary_revision', 'summary_choice', 'summary_superseded', 'summary_swipe', 'summary_replace')`)}
+   ${touch(SUMMARY, `${row}.chat_id`, `${row}.fork_id`, `${row}.kind IN ('summary_revision', 'summary_choice', 'summary_superseded', 'summary_swipe', 'summary_replace')`)}`
 
 const statements: ReadonlyArray<string> = [
   `CREATE TEMP TABLE IF NOT EXISTS auto_guards (

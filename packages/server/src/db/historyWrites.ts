@@ -237,8 +237,11 @@ export const makeHistoryWriteHandlers = Effect.gen(function* () {
               FROM state_events WHERE chat_id=${chatId} AND slot_id IS ${base!.slot_id}`
             } else {
               afterId = uuidv7()
-              yield* sql`INSERT INTO summary_revisions(id, summary_id, content, token_count, origin, created_at)
-              VALUES (${afterId}, ${edit.targetId}, ${edit.after}, ${Math.ceil(edit.after.length / 3.5)}, 'changeset', ${Date.now()})`
+              // It changes the text of the swipe the fork shows, as a message's history edit
+              // replaces its text: an amendment of that swipe, not a swipe (spec/LCM-SWIPES.md §3.3).
+              yield* sql`INSERT INTO summary_revisions(id, summary_id, content, token_count, origin, created_at, amends_revision_id)
+              VALUES (${afterId}, ${edit.targetId}, ${edit.after}, ${Math.ceil(edit.after.length / 3.5)}, 'changeset', ${Date.now()},
+                (SELECT coalesce(r.amends_revision_id, r.id) FROM summary_revisions r WHERE r.id=${current.id ?? null} AND r.summary_id=${edit.targetId}))`
             }
             const storedEdit = edit.kind === "state_event" && !edit.targetId ? { ...edit, targetId: afterId } : edit
             const previous = previousByTarget.get(`${edit.kind}:${storedEdit.targetId}`)

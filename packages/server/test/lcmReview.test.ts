@@ -130,35 +130,34 @@ lcmTest("hand edit after automatic refresh enqueue is retained", (server) =>
     const state = yield* h.api.GetLcmState({ chatId: h.chat.id, leafSlotId: h.rows.at(-1)!.slotId })
     assert.strictEqual(state.layer[0]!.content, "MY MANUAL SUMMARY")
     assert.isFalse(state.layer[0]!.fresh)
-    assert.isTrue(state.layer[0]!.replacementAvailable)
+    // The repair landed after the edit: a new swipe, not picked over the user's (spec/LCM-SWIPES.md §5).
+    assert.deepEqual([state.layer[0]!.swipeNumber, state.layer[0]!.swipeCount], [2, 3])
     yield* h.api.SetSummaryRerun({ chatId: h.chat.id, target: { _tag: "Summary", summaryId: old.id }, requested: true })
     yield* h.plan("reply")
     yield* h.drain
-    const revisions = yield* h.api.ListSummaryRevisions({ summaryId: old.id })
-    assert.lengthOf(revisions, 4)
-    const beforePick = yield* h.api.GetSummary({ summaryId: old.id })
-    const chosen = yield* h.api.SelectSummaryRevision({
-      summaryId: old.id,
-      revisionId: revisions[2]!.id,
-      expectedRowVersion: beforePick.rowVersion
-    })
-    const picked = yield* h.api.GetLcmState({ chatId: h.chat.id, leafSlotId: h.rows.at(-1)!.slotId })
-    assert.strictEqual(picked.layer[0]!.id, chosen.id)
-    assert.strictEqual(picked.layer[0]!.content, "A summary.")
+    // Asked for: picked, even over the user's swipe.
+    const asked = (yield* h.api.GetLcmState({ chatId: h.chat.id, leafSlotId: h.rows.at(-1)!.slotId })).layer[0]!
+    assert.strictEqual(asked.content, "A summary.")
+    assert.deepEqual([asked.swipeNumber, asked.swipeCount], [4, 4])
+    const swipes = yield* h.api.ListSummarySwipes({ summaryId: asked.id })
     assert.deepEqual(
-      (yield* h.api.ListSummaryRevisions({ summaryId: old.id })).filter((r) => r.selected).map((r) => r.id),
-      [chosen.revisionId]
+      swipes.map((w) => [w.origin, w.selected]),
+      [
+        ["generated", false],
+        ["user", false],
+        ["generated", false],
+        ["generated", true]
+      ]
     )
-    const manual = yield* h.api.GetSummary({ summaryId: old.id })
+    // Swiping back to the user's text uses it again.
     yield* h.api.SelectSummaryRevision({
-      summaryId: old.id,
-      revisionId: manual.revisionId,
-      expectedRowVersion: manual.rowVersion
+      summaryId: asked.id,
+      revisionId: swipes[1]!.swipeId,
+      expectedRowVersion: asked.rowVersion
     })
-    assert.strictEqual(
-      (yield* h.api.GetLcmState({ chatId: h.chat.id, leafSlotId: h.rows.at(-1)!.slotId })).layer[0]!.content,
-      "MY MANUAL SUMMARY"
-    )
+    const back = (yield* h.api.GetLcmState({ chatId: h.chat.id, leafSlotId: h.rows.at(-1)!.slotId })).layer[0]!
+    assert.strictEqual(back.content, "MY MANUAL SUMMARY")
+    assert.deepEqual([back.swipeNumber, back.swipeCount], [2, 4])
   })
 )
 

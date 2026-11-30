@@ -136,7 +136,7 @@ it.live("the layer, coverage, revisions, reruns, the switch and the edit draft",
     const layer = yield* state()
     // The level-2 summary stands in for both; the layer holds one.
     assert.deepStrictEqual(
-      layer.layer.map((s) => [s.level, s.from, s.to, s.fresh, s.revisionCount, s.rerun]),
+      layer.layer.map((s) => [s.level, s.from, s.to, s.fresh, s.swipeCount, s.rerun]),
       [[2, 1, 4, true, 1, false]]
     )
     assert.deepStrictEqual(layer.layer[0]!.children, [a.id, b.id])

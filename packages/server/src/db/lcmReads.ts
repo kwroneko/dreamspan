@@ -38,6 +38,8 @@ const summaryRows = (
     choice: number
     superseded: number
     retired: number
+    unpicked: number
+    swipe_of: string | null
     base_revision_valid: number
     id: Summary["id"]
     chat_id: Summary["chatId"]
@@ -63,13 +65,16 @@ const summaryRows = (
     images_json: string | null
     audience_json: string | null
     input_token_count: number | null
-  }>`SELECT s.*, EXISTS(SELECT 1 FROM summary_revisions br WHERE br.id=s.selected_revision_id AND br.summary_id=s.id) AS base_revision_valid, max(s.row_version,coalesce(ro.seq,0),coalesce(co.seq,0)) AS row_version, r.id AS revision_id, r.rollout_id AS revision_rollout_id, r.content, r.token_count, r.origin,
+  }>`SELECT s.*, EXISTS(SELECT 1 FROM summary_revisions br WHERE br.id=s.selected_revision_id AND br.summary_id=s.id) AS base_revision_valid, max(s.row_version,coalesce(ro.seq,0),coalesce(co.seq,0),coalesce(sw.seq,0)) AS row_version, r.id AS revision_id, r.rollout_id AS revision_rollout_id, r.content, r.token_count, r.origin,
             EXISTS(SELECT 1 FROM summarization_jobs j JOIN summaries rs ON rs.id=j.result_summary_id
               WHERE j.source_summary_id=s.id AND j.source_revision_id=r.id AND (j.fork_id IS NULL OR j.fork_id=${fork})
-                AND j.explicit_requested=1 AND j.status='complete' AND rs.status IN ('complete','truncated')) AS replacement,
-            EXISTS(SELECT 1 FROM lcm_summary_choices bc LEFT JOIN fork_overrides bo ON bo.id=${effectiveOverride(sql, "summary_choice", fork, "s.id")}
+                AND j.explicit_requested=1 AND j.status='complete' AND rs.status IN ('complete','truncated')) AND sw.id IS NULL AS replacement,
+            sw.id IS NULL AND (EXISTS(SELECT 1 FROM lcm_summary_choices bc LEFT JOIN fork_overrides bo ON bo.id=${effectiveOverride(sql, "summary_choice", fork, "s.id")}
               WHERE bc.summary_id=s.id AND coalesce(bo.value_id,bc.chosen_id,s.id)<>s.id)
-              OR coalesce(co.value_id,s.id)<>s.id AS choice,
+              OR coalesce(co.value_id,s.id)<>s.id) AS choice,
+            -- A swipe group's row the branch doesn't use (spec/LCM-SWIPES.md §3.2): its pick names
+            -- another row, or there is no pick and the row is one only a pick brings in.
+            CASE WHEN sw.id IS NOT NULL THEN sw.value_id IS NOT s.id ELSE s.swipe_pinned=1 END AS unpicked,
             EXISTS(SELECT 1 FROM fork_overrides so WHERE so.id=${effectiveOverride(sql, "summary_superseded", fork, "s.id")}) AS superseded,
             (EXISTS(SELECT 1 FROM fork_overrides so WHERE so.id=${effectiveOverride(sql, "summary_superseded", fork, "s.id")} AND so.value_id=s.id)
               OR EXISTS(SELECT 1 FROM summarization_jobs fj WHERE fj.result_summary_id=s.id AND fj.fork_id IS NOT NULL AND fj.fork_id IS NOT ${fork}
@@ -81,6 +86,7 @@ const summaryRows = (
           JOIN chats c ON c.id = s.chat_id
           LEFT JOIN fork_overrides ro ON ro.id=${effectiveOverride(sql, "summary_revision", fork, "s.id")}
           LEFT JOIN fork_overrides co ON co.id=${effectiveOverride(sql, "summary_choice", fork, "s.id")}
+          LEFT JOIN fork_overrides sw ON sw.id=${effectiveOverride(sql, "summary_swipe", fork, "coalesce(s.swipe_of,s.id)")}
           JOIN summary_revisions r ON r.summary_id = s.id AND r.id = coalesce(${revision ?? null}, ro.value_id, s.selected_revision_id)
           JOIN slots a ON a.id = s.first_slot_id JOIN slots b ON b.id = s.last_slot_id
           WHERE s.sealed = 1 AND c.owner_user_id = ${userId} AND c.deleted_at IS NULL`
@@ -634,6 +640,7 @@ export const primeSummaryReads = (sql: SqlClient.SqlClient, userId: UserId, chat
       if (resolved.some((p) => p === undefined)) return undefined
       const fresh =
         !row.retired &&
+        !row.unpicked &&
         !row.choice &&
         !(row.replacement && row.origin === "generated") &&
         (proof?.fresh ?? 1) === 1 &&
@@ -654,7 +661,7 @@ export const primeSummaryReads = (sql: SqlClient.SqlClient, userId: UserId, chat
         tokens: row.token_count,
         ...(row.input_token_count === null ? {} : { inputTokens: row.input_token_count }),
         origin: row.origin,
-        status: row.superseded || row.retired ? "superseded" : row.status,
+        status: row.superseded || row.retired || row.unpicked ? "superseded" : row.status,
         error: row.error_json,
         batchId: row.batch_id,
         rowVersion: row.row_version,
@@ -827,7 +834,7 @@ export const readSummary = (
       if (fresh && !(yield* imagesMatch(sql, row.chat_id, row.id, row.images_json, fork))) fresh = false
       // An explicit rerun establishes an active generated replacement. Old lineage remains
       // pinned for replay, while live generated ancestors must incorporate the replacement.
-      if (row.retired || row.choice || (row.replacement && row.origin === "generated")) fresh = false
+      if (row.retired || row.unpicked || row.choice || (row.replacement && row.origin === "generated")) fresh = false
       for (const child of children) {
         const parent = yield* read(child.parent_id)
         const [sameGroup] =
@@ -897,7 +904,7 @@ export const readSummary = (
         tokens: row.token_count,
         ...(row.input_token_count === null ? {} : { inputTokens: row.input_token_count }),
         origin: row.origin,
-        status: row.superseded || row.retired ? "superseded" : row.status,
+        status: row.superseded || row.retired || row.unpicked ? "superseded" : row.status,
         error: row.error_json,
         batchId: row.batch_id,
         rowVersion: row.row_version,

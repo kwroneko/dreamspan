@@ -60,6 +60,7 @@ import {
   makeLcmHandlers,
   makeResetSummariesHandlers,
   makeSummaryDraftStateHandlers,
+  makeSummarySwipesHandlers,
   makeSummaryRequestHandlers
 } from "./api/lcm.ts"
 // Composition of the HTTP server: the RPC endpoint over a WebSocket, login and logout,
@@ -90,6 +91,7 @@ import {
   AuthenticatedSummaryRequestApi,
   AuthenticatedResetSummariesApi,
   AuthenticatedSummaryDraftStateApi,
+  AuthenticatedSummarySwipesApi,
   AuthenticatedForkMergeApi,
   AuthenticatedWorkshopPresetApi,
   AuthenticatedShellUpdatesApi,
@@ -299,6 +301,7 @@ const HandlerLayers = Layer.mergeAll(
   AuthenticatedSummaryRequestApi.toLayer(makeSummaryRequestHandlers),
   AuthenticatedResetSummariesApi.toLayer(makeResetSummariesHandlers),
   AuthenticatedSummaryDraftStateApi.toLayer(makeSummaryDraftStateHandlers),
+  AuthenticatedSummarySwipesApi.toLayer(makeSummarySwipesHandlers),
   AuthenticatedSplitChatApi.toLayer(makeSplitChatHandlers),
   AuthenticatedMessageSelectionApi.toLayer(makeMessageSelectionHandlers),
   AuthenticatedChatContextsApi.toLayer(makeChatContextsHandlers),
