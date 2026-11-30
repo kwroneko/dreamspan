@@ -263,7 +263,6 @@ export function MessageList({
   const showRail = rail && lcm !== null && railSlots.entries.length > 0
   const groupsOn = !summaries && lcm !== null && lcm.layer.length > 0
   const railRows = useCoverage(session, entries, lcm, view.lcmVersion, showRail || groupsOn)
-  const layer = lcm?.layer
   const groups = useMemo(
     () => (groupsOn && layer ? summaryGroups(railRows, layer) : undefined),
     [groupsOn, layer, railRows]
