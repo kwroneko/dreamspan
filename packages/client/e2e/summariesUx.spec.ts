@@ -3,7 +3,7 @@
 // menu, the text is cut with Show all, a failure reads as words, every badge and switch says
 // what it means on hover, the divider keeps its badges with its line, and in "Summaries in
 // chat" a summary's header expands it, its end collapses it, and a link into a level-2
-// summary lands on the message also on a phone, where the layer arrives after the window.
+// summary lands on it, folded, also on a phone, where the layer arrives after the window.
 import { expect, type Page, test } from "@playwright/test"
 import { Effect } from "effect"
 import type { SlotId } from "@dreamspan/shared/chat.ts"
@@ -12,7 +12,6 @@ import { ADMIN, apiLogin, serverPerFile, withAdmin } from "./support/server.ts"
 import { type Client, loginCookie, withCookie } from "./support/rpc.ts"
 import { condensed, level1 } from "./support/summaries.ts"
 import { closePanel, openPanel } from "./support/panel.ts"
-import { expectFlashedThenUnmarked, recordFlashes } from "./support/flashes.ts"
 
 const server = serverPerFile(withAdmin)
 test.setTimeout(180_000)
@@ -150,14 +149,20 @@ for (const [name, viewport] of [
         const chat = await makeChat(`timeline ${name} ${colorScheme}`)
         await timeline(true)
         await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
-        // A link to message 15, inside the level-2 summary: it opens to it, flashing it.
-        await recordFlashes(page)
+        // A link to message 15, inside the level-2 summary: it lands at the summary, folded
+        // (owner, 2026-11-30: nothing opens on its own); opened by hand, it shows the message.
         await page.goto(`${server().url}/chats/${chat.id}?slot=${chat.entries[14]!.slotId}`)
         const target = page.locator(`article[data-slot="${chat.entries[14]!.slotId}"]`)
-        await expect(target).toBeVisible({ timeout: 30_000 })
-        await expect(target).toBeInViewport()
-        await expectFlashedThenUnmarked(page, target)
         const top = page.locator(`[data-timeline-summary="${chat.top.id}"]`)
+        await expect(top).toBeInViewport({ timeout: 30_000 })
+        await expect(page.locator('[data-timeline-summary] button[aria-expanded="true"]')).toHaveCount(0)
+        await expect(target).toHaveCount(0)
+        await top.getByRole("button", { name: "Expand messages 1–20", exact: true }).click()
+        await top
+          .locator(`[data-timeline-summary="${chat.second.id}"]`)
+          .getByRole("button", { name: "Expand messages 11–20", exact: true })
+          .click()
+        await expect(target).toBeVisible()
         await expect(top.getByRole("button", { name: "Collapse messages 1–20", exact: true }).first()).toHaveAttribute(
           "aria-expanded",
           "true"

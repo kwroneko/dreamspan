@@ -54,22 +54,21 @@ export function TimelineSummary({
   /** Opens this summary in the Summaries tab. */
   onOpen?: (summaryId: string) => void
 }) {
-  // A new message link reveals its original even if this summary was collapsed. The link's
-  // message stays the one shown when the window it was read in moves on (a later page read
-  // around the anchor, a refresh): losing it mustn't fold the summary away under the reader.
-  // The choice outlives this row's mount: the list drops rows scrolled far off and mounts them
-  // again, and a summary folded by hand must come back folded, not reopened by its link.
+  // Each summary starts folded and opens only when the reader opens it (owner, 2026-11-30):
+  // a link to, or the reading position at, a message it holds never opens it. The link only
+  // picks the window of messages shown when the reader does, and stays the one shown when the
+  // window moves on (a later page read around the anchor, a refresh). The choice outlives this
+  // row's mount: the list drops rows scrolled far off and mounts them again, and a summary
+  // opened or folded by hand comes back that way.
   const [expansion, setLocal] = useState<Expansion>(() => {
     const was = expansions(session).get(summary.id)
-    return was && (linked === null || was.target?.slotId === linked.slotId)
-      ? was
-      : { target: linked, open: linked !== null }
+    return { target: linked ?? was?.target ?? null, open: was?.open ?? false }
   })
   const setExpansion = (next: Expansion) => {
     expansions(session).set(summary.id, next)
     setLocal(next)
   }
-  if (linked !== null && linked.slotId !== expansion.target?.slotId) setExpansion({ target: linked, open: true })
+  if (linked !== null && linked.slotId !== expansion.target?.slotId) setExpansion({ ...expansion, target: linked })
   const target = expansion.target
   const targetId = target?.slotId ?? null
   const open = expansion.open

@@ -52,7 +52,7 @@ for (const width of [1440, 390]) {
     await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
     await admin((api) => api.SetDisplayPrefs({ prefs: { timeline: "originals", coverageRail: false } }))
     const chat = await fixture(`Timeline ${width}`)
-    // Use an uncovered link: covered links deliberately expand their summary.
+    // An uncovered link, so the original shows in Messages before the switch.
     await page.goto(`${server().url}/chats/${chat.id}?slot=${chat.entries[6]!.slotId}`)
     await expect(originals(page, chat.entries[5]!)).toBeVisible()
     await expect(page.locator("[data-timeline-summary]")).toHaveCount(0)

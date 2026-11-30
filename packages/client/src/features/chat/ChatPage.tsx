@@ -74,6 +74,7 @@ import { boundaryIndex, placeOf } from "./summaryBoundary.ts"
 import { droppedReason, historyLines } from "./historyLines.ts"
 import { atNativeEnd, NATIVE_END_PX, trackScrollInput } from "./followScroll.ts"
 import { flashWhenShown } from "./jumpFlash.ts"
+import { flashItem } from "../../ui/reveal.ts"
 import { kindRootProps, summarizes, useChatKindLook } from "./kindLooks.ts"
 import { composerChoice } from "./speaker.ts"
 
@@ -100,6 +101,22 @@ declare module "@tanstack/react-router" {
 export interface Flashes {
   opened: number
   repeat: { index: number; fork: ForkId | null; slot: SlotId } | null
+}
+
+/**
+ * The Summaries tab's row of `summaryId`, once the tab shows it: scrolled into view and flashed
+ * like a message jumped to, also when it was the one already chosen.
+ */
+const flashSummaryRow = (summaryId: string) => {
+  const until = performance.now() + 4000
+  const look = () => {
+    const row = document.querySelector<HTMLElement>(`li[data-summary="${CSS.escape(summaryId)}"]`)
+    if (row && row.closest('[inert], [aria-hidden="true"]') === null) {
+      row.scrollIntoView({ block: "nearest" })
+      flashItem(row)
+    } else if (performance.now() < until) requestAnimationFrame(look)
+  }
+  requestAnimationFrame(look)
 }
 
 /** Load more history when the first or last rendered message is this close to the loaded edge. */
@@ -186,11 +203,30 @@ export function MessageList({
   const reasonDropped = droppedReason(history, lcm === null && through === null)
   // The same object while the reason holds, so rows that didn't change don't render again.
   const droppedMark = useMemo<ContextMark>(() => ({ kind: "dropped", reason: reasonDropped }), [reasonDropped])
+  // One mark per summary in use, the same object while the layer holds: its icon opens that
+  // summary in the Summaries tab.
+  const layer = lcm?.layer
+  const openSummary = useRef(onOpenSummaries)
+  useLayoutEffect(() => {
+    openSummary.current = onOpenSummaries
+  })
+  const summaryMarks = useMemo(
+    () =>
+      new Map<string, ContextMark>(
+        (layer ?? []).map((summary) => [summary.id, { ...SUMMARIZED, open: () => openSummary.current(summary.id) }])
+      ),
+    [layer]
+  )
+  const summarizedMark = (entry: PathEntry): ContextMark => {
+    const place = placeOf(entry)
+    const holder = layer?.find((summary) => place >= summary.from - 1 && place < summary.to)
+    return (holder && summaryMarks.get(holder.id)) ?? SUMMARIZED
+  }
   const contextOf = (entry: PathEntry): ContextMark | null =>
     entry.contextExcluded
       ? null
       : through !== null && placeOf(entry) <= through
-        ? SUMMARIZED
+        ? summarizedMark(entry)
         : outOfContext(entry)
           ? droppedMark
           : null
@@ -1054,6 +1090,7 @@ function ChatSurface({
     (summaryId: string | null) => {
       setFocus(summaryId)
       show("summaries")
+      if (summaryId !== null) flashSummaryRow(summaryId)
     },
     [show, setFocus]
   )
