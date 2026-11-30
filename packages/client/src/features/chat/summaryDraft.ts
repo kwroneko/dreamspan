@@ -418,7 +418,28 @@ export class SummaryDraft {
     this.forget()
     this.base = baseOf(null)
     this.refresh({ error: null, recovered })
+    void this.rebase()
     return { ok: true, value: { done: true } }
+  }
+
+  /**
+   * After a save, the draft rests (committed) on the server, and the store stays in use while
+   * another place still shows the edit (the chat's and the Summaries tab's) or it's opened again
+   * at once. Text typed next names that draft as the server has it, as an edit opened afresh does:
+   * named as no draft, the server keeps the committed one and the text never reaches it. Read in
+   * the save queue, so a save typed meanwhile waits for it and goes on the draft read.
+   */
+  private rebase() {
+    return this.serial(async () => {
+      const read = await this.session.call((client) =>
+        client("GetSummaryDraft", { forkId: this.forkId, summaryId: this.summary.id })
+      )
+      if (this.disposed || !read.ok || this.draft !== null) return
+      this.draft = read.value
+      // Text typed since keeps the revision it was typed on; its copy now names the draft.
+      this.base = { ...baseOf(read.value), revisionId: this.local === null ? null : this.base.revisionId }
+      if (this.local !== null && this.pending !== null && !this.sending.has(this.pending)) this.keep(this.local)
+    })
   }
 
   /**
@@ -460,11 +481,12 @@ export class SummaryDraft {
     return result
   }
 
-  dispose() {
+  /** Sends a change not on the server yet on the way out; settled once that save has. */
+  dispose(): Promise<void> {
     this.cancelTimer()
-    // A change not on the server yet is sent on the way out.
-    void this.save()
+    const saved = this.save()
     this.disposed = true
+    return saved
   }
 }
 
@@ -496,12 +518,24 @@ const deletedElsewhere: AppError = {
  * once neither shows it.
  */
 const shared = new Map<string, { readonly draft: SummaryDraft; users: number; opened: boolean }>()
+/**
+ * The save a disposed draft sends on its way out, while it's on its way: the edit opened again
+ * meanwhile reads the draft after it, not the text from before (closed and opened again at once,
+ * in the chat or the Summaries tab, it showed what was typed before the last change).
+ */
+const closing = new Map<string, Promise<void>>()
 const sweep = (key: string) =>
   setTimeout(() => {
     const entry = shared.get(key)
     if (!entry || entry.users > 0) return
     shared.delete(key)
-    entry.draft.dispose()
+    const saved = entry.draft
+      .dispose()
+      .catch(() => undefined)
+      .finally(() => {
+        if (closing.get(key) === saved) closing.delete(key)
+      })
+    closing.set(key, saved)
   }, 1000)
 
 export function useSharedSummaryDraft(host: SummaryDraftHost, userId: string, summary: SummaryDraftSubject) {
@@ -525,7 +559,8 @@ export function useSharedSummaryDraft(host: SummaryDraftHost, userId: string, su
     held.users++
     if (!held.opened) {
       held.opened = true
-      void draft.open()
+      const before = closing.get(key)
+      void (before ? before.then(() => draft.open()) : draft.open())
     }
     return () => {
       held.users--

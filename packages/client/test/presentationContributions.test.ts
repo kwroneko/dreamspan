@@ -364,7 +364,10 @@ it("summary previews retain skipped matches across tabs and reject obsolete revi
       createElement(
         HistoryPreviewContext,
         { value: { hits: [hit], active: false, publish: () => undefined } },
-        createElement(SlotOutlet<{ summary: typeof summary; session: typeof session }>, {
+        createElement(SlotOutlet<{
+          summary: Pick<typeof summary, "id" | "level" | "from" | "to" | "revisionId">
+          session: typeof session
+        }>, {
           slot: summaryPreviews,
           props: { session, summary: { ...summary, revisionId: revisionId as typeof summary.revisionId } }
         })

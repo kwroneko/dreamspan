@@ -2,17 +2,13 @@ import { isPendingChat, notStarted } from "./chatStarted.ts"
 import { usePlaceParam } from "../../usePlaceParam.ts"
 import { showToast } from "../../ui/Toast.tsx"
 import { SlotOutlet } from "../../slots.tsx"
-import { summaryEditorStrip, summaryEditorTools, summaryTextEditor } from "./editorHistory.tsx"
 // The summaries in use on the path shown (DESIGN §8.1, ARCHITECTURE §16): by level and
 // range, each with its state and what can be done to it. Nothing here generates: asking for
 // a summary to be made again is a request the planner finds with the next reply.
 import { useSyncExternalStore, useEffect, useMemo, useRef, useState } from "react"
-import { createPortal } from "react-dom"
-import { SaveControls } from "../../ui/SaveControls.tsx"
 import type { SlotId } from "@dreamspan/shared/chat.ts"
 import type { LcmBackfill, LcmJob, LcmState, LcmSummary, SummaryRevision } from "@dreamspan/shared/lcm.ts"
 import type { AppError } from "../../errors.ts"
-import { useSession } from "../../session.ts"
 import { Button } from "../../ui/Button.tsx"
 import { Switch } from "../../ui/Choice.tsx"
 import { Icon } from "../../ui/Icon.tsx"
@@ -38,114 +34,9 @@ import type { ChatSession } from "./session.ts"
 import { useCoverageRail } from "./chatViewParams.ts"
 import { useViewPrefs } from "../../ui/viewPrefs.ts"
 import { audienceName, SummaryViewer } from "./SummaryViewer.tsx"
-import { useSharedSummaryDraft } from "./summaryDraft.ts"
-import { SummaryDraftStatus, summaryTabLabel, summaryTextLabel, useSummaryBase } from "./summaryEdit.tsx"
-import { summaryTabHref } from "../editor/fieldTab.ts"
-import { useFieldTabLink } from "../editor/openFieldTab.ts"
 import { summaryPreviews } from "./presentation.tsx"
-
-function Problem({ error }: { error: AppError | null }) {
-  return error ? (
-    <p role="alert" className="text-sm text-danger">
-      {error.message}
-    </p>
-  ) : null
-}
-
-/**
- * The text of a summary being edited, saved as a draft while typing and as a revision on Save.
- * Save and Revert are the editors' revision cluster (`ui/SaveControls`), put in the summary's
- * header (`controls`) as a note has them in its own, so opening the comparison below never moves them.
- */
-function Editor({
-  session,
-  summary,
-  controls,
-  onDone
-}: {
-  session: ChatSession
-  summary: LcmSummary
-  controls: HTMLElement | null
-  onDone: () => void
-}) {
-  const userId = useSession().user.id
-  // The same draft as the summary's own tab, when that's open (summaryEdit.tsx).
-  const store = useSharedSummaryDraft(session, userId, summary)
-  const view = useSyncExternalStore(store.subscribe, store.snapshot)
-  useEffect(() => store.update(summary), [store, summary])
-  const { base, problem: comparisonError, retry } = useSummaryBase(session, store)
-  const label = summaryTextLabel(summary)
-  const tab = useFieldTabLink(
-    summaryTabHref({
-      chatId: session.id,
-      forkId: session.snapshot().forkId,
-      summaryId: summary.id,
-      label: summaryTabLabel(summary)
-    })
-  )
-  const [pending, setPending] = useState(false)
-  const save = async () => {
-    setPending(true)
-    const outcome = await store.commit()
-    setPending(false)
-    // Text typed while the revision was being saved keeps the edit open.
-    const done = outcome.ok && outcome.value.done
-    if (done) onDone()
-    return done
-  }
-  // Ends the edit unsaved: the text goes back to the saved revision, what was typed one step
-  // back in the edit's history. Text typed meanwhile keeps the edit open.
-  const revert = async () => {
-    const outcome = await store.discard()
-    if (outcome.ok) onDone()
-  }
-  return (
-    <div className="flex flex-col gap-2">
-      {controls &&
-        createPortal(
-          <SaveControls
-            place={`summary:${summary.id}`}
-            changed={view.changed}
-            pending={pending}
-            blocked={view.text.trim() === "" ? "A summary can't be empty: type its text to save it." : null}
-            message={false}
-            explain={{
-              save: "Uses this text for the summary from now on, as a new revision.",
-              revert:
-                "Goes back to the text in use and closes the editor. What you typed stays in the text's edit history.",
-              clean: "No changes to the text in use."
-            }}
-            onSave={save}
-            onRevert={revert}
-          />,
-          controls
-        )}
-      <SlotOutlet
-        slot={summaryTextEditor}
-        props={{
-          label,
-          value: view.text,
-          base: base ?? "",
-          readOnly: view.loading || base === null,
-          onChange: (value) => store.setText(value),
-          expandTab: tab,
-          tools: <SlotOutlet slot={summaryEditorStrip} props={{ draft: store }} />
-        }}
-      />
-      <SummaryDraftStatus view={view} fresh={summary.fresh} />
-      {base !== null && <SlotOutlet slot={summaryEditorTools} props={{ draft: store, base }} />}
-      {base === null && comparisonError && (
-        <>
-          <Problem error={comparisonError} />
-          <Button hint="Retries saving the summary draft." onClick={retry}>
-            Retry saved text
-          </Button>
-        </>
-      )}
-      <Problem error={view.error} />
-    </div>
-  )
-}
+import { Problem, SummaryEditor } from "./SummaryEditor.tsx"
+import { useSummaryReveal } from "./summaryReveal.ts"
 
 function Revisions({ session, summary }: { session: ChatSession; summary: LcmSummary }) {
   const [revisions, setRevisions] = useState<ReadonlyArray<SummaryRevision> | null>(null)
@@ -294,6 +185,8 @@ function SummaryRow({
   useEffect(() => {
     if (focused) ref.current?.scrollIntoView({ block: "nearest" })
   }, [focused])
+  // Shown from the chat ("Show in the Summaries tab"): scrolled to and flashed.
+  useSummaryReveal(session, summary.id, ref)
   // Coverage rows come without text: read it when a row is shown.
   const content = summary.content ?? loaded
   useEffect(() => {
@@ -470,7 +363,7 @@ function SummaryRow({
         </p>
       )}
       {mode === "edit" ? (
-        <Editor
+        <SummaryEditor
           key={session.snapshot().forkId}
           session={session}
           summary={{ ...summary, content }}
