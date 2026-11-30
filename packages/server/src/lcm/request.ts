@@ -281,16 +281,19 @@ export const expectedThinking = (model: ContextSnapshot["inputs"]["model"], meas
   return { tokens: Math.round(room * EXPECTED_THINKING_SHARE), measured: false }
 }
 
+/** The output a summary of `target` tokens is given for itself, thinking aside: 2.5 times the target. */
+export const summaryAllowance = (target: number) => Math.ceil(target * 2.5)
+
 /**
- * The output a summary may use: its own allowance (2.5 times the target), and room for the
+ * The output a summary may use: its own allowance (`summaryAllowance`), and room for the
  * model's thinking on top (`thinkingAllowance`), since providers count reasoning in the same
  * limit (with the allowance alone, thinking used it up and every summary stopped at the limit,
  * cut short); within the model's output limit. Fitted to the context afterwards
- * (`fitSummaryOutput`). A reply text longer than the allowance is still clipped and kept as cut
- * short by the summarizer.
+ * (`fitSummaryOutput`), as planning fits it (`plannedSummaryOutput`). A reply text longer than
+ * the allowance is still clipped and kept as cut short by the summarizer.
  */
 export const summaryOutput = (snapshot: ContextSnapshot, target: number) => {
-  const allowance = Math.ceil(target * 2.5)
+  const allowance = summaryAllowance(target)
   const model = snapshot.inputs.model
   const thinking = thinkingAllowance(model)
   if (!model || thinking === 0) return allowance

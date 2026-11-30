@@ -6,6 +6,7 @@ import { assert, describe, it } from "@effect/vitest"
 import type { ReasoningEffort } from "@dreamspan/shared/modelSettings.ts"
 import type { ContextSnapshot } from "../src/assembler/types.ts"
 import { expectedThinking, summaryOutput, THINKING_TOKENS, thinkingAllowance } from "../src/lcm/request.ts"
+import { fittedSummaryOutput, plannedSummaryOutput } from "../src/lcm/requestBudget.ts"
 
 type Model = NonNullable<ContextSnapshot["inputs"]["model"]>
 
@@ -130,5 +131,26 @@ describe("a summary's thinking allowance", () => {
       tokens: 0,
       measured: false
     })
+  })
+})
+
+describe("a summary's output fitted to a small context", () => {
+  it("planning reserves what the request is fitted to, thinking giving way before the summary", () => {
+    const full = 1500 + THINKING_TOKENS.high
+    // A large context keeps the whole limit.
+    assert.strictEqual(plannedSummaryOutput({ full, minimum: 1500, space: 100_000, chunk: 2000 }), full)
+    // A small one: thinking keeps what the chunk leaves, or half the rest when the chunk wants more.
+    assert.strictEqual(plannedSummaryOutput({ full, minimum: 1500, space: 9000, chunk: 2000 }), 6000)
+    assert.strictEqual(plannedSummaryOutput({ full, minimum: 1500, space: 3800, chunk: 2000 }), 1500 + 1150)
+    // The summary's own allowance always stays, even where it leaves no chunk.
+    assert.strictEqual(plannedSummaryOutput({ full, minimum: 1500, space: 1400, chunk: 2000 }), 1500)
+    // Whatever chunk the room then allows, the request's fitted limit is at least the reserve.
+    for (const space of [1600, 3800, 9000, 40_000])
+      for (const chunk of [1, 500, 2000, 30_000]) {
+        const reserved = plannedSummaryOutput({ full, minimum: 1500, space, chunk })
+        const room = Math.max(0, Math.floor((space - reserved) / 1.5))
+        const sent = Math.ceil(Math.min(chunk, room) * 1.5)
+        assert.isAtLeast(fittedSummaryOutput(full, space - sent), Math.min(reserved, space))
+      }
   })
 })

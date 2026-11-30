@@ -10,6 +10,8 @@ import type { Assembler } from "../assembler/assembler.ts"
 import { AssemblySources } from "../assembler/pipeline.ts"
 import { AssemblyFailed, type ContextSnapshot, type ModelInput } from "../assembler/types.ts"
 import { tokensOf } from "../assembler/st.ts"
+import { summaryAllowance } from "../lcm/request.ts"
+import { plannedSummaryOutput } from "../lcm/requestBudget.ts"
 
 export const planningContext = Effect.fnUntraced(function* (
   assembler: Assembler,
@@ -45,7 +47,8 @@ export const summaryChunkBudget = Effect.fnUntraced(function* ({
   countPrefix = false,
   exact = false,
   target = settings.leafTarget,
-  layerMax
+  layerMax,
+  chunk
 }: {
   sql: SqlClient.SqlClient
   assembler: Assembler
@@ -62,9 +65,14 @@ export const summaryChunkBudget = Effect.fnUntraced(function* ({
   target?: number
   /** Leave room for the summary block grown to its maximum, beyond what it holds now. */
   layerMax?: number
+  /**
+   * The chunk the summary is planned for, before it is fitted: the output is fitted to the context
+   * this leaves (`plannedSummaryOutput`), as the request's is when it is sent.
+   */
+  chunk: number
 }) {
   const sameModel = model.modelId === reply.inputs.model?.modelId
-  if (sameModel && !countPrefix && !exact) return { room: Infinity, prefix: null }
+  if (sameModel && !countPrefix && !exact) return { room: Infinity, prefix: null, tooSmall: null }
   const [chat] = yield* sql<{ kind: string }>`SELECT kind FROM chats WHERE id=${chatId}`
   const workshop = chatKinds.get(chat?.kind ?? "")?.summaryTranscript === true
   const selector = assembler.summaryStyles.get("settings")
@@ -106,14 +114,20 @@ export const summaryChunkBudget = Effect.fnUntraced(function* ({
     for (const piece of budget.pieces)
       if (piece.source.kind === "summary") for (const index of piece.messages) layerSent.add(index)
   const layerNow = budget.request.messages.reduce((n, m, index) => n + (layerSent.has(index) ? tokensOf(m) : 0), 0)
-  const available =
-    (budget.lcm?.measure?.context ?? model.context ?? ASSUMED_CONTEXT) -
+  const context = budget.lcm?.measure?.context ?? model.context ?? ASSUMED_CONTEXT
+  const space =
+    context -
     budget.request.messages.reduce((n, message) => n + tokensOf(message), 0) -
-    budget.request.samplers.max_tokens -
     (layerMax === undefined ? 0 : Math.max(0, layerMax - layerNow))
+  // The output as the request will be fitted to it: thinking room gives way to the chunk first.
+  const minimum = summaryAllowance(target)
+  const output = plannedSummaryOutput({ full: budget.request.samplers.max_tokens, minimum, space, chunk })
   // Oversized individual messages can be clipped at 1.5 times the planned input size.
-  const room = sameModel && !exact ? Infinity : Math.max(0, Math.floor(available / 1.5))
-  if (!countPrefix) return { room, prefix: null }
+  const measured = Math.max(0, Math.floor((space - output) / 1.5))
+  const room = sameModel && !exact ? Infinity : measured
+  // Not even the summary's own allowance leaves room for a message: nothing can be summarized.
+  const tooSmall = measured < 1 ? { context: Math.floor(context), output: minimum } : null
+  if (!countPrefix) return { room, prefix: null, tooSmall }
   // The estimate counts the variable layer and summary instruction separately.
   const variable = new Set<number>()
   for (const piece of budget.pieces) {
@@ -123,7 +137,7 @@ export const summaryChunkBudget = Effect.fnUntraced(function* ({
   const prefix = workshop
     ? 0
     : budget.request.messages.reduce((n, message, index) => n + (variable.has(index) ? 0 : tokensOf(message)), 0)
-  return { room, prefix }
+  return { room, prefix, tooSmall }
 })
 
 /**
@@ -133,7 +147,7 @@ export const summaryChunkBudget = Effect.fnUntraced(function* ({
  * `applies` only when it is larger than the running chat's chunk.
  */
 export const backlogChunk = Effect.fnUntraced(function* (
-  input: Omit<Parameters<typeof summaryChunkBudget>[0], "exact" | "target" | "layerMax" | "countPrefix"> & {
+  input: Omit<Parameters<typeof summaryChunkBudget>[0], "exact" | "target" | "layerMax" | "countPrefix" | "chunk"> & {
     readonly leafInput: number
     readonly layerMax: number
   }
@@ -144,7 +158,8 @@ export const backlogChunk = Effect.fnUntraced(function* (
     ...rest,
     exact: true,
     target: backlogLength(input.settings.leafTarget, wanted),
-    layerMax
+    layerMax,
+    chunk: wanted
   })
   const chunk = Math.max(0, Math.min(wanted, room))
   return {

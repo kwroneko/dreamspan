@@ -69,8 +69,11 @@ export const SummaryPlan = Schema.Struct({
   windowMax: Schema.Int,
   jobs: Schema.Array(SummaryJob),
   spendAhead: Schema.Boolean,
-  /** Why nothing is planned although LCM is on: no model is chosen to summarize with. */
-  blocked: Schema.NullOr(Schema.Literal("no_model")),
+  /**
+   * Why nothing is planned although LCM is on: no model is chosen to summarize with, or the
+   * summary model's context can't take a summary of the set length with any messages.
+   */
+  blocked: Schema.NullOr(Schema.Literals(["no_model", "no_room"])),
   /** Jobs pending or processing on the path being planned, whatever their range. */
   liveJobs: Schema.Int,
   /**

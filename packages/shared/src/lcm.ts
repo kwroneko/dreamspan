@@ -303,7 +303,7 @@ export const LcmSettingsView = Schema.Struct({
   /** One sentence per setting that doesn't fit, under the field it is about. */
   fit: Schema.Array(
     Schema.Struct({
-      field: Schema.Literals(["recentMax", "recentTarget", "layerMax", "layerTarget", "leafInput"]),
+      field: Schema.Literals(["recentMax", "recentTarget", "layerMax", "layerTarget", "leafInput", "summaryModel"]),
       message: Schema.String
     })
   )

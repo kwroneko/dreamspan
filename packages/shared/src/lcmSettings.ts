@@ -313,11 +313,20 @@ export const backlogLength = (leafTarget: number, chunk: number) =>
 
 /** A setting that doesn't fit: one plain sentence, keyed by the field it is shown under. */
 export interface LcmMisfit {
-  readonly field: "recentMax" | "recentTarget" | "layerMax" | "layerTarget" | "leafInput"
+  readonly field: "recentMax" | "recentTarget" | "layerMax" | "layerTarget" | "leafInput" | "summaryModel"
   readonly message: string
 }
 
 const n = (value: number) => Math.round(value).toLocaleString("en-US")
+
+/**
+ * The summary model's context can't take a summary of the set length with any messages (its
+ * output room is 2.5 times the length), so nothing is summarized: shown above the settings.
+ */
+export const summaryModelMisfit = (tooSmall: { readonly context: number; readonly output: number }): LcmMisfit => ({
+  field: "summaryModel",
+  message: `Nothing is summarized: the summary model’s context (${n(tooSmall.context)} tokens) has no room for messages beside a summary of this length (up to ${n(tooSmall.output)} tokens). Choose a summary model with a larger context or a shorter summary length.`
+})
 
 /**
  * The fit check (DESIGN §8: "the section shows when the pairs don't fit"): both maxima beside

@@ -118,7 +118,7 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
           jobs: [],
           // "When it runs" (DESIGN §8): the chat's, else the account default's.
           spendAhead: resolveLcm(state.lcm, defaults.lcm).when !== "next-reply",
-          blocked: null as "no_model" | null,
+          blocked: null as "no_model" | "no_room" | null,
           liveJobs: 0,
           backfill: null as { armed: boolean; held: boolean; drive: boolean; settled: boolean } | null
         }
@@ -185,9 +185,14 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
           configuredStyle: state.lcm?.style ?? defaults.lcm?.style,
           chatId
         }
-        const { room } = yield* summaryChunkBudget(budgetInput)
+        const { room, tooSmall } = yield* summaryChunkBudget({ ...budgetInput, chunk: configured })
         const leafInput = Math.min(configured, room)
-        if (leafInput < 1) return empty
+        // The summary model's context can't take a summary with any messages: the Summaries
+        // section says so (GetLcmSettings), and the state is the caller's to show.
+        if (leafInput < 1)
+          return tooSmall
+            ? { ...empty, blocked: "no_room" as const, backfill: progress && { ...progress, settled: false } }
+            : empty
         const leafPlanner = assembler.leafPlanners.get("leaf")
         const maintenancePlanner = assembler.maintenancePlanners.get("maintenance")
         if (!leafPlanner || !maintenancePlanner)

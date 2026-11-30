@@ -160,3 +160,80 @@ it.live("planning uses the account summary model without a reply model, and fits
     assert.strictEqual(recovered.windowMax, withReply.windowMax)
   }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig(), Generator.none)))
 )
+
+// A thinking summary model's output limit is its summary's allowance (1,500 tokens at the
+// built-in 600) plus the thinking room of its level (16,384 at high), more than a small context.
+// Planning fits it as the request does (lcm/requestBudget.ts): thinking room gives way to the
+// chunk, never the summary's own allowance; when not even that leaves a message room, planning
+// says why and the Summaries section shows it.
+it.live("a small-context thinking summary model still plans, and one too small says so", () =>
+  Effect.gen(function* () {
+    const api = yield* client(),
+      reader = yield* Reader
+    const user = yield* api.Whoami()
+    const conn = yield* api.CreateConnection({
+      kind: "openai-chat",
+      settings: {
+        name: "Synthetic",
+        baseUrl: "http://127.0.0.1:9/v1",
+        compat: {},
+        cacheTtlS: null,
+        maxConcurrent: null,
+        presetOverrideRefId: null
+      }
+    })
+    const thinking = (key: string, context: number) =>
+      api.AddUserModel({
+        connectionId: conn.id,
+        key,
+        overrides: { context, reasoning: true, settings: { samplers: { reasoning_effort: "high" } } }
+      })
+    const small = yield* thinking("small-thinker", 4096)
+    const tiny = yield* thinking("tiny-thinker", 1200)
+    const large = yield* api.AddUserModel({ connectionId: conn.id, key: "large", overrides: { context: 32000 } })
+    const choice = (model: typeof small) => ({ connection: conn.id, model: model.id })
+    yield* api.ChangeGenerationDefaults({ change: { summarizer: choice(small) } })
+    const chat = yield* api.CreateChat({ title: "Thinking summaries" })
+    yield* api.ChangeLcmSettings({ chatId: chat.id, change: { enabled: true } })
+    yield* api.ChangeCast({ chatId: chat.id, slotId: null, change: { _tag: "Model", ...choice(large) } })
+    const post = (parentSlotId: Parameters<typeof api.SendMessage>[0]["parentSlotId"], i: number) =>
+      api.SendMessage({
+        chatId: chat.id,
+        parentSlotId,
+        branch: false,
+        content: `Message ${i}. ` + "Synthetic rain. ".repeat(80),
+        reply: false
+      })
+    const first = yield* post(null, 0)
+    if (first._tag !== "Posted") return yield* Effect.die("unexpected queue")
+    let leaf = first.entry.slotId
+    for (let i = 1; i < 80; i++) {
+      const next = yield* post(leaf, i)
+      if (next._tag !== "Posted") return yield* Effect.die("unexpected queue")
+      leaf = next.entry.slotId
+    }
+    const args = { userId: user.id, chatId: chat.id, leafSlotId: leaf }
+
+    const plan = yield* reader.PlanSummaries(args)
+    assert.isNull(plan.blocked)
+    assert.isAbove(plan.chunks.length, 0)
+    // Each chunk at its clipped size leaves the summary's allowance in the context.
+    for (const chunk of plan.chunks) {
+      assert.isAbove(chunk.clipTokens ?? 0, 0)
+      assert.isAtMost(chunk.clipTokens ?? 0, 4096 - 1500)
+    }
+    const fits = yield* api.GetLcmSettings({ chatId: chat.id, leafSlotId: leaf })
+    assert.isFalse(fits.fit.some((m) => m.field === "summaryModel"))
+
+    // 1,200 tokens can't take a 1,500-token summary: nothing is planned, and the settings say why.
+    yield* api.ChangeGenerationDefaults({ change: { summarizer: choice(tiny) } })
+    const none = yield* reader.PlanSummaries(args)
+    assert.strictEqual(none.blocked, "no_room")
+    assert.lengthOf(none.chunks, 0)
+    const view = yield* api.GetLcmSettings({ chatId: chat.id, leafSlotId: leaf })
+    const misfit = view.fit.find((m) => m.field === "summaryModel")
+    assert.isDefined(misfit)
+    assert.include(misfit!.message, "1,200 tokens")
+    assert.include(misfit!.message, "1,500 tokens")
+  }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig(), Generator.none)))
+)

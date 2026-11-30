@@ -424,6 +424,7 @@ export function LcmFields({
     fitted?.chunk ?? chunkSize(resolved.leafInput, { target: resolved.recentTarget, maximum: resolved.recentMax })
   return (
     <div className="flex flex-col gap-5">
+      <Problems misfits={fit.filter((m) => m.field === "summaryModel")} />
       <Fieldset legend="Send with">
         {transcriptOnly ? (
           <Tooltip label="Presets and notes aren’t sent to the summary model.">
