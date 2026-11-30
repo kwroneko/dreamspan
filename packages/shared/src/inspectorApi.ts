@@ -447,6 +447,29 @@ export const SeparateContext = Schema.Struct({
 })
 export type SeparateContext = typeof SeparateContext.Type
 
+/**
+ * A captured request as the inspector shows it, whatever sent it: a reply (`RunContext`) or a
+ * summary (`SummaryRunContext`, lcm.ts). Both render through the same inspector page.
+ */
+export const InspectedRequest = Schema.Struct({
+  chatId: ChatId,
+  builtAt: Schema.Number,
+  /** The rollout's status: running, completed, stopped, failed, interrupted. */
+  status: Schema.String,
+  type: Schema.Literals(["normal", "swipe", "impersonate", "continue", "quiet"]),
+  mode: Schema.Literals(["st", "layouts"]),
+  capture: Schema.Literals(["captured", "unavailable"]),
+  tokenizer: Schema.optionalKey(TokenizerInfo),
+  /** Absent: one shared context, or a reply from before separate contexts. */
+  separateContext: Schema.optionalKey(SeparateContext),
+  ...ContextDisplay.fields,
+  toolDeclarations: Schema.optionalKey(RequestTools),
+  messageTokens: Schema.optionalKey(Schema.Int),
+  /** Every attempt, retries included, oldest first. */
+  requests: Schema.Array(InspectorUsage)
+})
+export type InspectedRequest = typeof InspectedRequest.Type
+
 /** One generation's request as it was sent, and what the provider reported for it. */
 export class RunContext extends Schema.Class<RunContext>("RunContext")({
   continuity: Schema.optionalKey(
@@ -457,16 +480,8 @@ export class RunContext extends Schema.Class<RunContext>("RunContext")({
       elided: Schema.optionalKey(Schema.Int)
     })
   ),
-  chatId: ChatId,
   slotId: SlotId,
   versionId: VersionId,
-  builtAt: Schema.Number,
-  /** The rollout's status: running, completed, stopped, failed, interrupted. */
-  status: Schema.String,
-  type: Schema.Literals(["normal", "swipe", "impersonate", "continue", "quiet"]),
-  mode: Schema.Literals(["st", "layouts"]),
-  capture: Schema.Literals(["captured", "unavailable"]),
-  tokenizer: Schema.optionalKey(TokenizerInfo),
   /** The decision model chose who wrote this reply (DESIGN §2.3): by the name it was asked about, how sure. */
   speakerPick: Schema.optionalKey(Schema.Struct({ name: Schema.String, confidence: Schema.Number })),
   /**
@@ -476,13 +491,7 @@ export class RunContext extends Schema.Class<RunContext>("RunContext")({
   decisionsOff: Schema.optionalKey(
     Schema.Array(Schema.Struct({ id: Schema.String, label: Schema.String, instead: Schema.String }))
   ),
-  /** Absent: one shared context, or a reply from before separate contexts. */
-  separateContext: Schema.optionalKey(SeparateContext),
-  ...ContextDisplay.fields,
-  toolDeclarations: Schema.optionalKey(RequestTools),
-  messageTokens: Schema.optionalKey(Schema.Int),
-  /** Every attempt, retries included, oldest first. */
-  requests: Schema.Array(InspectorUsage)
+  ...InspectedRequest.fields
 }) {}
 
 /**

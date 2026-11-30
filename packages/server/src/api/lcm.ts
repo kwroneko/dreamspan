@@ -417,6 +417,10 @@ export const makeSummaryRequestHandlers = Effect.gen(function* () {
           description: style.description ?? null
         }))
       ),
+    GetSummaryRunContext: (params) =>
+      Effect.flatMap(CurrentUser, (user) => reader.SummaryRunContext({ userId: user.id, ...params })).pipe(
+        internal("GetSummaryRunContext")
+      ),
     GetSummaryRevisionRequest: (params) =>
       Effect.flatMap(CurrentUser, (user) => reader.GetSummaryRevisionRequest({ userId: user.id, ...params })).pipe(
         internal("GetSummaryRevisionRequest")

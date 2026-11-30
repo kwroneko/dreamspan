@@ -623,6 +623,9 @@ const matrix: { readonly [Tag in Rpc.Tag<AppRpcs>]: Entry } = {
     probe: (actor, owner) =>
       refused(actor.api.SetCardFavourite({ entityId: owner.editor.cardEntityId, favourite: true }), "NotFound")
   },
+  GetSummaryRunContext: {
+    probe: (actor, owner) => refused(actor.api.GetSummaryRunContext({ summaryId: owner.summary.id }), "NotFound")
+  },
   GetSummaryRevisionRequest: {
     probe: (actor, owner) =>
       refused(actor.api.GetSummaryRevisionRequest({ revisionId: owner.summary.revisionId }), "NotFound")
@@ -5601,6 +5604,8 @@ const storage: Record<
       }),
       "NotFound"
     ),
+  SummaryRunContext: (reader, actor, owner) =>
+    refused(reader.SummaryRunContext({ userId: actor.user.id, summaryId: owner.summary.id }), "NotFound"),
   GetSummaryRevisionRequest: (reader, actor, owner) =>
     refused(
       reader.GetSummaryRevisionRequest({ userId: actor.user.id, revisionId: owner.summary.revisionId }),

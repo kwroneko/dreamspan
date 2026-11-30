@@ -1,14 +1,14 @@
 import { Tooltip } from "../../ui/Tooltip.tsx"
-import { CenterHeaderContent } from "../../ui/CenterHeader.tsx"
 import type { LcmSummary, SummaryDetails as Details } from "@dreamspan/shared/lcm.ts"
-import { Link, useParams, useSearch } from "@tanstack/react-router"
-import { useEffect, useState } from "react"
-import { useAction } from "../../actions.tsx"
+import { Link } from "@tanstack/react-router"
+import { lazy, Suspense, useEffect, useState } from "react"
+import { Loading, reloadPage } from "../../ui/Spinner.tsx"
+import { sidebarSearch } from "../characters/sidebarSearch.ts"
 import { routes } from "../../routes.tsx"
 import { Button } from "../../ui/Button.tsx"
 import { Icon } from "../../ui/Icon.tsx"
 import { Popover } from "../../ui/Popover.tsx"
-import { Alert, Card, CardHeader } from "../../ui/Surface.tsx"
+import { Alert } from "../../ui/Surface.tsx"
 import { iconButtonClass } from "../../ui/Tooltip.tsx"
 import { rangeText } from "./lcm.ts"
 import { summaryPreviews } from "./presentation.tsx"
@@ -20,16 +20,12 @@ const count = (value: number | null) => (value === null ? "Unknown" : value.toLo
 const time = (value: number | null) => (value === null ? "Unknown" : new Date(value).toLocaleString())
 
 /** The request's purpose and how it ended, in words: "Condensing 5 summaries, finished". */
-function requestLine(request: Details["requests"][number], details: Details, summary: LcmSummary | undefined) {
-  const about =
-    summary === undefined
-      ? { summaries: details.parts }
-      : { from: summary.from, to: summary.to, summaries: details.parts }
+function requestLine(request: Details["requests"][number], details: Details, summary: LcmSummary) {
+  const about = { from: summary.from, to: summary.to, summaries: details.parts }
   return `${requestPurposeText(request.purpose, about)}, ${requestStatusText(request.status)}`
 }
 
-/** `raw`: the inspector page also shows the stored purpose and status, for debugging. */
-function Provenance({ details, summary, raw = false }: { details: Details; summary?: LcmSummary; raw?: boolean }) {
+function Provenance({ details, summary }: { details: Details; summary: LcmSummary }) {
   return (
     <div className="flex flex-col gap-2 text-sm" aria-label="Summary generation details">
       <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 [overflow-wrap:anywhere]">
@@ -57,15 +53,7 @@ function Provenance({ details, summary, raw = false }: { details: Details; summa
               <p className="font-medium">
                 Request {index + 1}: {request.responseModel ?? request.modelKey}
               </p>
-              <p>
-                {requestLine(request, details, summary)}
-                {raw && (
-                  <span className="text-muted">
-                    {" "}
-                    (stored as <code>{request.purpose}</code>, <code>{request.status}</code>)
-                  </span>
-                )}
-              </p>
+              <p>{requestLine(request, details, summary)}</p>
               <p>
                 Input: {count(request.counts.inputUncached)} · Cache read: {count(request.counts.cacheRead)} · Cache
                 write: {count(request.counts.cacheWrite)} · Output: {count(request.counts.output)} tokens
@@ -157,72 +145,15 @@ function SummaryProvenance({ session, summary }: { session: ChatSession; summary
   )
 }
 
-/** A summary request has no message version. Its registered route reads the stored capture directly. */
-function SummaryRequestPage() {
-  const { summaryId } = useParams({ strict: false }) as { summaryId: LcmSummary["id"] }
-  const search = useSearch({ strict: false }) as { revision?: unknown }
-  const revisionId = typeof search.revision === "string" ? (search.revision as LcmSummary["revisionId"]) : null
-  const { run } = useAction()
-  const [details, setDetails] = useState<Details | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  useEffect(() => {
-    let live = true
-    void run((client) =>
-      revisionId === null
-        ? client("GetSummaryDetails", { summaryId })
-        : client("GetSummaryRevisionRequest", { revisionId })
-    ).then((result) => {
-      if (!live) return
-      if (result.ok) {
-        setDetails(result.value)
-        setError(null)
-      } else setError(result.error.message)
-    })
-    return () => {
-      live = false
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- run uses the lifetime transport
-  }, [summaryId, revisionId])
+/** Its page is the request inspector's (ContextPage.tsx), loaded with it. */
+const SummaryRequestPage = lazy(() =>
+  import("./ContextPage.tsx").then((module) => ({ default: module.SummaryRequestPage }))
+)
+function LazySummaryRequestPage() {
   return (
-    <div className="mx-auto flex w-full max-w-3xl flex-col gap-4">
-      <CenterHeaderContent>
-        <h1 className="text-lg font-semibold">Summary request inspector</h1>
-      </CenterHeaderContent>
-      {error && <Alert tone="danger">{error}</Alert>}
-      {details && (
-        <>
-          <Tooltip label="Returns to the summary.">
-            <Link
-              to="/chats/$chatId"
-              params={{ chatId: details.chatId }}
-              search={{ ...(details.forkId ? { fork: details.forkId } : {}), panel: "summaries", summary: summaryId }}
-              className="text-sm text-accent underline"
-            >
-              Back to the summary
-            </Link>
-          </Tooltip>
-          <Provenance details={details} raw />
-          {details.request ? (
-            <>
-              <p className="text-sm text-muted">The request, in the order it was sent.</p>
-              {details.request.messages.map((message, index) => (
-                <Card key={index}>
-                  <CardHeader
-                    title={`${index + 1}. ${message.role}${message.name ? ` · ${message.name}` : ""}`}
-                    description={message.sources.map((source) => source.label).join(" · ")}
-                  />
-                  <pre className="max-h-[70vh] overflow-auto whitespace-pre-wrap text-sm [overflow-wrap:anywhere]">
-                    {message.content}
-                  </pre>
-                </Card>
-              ))}
-            </>
-          ) : (
-            <p>The request itself wasn&apos;t kept.</p>
-          )}
-        </>
-      )}
-    </div>
+    <Suspense fallback={<Loading label="Loading the context…" onRetry={reloadPage} />}>
+      <SummaryRequestPage />
+    </Suspense>
   )
 }
 
@@ -232,6 +163,7 @@ export const registerSummaryDetails = () => {
     id: "summary.request",
     parent: "app",
     path: "/chats/$chatId/summaries/$summaryId/request",
-    component: SummaryRequestPage
+    component: LazySummaryRequestPage,
+    retainSearch: sidebarSearch
   })
 }

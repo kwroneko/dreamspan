@@ -1,4 +1,4 @@
-import { ContextDisplay } from "./inspectorApi.ts"
+import { ContextDisplay, InspectedRequest } from "./inspectorApi.ts"
 import { LlmRequest } from "./usage.ts"
 import { Schema } from "effect"
 import { Rpc, RpcGroup } from "effect/rpc"
@@ -442,7 +442,59 @@ export class SummaryDetails extends Schema.Class<SummaryDetails>("SummaryDetails
   generations: Schema.optionalKey(Schema.Array(SummaryAttempt))
 }) {}
 
+/**
+ * A summary's request in the request inspector: the same captured request a reply's inspector
+ * shows (`InspectedRequest`), and what only a summary has.
+ */
+export class SummaryRunContext extends Schema.Class<SummaryRunContext>("SummaryRunContext")({
+  ...InspectedRequest.fields,
+  summary: Schema.Struct({
+    summaryId: SummaryId,
+    /** The revision asked about; null: the selected one. */
+    revisionId: Schema.NullOr(SummaryRevisionId),
+    /** The fork it was written in, for the way back. */
+    forkId: Schema.NullOr(ForkId),
+    level: Schema.Int,
+    /** Message numbers on the path it was written in, one-based. */
+    from: Schema.Int,
+    to: Schema.Int,
+    /** How many summaries it condenses; 0 at level 1. */
+    parts: Schema.Int,
+    /** The model that answered, as it named itself, else the one asked. */
+    model: Schema.NullOr(Schema.String),
+    /** The length the instruction asked for, in tokens. */
+    target: Schema.NullOr(Schema.Int),
+    /** The most material the request could carry, in tokens. */
+    clipTokens: Schema.NullOr(Schema.Int),
+    /** Attempts of its job, this one included. */
+    attempts: Schema.NullOr(Schema.Int),
+    /**
+     * Each request's reply as the model sent it, in its parts: text, reasoning, a tool call (its
+     * name, the arguments as JSON), and the provider's error if it ended in one.
+     */
+    responses: Schema.Array(
+      Schema.Struct({
+        requestId: Schema.String,
+        parts: Schema.Array(
+          Schema.Struct({
+            kind: Schema.Literals(["text", "reasoning", "tool"]),
+            text: Schema.String,
+            name: Schema.optionalKey(Schema.String)
+          })
+        ),
+        error: Schema.NullOr(Schema.String)
+      })
+    )
+  })
+}) {}
+
 export class SummaryRequestApi extends RpcGroup.make(
+  /** A summary's (or one revision's) captured request, for the request inspector. */
+  Rpc.make("GetSummaryRunContext", {
+    payload: { summaryId: SummaryId, revisionId: Schema.optionalKey(SummaryRevisionId) },
+    success: SummaryRunContext,
+    error: Schema.Union([NotFound, ServerError])
+  }),
   Rpc.make("GetSummaryRevisionRequest", {
     payload: { revisionId: SummaryRevisionId },
     success: SummaryDetails,

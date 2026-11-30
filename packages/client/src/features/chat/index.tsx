@@ -38,6 +38,14 @@ import { CAST_ADD_PARAM } from "./castAddState.ts"
 import { CHAT_VIEW_PARAMS } from "./chatViewParams.ts"
 
 // The chat view carries the Markdown renderer, most of the bundle: it loads with the first chat opened.
+/** A summary's request inspector as one tab item: its chat and summary, and the revision asked about. */
+const summaryRequestKey = (url: URL) => {
+  const path = /^\/chats\/([^/]+\/summaries\/[^/]+\/request)$/.exec(url.pathname)?.[1]
+  if (path === undefined) return null
+  const revision = url.searchParams.get("revision")
+  return revision ? `${path}@${revision}` : path
+}
+
 const ChatPage = lazy(loadChatPage)
 const CardDraftChatPage = lazy(() =>
   import("./DraftChatPage.tsx").then((module) => ({ default: module.CardDraftChatPage }))
@@ -184,14 +192,16 @@ export const register = () => {
     icon: "chat",
     document: true
   })
-  // The request inspector: a reply's, the first of a chat not sent yet (`/request/first`, one per
-  // pending chat's tab), or a chat's next (`/request/next`, one per chat). It opens where an inspector is showing (owner, 2026-11-23), so the
+  // The request inspector: a reply's, a summary's (one revision's by `?revision=`), the first of a
+  // chat not sent yet (`/request/first`, one per pending chat's tab), or a chat's next
+  // (`/request/next`, one per chat). It opens where an inspector is showing (owner, 2026-11-23), so the
   // chat keeps its frame while the requests take turns beside it.
   tabKinds.register({
     id: "chat.context",
     order: 100,
     match: (url) =>
       /^\/chats\/([^/]+\/context\/[^/]+)$/.exec(url.pathname)?.[1] ??
+      summaryRequestKey(url) ??
       (url.pathname === FIRST_REQUEST_PATH
         ? firstRequestKey(url)
         : url.pathname === NEXT_REQUEST_PATH

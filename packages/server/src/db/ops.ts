@@ -112,6 +112,7 @@ import {
   RerunTarget,
   Summary,
   SummaryDetails,
+  SummaryRunContext,
   SummaryId,
   SummaryRevision,
   SummaryRevisionId,
@@ -5289,6 +5290,12 @@ const ReadOpsOwn = RpcGroup.make(
     payload: { userId: UserId, view: ShellForksView },
     success: Schema.NullOr(ShellForksRead),
     error: StorageError
+  }),
+  /** A summary's captured request in the inspector's shape (inspectorReads.ts). */
+  Rpc.make("SummaryRunContext", {
+    payload: { userId: UserId, summaryId: SummaryId, revisionId: Schema.optionalKey(SummaryRevisionId) },
+    success: SummaryRunContext,
+    error: Schema.Union([NotFound, StorageError])
   }),
   Rpc.make("GetSummaryRevisionRequest", {
     payload: { userId: UserId, revisionId: SummaryRevisionId },
