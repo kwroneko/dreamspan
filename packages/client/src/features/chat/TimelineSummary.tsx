@@ -489,7 +489,9 @@ export function TimelineSummary({
             tabIndex={0}
             className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-md px-1 py-1 text-sm outline-none focus-visible:ring-2 focus-visible:ring-focus"
           >
-            <span className="font-medium">{range}</span>
+            {/* "Summary" after its range: among messages, a bare range reads as messages (owner,
+                2026-11-30). The Summaries tab, all summaries, shows the range alone. */}
+            <span className="font-medium">{range} Summary</span>
             <span className="text-xs text-muted">{tokensText(summary.tokens)}</span>
           </span>
         </Tooltip>
