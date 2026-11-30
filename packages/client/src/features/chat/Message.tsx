@@ -29,6 +29,7 @@ import { editableThinking } from "@dreamspan/shared/replySections.ts"
 import {
   memo,
   Fragment,
+  type KeyboardEvent,
   type MouseEvent,
   type PointerEvent,
   type ReactNode,
@@ -95,6 +96,8 @@ const SWIPE_PX = 60
 export interface ContextMark {
   readonly kind: "dropped" | "summarized"
   readonly reason: string
+  /** Opens the summary this message is part of in the Summaries tab, when one in use holds it. */
+  readonly open?: () => void
 }
 
 /**
@@ -682,7 +685,8 @@ function Mark({
   label,
   reason,
   className = "",
-  compact = false
+  compact = false,
+  onOpen
 }: {
   icon: IconName
   name: string
@@ -691,18 +695,36 @@ function Mark({
   className?: string
   /** Only the icon: for a mark most messages of a long chat carry, which the edge already shows. */
   compact?: boolean
+  /** Makes the mark a button that opens what it names. */
+  onOpen?: (() => void) | undefined
 }) {
+  const classes = `inline-flex shrink-0 items-center gap-1 rounded-sm text-xs outline-none focus-visible:ring-2 focus-visible:ring-focus ${className}`
+  const content = (
+    <>
+      <span role="img" aria-label={name}>
+        <Icon name={icon} size={14} />
+      </span>
+      <span className={compact ? "sr-only" : undefined}>{label}</span>
+      <span className="sr-only">: {reason}</span>
+    </>
+  )
+  // The same span either way: a native button here gets no hover tooltip from the header.
   return (
-    <Tooltip label={reason}>
+    <Tooltip label={onOpen ? `${reason} Click to open the summary this message is part of.` : reason}>
       <span
         tabIndex={0}
-        className={`inline-flex shrink-0 items-center gap-1 rounded-sm text-xs outline-none focus-visible:ring-2 focus-visible:ring-focus ${className}`}
+        className={onOpen ? `${classes} cursor-pointer` : classes}
+        {...(onOpen && {
+          role: "button",
+          onClick: onOpen,
+          onKeyDown: (event: KeyboardEvent<HTMLSpanElement>) => {
+            if (event.key !== "Enter" && event.key !== " ") return
+            event.preventDefault()
+            onOpen()
+          }
+        })}
       >
-        <span role="img" aria-label={name}>
-          <Icon name={icon} size={14} />
-        </span>
-        <span className={compact ? "sr-only" : undefined}>{label}</span>
-        <span className="sr-only">: {reason}</span>
+        {content}
       </span>
     </Tooltip>
   )
@@ -722,7 +744,8 @@ const canEditFrom = (target: EventTarget | null) =>
 
 /** Whether a click or tap landed on something that acts on its own. */
 const onControl = (target: EventTarget | null) =>
-  target instanceof Element && target.closest("button, a, input, textarea, select, summary, [role='menuitem']")
+  target instanceof Element &&
+  target.closest("button, a, input, textarea, select, summary, [role='menuitem'], [role='button']")
 
 /** A double-click this close to its first press is on the spot pressed. */
 const SAME_SPOT_PX = 8
@@ -1069,6 +1092,7 @@ export const Message = memo(function Message({
         reason={context.reason}
         className="text-accent"
         compact
+        onOpen={context.open}
       />
     )
   else if (context?.kind === "dropped")

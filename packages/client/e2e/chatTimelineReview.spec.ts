@@ -90,14 +90,20 @@ for (const width of [1440, 390])
       await shoot(page, `saved-edit-${width}-${colorScheme}`)
     })
 
-    test(`a link to a covered original must reveal the linked message ${width} ${colorScheme}`, async ({ page }) => {
+    // Nothing opens on its own (owner, 2026-11-30): the link lands at its summary, folded.
+    test(`a link to a covered original lands at its summary, folded ${width} ${colorScheme}`, async ({ page }) => {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 })
       await page.emulateMedia({ colorScheme })
       const chat = await fixture()
       await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
       await page.goto(`${server().url}/chats/${chat.id}?slot=${chat.entries[1]!.slotId}`)
-      await expect(page.locator(`[data-timeline-summary="${chat.summary.id}"]`)).toBeVisible()
-      await expect(page.locator(`article[data-slot="${chat.entries[1]!.slotId}"]`)).toBeInViewport({ ratio: 1 })
+      const summary = page.locator(`[data-timeline-summary="${chat.summary.id}"]`)
+      await expect(summary).toBeInViewport()
+      await expect(summary.getByRole("button", { name: /^Expand messages/ })).toHaveAttribute("aria-expanded", "false")
+      await expect(page.locator(`article[data-slot="${chat.entries[1]!.slotId}"]`)).toHaveCount(0)
+      // Opened by the reader, it shows the linked message.
+      await summary.getByRole("button", { name: /^Expand messages/ }).click()
+      await expect(page.locator(`article[data-slot="${chat.entries[1]!.slotId}"]`)).toBeVisible()
       await shoot(page, `covered-link-${width}-${colorScheme}`)
     })
   }
@@ -173,6 +179,17 @@ for (const width of [1440, 390])
     const summary = page.locator(`[data-timeline-summary="${top.id}"]`)
     const message = (index: number) => page.locator(`article[data-slot="${chat.entries[index]!.slotId}"]`)
     await expect(summary).toBeVisible()
+    // Summaries open only by hand (owner, 2026-11-30); then they show the link's window.
+    await expect(message(1)).toHaveCount(0)
+    await summary
+      .getByRole("button", { name: /^Expand messages/ })
+      .first()
+      .click()
+    await summary
+      .locator(`[data-timeline-summary="${chat.summary.id}"]`)
+      .getByRole("button", { name: /^Expand messages/ })
+      .first()
+      .click()
     await expect(message(1)).toBeInViewport()
     await expectFlashedThenUnmarked(page, message(1))
     await expect(summary.locator("article")).toHaveCount(100)
@@ -198,6 +215,10 @@ for (const width of [1440, 390])
     await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
     await page.goto(`${server().url}/chats/${chat.id}?slot=${chat.entries[1]!.slotId}`)
     const summary = page.locator(`[data-timeline-summary="${chat.summary.id}"]`)
+    await summary
+      .getByRole("button", { name: /^Expand messages/ })
+      .first()
+      .click()
     await expect(summary.locator("article")).toHaveCount(100)
     const later = summary.getByRole("button", { name: "Later messages", exact: true })
     await expect(later).toHaveCount(1)
@@ -260,6 +281,10 @@ test("a delayed page response cannot land in another link's page", async ({ page
   const base = `${server().url}/chats/${chat.id}`
   await page.goto(`${base}?slot=${chat.entries[1]!.slotId}`)
   const summary = page.locator(`[data-timeline-summary="${chat.summary.id}"]`)
+  await summary
+    .getByRole("button", { name: /^Expand messages/ })
+    .first()
+    .click()
   await expect(summary.locator("article")).toHaveCount(100)
   await summary.getByRole("button", { name: "Later messages", exact: true }).click()
   await expect.poll(() => release !== null).toBe(true)
