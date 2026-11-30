@@ -5,7 +5,7 @@
 // known gap (`gap`, matched by a test.fail() place in e2e/textDurability.spec.ts). A new box
 // changes its file's count and fails this test until it's listed, so it can't ship unbacked
 // by accident: back it with its target's store (EditorStore, MessageDraft, SummaryDraft,
-// ComposerDraft, FileDraft) or, for anything else, the generic one (editor/durable.tsx:
+// ComposerDraft, FileDraft, CustomCssBackups) or, for anything else, the generic one (editor/durable.tsx:
 // useDurableText, useDurableForm), and add a Place to the e2e guard.
 import { readdirSync, readFileSync } from "node:fs"
 import { relative, resolve } from "node:path"
@@ -23,6 +23,7 @@ type Durable =
   | "SummaryDraft"
   | "ComposerDraft"
   | "FileDraft"
+  | "CustomCssBackups"
 
 type Site =
   | {
@@ -81,6 +82,12 @@ const SITES: Readonly<Record<string, ReadonlyArray<Site>>> = {
     { durable: "useUserDraft", what: "this chat's summarization instruction in its own tab (the same draft)" }
   ],
   "features/chat/ChatDefaults.tsx": [{ durable: "useUserDraft", what: "Settings → Chats summarization instruction" }],
+  "features/chat/Appearance.tsx": [
+    {
+      durable: "CustomCssBackups",
+      what: "Settings → Interface custom CSS: saved to the account as typed, a browser copy per keystroke until it's there"
+    }
+  ],
   "features/chat/agent/RunSteps.tsx": [{ durable: "useUserDraft", what: "an agent step's text edit" }],
   "features/chat/MergeChatDialog.tsx": [{ durable: "useDurableForm", what: "merge dialog's title and framing line" }],
   "features/chat/agent/ApprovalPanel.tsx": [
@@ -344,6 +351,9 @@ const INPUTS: Readonly<Record<string, ReadonlyArray<Site>>> = {
   "features/pickers/PickerParts.tsx": [search("PickerSearch itself; its uses are counted")],
   "features/pickers/PresetPicker.tsx": [search("find a prompt preset")],
   "features/plugins/index.tsx": [search("a plugin registry")],
+  "pluginUi.tsx": [
+    { exempt: "primitive: the plugin API's ui.Input; its value is the plugin's, set by plugin code outside the app" }
+  ],
   "features/savedMedia/MediaSitesPage.tsx": [kept("useDurableText", "Add a site: host")],
   "features/snippets/index.tsx": [search("filter the snippets")],
   "features/threads/StartThreadsDialog.tsx": [kept("useDurableText", "Start threads: the rows, names included")],
