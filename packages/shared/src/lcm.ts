@@ -33,6 +33,8 @@ export class Summary extends Schema.Class<Summary>("Summary")({
   rolloutId: Schema.optionalKey(Schema.NullOr(Schema.String)),
   content: Schema.String,
   tokens: Schema.Int,
+  /** What it compacted, in tokens: its messages (level 1) or its parts. Absent where unknown. */
+  inputTokens: Schema.optionalKey(Schema.Int),
   origin: Schema.Literals(["generated", "user", "changeset", "imported"]),
   status: Schema.Literals(["complete", "truncated", "superseded", "failed"]),
   error: Schema.NullOr(Schema.String),
@@ -64,6 +66,8 @@ export const LcmSummary = Schema.Struct({
   error: Schema.NullOr(Schema.String),
   fresh: Schema.Boolean,
   tokens: Schema.Int,
+  /** What it compacted, in tokens: its messages (level 1) or its parts. Absent where unknown. */
+  inputTokens: Schema.optionalKey(Schema.Int),
   origin: SummaryOrigin,
   revisionNumber: Schema.Int,
   revisionCount: Schema.Int,

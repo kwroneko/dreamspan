@@ -240,6 +240,20 @@ export const makeLcmWriteHandlers = (bin: Bin) =>
                       )
                     )
                   )
+          // What it compacts, in tokens (the Summaries tab): its parts at the revisions condensed;
+          // its messages as the planner counted them for the frozen request, else (none was
+          // frozen) their text by the same estimate, as migration 0039 counts older summaries.
+          const [compacted] =
+            job.level > 1
+              ? yield* sql<{ n: number | null }>`SELECT sum(r.token_count) AS n
+                FROM json_each(${JSON.stringify(children.map((c) => c.revisionId))}) c
+                JOIN summary_revisions r ON r.id = c.value`
+              : request?.summaryJob?.inputTokens !== undefined
+                ? [{ n: request.summaryJob.inputTokens }]
+                : yield* sql<{ n: number | null }>`SELECT
+                  sum(CASE WHEN v.content_length > 0 THEN (v.content_length + 3) / 4 + 3 ELSE 0 END) AS n
+                FROM json_each(${JSON.stringify(inputs.flatMap((i) => (i.versionId ? [i.versionId] : [])))}) i
+                JOIN versions v ON v.id = i.value`
           const id = uuidv7(),
             revisionId = uuidv7(),
             now = Date.now()
@@ -257,7 +271,8 @@ export const makeLcmWriteHandlers = (bin: Bin) =>
             batch_id: job.batch_id,
             created_at: now,
             images_json: images,
-            audience_json: job.audience_json
+            audience_json: job.audience_json,
+            input_token_count: compacted?.n ?? null
           })}`
           for (const [ordinal, input] of inputs.entries())
             yield* sql`INSERT INTO summary_inputs ${sql.insert({ summary_id: id, ordinal, slot_id: input.slotId, version_id: input.versionId, amend_count: input.amendCount })}`
