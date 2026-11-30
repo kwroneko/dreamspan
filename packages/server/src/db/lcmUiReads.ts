@@ -71,7 +71,8 @@ export const makeLcmUiReadHandlers = Effect.gen(function* () {
     Effect.gen(function* () {
       const swipes = new Map<string, { count: number; number: number; root: string }>()
       const reruns = new Set<string>()
-      if (summaries.length === 0) return { swipes, reruns }
+      const writing = new Map<string, "pending" | "processing">()
+      if (summaries.length === 0) return { swipes, reruns, writing }
       const rows = yield* sql<{ shown_id: string; root: string; swipe: string; n: number; count: number }>`
         WITH shown AS MATERIALIZED (
           SELECT s.id AS shown_id, coalesce(s.swipe_of, s.id) AS root, coalesce(sr.amends_revision_id, sr.id) AS swipe
@@ -91,12 +92,29 @@ export const makeLcmUiReadHandlers = Effect.gen(function* () {
       const ids = new Set(summaries.map((x) => x.id as string))
       for (const row of yield* rerunRequests(sql, chatId))
         if (row.summary_id && ids.has(row.summary_id)) reruns.add(row.summary_id)
-      return { swipes, reruns }
+      // A new swipe on its way: a live job of this branch from a row of the group, over that
+      // row's level, range and view, which CompleteSummary puts in the group.
+      const fork = yield* viewAt(sql, chatId, null)
+      for (const row of yield* sql<{ shown_id: string; running: number }>`
+        WITH shown AS (SELECT j.value ->> '$[0]' AS shown_id, j.value ->> '$[1]' AS root
+          FROM json_each(${JSON.stringify(summaries.map((s) => [s.id, swipes.get(s.id)?.root ?? s.id]))}) j),
+        members AS (SELECT shown_id, root AS id FROM shown
+          UNION SELECT sh.shown_id, m.id FROM shown sh JOIN summaries m ON m.swipe_of = sh.root)
+        SELECT mb.shown_id, max(j.status = 'processing') AS running
+        FROM members mb JOIN summaries src ON src.id = mb.id
+          JOIN summarization_jobs j ON j.source_summary_id = src.id
+        WHERE j.chat_id = ${chatId} AND j.status IN ('pending', 'processing')
+          AND (j.fork_id IS NULL OR j.fork_id = ${fork}) AND j.level = src.level
+          AND j.first_slot_id = src.first_slot_id AND j.last_slot_id = src.last_slot_id
+          AND j.audience_json IS src.audience_json
+        GROUP BY mb.shown_id`)
+        writing.set(row.shown_id, row.running ? "processing" : "pending")
+      return { swipes, reruns, writing }
     })
 
   const toRows = (summaries: ReadonlyArray<Summary>, withContent: boolean) =>
     Effect.gen(function* () {
-      const { swipes, reruns } = yield* extras(summaries, summaries[0]?.chatId ?? "")
+      const { swipes, reruns, writing } = yield* extras(summaries, summaries[0]?.chatId ?? "")
       return summaries.map((s): LcmSummary => ({
         id: s.id,
         level: s.level,
@@ -118,6 +136,7 @@ export const makeLcmUiReadHandlers = Effect.gen(function* () {
         rowVersion: s.rowVersion,
         revisionId: s.revisionId,
         rerun: reruns.has(s.id),
+        ...(writing.has(s.id) ? { newSwipe: writing.get(s.id)! } : {}),
         content: withContent ? s.content : null,
         ...(s.audience ? { audience: s.audience } : {}),
         children: s.children.map((c) => c.summaryId)

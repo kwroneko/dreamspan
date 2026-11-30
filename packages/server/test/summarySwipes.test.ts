@@ -100,6 +100,50 @@ lcmTest("a new swipe and a pick in one branch leave another branch's layer as it
   })
 )
 
+lcmTest("a new swipe taken up by the reply reads as on its way in its branch until it lands", (server) =>
+  Effect.gen(function* () {
+    const t = yield* summarized(server)
+    const sibling = yield* t.fork(t.main)
+    const summary = yield* t.shown(t.main)
+    yield* t.h.api.SetSummaryRerun({
+      chatId: t.h.chat.id,
+      forkId: t.main,
+      target: { _tag: "Summary", summaryId: summary.id },
+      requested: true
+    })
+    assert.deepEqual([(yield* t.shown(t.main)).rerun, (yield* t.shown(t.main)).newSwipe], [true, undefined])
+    // The reply's pass takes the ask up: the ask is gone, the job is queued, and the summary says so.
+    yield* t.h.summarizer.planNow(
+      { userId: t.h.userId, chatId: t.h.chat.id, leafSlotId: t.leaf, forkId: t.main },
+      "reply"
+    )
+    const queued = yield* t.shown(t.main)
+    assert.deepEqual([queued.rerun, queued.newSwipe], [false, "pending"])
+    // Only in the branch that asked; the coverage read says the same.
+    assert.isUndefined((yield* t.shown(sibling)).newSwipe)
+    const coverage = yield* t.h.api.GetLcmCoverage({
+      chatId: t.h.chat.id,
+      forkId: t.main,
+      leafSlotId: t.leaf,
+      fromDepth: 0,
+      toDepth: 7
+    })
+    assert.strictEqual(coverage.summaries.find((s) => s.id === queued.id)?.newSwipe, "pending")
+    // Each swipe is listed with the one shown marked, before and after it lands.
+    const listed = yield* t.h.api.ListSummarySwipes({ summaryId: queued.id, forkId: t.main })
+    assert.deepEqual(
+      listed.map((w) => w.selected),
+      [true]
+    )
+    yield* t.h.drain
+    const landed = yield* t.shown(t.main)
+    assert.deepEqual(
+      [landed.content, landed.swipeNumber, landed.swipeCount, landed.newSwipe],
+      ["Summary 2.", 2, 2, undefined]
+    )
+  })
+)
+
 lcmTest("an edit makes a new swipe of a model's text and amends the user's own, per branch", (server) =>
   Effect.gen(function* () {
     const t = yield* summarized(server)

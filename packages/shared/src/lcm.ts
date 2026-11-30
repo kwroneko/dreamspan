@@ -79,6 +79,11 @@ export const LcmSummary = Schema.Struct({
   revisionId: SummaryRevisionId,
   /** A new swipe is asked for, written with the next reply (SetSummaryRerun). */
   rerun: Schema.Boolean,
+  /**
+   * A new swipe of it is queued (`pending`) or being written (`processing`) in this branch: a
+   * live job writing into its swipe group, after the ask was taken up. Absent: none.
+   */
+  newSwipe: Schema.optionalKey(Schema.Literals(["pending", "processing"])),
   resolved: Schema.optionalKey(Schema.Boolean),
   content: Schema.NullOr(Schema.String),
   /** The summaries this one condenses, in order; empty at level 1. */

@@ -175,3 +175,117 @@ for (const [width, scheme] of [
     if (process.env.SCREENSHOT_DIR)
       await page.screenshot({ path: `${process.env.SCREENSHOT_DIR}/summary-swipes-${width}-${scheme}.png` })
   })
+
+/**
+ * The server's replies as the test wants them: the summaries of the group read with a new swipe
+ * on its way (`newSwipe`), and swipe lists that mark none as shown. Requests are counted by tag.
+ */
+const rewrite = async (page: Page, group: string) => {
+  const state = { newSwipe: null as "pending" | "processing" | null, noneSelected: false, sent: [] as string[] }
+  const walk = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(walk)
+    if (value === null || typeof value !== "object") return value
+    const object = Object.fromEntries(Object.entries(value).map(([k, v]) => [k, walk(v)])) as Record<string, unknown>
+    if (object.groupId === group && "swipeCount" in object) {
+      delete object.newSwipe
+      if (state.newSwipe) object.newSwipe = state.newSwipe
+    }
+    if (state.noneSelected && "swipeId" in object && "selected" in object) object.selected = false
+    return object
+  }
+  await page.routeWebSocket(/\/rpc$/, (socket) => {
+    const upstream = socket.connectToServer()
+    socket.onMessage((data) => {
+      const request = typeof data === "string" ? (JSON.parse(data) as { tag?: string }) : null
+      if (request?.tag) state.sent.push(request.tag)
+      upstream.send(data)
+    })
+    upstream.onMessage((data) => {
+      if (typeof data !== "string" || (!state.newSwipe && !state.noneSelected)) return socket.send(data)
+      socket.send(JSON.stringify(walk(JSON.parse(data))))
+    })
+  })
+  return state
+}
+
+for (const [width, scheme] of [
+  [1250, "dark"],
+  [390, "light"]
+] as const)
+  test(`› on a summary's last swipe shows a new swipe on its way and queues no other at ${width} (${scheme})`, async ({
+    page
+  }, info) => {
+    test.setTimeout(120_000)
+    await page.setViewportSize({ width, height: 900 })
+    await page.emulateMedia({ colorScheme: scheme })
+    const fixture = await seed(`Swipe on its way ${width}`)
+    const state = await rewrite(page, fixture.one)
+    await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
+    const open = async () => {
+      await page.goto(`${server().url}/chats/${fixture.chat.id}`)
+      await openPanel(page, "Summaries")
+      await expect(row(page).getByRole("button", { name: /^Swipe 2 of 2/ })).toBeVisible()
+    }
+    await open()
+    const asking = row(page).getByRole("button", { name: "Ask for a new swipe" })
+    await expect(asking).toHaveAttribute("aria-pressed", "false")
+    const place = await asking.boundingBox()
+    // Taken up by the reply: queued, then being written. › stays pressed and does nothing.
+    for (const [status, name, hint] of [
+      ["pending", "New swipe queued", "A new swipe is queued to be written."],
+      ["processing", "New swipe being written", "A new swipe is being written."]
+    ] as const) {
+      state.newSwipe = status
+      await open()
+      const next = row(page).getByRole("button", { name, exact: true })
+      await expect(next).toHaveAttribute("aria-pressed", "true")
+      await expect(next).toHaveAttribute("aria-disabled", "true")
+      expect(await next.boundingBox()).toEqual(place)
+      await next.hover()
+      await expect(page.locator("body > *").getByText(hint, { exact: false }).last()).toBeVisible()
+      if (process.env.SCREENSHOT_DIR)
+        await page.screenshot({ path: `${process.env.SCREENSHOT_DIR}/summary-swipe-${status}-${width}-${scheme}.png` })
+      await next.click({ force: true })
+      await page.waitForTimeout(300)
+      expect(state.sent).not.toContain("SetSummaryRerun")
+      if (status === "pending")
+        await expectLayout(page, info, `summary swipe queued ${width}`, { scope: '[role="tabpanel"]' })
+    }
+    // Landed or gone: › asks again.
+    state.newSwipe = null
+    await open()
+    await expect(row(page).getByRole("button", { name: "Ask for a new swipe" })).toHaveAttribute(
+      "aria-pressed",
+      "false"
+    )
+    if (process.env.SCREENSHOT_DIR)
+      await page.screenshot({ path: `${process.env.SCREENSHOT_DIR}/summary-swipe-queued-${width}-${scheme}.png` })
+  })
+
+test("› is named and acts from the same swipe when the list marks none as shown", async ({ page }) => {
+  test.setTimeout(120_000)
+  await page.setViewportSize({ width: 1250, height: 900 })
+  const fixture = await seed("Swipes marked none")
+  const state = await rewrite(page, fixture.one)
+  await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
+  await page.goto(`${server().url}/chats/${fixture.chat.id}`)
+  await openPanel(page, "Summaries")
+  await row(page).getByRole("button", { name: "Previous swipe" }).click()
+  await expect(row(page)).toHaveAttribute("data-summary", fixture.one)
+  // The list read now marks no swipe: › still goes by the swipe shown, the first, to the second.
+  state.noneSelected = true
+  await row(page)
+    .getByRole("button", { name: /^Swipe 1 of 2/ })
+    .click()
+  await expect(page.getByRole("list", { name: "Swipes" }).getByRole("listitem")).toHaveCount(2)
+  await page.keyboard.press("Escape")
+  await row(page).getByRole("button", { name: "Next swipe" }).click()
+  await expect(row(page)).toHaveAttribute("data-summary", fixture.two)
+  // On the last swipe it asks, as it says, instead of showing the first.
+  await row(page).getByRole("button", { name: "Ask for a new swipe" }).click()
+  await expect(row(page).getByRole("button", { name: "Cancel the new swipe" })).toHaveAttribute("aria-pressed", "true")
+  await expect(row(page)).toHaveAttribute("data-summary", fixture.two)
+  expect(state.sent.filter((tag) => tag === "SelectSummaryRevision")).toHaveLength(2)
+  await row(page).getByRole("button", { name: "Cancel the new swipe" }).click()
+  await expect(row(page).getByRole("button", { name: "Ask for a new swipe" })).toHaveAttribute("aria-pressed", "false")
+})
