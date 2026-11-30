@@ -106,7 +106,8 @@ export function placeFor(
     if (to)
       return { reading: { key, slot: summary.lastSlotId, summary: summary.id, offset: now }, flash: null, open: false }
     return {
-      reading: { key, slot: summary.firstSlotId, offset: room },
+      // The group's "↓ Summarized in …" line over that message at the top, where there is one.
+      reading: { key, slot: summary.firstSlotId, offset: room, line: true },
       flash: { slot: summary.firstSlotId },
       open: !entries.some((entry) => entry.slotId === summary.firstSlotId)
     }

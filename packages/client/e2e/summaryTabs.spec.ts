@@ -197,15 +197,11 @@ test("Summaries to Messages lands at the top of the topmost summary's first mess
   await settle(page)
   await bar(page).getByRole("tab", { name: "Messages", exact: true }).click()
   await expect(list(page).locator("[data-timeline-summary]")).toHaveCount(0)
+  // Its "↓" group line at the top, under the bar, the first message under it, flashing.
   const first = article(page, chat.entries[24]!.slotId)
   await expect(first).toHaveAttribute("data-flashing", "")
-  await expect
-    .poll(async () => {
-      const barBox = await box(bar(page))
-      return Math.abs((await box(first)).y - (barBox.y + barBox.height))
-    })
-    .toBeLessThanOrEqual(2)
-  // And back: the summary over it again, under the bar.
+  await lineUnderBar(page, chat.summaries[3]!.id, chat.entries[24]!.slotId)
+  // And back, the line on top belonging to the group below it: the summary over it again.
   await settle(page)
   await bar(page).getByRole("tab", { name: "Summaries", exact: true }).click()
   await expect(summary(page, chat.summaries[3]!.id)).toHaveAttribute("data-flashing", "")
@@ -347,6 +343,32 @@ const landsUnderBar = async (page: Page, target: Locator) => {
   expect(Math.abs((await box(bar(page))).y - (await box(list(page))).y)).toBeLessThanOrEqual(1)
   await still(page, target)
 }
+/** A summary's group line over its first message in the Messages view, "↓ Summarized in …". */
+const groupLine = (page: Page, summaryId: string) =>
+  list(page).locator(`[data-summary-group="start"][data-summary-id="${summaryId}"]`)
+/**
+ * From the summaries (owner, 2026-11-30): the summary's "↓" line lands just below the bar, its
+ * top at the bar's bottom within a pixel, stays there, and the summary's first message is under it.
+ */
+const lineUnderBar = async (page: Page, summaryId: string, first: SlotId) => {
+  const line = groupLine(page, summaryId)
+  await expect(line).toBeVisible()
+  const gap = async () => {
+    const at = await box(bar(page))
+    return Math.abs((await box(line)).y - (at.y + at.height))
+  }
+  await expect.poll(gap).toBeLessThanOrEqual(1)
+  await expect(page.getByTestId("summary-tabs")).toHaveCount(1)
+  expect(Math.abs((await box(bar(page))).y - (await box(list(page))).y)).toBeLessThanOrEqual(1)
+  for (let i = 0; i < 12; i++) {
+    expect(await gap()).toBeLessThanOrEqual(1)
+    await page.waitForTimeout(100)
+  }
+  const lineBox = await box(line)
+  const message = await box(article(page, first))
+  expect(message.y).toBeGreaterThanOrEqual(lineBox.y + lineBox.height)
+  expect(message.y - (lineBox.y + lineBox.height)).toBeLessThan(24)
+}
 /** The topmost message or summary (`summaries`) in sight below the bar, as the reader sees it. */
 const topmostShown = (page: Page, summaries: boolean) =>
   list(page).evaluate((el, summaries) => {
@@ -395,7 +417,7 @@ test("repeated switches back and forth land at the same place, with summaries fo
   await settle(page)
   for (let round = 0; round < 3; round++) {
     await tab(page, "Messages").click()
-    await landsUnderBar(page, article(page, chat.entries[24]!.slotId))
+    await lineUnderBar(page, s[4]!.id, chat.entries[24]!.slotId)
     await tab(page, "Summaries").click()
     await landsUnderBar(page, summary(page, s[4]!.id))
     // Still open, still edited: a switch changes no summary's state.
@@ -405,7 +427,7 @@ test("repeated switches back and forth land at the same place, with summaries fo
   await tab(page, "Messages").click()
   await tab(page, "Summaries").click()
   await tab(page, "Messages").click()
-  await landsUnderBar(page, article(page, chat.entries[24]!.slotId))
+  await lineUnderBar(page, s[4]!.id, chat.entries[24]!.slotId)
   // Through all of it the summaries kept their state: the second open, the third edited.
   await tab(page, "Summaries").click()
   await landsUnderBar(page, summary(page, s[4]!.id))
@@ -436,7 +458,7 @@ test("a switch right after scrolling lands at what's in sight then, at the top, 
     const shown = await topmostShown(page, true)
     expect(shown).not.toBeNull()
     await tab(page, "Messages").click()
-    await landsUnderBar(page, article(page, s.find((x) => x.id === shown)!.firstSlotId as SlotId))
+    await lineUnderBar(page, shown!, s.find((x) => x.id === shown)!.firstSlotId as SlotId)
   }
   // Top: scrolled all the way up, the first summary, then its first message.
   for (let i = 0; i < 20 && (await list(page).evaluate((el) => el.scrollTop)) > 0; i++) await wheel(page, -3000)
@@ -444,7 +466,7 @@ test("a switch right after scrolling lands at what's in sight then, at the top, 
   await tab(page, "Summaries").click()
   await landsUnderBar(page, summary(page, s[0]!.id))
   await tab(page, "Messages").click()
-  await landsUnderBar(page, article(page, chat.entries[0]!.slotId))
+  await lineUnderBar(page, s[0]!.id, chat.entries[0]!.slotId)
   // End: the bar pushed up by the part's end, the first message after it on top stays put.
   const divider = page.getByTestId("lcm-boundary")
   await reach(page, divider, false)

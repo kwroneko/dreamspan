@@ -89,6 +89,12 @@ export interface ReadingPosition {
    * at `slot`, which is then its last message, for the window to open around.
    */
   summary?: string | undefined
+  /**
+   * With the messages shown, `offset` is for the group's "↓" line over `slot` where the view
+   * draws one (owner, 2026-11-30: a switch from the summaries lands with it at the top), else
+   * for the message itself.
+   */
+  line?: boolean | undefined
 }
 const readingAt = (reading: ReadingPosition | undefined, userId: string, chatId: ChatId, fork: ForkId | null) =>
   fork !== null &&
@@ -702,22 +708,41 @@ export function MessageList({
         ? previousAdjustment(item, delta, instance)
         : item.start < (instance.scrollOffset ?? 0) + instance.scrollAdjustments
     }
+    const restored = restore !== null && readingAnchorOf(restore) === anchor
+    /**
+     * A switch from the summaries lands with the group's "↓" line over the summary's first
+     * message at the top (SummaryBar.tsx `ReadingPosition.line`), when the Messages view draws
+     * one: the line in the row just before the message. The lines are read after the list is
+     * placed, so this is looked for again as they come.
+     */
+    const lineOver = (article: Element) => {
+      if (!restored || restore?.line !== true) return null
+      const row = article.closest<HTMLElement>("[data-index]")
+      const index = row ? Number(row.dataset["index"]) : Number.NaN
+      return Number.isFinite(index)
+        ? list.querySelector(`[data-index="${index - 1}"] [data-summary-group="start"]`)
+        : null
+    }
+    let shownLine: Element | null = null
     const reveal = () => {
       // A switch into the summaries opens at a summary (SummaryBar.tsx `Arrival`).
       const article = list.querySelector(
         `article[data-slot="${CSS.escape(anchor)}"], [data-timeline-summary="${CSS.escape(anchor)}"]`
       )
-      if (!article || article === shown) return
+      if (!article) return
+      const line = lineOver(article)
+      if (article === shown && line === shownLine) return
       shown = article
+      shownLine = line
       cancelAnimationFrame(frame)
       frame = requestAnimationFrame(() => {
         frame = requestAnimationFrame(() => {
           // Replace the pending summary-row scroll with an offset inside that row.
           // Otherwise its measurement pass can scroll back to the summary's edge.
-          const inset =
-            restore && readingAnchorOf(restore) === anchor
-              ? restore.offset
-              : (list.clientHeight - article.getBoundingClientRect().height) / 2
+          const above = line?.isConnected ? article.getBoundingClientRect().top - line.getBoundingClientRect().top : 0
+          const inset = restored
+            ? restore!.offset + above
+            : (list.clientHeight - article.getBoundingClientRect().height) / 2
           const offset = list.scrollTop + article.getBoundingClientRect().top - list.getBoundingClientRect().top - inset
           virtualizer.scrollToOffset(Math.max(0, offset))
         })
