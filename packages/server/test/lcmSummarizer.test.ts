@@ -137,7 +137,18 @@ for (const mode of ["direct", "tool", "refused", "partial", "gap"] as const) {
           slotId: null,
           versionId: null,
           scope: null,
-          data: { key: "lcm.settings", value: { enabled: true, style, leafInput: 500, leafTarget: 100, ...PAIRS_8K } }
+          data: {
+            key: "lcm.settings",
+            value: {
+              enabled: true,
+              style,
+              leafInput: 500,
+              leafTarget: 100,
+              // A gap needs several ranges: older history would otherwise go in one large chunk.
+              ...(mode === "gap" ? { backlogInput: 500 } : {}),
+              ...PAIRS_8K
+            }
+          }
         })
         const path = yield* reader.GetPath({ userId: user.id, chatId: chat.id, leafSlotId: null, limit: 100 })
         yield* completeFixture(
