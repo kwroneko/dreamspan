@@ -125,18 +125,21 @@ export function SummarySwipes({
           ? {
               label: "Cancel the new swipe",
               hint: "A new swipe is written with your next reply. Click to take the ask back.",
-              pressed: true
+              pressed: true,
+              after: "Shows the next swipe."
             }
           : blocked
             ? {
                 label: "Ask for a new swipe",
                 hint: "Your own summary over these messages is used instead, so a new swipe here would change nothing.",
-                pressed: false
+                pressed: false,
+                after: "Shows the next swipe."
               }
             : {
                 label: "Ask for a new swipe",
                 hint: "Asks for a new swipe, written from the messages as they are now with your next reply.",
-                pressed: false
+                pressed: false,
+                after: "Shows the next swipe."
               }
       }
       onStep={(direction) => void step(direction)}

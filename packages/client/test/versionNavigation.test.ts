@@ -32,12 +32,19 @@ const setup = () => {
 }
 it("skips hidden versions and generates when Right goes past the last", async () => {
   const { session, report, view } = setup()
-  await stepVersion(entry, session, true, report, 1)
+  await stepVersion(entry, session, report, 1)
   expect(session.select).toHaveBeenCalledWith(entry, versions[2])
   const last = { ...entry, version: versions[2]! }
   view.entries = [last]
-  await stepVersion(last, session, true, report, 1)
+  await stepVersion(last, session, report, 1)
   expect(session.regenerate).toHaveBeenCalledWith(last)
+})
+it("generates past the last version of a message the user wrote", async () => {
+  const { session, report, view } = setup()
+  const only = { ...entry, versionCount: 1, version: { id: "typed", writer: "human" } } as unknown as PathEntry
+  view.entries = [only]
+  await stepVersion(only, session, report, 1)
+  expect(session.regenerate).toHaveBeenCalledWith(only)
 })
 it("dispatches replacements and disabling through the same navigation as gestures", async () => {
   const { context } = setup()
@@ -51,7 +58,7 @@ it("dispatches replacements and disabling through the same navigation as gesture
 })
 it("drops an awaited version read after a fork changes", async () => {
   const { view, session, report } = setup()
-  await stepVersion(entry, session, true, report, 1, async () => {
+  await stepVersion(entry, session, report, 1, async () => {
     view.forkId = "other"
     return versions
   })

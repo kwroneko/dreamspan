@@ -12,8 +12,9 @@ export const stepFrom = (versions: ReadonlyArray<Version>, index: number, step: 
 
 /**
  * `‹ 3/7 ›`: the swipes of a message or a summary, with the picker on the counter. One swipe
- * keeps disabled navigation in place; past the last one › generates another (`generated`), or
- * does what `next` says (a summary's asks for one with the next reply).
+ * keeps ‹ disabled in place. Past the last one › makes another while `generated`: a message's
+ * generates at once (`Versions`); a summary's does what `next` says, asking for one with the
+ * next reply (SummarySwipes.tsx).
  */
 export function SwipeArrows({
   count,
@@ -33,14 +34,14 @@ export function SwipeArrows({
   count: number
   shownId: string
   title: string
-  /** A model writes these swipes, so › past the last one makes another. */
+  /** › past the last swipe makes another; false leaves it disabled there, explained by `next`. */
   generated: boolean
   versions: ReadonlyArray<Version> | null
   position: number
   flags?: boolean | undefined
   describe?: Describe | undefined
   /** What › past the last swipe is called and explains, and whether it shows pressed. */
-  next?: { readonly label: string; readonly hint: string; readonly pressed?: boolean } | undefined
+  next: { readonly label: string; readonly hint: string; readonly after: string; readonly pressed?: boolean }
   onStep: (step: -1 | 1) => void
   onPick: (version: Version) => void
   onFlag: (version: Version, flags: { starred?: boolean; hidden?: boolean }) => void
@@ -50,7 +51,7 @@ export function SwipeArrows({
   const listed = versions !== null && position >= 0
   const before = listed ? stepFrom(versions, position, -1) !== undefined : count > 1 && position !== 0
   const after = listed ? stepFrom(versions, position, 1) !== undefined : position >= 0 && position < count - 1
-  const generates = generated && (position === -1 || !after)
+  const generates = position === -1 || !after
   return (
     <div className="flex shrink-0 items-center" role="group" aria-label="Swipes">
       <IconButton
@@ -74,31 +75,27 @@ export function SwipeArrows({
         onFlag={onFlag}
       />
       <IconButton
-        label={generates ? (next?.label ?? "Generate another swipe") : "Next swipe"}
-        hint={
-          !generated && !after
-            ? "No next swipe."
-            : generates
-              ? (next?.hint ?? "Generate another swipe (ArrowRight outside inputs, on the last reply)")
-              : next
-                ? "Shows the next swipe."
-                : "Next swipe (ArrowRight outside inputs, on the last reply; generates past last)"
-        }
+        label={generates ? next.label : "Next swipe"}
+        hint={generates ? next.hint : next.after}
         icon="right"
-        disabled={!generated && !after}
+        disabled={generates && !generated}
         focusableWhenDisabled
-        aria-pressed={generates && next?.pressed !== undefined ? next.pressed : undefined}
-        className={generates && next?.pressed ? "bg-accent/15 text-accent! hover:text-accent!" : ""}
+        aria-pressed={generates && next.pressed !== undefined ? next.pressed : undefined}
+        className={generates && next.pressed ? "bg-accent/15 text-accent! hover:text-accent!" : ""}
         onClick={() => onStep(1)}
       />
     </div>
   )
 }
 
-/** A message's `‹ 3/7 ›`. */
+/**
+ * A message's `‹ 3/7 ›`. Past the last version › always generates another, whoever wrote the
+ * shown one: a model-written swipe in the voice of the message's speaker (the persona's turn for
+ * a message on the user's side, as the composer's Generate writes it).
+ */
 export function Versions({
   entry,
-  generated,
+  latest,
   versions,
   position,
   onStep,
@@ -107,7 +104,10 @@ export function Versions({
   onOpen
 }: {
   entry: PathEntry
-  /** A model writes this message's versions, so › past the last one generates another. */
+  /**
+   * A model wrote this message's versions or speaks it. It no longer gates ›, which generates
+   * past the last version on every message; kept for replacement contributions.
+   */
   generated: boolean
   /** Whether this is the latest message, also exposed to replacement contributions. */
   latest?: boolean
@@ -118,14 +118,21 @@ export function Versions({
   onFlag: (version: Version, flags: { starred?: boolean; hidden?: boolean }) => void
   onOpen: () => void
 }) {
+  // The ArrowRight command acts on the last reply only (replyCommands.ts).
+  const key = latest ? " (ArrowRight outside inputs)" : ""
   return (
     <SwipeArrows
       count={entry.versionCount}
       shownId={entry.version.id}
       title={`Swipes of message #${positionOf(entry) + 1}`}
-      generated={generated}
+      generated
       versions={versions}
       position={position}
+      next={{
+        label: "Generate another swipe",
+        hint: `Generate another swipe of this message, written by the model as its speaker.${key}`,
+        after: `Shows the next swipe; past the last, generates another.${key}`
+      }}
       onStep={onStep}
       onPick={onPick}
       onFlag={onFlag}

@@ -79,8 +79,8 @@ export const registerMessageActions = () => [
       onSelect: () => session.openEditor({ _tag: "Write", slotId: entry.slotId }, "", entry.slotId)
     }))
   }),
-  // A generated message's › past its last version generates another (VersionControls.tsx), so
-  // there's no Regenerate; a turn the user wrote has Generate a version here.
+  // Every message's › past its last version generates another (VersionControls.tsx), so there's
+  // no Regenerate; a turn the user wrote also has Generate a swipe here.
   messageActions.register({
     id: "message.regenerate",
     order: 50,
