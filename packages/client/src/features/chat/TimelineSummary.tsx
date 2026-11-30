@@ -106,6 +106,8 @@ export function TimelineSummary({
   // the Summaries tab's edit of it (SummaryEditor.tsx), apart from whether that one is open.
   const [edit, setEdit] = usePlaceParam<"" | "edit">(`summaryEdit:${summary.id}`, "", ["", "edit"])
   const editing = editable && edit === "edit"
+  /** The reader opened the edit in this row just now: only then does its box take the focus. */
+  const [openedHere, setOpenedHere] = useState(false)
   // Where the edit puts its history, comparison, Save and Revert: the header, while editing.
   const [controls, setControls] = useState<HTMLSpanElement | null>(null)
   // The box is as tall as the text was when it opened: its height is read in the layout of the
@@ -350,7 +352,10 @@ export function TimelineSummary({
                   : "Edit the text here"
               }
               pressed={editing}
-              onClick={() => setEdit(editing ? "" : "edit")}
+              onClick={() => {
+                setOpenedHere(!editing)
+                setEdit(editing ? "" : "edit")
+              }}
             />
           )}
           <SlotOutlet slot={summaryPreviews} props={{ summary, session }} />
@@ -378,6 +383,7 @@ export function TimelineSummary({
               summary={summary}
               controls={controls}
               height={held.height}
+              focus={openedHere}
               onShown={showEditor}
               onDone={closeEdit}
             />

@@ -34,12 +34,15 @@ interface Fixture {
   readonly entries: ReadonlyArray<PathEntry>
   readonly summaries: ReadonlyArray<FixtureSummary>
 }
-const fixture = async (title: string): Promise<Fixture> => {
+const fixture = async (
+  title: string,
+  { messages = MESSAGES, per = PER_SUMMARY, count = SUMMARIES } = {}
+): Promise<Fixture> => {
   const chat = await admin((api) =>
     Effect.gen(function* () {
       const chat = yield* api.CreateChat({ title })
       let parent: SlotId | null = null
-      for (let n = 1; n <= MESSAGES; n++) {
+      for (let n = 1; n <= messages; n++) {
         const sent: SendResult = yield* api.SendMessage({
           chatId: chat.id,
           parentSlotId: parent,
@@ -53,16 +56,16 @@ const fixture = async (title: string): Promise<Fixture> => {
       return { id: chat.id, entries: path.entries }
     })
   )
-  expect(chat.entries).toHaveLength(MESSAGES)
+  expect(chat.entries).toHaveLength(messages)
   const summaries: FixtureSummary[] = []
-  for (let i = 0; i < SUMMARIES; i++) {
-    const from = i * PER_SUMMARY
+  for (let i = 0; i < count; i++) {
+    const from = i * per
     summaries.push(
       await level1(
         server().dataDir,
         chat.id,
-        chat.entries.slice(from, from + PER_SUMMARY),
-        `Messages ${from + 1} to ${from + PER_SUMMARY}: the crates are counted, the gulls argue, the tide turns.`
+        chat.entries.slice(from, from + per),
+        `Messages ${from + 1} to ${from + per}: the crates are counted, the gulls argue, the tide turns.`
       )
     )
   }
@@ -315,6 +318,139 @@ test("arrow keys choose, and the focus stays on the chosen tab across the switch
   expect(hang.marker).toBe("2px")
   expect(Math.abs(hang.gap)).toBeLessThanOrEqual(1)
   expect(hang.holds).toBe(true)
+})
+
+// Owner, 2026-11-30, on the old two rows: "wonky: unexpected scrolling to random points, the top
+// tab row disappearing so only the bottom one shows". Many switches, back and forth and right
+// after scrolling, with summaries folded, open and one being edited: each lands as specified, the
+// one bar shows, and nothing moves it afterwards (late rows: the layer, the group lines).
+
+/** `target` stays where it is for a while: nothing moves the list after the landing. */
+const still = async (page: Page, target: Locator) => {
+  const ys: number[] = []
+  for (let i = 0; i < 12; i++) {
+    ys.push((await box(target)).y)
+    await page.waitForTimeout(100)
+  }
+  expect(Math.max(...ys) - Math.min(...ys)).toBeLessThanOrEqual(2)
+}
+/** `target` lands just below the bar, which is in sight at the list's top, and stays there. */
+const landsUnderBar = async (page: Page, target: Locator) => {
+  await expect(target).toBeVisible()
+  await expect
+    .poll(async () => {
+      const at = await box(bar(page))
+      return Math.abs((await box(target)).y - (at.y + at.height))
+    })
+    .toBeLessThanOrEqual(2)
+  await expect(page.getByTestId("summary-tabs")).toHaveCount(1)
+  expect(Math.abs((await box(bar(page))).y - (await box(list(page))).y)).toBeLessThanOrEqual(1)
+  await still(page, target)
+}
+/** The topmost message or summary (`summaries`) in sight below the bar, as the reader sees it. */
+const topmostShown = (page: Page, summaries: boolean) =>
+  list(page).evaluate((el, summaries) => {
+    const box = el.getBoundingClientRect()
+    const barBox = el.querySelector("[data-summary-bar]")?.getBoundingClientRect()
+    const top = barBox && barBox.bottom > box.top ? Math.max(box.top, barBox.bottom) : box.top
+    const shown = [...el.querySelectorAll<HTMLElement>(summaries ? "[data-timeline-summary]" : "article[data-slot]")]
+      .filter((item) => !item.parentElement?.closest("[data-timeline-summary]"))
+      .find((item) => item.getBoundingClientRect().bottom > top + 1)
+    return (summaries ? shown?.dataset["timelineSummary"] : shown?.dataset["slot"]) ?? null
+  }, summaries)
+const wheel = async (page: Page, dy: number) => {
+  const at = await box(list(page))
+  await page.mouse.move(at.x + at.width / 2, at.y + at.height / 2)
+  await page.mouse.wheel(0, dy)
+}
+const tab = (page: Page, name: "Messages" | "Summaries") => bar(page).getByRole("tab", { name, exact: true })
+const SIX = { messages: 64, per: 6, count: 8 }
+
+test("repeated switches back and forth land at the same place, with summaries folded, open and edited", async ({
+  page
+}) => {
+  test.setTimeout(180_000)
+  const chat = await fixture("Back and forth", SIX)
+  const s = chat.summaries
+  // The third summary is being edited (the pane's place), the second and sixth are open.
+  await open(page, chat, `timeline=summaries&summaryEdit:${s[2]!.id}=edit`)
+  await release(page)
+  for (const i of [5, 1]) {
+    const row = summary(page, s[i]!.id)
+    await reach(page, row, true)
+    await row.getByRole("button", { name: /^Expand messages/ }).click()
+    await expect(row.locator("article[data-slot]").first()).toBeVisible()
+  }
+  await reach(page, summary(page, s[2]!.id), true)
+  await expect(summary(page, s[2]!.id).locator(".message-edit-text")).toHaveCount(1)
+  // The fifth summary (25 to 30) on top, under the bar.
+  const fifth = summary(page, s[4]!.id)
+  await reach(page, fifth, false)
+  await scrollTo(page, fifth, 20)
+  await settle(page)
+  for (let round = 0; round < 3; round++) {
+    await tab(page, "Messages").click()
+    await landsUnderBar(page, article(page, chat.entries[24]!.slotId))
+    await tab(page, "Summaries").click()
+    await landsUnderBar(page, summary(page, s[4]!.id))
+    // Still open, still edited: a switch changes no summary's state.
+    await expect(
+      summary(page, s[5]!.id)
+        .getByRole("button", { name: /^Collapse messages/ })
+        .first()
+    ).toBeAttached()
+  }
+  // Back and forth at once, without waiting for a landing: the last one counts.
+  await tab(page, "Messages").click()
+  await tab(page, "Summaries").click()
+  await tab(page, "Messages").click()
+  await landsUnderBar(page, article(page, chat.entries[24]!.slotId))
+})
+
+test("a switch right after scrolling lands at what's in sight then, at the top, middle and end", async ({ page }) => {
+  test.setTimeout(180_000)
+  const chat = await fixture("After scrolling", SIX)
+  const s = chat.summaries
+  const summaryOf = (slot: string) => s[Math.floor(chat.entries.findIndex((e) => e.slotId === slot) / 6)]!
+  await open(page, chat, `timeline=originals&slot=${chat.entries[30]!.slotId}`)
+  await expect(article(page, chat.entries[30]!.slotId)).toBeVisible()
+  await page.waitForTimeout(1600)
+  // Middle: a turn of the wheel and the switch at once, both ways, a few times.
+  for (const dy of [-450, 300, -700]) {
+    await wheel(page, dy)
+    await page.waitForTimeout(60)
+    const slot = await topmostShown(page, false)
+    expect(slot).not.toBeNull()
+    await tab(page, "Summaries").click()
+    await landsUnderBar(page, summary(page, summaryOf(slot!).id))
+    await wheel(page, dy > 0 ? 120 : -120)
+    await page.waitForTimeout(60)
+    const shown = await topmostShown(page, true)
+    expect(shown).not.toBeNull()
+    await tab(page, "Messages").click()
+    await landsUnderBar(page, article(page, s.find((x) => x.id === shown)!.firstSlotId as SlotId))
+  }
+  // Top: scrolled all the way up, the first summary, then its first message.
+  for (let i = 0; i < 20 && (await list(page).evaluate((el) => el.scrollTop)) > 0; i++) await wheel(page, -3000)
+  await page.waitForTimeout(60)
+  await tab(page, "Summaries").click()
+  await landsUnderBar(page, summary(page, s[0]!.id))
+  await tab(page, "Messages").click()
+  await landsUnderBar(page, article(page, chat.entries[0]!.slotId))
+  // End: the bar pushed up by the part's end, the first message after it on top stays put.
+  const divider = page.getByTestId("lcm-boundary")
+  await reach(page, divider, false)
+  await scrollTo(page, divider, 24)
+  await wheel(page, 6)
+  await page.waitForTimeout(60)
+  for (const name of ["Summaries", "Messages", "Summaries"] as const) {
+    await tab(page, name).hover()
+    const kept = article(page, chat.entries[48]!.slotId)
+    const before = (await box(kept)).y
+    await tab(page, name).click()
+    await expect.poll(async () => Math.abs((await box(kept)).y - before)).toBeLessThanOrEqual(2)
+    await still(page, kept)
+  }
 })
 
 test("no bar in a chat without summaries", async ({ page }) => {

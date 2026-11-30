@@ -315,8 +315,15 @@ export function MessageList({
         : rows.findIndex((row) => row.key === requested || row.lastSlotId === requested)
   // With summaries in the chat, a link waits for the layer (below); its row may be a summary
   // that isn't there yet (SummaryBar.tsx), and until then the list doesn't hold to the end.
+  const awaitingWindow = restore !== null && requested !== null && requestedRow < 0
   const layerPending =
-    summaries && anchor !== null && (view.lcm === null || (view.lcm.enabled && view.lcm.leafSlotId !== view.leafSlotId))
+    (summaries &&
+      anchor !== null &&
+      (view.lcm === null || (view.lcm.enabled && view.lcm.leafSlotId !== view.leafSlotId))) ||
+    // A switch between Messages and Summaries whose message isn't in the loaded window opens the
+    // window at it (SummaryBar.tsx): the list waits for that window as for the layer, rather than
+    // going to the end and holding there.
+    awaitingWindow
   // A newly opened window starts at its destination. Only input completion updates that window's choice.
   const newFollow = () => ({
     opened: view.opened,
@@ -381,6 +388,9 @@ export function MessageList({
     // them with its last rows in the layout effect also mounted their controls and reads.
     initialOffset: () => {
       let offset = 16
+      // Waiting for the window a switch opens (`layerPending`): not at the end, which the list,
+      // anchored there, would keep as the window is replaced.
+      if (awaitingWindow) return offset
       for (let i = 0; i < (requestedRow < 0 ? rows.length : requestedRow); i++) offset += estimateSize(i) + metrics.gap
       return offset
     },
@@ -576,6 +586,7 @@ export function MessageList({
     if (layerPending && waitedFor !== view.opened) return
     positioned.current = view.opened
     settled.current = false
+    placing.current = requestedRow >= 0 ? rows[requestedRow]!.key : null
     if (requestedRow >= 0)
       virtualizer.scrollToIndex(requestedRow, {
         align: rows[requestedRow]?.lastSlotId !== undefined ? "start" : "center"
@@ -588,6 +599,21 @@ export function MessageList({
       })
     )
   })
+  // The virtualizer settles a scroll to a row by its index, over several frames. Rows that come
+  // in meanwhile above it (the summary layer, the divider and the group lines read after the list
+  // was placed, owner 2026-11-30: "unexpected scrolling to random points") would make that index
+  // another row, far from the destination: it's retargeted to the destination's row by its key.
+  const placing = useRef<string | null>(null)
+  useLayoutEffect(() => {
+    const key = placing.current
+    const pending = virtualizer["scrollState"]
+    if (key === null || !pending || pending.index === null) {
+      if (!pending) placing.current = null
+      return
+    }
+    const at = rows.findIndex((row) => row.key === key)
+    if (at >= 0 && at !== pending.index) virtualizer.scrollToIndex(at, { align: pending.align })
+  }, [rows, virtualizer])
 
   // A jump flashes its message once, then leaves it unmarked (owner, 2026-11-06). Coming back to
   // the history entry (back, forward, a reload, its tab) opens at the message without flashing.

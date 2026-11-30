@@ -52,8 +52,15 @@ export function SummaryEditor({
   onDone,
   layout = "box",
   height = null,
+  focus = true,
   onShown
 }: {
+  /**
+   * In place: the box takes the focus as it opens. Only when the reader opened it just now: a
+   * row the list mounts again (a switch to Messages and back, scrolling, a reload) keeps its
+   * edit open without taking the focus, which would scroll the list to it (owner, 2026-11-30).
+   */
+  focus?: boolean
   session: ChatSession
   summary: EditedSummary
   /** Where Save and Revert go (and, in place, the edit's history and comparison): the host's header. */
@@ -177,7 +184,7 @@ export function SummaryEditor({
                   value: view.text,
                   base,
                   bare: true,
-                  autoFocus: true,
+                  autoFocus: focus,
                   suspend: true,
                   ...(onShown ? { onReady: onShown } : {}),
                   onChange: (value) => store.setText(value)
