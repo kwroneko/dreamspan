@@ -195,7 +195,8 @@ describe("0002_files", () => {
           "path_authors",
           "unheld_reruns",
           "stop_reasons",
-          "custom_css_files"
+          "custom_css_files",
+          "summary_input_tokens"
         ]
       )
       // The existing row is kept, an image by default.
@@ -564,7 +565,8 @@ it.effect("fresh defaults include composer guidance, branch additions and global
       "0035_path_authors",
       "0036_unheld_reruns",
       "0037_stop_reasons",
-      "0038_custom_css_files"
+      "0038_custom_css_files",
+      "0039_summary_input_tokens"
     ])
   }).pipe(Effect.provide(layer()))
 )
@@ -1220,6 +1222,71 @@ describe("0037_stop_reasons", () => {
         sql: string
       }>`SELECT sql FROM sqlite_master WHERE name = 'llm_requests_closed_frozen_stop'`
       assert.include(trigger!.sql, "OLD.status <> 'running'")
+    }).pipe(Effect.provide(layer()))
+  )
+})
+
+describe("0039_summary_input_tokens", () => {
+  it.effect("counts what existing summaries compacted: their messages' text, or their parts' revisions", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient
+      yield* migrate(upTo(38))
+      yield* sql`INSERT INTO users (id, handle, display_name, role, created_at) VALUES ('u', 'u', 'Owner', 'user', 0)`
+      yield* sql`INSERT INTO chats (id, owner_user_id, kind, status, created_at) VALUES ('c', 'u', 'rp', 'active', 1)`
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          // 9, 0 and 41 characters: 3 + 3, nothing, and 11 + 3 tokens.
+          for (const [n, content] of ["Message 1", "", "A longer synthetic message for the count."].entries()) {
+            yield* sql`INSERT INTO version_records
+              (id, slot_id, ordinal, status, writer, macro_mode, origin, created_at, updated_at, authoring_fork_id, content)
+              VALUES (${`v${n}`}, ${`s${n}`}, 0, 'complete', 'human', 'verbatim', 'user_written', 0, 0, 'c', ${content})`
+            yield* sql`INSERT INTO slots (id, chat_id, depth, selected_version_id, created_at, fork_id, parent_slot_id)
+              VALUES (${`s${n}`}, 'c', ${n}, ${`v${n}`}, 0, 'c', ${n ? `s${n - 1}` : null})`
+          }
+          const summary = (id: string, level: number, status: string, tokens: number, first = 0, last = 2) =>
+            Effect.gen(function* () {
+              yield* sql`INSERT INTO summary_revisions (id, summary_id, content, token_count, origin, created_at)
+                VALUES (${`r${id}`}, ${id}, 'Synthetic', ${tokens}, 'generated', 0)`
+              yield* sql`INSERT INTO summaries
+                (id, chat_id, level, selected_revision_id, first_slot_id, last_slot_id, slot_count, status, created_at, sealed)
+                VALUES (${id}, 'c', ${level}, ${`r${id}`}, ${`s${first}`}, ${`s${last}`}, ${last - first + 1}, ${status}, 0, 0)`
+            })
+          yield* summary("a", 1, "complete", 40, 0, 1)
+          yield* summary("b", 1, "truncated", 25, 2, 2)
+          yield* summary("failed", 1, "failed", 0)
+          yield* summary("empty", 1, "complete", 30)
+          yield* summary("top", 2, "complete", 20)
+          for (const [id, slots] of [
+            ["a", [0, 1]],
+            ["b", [2]],
+            ["failed", [0, 1, 2]],
+            ["empty", [0, 1, 2]]
+          ] as const)
+            for (const [ordinal, n] of slots.entries())
+              // An empty summary's inputs had no versions: nothing to count.
+              yield* sql`INSERT INTO summary_inputs (summary_id, ordinal, slot_id, version_id)
+                VALUES (${id}, ${ordinal}, ${`s${n}`}, ${id === "empty" ? null : `v${n}`})`
+          // Parts are sealed before a condensation pins them.
+          yield* sql`UPDATE summaries SET sealed = 1 WHERE id <> 'top'`
+          yield* sql`INSERT INTO summary_parents (summary_id, parent_id, ordinal, parent_revision_id)
+            VALUES ('top', 'a', 0, 'ra'), ('top', 'b', 1, 'rb')`
+          yield* sql`UPDATE summaries SET sealed = 1 WHERE id = 'top'`
+        })
+      )
+      yield* migrate(migrationDefinitions)
+      assert.deepStrictEqual(
+        yield* sql<{
+          id: string
+          input_token_count: number | null
+        }>`SELECT id, input_token_count FROM summaries ORDER BY id`,
+        [
+          { id: "a", input_token_count: 6 },
+          { id: "b", input_token_count: 14 },
+          { id: "empty", input_token_count: null },
+          { id: "failed", input_token_count: null },
+          { id: "top", input_token_count: 65 }
+        ]
+      )
     }).pipe(Effect.provide(layer()))
   )
 })

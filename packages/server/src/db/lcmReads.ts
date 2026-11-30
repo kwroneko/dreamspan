@@ -62,6 +62,7 @@ const summaryRows = (
     last_chain: string
     images_json: string | null
     audience_json: string | null
+    input_token_count: number | null
   }>`SELECT s.*, EXISTS(SELECT 1 FROM summary_revisions br WHERE br.id=s.selected_revision_id AND br.summary_id=s.id) AS base_revision_valid, max(s.row_version,coalesce(ro.seq,0),coalesce(co.seq,0)) AS row_version, r.id AS revision_id, r.rollout_id AS revision_rollout_id, r.content, r.token_count, r.origin,
             EXISTS(SELECT 1 FROM summarization_jobs j JOIN summaries rs ON rs.id=j.result_summary_id
               WHERE j.source_summary_id=s.id AND j.source_revision_id=r.id AND (j.fork_id IS NULL OR j.fork_id=${fork})
@@ -651,6 +652,7 @@ export const primeSummaryReads = (sql: SqlClient.SqlClient, userId: UserId, chat
         rolloutId: row.revision_rollout_id,
         content: row.content,
         tokens: row.token_count,
+        ...(row.input_token_count === null ? {} : { inputTokens: row.input_token_count }),
         origin: row.origin,
         status: row.superseded || row.retired ? "superseded" : row.status,
         error: row.error_json,
@@ -893,6 +895,7 @@ export const readSummary = (
         rolloutId: row.revision_rollout_id,
         content: row.content,
         tokens: row.token_count,
+        ...(row.input_token_count === null ? {} : { inputTokens: row.input_token_count }),
         origin: row.origin,
         status: row.superseded || row.retired ? "superseded" : row.status,
         error: row.error_json,

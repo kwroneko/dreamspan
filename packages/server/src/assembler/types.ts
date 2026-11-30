@@ -438,6 +438,8 @@ export interface ContextSnapshot {
     readonly inputs: ReadonlyArray<import("@dreamspan/shared/lcm.ts").Summary["inputs"][number]>
     /** A condensation's parts, each at the revision the request rendered. */
     readonly children?: ReadonlyArray<import("@dreamspan/shared/lcm.ts").Summary["children"][number]>
+    /** Level 1: its messages' tokens as the planner counts them, recorded with the summary. */
+    readonly inputTokens?: number
     readonly tail: string
     readonly style: string
     /** False: sent without the preset, the instruction and messages only (DESIGN §8); absent is with it. */

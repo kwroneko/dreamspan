@@ -17,6 +17,7 @@ import { fitSummaryOutput } from "../lcm/requestBudget.ts"
 import { foldState } from "@dreamspan/shared/state.ts"
 import { BUILTIN_SUMMARY_INSTRUCTION, chunkSize, resolveLcm } from "@dreamspan/shared/lcmSettings.ts"
 import { Effect } from "effect"
+import type { UserId } from "@dreamspan/shared/domain.ts"
 import { SqlClient } from "effect/sql"
 import { AssemblySources } from "../assembler/pipeline.ts"
 import { WorkerAssembler } from "../assembler/assembler.ts"
@@ -29,7 +30,7 @@ import { sqlSources, readImageTokenFacts } from "./assemblySources.ts"
 import { readDefaults } from "./generationSettings.ts"
 import { backfillOf, overCap, spentSince } from "./lcmBackfill.ts"
 import { jobColumns, type SummaryJob } from "./lcmJobs.ts"
-import { lcmPath, slotInput } from "./lcmPath.ts"
+import { lcmPath, slotInput, type LcmSlot } from "./lcmPath.ts"
 import { rangeCast } from "./lcmRangeCast.ts"
 import { pathView } from "./lcmDisplay.ts"
 import { readingOnce, readSummary } from "./lcmReads.ts"
@@ -43,6 +44,49 @@ import { inspectionInputs } from "./inspectorReads.ts"
 export const makeLcmPlanningHandlers = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
   const assembler = yield* WorkerAssembler
+  /**
+   * Slots as the planner counts them (`slotCost`): a workshop's material in their text, and
+   * their images' estimates for the summary model. A summary records its messages' total so
+   * (the Summaries tab's "from ~38k").
+   */
+  const costed = (
+    userId: UserId,
+    chatId: string,
+    slots: ReadonlyArray<LcmSlot>,
+    usable: NonNullable<Effect.Success<ReturnType<typeof resolveSummaryModel>>["model"]>
+  ) =>
+    Effect.gen(function* () {
+      const hashes = [
+        ...new Set(
+          slots.flatMap((slot) => (slot.images ?? []).flatMap((image) => (image.sha256 ? [image.sha256] : [])))
+        )
+      ]
+      const facts = yield* readImageTokenFacts(
+        sql,
+        userId,
+        { connectionId: usable.connectionId, kind: usable.kind, modelKey: usable.key },
+        hashes
+      )
+      const imageTarget = { kind: usable.kind, api: usable.api, model: usable.key }
+      const transcripts = yield* workshopTranscript(
+        sql,
+        userId,
+        chatId,
+        slots.flatMap((s) => (s.versionId ? [s.versionId] : [])),
+        prepareTextTokens(assembler.textCounters.list(), usable),
+        usable.context
+      )
+      const path = slots.map((slot) => ({
+        ...slot,
+        content: workshopText(slot.content, slot.versionId ? transcripts.get(slot.versionId) : undefined),
+        images:
+          slot.images?.map((image) => ({
+            ...image,
+            estimate: estimateImage(image, imageTarget, assembler.imageTokens.list(), facts)
+          })) ?? []
+      }))
+      return path
+    })
   return {
     PlanSummaries: ({ userId, chatId, leafSlotId, forkId, reason, audience: key }) =>
       Effect.gen(function* () {
@@ -117,35 +161,7 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
           Number.MAX_SAFE_INTEGER,
           identities
         )
-        const hashes = [
-          ...new Set(
-            readPath.flatMap((slot) => (slot.images ?? []).flatMap((image) => (image.sha256 ? [image.sha256] : [])))
-          )
-        ]
-        const facts = yield* readImageTokenFacts(
-          sql,
-          userId,
-          { connectionId: usable.connectionId, kind: usable.kind, modelKey: usable.key },
-          hashes
-        )
-        const imageTarget = { kind: usable.kind, api: usable.api, model: usable.key }
-        const transcripts = yield* workshopTranscript(
-          sql,
-          userId,
-          chatId,
-          readPath.flatMap((s) => (s.versionId ? [s.versionId] : [])),
-          prepareTextTokens(assembler.textCounters.list(), usable),
-          usable.context
-        )
-        const path = readPath.map((slot) => ({
-          ...slot,
-          content: workshopText(slot.content, slot.versionId ? transcripts.get(slot.versionId) : undefined),
-          images:
-            slot.images?.map((image) => ({
-              ...image,
-              estimate: estimateImage(image, imageTarget, assembler.imageTokens.list(), facts)
-            })) ?? []
-        }))
+        const path = yield* costed(userId, chatId, readPath, usable)
         const onPath = new Set(path.map((s) => s.id))
         const active = jobs.filter((j) => onPath.has(j.lastSlotId))
         const built = yield* planningContext(assembler, sources.layer, usable)
@@ -356,6 +372,21 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
           return yield* new AssemblyFailed({ reason: "invalid_document", message: "LCM is disabled." })
         // Who the range's messages were written with, not the chat's cast now (ARCHITECTURE §16).
         const cast = yield* rangeCast(sql, userId, job.chatId, chain, events)
+        // What it compacts, as the planner counts it, recorded with the summary (Summaries tab).
+        const inputTokens =
+          job.level > 1
+            ? undefined
+            : yield* Effect.flatMap(AssemblySources, (base) => resolveSummaryModel(base, state.modelBindings)).pipe(
+                Effect.provide(sources.layer),
+                Effect.flatMap(({ model }) =>
+                  model
+                    ? Effect.map(costed(userId, job.chatId, chain, model), (slots) =>
+                        slots.reduce((n, s) => n + slotCost(s), 0)
+                      )
+                    : Effect.succeed(undefined)
+                ),
+                Effect.catchTag("AssemblyFailed", () => Effect.succeed(undefined))
+              )
         const [pinned] = yield* sql<{
           prefix_json: string | null
         }>`SELECT prefix_json FROM summarization_jobs WHERE id=${jobId}`
@@ -427,6 +458,7 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
               id: jobId,
               clipTokens,
               inputs: job.level > 1 ? [] : chain.map(slotInput),
+              ...(inputTokens === undefined ? {} : { inputTokens }),
               ...(job.level > 1
                 ? { children: children.map((c) => ({ summaryId: c.id, revisionId: c.revisionId })) }
                 : {}),

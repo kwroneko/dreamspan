@@ -31,7 +31,7 @@ import {
   sameWork,
   tokensText
 } from "./lcm.ts"
-import { ClampedText, HintBadge, LevelBadge, SummaryBadges } from "./summaryParts.tsx"
+import { ClampedText, HintBadge, LevelBadge, SummaryBadges, SummarySize } from "./summaryParts.tsx"
 import type { ChatSession } from "./session.ts"
 import { useCoverageRail } from "./chatViewParams.ts"
 import { useViewPrefs } from "../../ui/viewPrefs.ts"
@@ -332,7 +332,7 @@ function SummaryRow({
               {range}
             </button>
           </Tooltip>
-          {!failed && <span className="text-xs text-muted">{tokensText(summary.tokens)}</span>}
+          {!failed && <SummarySize summary={summary} />}
           <SummaryBadges summary={summary} />
           {owner !== null && (
             <HintBadge

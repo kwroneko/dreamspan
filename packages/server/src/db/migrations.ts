@@ -488,6 +488,24 @@ export const migrationDefinitions = {
           AND NOT EXISTS (SELECT 1 FROM custom_css_files WHERE media_id = OLD.media_id);
       END`
     ]
+  },
+  // What a summary compacted, in tokens (the Summaries tab's "from ~38k"): level 1, its messages
+  // as the planner counts them; higher levels, its parts at the revisions it condensed. New
+  // summaries record it when written (db/lcmWrites.ts). Existing ones are counted here from
+  // what's stored: a part's revision size; a message's text by the same estimate (a quarter of
+  // its length, rounded up, plus 3), at its version's current text, images left out. NULL where
+  // it can't be told (failed, imported, no inputs).
+  "0039_summary_input_tokens": {
+    statements: [
+      `ALTER TABLE summaries ADD COLUMN input_token_count INTEGER
+        CHECK (input_token_count IS NULL OR input_token_count >= 0)`,
+      `UPDATE summaries SET input_token_count = CASE WHEN level = 1 THEN (
+          SELECT sum(CASE WHEN v.content_length > 0 THEN (v.content_length + 3) / 4 + 3 ELSE 0 END)
+          FROM summary_inputs i JOIN versions v ON v.id = i.version_id WHERE i.summary_id = summaries.id)
+        ELSE (SELECT sum(r.token_count) FROM summary_parents p JOIN summary_revisions r ON r.id = p.parent_revision_id
+          WHERE p.summary_id = summaries.id) END
+        WHERE status IN ('complete', 'truncated', 'superseded')`
+    ]
   }
 } satisfies Readonly<Record<string, MigrationDefinition>>
 

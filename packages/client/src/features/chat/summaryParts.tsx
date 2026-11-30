@@ -5,7 +5,7 @@ import type { LcmSummary } from "@dreamspan/shared/lcm.ts"
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react"
 import { Badge } from "../../ui/Surface.tsx"
 import { Tooltip } from "../../ui/Tooltip.tsx"
-import { healthOf } from "./lcm.ts"
+import { countText, healthOf, tokensText } from "./lcm.ts"
 
 /** A badge with its meaning in a tooltip, reachable by keyboard. */
 export function HintBadge({
@@ -42,6 +42,34 @@ export function LevelBadge({ level }: { level: number }) {
     >
       Level {level}
     </HintBadge>
+  )
+}
+
+/**
+ * A summary's size, and what it compacted where that's known ("~2.1k tokens from ~38k"),
+ * with what the figures mean on hover or focus.
+ */
+export function SummarySize({ summary }: { summary: Pick<LcmSummary, "level" | "tokens" | "inputTokens"> }) {
+  const size = tokensText(summary.tokens)
+  const source = summary.level === 1 ? "messages" : `level-${summary.level - 1} summaries`
+  const from = summary.inputTokens
+  const times = from === undefined || summary.tokens < 1 ? 0 : Math.round(from / summary.tokens)
+  const hint =
+    from === undefined
+      ? `This summary is about ${countText(summary.tokens)} tokens.`
+      : `This summary is about ${countText(summary.tokens)} tokens. It stands in for about ${countText(from)} tokens of ${source}${
+          times >= 2 ? `, ${times} times as much` : ""
+        }.`
+  return (
+    <Tooltip label={hint}>
+      <span
+        tabIndex={0}
+        data-summary-size
+        className="rounded-sm text-xs whitespace-nowrap text-muted outline-none focus-visible:ring-2 focus-visible:ring-focus"
+      >
+        {from === undefined ? size : `${size} from ~${countText(from)}`}
+      </span>
+    </Tooltip>
   )
 }
 

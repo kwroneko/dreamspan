@@ -107,6 +107,7 @@ export const makeLcmUiReadHandlers = Effect.gen(function* () {
         error: s.error,
         fresh: s.fresh,
         tokens: s.tokens,
+        ...(s.inputTokens === undefined ? {} : { inputTokens: s.inputTokens }),
         origin: s.origin,
         revisionNumber: s.revisionNumber,
         revisionCount: counts.get(s.id) ?? s.revisionNumber,
