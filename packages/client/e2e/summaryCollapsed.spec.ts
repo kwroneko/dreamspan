@@ -103,7 +103,10 @@ test("summaries start folded at a link to a summarized message, and after a swit
   await expectAllFolded(page)
   // The reader opens one: only that one opens, and it stays open.
   const second = messages(page).locator(`[data-timeline-summary="${chat.summaries[1]!.id}"]`)
-  await second.getByRole("button", { name: /^Expand messages/ }).click()
+  await second
+    .getByRole("button", { name: /^Show the / })
+    .first()
+    .click()
   await expect(second.locator("article[data-slot]")).toHaveCount(4)
   await expect(messages(page).locator('[data-timeline-summary] button[aria-expanded="true"]')).toHaveCount(1)
 })
