@@ -17,15 +17,16 @@ export function PersonaToggle({
   pending?: boolean
   /**
    * Among a row of icon buttons (the side panel's save cluster): one of them, the same 32 px
-   * square, hover, focus ring and disabled look, shown pressed when on and never wider, so
-   * nothing after it moves.
+   * height, hover, focus ring and disabled look; off a 32 px square, on pressed and wider with
+   * "Persona" after the icon. It's last in its row, so growing moves nothing before it.
    */
   compact?: boolean
 }) {
   if (compact)
     return (
-      // The save cluster's own recipe (ui/SaveControls.tsx: a ghost Button, 32 px square), pressed
-      // as the app's toggles are (`pressedButtonClass`), in the accent colour.
+      // The save cluster's own recipe (ui/SaveControls.tsx: a ghost Button, 32 px high), pressed
+      // as the app's toggles are (`pressedButtonClass`), in the accent colour. The icon keeps its
+      // place (8 px in) in both states.
       <Button
         variant="ghost"
         aria-label="Persona"
@@ -33,10 +34,13 @@ export function PersonaToggle({
         aria-busy={pending || undefined}
         disabled={pending}
         hint={pressed ? ON_HINT : OFF_HINT}
-        className={`h-8! w-8! px-0! ${pressedButtonClass} aria-pressed:text-accent! focus-visible:ring-2! focus-visible:ring-focus!`}
+        className={`h-8! justify-start gap-0! overflow-hidden px-2! text-xs transition-[width,background-color,color]! duration-150 motion-reduce:transition-none! ${pressed ? "w-22" : "w-8"} ${pressedButtonClass} aria-pressed:text-accent! focus-visible:ring-2! focus-visible:ring-focus!`}
         onClick={() => onPressedChange(!pressed)}
       >
-        <Icon name="person" />
+        <Icon name="person" className="shrink-0" />
+        <span aria-hidden={!pressed} className={`ml-1.5 ${pressed ? "opacity-100" : "invisible opacity-0"}`}>
+          Persona
+        </span>
       </Button>
     )
   // The aligned bare icon is centred 6px from the button edge; its 28px focus

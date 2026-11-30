@@ -162,9 +162,10 @@ async function structure(header: Locator, panel = true, allowWrap = false) {
     expect(counts.y - bounds.y - bounds.height).toBeGreaterThanOrEqual(4)
     if (!allowWrap) expect(bounds.y + bounds.height / 2).toBeCloseTo((nickname.y + nickname.height + counts.y) / 2, 0)
     if (!allowWrap) expect(counts.y + counts.height).toBeCloseTo(boxes.portraitBottom, 0)
-    // In the side panel Persona is one of the save cluster's icon buttons: their 32 px square, pressed or not.
+    // In the side panel Persona is one of the save cluster's icon buttons: their 32 px height, square
+    // when off, wider with its label when on.
     expect(bounds.height).toBe(32)
-    expect(bounds.width).toBe(32)
+    expect(bounds.width).toBe(boxes.pressed ? 88 : 32)
     const looks = await header.evaluate((root) => {
       const look = (button: Element) => {
         const style = getComputedStyle(button)
@@ -183,12 +184,9 @@ async function structure(header: Locator, panel = true, allowWrap = false) {
         pressed: persona.getAttribute("aria-pressed")
       }
     })
-    expect({ ...looks.persona, colour: null }).toEqual({ ...looks.expand, colour: null })
-    expect([looks.persona.width, looks.persona.height, looks.persona.radius]).toEqual([
-      looks.revert.width,
-      looks.revert.height,
-      looks.revert.radius
-    ])
+    expect([looks.persona.height, looks.persona.radius]).toEqual([looks.expand.height, looks.expand.radius])
+    expect([looks.persona.height, looks.persona.radius]).toEqual([looks.revert.height, looks.revert.radius])
+    if (looks.pressed === "false") expect(looks.persona.width).toBe(looks.revert.width)
     // On, it's marked in the accent colour, unlike every neighbour.
     if (looks.pressed === "true") expect(looks.persona.colour).not.toBe(looks.expand.colour)
   }
@@ -257,7 +255,7 @@ for (const width of [390, 1024, 1440])
           await expect(toggle).toHaveAccessibleDescription(OFF)
           await toggle.hover()
           await expect(page.getByText(OFF, { exact: true }).filter({ visible: true })).toBeVisible()
-          if (view !== "panel") await expect(toggle).toHaveCSS("transition-property", "none")
+          await expect(toggle).toHaveCSS("transition-property", "none")
           if (width === 1440 && view === "full" && index === 0) {
             await page.emulateMedia({ reducedMotion: "no-preference" })
             await expect(toggle).toHaveCSS("transition-duration", "0.15s")
@@ -351,13 +349,8 @@ for (const width of [390, 1024, 1440])
           await page.mouse.move(0, 0)
           await toggle.hover()
           await expect(page.getByText(ON, { exact: true }).filter({ visible: true })).toBeVisible()
-          if (view === "panel") {
-            // Pressing it moves nothing: it keeps its square.
-            expect((await toggle.boundingBox())!.width).toBe(off.width)
-          } else {
-            await expect.poll(async () => (await toggle.boundingBox())!.width).toBeGreaterThan(off.width)
-            await expect(toggle.locator("span").filter({ hasText: "Persona" })).toHaveCSS("opacity", "1")
-          }
+          await expect.poll(async () => (await toggle.boundingBox())!.width).toBeGreaterThan(off.width)
+          await expect(toggle.locator("span").filter({ hasText: "Persona" })).toHaveCSS("opacity", "1")
           await structure(header, view === "panel")
           await expect(toggle).toBeEnabled()
           if (work) {
