@@ -153,12 +153,13 @@ function useCardStore(refId: RefId) {
 function NewChat({ card, guidance }: { card: CastCard; guidance: boolean }) {
   const from = remoteOf(card.entityId)
   const search = { panel: `card:${card.entityId}`, guidance: guidance ? "on" : "off" }
-  const className = `${buttonClass("ghost")} h-8! px-2!`
+  // A long name ends in an ellipsis rather than running past the panel; the link still reads it whole.
+  const className = `${buttonClass("ghost")} h-8! max-w-full px-2!`
   return (
     <Tooltip label="Start a chat with only them, at their greeting.">
       {from === null ? (
         <Link to="/cards/$entityId/chat" params={{ entityId: card.entityId }} search={search} className={className}>
-          New chat with {card.name}
+          <span className="min-w-0 truncate">New chat with {card.name}</span>
         </Link>
       ) : (
         <Link
@@ -167,7 +168,7 @@ function NewChat({ card, guidance }: { card: CastCard; guidance: boolean }) {
           search={search}
           className={className}
         >
-          New chat with {card.name}
+          <span className="min-w-0 truncate">New chat with {card.name}</span>
         </Link>
       )}
     </Tooltip>
@@ -254,6 +255,19 @@ function CardPanel({
   const [searching, setSearching] = useState(false)
   const [searchMatch, setSearchMatch] = useState<SearchMatch | null>(null)
   const searchButton = useRef<HTMLButtonElement>(null)
+  // In the Persona row, not the name's: beside four icons the name was cut to a few letters
+  // (owner, 2026-11-30, on a phone; the default panel width cut it too).
+  const saveControls = (
+    <>
+      <SaveRevision store={store} adds={remote ? card.name : null} />
+      {/* A source's card too: the full editor shows it for reading (editor/ReadOnlyCard.tsx). */}
+      <SlotOutlet
+        slot={chatCardActions}
+        only="card.edit"
+        props={{ session, card, info, persona, past, presentation: "header" }}
+      />
+    </>
+  )
   return (
     <SearchNavigation value={searchMatch}>
       <div className="flex flex-col gap-4">
@@ -292,20 +306,9 @@ function CardPanel({
               <CardNameHeader
                 store={store}
                 call={call}
-                saveControls={
-                  <>
-                    <SaveRevision store={store} adds={remote ? card.name : null} />
-                    {/* A source's card too: the full editor shows it for reading (editor/ReadOnlyCard.tsx). */}
-                    <SlotOutlet
-                      slot={chatCardActions}
-                      only="card.edit"
-                      props={{ session, card, info, persona, past, presentation: "header" }}
-                    />
-                  </>
-                }
                 current={session === null ? undefined : { chatId: session.id, forkId: view.forkId }}
               />
-              <CardTokensRow panel store={store} entityId={card.entityId} label={card.label} />
+              <CardTokensRow panel store={store} entityId={card.entityId} label={card.label} actions={saveControls} />
             </>
           ) : (
             <h2

@@ -91,8 +91,11 @@ async function structure(header: Locator, panel = true, allowWrap = false) {
     }
     const portrait = box(root.querySelector("[data-card-header-portrait]")!)
     const stack = root.querySelector("[data-card-header-rows]")!
-    return { header: box(root), portrait, stack: box(stack), rows: [...stack.children].map(box) }
+    // At a narrow panel the save cluster and Persona share two lines, and the rows may pass the portrait.
+    const persona = root.querySelector('[data-card-header-row="persona"]')!.getBoundingClientRect().height
+    return { header: box(root), portrait, stack: box(stack), rows: [...stack.children].map(box), wrapped: persona > 32 }
   })
+  allowWrap ||= geometry.wrapped
   if (allowWrap) {
     expect(geometry.header.height).toBeCloseTo(Math.max(geometry.portrait.height, geometry.stack.height), 0)
   } else {
@@ -109,19 +112,28 @@ async function structure(header: Locator, panel = true, allowWrap = false) {
   if (panel) {
     const rhythm = await header.evaluate((root) => {
       const row = (name: string) => root.querySelector(`[data-card-header-row="${name}"]`)!.getBoundingClientRect()
-      const icon = root.querySelector<SVGSVGElement>('[data-card-header-row="persona"] button svg')!
+      const icon = root.querySelector<SVGSVGElement>(
+        '[data-card-header-row="persona"] button:not([data-card-header-actions] button) svg'
+      )!
       const svg = icon.getBoundingClientRect()
       // The person path starts at x=4 with a 2-unit round stroke in a 24-unit viewBox.
+      // The side panel's save cluster leads the row; Persona follows it.
+      const actions = root.querySelector('[data-card-header-row="persona"] [data-card-header-actions]')
+      const firstIcon = actions?.querySelector("svg")?.getBoundingClientRect()
       return {
         left: svg.x + (3 / 24) * svg.width,
         boxLeft: icon.parentElement!.getBoundingClientRect().x,
+        actionsRight: actions?.getBoundingClientRect().right ?? null,
+        firstIconLeft: firstIcon?.x ?? null,
         textLeft: row("nickname").x,
         pressed: icon.closest("button")!.getAttribute("aria-pressed") === "true",
         heights: [row("nickname").height, row("usage").height, row("persona").height]
       }
     })
-    expect(rhythm.left).toBeCloseTo(rhythm.textLeft + (rhythm.pressed ? 10 : 0), 0)
-    expect(rhythm.boxLeft).toBeCloseTo(rhythm.textLeft, 0)
+    expect(rhythm.actionsRight).not.toBeNull()
+    if (!allowWrap) expect(rhythm.boxLeft).toBeGreaterThanOrEqual(rhythm.actionsRight!)
+    // The first icon's visible edge lines up with the names above it.
+    expect(Math.abs(rhythm.firstIconLeft! - rhythm.textLeft)).toBeLessThanOrEqual(2)
     expect(rhythm.heights[0]).toBe(28)
     expect(rhythm.heights[1]).toBe(16)
     expect(rhythm.heights[2]).toBeGreaterThanOrEqual(28)
@@ -134,7 +146,9 @@ async function structure(header: Locator, panel = true, allowWrap = false) {
         const { x, y, width, height } = element.getBoundingClientRect()
         return { x, y, width, height }
       }
-      const button = root.querySelector('[data-card-header-row="persona"] button')!
+      const button = root.querySelector(
+        '[data-card-header-row="persona"] button:not([data-card-header-actions] button)'
+      )!
       return {
         bounds: box(button),
         nickname: box(root.querySelector('[data-card-header-row="nickname"]')!),
@@ -146,7 +160,7 @@ async function structure(header: Locator, panel = true, allowWrap = false) {
     const { bounds, nickname, counts } = boxes
     expect(bounds.y - nickname.y - nickname.height).toBeGreaterThanOrEqual(4)
     expect(counts.y - bounds.y - bounds.height).toBeGreaterThanOrEqual(4)
-    expect(bounds.y + bounds.height / 2).toBeCloseTo((nickname.y + nickname.height + counts.y) / 2, 0)
+    if (!allowWrap) expect(bounds.y + bounds.height / 2).toBeCloseTo((nickname.y + nickname.height + counts.y) / 2, 0)
     if (!allowWrap) expect(counts.y + counts.height).toBeCloseTo(boxes.portraitBottom, 0)
     expect(bounds.height).toBe(28)
     expect(bounds.width).toBe(boxes.pressed ? 88 : 32)
@@ -194,16 +208,19 @@ for (const width of [390, 1024, 1440])
               }
             }
           }
-          const save = identity.getByRole("group", { name: "Save", exact: true })
-          const at = (await save.boundingBox())!,
-            row = (await identity.boundingBox())!
-          const end =
-            view === "panel"
-              ? (await identity
-                  .getByRole("link", { name: `Open ${card.name} in the full editor`, exact: true })
-                  .boundingBox())!
-              : at
-          expect(row.x + row.width - end.x - end.width).toBeLessThanOrEqual(1)
+          if (view === "panel") {
+            // The side panel's save cluster is in the Persona row, before the toggle; the name keeps its row.
+            const actions = header.locator('[data-card-header-row="persona"] [data-card-header-actions]')
+            await expect(actions.getByRole("group", { name: "Save", exact: true })).toBeVisible()
+            await expect(
+              actions.getByRole("link", { name: `Open ${card.name} in the full editor`, exact: true })
+            ).toBeVisible()
+            await expect(identity.getByRole("group", { name: "Save", exact: true })).toHaveCount(0)
+          } else {
+            const at = (await identity.getByRole("group", { name: "Save", exact: true }).boundingBox())!,
+              row = (await identity.boundingBox())!
+            expect(row.x + row.width - at.x - at.width).toBeLessThanOrEqual(1)
+          }
           const usage = header.locator('[data-card-header-row="usage"]')
           await expect(usage.getByRole("link", { name: "1 chat", exact: true })).toBeVisible()
           await countsOrder(usage, true, view === "panel")
@@ -265,7 +282,9 @@ for (const width of [390, 1024, 1440])
               const measured = await header.evaluate((root) => {
                 const row = (name: string) =>
                   root.querySelector(`[data-card-header-row="${name}"]`)!.getBoundingClientRect()
-                const button = root.querySelector<HTMLButtonElement>('[data-card-header-row="persona"] button')!
+                const button = root.querySelector<HTMLButtonElement>(
+                  '[data-card-header-row="persona"] button:not([data-card-header-actions] button)'
+                )!
                 const svg = button.querySelector("svg")!.getBoundingClientRect()
                 return {
                   nameLeft: row("identity").x,
@@ -373,7 +392,7 @@ test("the default persona badge shares the bottom row at the panel minimum", asy
         const portrait = box("[data-card-header-portrait]")
         const nickname = box('[data-card-header-row="nickname"]')
         const counts = box('[data-card-header-row="usage"]')
-        const toggle = box('[data-card-header-row="persona"] button')
+        const toggle = box('[data-card-header-row="persona"] button:not([data-card-header-actions] button)')
         return {
           portraitBottom: portrait.bottom,
           countsBottom: counts.bottom,
@@ -392,7 +411,8 @@ test("the default persona badge shares the bottom row at the panel minimum", asy
     const bounds = (await row.boundingBox())!,
       button = (await toggle.boundingBox())!,
       label = (await badge.boundingBox())!
-    expect(label.x).toBeGreaterThanOrEqual(button.x + button.width)
+    // Beside the toggle, or on the next line where the save cluster leaves no room.
+    if (label.y < button.y + button.height) expect(label.x).toBeGreaterThanOrEqual(button.x + button.width)
     expect(label.x + label.width).toBeLessThanOrEqual(bounds.x + bounds.width + 1)
     if (work) {
       mkdirSync(work, { recursive: true })

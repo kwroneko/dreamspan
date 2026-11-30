@@ -134,7 +134,10 @@ const expectInlineNames = async (scope: Locator, full = false) => {
     const name = rect("[data-card-name]")
     const version = rect("[data-card-version]")
     const usage = rect('[data-card-header-row="usage"]')
+    // At a narrow panel the save cluster and Persona share two lines, and the rows may pass the portrait.
+    const wrapped = rect('[data-card-header-row="persona"]').height > 32
     return {
+      wrapped,
       bottom: stack.bottom,
       portraitBottom: portrait.bottom,
       nameMid: name.top + name.height / 2,
@@ -143,7 +146,7 @@ const expectInlineNames = async (scope: Locator, full = false) => {
       headerBottom: rect("[data-card-header]").bottom
     }
   })
-  expect.soft(geometry.bottom).toBeLessThanOrEqual(geometry.portraitBottom + 1)
+  if (!geometry.wrapped) expect.soft(geometry.bottom).toBeLessThanOrEqual(geometry.portraitBottom + 1)
   expect.soft(Math.abs(geometry.nameMid - geometry.versionMid)).toBeLessThanOrEqual(1)
   expect.soft(geometry.usageBottom).toBeLessThanOrEqual(geometry.headerBottom + 1)
   if (full) {
@@ -199,13 +202,15 @@ for (const scheme of ["light", "dark"] as const)
         const header = panel.locator("[data-card-header]")
         const slug = name.split(" ")[0]!.toLowerCase()
         await shoot(phone ? page : page.getByRole("complementary", { name: "Chat panel" }), `${mode}-${scheme}-${slug}`)
-        // Name, version and the save cluster share the portrait's top row.
+        // Name and version have the portrait's top row to themselves; the save cluster leads the Persona row.
         const { header: whole, portrait, save, first } = await measure(panel)
         expect.soft(Math.abs(portrait.y - first.y), `${name}: identity top`).toBeLessThanOrEqual(1)
+        const personaRow = await box(header.locator('[data-card-header-row="persona"]'))
+        expect.soft(save.y, `${name}: save in Persona row`).toBeGreaterThanOrEqual(personaRow.y - 1)
         expect
-          .soft(Math.abs(first.y + first.height / 2 - save.y - save.height / 2), `${name}: save centred in row one`)
-          .toBeLessThanOrEqual(1)
-        expect.soft(whole.x + whole.width - save.x - save.width, `${name}: save right`).toBeLessThanOrEqual(48)
+          .soft(save.y + save.height, `${name}: save in Persona row`)
+          .toBeLessThanOrEqual(personaRow.y + personaRow.height + 1)
+        expect.soft(save.x + save.width, `${name}: save inside`).toBeLessThanOrEqual(whole.x + whole.width)
         await expectInlineNames(panel)
         heights.push(whole.height)
         // "You" is on the persona's portrait, and only there.

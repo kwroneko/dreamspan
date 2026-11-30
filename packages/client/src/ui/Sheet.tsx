@@ -53,12 +53,11 @@ export function Sheet({
           initialFocus={initialFocus ?? closeRef}
           className={`fixed z-40 flex h-dvh flex-col bg-surface text-text outline-none transition-[translate,opacity] duration-150 data-ending-style:opacity-0 data-starting-style:opacity-0 motion-reduce:transition-none ${side ? "inset-y-0 left-0 w-[min(22rem,88vw)] lg:w-[var(--sidebar-width,22rem)] border-r border-border shadow-xl data-ending-style:-translate-x-4 data-starting-style:-translate-x-4" : "inset-0 data-ending-style:translate-y-4 data-starting-style:translate-y-4"}`}
         >
-          <div className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-2">
+          <div className="flex items-center gap-2 border-b border-border px-4 py-2">
             <BaseDialog.Title className="min-w-0 flex-1 truncate text-base font-semibold">{title}</BaseDialog.Title>
             {imageControls && (
-              <div className="max-sm:order-3 max-sm:flex max-sm:w-full max-sm:justify-end">
-                <ImageControls />
-              </div>
+              // Beside the close button at every width: on a phone a row of its own left a tall band under the title.
+              <ImageControls />
             )}
             <WindowClose ref={closeRef} onClick={() => onOpenChange(false)} />
           </div>

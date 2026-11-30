@@ -125,25 +125,40 @@ function CardTokens({ store }: { store: EditorStore }) {
   )
 }
 
-/** The shared Persona and chats/token rows; the side panel centres Persona above the bottom counts. */
+/**
+ * The shared Persona and chats/token rows; the side panel centres Persona above the bottom counts.
+ * `actions`: the save cluster, given to the Persona row (the side panel's) so the name has its row to itself.
+ */
 export function CardTokensRow({
   store,
   entityId,
   label,
-  panel = false
+  panel = false,
+  actions
 }: {
   store: EditorStore
   entityId: string
   label: string
   panel?: boolean
+  actions?: ReactNode
 }) {
   // The panel button owns its aligned box; no part extends into the portrait gutter.
   const persona = (
     <div
       data-card-header-row="persona"
       data-persona-align-start={panel || undefined}
-      className={`flex min-h-7 min-w-0 items-center ${panel ? "flex-1" : "h-7"}`}
+      className={`flex min-h-7 min-w-0 items-center ${panel ? "flex-1" : "h-7"} ${actions ? "flex-wrap gap-1" : ""}`}
     >
+      {actions && (
+        // Left of Persona, whose growth when pressed then moves nothing; each 32 × 28 px, as Persona is,
+        // and pulled left so the first icon lines up with the names above.
+        <div
+          data-card-header-actions
+          className="-ml-2 flex items-center gap-1 [&_:is(button,a.size-8)]:h-7! [&_:is(button,a.size-8)]:w-8!"
+        >
+          {actions}
+        </div>
+      )}
       <CardSurface placement="header" entityId={entityId as EntityId} label={label} />
     </div>
   )
@@ -259,6 +274,8 @@ export function CardNameHeader({
   }
 
   const Title = heading
+  // With nothing else on the row (the side panel moves its save cluster down), the name comes first.
+  const namePriority = centerTitle !== undefined || (saveControls === undefined && after === undefined)
   const Identity = centerTitle ? CenterHeaderContent : Fragment
   // Each row fits its own text; the title pencil follows its last visible line.
   return (
@@ -280,7 +297,7 @@ export function CardNameHeader({
               // In the column header the name's switcher comes first: the version gives up its room
               // before the name does, so a short name always shows whole (at 390 px the old 60% cap
               // left "Card 390" as "Car…" beside an empty version's "Add …").
-              className={`min-w-[var(--card-name-min)]! shrink data-[renaming]:min-w-[calc(3*var(--card-name-min)+0.5rem)]! data-[renaming]:max-w-none ${centerTitle ? "max-w-[calc(100%_-_var(--card-name-min)_-_2rem)]" : "max-w-[min(60%,calc(100%_-_var(--card-name-min)_-_0.25rem))]"}`}
+              className={`min-w-[var(--card-name-min)]! shrink data-[renaming]:min-w-[calc(3*var(--card-name-min)+0.5rem)]! data-[renaming]:max-w-none ${centerTitle ? "max-w-[calc(100%_-_var(--card-name-min)_-_2rem)]" : namePriority ? "max-w-[calc(100%_-_var(--card-name-min)_-_0.25rem)]" : "max-w-[min(60%,calc(100%_-_var(--card-name-min)_-_0.25rem))]"}`}
               onRename={async (next) => !(await clashes(next, version)) && rename({ name: next, nickname })}
             >
               {/* The pencil beside the heading, not in it: the heading's name is the card's name. */}
@@ -305,7 +322,7 @@ export function CardNameHeader({
               highlights={versionHighlights}
               allowEmpty
               // Leave the full editor's name switcher room for text beside its chevron.
-              className={`min-w-[var(--card-name-min)]! shrink text-xs text-muted data-[renaming]:min-w-[calc(3*var(--card-name-min)+0.5rem)]! ${centerTitle ? "shrink-[100] max-w-[calc(40%_-_0.25rem)] data-[renaming]:max-w-none" : ""}`}
+              className={`min-w-[var(--card-name-min)]! shrink text-xs text-muted data-[renaming]:min-w-[calc(3*var(--card-name-min)+0.5rem)]! ${centerTitle ? "shrink-[100] max-w-[calc(40%_-_0.25rem)] data-[renaming]:max-w-none" : namePriority ? "shrink-[100]" : ""}`}
               onRename={async (next) => {
                 if (await clashes(name, next)) return false
                 write({ version: next })
