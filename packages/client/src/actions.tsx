@@ -96,8 +96,20 @@ export function ErrorAlert({ error, title, actions }: { error: AppError | null; 
 
 /** When reads were last asked again by themselves after the connection dropped (see FailureView). */
 const autoRetries: Array<number> = []
+/** When reads were last retried because the RPC socket finished reconnecting (`rp:connected`). */
+const connectRetries: Array<number> = []
 const AUTO_RETRIES = 5
 const AUTO_RETRY_WINDOW_MS = 60_000
+/** Simultaneous views failing on the same drop share one retry wave against the budget. */
+const AUTO_RETRY_WAVE_MS = 500
+
+const recordRetry = (history: Array<number>, now: number) => {
+  while (history.length > 0 && history[0]! < now - AUTO_RETRY_WINDOW_MS) history.shift()
+  if (history.length >= AUTO_RETRIES) return false
+  const last = history.at(-1)
+  if (last === undefined || now - last >= AUTO_RETRY_WAVE_MS) history.push(now)
+  return true
+}
 
 /** Whether the server answers its health check, over plain HTTP, within a few seconds. */
 const serverAnswers = async () => {
@@ -112,16 +124,20 @@ const serverAnswers = async () => {
 /**
  * A query's failure, with a retry. A read lost with the connection isn't a dead server: the
  * socket drops when the server's answers are slow to arrive (a missed ping), and reconnects.
- * While the server answers its health check, the read is asked again by itself and this says
- * `still` with a spinner; "Can't reach the server" shows only when the server doesn't answer,
- * or when the connection keeps dropping (more than five times a minute).
+ * While the server answers its health check, the read is asked again by itself (and at once
+ * when the socket reconnects) and this says `still` with a spinner; "Can't reach the server"
+ * shows only when the server doesn't answer, or when the connection keeps dropping (more than
+ * five times a minute).
  */
 export function FailureView({
   cause,
+  waiting = false,
   onRetry,
   still = "Still loading…"
 }: {
   cause: Cause.Cause<unknown>
+  /** True while a retry of this failed read is already in flight. */
+  waiting?: boolean | undefined
   onRetry: () => void
   still?: string | undefined
 }) {
@@ -129,7 +145,7 @@ export function FailureView({
   const error = describeCause(cause)
   const unauthorized = error.tag === "Unauthorized"
   const transport = error.tag === "RpcClientError"
-  const [reachable, setReachable] = useState<boolean | null>(null)
+  const [unreachableFor, setUnreachableFor] = useState<Cause.Cause<unknown> | null>(null)
   const retry = useRef(onRetry)
   useEffect(() => {
     retry.current = onRetry
@@ -138,26 +154,38 @@ export function FailureView({
     if (unauthorized) registry.refresh(sessionAtom)
   }, [unauthorized, registry])
   useEffect(() => {
-    if (!transport) return
+    if (!transport || waiting) return
     let live = true
+    let retried = false
     let timer: ReturnType<typeof setTimeout> | undefined
+    const onConnected = () => {
+      if (!live || !recordRetry(connectRetries, Date.now())) return
+      retried = true
+      clearTimeout(timer)
+      timer = undefined
+      retry.current()
+    }
+    window.addEventListener("rp:connected", onConnected)
     void serverAnswers().then((answers) => {
-      if (!live) return
-      const now = Date.now()
-      while (autoRetries.length > 0 && autoRetries[0]! < now - AUTO_RETRY_WINDOW_MS) autoRetries.shift()
-      const again = answers && autoRetries.length < AUTO_RETRIES
-      setReachable(again)
-      if (again) {
-        autoRetries.push(now)
-        timer = setTimeout(() => retry.current(), 1_000)
+      if (!live || retried) return
+      const again = answers && recordRetry(autoRetries, Date.now())
+      if (!again) {
+        setUnreachableFor(cause)
+        return
       }
+      timer = setTimeout(() => {
+        if (!live || retried) return
+        retried = true
+        retry.current()
+      }, 1_000)
     })
     return () => {
       live = false
       clearTimeout(timer)
+      window.removeEventListener("rp:connected", onConnected)
     }
-  }, [transport])
-  if (transport && reachable !== false) return <Loading label={still} />
+  }, [transport, waiting, cause])
+  if (transport && (waiting || unreachableFor !== cause)) return <Loading label={still} onRetry={onRetry} />
   return (
     <ErrorAlert
       error={error}
@@ -185,7 +213,9 @@ export const allOf = <const Atoms extends Record<string, Atom.Atom<AsyncResult.A
         }
       ),
     (refresh) => {
-      for (const atom of Object.values(atoms)) refresh(atom)
+      Atom.batch(() => {
+        for (const atom of Object.values(atoms)) refresh(atom)
+      })
     }
   )
 
@@ -232,7 +262,9 @@ export function AsyncView<A, E>({
   const refresh = useAtomRefresh(atom)
   return AsyncResult.match(result, {
     onInitial: () => <Loading label={loading} onRetry={refresh} />,
-    onFailure: (failure) => <FailureView cause={failure.cause} onRetry={refresh} still={still} />,
+    onFailure: (failure) => (
+      <FailureView cause={failure.cause} waiting={failure.waiting} onRetry={refresh} still={still} />
+    ),
     onSuccess: (success) => children(success.value, success.waiting)
   })
 }

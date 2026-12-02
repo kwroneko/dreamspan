@@ -170,7 +170,7 @@ function CharacterChats({ card }: { card: CardUsage }) {
       />
       {forks.loading ? (
         forks.failure ? (
-          <FailureView cause={forks.failure.cause} onRetry={refresh} />
+          <FailureView cause={forks.failure.cause} waiting={forks.failure.waiting} onRetry={refresh} />
         ) : (
           <Loading label="Loading chats…" onRetry={refresh} />
         )
@@ -196,7 +196,9 @@ function CharacterChats({ card }: { card: CardUsage }) {
             label="chats"
             onLoad={() => setLimit(Math.min(SHELL_SECTION_LIMIT, limit + 50))}
           />
-          {forks.failure && <FailureView cause={forks.failure.cause} onRetry={refresh} />}
+          {forks.failure && (
+            <FailureView cause={forks.failure.cause} waiting={forks.failure.waiting} onRetry={refresh} />
+          )}
         </>
       )}
     </div>

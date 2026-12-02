@@ -69,7 +69,7 @@ export function GroupGrid({
   useLayoutEffect(() => () => onReady?.(false), [onReady])
   if (forks.loading)
     return forks.failure ? (
-      <FailureView cause={forks.failure.cause} onRetry={refresh} />
+      <FailureView cause={forks.failure.cause} waiting={forks.failure.waiting} onRetry={refresh} />
     ) : quiet ? null : (
       <Loading label="Loading groups…" />
     )
@@ -90,7 +90,7 @@ export function GroupGrid({
         label="groups"
         onLoad={() => setLimit({ key, limit: Math.min(SHELL_SECTION_LIMIT, shown + PAGE_ROWS) })}
       />
-      {forks.failure && <FailureView cause={forks.failure.cause} onRetry={refresh} />}
+      {forks.failure && <FailureView cause={forks.failure.cause} waiting={forks.failure.waiting} onRetry={refresh} />}
     </div>
   )
 }

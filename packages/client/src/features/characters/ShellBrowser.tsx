@@ -1000,7 +1000,12 @@ function SortSwitch({
 function ListFailure({ forks }: { forks: ReturnType<typeof useShellForks> }) {
   const refresh = useAtomRefresh(forks.atom)
   return forks.failure ? (
-    <FailureView cause={forks.failure.cause} onRetry={refresh} still="Still loading your chats…" />
+    <FailureView
+      cause={forks.failure.cause}
+      waiting={forks.failure.waiting}
+      onRetry={refresh}
+      still="Still loading your chats…"
+    />
   ) : null
 }
 

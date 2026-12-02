@@ -19,9 +19,16 @@ export class AppClient extends AtomRpc.Service<AppClient>()("rp/AppClient", {
       Layer.succeed(Socket.WebSocketConstructor)((address, options) => {
         if (options !== undefined && typeof options !== "string" && !Array.isArray(options))
           throw new TypeError("WebSocket client options are not supported by the browser")
-        const socket = new WebSocket(address, options)
-        socket.addEventListener("open", () => window.dispatchEvent(new Event("rp:connected")), { once: true })
-        return socket
+        return new WebSocket(address, options)
+      })
+    ),
+    Layer.provide(
+      Layer.succeed(RpcClient.ConnectionHooks)({
+        // Runs after the socket protocol clears its disconnect error, so listeners can send at once.
+        onConnect: Effect.sync(() => {
+          window.dispatchEvent(new Event("rp:connected"))
+        }),
+        onDisconnect: Effect.void
       })
     ),
     Layer.provide(TransportJson)

@@ -296,7 +296,12 @@ function Page({
   if (AsyncResult.isFailure(result))
     return (
       <li>
-        <FailureView cause={result.cause} onRetry={refresh} still="Still searching your messages…" />
+        <FailureView
+          cause={result.cause}
+          waiting={result.waiting}
+          onRetry={refresh}
+          still="Still searching your messages…"
+        />
       </li>
     )
   if (!page)

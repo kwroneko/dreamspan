@@ -162,7 +162,7 @@ export function GroupPage() {
         </Tooltip>
       </EmptyState>
     ) : (
-      <FailureView cause={result.cause} onRetry={refresh} />
+      <FailureView cause={result.cause} waiting={result.waiting} onRetry={refresh} />
     )
   }
   return <Loading label="Loading the group…" onRetry={refresh} />

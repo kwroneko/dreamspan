@@ -271,7 +271,8 @@ function Pages({ search, offset = 0 }: { search: string; offset?: number }) {
     setGone((current) => new Map(current).set(row.chat.id, rows))
     deleted(result.value)
   }
-  if (forks.loading && forks.failure) return <FailureView cause={forks.failure.cause} onRetry={refresh} />
+  if (forks.loading && forks.failure)
+    return <FailureView cause={forks.failure.cause} waiting={forks.failure.waiting} onRetry={refresh} />
   if (forks.loading) return <Spinner />
   const visible = rows.filter((row) => gone.get(row.chat.id) !== rows)
   return (
@@ -314,7 +315,7 @@ function Pages({ search, offset = 0 }: { search: string; offset?: number }) {
           }}
         />
       )}
-      {forks.failure && <FailureView cause={forks.failure.cause} onRetry={refresh} />}
+      {forks.failure && <FailureView cause={forks.failure.cause} waiting={forks.failure.waiting} onRetry={refresh} />}
       <ErrorAlert error={action.error} />
     </>
   )

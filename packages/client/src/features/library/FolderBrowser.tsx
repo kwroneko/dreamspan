@@ -69,7 +69,7 @@ export function FolderBrowser({
     onFailure: (failure) =>
       Cause.squash(failure.cause) instanceof Forbidden ? null : (
         <div className="flex flex-col gap-2">
-          <FailureView cause={failure.cause} onRetry={refresh} />
+          <FailureView cause={failure.cause} waiting={failure.waiting} onRetry={refresh} />
           {/* The folder it started at may be gone since: the home folder still is. */}
           {shown !== null && (
             <Button

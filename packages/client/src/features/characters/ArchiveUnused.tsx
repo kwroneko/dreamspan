@@ -92,7 +92,7 @@ function Selection({
     <>
       {AsyncResult.match(result, {
         onInitial: () => <Loading label="Finding cards…" onRetry={refresh} />,
-        onFailure: (failure) => <FailureView cause={failure.cause} onRetry={refresh} />,
+        onFailure: (failure) => <FailureView cause={failure.cause} waiting={failure.waiting} onRetry={refresh} />,
         onSuccess: ({ value: cards }) => (
           <>
             <p className="text-sm text-muted">

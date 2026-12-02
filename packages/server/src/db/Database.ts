@@ -118,11 +118,13 @@ const REPLY_READS: ReadonlySet<string> = new Set([
   "CachePrefixWarm"
 ])
 
-/** Startup preferences/import notices must not sit behind paged history reads. */
+/** Startup preferences/import notices and connection lists must not sit behind paged history reads. */
 const SHORT_READS: ReadonlySet<string> = new Set([
   "GetSessionUser",
   "GetDisplayPrefs",
   "ListStImports",
+  "ListConnections",
+  "ListCredentials",
   "ShellEpoch",
   "GetSplitChatsFast",
   "ThreadsOfFast"
