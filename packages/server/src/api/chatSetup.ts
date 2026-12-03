@@ -851,6 +851,41 @@ export const makeChatSetupHandlers = Effect.gen(function* () {
             versionId: result.version.id,
             ...(result.chat.currentForkId === null ? {} : { forkId: result.chat.currentForkId })
           })
+        } else {
+          // A first send without a reply still commits the cards' live greetings into the chat:
+          // checkpoint any active card drafts now (ARCHITECTURE §14.2a).
+          const liveIds = [...new Set([...cards, ...(persona === null ? [] : [persona])])].filter(
+            (entityId) => remoteOf(entityId) === null
+          )
+          const used = yield* Effect.forEach(liveIds, (entityId) =>
+            reader.GetCardForChat({ userId: id, entityId }).pipe(
+              Effect.flatMap((card) =>
+                card.refId === undefined
+                  ? Effect.succeed(null)
+                  : reader.GetRef({ userId: id, refId: card.refId }).pipe(
+                      Effect.map(({ ref }) => ({
+                        entity: entityId as string,
+                        ref: ref.id as string,
+                        revision: ref.headRevisionId as string
+                      }))
+                    )
+              ),
+              Effect.catchTag("NotFound", () => Effect.succeed(null))
+            )
+          ).pipe(Effect.map((entries) => entries.filter((entry) => entry !== null)))
+          if (used.length > 0) {
+            const { cut } = yield* writer.CheckpointLiveText({
+              userId: id,
+              chatId: result.chat.id,
+              forkId: result.chat.currentForkId,
+              slotId: result.slotId,
+              versionId: result.version.id,
+              leafSlotId: result.slotId,
+              message: 1,
+              used
+            })
+            if (cut > 0) hub.publish(result.chat.id, { _tag: "State" })
+          }
         }
         const { entry } = yield* reader.GetSlot({ userId: id, slotId: result.slotId })
         return {

@@ -81,3 +81,31 @@ it("a value draft changes only its affected editor snapshots and preserves docum
   expect(Object.getPrototypeOf(store.value([]))).toBe(Object.prototype)
   expect(Object.prototype).not.toHaveProperty("retained")
 })
+
+it("notifies draft subscribers when a field returns to dirty before its debounce completes", async () => {
+  const snapshot = {
+    ref: { id: "card-ref", kind: "card", headRevisionId: "rev-1", label: "Mira", subtitle: "" },
+    doc: { name: "Mira", alternate_greetings: [] as Array<string> },
+    drafts: []
+  }
+  const store = new EditorStore(
+    "card-ref" as never,
+    "synthetic",
+    (async () => ({ ok: true, value: snapshot })) as unknown as Caller,
+    { setTimer: () => 0, clearTimer: () => {}, now: () => 1, keepalive: async () => false }
+  )
+  await store.load()
+  const dirtyCounts: Array<number> = []
+  store.subscribe("drafts")(() => dirtyCounts.push(store.state().dirty))
+
+  // Add a greeting -> dirty becomes 1.
+  store.setValue(["alternate_greetings"], [""])
+  expect(store.state().dirty).toBe(1)
+  // Remove it before debounce saves -> dirty becomes 0 immediately.
+  store.setValue(["alternate_greetings"], [])
+  expect(store.state().dirty).toBe(0)
+  // Add a greeting again while field.local is still non-null -> dirty must become 1 immediately.
+  store.setValue(["alternate_greetings"], ["Hello!"])
+  expect(store.state().dirty).toBe(1)
+  expect(dirtyCounts).toEqual([1, 0, 1])
+})

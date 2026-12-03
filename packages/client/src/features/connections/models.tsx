@@ -80,7 +80,7 @@ export function EditModelDialog({
         focus ? () => document.querySelector<HTMLElement>(`[role="dialog"] [data-model-field="${focus}"]`) : undefined
       }
     >
-      <ModelSettingsEditor model={model} focus={focus} onSaved={() => onOpenChange(false)} />
+      <ModelSettingsEditor model={model} focus={focus} />
     </Dialog>
   )
 }
@@ -120,7 +120,7 @@ export function ModelSettingsDialog({
   return (
     <Dialog open onOpenChange={onOpenChange} title={model ? `Edit ${model.key}` : "Model settings"} size="wide">
       {model ? (
-        <ModelSettingsEditor model={model} focus={focus} onSaved={() => onOpenChange(false)} />
+        <ModelSettingsEditor model={model} focus={focus} />
       ) : load.error ? (
         <ErrorAlert error={load.error} />
       ) : missing ? (

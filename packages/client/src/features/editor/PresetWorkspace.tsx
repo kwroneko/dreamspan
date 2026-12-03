@@ -20,6 +20,7 @@ import type { ChatSession, ChatView } from "../chat/session.ts"
 import { useTabRegion, useWorkbench, useWorkbenchTab } from "../workbench/tab.tsx"
 import { useCaller } from "./caller.ts"
 import { browserEnv } from "./backup.ts"
+import { openEditorStores } from "./openEditors.ts"
 import { EditorStore } from "./store.ts"
 import { boundEditorSurroundings, NOTE_FOCUS, workspaceViews } from "./workspaceViews.ts"
 /** The chat the workspace is in, for what a card's save offers after it (a rename in the history). */
@@ -110,7 +111,13 @@ export function PresetWorkspace({
     const key = chatNote ? `${ref}\n${chatNote.chatId}\n${chatNote.forkId ?? ""}\n${chatNote.slotId ?? ""}` : ref
     let value = stores.get(key)
     if (!value) {
-      value = new EditorStore(ref, userId, call, browserEnv, chatNote)
+      const open = chatNote
+        ? undefined
+        : openEditorStores(ref).find(
+            (candidate): candidate is EditorStore =>
+              candidate instanceof EditorStore && !candidate.readOnly && candidate.chatNote === undefined
+          )
+      value = open ?? new EditorStore(ref, userId, call, browserEnv, chatNote)
       stores.set(key, value)
       edits.add(key, value.unsavedSource)
     }

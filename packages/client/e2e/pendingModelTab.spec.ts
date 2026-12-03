@@ -59,8 +59,6 @@ for (const [width, height] of [
     await expect(temperature).toBeVisible({ timeout: 30_000 })
     const value = width === 1440 ? "0.3" : "0.6"
     await temperature.fill(value)
-    await tab.getByRole("button", { name: "Save model settings", exact: true }).click()
-    await expect(tab.getByRole("button", { name: "Save model settings", exact: true })).toBeEnabled()
     await expect
       .poll(async () => {
         const models = await asUser(server(), ADMIN.handle, ADMIN.password, (api) =>

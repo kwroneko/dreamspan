@@ -46,7 +46,8 @@ test("refresh, hide, edit and add models", async ({ page }) => {
   await expect(dialog.getByLabel("Your output limit (tokens)", { exact: true })).toHaveCount(0)
   await dialog.getByRole("button", { name: "Set the output limit yourself" }).click()
   await dialog.getByLabel("Your output limit (tokens)", { exact: true }).fill("8000")
-  await dialog.getByRole("button", { name: "Save" }).click()
+  await expect(dialog.getByRole("status")).toContainText("Saved.")
+  await page.keyboard.press("Escape")
   await expect(dialog).toBeHidden()
   await expect(models.getByRole("row").filter({ hasText: "My large model" })).toContainText("Output 8k*")
 
@@ -80,10 +81,11 @@ test("model settings take typed decimals and keep the reply length apart from th
   await field("Top P").clear()
   await field("Reply length").pressSequentially("1200")
   await field("Seed").pressSequentially("x")
-  await dialog.getByRole("button", { name: "Save model settings" }).click()
   await expect(dialog.getByText("Check the fields marked below.")).toBeVisible()
   await field("Seed").clear()
-  await dialog.getByRole("button", { name: "Save model settings" }).click()
+  await expect(dialog.getByText("Check the fields marked below.")).toHaveCount(0)
+  await expect(dialog.getByRole("status")).toContainText("Saved.")
+  await page.keyboard.press("Escape")
   await expect(dialog).toBeHidden()
   // The reply length is a setting; the output limit the provider reports is unchanged.
   await expect(models.getByRole("row").filter({ hasText: "Fake Large" })).toContainText("Output 65.5k (assumed)")

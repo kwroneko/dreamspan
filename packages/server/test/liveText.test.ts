@@ -357,4 +357,54 @@ describe("live text", () => {
       assert.lengthOf(yield* h.api.ListRevisions({ refId: preset, limit: 50 }), before + 1)
     })
   )
+
+  it.live("new chats see unsaved card greetings immediately and checkpoint them when the chat commits", () =>
+    Effect.gen(function* () {
+      const api = yield* client()
+      const card = yield* api.CreateCard({ label: "Harbor", name: "Harbor" })
+      yield* type(api, card.id, textField(["first_mes"]), "Welcome to the harbor.")
+      yield* type(
+        api,
+        card.id,
+        valueField(["alternate_greetings"]),
+        JSON.stringify(["A fresh salt breeze greets you."])
+      )
+
+      // Without saving a revision, GetCardForChat and OpenDraftChat already see the live greetings.
+      const beforeRevisions = (yield* api.ListRevisions({ refId: card.id, limit: 50 })).length
+      const preview = yield* api.GetCardForChat({ entityId: card.entityId })
+      assert.deepStrictEqual(preview.greetings, ["Welcome to the harbor.", "A fresh salt breeze greets you."])
+
+      const pending = yield* api.OpenDraftChat({ draftFor: `card:${card.entityId}` })
+      const greetingSlotId = pending.activeLeafSlotId!
+      const versions = yield* api.ListVersions({ slotId: greetingSlotId })
+      const greetingTexts = versions.map((v) => v.content)
+      assert.deepStrictEqual(greetingTexts, ["Welcome to the harbor.", "A fresh salt breeze greets you."])
+      // Opening a pending chat does not cut a revision yet.
+      assert.lengthOf(yield* api.ListRevisions({ refId: card.id, limit: 50 }), beforeRevisions)
+
+      // Committing the pending chat (even without a model reply) checkpoints the live card drafts.
+      yield* api.SendMessage({
+        chatId: pending.id,
+        parentSlotId: greetingSlotId,
+        branch: false,
+        content: "Hello!",
+        speakerEntityId: null,
+        replySpeakerEntityId: null,
+        reply: false
+      })
+      const afterRevisions = yield* api.ListRevisions({ refId: card.id, limit: 50 })
+      assert.lengthOf(afterRevisions, beforeRevisions + 1)
+      assert.strictEqual(afterRevisions[0]!.origin, "generation")
+      const opened = yield* api.OpenEditor({ refId: card.id })
+      assert.strictEqual(opened.doc.first_mes, "Welcome to the harbor.")
+      assert.deepStrictEqual(opened.doc.alternate_greetings, ["A fresh salt breeze greets you."])
+      assert.isTrue(opened.drafts.every((d) => d.status !== "active"))
+
+      // A protected draft does not leak into GetCardForChat: it falls back to the saved head.
+      yield* type(api, card.id, valueField(["html_scripts_approved"]), "true")
+      const protectedCheck = yield* api.GetCardForChat({ entityId: card.entityId })
+      assert.isUndefined(protectedCheck.htmlScripts)
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
 })

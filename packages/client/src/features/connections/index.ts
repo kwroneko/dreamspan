@@ -1,4 +1,5 @@
 import { routes } from "../../routes.tsx"
+import { replyHooks } from "../chat/replyHooks.ts"
 import {
   connectionSections,
   ConnectionPage,
@@ -13,9 +14,14 @@ import {
 import { DefaultModelSection } from "./defaultModel.tsx"
 import { ConnectionsPage, NewConnectionPage } from "./list.tsx"
 import { ModelsSection } from "./modelTable.tsx"
+import { flushOpenModelEditors } from "./openModelEditors.ts"
 import { TokenCountingSection } from "./tokenCounting.tsx"
 
 export const register = () => {
+  replyHooks.register({
+    id: "connections.model-settings",
+    beforeReply: flushOpenModelEditors
+  })
   routes.register({
     id: "settings.connections",
     parent: "settings",

@@ -55,6 +55,15 @@ test.beforeAll(async () => {
         })
       }
       yield* api.AddUserModel({ connectionId: connection.id, key: "short-output", overrides: { maxOutput: 100 } })
+      yield* api.AddUserModel({
+        connectionId: connection.id,
+        key: "log-slider-1340",
+        overrides: {
+          context: 300_000,
+          maxOutput: 64_000,
+          settings: { samplers: { openai_max_context: 300_000, openai_max_tokens: 50_000 } }
+        }
+      })
       for (const key of ["reset-limits-a", "reset-limits-b"]) {
         yield* api.AddUserModel({ connectionId: connection.id, key, overrides: { context: 1024, maxOutput: 1024 } })
       }
@@ -113,15 +122,14 @@ test("an inherited summary marker can be saved Off and restored to the provider 
   await expect(marker()).toHaveText("Provider default (On)")
   await marker().click()
   await page.getByRole("option", { name: "Off", exact: true }).click()
-  await dialog.getByRole("button", { name: "Save model settings", exact: true }).click()
   await expect.poll(markerOverride).toBe(false)
   await page.reload()
-  dialog = await open(page, key)
+  dialog = page.getByRole("dialog", { name: `Edit ${key}`, exact: true })
+  await expect(dialog.getByRole("textbox", { name: "Display name", exact: true })).toBeVisible()
   if (!(await marker().isVisible())) await dialog.getByText("Advanced", { exact: true }).click()
   await expect(marker()).toHaveText("Off")
   await marker().click()
   await page.getByRole("option", { name: "Provider default (On)", exact: true }).click()
-  await dialog.getByRole("button", { name: "Save model settings", exact: true }).click()
   await expect.poll(markerOverride).toBeUndefined()
 })
 
@@ -221,7 +229,8 @@ for (const [width, height] of [
     await expect(dialog.locator('[data-rows="sampling"]')).toContainText("number")
     await expectLayout(page, info, `model-settings-advanced-${width}`, { scope: "[role=dialog]" })
 
-    await dialog.getByRole("button", { name: "Save model settings", exact: true }).click()
+    await expect.poll(async () => (await saved(key)).overrides.sampling).toEqual({ top_n_sigma: 1.5 })
+    await page.keyboard.press("Escape")
     await expect(dialog).toBeHidden()
     const stored = await saved(key)
     expect(stored.overrides.context).toBe(60000)
@@ -253,9 +262,9 @@ for (const [width, height] of [
     const verbosity = dialog.getByRole("group", { name: "Verbosity", exact: true })
     await expect(verbosity).toBeVisible()
     await verbosity.getByRole("button", { name: "High", exact: true }).click()
-    await dialog.getByRole("button", { name: "Save model settings", exact: true }).click()
+    await expect.poll(async () => (await saved(gpt)).overrides.settings?.samplers?.verbosity).toBe("high")
+    await page.keyboard.press("Escape")
     await expect(dialog).toBeHidden()
-    expect((await saved(gpt)).overrides.settings?.samplers?.verbosity).toBe("high")
   })
 
 test("clearing bulk limit overrides clamps against inherited limits", async ({ page }) => {
@@ -310,7 +319,7 @@ test("context and reply length sliders are logarithmic, at 1340 dark", async ({ 
   await page.emulateMedia({ reducedMotion: "reduce", colorScheme: "dark" })
   await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
   await page.goto(`${server().url}/settings/connections/${connectionId}`)
-  const dialog = await open(page, "copy-source-1440")
+  const dialog = await open(page, "log-slider-1340")
   const length = dialog.getByRole("group", { name: "Length", exact: true })
   const context = length.getByRole("textbox", { name: "Context", exact: true })
   const slider = length.getByRole("slider", { name: "Context slider" })
@@ -398,7 +407,7 @@ for (const [width, height] of [
   [1440, 900],
   [390, 844]
 ] as const)
-  test(`copy settings from another model at ${width}: filled, limited, unsaved until Save`, async ({ page }, info) => {
+  test(`copy settings from another model at ${width}: filled, limited, auto-saved`, async ({ page }, info) => {
     test.setTimeout(120_000)
     await page.setViewportSize({ width, height })
     await page.emulateMedia({ reducedMotion: "reduce" })
@@ -430,30 +439,20 @@ for (const [width, height] of [
     ).toBeVisible()
     await expectLayout(page, info, `model-settings-copied-${width}`, { scope: "[role=dialog]" })
 
-    // Nothing is saved yet.
-    expect((await saved(key)).overrides.settings?.samplers?.temperature).toBe(1.2)
-    expect((await saved(key)).overrides.sampling).toBeUndefined()
-
-    // A reload mid-review keeps the copied values, unsaved.
-    await page.reload()
-    // The dialog was open: the reload opens it again, with the copied values.
-    dialog = page.getByRole("dialog", { name: `Edit ${key}`, exact: true })
-    await expect(dialog.getByRole("textbox", { name: "Temperature", exact: true })).toHaveValue("0.4")
-    await expect(dialog.getByRole("textbox", { name: "Reply length", exact: true })).toHaveValue("8000")
-    await expect(
-      dialog.locator('[data-range="openai_max_context"]').getByText("Limited", { exact: true })
-    ).toBeVisible()
-    await dialog.getByText("Advanced", { exact: true }).click()
-    await expect(dialog.getByRole("textbox", { name: "Parameter value 1", exact: true })).toHaveValue("2")
-    expect((await saved(key)).overrides.settings?.samplers?.temperature).toBe(1.2)
-
-    // Save stores them; the name and limits are this model's own.
-    await dialog.getByRole("button", { name: "Save model settings", exact: true }).click()
-    await expect(dialog).toBeHidden()
+    // Copied settings save automatically; the name and limits stay this model's own.
+    await expect.poll(async () => (await saved(key)).overrides.settings?.samplers?.temperature).toBe(0.4)
     const stored = await saved(key)
     expect(stored.overrides).toMatchObject({ name: "The target", maxOutput: 8000, reasoning: false })
     expect(stored.overrides.context).toBeUndefined()
     expect(stored.overrides.sampling).toEqual({ top_n_sigma: 2 })
     expect(stored.overrides.settings?.stop).toEqual(["END"])
     expect(stored.overrides.settings?.samplers).toEqual({ openai_max_tokens: 8000, temperature: 0.4 })
+
+    // Reloading shows the saved copied values.
+    await page.reload()
+    dialog = page.getByRole("dialog", { name: `Edit ${key}`, exact: true })
+    await expect(dialog.getByRole("textbox", { name: "Temperature", exact: true })).toHaveValue("0.4")
+    await expect(dialog.getByRole("textbox", { name: "Reply length", exact: true })).toHaveValue("8000")
+    await dialog.getByText("Advanced", { exact: true }).click()
+    await expect(dialog.getByRole("textbox", { name: "Parameter value 1", exact: true })).toHaveValue("2")
   })

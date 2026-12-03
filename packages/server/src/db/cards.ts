@@ -1,4 +1,5 @@
 import type { RegexScript } from "@dreamspan/shared/docs/regexScript.ts"
+import { applyDrafts, droppedDrafts, validateDoc } from "@dreamspan/shared/editing.ts"
 import { stateEventsThrough } from "./stateRead.ts"
 import { displayEndOf } from "./displayPath.ts"
 import { forkAt } from "./forkState.ts"
@@ -201,6 +202,37 @@ export const loadCastCards = (sql: SqlClient.SqlClient, userId: UserId, ids: Rea
       )
 
 /**
+ * Applies a card's active editor drafts to its head JSON, matching `CheckpointLiveText`:
+ * orphan drafts are ignored, and any invalid or protected draft falls back to the saved head.
+ */
+const applyLiveCardDrafts = (
+  docJson: string,
+  drafts: ReadonlyArray<{ readonly field: string; readonly content: string }>
+): string => {
+  if (drafts.length === 0) return docJson
+  let head: Record<string, unknown>
+  try {
+    const parsed: unknown = JSON.parse(docJson)
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return docJson
+    head = parsed as Record<string, unknown>
+  } catch {
+    return docJson
+  }
+  const orphans = new Set(
+    applyDrafts("card", head, drafts)
+      .problems.filter((problem) => problem.orphan)
+      .map((problem) => problem.field)
+  )
+  const kept = drafts.filter((row) => !orphans.has(row.field))
+  if (kept.length === 0) return docJson
+  const applied = applyDrafts("card", head, kept)
+  if (applied.problems.length > 0) return docJson
+  const valid = validateDoc("card", applied.doc)
+  if (!valid.ok || droppedDrafts("card", applied.doc, valid.doc, kept).length > 0) return docJson
+  return JSON.stringify(valid.doc)
+}
+
+/**
  * The user's cards: `ids` (binned ones included, so a chat can still name them), or every
  * live one. Each is read from its single upstream ref; the
  * chat's own `card.binding` isn't applied yet (the context assembler resolves that).
@@ -220,6 +252,48 @@ export const loadCards = (sql: SqlClient.SqlClient, userId: UserId, ids: Readonl
         WHERE e.owner_user_id = ${userId} AND e.kind = 'card' AND e.purged_at IS NULL
           AND ${ids === null ? sql`e.deleted_at IS NULL AND e.archived_at IS NULL` : sql.in("e.id", ids)}
         ORDER BY r.label COLLATE NOCASE, e.id`.pipe(Effect.map((rows) => rows.map(parse)))
+
+/**
+ * Like `loadCards`, with each card's active `entity_field` drafts applied so new chats and
+ * greeting previews immediately see unsaved edits (ARCHITECTURE §14.2a).
+ */
+export const loadLiveCards = (sql: SqlClient.SqlClient, userId: UserId, ids: ReadonlyArray<EntityId> | null) =>
+  ids !== null && ids.length === 0
+    ? Effect.succeed([] as Array<CardText>)
+    : Effect.gen(function* () {
+        const rows = yield* sql<CardRow>`
+          SELECT e.id AS entity_id, r.id AS ref_id, r.label, rev.doc_json, e.deleted_at IS NOT NULL AS in_bin,
+            EXISTS (SELECT 1 FROM entity_tags t WHERE t.entity_id = e.id AND t.tag = 'persona') AS persona
+          FROM entities e
+          JOIN entity_refs r ON r.id = (
+            SELECT r2.id FROM entity_refs r2 WHERE r2.entity_id = e.id
+            LIMIT 1)
+          JOIN entity_revisions rev ON rev.id = r.head_revision_id
+          WHERE e.owner_user_id = ${userId} AND e.kind = 'card' AND e.purged_at IS NULL
+            AND ${ids === null ? sql`e.deleted_at IS NULL AND e.archived_at IS NULL` : sql.in("e.id", ids)}
+          ORDER BY r.label COLLATE NOCASE, e.id`
+        if (rows.length === 0) return [] as Array<CardText>
+        const refIds = rows.flatMap((row) => (row.ref_id === undefined ? [] : [row.ref_id]))
+        const draftRows =
+          refIds.length === 0
+            ? []
+            : yield* sql<{ target_id: string; field: string; content: string }>`
+                SELECT target_id, field, content FROM drafts
+                WHERE user_id = ${userId} AND target_kind = 'entity_field' AND status = 'active'
+                  AND target_id IN ${sql.in(refIds)}
+                ORDER BY field`
+        if (draftRows.length === 0) return rows.map(parse)
+        const byRef = new Map<string, Array<{ readonly field: string; readonly content: string }>>()
+        for (const row of draftRows) {
+          const list = byRef.get(row.target_id)
+          if (list) list.push(row)
+          else byRef.set(row.target_id, [row])
+        }
+        return rows.map((row) => {
+          const drafts = row.ref_id === undefined ? undefined : byRef.get(row.ref_id)
+          return parse(drafts ? { ...row, doc_json: applyLiveCardDrafts(row.doc_json, drafts) } : row)
+        })
+      })
 
 /**
  * `card` as a chat uses it: the name, avatar and lorebook flag of `revisionId` (the version

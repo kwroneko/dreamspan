@@ -246,6 +246,13 @@ export const makeChatHandlers = Effect.gen(function* () {
               content: params.content
             })
           : { content: params.content }
+      const wasPending =
+        params.kind === "message" && params.noReply === true
+          ? yield* reader.GetChat({ userId: user, chatId: params.chatId }).pipe(
+              Effect.map((chat) => chat.status === "pending"),
+              Effect.catchTag("NotFound", () => Effect.succeed(false))
+            )
+          : false
       const outcome = yield* sendAttachments(user, params, (attachments) =>
         writer.SendOrQueue({
           userId: user,
@@ -306,6 +313,47 @@ export const makeChatHandlers = Effect.gen(function* () {
       }
       // As the fork it was posted in shows it: naming it saves finding the fork through the slot.
       const entry = yield* publishSlot(user, result.slotId, result.forkId)
+      if (wasPending) {
+        // Committing a pending chat without a reply still uses its cards' live greetings:
+        // checkpoint their active drafts now (ARCHITECTURE §14.2a).
+        const events = yield* reader.StateEventsAt({
+          userId: user,
+          chatId: params.chatId,
+          slotId: result.slotId,
+          forkId: result.forkId,
+          displayEnd: true
+        })
+        const participants = [...new Set(foldState(events).participants)]
+        const used = yield* Effect.forEach(participants, (entityId) =>
+          reader.GetCardForChat({ userId: user, entityId: entityId as EntityId }).pipe(
+            Effect.flatMap((card) =>
+              card.refId === undefined
+                ? Effect.succeed(null)
+                : reader.GetRef({ userId: user, refId: card.refId }).pipe(
+                    Effect.map(({ ref }) => ({
+                      entity: entityId as string,
+                      ref: ref.id as string,
+                      revision: ref.headRevisionId as string
+                    }))
+                  )
+            ),
+            Effect.catchTag("NotFound", () => Effect.succeed(null))
+          )
+        ).pipe(Effect.map((entries) => entries.filter((item) => item !== null)))
+        if (used.length > 0) {
+          const { cut } = yield* writer.CheckpointLiveText({
+            userId: user,
+            chatId: params.chatId,
+            forkId: result.forkId,
+            slotId: result.slotId,
+            versionId: result.version.id,
+            leafSlotId: result.slotId,
+            message: entry.depth + 1,
+            used
+          })
+          if (cut > 0) hub.publish(params.chatId, { _tag: "State" })
+        }
+      }
       hub.publish(params.chatId, { _tag: "Chat", chat: result.chat })
       // The rest of the round waits behind the reply just posted.
       if (outcome.queue !== undefined) hub.publish(params.chatId, { _tag: "Queue", queue: outcome.queue })

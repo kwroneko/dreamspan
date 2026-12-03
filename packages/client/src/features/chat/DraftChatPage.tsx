@@ -10,10 +10,12 @@
 import type { Chat, ChatId, EntityId, ForkId, SlotId } from "@dreamspan/shared/chat.ts"
 import type { DraftFor } from "@dreamspan/shared/draftChatApi.ts"
 import { useNavigate, useParams, useSearch } from "@tanstack/react-router"
+import { Effect } from "effect"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { type ActionResult, ErrorAlert, useAction } from "../../actions.tsx"
 import { Button } from "../../ui/Button.tsx"
 import { useCaller } from "../editor/caller.ts"
+import { beforeReply } from "./replyHooks.ts"
 import { EMPTY_CHAT_TITLE } from "./ChatsPage.tsx"
 import { useTitle } from "../shell.tsx"
 import { type DraftHost, OpenChat } from "./ChatPage.tsx"
@@ -69,7 +71,11 @@ function DraftChat({
     const key = `${draftFor}:${reopen ?? ""}:${attempt}`
     const run =
       opening.get(key) ??
-      action.run((client) => client("OpenDraftChat", { draftFor, ...(reopen === null ? {} : { reopen }) }))
+      action.run((client) =>
+        Effect.promise(beforeReply).pipe(
+          Effect.andThen(client("OpenDraftChat", { draftFor, ...(reopen === null ? {} : { reopen }) }))
+        )
+      )
     opening.set(key, run)
     void run.then((opened) => {
       opening.delete(key)

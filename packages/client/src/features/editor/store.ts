@@ -744,10 +744,11 @@ export class EditorStore {
    */
   readOnly = false
 
-  /** Typing re-renders the field; the page hears only when a field starts having unsaved changes. */
+  /** Typing re-renders the field; the page hears when a field's unsaved state changes. */
   private change(key: string, content: string) {
     if (this.readOnly) return
     const field = this.field(key)
+    const wasDirty = this.isDirty(key)
     this.keep(key, field, content)
     const quiet = field.local !== null
     field.local = content
@@ -756,7 +757,7 @@ export class EditorStore {
       this.bump(STRUCTURE)
     }
     this.bump(key)
-    if (!quiet) this.bump(DRAFTS)
+    if (!quiet || wasDirty !== this.isDirty(key)) this.bump(DRAFTS)
     this.schedule(key)
   }
 

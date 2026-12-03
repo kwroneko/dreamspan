@@ -365,7 +365,6 @@ test("creation and rename forms keep non-secret text without copying a typed key
   const displayName = page.getByLabel("Display name", { exact: true })
   for (const name of ["First own model save", "Second own model save"]) {
     await displayName.fill(name)
-    await page.getByRole("button", { name: "Save model settings", exact: true }).click()
     await expect
       .poll(() =>
         api((client) =>
@@ -392,7 +391,6 @@ test("creation and rename forms keep non-secret text without copying a typed key
     })
   )
   await displayName.fill("Local edit after another tab saved")
-  await page.getByRole("button", { name: "Save model settings", exact: true }).click()
   await expect(page.getByRole("alert")).toContainText("changed since you opened it")
   await page.getByRole("button", { name: "Load the latest", exact: true }).click()
   await expect(displayName).toHaveValue("Other tab's model name")

@@ -34,7 +34,7 @@ import { uuidv7 } from "@dreamspan/shared/id.ts"
 import { Effect } from "effect"
 import { SqlClient } from "effect/sql"
 import type { Bin } from "./bin.ts"
-import { chatStateAt, loadCards } from "./cards.ts"
+import { chatStateAt, loadLiveCards } from "./cards.ts"
 import { forkRecency } from "./forks.ts"
 import { selectedIn, slotDeletedIn, nextSeq, writeSelect } from "./forkState.ts"
 import { makeGraphWrites } from "./graphWrites.ts"
@@ -375,7 +375,7 @@ export const makeChatSetupWriteHandlers = (bin: Bin) =>
 
     /** One of a card's greetings as a version of its greeting message (DESIGN §5.6). */
     const greetingVersionOf = (
-      greeter: Effect.Success<ReturnType<typeof loadCards>>[number],
+      greeter: Effect.Success<ReturnType<typeof loadLiveCards>>[number],
       option: {
         readonly index: number
         readonly text: string
@@ -408,7 +408,7 @@ export const makeChatSetupWriteHandlers = (bin: Bin) =>
     }: Parameters<WriteHandlers["StartGreetingChat"]>[0] & { readonly draftFor?: string }) =>
       Effect.gen(function* () {
         const ids = [...new Set([...cards, ...(persona === null ? [] : [persona])])]
-        const loaded = yield* loadCards(sql, userId, ids)
+        const loaded = yield* loadLiveCards(sql, userId, ids)
         for (const id of ids) {
           if (!loaded.some(({ card }) => card.entityId === id && !card.inBin)) {
             return yield* new NotFound({ entity: "card", id })
@@ -728,7 +728,7 @@ export const makeChatSetupWriteHandlers = (bin: Bin) =>
           const state = yield* chatStateAt(sql, chatId as ChatId, null, forkOf)
           const playing = new Set<string>(state.playedByMe)
           const characters = [...new Set(state.participants.filter((entity) => !playing.has(entity)))]
-          const loaded = yield* loadCards(sql, userId, characters as unknown as ReadonlyArray<EntityId>)
+          const loaded = yield* loadLiveCards(sql, userId, characters as unknown as ReadonlyArray<EntityId>)
           const byId = new Map(loaded.map((card) => [card.card.entityId as string, card]))
           // Each character's greetings now (a group-only one needs two characters), or none
           // drawn: another change's, which keeps the message it has.

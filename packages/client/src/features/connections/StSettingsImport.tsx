@@ -105,7 +105,7 @@ export function StSettingsImporter({
       <ErrorAlert error={action.error} />
       {applied && surface === "model" && (
         <p role="status" className="text-sm text-muted">
-          Loaded into the form. Save model settings to apply.
+          Imported into this model’s settings.
         </p>
       )}
       {preview && (
@@ -130,7 +130,7 @@ export function StSettingsImporter({
             pending={pending}
             hint={
               surface === "model"
-                ? "Fills the form with these settings. Nothing is saved until you save the model’s settings."
+                ? "Applies these settings to this model."
                 : "Makes a new connection with these settings, and adds the model it names."
             }
             disabled={

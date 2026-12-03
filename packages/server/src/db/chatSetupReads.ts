@@ -22,7 +22,7 @@ import {
   chatStateAt,
   previewNamesOf,
   castCardAt,
-  loadCards,
+  loadLiveCards,
   loadCastCards
 } from "./cards.ts"
 import { type CardBinding, makeLibraryQueries } from "./library.ts"
@@ -442,7 +442,7 @@ export const makeChatSetupReadHandlers = Effect.gen(function* () {
 
     GetCardForChat: ({ userId, entityId }) =>
       Effect.gen(function* () {
-        const [found] = yield* loadCards(sql, userId, [entityId])
+        const [found] = yield* loadLiveCards(sql, userId, [entityId])
         if (found === undefined || found.card.inBin) return yield* new NotFound({ entity: "card", id: entityId })
         const { card, greetings, groupGreetings, description, personality, scenario, regex, refId } = found
         return new CardForChat({

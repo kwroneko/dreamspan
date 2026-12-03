@@ -3,6 +3,7 @@
 // value is a control: the stored overrides and settings are edited path by path, and what has no
 // control of its own is kept as it was.
 import { useAtomValue } from "@effect/atom-react"
+import { canonicalJson } from "@dreamspan/shared/editing.ts"
 import {
   DEFAULT_RESPONSE,
   defaultReplyLength,
@@ -26,7 +27,7 @@ import { builtinProviders, findProvider, resolveProviderSettings } from "@dreams
 import { SAMPLER_KEYS, samplersSent, takesVerbosity } from "@dreamspan/shared/samplerRules.ts"
 import { AsyncResult } from "effect/reactivity"
 import { Schema } from "effect"
-import { type FormEvent, Fragment, type ReactNode, useEffect, useRef, useState } from "react"
+import { type FormEvent, Fragment, type ReactNode, useEffect, useEffectEvent, useRef, useState } from "react"
 import { ErrorAlert, useAction } from "../../actions.tsx"
 import { usePlaceParam } from "../../usePlaceParam.ts"
 import { AboutHint, LabelWithHelp } from "../../ui/AboutHint.tsx"
@@ -71,6 +72,7 @@ import {
   parseTyped
 } from "./modelForm.ts"
 import { breakpointItems } from "./providerFields.tsx"
+import { trackOpenModelEditor } from "./openModelEditors.ts"
 import { ReasoningEffortSelect } from "./ReasoningEffort.tsx"
 import { StSettingsImporter } from "./StSettingsImport.tsx"
 
@@ -220,7 +222,59 @@ export const effectiveLimits = (model: Model) => {
   return resolveModel(model.key, model.upstream, beneathOverrides)
 }
 
-/** Edits the user's overrides. Empty fields fall back to what the provider reports. */
+/** How long edits pause before valid model settings are saved automatically. */
+const AUTO_SAVE_DELAY_MS = 350
+
+/** Whether a number box is mid-keystroke (e.g. "0." on the way to "0.7", or a lone "-"). */
+const hasUnfinishedNumber = (values: Draft) =>
+  Object.values(values.drafts).some((text) => {
+    const trimmed = text.trim()
+    return trimmed === "-" || trimmed.endsWith(".")
+  })
+
+/** Whether an Advanced list control currently has a newly added unnamed row open. */
+const hasBlankRows = (values: Draft) =>
+  Object.values(values.rows).some((rows) => rows.some((row) => row.name.trim() === ""))
+
+/** Validates the form draft and builds the `ModelOverrides` payload to save. */
+const buildOverrides = (
+  values: Draft,
+  savedModel: Model
+): { readonly ok: true; readonly overrides: ModelOverrides } | { readonly ok: false; readonly message: string } => {
+  const contextLimit = wholeText(values.context)
+  const outputLimit = wholeText(values.maxOutput)
+  const problems = draftProblems(values)
+  const biasProblem = (values.rows["settings.logit_bias"] ?? rowsOf(values.settings.logit_bias)).some(biasRowProblem)
+  if (contextLimit.problem || outputLimit.problem || Object.keys(problems).length > 0 || biasProblem) {
+    return { ok: false, message: "Check the fields marked below." }
+  }
+  try {
+    const settingsValue = Schema.decodeUnknownSync(ModelSettings)(values.settings)
+    const overrides = Schema.decodeUnknownSync(ModelOverrides)(
+      Object.fromEntries(
+        Object.entries({
+          ...values.overrides,
+          // Learned limits are saved and forgotten by their own buttons, never by a draft's stale copy.
+          learned: savedModel.overrides.learned,
+          learnedOutput: savedModel.overrides.learnedOutput,
+          settings: settingsValue,
+          name: values.name.trim() || undefined,
+          context: contextLimit.value ?? undefined,
+          maxOutput: outputLimit.value ?? undefined,
+          vision: flagOf(values.vision),
+          reasoning: flagOf(values.reasoning),
+          tools: flagOf(values.tools),
+          prefill: values.prefill === "auto" ? undefined : values.prefill
+        }).filter(([, value]) => value !== undefined)
+      )
+    )
+    return { ok: true, overrides }
+  } catch {
+    return { ok: false, message: "A setting under Advanced has a value the model can’t take. Check its rows." }
+  }
+}
+
+/** Edits the user's overrides. Valid changes save automatically; invalid fields stay local until fixed. */
 export function ModelSettingsEditor({
   model,
   onSaved,
@@ -242,86 +296,157 @@ export function ModelSettingsEditor({
     input?.focus()
   }, [focus])
   const [committed, setCommitted] = useState<Model | null>(null)
+  // Mirrors `committed` synchronously so back-to-back flushes see the latest rowVersion before re-render.
+  const committedRef = useRef<Model | null>(null)
   const savedModel = committed ?? model
   const saved = draftOf(savedModel.overrides, savedModel.rowVersion)
   const durable = useUserDraft(`model:${model.id}`, "Custom settings", JSON.stringify(saved))
   const values = readDraft(durable.text, saved)
-  const update = (next: Draft) => durable.setText(JSON.stringify(next))
-  const [submitted, setSubmitted] = useState(false)
-  const [problem, setProblem] = useState<string | null>(null)
+  // Clamping notes from "Copy settings from…" stay visible after auto-save until the clamped field is edited.
+  const [copiedClamps, setCopiedClamps] = useState<Readonly<Record<string, string>>>({})
+  const displayValues: Draft =
+    Object.keys(values.clamped).length > 0 || Object.keys(copiedClamps).length === 0
+      ? values
+      : { ...values, clamped: copiedClamps }
+  const [failedText, setFailedText] = useState<string | null>(null)
+  const [justSaved, setJustSaved] = useState(false)
+  const mountedRef = useRef(true)
+  const savedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const saveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const inFlight = useRef<Promise<boolean> | null>(null)
+
+  const update = (next: Draft) => {
+    if (Object.keys(copiedClamps).length > 0) {
+      const kept = Object.fromEntries(
+        Object.entries(copiedClamps).filter(
+          ([key]) => getAt(next.settings, ["samplers", key]) === getAt(values.settings, ["samplers", key])
+        )
+      )
+      if (Object.keys(kept).length !== Object.keys(copiedClamps).length) setCopiedClamps(kept)
+    }
+    if (action.error) action.clearError()
+    if (failedText !== null) setFailedText(null)
+    if (justSaved) setJustSaved(false)
+    durable.setText(JSON.stringify(next))
+  }
+
   const settings = values.settings
   const routing = { ...model.upstream.settings, ...(settings as ModelSettings) }.routing
   useEndpointsFetch(model, pinnedRoute(routing) !== null)
-  const problems = draftProblems(values)
   const contextLimit = wholeText(values.context)
   const outputLimit = wholeText(values.maxOutput)
-  const biasProblem = (values.rows["settings.logit_bias"] ?? rowsOf(settings.logit_bias)).some(biasRowProblem)
   const effective = effectiveLimits(savedModel)
   const window = contextLimit.value ?? effective.context.value
   const fallbackMaxOutput =
     effective.maxOutput.source === "unknown" ? Math.min(effective.maxOutput.value, window) : effective.maxOutput.value
   const maxOutput = outputLimit.value ?? fallbackMaxOutput
+  const built = buildOverrides(values, savedModel)
+  const dirty = built.ok ? canonicalJson(built.overrides) !== canonicalJson(savedModel.overrides) : true
+  const problem = built.ok ? null : built.message
+  const unfinished = hasUnfinishedNumber(values)
 
-  const submit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    setSubmitted(true)
-    setProblem(null)
-    if (contextLimit.problem || outputLimit.problem || Object.keys(problems).length > 0 || biasProblem) {
-      setProblem("Check the fields marked below.")
-      return
-    }
-    let settingsValue: ModelSettings
-    let overrides: ModelOverrides
-    try {
-      settingsValue = Schema.decodeUnknownSync(ModelSettings)(settings)
-      overrides = Schema.decodeUnknownSync(ModelOverrides)(
-        Object.fromEntries(
-          Object.entries({
-            ...values.overrides,
-            // Learned limits are saved and forgotten by their own buttons, never by a draft's stale copy.
-            learned: savedModel.overrides.learned,
-            learnedOutput: savedModel.overrides.learnedOutput,
-            settings: settingsValue,
-            name: values.name.trim() || undefined,
-            context: contextLimit.value ?? undefined,
-            maxOutput: outputLimit.value ?? undefined,
-            vision: flagOf(values.vision),
-            reasoning: flagOf(values.reasoning),
-            tools: flagOf(values.tools),
-            prefill: values.prefill === "auto" ? undefined : values.prefill
-          }).filter(([, value]) => value !== undefined)
-        )
-      )
-    } catch {
-      setProblem("A setting under Advanced has a value the model can’t take. Check its rows.")
-      return
-    }
-    let savedVersion = values.rowVersion
-    const ok = await durable.commit(
-      durable.text,
-      async () => {
+  const persist = async (): Promise<boolean> => {
+    clearTimeout(saveTimer.current)
+    saveTimer.current = undefined
+    if (inFlight.current) return inFlight.current
+    if (!durable.ready || durable.remote) return false
+    const currentSaved = committedRef.current ?? savedModel
+    const check = buildOverrides(values, currentSaved)
+    if (!check.ok) return false
+    if (canonicalJson(check.overrides) === canonicalJson(currentSaved.overrides)) return true
+    if (durable.text === failedText) return false
+    const targetValues = values
+    const targetText = durable.text
+    const expectedRowVersion =
+      committedRef.current === null
+        ? targetValues.rowVersion
+        : Math.max(targetValues.rowVersion, committedRef.current.rowVersion)
+    const run = (async () => {
+      let savedVersion = targetValues.rowVersion
+      const applyEdit = async () => {
         const result = await action.run(
           (client) =>
             client("EditModel", {
               modelId: model.id,
-              overrides,
-              expectedRowVersion:
-                committed === null ? values.rowVersion : Math.max(values.rowVersion, committed.rowVersion)
+              overrides: check.overrides,
+              expectedRowVersion
             }),
           ["models"]
         )
         if (result.ok) {
           savedVersion = result.value.rowVersion
+          committedRef.current = result.value
           setCommitted(result.value)
+          setFailedText(null)
+        } else {
+          setFailedText(targetText)
         }
         return result.ok
-      },
-      (text) => afterSave(values, savedVersion)(text)
-    )
-    if (ok) {
-      setSubmitted(false)
-      onSaved?.()
+      }
+      // Keep newly added unnamed rows in Advanced alive while persisting valid changes;
+      // committedRef advances rowVersion without overwriting what the user is typing.
+      const ok = hasBlankRows(targetValues)
+        ? await applyEdit()
+        : await durable.commit(targetText, applyEdit, (text) => afterSave(targetValues, savedVersion)(text))
+      if (ok) {
+        if (mountedRef.current) {
+          clearTimeout(savedTimer.current)
+          setJustSaved(true)
+          savedTimer.current = setTimeout(() => setJustSaved(false), 1800)
+        }
+        onSaved?.()
+      }
+      return ok
+    })()
+    inFlight.current = run
+    try {
+      return await run
+    } finally {
+      inFlight.current = null
     }
+  }
+
+  const flush = async () => {
+    clearTimeout(saveTimer.current)
+    saveTimer.current = undefined
+    while (inFlight.current) await inFlight.current
+    if (hasUnfinishedNumber(values)) return
+    await persist()
+  }
+
+  const runPersist = useEffectEvent(() => persist())
+  const runFlush = useEffectEvent(() => flush())
+
+  // Debounced auto-save whenever the draft holds valid changes different from the saved model.
+  useEffect(() => {
+    clearTimeout(saveTimer.current)
+    saveTimer.current = undefined
+    if (!durable.ready || durable.remote || !built.ok || !dirty || unfinished || durable.text === failedText) return
+    saveTimer.current = setTimeout(() => {
+      void runPersist()
+    }, AUTO_SAVE_DELAY_MS)
+    return () => {
+      clearTimeout(saveTimer.current)
+      saveTimer.current = undefined
+    }
+  }, [durable.ready, durable.remote, durable.text, built.ok, dirty, unfinished, failedText, savedModel.rowVersion])
+
+  // Flush pending valid changes before a reply or when closing/leaving the editor.
+  useEffect(() => {
+    mountedRef.current = true
+    const untrack = trackOpenModelEditor(() => runFlush())
+    return () => {
+      mountedRef.current = false
+      untrack()
+      clearTimeout(savedTimer.current)
+      clearTimeout(saveTimer.current)
+      void runFlush()
+    }
+  }, [])
+
+  const submit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    void flush()
   }
 
   const learned = savedModel.overrides.learned
@@ -336,9 +461,9 @@ export function ModelSettingsEditor({
       <UserDraftNotices draft={durable} />
       <ModelFields
         models={[savedModel]}
-        values={values}
+        values={displayValues}
         update={update}
-        submitted={submitted}
+        submitted
         focus={focus}
         top={
           <div className="flex flex-wrap items-end gap-x-3 gap-y-2">
@@ -353,9 +478,12 @@ export function ModelSettingsEditor({
             </div>
             <CopySettingsButton
               model={model}
-              onCopy={(source, label) =>
-                update(copyInto(values, source.overrides, label, { context: window, maxOutput }))
-              }
+              hint="Copies another model’s settings into this model: reasoning, lengths, samplers, stop strings and extra parameters."
+              onCopy={(source, label) => {
+                const copied = copyInto(values, source.overrides, label, { context: window, maxOutput })
+                setCopiedClamps(copied.clamped)
+                update(copied)
+              }}
             />
           </div>
         }
@@ -375,7 +503,10 @@ export function ModelSettingsEditor({
                           (client) => client("SaveLearnedContext", { modelId: model.id, context: null }),
                           ["models"]
                         )
-                        if (result.ok) setCommitted(result.value)
+                        if (result.ok) {
+                          committedRef.current = result.value
+                          setCommitted(result.value)
+                        }
                       }}
                     >
                       Forget it
@@ -400,7 +531,10 @@ export function ModelSettingsEditor({
                           (client) => client("SaveLearnedOutput", { modelId: model.id, maxOutput: null }),
                           ["models"]
                         )
-                        if (result.ok) setCommitted(result.value)
+                        if (result.ok) {
+                          committedRef.current = result.value
+                          setCommitted(result.value)
+                        }
                       }}
                     >
                       Forget it
@@ -437,7 +571,9 @@ export function ModelSettingsEditor({
                   if (!result.ok) return false
                   const latest = result.value.find((entry) => entry.id === model.id)
                   if (!latest) return false
+                  committedRef.current = latest
                   setCommitted(latest)
+                  setFailedText(null)
                   return true
                 })
               }
@@ -447,15 +583,11 @@ export function ModelSettingsEditor({
           ) : undefined
         }
       />
-      <Button
-        type="submit"
-        variant="primary"
-        pending={action.pending}
-        className="self-start"
-        hint="Saves these settings for this model, in every chat that uses it."
-      >
-        Save model settings
-      </Button>
+      {(action.pending || (justSaved && !dirty && !action.error)) && (
+        <p role="status" className="text-xs text-muted">
+          {action.pending ? "Saving…" : "Saved."}
+        </p>
+      )}
     </form>
   )
 }

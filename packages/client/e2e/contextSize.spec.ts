@@ -157,13 +157,17 @@ test("a budget refusal sits in the composer's column, names its sources and open
   await expect(field).toBeFocused()
   await expect(field).toHaveValue("3000")
   await field.fill("32000")
-  await dialog.getByRole("button", { name: "Save model settings" }).click()
+  await expect
+    .poll(async () => {
+      const edited = await asUser(server(), ADMIN.handle, ADMIN.password, (api) =>
+        api.ListModels({ connectionId: model.connectionId, includeHidden: true })
+      )
+      return edited.find((m) => m.id === model.id)?.overrides.context
+    })
+    .toBe(32000)
+  await page.keyboard.press("Escape")
   await expect(dialog).toHaveCount(0)
   await expect(refusal).toHaveCount(0)
-  const edited = await asUser(server(), ADMIN.handle, ADMIN.password, (api) =>
-    api.ListModels({ connectionId: model.connectionId, includeHidden: true })
-  )
-  expect(edited.find((m) => m.id === model.id)?.overrides.context).toBe(32000)
 
   // The model chip's "Model settings…" opens the model the chat's reply uses, named, in the Model tab.
   await openModelSettings(page)
@@ -179,7 +183,6 @@ test("a budget refusal sits in the composer's column, names its sources and open
   await page.getByRole("textbox", { name: "Display name" }).fill("Tiny window")
   await page.getByRole("button", { name: "Forget it" }).click()
   await expect(page.getByText("Learned context size")).toHaveCount(0)
-  await page.getByRole("button", { name: "Save model settings" }).click()
   await expect(page.getByTestId("model-panel-name")).toContainText("Tiny window")
   const forgotten = await asUser(server(), ADMIN.handle, ADMIN.password, (api) =>
     api.ListModels({ connectionId: model.connectionId, includeHidden: true })
