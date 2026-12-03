@@ -1,8 +1,10 @@
 import { TransportApi, TransportJson, type TransportRpcs } from "@dreamspan/shared/transportApi.ts"
-import { Effect, Layer } from "effect"
+import { Cause, Effect, Layer } from "effect"
 import { AtomRpc } from "effect/reactivity"
 import { RpcClient, type RpcGroup } from "effect/rpc"
 import { Socket } from "effect/socket"
+import { logTransportCause } from "./errors.ts"
+import { rpcConnection } from "./rpcConnection.ts"
 
 const url = Effect.sync(() => `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/rpc`)
 
@@ -13,7 +15,14 @@ const group: RpcGroup.RpcGroup<TransportRpcs> = TransportApi
 /** The one connection to the server. Reconnects on transient socket errors. */
 export class AppClient extends AtomRpc.Service<AppClient>()("rp/AppClient", {
   group,
-  protocol: RpcClient.layerProtocolSocket({ retryTransientErrors: true }).pipe(
+  protocol: RpcClient.layerProtocolSocket({
+    retryTransientErrors: true,
+    onTransientError: (error) =>
+      Effect.sync(() => {
+        rpcConnection.onTransientError(error)
+        logTransportCause(Cause.fail(error))
+      })
+  }).pipe(
     Layer.provide(Socket.layerWebSocket(url)),
     Layer.provide(
       Layer.succeed(Socket.WebSocketConstructor)((address, options) => {
@@ -26,9 +35,12 @@ export class AppClient extends AtomRpc.Service<AppClient>()("rp/AppClient", {
       Layer.succeed(RpcClient.ConnectionHooks)({
         // Runs after the socket protocol clears its disconnect error, so listeners can send at once.
         onConnect: Effect.sync(() => {
+          rpcConnection.onConnect()
           window.dispatchEvent(new Event("rp:connected"))
         }),
-        onDisconnect: Effect.void
+        onDisconnect: Effect.sync(() => {
+          rpcConnection.onDisconnect()
+        })
       })
     ),
     Layer.provide(TransportJson)

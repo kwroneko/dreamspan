@@ -74,6 +74,71 @@ const stale = (entity: string) =>
     `This ${entityWord(entity)} changed since you opened it, maybe in another tab. The latest version is loaded: check it, then make your change again.`
   )
 
+const CLOSE_CODES: Readonly<Record<number, string>> = {
+  1000: "connection closed normally",
+  1001: "server restarting or going away",
+  1002: "connection protocol error",
+  1003: "unsupported message type",
+  1006: "connection closed unexpectedly",
+  1007: "invalid message data",
+  1008: "connection rejected by policy",
+  1009: "message too large",
+  1011: "server encountered an unexpected error",
+  1012: "server restarting",
+  1013: "server temporarily overloaded"
+}
+
+/** Rejects raw internal error names or stack frames so they never leak into user-visible copy. */
+const INTERNAL_ERROR_TEXT =
+  /\b(?:StorageError|RpcClientError|ServerError|Unhandled(?:PromiseRejection)?|TypeError|Error):?|\bat (?:async )?\S+ \([^\n]+:\d+:\d+\)/
+
+const cleanCloseReason = (value: string | undefined): string | null => {
+  if (value === undefined) return null
+  const trimmed = value.replace(/\s+/g, " ").trim()
+  if (trimmed === "" || trimmed.length > 120 || INTERNAL_ERROR_TEXT.test(trimmed)) return null
+  return trimmed
+}
+
+const causeText = (cause: unknown): string => {
+  if (typeof cause === "string") return cause
+  if (cause instanceof Error) return cause.message
+  if (typeof cause === "object" && cause !== null && "message" in cause && typeof cause.message === "string") {
+    return cause.message
+  }
+  return ""
+}
+
+const transportDetail = (error: RpcClientError.RpcClientError): string | null => {
+  const { reason } = error
+  switch (reason._tag) {
+    case "SocketCloseError": {
+      const label = CLOSE_CODES[reason.code] ?? "connection closed"
+      const note = cleanCloseReason(reason.closeReason)
+      return note ? `${label}, code ${reason.code}: ${note}` : `${label}, code ${reason.code}`
+    }
+    case "SocketReadError": {
+      const text = causeText(reason.cause).toLowerCase()
+      if (text.includes("ping timeout")) return "connection timed out waiting for server keepalive"
+      if (text.includes("highwatermark")) return "server response exceeded connection buffer limit"
+      return "connection interrupted while reading"
+    }
+    case "SocketOpenError":
+      return reason.kind === "Timeout"
+        ? "timed out opening the WebSocket connection"
+        : "could not open the WebSocket connection"
+    case "SocketWriteError":
+      return "failed to send the request over the WebSocket"
+    case "SocketUpgradeError":
+      return "connection upgrade failed"
+    case "RpcClientDefect":
+      return reason.message === "Error decoding message"
+        ? "received an unreadable message from the server"
+        : "connection protocol error"
+    default:
+      return null
+  }
+}
+
 const describeError = (error: unknown): AppError => {
   if (error instanceof UpdateRejected) return make("UpdateRejected", error.message)
   if (error instanceof PluginRejected) return make("PluginRejected", sentence(error.message))
@@ -82,8 +147,16 @@ const describeError = (error: unknown): AppError => {
   if (error instanceof CannotDeleteLastFork)
     return make("CannotDeleteLastFork", "A chat keeps at least one branch, so this one can't be deleted.")
   if (error instanceof Unauthorized) return make("Unauthorized", "Your session has ended. Log in again.")
-  if (error instanceof RpcClientError.RpcClientError)
-    return make("RpcClientError", "Can't reach the server. Check that it's running.")
+  if (error instanceof RpcClientError.RpcClientError) {
+    const detail = transportDetail(error)
+    return make(
+      "RpcClientError",
+      detail
+        ? `Can't reach the server (${detail}). Check that it's running.`
+        : "Can't reach the server. Check that it's running.",
+      error.reason._tag
+    )
+  }
   if (error instanceof BinChanged)
     return make(
       "BinChanged",
@@ -156,6 +229,16 @@ const describeError = (error: unknown): AppError => {
     return make("ServerError", "Something failed on the server. The details are in the server's log.")
   }
   return make("Unknown", "Something went wrong.")
+}
+
+const loggedTransportErrors = new WeakSet<object>()
+
+/** Logs a client transport error's underlying reason once to the console for debugging. */
+export const logTransportCause = (cause: Cause.Cause<unknown>) => {
+  const error = Cause.squash(cause)
+  if (!(error instanceof RpcClientError.RpcClientError) || loggedTransportErrors.has(error)) return
+  loggedTransportErrors.add(error)
+  console.warn("[dreamspan] RPC transport error:", error.reason._tag, error.reason)
 }
 
 export const describeCause = (cause: Cause.Cause<unknown>): AppError =>

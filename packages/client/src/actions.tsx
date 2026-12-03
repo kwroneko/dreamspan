@@ -6,8 +6,9 @@ import { RegistryContext, useAtomRefresh, useAtomValue } from "@effect/atom-reac
 import { Cause, Context, Effect, Exit } from "effect"
 import { AsyncResult, Atom, AtomRegistry, Reactivity } from "effect/reactivity"
 import { type ReactNode, useContext, useEffect, useRef, useState } from "react"
-import { type AppError, describeCause } from "./errors.ts"
+import { type AppError, describeCause, logTransportCause } from "./errors.ts"
 import { AppClient } from "./rpc.ts"
+import { rpcConnection } from "./rpcConnection.ts"
 import { sessionAtom } from "./session.ts"
 import { Button } from "./ui/Button.tsx"
 import { Loading } from "./ui/Spinner.tsx"
@@ -40,6 +41,10 @@ export function useAction() {
           services as unknown as Context.Context<Reactivity.Reactivity>,
           Reactivity.Reactivity
         )
+        const reconnect = yield* Effect.promise(() => rpcConnection.waitForReconnect({ serverAnswers }))
+        if (!reconnect.ready && reconnect.fallbackError !== null) {
+          return yield* Effect.fail(reconnect.fallbackError)
+        }
         const outcome = yield* Effect.exit(call(Context.get(services, AppClient)))
         const stale =
           Exit.isFailure(outcome) && ["StaleWrite", "EditRefused"].includes(describeCause(outcome.cause).tag)
@@ -52,6 +57,7 @@ export function useAction() {
     )
     setPending(false)
     if (Exit.isSuccess(exit)) return { ok: true, value: exit.value }
+    logTransportCause(exit.cause)
     const described = describeCause(exit.cause)
     setError(described)
     if (described.tag === "Unauthorized") registry.refresh(sessionAtom)
@@ -153,6 +159,9 @@ export function FailureView({
   useEffect(() => {
     if (unauthorized) registry.refresh(sessionAtom)
   }, [unauthorized, registry])
+  useEffect(() => {
+    if (transport) logTransportCause(cause)
+  }, [transport, cause])
   useEffect(() => {
     if (!transport || waiting) return
     let live = true

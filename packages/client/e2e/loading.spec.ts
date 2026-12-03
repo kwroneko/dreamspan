@@ -2,6 +2,7 @@
 // and recovers after a slow WAN WebSocket drop instead of sticking on "Still loading…".
 import { expect, test } from "@playwright/test"
 import { Effect } from "effect"
+import { chooseCustomServer } from "./support/provider.ts"
 import { asUser } from "./support/rpc.ts"
 import { ADMIN, apiLogin, serverPerFile, withAdmin } from "./support/server.ts"
 
@@ -157,4 +158,67 @@ test("/settings/connections surfaces a retry alert during a prolonged WebSocket 
   outage = false
   await expect(page.getByRole("link", { name: "Anthropic Reconnect" })).toBeVisible({ timeout: 15_000 })
   await expect(page.getByRole("button", { name: "Try again" })).toHaveCount(0)
+})
+
+test("creating a connection waits for a brief WebSocket reconnect instead of failing", async ({ page }) => {
+  await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
+  let currentSocket: { close: (options?: { code?: number; reason?: string }) => void } | null = null
+  let outageUntil = 0
+  await page.routeWebSocket(/\/rpc/, (wsRoute) => {
+    if (Date.now() < outageUntil) {
+      setTimeout(() => wsRoute.close({ code: 1006, reason: "brief reconnect" }), 150)
+      return
+    }
+    currentSocket = wsRoute
+    const upstream = wsRoute.connectToServer()
+    wsRoute.onMessage((msg) => upstream.send(msg))
+    upstream.onMessage((msg) => wsRoute.send(msg))
+  })
+
+  await page.goto(`${server().url}/settings/connections/new`)
+  await chooseCustomServer(page)
+  await page.getByLabel("Name", { exact: true }).fill("Reconnect Create")
+  await page.getByLabel("Base URL", { exact: true }).fill("http://127.0.0.1:9/v1")
+  await page.getByLabel("Default model for new chats", { exact: true }).fill("test-model")
+
+  // Drop the WebSocket right before submitting, holding reconnect for ~1.2 s while /healthz stays up.
+  outageUntil = Date.now() + 1_200
+  currentSocket!.close({ code: 1006, reason: "tab resume drop" })
+  await page.waitForTimeout(100)
+
+  await page.getByRole("button", { name: "Create connection" }).click()
+  await expect(page.getByRole("heading", { name: "Reconnect Create", level: 1 })).toBeVisible({ timeout: 15_000 })
+  await expect(page.getByText(/Can't reach the server/)).toHaveCount(0)
+})
+
+test("creating a connection during a server outage shows the WebSocket failure detail", async ({ page }) => {
+  await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
+  let currentSocket: { close: (options?: { code?: number; reason?: string }) => void } | null = null
+  let outage = false
+  await page.route("**/healthz", (route) => (outage ? route.abort("failed") : route.continue()))
+  await page.routeWebSocket(/\/rpc/, (wsRoute) => {
+    if (outage) {
+      setTimeout(() => wsRoute.close({ code: 1006, reason: "server down" }), 50)
+      return
+    }
+    currentSocket = wsRoute
+    const upstream = wsRoute.connectToServer()
+    wsRoute.onMessage((msg) => upstream.send(msg))
+    upstream.onMessage((msg) => wsRoute.send(msg))
+  })
+
+  await page.goto(`${server().url}/settings/connections/new`)
+  await chooseCustomServer(page)
+  await page.getByLabel("Name", { exact: true }).fill("Outage Create")
+  await page.getByLabel("Base URL", { exact: true }).fill("http://127.0.0.1:9/v1")
+  await page.getByLabel("Default model for new chats", { exact: true }).fill("test-model")
+
+  outage = true
+  currentSocket!.close({ code: 1006, reason: "server down" })
+  await page.waitForTimeout(100)
+
+  await page.getByRole("button", { name: "Create connection" }).click()
+  await expect(page.getByText(/Can't reach the server \(connection closed unexpectedly, code 1006/)).toBeVisible({
+    timeout: 10_000
+  })
 })
