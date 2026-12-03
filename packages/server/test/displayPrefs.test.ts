@@ -1,5 +1,11 @@
 import { assert, it } from "@effect/vitest"
-import { CHAT_WIDTH, CUSTOM_CSS_MAX, DEFAULT_DISPLAY_PREFS, DisplayPrefsChange } from "@dreamspan/shared/chatApi.ts"
+import {
+  CHAT_WIDTH,
+  CUSTOM_CSS_MAX,
+  DEFAULT_DISPLAY_PREFS,
+  DisplayPrefsChange,
+  FONT_SCALE
+} from "@dreamspan/shared/chatApi.ts"
 import { Effect, Schema } from "effect"
 import { client, serverPort, testConfig, withServer } from "./support/config.ts"
 import { generateReply, eventually, finished } from "./support/generation.ts"
@@ -296,4 +302,26 @@ it.live("theme and custom CSS persist per account, keep other choices, and the s
     assert.strictEqual(decode({ customCss: "x".repeat(CUSTOM_CSS_MAX + 1) })._tag, "None")
     assert.strictEqual(decode({ customCss: null })._tag, "None")
   }).pipe(withServer(testConfig()))
+)
+
+it.live("font scale persists per account within its range without resetting other choices", () =>
+  Effect.gen(function* () {
+    const alice = yield* client({ "Remote-User": "alice" })
+    const bob = yield* client({ "Remote-User": "bob" })
+    assert.strictEqual((yield* alice.GetDisplayPrefs({})).fontScale, FONT_SCALE.default)
+    yield* alice.SetDisplayPrefs({ prefs: { chatDensity: "compact" } })
+    yield* alice.SetDisplayPrefs({ prefs: { fontScale: 125 } })
+    const reconnect = yield* client({ "Remote-User": "alice" })
+    const prefs = yield* reconnect.GetDisplayPrefs({})
+    assert.strictEqual(prefs.fontScale, 125)
+    assert.strictEqual(prefs.chatDensity, "compact")
+    assert.strictEqual((yield* bob.GetDisplayPrefs({})).fontScale, FONT_SCALE.default)
+    yield* alice.SetDisplayPrefs({ prefs: { fontScale: FONT_SCALE.default } })
+    assert.strictEqual((yield* alice.GetDisplayPrefs({})).fontScale, FONT_SCALE.default)
+    const decode = Schema.decodeUnknownOption(DisplayPrefsChange)
+    for (const value of [FONT_SCALE.min - 1, FONT_SCALE.max + 1, 100.5, "125%", null])
+      assert.strictEqual(decode({ fontScale: value })._tag, "None")
+    assert.strictEqual(decode({ fontScale: FONT_SCALE.min })._tag, "Some")
+    assert.strictEqual(decode({ fontScale: FONT_SCALE.max })._tag, "Some")
+  }).pipe(Effect.scoped, withServer(testConfig({ authMode: "proxy" })))
 )

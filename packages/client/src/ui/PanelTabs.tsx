@@ -85,6 +85,7 @@ export function SubjectTabs({
     }
     const observer = new ResizeObserver(read)
     observer.observe(strip)
+    observer.observe(measure)
     read()
     return () => observer.disconnect()
   }, [key])
@@ -147,7 +148,7 @@ export function SubjectTabs({
   return (
     <div className="relative min-w-0 overflow-hidden">
       {/* Every subject with and without its name, measured, never seen: whether the names fit. */}
-      <div ref={ruler} aria-hidden="true" className="pointer-events-none invisible absolute w-0">
+      <div ref={ruler} aria-hidden="true" className="pointer-events-none invisible absolute w-max">
         {[false, true].map((short) => (
           <div key={String(short)} className="flex">
             {tabs.map((tab) => (

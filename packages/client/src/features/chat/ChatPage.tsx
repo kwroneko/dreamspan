@@ -196,9 +196,10 @@ export function MessageList({
   const tab = useWorkbenchTab()
   const { entries } = view
   const { prefs } = useViewPrefs()
-  // The spacing shown follows the account's choice one commit later, once what's being read
-  // is noted (below), so the rows, their gap and their estimated heights change together.
+  // The spacing and font scale shown follow the account's choice one commit later, once what's
+  // being read is noted (below), so the rows, their gap and their estimated heights change together.
   const [spacing, setSpacing] = useState(prefs.chatDensity)
+  const [fontScale, setFontScale] = useState(prefs.fontScale)
   const metrics = densityMetrics(spacing)
   const summarySlots = useSyncExternalStore(
     timelineSummaries.subscribe,
@@ -343,8 +344,8 @@ export function MessageList({
   const [follow, setFollow] = useState(newFollow)
   if (follow.opened !== view.opened) setFollow(newFollow())
   const estimateSize = useCallback(
-    (row: number) => Math.round(rows[row]!.estimate * metrics.estimate),
-    [rows, metrics.estimate]
+    (row: number) => Math.round(rows[row]!.estimate * metrics.estimate * (fontScale / 100)),
+    [rows, metrics.estimate, fontScale]
   )
   const getItemKey = useCallback((row: number) => rows[row]!.key, [rows])
   const offsetChanged = useRef<((offset: number, isScrolling: boolean) => void) | null>(null)
@@ -500,15 +501,16 @@ export function MessageList({
   const reading = useRef<{ key: string; anchor: ReadingAnchor } | "end" | null>(null)
   const correctReading = useRef<(() => void) | null>(null)
   useLayoutEffect(() => {
-    if (prefs.chatDensity === spacing) return
+    if (prefs.chatDensity === spacing && prefs.fontScale === fontScale) return
     const list = parent.current
     const anchor = list === null || follow.pinned ? null : readingAnchor(list)
     const row = anchor === null ? undefined : rows[anchor.row]
     reading.current = anchor !== null && row !== undefined ? { key: row.key, anchor } : list === null ? null : "end"
-    // Heights measured at the other spacing are wrong for rows that aren't shown: those go back
+    // Heights measured at the other spacing or scale are wrong for rows that aren't shown: those go back
     // to estimates, so each is measured afresh, and the list corrected for it, when it's reached.
     setSpacing(prefs.chatDensity)
-  }, [prefs.chatDensity, spacing, follow, rows, virtualizer])
+    setFontScale(prefs.fontScale)
+  }, [prefs.chatDensity, prefs.fontScale, spacing, fontScale, follow, rows, virtualizer])
   useLayoutEffect(() => {
     const list = parent.current
     const kept = reading.current
@@ -573,8 +575,8 @@ export function MessageList({
     for (const event of inputs) list.addEventListener(event, stop, { passive: true })
     frame = requestAnimationFrame(settle)
     return stop
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once per spacing change, with the rows of that render
-  }, [spacing])
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once per spacing or font-scale change, with the rows of that render
+  }, [spacing, fontScale])
   // resizeItem schedules a commit with new row positions. Correct after that commit, before
   // paint; waiting only for rAF allows its old DOM positions to show for one frame.
   useLayoutEffect(() => correctReading.current?.())

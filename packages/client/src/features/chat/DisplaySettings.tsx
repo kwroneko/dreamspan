@@ -31,7 +31,7 @@ import { approvedScripts, CardScripts } from "./displayScripts.ts"
 import type { ChatSurfaceProps } from "./presentation.tsx"
 import type { ChatSession } from "./session.ts"
 
-import { CustomCssSetting, ThemeSetting } from "./Appearance.tsx"
+import { CustomCssSetting, FontScaleSetting, ThemeSetting } from "./Appearance.tsx"
 import { ChatDensitySetting } from "./ChatDensity.tsx"
 import { ChatWidthSetting } from "./ChatWidth.tsx"
 import { HtmlFormattingSwitch, PanelDepthSelect } from "./htmlDisplay.tsx"
@@ -261,6 +261,7 @@ export function DisplaySettings({
       {chatId && <ThisChatBackgroundSettings chatId={chatId} scene={scene} />}
       {chatId && <h2 className="text-base font-semibold text-text">Account-wide display settings</h2>}
       <ThemeSetting />
+      <FontScaleSetting />
       <ChatBackgroundSettings />
       <ChatWidthSetting />
       <ChatDensitySetting />

@@ -277,7 +277,7 @@ function PromptText({ text }: { text: string }) {
   return (
     <ImagesInTags text={text}>
       {(piece) => (
-        <p className="font-mono text-[13px] leading-relaxed break-words whitespace-pre-wrap text-text">{piece}</p>
+        <p className="font-mono text-[0.8125rem] leading-relaxed break-words whitespace-pre-wrap text-text">{piece}</p>
       )}
     </ImagesInTags>
   )
@@ -331,13 +331,13 @@ function Frame({ text, owner, quiet }: { text: string; owner: string | null; qui
       <ImagesInTags text={shown}>
         {(piece) => (
           <p
-            className={`font-mono text-[13px] leading-relaxed break-words whitespace-pre-wrap ${quiet ? "text-muted" : "text-text"}`}
+            className={`font-mono text-[0.8125rem] leading-relaxed break-words whitespace-pre-wrap ${quiet ? "text-muted" : "text-text"}`}
           >
             {piece}
           </p>
         )}
       </ImagesInTags>
-      {owner && <span className="font-sans text-[11px] text-muted italic">{owner}</span>}
+      {owner && <span className="font-sans text-[0.6875rem] text-muted italic">{owner}</span>}
     </div>
   )
 }
@@ -537,7 +537,7 @@ function Message({
                     </span>
                   ))}
                 </span>
-                <span className="line-clamp-2 font-mono text-[13px] break-words text-muted">{preview}</span>
+                <span className="line-clamp-2 font-mono text-[0.8125rem] break-words text-muted">{preview}</span>
               </>
             )}
           </summary>

@@ -952,14 +952,17 @@ export async function expectLayout(
   page: Page,
   info: TestInfo,
   surface: string,
-  options: { scope?: string; hovered?: boolean } = {}
+  options: { scope?: string; hovered?: boolean; inset?: number } = {}
 ) {
   if (!options.hovered) await page.mouse.move(0, 0)
   await page.evaluate(async () => {
     await document.fonts.ready
     await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
   })
-  const violations = await layoutAudit(page, { ...(options.scope ? { scope: options.scope } : {}) })
+  const violations = await layoutAudit(page, {
+    ...(options.scope ? { scope: options.scope } : {}),
+    ...(options.inset !== undefined ? { inset: options.inset } : {})
+  })
   const slug = surface.replace(/[^a-z0-9-]/gi, "-")
   for (const [i, violation] of violations.entries()) {
     violation.crop = info.outputPath(`${slug}-${i}-${violation.kind}.png`)

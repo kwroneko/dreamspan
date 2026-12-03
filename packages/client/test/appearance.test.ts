@@ -1,12 +1,15 @@
 import { describe, expect, it } from "vitest"
-import { CUSTOM_CSS_MAX } from "@dreamspan/shared/chatApi.ts"
+import { CUSTOM_CSS_MAX, FONT_SCALE } from "@dreamspan/shared/chatApi.ts"
 import {
   CustomCssSheet,
+  FontScaleApplier,
   THEME_USER_KEY,
   ThemeApplier,
   customCssSuspended,
   customCssToApply,
+  fontScaleHintKey,
   forgetThemeUser,
+  readFontScaleHint,
   readThemeHint,
   readThemeUser,
   themeHintKey
@@ -29,6 +32,21 @@ const root = (theme?: string) => {
     getAttribute: (name: string) => attributes.get(name) ?? null,
     setAttribute: (name: string, value: string) => void attributes.set(name, value),
     removeAttribute: (name: string) => void attributes.delete(name)
+  }
+}
+const styleRoot = (fontScale?: string) => {
+  const props = new Map<string, string>(fontScale === undefined ? [] : [["--font-scale", fontScale]])
+  return {
+    props,
+    style: {
+      getPropertyValue: (name: string) => props.get(name) ?? "",
+      setProperty: (name: string, value: string) => void props.set(name, value),
+      removeProperty: (name: string) => {
+        const previous = props.get(name) ?? ""
+        props.delete(name)
+        return previous
+      }
+    }
   }
 }
 
@@ -133,6 +151,107 @@ describe("theme", () => {
     expect(html.attributes.get("data-theme")).toBe("dark")
     theme.signOut()
     expect(html.attributes.has("data-theme")).toBe(false)
+  })
+})
+
+describe("font scale", () => {
+  it("puts --font-scale on the root and keeps it as the signed-in account's paint hint", () => {
+    const store = memoryStore()
+    const html = styleRoot()
+    const scale = new FontScaleApplier(html, store)
+    scale.signIn("ann")
+    expect(readThemeUser(store)).toBe("ann")
+    scale.apply(125)
+    expect(html.props.get("--font-scale")).toBe("1.25")
+    expect(store.items.get(fontScaleHintKey("ann"))).toBe("125")
+    scale.apply(85)
+    expect(html.props.get("--font-scale")).toBe("0.85")
+    expect(readFontScaleHint("ann", store)).toBe(85)
+    scale.apply(FONT_SCALE.default)
+    expect(html.props.has("--font-scale")).toBe(false)
+    expect(store.items.has(fontScaleHintKey("ann"))).toBe(false)
+  })
+
+  it("takes away the hint's scale when the account uses the default", () => {
+    const store = memoryStore({ [THEME_USER_KEY]: "ann", [fontScaleHintKey("ann")]: "125" })
+    const html = styleRoot("1.25")
+    const scale = new FontScaleApplier(html, store)
+    scale.signIn("ann")
+    expect(html.props.get("--font-scale")).toBe("1.25")
+    scale.apply(FONT_SCALE.default)
+    expect(html.props.has("--font-scale")).toBe(false)
+    expect(readFontScaleHint("ann", store)).toBeNull()
+  })
+
+  it("keeps each account's hint apart, and never shows another's", () => {
+    const store = memoryStore({
+      [THEME_USER_KEY]: "ann",
+      [fontScaleHintKey("ann")]: "125",
+      [fontScaleHintKey("bea")]: "90"
+    })
+    const html = styleRoot("1.25")
+    const scale = new FontScaleApplier(html, store)
+    scale.signIn("bea")
+    expect(html.props.get("--font-scale")).toBe("0.9")
+    expect(readThemeUser(store)).toBe("bea")
+    scale.apply(FONT_SCALE.default)
+    expect(readFontScaleHint("ann", store)).toBe(125)
+    expect(readFontScaleHint("bea", store)).toBeNull()
+    const page = styleRoot("1.25")
+    new FontScaleApplier(page, memoryStore({ [THEME_USER_KEY]: "ann", [fontScaleHintKey("ann")]: "125" })).signIn("bea")
+    expect(page.props.has("--font-scale")).toBe(false)
+  })
+
+  it("on sign-out takes its scale off the page and forgets the account for the next load", () => {
+    const store = memoryStore()
+    const html = styleRoot()
+    const scale = new FontScaleApplier(html, store)
+    scale.signIn("ann")
+    scale.apply(120)
+    scale.signOut()
+    expect(html.props.has("--font-scale")).toBe(false)
+    expect(readThemeUser(store)).toBeNull()
+    expect(readFontScaleHint("ann", store)).toBe(120)
+    scale.signIn("ann")
+    expect(html.props.get("--font-scale")).toBe("1.2")
+  })
+
+  it("leaves a --font-scale it didn't set while the account is at the default, and on sign-out", () => {
+    const html = styleRoot("1.1")
+    const scale = new FontScaleApplier(html, memoryStore())
+    scale.signIn("ann")
+    scale.apply(FONT_SCALE.default)
+    expect(html.props.get("--font-scale")).toBe("1.1")
+    scale.signOut()
+    expect(html.props.get("--font-scale")).toBe("1.1")
+  })
+
+  it("reads only valid in-range non-default integers from the hint, and survives blocked storage", () => {
+    expect(readFontScaleHint("ann", memoryStore({ [fontScaleHintKey("ann")]: "100" }))).toBeNull()
+    expect(readFontScaleHint("ann", memoryStore({ [fontScaleHintKey("ann")]: "50" }))).toBeNull()
+    expect(readFontScaleHint("ann", memoryStore({ [fontScaleHintKey("ann")]: "200" }))).toBeNull()
+    expect(readFontScaleHint("ann", memoryStore({ [fontScaleHintKey("ann")]: "120.5" }))).toBeNull()
+    expect(readFontScaleHint("ann", memoryStore({ [fontScaleHintKey("ann")]: "big" }))).toBeNull()
+    expect(readFontScaleHint(null, memoryStore({ [fontScaleHintKey("ann")]: "125" }))).toBeNull()
+    const blocked = {
+      getItem: () => {
+        throw new Error("blocked")
+      },
+      setItem: () => {
+        throw new Error("blocked")
+      },
+      removeItem: () => {
+        throw new Error("blocked")
+      }
+    }
+    expect(readFontScaleHint("ann", blocked)).toBeNull()
+    const html = styleRoot()
+    const scale = new FontScaleApplier(html, blocked)
+    scale.signIn("ann")
+    scale.apply(130)
+    expect(html.props.get("--font-scale")).toBe("1.3")
+    scale.signOut()
+    expect(html.props.has("--font-scale")).toBe(false)
   })
 })
 

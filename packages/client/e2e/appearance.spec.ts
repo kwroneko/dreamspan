@@ -1,7 +1,7 @@
 // Theme (System / Light / Dark) and custom CSS in Settings → Interface (owner, 2026-11-29): both
 // saved with the account, the theme painted before the app loads, the CSS after the app's own.
 import { expect, test, type Page } from "@playwright/test"
-import { DEFAULT_DISPLAY_PREFS } from "@dreamspan/shared/chatApi.ts"
+import { DEFAULT_DISPLAY_PREFS, FONT_SCALE } from "@dreamspan/shared/chatApi.ts"
 import { expectLayout } from "./support/layoutAudit.ts"
 import { loginCookie, withCookie, type Client } from "./support/rpc.ts"
 import { ADMIN, apiLogin, serverPerFile, withAdmin } from "./support/server.ts"
@@ -18,6 +18,7 @@ const reset = () =>
     api.SetDisplayPrefs({
       prefs: {
         theme: DEFAULT_DISPLAY_PREFS.theme,
+        fontScale: DEFAULT_DISPLAY_PREFS.fontScale,
         customCss: DEFAULT_DISPLAY_PREFS.customCss,
         customCssEnabled: DEFAULT_DISPLAY_PREFS.customCssEnabled
       }
@@ -25,6 +26,7 @@ const reset = () =>
   )
 
 const dataTheme = (page: Page) => page.evaluate(() => document.documentElement.getAttribute("data-theme"))
+const rootFontPx = (page: Page) => page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).fontSize))
 const token = (page: Page, name: string) =>
   page.evaluate((name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim(), name)
 const canvasOf = (page: Page) => page.evaluate(() => getComputedStyle(document.body).backgroundColor)
@@ -354,6 +356,86 @@ test("custom CSS's fonts, stylesheets and images are copied and load from the ap
   await expect.poll(async () => (await prefs()).customCssEnabled).toBe(false)
 
   expect(elsewhere).toEqual([])
+  expect(violations).toEqual([])
+  await reset()
+})
+
+test("font scale updates root sizing, paints before app load, syncs across tabs and resets cleanly", async ({
+  page,
+  context
+}, info) => {
+  test.setTimeout(120_000)
+  await reset()
+  const violations: string[] = []
+  page.on("console", (message) => {
+    if (message.text().includes("Content Security Policy")) violations.push(message.text())
+  })
+  await page.setViewportSize({ width: 1250, height: 1000 })
+  await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" })
+  await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
+  await page.goto(`${server().url}/settings/interface`)
+
+  const slider = page.getByRole("slider", { name: "Font scale" })
+  await expect(slider).toHaveAttribute("aria-valuetext", `${FONT_SCALE.default}%`)
+  expect(await rootFontPx(page)).toBeCloseTo(16, 1)
+  await expect(page.getByRole("button", { name: `Reset to ${FONT_SCALE.default}%` })).toHaveCount(0)
+
+  const second = await context.newPage()
+  await second.setViewportSize({ width: 1250, height: 1000 })
+  await second.goto(`${server().url}/`)
+  await expect(second.locator("main").first()).toBeVisible()
+  expect(await rootFontPx(second)).toBeCloseTo(16, 1)
+
+  // Keyboard large step (+25% -> 125%): scales root font size, persists and syncs to the other tab.
+  await slider.focus()
+  await page.keyboard.press("PageUp")
+  await expect(slider).toHaveAttribute("aria-valuetext", "125%")
+  await expect.poll(() => rootFontPx(page)).toBeCloseTo(20, 1)
+  await expect.poll(() => rootFontPx(second)).toBeCloseTo(20, 1)
+  await expect.poll(async () => (await prefs()).fontScale).toBe(125)
+  await expectLayout(page, info, "settings-interface-font-scale-125-desktop")
+
+  // Reloaded, the font scale is on the page before the app has run.
+  await page.reload({ waitUntil: "commit" })
+  await page.waitForFunction(() => document.body !== null)
+  expect(await token(page, "--font-scale")).toBe("1.25")
+  expect(await rootFontPx(page)).toBeCloseTo(20, 1)
+  await expect(slider).toHaveAttribute("aria-valuetext", "125%")
+
+  // Phone viewport at 125% passes layout checks without horizontal overflow.
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expectLayout(page, info, "settings-interface-font-scale-125-phone")
+  await page.setViewportSize({ width: 1250, height: 1000 })
+
+  // Step down below default to 85% and check layout.
+  await slider.focus()
+  await page.keyboard.press("Home")
+  await expect(slider).toHaveAttribute("aria-valuetext", `${FONT_SCALE.min}%`)
+  await expect.poll(() => rootFontPx(page)).toBeCloseTo((16 * FONT_SCALE.min) / 100, 1)
+  await page.keyboard.press("ArrowRight")
+  await page.keyboard.press("ArrowRight")
+  await expect(slider).toHaveAttribute("aria-valuetext", "85%")
+  await expect.poll(() => rootFontPx(page)).toBeCloseTo(13.6, 1)
+  await expect.poll(async () => (await prefs()).fontScale).toBe(85)
+  await expectLayout(page, info, "settings-interface-font-scale-85-desktop", { inset: Math.floor(8 * 0.85) })
+
+  // Reset restores 100% and removes the inline token.
+  await page.getByRole("button", { name: `Reset to ${FONT_SCALE.default}%` }).click()
+  await expect(slider).toHaveAttribute("aria-valuetext", `${FONT_SCALE.default}%`)
+  await expect.poll(() => rootFontPx(page)).toBeCloseTo(16, 1)
+  await expect.poll(() => rootFontPx(second)).toBeCloseTo(16, 1)
+  await expect.poll(async () => (await prefs()).fontScale).toBe(FONT_SCALE.default)
+  expect(await token(page, "--font-scale")).toBe("")
+
+  // Sign-out clears the font scale back to default on the login page.
+  await admin((api) => api.SetDisplayPrefs({ prefs: { fontScale: 125 } }))
+  await page.reload()
+  await expect.poll(() => rootFontPx(page)).toBeCloseTo(20, 1)
+  await page.goto(`${server().url}/settings/account`)
+  await page.getByRole("button", { name: "Log out" }).click()
+  await page.waitForURL(/\/login/)
+  await expect.poll(() => rootFontPx(page)).toBeCloseTo(16, 1)
+
   expect(violations).toEqual([])
   await reset()
 })

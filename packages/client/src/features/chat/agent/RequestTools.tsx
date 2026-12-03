@@ -76,7 +76,7 @@ export function RequestTools({ tools }: { tools: ReadonlyArray<Tool> }) {
                     )}
                   </p>
                 )}
-                <p className="font-mono text-[13px] leading-relaxed whitespace-pre-wrap text-text [overflow-wrap:anywhere]">
+                <p className="font-mono text-[0.8125rem] leading-relaxed whitespace-pre-wrap text-text [overflow-wrap:anywhere]">
                   {tool.description || <span className="font-sans text-muted italic">(empty)</span>}
                 </p>
                 <Disclosure
@@ -84,7 +84,7 @@ export function RequestTools({ tools }: { tools: ReadonlyArray<Tool> }) {
                   hint={`Show or hide the ${tool.format === undefined ? "parameter schema" : "format constraint"} sent for ${tool.name}.`}
                   lazy
                 >
-                  <pre className="font-mono text-[13px] leading-relaxed whitespace-pre-wrap text-text [overflow-wrap:anywhere]">
+                  <pre className="font-mono text-[0.8125rem] leading-relaxed whitespace-pre-wrap text-text [overflow-wrap:anywhere]">
                     {JSON.stringify(tool.format ?? tool.parameters, null, 2)}
                   </pre>
                 </Disclosure>

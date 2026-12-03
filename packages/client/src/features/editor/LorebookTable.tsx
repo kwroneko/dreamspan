@@ -187,7 +187,7 @@ function Chip({ label, hint, tone = "muted" }: { label: string; hint: string; to
   return (
     <Tooltip label={hint}>
       <span
-        className={`inline-flex h-5 max-w-full shrink-0 items-center truncate rounded-full border px-1.5 text-[11px] leading-none ${
+        className={`inline-flex h-5 max-w-full shrink-0 items-center truncate rounded-full border px-1.5 text-[0.6875rem] leading-none ${
           tone === "accent" ? "border-accent/40 text-accent" : "border-border text-muted"
         }`}
       >

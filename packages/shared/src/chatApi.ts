@@ -97,6 +97,13 @@ export type ReasoningDisplay = typeof ReasoningDisplay.Type
 export const CHAT_WIDTH = { min: 480, max: 3840, step: 40, default: 1200 } as const
 
 /**
+ * UI font scaling, as a whole percentage of the browser's base font size: scales the root font
+ * size (`--font-scale` on `:root`), so `rem`-based text and controls scale together across all
+ * pages and devices for the account.
+ */
+export const FONT_SCALE = { min: 75, max: 150, step: 5, default: 100 } as const
+
+/**
  * The sorts of a preset list: by name (A–Z), last modified, last used. The list's fourth view,
  * Archived, isn't one: it always sorts by most recently archived and is never remembered.
  */
@@ -134,6 +141,7 @@ export const CUSTOM_CSS_MAX = 65_536
 const messageColor = Schema.NullOr(Schema.String.check(Schema.isPattern(/^#[\da-f]{6}$/i)))
 const displayFields = {
   theme: ThemeChoice,
+  fontScale: Schema.Int.check(Schema.isBetween({ minimum: FONT_SCALE.min, maximum: FONT_SCALE.max })),
   /**
    * The user's own stylesheet over the app's (owner, 2026-11-29): applied after it, in every
    * authenticated page, while `customCssEnabled`. Only its length is checked.
@@ -221,6 +229,7 @@ export const DisplayPrefs = Schema.Struct(displayFields)
 /** Writes merge only the named choices, so independent controls never reset each other. */
 export const DisplayPrefsChange = Schema.Struct({
   theme: Schema.optionalKey(displayFields.theme),
+  fontScale: Schema.optionalKey(displayFields.fontScale),
   customCss: Schema.optionalKey(displayFields.customCss),
   customCssEnabled: Schema.optionalKey(displayFields.customCssEnabled),
   mainTextColor: Schema.optionalKey(displayFields.mainTextColor),
@@ -279,6 +288,7 @@ export class CustomCssApi extends RpcGroup.make(
 ) {}
 export const DEFAULT_DISPLAY_PREFS: DisplayPrefs = {
   theme: "system",
+  fontScale: FONT_SCALE.default,
   customCss: "",
   customCssEnabled: true,
   mainTextColor: null,

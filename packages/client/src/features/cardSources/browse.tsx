@@ -474,7 +474,7 @@ export function SourceFiltersButton({
             <span
               aria-hidden="true"
               data-layout-audit-ignore="overlap: The count is a badge on the icon's corner, keeping the button the size of its neighbours"
-              className="absolute top-0.5 right-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-accent px-0.5 text-[10px] leading-none text-accent-contrast tabular-nums"
+              className="absolute top-0.5 right-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-accent px-0.5 text-[0.625rem] leading-none text-accent-contrast tabular-nums"
             >
               {count}
             </span>

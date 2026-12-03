@@ -1,12 +1,14 @@
-// The account's theme and custom CSS on the page (owner, 2026-11-29). The account's display
-// preferences hold both; this browser keeps only the last theme each account showed, as a hint
-// that `public/theme.js` reads before the first paint, so a reload doesn't flash the other theme.
-// theme.js runs before the app knows who is signed in, so the browser also keeps the account
-// that's signed in; signing out forgets it, and the sign-in page follows the system.
-import type { ThemeChoice } from "@dreamspan/shared/chatApi.ts"
+// The account's theme, UI font scale and custom CSS on the page. The account's display
+// preferences hold all three; this browser keeps only the last theme and font scale each account
+// showed, as hints that `public/theme.js` reads before the first paint, so a reload doesn't flash
+// the defaults. theme.js runs before the app knows who is signed in, so the browser also keeps the
+// account that's signed in; signing out forgets it, and the sign-in page uses the defaults.
+import { FONT_SCALE, type ThemeChoice } from "@dreamspan/shared/chatApi.ts"
 
 /** The paint hint's key for one account. `public/theme.js` reads the same one. */
 export const themeHintKey = (userId: string) => `dreamspan.themeHint:${userId}`
+/** The font scale paint hint's key for one account. `public/theme.js` reads the same one. */
+export const fontScaleHintKey = (userId: string) => `dreamspan.fontScaleHint:${userId}`
 /** The account signed in in this browser, whose hint `public/theme.js` paints with. */
 export const THEME_USER_KEY = "dreamspan.themeUser"
 
@@ -14,6 +16,13 @@ interface ThemeRoot {
   getAttribute(name: string): string | null
   setAttribute(name: string, value: string): void
   removeAttribute(name: string): void
+}
+interface FontScaleRoot {
+  readonly style: {
+    getPropertyValue(name: string): string
+    setProperty(name: string, value: string): void
+    removeProperty(name: string): string | void
+  }
 }
 interface HintStore {
   getItem(key: string): string | null
@@ -59,6 +68,71 @@ export const readThemeHint = (userId: string | null, store: HintStore | null = s
 
 /** Signed out: the next page load (the sign-in page) paints with no account's theme. */
 export const forgetThemeUser = (store: HintStore | null = storage()) => quietly(() => store?.removeItem(THEME_USER_KEY))
+
+const validFontScale = (value: number): number | null =>
+  Number.isInteger(value) && value >= FONT_SCALE.min && value <= FONT_SCALE.max && value !== FONT_SCALE.default
+    ? value
+    : null
+
+/** An account's font scale hint in this browser, as `theme.js` reads it: non-default percent or null. */
+export const readFontScaleHint = (userId: string | null, store: HintStore | null = storage()): number | null => {
+  if (userId === null) return null
+  try {
+    const raw = store?.getItem(fontScaleHintKey(userId))
+    if (!raw || !/^\d+$/.test(raw)) return null
+    return validFontScale(Number(raw))
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Puts the account's UI font scale on the root as `--font-scale`, absent at the default (100%).
+ * Leaves alone a `--font-scale` set by other code while the account is at the default.
+ */
+export class FontScaleApplier {
+  private applied: number | null
+  private userId: string | null
+  private readonly root: FontScaleRoot
+  private readonly store: HintStore | null
+  constructor(root: FontScaleRoot, store: HintStore | null = storage()) {
+    this.root = root
+    this.store = store
+    this.userId = readThemeUser(store)
+    this.applied = readFontScaleHint(this.userId, store)
+  }
+  private show(scale: number | null) {
+    if (scale === null) {
+      if (
+        this.applied !== null &&
+        this.root.style.getPropertyValue("--font-scale").trim() === String(this.applied / 100)
+      )
+        this.root.style.removeProperty("--font-scale")
+    } else this.root.style.setProperty("--font-scale", String(scale / 100))
+    this.applied = scale
+  }
+  signIn(userId: string) {
+    quietly(() => this.store?.setItem(THEME_USER_KEY, userId))
+    if (this.userId === userId) return
+    this.userId = userId
+    this.show(readFontScaleHint(userId, this.store))
+  }
+  apply(scale: number) {
+    const next = validFontScale(scale)
+    this.show(next)
+    const userId = this.userId
+    if (userId === null) return
+    quietly(() => {
+      if (next === null) this.store?.removeItem(fontScaleHintKey(userId))
+      else this.store?.setItem(fontScaleHintKey(userId), String(next))
+    })
+  }
+  signOut() {
+    this.show(null)
+    this.userId = null
+    forgetThemeUser(this.store)
+  }
+}
 
 /**
  * Puts the account's theme on the root: `data-theme` for light or dark, none for the system's.

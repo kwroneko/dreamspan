@@ -80,7 +80,7 @@ function Box({
 
 function Verbatim({ text }: { text: string }) {
   return (
-    <pre className="font-mono text-[13px] leading-relaxed break-words whitespace-pre-wrap text-text">
+    <pre className="font-mono text-[0.8125rem] leading-relaxed break-words whitespace-pre-wrap text-text">
       {text === "" ? <span className="font-sans text-muted italic">(empty)</span> : text}
     </pre>
   )

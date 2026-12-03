@@ -1,18 +1,27 @@
-// The account's theme and custom CSS (owner, 2026-11-29): the choices in Settings → Interface,
+// The account's theme, UI font scale and custom CSS: the choices in Settings → Interface,
 // and the app tools that put them on every authenticated page (ui/appearance.ts).
-import { CUSTOM_CSS_MAX, type CustomCssCopies } from "@dreamspan/shared/chatApi.ts"
+import { CUSTOM_CSS_MAX, FONT_SCALE, type CustomCssCopies } from "@dreamspan/shared/chatApi.ts"
 import { applyCustomCss, customCssAddresses, customCssCopying } from "@dreamspan/shared/customCssSources.ts"
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { useSession } from "../../session.ts"
-import { CustomCssSheet, ThemeApplier, customCssSuspended, customCssToApply } from "../../ui/appearance.ts"
+import {
+  CustomCssSheet,
+  FontScaleApplier,
+  ThemeApplier,
+  customCssSuspended,
+  customCssToApply
+} from "../../ui/appearance.ts"
+import { Button } from "../../ui/Button.tsx"
 import { CustomCssBackups } from "../../ui/customCssBackup.ts"
 import { useCustomCssCopies } from "../../ui/customCssCopies.ts"
 import { RadioGroup, Switch } from "../../ui/Choice.tsx"
 import { CodeEditor } from "../../ui/CodeEditor.tsx"
 import { Fieldset } from "../../ui/Field.tsx"
+import { Slider } from "../../ui/Slider.tsx"
 import { useViewPrefs } from "../../ui/viewPrefs.ts"
 
 const themeApplier = typeof document === "undefined" ? null : new ThemeApplier(document.documentElement)
+const fontScaleApplier = typeof document === "undefined" ? null : new FontScaleApplier(document.documentElement)
 
 /**
  * Mounted through app.tools: the account's theme on the page, in this tab and as others change
@@ -30,6 +39,25 @@ export function ThemePreference() {
     // Until the account's choice is read, the paint hint's stands.
     if (ready) themeApplier?.apply(theme)
   }, [ready, theme])
+  return null
+}
+
+/**
+ * Mounted through app.tools: the account's UI font scale on the page, in this tab and as others
+ * change it, taken off when unmounted (signed out), as the theme is.
+ */
+export function FontScalePreference() {
+  const userId = useSession().user.id
+  const { prefs, ready } = useViewPrefs()
+  const fontScale = prefs.fontScale
+  useLayoutEffect(() => {
+    fontScaleApplier?.signIn(userId)
+    return () => fontScaleApplier?.signOut()
+  }, [userId])
+  useLayoutEffect(() => {
+    // Until the account's choice is read, the paint hint's stands.
+    if (ready) fontScaleApplier?.apply(fontScale)
+  }, [ready, fontScale])
   return null
 }
 
@@ -97,6 +125,47 @@ export function ThemeSetting() {
         ]}
       />
     </Fieldset>
+  )
+}
+
+export function FontScaleSetting() {
+  const viewer = useViewPrefs()
+  const [dragged, setDragged] = useState<number | null>(null)
+  const value = dragged ?? viewer.prefs.fontScale
+  return (
+    <div className="flex flex-col gap-2">
+      <Slider
+        label="Font scale"
+        value={value}
+        min={FONT_SCALE.min}
+        max={FONT_SCALE.max}
+        step={FONT_SCALE.step}
+        largeStep={FONT_SCALE.step * 5}
+        disabled={!viewer.ready}
+        valueText={(scale) => `${scale}%`}
+        onValueChange={setDragged}
+        onValueCommitted={(scale) => {
+          // Applied on commit rather than mid-drag so resizing the root doesn't shift the slider under the pointer.
+          if (scale !== viewer.prefs.fontScale) void viewer.change({ fontScale: scale })
+          setDragged(null)
+        }}
+        about={`Scales text and controls across the app on all your devices. Default: ${FONT_SCALE.default}%.`}
+      />
+      {value !== FONT_SCALE.default && (
+        <Button
+          hint="Resets the UI font scale to its default size."
+          variant="ghost"
+          disabled={!viewer.ready}
+          onClick={() => {
+            setDragged(null)
+            void viewer.change({ fontScale: FONT_SCALE.default })
+          }}
+          className="w-fit"
+        >
+          Reset to {FONT_SCALE.default}%
+        </Button>
+      )}
+    </div>
   )
 }
 

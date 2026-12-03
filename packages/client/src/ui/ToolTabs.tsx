@@ -153,6 +153,7 @@ export function ToolTabs({
     }
     const observer = new ResizeObserver(read)
     observer.observe(element)
+    observer.observe(measure)
     read()
     return () => observer.disconnect()
   }, [key, trailingControlVisible])
@@ -568,7 +569,7 @@ export function ToolTabs({
     <div className="flex min-w-0 items-center gap-1">
       <div ref={row} className="relative min-w-0 flex-1 overflow-hidden">
         {/* Every tool at its natural width, More and the guest's divider, measured, never seen. */}
-        <div ref={ruler} aria-hidden="true" className="pointer-events-none invisible absolute flex">
+        <div ref={ruler} aria-hidden="true" className="pointer-events-none invisible absolute flex w-max">
           {tabs.map((tab) => (
             <span key={tab.value} data-measure-tab={tab.value} className={panelToolClass}>
               <Icon name={tab.icon} />

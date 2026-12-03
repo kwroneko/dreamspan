@@ -13,7 +13,7 @@ export const proseTheme = EditorView.theme({
   "&": {
     backgroundColor: "var(--surface)",
     color: "var(--text)",
-    fontSize: "16px",
+    fontSize: "1rem",
     borderRadius: "6px",
     // Set while a height dragged with the box's grip holds (CodeEditorView.tsx).
     height: "var(--editor-height, auto)"
@@ -104,7 +104,7 @@ export const proseTheme = EditorView.theme({
   ".cm-insertedLineGutter": { backgroundColor: "var(--success)" },
   ".cm-deletedChunk": { padding: "0 10px", whiteSpace: "pre-wrap", overflowWrap: "anywhere" },
   ".cm-deletedChunk .cm-deletedText": { backgroundColor: "color-mix(in oklch, var(--danger) 22%, transparent)" },
-  "@media (min-width: 640px)": { "&": { fontSize: "14px" } },
+  "@media (min-width: 640px)": { "&": { fontSize: "0.875rem" } },
   // In place of the text it edits (`bare`): the metrics of what's around it, nothing of its own.
   "&.rp-bare": { backgroundColor: "transparent", color: "inherit", fontSize: "inherit", borderRadius: "0" },
   // A host with a box of its own (the composer) gives it its padding, least and most height

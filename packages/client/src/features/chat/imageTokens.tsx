@@ -102,7 +102,7 @@ export function ImagesInTags({ text, children }: { text: string; children: (text
     const open = match[0].slice(0, -2) + ">"
     if (start > at) out.push(<Fragment key={`t${at}`}>{children(text.slice(at, start))}</Fragment>)
     out.push(
-      <div key={`i${start}`} className="flex flex-col gap-1 font-mono text-[13px] leading-relaxed text-muted">
+      <div key={`i${start}`} className="flex flex-col gap-1 font-mono text-[0.8125rem] leading-relaxed text-muted">
         <span className="break-words whitespace-pre-wrap">{open}</span>
         <div className="pl-4">
           <SentImage image={found.image} index={found.index} />

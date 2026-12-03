@@ -1326,7 +1326,7 @@ export const Message = memo(function Message({
         )}
         <div
           data-portrait-details
-          className={`flex w-(--chat-portrait-width,60px) flex-col items-center gap-0.5 text-center text-[11px] leading-tight text-muted tabular-nums empty:hidden [overflow-wrap:anywhere] ${
+          className={`flex w-(--chat-portrait-width,60px) flex-col items-center gap-0.5 text-center text-[0.6875rem] leading-tight text-muted tabular-nums empty:hidden [overflow-wrap:anywhere] ${
             hidden ? "opacity-60" : ""
           }`}
         >
