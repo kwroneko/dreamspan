@@ -666,11 +666,18 @@ const claudePrefillRefused = (kind: string, key: string) => {
 
 const providerPrefill = (connection: ModelConnection | undefined, key: string): typeof Prefill.Type | undefined => {
   if (!connection) return
-  const { kind, api } = connection
+  const { kind, api, provider } = connection
   if (api === "anthropic-messages" || (kind === "openrouter" && /^anthropic\/claude/i.test(key)))
     return claudePrefillRefused(kind, key) ? "none" : "assistant"
   if (kind === "deepseek" || (kind === "openrouter" && /^(?:deepseek\/|xiaomi\/mimo)/i.test(key))) return "assistant"
-  if (api === "openai-completions" || api === "openai-responses") return "tool_schema"
+  if (
+    api === "openai-responses" ||
+    provider === "openai" ||
+    provider === "openai-bedrock" ||
+    kind === "openai-chat-bedrock" ||
+    (kind === "openrouter" && /^openai\//i.test(key))
+  )
+    return "tool_schema"
 }
 
 /** A versioned family can declare vision even when a list supplies only its ID. */

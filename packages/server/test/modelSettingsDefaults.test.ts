@@ -144,4 +144,31 @@ describe("model settings defaults", () => {
         assert.isAtMost(sent.max_output_tokens!, maxOutput)
       }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
     })
+
+  it.live(
+    "a schema prefill on a large-context model with unknown maxOutput stays within the default 64K ceiling",
+    () => {
+      const config = testConfig()
+      return Effect.gen(function* () {
+        const mock = yield* provider
+        const api = yield* client()
+        const { chat, model, version, events } = yield* generateReply(api, {
+          connection: { kind: "openai-responses", baseUrl: `${mock.url}/v1`, apiKey: "sk-synthetic" },
+          model: { prefill: "tool_schema", context: 1_048_576 }
+        })
+        const path = yield* api.ReadPath({ chatId: chat.id, leafSlotId: null, range: { _tag: "Bottom" }, limit: 10 })
+        const continued = yield* api.ContinueVersion({
+          versionId: version.id,
+          expectedRowVersion: path.entries.at(-1)!.rowVersion
+        })
+        yield* eventually(() => finished(events, continued.version.id) !== undefined)
+        const done = finished(events, continued.version.id)!
+        assert.strictEqual(done.status, "complete", done.error?.message)
+        assert.strictEqual(done.content, version.content + " More.")
+        assert.isDefined(model.id)
+        const sent = mock.requests().at(-1)!.body as { max_output_tokens?: number }
+        assert.isAtMost(sent.max_output_tokens!, 65_536)
+      }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
+    }
+  )
 })

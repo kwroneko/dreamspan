@@ -26,13 +26,19 @@ const shoot = async (page: Page, state: string) => {
   }
 }
 
-const setup = (kind = "openai-chat", prefill: "assistant" | "tool_schema" | null = "assistant", beta = false) =>
+const setup = (
+  kind = "openai-chat",
+  prefill: "assistant" | "tool_schema" | null = "assistant",
+  beta = false,
+  providerId?: string
+) =>
   asUser(server(), ADMIN.handle, ADMIN.password, (api) =>
     Effect.gen(function* () {
       yield* api.SetDisplayPrefs({ prefs: { reasoning: "expanded" } })
       const connection = yield* api.CreateConnection({
+        ...(providerId ? { provider: providerId } : {}),
         kind,
-        ...(kind === "deepseek" ? { apiKey: "sk-synthetic-only" } : {}),
+        ...(kind === "deepseek" || providerId === "openai" ? { apiKey: "sk-synthetic-only" } : {}),
         settings: {
           name: "Synthetic native prefill",
           baseUrl: beta ? provider.baseUrl.replace("/v1", "/beta") : provider.baseUrl,
@@ -277,10 +283,12 @@ for (const width of [1440, 390]) {
 }
 
 for (const width of [1440, 390]) {
-  test(`an opaque OpenAI model uses schema prefill by default at ${width}px`, async ({ page }) => {
+  test(`an opaque OpenAI model uses schema prefill by default while openai-compatible Chat stays unknown at ${width}px`, async ({
+    page
+  }) => {
     await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
     await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
-    const { connection } = await setup("openai-chat", null)
+    const { connection } = await setup("openai-chat", null, false, "openai")
     await page.goto(`${server().url}/settings/connections/${connection.id}`)
     await page.getByRole("button", { name: "Edit native-prefill", exact: true }).click()
     const prefill = page.getByRole("combobox", { name: "Prefill", exact: true })
@@ -289,6 +297,15 @@ for (const width of [1440, 390]) {
     await expect(page.getByRole("option", { name: "Provider: yes, the OpenAI way", exact: true })).toBeVisible()
     await expect(page.getByRole("option", { name: "Yes, the OpenAI way", exact: true })).toBeVisible()
     await shoot(page, "10-model-capabilities")
+
+    const compatible = await setup("openai-chat", null)
+    await page.goto(`${server().url}/settings/connections/${compatible.connection.id}`)
+    await page.getByRole("button", { name: "Edit native-prefill", exact: true }).click()
+    const compatiblePrefill = page.getByRole("combobox", { name: "Prefill", exact: true })
+    await expect(compatiblePrefill).toContainText("Unknown")
+    await compatiblePrefill.click()
+    await expect(page.getByRole("option", { name: "Unknown", exact: true })).toBeVisible()
+    await expect(page.getByRole("option", { name: "Yes, the OpenAI way", exact: true })).toBeVisible()
   })
 }
 

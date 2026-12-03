@@ -10,7 +10,7 @@ import { budgetTokens } from "@dreamspan/shared/imageTokens.ts"
 import { replySectionsOf, sectionsPrefix } from "@dreamspan/shared/replySections.ts"
 import { modelName } from "@dreamspan/shared/cardNames.ts"
 import { nameBlock, speakerLabel, speakerLabelOnce } from "./contextMarkup.ts"
-import { ASSUMED_MAX_OUTPUT, withModelSettings } from "@dreamspan/shared/modelSettings.ts"
+import { ASSUMED_MAX_OUTPUT, DEFAULT_RESPONSE, withModelSettings } from "@dreamspan/shared/modelSettings.ts"
 import { fitPair, resolveLcm, summaryMacroPrompts } from "@dreamspan/shared/lcmSettings.ts"
 import {
   agentInstructionsPlace,
@@ -2404,14 +2404,14 @@ const composeStage = sync("compose", (assembly) => {
   const prefixOutput = schemaReserve?.output ?? 0
   // A default response length gives way to the source prefix; only the model's own can exceed the limit.
   const outputLimit = assembly.model?.maxOutput
+  const defaultCeiling = outputLimit ?? DEFAULT_RESPONSE
   if (
     schemaReserve &&
-    outputLimit != null &&
     assembly.model?.settings?.samplers?.openai_max_tokens === undefined &&
-    outputLimit - prefixOutput > 0 &&
-    doc.samplers.openai_max_tokens + prefixOutput > outputLimit
+    defaultCeiling - prefixOutput > 0 &&
+    doc.samplers.openai_max_tokens + prefixOutput > defaultCeiling
   ) {
-    doc = { ...doc, samplers: { ...doc.samplers, openai_max_tokens: outputLimit - prefixOutput } }
+    doc = { ...doc, samplers: { ...doc.samplers, openai_max_tokens: defaultCeiling - prefixOutput } }
     assembly.preset = { ...need(assembly, "preset"), doc }
   }
   if (schemaReserve && doc.samplers.openai_max_tokens + prefixOutput > (assembly.model?.maxOutput ?? Infinity))
