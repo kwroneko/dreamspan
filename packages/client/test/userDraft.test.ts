@@ -869,17 +869,22 @@ it("a refused seed copy on a committed form keeps its blank starting snapshot wh
 })
 
 /**
- * A form on the server as it answers saves: one typed on a version that isn't the current one,
- * with other text, is refused (owner, 2026-11-24). `drop` writes the next save, then loses its
- * answer with the connection; `meanwhile` is another tab's text written right after it.
+ * A form on the server as it answers saves: one typed on a version that isn't the current one of
+ * an active draft, with other text, is refused (owner, 2026-11-24). Each save follows `plan` in
+ * turn ("ok" by default): "lost" is written (or refused) and its answer lost with the connection,
+ * "unsent" never arrives. `meanwhile` is another tab's text written right after a lost save;
+ * `failReads` reads fail while the connection is still down.
  */
-const formServer = (initial: string) => {
-  const { store, handlers, failure } = harness(draft(initial), "Settings", "connection:new")
-  failure.tag = "RpcClientError"
+const formKey = new DraftKey({ targetKind: "user_field", targetId: "connection:new", field: "Settings" })
+const formRow = (content: string, rowVersion: number) => new Draft({ ...draft(content, rowVersion), key: formKey })
+const formServer = (initial: string, tag = "RpcClientError") => {
+  const { store, handlers, failure } = harness(formRow(initial, 1), formKey.field, formKey.targetId)
+  failure.tag = tag
   const server = {
-    row: draft(initial),
+    row: formRow(initial, 1),
     saves: [] as Array<typeof UserDraftSave.Type>,
-    drop: false,
+    attempts: 0,
+    plan: [] as Array<"ok" | "lost" | "unsent">,
     meanwhile: null as string | null,
     failReads: 0
   }
@@ -891,42 +896,49 @@ const formServer = (initial: string) => {
     return server.row
   }
   handlers.SaveUserDraft = async (save) => {
+    server.attempts++
+    const step = server.plan.shift() ?? "ok"
+    if (step === "unsent") throw new Error("connection closed (1006)")
     server.saves.push(save)
-    if (save.expectedRowVersion !== server.row.rowVersion && save.content !== server.row.content)
-      return new Draft({ ...server.row, refused: { at: 9, content: save.content } })
-    server.row = draft(save.content, server.row.rowVersion + 1)
-    if (!server.drop) return server.row
-    server.drop = false
-    if (server.meanwhile !== null) server.row = draft(server.meanwhile, server.row.rowVersion + 1)
+    const stale = save.expectedRowVersion !== server.row.rowVersion && save.content !== server.row.content
+    const answer =
+      server.row.status === "active" && stale
+        ? new Draft({ ...server.row, refused: { at: 9, content: save.content } })
+        : (server.row = formRow(save.content, server.row.rowVersion + 1))
+    if (step === "ok") return answer
+    if (server.meanwhile !== null) server.row = formRow(server.meanwhile, server.row.rowVersion + 1)
     throw new Error("connection closed (1006)")
   }
   return { store, server }
 }
 const form = (fields: Record<string, string>) => JSON.stringify({ name: "", baseUrl: "", model: "", ...fields })
 
-it("a save written with its answer lost is this tab's version: the next save goes on it, not refused", async () => {
-  const { store, server } = formServer(form({}))
-  store.open()
-  await until(() => store.snapshot().ready)
-  const complete = form({ baseUrl: "http://example.invalid/v1", model: "test-model" })
-  server.drop = true
-  store.type(form({ baseUrl: "http://example.invalid/v1" }), form({}))
-  store.type(complete, form({}))
-  await until(() => server.saves.length === 2)
-  await store.commit(complete, async () => true)
+it.each(["RpcClientError", "ServerError"])(
+  "a save written with its answer lost (%s) is this tab's version: the next save goes on it, not refused",
+  async (tag) => {
+    const { store, server } = formServer(form({}), tag)
+    store.open()
+    await until(() => store.snapshot().ready)
+    const complete = form({ baseUrl: "http://example.invalid/v1", model: "test-model" })
+    server.plan = ["lost"]
+    store.type(form({ baseUrl: "http://example.invalid/v1" }), form({}))
+    store.type(complete, form({}))
+    await until(() => server.saves.length === 2)
+    await store.commit(complete, async () => true)
 
-  expect(server.saves[1]).toMatchObject({ draftId: "draft", content: complete, expectedRowVersion: 2 })
-  expect(server.row.content).toBe(complete)
-  expect(store.snapshot().refused).toBeNull()
-  expect(store.snapshot().error).toBeNull()
-})
+    expect(server.saves[1]).toMatchObject({ draftId: "draft", content: complete, expectedRowVersion: 2 })
+    expect(server.row.content).toBe(complete)
+    expect(store.snapshot().refused).toBeNull()
+    expect(store.snapshot().error).toBeNull()
+  }
+)
 
 it("another tab's text written after a save whose answer was lost is still refused", async () => {
   const { store, server } = formServer(form({}))
   store.open()
   await until(() => store.snapshot().ready)
   const complete = form({ baseUrl: "http://example.invalid/v1", model: "test-model" })
-  server.drop = true
+  server.plan = ["lost"]
   server.meanwhile = form({ name: "other tab" })
   store.type(form({ baseUrl: "http://example.invalid/v1" }), form({}))
   store.type(complete, form({}))
@@ -941,7 +953,7 @@ it("a save whose answer and read-back were both lost is settled before the next 
   const { store, server } = formServer(form({}))
   store.open()
   await until(() => store.snapshot().ready)
-  server.drop = true
+  server.plan = ["lost"]
   server.failReads = 1
   store.type(form({ name: "typed" }), form({}))
   await until(() => store.snapshot().error !== null)
@@ -951,4 +963,124 @@ it("a save whose answer and read-back were both lost is settled before the next 
   expect(server.saves[1]).toMatchObject({ expectedRowVersion: 2 })
   expect(server.row.content).toBe(form({ name: "typed on" }))
   expect(store.snapshot().refused).toBeNull()
+})
+
+it("every save whose answer was lost is remembered: a later unsent one doesn't hide the written one", async () => {
+  const { store, server } = formServer(form({}))
+  store.open()
+  await until(() => store.snapshot().ready)
+  // A is written, its answer and read-back lost; B never arrives, its settle and read-back fail too.
+  server.plan = ["lost", "unsent"]
+  server.failReads = 3
+  store.type(form({ name: "A" }), form({}))
+  store.type(form({ name: "AB" }), form({}))
+  await until(() => server.attempts === 2 && server.failReads === 0)
+  store.type(form({ name: "ABC" }), form({}))
+  await until(() => server.row.content === form({ name: "ABC" }))
+
+  expect(server.saves.at(-1)).toMatchObject({ content: form({ name: "ABC" }), expectedRowVersion: 2 })
+  expect(store.snapshot().text).toBe(form({ name: "ABC" }))
+  expect(store.snapshot().refused).toBeNull()
+  expect(store.snapshot().remote).toBeNull()
+})
+
+it("several saves queued while every read-back fails settle onto the one the server holds", async () => {
+  const { store, server } = formServer(form({}))
+  store.open()
+  await until(() => store.snapshot().ready)
+  // A is written; B and C arrive on A's old base and are refused, all three answers lost.
+  server.plan = ["lost", "lost", "lost"]
+  server.failReads = 5
+  store.type(form({ name: "A" }), form({}))
+  store.type(form({ name: "AB" }), form({}))
+  store.type(form({ name: "ABC" }), form({}))
+  await until(() => server.attempts === 3 && server.failReads === 0)
+  store.type(form({ name: "ABCD" }), form({}))
+  await until(() => server.row.content === form({ name: "ABCD" }))
+
+  expect(server.saves.at(-1)).toMatchObject({ expectedRowVersion: 2 })
+  expect(store.snapshot().refused).toBeNull()
+  expect(store.snapshot().remote).toBeNull()
+})
+
+it("a save refused for this tab's own unanswered version adopts it and goes again on it", async () => {
+  const { store, server } = formServer(form({}))
+  store.open()
+  await until(() => store.snapshot().ready)
+  // A's read-back and B's settle read fail; B itself gets through on A's old base.
+  server.plan = ["lost"]
+  server.failReads = 2
+  store.type(form({ name: "A" }), form({}))
+  store.type(form({ name: "AB" }), form({}))
+  await until(() => server.row.content === form({ name: "AB" }))
+
+  expect(server.saves.map((save) => [save.content, save.expectedRowVersion])).toEqual([
+    [form({ name: "A" }), 1],
+    [form({ name: "AB" }), 1],
+    [form({ name: "AB" }), 2]
+  ])
+  expect(store.snapshot().text).toBe(form({ name: "AB" }))
+  expect(store.snapshot().refused).toBeNull()
+})
+
+it("a reconnect's refresh reading this tab's own unanswered save adopts it instead of offering it", async () => {
+  const { store, server } = formServer(form({}))
+  store.open()
+  await until(() => store.snapshot().ready)
+  server.plan = ["lost"]
+  server.failReads = 1
+  store.type(form({ name: "A" }), form({}))
+  await until(() => store.snapshot().error !== null)
+  store.refresh()
+  await until(() => store.snapshot().error === null)
+  expect(store.snapshot().remote).toBeNull()
+  expect(store.snapshot().text).toBe(form({ name: "A" }))
+
+  store.type(form({ name: "AB" }), form({}))
+  await until(() => server.row.content === form({ name: "AB" }))
+  expect(server.saves.at(-1)).toMatchObject({ expectedRowVersion: 2 })
+  expect(store.snapshot().remote).toBeNull()
+})
+
+it("a browser copy whose replay on opening lost its answer is this tab's version on the next refresh", async () => {
+  const typed = form({ name: "typed before reload" })
+  await keepCopy(
+    makeCopy(
+      ownerId,
+      formKey.targetId,
+      formKey.field,
+      { kind: "userDraft", payload: { ...payload(typed, 1), targetId: formKey.targetId, field: formKey.field } },
+      1
+    )
+  )
+  const { store, server } = formServer(form({}))
+  server.plan = ["lost"]
+  store.open()
+  await until(() => store.snapshot().ready)
+  expect(store.snapshot().text).toBe(typed)
+  store.refresh()
+  store.type(form({ name: "typed before reload, then more" }), form({}))
+  await until(() => server.row.content === form({ name: "typed before reload, then more" }))
+
+  expect(server.saves.at(-1)).toMatchObject({ expectedRowVersion: 2 })
+  expect(store.snapshot().remote).toBeNull()
+  expect(store.snapshot().refused).toBeNull()
+})
+
+it.each([
+  ["ended", { status: "committed" as const, content: "" }],
+  ["deleted", { content: "", clearedVersion: 3 }]
+])("a draft %s after a save whose answer was lost is not adopted as that save", async (_, change) => {
+  const { store, server } = formServer(form({}))
+  store.open()
+  await until(() => store.snapshot().ready)
+  server.plan = ["lost"]
+  server.failReads = 1
+  store.type(form({ name: "A" }), form({}))
+  await until(() => store.snapshot().error !== null)
+  server.row = new Draft({ ...formRow("", 3), ...change })
+  store.type(form({ name: "AB" }), form({}))
+  await until(() => server.saves.length === 2)
+
+  expect(server.saves[1]).toMatchObject({ content: form({ name: "AB" }), expectedRowVersion: 1 })
 })

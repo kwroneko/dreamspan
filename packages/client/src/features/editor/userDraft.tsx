@@ -8,7 +8,7 @@ import {
   observeDeletion,
   type ObservedDeletion,
   deletedSince,
-  type Draft,
+  Draft,
   type DraftDisplacement,
   type DraftState,
   isUserDraftForm
@@ -60,7 +60,7 @@ const answerLost = (tag: string) => ["RpcClientError", "Interrupted", "Unknown",
  * Whether a save whose answer was lost was written: the draft it named holds exactly its text,
  * on a version past its base. The same text, whoever saved it, is no other version to refuse.
  */
-const savedBy =(draft: Draft | null, sent: Save): draft is Draft =>
+const savedBy = (draft: Draft | null, sent: Save): draft is Draft =>
   draft !== null &&
   draft.status === "active" &&
   draft.content === sent.content &&
@@ -95,10 +95,11 @@ export class UserDraftStore {
   }>()
   private copy: Copy | null = null
   /**
-   * A save sent without an answer (the connection dropped): it may have been written. It's
-   * settled, by reading the draft back, before anything else is saved on its base.
+   * Saves sent without an answer (the connection dropped), oldest first: any of them may have
+   * been written. The server's draft holding one's text is this tab's own version, never another
+   * tab's: it's adopted as that save's acknowledgement, whichever read or answer shows it.
    */
-  private unanswered: Unanswered | null = null
+  private unanswered: Array<Unanswered> = []
   private queue: Promise<unknown> = Promise.resolve()
   private listeners = new Set<() => void>()
   private state = {
@@ -171,34 +172,49 @@ export class UserDraftStore {
     }
     return { copy, kept: keepCopy(copy, previous) }
   }
+  /** The latest unanswered save of this tab's whose text `draft` holds, past its base. */
+  private ownSave(draft: Draft | null) {
+    return this.unanswered.findLast((own) => savedBy(draft, own.sent)) ?? null
+  }
   /**
-   * What became of a save whose answer was lost: the draft as it wrote it, null if it wasn't
-   * written, undefined while the server can't be read either.
+   * Takes the server's draft as the acknowledgement of this tab's own unanswered save (owner,
+   * 2026-11-24: never a version to refuse the next save for, or to offer as another device's).
+   * The saves before it are superseded, the ones after it weren't written.
    */
-  private async written(sent: Save): Promise<Draft | null | undefined> {
+  private async adopt(draft: Draft, own: Unanswered) {
+    this.unanswered = []
+    const { refused: _refused, ...fields } = draft
+    const accepted = await this.answered(new Draft(fields), own.content, own.seed, own.edit, own.copy)
+    if (this.state.remote?.id === draft.id && this.state.remote.rowVersion <= draft.rowVersion)
+      this.update({ remote: null })
+    return accepted
+  }
+  /**
+   * Settles the unanswered saves before another goes on their base, by reading the draft back:
+   * the one it holds is adopted; none written, the base stays. Unreadable, they're all kept.
+   */
+  private async settleUnanswered(): Promise<{ own: Unanswered; accepted: boolean } | null> {
+    if (this.unanswered.length === 0) return null
     const read = await this.run((client) => client("GetUserDraft", this.address()))
-    if (!read.ok) return undefined
-    return savedBy(read.value, sent) ? read.value : null
+    if (!read.ok) return null
+    const own = this.ownSave(read.value)
+    this.unanswered = []
+    return own === null ? null : { own, accepted: await this.adopt(read.value!, own) }
   }
-  /**
-   * Settles an unanswered save before another goes on its base. Written, it's this tab's own
-   * acknowledged version (owner, 2026-11-24: never one to refuse the next save for).
-   */
-  private async settleUnanswered() {
-    const lost = this.unanswered
-    if (lost === null) return false
-    const written = await this.written(lost.sent)
-    if (written === undefined) return false
-    this.unanswered = null
-    if (written === null) return false
-    await this.answered(written, lost.content, lost.seed, lost.edit, lost.copy)
-    return true
+  /** An edit's origin, moved onto an acknowledgement by `answered`'s replay of the pending typing. */
+  private originOf(edit: number, content: string, fallback: EditingOrigin | null) {
+    return [...this.pendingTypes].find((p) => p.edit === edit && p.content === content)?.editingFrom ?? fallback
   }
-  private async persist(content: string, seed = false, editingFrom = this.editingFrom, edit = this.edits) {
-    // The edit's origin moved onto that acknowledgement: `answered` replayed it there.
-    if ((await this.settleUnanswered()) && !seed) {
-      const pending = [...this.pendingTypes].find((p) => p.edit === edit && p.content === content)
-      if (pending) editingFrom = pending.editingFrom
+  private async persist(
+    content: string,
+    seed = false,
+    editingFrom = this.editingFrom,
+    edit = this.edits
+  ): Promise<boolean> {
+    if ((await this.settleUnanswered()) !== null) {
+      // A starting snapshot is only for a field with no draft: this tab's own text is there now.
+      if (seed) return true
+      editingFrom = this.originOf(edit, content, editingFrom)
     }
     // A repeated Save of an acknowledged edit is not a new clear of remote typing.
     if (!seed && edit <= this.acknowledgedEdit) editingFrom = content
@@ -213,19 +229,33 @@ export class UserDraftStore {
     )
     await kept
     const sent = copy.save.kind === "userDraft" ? copy.save.payload : this.payload(content, seed)
-    let result = await this.run((client) => client("SaveUserDraft", sent))
+    const result = await this.run((client) => client("SaveUserDraft", sent))
     if (!result.ok && answerLost(result.error.tag)) {
       // Written with its answer lost, it's acknowledged: the next save goes on the version it made.
-      this.unanswered = { sent, content, seed, edit, copy }
-      const written = await this.written(sent)
-      if (written !== undefined) this.unanswered = null
-      if (written) result = { ok: true, value: written }
+      this.unanswered.push({ sent, content, seed, edit, copy })
+      const settled = await this.settleUnanswered()
+      if (settled?.own.sent === sent) return settled.accepted
+      // An earlier one was written, this one not: it goes again, on that version.
+      if (settled !== null) return seed || this.persist(content, seed, this.originOf(edit, content, editingFrom), edit)
     }
     if (!result.ok) {
       this.update({ error: result.error.message })
       return false
     }
-    return this.answered(result.value, content, seed, edit, copy)
+    // Refused for a version that is this tab's own unanswered save: adopted, and this one goes again on it.
+    const own = result.value.refused === undefined ? null : this.ownSave(result.value)
+    if (own !== null) {
+      await this.adopt(result.value, own)
+      return seed || this.persist(content, seed, this.originOf(edit, content, editingFrom), edit)
+    }
+    // Text this one went over that is this tab's own unanswered save is no other edit to show.
+    const displaced = result.value.displaced
+    const value =
+      displaced !== null && this.unanswered.some((lost) => lost.content === displaced.content)
+        ? new Draft({ ...result.value, displaced: null })
+        : result.value
+    this.unanswered = []
+    return this.answered(value, content, seed, edit, copy)
   }
   /** The server's answer to a save of `content`, or, the answer lost, the draft as the save wrote it. */
   private async answered(value: Draft, content: string, seed: boolean, edit: number, copy: Copy) {
@@ -410,13 +440,13 @@ export class UserDraftStore {
         } else {
           // Its answer lost, it may have been written: settled before the next save on its base.
           if (this.edits === 0 && !copiedFormChanged && answerLost(replay.error.tag))
-            this.unanswered = {
+            this.unanswered.push({
               sent: save.payload,
               content: save.payload.content,
               seed: save.payload.seed === true,
               edit: 0,
               copy
-            }
+            })
           if (this.edits === 0) {
             this.observedDeletion = save.payload.observedDeletion ?? null
             this.base = {
@@ -461,9 +491,15 @@ export class UserDraftStore {
       openStores.delete(this)
     }
   }
-  private applyRemote(draft: Draft | null) {
+  private async applyRemote(draft: Draft | null) {
     if (draft === null) return
     if (draft.key.targetId !== this.targetId || draft.key.field !== this.field) return
+    // This tab's own save whose answer was lost (a reconnect's refresh reads it): adopted, not offered.
+    const own = this.ownSave(draft)
+    if (own !== null) {
+      await this.adopt(draft, own)
+      return
+    }
     if (draft.id === this.base.draftId && draft.rowVersion <= (this.base.expectedRowVersion ?? 0)) return
     if (this.state.remote?.id === draft.id && draft.rowVersion <= this.state.remote.rowVersion) return
     // A queued or refused write still belongs to the text the user actually saw.
@@ -484,7 +520,7 @@ export class UserDraftStore {
   refresh = () => {
     this.queue = this.queue.then(async () => {
       const result = await this.run((client) => client("GetUserDraft", this.address()))
-      if (result.ok) this.applyRemote(result.value)
+      if (result.ok) await this.applyRemote(result.value)
       else this.update({ error: result.error.message })
     })
   }
