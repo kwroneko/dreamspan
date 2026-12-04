@@ -7,7 +7,11 @@ import { Summarizer } from "../lcm/Summarizer.ts"
 // so a crash keeps most of it. Stopping one keeps its text; a failure becomes a failed
 // version with its cause. Everything here runs on the main thread and never blocks it:
 // text arrives in chunks, and storage is a message to the writer worker.
-import type { ChatId, ForkId, SlotId, Version, VersionId } from "@dreamspan/shared/chat.ts"
+import type { ChatId, ForkId, NewVersion, SlotId, Version, VersionId } from "@dreamspan/shared/chat.ts"
+import { buildAttemptPlan, refusalKindOf, resolveEffectiveRefusalRetry } from "@dreamspan/shared/refusalRetry.ts"
+import { foldState } from "@dreamspan/shared/state.ts"
+import { resolveModel } from "@dreamspan/shared/providers.ts"
+import { shownModel } from "./shownModel.ts"
 import type { RolloutStep } from "@dreamspan/shared/agent.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import { NotFound } from "@dreamspan/shared/errors.ts"
@@ -46,6 +50,8 @@ const LIVE_RETRIES = 5
 
 interface Running {
   request: GenerationRequest
+  /** True when the run executed through the agent strategy (which owns mid-rollout refusal redo). */
+  agentic: boolean
   several: boolean
   /** The character passed (`no_reply`): the finished version is marked `silent`. */
   silent?: boolean
@@ -308,6 +314,172 @@ export class Generations extends Context.Service<
             request = { ...request, slotId: finished.version.slotId, versionId: finished.version.id }
           if (finished.removedSlotId) hub.publish(request.chatId, { _tag: "Reload" })
           else hub.publish(request.chatId, { _tag: "Version", version: finished.version })
+
+          // Automated refusal retry for non-agentic replies, Regenerate, and Continue
+          // (spec/REFUSAL-RETRY.md §3.2). Agentic/workshop rollouts handle refusal fallback
+          // in-rollout via Mikuswarm fork-point mechanics so side effects are preserved.
+          const retry = request.refusalRetry
+          let softChecked = false
+          if (
+            retry &&
+            retry.enabled &&
+            !entry.agentic &&
+            !entry.stopped &&
+            status !== "interrupted" &&
+            !request.replyOnly &&
+            !entry.silent &&
+            error?.class !== "length_cutoff"
+          ) {
+            const currentAttempt = retry.plan[retry.attemptIndex]
+            const modelChoice = currentAttempt
+              ? { connection: currentAttempt.connection, model: currentAttempt.model }
+              : (request.model ?? null)
+            const newVisibleBody = request.initial
+              ? written.content.slice(request.initial.text.length)
+              : written.content
+            let refusalReason: string | null = null
+            if (status === "failed" && error?.class === "refused") {
+              refusalReason = error.message || "Provider refused"
+            } else if (status === "complete" && newVisibleBody.trim() === "") {
+              refusalReason = "Empty reply body"
+              yield* writer.MarkVersion({ userId: request.userId, versionId: request.versionId, mark: "refused" }).pipe(
+                Effect.tap((version) => Effect.sync(() => hub.publish(request.chatId, { _tag: "Version", version }))),
+                Effect.catch(() => Effect.void)
+              )
+            } else if (retry.softRefusal.enabled && retry.softRefusal.detector) {
+              if (status === "complete" && newVisibleBody.trim() !== "") {
+                softChecked = true
+                const res = yield* judge.detectSoftRefusal({
+                  userId: request.userId,
+                  chatId: request.chatId,
+                  text: newVisibleBody,
+                  config: retry.softRefusal,
+                  modelChoice,
+                  versionId: request.versionId
+                })
+                if (res.verdict === "refused") {
+                  refusalReason =
+                    res.method === "system-one" && res.probability !== undefined
+                      ? `Soft refusal (${Math.round(res.probability * 100)}%)`
+                      : "Soft refusal"
+                  yield* writer
+                    .MarkVersion({ userId: request.userId, versionId: request.versionId, mark: "refused" })
+                    .pipe(
+                      Effect.tap((version) =>
+                        Effect.sync(() => hub.publish(request.chatId, { _tag: "Version", version }))
+                      ),
+                      Effect.catch(() => Effect.void)
+                    )
+                }
+              } else if (status === "failed" && error?.class === "contract" && unsent) {
+                softChecked = true
+                const res = yield* judge.detectSoftRefusal({
+                  userId: request.userId,
+                  chatId: request.chatId,
+                  text: unsent,
+                  config: retry.softRefusal,
+                  modelChoice,
+                  versionId: request.versionId,
+                  at: "ending"
+                })
+                if (res.verdict === "refused") {
+                  refusalReason =
+                    res.method === "system-one" && res.probability !== undefined
+                      ? `Soft refusal (${Math.round(res.probability * 100)}%)`
+                      : "Soft refusal"
+                  yield* writer
+                    .MarkVersion({ userId: request.userId, versionId: request.versionId, mark: "refused" })
+                    .pipe(
+                      Effect.tap((version) =>
+                        Effect.sync(() => hub.publish(request.chatId, { _tag: "Version", version }))
+                      ),
+                      Effect.catch(() => Effect.void)
+                    )
+                }
+              }
+            }
+            const nextAttempt = retry.plan[retry.attemptIndex + 1]
+            if (refusalReason !== null && nextAttempt !== undefined && !entry.stopped) {
+              const currentModelName = modelChoice
+                ? yield* reader.GetModel({ userId: request.userId, modelId: modelChoice.model }).pipe(
+                    Effect.map((m) => resolveModel(m.key, m.upstream, m.overrides).name.value),
+                    Effect.catch(() => Effect.succeed(modelChoice.model as string))
+                  )
+                : "Unknown model"
+              const nextPrior = [
+                ...retry.prior,
+                {
+                  versionId: request.versionId,
+                  swipeNumber: finished.version.ordinal + 1,
+                  model: currentModelName,
+                  reason: refusalReason
+                }
+              ]
+              const currentSlot = yield* reader
+                .GetSlot({
+                  userId: request.userId,
+                  slotId: request.slotId,
+                  forkId: request.forkId ?? null
+                })
+                .pipe(Effect.option)
+              const newVersion: NewVersion = {
+                writer: "model",
+                content: request.initial?.text ?? "",
+                status: "generating",
+                origin: "generated",
+                macroMode: "verbatim",
+                speakerEntityId: finished.version.speakerEntityId,
+                ...(request.initial?.reasoning ? { reasoning: request.initial.reasoning } : {}),
+                ...(finished.version.images === undefined ? {} : { images: finished.version.images }),
+                ...(finished.version.direction ? { direction: finished.version.direction } : {}),
+                ...(request.initial && finished.version.sourceVersionId
+                  ? { sourceVersionId: finished.version.sourceVersionId }
+                  : {})
+              }
+              const added = Option.isSome(currentSlot)
+                ? yield* writer
+                    .AddSelectedVersion({
+                      userId: request.userId,
+                      slotId: request.slotId,
+                      forkId: request.forkId ?? null,
+                      expectedRowVersion: currentSlot.value.entry.rowVersion,
+                      version: newVersion,
+                      model: { connection: nextAttempt.connection, model: nextAttempt.model }
+                    })
+                    .pipe(Effect.option)
+                : Option.none()
+              if (Option.isSome(added)) {
+                yield* writer
+                  .RecordRefusalRetries({
+                    userId: request.userId,
+                    versionId: added.value.version.id,
+                    retries: nextPrior
+                  })
+                  .pipe(Effect.catch(() => Effect.void))
+                const slot = yield* reader
+                  .GetSlot({
+                    userId: request.userId,
+                    slotId: request.slotId,
+                    forkId: added.value.forkId
+                  })
+                  .pipe(Effect.option)
+                if (Option.isSome(slot)) hub.publish(request.chatId, { _tag: "Slot", entry: slot.value.entry })
+                yield* startGeneration({
+                  ...request,
+                  versionId: added.value.version.id,
+                  forkId: added.value.forkId,
+                  model: { connection: nextAttempt.connection, model: nextAttempt.model },
+                  refusalRetry: {
+                    ...retry,
+                    attemptIndex: retry.attemptIndex + 1,
+                    prior: nextPrior
+                  }
+                })
+                return
+              }
+            }
+          }
+
           // A reply that ended on its own is news wherever the user is (DESIGN §10.1).
           if (status === "complete" || status === "failed") {
             notices.publish(request.userId, {
@@ -318,10 +490,10 @@ export class Generations extends Context.Service<
               status
             })
           }
-          if (!request.replyOnly && status === "complete" && entry.text.trim() !== "")
+          if (!softChecked && !request.replyOnly && status === "complete" && entry.text.trim() !== "")
             yield* Effect.forkIn(markIfRefused(request, entry.text), scope)
           // The ending check (spec/REPLY-CONTRACT.md §3.6): observe-only, it marks the failed reply.
-          if (!request.replyOnly && status === "failed" && error?.class === "contract" && unsent)
+          if (!softChecked && !request.replyOnly && status === "failed" && error?.class === "contract" && unsent)
             yield* Effect.forkIn(markIfRefused(request, unsent, "ending"), scope)
           // A pass said nothing, so there's nothing for a decision point to read after it.
           if (!request.replyOnly && status === "complete" && !entry.silent && Option.isSome(decisions))
@@ -618,6 +790,9 @@ export class Generations extends Context.Service<
                   )
                 if (typeof chunk === "string") {
                   entry.text += chunk
+                } else if ("agentic" in chunk) {
+                  entry.agentic = true
+                  return Effect.void
                 } else if ("sections" in chunk) {
                   entry.sections = chunk.sections
                   entry.sectionsText += chunk.text
@@ -699,6 +874,47 @@ export class Generations extends Context.Service<
         )
       }
 
+      const resolveRefusalRetry = (given: GenerationRequest) =>
+        Effect.gen(function* () {
+          if (given.refusalRetry !== undefined || given.replyOnly) return given.refusalRetry
+          if (typeof reader.GetRefusalRetrySettings !== "function" || typeof reader.StateEventsAt !== "function")
+            return undefined
+          const chat = yield* reader.GetChat({ userId: given.userId, chatId: given.chatId })
+          const kind = refusalKindOf(chat.kind)
+          const [settings, events, activeModel] = yield* Effect.all([
+            reader.GetRefusalRetrySettings({ userId: given.userId }),
+            reader.StateEventsAt({
+              userId: given.userId,
+              chatId: given.chatId,
+              slotId: given.slotId,
+              forkId: given.forkId ?? null
+            }),
+            given.model
+              ? Effect.succeed(given.model)
+              : shownModel(reader, {
+                  userId: given.userId,
+                  chatId: given.chatId,
+                  slotId: given.slotId,
+                  forkId: given.forkId ?? null
+                })
+          ])
+          const effective = resolveEffectiveRefusalRetry({
+            kind,
+            settings,
+            activeModel: activeModel ?? null,
+            chatLock: foldState(events).refusalRetry
+          })
+          if (!effective.config.enabled || !activeModel) return undefined
+          return {
+            enabled: true,
+            kind,
+            plan: buildAttemptPlan(activeModel, effective.config),
+            attemptIndex: 0,
+            prior: [],
+            softRefusal: effective.config.softRefusal
+          }
+        }).pipe(Effect.catch(() => Effect.succeed(undefined)))
+
       const startGeneration = (given: GenerationRequest): Effect.Effect<void> =>
         Effect.gen(function* () {
           if (Option.isNone(generator)) return yield* Effect.die(new Error("no generator: refuse before writing"))
@@ -707,9 +923,15 @@ export class Generations extends Context.Service<
           const storyAt =
             given.storyAt ??
             (yield* serverStoryAt(reader, given.userId, given.chatId, given.forkId ?? null, given.versionId))
-          const request: GenerationRequest = storyAt ? { ...given, storyAt } : given
+          const refusalRetry = yield* resolveRefusalRetry(given)
+          const request: GenerationRequest = {
+            ...given,
+            ...(storyAt ? { storyAt } : {}),
+            ...(refusalRetry ? { refusalRetry } : {})
+          }
           const entry: Running = {
             request,
+            agentic: false,
             several: false,
             // Continue starts from the text it continues: deltas go on from its end.
             text: request.initial?.text ?? "",

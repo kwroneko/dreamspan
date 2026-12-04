@@ -1507,6 +1507,94 @@ const matrix: { readonly [Tag in Rpc.Tag<AppRpcs>]: Entry } = {
         )
       })
   },
+  SetDecisionPoint: {
+    probe: (actor, owner) =>
+      Effect.gen(function* () {
+        yield* refused(
+          actor.api.SetDecisionPoint({
+            pointId: "lore",
+            assignment: { connectionId: owner.connectionId, modelId: owner.modelId, threshold: 0.7 }
+          }),
+          "NotFound"
+        )
+        yield* refused(
+          actor.api.SetDecisionPoint({
+            pointId: "lore",
+            assignment: { connectionId: actor.connectionId, modelId: owner.modelId, threshold: 0.7 }
+          }),
+          "NotFound"
+        )
+        assert.notInclude(
+          (yield* actor.api.GetDecisionSettings()).map((s) => s.connectionId),
+          owner.connectionId
+        )
+      })
+  },
+  GetRefusalRetrySettings: {
+    probe: (actor, owner) =>
+      Effect.gen(function* () {
+        yield* owner.api.SetRefusalRetrySettings({
+          patch: {
+            _tag: "Kind",
+            kind: "rp",
+            config: {
+              enabled: true,
+              primaryRetries: 2,
+              fallbacks: [{ connection: owner.connectionId, model: owner.modelId, attempts: 1 }],
+              softRefusal: { enabled: false, detector: null, threshold: 0.75, maxTokens: null }
+            }
+          }
+        })
+        const own = yield* owner.api.GetRefusalRetrySettings()
+        assert.strictEqual(own.rp.enabled, true)
+        assert.strictEqual(own.rp.fallbacks.length, 1)
+        const theirs = yield* actor.api.GetRefusalRetrySettings()
+        assert.strictEqual(theirs.rp.enabled, false)
+        assert.strictEqual(theirs.rp.fallbacks.length, 0)
+      })
+  },
+  SetRefusalRetrySettings: {
+    probe: (actor, owner) =>
+      Effect.gen(function* () {
+        yield* refused(
+          actor.api.SetRefusalRetrySettings({
+            patch: {
+              _tag: "Kind",
+              kind: "rp",
+              config: {
+                enabled: true,
+                primaryRetries: 1,
+                fallbacks: [{ connection: owner.connectionId, model: owner.modelId, attempts: 1 }],
+                softRefusal: { enabled: false, detector: null, threshold: 0.75, maxTokens: null }
+              }
+            }
+          }),
+          "NotFound"
+        )
+        yield* refused(
+          actor.api.SetRefusalRetrySettings({
+            patch: {
+              _tag: "Kind",
+              kind: "rp",
+              config: {
+                enabled: true,
+                primaryRetries: 1,
+                fallbacks: [],
+                softRefusal: {
+                  enabled: true,
+                  detector: { connection: owner.connectionId, model: owner.modelId },
+                  threshold: 0.75,
+                  maxTokens: null
+                }
+              }
+            }
+          }),
+          "NotFound"
+        )
+        const theirs = yield* actor.api.GetRefusalRetrySettings()
+        assert.strictEqual(theirs.rp.enabled, false)
+      })
+  },
   GetGenerationDefaults: {
     probe: (actor, owner) =>
       Effect.gen(function* () {

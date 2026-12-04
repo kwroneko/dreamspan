@@ -10,7 +10,7 @@ import type { VersionId } from "@dreamspan/shared/chat.ts"
  * §3.3). Other thinking and text between them are shown, not counted.
  */
 export const toolCount = (steps: ReadonlyArray<RolloutStep>) =>
-  steps.filter((s) => s.kind === "tool" || s.asked === true).length
+  steps.filter((s) => s.kind === "tool" || s.kind === "refusal_branch" || s.asked === true).length
 
 /** "14 s", "2 min 5 s". */
 export const durationText = (ms: number) => {

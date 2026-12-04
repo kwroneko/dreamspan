@@ -3,8 +3,10 @@
 // answers. It isn't a chat API, so it never goes through pi-ai and writes no replies; the base URL
 // is the endpoint itself, so OpenRouter, TypeSafe's native route,
 // a gateway or a self-hosted server are all just an address.
+import { isOpenRouterEndpoint } from "@dreamspan/shared/providerDefinitions.ts"
 import { Effect } from "effect"
 import type { ProviderStreams } from "@earendil-works/pi-ai"
+import { modelListers } from "./modelLists.ts"
 import type { DecisionWire, ProviderKindEntry } from "./registry.ts"
 
 /** Cap on the response body read: a decision response is a few KB. */
@@ -78,7 +80,9 @@ export const systemOneKind: ProviderKindEntry = {
   defaultBaseUrl: "https://openrouter.ai/api/alpha/decisions",
   // A self-hosted server may take none; OpenRouter and TypeSafe refuse a request without one.
   keyOptional: true,
-  // The endpoint has no model list: models are added by name (`typesafe/jev-1.13`).
-  listModels: () => Effect.succeed([]),
+  // OpenRouter serves its decision model catalog with live pricing at `/api/v1/models?output_modalities=decisions`;
+  // other System-One endpoints have no standard model list so models are added by id (`typesafe/jev-1.13`).
+  listModels: (request) =>
+    isOpenRouterEndpoint(request.baseUrl) ? modelListers.openrouterDecisions(request) : Effect.succeed([]),
   decide: systemOneWire
 }

@@ -1,5 +1,6 @@
 import { SceneBackground } from "./chatBackgrounds.ts"
 import { LcmSettings } from "./lcmSettings.ts"
+import type { RefusalRetryKindConfig } from "./refusalRetry.ts"
 // Chat state on the graph (DESIGN §3.4, DATA-MODEL §5). Every change to chat state is
 // an event at a position; the state at a slot is the fold of the events on the path
 // to it. The fold is a pure function so the server and the client agree on it.
@@ -99,6 +100,35 @@ export const StateEventData = Schema.Union([
     "subagents.models",
     Schema.Struct({
       picks: Schema.NullOr(Schema.Array(Schema.String.check(Schema.isMaxLength(300))).check(Schema.isMaxLength(32)))
+    })
+  ),
+  /**
+   * Optional per-chat lock for refusal auto-retry (spec/REFUSAL-RETRY.md); null unlocks.
+   * Uses unbranded strings for nested connection/model ids in the event payload (matching
+   * `subagents.models`): ids are validated against the user's own connections at write & use time.
+   */
+  event(
+    "refusal.retry",
+    Schema.Struct({
+      config: Schema.NullOr(
+        Schema.Struct({
+          enabled: Schema.Boolean,
+          primaryRetries: Schema.Int,
+          fallbacks: Schema.Array(
+            Schema.Struct({
+              connection: Schema.String,
+              model: Schema.String,
+              attempts: Schema.Int
+            })
+          ),
+          softRefusal: Schema.Struct({
+            enabled: Schema.Boolean,
+            detector: Schema.NullOr(Schema.Struct({ connection: Schema.String, model: Schema.String })),
+            threshold: Schema.Number,
+            maxTokens: Schema.NullOr(Schema.Int)
+          })
+        })
+      )
     })
   ),
   event("layout.cards", Schema.Literals(["concat", "swap_tail"])),
@@ -295,6 +325,7 @@ export const stateKeyIds: { readonly [K in StateEventData["key"]]: StateKeyIds<V
   "preset.unbind": { ids: {} },
   "model.unbind": { ids: {} },
   "subagents.models": { ids: {} },
+  "refusal.retry": { ids: {} },
   "layout.cards": { ids: {} },
   "roles.projection": { ids: {} },
   "merge.layout": { ids: {} },
@@ -549,6 +580,8 @@ export interface ChatState {
   readonly requestCap?: number
   /** `subagents.models`: the subagent models this chat keeps; absent: the account's. */
   readonly subagentModels?: ReadonlyArray<string>
+  /** `refusal.retry`: per-chat locked refusal-retry config; absent: follows model override / kind default. */
+  readonly refusalRetry?: RefusalRetryKindConfig
   /** `decision.points`: the decision points turned off here; absent (no event) or empty: none. */
   readonly decisionsOff?: ReadonlyArray<string>
   /** `agent.permission`s by `permissionKey`: on or off, over the note's or card's own. */
@@ -769,6 +802,10 @@ const applyCore = (
     case "subagents.models": {
       const { subagentModels: _was, ...rest } = state
       return data.value.picks === null ? rest : { ...rest, subagentModels: data.value.picks }
+    }
+    case "refusal.retry": {
+      const { refusalRetry: _was, ...rest } = state
+      return data.value.config === null ? rest : { ...rest, refusalRetry: data.value.config as RefusalRetryKindConfig }
     }
     case "decision.points": {
       const { decisionsOff: _was, ...rest } = state

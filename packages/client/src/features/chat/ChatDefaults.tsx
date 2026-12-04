@@ -33,6 +33,7 @@ import { Select } from "../../ui/Select.tsx"
 import { Card, CardHeader } from "../../ui/Surface.tsx"
 import { type Write } from "./LcmFields.tsx"
 import { modelValue, parseModelValue, useModelChoices } from "./modelChoices.ts"
+import { useRefusalDetectorChoices } from "../decisions/data.ts"
 
 const NONE = "none"
 
@@ -65,6 +66,10 @@ function ChatDefaultsContent() {
     [defaults?.model, defaults?.judge, defaults?.lcm?.summarizer, defaults?.lcm?.fallback].flatMap((model) =>
       model ? [modelValue(model.connection, model.model)] : []
     )
+  )
+  const judgeChoices = useRefusalDetectorChoices(
+    true,
+    defaults?.judge ? modelValue(defaults.judge.connection, defaults.judge.model) : null
   )
   const [presets, setPresets] = useState<{ live: ReadonlyArray<LibraryRef>; archived: ReadonlyArray<LibraryRef> }>({
     live: [],
@@ -180,11 +185,25 @@ function ChatDefaultsContent() {
           </Field>
           <Field
             label="Refusal judge"
-            about="Detect refusals in replies and summaries with this model. None catches only refusals reported by the provider."
+            about="Detect refusals in summaries and unsent endings with a System-One decision model or any chat model. None catches only refusals reported by the provider."
+            description={
+              <>
+                Automatic reply retries, fallback chains, and soft-refusal detection live in{" "}
+                <Tooltip label="Opens Decisions settings.">
+                  <Link to="/settings/decisions" className="text-accent underline-offset-4 hover:underline">
+                    Settings → Decisions
+                  </Link>
+                </Tooltip>
+                .
+              </>
+            }
           >
             <ModelSelect
               ariaLabel="Refusal judge"
-              items={withNone(items, "Only refusals the provider reports are caught.")}
+              items={[
+                { value: NONE, label: "No model", description: "Only refusals the provider reports are caught." },
+                ...judgeChoices.allChoices
+              ]}
               value={defaults ? choice(defaults.judge) : null}
               placeholder="No model"
               onValueChange={(value) => void change({ judge: value === NONE ? null : parseModelValue(value) })}

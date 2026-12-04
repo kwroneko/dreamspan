@@ -24,6 +24,13 @@ import {
   routedUpstream
 } from "@dreamspan/shared/providers.ts"
 import { builtinProviders, findProvider, resolveProviderSettings } from "@dreamspan/shared/providerDefinitions.ts"
+import {
+  chainOf,
+  DEFAULT_REFUSAL_RETRY_SETTINGS,
+  refusalModelKey,
+  type RefusalChatKind,
+  type RefusalRetryChain
+} from "@dreamspan/shared/refusalRetry.ts"
 import { SAMPLER_KEYS, samplersSent, takesVerbosity } from "@dreamspan/shared/samplerRules.ts"
 import { AsyncResult } from "effect/reactivity"
 import { Schema } from "effect"
@@ -75,6 +82,9 @@ import { breakpointItems } from "./providerFields.tsx"
 import { trackOpenModelEditor } from "./openModelEditors.ts"
 import { ReasoningEffortSelect } from "./ReasoningEffort.tsx"
 import { StSettingsImporter } from "./StSettingsImport.tsx"
+import { REFUSAL_RETRY_KEYS, refusalRetryAtom } from "../decisions/data.ts"
+import { FallbackChainEditor } from "../decisions/FallbackChainEditor.tsx"
+import { useModelChoiceList } from "../chat/modelChoices.ts"
 
 /** The model settings fields a link can open at. */
 export type ModelField = "context" | "maxOutput" | "openai_max_context" | "openai_max_tokens"
@@ -1606,10 +1616,94 @@ export function ModelFields({
                 />
               </AdvancedPart>
             </Disclosure>
+
+            {one !== null && knownWires[0]?.kind !== "system-one" && <ModelRefusalFallbackSection model={one} />}
           </div>
         </div>
       </div>
     </div>
+  )
+}
+
+/** Per-model refusal fallback overrides (separate for Stories and Workshops). */
+function ModelRefusalFallbackSection({ model }: { model: Model }) {
+  const [kind, setKind] = useState<RefusalChatKind>("rp")
+  const [open, setOpen] = useState(false)
+  const settingsResult = useAtomValue(refusalRetryAtom)
+  const chatModels = useModelChoiceList(open)
+  const action = useAction()
+
+  const settings = AsyncResult.isSuccess(settingsResult) ? settingsResult.value : DEFAULT_REFUSAL_RETRY_SETTINGS
+  const modelKey = refusalModelKey({ connection: model.connectionId, model: model.id })
+  const override = settings.modelOverrides[kind][modelKey] ?? null
+  const kindLabel = kind === "workshop" ? "Workshops" : "Stories"
+  const anyOverride =
+    settings.modelOverrides.rp[modelKey] !== undefined || settings.modelOverrides.workshop[modelKey] !== undefined
+
+  const saveOverride = (chain: RefusalRetryChain | null) =>
+    void action.run(
+      (client) =>
+        client("SetRefusalRetrySettings", {
+          patch: {
+            _tag: "ModelOverride",
+            kind,
+            connection: model.connectionId,
+            model: model.id,
+            chain
+          }
+        }),
+      [...REFUSAL_RETRY_KEYS]
+    )
+
+  return (
+    <Disclosure
+      title={anyOverride ? "Refusal fallback (custom)" : "Refusal fallback"}
+      open={open}
+      onOpenChange={setOpen}
+    >
+      <div className="flex flex-col gap-3">
+        <p className="text-xs text-muted">
+          Override the refusal retry and fallback chain whenever this model is selected. Stories and Workshops are
+          configured separately.
+        </p>
+        <Segmented
+          label="Chat kind for per-model refusal fallback"
+          size="compact"
+          value={kind}
+          onValueChange={setKind}
+          options={[
+            {
+              value: "rp",
+              label: settings.modelOverrides.rp[modelKey] ? "Stories (custom)" : "Stories"
+            },
+            {
+              value: "workshop",
+              label: settings.modelOverrides.workshop[modelKey] ? "Workshops (custom)" : "Workshops"
+            }
+          ]}
+        />
+        <Switch
+          checked={override !== null}
+          onCheckedChange={(on) => saveOverride(on ? chainOf(settings[kind]) : null)}
+          hint={`Use a custom refusal retry & fallback chain for this model in ${kindLabel.toLowerCase()} chats.`}
+        >
+          Use custom chain in {kindLabel}
+        </Switch>
+        {override !== null ? (
+          <FallbackChainEditor
+            compact
+            value={override}
+            models={chatModels.choices}
+            onChange={(next) => saveOverride(next)}
+          />
+        ) : (
+          <p className="text-xs text-muted">
+            Inheriting the {kindLabel.toLowerCase()} default from Settings → Decisions.
+          </p>
+        )}
+        <ErrorAlert error={action.error} title="Couldn’t save refusal fallback override" />
+      </div>
+    </Disclosure>
   )
 }
 

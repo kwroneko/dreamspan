@@ -3,15 +3,15 @@ import { useUserDraft, UserDraftNotices } from "../editor/userDraft.tsx"
 import { StSettingsImporter } from "./StSettingsImport.tsx"
 import { Dialog } from "../../ui/Dialog.tsx"
 // The connection list and the form for a new connection.
-import { providerBaseUrl } from "@dreamspan/shared/providerDefinitions.ts"
+import { isOpenRouterEndpoint, providerBaseUrl } from "@dreamspan/shared/providerDefinitions.ts"
 import type { ConnectionId, Credential, CredentialId, ProviderInfo } from "@dreamspan/shared/providers.ts"
 import { originOf } from "@dreamspan/shared/providers.ts"
 import type { ConnectionTest } from "@dreamspan/shared/api.ts"
 import { useAtomValue } from "@effect/atom-react"
-import { Link, useNavigate } from "@tanstack/react-router"
+import { Link, useNavigate, useRouter } from "@tanstack/react-router"
 import { Effect } from "effect"
 import { AsyncResult } from "effect/reactivity"
-import { type FormEvent, useRef, useState } from "react"
+import { type FormEvent, useEffect, useRef, useState } from "react"
 import { AsyncView, ErrorAlert, useAction } from "../../actions.tsx"
 import type { AppError } from "../../errors.ts"
 import { Button, buttonClass } from "../../ui/Button.tsx"
@@ -204,13 +204,32 @@ function NewConnectionForm({
   credentials: ReadonlyArray<Credential>
 }) {
   const navigate = useNavigate()
+  const router = useRouter()
   const action = useAction()
-  const durable = useUserDraft("connection:new", "Settings", JSON.stringify(blankDraft(providers)))
+  const requestedKind = new URLSearchParams(router.history.location.search).get("kind")
+  const requestedProvider = requestedKind ? providers.find((p) => p.id === requestedKind)?.id : undefined
+  const durable = useUserDraft(
+    "connection:new",
+    "Settings",
+    JSON.stringify({ ...blankDraft(providers), ...(requestedProvider ? { providerId: requestedProvider } : {}) })
+  )
   // A draft saved before providers were the first choice lacks these fields.
   const values: NewConnectionDraft = {
     ...blankDraft(providers),
     ...(JSON.parse(durable.text) as Partial<NewConnectionDraft>)
   }
+  const appliedRequested = useRef<string | null>(null)
+  useEffect(() => {
+    if (
+      requestedProvider &&
+      appliedRequested.current !== requestedProvider &&
+      values.providerId !== requestedProvider
+    ) {
+      appliedRequested.current = requestedProvider
+      durable.setText(JSON.stringify({ ...values, providerId: requestedProvider, apiId: "", provider: {} }))
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [requestedProvider])
   const [check, setCheck] = useState<ConnectionTest | null>(null)
   /** The model a test sends to when no default is being chosen here. */
   const [testModel, setTestModel] = useState<string | null>(null)
@@ -260,6 +279,8 @@ function NewConnectionForm({
     : google
       ? keyAccount === null
       : keyEmpty.apiKey
+  const isDecisions = provider?.decisions === true
+  const isOpenRouterDecision = isDecisions && isOpenRouterEndpoint(values.baseUrl.trim() || defaultUrl || "")
   const problems = {
     name: values.name.trim() === "" && defaultName === "" ? "Give the connection a name." : null,
     region: parsed.problems.region,
@@ -287,7 +308,7 @@ function NewConnectionForm({
     minTokens: parsed.problems.minTokens,
     idleTimeoutS: parsed.problems.idleTimeoutS,
     cacheTtlS: ttl.problem,
-    model: !hasDefault && model === "" ? "Choose the model new chats use. Test lists the models." : null
+    model: !isDecisions && !hasDefault && model === "" ? "Choose the model new chats use. Test lists the models." : null
   }
 
   /** The connection `CreateConnection` makes from the form: also what Test checks. */
@@ -337,10 +358,28 @@ function NewConnectionForm({
       const result = await action.run((client) => client("CreateConnection", created), ["connections", "credentials"])
       if (result.ok) {
         const connectionId = result.value.id
-        // Its page shows the model list's fetch (defaultModel.tsx); with a model chosen here it is
-        // fetched now, so the chosen one is a model of the connection, and becomes the default.
-        const refresh =
-          model === ""
+        // For decision connections, refresh OpenRouter's live decision catalog (or add an optional
+        // initial model ID on custom System-One servers) without touching the chat default model.
+        const refresh = isDecisions
+          ? isOpenRouterDecision || model !== ""
+            ? await action.run(
+                (client) =>
+                  Effect.gen(function* () {
+                    const refresh = isOpenRouterDecision
+                      ? yield* client("RefreshModels", { connectionId }).pipe(Effect.catch(() => Effect.succeed(null)))
+                      : null
+                    if (model !== "") {
+                      const listed = yield* client("ListModels", { connectionId, includeHidden: true })
+                      if (!listed.some((entry) => entry.key === model)) {
+                        yield* client("AddUserModel", { connectionId, key: model, overrides: {} })
+                      }
+                    }
+                    return refresh
+                  }),
+                ["models", "decisions"]
+              )
+            : null
+          : model === ""
             ? null
             : await action.run(
                 (client) =>
@@ -362,7 +401,7 @@ function NewConnectionForm({
         freshConnections.set(connectionId, refresh?.ok ? refresh.value : null)
         // Saved, but without the default the form required: say so here and point to its page
         // to choose one. The form is replaced, so it can't create a second copy.
-        if (refresh && !refresh.ok) defaultError = { connectionId, error: refresh.error }
+        if (refresh && !refresh.ok && !isDecisions) defaultError = { connectionId, error: refresh.error }
         else createdId = connectionId
       }
       return result.ok
@@ -563,29 +602,47 @@ function NewConnectionForm({
             />
           )}
           <ErrorAlert error={testing.error} title="It doesn't work" />
-          <Field
-            label="Default model for new chats"
-            about="The model new chats use. Test lists the models to choose from, or type a model’s id."
-            error={shown(problems.model)}
-          >
-            {listed.length > 0 ? (
-              <Select
-                items={modelItems}
-                value={model === "" && !hasDefault ? null : model}
-                onValueChange={(chosen) => save({ model: chosen })}
-                placeholder="Choose a model"
-              />
-            ) : (
-              <Input
-                value={values.model ?? ""}
-                onValueChange={(typed) => save({ model: typed })}
-                placeholder={hasDefault ? "Empty keeps the current default" : "Test to list the models"}
-                autoCapitalize="none"
-                spellCheck={false}
-                autoComplete="off"
-              />
-            )}
-          </Field>
+          {isDecisions ? (
+            !isOpenRouterDecision && (
+              <Field
+                label="Initial decision model ID (optional)"
+                about="Optional model ID to add immediately (for example typesafe/jev-1.13). You can add more models later on the connection page."
+              >
+                <Input
+                  value={values.model ?? ""}
+                  onValueChange={(typed) => save({ model: typed })}
+                  placeholder="typesafe/jev-1.13"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  autoComplete="off"
+                />
+              </Field>
+            )
+          ) : (
+            <Field
+              label="Default model for new chats"
+              about="The model new chats use. Test lists the models to choose from, or type a model’s id."
+              error={shown(problems.model)}
+            >
+              {listed.length > 0 ? (
+                <Select
+                  items={modelItems}
+                  value={model === "" && !hasDefault ? null : model}
+                  onValueChange={(chosen) => save({ model: chosen })}
+                  placeholder="Choose a model"
+                />
+              ) : (
+                <Input
+                  value={values.model ?? ""}
+                  onValueChange={(typed) => save({ model: typed })}
+                  placeholder={hasDefault ? "Empty keeps the current default" : "Test to list the models"}
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  autoComplete="off"
+                />
+              )}
+            </Field>
+          )}
         </section>
         <Field
           label="Concurrent requests"

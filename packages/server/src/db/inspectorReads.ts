@@ -18,7 +18,10 @@ import { NotFound } from "@dreamspan/shared/errors.ts"
 import {
   type ContextMessage,
   type ContextSource,
+  type CostAmount,
   type InspectedRequest,
+  type RefusalRetryCostAttempt,
+  type RefusalRetryCostSummary,
   type RequestFigures,
   type RequestTools,
   RunContext,
@@ -812,7 +815,121 @@ export const makeInspectorReadHandlers = Effect.gen(function* () {
           })
           byVersion.set(row.root, list)
         }
-        return [...byVersion].map(([id, requests]) => versionMetricsOf(id as VersionId, requests))
+        const retryMetaRows = yield* sql<{ id: string; retries_json: string | null }>`
+          SELECT v.id, json_extract(t.usage_json, '$.refusalRetries') AS retries_json
+          FROM versions v JOIN version_texts t ON t.version_seq = v.seq
+            JOIN slots s ON s.id = v.slot_id JOIN chats c ON c.id = s.chat_id
+          WHERE v.id IN ${sql.in(ids)} AND c.owner_user_id = ${userId}
+            AND json_extract(t.usage_json, '$.refusalRetries') IS NOT NULL`
+        type StoredRetry = { versionId: string; swipeNumber: number; model: string; reason: string }
+        const retryEntriesByRoot = new Map<string, ReadonlyArray<StoredRetry>>()
+        const allRetryVersionIds = new Set<string>()
+        for (const row of retryMetaRows) {
+          if (!row.retries_json) continue
+          try {
+            const parsed = JSON.parse(row.retries_json) as unknown
+            if (!Array.isArray(parsed) || parsed.length === 0) continue
+            const entries = parsed.filter(
+              (item): item is StoredRetry =>
+                item !== null &&
+                typeof item === "object" &&
+                typeof (item as StoredRetry).versionId === "string" &&
+                typeof (item as StoredRetry).swipeNumber === "number" &&
+                typeof (item as StoredRetry).model === "string" &&
+                typeof (item as StoredRetry).reason === "string"
+            )
+            if (entries.length === 0) continue
+            retryEntriesByRoot.set(row.id, entries)
+            for (const entry of entries) allRetryVersionIds.add(entry.versionId)
+          } catch {
+            // ignore malformed metadata
+          }
+        }
+        const retryRequestsByVersion = new Map<
+          string,
+          Array<{ purpose: string; cost: number | null; currency: string | null; usageSource: string; status: string }>
+        >()
+        if (allRetryVersionIds.size > 0) {
+          const retryReqRows = yield* sql<{
+            version_id: string
+            purpose: string
+            cost: number | null
+            cost_currency: string | null
+            usage_source: string
+            status: string
+          }>`
+            SELECT q.version_id, q.purpose, q.cost, q.cost_currency, q.usage_source, q.status
+            FROM llm_requests q
+            WHERE q.version_id IN ${sql.in([...allRetryVersionIds])}
+              AND q.owner_user_id = ${userId}
+              AND q.purpose IN ('generation', 'workshop', 'decision')
+              AND q.ended_at IS NOT NULL`
+          for (const row of retryReqRows) {
+            const list = retryRequestsByVersion.get(row.version_id) ?? []
+            list.push({
+              purpose: row.purpose,
+              cost: row.cost,
+              currency: row.cost_currency,
+              usageSource: row.usage_source,
+              status: row.status
+            })
+            retryRequestsByVersion.set(row.version_id, list)
+          }
+        }
+        const sumAmounts = (
+          items: ReadonlyArray<{ cost: number | null; currency: string | null }>
+        ): Array<CostAmount> => {
+          const totals = new Map<string, number>()
+          for (const item of items) {
+            if (item.cost === null) continue
+            const currency = item.currency || "USD"
+            totals.set(currency, (totals.get(currency) ?? 0) + item.cost)
+          }
+          return [...totals].map(([currency, amount]) => ({ amount, currency }))
+        }
+        const retrySummaryOf = (rootId: string): RefusalRetryCostSummary | undefined => {
+          const entries = retryEntriesByRoot.get(rootId)
+          if (!entries || entries.length === 0) return undefined
+          const allRequests: Array<{ cost: number | null; currency: string | null; usageSource: string }> = []
+          const breakdown: Array<RefusalRetryCostAttempt> = []
+          let costUnknown = 0
+          let costEstimated = false
+          for (const entry of entries) {
+            const reqs = retryRequestsByVersion.get(entry.versionId) ?? []
+            const genReqs = reqs.filter((r) => r.purpose !== "decision")
+            const detReqs = reqs.filter((r) => r.purpose === "decision")
+            let attemptUnknown = 0
+            for (const r of reqs) {
+              allRequests.push(r)
+              if (r.cost === null) {
+                costUnknown++
+                attemptUnknown++
+              }
+              if (r.usageSource === "estimated") costEstimated = true
+            }
+            breakdown.push({
+              versionId: entry.versionId as VersionId,
+              swipeNumber: entry.swipeNumber,
+              model: entry.model,
+              reason: entry.reason,
+              costs: sumAmounts(genReqs),
+              costUnknown: attemptUnknown,
+              detectorCosts: sumAmounts(detReqs)
+            })
+          }
+          return {
+            attempts: entries.length,
+            costs: sumAmounts(allRequests),
+            costUnknown,
+            costEstimated,
+            breakdown
+          }
+        }
+        return [...byVersion].map(([id, requests]) => {
+          const metrics = versionMetricsOf(id as VersionId, requests)
+          const refusalRetries = retrySummaryOf(id)
+          return refusalRetries ? { ...metrics, refusalRetries } : metrics
+        })
       }).pipe(query("VersionMetrics"))
   } satisfies Partial<Parameters<typeof ReadOps.of>[0]>
   return handlers

@@ -300,6 +300,16 @@ export const makeGenerationWriteHandlers = Effect.gen(function* () {
             min(cost_currency) AS currency
           FROM llm_requests WHERE rollout_id = ${rolloutId} OR rollout_id IN
             (SELECT id FROM rollouts WHERE spawned_by_rollout_id = ${rolloutId})`
+        const [existingUsage] = yield* sql<{ usage_json: string | null }>`
+          SELECT usage_json FROM version_records WHERE id = ${versionId}`
+        let priorRetries: unknown
+        if (existingUsage?.usage_json) {
+          try {
+            priorRetries = (JSON.parse(existingUsage.usage_json) as { refusalRetries?: unknown }).refusalRetries
+          } catch {
+            priorRetries = undefined
+          }
+        }
         yield* sql`UPDATE version_records SET usage_json = ${JSON.stringify({
           requests: total!.requests,
           inputUncached: total!.input,
@@ -307,9 +317,31 @@ export const makeGenerationWriteHandlers = Effect.gen(function* () {
           cacheRead: total!.cache_read,
           cacheWrite: total!.cache_write,
           cost: total!.cost,
-          currency: total!.currency
+          currency: total!.currency,
+          ...(priorRetries !== undefined ? { refusalRetries: priorRetries } : {})
         })} WHERE id = ${versionId} AND rollout_id = ${rolloutId}`
       }).pipe(transaction(sql, "FinishRollout")),
+
+    RecordRefusalRetries: ({ userId, versionId, retries }) =>
+      Effect.gen(function* () {
+        const [owned] = yield* sql<{ usage_json: string | null }>`
+          SELECT v.usage_json FROM version_records v JOIN slots s ON s.id = v.slot_id JOIN chats c ON c.id = s.chat_id
+          WHERE v.id = ${versionId} AND c.owner_user_id = ${userId} AND v.deleted_at IS NULL`
+        if (!owned) return yield* new NotFound({ entity: "version", id: versionId })
+        let base: Record<string, unknown> = {}
+        if (owned.usage_json) {
+          try {
+            const parsed = JSON.parse(owned.usage_json) as unknown
+            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) base = parsed as Record<string, unknown>
+          } catch {
+            base = {}
+          }
+        }
+        yield* sql`UPDATE version_records SET usage_json = ${JSON.stringify({
+          ...base,
+          refusalRetries: retries
+        })} WHERE id = ${versionId}`
+      }).pipe(transaction(sql, "RecordRefusalRetries")),
 
     InterruptRollouts: () =>
       sql`UPDATE rollouts SET status = 'interrupted', updated_at = ${Date.now()}

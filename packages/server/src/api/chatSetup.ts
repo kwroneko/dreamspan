@@ -72,6 +72,8 @@ const toEvent = (change: Exclude<CastChange, { readonly _tag: "Persona" }>): Sta
       return { key: "preset.unbind", value: {} }
     case "SubagentModels":
       return { key: "subagents.models", value: { picks: change.picks } }
+    case "RefusalRetry":
+      return { key: "refusal.retry", value: { config: change.config } }
     case "SummaryModel":
       return change.model === null
         ? { key: "model.unbind", value: {} }
@@ -612,6 +614,7 @@ export const makeChatSetupHandlers = Effect.gen(function* () {
         ? { summaryModel: state.modelBindings["summarizer"] as NonNullable<Cast["summaryModel"]> }
         : {}),
       ...(state.subagentModels ? { subagentModels: state.subagentModels } : {}),
+      ...(state.refusalRetry ? { refusalRetry: state.refusalRetry } : {}),
       preset: (state.presetBindings[""]?.ref ?? null) as Cast["preset"],
       presetLocked: state.presetBindings[""] !== undefined,
       lorebooks: state.lorebooks as Cast["lorebooks"],

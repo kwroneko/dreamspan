@@ -6,6 +6,7 @@ import type { VersionBlock } from "@dreamspan/shared/chat.ts"
 import type { ChatId, ForkId, SlotId, VersionId } from "@dreamspan/shared/chat.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import type { ConnectionId, ModelId } from "@dreamspan/shared/providers.ts"
+import type { PlannedRefusalAttempt, RefusalChatKind, SoftRefusalConfig } from "@dreamspan/shared/refusalRetry.ts"
 import type { ReplySections } from "@dreamspan/shared/replySections.ts"
 import type { RolloutStep } from "@dreamspan/shared/agent.ts"
 import { Context, Layer, Option, Schema, type Stream } from "effect"
@@ -14,6 +15,22 @@ import { Context, Layer, Option, Schema, type Stream } from "effect"
 export const AutoRequestGuard = Context.Reference<string | null>("rp/chat/AutoRequestGuard", {
   defaultValue: () => null
 })
+
+interface RefusalRetryPrior {
+  readonly versionId: VersionId
+  readonly swipeNumber: number
+  readonly model: string
+  readonly reason: string
+}
+
+interface RefusalRetryState {
+  readonly enabled: boolean
+  readonly kind: RefusalChatKind
+  readonly plan: ReadonlyArray<PlannedRefusalAttempt>
+  readonly attemptIndex: number
+  readonly prior: ReadonlyArray<RefusalRetryPrior>
+  readonly softRefusal: SoftRefusalConfig
+}
 
 /** A position in a chat to generate at: a new version of `slotId`, on the path through it. */
 export interface GenerationRequest {
@@ -28,6 +45,8 @@ export interface GenerationRequest {
   readonly forkId?: ForkId
   /** "Retry with…": generates with this model instead of the chat's. */
   readonly model?: { readonly connection: ConnectionId; readonly model: ModelId }
+  /** Refusal auto-retry plan and running attempt state (spec/REFUSAL-RETRY.md). */
+  readonly refusalRetry?: RefusalRetryState
   /** An approved workshop send permits this reply only, without auxiliary provider workflows. */
   readonly autoGuard?: string
   readonly outputBudget?: { remaining: number }
@@ -71,6 +90,7 @@ export interface GenerationRequest {
  */
 export type GenerationChunk =
   | string
+  | { readonly agentic: true }
   | { readonly several: true }
   /** The replying character passed (`no_reply`, spec/REPLY-CONTRACT.md §3.1): the version is the silent line. */
   | { readonly silent: true }

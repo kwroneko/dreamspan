@@ -28,7 +28,10 @@ describe("Generations and the send queue", () => {
           startRequest: () => Effect.succeed("none" as const),
           stop: () => Effect.void
         }),
-        Layer.succeed(RefusalJudge)({ judge: () => Effect.succeed("unjudged") }),
+        Layer.succeed(RefusalJudge)({
+          judge: () => Effect.succeed("unjudged"),
+          detectSoftRefusal: () => Effect.succeed({ verdict: "unjudged" as const })
+        }),
         Layer.succeed(Writer)({
           InterruptGenerations: () => Effect.succeed({ interrupted: 0, queued: 0 }),
           SettleWorkshopSwipe: () => Effect.succeed({ restored: 0, files: [] }),
@@ -47,6 +50,22 @@ describe("Generations and the send queue", () => {
         Layer.succeed(Reader)({
           GetSlot: () => Deferred.await(nextPublished).pipe(Effect.as({ entry: { slotId: "next" } })),
           GetChat: () => Effect.succeed({ id: "chat" }),
+          GetRefusalRetrySettings: () =>
+            Effect.succeed({
+              rp: {
+                enabled: false,
+                primaryRetries: 2,
+                fallbacks: [],
+                softRefusal: { enabled: false, detector: null, threshold: 0.75, maxTokens: null }
+              },
+              workshop: {
+                enabled: false,
+                primaryRetries: 2,
+                fallbacks: [],
+                softRefusal: { enabled: false, detector: null, threshold: 0.75, maxTokens: null }
+              },
+              modelOverrides: { rp: {}, workshop: {} }
+            }),
           // No story beside this chat (WORKSHOP-BRANCHES.md §2.2), so no story position.
           WorkshopStoryPosition: () => Effect.succeed(null)
         } as unknown as Reader["Service"]),

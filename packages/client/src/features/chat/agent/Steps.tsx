@@ -95,6 +95,63 @@ export function StepRow({
   const [open, setOpen] = useState(false)
   const actions = useStepActions()
   const id = useId()
+  if (step.kind === "refusal_branch") {
+    const canOpen = step.discardedSteps.length > 0
+    const probText = step.probability !== undefined ? ` (${Math.round(step.probability * 100)}%)` : ""
+    const reasonLabel =
+      step.method === "empty_body"
+        ? "empty reply"
+        : step.method === "system-one"
+          ? `soft refusal${probText}`
+          : step.method === "judge"
+            ? "soft refusal"
+            : step.reason
+    return (
+      <li className="flex flex-col gap-1" data-step="refusal_branch" data-step-index={index}>
+        <div className="flex min-w-0 items-start gap-1.5 text-xs">
+          <Tooltip
+            label={
+              canOpen
+                ? `Click to ${open ? "hide" : "show"} discarded steps from this refused attempt`
+                : "No intermediate steps were discarded."
+            }
+          >
+            <button
+              type="button"
+              aria-expanded={canOpen ? open : undefined}
+              aria-controls={canOpen ? id : undefined}
+              aria-disabled={canOpen ? undefined : true}
+              onClick={() => canOpen && setOpen(!open)}
+              className="-ml-1 flex min-w-0 items-start gap-1.5 rounded-md px-1 py-0.5 text-left text-muted outline-none hover:bg-surface-raised hover:text-text focus-visible:ring-2 focus-visible:ring-focus aria-disabled:hover:bg-transparent"
+            >
+              <Icon name={open ? "down" : "right"} size={14} className={canOpen ? "mt-px" : "invisible mt-px"} />
+              <Icon name="regenerate" size={14} className="mt-px text-warning" />
+              <span className="min-w-0 [overflow-wrap:anywhere]">
+                <span className="font-medium text-text">
+                  Refused by {step.fromModel} → retried on {step.toModel}
+                </span>
+                <span className="text-muted">
+                  {" "}
+                  ({reasonLabel}
+                  {canOpen ? ` · ${step.discardedSteps.length} discarded` : ""})
+                </span>
+              </span>
+            </button>
+          </Tooltip>
+        </div>
+        {open && canOpen && (
+          <ul
+            id={id}
+            className="ml-5 flex flex-col gap-1 rounded-md border border-border bg-canvas px-2.5 py-2 text-xs text-muted"
+          >
+            {step.discardedSteps.map((child, childIndex) => (
+              <StepRow key={childIndex} step={child} index={childIndex} version={version} session={session} />
+            ))}
+          </ul>
+        )}
+      </li>
+    )
+  }
   const body = step.kind === "tool" ? (step.result ?? "") : step.text
   const canOpen = body.trim() !== ""
   const what =

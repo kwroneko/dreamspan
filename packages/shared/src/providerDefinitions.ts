@@ -336,9 +336,26 @@ export const builtinProviders: ReadonlyArray<ProviderDefinition> = [
     defaultFor: ["openai-chat"]
   },
   {
+    id: "openrouter-decisions",
+    label: "OpenRouter (Decisions)",
+    about:
+      "Decision models (Jev, Liquid, Clef, and more) through OpenRouter’s Decisions API, with live model list and pricing.",
+    apis: [{ id: "system-one", label: "Decisions", about: "OpenRouter’s System-One Decisions API." }],
+    baseUrl: "https://openrouter.ai/api/alpha/decisions",
+    keyOptional: false,
+    auth: [{ ...apiKey, about: "A key from OpenRouter (can reuse your existing OpenRouter credential)." }],
+    defaults: {},
+    settings: [],
+    cacheContract: null,
+    cacheLifetime: null,
+    accounting: ["Costs are OpenRouter’s own figures for each request, with live list prices from OpenRouter."],
+    decisions: true
+  },
+  {
     id: "system-one",
     label: "Decision model (System-One)",
-    about: "A model that answers decision questions, such as who speaks next. It writes no replies.",
+    about:
+      "Any System-One decision endpoint (TypeSafe, Cloudflare Workers AI, OpenRouter, or self-hosted). Writes no replies.",
     apis: [{ id: "system-one", label: "Decisions", about: "The System-One decision API." }],
     baseUrl: "https://openrouter.ai/api/alpha/decisions",
     keyOptional: true,

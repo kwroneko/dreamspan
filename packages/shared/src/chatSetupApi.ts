@@ -7,6 +7,7 @@ import { ChatBrowse, ChatFilterCounts } from "./chatBrowse.ts"
 import { Schema } from "effect"
 import { AvatarCrop } from "./media.ts"
 import { HtmlDepth, MAX_REQUEST_CAP } from "./state.ts"
+import { RefusalRetryKindConfig } from "./refusalRetry.ts"
 import { REPLACEABLE_CARD_FIELDS, ReplaceTarget } from "./docs/note.ts"
 import { Rpc, RpcGroup } from "effect/rpc"
 import {
@@ -367,6 +368,8 @@ export class Cast extends Schema.Class<Cast>("Cast")({
   summaryModel: Schema.optionalKey(Schema.Struct({ connection: ConnectionId, model: ModelId })),
   /** The subagent models this chat keeps (`subagents.models`, locked); absent: the account's picks. */
   subagentModels: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** The refusal-retry config locked for this chat (`refusal.retry`); absent: follows model override / kind default. */
+  refusalRetry: Schema.optionalKey(RefusalRetryKindConfig),
   preset: Schema.NullOr(RefId),
   presetLocked: Schema.optional(Schema.Boolean),
   lorebooks: Schema.Array(RefId),
@@ -471,6 +474,8 @@ export const CastChange = Schema.Union([
   Schema.TaggedStruct("SubagentModels", {
     picks: Schema.NullOr(Schema.Array(Schema.String.check(Schema.isMaxLength(300))).check(Schema.isMaxLength(32)))
   }),
+  /** Per-chat refusal-retry lock (`refusal.retry`); null unlocks back to model override / kind default. */
+  Schema.TaggedStruct("RefusalRetry", { config: Schema.NullOr(RefusalRetryKindConfig) }),
   /** The model that writes this chat's summaries from here on; null follows the account's choice again. */
   Schema.TaggedStruct("SummaryModel", {
     model: Schema.NullOr(Schema.Struct({ connection: ConnectionId, model: ModelId }))

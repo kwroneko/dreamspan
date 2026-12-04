@@ -552,6 +552,7 @@ const settingsKind = folded({
     "agent.request_cap",
     "output.contract",
     "decision.points",
+    "refusal.retry",
     "roles.projection",
     "merge.layout",
     "context.html_depth",
@@ -580,6 +581,21 @@ const settingsKind = folded({
             explanation: after.decisionsOff?.length
               ? `${NEXT}, ${after.decisionsOff.length} decision${after.decisionsOff.length === 1 ? " is" : "s are"} turned off here. Nothing is sent to a decision model for them; the app decides as it does without one.`
               : `${NEXT}, this chat follows your decision connections again. Only decisions you enabled there can send anything.`
+          }
+        ]),
+    ...(JSON.stringify(before.refusalRetry ?? null) === JSON.stringify(after.refusalRetry ?? null)
+      ? []
+      : [
+          {
+            id: "refusal-retry",
+            text: after.refusalRetry
+              ? after.refusalRetry.enabled
+                ? "Refusal retry locked for this chat"
+                : "Refusal retry locked off for this chat"
+              : "Refusal retry unlocked (follows defaults)",
+            explanation: after.refusalRetry
+              ? `${NEXT}, this chat keeps its own refusal retry settings when defaults change elsewhere.`
+              : `${NEXT}, this chat follows your default refusal retry settings again.`
           }
         ])
   ]

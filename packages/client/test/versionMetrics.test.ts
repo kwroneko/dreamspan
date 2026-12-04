@@ -10,7 +10,9 @@ import {
   metricsSummary,
   costDetails,
   formatCost,
+  formatRefusalRetriesShort,
   recordedFigures,
+  refusalRetriesDetails,
   registerVersionMetrics,
   shortCost
 } from "../src/features/chat/versionMetrics.tsx"
@@ -268,5 +270,40 @@ describe("version metrics display", () => {
       })
     ])
     expect(details(metrics)["Last request"]).toBe("4.0 s, 100 tokens, $0.0020")
+  })
+
+  it("formats refusal-retry cost pill and per-swipe popover breakdown", () => {
+    const summary = {
+      attempts: 2,
+      costs: [{ amount: 0.2, currency: "USD" }],
+      costUnknown: 0,
+      costEstimated: false,
+      breakdown: [
+        {
+          versionId: "01900000-0000-7000-8000-000000000002" as VersionId,
+          swipeNumber: 1,
+          model: "Claude Sonnet",
+          reason: "refusal",
+          costs: [{ amount: 0.12, currency: "USD" }],
+          costUnknown: 0,
+          detectorCosts: []
+        },
+        {
+          versionId: "01900000-0000-7000-8000-000000000003" as VersionId,
+          swipeNumber: 2,
+          model: "Claude Sonnet",
+          reason: "soft refusal (92%)",
+          costs: [{ amount: 0.075, currency: "USD" }],
+          costUnknown: 0,
+          detectorCosts: [{ amount: 0.005, currency: "USD" }]
+        }
+      ]
+    }
+    expect(formatRefusalRetriesShort(summary)).toBe("(+$0.200)")
+    const rows = Object.fromEntries(refusalRetriesDetails(summary, [{ amount: 0.01, currency: "USD" }]))
+    expect(rows["Swipe 1"]).toBe("Claude Sonnet · refusal · $0.120")
+    expect(rows["Swipe 2"]).toBe("Claude Sonnet · soft refusal (92%) · $0.075 + detector $0.0050")
+    expect(rows["Refusal retries (2)"]).toBe("$0.200")
+    expect(rows["Reply total (final + retries)"]).toBe("$0.210")
   })
 })

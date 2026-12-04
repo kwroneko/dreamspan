@@ -18,6 +18,7 @@ import { SourceAdminSettings, SourcePrefs } from "@dreamspan/shared/cardSources.
 import { CostRules } from "@dreamspan/shared/costFormulas.ts"
 import { DecisionPointSetting } from "@dreamspan/shared/decisions.ts"
 import { LcmDefaults, ModelChoice } from "@dreamspan/shared/lcmSettings.ts"
+import { RefusalRetrySettings } from "@dreamspan/shared/refusalRetry.ts"
 import { GlobalScripts } from "@dreamspan/shared/regexScripts.ts"
 import { SubagentLimits, SubagentModels, SubagentTypes } from "@dreamspan/shared/subagents.ts"
 import { StaleWrite } from "@dreamspan/shared/errors.ts"
@@ -29,7 +30,12 @@ export const ALWAYS_GRANTS = "workshop.alwaysGrants"
 /** The app's copies of the account's custom CSS's fonts, images and stylesheets. */
 export const CUSTOM_CSS_COPIES = "display.customCssCopies"
 /** Settings no agent writes, whatever a registration says: the assistant can't give itself anything. */
-export const USER_ONLY_SETTINGS: ReadonlySet<string> = new Set([CARD_GRANTS, ALWAYS_GRANTS, CUSTOM_CSS_COPIES])
+export const USER_ONLY_SETTINGS: ReadonlySet<string> = new Set([
+  CARD_GRANTS,
+  ALWAYS_GRANTS,
+  CUSTOM_CSS_COPIES,
+  "refusal.retry"
+])
 
 type SettingScope = "app" | "user" | "device"
 export interface SettingDefinition {
@@ -115,6 +121,8 @@ const definitions: ReadonlyArray<SettingDefinition> = [
   { id: "generation.judge", scope: "user", schema: Schema.NullOr(ModelChoice) },
   // Whether the judge also reads a reply that was never sent (spec/REPLY-CONTRACT.md §3.6).
   { id: "generation.judge_endings", scope: "user", schema: Schema.Boolean },
+  // Refusal auto-retry, ordered fallback chains, and soft-refusal settings (spec/REFUSAL-RETRY.md).
+  { id: "refusal.retry", scope: "user", schema: RefusalRetrySettings },
   { id: "generation.lcm", scope: "user", schema: Schema.NullOr(LcmDefaults) },
   { id: "regex.global", scope: "user", schema: GlobalScripts },
   // Subagents' models and limits (spec/SUBAGENTS.md §5, §6.2): consent and spend, so never an

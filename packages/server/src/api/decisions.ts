@@ -31,6 +31,18 @@ export const makeDecisionHandlers = Effect.gen(function* () {
     SetDecisionSettings: ({ connectionId, model, points }) =>
       Effect.flatMap(CurrentUser, (user) =>
         writer.SetDecisionSettings({ userId: user.id, connectionId, model, points })
-      ).pipe(internal("SetDecisionSettings"))
+      ).pipe(internal("SetDecisionSettings")),
+    SetDecisionPoint: ({ pointId, assignment }) =>
+      Effect.flatMap(CurrentUser, (user) => writer.SetDecisionPoint({ userId: user.id, pointId, assignment })).pipe(
+        internal("SetDecisionPoint")
+      ),
+    GetRefusalRetrySettings: () =>
+      Effect.flatMap(CurrentUser, (user) => reader.GetRefusalRetrySettings({ userId: user.id })).pipe(
+        internal("GetRefusalRetrySettings")
+      ),
+    SetRefusalRetrySettings: ({ patch }) =>
+      Effect.flatMap(CurrentUser, (user) => writer.SetRefusalRetrySettings({ userId: user.id, patch })).pipe(
+        internal("SetRefusalRetrySettings")
+      )
   } satisfies Parameters<typeof DecisionApi.of>[0]
 })

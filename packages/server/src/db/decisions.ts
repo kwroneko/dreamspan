@@ -11,6 +11,15 @@ import type { ChatId, SlotId } from "@dreamspan/shared/chat.ts"
 import type { FoldableEvent } from "@dreamspan/shared/state.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import type { ConnectionId, ModelId } from "@dreamspan/shared/providers.ts"
+import {
+  DEFAULT_REFUSAL_RETRY_SETTINGS,
+  parseRefusalModelKey,
+  refusalModelKey,
+  resolveRefusalRetrySettings,
+  type RefusalRetryChain,
+  type RefusalRetryKindConfig,
+  type RefusalRetrySettings
+} from "@dreamspan/shared/refusalRetry.ts"
 import { Effect } from "effect"
 import { SqlClient } from "effect/sql"
 import type { Bin } from "./bin.ts"
@@ -27,6 +36,77 @@ import { brokenTurnAt } from "./autoGuard.ts"
 import { readPathTail } from "./reads.ts"
 
 const KEY = "decisions"
+const REFUSAL_RETRY_KEY = "refusal.retry"
+
+const storedRefusalRetry = (sql: SqlClient.SqlClient, userId: UserId) =>
+  sql<{
+    value_json: string
+  }>`SELECT value_json FROM settings WHERE scope = 'user' AND scope_id = ${userId} AND key = ${REFUSAL_RETRY_KEY}`.pipe(
+    Effect.map(([row]): RefusalRetrySettings => {
+      if (!row) return DEFAULT_REFUSAL_RETRY_SETTINGS
+      try {
+        return resolveRefusalRetrySettings(JSON.parse(row.value_json) as Partial<RefusalRetrySettings>)
+      } catch {
+        return DEFAULT_REFUSAL_RETRY_SETTINGS
+      }
+    })
+  )
+
+/** Filter a refusal-retry setting so deleted connections/models are quietly pruned. */
+const liveRefusalRetry = (sql: SqlClient.SqlClient, userId: UserId) =>
+  Effect.gen(function* () {
+    const raw = yield* storedRefusalRetry(sql, userId)
+    const usableCache = new Map<string, boolean>()
+    const isUsable = (connection: ConnectionId, model: ModelId) =>
+      Effect.gen(function* () {
+        const key = `${connection} ${model}`
+        const cached = usableCache.get(key)
+        if (cached !== undefined) return cached
+        const ok = yield* ownedModel(sql, userId, connection, model)
+        usableCache.set(key, ok)
+        return ok
+      })
+    const pruneFallbacks = (fallbacks: RefusalRetryChain["fallbacks"]) =>
+      Effect.gen(function* () {
+        const out: Array<RefusalRetryChain["fallbacks"][number]> = []
+        for (const entry of fallbacks) {
+          if (yield* isUsable(entry.connection, entry.model)) out.push(entry)
+        }
+        return out
+      })
+    const pruneKind = (cfg: RefusalRetryKindConfig) =>
+      Effect.gen(function* () {
+        const fallbacks = yield* pruneFallbacks(cfg.fallbacks)
+        const detector =
+          cfg.softRefusal.detector &&
+          (yield* isUsable(cfg.softRefusal.detector.connection, cfg.softRefusal.detector.model))
+            ? cfg.softRefusal.detector
+            : null
+        return {
+          ...cfg,
+          fallbacks,
+          softRefusal: { ...cfg.softRefusal, detector }
+        } satisfies RefusalRetryKindConfig
+      })
+    const pruneOverrides = (overrides: Readonly<Record<string, RefusalRetryChain>>) =>
+      Effect.gen(function* () {
+        const out: Record<string, RefusalRetryChain> = {}
+        for (const [key, chain] of Object.entries(overrides)) {
+          const parsed = parseRefusalModelKey(key)
+          if (!parsed || !(yield* isUsable(parsed.connection, parsed.model))) continue
+          out[key] = { ...chain, fallbacks: yield* pruneFallbacks(chain.fallbacks) }
+        }
+        return out
+      })
+    return {
+      rp: yield* pruneKind(raw.rp),
+      workshop: yield* pruneKind(raw.workshop),
+      modelOverrides: {
+        rp: yield* pruneOverrides(raw.modelOverrides.rp),
+        workshop: yield* pruneOverrides(raw.modelOverrides.workshop)
+      }
+    } satisfies RefusalRetrySettings
+  })
 
 const stored = (sql: SqlClient.SqlClient, userId: UserId) =>
   sql<{
@@ -79,7 +159,8 @@ const live = (sql: SqlClient.SqlClient, userId: UserId) =>
 export const makeDecisionReadHandlers = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
   return {
-    GetDecisionSettings: ({ userId }) => live(sql, userId).pipe(query("GetDecisionSettings"))
+    GetDecisionSettings: ({ userId }) => live(sql, userId).pipe(query("GetDecisionSettings")),
+    GetRefusalRetrySettings: ({ userId }) => liveRefusalRetry(sql, userId).pipe(query("GetRefusalRetrySettings"))
   } satisfies Partial<Parameters<typeof ReadOps.of>[0]>
 })
 
@@ -119,6 +200,85 @@ export const makeDecisionWriteHandlers = (bin: Bin) =>
           yield* putUserSetting(sql, userId, KEY, value)
           return next
         }).pipe(transaction(sql, "SetDecisionSettings")),
+
+      SetDecisionPoint: ({ userId, pointId, assignment }) =>
+        Effect.gen(function* () {
+          if (assignment !== null) {
+            const [connection] = yield* sql<{
+              id: string
+            }>`SELECT id FROM connections WHERE id = ${assignment.connectionId}
+              AND owner_user_id = ${userId} AND deleted_at IS NULL AND purged_at IS NULL`
+            if (!connection) return yield* new NotFound({ entity: "connection", id: assignment.connectionId })
+            if (!(yield* ownedModel(sql, userId, assignment.connectionId, assignment.modelId)))
+              return yield* new NotFound({ entity: "model", id: assignment.modelId })
+          }
+          const current = yield* live(sql, userId)
+          // Clear this point from every existing connection so only one model owns it.
+          const next: Array<ConnectionDecisions> = current.map((entry) => {
+            const { [pointId]: _removed, ...rest } = entry.points
+            return { ...entry, points: rest }
+          })
+          if (assignment !== null) {
+            const idx = next.findIndex((entry) => entry.connectionId === assignment.connectionId)
+            const setting = { on: true, threshold: assignment.threshold }
+            if (idx >= 0) {
+              const existing = next[idx]!
+              next[idx] = {
+                connectionId: existing.connectionId,
+                model: assignment.modelId,
+                points: { ...existing.points, [pointId]: setting }
+              }
+            } else {
+              next.push({
+                connectionId: assignment.connectionId,
+                model: assignment.modelId,
+                points: { [pointId]: setting }
+              })
+            }
+          }
+          const value = {
+            connections: Object.fromEntries(
+              next.map((entry) => [entry.connectionId, { model: entry.model, points: entry.points }])
+            )
+          }
+          yield* putUserSetting(sql, userId, KEY, value)
+          return next
+        }).pipe(transaction(sql, "SetDecisionPoint")),
+
+      SetRefusalRetrySettings: ({ userId, patch }) =>
+        Effect.gen(function* () {
+          const checkOwned = (connection: ConnectionId, model: ModelId) =>
+            Effect.gen(function* () {
+              if (!(yield* ownedModel(sql, userId, connection, model)))
+                return yield* new NotFound({ entity: "model", id: model })
+            })
+          const current = yield* liveRefusalRetry(sql, userId)
+          let next: RefusalRetrySettings
+          if (patch._tag === "Kind") {
+            for (const entry of patch.config.fallbacks) yield* checkOwned(entry.connection, entry.model)
+            if (patch.config.softRefusal.detector)
+              yield* checkOwned(patch.config.softRefusal.detector.connection, patch.config.softRefusal.detector.model)
+            next = { ...current, [patch.kind]: patch.config }
+          } else {
+            yield* checkOwned(patch.connection, patch.model)
+            const key = refusalModelKey({ connection: patch.connection, model: patch.model })
+            if (patch.chain === null) {
+              const { [key]: _removed, ...rest } = current.modelOverrides[patch.kind]
+              next = { ...current, modelOverrides: { ...current.modelOverrides, [patch.kind]: rest } }
+            } else {
+              for (const entry of patch.chain.fallbacks) yield* checkOwned(entry.connection, entry.model)
+              next = {
+                ...current,
+                modelOverrides: {
+                  ...current.modelOverrides,
+                  [patch.kind]: { ...current.modelOverrides[patch.kind], [key]: patch.chain }
+                }
+              }
+            }
+          }
+          yield* putUserSetting(sql, userId, REFUSAL_RETRY_KEY, next)
+          return next
+        }).pipe(transaction(sql, "SetRefusalRetrySettings")),
 
       StartDecisionRollout: ({
         userId,

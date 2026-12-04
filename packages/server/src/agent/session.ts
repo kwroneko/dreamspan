@@ -27,14 +27,22 @@ import {
   validateToolArguments
 } from "@earendil-works/pi-ai"
 import type { ConnectionId, ModelId } from "@dreamspan/shared/providers.ts"
+import { resolveModel } from "@dreamspan/shared/providers.ts"
 import { Cause, Deferred, Effect, Exit, Fiber, Option, Queue, Result, Stream } from "effect"
-import type { AssembledRequest, Generation } from "../assembler/types.ts"
+import type { AssembledRequest, Generation, ModelInput } from "../assembler/types.ts"
 import { providerRequest } from "../assembler/wire.ts"
 import type { Reader, Writer } from "../db/Database.ts"
 import { GenerationFailed, type GenerationChunk, type GenerationRequest } from "../chat/Generator.ts"
 import type { ReplyOutputStrategy } from "../chat/replyOutput.ts"
 import type { Providers, ProviderError } from "../providers/Providers.ts"
 import { ProviderRegistry } from "../providers/registry.ts"
+import type { RefusalJudge } from "../decision/RefusalJudge.ts"
+import {
+  findRefusalForkPoint,
+  isIrreversibleTool,
+  makeRefusalBranchMessage,
+  projectDiscardedSteps
+} from "./refusalFallback.ts"
 import { declaredTools, replyRoomFor, type ReplyRoom } from "./replyRoom.ts"
 import { contextSize } from "@dreamspan/shared/modelSettings.ts"
 import type { AgentPlan } from "./modes.ts"
@@ -88,6 +96,8 @@ export interface AgentRun {
   readonly tools: ReadonlyArray<RolloutTool<never>>
   readonly reader: Reader["Service"]
   readonly writer: Writer["Service"]
+  /** Optional soft-refusal detector for Mikuswarm mid-rollout refusal fallback. */
+  readonly refusalJudge?: RefusalJudge["Service"]
   readonly onChanged?: (chatId: import("@dreamspan/shared/chat.ts").ChatId) => void
   readonly onDisplayChanged?: () => void
   readonly onLibraryChanged?: () => void
@@ -328,6 +338,21 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
         ...model,
         provider: Option.isSome(registry) ? registry.value.kinds.get(model.kind)?.piProvider : undefined
       }
+      // Mutable serving model/prefix/target for Mikuswarm sticky mid-rollout refusal fallback
+      // (spec/REFUSAL-RETRY.md §3.3). Starts as the rollout's own model and pins on fallback.
+      let activeModel: ModelInput = model
+      let activeTarget = target
+      let activeModelLabel = model.key
+      const refusalState = request.refusalRetry
+      const refusalPlan = refusalState?.enabled ? refusalState.plan : []
+      let refusalAttemptIndex = 0
+      const canAdvanceRefusal = () => refusalState?.enabled === true && refusalAttemptIndex + 1 < refusalPlan.length
+      let pendingRedo: {
+        readonly reason: string
+        readonly method: "stop_reason" | "empty_body" | "system-one" | "judge"
+        readonly probability?: number
+        readonly refusedToolCallId?: string
+      } | null = null
       const services = yield* Effect.context<never>()
       const runFork = Effect.runForkWith(services)
       const runPromise = Effect.runPromiseWith(services)
@@ -348,6 +373,95 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
       const prefix = run.checkpoints?.length
         ? { ...basePrefix, breakpoints: [...new Set([...basePrefix.breakpoints, ...run.checkpoints])] }
         : basePrefix
+      let activePrefix = prefix
+
+      /** Switch and pin the rollout to the next attempt's model (sticky for the rest of this rollout). */
+      const switchToRefusalAttempt = async (attempt: {
+        readonly connection: ConnectionId
+        readonly model: ModelId
+      }): Promise<string> => {
+        if (attempt.connection === activeModel.connectionId && attempt.model === activeModel.modelId) {
+          return activeModelLabel
+        }
+        try {
+          const [conn, fetched] = await Promise.all([
+            runPromise(run.reader.GetConnection({ userId: request.userId, connectionId: attempt.connection })),
+            runPromise(run.reader.GetModel({ userId: request.userId, modelId: attempt.model }))
+          ])
+          const kindEntry = Option.isSome(registry) ? registry.value.kinds.get(conn.kind) : undefined
+          const resolvedMeta = resolveModel(fetched.key, fetched.upstream, fetched.overrides)
+          const nextModel: ModelInput = {
+            ...activeModel,
+            connectionId: conn.id,
+            modelId: fetched.id,
+            kind: conn.kind,
+            api: kindEntry?.api ?? activeModel.api,
+            key: fetched.key,
+            context: resolvedMeta.context.value,
+            maxOutput: resolvedMeta.maxOutput.value,
+            settings: resolvedMeta.settings
+          }
+          activeModel = nextModel
+          activeTarget = { ...nextModel, provider: kindEntry?.piProvider }
+          const nextBase = providerRequest(resolved, nextModel)
+          activePrefix = run.checkpoints?.length
+            ? { ...nextBase, breakpoints: [...new Set([...nextBase.breakpoints, ...run.checkpoints])] }
+            : nextBase
+          activeModelLabel = resolvedMeta.name.value
+          return activeModelLabel
+        } catch {
+          return activeModelLabel
+        }
+      }
+
+      /** Evaluate candidate outgoing/ending text for empty body or soft refusal. */
+      const evaluateRefusalText = async (
+        text: string,
+        opts: { readonly at?: "ending"; readonly allowEmpty?: boolean; readonly timeoutMs: number }
+      ): Promise<{
+        readonly reason: string
+        readonly method: "empty_body" | "system-one" | "judge"
+        readonly probability?: number
+      } | null> => {
+        if (!refusalState?.enabled) return null
+        if (!opts.allowEmpty && text.trim() === "") {
+          return { reason: "Empty reply body", method: "empty_body" }
+        }
+        if (
+          text.trim() !== "" &&
+          refusalState.softRefusal.enabled &&
+          refusalState.softRefusal.detector &&
+          run.refusalJudge
+        ) {
+          const res = await runPromise(
+            run.refusalJudge.detectSoftRefusal({
+              userId: request.userId,
+              chatId: request.chatId,
+              text,
+              config: refusalState.softRefusal,
+              modelChoice: {
+                connection: activeModel.connectionId as ConnectionId,
+                model: activeModel.modelId as ModelId
+              },
+              rolloutId,
+              versionId: working.versionId,
+              ...(opts.at ? { at: opts.at } : {}),
+              timeoutMs: opts.timeoutMs
+            })
+          )
+          if (res.verdict === "refused") {
+            return {
+              reason:
+                res.method === "system-one" && res.probability !== undefined
+                  ? `Soft refusal (${Math.round(res.probability * 100)}%)`
+                  : "Soft refusal",
+              method: res.method ?? "judge",
+              ...(res.probability !== undefined ? { probability: res.probability } : {})
+            }
+          }
+        }
+        return null
+      }
       /** The most requests this reply makes (`AgentPlan.turnCap`); a workshop has no cap. */
       const cap = plan.turnCap ?? Number.POSITIVE_INFINITY
       /**
@@ -421,6 +535,18 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
               if (signal?.aborted)
                 return { content: [{ type: "text", text: "Stopped." }], details: INTERRUPTED, isError: true }
               const message = (params as { message: string }).message
+              // Hold outgoing message before delivery for soft-refusal / empty-body check (Mikuswarm §6).
+              if (canAdvanceRefusal()) {
+                const verdict = await evaluateRefusalText(message, { timeoutMs: 5_000 })
+                if (verdict) {
+                  pendingRedo = { ...verdict, refusedToolCallId: id }
+                  return {
+                    content: [{ type: "text", text: "Message held for refusal retry." }],
+                    details: { refusalRedo: true },
+                    isError: true
+                  }
+                }
+              }
               emit(message)
               const next = await new Promise<{
                 slotId: typeof request.slotId
@@ -445,6 +571,8 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                 })
               })
               working = next
+              // Delivered message starts a fresh refusal-point retry budget (Mikuswarm decision 28).
+              refusalAttemptIndex = 0
               return { content: [{ type: "text", text: "Sent." }], details: { versionId: next.postedVersionId } }
             }
           }
@@ -485,6 +613,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
       if (run.wireTools) piTools = run.wireTools
       const deferredDefinitions = frozen.filter((t) => deferred.has(t.name)).map(definition)
       const emit = (chunk: GenerationChunk) => void Queue.offerUnsafe(queue, chunk)
+      emit({ agentic: true })
       if (several) emit({ several: true })
 
       /** The typed failure behind an `error` turn, for the version's failure class. */
@@ -535,212 +664,262 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
         const finalRequest = Option.isSome(registry)
           ? registry.value.thinkingBindings
               .list()
-              .find((b) => b.appliesTo({ kind: model.kind, api: model.api, model: model.key }))?.finalRequest
+              .find((b) => b.appliesTo({ kind: activeModel.kind, api: activeModel.api, model: activeModel.key }))
+              ?.finalRequest
           : undefined
         const cappedWithTools = requests >= cap && finalRequest !== undefined
         const offerTools = !last || cappedWithTools
-        // Another model's thinking isn't sent to this one (a resume on another model, §12.3).
-        const suffix = forTarget(liveSuffix(transcript.messages), target)
-        // Native loading uses declared tools. A dispatcher also replays definition text in
-        // results when its capped request has no top-level tools.
-        const loads = deferred.size > 0 && (offerTools || dispatch) ? loadPoints(suffix, deferred) : []
-        const loaders = new Map(
-          loads.length === 0
-            ? []
-            : suffix.flatMap((message) =>
-                message.role === "toolResult" ? [[message.toolCallId, message.toolName] as const] : []
-              )
-        )
-        const toolLoading =
-          deferred.size > 0 && (offerTools || dispatch)
-            ? {
-                api: dispatch ? "dispatcher" : model.api,
-                deferred: deferredDefinitions,
-                loads: loads.map((point) => ({ ...point, loader: loaders.get(point.toolCallId) ?? "a loading call" }))
-              }
-            : undefined
-        const requestSuffix = dispatch ? dispatcherMessages(suffix, deferredDefinitions) : suffix
-        const wire = rolloutRequest(
-          prefix,
-          model.api,
-          carried === undefined
-            ? requestSuffix
-            : [...requestSuffix, { ...emptyAssistant(piModel), content: [{ type: "text", text: carried }] }],
-          offerTools ? piTools : undefined,
-          {
-            explicitTail: model.cacheBreakpoints === "explicit",
-            replayReasoning: background,
-            reasoningTarget: target,
-            ...(dispatch &&
-            (model.kind === "deepseek" || (model.kind === "openrouter" && model.key.startsWith("deepseek/")))
-              ? { requireReasoning: true }
-              : {})
+        events.push({ type: "start", partial: emptyAssistant(piModel) })
+        let currentAbort: (() => void) | undefined
+        const runStreamAttempt = () => {
+          // Another model's thinking isn't sent to this one (a resume or refusal fallback on another model).
+          const suffix = forTarget(liveSuffix(transcript.messages), activeTarget)
+          // Native loading uses declared tools. A dispatcher also replays definition text in
+          // results when its capped request has no top-level tools.
+          const loads = deferred.size > 0 && (offerTools || dispatch) ? loadPoints(suffix, deferred) : []
+          const loaders = new Map(
+            loads.length === 0
+              ? []
+              : suffix.flatMap((message) =>
+                  message.role === "toolResult" ? [[message.toolCallId, message.toolName] as const] : []
+                )
+          )
+          const toolLoading =
+            deferred.size > 0 && (offerTools || dispatch)
+              ? {
+                  api: dispatch ? "dispatcher" : activeModel.api,
+                  deferred: deferredDefinitions,
+                  loads: loads.map((point) => ({ ...point, loader: loaders.get(point.toolCallId) ?? "a loading call" }))
+                }
+              : undefined
+          const requestSuffix = dispatch ? dispatcherMessages(suffix, deferredDefinitions) : suffix
+          const wire = rolloutRequest(
+            activePrefix,
+            activeModel.api,
+            carried === undefined
+              ? requestSuffix
+              : [...requestSuffix, { ...emptyAssistant(piModel), content: [{ type: "text", text: carried }] }],
+            offerTools ? piTools : undefined,
+            {
+              explicitTail: activeModel.cacheBreakpoints === "explicit",
+              replayReasoning: background,
+              reasoningTarget: activeTarget,
+              ...(dispatch &&
+              (activeModel.kind === "deepseek" ||
+                (activeModel.kind === "openrouter" && activeModel.key.startsWith("deepseek/")))
+                ? { requireReasoning: true }
+                : {})
+            }
+          )
+          // Text streams into the body as it comes; a tool call in the same turn makes it an
+          // intermediate step, and the body starts over (DESIGN §7.2: not the message).
+          body.text = false
+          let prose = false
+          let called = false
+          let done: AssistantMessage | undefined
+          let requestId: string | undefined
+          let rawArguments: Readonly<Record<string, string>> | undefined
+          let partial: AssistantMessage = {
+            ...emptyAssistant(piModel),
+            content: carried === undefined ? [] : [{ type: "text", text: carried }]
           }
-        )
-        // Text streams into the body as it comes; a tool call in the same turn makes it an
-        // intermediate step, and the body starts over (DESIGN §7.2: not the message).
-        body.text = false
-        let prose = false
-        let called = false
-        let done: AssistantMessage | undefined
-        let requestId: string | undefined
-        let rawArguments: Readonly<Record<string, string>> | undefined
-        let partial: AssistantMessage = {
-          ...emptyAssistant(piModel),
-          content: carried === undefined ? [] : [{ type: "text", text: carried }]
-        }
-        let saveTimer: ReturnType<typeof setTimeout> | undefined
-        const fiber = runFork(
-          providers
-            .stream({
-              userId: request.userId,
-              connectionId: model.connectionId as ConnectionId,
-              modelId: model.modelId as ModelId,
-              context: wire.context,
-              inspection: { request: generation.request, model, display: generation.inspection },
-              options: {
-                ...(prefix.cacheRetention ? { cacheRetention: prefix.cacheRetention } : {}),
-                ...(request.outputBudget ? { outputBudget: request.outputBudget } : {}),
-                ...(prefix.temperature !== undefined ? { temperature: prefix.temperature } : {}),
-                ...(prefix.maxTokens !== undefined ? { maxTokens: prefix.maxTokens } : {}),
-                ...(replyRoom !== undefined ? { replyRoom } : {}),
-                ...(prefix.reasoning ? { reasoning: prefix.reasoning } : {}),
-                sessionId: request.chatId,
-                payload: cappedWithTools ? { ...wire.payload, ...finalRequest } : wire.payload,
-                breakpoints: wire.breakpoints,
-                ...(run.checkpoints?.length ? { preserveBreakpoints: true } : {}),
-                ...(wire.stable ? { stable: wire.stable } : {}),
-                ...(toolLoading ? { toolLoading } : {})
-              },
-              attribution: {
-                purpose: input.purpose ?? "generation",
-                chatId: request.chatId,
-                rolloutId,
-                versionId: working.versionId
-              }
-            })
-            .pipe(
-              Stream.runForEach((event) =>
-                Effect.gen(function* () {
-                  if (event.type === "retrying" && event.notice) request.onNotice?.(event.notice)
-                  else if (event.type === "waiting-cache") request.onWaitingCache?.(event.waiting)
-                  else if (event.type === "attempt") requestId = event.requestId
-                  else if (event.type === "done") {
-                    done = { ...event.message, inspectionRequestId: event.requestId } as AssistantMessage
-                    rawArguments = event.toolArguments
-                  } else if (event.type === "toolcall") {
-                    const sending = sends && (event.name === SEND_MESSAGE || event.name === NO_REPLY) && !last
-                    // Thinking before the message is the message's reasoning; text before any
-                    // call, or thinking before another tool, was a step.
-                    const restart = !called && body.text && (!sending || prose)
-                    called = true
-                    // Kept on a turn cut off after it, so a resume resamples rather than continues it.
-                    partial = {
-                      ...partial,
-                      content: [
-                        ...partial.content,
-                        {
-                          type: "toolCall",
-                          id: event.id,
-                          name: event.name,
-                          arguments: (event.arguments ?? {}) as Record<string, never>
-                        }
-                      ]
-                    }
-                    if (restart) {
-                      showSteps(false, partial)
-                      emit({ restart: true })
-                    }
-                  } else if (event.type === "text" || event.type === "thinking") {
-                    // Preserve the failed/aborted turn too; a stop must not replace its
-                    // already visible text with an empty assistant in the transcript.
-                    const previous = partial.content.at(-1)
-                    const same = previous?.type === event.type
-                    const block =
-                      event.type === "text"
-                        ? {
-                            type: "text" as const,
-                            text: (previous?.type === "text" ? previous.text : "") + event.delta
+          let saveTimer: ReturnType<typeof setTimeout> | undefined
+          const fiber = runFork(
+            providers
+              .stream({
+                userId: request.userId,
+                connectionId: activeModel.connectionId as ConnectionId,
+                modelId: activeModel.modelId as ModelId,
+                context: wire.context,
+                inspection: { request: generation.request, model: activeModel, display: generation.inspection },
+                options: {
+                  ...(activePrefix.cacheRetention ? { cacheRetention: activePrefix.cacheRetention } : {}),
+                  ...(request.outputBudget ? { outputBudget: request.outputBudget } : {}),
+                  ...(activePrefix.temperature !== undefined ? { temperature: activePrefix.temperature } : {}),
+                  ...(activePrefix.maxTokens !== undefined ? { maxTokens: activePrefix.maxTokens } : {}),
+                  ...(replyRoom !== undefined ? { replyRoom } : {}),
+                  ...(activePrefix.reasoning ? { reasoning: activePrefix.reasoning } : {}),
+                  sessionId: request.chatId,
+                  payload: cappedWithTools ? { ...wire.payload, ...finalRequest } : wire.payload,
+                  breakpoints: wire.breakpoints,
+                  ...(run.checkpoints?.length ? { preserveBreakpoints: true } : {}),
+                  ...(wire.stable ? { stable: wire.stable } : {}),
+                  ...(toolLoading ? { toolLoading } : {})
+                },
+                attribution: {
+                  purpose: input.purpose ?? "generation",
+                  chatId: request.chatId,
+                  rolloutId,
+                  versionId: working.versionId
+                }
+              })
+              .pipe(
+                Stream.runForEach((event) =>
+                  Effect.gen(function* () {
+                    if (event.type === "retrying" && event.notice) request.onNotice?.(event.notice)
+                    else if (event.type === "waiting-cache") request.onWaitingCache?.(event.waiting)
+                    else if (event.type === "attempt") requestId = event.requestId
+                    else if (event.type === "done") {
+                      done = { ...event.message, inspectionRequestId: event.requestId } as AssistantMessage
+                      rawArguments = event.toolArguments
+                    } else if (event.type === "toolcall") {
+                      const sending = sends && (event.name === SEND_MESSAGE || event.name === NO_REPLY) && !last
+                      // Thinking before the message is the message's reasoning; text before any
+                      // call, or thinking before another tool, was a step.
+                      const restart = !called && body.text && (!sending || prose)
+                      called = true
+                      // Kept on a turn cut off after it, so a resume resamples rather than continues it.
+                      partial = {
+                        ...partial,
+                        content: [
+                          ...partial.content,
+                          {
+                            type: "toolCall",
+                            id: event.id,
+                            name: event.name,
+                            arguments: (event.arguments ?? {}) as Record<string, never>
                           }
-                        : {
-                            type: "thinking" as const,
-                            thinking: (previous?.type === "thinking" ? previous.thinking : "") + event.delta
-                          }
-                    partial = {
-                      ...partial,
-                      content: [...(same ? partial.content.slice(0, -1) : partial.content), block]
-                    }
-                    // At most every PARTIAL_SAVE_MS, and once more that long after a delta, so a
-                    // stream that stalls and then dies with the app still leaves its text.
-                    const due = partialSavedAt + PARTIAL_SAVE_MS - Date.now()
-                    if (due <= 0) {
-                      if (saveTimer !== undefined) clearTimeout(saveTimer)
-                      saveTimer = undefined
-                      partialSavedAt = Date.now()
-                      savePartial(partial)
-                    } else
-                      saveTimer ??= setTimeout(() => {
+                        ]
+                      }
+                      if (restart) {
+                        showSteps(false, partial)
+                        emit({ restart: true })
+                      }
+                    } else if (event.type === "text" || event.type === "thinking") {
+                      // Preserve the failed/aborted turn too; a stop must not replace its
+                      // already visible text with an empty assistant in the transcript.
+                      const previous = partial.content.at(-1)
+                      const same = previous?.type === event.type
+                      const block =
+                        event.type === "text"
+                          ? {
+                              type: "text" as const,
+                              text: (previous?.type === "text" ? previous.text : "") + event.delta
+                            }
+                          : {
+                              type: "thinking" as const,
+                              thinking: (previous?.type === "thinking" ? previous.thinking : "") + event.delta
+                            }
+                      partial = {
+                        ...partial,
+                        content: [...(same ? partial.content.slice(0, -1) : partial.content), block]
+                      }
+                      // At most every PARTIAL_SAVE_MS, and once more that long after a delta, so a
+                      // stream that stalls and then dies with the app still leaves its text.
+                      const due = partialSavedAt + PARTIAL_SAVE_MS - Date.now()
+                      if (due <= 0) {
+                        if (saveTimer !== undefined) clearTimeout(saveTimer)
                         saveTimer = undefined
                         partialSavedAt = Date.now()
                         savePartial(partial)
-                      }, due)
-                    const decoded = yield* output.decode(event)
-                    if (Result.isFailure(decoded) || called) return
-                    // Under the send tool alone, a turn's text isn't the reply: it shows in Steps
-                    // once the turn ends (spec/REPLY-CONTRACT.md §3.2). The cap's answer is.
-                    if (typeof decoded.success === "string") {
-                      if (decoded.success.trim()) prose = true
-                      if (sendOnly && !last) return
+                      } else
+                        saveTimer ??= setTimeout(() => {
+                          saveTimer = undefined
+                          partialSavedAt = Date.now()
+                          savePartial(partial)
+                        }, due)
+                      const decoded = yield* output.decode(event)
+                      if (Result.isFailure(decoded) || called) return
+                      // Under the send tool alone, a turn's text isn't the reply: it shows in Steps
+                      // once the turn ends (spec/REPLY-CONTRACT.md §3.2). The cap's answer is.
+                      if (typeof decoded.success === "string") {
+                        if (decoded.success.trim()) prose = true
+                        if (sendOnly && !last) return
+                      }
+                      body.text = true
+                      emit(decoded.success)
                     }
-                    body.text = true
-                    emit(decoded.success)
-                  }
-                })
+                  })
+                )
               )
-            )
-        )
-        events.push({ type: "start", partial: emptyAssistant(piModel) })
-        const abort = () => runFork(Fiber.interrupt(fiber))
-        options?.signal?.addEventListener("abort", abort, { once: true })
-        fiber.addObserver((exit) => {
-          options?.signal?.removeEventListener("abort", abort)
-          if (saveTimer !== undefined) clearTimeout(saveTimer)
-          saveTimer = undefined
-          if (Exit.isSuccess(exit) && done && carried !== undefined) {
-            // The reply goes on from the text cut off: one turn, as if it had never stopped.
-            const at = done.content.findIndex((p) => p.type === "text")
-            const content = done.content.slice()
-            if (at < 0) content.unshift({ type: "text", text: carried })
-            else content[at] = { type: "text", text: carried + (content[at] as { text: string }).text }
-            done = { ...done, content }
-          }
-          if (Exit.isSuccess(exit) && done) {
-            if (dispatch) done = resolveDispatch(done, frozen, rawArguments)
-            const reason = done.stopReason === "toolUse" || done.stopReason === "length" ? done.stopReason : "stop"
-            events.push({ type: "done", reason, message: done })
-            events.end(done)
-            return
-          }
-          const aborted = Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)
-          if (Exit.isFailure(exit) && !aborted) {
-            const error = Option.getOrUndefined(Cause.findErrorOption(exit.cause))
-            failure =
-              error === undefined
-                ? new GenerationFailed({ class: "server", message: "The request failed unexpectedly." })
-                : failedOf(error as ProviderError, model.modelId)
-          } else if (!aborted) {
-            failure = new GenerationFailed({ class: "server", message: "The provider returned no result." })
-          }
-          const message: AssistantMessage = {
-            ...partial,
-            ...(requestId ? { inspectionRequestId: requestId } : {}),
-            stopReason: aborted ? "aborted" : "error",
-            errorMessage: aborted ? "Stopped." : failure!.message
-          }
-          const canonical = dispatch ? resolveDispatch(message, frozen) : message
-          events.push({ type: "error", reason: aborted ? "aborted" : "error", error: canonical })
-          events.end(canonical)
-        })
+          )
+          const abort = () => runFork(Fiber.interrupt(fiber))
+          currentAbort = abort
+          options?.signal?.addEventListener("abort", abort, { once: true })
+          fiber.addObserver((exit) => {
+            options?.signal?.removeEventListener("abort", abort)
+            if (currentAbort === abort) currentAbort = undefined
+            if (saveTimer !== undefined) clearTimeout(saveTimer)
+            saveTimer = undefined
+            if (Exit.isSuccess(exit) && done && carried !== undefined) {
+              // The reply goes on from the text cut off: one turn, as if it had never stopped.
+              const at = done.content.findIndex((p) => p.type === "text")
+              const content = done.content.slice()
+              if (at < 0) content.unshift({ type: "text", text: carried })
+              else content[at] = { type: "text", text: carried + (content[at] as { text: string }).text }
+              done = { ...done, content }
+            }
+            if (Exit.isSuccess(exit) && done) {
+              if (dispatch) done = resolveDispatch(done, frozen, rawArguments)
+              const reason = done.stopReason === "toolUse" || done.stopReason === "length" ? done.stopReason : "stop"
+              events.push({ type: "done", reason, message: done })
+              events.end(done)
+              return
+            }
+            const aborted = Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)
+            const rawError =
+              Exit.isFailure(exit) && !aborted ? Option.getOrUndefined(Cause.findErrorOption(exit.cause)) : undefined
+            // Mikuswarm hard-refusal in-rollout retry/fallback: re-issue this exact LLM request
+            // without discarding prior tool work, pinning sticky on fallback (spec/REFUSAL-RETRY.md §3.3).
+            if (
+              !aborted &&
+              !options?.signal?.aborted &&
+              rawError !== undefined &&
+              (rawError as ProviderError)._tag === "ProviderError" &&
+              (rawError as ProviderError).reason === "refused" &&
+              canAdvanceRefusal()
+            ) {
+              const fromModel = activeModelLabel
+              refusalAttemptIndex++
+              const nextAttempt = refusalPlan[refusalAttemptIndex]!
+              void switchToRefusalAttempt(nextAttempt).then((toModel) => {
+                if (options?.signal?.aborted) {
+                  const message: AssistantMessage = {
+                    ...emptyAssistant(piModel),
+                    stopReason: "aborted",
+                    errorMessage: "Stopped."
+                  }
+                  events.push({ type: "error", reason: "aborted", error: message })
+                  events.end(message)
+                  return
+                }
+                agent.state.messages = [
+                  ...agent.state.messages,
+                  makeRefusalBranchMessage({
+                    reason: (rawError as ProviderError).message || "Provider refused",
+                    method: "stop_reason",
+                    fromModel,
+                    toModel,
+                    discardedSteps: []
+                  })
+                ]
+                emit({ restart: true })
+                showSteps(false)
+                request.onNotice?.(`Refused by ${fromModel}; retrying on ${toModel}…`)
+                runStreamAttempt()
+              })
+              return
+            }
+            if (Exit.isFailure(exit) && !aborted) {
+              failure =
+                rawError === undefined
+                  ? new GenerationFailed({ class: "server", message: "The request failed unexpectedly." })
+                  : failedOf(rawError as ProviderError, activeModel.modelId)
+            } else if (!aborted) {
+              failure = new GenerationFailed({ class: "server", message: "The provider returned no result." })
+            }
+            const message: AssistantMessage = {
+              ...partial,
+              ...(requestId ? { inspectionRequestId: requestId } : {}),
+              stopReason: aborted ? "aborted" : "error",
+              errorMessage: aborted ? "Stopped." : failure!.message
+            }
+            const canonical = dispatch ? resolveDispatch(message, frozen) : message
+            events.push({ type: "error", reason: aborted ? "aborted" : "error", error: canonical })
+            events.end(canonical)
+          })
+        }
+        runStreamAttempt()
         return events
       }
 
@@ -1369,13 +1548,18 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
           // A process kill after an effect commits must leave its call ID durable,
           // so recovery can replay the receipt instead of sampling a duplicate call.
           const saved = await flush()
-          return saved ? undefined : { block: true, reason: "The tool call could not be saved. Go on without it." }
+          if (!saved) return { block: true, reason: "The tool call could not be saved. Go on without it." }
+          // An irreversible non-send tool call advances the fork point and resets the per-point retry budget.
+          if (toolCall.name !== SEND_MESSAGE && isIrreversibleTool(toolCall.name, tools)) refusalAttemptIndex = 0
+          return undefined
         },
         // One message a turn (DESIGN §7.2): a sent message, or a pass, ends the loop. Under
         // `send_message` alone, a turn ending in plain text is nudged to send it
         // (spec/REPLY-CONTRACT.md §3.3), at most SEND_NUDGES times a run. Then the
         // reply fails (§3.4). A failed or stopped turn is never nudged: it fails or stops the reply.
         finishTurn: ({ message }, signal) => {
+          // A held outgoing send triggered a Mikuswarm refusal redo: finish this turn so siblings settle, then fork.
+          if (pendingRedo !== null) return { action: "end" }
           // The cap's request is the last, whatever it asked for; a stop ends the loop here.
           if (sent !== undefined || passed || requests >= cap || signal?.aborted) return { action: "end" }
           const plain = !message.content.some((p) => p.type === "toolCall")
@@ -1743,6 +1927,89 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
             failure = new GenerationFailed({ class: "server", message: "The agent couldn't start." })
           if (Option.isNone(started)) return yield* Queue.fail(queue, failure!)
           yield* Effect.promise(() => flushing)
+          // Mikuswarm soft-refusal / empty-body / ending check + discard-and-fork redo
+          // (spec/REFUSAL-RETRY.md §3.3; Mikuswarm REFUSAL-HANDLING.md §8.4).
+          if (!stopped && canAdvanceRefusal()) {
+            const lastAssistant = agent.state.messages.findLast((m) => m.role === "assistant") as
+              AssistantMessage | undefined
+            const lastFailed =
+              lastAssistant !== undefined &&
+              (lastAssistant.stopReason === "error" || lastAssistant.stopReason === "aborted")
+            if (pendingRedo === null && !lastFailed) {
+              if (exhausted) {
+                const verdict = exhausted.unsent
+                  ? yield* Effect.promise(() =>
+                      evaluateRefusalText(exhausted!.unsent!, { at: "ending", allowEmpty: true, timeoutMs: 15_000 })
+                    )
+                  : null
+                if (verdict) pendingRedo = verdict
+              } else if (passed) {
+                const aroundText =
+                  lastAssistant?.content
+                    .flatMap((p) => (p.type === "text" ? [p.text] : []))
+                    .join("\n")
+                    .trim() ?? ""
+                if (aroundText) {
+                  const verdict = yield* Effect.promise(() =>
+                    evaluateRefusalText(aroundText, { at: "ending", allowEmpty: true, timeoutMs: 15_000 })
+                  )
+                  if (verdict) pendingRedo = verdict
+                }
+              } else if (sent !== undefined) {
+                const sendCall = lastAssistant?.content.find(
+                  (p): p is ToolCall => p.type === "toolCall" && p.name === SEND_MESSAGE
+                )
+                const sendCallId = sendCall?.id
+                const verdict = yield* Effect.promise(() => evaluateRefusalText(sent!, { timeoutMs: 5_000 }))
+                if (verdict) pendingRedo = { ...verdict, ...(sendCallId ? { refusedToolCallId: sendCallId } : {}) }
+              } else if (
+                lastAssistant &&
+                !lastAssistant.content.some((p) => p.type === "toolCall") &&
+                !(several && (mailbox.waitingFor > 0 || mailbox.hasMail))
+              ) {
+                const plainText = lastAssistant.content.flatMap((p) => (p.type === "text" ? [p.text] : [])).join("")
+                const verdict = yield* Effect.promise(() => evaluateRefusalText(plainText, { timeoutMs: 5_000 }))
+                if (verdict) pendingRedo = verdict
+              }
+            }
+            if (pendingRedo !== null && canAdvanceRefusal()) {
+              const redo = pendingRedo
+              pendingRedo = null
+              const { keep, discarded } = findRefusalForkPoint(
+                agent.state.messages,
+                historical,
+                tools,
+                redo.refusedToolCallId
+              )
+              const discardedSteps = projectDiscardedSteps(discarded, frozen)
+              const fromModel = activeModelLabel
+              refusalAttemptIndex++
+              const nextAttempt = refusalPlan[refusalAttemptIndex]!
+              const toModel = yield* Effect.promise(() => switchToRefusalAttempt(nextAttempt))
+              const branchMsg = makeRefusalBranchMessage({
+                reason: redo.reason,
+                method: redo.method,
+                ...(redo.probability !== undefined ? { probability: redo.probability } : {}),
+                fromModel,
+                toModel,
+                discardedSteps
+              })
+              agent.state.messages = [...keep, branchMsg]
+              sent = undefined
+              passed = false
+              exhausted = undefined
+              nudges = 0
+              pendingNudge = undefined
+              failure = undefined
+              body.text = false
+              emit({ restart: true })
+              showSteps(false)
+              request.onNotice?.(`Refusal detected (${fromModel}); retrying on ${toModel}…`)
+              yield* Effect.promise(() => flush())
+              ended = false
+              continue
+            }
+          }
           // The nudges ran out: the reply fails visibly, its stray text kept in its steps (§3.4).
           if (exhausted) return yield* Queue.fail(queue, exhausted)
           const final = agent.state.messages.at(-1)

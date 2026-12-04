@@ -7,10 +7,13 @@ import { useAtomValue } from "@effect/atom-react"
 import type { ConnectionDecisions, DecisionPointInfo, DecisionPointSetting } from "@dreamspan/shared/decisions.ts"
 import { type Model, resolveModel } from "@dreamspan/shared/providers.ts"
 import { AsyncResult } from "effect/reactivity"
+import { Link } from "@tanstack/react-router"
 import { useState } from "react"
 import { ErrorAlert, useAction } from "../../actions.tsx"
+import { routes } from "../../routes.tsx"
 import { Switch } from "../../ui/Choice.tsx"
 import { Field } from "../../ui/Field.tsx"
+import { Tooltip } from "../../ui/Tooltip.tsx"
 import { ModelSelect } from "../pickers/ModelPicker.tsx"
 import { modelValue, parseModelValue, type ModelChoice } from "../chat/modelChoices.ts"
 import { Slider } from "../../ui/Slider.tsx"
@@ -22,6 +25,7 @@ import { lorebookEntrySettings } from "../editor/lorebookSettings.ts"
 import { useCast } from "../chat/cast.ts"
 import { chatSettingSections } from "../chat/presentation.tsx"
 import { ChatDecisions } from "./ChatDecisions.tsx"
+import { DecisionsPage } from "./DecisionsPage.tsx"
 import { pointsAtom, settingsAtom } from "./data.ts"
 
 const NONE = "none"
@@ -131,6 +135,13 @@ function DecisionsSection({ connection, kinds }: ConnectionSectionProps) {
       <CardHeader
         title="Decisions"
         about="Choose what this connection's decision model decides. Nothing is sent to it until you turn a decision on."
+        actions={
+          <Tooltip label="Configure all decision points and refusal auto-retry in one place.">
+            <Link to="/settings/decisions" className="text-sm text-accent underline-offset-4 hover:underline">
+              All decision settings
+            </Link>
+          </Tooltip>
+        }
       />
       <div className="flex flex-col gap-4">
         <Field
@@ -168,6 +179,17 @@ const QUESTION_ABOUT =
   "A statement about the story, such as “The airship is near the characters.” When the entry's keys don't match, a decision model you've turned on for lorebook entries judges it before each reply, and the entry is included when it holds."
 
 export const register = () => {
+  routes.register({
+    id: "settings.decisions",
+    parent: "settings",
+    path: "/decisions",
+    component: DecisionsPage,
+    nav: {
+      label: "Decisions",
+      description: "Assign decision models and configure refusal auto-retry and fallback chains.",
+      order: 15
+    }
+  })
   connectionSections.register({ id: "decisions", order: 45, component: DecisionsSection })
   // This chat, under Who replies: the decisions a connection has on, each off or on for this chat.
   chatSettingSections.register({ id: "settings.decisions", order: 41, component: ChatDecisions })

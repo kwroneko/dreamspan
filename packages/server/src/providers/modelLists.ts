@@ -290,7 +290,7 @@ const MAX_PAGES = 20
 
 /** The list formats the built-in kinds use; a plugin kind brings its own lister. */
 export const modelListers: Record<
-  "openai" | "anthropic" | "google",
+  "openai" | "anthropic" | "google" | "openrouterDecisions",
   (request: ListRequest) => Effect.Effect<Array<ListedModel>, ModelListError>
 > = {
   openai: (request) =>
@@ -302,6 +302,17 @@ export const modelListers: Record<
       Effect.flatMap(decode(OpenAiList)),
       Effect.map((list) => list.data.map((model) => ({ key: model.id, upstream: fromOpenAi(model) })))
     ),
+
+  openrouterDecisions: (request) => {
+    const parsed = URL.canParse(request.baseUrl) ? new URL(request.baseUrl) : null
+    const listUrl = parsed
+      ? `${parsed.origin}/api/v1/models?output_modalities=decisions`
+      : "https://openrouter.ai/api/v1/models?output_modalities=decisions"
+    return getJson(request, listUrl, request.apiKey ? { authorization: `Bearer ${request.apiKey}` } : {}).pipe(
+      Effect.flatMap(decode(OpenAiList)),
+      Effect.map((list) => list.data.map((model) => ({ key: model.id, upstream: fromOpenAi(model) })))
+    )
+  },
 
   anthropic: (request) =>
     Effect.gen(function* () {

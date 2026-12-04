@@ -10,6 +10,7 @@ import { ContextChip } from "./ContextChip.tsx"
 import { DraftContextChip } from "./draftRequest.tsx"
 import { ModelChip, PresetChip } from "./GenerationControls.tsx"
 import { GenerateIcon, SendIcon } from "./icons.tsx"
+import { RefusalRetryChip } from "./RefusalRetryChip.tsx"
 import { NextReplyChip } from "./ReplyFrom.tsx"
 import { SpeakerSwitcher } from "./SpeakerSwitcher.tsx"
 import { composerControls } from "./composerControls.tsx"
@@ -176,6 +177,12 @@ export const registerComposerControls = () => [
     component: ({ view, onSettings }) => <ModelChip session={null} view={view} onSettings={onSettings} />
   }),
   pendingComposerControls.register({
+    id: "pending.refusalRetry",
+    order: 35,
+    placement: "strip",
+    component: ({ view }) => <RefusalRetryChip session={null} view={view} />
+  }),
+  pendingComposerControls.register({
     id: "pending.preset",
     order: 40,
     placement: "strip",
@@ -203,6 +210,12 @@ export const registerComposerControls = () => [
     order: 20,
     placement: "strip",
     component: ({ session, view, onSettings }) => <ModelChip session={session} view={view} onSettings={onSettings} />
+  }),
+  composerControls.register({
+    id: "composer.refusalRetry",
+    order: 25,
+    placement: "strip",
+    component: ({ session, view }) => <RefusalRetryChip session={session} view={view} />
   }),
   composerControls.register({
     id: "composer.preset",

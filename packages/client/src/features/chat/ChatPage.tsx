@@ -74,6 +74,7 @@ import { ChatSession, type ChatView } from "./session.ts"
 import { boundaryIndex, placeOf } from "./summaryBoundary.ts"
 import { droppedReason, historyLines } from "./historyLines.ts"
 import { atNativeEnd, NATIVE_END_PX, trackScrollInput } from "./followScroll.ts"
+import { computeChatKeyScroll, shouldHandleChatKey } from "./chatKeyboardNav.ts"
 import { arrivalSelector, flashMatchWhenShown, flashWhenShown } from "./jumpFlash.ts"
 import { type Arrival, placeFor, SummaryBar, summarizedRows } from "./SummaryBar.tsx"
 import { flashItem } from "../../ui/reveal.ts"
@@ -801,12 +802,38 @@ export function MessageList({
       })
     }
     list.addEventListener(ANCHORED_SCROLL, anchorScroll)
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!shouldHandleChatKey(event, list, embedded)) return
+      const key = event.key
+      if (
+        key !== "ArrowUp" &&
+        key !== "ArrowDown" &&
+        key !== "PageUp" &&
+        key !== "PageDown" &&
+        key !== "Home" &&
+        key !== "End"
+      )
+        return
+      event.preventDefault()
+      stopLinkReveal.current?.()
+      const action = computeChatKeyScroll(key, list.scrollTop, list.clientHeight, list.scrollHeight)
+      if (action.kind === "end") {
+        virtualizer.scrollToEnd()
+        finishScrollInput(true, true)
+      } else {
+        virtualizer.scrollToOffset(action.top)
+        const nearEnd = !action.up && list.scrollHeight - list.clientHeight - action.top <= NATIVE_END_PX
+        finishScrollInput(nearEnd, true)
+      }
+    }
+    window.addEventListener("keydown", onKeyDown)
     return () => {
       flushInput.current = null
       track.dispose()
       list.removeEventListener(ANCHORED_SCROLL, anchorScroll)
+      window.removeEventListener("keydown", onKeyDown)
     }
-  }, [finishScrollInput, follow, keepEnd, syncPinning])
+  }, [embedded, finishScrollInput, follow, keepEnd, syncPinning, virtualizer])
 
   // The list held at the end stays there when it gets shorter: the composer below growing with
   // a line of text, or a note above it appearing. The browser keeps the scroll position, which
@@ -967,9 +994,10 @@ export function MessageList({
       <TooltipProvider>
         <div
           ref={parent}
+          tabIndex={-1}
           data-testid={embedded ? "side-chat-messages" : "messages"}
           data-chat-density={spacing}
-          className="min-h-0 flex-1 overflow-y-auto overscroll-contain [overflow-anchor:none] [&::-webkit-scrollbar-thumb]:h-4"
+          className="min-h-0 flex-1 overflow-y-auto overscroll-contain outline-none [overflow-anchor:none] [&::-webkit-scrollbar-thumb]:h-4"
         >
           <div className="relative chat-column" style={{ height: virtualizer.getTotalSize() }}>
             {showRail && (

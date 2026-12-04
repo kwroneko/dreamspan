@@ -8,7 +8,7 @@
 // one not recorded at all isn't shown. In the header, after the time, what the reply cost
 // (msgcost1, the ledger's cost; none for an import or a user's turn), opening the same panel.
 import type { RecordedGeneration } from "@dreamspan/shared/chat.ts"
-import type { CostAmount, VersionMetrics } from "@dreamspan/shared/inspectorApi.ts"
+import type { CostAmount, RefusalRetryCostSummary, VersionMetrics } from "@dreamspan/shared/inspectorApi.ts"
 import { useEffect, useState, useSyncExternalStore } from "react"
 import { Popover } from "../../ui/Popover.tsx"
 import { formatFullTime, type MessageDetailProps, messageDetails } from "./messageDetails.tsx"
@@ -231,6 +231,52 @@ const shortTime = (ms: number) => `${(ms / 1000).toFixed(1)}s`
 const shortTokens = (n: number, estimated = false, partial = false) =>
   `${estimated ? "~" : ""}${n}${partial ? "+" : ""}t`
 
+/** The short refusal-retry cost pill beside the final swipe's cost: "(+$0.20)", "(+~$0.20+)". */
+export const formatRefusalRetriesShort = (summary: RefusalRetryCostSummary): string => {
+  const first = summary.costs[0]
+  if (first === undefined) {
+    return `(+${summary.attempts} ${summary.attempts === 1 ? "retry" : "retries"})`
+  }
+  return `(+${summary.costEstimated ? "~" : ""}${formatCost(first)}${summary.costUnknown > 0 || summary.costs.length > 1 ? "+" : ""})`
+}
+
+/** Combine two currency-keyed cost lists (own final swipe + refusal retries) when currencies align. */
+const combinedCosts = (
+  own: ReadonlyArray<CostAmount>,
+  retries: ReadonlyArray<CostAmount>
+): ReadonlyArray<CostAmount> => {
+  const totals = new Map<string, number>()
+  for (const list of [own, retries]) {
+    for (const c of list) totals.set(c.currency, (totals.get(c.currency) ?? 0) + c.amount)
+  }
+  return [...totals.entries()].map(([currency, amount]) => ({ currency, amount }))
+}
+
+/** Per-swipe breakdown rows for the refusal-retry cost hover tooltip and popover. */
+export const refusalRetriesDetails = (
+  summary: RefusalRetryCostSummary,
+  ownCosts: ReadonlyArray<CostAmount>
+): ReadonlyArray<readonly [string, string]> => {
+  const rows: Array<readonly [string, string]> = []
+  for (const item of summary.breakdown) {
+    const genStr =
+      item.costs.length > 0 ? item.costs.map(formatCost).join(" + ") : item.costUnknown > 0 ? "cost unknown" : "$0"
+    const detStr = item.detectorCosts.length > 0 ? ` + detector ${item.detectorCosts.map(formatCost).join(" + ")}` : ""
+    rows.push([`Swipe ${item.swipeNumber}`, `${item.model} · ${item.reason} · ${genStr}${detStr}`])
+  }
+  const retriesTotal =
+    summary.costs.length > 0
+      ? `${summary.costs.map(formatCost).join(" + ")}${summary.costEstimated ? " (estimated)" : ""}${
+          summary.costUnknown > 0 ? `; ${requestsText(summary.costUnknown)} unknown` : ""
+        }`
+      : "unknown"
+  rows.push([`Refusal retries (${summary.attempts})`, retriesTotal])
+  if (ownCosts.length > 0 && summary.costs.length > 0) {
+    rows.push(["Reply total (final + retries)", combinedCosts(ownCosts, summary.costs).map(formatCost).join(" + ")])
+  }
+  return rows
+}
+
 /** One version's figures as the details show them: the short forms (null: unknown) and the full rows. */
 export interface Figures {
   readonly time: string | null
@@ -240,6 +286,8 @@ export interface Figures {
   /** "12.3 s · 340 tokens", the panel trigger's name. */
   readonly summary: string
   readonly rows: ReadonlyArray<readonly [string, string]>
+  readonly ownCosts: ReadonlyArray<CostAmount>
+  readonly refusalRetries?: RefusalRetryCostSummary
 }
 
 const ownFigures = (m: VersionMetrics, reasoning: boolean): Figures => {
@@ -250,7 +298,9 @@ const ownFigures = (m: VersionMetrics, reasoning: boolean): Figures => {
     tokens: counted ? shortTokens(m.output, m.estimated, m.outputUnknown > 0) : null,
     cost: shortCost(m),
     summary: metricsSummary(m),
-    rows: metricsDetails(m, reasoning)
+    rows: metricsDetails(m, reasoning),
+    ownCosts: m.costs,
+    ...(m.refusalRetries ? { refusalRetries: m.refusalRetries } : {})
   }
 }
 
@@ -277,7 +327,8 @@ export const recordedFigures = (r: RecordedGeneration): Figures => {
     summary: `${span === null ? "time unknown" : seconds(span)} · ${
       r.tokens === undefined ? "tokens unknown" : `${count(r.tokens)} tokens`
     }`,
-    rows
+    rows,
+    ownCosts: []
   }
 }
 
@@ -336,6 +387,43 @@ function Figure({ which, ...props }: MessageDetailProps & { which: "time" | "tok
   )
 }
 
+function RefusalRetriesCost({
+  summary,
+  ownCosts
+}: {
+  summary: RefusalRetryCostSummary
+  ownCosts: ReadonlyArray<CostAmount>
+}) {
+  const [open, setOpen] = useState(false)
+  const short = formatRefusalRetriesShort(summary)
+  const rows = refusalRetriesDetails(summary, ownCosts)
+  return (
+    <Popover
+      open={open}
+      onOpenChange={setOpen}
+      title="Refusal retry costs"
+      triggerLabel={`Refusal retry costs: ${short}`}
+      triggerClassName={`${costClass} ${focusRing}`}
+      trigger={short}
+      align="start"
+      hint={rows.map(([label, value]) => (
+        <div key={label}>
+          {label}: {value}
+        </div>
+      ))}
+    >
+      <dl className="grid min-h-0 grid-cols-[auto_1fr] gap-x-3 gap-y-1 overflow-y-auto text-sm">
+        {rows.map(([label, value]) => (
+          <div key={label} className="contents">
+            <dt className="whitespace-nowrap text-muted">{label}</dt>
+            <dd className="tabular-nums [overflow-wrap:anywhere]">{value}</dd>
+          </div>
+        ))}
+      </dl>
+    </Popover>
+  )
+}
+
 function GenerationTime(props: MessageDetailProps) {
   return <Figure which="time" {...props} />
 }
@@ -343,7 +431,15 @@ function TokenCount(props: MessageDetailProps) {
   return <Figure which="tokens" {...props} />
 }
 function Cost(props: MessageDetailProps) {
-  return <Figure which="cost" {...props} />
+  const figures = useFigures(props)
+  const retries = figures?.refusalRetries
+  if (figures === null || (figures.cost === null && !retries)) return null
+  return (
+    <span className="inline-flex shrink-0 items-center gap-1">
+      {figures.cost !== null && <Figure which="cost" {...props} />}
+      {retries && <RefusalRetriesCost summary={retries} ownCosts={figures.ownCosts} />}
+    </span>
+  )
 }
 
 export const registerVersionMetrics = () => [

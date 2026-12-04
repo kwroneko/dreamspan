@@ -62,6 +62,15 @@ declare module "@earendil-works/pi-agent-core" {
       readonly versionId: string
       readonly timestamp: number
     }
+    /**
+     * A discarded rollout branch from a mid-rollout refusal redo (spec/REFUSAL-RETRY.md §3.3).
+     * Never sent to the LLM (`liveSuffix` omits it); projected into Steps for inspection.
+     */
+    rpRefusalBranch: {
+      readonly role: "rpRefusalBranch"
+      readonly timestamp: number
+      readonly branch: import("@dreamspan/shared/agent.ts").RefusalBranchStep
+    }
   }
 }
 

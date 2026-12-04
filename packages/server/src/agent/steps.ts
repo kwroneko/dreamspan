@@ -42,7 +42,10 @@ export const countSteps = (messages: ReadonlyArray<AgentMessage>) => counted(ste
 
 /** Tool calls and app asks, with a minimum of one when there's progress to show. */
 export const counted = (steps: ReadonlyArray<RolloutStep>) =>
-  Math.max(steps.length > 0 ? 1 : 0, steps.filter((s) => s.kind === "tool" || s.asked === true).length)
+  Math.max(
+    steps.length > 0 ? 1 : 0,
+    steps.filter((s) => s.kind === "tool" || s.kind === "refusal_branch" || s.asked === true).length
+  )
 
 /**
  * The steps of a transcript. The last assistant turn without tool calls is the message (its
@@ -145,6 +148,11 @@ export const placedSteps = (
   const lastPlain = showLastPlain || hasFollowup || sent > plain || noFinalText || stray ? -1 : plain
   const steps: Array<PlacedStep> = []
   messages.forEach((m, index) => {
+    if (m.role === "rpRefusalBranch") {
+      if (bounds && (index <= bounds.after || index > bounds.through)) return
+      steps.push({ step: m.branch, message: index, part: 0 })
+      return
+    }
     if (m.role !== "assistant" || index === lastPlain) return
     // A plain turn posted as its own message while the run waited (spec/SUBAGENTS.md §3.2).
     if (messages[index + 1]?.role === "rpPosted" && !m.content.some((p) => p.type === "toolCall")) return
@@ -194,9 +202,12 @@ export const placedSteps = (
     if (!isNudge(m) || messages[index - 1]?.role !== "assistant") return
     const turn = index - 1
     if (bounds && (turn <= bounds.after || turn > bounds.through)) return
-    const last = steps.findLastIndex((p) => p.message === turn && p.step.kind !== "tool")
+    const last = steps.findLastIndex(
+      (p) => p.message === turn && p.step.kind !== "tool" && p.step.kind !== "refusal_branch"
+    )
     const placed = steps[last]
-    if (placed && placed.step.kind !== "tool") steps[last] = { ...placed, step: { ...placed.step, asked: true } }
+    if (placed && placed.step.kind !== "tool" && placed.step.kind !== "refusal_branch")
+      steps[last] = { ...placed, step: { ...placed.step, asked: true } }
     else if (!steps.some((p) => p.message === turn)) {
       const after = steps.findIndex((p) => p.message > turn)
       const empty: PlacedStep = { step: { kind: "text", text: "", asked: true }, message: turn, part: -1 }

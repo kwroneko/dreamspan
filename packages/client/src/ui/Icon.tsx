@@ -103,6 +103,7 @@ const paths = {
   duplicate: ["M9 9h11v11H9z", "M5 15H4V4h11v1"],
   left: ["m15 18-6-6 6-6"],
   right: ["m9 18 6-6-6-6"],
+  up: ["m18 15-6-6-6 6"],
   down: ["m6 9 6 6 6-6"],
   // A pinned chat (filled when pinned); the star is a favourite character's.
   pin: [

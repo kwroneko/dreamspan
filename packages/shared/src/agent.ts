@@ -189,6 +189,21 @@ export const SubagentRow = Schema.Struct({
 })
 export type SubagentRow = typeof SubagentRow.Type
 
+/** A discarded rollout branch from a mid-rollout refusal redo (spec/REFUSAL-RETRY.md §3.3). */
+export const RefusalBranchStep = Schema.Struct({
+  kind: Schema.Literal("refusal_branch"),
+  /** Why the attempt was redone: e.g. "refused", "soft_refusal", "empty_body". */
+  reason: Schema.String,
+  /** Detection method: "stop_reason", "empty_body", "system-one", or "judge". */
+  method: Schema.String,
+  /** Calibrated probability when detected by a System-One decision model. */
+  probability: Schema.optionalKey(Schema.Number),
+  fromModel: Schema.String,
+  toModel: Schema.String,
+  discardedSteps: Schema.Array(ChildStep)
+})
+export type RefusalBranchStep = typeof RefusalBranchStep.Type
+
 /**
  * A step: thinking or intermediate text from a turn that went on to call a tool, or one tool
  * call with its result. The final turn's reasoning and text are the version's own. An `agent`
@@ -196,7 +211,8 @@ export type SubagentRow = typeof SubagentRow.Type
  */
 export const RolloutStep = Schema.Union([
   ThoughtStep,
-  Schema.Struct({ ...ToolStepFields, subagent: Schema.optionalKey(SubagentRow) })
+  Schema.Struct({ ...ToolStepFields, subagent: Schema.optionalKey(SubagentRow) }),
+  RefusalBranchStep
 ])
 
 /** A version's steps at a glance, for its header badge: tool calls and how long the run took. */

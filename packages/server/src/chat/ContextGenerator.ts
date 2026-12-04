@@ -38,6 +38,7 @@ import { loaderFor, loadingWireFor, offerableTools, planToolLoading, skillMarker
 import { dispatcherDefinition } from "../agent/dispatcher.ts"
 import { frozenOffer, type Skill } from "../agent/toolLoading.ts"
 import { DecisionEngine } from "../decision/engine.ts"
+import { RefusalJudge } from "../decision/RefusalJudge.ts"
 import { McpConnections } from "../mcp/McpConnections.ts"
 import {
   enabledServers,
@@ -71,6 +72,7 @@ export const layer = Layer.effect(
     const notices = yield* Notices
     // Optional, as decision models are (DESIGN §7.6): without the engine the keywords decide.
     const decisions = yield* Effect.serviceOption(DecisionEngine)
+    const refusalJudge = Option.getOrUndefined(yield* Effect.serviceOption(RefusalJudge))
     // MCP servers' tools (spec/MCP.md M2), where the server runs the MCP client.
     const mcp = Option.getOrUndefined(yield* Effect.serviceOption(McpConnections))
 
@@ -223,6 +225,7 @@ export const layer = Layer.effect(
             ...(loadingWireFor(execution, model) ? { loadingWire: loadingWireFor(execution, model)! } : {}),
             reader,
             writer,
+            ...(refusalJudge ? { refusalJudge } : {}),
             ...(profile.allowsOutside
               ? {
                   sight: makeLibrarySight({
@@ -730,6 +733,7 @@ export const layer = Layer.effect(
                     ...(loadingWireFor(execution, model) ? { loadingWire: loadingWireFor(execution, model)! } : {}),
                     reader,
                     writer,
+                    ...(refusalJudge ? { refusalJudge } : {}),
                     ...(profile.allowsOutside
                       ? {
                           sight: makeLibrarySight({ registries: execution, reader, writer, userId, chatId, rolloutId })

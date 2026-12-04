@@ -96,6 +96,8 @@ import {
 } from "@dreamspan/shared/mergeApi.ts"
 import { PlannedJob, SummaryJob, SummaryChunk, SummaryPlan } from "./lcmJobs.ts"
 import { AwayMark, StateMarks } from "@dreamspan/shared/contextsApi.ts"
+import { RefusalRetryPatch } from "@dreamspan/shared/decisionApi.ts"
+import { RefusalRetrySettings } from "@dreamspan/shared/refusalRetry.ts"
 import { StartedThreads, ThreadName, ThreadSet, ThreadStarts, ThreadsRefused } from "@dreamspan/shared/threads.ts"
 import {
   RoleProjectionOption,
@@ -4941,6 +4943,45 @@ const WriteOpsLibraryOwn = RpcGroup.make(
     success: Schema.Array(ConnectionDecisions),
     error: Schema.Union([NotFound, StorageError])
   }),
+  /** Centralized assignment of a single decision point (Settings → Decisions). */
+  Rpc.make("SetDecisionPoint", {
+    payload: {
+      userId: UserId,
+      pointId: Schema.String,
+      assignment: Schema.NullOr(
+        Schema.Struct({
+          connectionId: ConnectionId,
+          modelId: ModelId,
+          threshold: Schema.Number.check(Schema.isBetween({ minimum: 0.5, maximum: 1 }))
+        })
+      )
+    },
+    success: Schema.Array(ConnectionDecisions),
+    error: Schema.Union([NotFound, StorageError])
+  }),
+  /** Update refusal auto-retry settings (Stories, Workshops, or per-model override). */
+  Rpc.make("SetRefusalRetrySettings", {
+    payload: { userId: UserId, patch: RefusalRetryPatch },
+    success: RefusalRetrySettings,
+    error: Schema.Union([NotFound, StorageError])
+  }),
+  /** Record the prior refused attempts that led to this retry swipe, for cost breakdowns. */
+  Rpc.make("RecordRefusalRetries", {
+    payload: {
+      userId: UserId,
+      versionId: VersionId,
+      retries: Schema.Array(
+        Schema.Struct({
+          versionId: VersionId,
+          swipeNumber: Schema.Int,
+          model: Schema.String,
+          reason: Schema.String
+        })
+      )
+    },
+    success: Schema.Void,
+    error: Schema.Union([NotFound, StorageError])
+  }),
   /** A decision call's rollout (kind `decision`), its state and questions as the snapshot. */
   Rpc.make("StartDecisionRollout", {
     payload: {
@@ -7371,6 +7412,12 @@ const ReadOpsOwn = RpcGroup.make(
   Rpc.make("GetDecisionSettings", {
     payload: { userId: UserId },
     success: Schema.Array(ConnectionDecisions),
+    error: StorageError
+  }),
+  /** The user's refusal auto-retry settings (Stories, Workshops, and per-model overrides). */
+  Rpc.make("GetRefusalRetrySettings", {
+    payload: { userId: UserId },
+    success: RefusalRetrySettings,
     error: StorageError
   }),
   /** The user's live presets whose HEAD document lists the lorebook `ref` (`PresetDoc.lorebooks`). */

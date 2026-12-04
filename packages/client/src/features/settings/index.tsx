@@ -217,7 +217,7 @@ export const register = () => {
     id: "models",
     label: "Models",
     order: 10,
-    pages: ["settings.connections", "settings.credentials", "settings.network", "settings.costs"]
+    pages: ["settings.connections", "settings.decisions", "settings.credentials", "settings.network", "settings.costs"]
   })
   // Regex scripts: the account's global scripts (a page of its own feature).
   settingsGroups.register({

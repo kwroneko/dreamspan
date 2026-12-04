@@ -256,6 +256,28 @@ export type CostAmount = typeof CostAmount.Type
  * `sourceVersionId`), with the last request's figures apart. A version none was made for
  * (a user's, an edit, an import) has none. Unknown is null or counted, never zero.
  */
+/** One refused attempt in an automated refusal-retry loop (spec/REFUSAL-RETRY.md). */
+export const RefusalRetryCostAttempt = Schema.Struct({
+  versionId: VersionId,
+  swipeNumber: Schema.Int,
+  model: Schema.String,
+  reason: Schema.String,
+  costs: Schema.Array(CostAmount),
+  costUnknown: Schema.Int,
+  detectorCosts: Schema.Array(CostAmount)
+})
+export type RefusalRetryCostAttempt = typeof RefusalRetryCostAttempt.Type
+
+/** Total and per-swipe breakdown of automated refusal-retry costs that led to a version. */
+export const RefusalRetryCostSummary = Schema.Struct({
+  attempts: Schema.Int,
+  costs: Schema.Array(CostAmount),
+  costUnknown: Schema.Int,
+  costEstimated: Schema.Boolean,
+  breakdown: Schema.Array(RefusalRetryCostAttempt)
+})
+export type RefusalRetryCostSummary = typeof RefusalRetryCostSummary.Type
+
 export const VersionMetrics = Schema.Struct({
   versionId: VersionId,
   requests: Schema.Int,
@@ -302,7 +324,9 @@ export const VersionMetrics = Schema.Struct({
   cacheRead: Schema.NullOr(Schema.Int),
   cacheWrite: Schema.NullOr(Schema.Int),
   cacheWriteLong: Schema.NullOr(Schema.Int),
-  last: RequestFigures
+  last: RequestFigures,
+  /** Costs of prior refused swipes in an automated refusal-retry loop leading to this version. */
+  refusalRetries: Schema.optionalKey(RefusalRetryCostSummary)
 })
 export type VersionMetrics = typeof VersionMetrics.Type
 
