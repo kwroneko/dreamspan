@@ -46,6 +46,27 @@ const baseOf = (draft: Draft | null): Base => ({
   expectedRowVersion: draft?.rowVersion ?? null,
   expectedSession: draft?.session ?? null
 })
+type Save = typeof UserDraftSave.Type
+type Unanswered = {
+  readonly sent: Save
+  readonly content: string
+  readonly seed: boolean
+  readonly edit: number
+  readonly copy: Copy
+}
+/** A failure that doesn't say whether the server wrote the save: its answer never came. */
+const answerLost = (tag: string) => ["RpcClientError", "Interrupted", "Unknown", "ServerError"].includes(tag)
+/**
+ * Whether a save whose answer was lost was written: the draft it named holds exactly its text,
+ * on a version past its base. The same text, whoever saved it, is no other version to refuse.
+ */
+const savedBy =(draft: Draft | null, sent: Save): draft is Draft =>
+  draft !== null &&
+  draft.status === "active" &&
+  draft.content === sent.content &&
+  (sent.draftId === null || draft.id === sent.draftId) &&
+  (sent.expectedRowVersion === null || draft.rowVersion > sent.expectedRowVersion)
+
 /**
  * Which text a page opens with when the server's draft and a copy kept in this browser differ:
  * the one written last. A reload right after typing can read the server before the last
@@ -73,6 +94,11 @@ export class UserDraftStore {
     edit: number
   }>()
   private copy: Copy | null = null
+  /**
+   * A save sent without an answer (the connection dropped): it may have been written. It's
+   * settled, by reading the draft back, before anything else is saved on its base.
+   */
+  private unanswered: Unanswered | null = null
   private queue: Promise<unknown> = Promise.resolve()
   private listeners = new Set<() => void>()
   private state = {
@@ -145,7 +171,35 @@ export class UserDraftStore {
     }
     return { copy, kept: keepCopy(copy, previous) }
   }
+  /**
+   * What became of a save whose answer was lost: the draft as it wrote it, null if it wasn't
+   * written, undefined while the server can't be read either.
+   */
+  private async written(sent: Save): Promise<Draft | null | undefined> {
+    const read = await this.run((client) => client("GetUserDraft", this.address()))
+    if (!read.ok) return undefined
+    return savedBy(read.value, sent) ? read.value : null
+  }
+  /**
+   * Settles an unanswered save before another goes on its base. Written, it's this tab's own
+   * acknowledged version (owner, 2026-11-24: never one to refuse the next save for).
+   */
+  private async settleUnanswered() {
+    const lost = this.unanswered
+    if (lost === null) return false
+    const written = await this.written(lost.sent)
+    if (written === undefined) return false
+    this.unanswered = null
+    if (written === null) return false
+    await this.answered(written, lost.content, lost.seed, lost.edit, lost.copy)
+    return true
+  }
   private async persist(content: string, seed = false, editingFrom = this.editingFrom, edit = this.edits) {
+    // The edit's origin moved onto that acknowledgement: `answered` replayed it there.
+    if ((await this.settleUnanswered()) && !seed) {
+      const pending = [...this.pendingTypes].find((p) => p.edit === edit && p.content === content)
+      if (pending) editingFrom = pending.editingFrom
+    }
     // A repeated Save of an acknowledged edit is not a new clear of remote typing.
     if (!seed && edit <= this.acknowledgedEdit) editingFrom = content
     this.lastPersistAcknowledged = false
@@ -158,13 +212,24 @@ export class UserDraftStore {
       editingFrom
     )
     await kept
-    const result = await this.run((client) =>
-      client("SaveUserDraft", copy.save.kind === "userDraft" ? copy.save.payload : this.payload(content, seed))
-    )
+    const sent = copy.save.kind === "userDraft" ? copy.save.payload : this.payload(content, seed)
+    let result = await this.run((client) => client("SaveUserDraft", sent))
+    if (!result.ok && answerLost(result.error.tag)) {
+      // Written with its answer lost, it's acknowledged: the next save goes on the version it made.
+      this.unanswered = { sent, content, seed, edit, copy }
+      const written = await this.written(sent)
+      if (written !== undefined) this.unanswered = null
+      if (written) result = { ok: true, value: written }
+    }
     if (!result.ok) {
       this.update({ error: result.error.message })
       return false
     }
+    return this.answered(result.value, content, seed, edit, copy)
+  }
+  /** The server's answer to a save of `content`, or, the answer lost, the draft as the save wrote it. */
+  private async answered(value: Draft, content: string, seed: boolean, edit: number, copy: Copy) {
+    const result = { value }
     this.lastPersistAcknowledged = true
     this.lastPersistRefused = result.value.refused !== undefined
     if (this.lastPersistRefused && !seed) this.refusedEdit = { edit, content }
@@ -343,6 +408,15 @@ export class UserDraftStore {
           dropTypedBackup(copy)
           await dropCopy(copy)
         } else {
+          // Its answer lost, it may have been written: settled before the next save on its base.
+          if (this.edits === 0 && !copiedFormChanged && answerLost(replay.error.tag))
+            this.unanswered = {
+              sent: save.payload,
+              content: save.payload.content,
+              seed: save.payload.seed === true,
+              edit: 0,
+              copy
+            }
           if (this.edits === 0) {
             this.observedDeletion = save.payload.observedDeletion ?? null
             this.base = {
