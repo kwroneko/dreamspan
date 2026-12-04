@@ -497,7 +497,15 @@ export class UserDraftStore {
     // This tab's own save whose answer was lost (a reconnect's refresh reads it): adopted, not offered.
     const own = this.ownSave(draft)
     if (own !== null) {
+      const error = this.state.error
       await this.adopt(draft, own)
+      // Text typed after it that never reached the server goes now, on the adopted version, unless
+      // queued typing will save it. Its failed save's error stays until this one is answered.
+      const text = this.state.text
+      if (text !== null && text !== own.content && this.pendingTypes.size === 0) {
+        this.update({ error })
+        await this.persist(text)
+      }
       return
     }
     if (draft.id === this.base.draftId && draft.rowVersion <= (this.base.expectedRowVersion ?? 0)) return
