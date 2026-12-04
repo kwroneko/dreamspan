@@ -662,6 +662,57 @@ describe("models", () => {
   )
 })
 
+describe("model refresh", () => {
+  it.effect("keeps each stored price feed and endpoint list verbatim, an unpriced feed's null price included", () =>
+    Effect.gen(function* () {
+      const { writer, reader, ana, create } = yield* setup
+      const conn = yield* create(ana)
+      const list = (name: string) => [
+        { key: "unpriced", upstream: { name } },
+        { key: "priced", upstream: { name } },
+        { key: "bare", upstream: { name } }
+      ]
+      yield* writer.SyncFetchedModels({ userId: ana, connectionId: conn.id, models: list("First"), fetchedAt: 1 })
+      const unpricedFeed = { fetchedAt: 2, currency: "USD", price: null, available: false }
+      const pricedFeed = {
+        fetchedAt: 2,
+        currency: "USD",
+        price: { input: 1, output: 2 },
+        routes: [{ upstream: "synthetic", price: null }]
+      }
+      const stored = yield* writer.SetModelPriceFeeds({
+        userId: ana,
+        connectionId: conn.id,
+        expectedRowVersion: conn.rowVersion,
+        feeds: [
+          { key: "unpriced", feed: unpricedFeed },
+          { key: "priced", feed: pricedFeed }
+        ]
+      })
+      assert.deepStrictEqual(stored, { updated: 2, stale: false })
+      const byKey = <M extends { readonly key: string }>(models: ReadonlyArray<M>) => new Map(models.map((m) => [m.key, m]))
+      const first = byKey(yield* reader.ListModels({ userId: ana, connectionId: conn.id, includeHidden: false }))
+      const endpoints = { fetchedAt: 3, list: [{ tag: "synthetic/fp8", name: "Synthetic" }] }
+      yield* writer.SetModelEndpoints({ userId: ana, modelId: first.get("priced")!.id, endpoints })
+
+      // The refresh's upstream rewrites the rest and never brings its own feed or endpoint keys in.
+      yield* writer.SyncFetchedModels({
+        userId: ana,
+        connectionId: conn.id,
+        models: list("Second"),
+        fetchedAt: 4
+      })
+      const after = yield* reader.ListModels({ userId: ana, connectionId: conn.id, includeHidden: false })
+      const upstreams = Object.fromEntries(after.map((m) => [m.key, m.upstream]))
+      assert.deepStrictEqual(upstreams, {
+        unpriced: { name: "Second", priceFeed: unpricedFeed },
+        priced: { name: "Second", priceFeed: pricedFeed, endpoints },
+        bare: { name: "Second" }
+      })
+    }).pipe(Effect.provide(database()))
+  )
+})
+
 describe("usage ledger", () => {
   it.effect(
     "calibration uses reported totals including cache reads/writes and only the last 32 matching requests",

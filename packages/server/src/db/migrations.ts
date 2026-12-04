@@ -516,7 +516,17 @@ export const migrationDefinitions = {
   // swipe its own text back there (db/historyWrites.ts).
   "0041_summary_replace_cleared": { statements: summaryReplaceClearedMigration },
   // The text the library's search looks in besides card names, indexed (migrationCardTexts.ts).
-  "0042_card_texts": { statements: cardTextsMigration }
+  "0042_card_texts": { statements: cardTextsMigration },
+  // A model refresh used to merge-patch the stored price feed back in, which drops null values,
+  // so an unpriced model's feed lost its `price: null` and the model list couldn't read it
+  // (db/providerWrites.ts SyncFetchedModels). Puts the null back; the next price fetch rewrites it.
+  "0043_price_feed_null_price": {
+    statements: [
+      `UPDATE models SET upstream_json = json_set(upstream_json, '$.priceFeed.price', json('null'))
+        WHERE json_type(upstream_json, '$.priceFeed') = 'object'
+          AND json_type(upstream_json, '$.priceFeed.price') IS NULL`
+    ]
+  }
 } satisfies Readonly<Record<string, MigrationDefinition>>
 
 const runAll = (statements: ReadonlyArray<string>) =>

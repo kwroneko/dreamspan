@@ -199,7 +199,8 @@ describe("0002_files", () => {
           "summary_input_tokens",
           "summary_swipes",
           "summary_replace_cleared",
-          "card_texts"
+          "card_texts",
+          "price_feed_null_price"
         ]
       )
       // The existing row is kept, an image by default.
@@ -325,6 +326,39 @@ describe("0022_recovered_label_owner", () => {
         { id: "a", source_label: "New chat with Mira" },
         { id: "b", source_label: "New chat" }
       ])
+    }).pipe(Effect.provide(layer()))
+  )
+})
+
+describe("0043_price_feed_null_price", () => {
+  it.effect("gives a stored price feed that lost its price a null price, leaving other rows alone", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient
+      yield* migrate(upTo(42))
+      yield* sql.unsafe("PRAGMA foreign_keys = OFF")
+      const rows = {
+        lost: { name: "Lost", priceFeed: { fetchedAt: 1, currency: "USD", available: false } },
+        unpriced: { priceFeed: { fetchedAt: 1, currency: "USD", price: null } },
+        priced: { priceFeed: { fetchedAt: 1, currency: "USD", price: { input: 1, output: 2 } } },
+        none: { name: "None" }
+      }
+      for (const [id, upstream] of Object.entries(rows))
+        yield* sql`INSERT INTO models (id, connection_id, model_key, source, upstream_json, created_at)
+          VALUES (${id}, 'c', ${id}, 'fetched', ${JSON.stringify(upstream)}, 0)`
+      yield* sql.unsafe("PRAGMA foreign_keys = ON")
+      yield* migrate(migrationDefinitions)
+      const after = Object.fromEntries(
+        (yield* sql<{ id: string; upstream_json: string }>`SELECT id, upstream_json FROM models`).map((row) => [
+          row.id,
+          JSON.parse(row.upstream_json)
+        ])
+      )
+      assert.deepStrictEqual(after, {
+        lost: { name: "Lost", priceFeed: { fetchedAt: 1, currency: "USD", available: false, price: null } },
+        unpriced: rows.unpriced,
+        priced: rows.priced,
+        none: rows.none
+      })
     }).pipe(Effect.provide(layer()))
   )
 })
@@ -572,7 +606,8 @@ it.effect("fresh defaults include composer guidance, branch additions and global
       "0039_summary_input_tokens",
       "0040_summary_swipes",
       "0041_summary_replace_cleared",
-      "0042_card_texts"
+      "0042_card_texts",
+      "0043_price_feed_null_price"
     ])
   }).pipe(Effect.provide(layer()))
 )

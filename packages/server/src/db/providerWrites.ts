@@ -282,11 +282,16 @@ export const makeProviderWriteHandlers = Effect.gen(function* () {
           const upstream = JSON.stringify(model.upstream)
           if (known) {
             // A refresh rewrites the upstream but keeps the endpoint list fetched for a pinned route
-            // and the price endpoint's feed: each is rewritten only by its own fetch.
+            // and the price endpoint's feed: each is rewritten only by its own fetch. Each is copied
+            // verbatim, or left absent when the row had none. Never json_patch: a merge patch drops
+            // every key whose value is null, which strips a feed's `price: null` (an unpriced model).
+            const withEndpoints = sql`CASE WHEN json_type(upstream_json, '$.endpoints') IS NULL
+                THEN json_remove(${upstream}, '$.endpoints')
+                ELSE json_set(${upstream}, '$.endpoints', json(upstream_json -> '$.endpoints')) END`
             yield* sql`UPDATE models SET
-                         upstream_json = json_patch(${upstream}, json_object(
-                           'endpoints', json(json_extract(upstream_json, '$.endpoints')),
-                           'priceFeed', json(json_extract(upstream_json, '$.priceFeed')))),
+                         upstream_json = CASE WHEN json_type(upstream_json, '$.priceFeed') IS NULL
+                           THEN json_remove(${withEndpoints}, '$.priceFeed')
+                           ELSE json_set(${withEndpoints}, '$.priceFeed', json(upstream_json -> '$.priceFeed')) END,
                          fetched_at = ${fetchedAt}, missing_since = NULL
                        WHERE id = ${known.id}`
             updated++
