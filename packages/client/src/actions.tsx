@@ -120,7 +120,7 @@ const recordRetry = (history: Array<number>, now: number) => {
 /** Whether the server answers its health check, over plain HTTP, within a few seconds. */
 const serverAnswers = async () => {
   try {
-    const response = await fetch("/healthz", { cache: "no-store", signal: AbortSignal.timeout(5_000) })
+    const response = await fetch("/healthz", { cache: "no-store", signal: AbortSignal.timeout(10_000) })
     return response.ok
   } catch {
     return false

@@ -13,7 +13,7 @@ interface WaitForReconnectOptions {
   readonly cooldownMs?: number | undefined
 }
 
-const DEFAULT_RECONNECT_TIMEOUT_MS = 8_000
+const DEFAULT_RECONNECT_TIMEOUT_MS = 15_000
 const DEFAULT_RECONNECT_COOLDOWN_MS = 5_000
 
 /**

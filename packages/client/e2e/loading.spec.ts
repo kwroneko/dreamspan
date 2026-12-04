@@ -222,3 +222,48 @@ test("creating a connection during a server outage shows the WebSocket failure d
     timeout: 10_000
   })
 })
+
+test("creating a connection succeeds on a high-latency link that stalls keepalive past 5 seconds", async ({ page }) => {
+  await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
+  let socketsOpened = 0
+  // The form restores this user's saved draft (an earlier test may leave one); typing before
+  // that slow read arrives would be refused as out of date, so wait for it first.
+  const draftReads = new Set<string>()
+  let draftLoaded!: () => void
+  const draftRead = new Promise<void>((resolve) => (draftLoaded = resolve))
+  await page.routeWebSocket(/\/rpc/, (wsRoute) => {
+    socketsOpened += 1
+    const upstream = wsRoute.connectToServer()
+    wsRoute.onMessage((msg) => {
+      const parsed = JSON.parse(String(msg)) as { _tag?: string; id?: string; tag?: string }
+      if (parsed._tag === "Request" && parsed.tag === "GetUserDraft") draftReads.add(parsed.id!)
+      // Delay Ping frames past Effect's old 5 s limit to mirror intercontinental/Tailscale jitter.
+      if (parsed._tag === "Ping") {
+        setTimeout(() => upstream.send(msg), 6_500)
+        return
+      }
+      setTimeout(() => upstream.send(msg), 250)
+    })
+    upstream.onMessage((msg) => {
+      const parsed = JSON.parse(String(msg)) as { _tag?: string; requestId?: string }
+      setTimeout(() => {
+        wsRoute.send(msg)
+        if (parsed._tag === "Exit" && draftReads.has(parsed.requestId!)) draftLoaded()
+      }, 250)
+    })
+  })
+
+  await page.goto(`${server().url}/settings/connections/new`)
+  await draftRead
+  await chooseCustomServer(page)
+  await page.getByLabel("Name", { exact: true }).fill("Intercontinental")
+  await page.getByLabel("Base URL", { exact: true }).fill("http://127.0.0.1:9/v1")
+  await page.getByLabel("Default model for new chats", { exact: true }).fill("test-model")
+
+  // Sit idle long enough to cross the old 5 s keepalive failure window before submitting.
+  await page.waitForTimeout(6_500)
+  await page.getByRole("button", { name: "Create connection" }).click()
+  await expect(page.getByRole("heading", { name: "Intercontinental", level: 1 })).toBeVisible({ timeout: 15_000 })
+  await expect(page.getByText(/Can't reach the server/)).toHaveCount(0)
+  expect(socketsOpened).toBe(1)
+})

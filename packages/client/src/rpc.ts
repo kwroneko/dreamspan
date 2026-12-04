@@ -5,6 +5,7 @@ import { RpcClient, type RpcGroup } from "effect/rpc"
 import { Socket } from "effect/socket"
 import { logTransportCause } from "./errors.ts"
 import { rpcConnection } from "./rpcConnection.ts"
+import { layerClientProtocolSocket } from "./rpcProtocol.ts"
 
 const url = Effect.sync(() => `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/rpc`)
 
@@ -15,7 +16,7 @@ const group: RpcGroup.RpcGroup<TransportRpcs> = TransportApi
 /** The one connection to the server. Reconnects on transient socket errors. */
 export class AppClient extends AtomRpc.Service<AppClient>()("rp/AppClient", {
   group,
-  protocol: RpcClient.layerProtocolSocket({
+  protocol: layerClientProtocolSocket({
     retryTransientErrors: true,
     onTransientError: (error) =>
       Effect.sync(() => {
@@ -23,7 +24,7 @@ export class AppClient extends AtomRpc.Service<AppClient>()("rp/AppClient", {
         logTransportCause(Cause.fail(error))
       })
   }).pipe(
-    Layer.provide(Socket.layerWebSocket(url)),
+    Layer.provide(Socket.layerWebSocket(url, { openTimeout: "20 seconds" })),
     Layer.provide(
       Layer.succeed(Socket.WebSocketConstructor)((address, options) => {
         if (options !== undefined && typeof options !== "string" && !Array.isArray(options))
