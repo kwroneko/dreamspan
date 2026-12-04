@@ -117,8 +117,9 @@ const GoogleList = Schema.Struct({
 const perMillion = (value: string | number | null | undefined) => {
   if (value === null || value === undefined) return undefined
   const n = typeof value === "number" ? value : Number(value)
-  // OpenRouter uses -1 for "varies" (its router models).
-  return Number.isFinite(n) && n >= 0 ? n * 1e6 : undefined
+  // OpenRouter uses -1 for "varies" (its router models). Rounded: 0.0000008 per token times a
+  // million is not 0.7999999999999999.
+  return Number.isFinite(n) && n >= 0 ? Number((n * 1e6).toPrecision(12)) : undefined
 }
 
 const defined = <A extends Record<string, unknown>>(record: A) =>

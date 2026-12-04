@@ -23,6 +23,7 @@ import { TabRow } from "../../ui/Tabs.tsx"
 import { showToast } from "../../ui/Toast.tsx"
 import { IconButton, Tooltip } from "../../ui/Tooltip.tsx"
 import { usePlaceNotice, usePlaceParam } from "../../usePlaceParam.ts"
+import { formatRate } from "../chat/versionMetrics.tsx"
 import { useOpenChoice, useOpenPlace } from "../editor/durable.tsx"
 import { modelsAtom } from "./data.ts"
 import { ModelMassEditDialog, selectionDigest } from "./ModelMassEdit.tsx"
@@ -708,11 +709,17 @@ const ModelRow = memo(function ModelRow({
           <span className="text-muted @xl:hidden">Output </span>
           <Value resolved={resolved.maxOutput} model={resolved} show={tokens} assumed="output limit" />
         </div>
-        <div role="cell" className={`${PRICE} tabular-nums whitespace-nowrap`}>
+        <div role="cell" className={`${PRICE} tabular-nums whitespace-nowrap @xl:whitespace-normal`}>
           {shown && (
             <Tooltip label={`Per million tokens, in and out, ${shown.text}. ${shown.hint}`}>
               <span data-price-source={shown.source}>
-                ${shown.price.input} / ${shown.price.output}
+                {/* In its column, a price too wide for one line breaks after the slash, never over the actions. */}
+                <span className="whitespace-nowrap">
+                  {formatRate({ amount: shown.price.input, currency: shown.price.currency ?? "USD" })} /
+                </span>{" "}
+                <span className="whitespace-nowrap">
+                  {formatRate({ amount: shown.price.output, currency: shown.price.currency ?? "USD" })}
+                </span>
               </span>
             </Tooltip>
           )}

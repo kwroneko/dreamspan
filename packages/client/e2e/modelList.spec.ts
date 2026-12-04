@@ -26,7 +26,13 @@ const MODELS = FAMILIES.flatMap(([id, name]) =>
     id: `synthetic/${id}-${String(i).padStart(3, "0")}`,
     name: `${name} ${i}`,
     context_length: 32768 * (1 + (i % 4)),
-    ...(i % 2 === 0 ? { pricing: { prompt: "0.000001", completion: "0.000004" } } : {})
+    // Per-token prices as OpenRouter writes them: 0.0000008 × 1e6 is 0.7999999999999999 in
+    // floating point, and "$0.0315 / $1.013" is about the widest price a row shows.
+    ...(i % 4 === 0
+      ? { pricing: { prompt: "0.0000008", completion: "0.0000015" } }
+      : i % 4 === 2
+        ? { pricing: { prompt: "0.0000000315", completion: "0.0000010126" } }
+        : {})
   }))
 )
 
@@ -262,50 +268,60 @@ test("the filter and the tab come back after a reload", async ({ page }) => {
   await expect(rows(page).first()).toContainText("synthetic/claude-haiku-1")
 })
 
-for (const [width, height] of [
-  [1440, 900],
-  [390, 844]
+for (const [width, height, theme] of [
+  [1440, 900, "light"],
+  [1440, 900, "dark"],
+  [390, 844, "light"],
+  [390, 844, "dark"],
+  [1250, 900, "dark"],
+  [1920, 1080, "dark"]
 ] as const)
-  for (const theme of ["light", "dark"] as const)
-    test(`the model table's layout: ${width} ${theme}`, async ({ page }, info) => {
-      const id = await connectionWithModels("qwen")
-      await page.setViewportSize({ width, height })
-      await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" })
-      await open(page, id)
-      const table = page.getByRole("table", { name: "Models" })
-      await table.scrollIntoViewIfNeeded()
-      const bar = page.getByRole("toolbar", { name: "Selected models" })
-      const before = { bar: await bar.boundingBox(), table: await table.boundingBox() }
-      await page.getByRole("checkbox", { name: "Select synthetic/claude-haiku-000", exact: true }).click()
-      await expect(count(page)).toHaveText("1 selected")
-      // Ticking moves nothing: the bar keeps its place and height, and so does the table.
-      expect(await bar.boundingBox()).toEqual(before.bar)
-      expect(await table.boundingBox()).toEqual(before.table)
-      // The tick, the name and both actions are on screen on every row.
-      const row = rows(page).first()
-      for (const part of [
-        row.getByRole("checkbox"),
-        row.getByText("Synth Claude Haiku 0", { exact: true }),
-        row.getByRole("button", { name: "Edit synthetic/claude-haiku-000" }),
-        row.getByRole("button", { name: "Hide synthetic/claude-haiku-000" })
-      ]) {
-        const box = (await part.boundingBox())!
-        expect(box.x).toBeGreaterThanOrEqual(0)
-        expect(box.x + box.width).toBeLessThanOrEqual(width)
-      }
-      await expect(row).toContainText("Context 32.8k")
-      // The row's hide explains itself on hover.
-      await row.getByRole("button", { name: "Hide synthetic/claude-haiku-000" }).hover()
-      await expect(page.getByText("Leaves it out of the lists where you choose a model.")).toBeVisible()
-      await page.mouse.move(0, 0)
-      await expectLayout(page, info, `model-table-${width}-${theme}`, { scope: "main" })
-      await table.screenshot({ path: info.outputPath(`model-table-${width}-${theme}.png`) })
-      await filter(page).fill("qwen")
-      await tab(page, "Hidden").click()
-      await expect(tab(page, "Hidden")).toHaveText("Hidden 250")
-      await expectLayout(page, info, `model-table-hidden-${width}-${theme}`, { scope: "main" })
-      // Edit opens the model's settings.
-      await page.getByRole("button", { name: "Edit synthetic/qwen-000", exact: true }).click()
-      await expect(page.getByRole("dialog")).toBeVisible()
-      await expect(page).toHaveURL(/model=/)
-    })
+  test(`the model table's layout: ${width} ${theme}`, async ({ page }, info) => {
+    const id = await connectionWithModels("qwen")
+    await page.setViewportSize({ width, height })
+    await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" })
+    await open(page, id)
+    const table = page.getByRole("table", { name: "Models" })
+    await table.scrollIntoViewIfNeeded()
+    const bar = page.getByRole("toolbar", { name: "Selected models" })
+    const before = { bar: await bar.boundingBox(), table: await table.boundingBox() }
+    await page.getByRole("checkbox", { name: "Select synthetic/claude-haiku-000", exact: true }).click()
+    await expect(count(page)).toHaveText("1 selected")
+    // Ticking moves nothing: the bar keeps its place and height, and so does the table.
+    expect(await bar.boundingBox()).toEqual(before.bar)
+    expect(await table.boundingBox()).toEqual(before.table)
+    // The tick, the name and both actions are on screen on every row.
+    const row = rows(page).first()
+    for (const part of [
+      row.getByRole("checkbox"),
+      row.getByText("Synth Claude Haiku 0", { exact: true }),
+      row.getByRole("button", { name: "Edit synthetic/claude-haiku-000" }),
+      row.getByRole("button", { name: "Hide synthetic/claude-haiku-000" })
+    ]) {
+      const box = (await part.boundingBox())!
+      expect(box.x).toBeGreaterThanOrEqual(0)
+      expect(box.x + box.width).toBeLessThanOrEqual(width)
+    }
+    await expect(row).toContainText("Context 32.8k")
+    // Prices without float noise, and the widest one ends before the row's actions.
+    await expect(row.locator("[data-price-source]")).toHaveText("$0.8 / $1.5")
+    const wide = rows(page).filter({ has: page.getByText("Synth Claude Haiku 10", { exact: true }) })
+    await expect(wide.locator("[data-price-source]")).toHaveText("$0.0315 / $1.013")
+    const price = (await wide.locator("[data-price-source]").boundingBox())!
+    const edit = (await wide.getByRole("button", { name: "Edit synthetic/claude-haiku-010" }).boundingBox())!
+    expect(price.y + price.height <= edit.y || price.x + price.width <= edit.x).toBe(true)
+    // The row's hide explains itself on hover.
+    await row.getByRole("button", { name: "Hide synthetic/claude-haiku-000" }).hover()
+    await expect(page.getByText("Leaves it out of the lists where you choose a model.")).toBeVisible()
+    await page.mouse.move(0, 0)
+    await expectLayout(page, info, `model-table-${width}-${theme}`, { scope: "main" })
+    await table.screenshot({ path: info.outputPath(`model-table-${width}-${theme}.png`) })
+    await filter(page).fill("qwen")
+    await tab(page, "Hidden").click()
+    await expect(tab(page, "Hidden")).toHaveText("Hidden 250")
+    await expectLayout(page, info, `model-table-hidden-${width}-${theme}`, { scope: "main" })
+    // Edit opens the model's settings.
+    await page.getByRole("button", { name: "Edit synthetic/qwen-000", exact: true }).click()
+    await expect(page.getByRole("dialog")).toBeVisible()
+    await expect(page).toHaveURL(/model=/)
+  })

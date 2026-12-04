@@ -165,7 +165,7 @@ describe("streaming through OpenRouter's Chat Completions", () => {
     Effect.gen(function* () {
       const server = yield* mock((request, res) =>
         request.path.endsWith("/models")
-          ? json(res, 200, openAiList([{ id: "m", pricing: { prompt: "0.000002", completion: "0.00001" } }]))
+          ? json(res, 200, openAiList([{ id: "m", pricing: { prompt: "0.0000008", completion: "0.00001" } }]))
           : sse(res, completionChunks(["Hi."], { prompt_tokens: 1000, completion_tokens: 100 }))
       )
       const { userId, connection, modelId, providers } = yield* connect("openrouter", `${server.url}/v1`, "k", "m")
@@ -180,15 +180,16 @@ describe("streaming through OpenRouter's Chat Completions", () => {
       )
       const done = events.at(-1)!
       if (done.type !== "done") return assert.fail("no done event")
-      // 1000 × $2/M + 100 × $10/M
+      // 1000 × $0.8/M + 100 × $10/M
       // Priced from the model list's own price (PRICES §6: `list:<fetched at>`).
       assert.match(done.cost!.formula, /^list:\d+$/)
-      assert.closeTo(done.cost!.amount, 0.003, 1e-12)
+      assert.closeTo(done.cost!.amount, 0.0018, 1e-12)
       // The ledger keeps the rates it was priced with and the route it took (DESIGN §9, 2026-11-16).
       const reader = yield* Database.Reader
       const [row] = yield* reader.ListLlmRequests({ userId, limit: 10, before: null })
       assert.match(row!.cost!.formula, /^list:\d+$/)
-      assert.deepStrictEqual(row!.cost?.rates, { input: 2, read: 0, write: 0, writeLong: 4, output: 10 })
+      // Per token times a million, without float noise (not 0.7999999999999999).
+      assert.deepStrictEqual(row!.cost?.rates, { input: 0.8, read: 0, write: 0, writeLong: 1.6, output: 10 })
       assert.strictEqual(row!.route?.via, "direct")
     }).pipe(Effect.scoped, Effect.provide(layer()))
   )

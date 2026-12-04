@@ -10,6 +10,7 @@ import {
   metricsSummary,
   costDetails,
   formatCost,
+  formatRate,
   formatRefusalRetriesShort,
   recordedFigures,
   refusalRetriesDetails,
@@ -172,6 +173,22 @@ describe("version metrics display", () => {
     ])
     expect(metricsSummary(pending)).toBe("time unknown · tokens unknown")
     expect(details(pending)["Output tokens"]).toMatch(/^unknown/)
+  })
+
+  it("writes a rate per million tokens with at most four significant digits and no trailing zeros", () => {
+    const usd = (amount: number) => formatRate({ amount, currency: "USD" })
+    expect([
+      usd(0.0000008 * 1e6),
+      usd(3),
+      usd(0.0315),
+      usd(1.0126),
+      usd(0.000123),
+      usd(15),
+      usd(1234.5),
+      usd(0),
+      usd(1e-9)
+    ]).toEqual(["$0.8", "$3", "$0.0315", "$1.013", "$0.000123", "$15", "$1235", "$0", "$0.000000001"])
+    expect(formatRate({ amount: 2.5, currency: "EUR" })).toBe("2.5 EUR")
   })
 
   it("writes a cost short: three decimals, two significant digits under a cent, the currency's label", () => {

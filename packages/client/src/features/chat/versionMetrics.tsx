@@ -51,6 +51,19 @@ export const formatCost = ({ amount, currency }: CostAmount) => {
 }
 
 /**
+ * A rate in dollars (or `currency`) per million tokens, as prices show it: at most four
+ * significant digits, no trailing zeros ("$0.8", "$3", "$0.0315", "$1.013", "$0.000123"), so
+ * float noise such as 0.7999999999999999 never reaches the screen.
+ */
+export const formatRate = ({ amount, currency }: CostAmount) => {
+  const rounded = Number.isFinite(amount) ? Number(amount.toPrecision(4)) : 0
+  const digits = rounded === 0 ? 0 : Math.min(20, Math.max(0, 3 - Math.floor(Math.log10(Math.abs(rounded)))))
+  const fixed = rounded.toFixed(digits)
+  const n = fixed.includes(".") ? fixed.replace(/\.?0+$/, "") : fixed
+  return currency === "USD" ? `$${n}` : `${n} ${currency}`
+}
+
+/**
  * The header's cost: "$0.012", "~" first when it was priced from estimated counts, "+" after
  * when some request had no cost or was priced in another currency; null when none had one.
  */
@@ -111,7 +124,7 @@ export const costDetails = (m: VersionMetrics): ReadonlyArray<[string, string]> 
     if (m.reasoningRates.length > 0 && (m.reasoning ?? 0) > 0)
       rows.push([
         "Reasoning priced at",
-        `${m.reasoningRates.map((r) => `${formatCost(r)} per million tokens`).join(", ")} (its own rate, not the output rate)`
+        `${m.reasoningRates.map((r) => `${formatRate(r)} per million tokens`).join(", ")} (its own rate, not the output rate)`
       ])
   }
   const usd = m.costs.find((c) => c.currency === "USD")

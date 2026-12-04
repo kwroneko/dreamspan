@@ -430,7 +430,7 @@ test("a reasoning rate from the server's prices shows in the cost details", asyn
     await page.setViewportSize({ width: 1440, height: 900 })
     for (const [key, cost, reasoningRow] of [
       // (20 + 100 * 0.5 + 2 * 10 + 4 * 4) / 1e6, then (20 + 50 + 6 * 10) / 1e6.
-      ["think-a", "$0.00011", "$4.00 per million tokens (its own rate, not the output rate)"],
+      ["think-a", "$0.00011", "$4 per million tokens (its own rate, not the output rate)"],
       ["think-b", "$0.00013", null]
     ] as const) {
       // A reply uses the default model when it's asked for.

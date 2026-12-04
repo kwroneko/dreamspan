@@ -12,5 +12,5 @@ it("uses the currency of the route price on the model page", () => {
     routes: [{ target: "fast", price: { input: 3, output: 15, currency: "EUR" } }]
   }
   const html = renderToStaticMarkup(createElement(TooltipProvider, null, createElement(FeedRoutes, { feed })))
-  expect(html).toContain("fast 3.00 EUR / 15.00 EUR")
+  expect(html).toContain("fast 3 EUR / 15 EUR")
 })
