@@ -9,15 +9,17 @@ import {
   resolveModel
 } from "@dreamspan/shared/providers.ts"
 import { type LlmRequest, type LlmRequestId, unknownCounts } from "@dreamspan/shared/usage.ts"
+import { DatabaseSync } from "node:sqlite"
 import { Effect, Exit } from "effect"
+import { databaseFile } from "../src/db/connection.ts"
 import * as Database from "../src/db/Database.ts"
 import { tempDir } from "./support/tempDir.ts"
 import { cardDoc, presetDoc } from "./support/docs.ts"
 import { testWorkers } from "./support/bundles.ts"
 
-const database = () =>
+const database = (dataDir = tempDir("providers")) =>
   Database.layer({
-    dataDir: tempDir("providers"),
+    dataDir,
     readers: 1,
     allowNetworkFs: false,
     ...testWorkers
@@ -710,6 +712,40 @@ describe("model refresh", () => {
         bare: { name: "Second" }
       })
     }).pipe(Effect.provide(database()))
+  )
+})
+
+describe("unreadable model rows", () => {
+  const dataDir = tempDir("providers")
+  it.effect("are left out of the model list and read as not found, the good ones unchanged", () =>
+    Effect.gen(function* () {
+      const { writer, reader, ana, create } = yield* setup
+      const conn = yield* create(ana)
+      yield* writer.SyncFetchedModels({
+        userId: ana,
+        connectionId: conn.id,
+        models: ["alpha", "broken", "gamma"].map((key) => ({ key, upstream: { name: key } })),
+        fetchedAt: 1
+      })
+      const before = yield* reader.ListModels({ userId: ana, connectionId: conn.id, includeHidden: false })
+      // A stored price feed without its required price, as an older refresh left some.
+      const db = new DatabaseSync(databaseFile(dataDir))
+      try {
+        db.prepare(
+          `UPDATE models SET upstream_json = '{"name":"broken","priceFeed":{"fetchedAt":1,"currency":"USD"}}' WHERE model_key = 'broken'`
+        ).run()
+      } finally {
+        db.close()
+      }
+      const after = yield* reader.ListModels({ userId: ana, connectionId: conn.id, includeHidden: false })
+      assert.deepStrictEqual(
+        after,
+        before.filter((m) => m.key !== "broken")
+      )
+      const broken = before.find((m) => m.key === "broken")!
+      yield* fails(reader.GetModel({ userId: ana, modelId: broken.id }), "NotFound")
+      assert.deepStrictEqual(yield* reader.GetModel({ userId: ana, modelId: before[0]!.id }), before[0])
+    }).pipe(Effect.provide(database(dataDir)))
   )
 })
 

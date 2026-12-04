@@ -16,7 +16,8 @@ import {
   type ModelRow,
   toConnection,
   toLlmRequest,
-  toModel
+  readableModel,
+  readableModels
 } from "./providers.ts"
 import { query } from "./tx.ts"
 import { recordedPromptTotal } from "./requestInput.ts"
@@ -114,7 +115,7 @@ export const makeProviderReadHandlers = Effect.gen(function* () {
         yield* ownedConnection(userId, connectionId)
         const rows = yield* sql<ModelRow>`SELECT * FROM models WHERE connection_id = ${connectionId}
           AND (${includeHidden ? 1 : 0} = 1 OR hidden = 0) ORDER BY model_key`
-        return rows.map(toModel)
+        return yield* readableModels(rows)
       }).pipe(query("ListModels")),
 
     ListRecomputeRows: ({ userId, modelKey, formulaPrefix, exceptFormula, afterAt, afterId, limit }) =>
@@ -203,7 +204,7 @@ export const makeProviderReadHandlers = Effect.gen(function* () {
         query("ListModelUse")
       ),
 
-    GetModel: ({ userId, modelId }) => ownedModel(userId, modelId).pipe(Effect.map(toModel), query("GetModel")),
+    GetModel: ({ userId, modelId }) => ownedModel(userId, modelId).pipe(Effect.flatMap(readableModel), query("GetModel")),
 
     GetAppSetting: ({ key }) =>
       sql<{

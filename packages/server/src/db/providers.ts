@@ -153,6 +153,31 @@ export const toModel = (row: ModelRow) =>
     rowVersion: row.row_version
   })
 
+const unreadableModel = (row: ModelRow, error: unknown) =>
+  Effect.logWarning(
+    `model ${row.id} (${row.model_key}) left out: its stored data doesn't decode: ${(error instanceof Error ? error.message : String(error)).replace(/\s*\n\s*/g, " ")}`
+  )
+
+/** Models of rows whose stored JSON decodes; each row that doesn't is logged and left out, so one bad row never fails a list. */
+export const readableModels = (rows: ReadonlyArray<ModelRow>) =>
+  Effect.gen(function* () {
+    const models: Array<Model> = []
+    for (const row of rows) {
+      try {
+        models.push(toModel(row))
+      } catch (error) {
+        yield* unreadableModel(row, error)
+      }
+    }
+    return models
+  })
+
+/** One model row as a model; a row whose stored JSON doesn't decode is logged and read as not found. */
+export const readableModel = (row: ModelRow) =>
+  readableModels([row]).pipe(
+    Effect.flatMap(([model]) => (model ? Effect.succeed(model) : Effect.fail(new NotFound({ entity: "model", id: row.id }))))
+  )
+
 export interface LlmRequestRow {
   readonly estimated_input: number | null
   readonly input_tokenizer: string | null
