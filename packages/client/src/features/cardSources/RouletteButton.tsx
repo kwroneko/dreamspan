@@ -17,21 +17,11 @@ export function RouletteButton({ browse, compact = false }: { browse: SourceBrow
   if (!info) return null
   const lorebooksOnly = isLorebookOnly(browse.remote.filters.kind)
   const disabledReason = lorebooksOnly ? "Blind roulette picks characters, not lorebooks." : undefined
-  const hasQuery = browse.remote.text.trim() !== ""
-  const hasFilters = browse.filterCount > 0
   const total = totalLabel(browse.results)
-  const scope =
-    hasQuery && hasFilters
-      ? "your current search and filters"
-      : hasQuery
-        ? "your current search"
-        : hasFilters
-          ? "your current filters"
-          : `your current ${info.name} view (keeping your rating and filters)`
   const ofTotal = total ? ` (${total} matching)` : ""
   const hint =
     disabledReason ??
-    `Start a blind roulette from characters on ${info.name} matching ${scope}${ofTotal}. Reads only the opening greeting until you reveal.`
+    `Start a blind roulette from characters on ${info.name} matching the search, tags, and filters you applied${ofTotal}. Reads only the opening greeting until you reveal.`
 
   const open = () => {
     if (disabledReason !== undefined) return
