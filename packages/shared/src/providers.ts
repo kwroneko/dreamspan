@@ -80,6 +80,13 @@ export type ProxyMode = typeof ProxyMode.Type
 
 const CacheBreakpoints = Schema.Literals(["auto", "explicit", "none"])
 
+/** Limit how many requests can start on a connection within a rolling window; extra requests wait in a queue. */
+export const RateLimit = Schema.Struct({
+  requests: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  windowS: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))
+})
+export type RateLimit = typeof RateLimit.Type
+
 /**
  * What a provider sets up for its connections (`providerDefinitions.ts`), each a default the user
  * can change in the connection's advanced settings. A connection stores only what the user changed.
@@ -110,6 +117,11 @@ export const ProviderSettings = Schema.Struct({
   cacheMarker: Schema.optionalKey(Schema.Literal("prompt_cache_breakpoint")),
   /** Seconds without a byte from the provider before a request fails as "no response". Unset: DEFAULT_IDLE_TIMEOUT_S. */
   idleTimeoutS: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
+  /**
+   * Limit how many requests can start on this connection in a rolling time window; extra requests queue.
+   * Unset: no rate limit.
+   */
+  rateLimit: Schema.optionalKey(RateLimit),
   /**
    * Asks the connection's own server for its prices (`GET {base}/v1/prices`, spec/PRICES.md §4)
    * when models are refreshed. Off unless the user turns it on: nothing is sent otherwise.

@@ -299,7 +299,8 @@ const INPUTS: Readonly<Record<string, ReadonlyArray<Site>>> = {
     secret,
     secret,
     secret,
-    ...times(4, kept("useUserDraft", "cache settings", ["features/connections/detail.tsx"]))
+    ...times(4, kept("useUserDraft", "cache settings", ["features/connections/detail.tsx"])),
+    ...times(2, kept("useUserDraft", "rate limit requests and window", ["features/connections/detail.tsx"]))
   ],
   "features/costs.tsx": times(8, kept("useUserDraft", "pricing rules and rates")),
   "features/credentials.tsx": [

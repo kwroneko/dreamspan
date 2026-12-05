@@ -407,6 +407,17 @@ export const resolveProviderSettings = (
   changes: ProviderSettings
 ): ProviderSettings => ({ ...provider?.defaults, ...changes })
 
+const sameSetting = (a: unknown, b: unknown): boolean => {
+  if (a === b) return true
+  if (typeof a === "object" && a !== null && typeof b === "object" && b !== null) {
+    const aKeys = Object.keys(a)
+    const bKeys = Object.keys(b)
+    if (aKeys.length !== bKeys.length) return false
+    return aKeys.every((key) => (a as Record<string, unknown>)[key] === (b as Record<string, unknown>)[key])
+  }
+  return false
+}
+
 /** The changes that differ from the provider's defaults: what a connection stores. */
 export const providerChanges = (
   provider: Pick<ProviderDefinition, "defaults"> | undefined,
@@ -414,7 +425,8 @@ export const providerChanges = (
 ): ProviderSettings => {
   const changes: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(settings))
-    if (value !== undefined && provider?.defaults[key as keyof ProviderSettings] !== value) changes[key] = value
+    if (value !== undefined && !sameSetting(provider?.defaults[key as keyof ProviderSettings], value))
+      changes[key] = value
   return changes as ProviderSettings
 }
 

@@ -150,9 +150,10 @@ export const makeProviderHandlers = Effect.gen(function* () {
       ).pipe(Effect.catchTag(["StorageError", "RpcClientError"], toServerError("DeleteCredential"))),
     UpdateConnection: ({ connectionId, settings, expectedRowVersion }) =>
       Effect.flatMap(userId, (id) =>
-        writer
-          .UpdateConnection({ userId: id, connectionId, settings, expectedRowVersion })
-          .pipe(Effect.tap(() => warmth.refreshUser(id, true)))
+        writer.UpdateConnection({ userId: id, connectionId, settings, expectedRowVersion }).pipe(
+          Effect.tap((connection) => providers.syncLimits(connection)),
+          Effect.tap(() => warmth.refreshUser(id, true))
+        )
       ).pipe(Effect.catchTag(["StorageError", "RpcClientError"], toServerError("UpdateConnection"))),
     SetConnectionKey: ({ connectionId, apiKey, expectedRowVersion }) =>
       Effect.flatMap(userId, (id) =>
@@ -172,7 +173,10 @@ export const makeProviderHandlers = Effect.gen(function* () {
       ),
     DeleteConnection: ({ connectionId }) =>
       Effect.flatMap(userId, (id) =>
-        writer.DeleteConnection({ userId: id, connectionId }).pipe(Effect.tap(() => warmth.refreshUser(id, true)))
+        writer.DeleteConnection({ userId: id, connectionId }).pipe(
+          Effect.tap(() => providers.clearLimits(connectionId)),
+          Effect.tap(() => warmth.refreshUser(id, true))
+        )
       ).pipe(Effect.catchTag(["StorageError", "RpcClientError"], toServerError("DeleteConnection"))),
     TestConnection: ({ connectionId, modelId }) =>
       Effect.flatMap(userId, (id) => providers.testConnection(id, connectionId, modelId ?? null)).pipe(

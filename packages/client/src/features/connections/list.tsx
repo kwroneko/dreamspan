@@ -38,6 +38,7 @@ import {
   ProviderAdvanced,
   type ProviderDraft,
   ProjectField,
+  RateLimitField,
   RegionField,
   ServiceAccountKeyField
 } from "./providerFields.tsx"
@@ -304,6 +305,8 @@ function NewConnectionForm({
           : "Enter the key."
         : null,
     maxConcurrent: concurrency.problem,
+    rateLimitRequests: parsed.problems.rateLimitRequests,
+    rateLimitWindow: parsed.problems.rateLimitWindow,
     maxMarkers: parsed.problems.maxMarkers,
     minTokens: parsed.problems.minTokens,
     idleTimeoutS: parsed.problems.idleTimeoutS,
@@ -656,14 +659,20 @@ function NewConnectionForm({
             className="sm:max-w-32"
           />
         </Field>
+        <RateLimitField
+          draft={values.provider}
+          onChange={editProvider}
+          problems={{
+            rateLimitRequests: shown(problems.rateLimitRequests),
+            rateLimitWindow: shown(problems.rateLimitWindow)
+          }}
+        />
         {provider && (
           <ProviderAdvanced
             provider={provider}
             draft={values.provider}
             onChange={editProvider}
             problems={{
-              region: null,
-              project: null,
               maxMarkers: shown(problems.maxMarkers),
               minTokens: shown(problems.minTokens),
               idleTimeoutS: shown(problems.idleTimeoutS)

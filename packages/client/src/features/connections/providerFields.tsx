@@ -12,6 +12,16 @@ import { Disclosure } from "../../ui/Surface.tsx"
 import { type ReactNode, useState } from "react"
 import { parseOptionalInt } from "./data.ts"
 
+type RateLimitUnit = "seconds" | "minutes" | "hours"
+
+const RATE_LIMIT_MULTIPLIERS: Record<RateLimitUnit, number> = {
+  seconds: 1,
+  minutes: 60,
+  hours: 3600
+}
+
+const MAX_RATE_LIMIT_WINDOW_S = 31_536_000
+
 /** The provider settings as the form holds them: only what the user changed, numbers as typed. */
 export interface ProviderDraft {
   readonly toolLoading?: "auto" | "every" | "dispatcher"
@@ -24,7 +34,35 @@ export interface ProviderDraft {
   readonly minTokens?: string
   readonly promptCacheKey?: boolean
   readonly idleTimeoutS?: string
+  readonly rateLimitRequests?: string
+  readonly rateLimitWindow?: string
+  readonly rateLimitUnit?: RateLimitUnit
   readonly priceEndpoint?: boolean
+}
+
+const rateLimitDraftOf = (
+  rateLimit: ProviderSettings["rateLimit"]
+): Pick<ProviderDraft, "rateLimitRequests" | "rateLimitWindow" | "rateLimitUnit"> => {
+  if (!rateLimit) return {}
+  if (rateLimit.windowS % 3600 === 0) {
+    return {
+      rateLimitRequests: String(rateLimit.requests),
+      rateLimitWindow: String(rateLimit.windowS / 3600),
+      rateLimitUnit: "hours"
+    }
+  }
+  if (rateLimit.windowS % 60 === 0) {
+    return {
+      rateLimitRequests: String(rateLimit.requests),
+      rateLimitWindow: String(rateLimit.windowS / 60),
+      rateLimitUnit: "minutes"
+    }
+  }
+  return {
+    rateLimitRequests: String(rateLimit.requests),
+    rateLimitWindow: String(rateLimit.windowS),
+    rateLimitUnit: "seconds"
+  }
 }
 
 /** A connection's stored changes as a draft. */
@@ -32,12 +70,14 @@ export const providerDraftOf = ({
   maxMarkers,
   minTokens,
   idleTimeoutS,
+  rateLimit,
   ...settings
 }: ProviderSettings): ProviderDraft => ({
   ...settings,
   ...(maxMarkers !== undefined ? { maxMarkers: String(maxMarkers) } : {}),
   ...(minTokens !== undefined ? { minTokens: String(minTokens) } : {}),
-  ...(idleTimeoutS !== undefined ? { idleTimeoutS: String(idleTimeoutS) } : {})
+  ...(idleTimeoutS !== undefined ? { idleTimeoutS: String(idleTimeoutS) } : {}),
+  ...rateLimitDraftOf(rateLimit)
 })
 
 /** AWS's Region codes, for a provider that doesn't say how its regions are written. */
@@ -55,6 +95,31 @@ export const parseProviderDraft = (provider: ProviderInfo | undefined, draft: Pr
   const minTokens = number(draft.minTokens)
   const idleTimeoutS =
     draft.idleTimeoutS === undefined ? { value: null, problem: null } : parseOptionalInt(draft.idleTimeoutS, 10)
+  const reqText = draft.rateLimitRequests?.trim() ?? ""
+  const winText = draft.rateLimitWindow?.trim() ?? ""
+  const unit: RateLimitUnit = draft.rateLimitUnit ?? "seconds"
+  const reqParsed =
+    reqText === "" && winText === ""
+      ? { value: null, problem: null }
+      : reqText === ""
+        ? { value: null, problem: "Enter how many requests are allowed, or clear both." }
+        : parseOptionalInt(reqText, 1)
+  const winParsed =
+    reqText === "" && winText === ""
+      ? { value: null, problem: null }
+      : winText === ""
+        ? { value: null, problem: "Enter the time window, or clear both." }
+        : parseOptionalInt(winText, 1)
+  const windowS = winParsed.value === null ? null : winParsed.value * RATE_LIMIT_MULTIPLIERS[unit]
+  const rateLimitWindowProblem =
+    winParsed.problem ??
+    (windowS !== null && (!Number.isSafeInteger(windowS) || windowS > MAX_RATE_LIMIT_WINDOW_S)
+      ? "Enter a shorter time window (at most 1 year)."
+      : null)
+  const rateLimit =
+    reqParsed.value !== null && windowS !== null && reqParsed.problem === null && rateLimitWindowProblem === null
+      ? { requests: reqParsed.value, windowS }
+      : undefined
   const region = draft.region?.trim() ?? ""
   const regions = provider?.regionFormat ?? awsRegions
   const project = draft.project?.trim() ?? ""
@@ -70,6 +135,7 @@ export const parseProviderDraft = (provider: ProviderInfo | undefined, draft: Pr
     ...(minTokens.value !== null ? { minTokens: minTokens.value } : {}),
     ...(draft.promptCacheKey !== undefined ? { promptCacheKey: draft.promptCacheKey } : {}),
     ...(idleTimeoutS.value !== null ? { idleTimeoutS: idleTimeoutS.value } : {}),
+    ...(rateLimit !== undefined ? { rateLimit } : {}),
     ...(draft.priceEndpoint !== undefined ? { priceEndpoint: draft.priceEndpoint } : {})
   }
   return {
@@ -83,12 +149,17 @@ export const parseProviderDraft = (provider: ProviderInfo | undefined, draft: Pr
       project: project !== "" && !PROJECT.test(project) ? "Enter a project ID, such as my-project-123456." : null,
       maxMarkers: maxMarkers.problem,
       minTokens: minTokens.problem,
-      idleTimeoutS: idleTimeoutS.problem
+      idleTimeoutS: idleTimeoutS.problem,
+      rateLimitRequests: reqParsed.problem,
+      rateLimitWindow: rateLimitWindowProblem
     }
   }
 }
 
-type Problems = ReturnType<typeof parseProviderDraft>["problems"]
+type AdvancedProblems = Pick<
+  ReturnType<typeof parseProviderDraft>["problems"],
+  "maxMarkers" | "minTokens" | "idleTimeoutS"
+>
 
 /** The provider's Region field, for a provider whose address names one. */
 export function RegionField({
@@ -314,7 +385,7 @@ export function ProviderAdvanced({
   provider: ProviderInfo
   draft: ProviderDraft
   onChange: (draft: ProviderDraft) => void
-  problems: Problems
+  problems: AdvancedProblems
   /** The connection's cache lifetime field, for providers that show it. */
   cacheTtl: { readonly value: string; readonly onChange: (value: string) => void; readonly error: string | null }
   /** What the price endpoint answered last, shown under its switch (a saved connection only). */
@@ -322,8 +393,8 @@ export function ProviderAdvanced({
 }) {
   const { settings } = parseProviderDraft(provider, draft)
   const shows = (name: string) => provider.settings.includes(name)
-  // The Region, project and key type have fields of their own, outside this section.
-  const own = ["auth", "region", "project"]
+  // The Region, project, key type and rate limit have fields of their own, outside this section.
+  const own = ["auth", "region", "project", "rateLimitRequests", "rateLimitWindow", "rateLimitUnit"]
   const changed = Object.keys(draft).some((key) => !own.includes(key))
   return (
     <Disclosure
@@ -457,7 +528,10 @@ export function ProviderAdvanced({
             onChange({
               ...(draft.auth ? { auth: draft.auth } : {}),
               ...(draft.region ? { region: draft.region } : {}),
-              ...(draft.project ? { project: draft.project } : {})
+              ...(draft.project ? { project: draft.project } : {}),
+              ...(draft.rateLimitRequests !== undefined ? { rateLimitRequests: draft.rateLimitRequests } : {}),
+              ...(draft.rateLimitWindow !== undefined ? { rateLimitWindow: draft.rateLimitWindow } : {}),
+              ...(draft.rateLimitUnit !== undefined ? { rateLimitUnit: draft.rateLimitUnit } : {})
             })
           }
         >
@@ -478,5 +552,53 @@ function Facts({ title, items }: { title: string; items: ReadonlyArray<string> }
         ))}
       </ul>
     </div>
+  )
+}
+
+const rateLimitUnitItems = [
+  { value: "seconds" as const, label: "seconds" },
+  { value: "minutes" as const, label: "minutes" },
+  { value: "hours" as const, label: "hours" }
+]
+
+/** Per-connection sliding-window rate limit, shown beside Concurrent requests. */
+export function RateLimitField({
+  draft,
+  onChange,
+  problems
+}: {
+  draft: ProviderDraft
+  onChange: (draft: ProviderDraft) => void
+  problems: { readonly rateLimitRequests: string | null; readonly rateLimitWindow: string | null }
+}) {
+  return (
+    <Fieldset
+      legend="Rate limit"
+      about="Limit how many requests can start within a rolling time window. Extra requests wait in a queue until a slot opens. Empty means no limit."
+    >
+      <div className="grid gap-4 sm:grid-cols-[minmax(0,8rem)_minmax(0,8rem)_minmax(0,9rem)]">
+        <Field label="Max requests" error={problems.rateLimitRequests}>
+          <Input
+            value={draft.rateLimitRequests ?? ""}
+            onValueChange={(rateLimitRequests) => onChange({ ...draft, rateLimitRequests })}
+            inputMode="numeric"
+          />
+        </Field>
+        <Field label="Per" error={problems.rateLimitWindow}>
+          <Input
+            value={draft.rateLimitWindow ?? ""}
+            onValueChange={(rateLimitWindow) => onChange({ ...draft, rateLimitWindow })}
+            inputMode="numeric"
+          />
+        </Field>
+        <Field label="Unit">
+          <Select
+            items={rateLimitUnitItems}
+            value={draft.rateLimitUnit ?? "seconds"}
+            onValueChange={(rateLimitUnit) => onChange({ ...draft, rateLimitUnit })}
+          />
+        </Field>
+      </div>
+    </Fieldset>
   )
 }

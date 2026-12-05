@@ -55,6 +55,7 @@ import {
   type ProviderDraft,
   providerDraftOf,
   ProjectField,
+  RateLimitField,
   RegionField,
   ServiceAccountKeyField
 } from "./providerFields.tsx"
@@ -155,6 +156,8 @@ export function SettingsSection(props: ConnectionSectionProps) {
           ? "Enter a full URL, such as http://localhost:8000/v1."
           : null,
     maxConcurrent: concurrency.problem,
+    rateLimitRequests: parsed.problems.rateLimitRequests,
+    rateLimitWindow: parsed.problems.rateLimitWindow,
     maxMarkers: parsed.problems.maxMarkers,
     minTokens: parsed.problems.minTokens,
     idleTimeoutS: parsed.problems.idleTimeoutS,
@@ -293,6 +296,14 @@ export function SettingsSection(props: ConnectionSectionProps) {
             className="sm:max-w-32"
           />
         </Field>
+        <RateLimitField
+          draft={providerDraft}
+          onChange={editProvider}
+          problems={{
+            rateLimitRequests: shown(problems.rateLimitRequests),
+            rateLimitWindow: shown(problems.rateLimitWindow)
+          }}
+        />
         {provider ? (
           <ProviderAdvanced
             provider={provider}
@@ -304,8 +315,6 @@ export function SettingsSection(props: ConnectionSectionProps) {
               ) : null
             }
             problems={{
-              region: null,
-              project: null,
               maxMarkers: shown(problems.maxMarkers),
               minTokens: shown(problems.minTokens),
               idleTimeoutS: shown(problems.idleTimeoutS)

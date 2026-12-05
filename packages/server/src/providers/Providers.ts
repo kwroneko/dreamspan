@@ -75,12 +75,13 @@ import {
 } from "@dreamspan/shared/usage.ts"
 import { createHash, timingSafeEqual } from "node:crypto"
 import { ServerError, StaleWrite } from "@dreamspan/shared/errors.ts"
-import { Cause, Context, Effect, Exit, Layer, Option, Queue, Semaphore, Stream } from "effect"
+import { Cause, Context, Effect, Exit, Layer, Option, Queue, Stream } from "effect"
 import { Reader, Writer } from "../db/Database.ts"
 import { AddressRefused, Network, type ProxyOverride, type RequestNetwork, RedirectRefused } from "../net/Network.ts"
 import { describeRoute, proxyUrlProblem, requestRoute, type Route } from "../net/route.ts"
 import { Secrets } from "../secrets.ts"
 import { catalogEntry, withCatalog } from "./catalog.ts"
+import { type ConnectionLimits, ConnectionPausedError, makeConnectionLimiter } from "./connectionLimiter.ts"
 import { withCatalogs } from "./contextCatalog.ts"
 import type { ListedModel } from "./modelLists.ts"
 import { hasRetryShim, applyShims, providerRules, withShims } from "./shims.ts"
@@ -96,7 +97,7 @@ import {
 import { replyShortenedNote, samePayloadLimits, ThinkingRoomError, withReplyRoom } from "./outputLimit.ts"
 import { TEST_MODEL_KEYS } from "@dreamspan/shared/providerApi.ts"
 import { ConnectionForRequest } from "../db/ops.ts"
-import { fetchEndpoints, ModelListError } from "./modelLists.ts"
+import { endpointsPath, fetchEndpoints, ModelListError } from "./modelLists.ts"
 import { type ProviderKindEntry, ProviderRegistry, type RequestTarget, type StableEndpoint } from "./registry.ts"
 import {
   bindThinking,
@@ -679,6 +680,10 @@ export interface ProvidersShape {
     mode: ProxyMode,
     url: string | null
   ) => Effect.Effect<Connection, ProviderError | ServerError>
+  /** Applies updated concurrency and rate limits immediately, waking any queued requests that can now proceed. */
+  readonly syncLimits: (connection: Connection) => Effect.Effect<void>
+  /** Clears concurrency, rate-limit and pause state for a deleted connection. */
+  readonly clearLimits: (connectionId: ConnectionId) => Effect.Effect<void>
   /** Fetches the upstream's model list and applies it (PROVIDERS §3.3). */
   readonly refreshModels: (
     userId: UserId,
@@ -974,6 +979,9 @@ export const layer = (options: ProvidersOptions = {}) =>
         return error
       }
       const bindKeysToOrigins = options.bindKeysToOrigins ?? true
+      const now = options.now ?? Date.now
+      const limiter = makeConnectionLimiter(now)
+      yield* Effect.addFinalizer(() => Effect.sync(() => limiter.dispose()))
 
       /** A connection's provider: the one it names, or its kind's default (providerDefinitions.ts). */
       const providerOf = (connection: Pick<Connection, "provider" | "kind" | "baseUrl">) =>
@@ -988,9 +996,23 @@ export const layer = (options: ProvidersOptions = {}) =>
         settings: ProviderSettings | undefined
       ) => (provider ? providerBaseUrl(provider, settings ?? {}) : kind.defaultBaseUrl)
 
+      const limitsOf = (prepared: Prepared): ConnectionLimits => ({
+        maxConcurrent: prepared.connection.maxConcurrent,
+        rateLimit: prepared.settings.rateLimit ?? null
+      })
+
+      const limitsOfConnection = (connection: Connection): ConnectionLimits => ({
+        maxConcurrent: connection.maxConcurrent,
+        rateLimit: resolveProviderSettings(providerOf(connection), connection.providerSettings).rateLimit ?? null
+      })
+
+      const pauseError = (error: ConnectionPausedError) =>
+        providerError("rate_limited", error.message, { retryAfterMs: error.retryAfterMs })
+
       const prepare = (userId: UserId, connectionId: ConnectionId) =>
         fromStorage(reader.ResolveConnection({ userId, connectionId })).pipe(
-          Effect.flatMap((resolved) => prepareResolved(resolved, null))
+          Effect.flatMap((resolved) => prepareResolved(resolved, null)),
+          Effect.tap((prepared) => Effect.sync(() => limiter.configure(prepared.connection.id, limitsOf(prepared))))
         )
 
       /**
@@ -1125,6 +1147,95 @@ export const layer = (options: ProvidersOptions = {}) =>
       /** The fetch for a prepared connection's requests, reporting each route. */
       const fetchFor = (prepared: Prepared, onRoute: (description: string, route: Route) => void) =>
         prepared.transport.fetchFor((route, target) => onRoute(describeRoute(route, target), route))
+
+      /** Observes 429 Retry-After headers on a fetch already running inside a limiter slot. */
+      const observePause =
+        (connectionId: ConnectionId, send: typeof fetch): typeof fetch =>
+        async (input, init) => {
+          const response = await send(input, init)
+          if (response.status === 429) {
+            const retryAfterMs = parseRetryAfter(response.headers.get("retry-after") ?? undefined)
+            if (retryAfterMs !== null) limiter.pause(connectionId, retryAfterMs)
+          }
+          return response
+        }
+
+      /**
+       * Runs `use` with a fetch whose every HTTP request acquires a slot from the connection's
+       * limiter (concurrency, sliding-window rate limit, and Retry-After pause) and holds the
+       * concurrency slot until the response body completes or cancels. Any remaining slots are
+       * released on exit so timeouts or interruptions never leak a permit.
+       */
+      const withGatedFetch = <A, E, R>(
+        prepared: Prepared,
+        onRoute: (description: string, route: Route) => void,
+        use: (gated: typeof fetch) => Effect.Effect<A, E, R>
+      ): Effect.Effect<A, E, R> =>
+        Effect.suspend(() => {
+          const rawFetch = observePause(prepared.connection.id, fetchFor(prepared, onRoute))
+          const activeReleases = new Set<() => void>()
+          const gated: typeof fetch = async (input, init) => {
+            const handle = await limiter.acquireAsync(prepared.connection.id, limitsOf(prepared), {
+              signal: init?.signal ?? null,
+              maxPauseMs: policy.maxDelayMs
+            })
+            let released = false
+            const release = () => {
+              if (released) return
+              released = true
+              activeReleases.delete(release)
+              handle.release()
+            }
+            activeReleases.add(release)
+            let response: Response
+            try {
+              response = await rawFetch(input, init)
+            } catch (error) {
+              release()
+              throw error
+            }
+            if (!response.body) {
+              release()
+              return response
+            }
+            const reader = response.body.getReader()
+            const body = new ReadableStream<Uint8Array>({
+              async pull(controller) {
+                try {
+                  const { done, value } = await reader.read()
+                  if (done) {
+                    release()
+                    controller.close()
+                  } else {
+                    controller.enqueue(value)
+                  }
+                } catch (error) {
+                  release()
+                  controller.error(error)
+                }
+              },
+              async cancel(reason) {
+                try {
+                  await reader.cancel(reason)
+                } finally {
+                  release()
+                }
+              }
+            })
+            return new Response(body, {
+              status: response.status,
+              statusText: response.statusText,
+              headers: response.headers
+            })
+          }
+          return use(gated).pipe(
+            Effect.ensuring(
+              Effect.sync(() => {
+                for (const release of [...activeReleases]) release()
+              })
+            )
+          )
+        })
 
       // --- Connection operations that need the secret ------------------------------
 
@@ -1315,16 +1426,19 @@ export const layer = (options: ProvidersOptions = {}) =>
           )
         })
 
-      const listModels = (prepared: Prepared, onRoute: (description: string) => void) =>
-        prepared.kind
-          .listModels({
-            baseUrl: prepared.baseUrl,
-            apiKey: prepared.apiKey,
-            headers: prepared.headers,
-            fetch: fetchFor(prepared, onRoute),
-            scrub: prepared.scrub
-          })
-          .pipe(Effect.mapError((error) => scrubbed(prepared, fromList(error))))
+      const listModels = (prepared: Prepared, onRoute: (description: string) => void, gated = true) => {
+        const run = (fetch: typeof globalThis.fetch) =>
+          prepared.kind
+            .listModels({
+              baseUrl: prepared.baseUrl,
+              apiKey: prepared.apiKey,
+              headers: prepared.headers,
+              fetch,
+              scrub: prepared.scrub
+            })
+            .pipe(Effect.mapError((error) => scrubbed(prepared, fromList(error))))
+        return gated ? withGatedFetch(prepared, onRoute, run) : run(fetchFor(prepared, onRoute))
+      }
 
       /**
        * What the catalogs know of listed (or added) models (liveapi F1, F2): the kind's own
@@ -1361,7 +1475,6 @@ export const layer = (options: ProvidersOptions = {}) =>
        * and never a server that said it doesn't publish prices, until the connection changes.
        */
       const probes = new Map<ConnectionId, PriceProbeRecord>()
-      const now = options.now ?? Date.now
       const probeKey = (prepared: Prepared) =>
         createHash("sha256")
           .update(
@@ -1400,19 +1513,30 @@ export const layer = (options: ProvidersOptions = {}) =>
               : prepared.api === "anthropic-messages"
                 ? { "x-api-key": prepared.apiKey, "anthropic-version": "2023-06-01" }
                 : { authorization: `Bearer ${prepared.apiKey}` }
-          const probe = yield* Effect.tryPromise((signal) =>
-            fetchPriceList(
-              fetchFor(prepared, () => {}),
-              prepared.baseUrl,
-              { ...auth, ...prepared.headers },
-              // A 304 only says the stored feeds are current, so ask conditionally only with feeds.
-              last?.state === "supported" || before === undefined ? etag : null,
-              signal
+          const probe = yield* limiter
+            .withSlot(
+              connectionId,
+              limitsOf(prepared),
+              () =>
+                Effect.tryPromise((signal) =>
+                  fetchPriceList(
+                    observePause(
+                      connectionId,
+                      fetchFor(prepared, () => {})
+                    ),
+                    prepared.baseUrl,
+                    { ...auth, ...prepared.headers },
+                    // A 304 only says the stored feeds are current, so ask conditionally only with feeds.
+                    last?.state === "supported" || before === undefined ? etag : null,
+                    signal
+                  )
+                ).pipe(
+                  Effect.timeoutOrElse({ duration: endpointsTimeoutMs, orElse: () => Effect.succeed(null) }),
+                  Effect.orElseSucceed(() => null)
+                ),
+              { maxPauseMs: policy.maxDelayMs }
             )
-          ).pipe(
-            Effect.timeoutOrElse({ duration: endpointsTimeoutMs, orElse: () => Effect.succeed(null) }),
-            Effect.orElseSucceed(() => null)
-          )
+            .pipe(Effect.catchTag("ConnectionPausedError", () => Effect.succeed(null)))
           const at = now()
           const record = (
             state: PriceProbeRecord["state"],
@@ -1558,38 +1682,66 @@ export const layer = (options: ProvidersOptions = {}) =>
           if (prepared.kind.id !== "openrouter") return model
           const stored = (endpoints: ModelEndpoints) =>
             fromStorage(writer.SetModelEndpoints({ userId, modelId, endpoints }))
-          return yield* fetchEndpoints(
-            {
-              baseUrl: prepared.baseUrl,
-              apiKey: prepared.apiKey,
-              headers: prepared.headers,
-              fetch: fetchFor(prepared, () => {}),
-              scrub: prepared.scrub
-            },
-            model.key
-          ).pipe(
-            // A hung fetch is a failure like any other: stored, so it's retried later, not on every reply.
-            Effect.timeoutOrElse({
-              duration: endpointsTimeoutMs,
-              orElse: () =>
+          if (endpointsPath(model.key) === null) {
+            return yield* stored({
+              fetchedAt: Date.now(),
+              error: "not_found: no endpoint list for this id",
+              list: model.upstream.endpoints?.list ?? []
+            })
+          }
+          return yield* limiter
+            .withSlot(
+              prepared.connection.id,
+              limitsOf(prepared),
+              () =>
+                fetchEndpoints(
+                  {
+                    baseUrl: prepared.baseUrl,
+                    apiKey: prepared.apiKey,
+                    headers: prepared.headers,
+                    fetch: observePause(
+                      prepared.connection.id,
+                      fetchFor(prepared, () => {})
+                    ),
+                    scrub: prepared.scrub
+                  },
+                  model.key
+                ).pipe(
+                  // A hung fetch is a failure like any other: stored, so it's retried later, not on every reply.
+                  Effect.timeoutOrElse({
+                    duration: endpointsTimeoutMs,
+                    orElse: () =>
+                      Effect.fail(
+                        new ModelListError({
+                          reason: "network",
+                          status: null,
+                          message: `no answer in ${endpointsTimeoutMs / 1000} s`
+                        })
+                      )
+                  })
+                ),
+              { maxPauseMs: policy.maxDelayMs }
+            )
+            .pipe(
+              Effect.catchTag("ConnectionPausedError", (error) =>
                 Effect.fail(
                   new ModelListError({
-                    reason: "network",
-                    status: null,
-                    message: `no answer in ${endpointsTimeoutMs / 1000} s`
+                    reason: "http",
+                    status: 429,
+                    message: error.message
                   })
                 )
-            }),
-            Effect.flatMap((list) => stored({ fetchedAt: Date.now(), list })),
-            Effect.catchTag("ModelListError", (error) =>
-              stored({
-                fetchedAt: Date.now(),
-                error: prepared.scrub(`${error.reason}: ${error.message}`).slice(0, 200),
-                // A list fetched before still prices the route better than the model's headline price.
-                list: model.upstream.endpoints?.list ?? []
-              })
+              ),
+              Effect.flatMap((list) => stored({ fetchedAt: Date.now(), list })),
+              Effect.catchTag("ModelListError", (error) =>
+                stored({
+                  fetchedAt: Date.now(),
+                  error: prepared.scrub(`${error.reason}: ${error.message}`).slice(0, 200),
+                  // A list fetched before still prices the route better than the model's headline price.
+                  list: model.upstream.endpoints?.list ?? []
+                })
+              )
             )
-          )
         })
 
       /** Models whose endpoint list is being fetched, so concurrent replies (a backfill) ask once. */
@@ -1625,43 +1777,7 @@ export const layer = (options: ProvidersOptions = {}) =>
 
       // --- Streaming ----------------------------------------------------------------
 
-      // Per-connection cap (PROVIDERS §7.3) and the pause a Retry-After asks for.
       const stagger = makeCacheStagger()
-      const caps = new Map<string, { semaphore: Semaphore.Semaphore; permits: number }>()
-      const pausedUntil = new Map<string, number>()
-      const withCap = (connection: Connection) =>
-        Effect.gen(function* () {
-          if (connection.maxConcurrent === null) return <A, E, R>(effect: Effect.Effect<A, E, R>) => effect
-          let cap = caps.get(connection.id)
-          if (!cap) {
-            cap = { semaphore: yield* Semaphore.make(connection.maxConcurrent), permits: connection.maxConcurrent }
-            caps.set(connection.id, cap)
-          } else if (cap.permits !== connection.maxConcurrent) {
-            yield* cap.semaphore.resize(connection.maxConcurrent)
-            cap.permits = connection.maxConcurrent
-          }
-          return cap.semaphore.withPermits(1)
-        })
-
-      /**
-       * Waits out a pause the provider asked for, announcing it. Checked after taking a
-       * permit, so queued requests honor a pause that began while they waited. A pause
-       * longer than the retry policy allows fails instead of stalling silently.
-       */
-      const waitForPause = (connectionId: string, offer: (event: ProviderEvent) => void) =>
-        Effect.suspend(() => {
-          const wait = (pausedUntil.get(connectionId) ?? 0) - Date.now()
-          if (wait <= 0) return Effect.void
-          if (wait > policy.maxDelayMs) {
-            return Effect.fail(
-              providerError("rate_limited", `the provider asked to wait ${Math.ceil(wait / 1000)} s`, {
-                retryAfterMs: wait
-              })
-            )
-          }
-          offer({ type: "paused", delayMs: wait })
-          return Effect.sleep(wait)
-        })
 
       type AttemptOutcome =
         | { readonly ok: true; readonly event: Extract<ProviderEvent, { type: "done" }> }
@@ -1692,6 +1808,7 @@ export const layer = (options: ProvidersOptions = {}) =>
         pricing: import("./userCosts.ts").UserPricing,
         /** The model with the newest endpoint list that has arrived (fetched alongside the reply). */
         latest: { current: Model },
+        touchRateLimit: () => void,
         retryError?: ProviderError,
         /** Signed thinking: checked against what it was written after, all left out, or all sent. */
         bindingMode: "check" | "strip" | "keep" = "check"
@@ -2152,6 +2269,7 @@ export const layer = (options: ProvidersOptions = {}) =>
                   state.refused = autoChanged().message
                   throw new Error(state.refused)
                 }
+                touchRateLimit()
                 const response = await routed(input, init)
                 captureUsageHeaders(response.headers, state.capture)
                 state.status = response.status
@@ -2672,7 +2790,6 @@ export const layer = (options: ProvidersOptions = {}) =>
             // An unknown context gets a default for the request, but overflow is only judged
             // against a context some source actually reported.
             const knownContext = effective.context.source === "unknown" ? undefined : effective.context.value
-            const capped = yield* withCap(prepared.connection)
             // A pinned route's own prices, when none are stored or they're stale: fetched alongside
             // the reply, off its path, so the close can price with them if they've arrived.
             const latest = { current: model }
@@ -2690,9 +2807,11 @@ export const layer = (options: ProvidersOptions = {}) =>
             let compatibilityError: ProviderError | undefined
             let bindingMode: "check" | "strip" | "keep" = "check"
             for (let n = 0; ; n++) {
-              const outcome = yield* capped(
-                waitForPause(prepared.connection.id, offer).pipe(
-                  Effect.andThen(
+              const outcome = yield* limiter
+                .withSlot(
+                  prepared.connection.id,
+                  limitsOf(prepared),
+                  ({ touch }) =>
                     attempt(
                       prepared,
                       model,
@@ -2703,12 +2822,16 @@ export const layer = (options: ProvidersOptions = {}) =>
                       n + 1,
                       pricing,
                       latest,
+                      touch,
                       compatibilityError,
                       bindingMode
-                    )
-                  )
+                    ),
+                  {
+                    maxPauseMs: policy.maxDelayMs,
+                    onPause: (delayMs) => offer({ type: "paused", delayMs })
+                  }
                 )
-              )
+                .pipe(Effect.mapError((error) => (error._tag === "ConnectionPausedError" ? pauseError(error) : error)))
               if (outcome.ok) {
                 if (request.options?.outputBudget) {
                   const budget = request.options.outputBudget
@@ -2752,7 +2875,7 @@ export const layer = (options: ProvidersOptions = {}) =>
                 continue
               }
               if (error.reason === "rate_limited" && error.retryAfterMs !== null) {
-                pausedUntil.set(prepared.connection.id, Date.now() + error.retryAfterMs)
+                limiter.pause(prepared.connection.id, error.retryAfterMs)
               }
               const delayMs = error.retryAfterMs ?? Math.min(policy.baseDelayMs * 2 ** n, policy.maxDelayMs)
               const retry =
@@ -2763,7 +2886,7 @@ export const layer = (options: ProvidersOptions = {}) =>
               if (!retry) return yield* error
               offer({ type: "retrying", attempt: n + 1, maxRetries: policy.maxRetries, delayMs, error })
               // A pause set by this error is waited out (and announced) before the next attempt.
-              if (pausedUntil.get(prepared.connection.id) === undefined || error.retryAfterMs === null) {
+              if (!limiter.isPaused(prepared.connection.id) || error.retryAfterMs === null) {
                 yield* Effect.sleep(delayMs)
               }
             }
@@ -2784,12 +2907,12 @@ export const layer = (options: ProvidersOptions = {}) =>
       // --- Connection checks ----------------------------------------------------------
 
       /** The model list part of a check, with the route it took and how long it took. */
-      const checkList = (prepared: Prepared) =>
+      const checkList = (prepared: Prepared, gated = true) =>
         Effect.gen(function* () {
           let route: string | null = null
           const started = Date.now()
           const catalog = prepared.kind.listsCatalog === true
-          return yield* listModels(prepared, (d) => (route = d)).pipe(
+          return yield* listModels(prepared, (d) => (route = d), gated).pipe(
             Effect.timeoutOrElse({
               duration: TEST_TIMEOUT_MS,
               orElse: () => Effect.fail(providerError("network", `no answer in ${TEST_TIMEOUT_MS / 1000} s`))
@@ -3095,7 +3218,7 @@ export const layer = (options: ProvidersOptions = {}) =>
             }),
             key
           )
-          const list = yield* checkList(prepared)
+          const list = yield* checkList(prepared, false)
           const model = input.model?.trim() || null
           return testResult(list, model === null ? null : yield* draftReply(prepared, model, list.listed))
         })
@@ -3119,154 +3242,181 @@ export const layer = (options: ProvidersOptions = {}) =>
           const body = { model: model.key, state: request.state, questions: request.questions }
           const requestId = uuidv7() as LlmRequestId
           const target = { kind: prepared.kind.id, api: prepared.api, model: model.key }
-          yield* authorizeAuto(request.userId, auto)
-          const allowed = yield* fromStorage(
-            writer.OpenLlmRequest({
-              userId: request.userId,
-              request: {
-                id: requestId,
-                connectionId: prepared.connection.id,
-                modelId: model.id,
-                chatId: request.attribution.chatId,
-                rolloutId: request.attribution.rolloutId,
-                versionId: request.attribution.versionId ?? null,
-                purpose: "decision",
-                api: prepared.api,
-                provider: prepared.kind.piProvider,
-                modelKey: model.key,
-                startedAt: Date.now(),
-                reservation: {
-                  tokens: Buffer.byteLength(JSON.stringify(body), "utf8") + 256,
-                  cost: null,
-                  currency: null
-                }
-              }
-            })
-          )
-          if (!allowed)
-            return yield* providerError("budget_held", "The decision request is held at its approved limit.")
-          const close = (
-            outcome: { readonly status: "complete" | "failed" | "aborted"; readonly error: ProviderError | null },
-            usage: ReturnType<typeof readDecisionUsage>,
-            servedModel: string | null,
-            rawUsage: unknown
-          ) =>
-            Effect.gen(function* () {
-              const counts: TokenCounts = {
-                inputUncached: usage.inputTokens,
-                cacheRead: usage.inputTokens === null ? null : 0,
-                cacheWrite: usage.inputTokens === null ? null : 0,
-                cacheWriteLong: usage.inputTokens === null ? null : 0,
-                output: usage.outputTokens,
-                reasoning: null
-              }
-              const capture: Capture = { ...emptyCapture(), reportedCost: usage.cost, rawUsage: rawUsage as never }
-              const sources = sourcesOf(prepared, model)
-              const cost = costOf(registry.costs.list(), target, {
-                counts,
-                pricing,
-                capture,
-                price: firstPrice(sources),
-                sources
-              })
-              yield* writer
-                .CloseLlmRequest({
-                  userId: request.userId,
-                  request: {
-                    id: requestId,
-                    status: outcome.status,
-                    endedAt: Date.now(),
-                    firstTokenAt: null,
-                    responseModel: servedModel === null ? null : prepared.scrub(servedModel).slice(0, 256),
-                    upstream: null,
-                    counts,
-                    usageSource: usage.inputTokens === null && usage.outputTokens === null ? "none" : "reported",
-                    rawUsage: rawUsage ?? null,
-                    reportedCost: usage.cost,
-                    cost,
-                    error:
-                      outcome.error === null
-                        ? null
-                        : { reason: outcome.error.reason, message: outcome.error.message, status: outcome.error.status }
-                  }
-                })
-                .pipe(Effect.catch((e) => Effect.logError(`could not close ledger row ${requestId}`, e)))
-              return { counts, cost }
-            })
-          const none = readDecisionUsage(null)
-          const sent = yield* Effect.tryPromise({
-            try: (signal) =>
-              wire.decide({
-                baseUrl: prepared.baseUrl,
-                apiKey: prepared.apiKey,
-                headers: prepared.headers,
-                fetch: async (input, init) => {
-                  const configuration = await runProviderEffect(authorizeAuto(request.userId, auto), { signal })
-                  if (configuration !== null && configuration !== autoConfigurationStamp())
-                    throw new Error(autoChanged().message)
-                  return fetchFor(prepared, () => {})(input, init)
-                },
-                body,
-                signal
-              }),
-            catch: (error) =>
-              scrubbed(
-                prepared,
-                error instanceof RedirectRefused || error instanceof AddressRefused
-                  ? providerError("unusable", error.message)
-                  : providerError("network", error instanceof Error ? error.message : String(error))
-              )
-          }).pipe(
-            Effect.onExit((exit) =>
-              Exit.isSuccess(exit)
-                ? Effect.void
-                : close(
-                    Cause.hasInterruptsOnly(exit.cause)
-                      ? { status: "aborted", error: providerError("aborted", "stopped") }
-                      : {
-                          status: "failed",
-                          error: Option.getOrElse(Cause.findErrorOption(exit.cause), () =>
-                            providerError("unknown", "the request failed")
-                          )
+          return yield* limiter
+            .withSlot(
+              prepared.connection.id,
+              limitsOf(prepared),
+              () =>
+                Effect.gen(function* () {
+                  yield* authorizeAuto(request.userId, auto)
+                  const allowed = yield* fromStorage(
+                    writer.OpenLlmRequest({
+                      userId: request.userId,
+                      request: {
+                        id: requestId,
+                        connectionId: prepared.connection.id,
+                        modelId: model.id,
+                        chatId: request.attribution.chatId,
+                        rolloutId: request.attribution.rolloutId,
+                        versionId: request.attribution.versionId ?? null,
+                        purpose: "decision",
+                        api: prepared.api,
+                        provider: prepared.kind.piProvider,
+                        modelKey: model.key,
+                        startedAt: Date.now(),
+                        reservation: {
+                          tokens: Buffer.byteLength(JSON.stringify(body), "utf8") + 256,
+                          cost: null,
+                          currency: null
+                        }
+                      }
+                    })
+                  )
+                  if (!allowed)
+                    return yield* providerError("budget_held", "The decision request is held at its approved limit.")
+                  const close = (
+                    outcome: {
+                      readonly status: "complete" | "failed" | "aborted"
+                      readonly error: ProviderError | null
+                    },
+                    usage: ReturnType<typeof readDecisionUsage>,
+                    servedModel: string | null,
+                    rawUsage: unknown
+                  ) =>
+                    Effect.gen(function* () {
+                      const counts: TokenCounts = {
+                        inputUncached: usage.inputTokens,
+                        cacheRead: usage.inputTokens === null ? null : 0,
+                        cacheWrite: usage.inputTokens === null ? null : 0,
+                        cacheWriteLong: usage.inputTokens === null ? null : 0,
+                        output: usage.outputTokens,
+                        reasoning: null
+                      }
+                      const capture: Capture = {
+                        ...emptyCapture(),
+                        reportedCost: usage.cost,
+                        rawUsage: rawUsage as never
+                      }
+                      const sources = sourcesOf(prepared, model)
+                      const cost = costOf(registry.costs.list(), target, {
+                        counts,
+                        pricing,
+                        capture,
+                        price: firstPrice(sources),
+                        sources
+                      })
+                      yield* writer
+                        .CloseLlmRequest({
+                          userId: request.userId,
+                          request: {
+                            id: requestId,
+                            status: outcome.status,
+                            endedAt: Date.now(),
+                            firstTokenAt: null,
+                            responseModel: servedModel === null ? null : prepared.scrub(servedModel).slice(0, 256),
+                            upstream: null,
+                            counts,
+                            usageSource:
+                              usage.inputTokens === null && usage.outputTokens === null ? "none" : "reported",
+                            rawUsage: rawUsage ?? null,
+                            reportedCost: usage.cost,
+                            cost,
+                            error:
+                              outcome.error === null
+                                ? null
+                                : {
+                                    reason: outcome.error.reason,
+                                    message: outcome.error.message,
+                                    status: outcome.error.status
+                                  }
+                          }
+                        })
+                        .pipe(Effect.catch((e) => Effect.logError(`could not close ledger row ${requestId}`, e)))
+                      return { counts, cost }
+                    })
+                  const none = readDecisionUsage(null)
+                  const sent = yield* Effect.tryPromise({
+                    try: (signal) =>
+                      wire.decide({
+                        baseUrl: prepared.baseUrl,
+                        apiKey: prepared.apiKey,
+                        headers: prepared.headers,
+                        fetch: async (input, init) => {
+                          const configuration = await runProviderEffect(authorizeAuto(request.userId, auto), {
+                            signal
+                          })
+                          if (configuration !== null && configuration !== autoConfigurationStamp())
+                            throw new Error(autoChanged().message)
+                          return fetchFor(prepared, () => {})(input, init)
                         },
-                    none,
-                    null,
-                    null
-                  ).pipe(Effect.asVoid)
+                        body,
+                        signal
+                      }),
+                    catch: (error) =>
+                      scrubbed(
+                        prepared,
+                        error instanceof RedirectRefused || error instanceof AddressRefused
+                          ? providerError("unusable", error.message)
+                          : providerError("network", error instanceof Error ? error.message : String(error))
+                      )
+                  }).pipe(
+                    Effect.onExit((exit) =>
+                      Exit.isSuccess(exit)
+                        ? Effect.void
+                        : close(
+                            Cause.hasInterruptsOnly(exit.cause)
+                              ? { status: "aborted", error: providerError("aborted", "stopped") }
+                              : {
+                                  status: "failed",
+                                  error: Option.getOrElse(Cause.findErrorOption(exit.cause), () =>
+                                    providerError("unknown", "the request failed")
+                                  )
+                                },
+                            none,
+                            null,
+                            null
+                          ).pipe(Effect.asVoid)
+                    )
+                  )
+                  const envelope = unwrapEnvelope(sent.body)
+                  const usage = readDecisionUsage(envelope["usage"])
+                  const servedModel = typeof envelope["model"] === "string" ? envelope["model"] : null
+                  if (sent.status < 200 || sent.status >= 300) {
+                    if (sent.status === 429 && sent.retryAfterMs !== null) {
+                      limiter.pause(prepared.connection.id, sent.retryAfterMs)
+                    }
+                    const reason =
+                      sent.status === 401 || sent.status === 403
+                        ? "auth"
+                        : sent.status === 429
+                          ? "rate_limited"
+                          : sent.status === 503 || sent.status === 529
+                            ? "overloaded"
+                            : sent.status >= 400 && sent.status < 500
+                              ? "bad_request"
+                              : "unknown"
+                    const error = scrubbed(
+                      prepared,
+                      providerError(reason, `HTTP ${sent.status}${sent.detail ? `: ${sent.detail}` : ""}`, {
+                        status: sent.status,
+                        retryAfterMs: sent.retryAfterMs
+                      })
+                    )
+                    yield* close({ status: "failed", error }, usage, servedModel, envelope["usage"] ?? null)
+                    return yield* error
+                  }
+                  // A 2xx was billed whatever its answers say: the ledger matches the provider's invoice.
+                  const { counts, cost } = yield* close(
+                    { status: "complete", error: null },
+                    usage,
+                    servedModel,
+                    envelope["usage"] ?? null
+                  )
+                  return { requestId, answers: envelope["answers"], servedModel, counts, cost }
+                }),
+              { maxPauseMs: policy.maxDelayMs }
             )
-          )
-          const envelope = unwrapEnvelope(sent.body)
-          const usage = readDecisionUsage(envelope["usage"])
-          const servedModel = typeof envelope["model"] === "string" ? envelope["model"] : null
-          if (sent.status < 200 || sent.status >= 300) {
-            const reason =
-              sent.status === 401 || sent.status === 403
-                ? "auth"
-                : sent.status === 429
-                  ? "rate_limited"
-                  : sent.status === 503 || sent.status === 529
-                    ? "overloaded"
-                    : sent.status >= 400 && sent.status < 500
-                      ? "bad_request"
-                      : "unknown"
-            const error = scrubbed(
-              prepared,
-              providerError(reason, `HTTP ${sent.status}${sent.detail ? `: ${sent.detail}` : ""}`, {
-                status: sent.status,
-                retryAfterMs: sent.retryAfterMs
-              })
-            )
-            yield* close({ status: "failed", error }, usage, servedModel, envelope["usage"] ?? null)
-            return yield* error
-          }
-          // A 2xx was billed whatever its answers say: the ledger matches the provider's invoice.
-          const { counts, cost } = yield* close(
-            { status: "complete", error: null },
-            usage,
-            servedModel,
-            envelope["usage"] ?? null
-          )
-          return { requestId, answers: envelope["answers"], servedModel, counts, cost }
+            .pipe(Effect.mapError((error) => (error._tag === "ConnectionPausedError" ? pauseError(error) : error)))
         })
 
       const estimateCost: ProvidersShape["estimateCost"] = (userId, connectionId, modelId, counts) =>
@@ -3376,18 +3526,21 @@ export const layer = (options: ProvidersOptions = {}) =>
               : null
           if (!chosen) return null
           const { counter, prepared, model } = chosen
-          return yield* counter
-            .count({
-              baseUrl: prepared.baseUrl,
-              apiKey: prepared.apiKey,
-              headers: prepared.headers,
-              fetch: fetchFor(prepared, () => {}),
-              scrub: prepared.scrub,
-              model,
-              image,
-              detail
-            })
-            .pipe(Effect.mapError((error) => providerError("unknown", prepared.scrub(error.message))))
+          return yield* withGatedFetch(
+            prepared,
+            () => {},
+            (fetch) =>
+              counter.count({
+                baseUrl: prepared.baseUrl,
+                apiKey: prepared.apiKey,
+                headers: prepared.headers,
+                fetch,
+                scrub: prepared.scrub,
+                model,
+                image,
+                detail
+              })
+          ).pipe(Effect.mapError((error) => providerError("unknown", prepared.scrub(error.message))))
         })
 
       const countTextTokens: ProvidersShape["countTextTokens"] = ({
@@ -3417,18 +3570,21 @@ export const layer = (options: ProvidersOptions = {}) =>
                   : null
           if (!chosen) return onOwn[0] ? { optIn: onOwn[0].label(modelKey) } : null
           const { counter, prepared, model } = chosen
-          const counts = yield* counter
-            .count({
-              baseUrl: prepared.baseUrl,
-              apiKey: prepared.apiKey,
-              headers: prepared.headers,
-              fetch: fetchFor(prepared, () => {}),
-              scrub: prepared.scrub,
-              model,
-              texts,
-              encode
-            })
-            .pipe(Effect.mapError((error) => providerError("unknown", prepared.scrub(error.message))))
+          const counts = yield* withGatedFetch(
+            prepared,
+            () => {},
+            (fetch) =>
+              counter.count({
+                baseUrl: prepared.baseUrl,
+                apiKey: prepared.apiKey,
+                headers: prepared.headers,
+                fetch,
+                scrub: prepared.scrub,
+                model,
+                texts,
+                encode
+              })
+          ).pipe(Effect.mapError((error) => providerError("unknown", prepared.scrub(error.message))))
           const label = counter.label(model)
           return {
             counts,
@@ -3489,6 +3645,8 @@ export const layer = (options: ProvidersOptions = {}) =>
         setKey,
         setHeaders,
         setProxy,
+        syncLimits: (connection) => Effect.sync(() => limiter.configure(connection.id, limitsOfConnection(connection))),
+        clearLimits: (connectionId) => Effect.sync(() => limiter.clear(connectionId)),
         refreshModels,
         refreshEndpoints,
         ensureEndpoints,
