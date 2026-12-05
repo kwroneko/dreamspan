@@ -648,7 +648,7 @@ function NewConnectionForm({
             </Field>
           )}
         </section>
-        <div className="grid gap-4 sm:grid-cols-[minmax(0,10rem)_minmax(0,12rem)]">
+        <div className="grid gap-4 sm:grid-cols-[max-content_minmax(0,12rem)]">
           <Field
             label="Concurrent requests"
             about="Limit how many requests can run at once. Others wait. Empty means no limit."
