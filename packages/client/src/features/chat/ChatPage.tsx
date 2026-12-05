@@ -1163,7 +1163,9 @@ function ChatSurface({
   const rollId =
     typeof rollSearch[ROLL_PARAM] === "string" && rollSearch[ROLL_PARAM] !== "" ? rollSearch[ROLL_PARAM] : null
   const blind = useSavedBlindState(session.id)
-  const { panel, show, close, chatMain, withPanel, wide, userId } = usePanel(urlPanel, view)
+  const { panel, show, close, chatMain, withPanel, wide, userId } = usePanel(urlPanel, view, {
+    blindEntityId: blind.state?.entityId ?? null
+  })
   const entry = useLocation({ select: (location) => location.state })
   const shown = useRef({ fork, slot, index: entry.__TSR_index })
   const [reading, setReading] = useState(restore)

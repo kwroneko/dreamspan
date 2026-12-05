@@ -540,8 +540,20 @@ const followed = (tab: PanelTab | null, cast: ChatView["cast"], follows: Readonl
 /**
  * The side panel's tab: the URL's, else on a wide screen the one this browser last had open
  * (a link to a message drops the URL's). A phone opens it only when asked: it covers the chat.
+ *
+ * When `blindEntityId` is set (blind roulette or an unrevealed blind chat), the panel never
+ * auto-opens from a remembered tab and never writes `card:<blindEntityId>` into the URL or
+ * localStorage (which would leak a remote Cardex slug into the address bar).
  */
-export function usePanel(urlPanel: PanelTab | null, view: ChatView) {
+export function usePanel(
+  urlPanel: PanelTab | null,
+  view: ChatView,
+  options?: { readonly blindEntityId?: EntityId | null }
+) {
+  const blindEntityId = options?.blindEntityId ?? null
+  const blindCardTab = blindEntityId === null ? null : `card:${blindEntityId}`
+  const isBlindCardTab = (tab: PanelTab | null) =>
+    blindCardTab !== null && tab !== null && (tab === blindCardTab || tab.startsWith("card:src:"))
   const navigate = useNavigate()
   const router = useRouter()
   const workbenchTab = useWorkbenchTab()
@@ -550,11 +562,14 @@ export function usePanel(urlPanel: PanelTab | null, view: ChatView) {
   const [pathname] = useState(() => router.state.location.pathname)
   const wide = useWide()
   const userId = useSession().user.id
+  // Local-only active tab when viewing a blind character's veiled card tab (never synced to URL).
+  const [localBlindTab, setLocalBlindTab] = useState<PanelTab | null>(null)
   // Each user's own, read again when another signs in.
   const [remembered, setRemembered] = useState(() => ({ userId, tab: rememberedPanel(userId) }))
   const rememberedTab = remembered.userId === userId ? remembered.tab : rememberedPanel(userId)
   const explicit = useLocation({ select: (l) => l.state.chatPanel === true })
-  const asked = urlPanel ?? (!explicit && wide ? rememberedTab : null)
+  const safeUrlPanel = isBlindCardTab(urlPanel) ? null : urlPanel
+  const asked = localBlindTab ?? safeUrlPanel ?? (blindEntityId === null && !explicit && wide ? rememberedTab : null)
   const follow = useCastFollow(asked, view)
   const candidate = follow.tab ?? asked
   const panel = usePanelHere(candidate === "display" ? "interface" : candidate, view)
@@ -571,21 +586,27 @@ export function usePanel(urlPanel: PanelTab | null, view: ChatView) {
       document.querySelector<HTMLElement>(`[data-tab="${CSS.escape(workbenchTab.tabId)}"] [role="tab"]`)?.focus()
   }, [panel, workbenchTab])
   usePlaceNotice(
-    follow.tab === null && urlPanel !== null && urlPanel !== "display" && view.cast !== null && panel !== urlPanel
+    follow.tab === null &&
+      safeUrlPanel !== null &&
+      safeUrlPanel !== "display" &&
+      view.cast !== null &&
+      panel !== safeUrlPanel
       ? "This panel is no longer available in this chat."
       : null
   )
   // A tab shown from the URL (a reload, a link) is the one this page goes on with.
   useEffect(() => {
-    if (panel !== null) rememberPanel(userId, panel)
-  }, [userId, panel])
+    if (panel !== null && !isBlindCardTab(panel)) rememberPanel(userId, panel)
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- blindCardTab is derived from blindEntityId
+  }, [userId, panel, blindEntityId])
   // A closed panel's tab, its card replaced meanwhile, reopens at the replacement's.
   useEffect(() => {
     const tab = lastTab.get(userId) ?? null
     const next = followed(tab, follow.cast, follow.follows)
     if (next !== null) lastTab.set(userId, next)
   }, [userId, follow.cast, follow.follows])
-  // The URL names the tab shown, so a refresh or a copied link keeps it.
+  // The URL names the tab shown, so a refresh or a copied link keeps it (never a blind card id).
+  const urlWritablePanel = isBlindCardTab(panel) ? null : panel
   useEffect(() => {
     // Location state can update before the route's search props, and this component can
     // still be mounted while another route opens. Never normalize either newer place
@@ -597,26 +618,41 @@ export function usePanel(urlPanel: PanelTab | null, view: ChatView) {
       (isPanelTab(latestPanel) ? latestPanel : null) !== urlPanel
     )
       return
-    if (!explicit || panel !== urlPanel)
+    if (!explicit || urlWritablePanel !== urlPanel)
       void navigate({
         to: ".",
-        search: (prev: Record<string, unknown>) => ({ ...prev, panel: panel ?? undefined }),
+        search: (prev: Record<string, unknown>) => ({ ...prev, panel: urlWritablePanel ?? undefined }),
         state: (prev) => ({ ...prev, chatPanel: true }),
         replace: true,
         resetScroll: false
       })
-  }, [navigate, router, pathname, urlPanel, panel, explicit, view.loading])
+  }, [navigate, router, pathname, urlPanel, urlWritablePanel, explicit, view.loading])
   // What a call reads when it's made, so `show` stays the same function from tab to tab and as
   // the chat updates: the message rows, the composer and the header take it, and a new one
   // re-rendered every row on each tab switch (night/tabperf).
-  const latest = useRef({ view, urlPanel, panel, router })
+  const latest = useRef({ view, urlPanel, panel, router, blindCardTab })
   useLayoutEffect(() => {
-    latest.current = { view, urlPanel, panel, router }
+    latest.current = { view, urlPanel, panel, router, blindCardTab }
   })
   const show = useCallback(
     (next: PanelTab | null) => {
       if (next === latest.current.panel || (next !== null && !isPanelTab(next, latest.current.view))) return
-      rememberPanel(userId, next)
+      const blindTab =
+        latest.current.blindCardTab !== null &&
+        next !== null &&
+        (next === latest.current.blindCardTab || next.startsWith("card:src:"))
+      if (blindTab) {
+        setLocalBlindTab(next)
+        return navigate({
+          to: ".",
+          search: ({ panel: _gone, ...prev }: Record<string, unknown>) => prev,
+          state: (prev) => ({ ...prev, chatPanel: true }),
+          replace: true,
+          resetScroll: false
+        })
+      }
+      setLocalBlindTab(null)
+      if (next !== null || latest.current.blindCardTab === null) rememberPanel(userId, next)
       setRemembered({ userId, tab: next })
       return navigate({
         to: ".",
@@ -647,7 +683,11 @@ export function usePanel(urlPanel: PanelTab | null, view: ChatView) {
   /** Search params that keep the panel's tab: the one shown when the call is made. */
   const withPanel = useCallback((search: Record<string, string>) => {
     const shown = latest.current.panel
-    return { ...latest.current.router.state.location.search, ...search, panel: shown ?? undefined }
+    const hide =
+      latest.current.blindCardTab !== null &&
+      shown !== null &&
+      (shown === latest.current.blindCardTab || shown.startsWith("card:src:"))
+    return { ...latest.current.router.state.location.search, ...search, panel: hide ? undefined : (shown ?? undefined) }
   }, [])
   return { panel, show, close, chatMain, withPanel, wide, userId }
 }

@@ -242,14 +242,10 @@ function Pending({
       })
   }, [askedPanel, navigationSearch.panel, navigate])
   const urlPanel = useIsPanelTab(askedPanel) ? askedPanel! : null
-  // Blind roulette starts with the side panel closed rather than auto-opening definitions.
-  const { panel: rawPanel, show: rawShow, close, chatMain, wide } = usePanel(urlPanel, view)
-  const [blindOpenedPanel, setBlindOpenedPanel] = useState(false)
-  const panel = blind !== null && !blindOpenedPanel && urlPanel === null ? null : rawPanel
-  const show = (tab: string | null) => {
-    if (blind !== null && tab !== null) setBlindOpenedPanel(true)
-    rawShow(tab)
-  }
+  // Blind roulette starts with the side panel closed and never writes the character's id to the URL.
+  const { panel, show, close, chatMain, wide } = usePanel(urlPanel, view, {
+    blindEntityId: blind?.entityId ?? null
+  })
   const place = useSidePanelPlace(wide)
   const rawTitle = pendingTitle(state)
   const title = blind !== null && blind.hideIdentity ? BLIND_CHARACTER_NAME : rawTitle
@@ -456,14 +452,15 @@ function Pending({
     // in the composer or clicking Send keeps the normal destination focus behaviour.
     const panelFocused = Boolean(document.activeElement?.closest("[data-chat-panel-tabs]"))
     carryPanelFocus(result.value.chat.id, panelFocused)
-    // The saved chat opens in place: the same page, its panel at the same tab.
+    // The saved chat opens in place: the same page, its panel at the same tab (never a blind card id).
+    const safePanel = startBlind !== undefined && openPanel !== null && openPanel.startsWith("card:") ? null : openPanel
     void navigate({
       to: "/chats/$chatId",
       params: { chatId: result.value.chat.id },
       replace: true,
       search: {
-        ...(openPanel !== null ? { panel: openPanel } : {}),
-        ...(navigationSearch.character ? { character: navigationSearch.character } : {})
+        ...(safePanel !== null ? { panel: safePanel } : {}),
+        ...(startBlind === undefined && navigationSearch.character ? { character: navigationSearch.character } : {})
       }
     })
   }

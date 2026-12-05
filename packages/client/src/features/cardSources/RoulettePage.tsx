@@ -97,6 +97,40 @@ function writePassed(userId: string, sourceId: string, ids: ReadonlyArray<string
   }
 }
 
+// The open roulette session (rolled cards, position, reveals), kept per tab so a reload or a
+// deploy shows the same character instead of rolling a new one. Never in the URL: it would spoil.
+const sessionKey = (userId: string, sourceId: string) => `dreamspan.rouletteSession:${userId}:${sourceId}`
+const MAX_SAVED_ROLLS = 20
+
+interface SavedSession {
+  readonly queryKey: string
+  readonly history: ReadonlyArray<RollEntry>
+  readonly index: number
+}
+
+function readSession(userId: string, sourceId: string, queryKey: string): SavedSession | null {
+  try {
+    const raw = sessionStorage.getItem(sessionKey(userId, sourceId))
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<SavedSession>
+    if (parsed.queryKey !== queryKey || !Array.isArray(parsed.history) || typeof parsed.index !== "number") return null
+    if (parsed.index < 0 || parsed.index >= parsed.history.length) return null
+    return parsed as SavedSession
+  } catch {
+    return null
+  }
+}
+
+function writeSession(userId: string, sourceId: string, saved: SavedSession) {
+  const drop = Math.max(0, saved.history.length - MAX_SAVED_ROLLS)
+  const trimmed = { ...saved, history: saved.history.slice(drop), index: Math.max(0, saved.index - drop) }
+  try {
+    sessionStorage.setItem(sessionKey(userId, sourceId), JSON.stringify(trimmed))
+  } catch {
+    // Too large or blocked: a reload then rolls afresh.
+  }
+}
+
 const hasAnyGreeting = (card: CardForChat) => card.greetings.some((g) => g.trim() !== "")
 
 const RATING_LABELS: Record<string, string> = {
@@ -440,6 +474,13 @@ export function RoulettePage() {
     prefetchedRef.current.clear()
     const timer = setTimeout(() => {
       setRollKey(queryKey)
+      const saved = readSession(user.id, sourceId, queryKey)
+      if (saved) {
+        setHistory(saved.history)
+        setIndex(saved.index)
+        setStatus({ kind: "idle" })
+        return
+      }
       setHistory([])
       setIndex(-1)
       void rollNext({ resetHistory: true })
@@ -452,6 +493,10 @@ export function RoulettePage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- queryKey captures sourceId, query, and filter prefs
   }, [queryKey])
   const staleQuery = queryKey !== null && rollKey !== queryKey
+  useEffect(() => {
+    if (rollKey === null || rollKey !== queryKey || index < 0 || index >= history.length) return
+    writeSession(user.id, sourceId, { queryKey: rollKey, history, index })
+  }, [user.id, sourceId, rollKey, queryKey, history, index])
 
   const goPrevious = () => {
     if (index > 0) setIndex((i) => i - 1)
