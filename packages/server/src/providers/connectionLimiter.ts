@@ -1,12 +1,14 @@
 // Per-connection request concurrency, sliding-window rate limit, and provider Retry-After pause
-// queue (ARCHITECTURE §6). Every outgoing request on a saved connection shares this queue so
-// `maxConcurrent` and `rateLimit` hold across chat streams, agent turns, summaries, decisions,
-// model/endpoint/price fetches, and remote token counting.
-import type { RateLimit } from "@dreamspan/shared/providers.ts"
+// queue (ARCHITECTURE §6). Every outgoing request on a saved connection shares this queue, and
+// each limit independently chooses whether it applies to all endpoints ("all", default) or only
+// inference requests ("inference", leaving models, prices, and token counting unrestricted).
+import type { LimitScope, RateLimit } from "@dreamspan/shared/providers.ts"
 import { Data, Effect } from "effect"
 
 /** Node's maximum safe setTimeout delay (2^31 - 1 ms, ~24.8 days). */
 const MAX_TIMEOUT_MS = 2_147_483_647
+
+type RequestKind = "inference" | "auxiliary"
 
 export class ConnectionPausedError extends Data.TaggedError("ConnectionPausedError")<{
   readonly retryAfterMs: number
@@ -21,6 +23,7 @@ const pausedError = (retryAfterMs: number) =>
 
 export interface ConnectionLimits {
   readonly maxConcurrent: number | null
+  readonly maxConcurrentScope?: LimitScope
   readonly rateLimit: RateLimit | null
 }
 
@@ -33,9 +36,11 @@ interface SlotHandle {
 
 interface Stamp {
   at: number
+  readonly kind: RequestKind
 }
 
 interface Waiter {
+  readonly kind: RequestKind
   readonly maxPauseMs: number | null
   readonly onPause?: ((delayMs: number) => void) | undefined
   pauseAnnounced: boolean
@@ -46,21 +51,34 @@ interface Waiter {
 
 interface ConnectionState {
   maxConcurrent: number | null
+  maxConcurrentScope: LimitScope
   rateLimit: RateLimit | null
-  active: number
+  rateLimitScope: LimitScope
+  activeInference: number
+  activeAuxiliary: number
   /** Start timestamps of admitted requests within the sliding window, kept in non-decreasing order. */
   timestamps: Array<Stamp>
-  pausedUntil: number
+  pausedUntil: { inference: number; auxiliary: number }
   queue: Array<Waiter>
   timer: ReturnType<typeof setTimeout> | null
   timerAt: number | null
 }
 
+const concurrencyScopeOf = (limits: ConnectionLimits): LimitScope => limits.maxConcurrentScope ?? "all"
+const rateLimitScopeOf = (limits: ConnectionLimits): LimitScope => limits.rateLimit?.scope ?? "all"
+
 const sameRateLimit = (a: RateLimit | null, b: RateLimit | null): boolean =>
-  a === b || (a !== null && b !== null && a.requests === b.requests && a.windowS === b.windowS)
+  a === b ||
+  (a !== null &&
+    b !== null &&
+    a.requests === b.requests &&
+    a.windowS === b.windowS &&
+    (a.scope ?? "all") === (b.scope ?? "all"))
 
 const sameLimits = (state: ConnectionState, limits: ConnectionLimits): boolean =>
-  state.maxConcurrent === limits.maxConcurrent && sameRateLimit(state.rateLimit, limits.rateLimit)
+  state.maxConcurrent === limits.maxConcurrent &&
+  state.maxConcurrentScope === concurrencyScopeOf(limits) &&
+  sameRateLimit(state.rateLimit, limits.rateLimit)
 
 export interface ConnectionLimiter {
   /** Updates a connection's limits and immediately wakes any queued requests that can now proceed. */
@@ -68,15 +86,16 @@ export interface ConnectionLimiter {
   /** Clears limits and pause state for a deleted connection, waking any queued waiters. */
   readonly clear: (connectionId: string) => void
   /** Extends a provider-requested Retry-After pause on this connection. */
-  readonly pause: (connectionId: string, retryAfterMs: number) => void
+  readonly pause: (connectionId: string, retryAfterMs: number, kind?: RequestKind) => void
   /** Whether a provider-requested Retry-After pause is currently active on this connection. */
-  readonly isPaused: (connectionId: string) => boolean
+  readonly isPaused: (connectionId: string, kind?: RequestKind) => boolean
   /** Runs `use` holding one concurrency and rate-limit slot for `connectionId`, queueing in arrival order. */
   readonly withSlot: <A, E, R>(
     connectionId: string,
     limits: ConnectionLimits,
     use: (slot: Pick<SlotHandle, "touch">) => Effect.Effect<A, E, R>,
     options?: {
+      readonly kind?: RequestKind
       readonly maxPauseMs?: number | null
       readonly onPause?: (delayMs: number) => void
     }
@@ -86,6 +105,7 @@ export interface ConnectionLimiter {
     connectionId: string,
     limits: ConnectionLimits,
     options?: {
+      readonly kind?: RequestKind
       readonly signal?: AbortSignal | null
       readonly maxPauseMs?: number | null
     }
@@ -120,7 +140,14 @@ export const makeConnectionLimiter = (now: () => number = Date.now): ConnectionL
   const cleanupIfIdle = (connectionId: string, state: ConnectionState) => {
     const t = now()
     pruneStamps(state, t)
-    if (state.active === 0 && state.queue.length === 0 && state.pausedUntil <= t && state.timestamps.length === 0) {
+    if (
+      state.activeInference === 0 &&
+      state.activeAuxiliary === 0 &&
+      state.queue.length === 0 &&
+      state.pausedUntil.inference <= t &&
+      state.pausedUntil.auxiliary <= t &&
+      state.timestamps.length === 0
+    ) {
       clearTimer(state)
       if (states.get(connectionId) === state) states.delete(connectionId)
     }
@@ -144,40 +171,85 @@ export const makeConnectionLimiter = (now: () => number = Date.now): ConnectionL
   }
 
   const drain = (connectionId: string, state: ConnectionState) => {
-    while (state.queue.length > 0) {
-      if (state.maxConcurrent !== null && state.active >= state.maxConcurrent) {
-        break
+    let inferenceBlocked = false
+    let auxiliaryBlocked = false
+    let nextWakeAt: number | null = null
+
+    const noteWake = (at: number) => {
+      if (nextWakeAt === null || at < nextWakeAt) nextWakeAt = at
+    }
+
+    let i = 0
+    while (i < state.queue.length) {
+      const waiter = state.queue[i]!
+      const kind = waiter.kind
+      if (kind === "inference" ? inferenceBlocked : auxiliaryBlocked) {
+        i++
+        continue
       }
 
       const t = now()
-      const head = state.queue[0]!
-
-      const pauseWait = state.pausedUntil - t
+      const pauseTarget = state.pausedUntil[kind]
+      const pauseWait = pauseTarget - t
       if (pauseWait > 0) {
-        if (head.maxPauseMs !== null && pauseWait > head.maxPauseMs) {
-          state.queue.shift()
-          head.resume({ ok: false, retryAfterMs: pauseWait })
+        if (waiter.maxPauseMs !== null && pauseWait > waiter.maxPauseMs) {
+          state.queue.splice(i, 1)
+          waiter.resume({ ok: false, retryAfterMs: pauseWait })
           continue
         }
-        if (!head.pauseAnnounced) {
-          head.pauseAnnounced = true
-          head.onPause?.(pauseWait)
+        if (!waiter.pauseAnnounced) {
+          waiter.pauseAnnounced = true
+          waiter.onPause?.(pauseWait)
         }
-        scheduleWake(connectionId, state, state.pausedUntil)
-        break
+        noteWake(pauseTarget)
+        if (kind === "inference") inferenceBlocked = true
+        else auxiliaryBlocked = true
+        i++
+        continue
+      }
+
+      const cappedByConcurrency =
+        state.maxConcurrent !== null &&
+        (state.maxConcurrentScope === "all"
+          ? state.activeInference + state.activeAuxiliary >= state.maxConcurrent
+          : kind === "inference" && state.activeInference >= state.maxConcurrent)
+      if (cappedByConcurrency) {
+        if (state.maxConcurrentScope === "all") {
+          inferenceBlocked = true
+          auxiliaryBlocked = true
+        } else {
+          inferenceBlocked = true
+        }
+        i++
+        continue
       }
 
       pruneStamps(state, t)
-      if (state.rateLimit !== null && state.timestamps.length >= state.rateLimit.requests) {
-        const windowMs = state.rateLimit.windowS * 1000
-        const unlockAt = state.timestamps[state.timestamps.length - state.rateLimit.requests]!.at + windowMs
-        scheduleWake(connectionId, state, unlockAt)
-        break
+      let rateUnlockAt: number | null = null
+      if (state.rateLimit !== null && (state.rateLimitScope === "all" || kind === "inference")) {
+        const relevant =
+          state.rateLimitScope === "all" ? state.timestamps : state.timestamps.filter((s) => s.kind === "inference")
+        if (relevant.length >= state.rateLimit.requests) {
+          const windowMs = state.rateLimit.windowS * 1000
+          rateUnlockAt = relevant[relevant.length - state.rateLimit.requests]!.at + windowMs
+        }
+      }
+      if (rateUnlockAt !== null) {
+        noteWake(rateUnlockAt)
+        if (state.rateLimitScope === "all") {
+          inferenceBlocked = true
+          auxiliaryBlocked = true
+        } else {
+          inferenceBlocked = true
+        }
+        i++
+        continue
       }
 
-      state.queue.shift()
-      state.active += 1
-      const stamp: Stamp | null = state.rateLimit !== null ? { at: t } : null
+      state.queue.splice(i, 1)
+      if (kind === "inference") state.activeInference += 1
+      else state.activeAuxiliary += 1
+      const stamp: Stamp | null = state.rateLimit !== null ? { at: t, kind } : null
       if (stamp !== null) state.timestamps.push(stamp)
 
       let released = false
@@ -194,17 +266,29 @@ export const makeConnectionLimiter = (now: () => number = Date.now): ConnectionL
         release: () => {
           if (released) return
           released = true
-          state.active = Math.max(0, state.active - 1)
+          if (kind === "inference") state.activeInference = Math.max(0, state.activeInference - 1)
+          else state.activeAuxiliary = Math.max(0, state.activeAuxiliary - 1)
           drain(connectionId, state)
           cleanupIfIdle(connectionId, state)
         }
       }
-      head.resume({ ok: true, handle })
+      waiter.resume({ ok: true, handle })
     }
 
-    if (state.queue.length === 0) {
+    if (nextWakeAt !== null) {
+      scheduleWake(connectionId, state, nextWakeAt)
+    } else if (state.queue.length === 0) {
       clearTimer(state)
     }
+  }
+
+  const applyLimits = (state: ConnectionState, limits: ConnectionLimits) => {
+    state.maxConcurrent = limits.maxConcurrent
+    state.maxConcurrentScope = concurrencyScopeOf(limits)
+    state.rateLimit = limits.rateLimit
+    state.rateLimitScope = rateLimitScopeOf(limits)
+    if (limits.rateLimit === null) state.timestamps.length = 0
+    clearTimer(state)
   }
 
   const ensureState = (connectionId: string, limits?: ConnectionLimits): ConnectionState => {
@@ -212,20 +296,20 @@ export const makeConnectionLimiter = (now: () => number = Date.now): ConnectionL
     if (!state) {
       state = {
         maxConcurrent: limits?.maxConcurrent ?? null,
+        maxConcurrentScope: limits ? concurrencyScopeOf(limits) : "all",
         rateLimit: limits?.rateLimit ?? null,
-        active: 0,
+        rateLimitScope: limits ? rateLimitScopeOf(limits) : "all",
+        activeInference: 0,
+        activeAuxiliary: 0,
         timestamps: [],
-        pausedUntil: 0,
+        pausedUntil: { inference: 0, auxiliary: 0 },
         queue: [],
         timer: null,
         timerAt: null
       }
       states.set(connectionId, state)
     } else if (limits !== undefined && !sameLimits(state, limits)) {
-      state.maxConcurrent = limits.maxConcurrent
-      state.rateLimit = limits.rateLimit
-      if (limits.rateLimit === null) state.timestamps.length = 0
-      clearTimer(state)
+      applyLimits(state, limits)
     }
     return state
   }
@@ -234,10 +318,7 @@ export const makeConnectionLimiter = (now: () => number = Date.now): ConnectionL
     const existing = states.get(connectionId)
     if (!existing) return
     if (sameLimits(existing, limits)) return
-    existing.maxConcurrent = limits.maxConcurrent
-    existing.rateLimit = limits.rateLimit
-    if (limits.rateLimit === null) existing.timestamps.length = 0
-    clearTimer(existing)
+    applyLimits(existing, limits)
     drain(connectionId, existing)
     cleanupIfIdle(connectionId, existing)
   }
@@ -246,24 +327,30 @@ export const makeConnectionLimiter = (now: () => number = Date.now): ConnectionL
     const existing = states.get(connectionId)
     if (!existing) return
     existing.maxConcurrent = null
+    existing.maxConcurrentScope = "all"
     existing.rateLimit = null
-    existing.pausedUntil = 0
+    existing.rateLimitScope = "all"
+    existing.pausedUntil.inference = 0
+    existing.pausedUntil.auxiliary = 0
     existing.timestamps.length = 0
     clearTimer(existing)
     drain(connectionId, existing)
     cleanupIfIdle(connectionId, existing)
   }
 
-  const pause: ConnectionLimiter["pause"] = (connectionId, retryAfterMs) => {
+  const pause: ConnectionLimiter["pause"] = (connectionId, retryAfterMs, kind = "inference") => {
     if (retryAfterMs <= 0) return
     const state = ensureState(connectionId)
     const until = now() + retryAfterMs
-    if (until > state.pausedUntil) state.pausedUntil = until
+    if (until > state.pausedUntil[kind]) state.pausedUntil[kind] = until
+    if (kind === "inference" && (state.maxConcurrentScope === "all" || state.rateLimitScope === "all")) {
+      if (until > state.pausedUntil.auxiliary) state.pausedUntil.auxiliary = until
+    }
   }
 
-  const isPaused: ConnectionLimiter["isPaused"] = (connectionId) => {
+  const isPaused: ConnectionLimiter["isPaused"] = (connectionId, kind = "inference") => {
     const state = states.get(connectionId)
-    return state !== undefined && state.pausedUntil > now()
+    return state !== undefined && state.pausedUntil[kind] > now()
   }
 
   const withSlot: ConnectionLimiter["withSlot"] = (connectionId, limits, use, options) =>
@@ -273,6 +360,7 @@ export const makeConnectionLimiter = (now: () => number = Date.now): ConnectionL
         let acquired: SlotHandle | null = null
         const wait = Effect.callback<SlotHandle, ConnectionPausedError>((resume) => {
           const waiter: Waiter = {
+            kind: options?.kind ?? "inference",
             maxPauseMs: options?.maxPauseMs ?? null,
             onPause: options?.onPause,
             pauseAnnounced: false,
@@ -327,6 +415,7 @@ export const makeConnectionLimiter = (now: () => number = Date.now): ConnectionL
         reject(signal!.reason ?? new DOMException("The operation was aborted.", "AbortError"))
       }
       const waiter: Waiter = {
+        kind: options?.kind ?? "inference",
         maxPauseMs: options?.maxPauseMs ?? null,
         pauseAnnounced: false,
         resume: (result) => {

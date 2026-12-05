@@ -48,6 +48,35 @@ describe("rate limit draft parsing and roundtrip", () => {
     })
   })
 
+  it("defaults concurrency and rate limit scopes to all endpoints and roundtrips inference-only", () => {
+    const defaults = parseProviderDraft(undefined, {
+      rateLimitRequests: "5",
+      rateLimitWindow: "60",
+      rateLimitUnit: "seconds",
+      maxConcurrentScope: "all",
+      rateLimitScope: "all"
+    })
+    expect(defaults.settings.maxConcurrentScope).toBeUndefined()
+    expect(defaults.settings.rateLimit).toEqual({ requests: 5, windowS: 60 })
+
+    const inferenceOnly = parseProviderDraft(undefined, {
+      rateLimitRequests: "5",
+      rateLimitWindow: "1",
+      rateLimitUnit: "minutes",
+      maxConcurrentScope: "inference",
+      rateLimitScope: "inference"
+    })
+    expect(inferenceOnly.settings.maxConcurrentScope).toBe("inference")
+    expect(inferenceOnly.settings.rateLimit).toEqual({ requests: 5, windowS: 60, scope: "inference" })
+    expect(providerDraftOf(inferenceOnly.settings)).toMatchObject({
+      maxConcurrentScope: "inference",
+      rateLimitRequests: "5",
+      rateLimitWindow: "1",
+      rateLimitUnit: "minutes",
+      rateLimitScope: "inference"
+    })
+  })
+
   it("reports validation problems when only one field is filled or values are invalid", () => {
     const missingWindow = parseProviderDraft(undefined, { rateLimitRequests: "5" })
     expect(missingWindow.settings.rateLimit).toBeUndefined()

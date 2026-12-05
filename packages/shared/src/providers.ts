@@ -80,10 +80,16 @@ export type ProxyMode = typeof ProxyMode.Type
 
 const CacheBreakpoints = Schema.Literals(["auto", "explicit", "none"])
 
+/** Which provider endpoints a connection's concurrency or rate limit applies to. */
+export const LimitScope = Schema.Literals(["inference", "all"])
+export type LimitScope = typeof LimitScope.Type
+
 /** Limit how many requests can start on a connection within a rolling window; extra requests wait in a queue. */
 export const RateLimit = Schema.Struct({
   requests: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
-  windowS: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))
+  windowS: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  /** Which endpoints count toward this limit. Absent defaults to `"all"`. */
+  scope: Schema.optionalKey(LimitScope)
 })
 export type RateLimit = typeof RateLimit.Type
 
@@ -117,6 +123,8 @@ export const ProviderSettings = Schema.Struct({
   cacheMarker: Schema.optionalKey(Schema.Literal("prompt_cache_breakpoint")),
   /** Seconds without a byte from the provider before a request fails as "no response". Unset: DEFAULT_IDLE_TIMEOUT_S. */
   idleTimeoutS: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
+  /** Which endpoints `maxConcurrent` applies to. Absent defaults to `"all"`. */
+  maxConcurrentScope: Schema.optionalKey(LimitScope),
   /**
    * Limit how many requests can start on this connection in a rolling time window; extra requests queue.
    * Unset: no rate limit.

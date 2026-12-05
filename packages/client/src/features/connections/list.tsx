@@ -33,6 +33,7 @@ import {
 import {
   AwsKeyFields,
   awsKey,
+  ConcurrencyScopeField,
   KeyTypeField,
   parseProviderDraft,
   ProviderAdvanced,
@@ -647,18 +648,20 @@ function NewConnectionForm({
             </Field>
           )}
         </section>
-        <Field
-          label="Concurrent requests"
-          about="Limit how many requests can run at once. Others wait. Empty means no limit."
-          error={shown(problems.maxConcurrent)}
-        >
-          <Input
-            value={values.maxConcurrent}
-            onValueChange={(maxConcurrent) => edit({ maxConcurrent })}
-            inputMode="numeric"
-            className="sm:max-w-32"
-          />
-        </Field>
+        <div className="grid gap-4 sm:grid-cols-[minmax(0,10rem)_minmax(0,12rem)]">
+          <Field
+            label="Concurrent requests"
+            about="Limit how many requests can run at once. Others wait. Empty means no limit."
+            error={shown(problems.maxConcurrent)}
+          >
+            <Input
+              value={values.maxConcurrent}
+              onValueChange={(maxConcurrent) => edit({ maxConcurrent })}
+              inputMode="numeric"
+            />
+          </Field>
+          <ConcurrencyScopeField draft={values.provider} onChange={editProvider} />
+        </div>
         <RateLimitField
           draft={values.provider}
           onChange={editProvider}

@@ -4,7 +4,7 @@
 import type { Context as PiContext } from "@earendil-works/pi-ai"
 import { assert, describe, it } from "@effect/vitest"
 import type { UserId } from "@dreamspan/shared/domain.ts"
-import type { ConnectionSettings, ModelId, RateLimit } from "@dreamspan/shared/providers.ts"
+import type { ConnectionSettings, LimitScope, ModelId, RateLimit } from "@dreamspan/shared/providers.ts"
 import { Effect, Fiber, Layer, Stream } from "effect"
 import * as Database from "../src/db/Database.ts"
 import * as Network from "../src/net/Network.ts"
@@ -43,6 +43,7 @@ const makeSettings = (
   baseUrl: string,
   extra: {
     readonly maxConcurrent?: number | null
+    readonly maxConcurrentScope?: LimitScope
     readonly rateLimit?: RateLimit
     readonly priceEndpoint?: boolean
   } = {}
@@ -53,9 +54,10 @@ const makeSettings = (
   cacheTtlS: null,
   maxConcurrent: extra.maxConcurrent ?? null,
   presetOverrideRefId: null,
-  ...(extra.rateLimit || extra.priceEndpoint
+  ...(extra.maxConcurrentScope || extra.rateLimit || extra.priceEndpoint
     ? {
         providerSettings: {
+          ...(extra.maxConcurrentScope ? { maxConcurrentScope: extra.maxConcurrentScope } : {}),
           ...(extra.rateLimit ? { rateLimit: extra.rateLimit } : {}),
           ...(extra.priceEndpoint ? { priceEndpoint: extra.priceEndpoint } : {})
         }
@@ -520,5 +522,81 @@ describe("per-connection concurrency and rate-limit enforcement", () => {
       releaseFirst()
       yield* Fiber.join(f1)
     }).pipe(Effect.scoped, Effect.provide(layer()))
+  )
+
+  it.live(
+    "inference-only scope leaves refreshModels and price feeds unblocked while maxConcurrent = 1 and rateLimit cap streams",
+    () =>
+      Effect.gen(function* () {
+        let releaseStream!: () => void
+        const holdStream = new Promise<void>((resolve) => {
+          releaseStream = resolve
+        })
+        let modelsWhileStreaming = false
+        let pricesWhileStreaming = false
+        let streamActive = false
+        const server = yield* mock(async (request, res) => {
+          if (request.path.endsWith("/models")) {
+            if (streamActive) modelsWhileStreaming = true
+            json(res, 200, { data: [{ id: "m1" }] })
+            return
+          }
+          if (request.path.endsWith("/v1/prices")) {
+            if (streamActive) pricesWhileStreaming = true
+            json(res, 200, { object: "list", unit: "USD per 1M tokens", data: [{ id: "m1", input: 1, output: 2 }] })
+            return
+          }
+          streamActive = true
+          try {
+            await holdStream
+            sse(res, completionChunks(["Ok."], { prompt_tokens: 10, completion_tokens: 2 }))
+          } finally {
+            streamActive = false
+          }
+        })
+
+        const writer = yield* Database.Writer
+        const providers = yield* Providers.Providers
+        const userId = (yield* writer.EnsureUser({ handle: "ana", displayName: "Ana" })).id as UserId
+        const connection = yield* providers.createConnection({
+          userId,
+          kind: "openai-chat",
+          settings: makeSettings(`${server.url}/v1`, {
+            maxConcurrent: 1,
+            maxConcurrentScope: "inference",
+            rateLimit: { requests: 1, windowS: 60, scope: "inference" },
+            priceEndpoint: true
+          }),
+          apiKey: "k"
+        })
+        const model = yield* writer.AddUserModel({
+          userId,
+          connectionId: connection.id,
+          key: "m1",
+          overrides: {}
+        })
+
+        const fStream = yield* Effect.forkChild(
+          Stream.runCollect(
+            providers.stream({
+              userId,
+              connectionId: connection.id,
+              modelId: model.id as ModelId,
+              context,
+              attribution: { purpose: "generation" }
+            })
+          )
+        )
+        yield* Effect.sleep("50 millis")
+
+        // Even though 1 stream is holding maxConcurrent=1 and has spent the 1/60s inference rate limit,
+        // refreshModels + price feed complete immediately while the stream is still open!
+        yield* providers.refreshModels(userId, connection.id)
+        assert.isTrue(modelsWhileStreaming, "refreshModels must run concurrently when scope is inference")
+        assert.isTrue(pricesWhileStreaming, "price feed must run concurrently when scope is inference")
+
+        releaseStream()
+        yield* Fiber.join(fStream)
+      }).pipe(Effect.scoped, Effect.provide(layer()))
   )
 })

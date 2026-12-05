@@ -266,4 +266,87 @@ describe("ConnectionLimiter", () => {
       }
     })
   )
+
+  it.live(
+    "inference-only maxConcurrent lets auxiliary requests bypass queued inference without head-of-line blocking",
+    () =>
+      Effect.gen(function* () {
+        const limiter = makeConnectionLimiter()
+        try {
+          const limits = { maxConcurrent: 1, maxConcurrentScope: "inference" as const, rateLimit: null }
+          const gate1 = yield* Deferred.make<void>()
+          const started: Array<string> = []
+
+          const inf1 = yield* Effect.forkChild(
+            limiter.withSlot(
+              "c1",
+              limits,
+              () => Effect.sync(() => started.push("inf1")).pipe(Effect.andThen(Deferred.await(gate1))),
+              { kind: "inference" }
+            )
+          )
+          yield* Effect.yieldNow
+          const inf2 = yield* Effect.forkChild(
+            limiter.withSlot("c1", limits, () => Effect.sync(() => started.push("inf2")), { kind: "inference" })
+          )
+          yield* Effect.yieldNow
+          assert.deepStrictEqual(started, ["inf1"])
+
+          // Auxiliary request arrives while inf2 is queued behind inf1: runs immediately!
+          yield* limiter.withSlot("c1", limits, () => Effect.sync(() => started.push("aux")), { kind: "auxiliary" })
+          assert.deepStrictEqual(started, ["inf1", "aux"])
+
+          yield* Deferred.succeed(gate1, undefined)
+          yield* Fiber.join(inf1)
+          yield* Fiber.join(inf2)
+          assert.deepStrictEqual(started, ["inf1", "aux", "inf2"])
+        } finally {
+          limiter.dispose()
+        }
+      })
+  )
+
+  it.live(
+    "inference-only rateLimit does not throttle or count auxiliary requests, while all-endpoints rateLimit does",
+    () =>
+      Effect.gen(function* () {
+        let nowMs = 1_000
+        const limiter = makeConnectionLimiter(() => nowMs)
+        try {
+          const infOnly = {
+            maxConcurrent: null,
+            rateLimit: { requests: 1, windowS: 60, scope: "inference" as const }
+          }
+          // 1st inference takes the single 1/60s slot.
+          yield* limiter.withSlot("c1", infOnly, () => Effect.void, { kind: "inference" })
+          // Auxiliary requests still proceed immediately without blocking.
+          yield* limiter.withSlot("c1", infOnly, () => Effect.void, { kind: "auxiliary" })
+          yield* limiter.withSlot("c1", infOnly, () => Effect.void, { kind: "auxiliary" })
+
+          // Switching scope to "all" immediately accounts for the auxiliary timestamps in the window.
+          let auxRan = false
+          const queued = yield* Effect.forkChild(
+            limiter.withSlot(
+              "c1",
+              { maxConcurrent: null, rateLimit: { requests: 1, windowS: 60, scope: "all" } },
+              () =>
+                Effect.sync(() => {
+                  auxRan = true
+                }),
+              { kind: "auxiliary" }
+            )
+          )
+          yield* Effect.yieldNow
+          assert.isFalse(auxRan, "auxiliary request must wait when rateLimit scope is all")
+
+          // Switching back to inference-only via configure immediately wakes the queued auxiliary request!
+          limiter.configure("c1", infOnly)
+          yield* Fiber.join(queued)
+          assert.isTrue(auxRan)
+          nowMs += 60_000
+        } finally {
+          limiter.dispose()
+        }
+      })
+  )
 })

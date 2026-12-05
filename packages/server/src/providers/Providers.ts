@@ -998,13 +998,18 @@ export const layer = (options: ProvidersOptions = {}) =>
 
       const limitsOf = (prepared: Prepared): ConnectionLimits => ({
         maxConcurrent: prepared.connection.maxConcurrent,
+        maxConcurrentScope: prepared.settings.maxConcurrentScope ?? "all",
         rateLimit: prepared.settings.rateLimit ?? null
       })
 
-      const limitsOfConnection = (connection: Connection): ConnectionLimits => ({
-        maxConcurrent: connection.maxConcurrent,
-        rateLimit: resolveProviderSettings(providerOf(connection), connection.providerSettings).rateLimit ?? null
-      })
+      const limitsOfConnection = (connection: Connection): ConnectionLimits => {
+        const resolved = resolveProviderSettings(providerOf(connection), connection.providerSettings)
+        return {
+          maxConcurrent: connection.maxConcurrent,
+          maxConcurrentScope: resolved.maxConcurrentScope ?? "all",
+          rateLimit: resolved.rateLimit ?? null
+        }
+      }
 
       const pauseError = (error: ConnectionPausedError) =>
         providerError("rate_limited", error.message, { retryAfterMs: error.retryAfterMs })
@@ -1150,21 +1155,21 @@ export const layer = (options: ProvidersOptions = {}) =>
 
       /** Observes 429 Retry-After headers on a fetch already running inside a limiter slot. */
       const observePause =
-        (connectionId: ConnectionId, send: typeof fetch): typeof fetch =>
+        (connectionId: ConnectionId, kind: "inference" | "auxiliary", send: typeof fetch): typeof fetch =>
         async (input, init) => {
           const response = await send(input, init)
           if (response.status === 429) {
             const retryAfterMs = parseRetryAfter(response.headers.get("retry-after") ?? undefined)
-            if (retryAfterMs !== null) limiter.pause(connectionId, retryAfterMs)
+            if (retryAfterMs !== null) limiter.pause(connectionId, retryAfterMs, kind)
           }
           return response
         }
 
       /**
-       * Runs `use` with a fetch whose every HTTP request acquires a slot from the connection's
-       * limiter (concurrency, sliding-window rate limit, and Retry-After pause) and holds the
-       * concurrency slot until the response body completes or cancels. Any remaining slots are
-       * released on exit so timeouts or interruptions never leak a permit.
+       * Runs `use` with a fetch whose every HTTP request acquires an auxiliary slot from the
+       * connection's limiter (concurrency, sliding-window rate limit, and Retry-After pause) and
+       * holds the concurrency slot until the response body completes or cancels. Any remaining
+       * slots are released on exit so timeouts or interruptions never leak a permit.
        */
       const withGatedFetch = <A, E, R>(
         prepared: Prepared,
@@ -1172,10 +1177,11 @@ export const layer = (options: ProvidersOptions = {}) =>
         use: (gated: typeof fetch) => Effect.Effect<A, E, R>
       ): Effect.Effect<A, E, R> =>
         Effect.suspend(() => {
-          const rawFetch = observePause(prepared.connection.id, fetchFor(prepared, onRoute))
+          const rawFetch = observePause(prepared.connection.id, "auxiliary", fetchFor(prepared, onRoute))
           const activeReleases = new Set<() => void>()
           const gated: typeof fetch = async (input, init) => {
             const handle = await limiter.acquireAsync(prepared.connection.id, limitsOf(prepared), {
+              kind: "auxiliary",
               signal: init?.signal ?? null,
               maxPauseMs: policy.maxDelayMs
             })
@@ -1522,6 +1528,7 @@ export const layer = (options: ProvidersOptions = {}) =>
                   fetchPriceList(
                     observePause(
                       connectionId,
+                      "auxiliary",
                       fetchFor(prepared, () => {})
                     ),
                     prepared.baseUrl,
@@ -1534,7 +1541,7 @@ export const layer = (options: ProvidersOptions = {}) =>
                   Effect.timeoutOrElse({ duration: endpointsTimeoutMs, orElse: () => Effect.succeed(null) }),
                   Effect.orElseSucceed(() => null)
                 ),
-              { maxPauseMs: policy.maxDelayMs }
+              { kind: "auxiliary", maxPauseMs: policy.maxDelayMs }
             )
             .pipe(Effect.catchTag("ConnectionPausedError", () => Effect.succeed(null)))
           const at = now()
@@ -1701,6 +1708,7 @@ export const layer = (options: ProvidersOptions = {}) =>
                     headers: prepared.headers,
                     fetch: observePause(
                       prepared.connection.id,
+                      "auxiliary",
                       fetchFor(prepared, () => {})
                     ),
                     scrub: prepared.scrub
@@ -1720,7 +1728,7 @@ export const layer = (options: ProvidersOptions = {}) =>
                       )
                   })
                 ),
-              { maxPauseMs: policy.maxDelayMs }
+              { kind: "auxiliary", maxPauseMs: policy.maxDelayMs }
             )
             .pipe(
               Effect.catchTag("ConnectionPausedError", (error) =>
@@ -2827,6 +2835,7 @@ export const layer = (options: ProvidersOptions = {}) =>
                       bindingMode
                     ),
                   {
+                    kind: "inference",
                     maxPauseMs: policy.maxDelayMs,
                     onPause: (delayMs) => offer({ type: "paused", delayMs })
                   }
@@ -3414,7 +3423,7 @@ export const layer = (options: ProvidersOptions = {}) =>
                   )
                   return { requestId, answers: envelope["answers"], servedModel, counts, cost }
                 }),
-              { maxPauseMs: policy.maxDelayMs }
+              { kind: "inference", maxPauseMs: policy.maxDelayMs }
             )
             .pipe(Effect.mapError((error) => (error._tag === "ConnectionPausedError" ? pauseError(error) : error)))
         })

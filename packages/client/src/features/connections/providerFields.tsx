@@ -3,7 +3,12 @@
 // provider's default until the user changes it, and how it counts tokens. A connection stores
 // only the changes.
 import { awsRegionOf, providerChanges } from "@dreamspan/shared/providerDefinitions.ts"
-import { DEFAULT_IDLE_TIMEOUT_S, type ProviderInfo, type ProviderSettings } from "@dreamspan/shared/providers.ts"
+import {
+  DEFAULT_IDLE_TIMEOUT_S,
+  type LimitScope,
+  type ProviderInfo,
+  type ProviderSettings
+} from "@dreamspan/shared/providers.ts"
 import { Button } from "../../ui/Button.tsx"
 import { Switch } from "../../ui/Choice.tsx"
 import { Field, Fieldset, formText, Input, SecretInput } from "../../ui/Field.tsx"
@@ -34,34 +39,40 @@ export interface ProviderDraft {
   readonly minTokens?: string
   readonly promptCacheKey?: boolean
   readonly idleTimeoutS?: string
+  readonly maxConcurrentScope?: LimitScope
   readonly rateLimitRequests?: string
   readonly rateLimitWindow?: string
   readonly rateLimitUnit?: RateLimitUnit
+  readonly rateLimitScope?: LimitScope
   readonly priceEndpoint?: boolean
 }
 
 const rateLimitDraftOf = (
   rateLimit: ProviderSettings["rateLimit"]
-): Pick<ProviderDraft, "rateLimitRequests" | "rateLimitWindow" | "rateLimitUnit"> => {
+): Pick<ProviderDraft, "rateLimitRequests" | "rateLimitWindow" | "rateLimitUnit" | "rateLimitScope"> => {
   if (!rateLimit) return {}
+  const scope = rateLimit.scope !== undefined ? { rateLimitScope: rateLimit.scope } : {}
   if (rateLimit.windowS % 3600 === 0) {
     return {
       rateLimitRequests: String(rateLimit.requests),
       rateLimitWindow: String(rateLimit.windowS / 3600),
-      rateLimitUnit: "hours"
+      rateLimitUnit: "hours",
+      ...scope
     }
   }
   if (rateLimit.windowS % 60 === 0) {
     return {
       rateLimitRequests: String(rateLimit.requests),
       rateLimitWindow: String(rateLimit.windowS / 60),
-      rateLimitUnit: "minutes"
+      rateLimitUnit: "minutes",
+      ...scope
     }
   }
   return {
     rateLimitRequests: String(rateLimit.requests),
     rateLimitWindow: String(rateLimit.windowS),
-    rateLimitUnit: "seconds"
+    rateLimitUnit: "seconds",
+    ...scope
   }
 }
 
@@ -118,7 +129,11 @@ export const parseProviderDraft = (provider: ProviderInfo | undefined, draft: Pr
       : null)
   const rateLimit =
     reqParsed.value !== null && windowS !== null && reqParsed.problem === null && rateLimitWindowProblem === null
-      ? { requests: reqParsed.value, windowS }
+      ? {
+          requests: reqParsed.value,
+          windowS,
+          ...(draft.rateLimitScope === "inference" ? { scope: "inference" as const } : {})
+        }
       : undefined
   const region = draft.region?.trim() ?? ""
   const regions = provider?.regionFormat ?? awsRegions
@@ -135,6 +150,7 @@ export const parseProviderDraft = (provider: ProviderInfo | undefined, draft: Pr
     ...(minTokens.value !== null ? { minTokens: minTokens.value } : {}),
     ...(draft.promptCacheKey !== undefined ? { promptCacheKey: draft.promptCacheKey } : {}),
     ...(idleTimeoutS.value !== null ? { idleTimeoutS: idleTimeoutS.value } : {}),
+    ...(draft.maxConcurrentScope === "inference" ? { maxConcurrentScope: "inference" as const } : {}),
     ...(rateLimit !== undefined ? { rateLimit } : {}),
     ...(draft.priceEndpoint !== undefined ? { priceEndpoint: draft.priceEndpoint } : {})
   }
@@ -393,8 +409,17 @@ export function ProviderAdvanced({
 }) {
   const { settings } = parseProviderDraft(provider, draft)
   const shows = (name: string) => provider.settings.includes(name)
-  // The Region, project, key type and rate limit have fields of their own, outside this section.
-  const own = ["auth", "region", "project", "rateLimitRequests", "rateLimitWindow", "rateLimitUnit"]
+  // The Region, project, key type and request limits have fields of their own, outside this section.
+  const own = [
+    "auth",
+    "region",
+    "project",
+    "maxConcurrentScope",
+    "rateLimitRequests",
+    "rateLimitWindow",
+    "rateLimitUnit",
+    "rateLimitScope"
+  ]
   const changed = Object.keys(draft).some((key) => !own.includes(key))
   return (
     <Disclosure
@@ -529,9 +554,11 @@ export function ProviderAdvanced({
               ...(draft.auth ? { auth: draft.auth } : {}),
               ...(draft.region ? { region: draft.region } : {}),
               ...(draft.project ? { project: draft.project } : {}),
+              ...(draft.maxConcurrentScope !== undefined ? { maxConcurrentScope: draft.maxConcurrentScope } : {}),
               ...(draft.rateLimitRequests !== undefined ? { rateLimitRequests: draft.rateLimitRequests } : {}),
               ...(draft.rateLimitWindow !== undefined ? { rateLimitWindow: draft.rateLimitWindow } : {}),
-              ...(draft.rateLimitUnit !== undefined ? { rateLimitUnit: draft.rateLimitUnit } : {})
+              ...(draft.rateLimitUnit !== undefined ? { rateLimitUnit: draft.rateLimitUnit } : {}),
+              ...(draft.rateLimitScope !== undefined ? { rateLimitScope: draft.rateLimitScope } : {})
             })
           }
         >
@@ -561,6 +588,46 @@ const rateLimitUnitItems = [
   { value: "hours" as const, label: "hours" }
 ]
 
+const limitScopeItems: ReadonlyArray<{
+  readonly value: LimitScope
+  readonly label: string
+  readonly description: string
+}> = [
+  {
+    value: "all",
+    label: "All endpoints",
+    description: "Limits inference, model lists, endpoint prices, server price feeds, and remote token counting."
+  },
+  {
+    value: "inference",
+    label: "Inference only",
+    description:
+      "Limits replies, agent turns, summaries, and decision requests. Models, prices, and token counting are not limited."
+  }
+]
+
+/** Chooses whether the connection's concurrency cap applies to every endpoint or only inference. */
+export function ConcurrencyScopeField({
+  draft,
+  onChange
+}: {
+  draft: ProviderDraft
+  onChange: (draft: ProviderDraft) => void
+}) {
+  return (
+    <Field
+      label="Applies to"
+      about="All endpoints limits every request to this provider. Inference only leaves model lists, prices, and remote token counting unlimited."
+    >
+      <Select
+        items={limitScopeItems}
+        value={draft.maxConcurrentScope ?? "all"}
+        onValueChange={(maxConcurrentScope) => onChange({ ...draft, maxConcurrentScope })}
+      />
+    </Field>
+  )
+}
+
 /** Per-connection sliding-window rate limit, shown beside Concurrent requests. */
 export function RateLimitField({
   draft,
@@ -576,7 +643,7 @@ export function RateLimitField({
       legend="Rate limit"
       about="Limit how many requests can start within a rolling time window. Extra requests wait in a queue until a slot opens. Empty means no limit."
     >
-      <div className="grid gap-4 sm:grid-cols-[minmax(0,8rem)_minmax(0,8rem)_minmax(0,9rem)]">
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-[minmax(0,8rem)_minmax(0,7rem)_minmax(0,8rem)_minmax(0,11rem)]">
         <Field label="Max requests" error={problems.rateLimitRequests}>
           <Input
             value={draft.rateLimitRequests ?? ""}
@@ -596,6 +663,16 @@ export function RateLimitField({
             items={rateLimitUnitItems}
             value={draft.rateLimitUnit ?? "seconds"}
             onValueChange={(rateLimitUnit) => onChange({ ...draft, rateLimitUnit })}
+          />
+        </Field>
+        <Field
+          label="Applies to"
+          about="All endpoints limits every request to this provider. Inference only leaves model lists, prices, and remote token counting unlimited."
+        >
+          <Select
+            items={limitScopeItems}
+            value={draft.rateLimitScope ?? "all"}
+            onValueChange={(rateLimitScope) => onChange({ ...draft, rateLimitScope })}
           />
         </Field>
       </div>
