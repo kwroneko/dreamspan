@@ -6,6 +6,7 @@ import { Tabs as BaseTabs } from "@base-ui/react/tabs"
 import { useLayoutEffect, useRef, useState } from "react"
 import type { AvatarCrop } from "@dreamspan/shared/media.ts"
 import { Avatar } from "./Avatar.tsx"
+import { BlindAvatar } from "./BlindAvatar.tsx"
 import { Icon, type IconName } from "./Icon.tsx"
 import { UnsavedDot } from "./UnsavedChanges.tsx"
 
@@ -20,6 +21,7 @@ interface SubjectTab {
         readonly name: string
         readonly mediaId: string | null
         readonly crop?: AvatarCrop | undefined
+        readonly blind?: boolean | undefined
       }
     | undefined
   readonly icon?: IconName | undefined
@@ -119,13 +121,17 @@ export function SubjectTabs({
   const chip = (tab: SubjectTab, short: boolean) => (
     <>
       {tab.avatar ? (
-        <Avatar
-          id={tab.avatar.id}
-          name={tab.avatar.name}
-          mediaId={tab.avatar.mediaId}
-          crop={tab.avatar.crop}
-          size="chip"
-        />
+        tab.avatar.blind ? (
+          <BlindAvatar mediaId={tab.avatar.mediaId} crop={tab.avatar.crop} size="chip" interactive={false} />
+        ) : (
+          <Avatar
+            id={tab.avatar.id}
+            name={tab.avatar.name}
+            mediaId={tab.avatar.mediaId}
+            crop={tab.avatar.crop}
+            size="chip"
+          />
+        )
       ) : (
         tab.icon && <Icon name={tab.icon} />
       )}

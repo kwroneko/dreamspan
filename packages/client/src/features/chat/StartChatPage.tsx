@@ -1,3 +1,5 @@
+import type { BlindStartInput } from "@dreamspan/shared/blind.ts"
+import { BLIND_CHARACTER_NAME, BlindChatContext, type BlindViewState, seedBlindChat } from "./blindChats.tsx"
 import { ChatBackdrop } from "./ChatBackdrop.tsx"
 import type { Draft } from "@dreamspan/shared/drafts.ts"
 import { useSidePanelPlace, useWorkbenchTab } from "../workbench/tab.tsx"
@@ -99,12 +101,24 @@ const keepGuidance = (key: string, guidance: boolean | null) => {
 function Pending({
   pending,
   card,
-  modeKey
+  modeKey,
+  topBar,
+  blind = null,
+  startBlind,
+  pageTitle
 }: {
   pending: PendingChat
   /** The card that greets first: the source's card. */
   card: CardForChat
   modeKey: string
+  /** Optional contextual bar directly below the chat header (e.g. Cardex Blind Roulette controls). */
+  topBar?: ReactNode
+  /** Blind mode presentation state (hides identity/defs until revealed). */
+  blind?: BlindViewState | null
+  /** Passed to StartChat so a blind roulette chat stays blind after its first send. */
+  startBlind?: BlindStartInput | undefined
+  /** Overrides the browser tab title (so blind roulette never leaks the character's name). */
+  pageTitle?: string | undefined
 }) {
   const composerId = useId()
   const action = useAction()
@@ -228,9 +242,17 @@ function Pending({
       })
   }, [askedPanel, navigationSearch.panel, navigate])
   const urlPanel = useIsPanelTab(askedPanel) ? askedPanel! : null
-  const { panel, show, close, chatMain, wide } = usePanel(urlPanel, view)
+  // Blind roulette starts with the side panel closed rather than auto-opening definitions.
+  const { panel: rawPanel, show: rawShow, close, chatMain, wide } = usePanel(urlPanel, view)
+  const [blindOpenedPanel, setBlindOpenedPanel] = useState(false)
+  const panel = blind !== null && !blindOpenedPanel && urlPanel === null ? null : rawPanel
+  const show = (tab: string | null) => {
+    if (blind !== null && tab !== null) setBlindOpenedPanel(true)
+    rawShow(tab)
+  }
   const place = useSidePanelPlace(wide)
-  const title = pendingTitle(state)
+  const rawTitle = pendingTitle(state)
+  const title = blind !== null && blind.hideIdentity ? BLIND_CHARACTER_NAME : rawTitle
   const prefs = viewPrefs.prefs
   // Cards from a card source, added by the first turn (spec/CARD-SOURCES.md §4.5).
   const adding = greeters.filter((greeter) => remoteOf(greeter.card.entityId) !== null).map((greeter) => greeter.card)
@@ -333,6 +355,7 @@ function Pending({
             persona: personaId,
             greeting: null,
             greeters: greeterChoices(),
+            ...(startBlind === undefined ? {} : { blind: startBlind }),
             first:
               first === "send"
                 ? {
@@ -345,6 +368,17 @@ function Pending({
           })
           // A card from a card source is the user's card now, under its own id.
           const added = (id: EntityId) => started.adopted?.find((card) => card.placeholder === id)?.entityId ?? id
+          if (startBlind !== undefined) {
+            const lead = greeters[0]?.card.entityId
+            if (lead !== undefined) {
+              seedBlindChat(started.chat.id, {
+                entityId: added(lead),
+                ownedCard: started.adopted?.some((c) => c.placeholder === lead) ?? false,
+                hideIdentity: startBlind.hideIdentity,
+                startedAt: Date.now()
+              })
+            }
+          }
           // A message gets its reply, as after any send; a server without a generator still keeps the message.
           if (first === "send") {
             yield* Effect.ignore(
@@ -390,7 +424,7 @@ function Pending({
           }
           return started
         }),
-      adding.length > 0 ? ["chats", "library"] : ["chats"]
+      startBlind !== undefined ? ["chats", "library", "blind"] : adding.length > 0 ? ["chats", "library"] : ["chats"]
     )
     sending.current = null
     // A failed send keeps its attachments in the box, as its text comes back.
@@ -404,7 +438,10 @@ function Pending({
       return
     }
     const adopted = result.value.adopted ?? []
-    for (const card of adopted) if (!card.existing) showAdopted(navigate, card)
+    // Never pop an "Added <name> to your cards" spoiler toast when starting a blind chat.
+    if (startBlind === undefined) {
+      for (const card of adopted) if (!card.existing) showAdopted(navigate, card)
+    }
     const openPanel = panel?.startsWith("card:")
       ? `card:${adopted.find((card) => card.placeholder === panel.slice(5))?.entityId ?? panel.slice(5)}`
       : panel
@@ -459,146 +496,155 @@ function Pending({
     start,
     view,
     onSettings: show,
-    adds: adding.map((card) => card.name).join(", "),
+    adds:
+      startBlind !== undefined
+        ? ""
+        : adding
+            .map((card) => (blind?.hideIdentity && blind.entityId === card.entityId ? BLIND_CHARACTER_NAME : card.name))
+            .join(", "),
     draft
   }
 
   return (
-    <PendingSurface cast={cast} wide={wide} ready={view.cast !== null}>
-      <div
-        className="flex min-h-0 flex-1"
-        // Pasting an image or dropping it anywhere in the chat attaches it, as in a saved chat.
-        {...attachments?.surface}
-        style={
-          {
-            "--chat-portrait-width": `${{ small: 48, default: 60, large: 72, largest: 84 }[prefs.portraitSize]}px`
-          } as CSSProperties
-        }
-      >
-        <SlotOutlet slot={chatColumns} props={{ wide }} />
-        <div ref={chatMain} data-chat-main tabIndex={-1} className="relative flex min-w-0 flex-1 flex-col">
-          <ChatBackdrop prefs={prefs} />
-          <PendingChatHeader
-            pending={pending}
-            view={view}
-            title={title}
-            panel={{ userId, open: panel, wide, onToggle: (tab) => show(panel === tab ? null : tab) }}
-          />
-          {fallbackNote && (
-            <p role="status" className="chat-column border-b border-border px-2 py-1 text-sm text-muted">
-              {fallbackNote}
-            </p>
-          )}
-          <TooltipProvider>
-            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-              {/* The message list's column, its padding and its gap between rows. */}
-              <div className="chat-column flex flex-col gap-1.5 py-4">
-                {options.every((list) => list.length === 0) && greeters.length > 0 && (
-                  <p className="px-3 text-sm text-muted">
-                    {members === null
-                      ? `${card?.card.name ?? "They"} has no greeting.`
-                      : "None of them has a greeting."}{" "}
-                    Your first message starts the chat.
-                  </p>
-                )}
-                {greeters.map((greeter, at) =>
-                  options[at]!.length === 0 ? (
-                    members !== null && (
-                      <p key={greeter.card.entityId} className="px-3 text-sm text-muted">
-                        {greeter.card.name} has no greeting.
-                      </p>
+    <BlindChatContext value={blind}>
+      <PendingSurface cast={cast} wide={wide} ready={view.cast !== null}>
+        <div
+          className="flex min-h-0 flex-1"
+          // Pasting an image or dropping it anywhere in the chat attaches it, as in a saved chat.
+          {...attachments?.surface}
+          style={
+            {
+              "--chat-portrait-width": `${{ small: 48, default: 60, large: 72, largest: 84 }[prefs.portraitSize]}px`
+            } as CSSProperties
+          }
+        >
+          <SlotOutlet slot={chatColumns} props={{ wide }} />
+          <div ref={chatMain} data-chat-main tabIndex={-1} className="relative flex min-w-0 flex-1 flex-col">
+            <ChatBackdrop prefs={prefs} />
+            <PendingChatHeader
+              pending={pending}
+              view={view}
+              title={title}
+              pageTitle={pageTitle}
+              panel={{ userId, open: panel, wide, onToggle: (tab) => show(panel === tab ? null : tab) }}
+            />
+            {topBar}
+            {fallbackNote && (
+              <p role="status" className="chat-column border-b border-border px-2 py-1 text-sm text-muted">
+                {fallbackNote}
+              </p>
+            )}
+            <TooltipProvider>
+              <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+                {/* The message list's column, its padding and its gap between rows. */}
+                <div className="chat-column flex flex-col gap-1.5 py-4">
+                  {options.every((list) => list.length === 0) && greeters.length > 0 && (
+                    <p className="px-3 text-sm text-muted">
+                      {members === null
+                        ? `${card?.card.name ?? "They"} has no greeting.`
+                        : "None of them has a greeting."}{" "}
+                      Your first message starts the chat.
+                    </p>
+                  )}
+                  {greeters.map((greeter, at) =>
+                    options[at]!.length === 0 ? (
+                      members !== null && (
+                        <p key={greeter.card.entityId} className="px-3 text-sm text-muted">
+                          {greeter.card.name} has no greeting.
+                        </p>
+                      )
+                    ) : (
+                      <Greeting
+                        key={greeter.card.entityId}
+                        card={greeter}
+                        count={options[at]!.length}
+                        groupOnly={greetingPick(options[at]!, effectivePicks[at]!)!.groupOnly}
+                        index={options[at]!.findIndex((option) => option.index === effectivePicks[at])}
+                        onIndex={(index) => pending.pick(at, options[at]![index]!.index)}
+                        text={shownGreetings[at]!}
+                      />
                     )
-                  ) : (
-                    <Greeting
-                      key={greeter.card.entityId}
-                      card={greeter}
-                      count={options[at]!.length}
-                      groupOnly={greetingPick(options[at]!, effectivePicks[at]!)!.groupOnly}
-                      index={options[at]!.findIndex((option) => option.index === effectivePicks[at])}
-                      onIndex={(index) => pending.pick(at, options[at]![index]!.index)}
-                      text={shownGreetings[at]!}
-                    />
-                  )
-                )}
+                  )}
+                </div>
               </div>
-            </div>
-          </TooltipProvider>
-          {/* What to know before sending, above the composer as the saved chat's notes are. */}
-          <PendingComposerControls placement="notes" context={controls} />
-          {/* The chat's composer: its column, the box, and what's said under it. */}
-          <div
-            ref={composerRef}
-            className="@container chat-column flex flex-col gap-1.5 border-t border-border pt-2 pb-2 max-sm:px-2"
-          >
-            <ComposerBox
-              guidance={guidance}
-              header={<UserDraftNotices draft={durable} />}
-              attachments={attachments?.editor(lastModel ?? undefined)}
-              start={
-                <>
-                  <PendingComposerControls placement="speaker" context={controls} />
-                  {/* Where the saved composer has its earlier text. */}
-                  <UserDraftUndo draft={durable} place="composer" />
-                  {attachments?.action}
-                </>
-              }
-              end={
-                <>
-                  <PendingComposerControls placement="guidance" context={controls} />
-                  <PendingComposerControls placement="actions" context={controls} />
-                </>
-              }
+            </TooltipProvider>
+            {/* What to know before sending, above the composer as the saved chat's notes are. */}
+            <PendingComposerControls placement="notes" context={controls} />
+            {/* The chat's composer: its column, the box, and what's said under it. */}
+            <div
+              ref={composerRef}
+              className="@container chat-column flex flex-col gap-1.5 border-t border-border pt-2 pb-2 max-sm:px-2"
             >
-              {guidance && (
-                <span aria-hidden className="px-2 pt-0.5 text-xs font-medium text-guidance">
-                  Guidance
-                </span>
-              )}
-              {/* Named on itself, not by a label's `for`: two frames can each show a composer. */}
-              <AutoGrowTextarea
-                aria-label={guidance ? "Guidance" : "Message"}
-                id={composerId}
-                data-testid="composer"
-                data-has-attachments={attachments?.count ? true : undefined}
-                value={text}
-                readOnly={!durable.ready}
-                // Short, so it fits one line on a phone, as the chat's composer does.
-                placeholder={guidance ? "Guidance for the next message…" : "Message…"}
-                onKeyDown={(event) =>
-                  composerKeyDown(async () => {
-                    await invokePendingComposer(controls)
-                  }, viewPrefs.prefs.enterSends)(event)
+              <ComposerBox
+                guidance={guidance}
+                header={<UserDraftNotices draft={durable} />}
+                attachments={attachments?.editor(lastModel ?? undefined)}
+                start={
+                  <>
+                    <PendingComposerControls placement="speaker" context={controls} />
+                    {/* Where the saved composer has its earlier text. */}
+                    <UserDraftUndo draft={durable} place="composer" />
+                    {attachments?.action}
+                  </>
                 }
-                onChange={(event) => {
-                  const value = event.currentTarget.value
-                  typed.current = value
-                  setText(value)
-                  // While the first send is out, the copy keeps both, as a failed send leaves them.
-                  const out = sending.current
-                  void keep(out === null || out === "" ? value : value === "" ? out : `${out}\n\n${value}`)
-                }}
-              />
-            </ComposerBox>
-            <ErrorAlert error={action.error} />
-            <StripRow scroll={phone}>
-              <PendingComposerControls placement="strip" context={controls} />
-            </StripRow>
+                end={
+                  <>
+                    <PendingComposerControls placement="guidance" context={controls} />
+                    <PendingComposerControls placement="actions" context={controls} />
+                  </>
+                }
+              >
+                {guidance && (
+                  <span aria-hidden className="px-2 pt-0.5 text-xs font-medium text-guidance">
+                    Guidance
+                  </span>
+                )}
+                {/* Named on itself, not by a label's `for`: two frames can each show a composer. */}
+                <AutoGrowTextarea
+                  aria-label={guidance ? "Guidance" : "Message"}
+                  id={composerId}
+                  data-testid="composer"
+                  data-has-attachments={attachments?.count ? true : undefined}
+                  value={text}
+                  readOnly={!durable.ready}
+                  // Short, so it fits one line on a phone, as the chat's composer does.
+                  placeholder={guidance ? "Guidance for the next message…" : "Message…"}
+                  onKeyDown={(event) =>
+                    composerKeyDown(async () => {
+                      await invokePendingComposer(controls)
+                    }, viewPrefs.prefs.enterSends)(event)
+                  }
+                  onChange={(event) => {
+                    const value = event.currentTarget.value
+                    typed.current = value
+                    setText(value)
+                    // While the first send is out, the copy keeps both, as a failed send leaves them.
+                    const out = sending.current
+                    void keep(out === null || out === "" ? value : value === "" ? out : `${out}\n\n${value}`)
+                  }}
+                />
+              </ComposerBox>
+              <ErrorAlert error={action.error} />
+              <StripRow scroll={phone}>
+                <PendingComposerControls placement="strip" context={controls} />
+              </StripRow>
+            </div>
           </div>
+          {panel !== null && place.show && (
+            <ChatSidePanel
+              tab={panel}
+              wide={wide}
+              host={place.host}
+              title={title}
+              onTab={show}
+              onClose={close}
+              pending={pending}
+              view={view}
+            />
+          )}
         </div>
-        {panel !== null && place.show && (
-          <ChatSidePanel
-            tab={panel}
-            wide={wide}
-            host={place.host}
-            title={title}
-            onTab={show}
-            onClose={close}
-            pending={pending}
-            view={view}
-          />
-        )}
-      </div>
-    </PendingSurface>
+      </PendingSurface>
+    </BlindChatContext>
   )
 }
 
@@ -611,14 +657,22 @@ function RetryButton({ onRetry }: { onRetry: () => void }) {
 }
 
 /** Holds the pending chat for as long as the page shows this card. */
-function PendingFor({
+export function PendingFor({
   card,
   cards,
-  defaultPersona
+  defaultPersona,
+  topBar,
+  blind = null,
+  startBlind,
+  pageTitle
 }: {
   card: CardForChat
   defaultPersona: EntityId | null
   cards: ReadonlyArray<CastCard>
+  topBar?: ReactNode
+  blind?: BlindViewState | null
+  startBlind?: BlindStartInput | undefined
+  pageTitle?: string | undefined
 }) {
   const call = useCaller()
   const search = useSearch({ strict: false }) as { guidance?: string }
@@ -631,7 +685,15 @@ function PendingFor({
   // Attachments are kept by the key the first message's text is (Pending's `copyKey`).
   return (
     <PendingAttachmentScope scope={pendingChatCopy(card.card.entityId)}>
-      <Pending pending={pending} card={card} modeKey={modeKey} />
+      <Pending
+        pending={pending}
+        card={card}
+        modeKey={modeKey}
+        topBar={topBar}
+        blind={blind}
+        startBlind={startBlind}
+        pageTitle={pageTitle}
+      />
     </PendingAttachmentScope>
   )
 }

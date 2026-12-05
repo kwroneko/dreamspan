@@ -56,6 +56,7 @@ import {
   PanelApprovalApi
 } from "./editorApi.ts"
 import { CardSourcesApi } from "./cardSources.ts"
+import { BlindChatsApi } from "./blind.ts"
 import { PanelDataApi } from "./panelDataApi.ts"
 import { PersonaLockApi } from "./personaLockApi.ts"
 import { DraftChatApi } from "./draftChatApi.ts"
@@ -473,6 +474,8 @@ export const AuthenticatedDraftChatApi = DraftChatApi.middleware(Authentication)
 
 /** Card sources (cardSources.ts): browsing an archive through the server. */
 export const AuthenticatedCardSourcesApi = CardSourcesApi.middleware(Authentication)
+/** Blind roleplay chats (blind.ts): hidden card state and explicit reveal. */
+export class AuthenticatedBlindChatsApi extends BlindChatsApi.middleware(Authentication) {}
 
 export const AuthenticatedOwnTurnNoteApi = OwnTurnNoteApi.middleware(Authentication)
 export const AuthenticatedSharedNoteRefsApi = SharedNoteRefsApi.middleware(Authentication)
@@ -597,6 +600,7 @@ export class AppApi extends AppCoreApi.merge(AuthenticatedMessageVersionApi)
   .merge(AuthenticatedPersonaLockApi)
   .merge(AuthenticatedDraftChatApi)
   .merge(AuthenticatedCardSourcesApi)
+  .merge(AuthenticatedBlindChatsApi)
   .merge(AuthenticatedGalleryApi)
   .merge(AuthenticatedPanelApprovalApi)
   .merge(AuthenticatedPanelDataApi)

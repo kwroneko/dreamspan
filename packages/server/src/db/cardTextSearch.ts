@@ -16,6 +16,7 @@ import type { EntityId } from "@dreamspan/shared/chat.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import { Effect } from "effect"
 import { SqlClient } from "effect/sql"
+import { hiddenBlindEntities } from "./blindChats.ts"
 import { query } from "./tx.ts"
 
 /** A query the trigram index can look up: three characters or more. */
@@ -60,9 +61,13 @@ export const searchCardText = (
     const chosen = CARD_TEXT_PARTS.filter((p) => parts.includes(p))
     if (needle === "" || chosen.length === 0) return []
     const { sql: statement, params } = cardTextSearchSql(userId, needle, chosen)
-    const rows = yield* sql.unsafe<Record<string, string>>(statement, params)
+    const [rows, hidden] = yield* Effect.all([
+      sql.unsafe<Record<string, string>>(statement, params),
+      hiddenBlindEntities(sql, userId)
+    ])
     const hits: Array<CardTextHit> = []
     for (const row of rows) {
+      if (hidden.has(row.entity_id ?? "")) continue
       for (const part of chosen) {
         const excerpt = cardTextExcerpt(row[part] ?? "", needle)
         if (excerpt === null) continue

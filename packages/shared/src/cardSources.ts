@@ -146,7 +146,9 @@ export const SourceCapabilities = Schema.Struct({
     )
   ),
   /** The source lists a card's earlier listings, versions and forks (`SourceFamily`). */
-  families: Schema.optionalKey(Schema.Boolean)
+  families: Schema.optionalKey(Schema.Boolean),
+  /** The source supports uniform random sampling (`GET /api/v1/random` or equivalent). */
+  random: Schema.optionalKey(Schema.Boolean)
 })
 export type SourceCapabilities = typeof SourceCapabilities.Type
 
@@ -516,8 +518,33 @@ export class CardSourcesApi extends RpcGroup.make(
    * records it as recently viewed, as `SourceCard` does.
    */
   Rpc.make("SourceCardForChat", {
-    payload: { sourceId: SourceId, remoteId: Schema.String.check(Schema.isMaxLength(500)) },
+    payload: {
+      sourceId: SourceId,
+      remoteId: Schema.String.check(Schema.isMaxLength(500)),
+      /** Whether to record this card in "Recently viewed" (default true; false in blind roulette). */
+      recordRecent: Schema.optionalKey(Schema.Boolean)
+    },
     success: Schema.Struct({ card: CardForChat, summary: RemoteSummary }),
+    error: sourceErrors
+  }),
+  /** Picks random character cards matching a query, for blind roulette. Never cached. */
+  Rpc.make("SourceRandom", {
+    payload: {
+      sourceId: SourceId,
+      query: SourceQuery,
+      count: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 20 }))),
+      hasGreeting: Schema.optionalKey(Schema.Boolean),
+      skipHeld: Schema.optionalKey(Schema.Boolean),
+      exclude: Schema.optionalKey(
+        Schema.Array(Schema.String.check(Schema.isMaxLength(500))).check(Schema.isMaxLength(200))
+      )
+    },
+    success: Schema.Struct({
+      items: Schema.Array(RemoteSummary),
+      total: Schema.optionalKey(Schema.Number),
+      /** True when the source lacked a native random endpoint and the server sampled search results. */
+      approximate: Schema.optionalKey(Schema.Boolean)
+    }),
     error: sourceErrors
   }),
   /**

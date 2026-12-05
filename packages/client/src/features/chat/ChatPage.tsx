@@ -52,6 +52,8 @@ import { useSession } from "../../session.ts"
 import { CastContext, castView } from "./cast.ts"
 import { ChatSidePanel, type PanelTab, rememberPanel, usePanel } from "./ChatPanels.tsx"
 import { ChatHeader } from "./ChatHeader.tsx"
+import { BlindChatContext, RevealBlindDialog, useSavedBlindState } from "./blindChats.tsx"
+import { CollectionRollBar, ROLL_PARAM } from "./RollBar.tsx"
 import {
   adjustForReading,
   densityMetrics,
@@ -1157,6 +1159,10 @@ function ChatSurface({
   }, [draft, session])
   const navigate = useNavigate()
   const router = useRouter()
+  const rollSearch = useSearch({ strict: false }) as Record<string, unknown>
+  const rollId =
+    typeof rollSearch[ROLL_PARAM] === "string" && rollSearch[ROLL_PARAM] !== "" ? rollSearch[ROLL_PARAM] : null
+  const blind = useSavedBlindState(session.id)
   const { panel, show, close, chatMain, withPanel, wide, userId } = usePanel(urlPanel, view)
   const entry = useLocation({ select: (location) => location.state })
   const shown = useRef({ fork, slot, index: entry.__TSR_index })
@@ -1331,127 +1337,133 @@ function ChatSurface({
   const place = useSidePanelPlace(wide)
   const panelOpen = panel !== null && place.show
   const pictured = useChatPicture(view)
+  const tabCharacters = blind.state?.hideIdentity
+    ? castCharacters(view).filter((c) => c.entityId !== blind.state?.entityId)
+    : castCharacters(view)
   useTabMeta(
     undefined,
-    tabPortrait(
-      castCharacters(view),
-      pictured && view.chat ? { id: view.chat.id, name: title, mediaId: pictured } : null
-    )
+    tabPortrait(tabCharacters, pictured && view.chat ? { id: view.chat.id, name: title, mediaId: pictured } : null)
   )
   const kindRoot = kindRootProps(useChatKindLook(view.chat?.kind))
   // A kind without summaries (a workshop) isn't offered them when it outgrows its context.
   const summariesAllowed = summarizes(view.chat)
   return (
-    <ChatSurfaceProviders session={session} cast={cast} view={view} wide={wide} onOpenPanel={show}>
-      <CastContext value={cast}>
-        {/* The chat's kind marks everything in it: a workshop's accent (spec/WORKSHOP.md §2.5). */}
-        <div
-          {...kindRoot}
-          className="flex min-h-0 flex-1"
-          style={
-            {
-              ...kindRoot.style,
-              "--chat-portrait-width": `${{ small: 48, default: 60, large: 72, largest: 84 }[prefs.portraitSize]}px`
-            } as CSSProperties
-          }
-        >
-          <SlotOutlet slot={chatColumns} props={{ wide }} />
-          <div ref={chatMain} data-chat-main tabIndex={-1} className="relative flex min-w-0 flex-1 flex-col">
-            <ChatBackdrop
-              prefs={prefs}
-              chatId={started ? view.chat?.id : undefined}
-              kind={view.chat?.kind}
-              scene={view.cast?.background}
-            />
-            <ChatHeader
-              session={session}
-              view={view}
-              onJump={jump}
-              onHistory={() => show("history")}
-              panel={{ userId, open: panel, wide, onToggle: (tab) => show(panel === tab ? null : tab) }}
-            />
-            {/* A chat that has outgrown its context with summaries off (spec/LCM.md §2.13): easy to turn on. */}
-            {view.lcm !== null &&
-              summariesAllowed &&
-              !view.lcm.enabled &&
-              view.lcm.leafSlotId === view.leafSlotId &&
-              (view.history?.historyStart?.depth ?? 0) > 0 && (
-                // One line, not a block: it stays while the chat is read for hours.
-                <div
-                  role="status"
-                  className="chat-column flex items-center gap-2 border-b border-border px-2 pb-2 text-sm text-muted"
-                >
-                  {/* A phone's line has room for the gist only; the button says the rest. */}
-                  <span className="min-w-0 flex-1 truncate">
-                    <span className="sm:hidden">Summaries are off.</span>
-                    <span className="hidden sm:inline">The oldest messages aren&rsquo;t sent: summaries are off.</span>
-                  </span>
-                  <Button
-                    hint="Opens summary settings for this chat."
-                    variant="ghost"
-                    className="h-7 shrink-0 px-2 text-accent"
-                    title="The oldest messages aren’t sent to the model. Summaries keep what happened in them in the context."
-                    aria-description="The oldest messages aren’t sent to the model. Summaries keep what happened in them in the context."
-                    onClick={() => setEnabling(true)}
-                  >
-                    Enable summaries
-                  </Button>
-                </div>
-              )}
-            {(view.error ?? branchError) && (
-              <div className="chat-column">
-                <Alert tone="danger">{view.error ?? branchError}</Alert>
-              </div>
-            )}
-            {!view.loading && view.chat?.status === "pending" && view.entries.length === 0 && (
-              <PendingIntro view={view} />
-            )}
-            {view.loading ? (
-              // Takes the messages' place, so the composer is where it will stay.
-              <SkeletonMessages onRetry={() => void session.open(slot ?? null)} />
-            ) : (
-              <MessageList
-                // A replacement layer has different row coordinates. Give it fresh
-                // virtualizer measurements rather than inheriting the old pixel anchor.
-                key={summariesInChat ? "summaries" : "originals"}
+    <BlindChatContext value={blind.state}>
+      <ChatSurfaceProviders session={session} cast={cast} view={view} wide={wide} onOpenPanel={show}>
+        <CastContext value={cast}>
+          {/* The chat's kind marks everything in it: a workshop's accent (spec/WORKSHOP.md §2.5). */}
+          <div
+            {...kindRoot}
+            className="flex min-h-0 flex-1"
+            style={
+              {
+                ...kindRoot.style,
+                "--chat-portrait-width": `${{ small: 48, default: 60, large: 72, largest: 84 }[prefs.portraitSize]}px`
+              } as CSSProperties
+            }
+          >
+            <SlotOutlet slot={chatColumns} props={{ wide }} />
+            <div ref={chatMain} data-chat-main tabIndex={-1} className="relative flex min-w-0 flex-1 flex-col">
+              <ChatBackdrop
+                prefs={prefs}
+                chatId={started ? view.chat?.id : undefined}
+                kind={view.chat?.kind}
+                scene={view.cast?.background}
+              />
+              <ChatHeader
                 session={session}
                 view={view}
-                anchor={reading ? readingAnchorOf(reading) : slot}
-                jump={reading ? null : slot}
-                flashes={flashes}
-                restore={reading}
-                beforeComposerSubmit={beforeComposerSubmit}
-                rail={rail}
-                onBranch={switchBranch}
-                onOpenSummaries={openSummaries}
-                onSwitch={switchView}
+                onJump={jump}
+                onHistory={() => show("history")}
+                panel={{ userId, open: panel, wide, onToggle: (tab) => show(panel === tab ? null : tab) }}
+              />
+              {view.chat?.status === "pending" && rollId !== null && <CollectionRollBar sessionId={rollId} />}
+              {/* A chat that has outgrown its context with summaries off (spec/LCM.md §2.13): easy to turn on. */}
+              {view.lcm !== null &&
+                summariesAllowed &&
+                !view.lcm.enabled &&
+                view.lcm.leafSlotId === view.leafSlotId &&
+                (view.history?.historyStart?.depth ?? 0) > 0 && (
+                  // One line, not a block: it stays while the chat is read for hours.
+                  <div
+                    role="status"
+                    className="chat-column flex items-center gap-2 border-b border-border px-2 pb-2 text-sm text-muted"
+                  >
+                    {/* A phone's line has room for the gist only; the button says the rest. */}
+                    <span className="min-w-0 flex-1 truncate">
+                      <span className="sm:hidden">Summaries are off.</span>
+                      <span className="hidden sm:inline">
+                        The oldest messages aren&rsquo;t sent: summaries are off.
+                      </span>
+                    </span>
+                    <Button
+                      hint="Opens summary settings for this chat."
+                      variant="ghost"
+                      className="h-7 shrink-0 px-2 text-accent"
+                      title="The oldest messages aren’t sent to the model. Summaries keep what happened in them in the context."
+                      aria-description="The oldest messages aren’t sent to the model. Summaries keep what happened in them in the context."
+                      onClick={() => setEnabling(true)}
+                    >
+                      Enable summaries
+                    </Button>
+                  </div>
+                )}
+              {(view.error ?? branchError) && (
+                <div className="chat-column">
+                  <Alert tone="danger">{view.error ?? branchError}</Alert>
+                </div>
+              )}
+              {!view.loading && view.chat?.status === "pending" && view.entries.length === 0 && (
+                <PendingIntro view={view} />
+              )}
+              {view.loading ? (
+                // Takes the messages' place, so the composer is where it will stay.
+                <SkeletonMessages onRetry={() => void session.open(slot ?? null)} />
+              ) : (
+                <MessageList
+                  // A replacement layer has different row coordinates. Give it fresh
+                  // virtualizer measurements rather than inheriting the old pixel anchor.
+                  key={summariesInChat ? "summaries" : "originals"}
+                  session={session}
+                  view={view}
+                  anchor={reading ? readingAnchorOf(reading) : slot}
+                  jump={reading ? null : slot}
+                  flashes={flashes}
+                  restore={reading}
+                  beforeComposerSubmit={beforeComposerSubmit}
+                  rail={rail}
+                  onBranch={switchBranch}
+                  onOpenSummaries={openSummaries}
+                  onSwitch={switchView}
+                />
+              )}
+              <SlotOutlet slot={chatComposerNotes} props={{ view, session }} />
+              <SlotOutlet slot={chatComposer} props={{ session, view, onSettings: show, onBeforeSubmit }} />
+              <SlotOutlet slot={chatOverlays} props={{ session, view }} />
+            </div>
+            {/* Mounted only while open: the surface re-renders with every page of history. */}
+            {panelOpen && (
+              <ChatSidePanel
+                tab={panel}
+                wide={wide}
+                host={place.host}
+                title={title}
+                onTab={show}
+                onClose={close}
+                session={session}
+                view={view}
+                focus={focus}
+                onSummaries={openSummaries}
+                onJump={jump}
+                onEnable={() => setEnabling(true)}
               />
             )}
-            <SlotOutlet slot={chatComposerNotes} props={{ view, session }} />
-            <SlotOutlet slot={chatComposer} props={{ session, view, onSettings: show, onBeforeSubmit }} />
-            <SlotOutlet slot={chatOverlays} props={{ session, view }} />
           </div>
-          {/* Mounted only while open: the surface re-renders with every page of history. */}
-          {panelOpen && (
-            <ChatSidePanel
-              tab={panel}
-              wide={wide}
-              host={place.host}
-              title={title}
-              onTab={show}
-              onClose={close}
-              session={session}
-              view={view}
-              focus={focus}
-              onSummaries={openSummaries}
-              onJump={jump}
-              onEnable={() => setEnabling(true)}
-            />
-          )}
-        </div>
-        {enabling && <EnableLcmDialog session={session} onOpenChange={setEnabling} />}
-      </CastContext>
-    </ChatSurfaceProviders>
+          {enabling && <EnableLcmDialog session={session} onOpenChange={setEnabling} />}
+          <RevealBlindDialog chatId={session.id} open={blind.confirmOpen} onOpenChange={blind.setConfirmOpen} />
+        </CastContext>
+      </ChatSurfaceProviders>
+    </BlindChatContext>
   )
 }
 

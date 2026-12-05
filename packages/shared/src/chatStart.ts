@@ -2,6 +2,7 @@
 // it, and `PreviewChat` (inspectorApi.ts) builds the chat's first request from it without
 // writing anything. Its own module, so the inspector's API doesn't import the chat setup API.
 import { Schema } from "effect"
+import { BlindStartInput } from "./blind.ts"
 import { EntityId, FrozenMacros, MessageImages } from "./chat.ts"
 
 /** The first turn of a new chat: what turns a card's greeting into a chat. */
@@ -50,5 +51,7 @@ export const StartChatInput = {
    * The chat's title; absent or blank, its cast's names. A new chat of a group takes the
    * group's name, so it's one of the group's chats (`ChatGroup`).
    */
-  title: Schema.optionalKey(Schema.String)
+  title: Schema.optionalKey(Schema.String),
+  /** Start the chat in blind mode (cardex roulette): hides card identity/definitions until revealed. */
+  blind: Schema.optionalKey(BlindStartInput)
 }

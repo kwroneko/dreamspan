@@ -26,6 +26,8 @@ import { InlineRename } from "../../ui/InlineRename.tsx"
 import { forksChanged } from "../chat/forks.ts"
 import { SplitChatDialog } from "../chat/SplitChatDialog.tsx"
 import { Avatar, PortraitOverflow } from "../../ui/Avatar.tsx"
+import { BlindAvatar } from "../../ui/BlindAvatar.tsx"
+import { BLIND_CHARACTER_NAME, BLIND_CHAT_TITLE, useBlindChat } from "../chat/blindChats.tsx"
 import { useSession } from "../../session.ts"
 import { rememberedPanel } from "../chat/ChatPanels.tsx"
 import { useWide } from "../chat/ChatPanels.tsx"
@@ -81,12 +83,14 @@ export function PinButton({
   className?: string
 }) {
   const action = useAction()
+  const blind = useBlindChat(fork.sourceChatId ?? fork.chat.id)
   const pinned = branch ? fork.pinned : fork.chatPinned
+  const chatLabel = blind?.hideIdentity && !fork.chat.title ? BLIND_CHAT_TITLE : fork.chatName
   return (
     <span className="shrink-0">
       {/* A pin, filled when pinned: the star is a favourite character's (cardBrowse.tsx). */}
       <IconButton
-        label={`${pinned ? "Unpin" : "Pin"} ${branch ? fork.name : fork.chatName}`}
+        label={`${pinned ? "Unpin" : "Pin"} ${branch ? fork.name : chatLabel}`}
         icon="pin"
         filled={pinned}
         aria-pressed={pinned}
@@ -564,6 +568,8 @@ export function ForkRow({
   entity?: EntityId | null
 }) {
   const open = useOpenFork(fork, scopeChat, splitNavigation)
+  const blind = useBlindChat(fork.sourceChatId ?? fork.chat.id)
+  const hideBlindIdentity = blind?.hideIdentity === true
   const besideHref = useRouter().buildLocation(forkLink(fork)).href
   const canBeside = useCanOpenBeside()
   const [menu, setMenu] = useState(false)
@@ -579,15 +585,19 @@ export function ForkRow({
   // Not read yet (a cold library's first pass): its chat's name when that doesn't come from
   // its cast (the server sends none then), quiet bars for the rest, in the lines' own boxes.
   const pending = fork.pending === true
+  const baseChatName = hideBlindIdentity && !fork.chat.title ? BLIND_CHAT_TITLE : fork.chatName
+  const castNames = fork.cast.map((c) =>
+    hideBlindIdentity && c.entityId === blind?.entityId ? BLIND_CHARACTER_NAME : c.name
+  )
   // A row for a chat shows its name; one among its chat's branches, the branch's label. Where
   // rows of several chats mix, the chat's name, with a named branch's name after it
   // and an unnamed one's label under it once the chat has more than one.
   const title = branchOnly
     ? label
     : perFork && (fork.thread || fork.named)
-      ? `${fork.chatName} › ${label}`
-      : fork.chatName
-  const nameless = pending && fork.chatName === ""
+      ? `${baseChatName} › ${label}`
+      : baseChatName
+  const nameless = pending && baseChatName === ""
   const shownTitle = nameless ? "this chat" : title
   const branchLine = !branchOnly && perFork && !fork.thread && !fork.named && fork.branches > 1 ? label : null
   const last = perFork ? (fork.endAt ?? fork.createdAt) : fork.chatRecentAt
@@ -633,10 +643,10 @@ export function ForkRow({
             >
               {!branchOnly && reservePortraits && <ReservedPortraits fork={fork} pending={pending} />}
               {!branchOnly && !reservePortraits && (
-                <Tooltip label={`Characters: ${fork.cast.map((c) => c.name).join(", ")}`}>
+                <Tooltip label={`Characters: ${castNames.join(", ")}`}>
                   <span
                     tabIndex={0}
-                    aria-label={`Characters: ${fork.cast.map((c) => c.name).join(", ")}`}
+                    aria-label={`Characters: ${castNames.join(", ")}`}
                     data-row-portraits
                     data-layout-audit-ignore="overlap: The count tile sits partly behind the last fully visible portrait; gap: Portraits have a positive gap while the count tile intentionally overlaps the last portrait"
                     className="relative flex w-fit shrink-0 gap-0.5 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-focus"
@@ -650,7 +660,7 @@ export function ForkRow({
                             {i === 0 && (
                               <Avatar
                                 id={fork.chat.id}
-                                name={fork.chatName}
+                                name={baseChatName}
                                 mediaId={fork.chat.picture ?? null}
                                 size="md"
                               />
@@ -666,16 +676,28 @@ export function ForkRow({
                     ) : (
                       <>
                         {fork.cast.length === 0 && <span data-portrait-slot className="h-12 w-8 shrink-0" />}
-                        {fork.cast.slice(0, 2).map((c) => (
-                          <Avatar
-                            key={c.entityId}
-                            id={c.entityId}
-                            name={c.name}
-                            mediaId={c.avatarMediaId}
-                            crop={c.avatarCrop}
-                            size="md"
-                          />
-                        ))}
+                        {fork.cast
+                          .slice(0, 2)
+                          .map((c) =>
+                            hideBlindIdentity && c.entityId === blind?.entityId ? (
+                              <BlindAvatar
+                                key={c.entityId}
+                                mediaId={c.avatarMediaId}
+                                crop={c.avatarCrop}
+                                size="md"
+                                interactive={false}
+                              />
+                            ) : (
+                              <Avatar
+                                key={c.entityId}
+                                id={c.entityId}
+                                name={c.name}
+                                mediaId={c.avatarMediaId}
+                                crop={c.avatarCrop}
+                                size="md"
+                              />
+                            )
+                          )}
                         <PortraitOverflow remaining={fork.cast.length - 2} fixedWidth className="fork-row-overflow" />
                       </>
                     )}
@@ -702,7 +724,12 @@ export function ForkRow({
                 )}
                 {details && fork.cast.length > 1 && (
                   <span className="line-clamp-2 text-xs text-muted [overflow-wrap:anywhere]">
-                    with {fork.cast.map((c) => c.label).join(", ")}
+                    with{" "}
+                    {fork.cast
+                      .map((c) =>
+                        hideBlindIdentity && c.entityId === blind?.entityId ? BLIND_CHARACTER_NAME : c.label
+                      )
+                      .join(", ")}
                   </span>
                 )}
                 {details && !pending && (
@@ -1324,6 +1351,7 @@ function Browser() {
           sources={sources}
           onSource={(id) => setBrowse({ source: id })}
           filtersId="side-source-filters"
+          random={{ search: needle, text }}
         />
       )}
       {/* Below every filter row, directly above the list it navigates. In All chats too, as where

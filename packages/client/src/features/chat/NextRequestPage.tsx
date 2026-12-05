@@ -11,12 +11,14 @@ import { CenterHeaderContent } from "../../ui/CenterHeader.tsx"
 import { Loading } from "../../ui/Spinner.tsx"
 import { useCaller } from "../editor/caller.ts"
 import { useTitle } from "../shell.tsx"
+import { BlindPanelVeil, useBlindChat } from "./blindChats.tsx"
 import { nextRequestOf, nextRequests } from "./nextRequest.ts"
 
 const DraftRequestView = lazy(() => import("./ContextPage.tsx").then((m) => ({ default: m.DraftRequestView })))
 
 export function NextRequestPage() {
   const { chat, leaf, fork, chatTab } = nextRequestOf(useSearch({ strict: false }))
+  const blind = useBlindChat(chat)
   useSyncExternalStore(nextRequests.subscribe, nextRequests.version)
   const live = chat === null ? null : nextRequests.find(chat, chatTab)
   const at = live ?? { leaf, fork, revision: null }
@@ -38,7 +40,7 @@ export function NextRequestPage() {
     error: null
   })
   useEffect(() => {
-    if (chat === null) return
+    if (chat === null || blind !== null) return
     let current = true
     if (live === null)
       void call((client) => client("GetChat", { chatId: chat })).then((result) => {
@@ -78,6 +80,8 @@ export function NextRequestPage() {
       </header>
       {chat === null ? (
         <p className="text-sm">This link doesn't name a chat.</p>
+      ) : blind !== null ? (
+        <BlindPanelVeil subject="request" />
       ) : state.request !== null ? (
         <div className={fresh ? "" : "opacity-60"}>
           <Suspense fallback={<Loading label="Loading the request…" />}>

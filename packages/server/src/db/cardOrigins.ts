@@ -21,6 +21,7 @@ import type { LibraryImport } from "@dreamspan/shared/libraryImport.ts"
 import { Effect } from "effect"
 import { SqlClient, type SqlError } from "effect/sql"
 import { DraftKey } from "@dreamspan/shared/drafts.ts"
+import { markBlindChat } from "./blindChats.ts"
 import type { ReadOps, RefChange, RefOperationRefused, StartChatResult, StorageError, WriteOps } from "./ops.ts"
 import type { EditConflict, InvalidDocument } from "@dreamspan/shared/editorApi.ts"
 import type { StaleWrite } from "@dreamspan/shared/errors.ts"
@@ -493,7 +494,7 @@ export const makeAdoptWriteHandlers = (
           return { reverted }
         }).pipe(transaction(sql, "RevertRemoteDrafts")),
       AdoptRemoteCard: (payload) => adopt(payload).pipe(transaction(sql, "AdoptRemoteCard")),
-      AdoptAndStartChat: ({ adopt: cards, start }) =>
+      AdoptAndStartChat: ({ adopt: cards, start, blind }) =>
         Effect.gen(function* () {
           const adopted: Array<{ placeholder: EntityId; entityId: EntityId; refId: RefId; existing: boolean }> = []
           for (const { placeholder, ...card } of cards) {
@@ -504,6 +505,7 @@ export const makeAdoptWriteHandlers = (
           const id = (entity: EntityId) => swap.get(entity) ?? entity
           const started = yield* startChat({
             ...start,
+            ...(blind !== undefined && blind.hideIdentity && !start.title?.trim() ? { title: "Blind chat" } : {}),
             cards: [...new Set(start.cards.map(id))],
             persona: start.persona === null ? null : id(start.persona),
             greeters: start.greeters.map((greeter) => ({ ...greeter, entityId: id(greeter.entityId) })),
@@ -512,6 +514,15 @@ export const makeAdoptWriteHandlers = (
                 ? start.first
                 : { ...start.first, speakerEntityId: id(start.first.speakerEntityId) }
           })
+          if (blind !== undefined && adopted.length > 0) {
+            const primary = adopted[0]!
+            yield* markBlindChat(sql, start.userId, started.chat.id, {
+              entityId: primary.entityId,
+              ownedCard: !primary.existing,
+              hideIdentity: blind.hideIdentity,
+              startedAt: Date.now()
+            })
+          }
           return { ...started, adopted }
         }).pipe(transaction(sql, "AdoptAndStartChat"))
     } satisfies Partial<Writes>

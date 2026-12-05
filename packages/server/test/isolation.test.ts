@@ -3954,6 +3954,23 @@ const matrix: { readonly [Tag in Rpc.Tag<AppRpcs>]: Entry } = {
         "NotFound"
       )
   },
+  SourceRandom: {
+    probe: (actor) =>
+      refused(
+        actor.api.SourceRandom({
+          sourceId: "cardex",
+          query: { text: "", tags: [], excludeTags: [], filters: {}, sort: null, reverse: false },
+          count: 5
+        }),
+        "NotFound"
+      )
+  },
+  GetBlindChats: {
+    probe: (actor) => Effect.map(actor.api.GetBlindChats(), (res) => assert.deepStrictEqual(res, {}))
+  },
+  RevealBlindChat: {
+    probe: (actor, owner) => refused(actor.api.RevealBlindChat({ chatId: owner.quiet.chatId }), "NotFound")
+  },
   SourceSuggestions: {
     probe: (actor) =>
       refused(

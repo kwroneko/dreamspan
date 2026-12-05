@@ -12,6 +12,7 @@ import { useTitle } from "../shell.tsx"
 import { itemKey } from "../workbench/kinds.ts"
 import { allTabs, findTab } from "../workbench/model.ts"
 import { useWorkbenchTab } from "../workbench/tab.tsx"
+import { BlindPanelVeil } from "./blindChats.tsx"
 import { firstRequestOf, firstRequests } from "./firstRequest.ts"
 
 const DraftRequestView = lazy(() => import("./ContextPage.tsx").then((m) => ({ default: m.DraftRequestView })))
@@ -66,7 +67,9 @@ export function FirstRequestPage() {
           </a>
         </Tooltip>
       )}
-      {request !== null ? (
+      {pending !== null && /^\/sources\/[^/]+\/roulette(?:[?#]|$)/.test(pending) ? (
+        <BlindPanelVeil subject="request" />
+      ) : request !== null ? (
         <Suspense fallback={<Loading label="Loading the request…" />}>
           <DraftRequestView request={request} />
         </Suspense>

@@ -5,10 +5,13 @@ import { CardGroupingControl } from "./cardGrouping.tsx"
 import { useId, useLayoutEffect, useRef } from "react"
 import { Input } from "../../ui/Field.tsx"
 import { type SourceBrowse, SourceSortControl } from "../cardSources/browse.tsx"
+import { RouletteButton } from "../cardSources/RouletteButton.tsx"
 import { SourceSearchOptions } from "../cardSources/filters.tsx"
 import type { CardSearchPart } from "@dreamspan/shared/cardTextSearch.ts"
 import { CardSearchParts } from "./CardSearchParts.tsx"
+import type { CardTextMatches } from "./cardTextMatches.ts"
 import { type CardBrowse, CardFilterControl, CardSortControl, IncludePersonas } from "./cardBrowse.tsx"
+import { RandomCardButton } from "./RandomCardButton.tsx"
 import { SlotOutlet } from "../../slots.tsx"
 import { cardGridActions } from "./homeSlots.ts"
 import { browsable, type ShellLibrary, useGroupCount } from "./shellData.tsx"
@@ -22,6 +25,7 @@ export function CardGridControls({
   searchLabel,
   parts,
   onParts,
+  text,
   sources,
   onSource,
   filtersId
@@ -35,6 +39,8 @@ export function CardGridControls({
   /** The parts of a card the search looks in ("In:" beside the box, CardSearchParts.tsx). */
   parts: ReadonlyArray<CardSearchPart>
   onParts: (parts: ReadonlyArray<CardSearchPart>) => void
+  /** Full-text matches for the current local search, when parts extend beyond names. */
+  text?: CardTextMatches | undefined
   /**
    * The card sources Show offers; while one is shown, the search and sort work on it
    * (spec/CARD-SOURCES.md §3.2), and Include personas and Group forks stay, disabled: every tab
@@ -141,7 +147,14 @@ export function CardGridControls({
               source isn't the library, so they're left out there (owner, 2026-11-24): on the
               sort's free side, so nothing else moves. */}
           <div className="flex max-w-full items-start gap-2">
-            {!shown && <SlotOutlet slot={cardGridActions} props={{ place: "home" }} />}
+            {shown && sources ? (
+              <RouletteButton browse={sources} />
+            ) : (
+              <>
+                <RandomCardButton data={data} browse={browse} search={search} text={text} />
+                <SlotOutlet slot={cardGridActions} props={{ place: "home" }} />
+              </>
+            )}
             <div className="flex min-w-0 max-w-full items-start gap-1 [&>button]:mt-[3px]">
               {shown && sources ? (
                 <>

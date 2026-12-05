@@ -9,6 +9,7 @@ import { makeChangeReversalWriteHandlers } from "./changeReversals.ts"
 import { makeWorkshopGrantWriteHandlers } from "./workshopGrants.ts"
 import { makeWorkshopSightWriteHandlers } from "./workshopSight.ts"
 import { makePersonaLockWriteHandlers } from "./personaLocks.ts"
+import { makeBlindChatWriteHandlers } from "./blindChats.ts"
 import { installStorageKindValidation } from "./storageKinds.ts"
 import { makeStImportPrefix, stImportPrefixHandlers } from "./stImportPrefix.ts"
 import { stateModuleHandlers } from "./stateModules.ts"
@@ -151,6 +152,7 @@ const handlers = Layer.unwrap(
               ...(yield* makeWorkshopGrantWriteHandlers),
               ...(yield* makeWorkshopSightWriteHandlers),
               ...(yield* makePersonaLockWriteHandlers),
+              ...(yield* makeBlindChatWriteHandlers),
               ...(yield* makePluginWriteHandlers),
               ...(yield* makeFileVersionWriteHandlers),
               ...(yield* makeFileShareWriteHandlers),

@@ -22,10 +22,12 @@ import { AsyncResult } from "effect/reactivity"
 import { useId, useMemo, useState, useSyncExternalStore } from "react"
 import type { AppError } from "../../errors.ts"
 import { Avatar } from "../../ui/Avatar.tsx"
+import { BlindAvatar } from "../../ui/BlindAvatar.tsx"
 import { Menu, MenuCheckboxItem, MenuItem } from "../../ui/Menu.tsx"
 import { Badge } from "../../ui/Surface.tsx"
 import { IconButton } from "../../ui/Tooltip.tsx"
 import { SlotOutlet } from "../../slots.tsx"
+import { BLIND_CHARACTER_NAME, useActiveBlind } from "./blindChats.tsx"
 import { castView } from "./cast.ts"
 import { useShowPanel } from "./panels.tsx"
 import { PendingPersonaSwitch, PersonaSwitch } from "./PersonaSwitch.tsx"
@@ -64,7 +66,9 @@ function MemberMore({
   onOpenChange?: (open: boolean) => void
 }) {
   const showPanel = useShowPanel()
-  const name = card.name
+  const blind = useActiveBlind()
+  const isBlindCard = blind !== null && card.entityId === blind.entityId
+  const name = isBlindCard && blind.hideIdentity ? BLIND_CHARACTER_NAME : card.name
   return (
     <Menu
       trigger={<IconButton icon="more" label={`More for ${name}`} />}
@@ -73,17 +77,29 @@ function MemberMore({
       open={open}
       {...(onOpenChange ? { onOpenChange: (next: boolean) => onOpenChange(next) } : {})}
     >
+      {isBlindCard && (
+        <MenuItem
+          description="Permanently show this character’s name, portrait, and definitions."
+          onClick={blind.requestReveal}
+        >
+          Reveal character
+        </MenuItem>
+      )}
       <MenuItem
         description={`The composer writes as ${name}: what you send is their message.`}
         onClick={() => writeAs(session, card.entityId)}
       >
         Write as {name}
       </MenuItem>
-      <SlotOutlet slot={castMemberNavigation} props={{ session, card }} />
-      <MenuItem description="Edit their card here." onClick={() => showPanel(`card:${card.entityId}`)}>
-        Edit the card here
-      </MenuItem>
-      <ChatCardActions session={session} card={card} info={info} persona={persona} surface="cast" />
+      {!isBlindCard && (
+        <>
+          <SlotOutlet slot={castMemberNavigation} props={{ session, card }} />
+          <MenuItem description="Edit their card here." onClick={() => showPanel(`card:${card.entityId}`)}>
+            Edit the card here
+          </MenuItem>
+          <ChatCardActions session={session} card={card} info={info} persona={persona} surface="cast" />
+        </>
+      )}
       {!persona && (
         <>
           <MenuCheckboxItem
@@ -132,7 +148,10 @@ function CastRow({
   children: ReactNode
 }) {
   const showPanel = useShowPanel()
-  const name = card.name
+  const blind = useActiveBlind()
+  const isBlindCard = blind !== null && card.entityId === blind.entityId
+  const hideIdentity = isBlindCard && blind.hideIdentity
+  const name = hideIdentity ? BLIND_CHARACTER_NAME : card.name
   return (
     <li
       aria-label={name}
@@ -145,10 +164,27 @@ function CastRow({
       }}
     >
       <span className={dimmed ? "opacity-50" : ""}>
-        <Avatar id={card.entityId} name={name} mediaId={card.avatarMediaId} crop={card.avatarCrop} size="lg" preview />
+        {hideIdentity ? (
+          <BlindAvatar mediaId={card.avatarMediaId} crop={card.avatarCrop} size="lg" onReveal={blind.requestReveal} />
+        ) : (
+          <Avatar
+            id={card.entityId}
+            name={name}
+            mediaId={card.avatarMediaId}
+            crop={card.avatarCrop}
+            size="lg"
+            preview
+          />
+        )}
       </span>
       <div className="flex min-w-0 flex-1 flex-col items-start gap-0.5">
-        <Tooltip label="Opens this character’s card in the panel.">
+        <Tooltip
+          label={
+            isBlindCard
+              ? "Details stay hidden while blind mode is active."
+              : "Opens this character’s card in the panel."
+          }
+        >
           <button
             type="button"
             title={name}

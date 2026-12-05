@@ -101,6 +101,19 @@ export interface CardSourceAdapter {
     query: SourceQuery,
     page: string | null
   ) => Effect.Effect<AdapterPage, SourceFailed>
+  /** Random character cards matching a query (blind roulette). Optional; falls back to search sampling when absent. */
+  readonly random?: (
+    http: SourceHttp,
+    query: SourceQuery,
+    options: {
+      readonly count: number
+      readonly hasGreeting: boolean
+      readonly exclude: ReadonlyArray<string>
+    }
+  ) => Effect.Effect<
+    { readonly items: ReadonlyArray<AdapterSummary>; readonly total?: number; readonly approximate?: boolean },
+    SourceFailed
+  >
   readonly tags?: (
     http: SourceHttp,
     prefix: string

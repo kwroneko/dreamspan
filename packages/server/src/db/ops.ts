@@ -1,3 +1,4 @@
+import { BlindChatsMap, BlindStartInput } from "@dreamspan/shared/blind.ts"
 import { ChatBackgroundChange, ChatBackgroundGallery } from "@dreamspan/shared/chatBackgrounds.ts"
 import { DatabaseStartup } from "@dreamspan/shared/databaseStartup.ts"
 import {
@@ -3751,7 +3752,8 @@ const WriteOpsLibraryOwn = RpcGroup.make(
   Rpc.make("AdoptAndStartChat", {
     payload: {
       adopt: Schema.Array(Schema.Struct({ placeholder: EntityId, ...AdoptFields })).check(Schema.isMaxLength(20)),
-      start: Schema.Struct(StartChatFields)
+      start: Schema.Struct(StartChatFields),
+      blind: Schema.optionalKey(BlindStartInput)
     },
     success: Schema.Struct({
       ...StartChatResult.fields,
@@ -5166,6 +5168,12 @@ const WriteOpsLibraryOwn = RpcGroup.make(
       forkId: Schema.NullOr(ForkId)
     },
     success: Schema.Struct({ slotId: SlotId, fork: Fork, chat: Chat }),
+    error: Schema.Union([NotFound, StorageError])
+  }),
+  /** Permanently lifts blind mode on a chat and unhides its adopted card in the library. */
+  Rpc.make("RevealBlindChat", {
+    payload: { userId: UserId, chatId: ChatId },
+    success: Schema.Struct({ chatId: ChatId, entityId: Schema.NullOr(EntityId), revealed: Schema.Boolean }),
     error: Schema.Union([NotFound, StorageError])
   })
 )
@@ -7653,6 +7661,12 @@ const ReadOpsOwn = RpcGroup.make(
     payload: { userId: UserId, chatId: ChatId, forkId: ForkId },
     success: Schema.Array(ThreadSet),
     error: Schema.Union([NotFound, StorageError])
+  }),
+  /** Unrevealed blind chats for this user, keyed by chat id. */
+  Rpc.make("GetBlindChats", {
+    payload: { userId: UserId },
+    success: BlindChatsMap,
+    error: StorageError
   })
 )
 

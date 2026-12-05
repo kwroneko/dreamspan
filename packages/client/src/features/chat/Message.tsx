@@ -45,7 +45,9 @@ import {
 import type { AppError } from "../../errors.ts"
 import { useEditorFocus } from "../../textActions.tsx"
 import { Avatar } from "../../ui/Avatar.tsx"
+import { BlindAvatar } from "../../ui/BlindAvatar.tsx"
 import { Button } from "../../ui/Button.tsx"
+import { BLIND_CHARACTER_NAME, useActiveBlind } from "./blindChats.tsx"
 import { Icon, type IconName } from "../../ui/Icon.tsx"
 import { Markdown } from "../../ui/Markdown.tsx"
 import { caretSpotAt, type EditCaret } from "../../ui/editCaret.ts"
@@ -871,7 +873,9 @@ export const Message = memo(function Message({
   // impersonation). It picks the menu's actions; › past the last version generates on every
   // message, the user's own turns too (VersionControls.tsx).
   const generated = model || version.writer === "model" || versions?.at(-1)?.writer === "model"
-  const name = speaker?.name ?? (model ? "Model" : "You")
+  const blind = useActiveBlind()
+  const blindSpeaker = blind !== null && blind.hideIdentity && speakerId === blind.entityId
+  const name = blindSpeaker ? BLIND_CHARACTER_NAME : (speaker?.name ?? (model ? "Model" : "You"))
   // "Who replies next" (DESIGN §2.3): until the decision model has chosen, the reply names no one,
   // since the speaker it holds meanwhile is only Auto's fallback.
   const choosing = generating && version.speakerPick?.by === "auto"
@@ -1313,6 +1317,14 @@ export const Message = memo(function Message({
       <div className="flex shrink-0 flex-col items-center gap-1.5">
         {choosing ? (
           <Avatar id="" name="?" size="chat" className="mt-0.5" />
+        ) : blindSpeaker ? (
+          <BlindAvatar
+            mediaId={speaker?.avatarMediaId ?? null}
+            crop={speaker?.avatarCrop}
+            size="chat"
+            onReveal={blind.requestReveal}
+            className={`mt-0.5 ${hidden ? "opacity-50 grayscale" : ""}`}
+          />
         ) : (
           <Avatar
             id={speakerId ?? (model ? "model" : "you")}

@@ -4,7 +4,10 @@ import { CardGroupingControl } from "./cardGrouping.tsx"
 // The home page lays the same parts out with CardGridControls. A card source shown (the
 // left panel's) takes over the sort, and its Filters sits beside the filter choice.
 import { type SourceBrowse, SourceFiltersButton, SourceSortControl } from "../cardSources/browse.tsx"
+import { RouletteButton } from "../cardSources/RouletteButton.tsx"
+import type { CardTextMatches } from "./cardTextMatches.ts"
 import { type CardBrowse, CardFilterControl, CardSortControl, IncludePersonas } from "./cardBrowse.tsx"
+import { RandomCardButton } from "./RandomCardButton.tsx"
 import { browsable, type ShellLibrary, useGroupCount } from "./shellData.tsx"
 
 type SourceProps = {
@@ -49,7 +52,8 @@ export function CardBrowseBar({
   families = false,
   sources,
   onSource,
-  filtersId = ""
+  filtersId = "",
+  random
 }: {
   data: ShellLibrary
   browse: CardBrowse
@@ -62,6 +66,8 @@ export function CardBrowseBar({
   families?: boolean
   /** The Filters panel's id, for its button. */
   filtersId?: string
+  /** Offer a compact Random / Roulette button on the free side of the row (sidebar Characters). */
+  random?: { readonly search: string; readonly text?: CardTextMatches | undefined } | undefined
 } & SourceProps) {
   const shown = sources?.info ?? null
   // The bar's width alone decides its lines, never the choice shown: from 27rem the filter takes
@@ -91,6 +97,12 @@ export function CardBrowseBar({
             )}
           </div>
           {shown && sources && <SourceFiltersButton compact browse={sources} panelId={filtersId} />}
+          {random &&
+            (shown && sources ? (
+              <RouletteButton compact browse={sources} />
+            ) : (
+              <RandomCardButton compact data={data} browse={browse} search={random.search} text={random.text} />
+            ))}
         </div>
         <div className="ms-auto flex shrink-0 items-center gap-1">
           {shown && sources ? (

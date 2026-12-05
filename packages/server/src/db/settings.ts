@@ -14,6 +14,7 @@ import type { SqlClient } from "effect/sql"
 import { makeRegistry } from "@dreamspan/shared/registry.ts"
 import { CustomCssCopies, DisplayPrefs } from "@dreamspan/shared/chatApi.ts"
 import { BinLimits } from "@dreamspan/shared/bin.ts"
+import { BLIND_CHATS_KEY, BlindChatsMap } from "@dreamspan/shared/blind.ts"
 import { SourceAdminSettings, SourcePrefs } from "@dreamspan/shared/cardSources.ts"
 import { CostRules } from "@dreamspan/shared/costFormulas.ts"
 import { DecisionPointSetting } from "@dreamspan/shared/decisions.ts"
@@ -34,6 +35,7 @@ export const USER_ONLY_SETTINGS: ReadonlySet<string> = new Set([
   CARD_GRANTS,
   ALWAYS_GRANTS,
   CUSTOM_CSS_COPIES,
+  BLIND_CHATS_KEY,
   "refusal.retry"
 ])
 
@@ -142,6 +144,7 @@ const definitions: ReadonlyArray<SettingDefinition> = [
   },
   { id: "bin.limits", scope: "user", schema: BinLimits },
   { id: "sources", scope: "user", schema: SourcePrefs },
+  { id: BLIND_CHATS_KEY, scope: "user", schema: BlindChatsMap },
   { id: "sources.admin", scope: "app", schema: SourceAdminSettings },
   // Admins' Files quotas per account, in bytes (files/quota.ts); absent: FILES_QUOTA.
   {

@@ -88,6 +88,7 @@ import {
   AuthenticatedTextSearchApi,
   AuthenticatedDraftPreviewApi,
   AuthenticatedCardSourcesApi,
+  AuthenticatedBlindChatsApi,
   AuthenticatedSummaryRequestApi,
   AuthenticatedResetSummariesApi,
   AuthenticatedSummaryDraftStateApi,
@@ -177,6 +178,7 @@ import * as Secrets from "./secrets.ts"
 import { makeTextSearchHandlers } from "./api/textSearch.ts"
 import { makeMcpHandlers } from "./api/mcp.ts"
 import { makePersonaLockHandlers } from "./api/personaLock.ts"
+import { makeBlindChatHandlers } from "./api/blindChats.ts"
 import { makeDraftChatHandlers } from "./api/draftChats.ts"
 import * as McpConnections from "./mcp/McpConnections.ts"
 import manifest from "../../../package.json" with { type: "json" }
@@ -320,6 +322,7 @@ const HandlerLayers = Layer.mergeAll(
   AuthenticatedPersonaLockApi.toLayer(makePersonaLockHandlers),
   AuthenticatedDraftChatApi.toLayer(makeDraftChatHandlers),
   AuthenticatedCardSourcesApi.toLayer(makeCardSourceHandlers),
+  AuthenticatedBlindChatsApi.toLayer(makeBlindChatHandlers),
   AuthenticatedGalleryApi.toLayer(makeGalleryHandlers),
   AuthenticatedProviderListApi.toLayer(makeProviderListHandlers),
   AuthenticatedMcpApi.toLayer(makeMcpHandlers),

@@ -69,7 +69,7 @@ export function useSourceList(): ReadonlyArray<SourceInfo> | null {
 const capabilities = new Map<string, SourceCapabilities>()
 
 /** A source's capabilities, asked once per page load; nothing is asked while `sourceId` is null. */
-function useCapabilities(sourceId: string | null) {
+export function useCapabilities(sourceId: string | null) {
   const call = useSourceCall()
   const [state, setState] = useState<{
     id: string | null
@@ -97,7 +97,7 @@ function useCapabilities(sourceId: string | null) {
 }
 
 /** The query sent: the user's choices, with the remembered (or the source's default) content rating. */
-const queryOf = (caps: SourceCapabilities, info: SourceInfo, remote: RemoteBrowse): SourceQuery => {
+export const queryOf = (caps: SourceCapabilities, info: SourceInfo, remote: RemoteBrowse): SourceQuery => {
   const filters: Record<string, SourceFilterValue> = { ...remote.filters }
   const ratings = caps.ratings
   if (ratings && filters[ratings.filterId] === undefined) {
@@ -261,7 +261,7 @@ export const totalLabel = (results: Results | null) =>
     : `${results.estimated ? "~" : ""}${numberFormat.format(results.total)}${results.capped ? "+" : ""}`
 
 /** How many filters are set, for the Filters button: tags, and the filters away from their default. */
-const filterCount = (query: SourceQuery | null, caps: SourceCapabilities | undefined) =>
+export const filterCount = (query: SourceQuery | null, caps: SourceCapabilities | undefined) =>
   query === null
     ? 0
     : query.tags.length +

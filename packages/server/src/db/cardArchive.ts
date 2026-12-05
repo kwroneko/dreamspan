@@ -4,6 +4,7 @@ import type { SqlClient } from "effect/sql"
 import { cardArchiveCriteria, type ArchiveCriteria } from "@dreamspan/shared/cardArchive.ts"
 import type { EntityId } from "@dreamspan/shared/chat.ts"
 import type { RefId } from "@dreamspan/shared/library.ts"
+import { hiddenBlindEntities } from "./blindChats.ts"
 import { readFavourites } from "./cardFavourites.ts"
 
 /** Shared with the query-plan regression; no documents or message text. */
@@ -62,12 +63,14 @@ export const archiveCandidates = Effect.fnUntraced(function* (
     userMessages: number
   }>(archiveCandidatesSql, archiveCandidatesParams(userId))
   const favourites = new Set((yield* readFavourites(sql, userId)).on)
+  const hiddenBlind = yield* hiddenBlindEntities(sql, userId)
   const now = Date.now()
   return rows
     .map((row) => ({ ...row, lastUsedAt: row.lastUsedAt || null }))
     .filter(
       (row) =>
         !favourites.has(row.entityId) &&
+        !hiddenBlind.has(row.entityId) &&
         cardArchiveCriteria.list().some((criterion) => {
           const amount = criteria[criterion.id]
           return amount !== undefined && criterion.matches(row, now, amount)

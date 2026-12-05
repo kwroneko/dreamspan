@@ -40,6 +40,7 @@ import { makeWorkshopGrantReadHandlers } from "./workshopGrants.ts"
 import { makeWorkshopSightReadHandlers } from "./workshopSight.ts"
 import { makeChangeReversalReadHandlers } from "./changeReversals.ts"
 import { makePersonaLockReadHandlers } from "./personaLocks.ts"
+import { makeBlindChatReadHandlers } from "./blindChats.ts"
 import { makeWorkshopAttachReadHandlers } from "./workshopAttach.ts"
 import { ReadOps } from "./ops.ts"
 import { type OpsOf, serveOps } from "./opsOf.ts"
@@ -99,6 +100,7 @@ RpcServer.layer<OpsOf<typeof ReadOps>>(ReadOps, { concurrency: 1, disableFatalDe
               makeSubagentReadHandlers,
               makeSubagentSettingReadHandlers,
               makePersonaLockReadHandlers,
+              makeBlindChatReadHandlers,
               makeChangeReversalReadHandlers
             ]),
             ([
@@ -133,6 +135,7 @@ RpcServer.layer<OpsOf<typeof ReadOps>>(ReadOps, { concurrency: 1, disableFatalDe
               subagents,
               subagentSettings,
               personaLocks,
+              blindChats,
               reversals
             ]) =>
               ReadOps.of(
@@ -169,6 +172,7 @@ RpcServer.layer<OpsOf<typeof ReadOps>>(ReadOps, { concurrency: 1, disableFatalDe
                       ...fileShares,
                       ...workingFolders,
                       ...personaLocks,
+                      ...blindChats,
                       ...subagents,
                       ...subagentSettings
                     })

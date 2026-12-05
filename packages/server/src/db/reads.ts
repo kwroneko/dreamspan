@@ -1,5 +1,6 @@
 import { listed } from "./listedChats.ts"
 import { operationInfo } from "./operationPolicies.ts"
+import { hiddenBlindEntities } from "./blindChats.ts"
 import { archiveCandidates } from "./cardArchive.ts"
 import { LibraryRef } from "@dreamspan/shared/library.ts"
 import { makeForkMergeQueries } from "./forkMerge.ts"
@@ -722,8 +723,10 @@ export const makeReadHandlers = Effect.gen(function* () {
           [userId, kind, archived ? 1 : 0, tag, tag, globalSharedOnly ? 1 : 0]
         )
         .pipe(
-          Effect.flatMap((rows) =>
+          Effect.flatMap((allRows) =>
             Effect.gen(function* () {
+              const hidden = kind === "card" ? yield* hiddenBlindEntities(sql, userId) : null
+              const rows = hidden && hidden.size > 0 ? allRows.filter((r) => !hidden.has(r.entity_id)) : allRows
               if (!withFilterData || kind !== "card" || !rows.length) return rows.map(toLibraryRef)
               const data = yield* sql<{ id: string; source_path: string | null; tags: string | null }>`
               SELECT r.id, r.source_path, json_extract(h.doc_json, '$.tags') AS tags

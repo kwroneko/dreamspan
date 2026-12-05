@@ -3,7 +3,10 @@
 // notice of a newer version of a card added from one (§3.8) under every card editor's actions.
 import { remoteEntityId } from "@dreamspan/shared/cardSources.ts"
 import { Navigate, useParams } from "@tanstack/react-router"
+import { lazy, Suspense } from "react"
 import { routes } from "../../routes.tsx"
+import { Loading, reloadPage } from "../../ui/Spinner.tsx"
+import { sidebarSearch } from "../characters/sidebarSearch.ts"
 import { editorNotices } from "../editor/editorSlots.ts"
 import { settingsGroups } from "../settings/groups.ts"
 import { tabKinds } from "../workbench/kinds.ts"
@@ -13,6 +16,16 @@ import { builtinRecognizers, sourceRecognizers } from "./sources.ts"
 import { SourceUpdateNotice } from "./updates.tsx"
 
 export { CardSources } from "./CardSources.tsx"
+
+const RoulettePage = lazy(() => import("./RoulettePage.tsx").then((m) => ({ default: m.RoulettePage })))
+
+function LazyRoulettePage() {
+  return (
+    <Suspense fallback={<Loading label="Preparing blind roulette…" onRetry={reloadPage} />}>
+      <RoulettePage />
+    </Suspense>
+  )
+}
 
 function RemoteCardRedirect() {
   const { sourceId, remoteId } = useParams({ strict: false }) as { sourceId: string; remoteId: string }
@@ -50,5 +63,22 @@ export const register = () => [
     match: (url) => /^\/sources\/([^/]+\/lorebooks\/[^/]+)$/.exec(url.pathname)?.[1] ?? null,
     title: () => "Lorebook",
     icon: "book"
+  }),
+  // Blind roulette on a card source: one workbench tab per source.
+  routes.register({
+    id: "cardSources.roulette",
+    parent: "app",
+    path: "/sources/$sourceId/roulette",
+    component: LazyRoulettePage,
+    fill: true,
+    retainSearch: [...sidebarSearch, "sq", "stags", "sxtags", "sf"]
+  }),
+  tabKinds.register({
+    id: "cardSources.roulette",
+    order: 100,
+    match: (url) => /^\/sources\/([^/]+)\/roulette$/.exec(url.pathname)?.[1] ?? null,
+    title: () => "Blind roulette",
+    icon: "dice",
+    document: true
   })
 ]

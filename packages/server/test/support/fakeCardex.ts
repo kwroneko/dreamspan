@@ -1684,6 +1684,61 @@ export const startFakeCardex = async (options: FakeCardexOptions = {}): Promise<
       const { status, body } = search(url.searchParams)
       return status === 200 ? json(res, status, body, "search-default") : refusal(res, { status, body })
     }
+    if (path === "/api/v1/random") {
+      const params = new URLSearchParams(url.searchParams)
+      const requestedCount = Math.max(1, Math.min(20, Number(params.get("count") ?? "1") || 1))
+      const hasGreeting = params.get("has_greeting") === "true"
+      const downloadable = params.get("downloadable") !== "false"
+      const exclude = new Set(
+        (params.get("exclude") ?? "")
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean)
+      )
+      for (const key of ["count", "has_greeting", "downloadable", "exclude"]) params.delete(key)
+      if (!params.has("kind") || params.get("kind") === "both" || params.get("kind") === "lorebook")
+        params.set("kind", "character")
+      params.set("limit", "1")
+      const r = run(params)
+      if ("refused" in r) return refusal(res, r.refused)
+      const hasGreetingText = (c: FakeCard) => {
+        try {
+          const parsed = JSON.parse(c.json) as { first_mes?: unknown; data?: { first_mes?: unknown } }
+          const text =
+            typeof parsed.data?.first_mes === "string"
+              ? parsed.data.first_mes
+              : typeof parsed.first_mes === "string"
+                ? parsed.first_mes
+                : ""
+          return text.trim() !== ""
+        } catch {
+          return false
+        }
+      }
+      const eligible = r.sorted.filter((c) => {
+        if (c.lorebook) return false
+        if (exclude.has(c.slug)) return false
+        if (downloadable && downloadModes(c).length === 0) return false
+        if (hasGreeting && !hasGreetingText(c)) return false
+        return true
+      })
+      const pool = [...eligible]
+      for (let i = pool.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1))
+        const tmp = pool[i]!
+        pool[i] = pool[j]!
+        pool[j] = tmp
+      }
+      return json(
+        res,
+        200,
+        {
+          items: pool.slice(0, requestedCount).map((c) => summary(c)),
+          total: eligible.length
+        },
+        "search-default"
+      )
+    }
     if (path === "/api/v1/tags" || path === "/api/v1/search/authors") {
       const tags = path.endsWith("/tags")
       const prefix = (url.searchParams.get("q") ?? "").toLowerCase()

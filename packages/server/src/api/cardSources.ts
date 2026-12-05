@@ -35,7 +35,17 @@ export const makeCardSourceHandlers = Effect.gen(function* () {
     SourceSuggestions: ({ sourceId, kind, prefix, page }) =>
       withUser((user) => sources.suggestions(user, sourceId, kind, prefix, page)),
     SourceCard: ({ sourceId, remoteId }) => withUser((user) => sources.card(user, sourceId, remoteId)),
-    SourceCardForChat: ({ sourceId, remoteId }) => withUser((user) => sources.forChat(user, sourceId, remoteId)),
+    SourceCardForChat: ({ sourceId, remoteId, recordRecent }) =>
+      withUser((user) => sources.forChat(user, sourceId, remoteId, recordRecent ?? true)),
+    SourceRandom: ({ sourceId, query, count, hasGreeting, skipHeld, exclude }) =>
+      withUser((user) =>
+        sources.random(user, sourceId, query, {
+          ...(count === undefined ? {} : { count }),
+          ...(hasGreeting === undefined ? {} : { hasGreeting }),
+          ...(skipHeld === undefined ? {} : { skipHeld }),
+          ...(exclude === undefined ? {} : { exclude })
+        })
+      ),
     AdoptRemoteCard: ({ sourceId, remoteId }) => withUser((user) => sources.adopt(user, sourceId, remoteId)),
     CardOrigin: ({ entityId }) => withUser((user) => sources.origin(user, entityId)),
     CheckRemoteVersion: ({ entityId }) => withUser((user) => sources.checkVersion(user, entityId)),

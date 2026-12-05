@@ -27,6 +27,7 @@ import { carryLeftover, fileLeftover } from "./composerDraft.ts"
 import { rememberDraftFor, rememberReplaced, reopenSweptDraft } from "./chatStarted.ts"
 import { ChatSkeleton } from "./SkeletonMessages.tsx"
 import { FinishMeantTitle, meantTitle } from "./meantTitle.tsx"
+import { ROLL_PARAM } from "./RollBar.tsx"
 
 /** The search param naming the page's pending chat, so a reload reopens it. */
 export const DRAFT_PARAM = "draft"
@@ -97,7 +98,7 @@ function DraftChat({
         void navigate({
           to: "/chats/$chatId",
           params: { chatId: value.id },
-          search: ({ [DRAFT_PARAM]: _draft, ...prev }: Record<string, unknown>) => prev,
+          search: ({ [DRAFT_PARAM]: _draft, [ROLL_PARAM]: _roll, ...prev }: Record<string, unknown>) => prev,
           replace: true
         })
         return
@@ -167,7 +168,7 @@ function DraftChat({
         void navigate({
           to: "/chats/$chatId",
           params: { chatId: view.chat.id },
-          search: ({ [DRAFT_PARAM]: _draft, ...prev }: Record<string, unknown>) => prev,
+          search: ({ [DRAFT_PARAM]: _draft, [ROLL_PARAM]: _roll, ...prev }: Record<string, unknown>) => prev,
           replace: true,
           resetScroll: false
         })

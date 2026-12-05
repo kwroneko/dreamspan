@@ -48,6 +48,7 @@ import { requestStatusText } from "./requestWords.ts"
 import { rangeText } from "./lcm.ts"
 import type { SummaryRunContext } from "@dreamspan/shared/lcm.ts"
 import { useTitle } from "../shell.tsx"
+import { BlindPanelVeil, useBlindChat } from "./blindChats.tsx"
 import { SlotOutlet } from "../../slots.tsx"
 import { runInspectorSections, runInspectorTranscript } from "./presentation.tsx"
 import { RequestTools, requestTokenText, toolsForRequest, toolTokens } from "./agent/RequestTools.tsx"
@@ -1160,6 +1161,13 @@ const SubagentRunView = lazy(() =>
 export function ContextPage() {
   const { chatId, versionId } = useParams({ strict: false }) as { chatId: ChatId; versionId: VersionId }
   const search = useSearch({ strict: false }) as { fork?: unknown; subagent?: unknown }
+  const blind = useBlindChat(chatId)
+  if (blind !== null)
+    return (
+      <InspectorPage title="Request hidden">
+        <BlindPanelVeil subject="request" />
+      </InspectorPage>
+    )
   // A subagent's own run, opened from its row's Inspect (spec/SUBAGENTS.md §7).
   if (typeof search.subagent === "string" && search.subagent !== "")
     return (
@@ -1185,10 +1193,17 @@ export function SummaryRequestPage() {
       ? (search.revision as NonNullable<SummaryRunContext["summary"]["revisionId"]>)
       : undefined
   useTitle("Request")
+  const blind = useBlindChat(chatId)
   const atom = useMemo(
     () => AppClient.query("GetSummaryRunContext", { summaryId, ...(revisionId ? { revisionId } : {}) }),
     [summaryId, revisionId]
   )
+  if (blind !== null)
+    return (
+      <InspectorPage title="Request hidden">
+        <BlindPanelVeil subject="request" />
+      </InspectorPage>
+    )
   return (
     <InspectorPage title="The request a summary was written from">
       <AsyncView atom={atom} loading="Loading the context…">

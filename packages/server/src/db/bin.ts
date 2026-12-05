@@ -1,4 +1,5 @@
 import { purgeChatBackgrounds } from "./displayPrefs.ts"
+import { readBlindChats } from "./blindChats.ts"
 import { splitChatMarkers, splitGroups } from "./splitChats.ts"
 // The recycle bin (DESIGN §6.2), used by the writer. Deleting marks rows (deleted_at,
 // bin_item_id) instead of removing them, so restoring puts things back exactly where
@@ -854,18 +855,25 @@ export const makeBin = (sql: SqlClient.SqlClient, defaults: BinLimits, now: () =
     title: string
   ) =>
     Effect.gen(function* () {
+      const blind = (yield* readBlindChats(sql, userId))[chatId]
+      const binTitle = blind && groupId === chatId ? "Blind chat" : title
       const itemId = yield* insertItem({
         userId,
         kind: "branch",
         targetId: groupId,
         chatId,
-        title,
+        title: binTitle,
         excerpt: `${members.length} branch${members.length === 1 ? "" : "es"}`,
-        origin: { chatId, chatTitle: title, forkId: members[0]!.id, forkIds: members.map((f) => f.id), groupId },
+        origin: { chatId, chatTitle: binTitle, forkId: members[0]!.id, forkIds: members.map((f) => f.id), groupId },
         byteSize: 0
       })
       const group = { itemId, forkIds: members.map((f) => f.id) }
       for (const member of members) yield* removeFork(userId, member.id, group)
+      if (blind && blind.ownedCard && groupId === chatId) {
+        const [live] = yield* sql<{ id: string }>`
+          SELECT id FROM entities WHERE id = ${blind.entityId} AND owner_user_id = ${userId} AND deleted_at IS NULL`
+        if (live) yield* markCompanion(yield* deleteEntity(userId, blind.entityId), itemId)
+      }
       return itemId
     })
 
@@ -1035,17 +1043,24 @@ export const makeBin = (sql: SqlClient.SqlClient, defaults: BinLimits, now: () =
         `SELECT coalesce(sum(n), 0) AS n FROM (${chatRecordBytes.join(" UNION ALL ")})`,
         chatRecordBytes.map(() => chatId)
       )
+      const blind = (yield* readBlindChats(sql, userId))[chatId]
       const itemId = yield* insertItem({
         userId,
         kind: "chat",
         targetId: chatId,
         chatId,
-        title: chat.title || "Untitled chat",
+        title: blind?.hideIdentity ? "Blind chat" : chat.title || "Untitled chat",
         excerpt: stats?.last ?? "",
         origin: { chatId, messages: stats?.messages ?? 0 },
         byteSize: (stats?.bytes ?? 0) + records!.n
       })
       yield* sql`UPDATE chats SET deleted_at = ${Date.now()}, bin_item_id = ${itemId}, row_version = row_version + 1 WHERE id = ${chatId}`
+      // An unrevealed blind chat's newly adopted card goes to the bin with it and returns on Undo.
+      if (blind && blind.ownedCard) {
+        const [live] = yield* sql<{ id: string }>`
+          SELECT id FROM entities WHERE id = ${blind.entityId} AND owner_user_id = ${userId} AND deleted_at IS NULL`
+        if (live) yield* markCompanion(yield* deleteEntity(userId, blind.entityId), itemId)
+      }
       // A story's workshops are part of its branches: they go with it (spec/WORKSHOP-BRANCHES.md §6.4).
       // One not started yet is swept instead, its typing filed.
       yield* sweepPendingBeside(userId, chatId, null, itemId)

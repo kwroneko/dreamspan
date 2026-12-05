@@ -2,8 +2,10 @@
 // the text, and its card's alternates to step through (StartChatPage.tsx).
 import type { CardForChat } from "@dreamspan/shared/chatSetupApi.ts"
 import { Avatar } from "../../ui/Avatar.tsx"
+import { BlindAvatar } from "../../ui/BlindAvatar.tsx"
 import { Markdown } from "../../ui/Markdown.tsx"
 import { IconButton } from "../../ui/Tooltip.tsx"
+import { BLIND_CHARACTER_NAME, useActiveBlind } from "./blindChats.tsx"
 import { HtmlPreview } from "./htmlDisplay.tsx"
 
 /**
@@ -26,22 +28,34 @@ export function Greeting({
   groupOnly: boolean
   count: number
 }) {
-  const name = card.card.name
+  const blind = useActiveBlind()
+  const hidden = blind !== null && blind.hideIdentity && blind.entityId === card.card.entityId
+  const name = hidden ? BLIND_CHARACTER_NAME : card.card.name
   return (
     <article
       aria-label={`Greeting from ${name}`}
       className="group flex gap-3 rounded-lg border border-transparent px-3 py-2.5 hover:bg-surface-raised/40 max-sm:gap-2.5 max-sm:px-2.5"
     >
       <div className="flex shrink-0 flex-col items-center gap-1.5">
-        <Avatar
-          id={card.card.entityId}
-          name={name}
-          mediaId={card.card.avatarMediaId}
-          crop={card.card.avatarCrop}
-          size="chat"
-          preview
-          className="mt-0.5"
-        />
+        {hidden ? (
+          <BlindAvatar
+            mediaId={card.card.avatarMediaId}
+            crop={card.card.avatarCrop}
+            size="chat"
+            onReveal={blind.requestReveal}
+            className="mt-0.5"
+          />
+        ) : (
+          <Avatar
+            id={card.card.entityId}
+            name={name}
+            mediaId={card.card.avatarMediaId}
+            crop={card.card.avatarCrop}
+            size="chat"
+            preview
+            className="mt-0.5"
+          />
+        )}
       </div>
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         <header className="flex min-h-8 min-w-0 items-center gap-x-2 text-sm max-sm:flex-wrap max-sm:gap-y-1">

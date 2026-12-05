@@ -1,3 +1,4 @@
+import { hiddenBlindEntities } from "./blindChats.ts"
 import { listed } from "./listedChats.ts"
 import { eventAppliesSql, eventOrder } from "./forkState.ts"
 import { cardNames } from "@dreamspan/shared/cardNames.ts"
@@ -227,7 +228,11 @@ export const makeChatSetupReadHandlers = Effect.gen(function* () {
         return found
       }).pipe(query("GroupChats")),
 
-    ListCards: ({ userId }) => loadCastCards(sql, userId, null).pipe(query("ListCards")),
+    ListCards: ({ userId }) =>
+      Effect.gen(function* () {
+        const [cards, hidden] = yield* Effect.all([loadCastCards(sql, userId, null), hiddenBlindEntities(sql, userId)])
+        return hidden.size === 0 ? cards : cards.filter((c) => !hidden.has(c.entityId))
+      }).pipe(query("ListCards")),
 
     // One query for the whole grid (DESIGN §2.1): each live card that isn't a persona, read
     // from the ref loadCards picks, with chats containing an authored version that records it
@@ -269,25 +274,31 @@ export const makeChatSetupReadHandlers = Effect.gen(function* () {
               AND c.owner_user_id = ${userId} AND ${listed(sql, "c")}) AS used
         FROM cards LEFT JOIN card_summaries cs ON cs.revision_id = cards.head_revision_id
         ORDER BY cards.label COLLATE NOCASE, cards.entity_id`.pipe(
-        Effect.map((rows) =>
-          rows.map((row) => {
-            const used = JSON.parse(row.used) as { chats: number; last: number | null; latest: string | null }
-            const summary = cardSummary(row)
-            return new CardUsage({
-              entityId: row.entity_id as EntityId,
-              refId: row.ref_id as RefId,
-              headRevisionId: row.head_revision_id as RevisionId,
-              label: row.label,
-              subtitle: row.subtitle,
-              name: summary.name === "" ? row.label : summary.name,
-              modelName: summary.modelName,
-              avatarMediaId: summary.avatarMediaId,
-              ...summary.crop,
-              chats: used.chats,
-              lastMessageAt: used.last,
-              latestChatId: (used.latest || null) as ChatId | null
-            })
-          })
+        Effect.flatMap((rows) =>
+          hiddenBlindEntities(sql, userId).pipe(
+            Effect.map((hidden) =>
+              rows
+                .filter((row) => !hidden.has(row.entity_id))
+                .map((row) => {
+                  const used = JSON.parse(row.used) as { chats: number; last: number | null; latest: string | null }
+                  const summary = cardSummary(row)
+                  return new CardUsage({
+                    entityId: row.entity_id as EntityId,
+                    refId: row.ref_id as RefId,
+                    headRevisionId: row.head_revision_id as RevisionId,
+                    label: row.label,
+                    subtitle: row.subtitle,
+                    name: summary.name === "" ? row.label : summary.name,
+                    modelName: summary.modelName,
+                    avatarMediaId: summary.avatarMediaId,
+                    ...summary.crop,
+                    chats: used.chats,
+                    lastMessageAt: used.last,
+                    latestChatId: (used.latest || null) as ChatId | null
+                  })
+                })
+            )
+          )
         ),
         query("CardUsage")
       ),

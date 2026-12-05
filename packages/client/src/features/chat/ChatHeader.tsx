@@ -25,10 +25,13 @@ import { showToast } from "../../ui/Toast.tsx"
 import { NameDialog } from "./NameDialog.tsx"
 import { useDurableText, useOpenPlace } from "../editor/durable.tsx"
 import { Avatar, PortraitOverflow } from "../../ui/Avatar.tsx"
+import { BlindAvatar } from "../../ui/BlindAvatar.tsx"
+import { Button } from "../../ui/Button.tsx"
 import { Icon } from "../../ui/Icon.tsx"
 import { Badge } from "../../ui/Surface.tsx"
 import { RemoteSourceBadges } from "../cardSources/RemoteBadge.tsx"
 import { IconButton, Tooltip, TooltipProvider } from "../../ui/Tooltip.tsx"
+import { BLIND_CHARACTER_NAME, BLIND_CHAT_TITLE, useActiveBlind } from "./blindChats.tsx"
 import { useBranchTabTitle } from "./branchParts.ts"
 import { openAppMenu, sidebarToggle, useTitle } from "../shell.tsx"
 import { ChatBadges } from "./ChatsPage.tsx"
@@ -362,16 +365,24 @@ export function ChatHeader({
   onHistory: () => void
   onJump: (slotId: SlotId) => void
 }) {
+  const blind = useActiveBlind()
   const characters = castCharacters(view)
+  const displayCharacters = blind?.hideIdentity
+    ? characters.map((c) =>
+        c.entityId === blind.entityId ? { ...c, name: BLIND_CHARACTER_NAME, label: BLIND_CHARACTER_NAME } : c
+      )
+    : characters
   const [renameRequest, setRenameRequest] = useState(0)
   const [renaming, setRenaming] = useState(false)
   const split = useSplitChats(view.chat?.id ?? null, view.forkId)
   const baseName =
     view.chat && view.cast && split
-      ? chatName(importState(view.chat.title).title, characters, view.chat.createdAt)
+      ? chatName(importState(view.chat.title).title, displayCharacters, view.chat.createdAt)
       : null
-  const name =
+  const splitName =
     baseName && split && split.group.id !== split.group.chatId ? { ...baseName, name: split.group.title } : baseName
+  const name =
+    splitName && blind?.hideIdentity && !view.chat?.title ? { ...splitName, name: BLIND_CHAT_TITLE } : splitName
   const line = useBranchTabTitle(view)
   const title = kindTitle(name?.name ?? "Chat", view.chat?.kind)
   useTitle(line ? `${line} · ${title}` : title)
@@ -389,10 +400,30 @@ export function ChatHeader({
           <ChatTitle session={session} view={view} name={name} request={renameRequest} onEditing={setRenaming} />
           {view.chat && <ChatBadges chat={view.chat} />}
           {isPendingChat(view.chat) && <NewBadge />}
+          {blind && (
+            <>
+              <Tooltip label="Blind mode: this character’s details stay hidden until you reveal them.">
+                <span
+                  tabIndex={0}
+                  className="shrink-0 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                >
+                  <Badge tone="accent">blind</Badge>
+                </span>
+              </Tooltip>
+              <Button
+                variant="secondary"
+                className="h-7 shrink-0 px-2 text-xs"
+                hint="Permanently reveal this character’s name, portrait, and definitions."
+                onClick={blind.requestReveal}
+              >
+                Reveal
+              </Button>
+            </>
+          )}
           {view.chat && <SlotOutlet slot={chatHeaderAbout} props={{ view }} />}
         </>
       }
-      about={aboutLine(characters, name?.name, name?.started ?? null)}
+      about={aboutLine(displayCharacters, name?.name, name?.started ?? null)}
       actions={
         !loading && (
           <>
@@ -417,15 +448,24 @@ export function PendingChatHeader({
   pending,
   view,
   title,
+  pageTitle,
   panel
 }: {
   pending: PendingChat
   view: ChatView
   title: string
+  /** Overrides the browser tab title (e.g. "Blind roulette" when identity is veiled). */
+  pageTitle?: string | undefined
   panel: PanelControl
 }) {
+  const blind = useActiveBlind()
   const characters = castCharacters(view)
-  useTitle(title)
+  const displayCharacters = blind?.hideIdentity
+    ? characters.map((c) =>
+        c.entityId === blind.entityId ? { ...c, name: BLIND_CHARACTER_NAME, label: BLIND_CHARACTER_NAME } : c
+      )
+    : characters
+  useTitle(pageTitle ?? title)
   return (
     <ChatHeaderFrame
       characters={characters}
@@ -433,18 +473,31 @@ export function PendingChatHeader({
       title={
         <>
           <h1 className="min-w-0 truncate text-base font-semibold">{title}</h1>
-          <Tooltip label="Not saved yet: sending the first message saves the chat.">
-            <span
-              tabIndex={0}
-              className="shrink-0 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-focus"
-            >
-              <Badge>new</Badge>
-            </span>
-          </Tooltip>
-          <RemoteSourceBadges cards={characters} />
+          {blind ? (
+            <Tooltip label="Blind mode: reading only the opening greeting until you reveal.">
+              <span
+                tabIndex={0}
+                className="shrink-0 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              >
+                <Badge tone="accent">blind</Badge>
+              </span>
+            </Tooltip>
+          ) : (
+            <>
+              <Tooltip label="Not saved yet: sending the first message saves the chat.">
+                <span
+                  tabIndex={0}
+                  className="shrink-0 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                >
+                  <Badge>new</Badge>
+                </span>
+              </Tooltip>
+              <RemoteSourceBadges cards={characters} />
+            </>
+          )}
         </>
       }
-      about={aboutLine(characters, title, null)}
+      about={aboutLine(displayCharacters, title, null)}
       actions={<SlotOutlet slot={pendingChatHeaderActions} props={{ pending, view, panel }} />}
     />
   )
@@ -489,6 +542,9 @@ function ChatHeaderFrame({
   renaming?: boolean
 }) {
   const navigate = useNavigate()
+  const blind = useActiveBlind()
+  const safeLabel = (c: CastCard) =>
+    blind?.hideIdentity && c.entityId === blind.entityId ? BLIND_CHARACTER_NAME : c.label
   return (
     <TooltipProvider>
       {/* Narrow by the chat column's own width, not the screen's: below 40rem it takes the phone's
@@ -541,7 +597,15 @@ function ChatHeaderFrame({
               className="flex shrink-0 items-center -space-x-2 @max-[40rem]/header:hidden"
             >
               {characters.slice(0, 4).map((c) =>
-                !portraitsOpen ? (
+                blind?.hideIdentity && c.entityId === blind.entityId ? (
+                  <BlindAvatar
+                    key={c.entityId}
+                    mediaId={c.avatarMediaId}
+                    crop={c.avatarCrop}
+                    size="md"
+                    onReveal={blind.requestReveal}
+                  />
+                ) : !portraitsOpen ? (
                   <span key={c.entityId} className="inline-flex rounded-sm">
                     <Avatar id={c.entityId} name={c.name} mediaId={c.avatarMediaId} crop={c.avatarCrop} size="md" />
                   </span>
@@ -568,20 +632,11 @@ function ChatHeaderFrame({
                 )
               )}
               {characters.length > 4 && (
-                <Tooltip
-                  label={characters
-                    .slice(4)
-                    .map((c) => c.label)
-                    .join(", ")}
-                  side="bottom"
-                >
+                <Tooltip label={characters.slice(4).map(safeLabel).join(", ")} side="bottom">
                   <PortraitOverflow
                     remaining={characters.length - 4}
                     tabIndex={0}
-                    aria-label={`Other characters: ${characters
-                      .slice(4)
-                      .map((c) => c.label)
-                      .join(", ")}`}
+                    aria-label={`Other characters: ${characters.slice(4).map(safeLabel).join(", ")}`}
                     className="outline-none focus-visible:ring-2 focus-visible:ring-focus"
                   />
                 </Tooltip>

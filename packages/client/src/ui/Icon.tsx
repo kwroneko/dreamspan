@@ -306,7 +306,16 @@ const paths = {
   /** A file in Files. */
   file: ["M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7z", "M14 2v4a2 2 0 0 0 2 2h4"],
   /** Sends files from this device: the reverse of download. */
-  upload: ["M12 3v12", "m17 8-5-5-5 5", "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"]
+  upload: ["M12 3v12", "m17 8-5-5-5 5", "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"],
+  /** A five-pip die: picking a random card or spinning blind roulette. */
+  dice: [
+    "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z",
+    "M8.5 8.5h.01",
+    "M15.5 8.5h.01",
+    "M12 12h.01",
+    "M8.5 15.5h.01",
+    "M15.5 15.5h.01"
+  ]
 } as const
 
 export type IconName = keyof typeof paths

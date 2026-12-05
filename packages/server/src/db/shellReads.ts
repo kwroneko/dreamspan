@@ -52,6 +52,7 @@ import {
 const PART_FORKS = 16
 const PART_MS = 1000
 import { readFavourites } from "./cardFavourites.ts"
+import { hiddenBlindEntities } from "./blindChats.ts"
 import { type CardSummaryRow, cardSummary, cardSummaryBook } from "./cards.ts"
 import type { ReadOps } from "./ops.ts"
 import type { ForkRow } from "./rows.ts"
@@ -553,6 +554,7 @@ export const makeShellReadHandlers = Effect.gen(function* () {
         for (const a of f.activity) if (joined.has(a.entityId)) usageOf(a.entityId).spoke.push({ f, a })
       }
       const favourites = new Set((yield* readFavourites(sql, userId)).on)
+      const hiddenBlind = yield* hiddenBlindEntities(sql, userId)
       // Fork families (`libraryFamily`'s relation), for every card in one indexed read: only
       // cards that are a fork are visited. A binned or purged card between two keeps them together.
       const forked = yield* sql<{ id: string; parent: string }>`
@@ -560,7 +562,7 @@ export const makeShellReadHandlers = Effect.gen(function* () {
         WHERE forked_from_entity_id IS NOT NULL AND owner_user_id = ${userId} AND kind = 'card'`
       const familyOf = cardFamilies(forked)
       const shellCards = metadata
-        .filter((m) => byCard.has(m.id))
+        .filter((m) => byCard.has(m.id) && !hiddenBlind.has(m.id))
         .map((m) => {
           const c = byCard.get(m.id)!
           const { used, spoke, recent } = usage.get(c.entityId) ?? { used: [], spoke: [], recent: null }

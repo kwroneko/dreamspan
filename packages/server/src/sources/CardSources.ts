@@ -115,6 +115,20 @@ export interface CardSourcesShape {
     query: SourceQuery,
     page: string | null
   ) => Effect.Effect<SourcePage, SourceFailed | NotFound | ServerError>
+  readonly random: (
+    user: User,
+    sourceId: string,
+    query: SourceQuery,
+    options: {
+      readonly count?: number
+      readonly hasGreeting?: boolean
+      readonly skipHeld?: boolean
+      readonly exclude?: ReadonlyArray<string>
+    }
+  ) => Effect.Effect<
+    { readonly items: ReadonlyArray<RemoteSummary>; readonly total?: number; readonly approximate?: boolean },
+    SourceFailed | NotFound | ServerError
+  >
   readonly tags: (
     user: User,
     sourceId: string,
@@ -166,7 +180,8 @@ export interface CardSourcesShape {
   readonly forChat: (
     user: User,
     sourceId: string,
-    remoteId: string
+    remoteId: string,
+    recordRecent?: boolean
   ) => Effect.Effect<{ card: CardForChat; summary: RemoteSummary }, SourceFailed | NotFound | ServerError>
   /** Read only the page's cached file: never fetch a card or its portrait, or touch the cache. */
   readonly preparePreview: (
@@ -946,6 +961,52 @@ const make = (options: CardSourcesOptions = {}) =>
             )
           }
         }),
+      random: (user, sourceId, query, options) =>
+        Effect.gen(function* () {
+          const { adapter, prefs } = yield* usable(user, sourceId)
+          const http = yield* httpFor(user, adapter, prefs)
+          const count = Math.max(1, Math.min(20, Math.floor(options.count ?? 10)))
+          const hasGreeting = options.hasGreeting ?? true
+          const skipHeld = options.skipHeld ?? true
+          const exclude = options.exclude ?? []
+          const excluded = new Set(exclude)
+          let result: {
+            readonly items: ReadonlyArray<AdapterSummary>
+            readonly total?: number
+            readonly approximate?: boolean
+          }
+          if (adapter.random) {
+            result = yield* adapter.random(http, query, { count, hasGreeting, exclude })
+          } else {
+            const page = yield* adapter.search(http, query, null)
+            const pool = page.items.filter((item) => item.kind !== "lorebook" && !excluded.has(item.remoteId))
+            for (let i = pool.length - 1; i > 0; i--) {
+              const j = Math.floor(Math.random() * (i + 1))
+              const tmp = pool[i]!
+              pool[i] = pool[j]!
+              pool[j] = tmp
+            }
+            result = {
+              items: pool.slice(0, count),
+              ...(page.total === undefined ? {} : { total: page.total }),
+              approximate: true
+            }
+          }
+          const annotated = yield* withHeld(
+            user,
+            sourceId,
+            result.items
+              .filter((item) => item.kind !== "lorebook" && !excluded.has(item.remoteId))
+              .map((item) => forClient(user, sourceId, item)),
+            false
+          )
+          const items = skipHeld ? annotated.filter((item) => item.held === undefined) : annotated
+          return {
+            items,
+            ...(result.total === undefined ? {} : { total: result.total }),
+            ...(result.approximate ? { approximate: true } : {})
+          }
+        }),
       tags: (user, sourceId, prefix) =>
         Effect.gen(function* () {
           const adapter = yield* known(sourceId)
@@ -1010,9 +1071,14 @@ const make = (options: CardSourcesOptions = {}) =>
             problems: card ? [] : parsed.report.issues.filter((i) => i.level === "error").map((i) => i.message)
           }
         }),
-      forChat: (user, sourceId, remoteId) =>
+      forChat: (user, sourceId, remoteId, recordRecent = true) =>
         Effect.gen(function* () {
-          const { summary, docJson, problems } = yield* service.card(user, sourceId, remoteId)
+          const { summary, docJson, problems } = yield* service.card(
+            user,
+            sourceId,
+            remoteId,
+            recordRecent ? undefined : () => false
+          )
           if (docJson === null)
             return yield* new SourceFailed({
               sourceId,

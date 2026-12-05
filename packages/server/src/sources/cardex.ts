@@ -633,6 +633,7 @@ export const capabilitiesOf = (raw: unknown): SourceCapabilities => {
     paging: "cursor",
     stats: [{ id: "popularity", label: "popularity" }],
     families: true,
+    ...(raw.random === true ? { random: true } : {}),
     ...(named.has("author")
       ? {
           creators: {
@@ -1160,6 +1161,73 @@ export const cardexAdapter = (options: CardexOptions = {}): CardSourceAdapter =>
           ...(isRecord(raw.defaults) && typeof raw.defaults.hidden === "number" && raw.defaults.hidden >= 0
             ? { hidden: raw.defaults.hidden, hiddenCapped: raw.defaults.hidden_capped === true }
             : {})
+        }
+      }),
+    random: (http, query, { count, hasGreeting, exclude }) =>
+      Effect.gen(function* () {
+        const clamped = Math.max(1, Math.min(20, Math.floor(count)))
+        const charKind = query.filters.kind === "character_lorebook" ? "character_lorebook" : "character"
+        const charQuery: SourceQuery = { ...query, filters: { ...query.filters, kind: charKind } }
+        const params = searchParams(charQuery, null)
+        for (const name of ["sort", "limit", "page", "cursor"]) params.delete(name)
+        params.set("count", String(clamped))
+        params.set("downloadable", "true")
+        if (hasGreeting) params.set("has_greeting", "true")
+        if (exclude.length > 0) params.set("exclude", [...new Set(exclude)].slice(0, 50).join(","))
+        const excluded = new Set(exclude)
+        const native = yield* getJson(http, api("/random", params)).pipe(
+          Effect.map((raw) => ({ hit: true as const, raw })),
+          Effect.catchIf(
+            (failure) => failure.reason === "not_found",
+            () => Effect.succeed({ hit: false as const, raw: null })
+          )
+        )
+        if (native.hit) {
+          if (!isRecord(native.raw)) return yield* bad()
+          const items = summaries(native.raw.items, origin)
+          if (items === null) return yield* bad()
+          const total = typeof native.raw.total === "number" ? native.raw.total : undefined
+          return {
+            items: items.filter((item) => item.kind !== "lorebook" && !excluded.has(item.remoteId)),
+            ...(total === undefined ? {} : { total })
+          }
+        }
+        // Fallback when upstream cardex hasn't deployed /api/v1/random yet: sample a page from a random sort.
+        const fallbackSorts = [
+          "popular",
+          "newest",
+          "oldest",
+          "created_desc",
+          "created_asc",
+          "name",
+          "name_desc",
+          "tokens_asc",
+          "tokens_desc"
+        ]
+        const pickedSort = fallbackSorts[Math.floor(Math.random() * fallbackSorts.length)]!
+        const fallbackParams = searchParams(charQuery, null)
+        if (fallbackParams.get("mode") !== "semantic") fallbackParams.set("sort", pickedSort)
+        fallbackParams.set("limit", String(PAGE_SIZE))
+        const raw = yield* getJson(http, api("/search", fallbackParams))
+        if (!isRecord(raw) || !Array.isArray(raw.items)) return yield* bad()
+        const rawItems = raw.items.filter((item) => {
+          const mode = isRecord(item) ? downloadModeOf(item.download_modes) : undefined
+          return mode !== "refused" && mode !== null
+        })
+        const items = summaries(rawItems, origin)
+        if (items === null) return yield* bad()
+        const eligible = items.filter((item) => item.kind !== "lorebook" && !excluded.has(item.remoteId))
+        for (let i = eligible.length - 1; i > 0; i--) {
+          const j = Math.floor(Math.random() * (i + 1))
+          const tmp = eligible[i]!
+          eligible[i] = eligible[j]!
+          eligible[j] = tmp
+        }
+        const total = typeof raw.total === "number" ? raw.total : undefined
+        return {
+          items: eligible.slice(0, clamped),
+          ...(total === undefined ? {} : { total }),
+          approximate: true
         }
       }),
     tags: (http, prefix) =>

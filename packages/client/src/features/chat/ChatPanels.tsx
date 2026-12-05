@@ -14,6 +14,7 @@ import { useTabShown, useWorkbenchTab } from "../workbench/tab.tsx"
 import { useWorkspaceChanges } from "../editor/PresetWorkspace.tsx"
 import { UnsavedBranchShown, UnsavedScope, useUnsavedTabs } from "../../ui/UnsavedChanges.tsx"
 import { SubjectTabs } from "../../ui/PanelTabs.tsx"
+import { BLIND_CHARACTER_NAME, BlindPanelVeil, useActiveBlind } from "./blindChats.tsx"
 import { inOrder, MAX_STORED, storedOrder } from "../../ui/tabOrder.ts"
 import { ToolTabs } from "../../ui/ToolTabs.tsx"
 import { showToast } from "../../ui/Toast.tsx"
@@ -254,6 +255,8 @@ export function ChatSidePanel({
   }, [])
   if (!visited.has(tab)) setVisited(new Set([...visited, tab]))
   const all = usePanelTabs(content.view, tab)
+  const blind = useActiveBlind()
+  const blindCardTab = blind ? `card:${blind.entityId}` : null
   // The tools in the user's order (an account display choice); new and plugin tools follow it.
   const viewPrefs = useViewPrefs()
   const tabOrder = viewPrefs.prefs.panelTabOrder
@@ -314,14 +317,21 @@ export function ChatSidePanel({
       </div>
       <div className="border-b border-border px-2 pt-1">
         <SubjectTabs
-          tabs={cast.map((t) => ({
-            value: t.value,
-            dirty: dirty.has(t.value) || editorChanges.some((ref) => t.descriptor.holdsEditor?.(ref, t.value)),
-            label: t.label,
-            avatar: t.avatar,
-            icon: t.descriptor.icon,
-            note: t.note
-          }))}
+          tabs={cast.map((t) => {
+            const hide = blind?.hideIdentity === true && t.value === blindCardTab
+            return {
+              value: t.value,
+              dirty: dirty.has(t.value) || editorChanges.some((ref) => t.descriptor.holdsEditor?.(ref, t.value)),
+              label: hide ? BLIND_CHARACTER_NAME : t.label,
+              avatar: t.avatar
+                ? hide
+                  ? { ...t.avatar, name: BLIND_CHARACTER_NAME, blind: true }
+                  : t.avatar
+                : undefined,
+              icon: t.descriptor.icon,
+              note: t.note
+            }
+          })}
           value={tab}
           onValueChange={onTab}
           focusOnMount={restoreFocus && cast.some((tab) => tab.value === focusTab)}
@@ -332,16 +342,18 @@ export function ChatSidePanel({
     </div>
   )
   // A tab mounts when first shown and stays mounted, hidden, while the panel is open.
-  const panels = all.map(
-    (t) =>
+  const panels = all.map((t) => {
+    const veiled = blind !== null && (t.value === blindCardTab || t.value === "lorebooks")
+    const panelLabel = blind?.hideIdentity && t.value === blindCardTab ? BLIND_CHARACTER_NAME : t.label
+    return (
       (visited.has(t.value) || t.value === tab) && (
         <div
           key={t.value}
           role="tabpanel"
-          aria-label={t.label}
+          aria-label={panelLabel}
           hidden={t.value !== tab}
           className={
-            t.descriptor.fill
+            t.descriptor.fill && !veiled
               ? "@container flex min-h-0 flex-1 flex-col outline-none"
               : "@container min-h-0 flex-1 overflow-y-auto px-4 py-4 outline-none"
           }
@@ -350,46 +362,54 @@ export function ChatSidePanel({
           <div
             data-measure
             className={
-              t.descriptor.fill
+              t.descriptor.fill && !veiled
                 ? "flex min-h-0 flex-1 flex-col"
                 : t.descriptor.width === "readable"
                   ? "max-w-[52rem]"
                   : ""
             }
           >
-            <UnsavedScope tracker={tracker} tab={t.value}>
-              <UnsavedBranchShown branch={branch}>
-                {"pending" in content ? (
-                  <PendingPanelContent
-                    key={t.descriptor.id}
-                    descriptor={t.descriptor}
-                    tab={t.value}
-                    active={t.value === tab}
-                    pending={content.pending}
-                    view={content.view}
-                  />
-                ) : t.descriptor.savedOnly && isPendingChat(content.view.chat) ? (
-                  // A new chat not started yet: the tab stays in its place, saying why it waits.
-                  <p role="note" className="text-sm text-muted">
-                    {NOT_STARTED}
-                  </p>
-                ) : (
-                  <PanelContent
-                    key={t.descriptor.id}
-                    descriptor={t.descriptor}
-                    tab={t.value}
-                    active={t.value === tab}
-                    notesFocus={notesFocus}
-                    onNotes={notes}
-                    {...content}
-                  />
-                )}
-              </UnsavedBranchShown>
-            </UnsavedScope>
+            {veiled ? (
+              <BlindPanelVeil
+                subject={t.value === "lorebooks" ? "lorebooks" : "definitions"}
+                onReveal={blind.requestReveal}
+              />
+            ) : (
+              <UnsavedScope tracker={tracker} tab={t.value}>
+                <UnsavedBranchShown branch={branch}>
+                  {"pending" in content ? (
+                    <PendingPanelContent
+                      key={t.descriptor.id}
+                      descriptor={t.descriptor}
+                      tab={t.value}
+                      active={t.value === tab}
+                      pending={content.pending}
+                      view={content.view}
+                    />
+                  ) : t.descriptor.savedOnly && isPendingChat(content.view.chat) ? (
+                    // A new chat not started yet: the tab stays in its place, saying why it waits.
+                    <p role="note" className="text-sm text-muted">
+                      {NOT_STARTED}
+                    </p>
+                  ) : (
+                    <PanelContent
+                      key={t.descriptor.id}
+                      descriptor={t.descriptor}
+                      tab={t.value}
+                      active={t.value === tab}
+                      notesFocus={notesFocus}
+                      onNotes={notes}
+                      {...content}
+                    />
+                  )}
+                </UnsavedBranchShown>
+              </UnsavedScope>
+            )}
           </div>
         </div>
       )
-  )
+    )
+  })
   // The modal belongs to the main landmark; only the covered chat content is hidden.
   if (!wide)
     return (

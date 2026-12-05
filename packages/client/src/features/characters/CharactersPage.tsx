@@ -44,6 +44,7 @@ function Home({ data }: { data: ShellLibrary }) {
   )
   // With nothing imported, what the intro offers (first-run steps) stands in for the empty grid.
   const intro = useSyncExternalStore(homeIntro.subscribe, homeIntro.snapshot).entries.length > 0
+  const text = useCardTextMatches(source === null ? search : "", browse.parts, data)
   // The source choices also work with an empty library (spec/CARD-SOURCES D1).
   if (
     intro &&
@@ -89,6 +90,7 @@ function Home({ data }: { data: ShellLibrary }) {
           searchLabel="Search characters and groups"
           parts={browse.parts}
           onParts={(parts) => setBrowse({ parts })}
+          text={text}
           sources={sources}
           onSource={(id) => setBrowse({ source: id })}
           filtersId={source !== null ? "home-source-filters" : undefined}
@@ -108,17 +110,24 @@ function Home({ data }: { data: ShellLibrary }) {
         // The source's cards only: never mixed with the user's (spec/CARD-SOURCES.md §3.2).
         <SourceResults browse={sources} className={COLUMNS} />
       ) : (
-        <LocalCards data={data} browse={tabs.shown} />
+        <LocalCards data={data} browse={tabs.shown} text={text} />
       )}
     </div>
   )
 }
 
-function LocalCards({ data, browse }: { data: ShellLibrary; browse: HomeBrowse }) {
+function LocalCards({
+  data,
+  browse,
+  text
+}: {
+  data: ShellLibrary
+  browse: HomeBrowse
+  text: ReturnType<typeof useCardTextMatches>
+}) {
   const [, setBrowse] = useHomeBrowse()
   const { search } = browse
   const needle = search.trim().toLowerCase()
-  const text = useCardTextMatches(search, browse.parts, data)
   const cards = browseCards(browsable(data), browse, search, text)
   const grouped = useGroupedFamilies(browse, search)
   return (
