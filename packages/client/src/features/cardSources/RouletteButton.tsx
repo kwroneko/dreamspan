@@ -21,7 +21,7 @@ export function RouletteButton({ browse, compact = false }: { browse: SourceBrow
   const ofTotal = total ? ` (${total} matching)` : ""
   const hint =
     disabledReason ??
-    `Start a blind roulette from characters on ${info.name} matching the search, tags, and filters you applied${ofTotal}. Reads only the opening greeting until you reveal.`
+    `Start a blind roulette from characters on ${info.name} matching the search, tags, and filters you applied${ofTotal}. Shows you only the opening greeting until you reveal.`
 
   const open = () => {
     if (disabledReason !== undefined) return
