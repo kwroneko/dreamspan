@@ -5,7 +5,7 @@ import { Button } from "../../ui/Button.tsx"
 import { Icon } from "../../ui/Icon.tsx"
 import { IconButton } from "../../ui/Tooltip.tsx"
 import { sidebarCleared, useShellNavigation } from "../characters/shellData.tsx"
-import type { SourceBrowse } from "./browse.tsx"
+import { type SourceBrowse, totalLabel } from "./browse.tsx"
 
 const isLorebookOnly = (kind: unknown) =>
   kind === "lorebook" || (Array.isArray(kind) && kind.length > 0 && kind.every((v) => v === "lorebook"))
@@ -17,9 +17,21 @@ export function RouletteButton({ browse, compact = false }: { browse: SourceBrow
   if (!info) return null
   const lorebooksOnly = isLorebookOnly(browse.remote.filters.kind)
   const disabledReason = lorebooksOnly ? "Blind roulette picks characters, not lorebooks." : undefined
+  const hasQuery = browse.remote.text.trim() !== ""
+  const hasFilters = browse.filterCount > 0
+  const total = totalLabel(browse.results)
+  const scope =
+    hasQuery && hasFilters
+      ? "your current search and filters"
+      : hasQuery
+        ? "your current search"
+        : hasFilters
+          ? "your current filters"
+          : `your current ${info.name} view (keeping your rating and filters)`
+  const ofTotal = total ? ` (${total} matching)` : ""
   const hint =
     disabledReason ??
-    `Start a blind roulette on ${info.name}: read only the opening greeting before deciding to chat or roll the next character.`
+    `Start a blind roulette from characters on ${info.name} matching ${scope}${ofTotal}. Reads only the opening greeting until you reveal.`
 
   const open = () => {
     if (disabledReason !== undefined) return
