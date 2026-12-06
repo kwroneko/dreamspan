@@ -181,6 +181,12 @@ function ProviderPolicyLinks({ entry }: { entry: OpenRouterProviderCatalogEntry 
   )
 }
 
+const formatCompactLocation = (entry: OpenRouterProviderCatalogEntry | undefined): string | null => {
+  if (!entry) return null
+  if (entry.datacenters && entry.datacenters.length > 0) return entry.datacenters.join(", ")
+  return entry.headquarters ?? null
+}
+
 /** Searchable multi-select picker for OpenRouter providers & model endpoints, with optional priority ordering. */
 function ProviderSlugPicker({
   label,
@@ -216,54 +222,44 @@ function ProviderSlugPicker({
       const base = baseProviderSlug(slug)
       const providerEntry = catalogBySlug.get(key) ?? catalogBySlug.get(base)
       if (!map.has(key)) {
-        const uptime = ep.uptime30m ?? ep.uptime1d
         const parts = [
           formatZdrShort(ep.zdr),
           ep.price
             ? `${formatRate({ amount: ep.price.input, currency: "USD" })}/${formatRate({ amount: ep.price.output, currency: "USD" })}`
             : null,
-          ep.price?.cacheRead !== undefined
-            ? `cache ${formatRate({ amount: ep.price.cacheRead, currency: "USD" })}`
-            : null,
           ep.quantization && ep.quantization !== "unknown" ? ep.quantization : null,
-          ep.context !== undefined ? `${formatTokensShort(ep.context)} ctx` : null,
-          uptime !== undefined ? `${uptime.toFixed(0)}% up` : null,
-          formatProviderJurisdiction(providerEntry)
+          formatCompactLocation(providerEntry)
         ].filter(Boolean)
         map.set(key, {
           value: slug,
           label: slug === ep.name.toLowerCase() ? ep.name : `${ep.name} (${slug})`,
-          description: parts.length > 0 ? parts.join(" · ") : `Endpoint tag: ${slug}`
+          ...(parts.length > 0 ? { meta: parts.join(" · ") } : {})
         })
       }
       if (base !== key && !map.has(base)) {
-        const jurisdiction = formatProviderJurisdiction(providerEntry)
+        const loc = formatCompactLocation(providerEntry)
         map.set(base, {
           value: base,
           label: `${ep.name} (all variants: ${base})`,
-          description: [`Matches all standard endpoints for ${ep.name}`, jurisdiction].filter(Boolean).join(" · ")
+          ...(loc ? { meta: loc } : {})
         })
       }
     }
     for (const entry of catalog) {
       const key = entry.slug.toLowerCase()
       if (!map.has(key)) {
-        const parts = [
-          `Slug: ${entry.slug}`,
-          formatProviderJurisdiction(entry),
-          safeExternalUrl(entry.privacyPolicyUrl) ? "Privacy policy listed" : null
-        ].filter(Boolean)
+        const loc = formatCompactLocation(entry)
         map.set(key, {
           value: entry.slug,
           label: `${entry.name} (${entry.slug})`,
-          description: parts.join(" · ")
+          ...(loc ? { meta: loc } : {})
         })
       }
     }
     for (const chosen of value) {
       const key = chosen.toLowerCase()
       if (!map.has(key)) {
-        map.set(key, { value: chosen, label: chosen, description: "Custom provider slug" })
+        map.set(key, { value: chosen, label: chosen })
       }
     }
     return [...map.values()]

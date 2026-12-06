@@ -9,6 +9,8 @@ import { Icon } from "./Icon.tsx"
 export interface MultiSelectItem<Value extends string> {
   readonly value: Value
   readonly label: string
+  /** Concise inline metadata shown beside the label in the list (e.g. country code, ZDR, price). */
+  readonly meta?: string | undefined
   /** What choosing it means, when the label alone doesn't say. */
   readonly description?: string | undefined
   /** Shown set apart (a choice no longer on offer, kept until it's removed). */
@@ -52,6 +54,7 @@ export function MultiSelect<Value extends string>({
   const chosen = value.flatMap((v) => items.find((item) => item.value === v) ?? [])
   const searchable = items.length > SEARCH_FROM
   const removable = chosen.length > minimum
+  const hasFooter = Boolean(explanation) || items.some((item) => Boolean(item.description))
   const descriptions = useId()
   return (
     <Combobox.Root
@@ -62,7 +65,7 @@ export function MultiSelect<Value extends string>({
         if (next.length >= minimum) onValueChange(next.map((item) => item.value))
       }}
       isItemEqualToValue={(item, current) => item.value === current.value}
-      itemToStringLabel={(item) => item.label}
+      itemToStringLabel={(item) => (item.meta ? `${item.label} ${item.meta}` : item.label)}
       onItemHighlighted={(item) => setHighlighted(item)}
       onOpenChange={(open) => {
         if (!open) setHighlighted(undefined)
@@ -139,7 +142,10 @@ export function MultiSelect<Value extends string>({
                     <Icon name="check" />
                   </Combobox.ItemIndicator>
                   <span className="col-start-2 flex min-w-0 flex-col">
-                    <span className={`truncate ${item.unavailable ? "text-muted" : ""}`}>{item.label}</span>
+                    <span className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
+                      <span className={`truncate ${item.unavailable ? "text-muted" : ""}`}>{item.label}</span>
+                      {item.meta && <span className="text-xs text-muted tabular-nums">{item.meta}</span>}
+                    </span>
                     {item.description && (
                       <>
                         <span id={`${descriptions}-${item.value}`} hidden>
@@ -155,14 +161,14 @@ export function MultiSelect<Value extends string>({
                 </Combobox.Item>
               )}
             </Combobox.List>
-            {/* The highlighted item's explanation, else the whole list's; a screen reader has the item's description. */}
-            {(highlighted?.description ?? explanation) && (
+            {/* Kept mounted whenever any item has a description so hovering near the edge never shifts popup height. */}
+            {hasFooter && (
               <p
                 aria-hidden="true"
                 data-explanation=""
                 className={`min-h-[3.25rem] border-t border-border px-3 py-1.5 text-xs text-muted ${FOOT}`}
               >
-                {highlighted?.description ?? explanation}
+                {highlighted?.description ?? explanation ?? ""}
               </p>
             )}
           </Combobox.Popup>
