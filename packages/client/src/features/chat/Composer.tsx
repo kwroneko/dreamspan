@@ -40,7 +40,7 @@ import { loadMessageTextEditor } from "../../ui/messageTextLoader.ts"
 import { buttonClass } from "../../ui/Button.tsx"
 import { Popover } from "../../ui/Popover.tsx"
 import { useViewPrefs } from "../../ui/viewPrefs.ts"
-import { defaultSpeaker, listNames, nameOf, recentSpeakers, replyFaces, useCast } from "./cast.ts"
+import { defaultSpeaker, listNames, nameOf, quickSpeakers, recentSpeakers, replyFaces, useCast } from "./cast.ts"
 import { planReply } from "./replyPolicy.ts"
 import { HistoryIcon } from "./icons.tsx"
 import { composerChoice, useComposerChoice } from "./speaker.ts"
@@ -443,14 +443,7 @@ export function Composer({
     ).length ?? 0) >= 2
   const leafPick = leaf?.version.speakerPick
   const lastPick = leafPick?.by === "decision" ? { name: leafPick.name, confidence: leafPick.confidence } : undefined
-  const recent = useMemo(
-    () =>
-      recentSpeakers(view.entries, 4)
-        // Only the chat's cast can speak (DESIGN §2.2): a card that left isn't offered.
-        .filter((id) => id !== speaker && (cast?.participants.includes(id) || cast?.playedByMe.includes(id)))
-        .slice(0, 3),
-    [view.entries, speaker, cast]
-  )
+  const recent = useMemo(() => quickSpeakers(view.entries, cast, speaker, 3), [view.entries, cast, speaker])
   // Listed first in the switcher, with nothing typed: who spoke last, the speaker too.
   const switcherRecent = useMemo(() => recentSpeakers(view.entries, 8), [view.entries])
   const report = (outcome: Outcome<unknown>) => setError(outcome.ok ? null : outcome.error)

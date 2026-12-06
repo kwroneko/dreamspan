@@ -226,7 +226,8 @@ for (const width of [1440, 1024, 390])
           })
       }
       if (width === 1440) {
-        // The lone portrait is a real recent-speaker control: its explanation and action agree.
+        // One-tap speaker portraits cover recent speakers and newly joined unspoken cast members:
+        // their explanation and action agree.
         const recent = page.getByRole("button", { name: "Speak as Mira", exact: true })
         await recent.focus()
         await page.keyboard.press("Shift+Tab")
@@ -234,5 +235,9 @@ for (const width of [1440, 1024, 390])
         await expect(page.getByText("Switch the next turn's speaker to Mira.", { exact: true })).toBeVisible()
         await recent.click()
         await expect(page.getByRole("button", { name: "Generate Mira", exact: true })).toBeEnabled()
+        const joined = page.getByRole("button", { name: "Speak as Wren", exact: true })
+        await expect(joined).toBeVisible()
+        await joined.click()
+        await expect(page.getByRole("button", { name: "Generate Wren", exact: true })).toBeEnabled()
       }
     })

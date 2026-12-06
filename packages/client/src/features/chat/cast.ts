@@ -80,5 +80,32 @@ export const recentSpeakers = (entries: ReadonlyArray<PathEntry>, count: number)
   return seen
 }
 
+/**
+ * Up to `count` one-tap speakers beside the composer's switcher: recent speakers from the loaded
+ * messages first, then the remaining members of the chat's cast so newly added characters are
+ * immediately selectable without speaking first (excluding `current`, already on the switcher).
+ */
+export const quickSpeakers = (
+  entries: ReadonlyArray<PathEntry>,
+  cast: Cast | null,
+  current: EntityId | null,
+  count = 3
+): Array<EntityId> => {
+  if (cast === null || count <= 0) return []
+  const cards = new Set(cast.cards.map((card) => card.entityId))
+  const castIds = [...new Set([...cast.playedByMe, ...cast.participants])].filter((id) => cards.has(id))
+  const inCast = new Set(castIds)
+  const seen: Array<EntityId> = []
+  for (let i = entries.length - 1; i >= 0 && seen.length < count; i--) {
+    const id = entries[i]!.version.speakerEntityId
+    if (id !== null && id !== current && inCast.has(id) && !seen.includes(id)) seen.push(id)
+  }
+  for (const id of castIds) {
+    if (seen.length >= count) break
+    if (id !== current && !seen.includes(id)) seen.push(id)
+  }
+  return seen
+}
+
 export const modelNameOf = (view: CastView, id: EntityId | null) =>
   id === null ? null : (view.cards.get(id)?.modelName ?? view.cards.get(id)?.name ?? null)

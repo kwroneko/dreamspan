@@ -253,7 +253,7 @@ export const registerComposerControls = () => [
     component: ({ speaker, recent, onRecent, compact }) => (
       <>
         <SpeakerSwitcher {...speaker} compact={compact ?? false} place="composer" />
-        {/* The speakers used last, one tap each, where the box can spare the width. */}
+        {/* Up to three other cast members (recent speakers first), one tap each, where the box can spare the width. */}
         {!compact &&
           recent.map(({ id, name, mediaId, crop }) => (
             <Tooltip key={id} label={`Switch the next turn's speaker to ${name}.`}>
