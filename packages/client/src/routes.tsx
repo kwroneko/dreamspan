@@ -82,8 +82,9 @@ export const fullPath = (entry: RouteEntry): string => {
   const parent = entry.parent === "root" ? undefined : routes.get(entry.parent)
   const base = parent ? fullPath(parent) : ""
   if (entry.path === undefined) return base || "/"
-  if (entry.path.startsWith("/")) return entry.path
-  return `${base.replace(/\/$/, "")}/${entry.path}`
+  const segment = entry.path.replace(/^\/+/, "")
+  if (segment === "") return base || "/"
+  return `${base.replace(/\/$/, "")}/${segment}`
 }
 
 /** The children of a layout that appear in its navigation, in order. */

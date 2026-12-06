@@ -58,9 +58,13 @@ describe("registry", () => {
         path: "a/$id",
         component: Page,
         nav: { label: "A", order: 1, adminOnly: true }
-      })
+      }),
+      routes.register({ id: "t.leading", parent: "t.settings", path: "/leading", component: Page }),
+      routes.register({ id: "t.index", parent: "t.settings", path: "/", component: Page })
     ]
     expect(fullPath(routes.get("t.a")!)).toBe("/t-settings/a/$id")
+    expect(fullPath(routes.get("t.leading")!)).toBe("/t-settings/leading")
+    expect(fullPath(routes.get("t.index")!)).toBe("/t-settings")
     expect(navEntries("t.settings", true).map((entry) => entry.id)).toEqual(["t.a", "t.b"])
     expect(navEntries("t.settings", false).map((entry) => entry.id)).toEqual(["t.b"])
     for (const done of undo) done()

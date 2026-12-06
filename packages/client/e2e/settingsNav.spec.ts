@@ -17,7 +17,7 @@ test("beside the page: the groups, the first page at /settings, and a link lands
   await expect(page).toHaveURL(/\/settings\/connections$/)
   const nav = page.getByRole("navigation", { name: "Settings" })
   for (const [group, pages] of [
-    ["Models", ["Connections", "Keys", "Costs", "Reply behaviour", "Network"]],
+    ["Models", ["Connections", "Decisions", "Keys", "Costs", "Reply behaviour", "Network"]],
     ["Chatting", ["Chats", "Interface", "Regex scripts", "Notifications"]],
     ["Account", ["Account", "Users"]],
     ["Admin", ["Server status"]]
@@ -26,6 +26,10 @@ test("beside the page: the groups, the first page at /settings, and a link lands
     // What's shown: each page's description is its tooltip here, not a line under it.
     await expect(section.getByRole("link")).toHaveText([...pages])
   }
+  await nav.getByRole("link", { name: "Decisions", exact: true }).click()
+  await expect(page).toHaveURL(/\/settings\/decisions$/)
+  await expect(page.getByRole("heading", { level: 1, name: "Decisions" })).toBeVisible()
+  await expect(page.getByText("Decision models", { exact: true })).toBeVisible()
   const keys = nav.getByRole("link", { name: "Keys", exact: true })
   await expect(keys).toHaveAccessibleDescription("Your API keys, and the addresses each may be sent to.")
   await keys.hover()

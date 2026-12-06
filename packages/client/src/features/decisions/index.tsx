@@ -182,7 +182,7 @@ export const register = () => {
   routes.register({
     id: "settings.decisions",
     parent: "settings",
-    path: "/decisions",
+    path: "decisions",
     component: DecisionsPage,
     nav: {
       label: "Decisions",
