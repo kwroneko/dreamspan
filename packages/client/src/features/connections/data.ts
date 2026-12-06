@@ -8,6 +8,8 @@ import {
   type ProviderKindInfo
 } from "@dreamspan/shared/providers.ts"
 import type { ModelRefresh } from "@dreamspan/shared/api.ts"
+import type { OpenRouterProviderCatalogEntry } from "@dreamspan/shared/openrouterRouting.ts"
+import { AsyncResult, Atom } from "effect/reactivity"
 import { allOf } from "../../actions.tsx"
 import { AppClient } from "../../rpc.ts"
 import { defaultsAtom } from "../pickers/defaults.ts"
@@ -35,6 +37,13 @@ export const freshConnections = new Map<ConnectionId, ModelRefresh | null>()
 
 export const modelsAtom = (connectionId: ConnectionId, includeHidden: boolean) =>
   AppClient.query("ListModels", { connectionId, includeHidden }, { reactivityKeys: ["models"] })
+
+const noOpenRouterProviders = Atom.make(AsyncResult.success<ReadonlyArray<OpenRouterProviderCatalogEntry>>([]))
+
+export const openRouterProvidersAtom = (connectionId: ConnectionId | null | undefined) =>
+  connectionId
+    ? AppClient.query("ListOpenRouterProviders", { connectionId }, { timeToLive: "10 minutes" })
+    : noOpenRouterProviders
 
 /** The providers and API types a connection is described by. */
 export interface ProviderSetup {

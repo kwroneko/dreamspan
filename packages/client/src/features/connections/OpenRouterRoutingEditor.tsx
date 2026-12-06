@@ -2,6 +2,7 @@
 // - `OpenRouterConnectionRouting`: connection-level defaults (New connection & Connection settings)
 // - `OpenRouterModelRouting`: per-model overrides, live endpoint picker with ZDR/pricing/health,
 //   explicit `Extend` vs `Replace` blocklist mode, conflict/zero-match warnings, and wire preview.
+import { OPENROUTER_BUILTIN_PROVIDERS } from "@dreamspan/shared/openrouterProviders.ts"
 import {
   baseProviderSlug,
   evaluateEndpoints,
@@ -21,7 +22,9 @@ import {
   summarizeRouting
 } from "@dreamspan/shared/openrouterRouting.ts"
 import type { ConnectionId, Model, ModelEndpoint, RouteRule } from "@dreamspan/shared/providers.ts"
-import { useEffect, useMemo, useState } from "react"
+import { useAtomValue } from "@effect/atom-react"
+import { AsyncResult } from "effect/reactivity"
+import { useMemo, useState } from "react"
 import { useAction } from "../../actions.tsx"
 import { Button } from "../../ui/Button.tsx"
 import { Switch } from "../../ui/Choice.tsx"
@@ -32,6 +35,7 @@ import { Select } from "../../ui/Select.tsx"
 import { Alert, Badge, Disclosure } from "../../ui/Surface.tsx"
 import { Tooltip } from "../../ui/Tooltip.tsx"
 import { formatRate } from "../chat/versionMetrics.tsx"
+import { openRouterProvidersAtom } from "./data.ts"
 import { RowsEditor } from "./modelControls.tsx"
 import { isScalar, parseTyped, recordOf, type Row, rowsOf, typeOf } from "./modelForm.ts"
 
@@ -66,36 +70,24 @@ const PERCENTILE_ITEMS = [
   { value: "p99" as const, label: "p99" }
 ]
 
-/** Client-side cache of OpenRouter's global provider list per connection. */
-const providerCatalogCache = new Map<string, ReadonlyArray<OpenRouterProviderCatalogEntry>>()
-const EMPTY_PROVIDERS: ReadonlyArray<OpenRouterProviderCatalogEntry> = []
 const EMPTY_ENDPOINTS: ReadonlyArray<ModelEndpoint> = []
 
-/** Fetches OpenRouter's global provider directory for a saved connection (cached in memory). */
+/**
+ * Returns OpenRouter's provider directory for a connection: starts immediately with the built-in
+ * catalog (so New connection, loading, and offline states always have a searchable picker) and
+ * merges live `ListOpenRouterProviders` results on top when a saved connection is present.
+ */
 function useOpenRouterProviderCatalog(connectionId: ConnectionId | null | undefined) {
-  const action = useAction()
-  const run = action.run
-  const [fetched, setFetched] = useState<{
-    readonly connectionId: ConnectionId
-    readonly list: ReadonlyArray<OpenRouterProviderCatalogEntry>
-  } | null>(null)
-  useEffect(() => {
-    if (!connectionId || providerCatalogCache.has(connectionId)) return
-    let live = true
-    void run((client) => client("ListOpenRouterProviders", { connectionId })).then((result) => {
-      if (!live || !result.ok) return
-      providerCatalogCache.set(connectionId, result.value)
-      setFetched({ connectionId, list: result.value })
-    })
-    return () => {
-      live = false
-    }
-  }, [connectionId, run])
-  const providers = !connectionId
-    ? EMPTY_PROVIDERS
-    : (providerCatalogCache.get(connectionId) ??
-      (fetched?.connectionId === connectionId ? fetched.list : EMPTY_PROVIDERS))
-  return { providers, loading: action.pending }
+  const result = useAtomValue(openRouterProvidersAtom(connectionId))
+  const live = AsyncResult.isSuccess(result) ? result.value : null
+  const providers = useMemo((): ReadonlyArray<OpenRouterProviderCatalogEntry> => {
+    if (!live || live.length === 0) return OPENROUTER_BUILTIN_PROVIDERS
+    const bySlug = new Map<string, OpenRouterProviderCatalogEntry>()
+    for (const entry of OPENROUTER_BUILTIN_PROVIDERS) bySlug.set(entry.slug.toLowerCase(), entry)
+    for (const entry of live) bySlug.set(entry.slug.toLowerCase(), entry)
+    return [...bySlug.values()].sort((a, b) => a.name.localeCompare(b.name))
+  }, [live])
+  return { providers }
 }
 
 const cleanObject = <T extends Record<string, unknown>>(obj: T): T | undefined => {
@@ -128,7 +120,7 @@ const buildThreshold = (percentile: OpenRouterPercentile, amount: string): OpenR
   return percentile === "p50" ? n : { [percentile]: n }
 }
 
-/** Multi-select picker for provider slugs, with catalog search, custom slug entry, and optional reordering. */
+/** Searchable multi-select picker for OpenRouter providers & model endpoints, with optional priority ordering. */
 function ProviderSlugPicker({
   label,
   about,
@@ -148,7 +140,6 @@ function ProviderSlugPicker({
   ordered?: boolean
   disabled?: boolean
 }) {
-  const [custom, setCustom] = useState("")
   const items = useMemo((): ReadonlyArray<MultiSelectItem<string>> => {
     const map = new Map<string, MultiSelectItem<string>>()
     for (const ep of endpoints ?? []) {
@@ -212,19 +203,11 @@ function ProviderSlugPicker({
     [items, value]
   )
 
-  const addCustom = () => {
-    const entries = custom
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean)
-    if (entries.length === 0) return
-    const next = [...value]
-    for (const slug of entries) {
-      if (!next.some((existing) => existing.toLowerCase() === slug.toLowerCase())) next.push(slug)
-    }
-    onChange(next)
-    setCustom("")
-  }
+  const labelBySlug = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const item of items) map.set(item.value.toLowerCase(), item.label)
+    return map
+  }, [items])
 
   const move = (index: number, delta: -1 | 1) => {
     const target = index + delta
@@ -238,7 +221,7 @@ function ProviderSlugPicker({
   return (
     <Field label={label} about={about}>
       <div className="flex flex-col gap-2">
-        {!disabled && items.length > 0 && (
+        {!disabled && (
           <MultiSelect
             items={items}
             value={normalizedValue}
@@ -255,9 +238,9 @@ function ProviderSlugPicker({
                 key={slug}
                 className="flex items-center justify-between gap-2 rounded-md border border-border bg-surface-raised px-2.5 py-1 text-xs"
               >
-                <span className="font-mono text-text">
-                  <span className="mr-1.5 text-muted">#{index + 1}</span>
-                  {slug}
+                <span className="truncate text-text">
+                  <span className="mr-1.5 font-mono text-muted">#{index + 1}</span>
+                  {labelBySlug.get(slug.toLowerCase()) ?? slug}
                 </span>
                 <div className="flex items-center gap-1">
                   <Button
@@ -290,26 +273,6 @@ function ProviderSlugPicker({
               </li>
             ))}
           </ul>
-        )}
-        {!disabled && (
-          <div className="flex items-center gap-2">
-            <Input
-              value={custom}
-              onValueChange={setCustom}
-              placeholder="Custom slug (e.g. deepinfra/fp4, google-vertex/us-east5)"
-              autoCapitalize="none"
-              spellCheck={false}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") {
-                  event.preventDefault()
-                  addCustom()
-                }
-              }}
-            />
-            <Button size="chip" variant="ghost" disabled={custom.trim() === ""} onClick={addCustom}>
-              Add
-            </Button>
-          </div>
         )}
       </div>
     </Field>

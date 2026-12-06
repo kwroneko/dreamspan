@@ -1,4 +1,5 @@
 import { assert, describe, it } from "@effect/vitest"
+import { OPENROUTER_BUILTIN_PROVIDERS } from "../src/openrouterProviders.ts"
 import {
   evaluateEndpoints,
   hasModelRoutingOverride,
@@ -248,5 +249,14 @@ describe("OpenRouter helpers and deep providerChanges diffing", () => {
       summarizeRouting(mergeOpenRouterRouting({ zdr: true, sort: "price" }, undefined)),
       "ZDR · Sort: price"
     )
+  })
+
+  it("ships a non-empty deduplicated built-in OpenRouter provider catalog", () => {
+    assert.isAbove(OPENROUTER_BUILTIN_PROVIDERS.length, 50)
+    const slugs = new Set(OPENROUTER_BUILTIN_PROVIDERS.map((entry) => entry.slug.toLowerCase()))
+    assert.strictEqual(slugs.size, OPENROUTER_BUILTIN_PROVIDERS.length)
+    for (const expected of ["amazon-bedrock", "anthropic", "deepinfra", "google-vertex", "together"]) {
+      assert.isTrue(slugs.has(expected), `expected ${expected} in built-in catalog`)
+    }
   })
 })
