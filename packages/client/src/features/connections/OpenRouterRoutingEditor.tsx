@@ -195,6 +195,8 @@ function ProviderSlugPicker({
   onChange,
   catalog,
   endpoints,
+  endpointsOnly = false,
+  loading = false,
   ordered = false,
   disabled = false
 }: {
@@ -204,6 +206,9 @@ function ProviderSlugPicker({
   onChange: (next: ReadonlyArray<string>) => void
   catalog: ReadonlyArray<OpenRouterProviderCatalogEntry>
   endpoints?: ReadonlyArray<ModelEndpoint> | undefined
+  /** When true (single-model editing), restrict options strictly to endpoints serving that model. */
+  endpointsOnly?: boolean
+  loading?: boolean
   ordered?: boolean
   disabled?: boolean
 }) {
@@ -215,6 +220,13 @@ function ProviderSlugPicker({
 
   const items = useMemo((): ReadonlyArray<MultiSelectItem<string>> => {
     const map = new Map<string, MultiSelectItem<string>>()
+    const baseCounts = new Map<string, number>()
+    for (const ep of endpoints ?? []) {
+      const slug = ep.tag.trim()
+      if (!slug) continue
+      const base = baseProviderSlug(slug)
+      baseCounts.set(base, (baseCounts.get(base) ?? 0) + 1)
+    }
     for (const ep of endpoints ?? []) {
       const slug = ep.tag.trim()
       if (!slug) continue
@@ -223,7 +235,7 @@ function ProviderSlugPicker({
       const providerEntry = catalogBySlug.get(key) ?? catalogBySlug.get(base)
       if (!map.has(key)) {
         const parts = [
-          formatZdrShort(ep.zdr),
+          formatZdrShort(ep.zdr) ?? "Non-ZDR",
           ep.price
             ? `${formatRate({ amount: ep.price.input, currency: "USD" })}/${formatRate({ amount: ep.price.output, currency: "USD" })}`
             : null,
@@ -236,7 +248,7 @@ function ProviderSlugPicker({
           ...(parts.length > 0 ? { meta: parts.join(" · ") } : {})
         })
       }
-      if (base !== key && !map.has(base)) {
+      if (base !== key && (baseCounts.get(base) ?? 0) > 1 && !map.has(base)) {
         const loc = formatCompactLocation(providerEntry)
         map.set(base, {
           value: base,
@@ -245,25 +257,32 @@ function ProviderSlugPicker({
         })
       }
     }
-    for (const entry of catalog) {
-      const key = entry.slug.toLowerCase()
-      if (!map.has(key)) {
-        const loc = formatCompactLocation(entry)
-        map.set(key, {
-          value: entry.slug,
-          label: `${entry.name} (${entry.slug})`,
-          ...(loc ? { meta: loc } : {})
-        })
+    if (!endpointsOnly) {
+      for (const entry of catalog) {
+        const key = entry.slug.toLowerCase()
+        if (!map.has(key)) {
+          const loc = formatCompactLocation(entry)
+          map.set(key, {
+            value: entry.slug,
+            label: `${entry.name} (${entry.slug})`,
+            ...(loc ? { meta: loc } : {})
+          })
+        }
       }
     }
     for (const chosen of value) {
       const key = chosen.toLowerCase()
       if (!map.has(key)) {
-        map.set(key, { value: chosen, label: chosen })
+        const entry = catalogBySlug.get(key) ?? catalogBySlug.get(baseProviderSlug(chosen))
+        map.set(key, {
+          value: chosen,
+          label: entry ? `${entry.name} (${chosen})` : chosen,
+          ...(endpointsOnly ? { unavailable: true, meta: "not serving this model" } : {})
+        })
       }
     }
     return [...map.values()]
-  }, [catalog, catalogBySlug, endpoints, value])
+  }, [catalog, catalogBySlug, endpoints, endpointsOnly, value])
 
   // Keep canonical casing matching `items` while preserving user order.
   const normalizedValue = useMemo(
@@ -293,16 +312,23 @@ function ProviderSlugPicker({
   return (
     <Field label={label} about={about}>
       <div className="flex flex-col gap-2">
-        {!disabled && (
-          <MultiSelect
-            items={items}
-            value={normalizedValue}
-            onValueChange={onChange}
-            addLabel="Add provider"
-            chosenLabel={label}
-            listLabel={label}
-          />
-        )}
+        {!disabled &&
+          (endpointsOnly && items.length === 0 ? (
+            <p className="text-xs text-muted">
+              {loading
+                ? "Loading providers and ZDR policies for this model…"
+                : "No model-specific providers reported by OpenRouter."}
+            </p>
+          ) : (
+            <MultiSelect
+              items={items}
+              value={normalizedValue}
+              onValueChange={onChange}
+              addLabel="Add provider"
+              chosenLabel={label}
+              listLabel={label}
+            />
+          ))}
         {ordered && value.length > 1 && !disabled && (
           <ul className="flex flex-col gap-1" aria-label={`${label} priority order`}>
             {value.map((slug, index) => (
@@ -823,7 +849,9 @@ export function OpenRouterModelRouting({
   connectionRouting,
   routingRecord,
   onChange,
-  many = false
+  many = false,
+  endpointsLoading = false,
+  onEndpointsRefreshed
 }: {
   /** Present for single-model editing; null for mass edit. */
   model: Model | null
@@ -832,6 +860,8 @@ export function OpenRouterModelRouting({
   routingRecord: Readonly<Record<string, unknown>>
   onChange: (next: Readonly<Record<string, unknown>> | undefined) => void
   many?: boolean
+  endpointsLoading?: boolean
+  onEndpointsRefreshed?: (endpoints: ModelEndpoints) => void
 }) {
   const { providers } = useOpenRouterProviderCatalog(connectionId)
   const catalogBySlug = useMemo(() => {
@@ -853,6 +883,8 @@ export function OpenRouterModelRouting({
       ? refreshed.endpoints
       : propEndpoints
   const endpoints = endpointsInfo?.list ?? EMPTY_ENDPOINTS
+  const isModelScoped = !many && model !== null
+  const isEndpointsLoading = isModelScoped && (endpointsLoading || refreshAction.pending || endpointsInfo === undefined)
   const routeRules: ReadonlyArray<RouteRule> = model?.upstream.routes ?? []
   const headlineContext = model?.upstream.context
   const merged = useMemo(
@@ -948,13 +980,14 @@ export function OpenRouterModelRouting({
             <Button
               size="chip"
               variant="ghost"
-              pending={refreshAction.pending}
+              pending={refreshAction.pending || endpointsLoading}
               hint="Fetches OpenRouter’s latest endpoints, prices, ZDR status, and live health for this model."
               onClick={() =>
                 void refreshAction
                   .run((client) => client("RefreshModelEndpoints", { modelId: model.id }), ["models"])
                   .then((result) => {
                     if (result.ok && result.value.upstream.endpoints) {
+                      onEndpointsRefreshed?.(result.value.upstream.endpoints)
                       setRefreshed({ modelId: model.id, endpoints: result.value.upstream.endpoints })
                     }
                   })
@@ -1025,11 +1058,11 @@ export function OpenRouterModelRouting({
           </div>
           {endpoints.length === 0 ? (
             <p className="text-xs text-muted">
-              {refreshAction.pending || endpointsInfo === undefined
+              {isEndpointsLoading
                 ? "Loading available providers, ZDR policies, and pricing from OpenRouter…"
-                : endpointsInfo.error
-                  ? `Couldn’t fetch endpoints (${endpointsInfo.error}). You can still pick providers below or retry.`
-                  : "OpenRouter returned no active endpoints for this model ID. You can still pick providers below."}
+                : endpointsInfo?.error
+                  ? `Couldn’t fetch endpoints (${endpointsInfo.error}). Click Refresh providers to retry.`
+                  : "OpenRouter returned no active endpoints for this model ID."}
             </p>
           ) : (
             <ul className="flex flex-col gap-2" data-openrouter-endpoints="">
@@ -1338,6 +1371,8 @@ export function OpenRouterModelRouting({
             onChange={(next) => updateRouting({ only: next.length > 0 ? next : undefined })}
             catalog={providers}
             endpoints={endpoints}
+            endpointsOnly={isModelScoped}
+            loading={isEndpointsLoading}
           />
         )}
       </div>
@@ -1391,6 +1426,8 @@ export function OpenRouterModelRouting({
           onChange={(next) => updateRouting({ ignore: next.length > 0 ? next : undefined })}
           catalog={providers}
           endpoints={endpoints}
+          endpointsOnly={isModelScoped}
+          loading={isEndpointsLoading}
         />
       </div>
 
@@ -1426,6 +1463,8 @@ export function OpenRouterModelRouting({
             onChange={(next) => updateRouting({ order: next.length > 0 ? next : undefined })}
             catalog={providers}
             endpoints={endpoints}
+            endpointsOnly={isModelScoped}
+            loading={isEndpointsLoading}
             ordered
           />
         )}

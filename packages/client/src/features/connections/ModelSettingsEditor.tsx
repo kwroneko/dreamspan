@@ -18,6 +18,7 @@ import {
   type FieldSource,
   type PriceSource,
   type Model,
+  type ModelEndpoints,
   ModelOverrides,
   resolveModel,
   routedPrice,
@@ -339,7 +340,11 @@ export function ModelSettingsEditor({
     ? connections.value.find((entry) => entry.id === model.connectionId)
     : undefined
   const isOpenRouter = connection ? isOpenRouterTarget(connection) : false
-  useEndpointsFetch(savedModel, isOpenRouter)
+  const { endpoints: liveEndpoints, pending: endpointsLoading } = useEndpointsFetch(savedModel, isOpenRouter)
+  const displayModel: Model =
+    liveEndpoints !== undefined && liveEndpoints.fetchedAt >= (savedModel.upstream.endpoints?.fetchedAt ?? 0)
+      ? { ...savedModel, upstream: { ...savedModel.upstream, endpoints: liveEndpoints } }
+      : savedModel
   const contextLimit = wholeText(values.context)
   const outputLimit = wholeText(values.maxOutput)
   const effective = effectiveLimits(savedModel)
@@ -467,7 +472,8 @@ export function ModelSettingsEditor({
     >
       <UserDraftNotices draft={durable} />
       <ModelFields
-        models={[savedModel]}
+        models={[displayModel]}
+        endpointsLoading={endpointsLoading}
         values={displayValues}
         update={update}
         submitted
@@ -607,6 +613,7 @@ export function ModelSettingsEditor({
 export function ModelFields({
   models,
   many = false,
+  endpointsLoading = false,
   values,
   update,
   submitted,
@@ -618,6 +625,7 @@ export function ModelFields({
   /** The model edited, as saved; with `many`, every model selected. */
   models: ReadonlyArray<Model>
   many?: boolean
+  endpointsLoading?: boolean
   values: Draft
   update: (next: Draft) => void
   /** Save was pressed: problems show beside their fields. */
@@ -1233,6 +1241,10 @@ export function ModelFields({
                   connectionRouting={connectionRouting}
                   routingRecord={routingRecord}
                   many={many}
+                  endpointsLoading={endpointsLoading}
+                  onEndpointsRefreshed={(ep) => {
+                    if (one) recordModelEndpoints(one.id, ep)
+                  }}
                   onChange={(next) => set("settings", ["routing"], next)}
                 />
               )}
@@ -1668,22 +1680,75 @@ function AdvancedPart({ title, about, children }: { title: string; about?: strin
 
 /** When each model's endpoint list was last asked for, so a failed fetch isn't retried on every render. */
 const endpointsAsked = new Map<string, number>()
+/** Latest fetched endpoints by model id, so non-reactive parents (chat panel, ModelSettingsDialog) see updates immediately. */
+const endpointsCache = new Map<string, ModelEndpoints>()
 
-/** Asks for the model's per-provider endpoints when none are stored, stale, or missing ZDR metadata. */
-export function useEndpointsFetch(model: Model, active: boolean) {
+const recordModelEndpoints = (modelId: string, endpoints: ModelEndpoints) => {
+  endpointsCache.set(modelId, endpoints)
+  endpointsAsked.set(modelId, Date.now())
+}
+
+const needsEndpointsRefresh = (endpoints: ModelEndpoints | undefined, now: number): boolean => {
+  if (endpointsStale(endpoints, now)) return true
+  // Upgrade legacy endpoint snapshots fetched before ZDR metadata was stored.
+  return (
+    endpoints !== undefined &&
+    endpoints.error === undefined &&
+    endpoints.list.length > 0 &&
+    endpoints.list.every((e) => e.zdr === undefined)
+  )
+}
+
+const newestEndpoints = (a: ModelEndpoints | undefined, b: ModelEndpoints | undefined): ModelEndpoints | undefined => {
+  if (!a) return b
+  if (!b) return a
+  return b.fetchedAt >= a.fetchedAt ? b : a
+}
+
+/**
+ * Asks for the model's per-provider endpoints (with ZDR, pricing, and metadata) when none are
+ * stored, stale, or missing ZDR, and returns the freshest `ModelEndpoints` directly.
+ */
+export function useEndpointsFetch(
+  model: Model,
+  active: boolean
+): {
+  readonly endpoints: ModelEndpoints | undefined
+  readonly pending: boolean
+} {
   const fetch = useAction()
-  const run = fetch.run
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+  const [fetched, setFetched] = useState<{
+    readonly modelId: string
+    readonly endpoints: ModelEndpoints
+  } | null>(null)
+  const current = newestEndpoints(
+    newestEndpoints(model.upstream.endpoints, endpointsCache.get(model.id)),
+    fetched?.modelId === model.id ? fetched.endpoints : undefined
+  )
+  const runRefresh = useEffectEvent((id: Model["id"]) =>
+    fetch.run((client) => client("RefreshModelEndpoints", { modelId: id }), ["models"])
+  )
   useEffect(() => {
     const now = Date.now()
-    const ep = model.upstream.endpoints
-    const missingZdr =
-      ep !== undefined && ep.error === undefined && ep.list.length > 0 && ep.list.every((e) => e.zdr === undefined)
-    if (!active || (!endpointsStale(ep, now) && !missingZdr)) return
+    if (!active || !needsEndpointsRefresh(current, now)) return
     const last = endpointsAsked.get(model.id)
     if (last !== undefined && now - last < ENDPOINTS_RETRY_MS) return
     endpointsAsked.set(model.id, now)
-    void run((client) => client("RefreshModelEndpoints", { modelId: model.id }), ["models"])
-  }, [model.id, model.upstream.endpoints, active, run])
+    const id = model.id
+    void runRefresh(id).then((result) => {
+      if (!result.ok || !result.value.upstream.endpoints) return
+      endpointsCache.set(id, result.value.upstream.endpoints)
+      if (mountedRef.current) setFetched({ modelId: id, endpoints: result.value.upstream.endpoints })
+    })
+  }, [model.id, current, active])
+  return { endpoints: current, pending: fetch.pending }
 }
 
 /** The note under Provider rules, and its hover, for a pinned provider's price. */
