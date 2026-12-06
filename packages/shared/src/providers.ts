@@ -2,6 +2,7 @@
 // same kinds, fields and merged model descriptions the server uses.
 import { ASSUMED_CONTEXT, ASSUMED_MAX_OUTPUT, ModelSettings } from "./modelSettings.ts"
 import { openAIStructuredTools } from "./modelFamilies.ts"
+import { mergeOpenRouterRouting, OpenRouterRouting } from "./openrouterRouting.ts"
 import { Schema } from "effect"
 import { idSchema } from "./id.ts"
 import { RefId } from "./library.ts"
@@ -134,7 +135,9 @@ export const ProviderSettings = Schema.Struct({
    * Asks the connection's own server for its prices (`GET {base}/v1/prices`, spec/PRICES.md §4)
    * when models are refreshed. Off unless the user turns it on: nothing is sent otherwise.
    */
-  priceEndpoint: Schema.optionalKey(Schema.Boolean)
+  priceEndpoint: Schema.optionalKey(Schema.Boolean),
+  /** Default OpenRouter provider routing for all models on this connection (spec/OPENROUTER-ROUTING.md). */
+  routing: Schema.optionalKey(OpenRouterRouting)
 })
 export type ProviderSettings = typeof ProviderSettings.Type
 
@@ -357,15 +360,25 @@ export const RouteRule = Schema.Struct({
 export type RouteRule = typeof RouteRule.Type
 
 /**
- * One OpenRouter endpoint of a model, from its endpoint list (`/models/{author}/{slug}/endpoints`):
- * `tag` is the routing slug (`deepinfra/fp8`), `name` the provider's name, and `price` that
- * endpoint's own price per million tokens.
+ * One OpenRouter endpoint of a model, from its endpoint list (`/models/{author}/{slug}/endpoints`)
+ * enriched with ZDR status from `/endpoints/zdr`: `tag` is the routing slug (`deepinfra/fp8`),
+ * `name` the provider's name, and `price` that endpoint's own price per million tokens.
  */
 export const ModelEndpoint = Schema.Struct({
   tag: Schema.String,
   name: Schema.String,
   context: Schema.optionalKey(Schema.Number),
-  price: Schema.optionalKey(Price)
+  maxOutput: Schema.optionalKey(Schema.Number),
+  price: Schema.optionalKey(Price),
+  quantization: Schema.optionalKey(Schema.String),
+  serviceTier: Schema.optionalKey(Schema.String),
+  zdr: Schema.optionalKey(Schema.Literals(["zdr", "safety_retention", "none"])),
+  implicitCaching: Schema.optionalKey(Schema.Boolean),
+  status: Schema.optionalKey(Schema.Number),
+  uptime30m: Schema.optionalKey(Schema.Number),
+  latencyP50Ms: Schema.optionalKey(Schema.Number),
+  throughputP50: Schema.optionalKey(Schema.Number),
+  supportedParameters: Schema.optionalKey(Schema.Array(Schema.String))
 })
 export type ModelEndpoint = typeof ModelEndpoint.Type
 
@@ -560,12 +573,18 @@ export const routedPrice = (
   return { price: dearest.price!, source: { state: "pinned", name: dearest.name, several: matches.length > 1 } }
 }
 
-/** A stored model's price for its routing as saved (user edits over the list's settings). */
-export const modelPrice = (model: {
-  readonly upstream: ModelUpstream
-  readonly overrides: { readonly settings?: typeof ModelSettings.Type | undefined }
-}): Price | null =>
-  routedPrice(model.upstream, { ...model.upstream.settings, ...model.overrides.settings }.routing).price
+/** A stored model's price for its effective routing (connection defaults + model overrides). */
+export const modelPrice = (
+  model: {
+    readonly upstream: ModelUpstream
+    readonly overrides: { readonly settings?: typeof ModelSettings.Type | undefined }
+  },
+  connectionRouting?: OpenRouterRouting
+): Price | null =>
+  routedPrice(
+    model.upstream,
+    mergeOpenRouterRouting(connectionRouting, { ...model.upstream.settings, ...model.overrides.settings }.routing).wire
+  ).price
 
 const listNames = (names: ReadonlyArray<string>) =>
   names.length <= 1 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`
@@ -730,7 +749,8 @@ export const resolveModel = (
   provider: ProviderSettings = {},
   connection?: ModelConnection
 ): EffectiveModel => {
-  const routing = { ...listed.settings, ...overrides.settings }.routing
+  const rawRouting = { ...listed.settings, ...overrides.settings }.routing
+  const routing = mergeOpenRouterRouting(provider.routing, rawRouting).wire
   const { upstream, ...route } = routedUpstream(listed, routing)
   const priced = routedPrice(upstream, routing)
   const pick = <K extends Exclude<keyof ModelOverrides, "learned" | "learnedOutput">, A>(
@@ -792,6 +812,15 @@ export const resolveModel = (
     )
   const context = pick("context", ASSUMED_CONTEXT)
   const maxOutput = pick("maxOutput", Math.min(ASSUMED_MAX_OUTPUT, context.value))
+  const mergedSettings: ModelSettings = { ...upstream.settings, ...overrides.settings }
+  const resolvedSettings: ModelSettings =
+    routing !== undefined
+      ? { ...mergedSettings, routing }
+      : (() => {
+          const { routing: _dropped, ...rest } = mergedSettings
+          void _dropped
+          return rest
+        })()
   return {
     name: pick("name", key),
     context,
@@ -815,7 +844,7 @@ export const resolveModel = (
       ...overrides.compat
     },
     sampling: { ...upstream.sampling, ...overrides.sampling },
-    settings: { ...upstream.settings, ...overrides.settings },
+    settings: resolvedSettings,
     price: priced.price,
     priceSource: priced.source,
     catalog: upstream.catalog ?? null,

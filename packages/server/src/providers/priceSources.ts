@@ -1,5 +1,6 @@
 // Which prices a request's model has, by source (spec/PRICES.md §3.1, §5.1). The formulas
 // (usage.ts, userCosts.ts) pick among them in the owner's order.
+import { mergeOpenRouterRouting, type OpenRouterRouting } from "@dreamspan/shared/openrouterRouting.ts"
 import { type Model, type Price, routedPrice } from "@dreamspan/shared/providers.ts"
 import { BUILTIN_PRICE_VERSION, type PriceContext, supplementPrice } from "./prices/index.ts"
 import type { PriceSources } from "./registry.ts"
@@ -12,12 +13,18 @@ type PricedModel = Pick<Model, "key" | "upstream" | "overrides" | "fetchedAt">
  * price stays the list's.
  */
 export const priceSources = (
-  context: PriceContext & { readonly priceEndpoint?: boolean | undefined },
+  context: PriceContext & {
+    readonly priceEndpoint?: boolean | undefined
+    readonly routing?: OpenRouterRouting | undefined
+  },
   model: PricedModel,
   at: number
 ): PriceSources => {
   const upstream = model.upstream
-  const routing = { ...upstream.settings, ...model.overrides.settings }.routing
+  const routing = mergeOpenRouterRouting(
+    context.routing,
+    { ...upstream.settings, ...model.overrides.settings }.routing
+  ).wire
   const routed = routedPrice(upstream, routing)
   const pinned = routed.source?.state === "pinned" && routed.price !== null && upstream.endpoints !== undefined
   const fromList = upstream.priceFrom === "list" && upstream.price !== undefined

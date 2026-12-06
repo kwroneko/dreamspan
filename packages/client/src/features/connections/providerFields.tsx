@@ -2,6 +2,7 @@
 // fields a provider needs, and the advanced section with each setting it sets up, shown at the
 // provider's default until the user changes it, and how it counts tokens. A connection stores
 // only the changes.
+import type { OpenRouterRouting } from "@dreamspan/shared/openrouterRouting.ts"
 import { awsRegionOf, providerChanges } from "@dreamspan/shared/providerDefinitions.ts"
 import {
   DEFAULT_IDLE_TIMEOUT_S,
@@ -45,6 +46,7 @@ export interface ProviderDraft {
   readonly rateLimitUnit?: RateLimitUnit
   readonly rateLimitScope?: LimitScope
   readonly priceEndpoint?: boolean
+  readonly routing?: OpenRouterRouting | undefined
 }
 
 const rateLimitDraftOf = (
@@ -152,7 +154,8 @@ export const parseProviderDraft = (provider: ProviderInfo | undefined, draft: Pr
     ...(idleTimeoutS.value !== null ? { idleTimeoutS: idleTimeoutS.value } : {}),
     ...(draft.maxConcurrentScope === "inference" ? { maxConcurrentScope: "inference" as const } : {}),
     ...(rateLimit !== undefined ? { rateLimit } : {}),
-    ...(draft.priceEndpoint !== undefined ? { priceEndpoint: draft.priceEndpoint } : {})
+    ...(draft.priceEndpoint !== undefined ? { priceEndpoint: draft.priceEndpoint } : {}),
+    ...(draft.routing !== undefined ? { routing: draft.routing } : {})
   }
   return {
     settings,
@@ -414,6 +417,7 @@ export function ProviderAdvanced({
     "auth",
     "region",
     "project",
+    "routing",
     "maxConcurrentScope",
     "rateLimitRequests",
     "rateLimitWindow",
@@ -554,6 +558,7 @@ export function ProviderAdvanced({
               ...(draft.auth ? { auth: draft.auth } : {}),
               ...(draft.region ? { region: draft.region } : {}),
               ...(draft.project ? { project: draft.project } : {}),
+              ...(draft.routing !== undefined ? { routing: draft.routing } : {}),
               ...(draft.maxConcurrentScope !== undefined ? { maxConcurrentScope: draft.maxConcurrentScope } : {}),
               ...(draft.rateLimitRequests !== undefined ? { rateLimitRequests: draft.rateLimitRequests } : {}),
               ...(draft.rateLimitWindow !== undefined ? { rateLimitWindow: draft.rateLimitWindow } : {}),

@@ -1345,6 +1345,10 @@ const matrix: { readonly [Tag in Rpc.Tag<AppRpcs>]: Entry } = {
     probe: (actor, owner) =>
       refused(actor.api.RefreshModelEndpoints({ modelId: owner.modelId }), "ProviderError:unusable")
   },
+  ListOpenRouterProviders: {
+    probe: (actor, owner) =>
+      refused(actor.api.ListOpenRouterProviders({ connectionId: owner.connectionId }), "ProviderError:unusable")
+  },
   // Re-pricing reads and writes the caller's own ledger only: the owner's rows never count.
   PreviewCostRecompute: {
     probe: (actor) =>

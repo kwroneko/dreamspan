@@ -1,6 +1,6 @@
 # OpenRouter Provider Routing & Responses Support
 
-**Status**: Design proposal, 2026-12-06. Owner decisions are marked **[D]** (confirmed 2026-12-06); proposed implementation details are marked **[P]**.
+**Status**: Obsolete (implemented 2026-12-06; see `ARCHITECTURE.md` §6 "OpenRouter provider routing & Responses API"). Kept for historical reference.
 
 ---
 

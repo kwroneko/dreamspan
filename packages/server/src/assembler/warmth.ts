@@ -4,6 +4,7 @@
 // first piece of the first differing message whose text differs says why.
 import type { ContextSource } from "@dreamspan/shared/inspectorApi.ts"
 import { canonicalJson } from "@dreamspan/shared/editing.ts"
+import { isOpenRouterTarget } from "@dreamspan/shared/openrouterRouting.ts"
 import { tokensOf } from "./st.ts"
 import { wireImages } from "./imageTokens.ts"
 import { wireContext, wireDigest } from "./wire.ts"
@@ -186,7 +187,8 @@ export const prefixChange = (
   // OpenRouter's routing picks the provider that serves the request, and each provider's cache
   // is its own (liveapi2: pinned from Anthropic to Vertex, the next request read nothing).
   if (
-    after?.kind === "openrouter" &&
+    after &&
+    isOpenRouterTarget(after) &&
     canonicalJson(before?.settings?.routing ?? null) !== canonicalJson(after.settings?.routing ?? null)
   ) {
     return { reason: "The model's provider routing changed, and each provider caches on its own.", tokens: suffix(0) }

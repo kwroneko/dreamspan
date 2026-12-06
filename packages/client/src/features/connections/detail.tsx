@@ -8,6 +8,7 @@ import { Effect } from "effect"
 import { useEffect } from "react"
 // One connection's page. Its sections are entries in the `connection.sections` slot, so a
 // plugin's provider can add its own.
+import { isOpenRouterTarget } from "@dreamspan/shared/openrouterRouting.ts"
 import { providerBaseUrl } from "@dreamspan/shared/providerDefinitions.ts"
 import type {
   Connection,
@@ -40,6 +41,7 @@ import {
   providerOf,
   providerSetupAtom
 } from "./data.ts"
+import { OpenRouterConnectionRouting } from "./OpenRouterRoutingEditor.tsx"
 import { PriceFeedStatus } from "./priceFeedStatus.tsx"
 import { CheckResult, TEST_HINT } from "./check.tsx"
 import type { ConnectionTest } from "@dreamspan/shared/api.ts"
@@ -307,6 +309,17 @@ export function SettingsSection(props: ConnectionSectionProps) {
             rateLimitWindow: shown(problems.rateLimitWindow)
           }}
         />
+        {isOpenRouterTarget({
+          provider: provider?.id ?? connection.provider,
+          kind: connection.kind,
+          baseUrl: values.baseUrl.trim() || defaultUrl
+        }) && (
+          <OpenRouterConnectionRouting
+            connectionId={connection.id}
+            value={providerDraft.routing}
+            onChange={(routing) => editProvider({ ...providerDraft, routing })}
+          />
+        )}
         {provider ? (
           <ProviderAdvanced
             provider={provider}

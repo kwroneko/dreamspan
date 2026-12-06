@@ -37,14 +37,21 @@ const endpointsBody = {
         provider_name: "Together",
         tag: "together",
         context_length: 128000,
+        max_completion_tokens: 32768,
         pricing: {
           prompt: "0.0000002",
           completion: "0.0000006",
           input_cache_read: "0.00000005",
-          input_cache_write: "0"
+          input_cache_write: "0",
+          input_cache_write_1h: "0.0000004"
         },
         quantization: "fp8",
-        status: 0
+        status: 0,
+        uptime_last_30m: 99.5,
+        supports_implicit_caching: true,
+        latency_last_30m: { p50: 420 },
+        throughput_last_30m: { p50: 95 },
+        supported_parameters: ["temperature", "tools"]
       },
       {
         name: "DeepInfra | synthetic-lab/synthetic-flash",
@@ -182,9 +189,16 @@ describe("the price a pinned model is billed by", () => {
 })
 
 describe("the endpoint list's address", () => {
-  it("is author and slug, and none for a variant or a malformed id", () => {
+  it("is author and slug (including variants like :free and :nitro), and none for a malformed id", () => {
     assert.strictEqual(endpointsPath(KEY), "models/synthetic-lab/synthetic-flash/endpoints")
-    assert.isNull(endpointsPath("synthetic-lab/synthetic-flash:free"))
+    assert.strictEqual(
+      endpointsPath("synthetic-lab/synthetic-flash:free"),
+      "models/synthetic-lab/synthetic-flash%3Afree/endpoints"
+    )
+    assert.strictEqual(
+      endpointsPath("synthetic-lab/synthetic-flash:nitro"),
+      "models/synthetic-lab/synthetic-flash%3Anitro/endpoints"
+    )
     assert.isNull(endpointsPath("synthetic-flash"))
     assert.isNull(endpointsPath("a/b/c"))
   })
@@ -243,10 +257,18 @@ describe("fetching and storing the endpoint list", () => {
       )
       const together = endpoints.list[0]!
       assert.strictEqual(together.context, 128000)
+      assert.strictEqual(together.maxOutput, 32768)
+      assert.strictEqual(together.quantization, "fp8")
+      assert.strictEqual(together.uptime30m, 99.5)
+      assert.strictEqual(together.implicitCaching, true)
+      assert.strictEqual(together.latencyP50Ms, 420)
+      assert.strictEqual(together.throughputP50, 95)
+      assert.deepEqual(together.supportedParameters, ["temperature", "tools"])
       assert.closeTo(together.price!.input, 0.2, 1e-9)
       assert.closeTo(together.price!.output, 0.6, 1e-9)
       assert.closeTo(together.price!.cacheRead!, 0.05, 1e-9)
       assert.closeTo(together.price!.cacheWrite!, 0, 1e-9)
+      assert.closeTo(together.price!.cacheWriteLong!, 0.4, 1e-9)
       // A discount scales the endpoint's prices.
       assert.closeTo(endpoints.list[2]!.price!.input, 0.2, 1e-9)
       assert.closeTo(endpoints.list[2]!.price!.output, 0.4, 1e-9)
@@ -313,19 +335,74 @@ describe("fetching and storing the endpoint list", () => {
     }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
   })
 
-  it.live("a variant id isn't asked for, and another kind's model is left alone", () => {
+  it.live("a malformed id isn't asked for, variant ids are fetched, and another kind's model is left alone", () => {
     const config = testConfig()
     return Effect.gen(function* () {
       const asked: Array<string> = []
       const mock = yield* resource((req, res) => {
         asked.push(req.path)
+        if (req.path.endsWith("/endpoints/zdr")) {
+          return json(res, 200, {
+            data: [
+              { model_id: KEY, tag: "together", provider_name: "Together", safety_retention: false },
+              { model_id: KEY, tag: "google-vertex/us", provider_name: "Google Vertex", safety_retention: true }
+            ]
+          })
+        }
+        if (req.path.endsWith("/providers")) {
+          return json(res, 200, {
+            data: [
+              { slug: "together", name: "Together", headquarters: "US", datacenters: ["US"] },
+              { slug: "deepinfra", name: "DeepInfra", headquarters: "US", datacenters: ["US", "EU"] }
+            ]
+          })
+        }
         return json(res, 200, endpointsBody)
       })
       const { api, connection } = yield* connect(mock.url)
-      const variant = yield* api.AddUserModel({ connectionId: connection.id, key: `${KEY}:free`, overrides: {} })
-      const refused = yield* api.RefreshModelEndpoints({ modelId: variant.id })
+      const malformed = yield* api.AddUserModel({ connectionId: connection.id, key: "no-slash", overrides: {} })
+      const refused = yield* api.RefreshModelEndpoints({ modelId: malformed.id })
       assert.strictEqual(refused.upstream.endpoints?.list.length, 0)
       assert.strictEqual(asked.length, 0)
+
+      // Variant ids (:free) are fetched and joined against /endpoints/zdr.
+      const variant = yield* api.AddUserModel({ connectionId: connection.id, key: `${KEY}:free`, overrides: {} })
+      const fetchedVariant = yield* api.RefreshModelEndpoints({ modelId: variant.id })
+      assert.strictEqual(fetchedVariant.upstream.endpoints?.list.length, 5)
+      assert.strictEqual(fetchedVariant.upstream.endpoints?.list.find((e) => e.tag === "together")?.zdr, "zdr")
+      assert.strictEqual(
+        fetchedVariant.upstream.endpoints?.list.find((e) => e.tag === "google-vertex/us")?.zdr,
+        "safety_retention"
+      )
+      assert.strictEqual(fetchedVariant.upstream.endpoints?.list.find((e) => e.tag === "deepinfra/fp8")?.zdr, "none")
+
+      // Global provider directory RPC works on OpenRouter connections and caches by base URL.
+      const providers = yield* api.ListOpenRouterProviders({ connectionId: connection.id })
+      assert.deepEqual(
+        providers.map((p) => p.slug),
+        ["deepinfra", "together"]
+      )
+
+      // OpenRouter Responses connections also support provider directory and endpoint fetching.
+      const responsesConn = yield* api.CreateConnection({
+        provider: "openrouter",
+        kind: "openrouter-responses",
+        settings: {
+          name: "Router Responses",
+          baseUrl: `${mock.url}/v1`,
+          compat: {},
+          cacheTtlS: null,
+          maxConcurrent: null,
+          presetOverrideRefId: null,
+          providerSettings: { routing: { zdr: true, sort: "price" } }
+        },
+        apiKey: "sk-synthetic"
+      })
+      assert.deepEqual(responsesConn.providerSettings.routing, { zdr: true, sort: "price" })
+      const respModel = yield* api.AddUserModel({ connectionId: responsesConn.id, key: KEY, overrides: {} })
+      const respEndpoints = yield* api.RefreshModelEndpoints({ modelId: respModel.id })
+      assert.strictEqual(respEndpoints.upstream.endpoints?.list.length, 5)
+
       const other = yield* api.CreateConnection({
         kind: "openai-chat",
         settings: {
@@ -339,9 +416,11 @@ describe("fetching and storing the endpoint list", () => {
         apiKey: "sk-synthetic"
       })
       const plain = yield* api.AddUserModel({ connectionId: other.id, key: KEY, overrides: {} })
+      const askedBeforeOther = asked.length
       const same = yield* api.RefreshModelEndpoints({ modelId: plain.id })
       assert.isUndefined(same.upstream.endpoints)
-      assert.strictEqual(asked.length, 0)
+      assert.deepEqual(yield* api.ListOpenRouterProviders({ connectionId: other.id }), [])
+      assert.strictEqual(asked.length, askedBeforeOther)
     }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
   })
 })

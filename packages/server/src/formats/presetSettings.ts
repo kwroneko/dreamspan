@@ -1,6 +1,7 @@
 // Three explicit import surfaces for the three things bundled in an ST preset file.
 import { promptPreset } from "@dreamspan/shared/docs/preset.ts"
 import { ModelSettings, StSettingsImport } from "@dreamspan/shared/modelSettings.ts"
+import { normalizeStOpenRouterProvider, OPENROUTER_QUANTIZATIONS } from "@dreamspan/shared/openrouterRouting.ts"
 import { ImportReport, ReportBuilder, shownList } from "@dreamspan/shared/importReport.ts"
 import { Predicate, Schema } from "effect"
 import { exportStPreset, importStPreset, MAX_PRESET_BYTES } from "./preset.ts"
@@ -84,13 +85,47 @@ export const importStSettings = (input: string, surface: "model" | "connection")
       ["use_sysprompt", "use_sysprompt", legacy.document.use_sysprompt],
       ["stream_openai", "stream", file.stream_openai],
       ["stop", "stop", file.stop],
-      ["logit_bias", "logit_bias", file.logit_bias],
-      ["openrouter_providers", "routing", { order: file.openrouter_providers }]
+      ["logit_bias", "logit_bias", file.logit_bias]
     ] as const)
       if (Object.hasOwn(file, st)) {
         raw[key] = value
         used.add(st)
       }
+    const routing: Record<string, unknown> = {}
+    if (Object.hasOwn(file, "openrouter_providers")) {
+      used.add("openrouter_providers")
+      if (Array.isArray(file.openrouter_providers)) {
+        const order = [
+          ...new Set(
+            file.openrouter_providers
+              .filter((entry): entry is string => typeof entry === "string")
+              .map(normalizeStOpenRouterProvider)
+              .filter(Boolean)
+          )
+        ]
+        if (order.length > 0) routing.order = order
+      }
+    }
+    if (Object.hasOwn(file, "openrouter_allow_fallbacks")) {
+      used.add("openrouter_allow_fallbacks")
+      if (typeof file.openrouter_allow_fallbacks === "boolean")
+        routing.allow_fallbacks = file.openrouter_allow_fallbacks
+    }
+    if (Object.hasOwn(file, "openrouter_quantizations")) {
+      used.add("openrouter_quantizations")
+      if (Array.isArray(file.openrouter_quantizations)) {
+        const quants = [
+          ...new Set(
+            file.openrouter_quantizations
+              .filter((entry): entry is string => typeof entry === "string")
+              .map((entry) => entry.trim().toLowerCase())
+              .filter((entry) => (OPENROUTER_QUANTIZATIONS as ReadonlyArray<string>).includes(entry))
+          )
+        ]
+        if (quants.length > 0) routing.quantizations = quants
+      }
+    }
+    if (Object.keys(routing).length > 0) raw.routing = routing
     const decoded = Schema.decodeUnknownExit(ModelSettings)(raw)
     if (decoded._tag === "Success") model = decoded.value
     else r.add("error", "settings.invalid", "Model settings have invalid values; nothing was imported.")

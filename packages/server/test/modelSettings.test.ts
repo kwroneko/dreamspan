@@ -91,6 +91,21 @@ describe("separate ST preset import surfaces", () => {
     assert.notInclude(JSON.stringify(imported), "never-import-me")
     assert.isNull(importStSettings('{"custom_url":"https://user:secret@example.test/v1"}', "connection").connection)
   })
+  it("imports OpenRouter providers (normalized to slugs), allow_fallbacks, and quantizations from ST presets", () => {
+    const imported = importStSettings(
+      JSON.stringify({
+        openrouter_providers: ["Amazon Bedrock", "Google Vertex", "DeepInfra", "deepinfra/fp8"],
+        openrouter_allow_fallbacks: false,
+        openrouter_quantizations: ["fp8", "bf16", "invalid-quant"]
+      }),
+      "model"
+    )
+    assert.deepStrictEqual(imported.model?.routing, {
+      order: ["amazon-bedrock", "google-vertex", "deepinfra", "deepinfra/fp8"],
+      allow_fallbacks: false,
+      quantizations: ["fp8", "bf16"]
+    })
+  })
   it("reports malformed files for both settings surfaces", () => {
     for (const surface of ["model", "connection"] as const) {
       const result = importStSettings("{broken", surface)

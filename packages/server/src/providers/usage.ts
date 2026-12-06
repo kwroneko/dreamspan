@@ -72,8 +72,15 @@ export const usageObservers: Record<string, (data: unknown, capture: Capture) =>
     if (Predicate.isString(native) && native.length > 0) capture.nativeFinishReason = native
   },
   "openai-responses": (data, capture) => {
-    const usage = record(record(record(data)?.response)?.usage)
-    if (usage) capture.rawUsage = usage
+    const event = record(data)
+    const response = record(event?.response)
+    const usage = record(response?.usage)
+    if (usage) {
+      capture.rawUsage = usage
+      if (Predicate.isNumber(usage.cost)) capture.reportedCost = usage.cost
+    }
+    const provider = response?.provider ?? event?.provider
+    if (Predicate.isString(provider) && provider.length > 0) capture.upstream = provider
   },
   "anthropic-messages": (data, capture) => {
     const event = record(data)

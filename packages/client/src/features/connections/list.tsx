@@ -3,6 +3,7 @@ import { useUserDraft, UserDraftNotices } from "../editor/userDraft.tsx"
 import { StSettingsImporter } from "./StSettingsImport.tsx"
 import { Dialog } from "../../ui/Dialog.tsx"
 // The connection list and the form for a new connection.
+import { isOpenRouterTarget } from "@dreamspan/shared/openrouterRouting.ts"
 import { isOpenRouterEndpoint, providerBaseUrl } from "@dreamspan/shared/providerDefinitions.ts"
 import type { ConnectionId, Credential, CredentialId, ProviderInfo } from "@dreamspan/shared/providers.ts"
 import { originOf } from "@dreamspan/shared/providers.ts"
@@ -30,6 +31,7 @@ import {
   providerLabel,
   providerSetupAtom
 } from "./data.ts"
+import { OpenRouterConnectionRouting } from "./OpenRouterRoutingEditor.tsx"
 import {
   AwsKeyFields,
   awsKey,
@@ -670,6 +672,17 @@ function NewConnectionForm({
             rateLimitWindow: shown(problems.rateLimitWindow)
           }}
         />
+        {!isDecisions &&
+          isOpenRouterTarget({
+            provider: provider?.id,
+            kind: api?.id,
+            baseUrl: values.baseUrl.trim() || defaultUrl
+          }) && (
+            <OpenRouterConnectionRouting
+              value={values.provider.routing}
+              onChange={(routing) => editProvider({ ...values.provider, routing })}
+            />
+          )}
         {provider && (
           <ProviderAdvanced
             provider={provider}

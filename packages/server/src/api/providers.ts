@@ -69,6 +69,8 @@ export const makeProviderListHandlers = Effect.gen(function* () {
       ).pipe(Effect.map(toConnectionTest)),
     RefreshModelEndpoints: ({ modelId }: { modelId: ModelId }) =>
       Effect.flatMap(CurrentUser, (user) => providers.refreshEndpoints(user.id, modelId)),
+    ListOpenRouterProviders: ({ connectionId }: { connectionId: ConnectionId }) =>
+      Effect.flatMap(CurrentUser, (user) => providers.listOpenRouterProviders(user.id, connectionId)),
     GetPriceFeedState: ({ connectionId }: { connectionId: ConnectionId }) =>
       Effect.flatMap(CurrentUser, (user) => providers.priceFeedState(user.id, connectionId))
   }

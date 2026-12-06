@@ -92,6 +92,16 @@ export const builtinKinds: ReadonlyArray<ProviderKindEntry> = [
     list: "openai"
   }),
   kind({
+    id: "openrouter-responses",
+    label: "OpenRouter (Responses)",
+    piProvider: "openrouter",
+    api: "openai-responses",
+    streams: openAIResponsesApi(),
+    defaultBaseUrl: "https://openrouter.ai/api/v1",
+    keyOptional: false,
+    list: "openai"
+  }),
+  kind({
     id: "deepseek",
     label: "DeepSeek",
     piProvider: "deepseek",

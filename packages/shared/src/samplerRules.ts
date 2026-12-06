@@ -10,14 +10,16 @@ const drop = (fields: Record<string, unknown>, ...keys: ReadonlyArray<string>) =
  * Astra take `max_completion_tokens` and fewer samplers; Claude's newest models take none.
  */
 export const modelRules = (fields: Record<string, unknown>, kind: string, key: string) => {
-  const gpt = kind === "openai-chat" || kind === "openrouter" || kind === "openai-responses"
+  const responses = kind === "openai-responses" || kind === "openrouter-responses"
+  const router = kind === "openrouter" || kind === "openrouter-responses"
+  const gpt = kind === "openai-chat" || router || responses
   // Responses has its own field for the length, which pi-ai sets.
   const toCompletionTokens = () => {
-    if (kind === "openai-responses") return
+    if (responses) return
     fields.max_completion_tokens = fields.max_tokens
     fields.max_tokens = undefined
   }
-  if (gpt && (/^(o1|o3|o4)/.test(key) || (kind === "openrouter" && /^openai\/(o1|o3|o4)/.test(key)))) {
+  if (gpt && (/^(o1|o3|o4)/.test(key) || (router && /^openai\/(o1|o3|o4)/.test(key)))) {
     toCompletionTokens()
     drop(fields, "temperature", "top_p", "frequency_penalty", "presence_penalty")
   }

@@ -9,6 +9,7 @@
 // The definitions are data, registered in the server's provider registry (`providers`) and
 // replaceable by id like every entry there. The database workers also resolve a chat's model
 // (assemblySources.ts), using the active definitions sent with each private worker request.
+import { canonicalJson } from "./editing.ts"
 import type { ProviderSettings } from "./providers.ts"
 
 interface Choice {
@@ -270,19 +271,26 @@ export const builtinProviders: ReadonlyArray<ProviderDefinition> = [
     id: "openrouter",
     label: "OpenRouter",
     about: "Many providers’ models through one key.",
-    apis: [{ ...chatCompletions, id: "openrouter" }],
+    apis: [
+      { ...chatCompletions, id: "openrouter" },
+      {
+        id: "openrouter-responses",
+        label: "Responses",
+        about: "OpenAI’s Responses API through OpenRouter. Stateless; keeps reasoning while tools are used."
+      }
+    ],
     baseUrl: "https://openrouter.ai/api/v1",
     keyOptional: false,
     auth: [{ ...apiKey, about: "A key from OpenRouter." }],
     defaults: { cacheBreakpoints: "auto" },
-    settings: ["cacheBreakpoints", "minTokens", "cacheTtlS"],
+    settings: ["routing", "cacheBreakpoints", "minTokens", "cacheTtlS"],
     cacheContract: "openrouter",
     cacheLifetime: "Depends on who serves the model: 5 minutes for Claude, 3 to 5 for Gemini",
     accounting: [
       "Costs are OpenRouter’s own figures for each request.",
       "For Gemini, OpenRouter reports the same tokens as both written and read."
     ],
-    defaultFor: ["openrouter"]
+    defaultFor: ["openrouter", "openrouter-responses"]
   },
   {
     id: "deepseek",
@@ -407,16 +415,7 @@ export const resolveProviderSettings = (
   changes: ProviderSettings
 ): ProviderSettings => ({ ...provider?.defaults, ...changes })
 
-const sameSetting = (a: unknown, b: unknown): boolean => {
-  if (a === b) return true
-  if (typeof a === "object" && a !== null && typeof b === "object" && b !== null) {
-    const aKeys = Object.keys(a)
-    const bKeys = Object.keys(b)
-    if (aKeys.length !== bKeys.length) return false
-    return aKeys.every((key) => (a as Record<string, unknown>)[key] === (b as Record<string, unknown>)[key])
-  }
-  return false
-}
+const sameSetting = (a: unknown, b: unknown): boolean => a === b || canonicalJson(a) === canonicalJson(b)
 
 /** The changes that differ from the provider's defaults: what a connection stores. */
 export const providerChanges = (

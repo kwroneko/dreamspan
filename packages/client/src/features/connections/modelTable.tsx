@@ -3,6 +3,7 @@
 // filter and the tab live in the URL; the selection lives in memory, and survives filter and tab
 // changes, but Hide and Show only ever apply to selected rows that are shown.
 import type { ModelRefresh } from "@dreamspan/shared/api.ts"
+import { hasModelRoutingOverride } from "@dreamspan/shared/openrouterRouting.ts"
 import {
   type Model,
   type ModelId,
@@ -192,7 +193,14 @@ function ModelTable({
   const rows = useMemo(
     () =>
       models.map((model): Row => {
-        const resolved = resolveModel(model.key, model.upstream, model.overrides, compat, {}, connection)
+        const resolved = resolveModel(
+          model.key,
+          model.upstream,
+          model.overrides,
+          compat,
+          connection.providerSettings,
+          connection
+        )
         return { model, resolved, haystack: `${resolved.name.value}\n${model.key}`.toLowerCase() }
       }),
     [models, compat, connection]
@@ -644,7 +652,7 @@ const ModelRow = memo(function ModelRow({
 }) {
   const hide = useAction()
   const shown = shownPrice(model, resolved, priceEndpoint)
-  useEndpointsFetch(model, pinnedRoute({ ...model.upstream.settings, ...model.overrides.settings }.routing) !== null)
+  useEndpointsFetch(model, pinnedRoute(resolved.settings.routing) !== null)
   const name = resolved.name.value
   return (
     <div
@@ -688,6 +696,13 @@ const ModelRow = memo(function ModelRow({
             <Badge size="sm" tone="accent">
               prefill
             </Badge>
+          )}
+          {hasModelRoutingOverride(model.overrides.settings?.routing) && (
+            <Tooltip label="This model has custom OpenRouter provider routing overrides.">
+              <span>
+                <Badge size="sm">routing</Badge>
+              </span>
+            </Tooltip>
           )}
         </div>
         {name !== model.key && (

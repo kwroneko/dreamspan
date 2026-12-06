@@ -15,7 +15,8 @@ const piProviders: Readonly<Record<string, string>> = {
   anthropic: "anthropic",
   deepseek: "deepseek",
   google: "google",
-  openrouter: "openrouter"
+  openrouter: "openrouter",
+  "openrouter-responses": "openrouter"
 }
 
 type ReasoningTarget = Pick<ModelInput, "api" | "kind" | "key"> & { readonly provider?: string | undefined }

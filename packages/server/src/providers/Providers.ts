@@ -35,6 +35,11 @@ import type { ChatId, VersionId } from "@dreamspan/shared/chat.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import { uuidv7 } from "@dreamspan/shared/id.ts"
 import {
+  isOpenRouterTarget,
+  mergeOpenRouterRouting,
+  type OpenRouterProviderCatalogEntry
+} from "@dreamspan/shared/openrouterRouting.ts"
+import {
   Connection,
   type ConnectionId,
   type ConnectionSettings,
@@ -75,7 +80,7 @@ import {
 } from "@dreamspan/shared/usage.ts"
 import { createHash, timingSafeEqual } from "node:crypto"
 import { ServerError, StaleWrite } from "@dreamspan/shared/errors.ts"
-import { Cause, Context, Effect, Exit, Layer, Option, Queue, Stream } from "effect"
+import { Cause, Context, Deferred, Effect, Exit, Layer, Option, Queue, Stream } from "effect"
 import { Reader, Writer } from "../db/Database.ts"
 import { AddressRefused, Network, type ProxyOverride, type RequestNetwork, RedirectRefused } from "../net/Network.ts"
 import { describeRoute, proxyUrlProblem, requestRoute, type Route } from "../net/route.ts"
@@ -97,7 +102,15 @@ import {
 import { replyShortenedNote, samePayloadLimits, ThinkingRoomError, withReplyRoom } from "./outputLimit.ts"
 import { TEST_MODEL_KEYS } from "@dreamspan/shared/providerApi.ts"
 import { ConnectionForRequest } from "../db/ops.ts"
-import { endpointsPath, fetchEndpoints, ModelListError } from "./modelLists.ts"
+import {
+  applyZdrToEndpoints,
+  endpointsPath,
+  fetchEndpoints,
+  fetchOpenRouterProviders,
+  fetchOpenRouterZdrEndpoints,
+  ModelListError,
+  type OpenRouterZdrIndex
+} from "./modelLists.ts"
 import { type ProviderKindEntry, ProviderRegistry, type RequestTarget, type StableEndpoint } from "./registry.ts"
 import {
   bindThinking,
@@ -142,7 +155,8 @@ const sourcesOf = (
     {
       provider: connection.kind.piProvider,
       region: connection.settings.region,
-      priceEndpoint: connection.settings.priceEndpoint
+      priceEndpoint: connection.settings.priceEndpoint,
+      routing: connection.settings.routing
     },
     model,
     Date.now()
@@ -693,11 +707,16 @@ export interface ProvidersShape {
     ProviderError | ServerError
   >
   /**
-   * Fetches OpenRouter's endpoint list for a model (a price per provider) and stores it with the
-   * model; a failed fetch is stored too, as the reason, so the model page can say why the
-   * model's general price applies. Other kinds' models are returned unchanged.
+   * Fetches OpenRouter's endpoint list for a model (pricing, ZDR, quantization, health) and stores
+   * it with the model; a failed fetch is stored too, as the reason, so the model page can say why
+   * the model's general price applies. Non-OpenRouter models are returned unchanged.
    */
   readonly refreshEndpoints: (userId: UserId, modelId: ModelId) => Effect.Effect<Model, ProviderError | ServerError>
+  /** Fetches OpenRouter's global provider directory (`GET /providers`) through this connection. */
+  readonly listOpenRouterProviders: (
+    userId: UserId,
+    connectionId: ConnectionId
+  ) => Effect.Effect<ReadonlyArray<OpenRouterProviderCatalogEntry>, ProviderError | ServerError>
   /** What the connection's price endpoint answered last (PRICES §4.5); null when not asked since start. */
   readonly priceFeedState: (
     userId: UserId,
@@ -1682,16 +1701,152 @@ export const layer = (options: ProvidersOptions = {}) =>
         )
 
       const endpointsTimeoutMs = options.endpointsTimeoutMs ?? 10_000
+      const ZDR_TTL_MS = 6 * 60 * 60 * 1000
+      const OR_PROVIDERS_TTL_MS = 24 * 60 * 60 * 1000
+      const OR_CATALOG_RETRY_MS = 10 * 60 * 1000
+      const isOpenRouterPrepared = (prepared: Prepared) =>
+        isOpenRouterTarget({ provider: prepared.provider, kind: prepared.kind.id, baseUrl: prepared.baseUrl })
+
+      const zdrCache = new Map<string, { readonly fetchedAt: number; readonly index: OpenRouterZdrIndex | null }>()
+      const zdrInFlight = new Map<string, Deferred.Deferred<OpenRouterZdrIndex | null>>()
+      const getZdrIndex = (prepared: Prepared): Effect.Effect<OpenRouterZdrIndex | null> =>
+        Effect.gen(function* () {
+          const cacheKey = prepared.baseUrl.replace(/\/+$/, "")
+          const cached = zdrCache.get(cacheKey)
+          const t = now()
+          if (cached && t - cached.fetchedAt < (cached.index ? ZDR_TTL_MS : OR_CATALOG_RETRY_MS)) return cached.index
+          const existing = zdrInFlight.get(cacheKey)
+          if (existing) return yield* Deferred.await(existing)
+          const deferred = yield* Deferred.make<OpenRouterZdrIndex | null>()
+          zdrInFlight.set(cacheKey, deferred)
+          return yield* limiter
+            .withSlot(
+              prepared.connection.id,
+              limitsOf(prepared),
+              () =>
+                fetchOpenRouterZdrEndpoints({
+                  baseUrl: prepared.baseUrl,
+                  apiKey: prepared.apiKey,
+                  headers: prepared.headers,
+                  fetch: observePause(
+                    prepared.connection.id,
+                    "auxiliary",
+                    fetchFor(prepared, () => {})
+                  ),
+                  scrub: prepared.scrub
+                }).pipe(
+                  Effect.timeoutOrElse({
+                    duration: endpointsTimeoutMs,
+                    orElse: () => Effect.succeed<OpenRouterZdrIndex | null>(null)
+                  })
+                ),
+              { kind: "auxiliary", maxPauseMs: policy.maxDelayMs }
+            )
+            .pipe(
+              Effect.catch(() => Effect.succeed<OpenRouterZdrIndex | null>(null)),
+              Effect.onExit((exit) =>
+                Effect.gen(function* () {
+                  zdrInFlight.delete(cacheKey)
+                  if (Exit.isSuccess(exit)) {
+                    zdrCache.set(cacheKey, { fetchedAt: now(), index: exit.value })
+                    yield* Deferred.succeed(deferred, exit.value)
+                  } else {
+                    yield* Deferred.succeed(deferred, null)
+                  }
+                })
+              )
+            )
+        })
+
+      const orProvidersCache = new Map<
+        string,
+        { readonly fetchedAt: number; readonly list: ReadonlyArray<OpenRouterProviderCatalogEntry> }
+      >()
+      const orProvidersInFlight = new Map<
+        string,
+        Deferred.Deferred<ReadonlyArray<OpenRouterProviderCatalogEntry>, ProviderError>
+      >()
+
+      const listOpenRouterProviders: ProvidersShape["listOpenRouterProviders"] = (userId, connectionId) =>
+        Effect.gen(function* () {
+          const prepared = yield* prepare(userId, connectionId)
+          if (!isOpenRouterPrepared(prepared)) return []
+          const cacheKey = prepared.baseUrl.replace(/\/+$/, "")
+          const cached = orProvidersCache.get(cacheKey)
+          if (cached && now() - cached.fetchedAt < OR_PROVIDERS_TTL_MS) return cached.list
+          const existing = orProvidersInFlight.get(cacheKey)
+          if (existing) return yield* Deferred.await(existing)
+          const deferred = yield* Deferred.make<ReadonlyArray<OpenRouterProviderCatalogEntry>, ProviderError>()
+          orProvidersInFlight.set(cacheKey, deferred)
+          return yield* limiter
+            .withSlot(
+              prepared.connection.id,
+              limitsOf(prepared),
+              () =>
+                fetchOpenRouterProviders({
+                  baseUrl: prepared.baseUrl,
+                  apiKey: prepared.apiKey,
+                  headers: prepared.headers,
+                  fetch: observePause(
+                    prepared.connection.id,
+                    "auxiliary",
+                    fetchFor(prepared, () => {})
+                  ),
+                  scrub: prepared.scrub
+                }).pipe(
+                  Effect.timeoutOrElse({
+                    duration: endpointsTimeoutMs,
+                    orElse: () =>
+                      Effect.fail(
+                        new ModelListError({
+                          reason: "network",
+                          status: null,
+                          message: `no answer in ${endpointsTimeoutMs / 1000} s`
+                        })
+                      )
+                  })
+                ),
+              { kind: "auxiliary", maxPauseMs: policy.maxDelayMs }
+            )
+            .pipe(
+              Effect.mapError((error) =>
+                error._tag === "ConnectionPausedError"
+                  ? providerError("rate_limited", error.message, { status: 429 })
+                  : providerError(
+                      error.reason === "auth" ? "auth" : error.reason === "network" ? "network" : "unknown",
+                      prepared.scrub(error.message),
+                      { status: error.status }
+                    )
+              ),
+              Effect.onExit((exit) =>
+                Effect.gen(function* () {
+                  orProvidersInFlight.delete(cacheKey)
+                  if (Exit.isSuccess(exit)) {
+                    orProvidersCache.set(cacheKey, { fetchedAt: now(), list: exit.value })
+                    yield* Deferred.succeed(deferred, exit.value)
+                  } else {
+                    yield* Deferred.fail(
+                      deferred,
+                      Option.getOrElse(Cause.findErrorOption(exit.cause), () =>
+                        providerError("aborted", "request interrupted")
+                      )
+                    )
+                  }
+                })
+              )
+            )
+        })
+
       const refreshEndpoints: ProvidersShape["refreshEndpoints"] = (userId, modelId) =>
         Effect.gen(function* () {
           const model = yield* fromStorage(reader.GetModel({ userId, modelId }))
           const prepared = yield* prepare(userId, model.connectionId)
-          if (prepared.kind.id !== "openrouter") return model
+          if (!isOpenRouterPrepared(prepared)) return model
           const stored = (endpoints: ModelEndpoints) =>
             fromStorage(writer.SetModelEndpoints({ userId, modelId, endpoints }))
           if (endpointsPath(model.key) === null) {
             return yield* stored({
-              fetchedAt: Date.now(),
+              fetchedAt: now(),
               error: "not_found: no endpoint list for this id",
               list: model.upstream.endpoints?.list ?? []
             })
@@ -1740,10 +1895,19 @@ export const layer = (options: ProvidersOptions = {}) =>
                   })
                 )
               ),
-              Effect.flatMap((list) => stored({ fetchedAt: Date.now(), list })),
+              Effect.flatMap((list) =>
+                getZdrIndex(prepared).pipe(
+                  Effect.flatMap((zdr) =>
+                    stored({
+                      fetchedAt: now(),
+                      list: zdr ? applyZdrToEndpoints(model.key, list, zdr) : list
+                    })
+                  )
+                )
+              ),
               Effect.catchTag("ModelListError", (error) =>
                 stored({
-                  fetchedAt: Date.now(),
+                  fetchedAt: now(),
                   error: prepared.scrub(`${error.reason}: ${error.message}`).slice(0, 200),
                   // A list fetched before still prices the route better than the model's headline price.
                   list: model.upstream.endpoints?.list ?? []
@@ -1756,15 +1920,19 @@ export const layer = (options: ProvidersOptions = {}) =>
       const endpointsInFlight = new Set<ModelId>()
       const ensureEndpoints: ProvidersShape["ensureEndpoints"] = (userId, model) =>
         // Checked and marked in one step, so two replies starting together ask once.
-        Effect.suspend(() => {
-          if (
-            pinnedRoute({ ...model.upstream.settings, ...model.overrides.settings }.routing) === null ||
-            !endpointsStale(model.upstream.endpoints, Date.now()) ||
-            endpointsInFlight.has(model.id)
+        Effect.gen(function* () {
+          if (!endpointsStale(model.upstream.endpoints, now()) || endpointsInFlight.has(model.id)) return model
+          const connection = yield* reader
+            .GetConnection({ userId, connectionId: model.connectionId })
+            .pipe(Effect.catch(() => Effect.succeed(null)))
+          if (!connection || !isOpenRouterTarget(connection)) return model
+          const merged = mergeOpenRouterRouting(
+            connection.providerSettings.routing,
+            { ...model.upstream.settings, ...model.overrides.settings }.routing
           )
-            return Effect.succeed(model)
+          if (pinnedRoute(merged.wire) === null || endpointsInFlight.has(model.id)) return model
           endpointsInFlight.add(model.id)
-          return refreshEndpoints(userId, model.id).pipe(
+          return yield* refreshEndpoints(userId, model.id).pipe(
             Effect.catch(() => Effect.succeed(model)),
             Effect.ensuring(Effect.sync(() => endpointsInFlight.delete(model.id)))
           )
@@ -2801,7 +2969,7 @@ export const layer = (options: ProvidersOptions = {}) =>
             // A pinned route's own prices, when none are stored or they're stale: fetched alongside
             // the reply, off its path, so the close can price with them if they've arrived.
             const latest = { current: model }
-            if (prepared.kind.id === "openrouter")
+            if (isOpenRouterPrepared(prepared))
               yield* Effect.forkDetach(
                 ensureEndpoints(request.userId, model).pipe(
                   Effect.tap((fresh) =>
@@ -3658,6 +3826,7 @@ export const layer = (options: ProvidersOptions = {}) =>
         clearLimits: (connectionId) => Effect.sync(() => limiter.clear(connectionId)),
         refreshModels,
         refreshEndpoints,
+        listOpenRouterProviders,
         ensureEndpoints,
         priceFeedState,
         priceTimerRound,

@@ -1787,6 +1787,7 @@ describe("provider registry", () => {
         "anthropic",
         "openai-responses",
         "openrouter",
+        "openrouter-responses",
         "deepseek",
         "google",
         "anthropic-bedrock",

@@ -10,6 +10,7 @@ import { reasoningDetails, type ReplayedReasoning } from "./reasoningReplay.ts"
 import { HISTORY_REPLAY } from "../providers/thinkingBinding.ts"
 import type { Api, AssistantMessage, Context, Message, Model } from "@earendil-works/pi-ai"
 import type { AssembledRequest, ModelInput, RequestImage, RequestMessage, WireContext } from "./types.ts"
+import { isOpenRouterTarget } from "@dreamspan/shared/openrouterRouting.ts"
 import { isReasoningEffort } from "@dreamspan/shared/modelSettings.ts"
 import { claudeRules, modelRules } from "@dreamspan/shared/samplerRules.ts"
 
@@ -384,7 +385,7 @@ export const providerRequest = (request: AssembledRequest, model: ModelInput): P
             ? { verbosity }
             : {}
         : {}),
-      ...(model.kind === "openrouter" && settings.routing ? { provider: settings.routing } : {})
+      ...(isOpenRouterTarget(model) && settings.routing ? { provider: settings.routing } : {})
     }
   }
 }

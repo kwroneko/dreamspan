@@ -4,6 +4,7 @@ import { Schema } from "effect"
 import { Rpc, RpcGroup } from "effect/rpc"
 import { RecomputePreview, RecomputeTarget } from "./costFormulas.ts"
 import { ProviderError, ProviderErrorReason, ServerError } from "./errors.ts"
+import { OpenRouterProviderCatalogEntry } from "./openrouterRouting.ts"
 import {
   ConnectionId,
   ConnectionSettings,
@@ -76,10 +77,16 @@ export class ProviderListApi extends RpcGroup.make(
     success: ConnectionTest,
     error: Schema.Union([ProviderError, ServerError])
   }),
-  /** Fetches OpenRouter's per-provider prices for one model, used when its routing pins a provider. */
+  /** Fetches OpenRouter's per-provider endpoints (pricing, ZDR, quantization, health) for one model. */
   Rpc.make("RefreshModelEndpoints", {
     payload: { modelId: ModelId },
     success: Model,
+    error: Schema.Union([ProviderError, ServerError])
+  }),
+  /** Fetches OpenRouter's global provider directory (`GET /providers`) through this connection. */
+  Rpc.make("ListOpenRouterProviders", {
+    payload: { connectionId: ConnectionId },
+    success: Schema.Array(OpenRouterProviderCatalogEntry),
     error: Schema.Union([ProviderError, ServerError])
   }),
   /**

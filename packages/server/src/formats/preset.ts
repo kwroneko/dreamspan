@@ -254,7 +254,10 @@ const CHAT_COMPLETION_FIELDS = [
   "impersonation_prompt",
   "wi_format",
   "main_prompt",
-  "jailbreak_prompt"
+  "jailbreak_prompt",
+  "openrouter_providers",
+  "openrouter_allow_fallbacks",
+  "openrouter_quantizations"
 ]
 
 const isObject = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v)

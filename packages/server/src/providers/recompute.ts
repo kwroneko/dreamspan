@@ -76,7 +76,11 @@ export const repriceBuiltin = (
   const kind = registry.kinds.get(connection.kind)
   if (!kind) return null
   const sources = priceSources(
-    { provider: kind.piProvider, region: connection.providerSettings.region },
+    {
+      provider: kind.piProvider,
+      region: connection.providerSettings.region,
+      routing: connection.providerSettings.routing
+    },
     model,
     row.startedAt
   )

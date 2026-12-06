@@ -1,6 +1,7 @@
 // Fetching a connection's model list from its upstream (spec/PROVIDERS.md §3.3). Each
 // kind's API is used as that upstream defines it; the base URL moves the whole API.
 // What a list reports beats pi-ai's catalog, because it describes the endpoint in use.
+import { OpenRouterProviderCatalogEntry } from "@dreamspan/shared/openrouterRouting.ts"
 import type { ModelEndpoint, ModelUpstream, Price } from "@dreamspan/shared/providers.ts"
 import { Effect, Schema } from "effect"
 
@@ -55,6 +56,7 @@ const EndpointPricing = Schema.Struct({
   completion: PerToken,
   input_cache_read: PerToken,
   input_cache_write: PerToken,
+  input_cache_write_1h: PerToken,
   discount: OptionalNumber,
   overrides: Schema.optionalKey(
     Schema.NullOr(
@@ -64,6 +66,7 @@ const EndpointPricing = Schema.Struct({
           completion: PerToken,
           input_cache_read: PerToken,
           input_cache_write: PerToken,
+          input_cache_write_1h: PerToken,
           min_prompt_tokens: OptionalNumber,
           utc_days: Schema.optionalKey(Schema.NullOr(Schema.Array(Schema.Unknown))),
           utc_start: OptionalNumber,
@@ -73,6 +76,13 @@ const EndpointPricing = Schema.Struct({
     )
   )
 })
+const PercentileMetric = Schema.optionalKey(
+  Schema.NullOr(
+    Schema.Struct({
+      p50: OptionalNumber
+    })
+  )
+)
 const EndpointsResponse = Schema.Struct({
   data: Schema.Struct({
     endpoints: Schema.Array(
@@ -81,10 +91,44 @@ const EndpointsResponse = Schema.Struct({
         provider_name: Schema.optionalKey(Schema.String),
         tag: Schema.optionalKey(Schema.NullOr(Schema.String)),
         context_length: OptionalNumber,
+        max_completion_tokens: OptionalNumber,
+        quantization: Schema.optionalKey(Schema.NullOr(Schema.String)),
+        service_tier: Schema.optionalKey(Schema.NullOr(Schema.String)),
+        status: OptionalNumber,
+        uptime_last_30m: OptionalNumber,
+        supports_implicit_caching: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),
+        supported_parameters: Schema.optionalKey(Schema.NullOr(Schema.Array(Schema.String))),
+        latency_last_30m: PercentileMetric,
+        throughput_last_30m: PercentileMetric,
         pricing: Schema.optionalKey(Schema.NullOr(EndpointPricing))
       })
     )
   })
+})
+
+const OpenRouterProvidersResponse = Schema.Struct({
+  data: Schema.Array(
+    Schema.Struct({
+      slug: Schema.String,
+      name: Schema.String,
+      privacy_policy_url: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      terms_of_service_url: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      status_page_url: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      headquarters: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      datacenters: Schema.optionalKey(Schema.NullOr(Schema.Array(Schema.String)))
+    })
+  )
+})
+
+const OpenRouterZdrResponse = Schema.Struct({
+  data: Schema.Array(
+    Schema.Struct({
+      model_id: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      tag: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      provider_name: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      safety_retention: Schema.optionalKey(Schema.NullOr(Schema.Boolean))
+    })
+  )
 })
 
 const AnthropicModel = Schema.Struct({
@@ -165,6 +209,7 @@ const endpointPrice = (pricing: typeof EndpointPricing.Type | null | undefined):
   if (input === undefined || output === undefined) return undefined
   const cacheRead = scaled(pricing?.input_cache_read)
   const cacheWrite = scaled(pricing?.input_cache_write)
+  const cacheWriteLong = scaled(pricing?.input_cache_write_1h)
   const tiers = (pricing?.overrides ?? [])
     .filter(
       (o) =>
@@ -180,11 +225,19 @@ const endpointPrice = (pricing: typeof EndpointPricing.Type | null | undefined):
         input: scaled(o.prompt) ?? input,
         output: scaled(o.completion) ?? output,
         cacheRead: scaled(o.input_cache_read) ?? cacheRead,
-        cacheWrite: scaled(o.input_cache_write) ?? cacheWrite
+        cacheWrite: scaled(o.input_cache_write) ?? cacheWrite,
+        cacheWriteLong: scaled(o.input_cache_write_1h) ?? cacheWriteLong
       })
     )
     .sort((a, b) => a.inputTokensAbove! - b.inputTokensAbove!) as NonNullable<Price["tiers"]>
-  return defined({ input, output, cacheRead, cacheWrite, tiers: tiers.length > 0 ? tiers : undefined }) as Price
+  return defined({
+    input,
+    output,
+    cacheRead,
+    cacheWrite,
+    cacheWriteLong,
+    tiers: tiers.length > 0 ? tiers : undefined
+  }) as Price
 }
 
 /** The endpoints a decoded response lists; one without a tag or a name is left out. */
@@ -194,12 +247,27 @@ const endpointsOf = (response: typeof EndpointsResponse.Type): Array<ModelEndpoi
     const name = (e.provider_name ?? e.name)?.trim()
     if (!tag && !name) return []
     const price = endpointPrice(e.pricing)
+    const quantization = e.quantization?.trim() || undefined
+    const serviceTier = e.service_tier?.trim() || undefined
+    const latencyP50Ms = typeof e.latency_last_30m?.p50 === "number" ? e.latency_last_30m.p50 : undefined
+    const throughputP50 = typeof e.throughput_last_30m?.p50 === "number" ? e.throughput_last_30m.p50 : undefined
     return [
       {
         tag: tag || name!,
         name: name || tag!,
         ...(typeof e.context_length === "number" ? { context: e.context_length } : {}),
-        ...(price ? { price } : {})
+        ...(typeof e.max_completion_tokens === "number" ? { maxOutput: e.max_completion_tokens } : {}),
+        ...(price ? { price } : {}),
+        ...(quantization ? { quantization } : {}),
+        ...(serviceTier ? { serviceTier } : {}),
+        ...(typeof e.supports_implicit_caching === "boolean" ? { implicitCaching: e.supports_implicit_caching } : {}),
+        ...(typeof e.status === "number" ? { status: e.status } : {}),
+        ...(typeof e.uptime_last_30m === "number" ? { uptime30m: e.uptime_last_30m } : {}),
+        ...(latencyP50Ms !== undefined ? { latencyP50Ms } : {}),
+        ...(throughputP50 !== undefined ? { throughputP50 } : {}),
+        ...(e.supported_parameters && e.supported_parameters.length > 0
+          ? { supportedParameters: [...e.supported_parameters] }
+          : {})
       }
     ]
   })
@@ -265,10 +333,10 @@ const decode =
       )
     ) as Effect.Effect<S["Type"], ModelListError>
 
-/** OpenRouter's `author/slug` for a model key; a variant (`:free`, `:nitro`) has its own prices, which the list doesn't give. */
+/** OpenRouter's `author/slug` for a model key, including `:free` and routing variants like `:nitro`. */
 export const endpointsPath = (key: string) => {
   const [author, slug, ...rest] = key.split("/")
-  return author && slug && rest.length === 0 && !slug.includes(":") && !author.includes(":")
+  return author && slug && rest.length === 0 && !author.includes(":")
     ? `models/${encodeURIComponent(author)}/${encodeURIComponent(slug)}/endpoints`
     : null
 }
@@ -285,6 +353,77 @@ export const fetchEndpoints = (request: ListRequest, key: string) =>
       request.apiKey ? { authorization: `Bearer ${request.apiKey}` } : {}
     )
     return endpointsOf(yield* decode(EndpointsResponse)(raw))
+  })
+
+/** Global OpenRouter ZDR lookup: `model_id (lowercase)` → `tag (lowercase)` → `safety_retention`. */
+export type OpenRouterZdrIndex = ReadonlyMap<string, ReadonlyMap<string, boolean>>
+
+/** Fetches OpenRouter's ZDR/Safety-Retention endpoint directory (`GET /endpoints/zdr`). */
+export const fetchOpenRouterZdrEndpoints = (request: ListRequest): Effect.Effect<OpenRouterZdrIndex, ModelListError> =>
+  Effect.gen(function* () {
+    const raw = yield* getJson(
+      request,
+      joinUrl(request.baseUrl, "endpoints/zdr"),
+      request.apiKey ? { authorization: `Bearer ${request.apiKey}` } : {}
+    )
+    const decoded = yield* decode(OpenRouterZdrResponse)(raw)
+    const index = new Map<string, Map<string, boolean>>()
+    for (const entry of decoded.data) {
+      const modelId = entry.model_id?.trim().toLowerCase()
+      const tag = entry.tag?.trim().toLowerCase()
+      if (!modelId || !tag) continue
+      let tags = index.get(modelId)
+      if (!tags) {
+        tags = new Map<string, boolean>()
+        index.set(modelId, tags)
+      }
+      tags.set(tag, entry.safety_retention === true)
+    }
+    return index
+  })
+
+/** Annotates a model's endpoints with ZDR status by joining against `/endpoints/zdr`. */
+export const applyZdrToEndpoints = (
+  modelKey: string,
+  endpoints: ReadonlyArray<ModelEndpoint>,
+  zdrIndex: OpenRouterZdrIndex
+): Array<ModelEndpoint> => {
+  const lower = modelKey.trim().toLowerCase()
+  const base = lower.split(":", 1)[0]!
+  const tags = zdrIndex.get(lower) ?? (base !== lower ? zdrIndex.get(base) : undefined)
+  return endpoints.map((endpoint) => {
+    const safety = tags?.get(endpoint.tag.trim().toLowerCase())
+    const zdr: "zdr" | "safety_retention" | "none" = safety === undefined ? "none" : safety ? "safety_retention" : "zdr"
+    return { ...endpoint, zdr }
+  })
+}
+
+/** Fetches OpenRouter's global provider directory (`GET /providers`). */
+export const fetchOpenRouterProviders = (
+  request: ListRequest
+): Effect.Effect<Array<OpenRouterProviderCatalogEntry>, ModelListError> =>
+  Effect.gen(function* () {
+    const raw = yield* getJson(
+      request,
+      joinUrl(request.baseUrl, "providers"),
+      request.apiKey ? { authorization: `Bearer ${request.apiKey}` } : {}
+    )
+    const decoded = yield* decode(OpenRouterProvidersResponse)(raw)
+    return decoded.data
+      .filter((entry) => entry.slug.trim() !== "" && entry.name.trim() !== "")
+      .map(
+        (entry) =>
+          new OpenRouterProviderCatalogEntry({
+            slug: entry.slug.trim(),
+            name: entry.name.trim(),
+            ...(entry.privacy_policy_url !== undefined ? { privacyPolicyUrl: entry.privacy_policy_url } : {}),
+            ...(entry.terms_of_service_url !== undefined ? { termsOfServiceUrl: entry.terms_of_service_url } : {}),
+            ...(entry.status_page_url !== undefined ? { statusPageUrl: entry.status_page_url } : {}),
+            ...(entry.headquarters !== undefined ? { headquarters: entry.headquarters } : {}),
+            ...(entry.datacenters && entry.datacenters.length > 0 ? { datacenters: [...entry.datacenters] } : {})
+          })
+      )
+      .sort((a, b) => a.name.localeCompare(b.name))
   })
 
 const MAX_PAGES = 20

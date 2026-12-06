@@ -236,7 +236,7 @@ const builtins: ReadonlyArray<ModelMark> = [
     label: "OpenRouter",
     order: 200,
     // A router, not a lab: shown only when the key names no lab above.
-    providers: ["openrouter"],
+    providers: ["openrouter", "openrouter-responses"],
     component: ({ size }) => <SimpleIcon size={size} path={simpleIcons.openrouter} />
   }
 ]

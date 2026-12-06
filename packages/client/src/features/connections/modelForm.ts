@@ -203,15 +203,6 @@ export const recordOf = (
   return entries.length === 0 ? undefined : Object.fromEntries(entries)
 }
 
-/** A comma-separated list as typed ("together, deepinfra/fp8") and back. */
-export const listOf = (text: string) =>
-  text
-    .split(",")
-    .map((item) => item.trim())
-    .filter((item) => item !== "")
-export const showList = (value: unknown) =>
-  Array.isArray(value) ? value.filter((item) => typeof item === "string").join(", ") : ""
-
 /**
  * The draft with another model's user settings in it, unsaved: its settings (samplers, effort,
  * verbosity, stop strings, routing, the rest), whether it reasons, and its extra request

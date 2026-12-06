@@ -10,6 +10,7 @@ import {
   ModelSettings,
   supportedEfforts
 } from "@dreamspan/shared/modelSettings.ts"
+import { isOpenRouterTarget, mergeOpenRouterRouting } from "@dreamspan/shared/openrouterRouting.ts"
 import {
   type CatalogMatch,
   ENDPOINTS_RETRY_MS,
@@ -18,7 +19,6 @@ import {
   type PriceSource,
   type Model,
   ModelOverrides,
-  pinnedRoute,
   resolveModel,
   routedPrice,
   routedUpstream
@@ -66,18 +66,17 @@ import {
   flagOf,
   getAt,
   isScalar,
-  listOf,
   type PrefillChoice,
   readDraft,
   recordOf,
   type Row,
   rowsOf,
   setAt,
-  showList,
   type Tri,
   typeOf,
   parseTyped
 } from "./modelForm.ts"
+import { OpenRouterModelRouting } from "./OpenRouterRoutingEditor.tsx"
 import { breakpointItems } from "./providerFields.tsx"
 import { trackOpenModelEditor } from "./openModelEditors.ts"
 import { ReasoningEffortSelect } from "./ReasoningEffort.tsx"
@@ -204,18 +203,6 @@ const VERBOSITY_ITEMS = [
 
 const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
 
-/** The routing fields with controls of their own (OpenRouter's `provider` object). */
-const ROUTING_LISTS = [
-  [
-    "only",
-    "Only these providers",
-    "Sends the model only to these providers, by OpenRouter’s slug (together, deepinfra/fp8)."
-  ],
-  ["order", "Try in this order", "Tries these providers first, in order."],
-  ["ignore", "Never these providers", "Never sends the model to these providers."]
-] as const
-const ROUTING_OWN = ["only", "order", "ignore", "allow_fallbacks"]
-
 /** Stop strings: a line break or tab can't be typed in a one-line field, so they read as \n and \t. */
 const showEscaped = (text: string) => text.replace(/\\/g, "\\\\").replace(/\n/g, "\\n").replace(/\t/g, "\\t")
 const unescape = (text: string) =>
@@ -340,9 +327,12 @@ export function ModelSettingsEditor({
     durable.setText(JSON.stringify(next))
   }
 
-  const settings = values.settings
-  const routing = { ...model.upstream.settings, ...(settings as ModelSettings) }.routing
-  useEndpointsFetch(model, pinnedRoute(routing) !== null)
+  const connections = useAtomValue(connectionsAtom)
+  const connection = AsyncResult.isSuccess(connections)
+    ? connections.value.find((entry) => entry.id === model.connectionId)
+    : undefined
+  const isOpenRouter = connection ? isOpenRouterTarget(connection) : false
+  useEndpointsFetch(savedModel, isOpenRouter)
   const contextLimit = wholeText(values.context)
   const outputLimit = wholeText(values.maxOutput)
   const effective = effectiveLimits(savedModel)
@@ -650,8 +640,10 @@ export function ModelFields({
     const verbosity = resolveModel(model.key, model.upstream, model.overrides, connection.compat).compat
       .supportsVerbosity
     return {
+      connectionId: connection.id,
       kind: connection.kind,
       api: connection.api,
+      baseUrl: connection.baseUrl,
       provider: provider?.id ?? connection.provider,
       providerSettings: resolveProviderSettings(provider, connection.providerSettings),
       compat: connection.compat,
@@ -677,11 +669,20 @@ export function ModelFields({
     ...(flagOf(values.reasoning) === undefined ? {} : { reasoning: flagOf(values.reasoning)! })
   })
   const settings = values.settings
-  const routing = { ...one?.upstream.settings, ...(settings as ModelSettings) }.routing
+  const connectionRouting = wires[0]?.providerSettings.routing
+  const rawRouting = { ...one?.upstream.settings, ...(settings as ModelSettings) }.routing
+  const routing = mergeOpenRouterRouting(connectionRouting, rawRouting).wire
   const routed = one ? routedUpstream(one.upstream, routing) : null
   const prefillFixed = routed?.upstream.fixed?.includes("prefill") ?? false
   const providerDefaults = one
-    ? resolveModel(one.key, one.upstream, { settings: settings as ModelSettings }, {}, {}, wires[0] ?? undefined)
+    ? resolveModel(
+        one.key,
+        one.upstream,
+        { settings: settings as ModelSettings },
+        {},
+        wires[0]?.providerSettings ?? {},
+        wires[0] ?? undefined
+      )
     : undefined
   const prefillDefault = providerDefaults?.prefill
   const rules = routed?.upstream.shims ?? []
@@ -749,9 +750,6 @@ export function ModelFields({
   const biasRows = rowsAt("settings.logit_bias", () => rowsOf(settings.logit_bias))
   const biasProblem = biasRows.some(biasRowProblem)
   const routingRecord = (getAt(settings, ["routing"]) ?? {}) as Record<string, unknown>
-  const routingRows = rowsAt("settings.routing", () =>
-    rowsOf(Object.fromEntries(Object.entries(routingRecord).filter(([key]) => !ROUTING_OWN.includes(key))))
-  )
   const extraRows = rowsAt("overrides.sampling", () => rowsOf(values.overrides.sampling))
   const compatRows = rowsAt("overrides.compat", () => rowsOf(values.overrides.compat))
   const levelRows = rowsAt("overrides.thinkingLevels", () =>
@@ -816,7 +814,7 @@ export function ModelFields({
   const showVerbosity =
     !known || knownWires.some(takesVerbosity) || (typeof verbosity === "string" && verbosity !== "auto")
   const isRouter =
-    !known || knownWires.some((wire) => wire.kind === "openrouter") || Object.keys(routingRecord).length > 0
+    !known || knownWires.some((wire) => isOpenRouterTarget(wire)) || Object.keys(routingRecord).length > 0
   const showBias =
     !known ||
     knownWires.some((wire) => wire.api === "openai-completions") ||
@@ -1211,10 +1209,33 @@ export function ModelFields({
             )}
           </Group>
 
+          {isRouter && (
+            <Group
+              title="Provider routing"
+              about={
+                many
+                  ? "Which OpenRouter providers may serve these models: all of it is set together."
+                  : "Which OpenRouter providers may serve this model, combining with or overriding the connection’s routing defaults."
+              }
+            >
+              {wrap(
+                "routing",
+                <OpenRouterModelRouting
+                  model={one}
+                  connectionId={wires[0]?.connectionId}
+                  connectionRouting={connectionRouting}
+                  routingRecord={routingRecord}
+                  many={many}
+                  onChange={(next) => set("settings", ["routing"], next)}
+                />
+              )}
+            </Group>
+          )}
+
           <div className="border-t border-border pt-3">
             <Disclosure
               title="Advanced"
-              hint="Shows message formatting, caching, routing, provider parameters, and importing settings from a preset file."
+              hint="Shows message formatting, caching, provider parameters, and importing settings from a preset file."
               open={advanced === "open"}
               onOpenChange={(open) => setAdvanced(open ? "open" : "", true)}
             >
@@ -1424,84 +1445,6 @@ export function ModelFields({
                   </Field>
                 )}
               </AdvancedPart>
-
-              {isRouter && (
-                <AdvancedPart
-                  title="Routing"
-                  about={
-                    many
-                      ? "Which providers OpenRouter may send these models to: all of it is set together."
-                      : "Which providers OpenRouter may send this model to."
-                  }
-                >
-                  {wrap(
-                    "routing",
-                    <div className="flex min-w-0 flex-col gap-4">
-                      <div className="grid max-w-3xl gap-4 @md:grid-cols-2">
-                        {ROUTING_LISTS.map(([key, label, about]) => (
-                          <Field key={key} label={label} about={`${about} Separate them with commas.`}>
-                            <Input
-                              value={values.drafts[`settings.routing.${key}`] ?? showList(routingRecord[key])}
-                              onValueChange={(text) => {
-                                const list = listOf(text)
-                                update({
-                                  ...values,
-                                  settings: setAt(settings, ["routing", key], list.length ? list : undefined),
-                                  drafts: { ...values.drafts, [`settings.routing.${key}`]: text }
-                                })
-                              }}
-                              autoCapitalize="none"
-                              spellCheck={false}
-                            />
-                          </Field>
-                        ))}
-                        <Field
-                          label="Fall back to others"
-                          about="Whether OpenRouter may use other providers when these fail."
-                        >
-                          <Select
-                            items={triItems(undefined).map((item) =>
-                              item.value === "auto"
-                                ? { ...item, label: "OpenRouter’s default", description: undefined }
-                                : item
-                            )}
-                            value={
-                              routingRecord.allow_fallbacks === undefined
-                                ? "auto"
-                                : routingRecord.allow_fallbacks
-                                  ? "yes"
-                                  : "no"
-                            }
-                            onValueChange={(next: Tri) => set("settings", ["routing", "allow_fallbacks"], flagOf(next))}
-                          />
-                        </Field>
-                      </div>
-                      <RowsEditor
-                        label="More routing options"
-                        about="Other fields of OpenRouter’s provider routing, by name: a number, true or false, or text."
-                        field="routing"
-                        rows={routingRows}
-                        name={{ label: "Routing option name", placeholder: "sort" }}
-                        value={{ label: "Routing option value", placeholder: "price" }}
-                        add="Add a routing option"
-                        tag={keptTag(routingRecord)}
-                        onRows={(rows) =>
-                          setRows("settings.routing", rows, (draft) => {
-                            const own = Object.fromEntries(
-                              Object.entries(routingRecord).filter(([key]) => ROUTING_OWN.includes(key))
-                            )
-                            const next = { ...own, ...recordOf(rows, routingRecord) }
-                            return {
-                              ...draft,
-                              settings: setAt(draft.settings, ["routing"], Object.keys(next).length ? next : undefined)
-                            }
-                          })
-                        }
-                      />
-                    </div>
-                  )}
-                </AdvancedPart>
-              )}
 
               {showBias && (
                 <AdvancedPart
