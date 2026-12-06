@@ -368,6 +368,7 @@ export const ModelEndpoint = Schema.Struct({
   tag: Schema.String,
   name: Schema.String,
   context: Schema.optionalKey(Schema.Number),
+  maxPrompt: Schema.optionalKey(Schema.Number),
   maxOutput: Schema.optionalKey(Schema.Number),
   price: Schema.optionalKey(Price),
   quantization: Schema.optionalKey(Schema.String),
@@ -376,6 +377,7 @@ export const ModelEndpoint = Schema.Struct({
   implicitCaching: Schema.optionalKey(Schema.Boolean),
   status: Schema.optionalKey(Schema.Number),
   uptime30m: Schema.optionalKey(Schema.Number),
+  uptime1d: Schema.optionalKey(Schema.Number),
   latencyP50Ms: Schema.optionalKey(Schema.Number),
   throughputP50: Schema.optionalKey(Schema.Number),
   supportedParameters: Schema.optionalKey(Schema.Array(Schema.String))

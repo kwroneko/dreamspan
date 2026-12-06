@@ -21,7 +21,7 @@ import {
   slugMatchesEndpoint,
   summarizeRouting
 } from "@dreamspan/shared/openrouterRouting.ts"
-import type { ConnectionId, Model, ModelEndpoint, RouteRule } from "@dreamspan/shared/providers.ts"
+import type { ConnectionId, Model, ModelEndpoint, ModelEndpoints, RouteRule } from "@dreamspan/shared/providers.ts"
 import { useAtomValue } from "@effect/atom-react"
 import { AsyncResult } from "effect/reactivity"
 import { useMemo, useState } from "react"
@@ -120,6 +120,67 @@ const buildThreshold = (percentile: OpenRouterPercentile, amount: string): OpenR
   return percentile === "p50" ? n : { [percentile]: n }
 }
 
+const safeExternalUrl = (url: string | null | undefined): string | null => {
+  if (!url) return null
+  try {
+    const parsed = new URL(url)
+    return parsed.protocol === "https:" ? parsed.toString() : null
+  } catch {
+    return null
+  }
+}
+
+const formatProviderJurisdiction = (entry: OpenRouterProviderCatalogEntry | undefined): string | null => {
+  if (!entry) return null
+  const parts: Array<string> = []
+  if (entry.headquarters) parts.push(`HQ: ${entry.headquarters}`)
+  if (entry.datacenters && entry.datacenters.length > 0) parts.push(`Regions: ${entry.datacenters.join(", ")}`)
+  return parts.length > 0 ? parts.join(" · ") : null
+}
+
+const formatZdrShort = (zdr: ModelEndpoint["zdr"]): string | null =>
+  zdr === "zdr" ? "ZDR" : zdr === "safety_retention" ? "Safety retention" : zdr === "none" ? "Non-ZDR" : null
+
+const formatEndpointCapabilities = (
+  params: ReadonlyArray<string> | undefined
+): { readonly short: ReadonlyArray<string>; readonly all: string } | null => {
+  if (!params || params.length === 0) return null
+  const set = new Set(params)
+  const short: Array<string> = []
+  if (set.has("tools") || set.has("tool_choice")) short.push("tools")
+  if (set.has("reasoning") || set.has("include_reasoning")) short.push("reasoning")
+  if (set.has("structured_outputs") || set.has("response_format")) short.push("structured outputs")
+  return { short, all: params.join(", ") }
+}
+
+/** Compact inline links to a provider's OpenRouter-listed privacy policy, terms, and status page. */
+function ProviderPolicyLinks({ entry }: { entry: OpenRouterProviderCatalogEntry | undefined }) {
+  const privacy = safeExternalUrl(entry?.privacyPolicyUrl)
+  const terms = safeExternalUrl(entry?.termsOfServiceUrl)
+  const status = safeExternalUrl(entry?.statusPageUrl)
+  if (!privacy && !terms && !status) return null
+  const linkClass = "text-accent underline-offset-2 hover:underline"
+  return (
+    <span className="inline-flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+      {privacy && (
+        <a href={privacy} target="_blank" rel="noopener noreferrer" className={linkClass}>
+          Privacy policy ↗
+        </a>
+      )}
+      {terms && (
+        <a href={terms} target="_blank" rel="noopener noreferrer" className={linkClass}>
+          Terms ↗
+        </a>
+      )}
+      {status && (
+        <a href={status} target="_blank" rel="noopener noreferrer" className={linkClass}>
+          Status ↗
+        </a>
+      )}
+    </span>
+  )
+}
+
 /** Searchable multi-select picker for OpenRouter providers & model endpoints, with optional priority ordering. */
 function ProviderSlugPicker({
   label,
@@ -140,19 +201,34 @@ function ProviderSlugPicker({
   ordered?: boolean
   disabled?: boolean
 }) {
+  const catalogBySlug = useMemo(() => {
+    const map = new Map<string, OpenRouterProviderCatalogEntry>()
+    for (const entry of catalog) map.set(entry.slug.toLowerCase(), entry)
+    return map
+  }, [catalog])
+
   const items = useMemo((): ReadonlyArray<MultiSelectItem<string>> => {
     const map = new Map<string, MultiSelectItem<string>>()
     for (const ep of endpoints ?? []) {
       const slug = ep.tag.trim()
       if (!slug) continue
       const key = slug.toLowerCase()
+      const base = baseProviderSlug(slug)
+      const providerEntry = catalogBySlug.get(key) ?? catalogBySlug.get(base)
       if (!map.has(key)) {
+        const uptime = ep.uptime30m ?? ep.uptime1d
         const parts = [
+          formatZdrShort(ep.zdr),
           ep.price
             ? `${formatRate({ amount: ep.price.input, currency: "USD" })}/${formatRate({ amount: ep.price.output, currency: "USD" })}`
             : null,
-          ep.zdr === "zdr" ? "ZDR" : ep.zdr === "safety_retention" ? "Safety retention" : null,
-          ep.quantization && ep.quantization !== "unknown" ? ep.quantization : null
+          ep.price?.cacheRead !== undefined
+            ? `cache ${formatRate({ amount: ep.price.cacheRead, currency: "USD" })}`
+            : null,
+          ep.quantization && ep.quantization !== "unknown" ? ep.quantization : null,
+          ep.context !== undefined ? `${formatTokensShort(ep.context)} ctx` : null,
+          uptime !== undefined ? `${uptime.toFixed(0)}% up` : null,
+          formatProviderJurisdiction(providerEntry)
         ].filter(Boolean)
         map.set(key, {
           value: slug,
@@ -160,27 +236,27 @@ function ProviderSlugPicker({
           description: parts.length > 0 ? parts.join(" · ") : `Endpoint tag: ${slug}`
         })
       }
-      const base = baseProviderSlug(slug)
       if (base !== key && !map.has(base)) {
+        const jurisdiction = formatProviderJurisdiction(providerEntry)
         map.set(base, {
           value: base,
           label: `${ep.name} (all variants: ${base})`,
-          description: `Matches all standard endpoints for ${ep.name}`
+          description: [`Matches all standard endpoints for ${ep.name}`, jurisdiction].filter(Boolean).join(" · ")
         })
       }
     }
     for (const entry of catalog) {
       const key = entry.slug.toLowerCase()
       if (!map.has(key)) {
-        const dc = entry.datacenters?.length
-          ? ` · ${entry.datacenters.join(", ")}`
-          : entry.headquarters
-            ? ` · ${entry.headquarters}`
-            : ""
+        const parts = [
+          `Slug: ${entry.slug}`,
+          formatProviderJurisdiction(entry),
+          safeExternalUrl(entry.privacyPolicyUrl) ? "Privacy policy listed" : null
+        ].filter(Boolean)
         map.set(key, {
           value: entry.slug,
           label: `${entry.name} (${entry.slug})`,
-          description: `Slug: ${entry.slug}${dc}`
+          description: parts.join(" · ")
         })
       }
     }
@@ -191,7 +267,7 @@ function ProviderSlugPicker({
       }
     }
     return [...map.values()]
-  }, [catalog, endpoints, value])
+  }, [catalog, catalogBySlug, endpoints, value])
 
   // Keep canonical casing matching `items` while preserving user order.
   const normalizedValue = useMemo(
@@ -566,6 +642,10 @@ export function OpenRouterConnectionRouting({
         catalog={providers}
         ordered
       />
+      <SelectedProviderPolicies
+        slugs={[...(routing.only ?? []), ...(routing.order ?? []), ...(routing.ignore ?? [])]}
+        catalog={providers}
+      />
       <Disclosure
         title={secondaryCount > 0 ? `More constraints (${secondaryCount})` : "More constraints"}
         hint="Quantizations, max price, performance thresholds, parameter requirements, and raw extra fields."
@@ -638,12 +718,62 @@ export function OpenRouterConnectionRouting({
   )
 }
 
+/** Compact OpenRouter policy & jurisdiction reference for providers selected at the connection level. */
+function SelectedProviderPolicies({
+  slugs,
+  catalog
+}: {
+  slugs: ReadonlyArray<string>
+  catalog: ReadonlyArray<OpenRouterProviderCatalogEntry>
+}) {
+  const entries = useMemo(() => {
+    if (slugs.length === 0) return []
+    const bySlug = new Map<string, OpenRouterProviderCatalogEntry>()
+    for (const entry of catalog) bySlug.set(entry.slug.toLowerCase(), entry)
+    const seen = new Set<string>()
+    const out: Array<OpenRouterProviderCatalogEntry> = []
+    for (const raw of slugs) {
+      const base = baseProviderSlug(raw)
+      if (seen.has(base)) continue
+      const match = bySlug.get(raw.trim().toLowerCase()) ?? bySlug.get(base)
+      if (!match) continue
+      seen.add(base)
+      out.push(match)
+    }
+    return out
+  }, [catalog, slugs])
+  if (entries.length === 0) return null
+  return (
+    <div className="flex flex-col gap-1.5 rounded-md border border-border bg-surface-raised/50 p-2.5 text-xs">
+      <span className="font-medium text-text">Selected provider policies</span>
+      <ul className="flex flex-col gap-1">
+        {entries.map((entry) => {
+          const jurisdiction = formatProviderJurisdiction(entry)
+          return (
+            <li key={entry.slug} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-muted">
+              <span className="flex flex-wrap items-center gap-x-2">
+                <span className="font-medium text-text">{entry.name}</span>
+                <span className="font-mono">{entry.slug}</span>
+                {jurisdiction && <span>{jurisdiction}</span>}
+              </span>
+              <ProviderPolicyLinks entry={entry} />
+            </li>
+          )
+        })}
+      </ul>
+    </div>
+  )
+}
+
 const formatEndpointPrice = (endpoint: ModelEndpoint): string => {
   const p = endpoint.price
   if (!p) return "price unlisted"
   const c = p.currency ?? "USD"
   const parts = [`${formatRate({ amount: p.input, currency: c })} / ${formatRate({ amount: p.output, currency: c })}`]
-  if (p.cacheRead !== undefined) parts.push(`cache ${formatRate({ amount: p.cacheRead, currency: c })}`)
+  if (p.cacheRead !== undefined) parts.push(`cache read ${formatRate({ amount: p.cacheRead, currency: c })}`)
+  if (p.cacheWrite !== undefined) parts.push(`write ${formatRate({ amount: p.cacheWrite, currency: c })}`)
+  if (p.cacheWriteLong !== undefined) parts.push(`1h ${formatRate({ amount: p.cacheWriteLong, currency: c })}`)
+  if (p.tiers && p.tiers.length > 0) parts.push(`+${p.tiers.length} tier${p.tiers.length === 1 ? "" : "s"}`)
   return parts.join(" · ")
 }
 
@@ -708,8 +838,24 @@ export function OpenRouterModelRouting({
   many?: boolean
 }) {
   const { providers } = useOpenRouterProviderCatalog(connectionId)
+  const catalogBySlug = useMemo(() => {
+    const map = new Map<string, OpenRouterProviderCatalogEntry>()
+    for (const entry of providers) map.set(entry.slug.toLowerCase(), entry)
+    return map
+  }, [providers])
   const refreshAction = useAction()
-  const endpointsInfo = model?.upstream.endpoints
+  const [refreshed, setRefreshed] = useState<{
+    readonly modelId: string
+    readonly endpoints: ModelEndpoints
+  } | null>(null)
+  const propEndpoints = model?.upstream.endpoints
+  const endpointsInfo =
+    model &&
+    refreshed &&
+    refreshed.modelId === model.id &&
+    refreshed.endpoints.fetchedAt >= (propEndpoints?.fetchedAt ?? 0)
+      ? refreshed.endpoints
+      : propEndpoints
   const endpoints = endpointsInfo?.list ?? EMPTY_ENDPOINTS
   const routeRules: ReadonlyArray<RouteRule> = model?.upstream.routes ?? []
   const headlineContext = model?.upstream.context
@@ -809,7 +955,13 @@ export function OpenRouterModelRouting({
               pending={refreshAction.pending}
               hint="Fetches OpenRouter’s latest endpoints, prices, ZDR status, and live health for this model."
               onClick={() =>
-                void refreshAction.run((client) => client("RefreshModelEndpoints", { modelId: model.id }), ["models"])
+                void refreshAction
+                  .run((client) => client("RefreshModelEndpoints", { modelId: model.id }), ["models"])
+                  .then((result) => {
+                    if (result.ok && result.value.upstream.endpoints) {
+                      setRefreshed({ modelId: model.id, endpoints: result.value.upstream.endpoints })
+                    }
+                  })
               }
             >
               Refresh providers
@@ -877,17 +1029,20 @@ export function OpenRouterModelRouting({
           </div>
           {endpoints.length === 0 ? (
             <p className="text-xs text-muted">
-              {refreshAction.pending
-                ? "Loading endpoints from OpenRouter…"
-                : endpointsInfo?.error
-                  ? `Couldn’t fetch endpoints (${endpointsInfo.error}). You can still configure slugs below.`
-                  : "No endpoint list loaded yet. Click Refresh providers to inspect providers, ZDR, and pricing."}
+              {refreshAction.pending || endpointsInfo === undefined
+                ? "Loading available providers, ZDR policies, and pricing from OpenRouter…"
+                : endpointsInfo.error
+                  ? `Couldn’t fetch endpoints (${endpointsInfo.error}). You can still pick providers below or retry.`
+                  : "OpenRouter returned no active endpoints for this model ID. You can still pick providers below."}
             </p>
           ) : (
             <ul className="flex flex-col gap-2" data-openrouter-endpoints="">
               {endpoints.map((ep) => {
                 const ev = evaluation.byTag[ep.tag]
                 const base = baseProviderSlug(ep.tag)
+                const providerEntry = catalogBySlug.get(ep.tag.toLowerCase()) ?? catalogBySlug.get(base)
+                const jurisdiction = formatProviderJurisdiction(providerEntry)
+                const caps = formatEndpointCapabilities(ep.supportedParameters)
                 const inOnly = modelOnly.some((s) => s.toLowerCase() === ep.tag.toLowerCase())
                 const baseInOnly = base !== ep.tag.toLowerCase() && modelOnly.some((s) => s.toLowerCase() === base)
                 const inOrder = modelOrder.some((s) => s.toLowerCase() === ep.tag.toLowerCase())
@@ -897,6 +1052,10 @@ export function OpenRouterModelRouting({
                 )
                 const smallerContext =
                   headlineContext !== undefined && ep.context !== undefined && ep.context < headlineContext
+                const hasLinks =
+                  Boolean(safeExternalUrl(providerEntry?.privacyPolicyUrl)) ||
+                  Boolean(safeExternalUrl(providerEntry?.termsOfServiceUrl)) ||
+                  Boolean(safeExternalUrl(providerEntry?.statusPageUrl))
                 return (
                   <li
                     key={ep.tag}
@@ -914,7 +1073,7 @@ export function OpenRouterModelRouting({
                         <span className="font-medium text-text">{ep.name}</span>
                         <span className="font-mono text-muted">{ep.tag}</span>
                         {ep.zdr === "zdr" && (
-                          <Tooltip label="Zero Data Retention: no routine prompt or response storage.">
+                          <Tooltip label="Zero Data Retention: OpenRouter reports this endpoint does not retain prompts or completions.">
                             <span>
                               <Badge size="sm" tone="success">
                                 ZDR
@@ -923,7 +1082,7 @@ export function OpenRouterModelRouting({
                           </Tooltip>
                         )}
                         {ep.zdr === "safety_retention" && (
-                          <Tooltip label="Safety Retention: may retain prompts for abuse prevention only, never for training.">
+                          <Tooltip label="Safety Retention: OpenRouter reports this endpoint may retain prompts briefly for abuse prevention only, never for training.">
                             <span>
                               <Badge size="sm" tone="neutral">
                                 Safety retention
@@ -931,10 +1090,14 @@ export function OpenRouterModelRouting({
                             </span>
                           </Tooltip>
                         )}
-                        {ep.zdr === "none" && (
-                          <Badge size="sm" tone={merged.effective.zdr ? "warning" : "neutral"}>
-                            Non-ZDR
-                          </Badge>
+                        {(ep.zdr === "none" || ep.zdr === undefined) && (
+                          <Tooltip label="Not listed on OpenRouter’s ZDR directory: data retention follows this provider’s privacy policy.">
+                            <span>
+                              <Badge size="sm" tone={merged.effective.zdr ? "warning" : "neutral"}>
+                                Non-ZDR
+                              </Badge>
+                            </span>
+                          </Tooltip>
                         )}
                         {ep.quantization && ep.quantization !== "unknown" && <Badge size="sm">{ep.quantization}</Badge>}
                         {ep.serviceTier && ep.serviceTier !== "default" && (
@@ -1016,14 +1179,38 @@ export function OpenRouterModelRouting({
                       {ep.context !== undefined && (
                         <span className={smallerContext ? "text-warning" : undefined}>
                           {formatTokensShort(ep.context)} ctx
+                          {ep.maxPrompt !== undefined && ep.maxPrompt !== ep.context
+                            ? ` (${formatTokensShort(ep.maxPrompt)} in)`
+                            : ""}
                           {ep.maxOutput !== undefined ? ` / ${formatTokensShort(ep.maxOutput)} out` : ""}
                         </span>
                       )}
                       {ep.latencyP50Ms !== undefined && <span>{(ep.latencyP50Ms / 1000).toFixed(2)}s TTFT</span>}
                       {ep.throughputP50 !== undefined && <span>{Math.round(ep.throughputP50)} tok/s</span>}
-                      {ep.uptime30m !== undefined && <span>{ep.uptime30m.toFixed(1)}% up</span>}
+                      {ep.uptime30m !== undefined ? (
+                        <span>{ep.uptime30m.toFixed(1)}% up (30m)</span>
+                      ) : ep.uptime1d !== undefined ? (
+                        <span>{ep.uptime1d.toFixed(1)}% up (1d)</span>
+                      ) : null}
                       {ep.implicitCaching && <span>implicit cache</span>}
                     </div>
+                    {(jurisdiction || caps || hasLinks) && (
+                      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-muted">
+                        <span className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                          {jurisdiction && <span>{jurisdiction}</span>}
+                          {caps && (
+                            <Tooltip label={`Supported parameters: ${caps.all}`}>
+                              <span>
+                                {caps.short.length > 0
+                                  ? `${caps.short.join(", ")} (${ep.supportedParameters!.length} params)`
+                                  : `${ep.supportedParameters!.length} params`}
+                              </span>
+                            </Tooltip>
+                          )}
+                        </span>
+                        <ProviderPolicyLinks entry={providerEntry} />
+                      </div>
+                    )}
                     {ev && ev.reasons.length > 0 && <p className="text-warning">{ev.reasons.join(" · ")}</p>}
                     {ev && ev.notes.length > 0 && ev.eligible && <p className="text-muted">{ev.notes.join(" · ")}</p>}
                   </li>

@@ -295,7 +295,14 @@ export function ModelSettingsEditor({
   const [committed, setCommitted] = useState<Model | null>(null)
   // Mirrors `committed` synchronously so back-to-back flushes see the latest rowVersion before re-render.
   const committedRef = useRef<Model | null>(null)
-  const savedModel = committed ?? model
+  // Always adopt newer upstream endpoint refreshes from the reactive `model` prop.
+  const newerEndpoints = model.upstream.endpoints
+  const savedModel: Model =
+    committed === null
+      ? model
+      : newerEndpoints !== undefined && newerEndpoints.fetchedAt > (committed.upstream.endpoints?.fetchedAt ?? 0)
+        ? { ...committed, upstream: { ...committed.upstream, endpoints: newerEndpoints } }
+        : committed
   const saved = draftOf(savedModel.overrides, savedModel.rowVersion)
   const durable = useUserDraft(`model:${model.id}`, "Custom settings", JSON.stringify(saved))
   const values = readDraft(durable.text, saved)
@@ -1662,18 +1669,21 @@ function AdvancedPart({ title, about, children }: { title: string; about?: strin
 /** When each model's endpoint list was last asked for, so a failed fetch isn't retried on every render. */
 const endpointsAsked = new Map<string, number>()
 
-/** Asks for the model's per-provider prices once its routing pins one provider and none are stored or they're stale. */
-export function useEndpointsFetch(model: Model, pinned: boolean) {
+/** Asks for the model's per-provider endpoints when none are stored, stale, or missing ZDR metadata. */
+export function useEndpointsFetch(model: Model, active: boolean) {
   const fetch = useAction()
   const run = fetch.run
   useEffect(() => {
     const now = Date.now()
-    if (!pinned || !endpointsStale(model.upstream.endpoints, now)) return
+    const ep = model.upstream.endpoints
+    const missingZdr =
+      ep !== undefined && ep.error === undefined && ep.list.length > 0 && ep.list.every((e) => e.zdr === undefined)
+    if (!active || (!endpointsStale(ep, now) && !missingZdr)) return
     const last = endpointsAsked.get(model.id)
     if (last !== undefined && now - last < ENDPOINTS_RETRY_MS) return
     endpointsAsked.set(model.id, now)
     void run((client) => client("RefreshModelEndpoints", { modelId: model.id }), ["models"])
-  }, [model.id, model.upstream.endpoints, pinned, run])
+  }, [model.id, model.upstream.endpoints, active, run])
 }
 
 /** The note under Provider rules, and its hover, for a pinned provider's price. */
