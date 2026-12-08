@@ -59,7 +59,7 @@ export const run = (
       const first = text.charCodeAt(at),
         second = text.charCodeAt(at + 1)
       const pair =
-        (regex.unicode || regex.unicodeSets) &&
+        (regex.unicode || regex.flags.includes("v")) &&
         first >= 0xd800 &&
         first <= 0xdbff &&
         second >= 0xdc00 &&

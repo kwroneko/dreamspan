@@ -156,14 +156,17 @@ it.each([false, true])("keeps edits typed during Save as a copy (autosaved: %s)"
   await store.open()
   store.setText("Copied text.")
   store.update(file("Changed on disk.", B))
-  const uploaded = Promise.withResolvers<void>()
+  let resolveUpload!: () => void
+  const uploaded = new Promise<void>((resolve) => {
+    resolveUpload = resolve
+  })
   const saving = store.saveCopy((text) => {
     expect(text).toBe("Copied text.")
-    return uploaded.promise
+    return uploaded
   })
   store.setText("Copied text. More typing.")
   if (autosaved) await store.saveDraft()
-  uploaded.resolve()
+  resolveUpload()
   await saving
   expect(store.snapshot()).toMatchObject({ text: "Copied text. More typing.", conflict: true, unsaved: !autosaved })
   await store.flush()
@@ -172,20 +175,26 @@ it.each([false, true])("keeps edits typed during Save as a copy (autosaved: %s)"
 })
 
 it("backs up typing during the copy's draft commit against the new session", async () => {
-  const ending = Promise.withResolvers<void>()
-  const respond = Promise.withResolvers<void>()
+  let resolveEnding!: () => void
+  const ending = new Promise<void>((resolve) => {
+    resolveEnding = resolve
+  })
+  let resolveRespond!: () => void
+  const respond = new Promise<void>((resolve) => {
+    resolveRespond = resolve
+  })
   const server = fake(file("First.", A), () => {
-    ending.resolve()
-    return respond.promise
+    resolveEnding()
+    return respond
   })
   const store = new FileDraft(server.run, server.source, "user", PATH, server.disk())
   await store.open()
   store.setText("Copied text.")
   store.update(file("Changed on disk.", B))
   const saving = store.saveCopy(async () => {})
-  await ending.promise
+  await ending
   store.setText("Copied text. More typing.")
-  respond.resolve()
+  resolveRespond()
   await saving
 
   expect([...memory.values()].map((copy) => copy.save)).toMatchObject([

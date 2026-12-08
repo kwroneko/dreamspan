@@ -20,14 +20,15 @@ const contextFor = ({ session, view }: ChatCommandContext, entry: PathEntry): Me
     toast: report
   }
 }
+const lastUserEntry = (entries: ReadonlyArray<PathEntry>, cast: ChatCommandContext["view"]["cast"]) => {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    if (messageSide(entries[i]!, cast) === "user") return entries[i]!
+  }
+  return undefined
+}
 const latestContext = (context: ChatCommandContext, own = false): MessageActionContext | null => {
   const { view } = context
-  const entry =
-    view.newer === null
-      ? own
-        ? view.entries.findLast((entry) => messageSide(entry, view.cast) === "user")
-        : view.entries.at(-1)
-      : undefined
+  const entry = view.newer === null ? (own ? lastUserEntry(view.entries, view.cast) : view.entries.at(-1)) : undefined
   return entry && !view.loading ? contextFor(context, entry) : null
 }
 const availableAction = (context: ChatCommandContext, id: string, own = false) => {
@@ -67,7 +68,7 @@ const editLast = async (context: ChatCommandContext, own: boolean) => {
       showToast({ title: result.error.message })
       return
     }
-    const entry = result.value.entries.findLast((entry) => messageSide(entry, view.cast) === "user")
+    const entry = lastUserEntry(result.value.entries, view.cast)
     if (entry) {
       const found = contextFor(context, entry)
       const action = messageActions.get("message.edit")

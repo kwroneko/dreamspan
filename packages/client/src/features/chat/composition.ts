@@ -7,6 +7,7 @@
 // snippet's editor) goes to the first of them still shown, as Send text to snippet goes to the
 // snippet shown (features/snippets/workspace.ts).
 import type { OwnVersionTarget } from "../../textActions.tsx"
+import { isElementVisible } from "../../visible.ts"
 
 interface Shown {
   readonly element: HTMLElement
@@ -30,12 +31,9 @@ export const registerComposition = (element: HTMLElement, target: OwnVersionTarg
   }
 }
 
-const visible = (element: HTMLElement) =>
-  element.isConnected && (typeof element.checkVisibility !== "function" || element.checkVisibility())
-
 /** Where text added from outside a message goes: the composition used last that still shows. */
 export const compositionTarget = (): OwnVersionTarget | null =>
-  used.find((item) => visible(item.element))?.target ?? null
+  used.find((item) => isElementVisible(item.element))?.target ?? null
 
 /** Text added to the end of a composition: a blank line after what's there, as Send text to snippet does. */
 export const appended = (current: string, text: string) => {

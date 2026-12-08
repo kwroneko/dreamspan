@@ -12,6 +12,7 @@ import {
   type RouteGuardEntry,
   type RouteVerdict
 } from "./routeGuard.ts"
+import { parseUrl } from "./url.ts"
 
 const UNOROUTER_ROUTING_MODES = ["managed", "auto"] as const
 export const UnoRouterRoutingMode = Schema.Literals(UNOROUTER_ROUTING_MODES)
@@ -156,8 +157,7 @@ export const UNOROUTER_UNITS_PER_USD = 500_000
 
 /** Recognize UnoRouter's public host on custom connections too. */
 const isUnoRouterEndpoint = (baseUrl: string | null | undefined): boolean => {
-  if (!baseUrl || !URL.canParse(baseUrl)) return false
-  const host = new URL(baseUrl).hostname.toLowerCase()
+  const host = baseUrl ? parseUrl(baseUrl)?.hostname.toLowerCase() : undefined
   return host === "api.unorouter.com" || host === "unorouter.com"
 }
 

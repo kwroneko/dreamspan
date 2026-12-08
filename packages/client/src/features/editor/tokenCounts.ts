@@ -66,7 +66,12 @@ async function send(call: Caller) {
   const batch = wanted
   wanted = []
   // One request per model counting: the account's, and each chat's own.
-  const byModel = Map.groupBy(batch, (w) => w.model)
+  const byModel = new Map<string, typeof batch>()
+  for (const w of batch) {
+    const group = byModel.get(w.model)
+    if (group) group.push(w)
+    else byModel.set(w.model, [w])
+  }
   for (const group of byModel.values())
     for (let at = 0; at < group.length; at += COUNT_TOKENS_TEXTS) {
       const part = group.slice(at, at + COUNT_TOKENS_TEXTS)

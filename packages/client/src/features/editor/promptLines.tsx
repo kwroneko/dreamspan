@@ -80,7 +80,13 @@ export function CacheBreakpointLine({ kind }: { kind: Reason }) {
 /** The same for a request's messages, by message index. */
 export const reuseByMessage = (breakpoints: ReadonlyArray<Reason | undefined>): ReadonlyMap<number, Reuse> => {
   const every = breakpoints.indexOf("prefix")
-  const until = breakpoints.findLastIndex((b) => b !== undefined && b !== "prefix")
+  let until = -1
+  for (let i = breakpoints.length - 1; i >= 0; i--) {
+    if (breakpoints[i] !== undefined && breakpoints[i] !== "prefix") {
+      until = i
+      break
+    }
+  }
   const lines = new Map<number, Reuse>()
   if (every >= 0) lines.set(every, "every")
   if (until >= 0 && until > every) lines.set(until, "until")

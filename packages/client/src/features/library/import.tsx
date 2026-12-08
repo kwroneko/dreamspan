@@ -162,7 +162,7 @@ export function ImportPage() {
           }
         : { id: nextId.current++, file, status: "waiting" }
     )
-    setUploads((list) => [...added.toReversed(), ...list])
+    setUploads((list) => [...added.slice().reverse(), ...list])
     // One at a time: the server parses a few files at once, and holds the rest back.
     const imported: RefId[] = []
     for (const upload of added) {

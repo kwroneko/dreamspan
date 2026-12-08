@@ -3,6 +3,7 @@
 // from the click itself (so no popup blocker), and the app keeps the user's own tokens; the
 // callback tab tells the app's other tabs, which reload the server.
 import type { McpConnection } from "@dreamspan/shared/mcp.ts"
+import { parseUrl } from "@dreamspan/shared/url.ts"
 import { Link } from "@tanstack/react-router"
 import { useContext, useEffect, useRef, useState } from "react"
 import { RegistryContext } from "@effect/atom-react"
@@ -36,7 +37,7 @@ export function SignInWithServer({ connection }: { connection: McpConnection }) 
   const out = useAction()
   const host = mcpHost(connection)
   const signIn = connection.use.signIn
-  const origin = connection.url === null ? null : URL.canParse(connection.url) ? new URL(connection.url).origin : null
+  const origin = connection.url === null ? null : (parseUrl(connection.url)?.origin ?? null)
   const moved = signIn !== null && origin !== null && signIn.origin !== origin
   useSignInUpdates()
   const begin = async () => {

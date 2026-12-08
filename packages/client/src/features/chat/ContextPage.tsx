@@ -368,7 +368,7 @@ const treeOf = (message: ContextMessage): Array<Node> => {
       also: p.also ?? [],
       children: null
     }))
-  ].toSorted((a, b) => a.start - b.start || b.end - a.end || (a.children ? 0 : 1) - (b.children ? 0 : 1))
+  ].sort((a, b) => a.start - b.start || b.end - a.end || (a.children ? 0 : 1) - (b.children ? 0 : 1))
   const roots: Array<Node> = []
   const open: Array<Node> = []
   for (const item of items) {

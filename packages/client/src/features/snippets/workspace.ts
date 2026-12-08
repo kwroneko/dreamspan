@@ -9,6 +9,7 @@ import { textField } from "@dreamspan/shared/editing.ts"
 import type { RefId } from "@dreamspan/shared/library.ts"
 import type { Snippet } from "@dreamspan/shared/snippetsApi.ts"
 import { showToast } from "../../ui/Toast.tsx"
+import { isElementVisible } from "../../visible.ts"
 import { browserEnv } from "../editor/backup.ts"
 import type { Caller } from "../editor/caller.ts"
 import { EditorStore } from "../editor/store.ts"
@@ -106,7 +107,7 @@ export class SnippetWorkspace {
   target = (state: State = this.state): RefId | null => {
     const visible = new Set<RefId>()
     for (const [element, refId] of this.editors)
-      if (element.isConnected && element.checkVisibility({ visibilityProperty: true })) visible.add(refId)
+      if (isElementVisible(element, { visibilityProperty: true })) visible.add(refId)
     const used = state.used.find((id) => visible.has(id))
     if (used !== undefined) return used
     return state.items.find((item) => visible.has(item.ref.id))?.ref.id ?? null

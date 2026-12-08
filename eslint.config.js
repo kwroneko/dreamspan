@@ -2,6 +2,29 @@ import reactHooks from "eslint-plugin-react-hooks"
 import globals from "globals"
 import tseslint from "typescript-eslint"
 
+const UNSUPPORTED_URL_PROPERTIES = [
+  {
+    object: "URL",
+    property: "canParse",
+    message:
+      "URL.canParse is missing in older mobile browsers (Chrome < 120, Safari < 17); use parseUrl() from @dreamspan/shared/url.ts."
+  },
+  {
+    object: "URL",
+    property: "parse",
+    message:
+      "URL.parse is missing in older browsers (Chrome < 126, Safari < 18); use parseUrl() from @dreamspan/shared/url.ts."
+  }
+]
+
+const CLIENT_RESTRICTED_PROPERTIES = [
+  {
+    property: "randomUUID",
+    message: "crypto.randomUUID needs a secure context, so it's missing over plain HTTP; use uuid() from src/uuid.ts."
+  },
+  ...UNSUPPORTED_URL_PROPERTIES
+]
+
 export default tseslint.config(
   { ignores: ["**/dist/**", "**/node_modules/**", "spikes/**", "data/**", ".claude/**"] },
   ...tseslint.configs.recommended,
@@ -35,17 +58,33 @@ export default tseslint.config(
     }
   },
   {
-    // The app is also served over plain HTTP on LAN addresses, where secure-context APIs are missing.
+    // The app is also served over plain HTTP on LAN addresses, where secure-context APIs are missing,
+    // and on older mobile browsers/Safari that lack newer Web APIs.
     files: ["packages/client/src/**/*.{ts,tsx}"],
+    rules: {
+      "no-restricted-properties": ["error", ...CLIENT_RESTRICTED_PROPERTIES]
+    }
+  },
+  {
+    files: ["packages/client/src/**/*.{ts,tsx}"],
+    ignores: ["packages/client/src/visible.ts"],
     rules: {
       "no-restricted-properties": [
         "error",
+        ...CLIENT_RESTRICTED_PROPERTIES,
         {
-          property: "randomUUID",
+          property: "checkVisibility",
           message:
-            "crypto.randomUUID needs a secure context, so it's missing over plain HTTP; use uuid() from src/uuid.ts."
+            "Element.prototype.checkVisibility is missing on Safari < 17.4; use isElementVisible() from src/visible.ts."
         }
       ]
+    }
+  },
+  {
+    // Shared code runs in the browser too, so newer Web APIs must stay out of it.
+    files: ["packages/shared/src/**/*.ts"],
+    rules: {
+      "no-restricted-properties": ["error", ...UNSUPPORTED_URL_PROPERTIES]
     }
   },
   {

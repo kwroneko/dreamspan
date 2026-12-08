@@ -68,7 +68,17 @@ export function useEditSource(
   if (draft === undefined) return { source: undefined, base: undefined }
   if (id === null) return { source: undefined, base: "" }
   const source = shown ?? (read?.id === id ? read : undefined)
-  return { source, base: source?.blocks?.findLast((block) => block.kind === "text")?.text ?? source?.content }
+  let base: string | undefined
+  if (source?.blocks) {
+    for (let i = source.blocks.length - 1; i >= 0; i--) {
+      const block = source.blocks[i]!
+      if (block.kind === "text") {
+        base = block.text
+        break
+      }
+    }
+  }
+  return { source, base: base ?? source?.content }
 }
 
 /** Whether the edit's saved text is read, so its box can take the text's place. */

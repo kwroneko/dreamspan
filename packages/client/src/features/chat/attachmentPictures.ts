@@ -19,8 +19,29 @@ export const attachmentName = (altText: string | undefined, speaker: string | nu
   return `Image${count > 1 ? ` ${index + 1}` : ""}${speaker === null ? "" : ` from ${speaker}`}`
 }
 
+const toWellFormed = (value: string): string => {
+  let out = ""
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i)
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += value[i]! + value[i + 1]!
+        i++
+      } else {
+        out += "\ufffd"
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      out += "\ufffd"
+    } else {
+      out += value[i]!
+    }
+  }
+  return out
+}
+
 export const attachmentPicture = (mediaId: string, name: string): Portrait => {
-  const caption = name.toWellFormed()
+  const caption = toWellFormed(name)
   return { id: `${PREFIX}${mediaId}:${encodeURIComponent(caption)}`, name: caption, mediaId, image: true }
 }
 

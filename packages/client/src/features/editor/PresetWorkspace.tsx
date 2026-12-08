@@ -180,7 +180,9 @@ const useLiveChat = (chatId: string, sourceId: string | undefined, forkId: strin
       live?.session.id === chatId && (forkId === undefined || live.workspace.chat?.forkId === forkId)
     const source = sourceId ? liveShown.get(sourceId) : undefined
     if (matches(source)) return source
-    return [...liveShown.values()].findLast(matches) ?? null
+    let found: LiveChat | null = null
+    for (const live of liveShown.values()) if (matches(live)) found = live
+    return found
   })
 
 /**

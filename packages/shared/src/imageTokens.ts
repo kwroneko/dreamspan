@@ -319,7 +319,8 @@ export const builtinImageTokenRules: ReadonlyArray<ImageTokenRule> = [
 
 /** The first rule that applies and gives a figure, newest registration first. */
 export const ruleEstimate = (rules: ReadonlyArray<ImageTokenRule>, image: ImageSize, target: ImageTarget) => {
-  for (const rule of rules.toReversed()) {
+  for (let i = rules.length - 1; i >= 0; i--) {
+    const rule = rules[i]!
     if (!rule.appliesTo(target)) continue
     const result = rule.estimate(image, target)
     if (result) return result

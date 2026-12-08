@@ -122,7 +122,8 @@ export const orderStChats = <A extends { readonly path: string; readonly mainCha
           : stParentPath(file, at.mainChat)
       at = parent === null ? undefined : byPath.get(parent)
     }
-    for (const entry of chain.toReversed()) {
+    for (let i = chain.length - 1; i >= 0; i--) {
+      const entry = chain[i]!
       done.add(entry.path)
       ordered.push(entry)
     }

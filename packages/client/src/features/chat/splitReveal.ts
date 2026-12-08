@@ -1,5 +1,6 @@
 import { useEffect, useSyncExternalStore, type RefObject } from "react"
 import { revealAdded } from "../../ui/reveal.ts"
+import { isElementVisible } from "../../visible.ts"
 
 type Request = { readonly id: string; readonly added: boolean }
 let pending: Request | null = null
@@ -41,7 +42,7 @@ export function useSplitReveal(containerRef: RefObject<HTMLDivElement | null>, r
         row = next
         if (row) sizes.observe(row)
       }
-      if (!row || !container.checkVisibility() || container.clientHeight === 0) return
+      if (!row || !isElementVisible(container) || container.clientHeight === 0) return
       const viewport = container.getBoundingClientRect()
       const box = row.getBoundingClientRect()
       if (box.height === 0) return

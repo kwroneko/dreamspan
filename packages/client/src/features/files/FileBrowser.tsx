@@ -369,7 +369,7 @@ export function FileBrowser(props: FileBrowserProps) {
           : "There's no room left for these files."
       )
     }
-    const added = report.made.toReversed()
+    const added = [...report.made].reverse()
     const count = report.written.length
     if (report.failed.length > 0)
       setFailure(

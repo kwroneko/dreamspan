@@ -189,7 +189,7 @@ export const itemReverted = (item: ItemChange) =>
 
 /** The reverts holding the item's reverted fields, newest first: Redo takes these back. */
 export const standingReverts = (item: ItemChange) =>
-  [...new Set(item.effects.flatMap((e) => e.reversion?.reversals ?? []))].toSorted().reverse()
+  [...new Set(item.effects.flatMap((e) => e.reversion?.reversals ?? []))].sort().reverse()
 
 /** The keys of the item's changes not undone, to revert together. */
 export const liveKeys = (item: ItemChange) =>

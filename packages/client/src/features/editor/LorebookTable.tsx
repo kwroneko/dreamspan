@@ -1167,7 +1167,7 @@ export function LorebookTable(props: {
         <MassEditDialog
           store={store}
           root={root}
-          selection={massSelection.toSorted((a, b) => a - b).join(",")}
+          selection={[...massSelection].sort((a, b) => a - b).join(",")}
           uids={massUids}
           onClose={() => setMassEdit(null)}
         />

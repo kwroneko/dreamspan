@@ -2,6 +2,7 @@
 // combined with explicit per-model overrides, endpoint eligibility evaluation, and ST display-name
 // normalization. Pure logic shared across server, database workers, and client.
 import { Schema } from "effect"
+import { parseUrl } from "./url.ts"
 
 const OPENROUTER_SORTS = ["price", "throughput", "latency"] as const
 export const OpenRouterSort = Schema.Literals(OPENROUTER_SORTS)
@@ -746,7 +747,7 @@ export const isOpenRouterTarget = (target: {
   target.kind === "openrouter" ||
   target.kind === "openrouter-responses" ||
   target.openRouterResponses === true ||
-  (target.baseUrl != null && URL.canParse(target.baseUrl) && new URL(target.baseUrl).hostname === "openrouter.ai")
+  (target.baseUrl != null && parseUrl(target.baseUrl)?.hostname === "openrouter.ai")
 
 /** Known SillyTavern OpenRouter provider display names → OpenRouter routing slugs. */
 const ST_PROVIDER_SLUGS: Readonly<Record<string, string>> = {

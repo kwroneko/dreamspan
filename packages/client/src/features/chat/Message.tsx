@@ -339,7 +339,15 @@ function VersionBody({
     (waitingFor > 0 ||
       (last?.kind === "trace" && text === "") ||
       steps?.some((step) => step.kind === "tool" && (step.status === "running" || step.status === "waiting")))
-  const finalBlock = blocks?.findLast((block) => block.kind === "text")
+  let finalBlock: NonNullable<typeof blocks>[number] | undefined
+  if (blocks) {
+    for (let i = blocks.length - 1; i >= 0; i--) {
+      if (blocks[i]!.kind === "text") {
+        finalBlock = blocks[i]!
+        break
+      }
+    }
+  }
   const layer = (text: string, streaming: boolean) => (
     <BodyText {...{ version, session, parentSlotId, depth, placement, text, streaming }} />
   )

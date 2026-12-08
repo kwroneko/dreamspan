@@ -758,9 +758,16 @@ describe("ChatSession", () => {
       const fallback = "current" as ForkId
       const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
       const missing = Effect.fail(new NotFound({ entity: "fork", id: root }))
-      const around = Promise.withResolvers<void>()
-      const current = Promise.withResolvers<void>()
-      const fallbackStarted = Promise.withResolvers<void>()
+      const deferred = () => {
+        let resolve!: () => void
+        const promise = new Promise<void>((r) => {
+          resolve = r
+        })
+        return { promise, resolve }
+      }
+      const around = deferred()
+      const current = deferred()
+      const fallbackStarted = deferred()
       let deleted = false
       const readCurrent = vi.fn(() => {
         fallbackStarted.resolve()

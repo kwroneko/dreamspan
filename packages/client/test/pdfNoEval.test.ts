@@ -11,7 +11,7 @@ const root = dirname(createRequire(import.meta.url).resolve("pdfjs-dist/package.
 
 it("pdf.js has no eval path, or the viewer turns it off", () => {
   const viewer = readFileSync(join(import.meta.dirname, "../src/features/files/PdfViewer.tsx"), "utf8")
-  for (const file of ["build/pdf.mjs", "build/pdf.worker.mjs"]) {
+  for (const file of ["legacy/build/pdf.mjs", "legacy/build/pdf.worker.mjs"]) {
     const source = readFileSync(join(root, file), "utf8")
     const evals = /\bnew Function\(|\beval\(/.test(source) || source.includes("isEvalSupported")
     if (evals) expect(viewer).toMatch(/isEvalSupported:\s*false/)

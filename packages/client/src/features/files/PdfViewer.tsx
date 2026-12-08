@@ -12,7 +12,12 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
 
 /** pdf.js and its worker, fetched the first time a PDF opens. */
 const loadPdfJs = async () => {
-  const [pdfjs, worker] = await Promise.all([import("pdfjs-dist"), import("pdfjs-dist/build/pdf.worker.min.mjs?url")])
+  // Legacy build polyfills `URL.parse`, `Promise.try`, `Promise.withResolvers`, and `AbortSignal.any`
+  // for older mobile browsers and Safari < 18.
+  const [pdfjs, worker] = await Promise.all([
+    import("pdfjs-dist/legacy/build/pdf.mjs"),
+    import("pdfjs-dist/legacy/build/pdf.worker.min.mjs?url")
+  ])
   pdfjs.GlobalWorkerOptions.workerSrc = worker.default
   return pdfjs
 }

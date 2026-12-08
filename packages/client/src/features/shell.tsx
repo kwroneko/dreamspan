@@ -27,6 +27,7 @@ import { Link, Outlet, useLocation, useMatches, useNavigate, useSearch } from "@
 import { AsyncResult } from "effect/reactivity"
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react"
 import { DIALOG_COLUMN } from "../ui/Dialog.tsx"
+import { isElementVisible } from "../visible.ts"
 import { ErrorAlert } from "../actions.tsx"
 import { BrowserRecovery, RecoveryNotice } from "./editor/BrowserRecovery.tsx"
 import { appDurableFields } from "./editor/durable.tsx"
@@ -265,7 +266,7 @@ function SidebarToggle({ place }: { place: "sidebar" | "header" | "strip" }) {
   const focusPlace = place === "sidebar" ? "sidebar" : "header"
   useEffect(() => {
     // The one on screen: a page can hold another out of view (the tablet bar's, in a chat).
-    if (shown && focusNext === focusPlace && ref.current?.checkVisibility()) {
+    if (shown && focusNext === focusPlace && isElementVisible(ref.current)) {
       focusNext = null
       ref.current?.focus()
     }

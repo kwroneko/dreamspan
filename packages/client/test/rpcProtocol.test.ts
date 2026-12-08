@@ -105,7 +105,7 @@ describe("layerClientProtocolSocket", () => {
             yield* Effect.promise(() =>
               waitUntil(() => fake.sent.some((frame) => frame.includes(`"value":"msg-${i}"`)))
             )
-            const requestFrame = fake.sent.findLast((frame) => frame.includes(`"value":"msg-${i}"`))!
+            const requestFrame = [...fake.sent].reverse().find((frame) => frame.includes(`"value":"msg-${i}"`))!
             const parsed = JSON.parse(requestFrame) as { id: string }
             fake.push({ _tag: "Exit", requestId: parsed.id, exit: { _tag: "Success", value: `ok-${i}` } })
             const reply = yield* Fiber.await(call)

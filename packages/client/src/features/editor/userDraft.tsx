@@ -174,7 +174,11 @@ export class UserDraftStore {
   }
   /** The latest unanswered save of this tab's whose text `draft` holds, past its base. */
   private ownSave(draft: Draft | null) {
-    return this.unanswered.findLast((own) => savedBy(draft, own.sent)) ?? null
+    for (let i = this.unanswered.length - 1; i >= 0; i--) {
+      const own = this.unanswered[i]!
+      if (savedBy(draft, own.sent)) return own
+    }
+    return null
   }
   /**
    * Takes the server's draft as the acknowledgement of this tab's own unanswered save (owner,

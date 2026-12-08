@@ -1,4 +1,5 @@
 import { expect, type Page, test } from "@playwright/test"
+import { chooseCustomServer } from "./support/provider.ts"
 import { apiLogin, ADMIN, serverPerFile, withAdmin } from "./support/server.ts"
 import { asPage } from "./support/rpc.ts"
 
@@ -45,4 +46,27 @@ test("adding a cost formula works without crypto.randomUUID", async ({ page }) =
   await expect(page.getByRole("heading", { level: 1, name: "Costs", exact: true })).toBeVisible()
   await page.getByRole("button", { name: "Add formula", exact: true }).click()
   await expect(page.getByLabel("Name", { exact: true }).last()).toHaveValue("New formula")
+})
+
+test("adding a new connection works without URL.canParse, URL.parse, Map.groupBy, or checkVisibility", async ({
+  page
+}) => {
+  const errors: Array<string> = []
+  page.on("pageerror", (error) => errors.push(error.message))
+  await page.addInitScript(() => {
+    delete (URL as { canParse?: unknown }).canParse
+    delete (URL as { parse?: unknown }).parse
+    delete (Map as { groupBy?: unknown }).groupBy
+    delete (Element.prototype as { checkVisibility?: unknown }).checkVisibility
+  })
+  await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
+  await page.goto(`${server().url}/settings/connections`)
+  expect(await page.evaluate(() => typeof (URL as { canParse?: unknown }).canParse)).toBe("undefined")
+  await expect(page.getByRole("heading", { level: 1, name: "Connections", exact: true })).toBeVisible()
+  await page.getByRole("link", { name: "New connection" }).click()
+  await chooseCustomServer(page)
+  await page.getByLabel("Base URL", { exact: true }).fill("https://openrouter.ai/api/v1")
+  await page.getByLabel("Base URL", { exact: true }).fill("https://api.unorouter.com/v1")
+  await page.getByLabel("Base URL", { exact: true }).fill("not a url")
+  expect(errors).toEqual([])
 })

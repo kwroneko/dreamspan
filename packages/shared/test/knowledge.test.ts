@@ -38,7 +38,7 @@ describe("presenceOf", () => {
 describe("knowersOf", () => {
   it("is the cast and speaker less those away; the speaker always knows its own message", () => {
     const record = { cast: [mira, tobin, wren], speaker: wren, presence: { away: [wren, tobin] } }
-    expect([...knowersOf(record)!].toSorted()).toEqual([mira, wren])
+    expect([...knowersOf(record)!].sort()).toEqual([mira, wren])
     expect(knows(tobin, record)).toBe(false)
     expect(knows(narrator, record)).toBe(false)
   })

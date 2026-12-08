@@ -344,9 +344,16 @@ export const openTabAt = (
       return { ...f, tabs, active: options.background && f.active !== tab.id ? f.active : tab.id }
     }
     // After the shown tab, and after the pinned ones.
+    let lastSticky = -1
+    for (let i = f.tabs.length - 1; i >= 0; i--) {
+      if (f.tabs[i]!.sticky) {
+        lastSticky = i
+        break
+      }
+    }
     const at = Math.max(
       f.tabs.findIndex((t) => t.id === f.active),
-      f.tabs.findLastIndex((t) => t.sticky)
+      lastSticky
     )
     const tabs = [...f.tabs.slice(0, at + 1), tab, ...f.tabs.slice(at + 1)]
     return { ...f, tabs, active: options.background && f.active ? f.active : tab.id }

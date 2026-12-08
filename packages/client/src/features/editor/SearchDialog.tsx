@@ -37,7 +37,13 @@ const sameFields = (a: ReadonlyArray<Searchable>, b: ReadonlyArray<Searchable>) 
 const write = (store: EditorStore, field: Searchable, text: string) => {
   if (field.inList) {
     const list = store.value(field.inList.path)
-    if (Array.isArray(list)) store.setValue(field.inList.path, list.with(field.inList.index, text))
+    if (Array.isArray(list)) {
+      const targetIndex = field.inList.index
+      store.setValue(
+        field.inList.path,
+        list.map((item, i) => (i === targetIndex ? text : item))
+      )
+    }
   } else store.setText(field.path, text)
 }
 

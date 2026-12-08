@@ -154,16 +154,19 @@ it("cancels an older-message search when its fork, tip, path or cast changes or 
     const { context, view, session } = setup()
     const own = { ...entry, side: "user" } as PathEntry
     Object.assign(view, { older: "older-page", pathRevision: 1, leafSlotId: "synthetic" })
-    const read = Promise.withResolvers<{ ok: true; value: { entries: PathEntry[]; older: null } }>()
-    Object.assign(session, { call: () => read.promise })
+    let resolveRead!: (value: { ok: true; value: { entries: PathEntry[]; older: null } }) => void
+    const read = new Promise<{ ok: true; value: { entries: PathEntry[]; older: null } }>((resolve) => {
+      resolveRead = resolve
+    })
+    Object.assign(session, { call: () => read })
     const edit = vi.fn()
     const onJump = vi.fn()
     disposers.push(messageActions.register({ ...messageActions.get("message.edit")!, run: edit }))
     expect(runCommandShortcut({ key: "ArrowUp", ctrlKey: true, metaKey: false }, { ...context, onJump })).toBe(true)
     Object.assign(session, { snapshot: () => ({ ...view, ...patch }) })
     const enable = Object.keys(patch).length === 0 ? messageActions.disable("message.edit") : () => {}
-    read.resolve({ ok: true, value: { entries: [own], older: null } })
-    await read.promise
+    resolveRead({ ok: true, value: { entries: [own], older: null } })
+    await read
     expect(edit).not.toHaveBeenCalled()
     expect(onJump).not.toHaveBeenCalled()
     enable()

@@ -84,7 +84,8 @@ export function selectedSource(map: SourceMap, from: number, to: number): readon
   while (last >= first && !map.chars[last]) last--
   if (first > last) return null
   const firstStored = map.chars.findIndex((char) => char !== null)
-  const lastStored = map.chars.findLastIndex((char) => char !== null)
+  let lastStored = map.chars.length - 1
+  while (lastStored >= 0 && map.chars[lastStored] === null) lastStored--
   return [first === firstStored ? map.start : map.chars[first]![0], last === lastStored ? map.end : map.chars[last]![1]]
 }
 

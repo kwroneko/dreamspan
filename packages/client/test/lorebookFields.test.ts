@@ -37,8 +37,12 @@ it("registered embedded lore search writes valid drafts by uid and preserves oth
       if (text === field.text) return
       const path = field.inList?.path ?? field.path
       const before = getAt(working, path) as ReadonlyArray<string>
-      const draft = field.inList
-        ? { field: valueField(path), content: JSON.stringify(before.with(field.inList.index, text)) }
+      const inList = field.inList
+      const draft = inList
+        ? {
+            field: valueField(path),
+            content: JSON.stringify(before.map((item, i) => (i === inList.index ? text : item)))
+          }
         : { field: textField(path), content: text }
       const applied = applyDrafts("card", working, [draft])
       expect(applied.problems).toEqual([])

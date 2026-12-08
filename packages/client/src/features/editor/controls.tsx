@@ -355,7 +355,10 @@ export function FieldTabEditor({
   const write = (next: string) => {
     if (list === null) return store.setText(path, next)
     if (!Array.isArray(items) || typeof index !== "number" || index >= items.length) return
-    store.setValue(list, items.with(index, next))
+    store.setValue(
+      list,
+      items.map((item, i) => (i === index ? next : item))
+    )
   }
   return (
     <div data-field-tab className="flex min-h-0 flex-1 flex-col gap-2">

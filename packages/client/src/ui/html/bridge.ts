@@ -3,6 +3,7 @@
 // or writes the app's data. Opening a link and copying need the user's click in the frame,
 // checked in the bootstrap with a captured native getter, and again in the parent
 // (DocumentFrame.tsx). Ancestor activation alone cannot authorize a panel action.
+import { parseUrl } from "@dreamspan/shared/url.ts"
 import { Option, Schema } from "effect"
 
 /** At most this many characters copied from a panel, and this long a link. */
@@ -37,6 +38,6 @@ export const parseBridgeMessage = (data: unknown): BridgeMessage | null => Optio
 
 /** A link a panel may ask to open: `http(s)` only, as an absolute URL. */
 export const bridgeLink = (url: string): string | null => {
-  const parsed = URL.parse(url)
+  const parsed = parseUrl(url)
   return parsed !== null && (parsed.protocol === "https:" || parsed.protocol === "http:") ? parsed.href : null
 }

@@ -11,6 +11,7 @@
 // (assemblySources.ts), using the active definitions sent with each private worker request.
 import { canonicalJson } from "./editing.ts"
 import type { ProviderSettings } from "./providers.ts"
+import { parseUrl } from "./url.ts"
 
 interface Choice {
   readonly id: string
@@ -432,7 +433,7 @@ export const findProvider = <A extends ProviderResolution>(
 
 /** Recognize OpenRouter on a custom Responses connection without retaining the address. */
 export const isOpenRouterEndpoint = (baseUrl: string | null | undefined) =>
-  baseUrl != null && URL.canParse(baseUrl) && new URL(baseUrl).hostname === "openrouter.ai"
+  baseUrl != null && parseUrl(baseUrl)?.hostname === "openrouter.ai"
 
 /** The data needed to resolve a stored connection, including in a database worker. */
 export type ProviderResolution = Pick<ProviderDefinition, "id" | "defaults" | "cacheContract" | "defaultFor">

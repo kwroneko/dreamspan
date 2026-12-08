@@ -124,14 +124,24 @@ function Greetings({
               label={`${one} ${index + 1}`}
               rows={4}
               value={greeting}
-              onChange={(value) => store.setValue(path, greetings.with(index, value))}
+              onChange={(value) =>
+                store.setValue(
+                  path,
+                  greetings.map((item, i) => (i === index ? value : item))
+                )
+              }
               onBlur={() => void store.save(valueField(path))}
             />
           </Field>
           <div className={reading ? "hidden" : ""}>
             <Button
               variant="ghost"
-              onClick={() => store.setValue(path, greetings.toSpliced(index, 1))}
+              onClick={() =>
+                store.setValue(
+                  path,
+                  greetings.filter((_, i) => i !== index)
+                )
+              }
               aria-label={`Remove ${one.toLowerCase()} ${index + 1}`}
               hint="Removes this greeting from the card; History keeps every revision."
             >
