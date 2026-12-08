@@ -156,16 +156,20 @@ export function ContextPopover({
   requestHref?: string
 }) {
   const viewHint = `Opens your ${request} request as it would be sent, message by message. Nothing is sent.`
+  const badgeCost = nextCost ? formatCost({ amount: nextCost.input, currency: nextCost.currency }) : null
   return (
     <Popover
       open={open}
       onOpenChange={onOpenChange}
       trigger={
-        <span className={`inline-block min-w-[11ch] text-center tabular-nums ${loading ? "opacity-60" : ""}`}>
-          {contextText(tokens, maximum)}
+        <span
+          className={`inline-flex min-w-[11ch] items-center justify-center gap-1 whitespace-nowrap tabular-nums ${loading ? "opacity-60" : ""}`}
+        >
+          <span>{contextText(tokens, maximum)}</span>
+          {badgeCost && <span className="text-muted">· ~{badgeCost}</span>}
         </span>
       }
-      triggerLabel={`Context: about ${tokens.toLocaleString()}${maximum === null ? "" : ` of ${maximum.toLocaleString()}`} tokens in your ${request} request. Details`}
+      triggerLabel={`Context: about ${tokens.toLocaleString()}${maximum === null ? "" : ` of ${maximum.toLocaleString()}`} tokens in your ${request} request${badgeCost ? `, estimated input cost ~${badgeCost}` : ""}. Details`}
       hint={
         tone === "warning"
           ? "Your message makes the request bigger than the model's context allows: older messages will be left out. Details"
@@ -173,6 +177,7 @@ export function ContextPopover({
       }
       triggerClassName={chipClass(tone)}
       title="Context"
+      tall
     >
       <div className="flex min-h-0 flex-col gap-2 overflow-y-auto text-sm">
         <p>

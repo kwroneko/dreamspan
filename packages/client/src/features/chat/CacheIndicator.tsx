@@ -35,13 +35,18 @@ const duration = (seconds: number) =>
       ? `${seconds / 60} minute${seconds === 60 ? "" : "s"}`
       : `${seconds} seconds`
 
-/** "2.9k", "12k", "340"; "0" for what isn't worth a chip. */
-export const compactTokens = (tokens: number) =>
-  tokens >= 9_950
+/** "2.9k", "12k", "1M", "1.2M", "340"; "0" for what isn't worth a chip. */
+export const compactTokens = (tokens: number) => {
+  if (tokens >= 999_500) {
+    const millions = Math.round(tokens / 100_000) / 10
+    return Number.isInteger(millions) ? `${millions}M` : `${millions.toFixed(1)}M`
+  }
+  return tokens >= 9_950
     ? `${Math.round(tokens / 1000)}k`
     : tokens >= 950
       ? `${(Math.round(tokens / 100) / 10).toFixed(1)}k`
       : `${Math.round(tokens / 10) * 10}`
+}
 
 /** A note about the next reply's cache from a change still being made (an insertion, say). */
 interface CacheNote {

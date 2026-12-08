@@ -62,16 +62,9 @@ it("follows only the chat tab that opened the next request", () => {
 
 describe("the cache chip", () => {
   it("writes token counts compactly, and 0 for what isn't worth a chip", () => {
-    expect([4, 340, 949, 950, 2_926, 9_949, 9_950, 96_906].map(compactTokens)).toEqual([
-      "0",
-      "340",
-      "950",
-      "1.0k",
-      "2.9k",
-      "9.9k",
-      "10k",
-      "97k"
-    ])
+    expect(
+      [4, 340, 949, 950, 2_926, 9_949, 9_950, 96_906, 1_000_000, 1_048_576, 1_250_000, 2_000_000].map(compactTokens)
+    ).toEqual(["0", "340", "950", "1.0k", "2.9k", "9.9k", "10k", "97k", "1M", "1M", "1.3M", "2M"])
   })
 
   it("shows a changed prefix whatever the TTL, warm while it lasts, then what expiry re-sends", () => {
@@ -196,6 +189,7 @@ describe("strip and box placements", () => {
 describe("the context chip", () => {
   it("shows the next request's size against the context the model allows", () => {
     expect(contextText(24_112, 128_000)).toBe("24k / 128k")
+    expect(contextText(50_521, 1_000_000)).toBe("51k / 1M")
     expect(contextText(2_926, 8_192)).toBe("2.9k / 8.2k")
     expect(contextText(2_926, null)).toBe("~2.9k")
   })
