@@ -15,6 +15,7 @@ interface OpenEditor {
 }
 
 const open = new Map<OpenEditor, number>()
+const closing = new Set<Promise<unknown>>()
 const listeners = new Set<() => void>()
 const changed = () => {
   for (const listener of listeners) listener()
@@ -44,7 +45,21 @@ export const trackOpenEditor = (editor: OpenEditor) => {
   }
 }
 
-export const flushOpenEditors = () => Promise.all([...open.keys()].map((editor) => editor.flush()))
+/** Tracks an in-flight flush started on unmount so replies still wait for its draft saves. */
+export const trackClosingFlush = (flush: Promise<unknown>) => {
+  const tracked = flush.finally(() => {
+    closing.delete(tracked)
+  })
+  closing.add(tracked)
+  return tracked
+}
+
+export const flushOpenEditors = async () => {
+  await Promise.all([...open.keys()].map((editor) => editor.flush()))
+  while (closing.size > 0) {
+    await Promise.allSettled([...closing])
+  }
+}
 
 /** The store of an editor open on `refId`, if one is. */
 export const openEditorStore = (refId: string): unknown =>

@@ -439,7 +439,9 @@ export class Cast extends Schema.Class<Cast>("Cast")({
    * (neither a participant nor played), most recent first; their cards are in `cards`. Only
    * GetCast at the display end reads it; absent: none.
    */
-  pastMembers: Schema.optionalKey(Schema.Array(EntityId))
+  pastMembers: Schema.optionalKey(Schema.Array(EntityId)),
+  /** Pre-swap card entity IDs mapped to their current replacement on this branch (`card.swap`); absent: none. */
+  swappedCards: Schema.optionalKey(Schema.Record(Schema.String, EntityId))
 }) {}
 
 import { FirstTurn, StartChatInput } from "./chatStart.ts"

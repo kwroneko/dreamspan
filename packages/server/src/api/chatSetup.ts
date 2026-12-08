@@ -568,7 +568,21 @@ export const makeChatSetupHandlers = Effect.gen(function* () {
             !position.state.playedByMe.includes(id) &&
             cards.some((card) => card.entityId === id)
         )
-        return pastMembers.length === 0 ? cast : new Cast({ ...cast, pastMembers })
+        const swappedEntries = position.events
+          .flatMap(({ data }) => (data.key === "card.swap" ? [data.value.replaces] : []))
+          .filter((id, i, all) => all.indexOf(id) === i)
+          .flatMap((id) => {
+            const current = swappedCard(position.events, id) as EntityId | null
+            return current && current !== id ? ([[id, current]] as const) : []
+          })
+        const swappedCards = swappedEntries.length > 0 ? Object.fromEntries(swappedEntries) : undefined
+        return pastMembers.length === 0 && swappedCards === undefined
+          ? cast
+          : new Cast({
+              ...cast,
+              ...(pastMembers.length === 0 ? {} : { pastMembers }),
+              ...(swappedCards === undefined ? {} : { swappedCards })
+            })
       })
     })
 

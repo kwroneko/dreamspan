@@ -147,8 +147,9 @@ function useChatNotes(session: ChatSession, leafSlotId: SlotId | null) {
     return made.value.id
   }
   /** Every cast card, with notes or not, then any other card a note belongs to. */
-  const cardsOf = (notes: ReadonlyArray<ChatNote>): ReadonlyArray<NoteCard> =>
-    (
+  const cardsOf = (notes: ReadonlyArray<ChatNote>): ReadonlyArray<NoteCard> => {
+    const swaps = cast.cast?.swappedCards ?? {}
+    return (
       [
         ...new Set([
           ...(cast.cast?.participants ?? []),
@@ -156,7 +157,15 @@ function useChatNotes(session: ChatSession, leafSlotId: SlotId | null) {
           ...notes.flatMap((n) => (n.card === null ? [] : [n.card]))
         ])
       ] as Array<EntityId>
-    ).map((entity) => ({ entity, name: cast.cards.get(entity)?.name ?? "A card" }))
+    ).map((entity) => {
+      const aliases = Object.entries(swaps).flatMap(([from, to]) => (to === entity ? [from] : []))
+      return {
+        entity,
+        name: cast.cards.get(entity)?.name ?? "A card",
+        ...(aliases.length > 0 ? { aliases } : {})
+      }
+    })
+  }
   const entries = (list: ReadonlyArray<ChatNote>, own: boolean): ReadonlyArray<NoteListEntry> =>
     list.map((note) => ({
       ref: note.ref,

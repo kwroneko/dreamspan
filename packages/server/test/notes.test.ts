@@ -417,4 +417,54 @@ describe("on in every chat (DESIGN §4.1)", () => {
     }
     expect(sends(await assembled(chat({ notes: [linked], events: on("slot") })), "OWN TEXT")).toBe(false)
   })
+
+  it("follows card.swap when checking turn and not_muted note conditions", async () => {
+    const startNote = chatNote("start", "START UNCONDITIONAL", {
+      placement: { mode: "section", section: "tail_start", role: "system" }
+    })
+    const bramTurn = chatNote("end", "END FOR BRAM", {
+      placement: { mode: "section", section: "tail_end", role: "system" },
+      condition: { when: "turn", cards: ["bram" as never] }
+    })
+    const bramPresent = chatNote("present", "WHILE BRAM PRESENT", {
+      placement: { mode: "section", section: "tail_end", role: "system" },
+      condition: { when: "not_muted", cards: ["bram" as never] }
+    })
+    const swaps = [
+      at(null, { key: "card.swap", value: { entity: "bram-v2" as never, replaces: "bram" as never } }),
+      at(null, { key: "card.swap", value: { entity: "bram-v3" as never, replaces: "bram-v2" as never } })
+    ]
+    const base = chat({
+      cards: [
+        { entity: "aria", doc: cardDoc("Aria", { description: "{{char}} keeps the lighthouse." }) },
+        { entity: "bram", doc: cardDoc("Bram", { description: "{{char}} mends nets." }) },
+        { entity: "bram-v2", doc: cardDoc("Bram", { description: "{{char}} mends nets v2." }) },
+        { entity: "bram-v3", doc: cardDoc("Bram", { description: "{{char}} mends nets v3." }) },
+        { entity: "tobin", doc: cardDoc("Tobin", { description: "{{user}} sails." }) }
+      ],
+      notes: [startNote, bramTurn, bramPresent]
+    })
+
+    const onBram = await assembled({
+      ...base,
+      target: { speaker: "bram-v3" },
+      events: [...swaps, ...on("start", "end", "present")]
+    })
+    expect(sends(onBram, "START UNCONDITIONAL")).toBe(true)
+    expect(sends(onBram, "END FOR BRAM")).toBe(true)
+    expect(sends(onBram, "WHILE BRAM PRESENT")).toBe(true)
+    expect(decision(onBram, "end")).toMatchObject({ due: true, condition: "on Bram's turn" })
+    expect(decision(onBram, "present")).toMatchObject({ due: true, condition: "while Bram isn't muted" })
+
+    const onAria = await assembled({
+      ...base,
+      target: { speaker: "aria" },
+      events: [...swaps, muted("bram-v3"), ...on("start", "end", "present")]
+    })
+    expect(sends(onAria, "START UNCONDITIONAL")).toBe(true)
+    expect(sends(onAria, "END FOR BRAM")).toBe(false)
+    expect(sends(onAria, "WHILE BRAM PRESENT")).toBe(false)
+    expect(decision(onAria, "end")).toMatchObject({ due: false, condition: "on Bram's turn" })
+    expect(decision(onAria, "present")).toMatchObject({ due: false, condition: "while Bram isn't muted" })
+  })
 })

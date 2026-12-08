@@ -32,7 +32,7 @@ import {
   splitOrder,
   withHeld
 } from "@dreamspan/shared/presetHeld.ts"
-import { stateChanges, trackOpenEditor } from "./openEditors.ts"
+import { stateChanges, trackClosingFlush, trackOpenEditor } from "./openEditors.ts"
 import { onEntriesChanged } from "../../libraryChanges.ts"
 import { type Draft, deletedSince, entityDraftTarget } from "@dreamspan/shared/drafts.ts"
 import type { ChatNotePosition, EditorSnapshot } from "@dreamspan/shared/editorApi.ts"
@@ -1399,6 +1399,6 @@ export const useLeaveGuard = (store: EditorStore) =>
       untrack()
       removeEventListener("beforeunload", warn)
       removeEventListener("pagehide", leave)
-      void store.flush()
+      void trackClosingFlush(store.flush())
     }
   }, [store])

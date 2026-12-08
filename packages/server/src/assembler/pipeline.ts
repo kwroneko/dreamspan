@@ -543,7 +543,7 @@ export const assemble = (stages: StageRegistry, request: AssemblyRequest, transf
         chatId: target.chatId,
         slotId: target.slotId,
         versionId: target.versionId,
-        leafSlotId: target.parentSlotId,
+        leafSlotId: historyLeafOf(target),
         now: request.now,
         timeZone: request.timeZone,
         type: cast.type,

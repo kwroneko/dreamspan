@@ -403,30 +403,39 @@ const conditioned = (note: NoteInput) =>
  * cards, when the speaker is one of them (a swipe's or continuation's included); while any of
  * its cards isn't muted. A card that isn't in the cast at the leaf counts for neither.
  */
-const noteConditionHolds = (note: NoteInput, cast: Cast) => {
+const noteConditionHolds = (note: NoteInput, cast: Cast, events: ReadonlyArray<PositionedEvent> = []) => {
   const condition = noteCondition(note.doc)
   const placement = note.doc.placement
   if (placement.mode === "section" && placement.section === "own_turn" && cast.speaker?.entity !== noteCard(note.doc))
     return false
   if (condition.when === "always") return true
   if (condition.when === "own_turn") return noteCard(note.doc) !== null && cast.speaker?.entity === noteCard(note.doc)
-  const named = inCastOf(condition.cards, cast)
+  const named = inCastOf(condition.cards, cast, events)
   return condition.when === "turn"
     ? named.some((card) => cast.speaker?.entity === card.entity)
     : named.some((card) => !isMuted(cast, card.entity))
 }
 
-/** The cards of `cards` in the cast at the leaf, in their order. */
-const inCastOf = (cards: ReadonlyArray<string>, cast: Cast) => {
+/** The cards of `cards` in the cast at the leaf, in their order, following branch swaps (`card.swap`). */
+const inCastOf = (cards: ReadonlyArray<string>, cast: Cast, events: ReadonlyArray<PositionedEvent> = []) => {
   const members = [...cast.characters, ...cast.personas]
-  return cards.flatMap((entity) => members.find((c) => c.entity === entity) ?? [])
+  const raw = events.map((e) => e.event)
+  const seen = new Set<string>()
+  return cards.flatMap((entity) => {
+    const resolved = raw.length > 0 ? (swappedCard(raw, entity) ?? entity) : entity
+    if (seen.has(resolved)) return []
+    const card = members.find((c) => c.entity === resolved)
+    if (!card) return []
+    seen.add(resolved)
+    return [card]
+  })
 }
 
 /** Whether a card is muted at the leaf (DESIGN §3.5): unit P1-1's mute is `presence.set`. */
 const isMuted = (cast: Cast, entity: string) => cast.absent.has(entity)
 
 /** A condition in words, for the request inspector. */
-const conditionText = (note: NoteInput, cast: Cast) => {
+const conditionText = (note: NoteInput, cast: Cast, events: ReadonlyArray<PositionedEvent> = []) => {
   const condition = noteCondition(note.doc)
   if (
     condition.when === "always" &&
@@ -438,7 +447,7 @@ const conditionText = (note: NoteInput, cast: Cast) => {
     return `only on ${owner ? modelName(owner.doc) : "its card"}'s turns`
   }
   // A card not in the cast never counts, so only the cast's are named, unless none of them is.
-  const inCast = inCastOf(condition.cards, cast)
+  const inCast = inCastOf(condition.cards, cast, events)
   const names = inCast.length > 0 ? inCast.map((c) => modelName(c.doc)) : ["a card not in the chat"]
   return condition.when === "turn"
     ? `on ${anyOf(names.map((name) => `${name}'s`))} turn`
@@ -509,8 +518,9 @@ const noteGateStage = sync("note-gate", (assembly) => {
     need(assembly, "projected").at(-1)?.role === "assistant" &&
     need(assembly, "preset").doc.utility_prompts.send_if_empty !== ""
   const cast = need(assembly, "cast")
+  const events = need(assembly, "events")
   const active = assembly.notes ?? []
-  const switches = switchesOf(need(assembly, "events"), active)
+  const switches = switchesOf(events, active)
   const holds = new Map(
     active.map((note) => {
       const own =
@@ -522,13 +532,13 @@ const noteGateStage = sync("note-gate", (assembly) => {
       const due =
         assembly.request.summarizing && own
           ? owner !== null && audience !== undefined && audience.length > 0 && audience.every((id) => id === owner)
-          : noteConditionHolds(note, cast)
+          : noteConditionHolds(note, cast, events)
       return [note.entity, due]
     })
   )
   assembly.noteDecisions = new Map(
     active.map((note) => {
-      const condition = conditionText(note, cast)
+      const condition = conditionText(note, cast, events)
       return [
         note.entity,
         {
@@ -598,22 +608,27 @@ const namesFor = (state: ChatState, cast: Cast): Names => {
  * The card fields preset text reads: ST's character, or the first of the cast, which stays the
  * same from turn to turn, with its in-chat notes that are on as ST's Character's Note.
  */
-const macroCard = (cast: Cast, notes: ReadonlyArray<NoteInput> | undefined) => {
+const macroCard = (
+  cast: Cast,
+  notes: ReadonlyArray<NoteInput> | undefined,
+  events: ReadonlyArray<PositionedEvent> = []
+) => {
   const card = cast.characters[0]
   return cardFields(
     card,
     cast.personas,
     characterNoteText(notes, card?.entity),
-    notes?.filter((note) => noteConditionHolds(note, cast))
+    notes?.filter((note) => noteConditionHolds(note, cast, events))
   )
 }
 
 const macrosStage = sync("macros", (assembly) => {
   const cast = need(assembly, "cast")
+  const events = need(assembly, "events")
   const preset = need(assembly, "preset").doc
   const written = summaryNotes(assembly).filter((note) => note.doc.content.trim() !== "")
   // The note gate comes later; a summary note not due by its condition fills nothing, as it sends nothing.
-  const switchedOn = written.filter((note) => noteConditionHolds(note, cast))
+  const switchedOn = written.filter((note) => noteConditionHolds(note, cast, events))
   const filled = switchedOn.map((note) => note.doc.content.trim()).join("\n\n")
   assembly.summaryFill = {
     prompts: summaryMacroPrompts(preset),
@@ -624,7 +639,7 @@ const macrosStage = sync("macros", (assembly) => {
   }
   assembly.macros = makeMacroEnvironment(assembly, {
     names: namesFor(need(assembly, "state"), cast),
-    card: macroCard(cast, assembly.notes),
+    card: macroCard(cast, assembly.notes, events),
     collapseNewlines: preset.collapse_newlines === true,
     messages: [],
     model: assembly.model?.key ?? "",
@@ -854,7 +869,7 @@ const positionOf = (state: ChatState, events: ReadonlyArray<PositionedEvent>) =>
     const cast = yield* castOf(state, null, 0)
     const card = cast.characters[0]
     const notes = card ? activeNotes(events, yield* sources.notes([card.entity], state.noteRevisions)) : []
-    const position: Position = { cast, names: namesFor(state, cast), card: macroCard(cast, notes) }
+    const position: Position = { cast, names: namesFor(state, cast), card: macroCard(cast, notes, events) }
     return position
   })
 
@@ -872,7 +887,7 @@ const resolveStage: AssemblerStage = {
       const positions = new Map<string, Position>([
         [
           positionKey(need(assembly, "state"), events),
-          { cast, names: env.names, card: macroCard(cast, assembly.notes) }
+          { cast, names: env.names, card: macroCard(cast, assembly.notes, events) }
         ]
       ])
       // Older messages that weren't read still count for the macros that number messages.
@@ -1899,12 +1914,16 @@ const composeStage = sync("compose", (assembly) => {
     scenario: joinedField("scenario")
   }
   env.setCard({
-    ...macroCard(cast, [
-      ...(assembly.notes ?? []),
-      ...[...(assembly.replacements?.values() ?? [])]
-        .filter(({ record }) => record.status === "replaced" || record.status === "own_position")
-        .map(({ note }) => note)
-    ]),
+    ...macroCard(
+      cast,
+      [
+        ...(assembly.notes ?? []),
+        ...[...(assembly.replacements?.values() ?? [])]
+          .filter(({ record }) => record.status === "replaced" || record.status === "own_position")
+          .map(({ note }) => note)
+      ],
+      need(assembly, "events")
+    ),
     joinedVolatile: (Object.keys(macroFields) as Array<keyof typeof macroFields>).filter((key) => {
       const field = macroFields[key]
       return field !== null && ((swapped !== null && cast.characters.length > 1) || env.isChanging(field.piece))

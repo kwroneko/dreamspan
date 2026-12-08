@@ -43,7 +43,12 @@ import { type EditorStore, useEditorState, useValue } from "./store.ts"
 export interface NoteCard {
   readonly entity: string
   readonly name: string
+  /** Pre-swap card entity IDs that resolve to this card on the current branch (`card.swap`). */
+  readonly aliases?: ReadonlyArray<string> | undefined
 }
+
+const findNoteCard = (cards: ReadonlyArray<NoteCard>, entity: string) =>
+  cards.find((card) => card.entity === entity || card.aliases?.includes(entity))
 
 const ROLES = [
   {
@@ -176,7 +181,13 @@ const conditionText = (stored: unknown, cards: ReadonlyArray<NoteCard>, owner?: 
   if (condition.when === "always") return null
   if (condition.when === "own_turn")
     return `Only on ${cards.find((c) => c.entity === owner)?.name ?? "its card"}'s turns`
-  const named = condition.cards.flatMap((entity) => cards.find((card) => card.entity === entity)?.name ?? [])
+  const seen = new Set<string>()
+  const named = condition.cards.flatMap((entity) => {
+    const card = findNoteCard(cards, entity)
+    if (!card || seen.has(card.entity)) return []
+    seen.add(card.entity)
+    return [card.name]
+  })
   const names = named.length > 0 ? named : ["A card not in this chat"]
   // A long list names two, so the chip fits a phone's row.
   const shown = names.length > 3 ? names.slice(0, 2) : names
@@ -328,7 +339,7 @@ function ConditionField({ store, cards }: { store: EditorStore; cards: ReadonlyA
   const placement = useValue<Placement | undefined>(store, ["placement"])
   const owner = useValue<unknown>(store, ["owner"])
   const when = condition.when
-  const named = conditionCards(condition)
+  const named = [...new Set(conditionCards(condition).map((entity) => findNoteCard(cards, entity)?.entity ?? entity))]
   const missing = named.filter((entity) => !cards.some((card) => card.entity === entity))
   const choices = (on: Exclude<When, "always">) => [
     ...cards.map((card) => ({

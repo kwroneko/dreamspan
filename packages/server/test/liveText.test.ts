@@ -407,4 +407,150 @@ describe("live text", () => {
       assert.isUndefined(protectedCheck.htmlScripts)
     }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
   )
+
+  it.live(
+    "keeps conditioned tail_end notes across card.swap and checkpoints live chat-note edits after trailing insertions",
+    () => {
+      const config = testConfig()
+      return Effect.gen(function* () {
+        const mock = yield* Effect.acquireRelease(
+          Effect.promise(() => startMockProvider(completion)),
+          (m) => Effect.promise(() => m.close())
+        )
+        const api = yield* client()
+        const { chat, events, version } = yield* generateReply(api, {
+          connection: { kind: "openai-chat", baseUrl: `${mock.url}/v1` },
+          model: {}
+        })
+        const bram = yield* api.CreateCard({ label: "Bram", name: "Bram", description: "Bram mends nets." })
+        yield* api.ChangeCast({
+          chatId: chat.id,
+          slotId: version.slotId,
+          change: { _tag: "Join", entityId: bram.entityId }
+        })
+
+        const typeChatNote = (
+          refId: RefId,
+          field: string,
+          content: string,
+          chatNote: { chatId: typeof chat.id; forkId: typeof chat.currentForkId; slotId: typeof version.slotId }
+        ) =>
+          Effect.gen(function* () {
+            const opened = yield* api.OpenEditor({ refId, chatNote })
+            const draft = opened.drafts.find((d) => d.key.field === field)
+            const scope = opened.chatNote?.scope
+            return yield* api.SaveEditorDraft({
+              refId,
+              ...(scope === undefined ? {} : { scope }),
+              field,
+              draftId: draft?.id ?? null,
+              content,
+              expectedRowVersion: draft?.rowVersion ?? null,
+              expectedSession: draft?.session ?? null,
+              baseRevisionId: draft?.status === "active" ? (draft.baseRevision as never) : opened.ref.headRevisionId
+            })
+          })
+
+        const pos = { chatId: chat.id, forkId: null, slotId: version.slotId }
+        const noteStart = yield* api.CreateChatNote({ chatId: chat.id, title: "StartNote" })
+        yield* api.ChangeCast({
+          chatId: chat.id,
+          slotId: version.slotId,
+          change: { _tag: "Note", entityId: noteStart.entityId, active: true }
+        })
+        yield* typeChatNote(noteStart.id, textField(["content"]), "START_TAIL_NOTE", pos)
+        yield* typeChatNote(
+          noteStart.id,
+          valueField(["placement"]),
+          JSON.stringify({ mode: "section", section: "tail_start", role: "system" }),
+          pos
+        )
+
+        const noteEnd = yield* api.CreateChatNote({ chatId: chat.id, title: "EndNote" })
+        yield* api.ChangeCast({
+          chatId: chat.id,
+          slotId: version.slotId,
+          change: { _tag: "Note", entityId: noteEnd.entityId, active: true }
+        })
+        yield* typeChatNote(noteEnd.id, textField(["content"]), "END_TAIL_BRAM_NOTE", pos)
+        yield* typeChatNote(
+          noteEnd.id,
+          valueField(["placement"]),
+          JSON.stringify({ mode: "section", section: "tail_end", role: "system" }),
+          pos
+        )
+        yield* typeChatNote(
+          noteEnd.id,
+          valueField(["condition"]),
+          JSON.stringify({ when: "turn", cards: [bram.entityId] }),
+          pos
+        )
+
+        // Fork Bram for this chat (`card.swap`) before generating Bram's turn.
+        const forked = yield* api.ForkCardForChat({
+          chatId: chat.id,
+          forkId: null,
+          slotId: version.slotId,
+          entityId: bram.entityId,
+          name: "Bram",
+          nickname: "",
+          characterVersion: "chat"
+        })
+        const cast = yield* api.GetCast({ chatId: chat.id, slotId: version.slotId, forkId: null })
+        assert.strictEqual(cast.swappedCards?.[bram.entityId], forked.entityId)
+
+        const { entry: genSwap } = yield* posted(
+          api.Generate({
+            chatId: chat.id,
+            parentSlotId: version.slotId,
+            branch: false,
+            speakerEntityId: forked.entityId
+          })
+        )
+        yield* eventually(() => finished(events, genSwap.version.id) !== undefined)
+        const ctxSwap = yield* api.GetRunContext({ versionId: genSwap.version.id })
+        assert.isTrue(ctxSwap.messages.some((m) => m.content.includes("START_TAIL_NOTE")))
+        assert.isTrue(ctxSwap.messages.some((m) => m.content.includes("END_TAIL_BRAM_NOTE")))
+        assert.isFalse((ctxSwap.notSent ?? []).some((s) => s.label.includes("EndNote")))
+
+        // Insert a message at the tip, save a revision of a chat note at the display end,
+        // then make a live-text edit and generate: CheckpointLiveText must bind at the display leaf.
+        const chatNow = yield* api.GetChat({ chatId: chat.id })
+        const inserted = yield* api.InsertMessage({
+          chatId: chat.id,
+          forkId: chatNow.currentForkId!,
+          anchor: genSwap.slotId,
+          expectedRowVersion: genSwap.rowVersion,
+          body: { _tag: "Write", content: "Inserted at tip.", speaker: null }
+        })
+        const insSlotId = inserted.entry.slotId
+        const posIns = { chatId: chat.id, forkId: chatNow.currentForkId!, slotId: insSlotId }
+
+        yield* typeChatNote(noteEnd.id, textField(["content"]), "END_TAIL_COMMITTED_V1", posIns)
+        const opened = yield* api.OpenEditor({ refId: noteEnd.id, chatNote: posIns })
+        const draft = opened.drafts.find((d) => d.key.field === textField(["content"]))!
+        yield* api.CommitEditorDrafts({
+          refId: noteEnd.id,
+          expectedRowVersion: opened.ref.rowVersion,
+          chatNote: posIns,
+          fields: [{ field: draft.key.field, draftId: draft.id, expectedRowVersion: draft.rowVersion }],
+          message: null
+        })
+
+        yield* typeChatNote(noteEnd.id, textField(["content"]), "END_TAIL_LIVE_V2", posIns)
+        const { entry: genIns } = yield* posted(
+          api.Generate({
+            chatId: chat.id,
+            parentSlotId: genSwap.slotId,
+            branch: false,
+            speakerEntityId: forked.entityId
+          })
+        )
+        yield* eventually(() => finished(events, genIns.version.id) !== undefined)
+        const ctxIns = yield* api.GetRunContext({ versionId: genIns.version.id })
+        assert.isTrue(ctxIns.messages.some((m) => m.content.includes("END_TAIL_LIVE_V2")))
+        assert.isFalse(ctxIns.messages.some((m) => m.content.includes("END_TAIL_COMMITTED_V1")))
+      }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
+    }
+  )
 })
