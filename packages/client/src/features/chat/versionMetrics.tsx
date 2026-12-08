@@ -7,7 +7,8 @@
 // token, reasoning time, tokens per second and the last request apart. Unknown figures say so;
 // one not recorded at all isn't shown. In the header, after the time, what the reply cost
 // (msgcost1, the ledger's cost; none for an import or a user's turn), opening the same panel.
-import type { RecordedGeneration } from "@dreamspan/shared/chat.ts"
+import type { RecordedGeneration, Version } from "@dreamspan/shared/chat.ts"
+import { sectionsDisplay } from "@dreamspan/shared/replySections.ts"
 import type { CostAmount, RefusalRetryCostSummary, VersionMetrics } from "@dreamspan/shared/inspectorApi.ts"
 import type { ConnectionId, ModelId } from "@dreamspan/shared/providers.ts"
 import { isUnoRouterTarget, shortUnoRouterGroup, unoRouterSupplierKey } from "@dreamspan/shared/unorouterRouting.ts"
@@ -368,18 +369,31 @@ export const recordedFigures = (r: RecordedGeneration): Figures => {
   }
 }
 
+const metricsKey = (version: Pick<Version, "status" | "replySections">) =>
+  `${version.status}:${sectionsDisplay(version.replySections).length}`
+
+/** Shared batched metrics lookup for one finished model version; null while streaming, loading, or absent. */
+export function useVersionMetrics(
+  session: ChatSession,
+  version: Pick<Version, "id" | "status" | "writer" | "recorded" | "replySections">,
+  enabled: boolean
+): VersionMetrics | null {
+  const loader = loaderOf(session)
+  const key = metricsKey(version)
+  const active = enabled && version.recorded === undefined && version.writer === "model"
+  const metrics = useSyncExternalStore(loader.subscribe, () => (active ? loader.peek(version.id, key) : undefined))
+  useEffect(() => {
+    if (active) loader.want(version.id, key)
+  }, [loader, active, version.id, key])
+  return active ? (metrics ?? null) : null
+}
+
 /** A version's figures: what its import recorded, else its requests here once it's finished; null for none. */
 function useFigures({ entry, session, generating }: MessageDetailProps): Figures | null {
   const { version } = entry
-  const loader = loaderOf(session)
-  const key = version.status
-  const own = version.recorded === undefined && version.writer === "model" && !generating
-  const metrics = useSyncExternalStore(loader.subscribe, () => (own ? loader.peek(version.id, key) : undefined))
-  useEffect(() => {
-    if (own) loader.want(version.id, key)
-  }, [loader, own, version.id, key])
+  const metrics = useVersionMetrics(session, version, !generating)
   if (version.recorded !== undefined) return recordedFigures(version.recorded)
-  return own && metrics ? ownFigures(metrics, Boolean(version.reasoning)) : null
+  return metrics ? ownFigures(metrics, Boolean(version.reasoning)) : null
 }
 
 const triggerNames = { time: "Generation", tokens: "Tokens", cost: "Cost" } as const

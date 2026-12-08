@@ -17,6 +17,7 @@ import {
   registerVersionMetrics,
   shortCost
 } from "../src/features/chat/versionMetrics.tsx"
+import { reasoningLengthLabel } from "../src/features/chat/Reasoning.tsx"
 
 const id = "01900000-0000-7000-8000-000000000001" as VersionId
 const request = (overrides: Partial<RequestFigures> = {}): RequestFigures => ({
@@ -322,5 +323,38 @@ describe("version metrics display", () => {
     expect(rows["Swipe 2"]).toBe("Claude Sonnet · soft refusal (92%) · $0.075 + detector $0.0050")
     expect(rows["Refusal retries (2)"]).toBe("$0.200")
     expect(rows["Reply total (final + retries)"]).toBe("$0.210")
+  })
+
+  it("shows live word count while streaming, then API tokens for native reasoning and tokenizer tokens for extracted sections", () => {
+    const sample = "Mira weighs the ledger against the rain."
+    // While streaming, always shows words without tokenizing.
+    expect(reasoningLengthLabel("reasoning", sample, true, { reasoning: 1288, reasoningEstimated: false })).toBe(
+      "7 words"
+    )
+    expect(
+      reasoningLengthLabel("sections", sample, true, {
+        reasoning: 0,
+        reasoningEstimated: false,
+        replySectionsTokens: 42
+      })
+    ).toBe("7 words")
+    // Finished native reasoning: exact API tokens (no tilde) or server-estimated tokens (tilde).
+    expect(reasoningLengthLabel("reasoning", sample, false, { reasoning: 1288, reasoningEstimated: false })).toBe(
+      "1,288 tokens"
+    )
+    expect(reasoningLengthLabel("reasoning", sample, false, { reasoning: 412, reasoningEstimated: true })).toBe(
+      "~412 tokens"
+    )
+    // Finished in-output extracted reasoning: server tokenizer count.
+    expect(
+      reasoningLengthLabel("sections", sample, false, {
+        reasoning: 0,
+        reasoningEstimated: false,
+        replySectionsTokens: 380
+      })
+    ).toBe("~380 tokens")
+    // Fallback to words when no metrics are available yet.
+    expect(reasoningLengthLabel("reasoning", sample, false, null)).toBe("7 words")
+    expect(reasoningLengthLabel("sections", sample, false, { reasoning: 0, reasoningEstimated: false })).toBe("7 words")
   })
 })

@@ -15,6 +15,7 @@ import { useViewPrefs } from "../../ui/viewPrefs.ts"
 import { useAtomValue } from "@effect/atom-react"
 import type { SlotId, ThinkingPart, Version } from "@dreamspan/shared/chat.ts"
 import type { ReasoningDisplay } from "@dreamspan/shared/chatApi.ts"
+import type { VersionMetrics } from "@dreamspan/shared/inspectorApi.ts"
 import { sectionsDisplay, sectionUnclosed } from "@dreamspan/shared/replySections.ts"
 import { useId, useState, useSyncExternalStore } from "react"
 import { Icon } from "../../ui/Icon.tsx"
@@ -29,10 +30,36 @@ import { ThinkingEditor, thinkingPanel, useThinkingEditor } from "./editThinking
 import { useAutoOpen } from "./autoOpen.ts"
 import type { MessageDraft } from "./messageDraft.ts"
 import { useDisplayed } from "./useDisplayed.ts"
+import { useVersionMetrics } from "./versionMetrics.tsx"
 
 const words = (text: string) => {
   const count = text.trim() === "" ? 0 : text.trim().split(/\s+/).length
   return count === 1 ? "1 word" : `${count.toLocaleString()} words`
+}
+
+const tokenCount = (count: number, approximate: boolean) =>
+  `${approximate ? "~" : ""}${count.toLocaleString()} ${count === 1 ? "token" : "tokens"}`
+
+/**
+ * Header length for a reasoning block: live word count while streaming (avoids client-side BPE
+ * tokenization overhead), then API-reported tokens for native reasoning (or tokenizer estimate if
+ * the provider gave none) and server-tokenized tokens for extracted `<think>` sections.
+ */
+export const reasoningLengthLabel = (
+  kind: "reasoning" | "sections",
+  text: string,
+  streaming: boolean,
+  metrics: Pick<VersionMetrics, "reasoning" | "reasoningEstimated" | "replySectionsTokens"> | null
+): string => {
+  if (!streaming && metrics !== null) {
+    if (kind === "reasoning" && metrics.reasoning !== null && metrics.reasoning > 0) {
+      return tokenCount(metrics.reasoning, metrics.reasoningEstimated)
+    }
+    if (kind === "sections" && metrics.replySectionsTokens !== undefined && metrics.replySectionsTokens > 0) {
+      return tokenCount(metrics.replySectionsTokens, true)
+    }
+  }
+  return words(text)
 }
 
 interface PanelProps {
@@ -161,6 +188,8 @@ function ReasoningBlock({
   const id = useId()
   const hintId = useId()
   const viewer = useViewPrefs()
+  const metrics = useVersionMetrics(session, version, !streaming)
+  const lengthLabel = reasoningLengthLabel(kind, text, streaming, metrics)
   // Both panels display through the reasoning placement's display scripts, as ST's do.
   const shown = useDisplayed({ version, session, parentSlotId, depth }, text, 6, streaming)
   const preferred: ReasoningDisplay = viewer.prefs.reasoning
@@ -228,7 +257,7 @@ function ReasoningBlock({
               {streaming ? streamingLabel : label}
             </span>
             <span aria-hidden="true">·</span>
-            <span>{words(text)}</span>
+            <span className="tabular-nums">{lengthLabel}</span>
           </button>
         </Tooltip>
         <span id={hintId} hidden>

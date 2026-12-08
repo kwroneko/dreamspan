@@ -333,7 +333,9 @@ export const VersionMetrics = Schema.Struct({
   cacheWriteLong: Schema.NullOr(Schema.Int),
   last: RequestFigures,
   /** Costs of prior refused swipes in an automated refusal-retry loop leading to this version. */
-  refusalRetries: Schema.optionalKey(RefusalRetryCostSummary)
+  refusalRetries: Schema.optionalKey(RefusalRetryCostSummary),
+  /** Tokenizer count of the version's extracted reply sections (`<think>…</think>`), when present. */
+  replySectionsTokens: Schema.optionalKey(Schema.Int)
 })
 export type VersionMetrics = typeof VersionMetrics.Type
 

@@ -86,4 +86,33 @@ describe("reasoning metrics", () => {
       assert.include(String((attempt as { cause?: unknown }).cause), "a closed request is a record")
     })
   )
+
+  it.live("tokenizes extracted <think> reply sections into replySectionsTokens", () => {
+    const config = testConfig()
+    return Effect.gen(function* () {
+      const mock = yield* Effect.acquireRelease(
+        Effect.promise(() =>
+          startMockProvider((_request, res) =>
+            sse(res, [
+              chunk({
+                role: "assistant",
+                content: "<think>Mira weighs the ledger against the rain.</think>\nThe north road."
+              }),
+              chunk({}, "stop"),
+              usage(false)
+            ])
+          )
+        ),
+        (m) => Effect.promise(() => m.close())
+      )
+      const api = yield* client()
+      const { version } = yield* generateReply(api, {
+        connection: { kind: "openai-chat", baseUrl: `${mock.url}/v1` },
+        model: { prefill: "assistant" }
+      })
+      const [metrics] = yield* api.GetVersionMetrics({ versionIds: [version.id] })
+      assert.isDefined(metrics?.replySectionsTokens)
+      assert.isAbove(metrics!.replySectionsTokens!, 0)
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
+  })
 })

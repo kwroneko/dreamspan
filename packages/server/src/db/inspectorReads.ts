@@ -1,3 +1,7 @@
+import { estimateTextTokens } from "@earendil-works/pi-ai/utils/estimate"
+import { type ReplySections, sectionsDisplay } from "@dreamspan/shared/replySections.ts"
+import { countTokens, type LocalEncoding } from "../importer/tokenizer.ts"
+import { localTextEncoding } from "../providers/localTextModels.ts"
 import type { ContinuousSnapshot } from "../agent/continuity.ts"
 import { WorkerAssembler } from "../assembler/assembler.ts"
 import { textDisplay } from "./textDisplay.ts"
@@ -937,10 +941,51 @@ export const makeInspectorReadHandlers = Effect.gen(function* () {
             breakdown
           }
         }
+        const sectionTokensByVersion = new Map<string, number>()
+        if (byVersion.size > 0) {
+          const sectionRows = yield* sql<{ id: string; reply_sections: string }>`
+            SELECT v.id, t.reply_sections
+            FROM versions v JOIN version_texts t ON t.version_seq = v.seq
+            WHERE v.id IN ${sql.in([...byVersion.keys()])} AND t.reply_sections IS NOT NULL`
+          const byEncoding = new Map<LocalEncoding, Array<{ id: string; text: string }>>()
+          for (const row of sectionRows) {
+            try {
+              const parsed = JSON.parse(row.reply_sections) as ReplySections
+              const text = sectionsDisplay(parsed)
+              if (text.trim() === "") continue
+              const modelKey = byVersion.get(row.id)?.at(-1)?.modelKey ?? ""
+              const encoding: LocalEncoding = localTextEncoding(modelKey) ?? "o200k_base"
+              const bucket = byEncoding.get(encoding) ?? []
+              bucket.push({ id: row.id, text })
+              byEncoding.set(encoding, bucket)
+            } catch {
+              // Ignore malformed stored reply_sections.
+            }
+          }
+          for (const [encoding, entries] of byEncoding) {
+            const counted = yield* Effect.tryPromise({
+              try: () =>
+                countTokens(
+                  encoding,
+                  entries.map((e) => e.text)
+                ),
+              catch: () => new Error("tokenizer failed")
+            }).pipe(Effect.orElseSucceed(() => entries.map((e) => estimateTextTokens(e.text))))
+            for (let i = 0; i < entries.length; i++) {
+              const tokens = counted[i]
+              if (tokens !== undefined && tokens > 0) sectionTokensByVersion.set(entries[i]!.id, tokens)
+            }
+          }
+        }
         return [...byVersion].map(([id, requests]) => {
           const metrics = versionMetricsOf(id as VersionId, requests)
           const refusalRetries = retrySummaryOf(id)
-          return refusalRetries ? { ...metrics, refusalRetries } : metrics
+          const replySectionsTokens = sectionTokensByVersion.get(id)
+          return {
+            ...metrics,
+            ...(refusalRetries ? { refusalRetries } : {}),
+            ...(replySectionsTokens !== undefined ? { replySectionsTokens } : {})
+          }
         })
       }).pipe(query("VersionMetrics"))
   } satisfies Partial<Parameters<typeof ReadOps.of>[0]>
