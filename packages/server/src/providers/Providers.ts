@@ -40,6 +40,14 @@ import {
   type OpenRouterProviderCatalogEntry
 } from "@dreamspan/shared/openrouterRouting.ts"
 import {
+  isUnoRouterTarget,
+  mergeUnoRouterRouting,
+  type EvaluatedUnoRouterGroup
+} from "@dreamspan/shared/unorouterRouting.ts"
+import type { UnoRouterBalance, UnoRouterModelHealth, UnoRouterOverview } from "@dreamspan/shared/discountRouterApi.ts"
+import type { NextCostEstimate } from "@dreamspan/shared/inspectorApi.ts"
+import type { ConsentRequiredInfo, RouteGuardEntry } from "@dreamspan/shared/routeGuard.ts"
+import {
   Connection,
   type ConnectionId,
   type ConnectionSettings,
@@ -54,6 +62,7 @@ import {
   Model,
   type ModelId,
   type ModelUpstream,
+  type Price,
   type PriceFeedState,
   type ProviderKind,
   ProviderInfo,
@@ -145,6 +154,8 @@ import {
 } from "./usage.ts"
 import { firstPrice, priceSources } from "./priceSources.ts"
 import { feedsFor, fetchPriceList, nextPriceFetch, PRICE_RETRY_MS } from "./priceEndpoint.ts"
+import { makeRouteGuardService, type UnoRouterConnectionContext } from "./routeGuard.ts"
+import { isUnoRouterErrorEvent, wrapUnoRouterFetch } from "./unorouter.ts"
 
 /** A request's model prices by source, now, for its connection's kind and region (PRICES §5.1). */
 const sourcesOf = (
@@ -230,6 +241,8 @@ export interface StreamRequest {
      * Completions messages and per-provider samplers.
      */
     readonly payload?: Readonly<Record<string, unknown>>
+    /** Discount-router routes (e.g. UnoRouter groups) to exclude for this attempt (refusal rotation / regenerate elsewhere). */
+    readonly excludeRoutes?: ReadonlyArray<string> | undefined
   }
   readonly attribution: {
     readonly purpose: RequestPurpose
@@ -264,6 +277,8 @@ export type ProviderEvent =
       readonly counts: TokenCounts
       readonly outputReported?: boolean
       readonly cost: Cost | null
+      /** Serving upstream route / group (e.g. OpenRouter provider or UnoRouter supplier group). */
+      readonly upstream?: string | null
     }
 
 interface DecideRequest {
@@ -332,6 +347,7 @@ interface Prepared {
   readonly api: string
   readonly baseUrl: string
   readonly apiKey: string | null
+  readonly accessToken: string | null
   readonly headers: Readonly<Record<string, string>>
   readonly registerHeaders: (headers: Readonly<Record<string, string | undefined>> | undefined) => void
   readonly transport: RequestNetwork
@@ -606,7 +622,8 @@ export const requestSecrets = () => {
   return { add, headers, variables, route, scrub: (text: string) => (cached ??= makeScrub([...values]))(text) }
 }
 
-const binding = (connectionId: string, field: "headers" | "proxy_url") => `connection:${connectionId}:${field}`
+const binding = (connectionId: string, field: "headers" | "proxy_url" | "access_token") =>
+  `connection:${connectionId}:${field}`
 export const credentialBinding = (credentialId: string) => `credential:${credentialId}:key`
 
 /** Compares two keys without leaking where they differ through timing. */
@@ -694,6 +711,72 @@ export interface ProvidersShape {
     mode: ProxyMode,
     url: string | null
   ) => Effect.Effect<Connection, ProviderError | ServerError>
+  /**
+   * Optional account-level access token for a discount router (e.g. UnoRouter's Account Access
+   * Token for exact post-hoc USD reconciliation and key group_mapping visibility).
+   */
+  readonly setAccessToken: (
+    userId: UserId,
+    connectionId: ConnectionId,
+    accessToken: string | null,
+    expectedRowVersion: number
+  ) => Effect.Effect<Connection, ProviderError | StaleWrite | ServerError>
+  /** UnoRouter balance + today's RouteGuard probe spend for this connection. */
+  readonly getUnoRouterBalance: (
+    userId: UserId,
+    connectionId: ConnectionId,
+    refresh?: boolean
+  ) => Effect.Effect<UnoRouterBalance, ProviderError | ServerError>
+  /** UnoRouter live supplier groups, pricing, verdicts, and issues for any model on this connection. */
+  readonly getUnoRouterModelHealth: (
+    userId: UserId,
+    connectionId: ConnectionId,
+    modelKey: string,
+    refresh?: boolean
+  ) => Effect.Effect<UnoRouterModelHealth, ProviderError | ServerError>
+  /** UnoRouter console overview: balance + health for recent/pinned/guarded/requested models. */
+  readonly getUnoRouterOverview: (
+    userId: UserId,
+    connectionId: ConnectionId,
+    models?: ReadonlyArray<string>,
+    refresh?: boolean
+  ) => Effect.Effect<UnoRouterOverview, ProviderError | ServerError>
+  /** Manually runs a small obedience or full cold+repeat cache verification probe for one UnoRouter group. */
+  readonly verifyUnoRouterGroup: (input: {
+    readonly userId: UserId
+    readonly connectionId: ConnectionId
+    readonly modelKey: string
+    readonly group: string
+    readonly mode: "obedience" | "full"
+  }) => Effect.Effect<RouteGuardEntry, ProviderError | ServerError>
+  /** Resets persisted RouteGuard entries and cooldowns for a model or single group. */
+  readonly resetRouteGuard: (
+    userId: UserId,
+    connectionId: ConnectionId,
+    modelKey: string,
+    routeId?: string | null
+  ) => Effect.Effect<void, ProviderError | ServerError>
+  /** Records a refusal on a UnoRouter group for gentle refusal tracking (never auto-bans on one flake). */
+  readonly observeRefusal: (input: {
+    readonly userId: UserId
+    readonly connectionId: ConnectionId
+    readonly modelKey: string
+    readonly group: string
+    readonly kind: "hard" | "soft"
+  }) => Effect.Effect<void>
+  /** Records that retrying a refused UnoRouter request on another group succeeded (differential refusal). */
+  readonly observeDifferentialSuccess: (input: {
+    readonly userId: UserId
+    readonly connectionId: ConnectionId
+    readonly modelKey: string
+    readonly refusedGroups: ReadonlyArray<string>
+    readonly succeededGroup: string
+  }) => Effect.Effect<void>
+  /** Cached active serving UnoRouter group & exact price for a model, if already known (zero network). */
+  readonly unoRouterServingPrice: (
+    connectionId: ConnectionId,
+    modelKey: string
+  ) => { readonly group: string; readonly price: Price; readonly discountPct: number | null } | null
   /** Applies updated concurrency and rate limits immediately, waking any queued requests that can now proceed. */
   readonly syncLimits: (connection: Connection) => Effect.Effect<void>
   /** Clears concurrency, rate-limit and pause state for a deleted connection. */
@@ -777,6 +860,19 @@ export interface ProvidersShape {
     modelId: ModelId,
     counts: TokenCounts
   ) => Effect.Effect<Cost | null, ProviderError | ServerError>
+  /**
+   * Estimated input cost for the next chat request (warm vs cold) across any priced connection,
+   * using user cost overrides, active UnoRouter serving group (when cached), or standard model
+   * prices. Zero network calls.
+   */
+  readonly estimateNextCost: (input: {
+    readonly userId: UserId
+    readonly connectionId: ConnectionId
+    readonly modelId: ModelId
+    readonly totalTokens: number
+    readonly warmPrefixTokens: number
+    readonly isWarm: boolean
+  }) => Effect.Effect<NextCostEstimate | null>
   /**
    * The rates a request to this model would be admitted at now (`boundRates` of its admission
    * bound, ARCHITECTURE §16): recorded with an approved backfill, so admission can tell a request
@@ -1107,6 +1203,7 @@ export const layer = (options: ProvidersOptions = {}) =>
           }
           const headersJson = yield* decryptWith(resolved.headersEnc, binding(connectionId, "headers"))
           const proxyUrl = yield* decryptWith(resolved.proxyUrlEnc, binding(connectionId, "proxy_url"))
+          const accessToken = yield* decryptWith(resolved.accessTokenEnc ?? null, binding(connectionId, "access_token"))
           // An admin may require the instance proxy for everyone else (owner, 2026-10-11).
           const publicOnly = resolved.ownerRole !== "admin"
           const forced = publicOnly && network.forced()
@@ -1142,6 +1239,7 @@ export const layer = (options: ProvidersOptions = {}) =>
             api: info.api,
             baseUrl,
             apiKey,
+            accessToken,
             headers,
             transport,
             registerHeaders: inventory.headers,
@@ -1450,6 +1548,159 @@ export const layer = (options: ProvidersOptions = {}) =>
             })
           )
         })
+
+      const routeGuard = makeRouteGuardService({ reader, writer, now })
+
+      const isUnoRouterPrepared = (prepared: Prepared) =>
+        isUnoRouterTarget({ provider: prepared.provider, kind: prepared.kind.id, baseUrl: prepared.baseUrl })
+
+      const unoRouterCtx = (
+        userId: UserId,
+        prepared: Prepared,
+        fetchFn: typeof globalThis.fetch
+      ): UnoRouterConnectionContext => ({
+        userId,
+        connectionId: prepared.connection.id,
+        baseUrl: prepared.baseUrl,
+        apiKey: prepared.apiKey,
+        accessToken: prepared.accessToken,
+        headers: prepared.headers,
+        fetch: fetchFn,
+        scrub: prepared.scrub
+      })
+
+      const setAccessToken: ProvidersShape["setAccessToken"] = (
+        userId,
+        connectionId,
+        accessToken,
+        expectedRowVersion
+      ) =>
+        Effect.gen(function* () {
+          const trimmed = typedKey(accessToken)
+          return yield* fromVersionedStorage(
+            writer.SetConnectionAccessToken({
+              userId,
+              connectionId,
+              expectedRowVersion,
+              token:
+                trimmed === null
+                  ? null
+                  : {
+                      enc: secrets.encrypt(trimmed, binding(connectionId, "access_token")),
+                      hint: trimmed.length >= 12 ? trimmed.slice(-4) : ""
+                    }
+            })
+          )
+        })
+
+      const getUnoRouterBalance: ProvidersShape["getUnoRouterBalance"] = (userId, connectionId, refresh = false) =>
+        Effect.gen(function* () {
+          const prepared = yield* prepare(userId, connectionId)
+          if (!isUnoRouterPrepared(prepared))
+            return yield* providerError("bad_request", `${prepared.connection.name} is not a UnoRouter connection`)
+          return yield* withGatedFetch(
+            prepared,
+            () => {},
+            (fetchFn) => routeGuard.getBalance(unoRouterCtx(userId, prepared, fetchFn), refresh)
+          )
+        })
+
+      const getUnoRouterModelHealth: ProvidersShape["getUnoRouterModelHealth"] = (
+        userId,
+        connectionId,
+        modelKey,
+        refresh = false
+      ) =>
+        Effect.gen(function* () {
+          const prepared = yield* prepare(userId, connectionId)
+          if (!isUnoRouterPrepared(prepared))
+            return yield* providerError("bad_request", `${prepared.connection.name} is not a UnoRouter connection`)
+          const models = yield* fromStorage(reader.ListModels({ userId, connectionId, includeHidden: true }))
+          const model = models.find((m) => m.key === modelKey) ?? null
+          return yield* withGatedFetch(
+            prepared,
+            () => {},
+            (fetchFn) =>
+              routeGuard.getModelHealth({
+                ctx: unoRouterCtx(userId, prepared, fetchFn),
+                modelKey,
+                model,
+                connectionRouting: undefined,
+                connectionRawRouting: prepared.settings.unorouter,
+                refresh
+              })
+          )
+        })
+
+      const getUnoRouterOverview: ProvidersShape["getUnoRouterOverview"] = (
+        userId,
+        connectionId,
+        extraModels = [],
+        refresh = false
+      ) =>
+        Effect.gen(function* () {
+          const prepared = yield* prepare(userId, connectionId)
+          if (!isUnoRouterPrepared(prepared))
+            return yield* providerError("bad_request", `${prepared.connection.name} is not a UnoRouter connection`)
+          const models = yield* fromStorage(reader.ListModels({ userId, connectionId, includeHidden: true }))
+          return yield* withGatedFetch(
+            prepared,
+            () => {},
+            (fetchFn) =>
+              routeGuard.getOverview({
+                ctx: unoRouterCtx(userId, prepared, fetchFn),
+                models,
+                connectionRawRouting: prepared.settings.unorouter,
+                extraModels,
+                refresh
+              })
+          )
+        })
+
+      const verifyUnoRouterGroup: ProvidersShape["verifyUnoRouterGroup"] = ({
+        userId,
+        connectionId,
+        modelKey,
+        group,
+        mode
+      }) =>
+        Effect.gen(function* () {
+          const prepared = yield* prepare(userId, connectionId)
+          if (!isUnoRouterPrepared(prepared))
+            return yield* providerError("bad_request", `${prepared.connection.name} is not a UnoRouter connection`)
+          const models = yield* fromStorage(reader.ListModels({ userId, connectionId, includeHidden: true }))
+          const model = models.find((m) => m.key === modelKey) ?? null
+          const isReasoning = model ? (model.overrides.reasoning ?? model.upstream.reasoning ?? null) : null
+          return yield* withGatedFetch(
+            prepared,
+            () => {},
+            (fetchFn) =>
+              routeGuard.verifyGroup({
+                ctx: unoRouterCtx(userId, prepared, fetchFn),
+                modelKey,
+                group,
+                mode,
+                isReasoning
+              })
+          )
+        })
+
+      const resetRouteGuard: ProvidersShape["resetRouteGuard"] = (userId, connectionId, modelKey, routeId) =>
+        Effect.gen(function* () {
+          yield* fromStorage(reader.GetConnection({ userId, connectionId }))
+          yield* routeGuard.resetModel(userId, connectionId, modelKey, routeId)
+        })
+
+      const observeRefusal: ProvidersShape["observeRefusal"] = (input) => routeGuard.observeRefusal(input)
+
+      const observeDifferentialSuccess: ProvidersShape["observeDifferentialSuccess"] = (input) =>
+        routeGuard.observeDifferentialSuccess(input)
+
+      const unoRouterServingPrice: ProvidersShape["unoRouterServingPrice"] = (connectionId, modelKey) => {
+        const cached = routeGuard.cachedServingInfo(connectionId, modelKey)
+        if (!cached) return null
+        return { group: cached.group, price: cached.info.price, discountPct: cached.info.discountPct }
+      }
 
       const listModels = (prepared: Prepared, onRoute: (description: string) => void, gated = true) => {
         const run = (fetch: typeof globalThis.fetch) =>
@@ -1956,12 +2207,19 @@ export const layer = (options: ProvidersOptions = {}) =>
       const stagger = makeCacheStagger()
 
       type AttemptOutcome =
-        | { readonly ok: true; readonly event: Extract<ProviderEvent, { type: "done" }> }
+        | {
+            readonly ok: true
+            readonly event: Extract<ProviderEvent, { type: "done" }>
+            readonly upstreamRequestId: string | null
+            readonly textEstimate: { readonly tokens: number; readonly exact: boolean } | null
+            readonly prefixWasWarm: boolean
+          }
         | {
             readonly ok: false
             readonly error: ProviderError
             /** Whether the request still sent signed thinking, and whether it left some out (thinkingBinding.ts). */
             readonly signed?: { readonly sent: boolean; readonly dropped: boolean }
+            readonly consent?: ConsentRequiredInfo | null
           }
 
       const emptyUsage = () => ({
@@ -1987,7 +2245,9 @@ export const layer = (options: ProvidersOptions = {}) =>
         touchRateLimit: () => void,
         retryError?: ProviderError,
         /** Signed thinking: checked against what it was written after, all left out, or all sent. */
-        bindingMode: "check" | "strip" | "keep" = "check"
+        bindingMode: "check" | "strip" | "keep" = "check",
+        /** Discount-router per-attempt route pin & exact group price (e.g. UnoRouter X-Group). */
+        unoRouter?: { readonly group: string | null; readonly price: Price | null }
       ) => {
         // A plain chat's earlier replies sending their reasoning back are this model's turns
         // (thinkingBinding.ts HISTORY_REPLAY); the binding below decides whether they may go.
@@ -2059,8 +2319,17 @@ export const layer = (options: ProvidersOptions = {}) =>
           /** An Auto run's token limit set the reply's output limit (lower than any it had). */
           budgetCut: false,
           /** An agent run's room set the reply's output limit, below its Reply length (`replyRoom`). */
-          roomCut: false
+          roomCut: false,
+          /** UnoRouter 403 consent_required details captured on this attempt, if any. */
+          consent: null as ConsentRequiredInfo | null,
+          /** UnoRouter inline SSE error payload captured during streaming, if any. */
+          unoRouterSseError: null as { readonly message: string } | null,
+          /** Whether this request's cache prefix was already known warm before sending. */
+          prefixWasWarm: false,
+          /** Last computed local text token estimate (for RouteGuard passive billing checks). */
+          textEstimateForGuard: null as { readonly tokens: number; readonly exact: boolean } | null
         }
+        if (unoRouter?.group) state.capture.upstream = unoRouter.group
         /** What the request produced so far, for a close after an interruption or a defect. */
         const partialMessage = (stopReason: "aborted" | "error", errorMessage?: string): AssistantMessage => ({
           ...(state.partial ?? {
@@ -2196,9 +2465,19 @@ export const layer = (options: ProvidersOptions = {}) =>
                   ...sample
                 })
                 .pipe(Effect.catch((e) => Effect.logWarning("could not record an image token sample", e)))
+            if (textEstimate) {
+              state.textEstimateForGuard = {
+                tokens: textEstimate.tokens,
+                exact: textEstimate.tokenizer !== "approximate"
+              }
+            }
             // A pinned route is priced by its own endpoint list: the one fetched alongside the reply
             // if it has arrived, else the stored one. The close never waits for the fetch.
-            const sources = sourcesOf(prepared, latest.current)
+            const baseSources = sourcesOf(prepared, latest.current)
+            const sources =
+              unoRouter?.price != null
+                ? { ...baseSources, list: { price: unoRouter.price, fetchedAt: now(), endpoints: true } }
+                : baseSources
             const cost = costOf(
               registry.costs.list(),
               { kind: prepared.kind.id, api: prepared.api, model: model.key },
@@ -2295,7 +2574,11 @@ export const layer = (options: ProvidersOptions = {}) =>
               ...(limits.length ? limits : [request.options?.maxTokens ?? piModel.maxTokens])
             )
             const target = { kind: prepared.kind.id, api: prepared.api, model: model.key }
-            const sources = sourcesOf(prepared, model)
+            const baseSources = sourcesOf(prepared, model)
+            const sources =
+              unoRouter?.price != null
+                ? { ...baseSources, list: { price: unoRouter.price, fetchedAt: now(), endpoints: true } }
+                : baseSources
             const bounding = admissionBound(
               registry.costs.list(),
               target,
@@ -2367,11 +2650,23 @@ export const layer = (options: ProvidersOptions = {}) =>
           // errors), so the status and Retry-After are read here, on every response.
           const send = fetchFor(prepared, onRoute)
           // Keep transport refusals that an SDK would otherwise report as a generic connection error.
-          const routed: typeof fetch = (input, init) =>
+          const baseRouted: typeof fetch = (input, init) =>
             send(input, init).catch((error: unknown) => {
               if (error instanceof RedirectRefused || error instanceof AddressRefused) state.refused = error.message
               throw error
             })
+          const routed: typeof fetch = unoRouter
+            ? wrapUnoRouterFetch(baseRouted, {
+                group: unoRouter.group,
+                modelKey: model.key,
+                onRequestId: (id) => {
+                  state.capture.upstreamRequestId = id
+                },
+                onConsentRequired: (consent) => {
+                  state.consent = consent
+                }
+              })
+            : baseRouted
 
           const message = yield* Effect.tryPromise({
             try: async (signal) => {
@@ -2414,6 +2709,7 @@ export const layer = (options: ProvidersOptions = {}) =>
                         ),
                         { signal }
                       ))
+                    state.prefixWasWarm = warm
                     if (!warm) {
                       state.gate = stagger.join(key, requestId, prepared.kind.cacheRelease ?? defaultCacheRelease)
                       if (state.gate.leader) {
@@ -2548,6 +2844,10 @@ export const layer = (options: ProvidersOptions = {}) =>
                   toolArguments.observe(data)
                   // Sent thinking the provider says it left out (the binding beta's report).
                   if (terms.prefix) state.providerDropped = providerDroppedThinking(data) ?? state.providerDropped
+                  if (unoRouter) {
+                    const sseErr = isUnoRouterErrorEvent(data)
+                    if (sseErr) state.unoRouterSseError = sseErr
+                  }
                   for (const observer of observers) observer.observe(data, state.capture)
                   if ((prepared.kind.cacheRelease ?? defaultCacheRelease).after === "first-chunk") {
                     state.gate?.release("first-chunk")
@@ -2862,14 +3162,22 @@ export const layer = (options: ProvidersOptions = {}) =>
                 })
               : state.refused !== null
                 ? providerError("unusable", state.refused)
-                : classify(
-                    message,
-                    { status: state.status, retryAfterMs: state.retryAfterMs, category: state.capture.refusalCategory },
-                    knownContext,
-                    state.firstTokenAt !== null,
-                    attribution.purpose !== "generation",
-                    state.budgetCut ? "budget" : state.roomCut ? "room" : null
-                  )
+                : state.unoRouterSseError !== null
+                  ? providerError("overloaded", state.unoRouterSseError.message, {
+                      afterTokens: state.firstTokenAt !== null
+                    })
+                  : classify(
+                      message,
+                      {
+                        status: state.status,
+                        retryAfterMs: state.retryAfterMs,
+                        category: state.capture.refusalCategory
+                      },
+                      knownContext,
+                      state.firstTokenAt !== null,
+                      attribution.purpose !== "generation",
+                      state.budgetCut ? "budget" : state.roomCut ? "room" : null
+                    )
           const error = classified === null ? null : scrubbed(prepared, withStatedLimit(classified))
           return { message, error }
         })
@@ -2900,7 +3208,7 @@ export const layer = (options: ProvidersOptions = {}) =>
             writeClose(message, error, request.context.messages).pipe(
               Effect.map(({ counts, cost, outputReported }): AttemptOutcome =>
                 error
-                  ? { ok: false, error, signed: state.signed }
+                  ? { ok: false, error, signed: state.signed, consent: state.consent }
                   : {
                       ok: true,
                       event: {
@@ -2910,8 +3218,12 @@ export const layer = (options: ProvidersOptions = {}) =>
                         toolArguments: toolArguments.argumentsById,
                         counts,
                         outputReported: outputReported === true,
-                        cost
-                      }
+                        cost,
+                        upstream: metadata(state.capture.upstream)
+                      },
+                      upstreamRequestId: state.capture.upstreamRequestId,
+                      textEstimate: state.textEstimateForGuard,
+                      prefixWasWarm: state.prefixWasWarm
                     }
               )
             )
@@ -2980,9 +3292,50 @@ export const layer = (options: ProvidersOptions = {}) =>
                 )
               )
 
+            // UnoRouter RouteGuard selection & JIT obedience vetting (spec/UNOROUTER.md §3).
+            const unoActive = isUnoRouterPrepared(prepared)
+            const unoRouting = unoActive
+              ? mergeUnoRouterRouting(
+                  prepared.settings.unorouter,
+                  { ...model.upstream.settings, ...model.overrides.settings }.unorouter
+                ).effective
+              : null
+            const unoCtx = unoActive
+              ? unoRouterCtx(
+                  request.userId,
+                  prepared,
+                  fetchFor(prepared, () => {})
+                )
+              : null
+            let unoCandidates: ReadonlyArray<EvaluatedUnoRouterGroup> = []
+            let unoStickyGroup: string | null = null
+            if (unoActive && unoRouting && unoCtx) {
+              const approxPromptTokens = Math.ceil(JSON.stringify(request.context.messages).length / 4)
+              const selection = yield* routeGuard.selectCandidates({
+                ctx: unoCtx,
+                modelKey: model.key,
+                routing: unoRouting,
+                chatId: request.attribution.chatId ?? null,
+                sessionId: request.options?.sessionId ?? null,
+                promptTokensEstimate: approxPromptTokens,
+                isReasoning: effective.reasoning.value,
+                excludeGroups: request.options?.excludeRoutes
+              })
+              if (selection.error) return yield* providerError("unusable", selection.error)
+              if (unoRouting.routingMode === "managed") {
+                unoCandidates = selection.candidates.slice(0, 4)
+              }
+              unoStickyGroup = selection.serving?.sticky ? selection.serving.info.group : null
+            }
+
+            let unoCandidateIdx = 0
             let compatibilityError: ProviderError | undefined
             let bindingMode: "check" | "strip" | "keep" = "check"
             for (let n = 0; ; n++) {
+              const unoCandidate = unoCandidates[unoCandidateIdx] ?? null
+              const unoArg = unoActive
+                ? { group: unoCandidate?.info.group ?? null, price: unoCandidate?.info.price ?? null }
+                : undefined
               const outcome = yield* limiter
                 .withSlot(
                   prepared.connection.id,
@@ -3000,7 +3353,8 @@ export const layer = (options: ProvidersOptions = {}) =>
                       latest,
                       touch,
                       compatibilityError,
-                      bindingMode
+                      bindingMode,
+                      unoArg
                     ),
                   {
                     kind: "inference",
@@ -3010,6 +3364,42 @@ export const layer = (options: ProvidersOptions = {}) =>
                 )
                 .pipe(Effect.mapError((error) => (error._tag === "ConnectionPausedError" ? pauseError(error) : error)))
               if (outcome.ok) {
+                if (unoActive && unoRouting && unoCtx) {
+                  const servedGroup = unoCandidate?.info.group ?? outcome.event.upstream ?? null
+                  if (servedGroup) {
+                    const sessionKey = request.options?.sessionId ?? request.attribution.chatId ?? null
+                    routeGuard.recordStickiness(prepared.connection.id, model.key, sessionKey, servedGroup)
+                    const totalInput =
+                      (outcome.event.counts.inputUncached ?? 0) +
+                      (outcome.event.counts.cacheRead ?? 0) +
+                      (outcome.event.counts.cacheWrite ?? 0)
+                    const warmExpectedTokens = outcome.prefixWasWarm ? totalInput : 0
+                    const seenPrefixTokens = outcome.prefixWasWarm ? totalInput : 0
+                    yield* Effect.forkDetach(
+                      routeGuard.observeCompletedRequest({
+                        ctx: unoCtx,
+                        modelKey: model.key,
+                        group: servedGroup,
+                        routing: unoRouting,
+                        counts: outcome.event.counts,
+                        textEstimate: outcome.textEstimate,
+                        warmExpectedTokens,
+                        seenPrefixTokens,
+                        sameGroupAsLastTurn: unoStickyGroup === servedGroup,
+                        isReasoning: effective.reasoning.value,
+                        succeeded: true
+                      })
+                    )
+                  }
+                  if (prepared.accessToken && outcome.upstreamRequestId) {
+                    routeGuard.enqueueExactCostReconcile({
+                      ctx: unoCtx,
+                      requestId: outcome.event.requestId,
+                      upstreamRequestId: outcome.upstreamRequestId,
+                      modelKey: model.key
+                    })
+                  }
+                }
                 if (request.options?.outputBudget) {
                   const budget = request.options.outputBudget
                   budget.remaining =
@@ -3024,6 +3414,43 @@ export const layer = (options: ProvidersOptions = {}) =>
               const error = outcome.error
               // Bounded Auto requests must never retry automatically.
               if (request.options?.outputBudget) return yield* error
+              // UnoRouter managed-mode pre-first-token client-side failover across backup supplier groups.
+              if (unoActive && unoCandidate && !error.afterTokens) {
+                const cooldownKind =
+                  outcome.consent != null
+                    ? "consent"
+                    : error.reason === "bad_request" || error.reason === "auth" || error.reason === "unknown"
+                      ? "channel_failed"
+                      : "transient"
+                yield* routeGuard.markCooldown(
+                  prepared.connection.id,
+                  model.key,
+                  unoCandidate.info.group,
+                  cooldownKind,
+                  outcome.consent ?? undefined,
+                  request.userId
+                )
+                const failoverEligible =
+                  outcome.consent != null ||
+                  RETRYABLE.has(error.reason) ||
+                  error.reason === "unknown" ||
+                  error.reason === "bad_request" ||
+                  (error.status !== null && error.status >= 500)
+                if (failoverEligible && unoCandidateIdx + 1 < unoCandidates.length) {
+                  const prevGroup = unoCandidate.info.group
+                  unoCandidateIdx++
+                  const nextGroup = unoCandidates[unoCandidateIdx]!.info.group
+                  offer({
+                    type: "retrying",
+                    attempt: n + 1,
+                    maxRetries: unoCandidates.length,
+                    delayMs: 0,
+                    error,
+                    notice: `Switched UnoRouter group from ${prevGroup} to ${nextGroup}.`
+                  })
+                  continue
+                }
+              }
               // Once: a refusal of signed thinking is sent again without any (the provider's
               // check is stricter than ours), and a model that needs the thinking of the turn
               // being continued gets what was left out (thinkingBinding.ts).
@@ -3391,6 +3818,7 @@ export const layer = (options: ProvidersOptions = {}) =>
               headersEnc: null,
               headersOrigin: null,
               proxyUrlEnc: null,
+              accessTokenEnc: null,
               ownerRole: input.role
             }),
             key
@@ -3627,6 +4055,100 @@ export const layer = (options: ProvidersOptions = {}) =>
           )
         })
 
+      const estimateNextCost: ProvidersShape["estimateNextCost"] = ({
+        userId,
+        connectionId,
+        modelId,
+        totalTokens,
+        warmPrefixTokens,
+        isWarm
+      }) =>
+        Effect.gen(function* () {
+          if (totalTokens <= 0) return null
+          const connection = yield* reader.GetConnection({ userId, connectionId })
+          const model = yield* reader.GetModel({ userId, modelId })
+          if (model.connectionId !== connection.id) return null
+          const kind = registry.kinds.get(connection.kind)
+          const settings = resolveProviderSettings(providerOf(connection), connection.providerSettings)
+          const unoServing = isUnoRouterTarget({
+            provider: connection.provider,
+            kind: connection.kind,
+            baseUrl:
+              connection.baseUrl ??
+              (kind ? defaultBaseUrl(providerOf(connection), kind, connection.providerSettings) : null)
+          })
+            ? unoRouterServingPrice(connectionId, model.key)
+            : null
+          const baseSources = kind ? sourcesOf({ kind, settings }, model) : null
+          const sources =
+            unoServing && baseSources
+              ? { ...baseSources, list: { price: unoServing.price, fetchedAt: now(), endpoints: true } }
+              : baseSources
+          const price = unoServing?.price ?? (sources ? firstPrice(sources) : modelPrice(model))
+          if (!price) return null
+          const costSettings = yield* reader.GetCostSettings({ userId })
+          const pricing = {
+            settings: costSettings,
+            kind: connection.kind,
+            connectionId,
+            model: model.key
+          }
+          const target = { kind: connection.kind, api: connection.api, model: model.key }
+          const compute = (inputUncached: number, cacheRead: number) =>
+            costOf(
+              registry.costs.list(),
+              target,
+              {
+                counts: {
+                  inputUncached,
+                  cacheRead: cacheRead > 0 ? cacheRead : 0,
+                  cacheWrite: 0,
+                  cacheWriteLong: 0,
+                  output: 0,
+                  reasoning: 0
+                },
+                pricing,
+                capture: emptyCapture(),
+                price,
+                ...(sources ? { sources } : {})
+              },
+              true
+            )
+          const cold = compute(totalTokens, 0)
+          if (!cold) return null
+          const cached = isWarm ? Math.max(0, Math.min(totalTokens, warmPrefixTokens)) : 0
+          const uncached = Math.max(0, totalTokens - cached)
+          const warmCost = cached > 0 ? compute(uncached, cached) : cold
+          const inputAmount = warmCost ? warmCost.amount : cold.amount
+          const listInputRate = model.upstream.originalPrice?.input ?? null
+          const discountPct =
+            unoServing?.discountPct ??
+            (listInputRate !== null && listInputRate > 0 && price.input < listInputRate
+              ? Math.round(((listInputRate - price.input) / listInputRate) * 100)
+              : null)
+          const openRouterPin = isOpenRouterTarget(connection)
+            ? pinnedRoute(
+                mergeOpenRouterRouting(
+                  settings.routing,
+                  { ...model.upstream.settings, ...model.overrides.settings }.routing
+                ).wire
+              )
+            : null
+          return {
+            input: inputAmount,
+            coldInput: cold.amount,
+            currency: cold.currency,
+            inputRate: price.input,
+            outputRate: price.output,
+            cacheReadRate: price.cacheRead ?? null,
+            cacheWriteRate: price.cacheWrite ?? null,
+            listInputRate,
+            discountPct,
+            servingRoute: unoServing?.group ?? openRouterPin ?? null,
+            warm: cached > 0
+          } satisfies NextCostEstimate
+        }).pipe(Effect.catch(() => Effect.succeed(null)))
+
       const boundRatesOf: ProvidersShape["boundRates"] = (userId, connectionId, modelId) =>
         Effect.gen(function* () {
           const connection = yield* fromStorage(reader.GetConnection({ userId, connectionId }))
@@ -3772,6 +4294,7 @@ export const layer = (options: ProvidersOptions = {}) =>
 
       return Providers.of({
         estimateCost,
+        estimateNextCost,
         boundRates: boundRatesOf,
         countImageTokens,
         countTextTokens,
@@ -3822,6 +4345,15 @@ export const layer = (options: ProvidersOptions = {}) =>
         setKey,
         setHeaders,
         setProxy,
+        setAccessToken,
+        getUnoRouterBalance,
+        getUnoRouterModelHealth,
+        getUnoRouterOverview,
+        verifyUnoRouterGroup,
+        resetRouteGuard,
+        observeRefusal,
+        observeDifferentialSuccess,
+        unoRouterServingPrice,
         syncLimits: (connection) => Effect.sync(() => limiter.configure(connection.id, limitsOfConnection(connection))),
         clearLimits: (connectionId) => Effect.sync(() => limiter.clear(connectionId)),
         refreshModels,

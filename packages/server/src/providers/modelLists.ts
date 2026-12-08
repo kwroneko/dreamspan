@@ -4,6 +4,7 @@
 import { OpenRouterProviderCatalogEntry } from "@dreamspan/shared/openrouterRouting.ts"
 import type { ModelEndpoint, ModelUpstream, Price } from "@dreamspan/shared/providers.ts"
 import { Effect, Schema } from "effect"
+import { listUnoRouterModels } from "./unorouter.ts"
 
 export class ModelListError extends Schema.TaggedError<ModelListError>()("ModelListError", {
   reason: Schema.Literals(["auth", "not_found", "http", "network", "parse"]),
@@ -434,9 +435,11 @@ const MAX_PAGES = 20
 
 /** The list formats the built-in kinds use; a plugin kind brings its own lister. */
 export const modelListers: Record<
-  "openai" | "anthropic" | "google" | "openrouterDecisions",
+  "openai" | "anthropic" | "google" | "openrouterDecisions" | "unorouter",
   (request: ListRequest) => Effect.Effect<Array<ListedModel>, ModelListError>
 > = {
+  unorouter: (request) => listUnoRouterModels(request),
+
   openai: (request) =>
     getJson(
       request,

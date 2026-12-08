@@ -18,6 +18,7 @@ import { pendingChatsMigration } from "./migrationPendingChats.ts"
 import { stStockSummaryMigration } from "./migrationStStockSummary.ts"
 import { summaryReplaceClearedMigration, summarySwipesMigration } from "./migrationSummarySwipes.ts"
 import { cardTextsMigration } from "./migrationCardTexts.ts"
+import { discountRouterMigration } from "./migrationDiscountRouter.ts"
 import { rebuildTable, type OutsideStep } from "./tableRebuild.ts"
 import { preMigrationBackup } from "./preMigrationBackup.ts"
 
@@ -526,7 +527,9 @@ export const migrationDefinitions = {
         WHERE json_type(upstream_json, '$.priceFeed') = 'object'
           AND json_type(upstream_json, '$.priceFeed.price') IS NULL`
     ]
-  }
+  },
+  // spec/UNOROUTER.md §2.2: optional connection access token and shared discount-router RouteGuard tables.
+  "0044_discount_router_guard": { statements: discountRouterMigration }
 } satisfies Readonly<Record<string, MigrationDefinition>>
 
 const runAll = (statements: ReadonlyArray<string>) =>

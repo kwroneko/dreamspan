@@ -262,6 +262,23 @@ export const makeProviderWriteHandlers = Effect.gen(function* () {
         })
       }).pipe(transaction(sql, "SetConnectionHeaders")),
 
+    SetConnectionAccessToken: ({ userId, connectionId, expectedRowVersion, token }) =>
+      Effect.gen(function* () {
+        const row = yield* ownedConnection(userId, connectionId)
+        if (row.row_version !== expectedRowVersion) {
+          return yield* new StaleWrite({
+            entity: "connection",
+            id: connectionId,
+            expected: expectedRowVersion,
+            actual: row.row_version
+          })
+        }
+        return yield* setSecrets(userId, connectionId, {
+          access_token_enc: token?.enc ?? null,
+          access_token_hint: token?.hint ?? null
+        })
+      }).pipe(transaction(sql, "SetConnectionAccessToken")),
+
     SetConnectionProxy: ({ userId, connectionId, mode, urlEnc }) =>
       setSecrets(userId, connectionId, { proxy_mode: mode, proxy_url_enc: mode === "custom" ? urlEnc : null }).pipe(
         transaction(sql, "SetConnectionProxy")

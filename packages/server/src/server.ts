@@ -32,6 +32,7 @@ import {
   AuthenticatedStImportPlanApi,
   AuthenticatedChatMergeApi,
   AuthenticatedDecisionApi,
+  AuthenticatedDiscountRouterApi,
   AuthenticatedThinkingApi,
   AuthenticatedProviderListApi,
   AuthenticatedMcpApi,
@@ -135,7 +136,12 @@ import { makeComposerHandlers, makeComposerLibraryHandlers } from "./api/compose
 import { makeNoticeHandlers } from "./api/notices.ts"
 import { makeInspectorHandlers } from "./api/inspector.ts"
 import { Notices } from "./chat/Notices.ts"
-import { makeModelEditHandlers, makeProviderHandlers, makeProviderListHandlers } from "./api/providers.ts"
+import {
+  makeDiscountRouterHandlers,
+  makeModelEditHandlers,
+  makeProviderHandlers,
+  makeProviderListHandlers
+} from "./api/providers.ts"
 import { makeStImportHandlers, makeStImportPlanHandlers } from "./api/stImport.ts"
 import {
   imageRoute as SourceImageRoute,
@@ -325,6 +331,7 @@ const HandlerLayers = Layer.mergeAll(
   AuthenticatedBlindChatsApi.toLayer(makeBlindChatHandlers),
   AuthenticatedGalleryApi.toLayer(makeGalleryHandlers),
   AuthenticatedProviderListApi.toLayer(makeProviderListHandlers),
+  AuthenticatedDiscountRouterApi.toLayer(makeDiscountRouterHandlers),
   AuthenticatedMcpApi.toLayer(makeMcpHandlers),
   AuthenticatedExternalMediaApi.toLayer(makeExternalMediaHandlers),
   AuthenticatedSavedMediaApi.toLayer(makeSavedMediaHandlers),

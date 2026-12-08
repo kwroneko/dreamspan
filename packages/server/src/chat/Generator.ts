@@ -30,6 +30,8 @@ interface RefusalRetryState {
   readonly attemptIndex: number
   readonly prior: ReadonlyArray<RefusalRetryPrior>
   readonly softRefusal: SoftRefusalConfig
+  /** Discount-router routes that already refused on earlier attempts of this retry chain. */
+  readonly refusedRoutes?: ReadonlyArray<string> | undefined
 }
 
 /** A position in a chat to generate at: a new version of `slotId`, on the path through it. */
@@ -59,6 +61,10 @@ export interface GenerationRequest {
   readonly storyAt?: import("@dreamspan/shared/chat.ts").StoryAt
   readonly onNotice?: (message: string) => void
   readonly onWaitingCache?: (waiting: boolean) => void
+  /** Serving upstream route / group reported by the provider (e.g. UnoRouter supplier group). */
+  readonly onUpstream?: (upstream: string) => void
+  /** Discount-router route ids (e.g. UnoRouter groups) to exclude for this generation attempt. */
+  readonly excludeRoutes?: ReadonlyArray<string> | undefined
   /**
    * Continue: the version starts with this text and reasoning (the version it continues),
    * and what's generated is appended. The generator itself reads what it continues from the

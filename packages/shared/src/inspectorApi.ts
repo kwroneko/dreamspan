@@ -242,7 +242,14 @@ export const RequestFigures = Schema.Struct({
     })
   ),
   /** What the provider said it charged, when it said (USD). */
-  reportedCost: Schema.NullOr(Schema.Number)
+  reportedCost: Schema.NullOr(Schema.Number),
+  /** Serving upstream route / supplier group reported for this request (OpenRouter / UnoRouter). */
+  upstream: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** Connection and model metadata for quick router actions in the generation popover. */
+  connectionId: Schema.optionalKey(Schema.String),
+  connectionKind: Schema.optionalKey(Schema.String),
+  modelId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  modelKey: Schema.optionalKey(Schema.String)
 })
 export type RequestFigures = typeof RequestFigures.Type
 
@@ -726,10 +733,33 @@ export const RequestSize = Schema.Struct({
 })
 export type RequestSize = typeof RequestSize.Type
 
+/** Estimated cost of the next request's input, based on the active model's effective rates and cache warmth. */
+export const NextCostEstimate = Schema.Struct({
+  /** Estimated USD (or model currency) for the next request's input as currently cached (warm or cold). */
+  input: Schema.Number,
+  /** Estimated input cost if the entire prompt were cold (for comparison when warm). */
+  coldInput: Schema.Number,
+  currency: Schema.String,
+  /** Effective rates per 1M tokens. */
+  inputRate: Schema.Number,
+  outputRate: Schema.Number,
+  cacheReadRate: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+  cacheWriteRate: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+  /** Vendor list input rate and % discount when served by a discount router. */
+  listInputRate: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+  discountPct: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+  /** Active serving route/group name when known (e.g. UnoRouter group or pinned OpenRouter provider). */
+  servingRoute: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  warm: Schema.Boolean
+})
+export type NextCostEstimate = typeof NextCostEstimate.Type
+
 /** The next request boundary, also available before a first send or without a cache TTL. */
 export const NextContext = Schema.Struct({
   /** The next request's size by part; absent when it can't be assembled. */
   size: Schema.optionalKey(RequestSize),
+  /** Estimated cost for the next request's input when the active model has a known price. */
+  nextCost: Schema.optionalKey(Schema.NullOr(NextCostEstimate)),
   /** Why the next request cannot be assembled; cleared after a successful estimate. */
   assemblyError: Schema.optionalKey(Schema.NullOr(Schema.String)),
   /** The kind of that failure (`budget`: the fixed part and the reply don't fit), for its actions. */

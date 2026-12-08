@@ -11,6 +11,7 @@ import { Button } from "../../ui/Button.tsx"
 import { Popover } from "../../ui/Popover.tsx"
 import { chipClass } from "./nextReplyStrip.tsx"
 import type { ChatSession, ChatView } from "./session.ts"
+import { formatCost } from "./versionMetrics.tsx"
 
 const COUNTDOWN_KEY = "dreamspan.cacheCountdown"
 
@@ -281,6 +282,18 @@ export function CacheChip({ session, view }: { session: ChatSession; view: ChatV
         {notes.map((note) => (
           <p key={note.text}>{note.text}</p>
         ))}
+        {view.history?.nextCost && (
+          <p className="text-xs text-muted tabular-nums">
+            Est. next input:{" "}
+            <strong className="font-medium text-text">
+              {formatCost({ amount: view.history.nextCost.input, currency: view.history.nextCost.currency })}
+            </strong>
+            {view.history.nextCost.warm &&
+              view.history.nextCost.coldInput > view.history.nextCost.input + 1e-6 &&
+              ` (vs ${formatCost({ amount: view.history.nextCost.coldInput, currency: view.history.nextCost.currency })} cold)`}
+            .
+          </p>
+        )}
         <p className="text-xs text-muted">An estimate.</p>
       </div>
       {/* Outside the part that scrolls, so it always shows within the popover's padding. */}

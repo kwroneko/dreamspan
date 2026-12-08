@@ -98,6 +98,8 @@ const CONNECTION_COLUMNS = [
   "base_url",
   "headers_enc",
   "header_names_json",
+  "access_token_enc",
+  "access_token_hint",
   "compat_json",
   "cache_ttl_s",
   "proxy_mode",

@@ -810,7 +810,9 @@ export class ChatApi extends RpcGroup.make(
        * A one-turn direction for this version (the guidance editor's box); empty for none.
        * Absent, the version it replaces gives its own.
        */
-      direction: Schema.optionalKey(Schema.String)
+      direction: Schema.optionalKey(Schema.String),
+      /** Optional discount-router route ids (e.g. UnoRouter groups) to exclude on this retry. */
+      excludeRoutes: Schema.optionalKey(Schema.Array(Schema.String))
     },
     success: PathEntry,
     error: Schema.Union([...WriteErrors, GenerationUnavailable, EffectUndoRefused])

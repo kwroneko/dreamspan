@@ -744,7 +744,8 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                   breakpoints: wire.breakpoints,
                   ...(run.checkpoints?.length ? { preserveBreakpoints: true } : {}),
                   ...(wire.stable ? { stable: wire.stable } : {}),
-                  ...(toolLoading ? { toolLoading } : {})
+                  ...(toolLoading ? { toolLoading } : {}),
+                  ...(request.excludeRoutes?.length ? { excludeRoutes: request.excludeRoutes } : {})
                 },
                 attribution: {
                   purpose: input.purpose ?? "generation",
@@ -760,6 +761,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                     else if (event.type === "waiting-cache") request.onWaitingCache?.(event.waiting)
                     else if (event.type === "attempt") requestId = event.requestId
                     else if (event.type === "done") {
+                      if (event.upstream) request.onUpstream?.(event.upstream)
                       done = { ...event.message, inspectionRequestId: event.requestId } as AssistantMessage
                       rawArguments = event.toolArguments
                     } else if (event.type === "toolcall") {

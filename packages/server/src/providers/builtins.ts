@@ -102,6 +102,26 @@ export const builtinKinds: ReadonlyArray<ProviderKindEntry> = [
     list: "openai"
   }),
   kind({
+    id: "unorouter",
+    label: "UnoRouter",
+    piProvider: "openai",
+    api: "openai-completions",
+    streams: completions,
+    defaultBaseUrl: "https://api.unorouter.com/v1",
+    keyOptional: false,
+    list: "unorouter"
+  }),
+  kind({
+    id: "unorouter-anthropic",
+    label: "UnoRouter (Messages)",
+    piProvider: "anthropic",
+    api: "anthropic-messages",
+    streams: anthropicMessagesApi(),
+    defaultBaseUrl: "https://api.unorouter.com",
+    keyOptional: false,
+    list: "unorouter"
+  }),
+  kind({
     id: "deepseek",
     label: "DeepSeek",
     piProvider: "deepseek",
@@ -212,6 +232,20 @@ export const layer = Layer.effectDiscard(
             ? (routing as Record<string, unknown>)
             : undefined
         )
+        if (family) applyRouterCacheControl(payload, family, request)
+        return payload
+      }
+    })
+    yield* registry.transforms.register({
+      id: "unorouter-cache-control",
+      appliesTo: (target) => target.kind === "unorouter" && target.api === "openai-completions",
+      transform: (payload, request) => {
+        const key = (request.target.model ?? "").split(":", 1)[0]!
+        const family = /^(?:anthropic\/)?claude/i.test(key)
+          ? "anthropic"
+          : /^(?:google\/)?gemini/i.test(key)
+            ? "gemini"
+            : null
         if (family) applyRouterCacheControl(payload, family, request)
         return payload
       }

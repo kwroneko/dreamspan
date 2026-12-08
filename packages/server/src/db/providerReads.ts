@@ -92,6 +92,7 @@ export const makeProviderReadHandlers = Effect.gen(function* () {
             : null,
           headersEnc: row.headers_enc,
           headersOrigin: row.headers_origin,
+          accessTokenEnc: row.access_token_enc,
           proxyUrlEnc: row.proxy_url_enc,
           ownerRole: owner!.role
         })
@@ -204,7 +205,8 @@ export const makeProviderReadHandlers = Effect.gen(function* () {
         query("ListModelUse")
       ),
 
-    GetModel: ({ userId, modelId }) => ownedModel(userId, modelId).pipe(Effect.flatMap(readableModel), query("GetModel")),
+    GetModel: ({ userId, modelId }) =>
+      ownedModel(userId, modelId).pipe(Effect.flatMap(readableModel), query("GetModel")),
 
     GetAppSetting: ({ key }) =>
       sql<{

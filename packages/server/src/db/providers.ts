@@ -45,6 +45,8 @@ export interface ConnectionRow {
   readonly headers_enc: Uint8Array | null
   readonly headers_origin: string | null
   readonly header_names_json: string
+  readonly access_token_enc: Uint8Array | null
+  readonly access_token_hint: string | null
   readonly compat_json: string
   readonly cache_ttl_s: number | null
   readonly max_concurrent: number | null
@@ -76,6 +78,8 @@ export const toConnection = (row: ConnectionRow) =>
     credentialName: row.credential_name,
     hasKey: row.credential_id !== null,
     keyHint: row.credential_hint,
+    hasAccessToken: row.access_token_enc !== null,
+    accessTokenHint: row.access_token_hint,
     headerNames: decodeNames(JSON.parse(row.header_names_json)),
     compat: decodeCompat(JSON.parse(row.compat_json)),
     cacheTtlS: row.cache_ttl_s,
@@ -175,7 +179,9 @@ export const readableModels = (rows: ReadonlyArray<ModelRow>) =>
 /** One model row as a model; a row whose stored JSON doesn't decode is logged and read as not found. */
 export const readableModel = (row: ModelRow) =>
   readableModels([row]).pipe(
-    Effect.flatMap(([model]) => (model ? Effect.succeed(model) : Effect.fail(new NotFound({ entity: "model", id: row.id }))))
+    Effect.flatMap(([model]) =>
+      model ? Effect.succeed(model) : Effect.fail(new NotFound({ entity: "model", id: row.id }))
+    )
   )
 
 export interface LlmRequestRow {

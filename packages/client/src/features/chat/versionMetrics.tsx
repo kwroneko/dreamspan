@@ -9,7 +9,11 @@
 // (msgcost1, the ledger's cost; none for an import or a user's turn), opening the same panel.
 import type { RecordedGeneration } from "@dreamspan/shared/chat.ts"
 import type { CostAmount, RefusalRetryCostSummary, VersionMetrics } from "@dreamspan/shared/inspectorApi.ts"
+import type { ConnectionId, ModelId } from "@dreamspan/shared/providers.ts"
+import { isUnoRouterTarget, shortUnoRouterGroup, unoRouterSupplierKey } from "@dreamspan/shared/unorouterRouting.ts"
 import { useEffect, useState, useSyncExternalStore } from "react"
+import { useAction } from "../../actions.tsx"
+import { Button } from "../../ui/Button.tsx"
 import { Popover } from "../../ui/Popover.tsx"
 import { formatFullTime, type MessageDetailProps, messageDetails } from "./messageDetails.tsx"
 import { MetricsLoader } from "./metricsLoader.ts"
@@ -218,6 +222,7 @@ export const metricsDetails = (m: VersionMetrics, hasReasoning: boolean): Readon
       : "unknown"
   const reasoning = reasoningRow(m, hasReasoning)
   const rows: Array<[string, string]> = [
+    ...(last.upstream ? [["Served by", last.upstream] as [string, string]] : []),
     ["Generation time", m.elapsedMs === null ? "unknown" : seconds(m.elapsedMs)],
     ...timing,
     ["Output tokens", outputText(m)],
@@ -301,11 +306,28 @@ export interface Figures {
   readonly rows: ReadonlyArray<readonly [string, string]>
   readonly ownCosts: ReadonlyArray<CostAmount>
   readonly refusalRetries?: RefusalRetryCostSummary
+  /** UnoRouter serving supplier route metadata for 1-click regenerate/block actions. */
+  readonly unoRouter?: {
+    readonly connectionId: ConnectionId
+    readonly modelId: ModelId | null
+    readonly modelKey: string
+    readonly group: string
+  } | null
 }
 
 const ownFigures = (m: VersionMetrics, reasoning: boolean): Figures => {
   const ended = m.requests - (m.running ? 1 : 0)
   const counted = ended > 0 && m.outputUnknown < ended
+  const last = m.last
+  const unoRouter =
+    last.upstream && last.connectionId && last.modelKey && isUnoRouterTarget({ kind: last.connectionKind })
+      ? {
+          connectionId: last.connectionId as ConnectionId,
+          modelId: (last.modelId as ModelId | null) ?? null,
+          modelKey: last.modelKey,
+          group: last.upstream
+        }
+      : null
   return {
     time: m.elapsedMs === null ? null : shortTime(m.elapsedMs),
     tokens: counted ? shortTokens(m.output, m.estimated, m.outputUnknown > 0) : null,
@@ -313,6 +335,7 @@ const ownFigures = (m: VersionMetrics, reasoning: boolean): Figures => {
     summary: metricsSummary(m),
     rows: metricsDetails(m, reasoning),
     ownCosts: m.costs,
+    unoRouter,
     ...(m.refusalRetries ? { refusalRetries: m.refusalRetries } : {})
   }
 }
@@ -367,9 +390,28 @@ const focusRing = "rounded-sm tabular-nums outline-none hover:text-text focus-vi
 function Figure({ which, ...props }: MessageDetailProps & { which: "time" | "tokens" | "cost" }) {
   const figures = useFigures(props)
   const [open, setOpen] = useState(false)
+  const blockAction = useAction()
+  const [blockedNote, setBlockedNote] = useState<string | null>(null)
   const shown = figures === null ? null : figures[which]
   if (figures === null || shown === null) return null
   const rows = figures.rows
+  const uno = figures.unoRouter
+  const supplier = uno ? (unoRouterSupplierKey(uno.group, uno.modelKey) ?? uno.group) : null
+  const blockRoute = async (scope: "group" | "supplier") => {
+    if (!uno) return
+    const res = await blockAction.run(
+      (client) =>
+        client("BlockUnoRouterRoute", {
+          connectionId: uno.connectionId,
+          modelId: uno.modelId,
+          modelKey: uno.modelKey,
+          group: uno.group,
+          scope
+        }),
+      ["connections", "models"]
+    )
+    if (res.ok) setBlockedNote(`Blocked ${res.value.blockedEntry}`)
+  }
   return (
     <Popover
       open={open}
@@ -392,10 +434,48 @@ function Figure({ which, ...props }: MessageDetailProps & { which: "time" | "tok
         {rows.map(([label, value]) => (
           <div key={label} className="contents">
             <dt className="text-muted">{label}</dt>
-            <dd className="tabular-nums">{value}</dd>
+            <dd className="tabular-nums [overflow-wrap:anywhere]">{value}</dd>
           </div>
         ))}
       </dl>
+      {uno && (
+        <div className="mt-2 flex flex-col gap-1.5 border-t border-border pt-2">
+          <div className="flex flex-wrap gap-1.5">
+            <Button
+              size="chip"
+              variant="ghost"
+              hint={`Regenerates this reply excluding ${uno.group}.`}
+              onClick={() => {
+                setOpen(false)
+                void props.session.regenerate(props.entry, { excludeRoutes: [uno.group] })
+              }}
+            >
+              Regenerate elsewhere
+            </Button>
+            <Button
+              size="chip"
+              variant="ghost"
+              hint={`Blocks ${uno.group} for ${uno.modelKey}.`}
+              pending={blockAction.pending}
+              onClick={() => void blockRoute("group")}
+            >
+              Block {shortUnoRouterGroup(uno.group)}
+            </Button>
+            {supplier && supplier !== uno.group && (
+              <Button
+                size="chip"
+                variant="ghost"
+                hint={`Blocks supplier "${supplier}" across all models on this UnoRouter connection.`}
+                pending={blockAction.pending}
+                onClick={() => void blockRoute("supplier")}
+              >
+                Block {supplier}
+              </Button>
+            )}
+          </div>
+          {blockedNote && <p className="text-xs text-success">{blockedNote}</p>}
+        </div>
+      )}
     </Popover>
   )
 }

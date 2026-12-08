@@ -293,6 +293,38 @@ export const builtinProviders: ReadonlyArray<ProviderDefinition> = [
     defaultFor: ["openrouter", "openrouter-responses"]
   },
   {
+    id: "unorouter",
+    label: "UnoRouter",
+    about:
+      "Discount multi-provider aggregator with live supplier group pricing, prompt-cache verification, and adversarial provider protection.",
+    apis: [
+      {
+        id: "unorouter",
+        label: "Chat Completions",
+        about:
+          "Recommended: supports nearly all UnoRouter models and reports cache reads and writes inline without requiring an Account Access Token."
+      },
+      {
+        id: "unorouter-anthropic",
+        label: "Messages (Anthropic)",
+        about:
+          "Anthropic Messages wire for Claude models on UnoRouter. Note: UnoRouter often omits cache-write counts inline on Messages; add an optional Account Access Token for exact write and cost reconciliation."
+      }
+    ],
+    baseUrl: "https://api.unorouter.com/v1",
+    keyOptional: false,
+    auth: [{ ...apiKey, about: "An API key (sk-…) from UnoRouter’s Tokens page." }],
+    defaults: { cacheBreakpoints: "auto" },
+    settings: ["unorouter", "cacheTtlS"],
+    cacheContract: null,
+    cacheLifetime: "Depends on the supplier group (typically ~5 minutes when real caching is active)",
+    accounting: [
+      "Estimated from the active supplier group’s live catalog ratio (input, cache read, and 1.25× cache write).",
+      "Add an optional Account Access Token to reconcile exact billed USD charges and tokens from UnoRouter’s account log."
+    ],
+    defaultFor: ["unorouter", "unorouter-anthropic"]
+  },
+  {
     id: "deepseek",
     label: "DeepSeek",
     about: "DeepSeek’s own API.",

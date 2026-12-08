@@ -1,4 +1,5 @@
 import { BlindChatsMap, BlindStartInput } from "@dreamspan/shared/blind.ts"
+import { RouteGuardEntry, RouteGuardSpend } from "@dreamspan/shared/routeGuard.ts"
 import { ChatBackgroundChange, ChatBackgroundGallery } from "@dreamspan/shared/chatBackgrounds.ts"
 import { DatabaseStartup } from "@dreamspan/shared/databaseStartup.ts"
 import {
@@ -475,6 +476,8 @@ export class ConnectionForRequest extends Schema.Class<ConnectionForRequest>("Co
   headersEnc: Schema.NullOr(Schema.Uint8Array),
   /** The origin the headers were set for; null for headers from before 0008. */
   headersOrigin: Schema.NullOr(Schema.String),
+  /** Optional encrypted Account Access Token (e.g. UnoRouter Settings -> Security -> API access). */
+  accessTokenEnc: Schema.optionalKey(Schema.NullOr(Schema.Uint8Array)),
   proxyUrlEnc: Schema.NullOr(Schema.Uint8Array),
   ownerRole: UserRole
 }) {}
@@ -2262,6 +2265,66 @@ const WriteOpsChatOwn = RpcGroup.make(
     },
     success: Connection,
     error: Schema.Union([NotFound, StaleWrite, StorageError])
+  }),
+  /** Sets or clears a connection's optional encrypted Account Access Token (spec/UNOROUTER.md). */
+  Rpc.make("SetConnectionAccessToken", {
+    payload: {
+      userId: UserId,
+      connectionId: ConnectionId,
+      expectedRowVersion: Schema.Int,
+      token: Schema.NullOr(Schema.Struct({ enc: Schema.Uint8Array, hint: Schema.String }))
+    },
+    success: Connection,
+    error: Schema.Union([NotFound, StaleWrite, StorageError])
+  }),
+  /** Persists a RouteGuard vetting/passive telemetry entry for one (connection, model, route). */
+  Rpc.make("UpsertRouteGuardEntry", {
+    payload: {
+      userId: UserId,
+      connectionId: ConnectionId,
+      entry: RouteGuardEntry
+    },
+    success: Schema.Void,
+    error: Schema.Union([NotFound, StorageError])
+  }),
+  /** Deletes stored RouteGuard entries for a connection's model (or one specific route). */
+  Rpc.make("DeleteRouteGuardEntries", {
+    payload: {
+      userId: UserId,
+      connectionId: ConnectionId,
+      modelKey: Schema.String,
+      routeId: Schema.optionalKey(Schema.NullOr(Schema.String))
+    },
+    success: Schema.Void,
+    error: Schema.Union([NotFound, StorageError])
+  }),
+  /** Increments daily active probe counters and spend for a connection (UTC day). */
+  Rpc.make("AddRouteGuardSpend", {
+    payload: {
+      userId: UserId,
+      connectionId: ConnectionId,
+      dayUtc: Schema.String,
+      smallProbes: Schema.Int,
+      fullProbes: Schema.Int,
+      spendUsdMicros: Schema.Int,
+      now: Schema.Number
+    },
+    success: RouteGuardSpend,
+    error: Schema.Union([NotFound, StorageError])
+  }),
+  /** Updates a closed llm_requests row with exact reconciled cost, serving group, and billed counts. */
+  Rpc.make("ReconcileLlmRequestCost", {
+    payload: {
+      userId: UserId,
+      requestId: LlmRequestId,
+      costUsd: Schema.Number,
+      upstream: Schema.NullOr(Schema.String),
+      inputUncached: Schema.optionalKey(Schema.NullOr(Schema.Int)),
+      cacheRead: Schema.optionalKey(Schema.NullOr(Schema.Int)),
+      cacheWrite: Schema.optionalKey(Schema.NullOr(Schema.Int))
+    },
+    success: Schema.Boolean,
+    error: StorageError
   }),
   /** The per-connection proxy override (PROVIDERS §6.2); a URL only with `custom`. */
   Rpc.make("SetConnectionProxy", {
@@ -5830,6 +5893,47 @@ const ReadOpsOwn = RpcGroup.make(
     success: ConnectionForRequest,
     error: Schema.Union([NotFound, StorageError])
   }),
+  /** Stored RouteGuard entries for a connection (optionally filtered to one modelKey). */
+  Rpc.make("ListRouteGuardEntries", {
+    payload: {
+      userId: UserId,
+      connectionId: ConnectionId,
+      modelKey: Schema.optionalKey(Schema.NullOr(Schema.String))
+    },
+    success: Schema.Array(RouteGuardEntry),
+    error: Schema.Union([NotFound, StorageError])
+  }),
+  /** Daily active probe counts and spend for a connection (UTC day). */
+  Rpc.make("GetRouteGuardSpend", {
+    payload: {
+      userId: UserId,
+      connectionId: ConnectionId,
+      dayUtc: Schema.String
+    },
+    success: RouteGuardSpend,
+    error: Schema.Union([NotFound, StorageError])
+  }),
+  /** Distinct model keys recently used on a connection (for the dynamic discount-router console). */
+  Rpc.make("ListConnectionRecentModels", {
+    payload: {
+      userId: UserId,
+      connectionId: ConnectionId,
+      limit: Schema.Int
+    },
+    success: Schema.Array(Schema.String),
+    error: Schema.Union([NotFound, StorageError])
+  }),
+  /** Last completed upstream group for a chat/model on a connection (for cross-restart KV-cache stickiness). */
+  Rpc.make("GetLastChatUpstream", {
+    payload: {
+      userId: UserId,
+      connectionId: ConnectionId,
+      modelKey: Schema.String,
+      chatId: ChatId
+    },
+    success: Schema.NullOr(Schema.Struct({ upstream: Schema.String, endedAt: Schema.Number })),
+    error: StorageError
+  }),
   /**
    * Connections whose user turned on the price endpoint (spec/PRICES.md §4.6) and that sent a
    * request since `usedSince`: the only ones the price timer asks.
@@ -7339,6 +7443,14 @@ const ReadOpsOwn = RpcGroup.make(
           modelKey: Schema.String,
           detail: Schema.String,
           images: Schema.Array(Schema.Struct({ mediaId: Schema.String, sha256: Sha256 }))
+        })
+      ),
+      /** Resolved model identity for server-side next-send cost estimation (`chat/CacheWarmth.ts`), never published. */
+      modelRef: Schema.optionalKey(
+        Schema.Struct({
+          connectionId: ConnectionId,
+          modelId: ModelId,
+          modelKey: Schema.String
         })
       )
     }),

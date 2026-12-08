@@ -3,6 +3,7 @@
 // provider's default until the user changes it, and how it counts tokens. A connection stores
 // only the changes.
 import type { OpenRouterRouting } from "@dreamspan/shared/openrouterRouting.ts"
+import type { UnoRouterRouting } from "@dreamspan/shared/unorouterRouting.ts"
 import { awsRegionOf, providerChanges } from "@dreamspan/shared/providerDefinitions.ts"
 import {
   DEFAULT_IDLE_TIMEOUT_S,
@@ -47,6 +48,7 @@ export interface ProviderDraft {
   readonly rateLimitScope?: LimitScope
   readonly priceEndpoint?: boolean
   readonly routing?: OpenRouterRouting | undefined
+  readonly unorouter?: UnoRouterRouting | undefined
 }
 
 const rateLimitDraftOf = (
@@ -155,7 +157,8 @@ export const parseProviderDraft = (provider: ProviderInfo | undefined, draft: Pr
     ...(draft.maxConcurrentScope === "inference" ? { maxConcurrentScope: "inference" as const } : {}),
     ...(rateLimit !== undefined ? { rateLimit } : {}),
     ...(draft.priceEndpoint !== undefined ? { priceEndpoint: draft.priceEndpoint } : {}),
-    ...(draft.routing !== undefined ? { routing: draft.routing } : {})
+    ...(draft.routing !== undefined ? { routing: draft.routing } : {}),
+    ...(draft.unorouter !== undefined ? { unorouter: draft.unorouter } : {})
   }
   return {
     settings,
@@ -418,6 +421,7 @@ export function ProviderAdvanced({
     "region",
     "project",
     "routing",
+    "unorouter",
     "maxConcurrentScope",
     "rateLimitRequests",
     "rateLimitWindow",

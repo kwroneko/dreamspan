@@ -3,6 +3,7 @@
 import { ASSUMED_CONTEXT, ASSUMED_MAX_OUTPUT, ModelSettings } from "./modelSettings.ts"
 import { openAIStructuredTools } from "./modelFamilies.ts"
 import { mergeOpenRouterRouting, OpenRouterRouting } from "./openrouterRouting.ts"
+import { UnoRouterRouting } from "./unorouterRouting.ts"
 import { Schema } from "effect"
 import { idSchema } from "./id.ts"
 import { RefId } from "./library.ts"
@@ -137,7 +138,9 @@ export const ProviderSettings = Schema.Struct({
    */
   priceEndpoint: Schema.optionalKey(Schema.Boolean),
   /** Default OpenRouter provider routing for all models on this connection (spec/OPENROUTER-ROUTING.md). */
-  routing: Schema.optionalKey(OpenRouterRouting)
+  routing: Schema.optionalKey(OpenRouterRouting),
+  /** Default UnoRouter routing & supplier protection for all models on this connection (spec/UNOROUTER.md). */
+  unorouter: Schema.optionalKey(UnoRouterRouting)
 })
 export type ProviderSettings = typeof ProviderSettings.Type
 
@@ -204,6 +207,9 @@ export class Connection extends Schema.Class<Connection>("Connection")({
   hasKey: Schema.Boolean,
   /** The key's last 4 characters, so the user can tell which key is used. */
   keyHint: Schema.NullOr(Schema.String),
+  /** Optional account access token (e.g. UnoRouter Settings -> Security -> API access) for exact log costs. */
+  hasAccessToken: Schema.optionalKey(Schema.Boolean),
+  accessTokenHint: Schema.optionalKey(Schema.NullOr(Schema.String)),
   /** Header values often carry credentials, so only names are shown. */
   headerNames: Schema.Array(Schema.String),
   compat: Compat,
@@ -453,6 +459,8 @@ export type PriceFeed = typeof PriceFeed.Type
 export const ModelUpstream = Schema.Struct({
   ...capabilityFields,
   price: Schema.optionalKey(Price),
+  /** Vendor list price per million tokens (when a discount router publishes it alongside discounted rates). */
+  originalPrice: Schema.optionalKey(Schema.Struct({ input: Schema.Number, output: Schema.Number })),
   catalog: Schema.optionalKey(CatalogMatch),
   /** The compatibility shims that apply, and the capabilities they fix over the user's edits. */
   shims: Schema.optionalKey(Schema.Array(ModelShim)),

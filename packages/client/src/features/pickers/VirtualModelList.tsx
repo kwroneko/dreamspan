@@ -7,6 +7,7 @@ import { useImperativeHandle, useLayoutEffect, useRef, useState, type Ref, type 
 import type { ModelChoice } from "../chat/modelChoices.ts"
 import { Icon } from "../../ui/Icon.tsx"
 import { ToggleIconButton, Tooltip } from "../../ui/Tooltip.tsx"
+import { formatRate } from "../chat/versionMetrics.tsx"
 import { modelConnection, modelDetail, modelName, modelTime, modelWindow, modelWindowHint } from "./modelList.ts"
 
 export type ModelRow =
@@ -26,13 +27,37 @@ const HEADING = 28
 const sizeOf = (row: ModelRow) => ("heading" in row ? HEADING : ROW)
 const valueOf = (row: ModelRow) => ("model" in row ? row.model.value : "choice" in row ? row.choice.value : null)
 
-/** A model's line: its window and last use, and its connection where the section doesn't say it. */
+/** Compact per-1M price string ("$0.8 / $3", "Free", with optional "-40%" discount). */
+function formatChoicePrice(model: ModelChoice): { readonly text: string; readonly discountPct: number | null } | null {
+  const price = model.price
+  if (!price) return null
+  if (price.input === 0 && price.output === 0) return { text: "Free", discountPct: null }
+  const currency = price.currency ?? "USD"
+  const text = `${formatRate({ amount: price.input, currency })}/${formatRate({ amount: price.output, currency })}`
+  const orig = model.originalPrice
+  const discountPct =
+    orig && orig.input > 0 && price.input < orig.input - 1e-6
+      ? Math.round(((orig.input - price.input) / orig.input) * 100)
+      : null
+  return { text, discountPct }
+}
+
+/** A model's line: its window, price, last use, and connection where the section doesn't say it. */
 function Facts({ model, used, mixed }: { model: ModelChoice; used: number | undefined; mixed: boolean }) {
   const window = modelWindow(model)
+  const price = formatChoicePrice(model)
   const parts = [
     window && (
       <span key="window" className={model.window?.assumed ? "text-warning" : ""}>
         {window}
+      </span>
+    ),
+    price && (
+      <span key="price" className="tabular-nums">
+        {price.text}
+        {price.discountPct !== null && price.discountPct > 0 && (
+          <span className="ml-1 text-success">-{price.discountPct}%</span>
+        )}
       </span>
     ),
     used !== undefined && <span key="used">{modelDetail(used)}</span>,

@@ -126,6 +126,7 @@ export const MODEL_FIELDS = {
   marker: { label: "Bedrock cache breakpoints", paths: [["cacheLayout", "marker"]] },
   summarySplit: { label: "Split summary tiers", paths: [["cacheLayout", "summarySplit"]] },
   routing: { label: "Routing", paths: [settingsPath("routing")] },
+  unorouter: { label: "UnoRouter routing", paths: [settingsPath("unorouter")] },
   logit_bias: { label: "Word bias", paths: [settingsPath("logit_bias")] },
   sampling: { label: "Extra request parameters", paths: [["sampling"]] },
   thinkingLevels: { label: "Thinking levels", paths: [["thinkingLevels"]] },

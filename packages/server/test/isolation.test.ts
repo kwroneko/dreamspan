@@ -1349,6 +1349,63 @@ const matrix: { readonly [Tag in Rpc.Tag<AppRpcs>]: Entry } = {
     probe: (actor, owner) =>
       refused(actor.api.ListOpenRouterProviders({ connectionId: owner.connectionId }), "ProviderError:unusable")
   },
+  SetConnectionAccessToken: {
+    probe: (actor, owner) =>
+      Effect.flatMap(ownConnection(owner), (theirs) =>
+        refused(
+          actor.api.SetConnectionAccessToken({
+            connectionId: owner.connectionId,
+            accessToken: "stolen-token",
+            expectedRowVersion: theirs.rowVersion
+          }),
+          "NotFound"
+        )
+      )
+  },
+  GetUnoRouterBalance: {
+    probe: (actor, owner) => refused(actor.api.GetUnoRouterBalance({ connectionId: owner.connectionId }), "NotFound")
+  },
+  GetUnoRouterModelHealth: {
+    probe: (actor, owner) =>
+      refused(
+        actor.api.GetUnoRouterModelHealth({ connectionId: owner.connectionId, modelKey: "claude-sonnet-4-6" }),
+        "NotFound"
+      )
+  },
+  GetUnoRouterOverview: {
+    probe: (actor, owner) => refused(actor.api.GetUnoRouterOverview({ connectionId: owner.connectionId }), "NotFound")
+  },
+  VerifyUnoRouterGroup: {
+    probe: (actor, owner) =>
+      refused(
+        actor.api.VerifyUnoRouterGroup({
+          connectionId: owner.connectionId,
+          modelKey: "claude-sonnet-4-6",
+          group: "vertex-global",
+          mode: "obedience"
+        }),
+        "NotFound"
+      )
+  },
+  ResetRouteGuard: {
+    probe: (actor, owner) =>
+      refused(
+        actor.api.ResetRouteGuard({ connectionId: owner.connectionId, modelKey: "claude-sonnet-4-6" }),
+        "NotFound"
+      )
+  },
+  BlockUnoRouterRoute: {
+    probe: (actor, owner) =>
+      refused(
+        actor.api.BlockUnoRouterRoute({
+          connectionId: owner.connectionId,
+          modelKey: "claude-sonnet-4-6",
+          group: "vertex-global",
+          scope: "supplier"
+        }),
+        "NotFound"
+      )
+  },
   // Re-pricing reads and writes the caller's own ledger only: the owner's rows never count.
   PreviewCostRecompute: {
     probe: (actor) =>

@@ -35,6 +35,7 @@ import { AgentApi } from "./agentApi.ts"
 import { DecisionApi } from "./decisionApi.ts"
 import { ThinkingApi } from "./thinkingApi.ts"
 import { ConnectionTest, ProviderListApi } from "./providerApi.ts"
+import { DiscountRouterApi } from "./discountRouterApi.ts"
 import { McpApi } from "./mcpApi.ts"
 import { ChatSetupApi, ShellUpdatesApi } from "./chatSetupApi.ts"
 import { StImportApi, StImportPlanApi } from "./stImportApi.ts"
@@ -537,6 +538,9 @@ export class AuthenticatedDraftPreviewApi extends DraftPreviewApi.middleware(Aut
 /** The providers a new connection starts from (providerApi.ts). */
 export class AuthenticatedProviderListApi extends ProviderListApi.middleware(Authentication) {}
 
+/** Discount-router health, vetting, balances, and access tokens (discountRouterApi.ts). */
+export class AuthenticatedDiscountRouterApi extends DiscountRouterApi.middleware(Authentication) {}
+
 /** MCP servers (mcpApi.ts). */
 export class AuthenticatedMcpApi extends McpApi.middleware(Authentication) {}
 
@@ -618,6 +622,7 @@ export class AppApi extends AppCoreApi.merge(AuthenticatedMessageVersionApi)
   .merge(AuthenticatedChatThreadsApi)
   .merge(AuthenticatedShellUpdatesApi)
   .merge(AuthenticatedProviderListApi)
+  .merge(AuthenticatedDiscountRouterApi)
   .merge(AuthenticatedMcpApi)
   .merge(AuthenticatedTextSearchApi)
   .merge(AuthenticatedDraftPreviewApi)

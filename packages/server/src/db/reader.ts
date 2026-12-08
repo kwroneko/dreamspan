@@ -45,6 +45,7 @@ import { makeWorkshopAttachReadHandlers } from "./workshopAttach.ts"
 import { ReadOps } from "./ops.ts"
 import { type OpsOf, serveOps } from "./opsOf.ts"
 import { makeProviderReadHandlers } from "./providerReads.ts"
+import { makeRouteGuardReadHandlers } from "./routeGuard.ts"
 import { makeMcpReadHandlers } from "./mcpReads.ts"
 import { makeReadHandlers } from "./reads.ts"
 import { makeStImportReadHandlers } from "./stImportReads.ts"
@@ -101,7 +102,8 @@ RpcServer.layer<OpsOf<typeof ReadOps>>(ReadOps, { concurrency: 1, disableFatalDe
               makeSubagentSettingReadHandlers,
               makePersonaLockReadHandlers,
               makeBlindChatReadHandlers,
-              makeChangeReversalReadHandlers
+              makeChangeReversalReadHandlers,
+              makeRouteGuardReadHandlers
             ]),
             ([
               history,
@@ -136,7 +138,8 @@ RpcServer.layer<OpsOf<typeof ReadOps>>(ReadOps, { concurrency: 1, disableFatalDe
               subagentSettings,
               personaLocks,
               blindChats,
-              reversals
+              reversals,
+              routeGuard
             ]) =>
               ReadOps.of(
                 stateModuleHandlers(
@@ -145,6 +148,7 @@ RpcServer.layer<OpsOf<typeof ReadOps>>(ReadOps, { concurrency: 1, disableFatalDe
                       ...history,
                       ...core,
                       ...providers,
+                      ...routeGuard,
                       ...accounts,
                       ...imports,
                       ...chatSetup,

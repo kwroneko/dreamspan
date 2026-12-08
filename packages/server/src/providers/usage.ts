@@ -25,6 +25,8 @@ export interface Capture {
   rawUsage: Record<string, unknown> | null
   reportedCost: number | null
   upstream: string | null
+  /** Upstream gateway request id (e.g. UnoRouter's `x-oneapi-request-id` for log reconciliation). */
+  upstreamRequestId: string | null
   refusalCategory: string | null
   /** The routed provider's own stop reason, where a router passes it on (OpenRouter). */
   nativeFinishReason: string | null
@@ -35,6 +37,7 @@ export const emptyCapture = (): Capture => ({
   rawUsage: null,
   reportedCost: null,
   upstream: null,
+  upstreamRequestId: null,
   refusalCategory: null,
   nativeFinishReason: null
 })
@@ -47,6 +50,8 @@ const decodeHeaderCount = Schema.decodeUnknownOption(
 export const captureUsageHeaders = (headers: Headers, capture: Capture) => {
   const hit = headers.get("fireworks-cached-prompt-tokens")
   if (hit !== null) capture.headerCacheRead = Option.getOrNull(decodeHeaderCount(hit))
+  const unoReqId = headers.get("x-oneapi-request-id")
+  if (unoReqId !== null && unoReqId.trim().length > 0) capture.upstreamRequestId = unoReqId.trim()
 }
 
 const record = (value: unknown) => (Predicate.isObject(value) ? (value as Record<string, unknown>) : null)
@@ -180,20 +185,40 @@ export const finalCounts = (
       record(raw.inputTokenDetails)?.cacheReadTokens,
       capture.headerCacheRead
     ].find((v) => Predicate.isNumber(v) && v >= 0)
+    const rawWrite = [
+      raw.cache_creation_input_tokens,
+      record(raw.prompt_tokens_details)?.cached_creation_tokens,
+      record(raw.prompt_tokens_details)?.cache_write_tokens,
+      record(raw.input_tokens_details)?.cache_write_tokens,
+      raw.claude_cache_creation_5_m_tokens
+    ].find((v) => Predicate.isNumber(v) && v >= 0)
+    if (Predicate.isNumber(rawWrite) && (counts.cacheWrite ?? 0) === 0 && rawWrite > 0) {
+      counts = { ...counts, cacheWrite: rawWrite }
+    }
     if (Predicate.isNumber(hit)) {
       const totalInput = (counts.inputUncached ?? 0) + (counts.cacheRead ?? 0)
+      const write = counts.cacheWrite ?? 0
+      const prompt = raw.prompt_tokens
+      const promptCoversWrite =
+        Predicate.isNumber(prompt) &&
+        Number.isSafeInteger(prompt) &&
+        write > 0 &&
+        prompt >= hit + write &&
+        // OpenAI-shaped usage includes cached + written tokens inside `prompt_tokens`
+        // (e.g. UnoRouter / new-api Chat Completions: prompt = uncached + cached + written).
+        (raw.prompt_tokens_details !== undefined || raw.claude_cache_creation_5_m_tokens !== undefined)
       counts = {
         ...counts,
         cacheRead: hit,
         inputUncached: Predicate.isNumber(raw.prompt_cache_miss_tokens)
           ? raw.prompt_cache_miss_tokens
-          : Math.max(0, totalInput - hit)
+          : promptCoversWrite
+            ? prompt - hit - write
+            : Math.max(0, totalInput - hit)
       }
       // Gemini's explicit cache through OpenRouter writes the prefix and reads it in the same
       // request (live, 2026-11-07: cached_tokens = cache_write_tokens = 4,746 of 4,753): the written
       // tokens are the read ones, not more input, and the rest is uncached.
-      const prompt = raw.prompt_tokens
-      const write = counts.cacheWrite ?? 0
       if (
         Predicate.isNumber(prompt) &&
         Number.isSafeInteger(prompt) &&
@@ -203,6 +228,15 @@ export const finalCounts = (
         prompt < hit + write
       )
         counts = { ...counts, inputTotal: prompt, inputUncached: prompt - Math.max(hit, write) }
+    } else if (
+      Predicate.isNumber(rawWrite) &&
+      rawWrite > 0 &&
+      Predicate.isNumber(raw.prompt_tokens) &&
+      Number.isSafeInteger(raw.prompt_tokens) &&
+      raw.prompt_tokens >= rawWrite &&
+      (raw.prompt_tokens_details !== undefined || raw.claude_cache_creation_5_m_tokens !== undefined)
+    ) {
+      counts = { ...counts, inputUncached: raw.prompt_tokens - rawWrite }
     }
     if (finished) return { counts, source: "reported" }
     // A stopped or failed request may have reported only its start (Anthropic sends

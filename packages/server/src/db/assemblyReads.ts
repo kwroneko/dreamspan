@@ -18,6 +18,7 @@ import { SqlClient } from "effect/sql"
 import { withAssemblyModules } from "../assembler/modules.ts"
 import { type PreparedRewrite, WorkerAssembler } from "../assembler/assembler.ts"
 import type { ChatId, EntityId, ForkId } from "@dreamspan/shared/chat.ts"
+import type { ConnectionId, ModelId } from "@dreamspan/shared/providers.ts"
 import type { RefId } from "@dreamspan/shared/library.ts"
 import { newCardDoc } from "@dreamspan/shared/editing.ts"
 import type { CardDoc } from "@dreamspan/shared/docs/card.ts"
@@ -490,7 +491,16 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
           // The next request's images, and those whose model hasn't counted them (for ImageTokenCounts).
           ...imagePreview,
           ...(next instanceof AssemblyFailed || !next.imagesLeftOut ? {} : { images: next.imagesLeftOut }),
-          ...(next instanceof AssemblyFailed || !next.thinkingSends ? {} : { thinking: next.thinkingSends })
+          ...(next instanceof AssemblyFailed || !next.thinkingSends ? {} : { thinking: next.thinkingSends }),
+          ...(resolved
+            ? {
+                modelRef: {
+                  connectionId: resolved.connectionId as ConnectionId,
+                  modelId: resolved.modelId as ModelId,
+                  modelKey: resolved.key
+                }
+              }
+            : {})
         }
         if (next instanceof AssemblyFailed || !next.inputs.model || !last?.snapshot || last.model_id === null) {
           return { ...boundary, warmth: null }

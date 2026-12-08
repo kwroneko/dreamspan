@@ -10,8 +10,9 @@ import {
   NetworkSettings
 } from "@dreamspan/shared/api.ts"
 import type { RecomputeTarget } from "@dreamspan/shared/costFormulas.ts"
-import { Forbidden, ServerError } from "@dreamspan/shared/errors.ts"
+import { Forbidden, NotFound, ServerError } from "@dreamspan/shared/errors.ts"
 import type { ConnectionId, ModelId } from "@dreamspan/shared/providers.ts"
+import { unoRouterSupplierKey } from "@dreamspan/shared/unorouterRouting.ts"
 import { Effect } from "effect"
 import { CacheWarmth } from "../chat/CacheWarmth.ts"
 import { Reader, Writer } from "../db/Database.ts"
@@ -85,6 +86,183 @@ export const makeModelEditHandlers = Effect.gen(function* () {
       Effect.flatMap(CurrentUser, (user) =>
         writer.EditModels({ userId: user.id, patches }).pipe(Effect.tap(() => warmth.refreshUser(user.id, true)))
       ).pipe(Effect.catchTag(["StorageError", "RpcClientError"], toServerError("EditModels")))
+  }
+})
+
+/** Discount-router health, vetting, balances, and access token handlers (`AuthenticatedDiscountRouterApi`). */
+export const makeDiscountRouterHandlers = Effect.gen(function* () {
+  const reader = yield* Reader
+  const writer = yield* Writer
+  const providers = yield* Providers
+  const warmth = yield* CacheWarmth
+
+  const requireConnection = (
+    userId: Parameters<typeof reader.GetConnection>[0]["userId"],
+    connectionId: ConnectionId
+  ) =>
+    reader
+      .GetConnection({ userId, connectionId })
+      .pipe(Effect.catchTag(["StorageError", "RpcClientError"], toServerError("GetConnection")))
+
+  return {
+    SetConnectionAccessToken: ({
+      connectionId,
+      accessToken,
+      expectedRowVersion
+    }: {
+      readonly connectionId: ConnectionId
+      readonly accessToken: string | null
+      readonly expectedRowVersion: number
+    }) =>
+      Effect.gen(function* () {
+        const user = yield* CurrentUser
+        yield* requireConnection(user.id, connectionId)
+        return yield* providers
+          .setAccessToken(user.id, connectionId, accessToken, expectedRowVersion)
+          .pipe(Effect.catchTag("ProviderError", (err) => Effect.fail(new ServerError({ message: err.message }))))
+      }),
+    GetUnoRouterBalance: ({
+      connectionId,
+      refresh
+    }: {
+      readonly connectionId: ConnectionId
+      readonly refresh?: boolean | undefined
+    }) =>
+      Effect.gen(function* () {
+        const user = yield* CurrentUser
+        yield* requireConnection(user.id, connectionId)
+        return yield* providers.getUnoRouterBalance(user.id, connectionId, refresh === true)
+      }),
+    GetUnoRouterModelHealth: ({
+      connectionId,
+      modelKey,
+      refresh
+    }: {
+      readonly connectionId: ConnectionId
+      readonly modelKey: string
+      readonly refresh?: boolean | undefined
+    }) =>
+      Effect.gen(function* () {
+        const user = yield* CurrentUser
+        yield* requireConnection(user.id, connectionId)
+        return yield* providers.getUnoRouterModelHealth(user.id, connectionId, modelKey, refresh === true)
+      }),
+    GetUnoRouterOverview: ({
+      connectionId,
+      refresh,
+      extraModels
+    }: {
+      readonly connectionId: ConnectionId
+      readonly refresh?: boolean | undefined
+      readonly extraModels?: ReadonlyArray<string> | undefined
+    }) =>
+      Effect.gen(function* () {
+        const user = yield* CurrentUser
+        yield* requireConnection(user.id, connectionId)
+        return yield* providers.getUnoRouterOverview(user.id, connectionId, extraModels ?? [], refresh === true)
+      }),
+    VerifyUnoRouterGroup: ({
+      connectionId,
+      modelKey,
+      group,
+      mode
+    }: {
+      readonly connectionId: ConnectionId
+      readonly modelKey: string
+      readonly group: string
+      readonly mode: "obedience" | "full"
+    }) =>
+      Effect.gen(function* () {
+        const user = yield* CurrentUser
+        yield* requireConnection(user.id, connectionId)
+        yield* providers.verifyUnoRouterGroup({ userId: user.id, connectionId, modelKey, group, mode })
+        return yield* providers.getUnoRouterModelHealth(user.id, connectionId, modelKey, false)
+      }),
+    ResetRouteGuard: ({
+      connectionId,
+      modelKey,
+      routeId
+    }: {
+      readonly connectionId: ConnectionId
+      readonly modelKey: string
+      readonly routeId?: string | null | undefined
+    }) =>
+      Effect.gen(function* () {
+        const user = yield* CurrentUser
+        yield* requireConnection(user.id, connectionId)
+        yield* providers
+          .resetRouteGuard(user.id, connectionId, modelKey, routeId ?? null)
+          .pipe(Effect.catchTag("ProviderError", (err) => Effect.fail(new ServerError({ message: err.message }))))
+      }),
+    BlockUnoRouterRoute: ({
+      connectionId,
+      modelId,
+      modelKey,
+      group,
+      scope
+    }: {
+      readonly connectionId: ConnectionId
+      readonly modelId?: ModelId | null | undefined
+      readonly modelKey: string
+      readonly group: string
+      readonly scope: "group" | "supplier"
+      readonly reason?: string | undefined
+    }) =>
+      Effect.gen(function* () {
+        const user = yield* CurrentUser
+        const connection = yield* requireConnection(user.id, connectionId)
+        if (scope === "supplier") {
+          const entry = unoRouterSupplierKey(group, modelKey) ?? group
+          const current = connection.providerSettings.unorouter ?? {}
+          const ignore = [...new Set([...(current.ignore ?? []), entry])]
+          yield* writer
+            .UpdateConnection({
+              userId: user.id,
+              connectionId,
+              expectedRowVersion: connection.rowVersion,
+              settings: {
+                name: connection.name,
+                baseUrl: connection.baseUrl,
+                compat: connection.compat,
+                cacheTtlS: connection.cacheTtlS,
+                maxConcurrent: connection.maxConcurrent,
+                presetOverrideRefId: connection.presetOverrideRefId,
+                providerSettings: {
+                  ...connection.providerSettings,
+                  unorouter: { ...current, ignore }
+                }
+              }
+            })
+            .pipe(Effect.catchTag(["StorageError", "RpcClientError"], toServerError("BlockUnoRouterRoute")))
+          yield* warmth.refreshUser(user.id, true)
+          return { blockedEntry: entry }
+        }
+        const models = yield* reader
+          .ListModels({ userId: user.id, connectionId, includeHidden: true })
+          .pipe(Effect.catchTag(["StorageError", "RpcClientError"], toServerError("BlockUnoRouterRoute")))
+        const target =
+          (modelId ? models.find((m) => m.id === modelId) : undefined) ?? models.find((m) => m.key === modelKey)
+        if (!target) return yield* new NotFound({ entity: "model", id: modelKey })
+        const currentSettings = target.overrides.settings ?? {}
+        const currentUno = currentSettings.unorouter ?? {}
+        const ignore = [...new Set([...(currentUno.ignore ?? []), group])]
+        yield* writer
+          .EditModel({
+            userId: user.id,
+            modelId: target.id,
+            expectedRowVersion: target.rowVersion,
+            overrides: {
+              ...target.overrides,
+              settings: {
+                ...currentSettings,
+                unorouter: { ...currentUno, ignore }
+              }
+            }
+          })
+          .pipe(Effect.catchTag(["StorageError", "RpcClientError"], toServerError("BlockUnoRouterRoute")))
+        yield* warmth.refreshUser(user.id, true)
+        return { blockedEntry: group }
+      })
   }
 })
 

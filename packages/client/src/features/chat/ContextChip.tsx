@@ -9,6 +9,8 @@
 // the same popover for its first request.
 import type { ChatId } from "@dreamspan/shared/chat.ts"
 import type { TokenizerInfo } from "@dreamspan/shared/generation.ts"
+import type { NextCostEstimate } from "@dreamspan/shared/inspectorApi.ts"
+import { shortUnoRouterGroup } from "@dreamspan/shared/unorouterRouting.ts"
 import { useNavigate } from "@tanstack/react-router"
 import { memo, useEffect, useState, useSyncExternalStore } from "react"
 import { Button, LinkButton } from "../../ui/Button.tsx"
@@ -16,6 +18,7 @@ import { Popover } from "../../ui/Popover.tsx"
 import { type CountModel, tokenizerText, useTokenCounts } from "../editor/tokenCounts.ts"
 import { useWorkbenchTab } from "../workbench/tab.tsx"
 import { compactTokens } from "./CacheIndicator.tsx"
+import { formatCost, formatRate } from "./versionMetrics.tsx"
 import { nextRequestHref, nextRequests } from "./nextRequest.ts"
 import { chipClass } from "./nextReplyStrip.tsx"
 import type { RestedText } from "./restedText.ts"
@@ -82,6 +85,15 @@ export const ContextChip = memo(function ContextChip({
     ...(typedTokens > 0 ? [{ id: "typed", label: typedLabel(guidance), tokens: typedTokens }] : [])
   ]
   const href = nextRequestHref(chatId, view.leafSlotId, view.forkId, tabId)
+  const rawCost = view.history?.nextCost ?? null
+  const nextCost =
+    rawCost && typedTokens > 0
+      ? {
+          ...rawCost,
+          input: rawCost.input + (typedTokens * rawCost.inputRate) / 1e6,
+          coldInput: rawCost.coldInput + (typedTokens * rawCost.inputRate) / 1e6
+        }
+      : rawCost
   return (
     <ContextPopover
       open={open}
@@ -94,6 +106,7 @@ export const ContextChip = memo(function ContextChip({
       parts={parts}
       messages={size.messages}
       tokenizer={size.tokenizer}
+      nextCost={nextCost}
       requestHref={href}
       // As a reply's request inspector opens: the chat's tab is kept, the request opens beside it.
       onViewRequest={() => {
@@ -121,6 +134,7 @@ export function ContextPopover({
   parts,
   messages,
   tokenizer,
+  nextCost,
   onViewRequest,
   requestHref
 }: {
@@ -135,6 +149,7 @@ export function ContextPopover({
   parts: ReadonlyArray<{ readonly id: string; readonly label: string; readonly tokens: number }>
   messages: { readonly sent: number; readonly total: number } | null
   tokenizer: TokenizerInfo | undefined
+  nextCost?: NextCostEstimate | null
   /** Opens the request in its inspector tab. */
   onViewRequest: () => void
   /** That tab's URL, for the link's open menu and a middle click; a button without one. */
@@ -181,6 +196,33 @@ export function ContextPopover({
               ? `All ${messages.total.toLocaleString()} messages fit.`
               : `${messages.sent.toLocaleString()} of ${messages.total.toLocaleString()} messages are sent; the others are summarized, hidden or don't fit.`}
           </p>
+        )}
+        {nextCost && (
+          <div className="flex flex-col gap-0.5 rounded-md border border-border bg-surface-raised px-2.5 py-2 text-xs tabular-nums">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-muted">Est. input cost</span>
+              <span className="font-medium text-text">
+                {formatCost({ amount: nextCost.input, currency: nextCost.currency })}
+                {nextCost.warm && nextCost.coldInput > nextCost.input + 1e-6 && (
+                  <span className="ml-1 font-normal text-muted">
+                    (cold {formatCost({ amount: nextCost.coldInput, currency: nextCost.currency })})
+                  </span>
+                )}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-muted">
+              <span>
+                {formatRate({ amount: nextCost.inputRate, currency: nextCost.currency })} in /{" "}
+                {formatRate({ amount: nextCost.outputRate, currency: nextCost.currency })} out per 1M
+                {nextCost.discountPct != null && nextCost.discountPct > 0 && (
+                  <span className="ml-1 text-success">(-{nextCost.discountPct}%)</span>
+                )}
+              </span>
+              {nextCost.servingRoute && (
+                <span className="font-mono text-[11px]">{shortUnoRouterGroup(nextCost.servingRoute)}</span>
+              )}
+            </div>
+          </div>
         )}
         <p className="text-xs text-muted">
           {tokenizer ? tokenizerText(tokenizer) : "An estimate."} Counted here: nothing is sent until you send. Random

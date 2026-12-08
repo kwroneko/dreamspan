@@ -1630,10 +1630,13 @@ export const makeBin = (sql: SqlClient.SqlClient, defaults: BinLimits, now: () =
       // still name their model (PROVIDERS §10).
       yield* run(
         `UPDATE connections SET purged_at = ?, credential_id = NULL, headers_enc = NULL, header_names_json = '[]',
+           access_token_enc = NULL, access_token_hint = NULL,
            proxy_mode = 'inherit', proxy_url_enc = NULL, base_url = NULL
          WHERE id IN (${targets("connection")})`,
         [now]
       )
+      yield* run(`DELETE FROM route_guard_entries WHERE connection_id IN (${targets("connection")})`)
+      yield* run(`DELETE FROM route_guard_spend WHERE connection_id IN (${targets("connection")})`)
 
       yield* run(
         `DELETE FROM bin_items WHERE kind = 'card_asset' AND origin_json ->> '$.entityId' IN (${targets("entity")})`

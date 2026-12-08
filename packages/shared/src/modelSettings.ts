@@ -2,6 +2,7 @@
 import { Schema } from "effect"
 import { ImportReport } from "./importReport.ts"
 import { LegacyPresetDoc, type PresetSamplers } from "./docs/preset.ts"
+import { ModelUnoRouterRouting } from "./unorouterRouting.ts"
 
 export const DEFAULT_SAMPLERS: PresetSamplers = {
   temperature: 1,
@@ -40,7 +41,8 @@ export const ModelSettings = Schema.Struct({
   logit_bias: Schema.optionalKey(Schema.Record(Schema.String, Schema.Finite)),
   stream: Schema.optionalKey(Schema.Boolean),
   cacheRetention: Schema.optionalKey(Schema.Literals(["none", "short", "long"])),
-  routing: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown))
+  routing: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
+  unorouter: Schema.optionalKey(ModelUnoRouterRouting)
 })
 export type ModelSettings = typeof ModelSettings.Type
 

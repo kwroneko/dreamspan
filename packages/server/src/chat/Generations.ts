@@ -29,6 +29,7 @@ import { executionRegistry } from "../execution.ts"
 import { OUT_OF_TIME } from "@dreamspan/shared/regexScripts.ts"
 import type { LiveRewrite } from "./liveRewrites.ts"
 import { Notices } from "./Notices.ts"
+import { Providers } from "../providers/Providers.ts"
 import {
   AutoRequestGuard,
   GenerationFailed,
@@ -97,6 +98,8 @@ interface Running {
   fiber: Fiber.Fiber<void, GenerationFailed> | undefined
   /** The version as saved when the generation ended. */
   final: Version | undefined
+  /** Serving upstream route / group reported by the provider (e.g. UnoRouter supplier group). */
+  upstream: string | null
 }
 
 export class Generations extends Context.Service<
@@ -135,6 +138,7 @@ export class Generations extends Context.Service<
       const hub = yield* ChatHub
       const notices = yield* Notices
       const generator = yield* Generator
+      const providers = yield* Effect.serviceOption(Providers)
       const warmth = yield* Effect.serviceOption(CacheWarmth)
       // Decision points that act after a reply (spec/AGENTIC.md §7: presence); optional.
       const decisions = yield* Effect.serviceOption(DecisionEngine)
@@ -399,7 +403,44 @@ export class Generations extends Context.Service<
               }
             }
             const nextAttempt = retry.plan[retry.attemptIndex + 1]
+            // Record refusal telemetry & differential refusal success on discount-router groups.
+            if (Option.isSome(providers) && modelChoice && entry.upstream) {
+              const resolvedKey = yield* reader.GetModel({ userId: request.userId, modelId: modelChoice.model }).pipe(
+                Effect.map((m) => m.key),
+                Effect.catch(() => Effect.succeed<string | null>(null))
+              )
+              if (resolvedKey) {
+                if (refusalReason !== null) {
+                  yield* providers.value
+                    .observeRefusal({
+                      userId: request.userId,
+                      connectionId: modelChoice.connection,
+                      modelKey: resolvedKey,
+                      group: entry.upstream,
+                      kind: status === "failed" && error?.class === "refused" ? "hard" : "soft"
+                    })
+                    .pipe(Effect.catch(() => Effect.void))
+                } else if (status === "complete" && retry.refusedRoutes && retry.refusedRoutes.length > 0) {
+                  yield* providers.value
+                    .observeDifferentialSuccess({
+                      userId: request.userId,
+                      connectionId: modelChoice.connection,
+                      modelKey: resolvedKey,
+                      refusedGroups: retry.refusedRoutes,
+                      succeededGroup: entry.upstream
+                    })
+                    .pipe(Effect.catch(() => Effect.void))
+                }
+              }
+            }
             if (refusalReason !== null && nextAttempt !== undefined && !entry.stopped) {
+              const nextRefusedRoutes = entry.upstream
+                ? [...new Set([...(retry.refusedRoutes ?? []), entry.upstream])]
+                : [...(retry.refusedRoutes ?? [])]
+              const sameModel =
+                modelChoice !== null &&
+                nextAttempt.connection === modelChoice.connection &&
+                nextAttempt.model === modelChoice.model
               const currentModelName = modelChoice
                 ? yield* reader.GetModel({ userId: request.userId, modelId: modelChoice.model }).pipe(
                     Effect.map((m) => resolveModel(m.key, m.upstream, m.overrides).name.value),
@@ -469,10 +510,12 @@ export class Generations extends Context.Service<
                   versionId: added.value.version.id,
                   forkId: added.value.forkId,
                   model: { connection: nextAttempt.connection, model: nextAttempt.model },
+                  ...(sameModel && nextRefusedRoutes.length > 0 ? { excludeRoutes: nextRefusedRoutes } : {}),
                   refusalRetry: {
                     ...retry,
                     attemptIndex: retry.attemptIndex + 1,
-                    prior: nextPrior
+                    prior: nextPrior,
+                    ...(sameModel ? { refusedRoutes: nextRefusedRoutes } : { refusedRoutes: [] })
                   }
                 })
                 return
@@ -698,6 +741,9 @@ export class Generations extends Context.Service<
             onWaitingCache: (waiting) => {
               entry.waitingCache = waiting
               hub.publish(entry.request.chatId, { _tag: "WaitingCache", versionId: entry.request.versionId, waiting })
+            },
+            onUpstream: (upstream) => {
+              entry.upstream = upstream
             }
           })
           .pipe(
@@ -958,7 +1004,8 @@ export class Generations extends Context.Service<
             unsaved: false,
             stopped: false,
             fiber: undefined,
-            final: undefined
+            final: undefined,
+            upstream: null
           }
           running.set(request.versionId, entry)
           // The scripts are prepared while the provider is still on its first token.

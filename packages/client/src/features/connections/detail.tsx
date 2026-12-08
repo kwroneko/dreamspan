@@ -9,6 +9,7 @@ import { useEffect } from "react"
 // One connection's page. Its sections are entries in the `connection.sections` slot, so a
 // plugin's provider can add its own.
 import { isOpenRouterTarget } from "@dreamspan/shared/openrouterRouting.ts"
+import { isUnoRouterTarget } from "@dreamspan/shared/unorouterRouting.ts"
 import { providerBaseUrl } from "@dreamspan/shared/providerDefinitions.ts"
 import type {
   Connection,
@@ -42,6 +43,7 @@ import {
   providerSetupAtom
 } from "./data.ts"
 import { OpenRouterConnectionRouting } from "./OpenRouterRoutingEditor.tsx"
+import { UnoRouterConnectionRouting } from "./UnoRouterRoutingEditor.tsx"
 import { PriceFeedStatus } from "./priceFeedStatus.tsx"
 import { CheckResult, TEST_HINT } from "./check.tsx"
 import type { ConnectionTest } from "@dreamspan/shared/api.ts"
@@ -318,6 +320,16 @@ export function SettingsSection(props: ConnectionSectionProps) {
             connectionId={connection.id}
             value={providerDraft.routing}
             onChange={(routing) => editProvider({ ...providerDraft, routing })}
+          />
+        )}
+        {isUnoRouterTarget({
+          provider: provider?.id ?? connection.provider,
+          kind: connection.kind,
+          baseUrl: values.baseUrl.trim() || defaultUrl
+        }) && (
+          <UnoRouterConnectionRouting
+            value={providerDraft.unorouter}
+            onChange={(unorouter) => editProvider({ ...providerDraft, unorouter })}
           />
         )}
         {provider ? (

@@ -5,6 +5,7 @@
 import type { ContextSource } from "@dreamspan/shared/inspectorApi.ts"
 import { canonicalJson } from "@dreamspan/shared/editing.ts"
 import { isOpenRouterTarget } from "@dreamspan/shared/openrouterRouting.ts"
+import { isUnoRouterTarget } from "@dreamspan/shared/unorouterRouting.ts"
 import { tokensOf } from "./st.ts"
 import { wireImages } from "./imageTokens.ts"
 import { wireContext, wireDigest } from "./wire.ts"
@@ -192,6 +193,13 @@ export const prefixChange = (
     canonicalJson(before?.settings?.routing ?? null) !== canonicalJson(after.settings?.routing ?? null)
   ) {
     return { reason: "The model's provider routing changed, and each provider caches on its own.", tokens: suffix(0) }
+  }
+  if (
+    after &&
+    isUnoRouterTarget(after) &&
+    canonicalJson(before?.settings?.unorouter ?? null) !== canonicalJson(after.settings?.unorouter ?? null)
+  ) {
+    return { reason: "The model's UnoRouter routing changed, and each supplier caches on its own.", tokens: suffix(0) }
   }
   if ((last.wire?.mapping ?? before?.mapping)?.revision !== (next.wire?.mapping ?? after?.mapping)?.revision) {
     return { reason: "The model's request-conversion capabilities changed.", tokens: suffix(0) }

@@ -78,6 +78,8 @@ import {
   parseTyped
 } from "./modelForm.ts"
 import { OpenRouterModelRouting } from "./OpenRouterRoutingEditor.tsx"
+import { UnoRouterModelRouting } from "./UnoRouterRoutingEditor.tsx"
+import { isUnoRouterTarget, type ModelUnoRouterRouting } from "@dreamspan/shared/unorouterRouting.ts"
 import { breakpointItems } from "./providerFields.tsx"
 import { trackOpenModelEditor } from "./openModelEditors.ts"
 import { ReasoningEffortSelect } from "./ReasoningEffort.tsx"
@@ -685,6 +687,7 @@ export function ModelFields({
   })
   const settings = values.settings
   const connectionRouting = wires[0]?.providerSettings.routing
+  const connectionUnoRouting = wires[0]?.providerSettings.unorouter
   const rawRouting = { ...one?.upstream.settings, ...(settings as ModelSettings) }.routing
   const routing = mergeOpenRouterRouting(connectionRouting, rawRouting).wire
   const routed = one ? routedUpstream(one.upstream, routing) : null
@@ -765,6 +768,7 @@ export function ModelFields({
   const biasRows = rowsAt("settings.logit_bias", () => rowsOf(settings.logit_bias))
   const biasProblem = biasRows.some(biasRowProblem)
   const routingRecord = (getAt(settings, ["routing"]) ?? {}) as Record<string, unknown>
+  const unoRoutingValue = getAt(settings, ["unorouter"]) as ModelUnoRouterRouting | undefined
   const extraRows = rowsAt("overrides.sampling", () => rowsOf(values.overrides.sampling))
   const compatRows = rowsAt("overrides.compat", () => rowsOf(values.overrides.compat))
   const levelRows = rowsAt("overrides.thinkingLevels", () =>
@@ -830,6 +834,9 @@ export function ModelFields({
     !known || knownWires.some(takesVerbosity) || (typeof verbosity === "string" && verbosity !== "auto")
   const isRouter =
     !known || knownWires.some((wire) => isOpenRouterTarget(wire)) || Object.keys(routingRecord).length > 0
+  const isUnoRouter =
+    knownWires.some((wire) => isUnoRouterTarget(wire)) ||
+    (unoRoutingValue !== undefined && Object.keys(unoRoutingValue).length > 0)
   const showBias =
     !known ||
     knownWires.some((wire) => wire.api === "openai-completions") ||
@@ -1246,6 +1253,29 @@ export function ModelFields({
                     if (one) recordModelEndpoints(one.id, ep)
                   }}
                   onChange={(next) => set("settings", ["routing"], next)}
+                />
+              )}
+            </Group>
+          )}
+
+          {isUnoRouter && (
+            <Group
+              title="UnoRouter routing & RouteGuard"
+              about={
+                many
+                  ? "Supplier group pins, blocklists, price caps, and RouteGuard overrides for these UnoRouter models."
+                  : "Live UnoRouter supplier groups, prices vs. list, vetting verdicts, and per-model routing overrides."
+              }
+            >
+              {wrap(
+                "unorouter",
+                <UnoRouterModelRouting
+                  model={one}
+                  connectionId={wires[0]?.connectionId}
+                  connectionRouting={connectionUnoRouting}
+                  value={unoRoutingValue}
+                  many={many}
+                  onChange={(next) => set("settings", ["unorouter"], next)}
                 />
               )}
             </Group>

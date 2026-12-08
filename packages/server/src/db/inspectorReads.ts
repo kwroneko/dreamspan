@@ -764,6 +764,11 @@ export const makeInspectorReadHandlers = Effect.gen(function* () {
           cost_formula: string | null
           reasoning_rate: number | null
           reported_cost: number | null
+          upstream: string | null
+          connection_id: string
+          connection_kind: string | null
+          model_id: string | null
+          model_key: string
         }>`
           WITH RECURSIVE chain(root, id) AS (
             SELECT v.id, v.id FROM versions v JOIN slots s ON s.id = v.slot_id JOIN chats c ON c.id = s.chat_id
@@ -776,8 +781,10 @@ export const makeInspectorReadHandlers = Effect.gen(function* () {
           )
           SELECT chain.root, q.status, q.started_at, q.first_token_at, q.ended_at, q.output, q.reasoning, q.reasoning_estimated,
             q.first_reasoning_at, q.first_reply_at, q.usage_source, q.input_uncached, q.cache_read, q.cache_write, q.cache_write_long, q.cost, q.cost_currency, q.cost_formula,
-            ${recordedPromptTotal(sql, "q.")} AS input_total, json_extract(q.cost_rates_json, '$.reasoning') AS reasoning_rate, q.reported_cost
+            ${recordedPromptTotal(sql, "q.")} AS input_total, json_extract(q.cost_rates_json, '$.reasoning') AS reasoning_rate, q.reported_cost,
+            q.upstream, q.connection_id, conn.kind AS connection_kind, q.model_id, q.model_key
           FROM chain JOIN llm_requests q INDEXED BY llm_requests_version ON q.version_id = chain.id
+            LEFT JOIN connections conn ON conn.id = q.connection_id
           WHERE q.purpose IN ('generation', 'workshop') AND q.owner_user_id = ${userId}
           ORDER BY chain.root, q.started_at, q.id`
         const byVersion = new Map<string, Array<RequestFigures>>()
@@ -811,7 +818,12 @@ export const makeInspectorReadHandlers = Effect.gen(function* () {
                     formula: row.cost_formula ?? "",
                     ...(row.reasoning_rate === null ? {} : { reasoningRate: row.reasoning_rate })
                   },
-            reportedCost: row.reported_cost
+            reportedCost: row.reported_cost,
+            upstream: row.upstream,
+            connectionId: row.connection_id,
+            ...(row.connection_kind ? { connectionKind: row.connection_kind } : {}),
+            modelId: row.model_id,
+            modelKey: row.model_key
           })
           byVersion.set(row.root, list)
         }

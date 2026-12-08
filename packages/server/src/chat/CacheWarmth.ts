@@ -11,6 +11,7 @@ import type { UserId } from "@dreamspan/shared/domain.ts"
 import { Context, Effect, FiberSet, Layer, Option, type Scope } from "effect"
 import { ImageTokenCounts } from "./ImageTokenCounts.ts"
 import { Reader } from "../db/Database.ts"
+import { Providers } from "../providers/Providers.ts"
 import { ChatHub } from "./ChatHub.ts"
 
 /** Changes that come together (a send, then its reply starting) make one estimate. */
@@ -22,7 +23,7 @@ const SETTLE_MS = 250
  */
 const REPLY_EXPECTED_MS = 2000
 
-type Estimate = Omit<Effect.Success<ReturnType<Reader["Service"]["CacheWarmth"]>>, "uncounted">
+type Estimate = Omit<Effect.Success<ReturnType<Reader["Service"]["CacheWarmth"]>>, "uncounted" | "modelRef">
 type EstimateError =
   | Effect.Error<ReturnType<Reader["Service"]["CacheWarmth"]>>
   | Effect.Error<ReturnType<Reader["Service"]["NextContextAccess"]>>
@@ -77,9 +78,40 @@ export class CacheWarmth extends Context.Service<
       const held = (chatId: ChatId) => (holds.get(chatId) ?? 0) > 0 || expected.has(chatId)
 
       const counts = yield* Effect.serviceOption(ImageTokenCounts)
+      const providers = yield* Effect.serviceOption(Providers)
+      const enrich = (
+        userId: UserId,
+        raw: Effect.Success<ReturnType<Reader["Service"]["CacheWarmth"]>>
+      ): Effect.Effect<{
+        readonly uncounted: Effect.Success<ReturnType<Reader["Service"]["CacheWarmth"]>>["uncounted"]
+        readonly next: Estimate
+      }> =>
+        Effect.gen(function* () {
+          const { uncounted, modelRef, ...rest } = raw
+          if (!modelRef || !rest.size || Option.isNone(providers)) {
+            return { uncounted, next: rest }
+          }
+          const warmth = rest.warmth
+          const isWarm =
+            warmth !== null &&
+            warmth.expiresAt !== null &&
+            warmth.expiresAt > Date.now() &&
+            warmth.changed === null &&
+            warmth.prefixTokens > 0
+          const nextCost = yield* providers.value.estimateNextCost({
+            userId,
+            connectionId: modelRef.connectionId,
+            modelId: modelRef.modelId,
+            totalTokens: rest.size.tokens,
+            warmPrefixTokens: isWarm ? warmth.prefixTokens : 0,
+            isWarm
+          })
+          return { uncounted, next: nextCost ? { ...rest, nextCost } : rest }
+        })
       const estimate = (chatId: ChatId, entry: Watched) =>
         reader.CacheWarmth({ userId: entry.userId, chatId }).pipe(
-          Effect.flatMap(({ uncounted, ...next }) =>
+          Effect.flatMap((raw) => enrich(entry.userId, raw)),
+          Effect.flatMap(({ uncounted, next }) =>
             Effect.gen(function* () {
               hub.publish(chatId, { _tag: "Cache", ...next })
               // Images the model hasn't counted: counted in the background, then estimated again.
@@ -231,7 +263,8 @@ export class CacheWarmth extends Context.Service<
                 })
               })
             // What to count is the server's own business (ImageTokenCounts).
-            const { uncounted: _, ...next } = yield* reader.CacheWarmth({ userId, chatId, leafSlotId, forkId })
+            const raw = yield* reader.CacheWarmth({ userId, chatId, leafSlotId, forkId })
+            const { next } = yield* enrich(userId, raw)
             return next
           })
       })

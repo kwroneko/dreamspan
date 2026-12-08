@@ -704,6 +704,13 @@ const ModelRow = memo(function ModelRow({
               </span>
             </Tooltip>
           )}
+          {model.overrides.settings?.unorouter && Object.keys(model.overrides.settings.unorouter).length > 0 && (
+            <Tooltip label="This model has custom UnoRouter supplier routing overrides.">
+              <span>
+                <Badge size="sm">routing</Badge>
+              </span>
+            </Tooltip>
+          )}
         </div>
         {name !== model.key && (
           <span className="font-mono text-xs text-muted [overflow-wrap:anywhere]">{model.key}</span>
@@ -727,14 +734,42 @@ const ModelRow = memo(function ModelRow({
         <div role="cell" className={`${PRICE} tabular-nums whitespace-nowrap @xl:whitespace-normal`}>
           {shown && (
             <Tooltip label={`Per million tokens, in and out, ${shown.text}. ${shown.hint}`}>
-              <span data-price-source={shown.source}>
+              <span data-price-source={shown.source} className="inline-flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                {model.upstream.originalPrice && model.upstream.originalPrice.input > shown.price.input + 1e-6 && (
+                  <span className="text-xs text-muted line-through">
+                    {formatRate({
+                      amount: model.upstream.originalPrice.input,
+                      currency: "USD"
+                    })}{" "}
+                    /{" "}
+                    {formatRate({
+                      amount: model.upstream.originalPrice.output,
+                      currency: "USD"
+                    })}
+                  </span>
+                )}
                 {/* In its column, a price too wide for one line breaks after the slash, never over the actions. */}
-                <span className="whitespace-nowrap">
-                  {formatRate({ amount: shown.price.input, currency: shown.price.currency ?? "USD" })} /
-                </span>{" "}
-                <span className="whitespace-nowrap">
-                  {formatRate({ amount: shown.price.output, currency: shown.price.currency ?? "USD" })}
+                <span>
+                  <span className="whitespace-nowrap">
+                    {formatRate({ amount: shown.price.input, currency: shown.price.currency ?? "USD" })} /
+                  </span>{" "}
+                  <span className="whitespace-nowrap">
+                    {formatRate({ amount: shown.price.output, currency: shown.price.currency ?? "USD" })}
+                  </span>
                 </span>
+                {model.upstream.originalPrice &&
+                  model.upstream.originalPrice.input > 0 &&
+                  shown.price.input < model.upstream.originalPrice.input - 1e-6 && (
+                    <Badge tone="success" size="sm">
+                      -
+                      {Math.round(
+                        ((model.upstream.originalPrice.input - shown.price.input) /
+                          model.upstream.originalPrice.input) *
+                          100
+                      )}
+                      %
+                    </Badge>
+                  )}
               </span>
             </Tooltip>
           )}

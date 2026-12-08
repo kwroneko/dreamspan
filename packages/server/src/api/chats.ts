@@ -570,7 +570,7 @@ export const makeChatHandlers = Effect.gen(function* () {
         return outcome.queue
       }).pipe(Effect.uninterruptible, internal("Round")),
 
-    Regenerate: ({ slotId, forkId, expectedRowVersion, model: named, direction, autoRevert }) =>
+    Regenerate: ({ slotId, forkId, expectedRowVersion, model: named, direction, autoRevert, excludeRoutes }) =>
       Effect.gen(function* () {
         yield* needGenerator
         const actor = yield* CurrentUser
@@ -652,7 +652,8 @@ export const makeChatHandlers = Effect.gen(function* () {
           versionId: added.version.id,
           forkId: added.forkId,
           ...(prepare ? { workshopSwipe: prepare } : {}),
-          ...(model ? { model } : {})
+          ...(model ? { model } : {}),
+          ...(excludeRoutes?.length ? { excludeRoutes } : {})
         })
         const { entry } = yield* reader.GetSlot({ userId: id, slotId, forkId: added.forkId })
         hub.publish(added.chatId, { _tag: "Slot", entry })

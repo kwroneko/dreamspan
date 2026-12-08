@@ -1921,7 +1921,10 @@ export class ChatSession {
    * It's written with the guidance of the version it re-rolls, unless the composer gives
    * this slot's guidance explicitly (the guidance editor's box, guidanceEdit.tsx).
    */
-  async regenerate(entry: PathEntry): Promise<Outcome<unknown>> {
+  async regenerate(
+    entry: PathEntry,
+    options?: { readonly excludeRoutes?: ReadonlyArray<string> }
+  ): Promise<Outcome<unknown>> {
     // A guard may hold it back (a reply that changed things outside the chat warns first).
     let autoRevert = false
     const go = await guardReply({
@@ -1946,7 +1949,8 @@ export class ChatSession {
         forkId: this.view.forkId,
         expectedRowVersion: entry.rowVersion,
         ...(autoRevert ? { autoRevert: entry.version.id } : {}),
-        ...(direction === undefined ? {} : { direction })
+        ...(direction === undefined ? {} : { direction }),
+        ...(options?.excludeRoutes?.length ? { excludeRoutes: [...options.excludeRoutes] } : {})
       })
     )
   }

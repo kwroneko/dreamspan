@@ -39,7 +39,10 @@ const runPlainReply = ({
   purpose,
   target
 }: {
-  readonly request: Pick<GenerationRequest, "userId" | "chatId" | "onWaitingCache" | "outputBudget" | "initial">
+  readonly request: Pick<
+    GenerationRequest,
+    "userId" | "chatId" | "onNotice" | "onWaitingCache" | "onUpstream" | "excludeRoutes" | "outputBudget" | "initial"
+  >
   readonly target: GenerationTarget
   readonly generation: Generation
   readonly rolloutId: string
@@ -105,7 +108,8 @@ const runPlainReply = ({
             sessionId: chatId,
             payload: wire.payload,
             breakpoints: wire.breakpoints,
-            ...(wire.stable ? { stable: wire.stable } : {})
+            ...(wire.stable ? { stable: wire.stable } : {}),
+            ...(request.excludeRoutes?.length ? { excludeRoutes: request.excludeRoutes } : {})
           },
           attribution: {
             purpose: purpose ?? "generation",
@@ -117,8 +121,12 @@ const runPlainReply = ({
         .pipe(
           Stream.tap((event) =>
             Effect.sync(() => {
+              if (event.type === "retrying" && event.notice) request.onNotice?.(event.notice)
               if (event.type === "waiting-cache") request.onWaitingCache?.(event.waiting)
-              if (event.type === "done") keep(event.message)
+              if (event.type === "done") {
+                if (event.upstream) request.onUpstream?.(event.upstream)
+                keep(event.message)
+              }
             })
           ),
           Stream.mapEffect(output.decode),
