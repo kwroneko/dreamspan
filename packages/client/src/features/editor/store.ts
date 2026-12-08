@@ -253,12 +253,18 @@ export class EditorStore {
 
   private rechecking: Promise<void> | null = null
   private recheckAgain = false
+  private ownWrites = 0
+  private ownWriteRecheck = false
   /**
    * Something may have changed this entry elsewhere: a store with changes, or whose entry is
    * gone, reads it again, so its markers follow. One read at a time; a change during it reads once more.
    */
   recheck() {
     if (this.readOnly || this.snapshot === null) return
+    if (this.ownWrites > 0) {
+      this.ownWriteRecheck = true
+      return
+    }
     if (!this.gone && !this.unsavedSource.changed()) return
     if (this.rechecking !== null) {
       this.recheckAgain = true
@@ -271,6 +277,27 @@ export class EditorStore {
         this.recheck()
       }
     })
+  }
+
+  /** Runs one of this store's own write RPCs without launching a duplicate self-recheck before its refresh. */
+  private async ownCall<A>(call: () => Promise<A>, shouldRefresh: (result: A) => boolean): Promise<A> {
+    this.ownWrites++
+    let result: A
+    let refresh = false
+    try {
+      result = await call()
+      refresh = shouldRefresh(result)
+    } finally {
+      this.ownWrites--
+      if (this.ownWrites === 0 && !refresh && this.ownWriteRecheck) {
+        this.ownWriteRecheck = false
+        this.recheck()
+      } else if (this.ownWrites === 0 && refresh) {
+        this.ownWriteRecheck = false
+      }
+    }
+    if (refresh) await this.refresh()
+    return result
   }
 
   /** The page's view of the store: a new object only when it changes. */
@@ -342,6 +369,7 @@ export class EditorStore {
   /** The chats' state changes (openEditors.ts) this store's state was read after. */
   seenChanges = 0
   private refreshGeneration = 0
+  private appliedGeneration = 0
 
   async load() {
     const generation = ++this.refreshGeneration
@@ -349,10 +377,15 @@ export class EditorStore {
     const result = await this.call((client) =>
       client("OpenEditor", { refId: this.refId, ...(this.chatNote ? { chatNote: this.chatNote } : {}) })
     )
-    if (generation !== this.refreshGeneration) return result
-    if (result.ok) this.apply(result.value)
-    else this.loadError = result.error
-    if (result.ok || result.error.tag === "NotFound") this.gone = !result.ok
+    if (generation < this.appliedGeneration) return result
+    if (result.ok) {
+      this.appliedGeneration = generation
+      this.apply(result.value)
+    } else this.loadError = result.error
+    if (result.ok || result.error.tag === "NotFound") {
+      this.appliedGeneration = generation
+      this.gone = !result.ok
+    }
     this.bumpAll()
     // An entry that can't be opened (in the bin, say) keeps its copies here until it can.
     if (result.ok) await this.restoreCopies()
@@ -599,27 +632,31 @@ export class EditorStore {
     if (this.unsavedFields().length > 0) return this.notSaved()
     const chatNote = this.chatNote
     // Another store or tab on this entry hears of it (`recheck`), so its markers clear too.
-    const result = await this.call(
-      (client) => client("RevertEditorDrafts", { refId: this.refId, ...(chatNote ? { chatNote } : {}) }),
-      ["drafts"]
+    return this.ownCall(
+      () =>
+        this.call(
+          (client) => client("RevertEditorDrafts", { refId: this.refId, ...(chatNote ? { chatNote } : {}) }),
+          ["drafts"]
+        ),
+      (result) => result.ok
     )
-    if (result.ok) await this.refresh()
-    return result
   }
 
   /** An earlier revision as a new one (`RestoreRevision`): the fields changed since take it too. */
   async restoreRevision(revisionId: RevisionId) {
-    const result = await this.call(
-      (client) =>
-        client("RestoreRevision", {
-          refId: this.refId,
-          revisionId,
-          expectedRowVersion: this.snapshot!.ref.rowVersion
-        }),
-      ["library"]
+    return this.ownCall(
+      () =>
+        this.call(
+          (client) =>
+            client("RestoreRevision", {
+              refId: this.refId,
+              revisionId,
+              expectedRowVersion: this.snapshot!.ref.rowVersion
+            }),
+          ["library"]
+        ),
+      (result) => result.ok || result.error.tag === "StaleWrite"
     )
-    if (result.ok || result.error.tag === "StaleWrite") await this.refresh()
-    return result
   }
 
   /**
@@ -880,14 +917,18 @@ export class EditorStore {
     const result = await this.call((client) =>
       client("OpenEditor", { refId: this.refId, ...(this.chatNote ? { chatNote: this.chatNote } : {}) })
     )
-    if (generation !== this.refreshGeneration) return
+    if (generation < this.appliedGeneration) return
     if (result.ok) {
+      this.appliedGeneration = generation
       this.gone = false
       this.apply(result.value)
       this.bumpAll()
-    } else if (result.error.tag === "NotFound" && !this.gone) {
-      this.gone = true
-      this.bump(DRAFTS, STRUCTURE)
+    } else if (result.error.tag === "NotFound") {
+      this.appliedGeneration = generation
+      if (!this.gone) {
+        this.gone = true
+        this.bump(DRAFTS, STRUCTURE)
+      }
     }
   }
 
@@ -958,30 +999,34 @@ export class EditorStore {
     const workingDoc = this.working().doc
     const refId = this.refId
     const chatNote = this.chatNote
-    const result = await this.call(
-      (client) =>
-        Effect.gen(function* () {
-          if (snapshot.ref.kind === "card") {
-            const names = cardNames(workingDoc)
-            yield* checkCardNames(client, names.displayName, names.version, snapshot.ref)
-          }
-          return yield* client("CommitEditorDrafts", {
-            refId,
-            expectedRowVersion: snapshot.ref.rowVersion,
-            ...(chatNote ? { chatNote } : {}),
-            fields,
-            message
-          })
-        }),
-      ["library"]
+    return this.ownCall(
+      () =>
+        this.call(
+          (client) =>
+            Effect.gen(function* () {
+              if (snapshot.ref.kind === "card") {
+                const names = cardNames(workingDoc)
+                yield* checkCardNames(client, names.displayName, names.version, snapshot.ref)
+              }
+              return yield* client("CommitEditorDrafts", {
+                refId,
+                expectedRowVersion: snapshot.ref.rowVersion,
+                ...(chatNote ? { chatNote } : {}),
+                fields,
+                message
+              })
+            }),
+          ["library"]
+        ),
+      (result) => {
+        if (result.ok) {
+          const recovered = result.value.recoveredFields ?? []
+          this.noteRecovered(result.value.recovered - recovered.length)
+          for (const field of recovered) this.noteRecovered(1, field)
+        }
+        return result.ok || result.error.tag === "StaleWrite" || result.error.tag === "EditConflict"
+      }
     )
-    if (result.ok) {
-      const fields = result.value.recoveredFields ?? []
-      this.noteRecovered(result.value.recovered - fields.length)
-      for (const field of fields) this.noteRecovered(1, field)
-    }
-    if (result.ok || result.error.tag === "StaleWrite" || result.error.tag === "EditConflict") await this.refresh()
-    return result
   }
 
   private unsavedFields() {

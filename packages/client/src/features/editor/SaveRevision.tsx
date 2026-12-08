@@ -6,7 +6,7 @@
 // chat's notes.
 import { parseField } from "@dreamspan/shared/editing.ts"
 import { EditConflict, type SavedRef } from "@dreamspan/shared/editorApi.ts"
-import { useState } from "react"
+import { useRef, useState } from "react"
 import { ErrorAlert } from "../../actions.tsx"
 import type { AppError } from "../../errors.ts"
 import { Button } from "../../ui/Button.tsx"
@@ -49,6 +49,7 @@ export function SaveRevision({
   const nameCheck = useCardNameCheck(name, version, ref)
   const clash = ref.kind === "card" ? nameCheck : null
   const [pending, setPending] = useState(false)
+  const saving = useRef(false)
   /** Why the last save failed, shown below the revision controls. */
   const [failure, setFailure] = useState<string | null>(null)
   const [error, setError] = useState<AppError | null>(null)
@@ -63,34 +64,39 @@ export function SaveRevision({
   }
 
   const save = async (message: string | null): Promise<boolean> => {
-    if (clash) return false
+    if (clash || saving.current) return false
+    saving.current = true
     setPending(true)
     setFailure(null)
     setError(null)
-    const result = await store.commit(message)
-    setPending(false)
-    if (result.ok) {
-      onSaved?.(result.value)
-      return true
-    }
-    if (result.cause instanceof EditConflict) {
-      const doc = store.working().doc
-      picking.replace({
-        conflicts: {
-          message,
-          list: result.cause.fields.map(({ field, saved, draft }) => ({
-            key: field,
-            label: draftLabel(ref.kind, doc, field),
-            mine: draft,
-            theirs: saved
-          }))
-        },
-        choices: Object.fromEntries(result.cause.fields.map(({ field }) => [field, { side: "mine" } as Choice]))
-      })
+    try {
+      const result = await store.commit(message)
+      if (result.ok) {
+        onSaved?.(result.value)
+        return true
+      }
+      if (result.cause instanceof EditConflict) {
+        const doc = store.working().doc
+        picking.replace({
+          conflicts: {
+            message,
+            list: result.cause.fields.map(({ field, saved, draft }) => ({
+              key: field,
+              label: draftLabel(ref.kind, doc, field),
+              mine: draft,
+              theirs: saved
+            }))
+          },
+          choices: Object.fromEntries(result.cause.fields.map(({ field }) => [field, { side: "mine" } as Choice]))
+        })
+        return false
+      }
+      setFailure(result.error.message)
       return false
+    } finally {
+      saving.current = false
+      setPending(false)
     }
-    setFailure(result.error.message)
-    return false
   }
 
   /** Revert: every changed field back to the last revision, its text now kept in its edit history. */
@@ -130,6 +136,7 @@ export function SaveRevision({
         pending={pending}
         blocked={clash}
         failed={shownNameClash ? null : failure}
+        onDismissFailure={() => setFailure(null)}
         onSave={save}
         onRevert={revert}
         adds={adds}

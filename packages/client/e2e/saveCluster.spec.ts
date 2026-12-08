@@ -137,8 +137,14 @@ for (const width of [1440, 390])
     mode = "pass"
     await expect(save).toBeEnabled()
     expect(await explanation(save)).toBe("Save a revision: a version of this you can go back to from History.")
-    await expect(cluster.getByRole("status")).toHaveText(/^Couldn't save/)
+    const status = cluster.getByRole("status")
+    await expect(status).toHaveText(/^Couldn't save/)
+    expect(await status.evaluate((el) => Number.parseFloat(getComputedStyle(el).borderTopWidth))).toBeGreaterThan(0)
     await measure("failed")
+    // Clicking outside dismisses the failure notice without losing the unsaved state.
+    await description.click()
+    await expect(cluster).toHaveAttribute("data-save-state", "unsaved")
+    await expect(status).toHaveText("")
     await save.click()
     await expect(cluster).toHaveAttribute("data-save-state", NOTHING_TO_SAVE, { timeout: 30_000 })
 

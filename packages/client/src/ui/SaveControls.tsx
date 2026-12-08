@@ -23,6 +23,7 @@ export function SaveControls({
   pending = false,
   blocked = null,
   failed = null,
+  onDismissFailure,
   onSave,
   onRevert,
   adds = null,
@@ -35,6 +36,7 @@ export function SaveControls({
   pending?: boolean
   blocked?: string | null
   failed?: string | null
+  onDismissFailure?: () => void
   onSave: (message: string | null) => Promise<boolean>
   onRevert: () => Promise<unknown>
   /** A card not in the user's cards yet, which saving adds (spec/CARD-SOURCES.md §4.5): its name. */
@@ -52,14 +54,42 @@ export function SaveControls({
   const [writing, setWriting] = useDurableFields().useOpen(`save-message:${place}`)
   const [reverting, setReverting] = useState(false)
   const [justSaved, setJustSaved] = useState(false)
+  const [dismissedFor, setDismissedFor] = useState<string | null>(null)
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const group = useRef<HTMLSpanElement>(null)
   const messageButton = useRef<HTMLButtonElement>(null)
   useEffect(() => () => clearTimeout(timer.current), [])
+  const shownFailure = failed && failed !== dismissedFor ? failed : null
+  const dismissFailure = () => {
+    if (onDismissFailure) onDismissFailure()
+    else setDismissedFor(failed)
+  }
+  useEffect(() => {
+    if (shownFailure === null || writing) return
+    const onPointerDown = (event: PointerEvent) => {
+      if (group.current && !group.current.contains(event.target as Node)) {
+        if (onDismissFailure) onDismissFailure()
+        else setDismissedFor(shownFailure)
+      }
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        if (onDismissFailure) onDismissFailure()
+        else setDismissedFor(shownFailure)
+      }
+    }
+    document.addEventListener("pointerdown", onPointerDown, true)
+    document.addEventListener("keydown", onKeyDown)
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true)
+      document.removeEventListener("keydown", onKeyDown)
+    }
+  }, [shownFailure, writing, onDismissFailure])
   const state = pending
     ? "saving"
     : blocked && changed
       ? "blocked"
-      : failed
+      : shownFailure
         ? "failed"
         : changed
           ? "unsaved"
@@ -75,6 +105,7 @@ export function SaveControls({
   const save = async (message: string | null) => {
     clearTimeout(timer.current)
     setJustSaved(false)
+    setDismissedFor(null)
     const saved = await onSave(message)
     if (saved) {
       close()
@@ -85,13 +116,14 @@ export function SaveControls({
   }
   return (
     <span
+      ref={group}
       role="group"
       aria-label="Save"
       data-save-state={state}
       className="relative inline-flex shrink-0 items-start gap-1"
     >
       <Button
-        variant={failed ? "danger" : actionable || pending ? "primary" : "ghost"}
+        variant={shownFailure ? "danger" : actionable || pending ? "primary" : "ghost"}
         aria-label="Save"
         disabled={!actionable}
         focusableWhenDisabled
@@ -127,6 +159,7 @@ export function SaveControls({
         hint={revertable ? revertHint : cleanHint}
         onClick={() => {
           if (!revertable) return
+          setDismissedFor(null)
           setReverting(true)
           void onRevert().finally(() => setReverting(false))
         }}
@@ -136,14 +169,29 @@ export function SaveControls({
       <span
         role="status"
         data-layout-overlay="Brief revision confirmation appears below the fixed save cluster"
-        className={`pointer-events-none absolute top-full right-0 z-10 rounded bg-surface text-xs ${failed ? "w-64 whitespace-normal text-danger" : "max-w-full whitespace-normal text-success"}`}
+        className={
+          shownFailure
+            ? "absolute top-full right-0 z-20 mt-1 flex w-64 max-w-[calc(100vw-2rem)] items-start gap-2 rounded-md border border-danger/40 bg-surface-raised p-2 text-xs whitespace-normal text-danger shadow-lg"
+            : justSaved && !changed
+              ? "pointer-events-none absolute top-full right-0 z-10 mt-1 max-w-full rounded-md border border-success/40 bg-surface-raised px-2 py-1 text-xs whitespace-normal text-success shadow-sm"
+              : "pointer-events-none absolute top-full right-0 z-10"
+        }
       >
-        {failed ? `Couldn't save: ${failed}` : justSaved && !changed ? "Revision saved." : ""}
+        {shownFailure ? (
+          <>
+            <span className="min-w-0 flex-1">{`Couldn't save: ${shownFailure}`}</span>
+            <WindowClose onClick={dismissFailure} />
+          </>
+        ) : justSaved && !changed ? (
+          "Revision saved."
+        ) : (
+          ""
+        )}
       </span>
       {message && writing && (
         <span
           data-layout-overlay="Revision message opens below the save buttons"
-          className="absolute top-full right-0 z-20 mt-1 flex w-64 flex-col gap-2 rounded-md border border-border bg-surface-raised p-2 shadow-lg"
+          className="absolute top-full right-0 z-30 mt-1 flex w-64 flex-col gap-2 rounded-md border border-border bg-surface-raised p-2 shadow-lg"
         >
           <span className="flex items-center justify-between gap-2 text-sm">
             Revision message
