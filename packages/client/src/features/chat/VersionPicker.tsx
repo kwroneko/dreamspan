@@ -319,12 +319,17 @@ function PickerBody({
       [versions]
     )
   )
-  const [filter, setFilter] = useState<"all" | "starred">("all")
+  const [filter, setFilter] = useState<"all" | "starred" | "hidden">("all")
+  const [lockedHeight, setLockedHeight] = useState<number | null>(null)
   // Typing stays quick with fifty long versions: the list follows a moment behind.
   const query = useDeferredValue(view.query)
   const needle = query.trim().toLowerCase()
   const [ticked, setTicked] = useState<ReadonlyArray<Version["id"]> | null>(null)
   const list = useRef<HTMLDivElement>(null)
+  const lockHeight = () => {
+    const height = list.current?.getBoundingClientRect().height ?? 0
+    if (height > 0) setLockedHeight((prev) => Math.max(prev ?? 0, Math.ceil(height)))
+  }
   // Opened, it scrolls to the version that's shown, in the middle of the list.
   useEffect(() => {
     if (!open || versions === null) return
@@ -339,12 +344,13 @@ function PickerBody({
   if (versions === null) return <p className="px-1 py-2 text-sm text-muted">Loading the swipes…</p>
   const numbers = new Map(versions.map((v, i) => [v.id, i + 1]))
   const numberOf = (id: Version["id"]) => numbers.get(id)
+  const visibleCount = versions.filter((v) => !v.hidden).length
   const starred = versions.filter((v) => v.starred).length
-  const wanted = arrange(versions, needle, view.sort, (v) => live.get(v.id) ?? v.content).filter(
-    (v) => filter === "all" || v.starred
-  )
-  const shown = wanted.filter((v) => !v.hidden)
-  const hidden = wanted.filter((v) => v.hidden)
+  const hiddenCount = versions.filter((v) => v.hidden).length
+  const ordered = arrange(versions, needle, view.sort, (v) => live.get(v.id) ?? v.content)
+  const shown = !flags
+    ? ordered
+    : ordered.filter((v) => (filter === "starred" ? v.starred : filter === "hidden" ? v.hidden : !v.hidden))
   const comparing = ticked !== null
   const tick = (id: Version["id"]) => {
     if (ticked === null) return
@@ -377,15 +383,27 @@ function PickerBody({
           <Segmented
             label="Show"
             value={filter}
-            onValueChange={setFilter}
+            onValueChange={(next) => {
+              lockHeight()
+              setFilter(next)
+            }}
             options={[
-              { value: "all", label: `All ${versions.length}` },
+              { value: "all", label: `All ${visibleCount}` },
               {
                 value: "starred",
                 label: (
                   <>
                     <Icon name="star" size={14} filled={starred > 0} />
                     Starred {starred}
+                  </>
+                )
+              },
+              {
+                value: "hidden",
+                label: (
+                  <>
+                    <Icon name="ghost" size={14} />
+                    Hidden {hiddenCount}
                   </>
                 )
               }
@@ -423,7 +441,10 @@ function PickerBody({
           placeholder="Find in swipes"
           className="h-8 min-w-0 flex-1"
           value={view.query}
-          onChange={(e) => onView({ ...view, query: e.currentTarget.value })}
+          onChange={(e) => {
+            lockHeight()
+            onView({ ...view, query: e.currentTarget.value })
+          }}
         />
         <Menu
           label="Sort swipes"
@@ -458,29 +479,25 @@ function PickerBody({
           Tick two swipes to compare them side by side{ticked.length === 1 ? ": one more" : "."}
         </p>
       )}
-      <div ref={list} className="relative -mx-1 min-h-0 flex-1 overflow-y-auto px-1">
-        {shown.length === 0 && hidden.length === 0 && needle !== "" ? (
+      <div
+        ref={list}
+        style={lockedHeight !== null ? { minHeight: lockedHeight } : undefined}
+        className="relative -mx-1 min-h-0 flex-1 overflow-y-auto px-1"
+      >
+        {shown.length === 0 && needle !== "" ? (
           <p className="py-2 text-sm text-muted">
-            No {filter === "starred" ? "starred " : ""}swipe has “{query.trim()}”.
+            No {filter === "starred" ? "starred " : filter === "hidden" ? "hidden " : ""}swipe has “{query.trim()}”.
           </p>
-        ) : shown.length === 0 && filter === "starred" && hidden.length === 0 ? (
+        ) : shown.length === 0 && filter === "starred" ? (
           <p className="py-2 text-sm text-muted">No starred swipes yet. Star one with its ☆ button.</p>
+        ) : shown.length === 0 && filter === "hidden" ? (
+          <p className="py-2 text-sm text-muted">No hidden swipes. Hide one from the arrows with its hide button.</p>
+        ) : shown.length === 0 ? (
+          <p className="py-2 text-sm text-muted">All swipes are hidden. Check the Hidden tab to show one again.</p>
         ) : (
-          <ol className="flex flex-col gap-0.5" aria-label="Swipes">
+          <ol className="flex flex-col gap-0.5" aria-label={filter === "hidden" ? "Hidden swipes" : "Swipes"}>
             {shown.map(row)}
           </ol>
-        )}
-        {hidden.length > 0 && (
-          <details className="mt-2" open={comparing || undefined}>
-            <Tooltip label="Shows swipes hidden from the arrows.">
-              <summary className="cursor-pointer rounded-md px-2 py-1 text-sm text-muted outline-none hover:text-text focus-visible:ring-2 focus-visible:ring-focus">
-                Hidden {hidden.length}: left out of the arrows
-              </summary>
-            </Tooltip>
-            <ol className="mt-1 flex flex-col gap-0.5" aria-label="Hidden swipes">
-              {hidden.map(row)}
-            </ol>
-          </details>
         )}
       </div>
     </>

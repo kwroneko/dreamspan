@@ -1562,6 +1562,7 @@ export const layer = (options: ProvidersOptions = {}) =>
         userId,
         connectionId: prepared.connection.id,
         baseUrl: prepared.baseUrl,
+        wire: prepared.kind.id === "unorouter-anthropic" ? "anthropic" : "chat",
         apiKey: prepared.apiKey,
         accessToken: prepared.accessToken,
         headers: prepared.headers,

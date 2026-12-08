@@ -170,15 +170,16 @@ const mergeUnoRouterCacheRatios = (catalog: Map<string, UnoRouterCatalogEntry>, 
   }
 }
 
-/** Fetch public UnoRouter catalog + cache ratios (no auth required). */
+/** Fetch public UnoRouter catalog + cache ratios (sends Bearer auth when configured, for gateway proxies). */
 const fetchUnoRouterCatalog = (
   request: ListRequest
 ): Effect.Effect<Map<string, UnoRouterCatalogEntry>, ModelListError> =>
   Effect.gen(function* () {
     const origin = unoRouterApiOrigin(request.baseUrl)
-    const rawCatalog = yield* getJson(request, `${origin}/api/pricing/catalog`)
+    const auth = request.apiKey ? { authorization: `Bearer ${request.apiKey}` } : {}
+    const rawCatalog = yield* getJson(request, `${origin}/api/pricing/catalog`, auth)
     const catalog = parseUnoRouterCatalog(rawCatalog)
-    const rawPricing = yield* getJson(request, `${origin}/api/pricing`).pipe(Effect.orElseSucceed(() => null))
+    const rawPricing = yield* getJson(request, `${origin}/api/pricing`, auth).pipe(Effect.orElseSucceed(() => null))
     if (rawPricing !== null) mergeUnoRouterCacheRatios(catalog, rawPricing)
     return catalog
   })
@@ -290,7 +291,8 @@ export const fetchUnoRouterModelGroups = (
   Effect.gen(function* () {
     const origin = unoRouterApiOrigin(request.baseUrl)
     const lookup = unoRouterCatalogName(modelKey)
-    const raw = yield* getJson(request, `${origin}/api/pricing/catalog/model?model=${encodeURIComponent(lookup)}`)
+    const auth = request.apiKey ? { authorization: `Bearer ${request.apiKey}` } : {}
+    const raw = yield* getJson(request, `${origin}/api/pricing/catalog/model?model=${encodeURIComponent(lookup)}`, auth)
     const parsed = parseUnoRouterModelGroups(modelKey, raw, now)
     if (!parsed) {
       return yield* new ModelListError({

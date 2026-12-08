@@ -74,6 +74,7 @@ export interface UnoRouterConnectionContext {
   readonly userId: UserId
   readonly connectionId: ConnectionId
   readonly baseUrl: string
+  readonly wire?: "chat" | "anthropic" | undefined
   readonly apiKey: string | null
   readonly accessToken: string | null
   readonly headers: Readonly<Record<string, string>>
@@ -124,9 +125,16 @@ const parseSseProbeResponse = (
         const delta = (choice as Record<string, unknown>)?.delta as Record<string, unknown> | undefined
         if (typeof delta?.content === "string") reply += delta.content
       }
-      const usage = parsed.usage as Record<string, unknown> | undefined
+      // Anthropic Messages SSE deltas (`content_block_delta`).
+      if (parsed.type === "content_block_delta") {
+        const delta = parsed.delta as Record<string, unknown> | undefined
+        if (delta?.type === "text_delta" && typeof delta.text === "string") reply += delta.text
+      }
+      const messageObj = parsed.message as Record<string, unknown> | undefined
+      const usage = (parsed.usage ?? messageObj?.usage) as Record<string, unknown> | undefined
       if (usage && typeof usage === "object") {
         const promptTokens = typeof usage.prompt_tokens === "number" ? usage.prompt_tokens : undefined
+        const anthropicInput = typeof usage.input_tokens === "number" ? usage.input_tokens : undefined
         const details = usage.prompt_tokens_details as Record<string, unknown> | undefined
         const cachedTokens =
           (typeof details?.cached_tokens === "number" ? details.cached_tokens : undefined) ??
@@ -137,9 +145,13 @@ const parseSseProbeResponse = (
             ? usage.claude_cache_creation_5_m_tokens
             : undefined) ??
           (typeof usage.cache_creation_input_tokens === "number" ? usage.cache_creation_input_tokens : undefined)
-        if (promptTokens !== undefined) total = promptTokens
         if (cachedTokens !== undefined) cached = cachedTokens
         if (creationTokens !== undefined) written = creationTokens
+        if (promptTokens !== undefined) {
+          total = promptTokens
+        } else if (anthropicInput !== undefined) {
+          total = anthropicInput + cached + written
+        }
       }
     } catch {
       // Ignore malformed SSE lines.
@@ -413,7 +425,29 @@ export const makeRouteGuardService = (deps: {
         }
       }
       const origin = unoRouterApiOrigin(ctx.baseUrl)
-      const url = `${origin}/v1/chat/completions`
+      const isAnthropic = ctx.wire === "anthropic"
+      const url = isAnthropic ? `${origin}/v1/messages` : `${origin}/v1/chat/completions`
+      const wireBody = isAnthropic
+        ? (() => {
+            const rawMessages = Array.isArray(body.messages)
+              ? (body.messages as ReadonlyArray<Record<string, unknown>>)
+              : []
+            const systemParts = rawMessages
+              .filter((m) => m.role === "system" && typeof m.content === "string")
+              .map((m) => m.content as string)
+            const nonSystem = rawMessages
+              .filter((m) => m.role !== "system")
+              .map((m) => ({ role: m.role, content: m.content }))
+            return {
+              model: body.model,
+              max_tokens: body.max_tokens ?? 512,
+              ...(body.temperature !== undefined ? { temperature: body.temperature } : {}),
+              ...(systemParts.length > 0 ? { system: systemParts.join("\n\n") } : {}),
+              messages: nonSystem,
+              stream: true
+            }
+          })()
+        : body
       const controller = new AbortController()
       const timer = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS)
 
@@ -424,10 +458,11 @@ export const makeRouteGuardService = (deps: {
             headers: {
               "content-type": "application/json",
               authorization: `Bearer ${ctx.apiKey}`,
+              ...(isAnthropic ? { "x-api-key": ctx.apiKey, "anthropic-version": "2023-06-01" } : {}),
               "x-group": group,
               ...ctx.headers
             },
-            body: JSON.stringify(body),
+            body: JSON.stringify(wireBody),
             signal: controller.signal
           }),
         catch: (err) => String(err)

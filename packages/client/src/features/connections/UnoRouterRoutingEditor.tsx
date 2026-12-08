@@ -302,8 +302,8 @@ export function UnoRouterAccessTokenSection({ connection, providers }: Connectio
           How to get it: open{" "}
           <strong className="font-medium text-text">unorouter.com → Settings → Security → API access</strong> (System
           Access Token). Note that UnoRouter allows only <strong className="font-medium text-text">one</strong> active
-          Account Access Token per account — generating a new token invalidates any previous one. Your token is
-          encrypted at rest and only sent to UnoRouter.
+          Account Access Token per account — generating a new token invalidates any previous one. If you connect through
+          a transparent gateway proxy, enter the same gateway API key here. Your token is encrypted at rest.
         </p>
       </div>
 
