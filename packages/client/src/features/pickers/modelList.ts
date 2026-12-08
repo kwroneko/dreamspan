@@ -126,6 +126,54 @@ export const matchesModel = (model: ModelChoice, query: string) => modelMatch(mo
 const MATCHES = "Matches"
 
 /**
+ * Moves a pinned model within the currently visible pinned list and splices that order back into
+ * the full pinned order, keeping pinned models hidden by a connection filter or disabled
+ * connection in their existing slots.
+ */
+export function reorderPinOrder(
+  storedOrder: ReadonlyArray<string>,
+  pins: Readonly<Record<string, boolean>>,
+  allCatalogModels: ReadonlyArray<ModelChoice>,
+  visiblePinned: ReadonlyArray<string>,
+  fromIndex: number,
+  toIndex: number
+): ReadonlyArray<string> {
+  if (
+    fromIndex < 0 ||
+    toIndex < 0 ||
+    fromIndex >= visiblePinned.length ||
+    toIndex >= visiblePinned.length ||
+    fromIndex === toIndex
+  )
+    return storedOrder
+  const reordered = [...visiblePinned]
+  const [moved] = reordered.splice(fromIndex, 1)
+  reordered.splice(toIndex, 0, moved!)
+  const base: Array<string> = []
+  const seen = new Set<string>()
+  for (const id of storedOrder) {
+    if (pins[id] === true && !seen.has(id)) {
+      seen.add(id)
+      base.push(id)
+    }
+  }
+  const unranked = allCatalogModels.filter((model) => pins[model.value] === true && !seen.has(model.value)).sort(byName)
+  for (const model of unranked) {
+    seen.add(model.value)
+    base.push(model.value)
+  }
+  for (const id of visiblePinned) {
+    if (!seen.has(id)) {
+      seen.add(id)
+      base.push(id)
+    }
+  }
+  const visibleSet = new Set(visiblePinned)
+  let cursor = 0
+  return base.map((id) => (visibleSet.has(id) ? reordered[cursor++]! : id)).slice(0, 500)
+}
+
+/**
  * Without a search: pins, then recent choices (both across connections), then the remaining
  * catalog grouped by connection. While searching: pins that match, then every other match,
  * best first. A heading shows only where there's more than one section.
@@ -137,14 +185,22 @@ export function modelRows(
   connection: string,
   pins: Readonly<Record<string, boolean>>,
   used: ReadonlyMap<string, number>,
-  ordered = false
+  ordered = false,
+  pinOrder: ReadonlyArray<string> = []
 ): ReadonlyArray<ModelRow> {
   const inConnection = models.filter((model) => !connection || modelConnection(model).id === connection)
   const rows: Array<ModelRow> = []
-  const section = (heading: string, items: ReadonlyArray<ModelChoice>, mixed: boolean) => {
+  const section = (heading: string, items: ReadonlyArray<ModelChoice>, mixed: boolean, pinnedSection = false) => {
     if (!items.length) return
     rows.push({ heading, key: `heading:${heading}` })
-    rows.push(...items.map((model) => ({ model, key: model.value, mixed })))
+    rows.push(
+      ...items.map((model) => ({
+        model,
+        key: model.value,
+        mixed,
+        ...(pinnedSection ? { pinnedSection: true as const } : {})
+      }))
+    )
   }
   if (query.trim()) {
     const scores = new Map<string, number>()
@@ -167,7 +223,16 @@ export function modelRows(
     else rows.push(...rest.map((model) => ({ model, key: model.value, mixed: !connection })))
     return rows
   }
-  const pinned = inConnection.filter((model) => pins[model.value]).sort(byName)
+  const pinRank = new Map(pinOrder.map((id, index) => [id, index]))
+  const byPinOrder = (a: ModelChoice, b: ModelChoice) => {
+    const rankA = pinRank.get(a.value)
+    const rankB = pinRank.get(b.value)
+    if (rankA !== undefined && rankB !== undefined) return rankA - rankB
+    if (rankA !== undefined) return -1
+    if (rankB !== undefined) return 1
+    return byName(a, b)
+  }
+  const pinned = inConnection.filter((model) => pins[model.value]).sort(byPinOrder)
   const recent = inConnection
     .filter((model) => !pins[model.value] && used.has(model.value))
     .sort((a, b) => used.get(b.value)! - used.get(a.value)! || byName(a, b))
@@ -175,7 +240,7 @@ export function modelRows(
   const included = new Set([...pinned, ...recent].map((model) => model.value))
   const remaining = inConnection.filter((model) => !included.has(model.value))
   const rest = ordered ? remaining : modelsInOrder(sort, "", remaining, used)
-  section("Pinned", pinned, !connection)
+  section("Pinned", pinned, !connection, true)
   section("Recent", recent, !connection)
   const groups = new Map<string, { name: string; models: ModelChoice[] }>()
   for (const model of rest) {

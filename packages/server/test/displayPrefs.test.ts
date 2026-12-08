@@ -23,9 +23,14 @@ it.live("model pins, recent choices and sort persist per account and merge indep
     yield* phone.SetDisplayPrefs({
       prefs: { modelPins: { "local beta": true }, modelRecent: { "local beta": 200 }, modelSort: "used" }
     })
+    yield* alice.SetDisplayPrefs({
+      prefs: { modelPinOrder: ["local beta", "router alpha", "local beta"] }
+    })
+    assert.deepStrictEqual((yield* phone.GetDisplayPrefs({})).modelPinOrder, ["local beta", "router alpha"])
     yield* alice.SetDisplayPrefs({ prefs: { modelPins: { "router alpha": false }, coverageRail: true } })
     const saved = yield* phone.GetDisplayPrefs({})
     assert.deepStrictEqual(saved.modelPins, { "router alpha": false, "local beta": true })
+    assert.deepStrictEqual(saved.modelPinOrder, ["local beta"])
     assert.deepStrictEqual(saved.modelRecent, { "local beta": 200, "router alpha": 100 })
     yield* phone.SetDisplayPrefs({ prefs: { modelRecent: { "local beta": 150 } } })
     assert.strictEqual((yield* alice.GetDisplayPrefs({})).modelRecent["local beta"], 200)

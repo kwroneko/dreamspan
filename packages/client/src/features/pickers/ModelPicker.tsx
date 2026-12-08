@@ -23,7 +23,7 @@ import {
   PickerSearch,
   pickerRowClass
 } from "./PickerParts.tsx"
-import { MODEL_SORTS, type ModelSort, modelConnection, modelRows, modelsInOrder } from "./modelList.ts"
+import { MODEL_SORTS, type ModelSort, modelConnection, modelRows, modelsInOrder, reorderPinOrder } from "./modelList.ts"
 import { type ModelSelection, useModelUse } from "./modelSelection.ts"
 import type { ModelChoice } from "../chat/modelChoices.ts"
 import { VirtualModelList, type ModelListNavigation, type ModelRow } from "./VirtualModelList.tsx"
@@ -55,6 +55,8 @@ interface PinOrder {
   readonly pins: Readonly<Record<string, boolean>>
   /** Models pinned or unpinned in this list since `pins` was taken, at their place then. */
   readonly held: Readonly<Record<string, boolean>>
+  /** Snapshot of `modelPinOrder` taken before an in-place unpin so the row doesn't jump under the pointer. */
+  readonly heldOrder?: ReadonlyArray<string> | undefined
   readonly query: string
   readonly connection: string
 }
@@ -88,6 +90,7 @@ export function ModelPicker({ selection, focusRef, focus, onChosen }: ModelPicke
   const nextOrder = ready ? pinOrder(order, prefs.modelPins, query, connection) : order
   if (nextOrder !== order) setOrder(nextOrder)
   const orderPins = nextOrder?.pins ?? null
+  const activePinOrder = nextOrder?.heldOrder ?? prefs.modelPinOrder
   const refreshing = useRefreshModels()
   const allConnections = useAtomValue(connectionsAtom)
   const search = useRef<HTMLInputElement>(null)
@@ -127,10 +130,11 @@ export function ModelPicker({ selection, focusRef, focus, onChosen }: ModelPicke
         connection === ALL ? "" : connection,
         orderPins ?? prefs.modelPins,
         used,
-        true
+        true,
+        activePinOrder
       )
     ],
-    [choices, ordered, prefs.modelSort, query, connection, orderPins, prefs.modelPins, used]
+    [choices, ordered, prefs.modelSort, query, connection, orderPins, prefs.modelPins, used, activePinOrder]
   )
   // Refresh reads each connection's model list again: every connection, or the one filtered.
   const known = AsyncResult.isSuccess(allConnections) ? allConnections.value.filter((entry) => !entry.disabled) : []
@@ -219,12 +223,32 @@ export function ModelPicker({ selection, focusRef, focus, onChosen }: ModelPicke
         focusRef={focus === "current" ? focusRef : undefined}
         onPin={(id) => {
           if (order && !(id in order.held))
-            setOrder({ ...order, held: { ...order.held, [id]: order.pins[id] === true } })
+            setOrder({
+              ...order,
+              held: { ...order.held, [id]: order.pins[id] === true },
+              heldOrder: order.heldOrder ?? prefs.modelPinOrder
+            })
           void change(
             { modelPins: { ...prefs.modelPins, [id]: !prefs.modelPins[id] } },
             { modelPins: { [id]: !prefs.modelPins[id] } }
           )
         }}
+        onReorderPins={
+          query.trim()
+            ? undefined
+            : (visiblePinned, fromIndex, toIndex) => {
+                const nextPinOrder = reorderPinOrder(
+                  prefs.modelPinOrder,
+                  prefs.modelPins,
+                  catalog,
+                  visiblePinned,
+                  fromIndex,
+                  toIndex
+                )
+                if (order?.heldOrder) setOrder({ ...order, heldOrder: undefined })
+                void change({ modelPinOrder: nextPinOrder })
+              }
+        }
       />
       {models.length === 0 && (
         <p className="text-sm text-muted">

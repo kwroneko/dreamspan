@@ -3,7 +3,7 @@
 // Every row has the same shape: the name, then one muted line of facts; the chosen row is
 // tinted and checked, and a model's pin sits at its end.
 import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual"
-import { useImperativeHandle, useLayoutEffect, useRef, useState, type Ref, type RefObject } from "react"
+import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref, type RefObject } from "react"
 import type { ModelChoice } from "../chat/modelChoices.ts"
 import { Icon } from "../../ui/Icon.tsx"
 import { ToggleIconButton, Tooltip } from "../../ui/Tooltip.tsx"
@@ -13,7 +13,7 @@ import { modelConnection, modelDetail, modelName, modelTime, modelWindow, modelW
 export type ModelRow =
   | { readonly heading: string; readonly key: string }
   /** `mixed`: the section spans connections, so the row names its connection. */
-  | { readonly model: ModelChoice; readonly key: string; readonly mixed: boolean }
+  | { readonly model: ModelChoice; readonly key: string; readonly mixed: boolean; readonly pinnedSection?: true }
   /** A choice that isn't a model ("No model"): its description is its line. */
   | { readonly choice: ModelChoice; readonly key: string }
 
@@ -82,7 +82,20 @@ function focusedIndex(rows: ReadonlyArray<ModelRow>, focus: ModelFocus | null) {
   return -1
 }
 
-type ModelFocus = { readonly key: string; readonly index: number; readonly control: "radio" | "pin" }
+type ModelFocus = { readonly key: string; readonly index: number; readonly control: "radio" | "pin" | "drag" }
+
+interface PinDrag {
+  readonly id: string
+  readonly from: number
+  /** Insertion slot in `0..draggablePins.length`. */
+  readonly to: number
+}
+
+interface DraggablePin {
+  readonly id: string
+  readonly rowIndex: number
+  readonly top: number
+}
 
 export function VirtualModelList({
   ref,
@@ -95,6 +108,7 @@ export function VirtualModelList({
   pinsReady,
   onChoose,
   onPin,
+  onReorderPins,
   focusRef
 }: {
   ref?: Ref<ModelListNavigation>
@@ -107,6 +121,7 @@ export function VirtualModelList({
   pinsReady: boolean
   onChoose: (value: string) => void
   onPin: (value: string) => void
+  onReorderPins?: ((visiblePinned: ReadonlyArray<string>, fromIndex: number, toIndex: number) => void) | undefined
   focusRef?: RefObject<HTMLElement | null> | undefined
 }) {
   "use no memo"
@@ -114,10 +129,20 @@ export function VirtualModelList({
   // The focused row by key, and its place when it was focused: rows regrouped under it (pins
   // changing elsewhere) keep it focused, or its neighbour when it left the list.
   const [focus, setFocus] = useState<ModelFocus | null>(null)
+  const [drag, setDrag] = useState<PinDrag | null>(null)
   // Whether focus is in the list, so a regroup that remounts or moves the row refocuses it.
   const inside = useRef(false)
   // A row the keys moved to that may mount only on the next render.
   const pending = useRef(false)
+  const pointerRef = useRef<{
+    readonly id: string
+    readonly from: number
+    readonly startY: number
+    y: number
+    active: boolean
+    cleanup: (() => void) | null
+  } | null>(null)
+  const suppressClickRef = useRef(false)
   const windowed = rows.length > 60
   const focused = focusedIndex(rows, focus)
   const current = Math.max(
@@ -125,6 +150,128 @@ export function VirtualModelList({
     rows.findIndex((row) => value !== null && valueOf(row) === value)
   )
   const offsetOf = (index: number) => rows.slice(0, index).reduce((total, row) => total + sizeOf(row), 0)
+  const draggablePins: Array<DraggablePin> = []
+  let runningTop = 0
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i]!
+    if ("model" in row && row.pinnedSection && pins[row.model.value] === true) {
+      draggablePins.push({ id: row.model.value, rowIndex: i, top: runningTop })
+    }
+    runningTop += sizeOf(row)
+  }
+  const canReorder = Boolean(onReorderPins && pinsReady && draggablePins.length >= 2)
+  const pinIndexById = new Map(draggablePins.map((entry, idx) => [entry.id, idx]))
+
+  const dropSlot = (clientY: number, list: ReadonlyArray<DraggablePin>) => {
+    const scroller = parent.current
+    if (!scroller || list.length === 0) return 0
+    const rect = scroller.getBoundingClientRect()
+    const contentY = clientY - rect.top + scroller.scrollTop
+    const idx = list.findIndex((entry) => contentY < entry.top + ROW / 2)
+    return idx === -1 ? list.length : idx
+  }
+
+  const latestDragRef = useRef({ draggablePins, onReorderPins, drag })
+  useLayoutEffect(() => {
+    latestDragRef.current = { draggablePins, onReorderPins, drag }
+  })
+
+  useEffect(
+    () => () => {
+      pointerRef.current?.cleanup?.()
+      pointerRef.current = null
+    },
+    []
+  )
+
+  const dragging = drag !== null
+  useEffect(() => {
+    if (!dragging) return
+    let frame = requestAnimationFrame(function step() {
+      const held = pointerRef.current
+      const scroller = parent.current
+      const box = scroller?.getBoundingClientRect()
+      if (held?.active && scroller && box) {
+        const speed =
+          held.y < box.top + 36
+            ? -Math.ceil((box.top + 36 - held.y) / 4)
+            : held.y > box.bottom - 36
+              ? Math.ceil((held.y - (box.bottom - 36)) / 4)
+              : 0
+        const towards = speed < 0 ? held.y < held.startY - 4 : held.y > held.startY + 4
+        if (speed !== 0 && towards) {
+          const before = scroller.scrollTop
+          scroller.scrollTop += speed
+          if (scroller.scrollTop !== before) {
+            const nextTo = dropSlot(held.y, latestDragRef.current.draggablePins)
+            setDrag((prev) => (prev && prev.to !== nextTo ? { ...prev, to: nextTo } : prev))
+          }
+        }
+      }
+      frame = requestAnimationFrame(step)
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [dragging])
+
+  const beginPinDrag = (itemId: string, from: number, clientY: number, immediate: boolean) => {
+    pointerRef.current?.cleanup?.()
+    const state = {
+      id: itemId,
+      from,
+      startY: clientY,
+      y: clientY,
+      active: immediate,
+      cleanup: null as (() => void) | null
+    }
+    const onMove = (event: PointerEvent) => {
+      state.y = event.clientY
+      if (!state.active) {
+        if (Math.abs(event.clientY - state.startY) < 5) return
+        state.active = true
+        suppressClickRef.current = true
+      }
+      const nextTo = dropSlot(event.clientY, latestDragRef.current.draggablePins)
+      setDrag((prev) =>
+        prev && prev.id === state.id && prev.to === nextTo ? prev : { id: state.id, from: state.from, to: nextTo }
+      )
+    }
+    const finish = (commit: boolean) => {
+      state.cleanup?.()
+      if (pointerRef.current === state) pointerRef.current = null
+      const activeDrag = latestDragRef.current.drag
+      setDrag(null)
+      if (state.active) {
+        suppressClickRef.current = true
+        window.setTimeout(() => {
+          suppressClickRef.current = false
+        }, 0)
+      }
+      if (commit && state.active) {
+        const list = latestDragRef.current.draggablePins
+        const currentTo = activeDrag?.id === state.id ? activeDrag.to : dropSlot(state.y, list)
+        const targetIndex = currentTo > state.from ? currentTo - 1 : currentTo
+        if (targetIndex !== state.from && targetIndex >= 0 && targetIndex < list.length) {
+          latestDragRef.current.onReorderPins?.(
+            list.map((entry) => entry.id),
+            state.from,
+            targetIndex
+          )
+        }
+      }
+    }
+    const onUp = () => finish(true)
+    const onCancel = () => finish(false)
+    window.addEventListener("pointermove", onMove)
+    window.addEventListener("pointerup", onUp)
+    window.addEventListener("pointercancel", onCancel)
+    state.cleanup = () => {
+      window.removeEventListener("pointermove", onMove)
+      window.removeEventListener("pointerup", onUp)
+      window.removeEventListener("pointercancel", onCancel)
+    }
+    pointerRef.current = state
+    if (immediate) setDrag({ id: itemId, from, to: from })
+  }
   // eslint-disable-next-line react-hooks/incompatible-library -- this component opts out of compiler memoization
   const virtualizer = useVirtualizer({
     count: rows.length,
@@ -167,7 +314,12 @@ export function VirtualModelList({
     const control = focus?.key === key ? focus.control : "radio"
     const row = parent.current?.querySelector<HTMLElement>(`[data-model-index="${focused}"]`)
     const radio = row?.querySelector<HTMLElement>("[role=radio]")
-    const target = (control === "pin" ? row?.querySelector<HTMLElement>("button[aria-pressed]") : radio) ?? radio
+    const target =
+      (control === "pin"
+        ? row?.querySelector<HTMLElement>("button[aria-pressed]")
+        : control === "drag"
+          ? row?.querySelector<HTMLElement>("[data-pin-handle]")
+          : radio) ?? radio
     if (focus && (focus.index !== focused || focus.key !== key)) {
       // The rows moved under the focused one: follow it, keeping it in view if focus is here.
       setFocus({ key, index: focused, control })
@@ -213,9 +365,22 @@ export function VirtualModelList({
     >
       {rows.length === 0 && <p className="px-2 py-2 text-sm text-muted">No matching models.</p>}
       <div
-        className="relative w-full"
+        className={`relative w-full${dragging ? " select-none" : ""}`}
         style={{ height: windowed ? virtualizer.getTotalSize() : offsetOf(rows.length) }}
       >
+        {drag !== null && drag.to !== drag.from && drag.to !== drag.from + 1 && draggablePins.length > 0 && (
+          <div
+            aria-hidden
+            data-pin-drop-indicator=""
+            className="pointer-events-none absolute inset-x-1 z-20 h-1 rounded-full bg-accent"
+            style={{
+              top:
+                (drag.to < draggablePins.length
+                  ? draggablePins[drag.to]!.top
+                  : draggablePins[draggablePins.length - 1]!.top + ROW) - 2
+            }}
+          />
+        )}
         {(windowed
           ? virtualizer.getVirtualItems()
           : rows.map((row, index) => ({ index, key: row.key, start: offsetOf(index), size: sizeOf(row) }))
@@ -236,19 +401,62 @@ export function VirtualModelList({
           const choice = "model" in row ? row.model : row.choice
           const checked = choice.value === value
           const pinned = pins[choice.value] === true
+          const pinIdx = "model" in row && row.pinnedSection && canReorder ? pinIndexById.get(choice.value) : undefined
+          const isDragged = drag?.id === choice.value
           return (
             <div
               key={item.key}
               data-model-index={item.index}
               data-picker-row={choice.value}
-              className={`absolute left-0 flex w-full items-center gap-1 rounded-md pe-2 ${checked ? "bg-accent/10" : "hover:bg-hover"}`}
+              className={`absolute left-0 flex w-full items-center gap-1 rounded-md pe-2 ${checked ? "bg-accent/10" : "hover:bg-hover"} ${isDragged ? "opacity-50" : ""}`}
               style={{ top: item.start, height: item.size }}
               onFocus={(event) => {
-                const control = event.target.getAttribute("role") === "radio" ? "radio" : "pin"
+                const el = event.target as HTMLElement
+                const control = el.closest("[data-pin-handle]")
+                  ? "drag"
+                  : el.getAttribute("role") === "radio"
+                    ? "radio"
+                    : "pin"
                 if (focus?.key !== row.key || focus.index !== item.index || focus.control !== control)
                   setFocus({ key: row.key, index: item.index, control })
               }}
             >
+              {pinIdx !== undefined && "model" in row && (
+                <Tooltip label="Drag to reorder pinned model, or press Up/Down arrows.">
+                  <button
+                    type="button"
+                    data-pin-handle=""
+                    aria-label={`Reorder ${modelName(row.model)}`}
+                    className="flex h-full w-6 shrink-0 cursor-grab touch-none items-center justify-center rounded-l-md ps-1 text-muted/60 outline-none hover:text-text focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-inset active:cursor-grabbing"
+                    onPointerDown={(event) => {
+                      if (event.button !== 0) return
+                      event.preventDefault()
+                      beginPinDrag(choice.value, pinIdx, event.clientY, true)
+                    }}
+                    onKeyDown={(event) => {
+                      const nextIdx =
+                        event.key === "ArrowUp" ? pinIdx - 1 : event.key === "ArrowDown" ? pinIdx + 1 : null
+                      if (nextIdx === null || nextIdx < 0 || nextIdx >= draggablePins.length) return
+                      event.preventDefault()
+                      event.stopPropagation()
+                      onReorderPins?.(
+                        draggablePins.map((entry) => entry.id),
+                        pinIdx,
+                        nextIdx
+                      )
+                    }}
+                  >
+                    <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                      <circle cx="5.5" cy="3.5" r="1.25" />
+                      <circle cx="10.5" cy="3.5" r="1.25" />
+                      <circle cx="5.5" cy="8" r="1.25" />
+                      <circle cx="10.5" cy="8" r="1.25" />
+                      <circle cx="5.5" cy="12.5" r="1.25" />
+                      <circle cx="10.5" cy="12.5" r="1.25" />
+                    </svg>
+                  </button>
+                </Tooltip>
+              )}
               <Tooltip
                 label={
                   "model" in row
@@ -267,8 +475,15 @@ export function VirtualModelList({
                       ? { "aria-description": row.choice.description }
                       : {})}
                   ref={checked ? (focusRef as RefObject<HTMLButtonElement | null>) : undefined}
-                  onClick={() => onChoose(choice.value)}
-                  className="flex h-full min-w-0 flex-1 flex-col justify-center rounded-md px-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-inset"
+                  onPointerDown={(event) => {
+                    if (pinIdx === undefined || event.button !== 0 || event.pointerType !== "mouse") return
+                    beginPinDrag(choice.value, pinIdx, event.clientY, false)
+                  }}
+                  onClick={() => {
+                    if (suppressClickRef.current) return
+                    onChoose(choice.value)
+                  }}
+                  className={`flex h-full min-w-0 flex-1 flex-col justify-center rounded-md ${pinIdx !== undefined ? "pe-2 ps-0.5" : "px-2"} text-left outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-inset`}
                 >
                   <span className={`truncate text-sm ${checked ? "font-medium" : ""}`}>
                     {"model" in row ? modelName(row.model) : row.choice.label}

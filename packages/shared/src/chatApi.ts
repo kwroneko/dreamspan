@@ -188,6 +188,8 @@ const displayFields = {
   modelSort: Schema.Literals(["name", "used"]),
   /** Model choices keyed by the connection/model pair, shared by all model pickers. */
   modelPins: Schema.Record(Schema.String, Schema.Boolean).check(Schema.isMaxProperties(500)),
+  /** Pinned model ids in the user's preferred order; pinned models not listed follow in name order. */
+  modelPinOrder: Schema.Array(Schema.String.check(Schema.isMaxLength(200))).check(Schema.isMaxLength(500)),
   modelRecent: Schema.Record(Schema.String, Schema.Number.check(Schema.isGreaterThanOrEqualTo(0))).check(
     Schema.isMaxProperties(100)
   ),
@@ -255,6 +257,8 @@ export const DisplayPrefsChange = Schema.Struct({
   presetSort: Schema.optionalKey(displayFields.presetSort),
   modelSort: Schema.optionalKey(displayFields.modelSort),
   modelPins: Schema.optionalKey(displayFields.modelPins),
+  /** The whole pinned-model order, replacing what's stored. */
+  modelPinOrder: Schema.optionalKey(displayFields.modelPinOrder),
   modelRecent: Schema.optionalKey(displayFields.modelRecent),
   lorebookSort: Schema.optionalKey(displayFields.lorebookSort),
   noteSort: Schema.optionalKey(displayFields.noteSort),
@@ -313,6 +317,7 @@ export const DEFAULT_DISPLAY_PREFS: DisplayPrefs = {
   presetSort: "name",
   modelSort: "name",
   modelPins: {},
+  modelPinOrder: [],
   modelRecent: {},
   lorebookSort: "name",
   noteSort: "name",

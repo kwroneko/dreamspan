@@ -216,12 +216,16 @@ export const changeDisplayPrefs = Effect.fnUntraced(function* (
     overrides.set(id, choice)
   }
   if (inheritChatBackground !== undefined) overrides.delete(inheritChatBackground)
+  const mergedPins = Object.fromEntries(Object.entries({ ...stored.modelPins, ...prefs.modelPins }).slice(-500))
+  const rawPinOrder = prefs.modelPinOrder !== undefined ? prefs.modelPinOrder : stored.modelPinOrder
+  const modelPinOrder = [...new Set(rawPinOrder)].filter((id) => mergedPins[id] !== false).slice(0, 500)
   const merged = {
     ...stored,
     ...prefs,
     chatBackground,
     chatBackgrounds: Object.fromEntries([...overrides].slice(-MAX_BACKGROUND_OVERRIDES)),
-    modelPins: Object.fromEntries(Object.entries({ ...stored.modelPins, ...prefs.modelPins }).slice(-500)),
+    modelPins: mergedPins,
+    modelPinOrder,
     modelRecent: Object.fromEntries(
       Object.entries({ ...stored.modelRecent, ...prefs.modelRecent })
         .map(([id, at]) => [id, Math.max(at, stored.modelRecent[id] ?? 0)] as const)

@@ -3,7 +3,13 @@
 // first, and the line under each name says when it was edited, used or archived.
 import { LibraryRef } from "@dreamspan/shared/library.ts"
 import { describe, expect, it } from "vitest"
-import { matchesModel, modelDetail, modelRows, modelsInOrder } from "../src/features/pickers/modelList.ts"
+import {
+  matchesModel,
+  modelDetail,
+  modelRows,
+  modelsInOrder,
+  reorderPinOrder
+} from "../src/features/pickers/modelList.ts"
 import { presetDetail, presetsInView, selectablePresets } from "../src/features/pickers/presetList.ts"
 
 const day = 86_400_000
@@ -171,5 +177,36 @@ describe("the model list", () => {
     ])
     expect(modelDetail(used.get("c1 m3"), now)).toBe("used 30 minutes ago")
     expect(modelDetail(undefined, now)).toBe("never used")
+  })
+  it("orders pinned models by pinOrder with name fallback, and splices subset reorders cleanly", () => {
+    const pins = { "c2 m1": true, "c1 m2": true, "c1 m3": true }
+    const rows = modelRows(models, "name", "", "", pins, used, false, ["c2 m1", "c1 m2"])
+    expect(rows.map((row) => ("heading" in row ? row.heading : "model" in row ? row.model.value : ""))).toEqual([
+      "Pinned",
+      "c2 m1",
+      "c1 m2",
+      "c1 m3"
+    ])
+    // Every pinned row without a search is marked as belonging to the pinned section.
+    expect(rows.filter((row) => "model" in row && row.pinnedSection)).toHaveLength(3)
+
+    // Reorder within a connection-filtered subset: c2 m1 (on Zeta) stays in slot 0 while Local's c1 m3 moves above c1 m2.
+    const next = reorderPinOrder(["c2 m1", "c1 m2", "c1 m3"], pins, models, ["c1 m2", "c1 m3"], 1, 0)
+    expect(next).toEqual(["c2 m1", "c1 m3", "c1 m2"])
+
+    // Reordering before any stored order preserves hidden connections' relative positions.
+    const fromDefault = reorderPinOrder([], pins, models, ["c1 m3", "c1 m2"], 1, 0)
+    expect(fromDefault).toEqual(["c1 m2", "c1 m3", "c2 m1"])
+
+    // Hidden/disabled connection pin stored in pinOrder stays preserved when reordering visible pins.
+    const withDisabled = reorderPinOrder(
+      ["c2 m1", "disabled x", "c1 m2"],
+      { ...pins, "disabled x": true },
+      models,
+      ["c2 m1", "c1 m2", "c1 m3"],
+      2,
+      0
+    )
+    expect(withDisabled).toEqual(["c1 m3", "disabled x", "c2 m1", "c1 m2"])
   })
 })
