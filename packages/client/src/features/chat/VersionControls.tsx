@@ -120,23 +120,49 @@ export function Versions({
 }) {
   // The ArrowRight command acts on the last reply only (replyCommands.ts).
   const key = latest ? " (ArrowRight outside inputs)" : ""
+  const { version } = entry
   return (
-    <SwipeArrows
-      count={entry.versionCount}
-      shownId={entry.version.id}
-      title={`Swipes of message #${positionOf(entry) + 1}`}
-      generated
-      versions={versions}
-      position={position}
-      next={{
-        label: "Generate another swipe",
-        hint: `Generate another swipe of this message, written by the model as its speaker.${key}`,
-        after: `Shows the next swipe; past the last, generates another.${key}`
-      }}
-      onStep={onStep}
-      onPick={onPick}
-      onFlag={onFlag}
-      onOpen={onOpen}
-    />
+    <div className="flex shrink-0 items-center">
+      <div className="flex shrink-0 items-center opacity-0 transition-opacity duration-100 group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100">
+        <IconButton
+          label={version.starred ? "Unstar this swipe" : "Star this swipe"}
+          hint={version.starred ? "Remove star from this swipe." : "Star this swipe so you can find it later."}
+          icon="star"
+          filled={version.starred}
+          aria-pressed={version.starred}
+          className={version.starred ? "text-warning! hover:text-warning!" : ""}
+          onClick={() => onFlag(version, { starred: !version.starred })}
+        />
+        <IconButton
+          label={version.hidden ? "Show this swipe in the arrows again" : "Hide this swipe from the arrows"}
+          hint={
+            version.hidden
+              ? "Show this swipe in the swipe arrows again."
+              : "Hide this swipe from the swipe arrows (kept in the Hidden tab)."
+          }
+          icon={version.hidden ? "eye" : "ghost"}
+          aria-pressed={version.hidden}
+          className={version.hidden ? "text-accent! hover:text-accent!" : ""}
+          onClick={() => onFlag(version, { hidden: !version.hidden })}
+        />
+      </div>
+      <SwipeArrows
+        count={entry.versionCount}
+        shownId={entry.version.id}
+        title={`Swipes of message #${positionOf(entry) + 1}`}
+        generated
+        versions={versions}
+        position={position}
+        next={{
+          label: "Generate another swipe",
+          hint: `Generate another swipe of this message, written by the model as its speaker.${key}`,
+          after: `Shows the next swipe; past the last, generates another.${key}`
+        }}
+        onStep={onStep}
+        onPick={onPick}
+        onFlag={onFlag}
+        onOpen={onOpen}
+      />
+    </div>
   )
 }
