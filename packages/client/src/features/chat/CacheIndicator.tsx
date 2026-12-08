@@ -91,7 +91,13 @@ export const cacheNotes = (session: ChatSession) => {
 }
 
 type Shown =
-  | { readonly kind: "uncached"; readonly tokens: number; readonly why: string }
+  | {
+      readonly kind: "uncached"
+      readonly tokens: number
+      readonly why: string
+      readonly expired: boolean
+      readonly previouslyCached?: number
+    }
   | { readonly kind: "warm"; readonly verified: boolean }
   | null
 
@@ -102,16 +108,21 @@ export const cacheState = (warmth: CacheWarmth | null, now: number): Shown => {
   if (warmth.changed !== null)
     return compactTokens(warmth.changed.tokens) === "0"
       ? null
-      : { kind: "uncached", tokens: warmth.changed.tokens, why: warmth.changed.reason }
+      : { kind: "uncached", tokens: warmth.changed.tokens, why: warmth.changed.reason, expired: false }
   if (!timed) return null
   if (now < warmth.expiresAt!) return { kind: "warm", verified: warmth.verified }
-  return compactTokens(warmth.prefixTokens) === "0"
-    ? null
-    : {
-        kind: "uncached",
-        tokens: warmth.prefixTokens,
-        why: `More than ${duration((warmth.expiresAt! - warmth.lastRequestAt) / 1000)} passed since the last request, so the provider's cache has expired.`
-      }
+  if (compactTokens(warmth.prefixTokens) === "0") return null
+  const total =
+    warmth.requestTokens !== undefined && warmth.requestTokens >= warmth.prefixTokens
+      ? warmth.requestTokens
+      : warmth.prefixTokens
+  return {
+    kind: "uncached",
+    tokens: total,
+    ...(total > warmth.prefixTokens ? { previouslyCached: warmth.prefixTokens } : {}),
+    expired: true,
+    why: `More than ${duration((warmth.expiresAt! - warmth.lastRequestAt) / 1000)} passed since the last request, so the provider's cache has expired.`
+  }
 }
 
 /**
@@ -231,6 +242,7 @@ export function CacheChip({ session, view }: { session: ChatSession; view: ChatV
   }
   const left = warm && countdown ? clock(expiresAt - now) : null
   const total = shown?.kind === "uncached" ? uncachedTotal(shown.tokens, warmth) : undefined
+  const allUncached = shown?.kind === "uncached" && (shown.expired || (total !== undefined && shown.tokens >= total))
   const ofTotal = total === undefined ? "" : ` of ${total.toLocaleString()}`
   const text =
     shown?.kind === "uncached"
@@ -240,7 +252,9 @@ export function CacheChip({ session, view }: { session: ChatSession; view: ChatV
         : `↻ ${notes[0]!.short}`
   const label =
     shown?.kind === "uncached"
-      ? `Cache: ${shown.tokens.toLocaleString()}${ofTotal} tokens uncached on the next reply. Why`
+      ? allUncached
+        ? `Cache: all ${shown.tokens.toLocaleString()} tokens uncached on the next reply. Why`
+        : `Cache: ${shown.tokens.toLocaleString()}${ofTotal} tokens uncached on the next reply. Why`
       : warm
         ? `Cache warm${left ? `, ${left} left` : ""}. Details`
         : `Cache: ${notes[0]!.text}`
@@ -252,7 +266,9 @@ export function CacheChip({ session, view }: { session: ChatSession; view: ChatV
       triggerLabel={label}
       hint={
         shown?.kind === "uncached"
-          ? "Part of your next reply's request is re-sent at full price instead of read from the provider's cache. Why"
+          ? allUncached
+            ? "Your next reply is sent at full price instead of read from the provider's cache. Why"
+            : "Part of your next reply's request is re-sent at full price instead of read from the provider's cache. Why"
           : warm
             ? "Your next reply should read this chat from the provider's cache, at a lower price. Details"
             : "What your next reply can read from the provider's cache. Details"
@@ -264,9 +280,31 @@ export function CacheChip({ session, view }: { session: ChatSession; view: ChatV
         {shown?.kind === "uncached" && (
           <>
             <p>
-              Your next reply re-sends about {shown.tokens.toLocaleString()}
-              {total === undefined ? "" : ` of its ${total.toLocaleString()}`} tokens at full price, instead of reading
-              them from the provider's cache.
+              {shown.expired ? (
+                shown.previouslyCached !== undefined ? (
+                  <>
+                    Your next reply sends all {shown.tokens.toLocaleString()} tokens at full price — the ~
+                    {shown.previouslyCached.toLocaleString()} previously cached tokens can no longer be read from the
+                    provider's cache.
+                  </>
+                ) : (
+                  <>
+                    Your next reply sends all ~{shown.tokens.toLocaleString()} tokens at full price instead of reading
+                    them from the provider's cache.
+                  </>
+                )
+              ) : allUncached ? (
+                <>
+                  Your next reply sends all {shown.tokens.toLocaleString()} tokens at full price instead of reading them
+                  from the provider's cache.
+                </>
+              ) : (
+                <>
+                  Your next reply re-sends about {shown.tokens.toLocaleString()}
+                  {total === undefined ? "" : ` of its ${total.toLocaleString()}`} tokens at full price, instead of
+                  reading them from the provider's cache.
+                </>
+              )}
             </p>
             <p className="text-muted">Why: {shown.why}</p>
           </>

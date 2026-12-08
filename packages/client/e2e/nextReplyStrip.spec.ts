@@ -205,7 +205,9 @@ test("a workshop's first Cache chip leaves the capabilities and working folder i
   await expectCacheChipAtMinWidth(page)
   expect(await offsets()).toEqual(before)
   await cacheChip(page).click()
-  await expect(page.getByRole("dialog", { name: "Not cached", exact: true })).toContainText(/of its [\d,]+ tokens/)
+  await expect(page.getByRole("dialog", { name: "Not cached", exact: true })).toContainText(
+    /sends all ~?[\d,]+ tokens at full price/
+  )
 })
 
 test.describe("a model added by hand gets a working cache chip, or none", () => {

@@ -73,13 +73,22 @@ describe("the cache chip", () => {
     expect(cacheState(warmth({ ttlS: null, expiresAt: null, changed }), 0)).toEqual({
       kind: "uncached",
       tokens: 2_926,
-      why: changed.reason
+      why: changed.reason,
+      expired: false
     })
     expect(cacheState(warmth({ changed }), 2_000)?.kind).toBe("uncached")
     expect(cacheState(warmth({}), 2_000)).toEqual({ kind: "warm", verified: true })
     expect(cacheState(warmth({}), 301_000)).toEqual({
       kind: "uncached",
       tokens: 2_926,
+      expired: true,
+      why: "More than 5 minutes passed since the last request, so the provider's cache has expired."
+    })
+    expect(cacheState(warmth({ prefixTokens: 15_367, requestTokens: 18_407 }), 301_000)).toEqual({
+      kind: "uncached",
+      tokens: 18_407,
+      previouslyCached: 15_367,
+      expired: true,
       why: "More than 5 minutes passed since the last request, so the provider's cache has expired."
     })
   })
