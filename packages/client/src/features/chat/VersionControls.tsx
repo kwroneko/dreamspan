@@ -19,6 +19,7 @@ export const stepFrom = (versions: ReadonlyArray<Version>, index: number, step: 
 export function SwipeArrows({
   count,
   shownId,
+  shownHidden = false,
   title,
   generated,
   versions,
@@ -33,6 +34,7 @@ export function SwipeArrows({
 }: {
   count: number
   shownId: string
+  shownHidden?: boolean | undefined
   title: string
   /** › past the last swipe makes another; false leaves it disabled there, explained by `next`. */
   generated: boolean
@@ -64,6 +66,7 @@ export function SwipeArrows({
       />
       <VersionPicker
         shownId={shownId}
+        shownHidden={shownHidden}
         count={count}
         title={title}
         flags={flags}
@@ -149,6 +152,7 @@ export function Versions({
       <SwipeArrows
         count={entry.versionCount}
         shownId={entry.version.id}
+        shownHidden={version.hidden}
         title={`Swipes of message #${positionOf(entry) + 1}`}
         generated
         versions={versions}

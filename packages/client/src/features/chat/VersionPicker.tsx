@@ -581,11 +581,61 @@ function Compare({
 }
 
 /**
- * `‹ 3/7 ›`'s counter: it opens the picker. `hiddenCount` versions are out of the arrows'
- * cycle; the counter numbers every version, so #4 is #4 wherever it's seen.
+ * Counter text and aria label between `‹` and `›`: counts only visible (non-hidden) swipes so
+ * the arrows step 1, 2, …, N without gaps and reaching N/N always matches generating a new swipe.
+ * A currently shown hidden swipe displays "Hidden" instead of an out-of-sequence index.
+ */
+export const swipeCounter = ({
+  versions,
+  position,
+  shownId,
+  count,
+  shownHidden = false
+}: {
+  readonly versions: ReadonlyArray<Version> | null
+  readonly position: number
+  readonly shownId: string
+  readonly count: number
+  readonly shownHidden?: boolean | undefined
+}): { readonly text: string; readonly label: string } => {
+  if (versions !== null && position >= 0) {
+    const visible = versions.filter((v) => !v.hidden)
+    const hiddenCount = versions.length - visible.length
+    const shown = versions[position]
+    const hiddenNote = hiddenCount > 0 ? `, ${hiddenCount} hidden` : ""
+    if (shown?.hidden) {
+      return {
+        text: "Hidden",
+        label: `Hidden swipe (${visible.length} visible${hiddenNote}): choose a swipe`
+      }
+    }
+    const visibleIndex = visible.findIndex((v) => v.id === shownId)
+    const visibleTotal = visible.length
+    if (visibleIndex >= 0) {
+      return {
+        text: `${visibleIndex + 1}/${visibleTotal}`,
+        label:
+          (visibleTotal === 1 ? "Swipe 1 of 1" : `Swipe ${visibleIndex + 1} of ${visibleTotal}`) +
+          `${hiddenNote}: choose a swipe`
+      }
+    }
+  }
+  if (shownHidden) {
+    return { text: "Hidden", label: "Hidden swipe: choose a swipe" }
+  }
+  return {
+    text: count === 1 ? "1/1" : `${count}`,
+    label: (count === 1 ? "Swipe 1 of 1" : `${count} swipes`) + ": choose a swipe"
+  }
+}
+
+/**
+ * `‹ 3/7 ›`'s counter: it opens the picker. Hidden swipes are excluded from the visible count
+ * between the arrows so stepping never skips numbers or generates before N/N.
  */
 export function VersionPicker({
   shownId,
+  shownHidden = false,
   count,
   title,
   flags,
@@ -596,6 +646,8 @@ export function VersionPicker({
   onPick,
   onFlag
 }: PickerProps & {
+  /** Whether the currently shown swipe is hidden (used before `versions` loads). */
+  shownHidden?: boolean | undefined
   /** How many swipes there are, before the list is read. */
   count: number
   /** The list's title: "Swipes of message #4". */
@@ -611,12 +663,7 @@ export function VersionPicker({
   const first = versions?.find((version) => version.id === pairIds?.[0])
   const second = versions?.find((version) => version.id === pairIds?.[1])
   const pair = first && second ? ([first, second] as const) : null
-  const hiddenCount = versions?.filter((v) => v.hidden).length ?? 0
-  const counter = count === 1 ? "1/1" : position >= 0 ? `${position + 1}/${count}` : `${count}`
-  const label =
-    (count === 1 ? "Swipe 1 of 1" : position >= 0 ? `Swipe ${position + 1} of ${count}` : `${count} swipes`) +
-    (hiddenCount > 0 ? `, ${hiddenCount} hidden` : "") +
-    ": choose a swipe"
+  const { text: counter, label } = swipeCounter({ versions, position, shownId, count, shownHidden })
   const openChange = (next: boolean) => {
     setOpen(next)
     if (next) onOpen()
