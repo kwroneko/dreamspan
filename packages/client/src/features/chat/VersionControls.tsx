@@ -124,18 +124,11 @@ export function Versions({
   // The ArrowRight command acts on the last reply only (replyCommands.ts).
   const key = latest ? " (ArrowRight outside inputs)" : ""
   const { version } = entry
+  const hoverReveal =
+    "opacity-0 transition-[color,background-color,opacity] duration-100 group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100"
   return (
     <div className="flex shrink-0 items-center">
-      <div className="flex shrink-0 items-center opacity-0 transition-opacity duration-100 group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100">
-        <IconButton
-          label={version.starred ? "Unstar this swipe" : "Star this swipe"}
-          hint={version.starred ? "Remove star from this swipe." : "Star this swipe so you can find it later."}
-          icon="star"
-          filled={version.starred}
-          aria-pressed={version.starred}
-          className={version.starred ? "text-warning! hover:text-warning!" : ""}
-          onClick={() => onFlag(version, { starred: !version.starred })}
-        />
+      <div className="flex shrink-0 items-center">
         <IconButton
           label={version.hidden ? "Show this swipe in the arrows again" : "Hide this swipe from the arrows"}
           hint={
@@ -145,8 +138,17 @@ export function Versions({
           }
           icon={version.hidden ? "eye" : "ghost"}
           aria-pressed={version.hidden}
-          className={version.hidden ? "text-accent! hover:text-accent!" : ""}
+          className={`${hoverReveal}${version.hidden ? " text-accent! hover:text-accent!" : ""}`}
           onClick={() => onFlag(version, { hidden: !version.hidden })}
+        />
+        <IconButton
+          label={version.starred ? "Unstar this swipe" : "Star this swipe"}
+          hint={version.starred ? "Remove star from this swipe." : "Star this swipe so you can find it later."}
+          icon="star"
+          filled={version.starred}
+          aria-pressed={version.starred}
+          className={version.starred ? "text-warning! hover:text-warning!" : hoverReveal}
+          onClick={() => onFlag(version, { starred: !version.starred })}
         />
       </div>
       <SwipeArrows
