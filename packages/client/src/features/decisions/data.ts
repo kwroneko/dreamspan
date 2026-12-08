@@ -41,7 +41,9 @@ function useDecisionModelChoices(enabled: boolean, current: string | null = null
               kind.decisions ? [kind.id as string] : []
             )
           )
-          const connections = (yield* client("ListConnections", undefined)).filter((c) => decisionKinds.has(c.kind))
+          const connections = (yield* client("ListConnections", undefined)).filter(
+            (c) => !c.disabled && decisionKinds.has(c.kind)
+          )
           const lists = yield* Effect.forEach(
             connections,
             (connection) =>

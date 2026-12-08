@@ -31,6 +31,7 @@ import { Field, Fieldset, focusFirstInvalid, formText, Input, SecretInput } from
 import { Select } from "../../ui/Select.tsx"
 import { Alert, Badge, Card, CardHeader, EmptyState } from "../../ui/Surface.tsx"
 import { useTitle } from "../shell.tsx"
+import { modelListsChanged } from "../chat/modelChoices.ts"
 import { AllowHostDialog } from "../credentials.tsx"
 import {
   effectiveBaseUrl,
@@ -1107,6 +1108,7 @@ export function ConnectionPage() {
 function ConnectionView(props: ConnectionSectionProps) {
   const { connection } = props
   useTitle(connection.name)
+  const toggleAction = useAction()
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-col gap-1">
@@ -1116,13 +1118,48 @@ function ConnectionView(props: ConnectionSectionProps) {
             ← Connections
           </Link>
         </Tooltip>
-        <CenterHeaderContent>
-          <h1 className="text-xl font-semibold [overflow-wrap:anywhere]">{connection.name}</h1>
-        </CenterHeaderContent>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <CenterHeaderContent>
+              <h1 className="text-xl font-semibold [overflow-wrap:anywhere]">{connection.name}</h1>
+            </CenterHeaderContent>
+            {connection.disabled && <Badge tone="warning">Disabled</Badge>}
+          </div>
+          <Button
+            variant={connection.disabled ? "primary" : "secondary"}
+            pending={toggleAction.pending}
+            hint={
+              connection.disabled
+                ? "Re-enables this connection so its models appear in pickers again."
+                : "Hides this connection’s models everywhere without deleting its settings."
+            }
+            onClick={async () => {
+              const result = await toggleAction.run(
+                (client) =>
+                  client("SetConnectionDisabled", {
+                    connectionId: connection.id,
+                    disabled: !connection.disabled,
+                    expectedRowVersion: connection.rowVersion
+                  }),
+                ["connections", "models", "decisions", "settings"]
+              )
+              if (result.ok) modelListsChanged()
+            }}
+          >
+            {connection.disabled ? "Enable" : "Disable"}
+          </Button>
+        </div>
         <p className="text-sm text-muted [overflow-wrap:anywhere]">
           {providerLabel(connection, props)} · {effectiveBaseUrl(connection, props)}
         </p>
       </div>
+      <ErrorAlert error={toggleAction.error} title="Couldn’t update connection" />
+      {connection.disabled && (
+        <Alert tone="warning" title="Connection disabled">
+          This connection is disabled. Its models are hidden from all pickers and won’t receive requests until you
+          re-enable it.
+        </Alert>
+      )}
       <SlotOutlet slot={connectionSections} props={props} />
     </div>
   )

@@ -172,7 +172,7 @@ export const makeProviderReadHandlers = Effect.gen(function* () {
     ListPriceFeedConnections: ({ usedSince }) =>
       sql<{ owner_user_id: string; id: string }>`
         SELECT c.owner_user_id, c.id FROM connections c
-        WHERE c.deleted_at IS NULL AND c.purged_at IS NULL
+        WHERE c.deleted_at IS NULL AND c.purged_at IS NULL AND c.disabled = 0
           AND json_extract(c.provider_settings_json, '$.priceEndpoint') = 1
           AND EXISTS (SELECT 1 FROM llm_requests r INDEXED BY llm_requests_connection
             WHERE r.connection_id = c.id AND r.started_at >= ${usedSince})

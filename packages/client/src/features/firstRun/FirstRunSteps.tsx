@@ -48,7 +48,7 @@ export function FirstRunSteps({ data }: { data: ShellLibrary }) {
   const steps: ReadonlyArray<Step> = [
     chosen
       ? { title: "Connect a model", done: true, detail: <ModelName chosen={chosen} /> }
-      : connections.value.length === 0
+      : !connections.value.some((c) => !c.disabled)
         ? {
             title: "Connect a model",
             done: false,

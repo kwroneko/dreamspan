@@ -219,6 +219,12 @@ export class AppCoreApi extends RpcGroup.make(
     success: Connection,
     error: Schema.Union([NotFound, StaleWrite, ServerError])
   }),
+  /** Disables or re-enables a connection without deleting it; disabled connections' models disappear everywhere. */
+  Rpc.make("SetConnectionDisabled", {
+    payload: { connectionId: ConnectionId, disabled: Schema.Boolean, expectedRowVersion: Schema.Int },
+    success: Connection,
+    error: Schema.Union([NotFound, StaleWrite, ServerError])
+  }),
   /**
    * A key typed for a connection: a new credential bound to its host, or null for no key.
    * Nothing returns a key: only its last 4 characters show.

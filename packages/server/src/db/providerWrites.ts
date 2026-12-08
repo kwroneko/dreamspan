@@ -279,6 +279,23 @@ export const makeProviderWriteHandlers = Effect.gen(function* () {
         })
       }).pipe(transaction(sql, "SetConnectionAccessToken")),
 
+    SetConnectionDisabled: ({ userId, connectionId, disabled, expectedRowVersion }) =>
+      Effect.gen(function* () {
+        const row = yield* ownedConnection(userId, connectionId)
+        if (row.row_version !== expectedRowVersion) {
+          return yield* new StaleWrite({
+            entity: "connection",
+            id: connectionId,
+            expected: expectedRowVersion,
+            actual: row.row_version
+          })
+        }
+        yield* sql`UPDATE connections SET disabled = ${disabled ? 1 : 0}, updated_at = ${Date.now()},
+                     row_version = row_version + 1
+                   WHERE id = ${connectionId}`
+        return yield* reloadConnection(connectionId)
+      }).pipe(transaction(sql, "SetConnectionDisabled")),
+
     SetConnectionProxy: ({ userId, connectionId, mode, urlEnc }) =>
       setSecrets(userId, connectionId, { proxy_mode: mode, proxy_url_enc: mode === "custom" ? urlEnc : null }).pipe(
         transaction(sql, "SetConnectionProxy")

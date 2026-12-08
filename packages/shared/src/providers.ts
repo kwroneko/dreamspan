@@ -217,6 +217,8 @@ export class Connection extends Schema.Class<Connection>("Connection")({
   maxConcurrent: Schema.NullOr(Schema.Int),
   proxyMode: ProxyMode,
   presetOverrideRefId: Schema.NullOr(RefId),
+  /** Disabled connections stay saved with their settings and models, but their models are hidden and unusable until re-enabled. */
+  disabled: Schema.Boolean,
   rowVersion: Schema.Int,
   createdAt: Schema.Number,
   updatedAt: Schema.Number

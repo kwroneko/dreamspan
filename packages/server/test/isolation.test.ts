@@ -1035,6 +1035,19 @@ const matrix: { readonly [Tag in Rpc.Tag<AppRpcs>]: Entry } = {
         )
       })
   },
+  SetConnectionDisabled: {
+    probe: (actor, owner) =>
+      Effect.flatMap(ownConnection(owner), (theirs) =>
+        refused(
+          actor.api.SetConnectionDisabled({
+            connectionId: owner.connectionId,
+            disabled: true,
+            expectedRowVersion: theirs.rowVersion
+          }),
+          "NotFound"
+        )
+      )
+  },
   SetConnectionKey: {
     probe: (actor, owner) =>
       Effect.flatMap(ownConnection(owner), (theirs) =>

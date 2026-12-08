@@ -133,7 +133,7 @@ export function ModelPicker({ selection, focusRef, focus, onChosen }: ModelPicke
     [choices, ordered, prefs.modelSort, query, connection, orderPins, prefs.modelPins, used]
   )
   // Refresh reads each connection's model list again: every connection, or the one filtered.
-  const known = AsyncResult.isSuccess(allConnections) ? allConnections.value : []
+  const known = AsyncResult.isSuccess(allConnections) ? allConnections.value.filter((entry) => !entry.disabled) : []
   const refreshTargets = connection === ALL ? known : known.filter((entry) => entry.id === connection)
   const refreshName = connection === ALL ? null : refreshTargets[0]?.name
   const choose = useCallback(

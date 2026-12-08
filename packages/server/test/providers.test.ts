@@ -692,7 +692,8 @@ describe("model refresh", () => {
         ]
       })
       assert.deepStrictEqual(stored, { updated: 2, stale: false })
-      const byKey = <M extends { readonly key: string }>(models: ReadonlyArray<M>) => new Map(models.map((m) => [m.key, m]))
+      const byKey = <M extends { readonly key: string }>(models: ReadonlyArray<M>) =>
+        new Map(models.map((m) => [m.key, m]))
       const first = byKey(yield* reader.ListModels({ userId: ana, connectionId: conn.id, includeHidden: false }))
       const endpoints = { fetchedAt: 3, list: [{ tag: "synthetic/fp8", name: "Synthetic" }] }
       yield* writer.SetModelEndpoints({ userId: ana, modelId: first.get("priced")!.id, endpoints })
@@ -880,5 +881,76 @@ describe("usage ledger", () => {
       assert.strictEqual(r2!.usageSource, "none")
       assert.deepStrictEqual(yield* reader.ListLlmRequests({ userId: bo, limit: 10, before: null }), [])
     }).pipe(Effect.provide(database()))
+  )
+
+  it.effect(
+    "disabling a connection preserves its models, enforces rowVersion and ownership, and re-enables cleanly",
+    () =>
+      Effect.gen(function* () {
+        const { writer, reader, ana, bo, create } = yield* setup
+        const conn = yield* create(ana)
+        assert.isFalse(conn.disabled)
+        const model = yield* writer.AddUserModel({
+          userId: ana,
+          connectionId: conn.id,
+          key: "kept-model",
+          overrides: {}
+        })
+
+        // Disable with correct rowVersion
+        const disabled = yield* writer.SetConnectionDisabled({
+          userId: ana,
+          connectionId: conn.id,
+          disabled: true,
+          expectedRowVersion: conn.rowVersion
+        })
+        assert.isTrue(disabled.disabled)
+        assert.strictEqual(disabled.rowVersion, conn.rowVersion + 1)
+
+        // Stale rowVersion is rejected
+        yield* fails(
+          writer.SetConnectionDisabled({
+            userId: ana,
+            connectionId: conn.id,
+            disabled: false,
+            expectedRowVersion: conn.rowVersion
+          }),
+          "StaleWrite"
+        )
+
+        // Another user cannot toggle it
+        yield* fails(
+          writer.SetConnectionDisabled({
+            userId: bo,
+            connectionId: conn.id,
+            disabled: false,
+            expectedRowVersion: disabled.rowVersion
+          }),
+          "NotFound"
+        )
+
+        // Models remain stored on the connection while disabled
+        const storedWhileDisabled = yield* reader.ListModels({
+          userId: ana,
+          connectionId: conn.id,
+          includeHidden: true
+        })
+        assert.deepStrictEqual(
+          storedWhileDisabled.map((m) => m.id),
+          [model.id]
+        )
+
+        // Re-enabling restores disabled=false without losing models
+        const enabled = yield* writer.SetConnectionDisabled({
+          userId: ana,
+          connectionId: conn.id,
+          disabled: false,
+          expectedRowVersion: disabled.rowVersion
+        })
+        assert.isFalse(enabled.disabled)
+        assert.strictEqual(enabled.rowVersion, disabled.rowVersion + 1)
+        const loaded = yield* reader.GetConnection({ userId: ana, connectionId: conn.id })
+        assert.isFalse(loaded.disabled)
+      }).pipe(Effect.provide(database()))
   )
 })

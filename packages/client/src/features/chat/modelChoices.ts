@@ -88,7 +88,7 @@ export const readModelChoices = (client: AppClient["Service"]) =>
       (yield* client("ListProviderKinds", undefined)).flatMap((kind) => (kind.decisions ? [kind.id as string] : []))
     )
     const connections: ReadonlyArray<Connection> = (yield* client("ListConnections", undefined)).filter(
-      (connection) => !decisionKinds.has(connection.kind)
+      (connection) => !connection.disabled && !decisionKinds.has(connection.kind)
     )
     const lists = yield* Effect.forEach(
       connections,
@@ -112,7 +112,7 @@ export const readModelChoices = (client: AppClient["Service"]) =>
                 connection
               )
               const feedPrice =
-                connection.providerSettings.priceEndpoint === true && model.upstream.priceFeed?.available !== false
+                connection.providerSettings?.priceEndpoint === true && model.upstream.priceFeed?.available !== false
                   ? (model.upstream.priceFeed?.price ?? null)
                   : null
               const price = feedPrice ?? resolved.price ?? null
@@ -157,6 +157,7 @@ const lastReads = new Map<string, Read>()
 let listVersion = 0
 const listWatchers = new Set<() => void>()
 export const modelListsChanged = () => {
+  lastReads.clear()
   listVersion++
   for (const watcher of [...listWatchers]) watcher()
 }

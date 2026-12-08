@@ -11,7 +11,12 @@ vi.hoisted(() => {
   vi.stubGlobal("location", { protocol: "http:", host: "127.0.0.1" })
 })
 
-const connection = (id: string, name: string, kind = "openai-chat") => ({ id, name, kind })
+const connection = (id: string, name: string, kind = "openai-chat", disabled = false) => ({
+  id,
+  name,
+  kind,
+  disabled
+})
 const model = (id: string, key: string, hidden = false) => ({ id, key, hidden, upstream: {}, overrides: {} })
 
 /** A client whose ListModels answers by connection id. */
@@ -71,6 +76,22 @@ it.effect("a decision model's connection isn't offered for replies", () =>
       fakeClient({ a: Effect.succeed([model("m1", "prose")]), j: Effect.succeed([model("m9", "jev")]) }, [
         connection("a", "Alpha"),
         connection("j", "Jev", "system-one")
+      ])
+    )
+    assert.strictEqual(read.connections, 1)
+    assert.deepStrictEqual(
+      read.models.map((choice) => choice.label),
+      ["Alpha · prose"]
+    )
+  })
+)
+
+it.effect("a disabled connection's models are omitted from pickers", () =>
+  Effect.gen(function* () {
+    const read = yield* readModelChoices(
+      fakeClient({ a: Effect.succeed([model("m1", "prose")]), d: Effect.succeed([model("m2", "paused")]) }, [
+        connection("a", "Alpha"),
+        connection("d", "Dormant", "openai-chat", true)
       ])
     )
     assert.strictEqual(read.connections, 1)

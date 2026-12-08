@@ -2277,6 +2277,17 @@ const WriteOpsChatOwn = RpcGroup.make(
     success: Connection,
     error: Schema.Union([NotFound, StaleWrite, StorageError])
   }),
+  /** Disables or re-enables a connection without deleting it. */
+  Rpc.make("SetConnectionDisabled", {
+    payload: {
+      userId: UserId,
+      connectionId: ConnectionId,
+      disabled: Schema.Boolean,
+      expectedRowVersion: Schema.Int
+    },
+    success: Connection,
+    error: Schema.Union([NotFound, StaleWrite, StorageError])
+  }),
   /** Persists a RouteGuard vetting/passive telemetry entry for one (connection, model, route). */
   Rpc.make("UpsertRouteGuardEntry", {
     payload: {

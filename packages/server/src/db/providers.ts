@@ -53,6 +53,7 @@ export interface ConnectionRow {
   readonly proxy_mode: ProxyMode
   readonly proxy_url_enc: Uint8Array | null
   readonly preset_override_ref_id: string | null
+  readonly disabled: number
   readonly cache_revision: number
   readonly row_version: number
   readonly created_at: number
@@ -86,6 +87,7 @@ export const toConnection = (row: ConnectionRow) =>
     maxConcurrent: row.max_concurrent,
     proxyMode: row.proxy_mode,
     presetOverrideRefId: row.preset_override_ref_id as RefId | null,
+    disabled: row.disabled === 1,
     rowVersion: row.row_version,
     createdAt: row.created_at,
     updatedAt: row.updated_at

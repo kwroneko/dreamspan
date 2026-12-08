@@ -3249,6 +3249,11 @@ export const layer = (options: ProvidersOptions = {}) =>
           Effect.gen(function* () {
             const offer = (event: ProviderEvent) => void Queue.offerUnsafe(queue, event)
             const prepared = yield* prepare(request.userId, request.connectionId)
+            if (prepared.connection.disabled)
+              return yield* providerError(
+                "unusable",
+                `${prepared.connection.name} is disabled; re-enable it in Settings → Connections or pick another model`
+              )
             if (prepared.kind.decide)
               return yield* providerError(
                 "unusable",
@@ -3819,6 +3824,7 @@ export const layer = (options: ProvidersOptions = {}) =>
             maxConcurrent: input.settings.maxConcurrent,
             proxyMode: "inherit",
             presetOverrideRefId: null,
+            disabled: false,
             rowVersion: 0,
             createdAt: now,
             updatedAt: now
@@ -3844,6 +3850,11 @@ export const layer = (options: ProvidersOptions = {}) =>
         Effect.gen(function* () {
           const auto = yield* AutoRequestGuard
           const prepared = yield* prepare(request.userId, request.connectionId)
+          if (prepared.connection.disabled)
+            return yield* providerError(
+              "unusable",
+              `${prepared.connection.name} is disabled; re-enable it in Settings → Connections or pick another model`
+            )
           const wire = prepared.kind.decide
           if (!wire)
             return yield* providerError("unusable", `${prepared.connection.name} doesn't answer decision questions`)
@@ -4204,8 +4215,13 @@ export const layer = (options: ProvidersOptions = {}) =>
           const own = yield* prepare(userId, connectionId)
           const ownTarget = { kind: own.kind.id, api: own.api, model: modelKey, baseUrl: own.baseUrl }
           if (via === null || via === connectionId)
-            return { own, ownTarget, remote: via === null ? null : { prepared: own, target: ownTarget } }
+            return {
+              own,
+              ownTarget,
+              remote: via === null || own.connection.disabled ? null : { prepared: own, target: ownTarget }
+            }
           const other = yield* prepare(userId, via)
+          if (other.connection.disabled) return { own, ownTarget, remote: null }
           const listed = yield* fromStorage(reader.ListModels({ userId, connectionId: via, includeHidden: true }))
           const model = countingModelKey(
             modelKey,

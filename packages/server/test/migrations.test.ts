@@ -201,7 +201,8 @@ describe("0002_files", () => {
           "summary_replace_cleared",
           "card_texts",
           "price_feed_null_price",
-          "discount_router_guard"
+          "discount_router_guard",
+          "connection_disabled"
         ]
       )
       // The existing row is kept, an image by default.
@@ -609,7 +610,8 @@ it.effect("fresh defaults include composer guidance, branch additions and global
       "0041_summary_replace_cleared",
       "0042_card_texts",
       "0043_price_feed_null_price",
-      "0044_discount_router_guard"
+      "0044_discount_router_guard",
+      "0045_connection_disabled"
     ])
   }).pipe(Effect.provide(layer()))
 )

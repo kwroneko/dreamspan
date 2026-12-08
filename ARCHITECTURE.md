@@ -841,6 +841,7 @@ The provider layer's storage (spec/PROVIDERS.md §2, §3.1, §9.1), in `db/basel
 - **Connections:**
   - `CreateConnection`: the caller picks the id, since secrets are encrypted bound to it
   - `UpdateConnection`: with `expectedRowVersion`
+  - `SetConnectionDisabled`: toggles `connections.disabled` (`expectedRowVersion`) without deleting settings, credentials, or models; disabled connections are omitted from all model pickers, decision routing, background price feeds, and remote token counting, and refuse inference (`stream`/`decide`) until re-enabled.
   - `SetConnectionKey` (a typed key or none, with `expectedRowVersion`), `SetConnectionCredential`, `SetConnectionHeaders` (with `expectedRowVersion`), `SetConnectionProxy`
   - `DeleteConnection`: through the bin. A purge leaves the tombstone described above.
   - `ListConnections`, `GetConnection`: secrets appear only as `hasKey`, `keyHint` and header names
@@ -1521,7 +1522,7 @@ It fails with a typed `ProviderError`.
 - a keyless local server
 
 **Client RPCs** (`api/providers.ts`, contract in `@dreamspan/shared/api.ts`):
-- **Connections:** `ListConnections`, `CreateConnection` (with an existing credential or a typed key), `UpdateConnection`, `SetConnectionKey`, `SetConnectionCredential`, `SetConnectionHeaders`, `SetConnectionProxy`, `DeleteConnection`, `TestConnection` (with an optional `modelId` to send the message to), and `TestConnectionDraft` (`ProviderListApi`: `CreateConnection`'s payload and an optional model id).
+- **Connections:** `ListConnections`, `CreateConnection` (with an existing credential or a typed key), `UpdateConnection`, `SetConnectionDisabled`, `SetConnectionKey`, `SetConnectionCredential`, `SetConnectionHeaders`, `SetConnectionProxy`, `DeleteConnection`, `TestConnection` (with an optional `modelId` to send the message to), and `TestConnectionDraft` (`ProviderListApi`: `CreateConnection`'s payload and an optional model id).
 - **Credentials:** `ListCredentials`, `CreateCredential`, `RenameCredential`, `ReplaceCredentialKey`, `AllowCredentialHost` (the key typed again), `DeleteCredential`.
 - **Models:** `RefreshModels`, `ListModels`, `AddUserModel`, `EditModel`, `SaveLearnedContext` (null forgets it), `SetModelHidden`, `SetModelsHidden`, and `EditModels` (in `AuthenticatedModelEditApi`, a group of its own: one more RPC in `AppCoreApi` exceeds TypeScript's instantiation depth).
 - **Discount routers & UnoRouter** (`@dreamspan/shared/routeGuard.ts`, `@dreamspan/shared/unorouterRouting.ts`, `@dreamspan/shared/discountRouterApi.ts`, `providers/unorouter.ts`, `providers/routeGuard.ts`, `db/migrationDiscountRouter.ts` `0044_discount_router_guard`, `db/routeGuard.ts`, `features/connections/UnoRouterRoutingEditor.tsx`):

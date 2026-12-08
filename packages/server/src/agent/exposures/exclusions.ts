@@ -329,6 +329,7 @@ export const operationExclusions: Readonly<Record<string, string>> = {
   SetComposerLibrary:
     "Not exposed: what's attached to the user's message is the user's choice (spec/WORKSHOP-CARDS.md §4.1).",
   SetConnectionCredential: "User-only security, consent, account, credential or network configuration.",
+  SetConnectionDisabled: "User-only security, consent, account, credential or network configuration.",
   SetConnectionHeaders: "User-only security, consent, account, credential or network configuration.",
   SetConnectionKey: "User-only security, consent, account, credential or network configuration.",
   SetConnectionProxy: "User-only security, consent, account, credential or network configuration.",

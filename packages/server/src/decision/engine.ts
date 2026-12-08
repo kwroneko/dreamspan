@@ -164,15 +164,16 @@ export class DecisionEngine extends Context.Service<DecisionEngine, DecisionEngi
         const answering = (userId: UserId, pointId: string) =>
           Effect.gen(function* () {
             const settings = yield* reader.GetDecisionSettings({ userId })
-            const on = settings.filter((entry) => entry.model !== null && entry.points[pointId]?.on === true)
+            const candidates = settings.filter((entry) => entry.model !== null && entry.points[pointId]?.on === true)
+            if (candidates.length === 0) return null
+            const names = new Map(
+              (yield* reader.ListConnections({ userId }))
+                .filter((connection) => !connection.disabled)
+                .map((connection) => [connection.id as string, connection.name])
+            )
+            const on = candidates.filter((entry) => names.has(entry.connectionId))
             if (on.length === 0) return null
             if (on.length === 1) return on[0]!
-            const names = new Map(
-              (yield* reader.ListConnections({ userId })).map((connection) => [
-                connection.id as string,
-                connection.name
-              ])
-            )
             return on.toSorted((a, b) =>
               (names.get(a.connectionId) ?? "").localeCompare(names.get(b.connectionId) ?? "")
             )[0]!

@@ -41,7 +41,7 @@ export function TokenCountingSection({ connection, kinds, providers }: Connectio
   const action = useAction()
   if (!AsyncResult.isSuccess(counting) || !AsyncResult.isSuccess(connections)) return null
   const via = counting.value.find((choice) => choice.connectionId === connection.id)?.via ?? null
-  const others = connections.value.filter((c) => c.id !== connection.id)
+  const others = connections.value.filter((c) => c.id !== connection.id && !c.disabled)
   const byId = new Map(connections.value.map((c) => [c.id as string, c]))
   const items: Array<SelectItem<string>> = [
     { value: LOCAL, label: "Local estimate", description: LOCAL_TEXT },
@@ -56,7 +56,8 @@ export function TokenCountingSection({ connection, kinds, providers }: Connectio
       description: sends(other, connection, setup)
     }))
   ]
-  const chosen = via ? byId.get(via) : undefined
+  const rawChosen = via ? byId.get(via) : undefined
+  const chosen = rawChosen && (rawChosen.id === connection.id || !rawChosen.disabled) ? rawChosen : undefined
   return (
     <Card>
       <CardHeader title="Token counts" about="Choose how to count tokens for this connection’s models." />

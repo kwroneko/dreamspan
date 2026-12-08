@@ -285,7 +285,7 @@ export const builtinOperationExposures: readonly OperationExposure[] = [
         if (change.ref)
           change.ref = (yield* library(ctx, change._tag === "Preset" ? "preset" : "lorebook", change.ref)).id
         if (change._tag === "Model") {
-          const connections = yield* ctx.reader.ListConnections({ userId: ctx.userId })
+          const connections = (yield* ctx.reader.ListConnections({ userId: ctx.userId })).filter((c) => !c.disabled)
           const matches = connections.filter(
             (c) =>
               c.id === change.connection || c.name.toLocaleLowerCase() === String(change.connection).toLocaleLowerCase()

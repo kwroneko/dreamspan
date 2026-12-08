@@ -33,7 +33,7 @@ const owned = (sql: SqlClient.SqlClient, userId: UserId, ids: ReadonlyArray<stri
   ids.length === 0
     ? Effect.succeed(new Set<string>())
     : sql<{ id: string }>`SELECT id FROM connections WHERE owner_user_id = ${userId}
-        AND deleted_at IS NULL AND purged_at IS NULL AND id IN ${sql.in([...new Set(ids)])}`.pipe(
+        AND deleted_at IS NULL AND purged_at IS NULL AND disabled = 0 AND id IN ${sql.in([...new Set(ids)])}`.pipe(
         Effect.map((rows) => new Set(rows.map((row) => row.id)))
       )
 

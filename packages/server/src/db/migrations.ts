@@ -529,7 +529,11 @@ export const migrationDefinitions = {
     ]
   },
   // spec/UNOROUTER.md §2.2: optional connection access token and shared discount-router RouteGuard tables.
-  "0044_discount_router_guard": { statements: discountRouterMigration }
+  "0044_discount_router_guard": { statements: discountRouterMigration },
+  // Disable/enable connections without deleting them: hides models everywhere and blocks inference.
+  "0045_connection_disabled": {
+    statements: [`ALTER TABLE connections ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0`]
+  }
 } satisfies Readonly<Record<string, MigrationDefinition>>
 
 const runAll = (statements: ReadonlyArray<string>) =>

@@ -458,7 +458,8 @@ export const makeRouteGuardService = (deps: {
             headers: {
               "content-type": "application/json",
               authorization: `Bearer ${ctx.apiKey}`,
-              ...(isAnthropic ? { "x-api-key": ctx.apiKey, "anthropic-version": "2023-06-01" } : {}),
+              ...(isAnthropic && ctx.apiKey ? { "x-api-key": ctx.apiKey } : {}),
+              ...(isAnthropic ? { "anthropic-version": "2023-06-01" } : {}),
               "x-group": group,
               ...ctx.headers
             },

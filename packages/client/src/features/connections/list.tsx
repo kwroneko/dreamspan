@@ -22,6 +22,7 @@ import { Switch } from "../../ui/Choice.tsx"
 import { Select } from "../../ui/Select.tsx"
 import { Badge, Card, CardHeader, EmptyState } from "../../ui/Surface.tsx"
 import { useTitle } from "../shell.tsx"
+import { modelListsChanged } from "../chat/modelChoices.ts"
 import { refreshHint, useRefreshModels } from "./refreshModels.ts"
 import { CheckResult, TEST_HINT } from "./check.tsx"
 import {
@@ -52,11 +53,13 @@ import {
 export function ConnectionsPage() {
   useTitle("Connections")
   const [importing, setImporting] = useState(false)
+  const [togglingId, setTogglingId] = useState<ConnectionId | null>(null)
   const action = useAction()
+  const toggleAction = useAction()
   const navigate = useNavigate()
   const refreshing = useRefreshModels()
   const known = useAtomValue(connectionsAtom)
-  const targets = AsyncResult.isSuccess(known) ? known.value : []
+  const targets = AsyncResult.isSuccess(known) ? known.value.filter((c) => !c.disabled) : []
   return (
     <Card>
       <CardHeader
@@ -89,6 +92,11 @@ export function ConnectionsPage() {
       {refreshing.error && (
         <div className="mb-3">
           <ErrorAlert error={refreshing.error} />
+        </div>
+      )}
+      {toggleAction.error && (
+        <div className="mb-3">
+          <ErrorAlert error={toggleAction.error} title="Couldn’t update connection" />
         </div>
       )}
       {importing && (
@@ -140,30 +148,66 @@ export function ConnectionsPage() {
           ) : (
             <ul className="flex flex-col divide-y divide-border">
               {connections.map((connection) => (
-                <li key={connection.id} className="flex flex-col gap-1 py-3 first:pt-0 last:pb-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Tooltip label="Opens this connection’s settings.">
-                      <Link
-                        to="/settings/connections/$connectionId"
-                        params={{ connectionId: connection.id }}
-                        className="font-medium text-accent underline-offset-4 hover:underline"
-                      >
-                        {connection.name}
-                      </Link>
-                    </Tooltip>
-                    {connection.hasKey ? (
-                      <Badge>key •••• {connection.keyHint || "set"}</Badge>
-                    ) : (
-                      <Badge tone="warning">no key</Badge>
-                    )}
-                    {connection.proxyMode !== "inherit" && (
-                      <Badge>{connection.proxyMode === "direct" ? "direct" : "own proxy"}</Badge>
-                    )}
+                <li key={connection.id} className="flex items-start justify-between gap-3 py-3 first:pt-0 last:pb-0">
+                  <div className="flex min-w-0 flex-col gap-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Tooltip label="Opens this connection’s settings.">
+                        <Link
+                          to="/settings/connections/$connectionId"
+                          params={{ connectionId: connection.id }}
+                          className={
+                            connection.disabled
+                              ? "font-medium text-muted underline-offset-4 hover:underline"
+                              : "font-medium text-accent underline-offset-4 hover:underline"
+                          }
+                        >
+                          {connection.name}
+                        </Link>
+                      </Tooltip>
+                      {connection.disabled && <Badge tone="warning">disabled</Badge>}
+                      {connection.hasKey ? (
+                        <Badge>key •••• {connection.keyHint || "set"}</Badge>
+                      ) : (
+                        <Badge tone="warning">no key</Badge>
+                      )}
+                      {connection.proxyMode !== "inherit" && (
+                        <Badge>{connection.proxyMode === "direct" ? "direct" : "own proxy"}</Badge>
+                      )}
+                    </div>
+                    <p className="text-sm text-muted [overflow-wrap:anywhere]">
+                      {providerLabel(connection, { kinds, providers })} ·{" "}
+                      {effectiveOrigin(connection, { kinds, providers }) ?? "no address"}
+                    </p>
                   </div>
-                  <p className="text-sm text-muted [overflow-wrap:anywhere]">
-                    {providerLabel(connection, { kinds, providers })} ·{" "}
-                    {effectiveOrigin(connection, { kinds, providers }) ?? "no address"}
-                  </p>
+                  <Button
+                    variant={connection.disabled ? "primary" : "secondary"}
+                    pending={toggleAction.pending && togglingId === connection.id}
+                    disabled={toggleAction.pending && togglingId !== connection.id}
+                    hint={
+                      connection.disabled
+                        ? "Re-enables this connection so its models appear in pickers again."
+                        : "Hides this connection’s models everywhere without deleting its settings."
+                    }
+                    onClick={async () => {
+                      setTogglingId(connection.id)
+                      try {
+                        const result = await toggleAction.run(
+                          (client) =>
+                            client("SetConnectionDisabled", {
+                              connectionId: connection.id,
+                              disabled: !connection.disabled,
+                              expectedRowVersion: connection.rowVersion
+                            }),
+                          ["connections", "models", "decisions", "settings"]
+                        )
+                        if (result.ok) modelListsChanged()
+                      } finally {
+                        setTogglingId(null)
+                      }
+                    }}
+                  >
+                    {connection.disabled ? "Enable" : "Disable"}
+                  </Button>
                 </li>
               ))}
             </ul>

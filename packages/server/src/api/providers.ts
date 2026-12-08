@@ -337,6 +337,12 @@ export const makeProviderHandlers = Effect.gen(function* () {
           Effect.tap(() => warmth.refreshUser(id, true))
         )
       ).pipe(Effect.catchTag(["StorageError", "RpcClientError"], toServerError("UpdateConnection"))),
+    SetConnectionDisabled: ({ connectionId, disabled, expectedRowVersion }) =>
+      Effect.flatMap(userId, (id) =>
+        writer
+          .SetConnectionDisabled({ userId: id, connectionId, disabled, expectedRowVersion })
+          .pipe(Effect.tap(() => warmth.refreshUser(id, true)))
+      ).pipe(Effect.catchTag(["StorageError", "RpcClientError"], toServerError("SetConnectionDisabled"))),
     SetConnectionKey: ({ connectionId, apiKey, expectedRowVersion }) =>
       Effect.flatMap(userId, (id) =>
         providers
