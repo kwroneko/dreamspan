@@ -316,8 +316,8 @@ export const builtinProviders: ReadonlyArray<ProviderDefinition> = [
     auth: [{ ...apiKey, about: "An API key (sk-…) from UnoRouter’s Tokens page." }],
     defaults: { cacheBreakpoints: "auto" },
     settings: ["unorouter", "cacheTtlS"],
-    cacheContract: null,
-    cacheLifetime: "Depends on the supplier group (typically ~5 minutes when real caching is active)",
+    cacheContract: "unorouter",
+    cacheLifetime: "Depends on the model family and supplier group (~5 minutes for Claude, Gemini, and GPT)",
     accounting: [
       "Estimated from the active supplier group’s live catalog ratio (input, cache read, and 1.25× cache write).",
       "Add an optional Account Access Token to reconcile exact billed USD charges and tokens from UnoRouter’s account log."

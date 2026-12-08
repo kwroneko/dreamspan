@@ -43,6 +43,7 @@ const policy = (ttlS: number, source: string, fixed = false): CachePolicy => ({ 
 const claudeSource = "https://platform.claude.com/docs/en/build-with-claude/prompt-caching"
 const openaiSource = "https://developers.openai.com/api/docs/guides/prompt-caching"
 const routerSource = "https://openrouter.ai/docs/guides/best-practices/prompt-caching"
+const unoRouterSource = "https://unorouter.com"
 const bedrockSource = "https://docs.aws.amazon.com/bedrock/latest/userguide/prompt-caching.html"
 const azureSource = "https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/prompt-caching"
 
@@ -114,6 +115,14 @@ export const documentedCachePolicy = (target: Target, payload: Record<string, un
     // Other upstreams (DeepSeek, xAI, Moonshot...) state no lifetime through OpenRouter.
     return null
   }
+  if (provider === "unorouter") {
+    const key = model.replace(/^uno\./, "").split(":", 1)[0]!
+    if (target.api === "anthropic-messages") return policy(hour ? 3600 : 300, unoRouterSource)
+    if (/^(?:anthropic\/)?claude/.test(key)) return explicit ? policy(hour ? 3600 : 300, unoRouterSource) : null
+    if (/^(?:google\/)?gemini/.test(key)) return policy(explicit ? 300 : 180, unoRouterSource)
+    if (knownOpenAI(key)) return openaiPolicy(key, payload, unoRouterSource)
+    return null
+  }
   if (["moonshotai", "moonshotai-cn"].includes(provider) && /(?:kimi[-/]?)?k3(?:[-.]|$)/.test(model)) {
     const options = object(payload.prompt_cache_options)
     // K3 Messages ignores per-message markers: only its top-level control writes.
@@ -169,7 +178,7 @@ export const documentedCacheMinimum = (target: Target): number | null => {
   const claude = /claude-?((?:fable|mythos|opus|sonnet|haiku)[-.]?[\w.-]*)/.exec(model)?.[1]?.replace(/\./g, "-")
   if (
     claude &&
-    ["anthropic", "openrouter", "amazon-bedrock", "google-vertex", "vercel-ai-gateway"].includes(provider)
+    ["anthropic", "openrouter", "unorouter", "amazon-bedrock", "google-vertex", "vercel-ai-gateway"].includes(provider)
   ) {
     // claudeSource, "Cache limitations" (read 2026-11-07).
     if (/^(fable|mythos-5|opus-5|sonnet-5-5|haiku-5)/.test(claude)) return 512
@@ -191,11 +200,16 @@ export const documentedCacheMinimum = (target: Target): number | null => {
   }
   // routerSource: Gemini Pro 4,096, Flash 1,024.
   if (provider === "openrouter" && /^google\/gemini/.test(model)) return /pro/.test(model) ? 4096 : 1024
+  if (provider === "unorouter") {
+    const key = model.replace(/^uno\./, "").split(":", 1)[0]!
+    if (/^(?:google\/)?gemini/.test(key)) return /pro/.test(key) ? 4096 : 1024
+    if (knownOpenAI(key)) return 1024
+  }
   return null
 }
 
 /**
- * OpenAI's automatic prompt cache, direct, on Azure or through OpenRouter: best effort, with no
+ * OpenAI's automatic prompt cache, direct, on Azure or through OpenRouter/UnoRouter: best effort, with no
  * markers and its own routing, so the estimate is calibrated from the reads it reports.
  */
 export const bestEffortCache = (target: Target): boolean => {
@@ -207,5 +221,6 @@ export const bestEffortCache = (target: Target): boolean => {
   // on Chat Completions, which takes no markers there, and models before GPT-5.6 on Responses.
   if (provider === "amazon-bedrock" && bedrockOpenAI(model, target.api))
     return target.api === "openai-completions" || !newerGPT(model)
+  if (provider === "unorouter") return knownOpenAI(model.replace(/^uno\./, "").split(":", 1)[0]!)
   return provider === "openrouter" && /^openai\//.test(model)
 }

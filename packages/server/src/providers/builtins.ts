@@ -240,7 +240,7 @@ export const layer = Layer.effectDiscard(
       id: "unorouter-cache-control",
       appliesTo: (target) => target.kind === "unorouter" && target.api === "openai-completions",
       transform: (payload, request) => {
-        const key = (request.target.model ?? "").split(":", 1)[0]!
+        const key = (request.target.model ?? "").replace(/^uno\./i, "").split(":", 1)[0]!
         const family = /^(?:anthropic\/)?claude/i.test(key)
           ? "anthropic"
           : /^(?:google\/)?gemini/i.test(key)

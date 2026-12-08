@@ -212,6 +212,18 @@ for (const [providerId, api, model, payload, ttl] of [
   ["openrouter", "openai-completions", "openai/gpt-5.6-custom", {}, 1800],
   ["openrouter", "openai-completions", "deepseek/deepseek-custom", {}, null],
   ["openrouter", "openai-completions", "x-ai/grok-custom", {}, null],
+  // UnoRouter: by the model family (with or without vendor or uno. prefix).
+  ["unorouter", "openai-completions", "gemini-3.1-pro-preview", explicit, 300],
+  ["unorouter", "openai-completions", "gemini-3.1-pro-preview", {}, 180],
+  ["unorouter", "openai-completions", "google/gemini-2.5-flash", explicit, 300],
+  ["unorouter", "openai-completions", "uno.gemini-2.5-pro", {}, 180],
+  ["unorouter", "openai-completions", "claude-opus-4-6", explicit, 300],
+  ["unorouter", "openai-completions", "claude-opus-4-6", {}, null],
+  ["unorouter", "anthropic-messages", "claude-opus-4-6", claudeMarker, 300],
+  ["unorouter", "anthropic-messages", "claude-opus-4-6", hour, 3600],
+  ["unorouter", "openai-completions", "gpt-4.1-mini", {}, 300],
+  ["unorouter", "openai-completions", "uno.gpt-5.6", {}, 1800],
+  ["unorouter", "openai-completions", "deepseek-v3.2", {}, null],
   // No documented lifetime: unknown, so the chip shows only a changed prefix.
   ["deepseek", "openai-completions", "deepseek-custom", {}, null],
   ["google", "google-generative-ai", "gemini-custom", {}, null]

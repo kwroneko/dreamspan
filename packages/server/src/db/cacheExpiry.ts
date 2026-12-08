@@ -16,7 +16,8 @@ export const cacheExpiry = (
     readonly cache_write: number | null
     readonly model_id: string | null
   },
-  previous: ContextSnapshot
+  previous: ContextSnapshot,
+  fallbackTtl: number | null = null
 ) =>
   Effect.gen(function* () {
     let origin: number | null = last.started_at
@@ -52,7 +53,7 @@ export const cacheExpiry = (
       }
     }
     const historicalTtl = originSnapshot.wire?.cache
-      ? originSnapshot.wire.cache.ttlS
-      : originSnapshot.inputs.model?.cacheTtlS
+      ? (originSnapshot.wire.cache.ttlS ?? fallbackTtl)
+      : (originSnapshot.inputs.model?.cacheTtlS ?? fallbackTtl)
     return origin === null || historicalTtl == null ? null : origin + historicalTtl * 1000
   })

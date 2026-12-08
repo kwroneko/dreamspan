@@ -514,10 +514,20 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
         const sameModel =
           next.inputs.model.modelId === previous.inputs.model?.modelId &&
           next.inputs.model.connectionId === previous.inputs.model?.connectionId
+        // Earlier requests sent before a provider gained a cacheContract recorded wire.cache.ttlS = null;
+        // if that request actually hit/wrote cache and the model now has a contract TTL, use it.
+        const fallbackTtl =
+          sameModel &&
+          previous.wire?.cache?.ttlS == null &&
+          previous.inputs.model?.cacheContract == null &&
+          next.inputs.model.cacheTtlS !== null &&
+          (last.cache_read ?? 0) + (last.cache_write ?? 0) > 0
+            ? next.inputs.model.cacheTtlS
+            : null
         const ttlS =
           (!next.inputs.model.cacheTtlOverride && sameModel
             ? previous.wire?.cache
-              ? previous.wire.cache.ttlS
+              ? (previous.wire.cache.ttlS ?? fallbackTtl)
               : next.inputs.model.cacheTtlS
             : next.inputs.model.cacheTtlS) ?? null
         // Counted as the request view counts (calibrated), and for the next request's own messages
@@ -628,7 +638,7 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
           } as const)
         const lastRead = last.cache_read ?? 0
         const reusable = bestEffort ? Math.min(prefixTokens, lastRead) : prefixTokens
-        const expiresAt = yield* cacheExpiry(sql, userId, chatId, last, previous)
+        const expiresAt = yield* cacheExpiry(sql, userId, chatId, last, previous, fallbackTtl)
         return {
           ...boundary,
           warmth:
