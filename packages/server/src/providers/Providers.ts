@@ -4085,7 +4085,6 @@ export const layer = (options: ProvidersOptions = {}) =>
               ? { ...baseSources, list: { price: unoServing.price, fetchedAt: now(), endpoints: true } }
               : baseSources
           const price = unoServing?.price ?? (sources ? firstPrice(sources) : modelPrice(model))
-          if (!price) return null
           const costSettings = yield* reader.GetCostSettings({ userId })
           const pricing = {
             settings: costSettings,
@@ -4109,7 +4108,7 @@ export const layer = (options: ProvidersOptions = {}) =>
                 },
                 pricing,
                 capture: emptyCapture(),
-                price,
+                price: price ?? null,
                 ...(sources ? { sources } : {})
               },
               true
@@ -4120,11 +4119,13 @@ export const layer = (options: ProvidersOptions = {}) =>
           const uncached = Math.max(0, totalTokens - cached)
           const warmCost = cached > 0 ? compute(uncached, cached) : cold
           const inputAmount = warmCost ? warmCost.amount : cold.amount
+          const effectiveInputRate = cold.rates?.input ?? price?.input ?? 0
+          const effectiveOutputRate = cold.rates?.output ?? price?.output ?? 0
           const listInputRate = model.upstream.originalPrice?.input ?? null
           const discountPct =
             unoServing?.discountPct ??
-            (listInputRate !== null && listInputRate > 0 && price.input < listInputRate
-              ? Math.round(((listInputRate - price.input) / listInputRate) * 100)
+            (listInputRate !== null && listInputRate > 0 && effectiveInputRate < listInputRate
+              ? Math.round(((listInputRate - effectiveInputRate) / listInputRate) * 100)
               : null)
           const openRouterPin = isOpenRouterTarget(connection)
             ? pinnedRoute(
@@ -4138,14 +4139,14 @@ export const layer = (options: ProvidersOptions = {}) =>
             input: inputAmount,
             coldInput: cold.amount,
             currency: cold.currency,
-            inputRate: price.input,
-            outputRate: price.output,
-            cacheReadRate: price.cacheRead ?? null,
-            cacheWriteRate: price.cacheWrite ?? null,
+            inputRate: effectiveInputRate,
+            outputRate: effectiveOutputRate,
+            cacheReadRate: cold.rates?.read ?? price?.cacheRead ?? null,
+            cacheWriteRate: cold.rates?.write ?? price?.cacheWrite ?? null,
             listInputRate,
             discountPct,
             servingRoute: unoServing?.group ?? openRouterPin ?? null,
-            warm: cached > 0
+            warm: cached > 0 && warmCost !== null && warmCost.amount < cold.amount
           } satisfies NextCostEstimate
         }).pipe(Effect.catch(() => Effect.succeed(null)))
 

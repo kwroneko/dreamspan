@@ -1334,7 +1334,8 @@ export class ChatSession {
           ...(event.model === undefined ? {} : { model: event.model }),
           ...(event.images === undefined ? {} : { images: event.images }),
           ...(event.thinking === undefined ? {} : { thinking: event.thinking }),
-          ...(event.imageTokens === undefined ? {} : { imageTokens: event.imageTokens })
+          ...(event.imageTokens === undefined ? {} : { imageTokens: event.imageTokens }),
+          ...(event.nextCost === undefined ? {} : { nextCost: event.nextCost })
         }
         return this.update({
           cache: JSON.stringify(event.warmth) === JSON.stringify(this.view.cache) ? this.view.cache : event.warmth,

@@ -85,6 +85,32 @@ it.live(
       const branched = yield* api.GetNextContext({ chatId: chat.id, leafSlotId: null })
       assert.strictEqual(branched.leafSlotId, branch.entry.slotId)
       assert.isNotNull(branched.warmth?.changed ?? null)
+
+      // Pricing the model via a user price rule produces a next-send input cost estimate on GetNextContext.
+      const beforePricing = yield* api.GetNextContext({ chatId: chat.id, leafSlotId: null })
+      assert.strictEqual(beforePricing.nextCost ?? null, null)
+      const currentCosts = yield* api.GetCostSettings()
+      yield* api.SetCostSettings({
+        expectedRevision: currentCosts.revision,
+        rules: [
+          {
+            id: "test-price",
+            name: "Test price",
+            kind: null,
+            connectionId: connection.id,
+            model: model.key,
+            upstream: null,
+            currency: "USD",
+            rates: { input: 0.48, output: 2.4, read: 0.048, write: 0.48, writeLong: 0.48 },
+            tiers: []
+          }
+        ]
+      })
+      const priced = yield* api.GetNextContext({ chatId: chat.id, leafSlotId: null })
+      assert.isNotNull(priced.nextCost ?? null)
+      assert.closeTo(priced.nextCost!.inputRate, 0.48, 1e-6)
+      assert.closeTo(priced.nextCost!.outputRate, 2.4, 1e-6)
+      assert.isAbove(priced.nextCost!.input, 0)
     }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
   },
   120_000
