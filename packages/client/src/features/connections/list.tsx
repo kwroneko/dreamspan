@@ -18,6 +18,7 @@ import { AsyncView, ErrorAlert, useAction } from "../../actions.tsx"
 import type { AppError } from "../../errors.ts"
 import { Button, buttonClass } from "../../ui/Button.tsx"
 import { Field, focusFirstInvalid, formText, Input, SecretInput } from "../../ui/Field.tsx"
+import { Switch } from "../../ui/Choice.tsx"
 import { Select } from "../../ui/Select.tsx"
 import { Badge, Card, CardHeader, EmptyState } from "../../ui/Surface.tsx"
 import { useTitle } from "../shell.tsx"
@@ -263,6 +264,7 @@ function NewConnectionForm({
   const [keyEmpty, setKeyEmpty] = useState(noKeys)
   const [keyAccount, setKeyAccount] = useState<{ email: string; project: string | null } | null>(null)
   const [credentialId, setCredentialId] = useState<CredentialId | null>(credentials[0]?.id ?? null)
+  const [useApiKeyAsAccessToken, setUseApiKeyAsAccessToken] = useState(false)
   const [submitted, setSubmitted] = useState(false)
   /** A connection created here whose chosen default model then failed to be set. */
   const [unsetDefault, setUnsetDefault] = useState<{ connectionId: ConnectionId; error: AppError } | null>(null)
@@ -287,6 +289,13 @@ function NewConnectionForm({
       : keyEmpty.apiKey
   const isDecisions = provider?.decisions === true
   const isOpenRouterDecision = isDecisions && isOpenRouterEndpoint(values.baseUrl.trim() || defaultUrl || "")
+  const isUnoRouter =
+    !isDecisions &&
+    isUnoRouterTarget({
+      provider: provider?.id,
+      kind: api?.id,
+      baseUrl: values.baseUrl.trim() || defaultUrl
+    })
   const problems = {
     name: values.name.trim() === "" && defaultName === "" ? "Give the connection a name." : null,
     region: parsed.problems.region,
@@ -360,12 +369,26 @@ function NewConnectionForm({
     if (!provider || !api) return
     if (Object.values(problems).some((problem) => problem !== null)) return focusFirstInvalid(event.currentTarget)
     const created = draft(event.currentTarget)
+    const typedAccessToken = isUnoRouter && !useApiKeyAsAccessToken ? formText(event.currentTarget, "accessToken") : ""
+    const wantsAccessToken = isUnoRouter && (useApiKeyAsAccessToken || typedAccessToken !== "")
     let createdId: ConnectionId | null = null
     let defaultError: { connectionId: ConnectionId; error: AppError } | null = null
     const committed = await durable.commit(durable.text, async () => {
       const result = await action.run((client) => client("CreateConnection", created), ["connections", "credentials"])
       if (result.ok) {
         const connectionId = result.value.id
+        if (wantsAccessToken) {
+          await action.run(
+            (client) =>
+              client("SetConnectionAccessToken", {
+                connectionId,
+                accessToken: useApiKeyAsAccessToken ? null : typedAccessToken,
+                useApiKey: useApiKeyAsAccessToken,
+                expectedRowVersion: result.value.rowVersion
+              }).pipe(Effect.catch(() => Effect.void)),
+            ["connections"]
+          )
+        }
         // For decision connections, refresh OpenRouter's live decision catalog (or add an optional
         // initial model ID on custom System-One servers) without touching the chat default model.
         const refresh = isDecisions
@@ -584,6 +607,28 @@ function NewConnectionForm({
             </Tooltip>
           )}
         </div>
+        {isUnoRouter && (
+          <div className="flex flex-col gap-2 rounded-md border border-border bg-surface-raised p-3">
+            <div className="text-sm font-medium text-text">Account Access Token (optional)</div>
+            <p className="text-xs text-muted">
+              Unlocks exact billed USD reconciliation (<code className="font-mono">/api/log/self</code>), serving-group
+              attribution in Auto mode, and key <code className="font-mono">group_mapping</code> pin visibility. Get it
+              at <strong className="font-medium text-text">unorouter.com → Settings → Security → API access</strong>{" "}
+              (single active token per account), or toggle below if connecting through a transparent gateway proxy.
+            </p>
+            <Switch checked={useApiKeyAsAccessToken} onCheckedChange={setUseApiKeyAsAccessToken}>
+              Use same token as API key (for gateway proxies)
+            </Switch>
+            {!useApiKeyAsAccessToken && (
+              <Field
+                label="Account Access Token"
+                description="Leave empty to skip — routing and vetting work without it."
+              >
+                <SecretInput name="accessToken" placeholder="UnoRouter System Access Token" />
+              </Field>
+            )}
+          </div>
+        )}
         <section aria-label="Test" className="flex flex-col gap-3">
           <div>
             <Button hint={TEST_HINT} onClick={() => void test(sendTo)} pending={testing.pending}>

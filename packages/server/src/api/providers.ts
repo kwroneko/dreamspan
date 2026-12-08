@@ -108,17 +108,19 @@ export const makeDiscountRouterHandlers = Effect.gen(function* () {
     SetConnectionAccessToken: ({
       connectionId,
       accessToken,
+      useApiKey,
       expectedRowVersion
     }: {
       readonly connectionId: ConnectionId
       readonly accessToken: string | null
+      readonly useApiKey?: boolean | undefined
       readonly expectedRowVersion: number
     }) =>
       Effect.gen(function* () {
         const user = yield* CurrentUser
         yield* requireConnection(user.id, connectionId)
         return yield* providers
-          .setAccessToken(user.id, connectionId, accessToken, expectedRowVersion)
+          .setAccessToken(user.id, connectionId, accessToken, expectedRowVersion, useApiKey === true)
           .pipe(Effect.catchTag("ProviderError", (err) => Effect.fail(new ServerError({ message: err.message }))))
       }),
     GetUnoRouterBalance: ({

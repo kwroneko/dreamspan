@@ -78,6 +78,8 @@ export class DiscountRouterApi extends RpcGroup.make(
     payload: {
       connectionId: ConnectionId,
       accessToken: Schema.NullOr(Schema.String),
+      /** Copy the connection's configured API key into the Account Access Token slot (for gateway proxies). */
+      useApiKey: Schema.optionalKey(Schema.Boolean),
       expectedRowVersion: Schema.Int
     },
     success: Connection,

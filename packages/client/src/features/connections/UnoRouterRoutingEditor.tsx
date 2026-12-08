@@ -204,6 +204,23 @@ export function UnoRouterAccessTokenSection({ connection, providers }: Connectio
     }
   }
 
+  const copyApiKeyAsToken = async () => {
+    const res = await tokenAction.run(
+      (client) =>
+        client("SetConnectionAccessToken", {
+          connectionId: connection.id,
+          accessToken: null,
+          useApiKey: true,
+          expectedRowVersion: connection.rowVersion
+        }),
+      ["connections"]
+    )
+    if (res.ok) {
+      setEmpty(true)
+      setResetKey((k) => k + 1)
+    }
+  }
+
   const clearToken = async () => {
     await tokenAction.run(
       (client) =>
@@ -334,6 +351,15 @@ export function UnoRouterAccessTokenSection({ connection, providers }: Connectio
           >
             {connection.hasAccessToken ? "Replace token" : "Save token"}
           </Button>
+          {connection.hasKey && (
+            <Button
+              hint="Copies this connection's API key into the Account Access Token slot (for transparent gateway proxies)."
+              pending={tokenAction.pending}
+              onClick={() => void copyApiKeyAsToken()}
+            >
+              Use same as API key
+            </Button>
+          )}
           {connection.hasAccessToken && (
             <Button
               hint="Removes the stored Account Access Token."

@@ -719,7 +719,8 @@ export interface ProvidersShape {
     userId: UserId,
     connectionId: ConnectionId,
     accessToken: string | null,
-    expectedRowVersion: number
+    expectedRowVersion: number,
+    useApiKey?: boolean
   ) => Effect.Effect<Connection, ProviderError | StaleWrite | ServerError>
   /** UnoRouter balance + today's RouteGuard probe spend for this connection. */
   readonly getUnoRouterBalance: (
@@ -1574,21 +1575,31 @@ export const layer = (options: ProvidersOptions = {}) =>
         userId,
         connectionId,
         accessToken,
-        expectedRowVersion
+        expectedRowVersion,
+        useApiKey = false
       ) =>
         Effect.gen(function* () {
-          const trimmed = typedKey(accessToken)
+          let resolved: string | null
+          if (useApiKey) {
+            const prepared = yield* prepare(userId, connectionId)
+            resolved = typedKey(prepared.apiKey)
+            if (resolved === null) {
+              return yield* providerError("bad_request", "this connection has no API key configured")
+            }
+          } else {
+            resolved = typedKey(accessToken)
+          }
           return yield* fromVersionedStorage(
             writer.SetConnectionAccessToken({
               userId,
               connectionId,
               expectedRowVersion,
               token:
-                trimmed === null
+                resolved === null
                   ? null
                   : {
-                      enc: secrets.encrypt(trimmed, binding(connectionId, "access_token")),
-                      hint: trimmed.length >= 12 ? trimmed.slice(-4) : ""
+                      enc: secrets.encrypt(resolved, binding(connectionId, "access_token")),
+                      hint: resolved.length >= 12 ? resolved.slice(-4) : ""
                     }
             })
           )
