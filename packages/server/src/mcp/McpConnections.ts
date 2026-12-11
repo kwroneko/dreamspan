@@ -472,7 +472,6 @@ export const layer = Layer.effect(
     const network = yield* Network
     const secrets = yield* Secrets
     const config = yield* AppConfig
-    const bindKeysToOrigins = config.keyHostBinding
     const runFork = Effect.runForkWith(yield* Effect.context<never>())
 
     const refused = (message: string) => Effect.fail(new McpRefused({ message }))
@@ -523,8 +522,8 @@ export const layer = Layer.effect(
       return key === "" ? null : key
     }
 
-    /** A typed key as a credential the connection owns, bound to its address's origin. */
-    const newCredential = (name: string, key: string, url: string) => {
+    /** A typed key as a credential the connection owns. */
+    const newCredential = (name: string, key: string) => {
       const credentialId = uuidv7() as CredentialId
       return {
         credentialId,
@@ -532,8 +531,7 @@ export const layer = Layer.effect(
         key: {
           enc: secrets.encrypt(key, credentialBinding(credentialId)),
           hint: key.length >= 12 ? key.slice(-4) : ""
-        },
-        origins: [originOf(url)!]
+        }
       }
     }
 
@@ -668,7 +666,6 @@ export const layer = Layer.effect(
         const connection = resolved.connection
         if (connection.transport === "stdio" || connection.url === null) return yield* prepareProgram(resolved)
         const url = new URL(connection.url)
-        const origin = url.origin
         const inventory = requestSecrets()
         inventory.route(connection.url)
         const decrypt = (blob: Uint8Array | null, binding: string) =>
@@ -679,16 +676,7 @@ export const layer = Layer.effect(
                 Effect.mapError((error) => new McpRefused({ message: error.message }))
               )
         const credential = resolved.credential
-        // The key is checked against its allowed origins before it's even decrypted.
-        if (credential !== null && bindKeysToOrigins && !credential.origins.includes(origin))
-          return yield* refused(
-            `${connection.name}'s key isn't allowed for ${origin}; enter the key again to allow it.`
-          )
         const apiKey = credential === null ? null : yield* decrypt(credential.keyEnc, credentialBinding(credential.id))
-        if (resolved.headersEnc !== null && bindKeysToOrigins && connection.headersOrigin !== origin)
-          return yield* refused(
-            `${connection.name}'s headers were set for ${connection.headersOrigin ?? "another address"}; set them again for ${origin}.`
-          )
         const headersJson = yield* decrypt(resolved.headersEnc, headersBinding(connectionId))
         const proxyUrl = yield* decrypt(resolved.proxyUrlEnc, proxyBinding(connectionId))
         // An admin may require the instance proxy for everyone else, as for provider connections.
@@ -1324,7 +1312,7 @@ export const layer = Layer.effect(
           userId,
           connectionId,
           settings: valid,
-          credential: key === null ? { existing: credentialId } : { typed: newCredential(valid.name, key, valid.url) },
+          credential: key === null ? { existing: credentialId } : { typed: newCredential(valid.name, key) },
           at: Date.now()
         })
         // Saving a new server checks it once (spec/MCP.md §2.5).
@@ -1363,7 +1351,7 @@ export const layer = Layer.effect(
             userId,
             connectionId,
             expectedRowVersion,
-            credential: key === null ? null : newCredential(connection.name, key, connection.url!),
+            credential: key === null ? null : newCredential(connection.name, key),
             at: Date.now()
           })
           .pipe(Effect.tap(() => closeKept(connectionId)))
@@ -1375,8 +1363,7 @@ export const layer = Layer.effect(
         const entries = Object.entries(headers ?? {}).map(([name, value]) => [name.trim(), value] as const)
         for (const [name] of entries)
           if (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(name)) return yield* refused(`"${name}" isn't a valid header name.`)
-        const origin = connection.url === null ? null : originOf(connection.url)
-        if (entries.length > 0 && origin === null)
+        if (entries.length > 0 && connection.url === null)
           return yield* refused("This server has no address to send headers to.")
         return yield* writer
           .SetMcpHeaders({
@@ -1388,8 +1375,7 @@ export const layer = Layer.effect(
                 ? null
                 : {
                     enc: secrets.encrypt(JSON.stringify(Object.fromEntries(entries)), headersBinding(connectionId)),
-                    names: entries.map(([name]) => name),
-                    origin: origin!
+                    names: entries.map(([name]) => name)
                   },
             at: Date.now()
           })

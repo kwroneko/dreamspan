@@ -272,12 +272,10 @@ const serviceAccountOf = (text: string): { email: string; project: string | null
  */
 export function ServiceAccountKeyField({
   about,
-  origin,
   error,
   onLoad
 }: {
   about: string | undefined
-  origin: string | null
   error: string | null
   /** The file's account, or null when none is loaded or it isn't a key file. */
   onLoad: (account: { email: string; project: string | null } | null) => void
@@ -290,7 +288,7 @@ export function ServiceAccountKeyField({
       about={about}
       description={
         key
-          ? `Loaded: ${key.email}. Used only for ${origin ?? "this connection"}, and never shown again.`
+          ? `Loaded: ${key.email}. Never shown again.`
           : "The JSON key file from Google Cloud’s IAM page. Never shown again."
       }
       error={problem ?? error}
@@ -354,11 +352,9 @@ export const awsKey = (form: HTMLFormElement) => {
 
 /** The fields of an AWS access key, read with `awsKey`. The secret only signs requests. */
 export function AwsKeyFields({
-  origin,
   error,
   onEmptyChange
 }: {
-  origin: string | null
   error: string | null
   onEmptyChange: (name: "accessKeyId" | "secretAccessKey") => (empty: boolean) => void
 }) {
@@ -366,7 +362,7 @@ export function AwsKeyFields({
     <Fieldset
       legend="AWS access key"
       about="An IAM user’s or role’s access key. Requests are signed with it; the secret itself is never sent."
-      description={origin ? `Used only for ${origin}, and never shown again.` : "Never shown again."}
+      description="Never shown again."
     >
       <Field label="Access key ID" about="The key’s ID, such as AKIA… or ASIA…." error={error}>
         <SecretInput name="accessKeyId" masked={false} onEmptyChange={onEmptyChange("accessKeyId")} />

@@ -87,7 +87,7 @@ import {
   type TokenCounts,
   totalInputTokens
 } from "@dreamspan/shared/usage.ts"
-import { createHash, timingSafeEqual } from "node:crypto"
+import { createHash } from "node:crypto"
 import { ServerError, StaleWrite } from "@dreamspan/shared/errors.ts"
 import { Cause, Context, Deferred, Effect, Exit, Layer, Option, Queue, Stream } from "effect"
 import { Reader, Writer } from "../db/Database.ts"
@@ -627,17 +627,8 @@ const binding = (connectionId: string, field: "headers" | "proxy_url" | "access_
 export const credentialBinding = (credentialId: string) => `credential:${credentialId}:key`
 
 /** Compares two keys without leaking where they differ through timing. */
-const sameKey = (a: string, b: string) =>
-  timingSafeEqual(createHash("sha256").update(a).digest(), createHash("sha256").update(b).digest())
-
 export interface ProvidersOptions {
   readonly retry?: RetryPolicy
-  /**
-   * Keys are sent only to the origins their credential allows (PLUGINS.md §6.1). On by
-   * default, and switchable only outside the app (KEY_HOST_BINDING), never from the
-   * app or its agent (owner, 2026-10-11).
-   */
-  readonly bindKeysToOrigins?: boolean
   /** How long an endpoint-list fetch may take before it counts as failed (default 10 s). */
   readonly endpointsTimeoutMs?: number
   /**
@@ -652,7 +643,7 @@ export interface ProvidersOptions {
 export interface ProvidersShape {
   /**
    * A new connection, using an existing credential or a key typed for it. A typed key
-   * becomes a credential named after the connection, bound to its origin.
+   * becomes a credential named after the connection.
    */
   readonly createConnection: (input: {
     readonly userId: UserId
@@ -663,34 +654,20 @@ export interface ProvidersShape {
     readonly apiKey?: string | null
     readonly credentialId?: CredentialId | null
   }) => Effect.Effect<Connection, ProviderError | ServerError>
-  /** A credential: a key stored once, sent only to the origins of `urls`. */
+  /** A credential: a key stored once and shared across connections. */
   readonly createCredential: (input: {
     readonly userId: UserId
     readonly name: string
     readonly apiKey: string
-    readonly urls: ReadonlyArray<string>
   }) => Effect.Effect<Credential, ProviderError | ServerError>
-  /** A new key, with the origins it may go to stated again: approvals for the old key don't carry over. */
+  /** A new key for this credential: every connection using it gets the new key. */
   readonly replaceCredentialKey: (
     userId: UserId,
     credentialId: CredentialId,
-    apiKey: string,
-    urls: ReadonlyArray<string>
+    apiKey: string
   ) => Effect.Effect<Credential, ProviderError | ServerError>
   /**
-   * Allows a credential's key to be sent to another origin. Takes the key typed again:
-   * something acting as the user without knowing the key can't redirect it.
-   */
-  readonly allowCredentialOrigin: (input: {
-    readonly userId: UserId
-    readonly credentialId: CredentialId
-    readonly apiKey: string
-    readonly url: string
-  }) => Effect.Effect<Credential, ProviderError | ServerError>
-  /**
-   * A key typed for a connection: a new credential bound to its origin, or null for none.
-   * `expectedRowVersion` is the connection the user saw, so the key isn't bound to a base
-   * URL someone changed in the meantime.
+   * A key typed for a connection: a new credential owned by the connection, or null for none.
    */
   readonly setKey: (
     userId: UserId,
@@ -698,7 +675,7 @@ export interface ProvidersShape {
     apiKey: string | null,
     expectedRowVersion: number
   ) => Effect.Effect<Connection, ProviderError | StaleWrite | ServerError>
-  /** Header values, bound to the connection's current origin like a key. */
+  /** Replaces the connection's custom headers (write-only). */
   readonly setHeaders: (
     userId: UserId,
     connectionId: ConnectionId,
@@ -1094,7 +1071,6 @@ export const layer = (options: ProvidersOptions = {}) =>
           return providerError(error.reason, error.message, { ...pickExtra(error), outputLimit: output })
         return error
       }
-      const bindKeysToOrigins = options.bindKeysToOrigins ?? true
       const now = options.now ?? Date.now
       const limiter = makeConnectionLimiter(now)
       yield* Effect.addFinalizer(() => Effect.sync(() => limiter.dispose()))
@@ -1168,19 +1144,11 @@ export const layer = (options: ProvidersOptions = {}) =>
           if (baseUrl === null) {
             return yield* providerError("unusable", `${connection.name} has no address; enter the server's base URL`)
           }
-          const origin = originOf(baseUrl)
-          if (origin === null) {
+          if (originOf(baseUrl) === null) {
             return yield* providerError("unusable", `${connection.name}'s base URL isn't a valid URL: "${baseUrl}"`)
           }
           inventory.route(baseUrl)
           const credential = resolved.credential
-          // The key is checked against its allowed origins before it's even decrypted.
-          if (credential !== null && bindKeysToOrigins && !credential.origins.includes(origin)) {
-            return yield* providerError(
-              "unusable",
-              `the key "${connection.credentialName ?? "?"}" isn't allowed for ${origin}; enter the key again to allow it`
-            )
-          }
           const apiKey =
             typed !== null
               ? inventory.add(typed)
@@ -1192,15 +1160,6 @@ export const layer = (options: ProvidersOptions = {}) =>
           // say, or a kind a plugin registered for a keyless server.
           if (apiKey === null && !(provider?.keyOptional || info.keyOptional)) {
             return yield* providerError("unusable", `${connection.name} has no API key`)
-          }
-          // Header values often carry credentials, so they're bound to their origin like a key.
-          if (resolved.headersEnc !== null && bindKeysToOrigins && resolved.headersOrigin !== origin) {
-            return yield* providerError(
-              "unusable",
-              resolved.headersOrigin === null
-                ? `${connection.name}'s custom headers were set before they were bound to a host; set them again`
-                : `${connection.name}'s custom headers were set for ${resolved.headersOrigin}; set them again for ${origin}`
-            )
           }
           const headersJson = yield* decryptWith(resolved.headersEnc, binding(connectionId, "headers"))
           const proxyUrl = yield* decryptWith(resolved.proxyUrlEnc, binding(connectionId, "proxy_url"))
@@ -1381,60 +1340,34 @@ export const layer = (options: ProvidersOptions = {}) =>
         }
       }
 
-      /** A typed key as a credential owned by a connection, bound to the connection's origin. */
-      const typedCredential = (name: string, key: string, baseUrl: string) =>
-        Effect.gen(function* () {
-          const credentialId = uuidv7() as CredentialId
-          const origins = yield* originsOf([baseUrl])
-          return { credentialId, name, key: encryptKey(key, credentialId), origins }
-        })
+      /** A typed key as a credential owned by a connection. */
+      const typedCredential = (name: string, key: string) => {
+        const credentialId = uuidv7() as CredentialId
+        return { credentialId, name, key: encryptKey(key, credentialId) }
+      }
 
-      const originsOf = (urls: ReadonlyArray<string>) =>
-        Effect.forEach(urls, (url) => {
-          const origin = originOf(url)
-          return origin === null
-            ? Effect.fail(providerError("bad_request", `not a URL: "${url}"`))
-            : Effect.succeed(origin)
-        })
-
-      const createCredential: ProvidersShape["createCredential"] = ({ userId, name, apiKey, urls }) =>
+      const createCredential: ProvidersShape["createCredential"] = ({ userId, name, apiKey }) =>
         Effect.gen(function* () {
           const key = typedKey(apiKey)
           if (key === null) return yield* providerError("bad_request", "the key is empty")
-          const origins = yield* originsOf(urls)
           const credentialId = uuidv7() as CredentialId
           return yield* fromStorage(
             writer.CreateCredential({
               userId,
               credentialId,
               name,
-              key: encryptKey(key, credentialId),
-              origins
+              key: encryptKey(key, credentialId)
             })
           )
         })
 
-      const replaceCredentialKey: ProvidersShape["replaceCredentialKey"] = (userId, credentialId, apiKey, urls) =>
+      const replaceCredentialKey: ProvidersShape["replaceCredentialKey"] = (userId, credentialId, apiKey) =>
         Effect.gen(function* () {
           const key = typedKey(apiKey)
           if (key === null) return yield* providerError("bad_request", "the key is empty")
-          const origins = yield* originsOf(urls)
           return yield* fromStorage(
-            writer.ReplaceCredentialKey({ userId, credentialId, key: encryptKey(key, credentialId), origins })
+            writer.ReplaceCredentialKey({ userId, credentialId, key: encryptKey(key, credentialId) })
           )
-        })
-
-      const allowCredentialOrigin: ProvidersShape["allowCredentialOrigin"] = ({ userId, credentialId, apiKey, url }) =>
-        Effect.gen(function* () {
-          const [origin] = yield* originsOf([url])
-          const stored = yield* fromStorage(reader.ResolveCredential({ userId, credentialId }))
-          const key = yield* secrets
-            .decrypt(stored.keyEnc, credentialBinding(credentialId))
-            .pipe(Effect.mapError((error) => providerError("unusable", error.message)))
-          if (!sameKey(key, typedKey(apiKey) ?? "")) {
-            return yield* providerError("auth", "that isn't this credential's key")
-          }
-          return yield* fromStorage(writer.AddCredentialOrigin({ userId, credentialId, origin: origin! }))
         })
 
       const createConnection: ProvidersShape["createConnection"] = ({
@@ -1459,9 +1392,7 @@ export const layer = (options: ProvidersOptions = {}) =>
           if (baseUrl === null) return yield* providerError("bad_request", "enter the server's base URL")
           const key = typedKey(apiKey)
           const credential =
-            key === null
-              ? { existing: credentialId ?? null }
-              : { typed: yield* typedCredential(settings.name, key, baseUrl) }
+            key === null ? { existing: credentialId ?? null } : { typed: typedCredential(settings.name, key) }
           return yield* fromStorage(
             writer.CreateConnection({
               userId,
@@ -1481,48 +1412,31 @@ export const layer = (options: ProvidersOptions = {}) =>
           )
         })
 
-      /** The origin a connection's requests go to now. */
-      const connectionOrigin = (userId: UserId, connectionId: ConnectionId) =>
-        Effect.gen(function* () {
-          const connection = yield* fromStorage(reader.GetConnection({ userId, connectionId }))
-          const entry = registry.kinds.get(connection.kind)
-          if (!entry) return yield* providerError("unusable", `the provider kind "${connection.kind}" isn't available`)
-          const baseUrl =
-            connection.baseUrl ?? defaultBaseUrl(providerOf(connection), entry, connection.providerSettings)
-          if (baseUrl === null) return yield* providerError("unusable", `${connection.name} has no address`)
-          return { connection, baseUrl }
-        })
-
       const setKey: ProvidersShape["setKey"] = (userId, connectionId, apiKey, expectedRowVersion) =>
         Effect.gen(function* () {
           const key = typedKey(apiKey)
-          const { connection, baseUrl } = yield* connectionOrigin(userId, connectionId)
-          const credential = key === null ? null : yield* typedCredential(connection.name, key, baseUrl)
+          const connection = yield* fromStorage(reader.GetConnection({ userId, connectionId }))
+          const credential = key === null ? null : typedCredential(connection.name, key)
           return yield* fromVersionedStorage(
             writer.SetConnectionKey({ userId, connectionId, expectedRowVersion, credential })
           )
         })
 
       const setHeaders: ProvidersShape["setHeaders"] = (userId, connectionId, headers, expectedRowVersion) =>
-        Effect.gen(function* () {
-          const { baseUrl } = yield* connectionOrigin(userId, connectionId)
-          const [origin] = yield* originsOf([baseUrl])
-          return yield* fromVersionedStorage(
-            writer.SetConnectionHeaders({
-              userId,
-              connectionId,
-              expectedRowVersion,
-              headers:
-                headers === null || Object.keys(headers).length === 0
-                  ? null
-                  : {
-                      enc: secrets.encrypt(JSON.stringify(headers), binding(connectionId, "headers")),
-                      names: Object.keys(headers),
-                      origin: origin!
-                    }
-            })
-          )
-        })
+        fromVersionedStorage(
+          writer.SetConnectionHeaders({
+            userId,
+            connectionId,
+            expectedRowVersion,
+            headers:
+              headers === null || Object.keys(headers).length === 0
+                ? null
+                : {
+                    enc: secrets.encrypt(JSON.stringify(headers), binding(connectionId, "headers")),
+                    names: Object.keys(headers)
+                  }
+          })
+        )
 
       const setProxy: ProvidersShape["setProxy"] = (userId, connectionId, mode, url) =>
         Effect.gen(function* () {
@@ -1928,7 +1842,6 @@ export const layer = (options: ProvidersOptions = {}) =>
                   JSON.stringify([
                     resolved.connection.rowVersion,
                     credential?.id,
-                    credential?.origins,
                     credential && Buffer.from(credential.keyEnc).toString("base64")
                   ])
                 )
@@ -3799,7 +3712,7 @@ export const layer = (options: ProvidersOptions = {}) =>
             const { keyEnc } = yield* fromStorage(
               reader.ResolveCredential({ userId: input.userId, credentialId: saved.id })
             )
-            credential = { id: saved.id, keyEnc, origins: saved.origins }
+            credential = { id: saved.id, keyEnc }
             credentialName = saved.name
           }
           const now = Date.now()
@@ -3834,7 +3747,6 @@ export const layer = (options: ProvidersOptions = {}) =>
               connection,
               credential,
               headersEnc: null,
-              headersOrigin: null,
               proxyUrlEnc: null,
               accessTokenEnc: null,
               ownerRole: input.role
@@ -4370,7 +4282,6 @@ export const layer = (options: ProvidersOptions = {}) =>
         createConnection,
         createCredential,
         replaceCredentialKey,
-        allowCredentialOrigin,
         setKey,
         setHeaders,
         setProxy,

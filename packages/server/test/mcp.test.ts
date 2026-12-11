@@ -166,26 +166,26 @@ describe("MCP connections", () => {
   )
 
   it.live(
-    "a key goes only to its origin: a moved address, a redirect elsewhere and an echo are refused or scrubbed",
+    "moving an address keeps its saved key working, while cross-origin redirects are refused and echoes are scrubbed",
     () =>
       Effect.gen(function* () {
         const api = yield* client()
         const home = yield* fake({ key: KEY, tools: [fakeTool("echo")] })
-        const elsewhere = yield* fake({ tools: [fakeTool("echo")] })
+        const elsewhere = yield* fake({ key: KEY, tools: [fakeTool("echo")] })
         const created = yield* api.CreateMcpConnection({ settings: settings(home.streamableUrl), apiKey: KEY })
         assert.isTrue(created.check.ok)
 
-        // Moved to another origin: the key isn't sent there until it's typed again.
+        // Moved to another origin: the saved key keeps working without re-typing it.
         const moved = yield* api.UpdateMcpConnection({
           connectionId: created.connection.id,
           settings: settings(elsewhere.streamableUrl),
           expectedRowVersion: created.connection.rowVersion
         })
-        assert.isFalse(moved.check?.ok)
-        assert.include(moved.check?.detail ?? "", "isn't allowed for")
-        assert.lengthOf(elsewhere.requests(), 0)
+        assert.isTrue(moved.check?.ok)
+        assert.isTrue(elsewhere.requests().every((request) => request.headers.authorization === `Bearer ${KEY}`))
 
         // Back home, the server redirects to the other origin: refused, nothing sent there.
+        elsewhere.reset()
         const back = yield* api.UpdateMcpConnection({
           connectionId: created.connection.id,
           settings: settings(home.streamableUrl),
@@ -209,7 +209,7 @@ describe("MCP connections", () => {
       }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
   )
 
-  it.live("headers are sent, bound to their origin, and never shown", () =>
+  it.live("headers are sent, keep working across address changes, and are never shown", () =>
     Effect.gen(function* () {
       const api = yield* client()
       const home = yield* fake({ tools: [fakeTool("echo")] })
@@ -230,10 +230,11 @@ describe("MCP connections", () => {
         settings: settings(elsewhere.streamableUrl),
         expectedRowVersion: withHeaders.rowVersion
       })
-      assert.isFalse(moved.check?.ok)
-      assert.include(moved.check?.detail ?? "", "set them again")
-      assert.lengthOf(elsewhere.requests(), 0)
-      // A stale form can't bind headers to an address someone changed meanwhile.
+      assert.isTrue(moved.check?.ok)
+      assert.isTrue(
+        elsewhere.requests().every((request) => request.headers["x-gateway-token"] === "gateway-secret-value")
+      )
+      // Stale optimistic concurrency check still refuses outdated row versions.
       assert.strictEqual(
         yield* outcome(
           api.SetMcpHeaders({

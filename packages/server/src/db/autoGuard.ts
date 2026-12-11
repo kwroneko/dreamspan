@@ -90,7 +90,6 @@ const FORK_COLUMNS = ["parent_fork_id", "base_slot_id", "tip_slot_id", "deleted_
 const CONNECTION_COLUMNS = [
   "name",
   "credential_id",
-  "headers_origin",
   "provider",
   "provider_settings_json",
   "kind",

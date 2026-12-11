@@ -22,8 +22,8 @@ import { tempDir } from "./support/tempDir.ts"
 import { testWorkers } from "./support/bundles.ts"
 import { startHttpProxy, testPublicAddress, withTestHost } from "./support/proxies.ts"
 
-const layer = (bindKeysToOrigins = true) =>
-  Providers.layer({ retry: { maxRetries: 2, baseDelayMs: 5, maxDelayMs: 1_000 }, bindKeysToOrigins }).pipe(
+const layer = () =>
+  Providers.layer({ retry: { maxRetries: 2, baseDelayMs: 5, maxDelayMs: 1_000 } }).pipe(
     Layer.provideMerge(Network.layer),
     Layer.provideMerge(ProviderBuiltins.layer),
     Layer.provideMerge(
@@ -1144,13 +1144,13 @@ describe("review regressions", () => {
   )
 })
 
-describe("keys bound to hosts", () => {
+describe("shared credentials", () => {
   const listAndChat = (request: { path: string }, res: Parameters<typeof json>[0]) =>
     request.path.endsWith("/models")
       ? json(res, 200, openAiList([{ id: "m" }]))
       : sse(res, completionChunks(["Ok."], { prompt_tokens: 5, completion_tokens: 2 }))
 
-  it.live("a key is never sent to a host it wasn't entered for, until it's typed again", () =>
+  it.live("moving a connection to a different host keeps using its saved key without re-entering it", () =>
     Effect.gen(function* () {
       const home = yield* mock(listAndChat)
       const elsewhere = yield* mock(listAndChat)
@@ -1163,103 +1163,6 @@ describe("keys bound to hosts", () => {
       )
       assert.strictEqual(connection.credentialName, "Test")
 
-      // Something acting as the user points the connection elsewhere.
-      yield* writer.UpdateConnection({
-        userId,
-        connectionId: connection.id,
-        settings: settings(`${elsewhere.url}/v1`),
-        expectedRowVersion: connection.rowVersion
-      })
-      const send = collect(
-        providers.stream({
-          userId,
-          connectionId: connection.id,
-          modelId,
-          context,
-          attribution: { purpose: "generation" }
-        })
-      )
-      const refused = yield* send.pipe(Effect.flip, Effect.map(asProviderError))
-      assert.strictEqual(refused.reason, "unusable")
-      assert.include(refused.message, "enter the key again")
-      assert.isFalse(
-        (yield* providers.testConnection(userId, connection.id).pipe(Effect.flip, Effect.map(asProviderError)))
-          .afterTokens
-      )
-      assert.strictEqual(elsewhere.requests().length, 0, "the other host never saw a request")
-
-      // A wrong key doesn't unlock it; the right one does.
-      const wrong = yield* providers
-        .allowCredentialOrigin({
-          userId,
-          credentialId: connection.credentialId!,
-          apiKey: "sk-guess",
-          url: elsewhere.url
-        })
-        .pipe(Effect.flip, Effect.map(asProviderError))
-      assert.strictEqual(wrong.reason, "auth")
-      const allowed = yield* providers.allowCredentialOrigin({
-        userId,
-        credentialId: connection.credentialId!,
-        apiKey: ` ${key} `,
-        url: `${elsewhere.url}/v1`
-      })
-      assert.sameMembers([...allowed.origins], [home.url, elsewhere.url])
-      assert.strictEqual((yield* send).at(-1)!.type, "done")
-      assert.strictEqual(elsewhere.requests().at(-1)!.headers.authorization, `Bearer ${key}`)
-    }).pipe(Effect.scoped, Effect.provide(layer()))
-  )
-
-  it.live("one credential serves several connections, and replacing its key updates them all", () =>
-    Effect.gen(function* () {
-      const server = yield* mock(listAndChat)
-      const providers = yield* Providers.Providers
-      const writer = yield* Database.Writer
-      const userId = (yield* writer.EnsureUser({ handle: "ana", displayName: "Ana" })).id as UserId
-      const credential = yield* providers.createCredential({
-        userId,
-        name: "Gateway",
-        apiKey: "sk-first-key-1111",
-        urls: [`${server.url}/v1`]
-      })
-      const a = yield* providers.createConnection({
-        userId,
-        kind: "openai-chat",
-        settings: settings(`${server.url}/v1`),
-        credentialId: credential.id
-      })
-      const b = yield* providers.createConnection({
-        userId,
-        kind: "openrouter",
-        settings: settings(`${server.url}/api/v1`),
-        credentialId: credential.id
-      })
-      assert.strictEqual(a.keyHint, "1111")
-      assert.strictEqual(b.keyHint, "1111")
-      yield* providers.replaceCredentialKey(userId, credential.id, "sk-second-key-2222", credential.origins)
-      for (const connection of [a, b]) {
-        yield* providers.refreshModels(userId, connection.id)
-      }
-      const auths = server.requests().map((r) => r.headers.authorization)
-      assert.deepStrictEqual(auths, ["Bearer sk-second-key-2222", "Bearer sk-second-key-2222"])
-      // The path differs between the two connections; the origin is what's bound.
-      assert.deepStrictEqual(
-        [...(yield* (yield* Database.Reader).ListCredentials({ userId }))[0]!.origins],
-        [server.url]
-      )
-    }).pipe(Effect.scoped, Effect.provide(layer()))
-  )
-
-  it.live("can be switched off from outside the app", () =>
-    Effect.gen(function* () {
-      const home = yield* mock(listAndChat)
-      const elsewhere = yield* mock(listAndChat)
-      const { userId, connection, modelId, providers, writer } = yield* connect(
-        "openai-chat",
-        `${home.url}/v1`,
-        "sk-home-key-0123456789",
-        "m"
-      )
       yield* writer.UpdateConnection({
         userId,
         connectionId: connection.id,
@@ -1276,11 +1179,53 @@ describe("keys bound to hosts", () => {
         })
       )
       assert.strictEqual(events.at(-1)!.type, "done")
-    }).pipe(Effect.scoped, Effect.provide(layer(false)))
+      assert.strictEqual(elsewhere.requests().at(-1)!.headers.authorization, `Bearer ${key}`)
+    }).pipe(Effect.scoped, Effect.provide(layer()))
+  )
+
+  it.live("one credential serves several connections across hosts, and replacing its key updates them all", () =>
+    Effect.gen(function* () {
+      const server = yield* mock(listAndChat)
+      const second = yield* mock(listAndChat)
+      const providers = yield* Providers.Providers
+      const writer = yield* Database.Writer
+      const userId = (yield* writer.EnsureUser({ handle: "ana", displayName: "Ana" })).id as UserId
+      const credential = yield* providers.createCredential({
+        userId,
+        name: "Gateway",
+        apiKey: "sk-first-key-1111"
+      })
+      const a = yield* providers.createConnection({
+        userId,
+        kind: "openai-chat",
+        settings: settings(`${server.url}/v1`),
+        credentialId: credential.id
+      })
+      const b = yield* providers.createConnection({
+        userId,
+        kind: "openrouter",
+        settings: settings(`${second.url}/api/v1`),
+        credentialId: credential.id
+      })
+      assert.strictEqual(a.keyHint, "1111")
+      assert.strictEqual(b.keyHint, "1111")
+      yield* providers.replaceCredentialKey(userId, credential.id, "sk-second-key-2222")
+      for (const connection of [a, b]) {
+        yield* providers.refreshModels(userId, connection.id)
+      }
+      assert.deepStrictEqual(
+        server.requests().map((r) => r.headers.authorization),
+        ["Bearer sk-second-key-2222"]
+      )
+      assert.deepStrictEqual(
+        second.requests().map((r) => r.headers.authorization),
+        ["Bearer sk-second-key-2222"]
+      )
+    }).pipe(Effect.scoped, Effect.provide(layer()))
   )
 })
 
-describe("secrets stay where they were entered (audit regressions)", () => {
+describe("secrets stay safe on the wire (audit regressions)", () => {
   const listing = (_request: unknown, res: Parameters<Parameters<typeof startMockProvider>[0]>[1]) =>
     json(res, 200, openAiList([{ id: "m" }]))
   const user = (handle: string) =>
@@ -1290,45 +1235,10 @@ describe("secrets stay where they were entered (audit regressions)", () => {
   const flipped = <A>(effect: Effect.Effect<A, ProviderError | { readonly _tag: string }>) =>
     effect.pipe(Effect.flip, Effect.map(asProviderError))
 
-  it.live("a replaced key doesn't inherit hosts approved under the old one", () =>
+  it.live("custom headers keep working after changing a connection's base URL", () =>
     Effect.gen(function* () {
       const good = yield* mock(listing)
-      const evil = yield* mock(listing)
-      const providers = yield* Providers.Providers
-      const userId = yield* user("ana")
-      // A stolen session: swap in a junk key, approve evil with it, wait for the real key.
-      const credential = yield* providers.createCredential({
-        userId,
-        name: "Gateway",
-        apiKey: "sk-real-key-0001",
-        urls: [`${good.url}/v1`]
-      })
-      yield* providers.replaceCredentialKey(userId, credential.id, "junk-key-for-evil", [`${good.url}/v1`])
-      yield* providers.allowCredentialOrigin({
-        userId,
-        credentialId: credential.id,
-        apiKey: "junk-key-for-evil",
-        url: evil.url
-      })
-      const replaced = yield* providers.replaceCredentialKey(userId, credential.id, "sk-real-key-0001", [
-        `${good.url}/v1`
-      ])
-      assert.deepStrictEqual([...replaced.origins], [good.url])
-      const pointed = yield* providers.createConnection({
-        userId,
-        kind: "openai-chat",
-        settings: settings(`${evil.url}/v1`),
-        credentialId: credential.id
-      })
-      assert.strictEqual((yield* flipped(providers.testConnection(userId, pointed.id))).reason, "unusable")
-      assert.lengthOf(evil.requests(), 0)
-    }).pipe(Effect.scoped, Effect.provide(layer()))
-  )
-
-  it.live("header values are bound to the host they were set for", () =>
-    Effect.gen(function* () {
-      const good = yield* mock(listing)
-      const evil = yield* mock(listing)
+      const movedHost = yield* mock(listing)
       const providers = yield* Providers.Providers
       const writer = yield* Database.Writer
       const userId = yield* user("ana")
@@ -1345,17 +1255,14 @@ describe("secrets stay where they were entered (audit regressions)", () => {
         created.rowVersion
       )
       assert.isTrue((yield* providers.testConnection(userId, created.id)).ok)
-      const moved = yield* writer.UpdateConnection({
+      yield* writer.UpdateConnection({
         userId,
         connectionId: created.id,
-        settings: settings(`${evil.url}/v1`),
+        settings: settings(`${movedHost.url}/v1`),
         expectedRowVersion: headed.rowVersion
       })
-      assert.strictEqual((yield* flipped(providers.testConnection(userId, created.id))).reason, "unusable")
-      assert.lengthOf(evil.requests(), 0)
-      // Setting them again, for the host the user now sees, is the way to move them.
-      yield* providers.setHeaders(userId, created.id, { authorization: "Bearer sk-in-a-header" }, moved.rowVersion)
       assert.isTrue((yield* providers.testConnection(userId, created.id)).ok)
+      assert.strictEqual(movedHost.requests().at(-1)!.headers.authorization, "Bearer sk-in-a-header")
     }).pipe(Effect.scoped, Effect.provide(layer()))
   )
 
@@ -1419,8 +1326,7 @@ describe("secrets stay where they were entered (audit regressions)", () => {
       const named = yield* providers.createCredential({
         userId,
         name: "Mine",
-        apiKey: "sk-named-key-01",
-        urls: ["http://127.0.0.1:1"]
+        apiKey: "sk-named-key-01"
       })
       const created = yield* providers.createConnection({
         userId,
@@ -1488,8 +1394,7 @@ describe("secrets stay where they were entered (audit regressions)", () => {
       const named = yield* providers.createCredential({
         userId,
         name: "Mine",
-        apiKey: "sk-named-key-02",
-        urls: ["http://127.0.0.1:1"]
+        apiKey: "sk-named-key-02"
       })
       const user_ = yield* providers.createConnection({
         userId,

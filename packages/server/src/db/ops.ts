@@ -449,18 +449,16 @@ export class InsertResult extends Schema.Class<InsertResult>("InsertResult")({
 
 /** An encrypted secret and what may be shown of it. */
 const EncryptedKey = Schema.Struct({ enc: Schema.Uint8Array, hint: Schema.String })
-/** Header values, encrypted, and the origin they were set for. */
+/** Header values, encrypted, with only their names in the clear. */
 const EncryptedHeaders = Schema.Struct({
   enc: Schema.Uint8Array,
-  names: Schema.Array(Schema.String),
-  origin: Schema.String
+  names: Schema.Array(Schema.String)
 })
 /** A key typed into a connection, stored as a credential that connection owns. */
 const NewCredential = Schema.Struct({
   credentialId: CredentialId,
   name: Schema.String,
-  key: EncryptedKey,
-  origins: Schema.Array(Schema.String)
+  key: EncryptedKey
 })
 
 /**
@@ -469,13 +467,9 @@ const NewCredential = Schema.Struct({
  */
 export class ConnectionForRequest extends Schema.Class<ConnectionForRequest>("ConnectionForRequest")({
   connection: Connection,
-  /** The credential's key and the origins it may be sent to. */
-  credential: Schema.NullOr(
-    Schema.Struct({ id: CredentialId, keyEnc: Schema.Uint8Array, origins: Schema.Array(Schema.String) })
-  ),
+  /** The credential's encrypted key. */
+  credential: Schema.NullOr(Schema.Struct({ id: CredentialId, keyEnc: Schema.Uint8Array })),
   headersEnc: Schema.NullOr(Schema.Uint8Array),
-  /** The origin the headers were set for; null for headers from before 0008. */
-  headersOrigin: Schema.NullOr(Schema.String),
   /** Optional encrypted Account Access Token (e.g. UnoRouter Settings -> Security -> API access). */
   accessTokenEnc: Schema.optionalKey(Schema.NullOr(Schema.Uint8Array)),
   proxyUrlEnc: Schema.NullOr(Schema.Uint8Array),
@@ -1207,9 +1201,7 @@ export type PublishedAttachments = typeof PublishedAttachments.Type
 /** What the MCP client needs to reach a server, secrets still encrypted. Never sent to a browser. */
 export const McpResolved = Schema.Struct({
   connection: McpConnection,
-  credential: Schema.NullOr(
-    Schema.Struct({ id: CredentialId, keyEnc: Schema.Uint8Array, origins: Schema.Array(Schema.String) })
-  ),
+  credential: Schema.NullOr(Schema.Struct({ id: CredentialId, keyEnc: Schema.Uint8Array })),
   headersEnc: Schema.NullOr(Schema.Uint8Array),
   proxyUrlEnc: Schema.NullOr(Schema.Uint8Array),
   ownerRole: UserRole,
@@ -2220,15 +2212,13 @@ const WriteOpsChatOwn = RpcGroup.make(
     success: Connection,
     error: Schema.Union([NotFound, StorageError])
   }),
-  // --- Credentials (PROVIDERS §5): keys stored once, bound to origins. The key arrives
-  // encrypted; the main thread checks a retyped key before an origin is added.
+  // --- Credentials (PROVIDERS §5): keys stored once and shared across connections.
   Rpc.make("CreateCredential", {
     payload: {
       userId: UserId,
       credentialId: CredentialId,
       name: Schema.String,
-      key: EncryptedKey,
-      origins: Schema.Array(Schema.String)
+      key: EncryptedKey
     },
     success: Credential,
     error: StorageError
@@ -2240,13 +2230,7 @@ const WriteOpsChatOwn = RpcGroup.make(
   }),
   /** A new key for the same credential: every connection using it gets the new one. */
   Rpc.make("ReplaceCredentialKey", {
-    /** A new key gets its origins stated again: approvals given for the old key don't carry over. */
-    payload: { userId: UserId, credentialId: CredentialId, key: EncryptedKey, origins: Schema.Array(Schema.String) },
-    success: Credential,
-    error: Schema.Union([NotFound, StorageError])
-  }),
-  Rpc.make("AddCredentialOrigin", {
-    payload: { userId: UserId, credentialId: CredentialId, origin: Schema.String },
+    payload: { userId: UserId, credentialId: CredentialId, key: EncryptedKey },
     success: Credential,
     error: Schema.Union([NotFound, StorageError])
   }),

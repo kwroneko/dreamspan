@@ -516,8 +516,7 @@ layer(serverLayer(testConfig({ authMode: "proxy" })), { excludeTestServices: tru
           })
           yield* api.CreateCredential({
             name: `${handle}-private-credential`,
-            apiKey: `synthetic-secret-${handle}`,
-            urls: ["https://synthetic.invalid/v1"]
+            apiKey: `synthetic-secret-${handle}`
           })
           yield* api.CreateConnection({
             kind: "openai-chat",

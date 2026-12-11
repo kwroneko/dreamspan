@@ -84,23 +84,20 @@ export const settingsPlaces = [
     shown: (page) => page.getByRole("textbox", { name: "Custom CSS", exact: true })
   }),
   place({
-    name: "Save a key: addresses",
-    source: "features/credentials.tsx:307",
+    name: "Save a key: name",
+    source: "features/credentials.tsx:82",
     setup: async () => null,
     open: async (page, _, ctx) => {
       await go(page, ctx, "/settings/keys")
       await page.getByRole("button", { name: "Save a key" }).click()
-      return page.getByRole("dialog").getByLabel("Addresses it may be sent to", { exact: true })
+      return page.getByRole("dialog").getByLabel("Name", { exact: true })
     },
-    shown: (page) => page.getByRole("dialog").getByLabel("Addresses it may be sent to", { exact: true })
+    shown: (page) => page.getByRole("dialog").getByLabel("Name", { exact: true })
   }),
   place({
     name: "Rename a key",
-    source: "features/credentials.tsx:331",
-    setup: ({ rpc, tag }) =>
-      rpc((api) =>
-        api.CreateCredential({ name: `Durable key ${tag}`, apiKey: "sk-synthetic", urls: ["https://example.com"] })
-      ),
+    source: "features/credentials.tsx:125",
+    setup: ({ rpc, tag }) => rpc((api) => api.CreateCredential({ name: `Durable key ${tag}`, apiKey: "sk-synthetic" })),
     open: async (page, credential, ctx) => {
       await go(page, ctx, "/settings/keys")
       await page.locator("li").filter({ hasText: credential.name }).getByRole("button", { name: "Rename" }).click()

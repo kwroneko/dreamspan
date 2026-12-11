@@ -27,7 +27,6 @@ export interface McpConnectionRow {
   readonly url: string | null
   readonly credential_id: string | null
   readonly header_names_json: string
-  readonly headers_origin: string | null
   readonly proxy_mode: "inherit" | "direct" | "custom"
   readonly timeout_s: number
   readonly loading: "auto" | "immediate" | "deferred"
@@ -63,7 +62,7 @@ export interface McpConnectionRow {
 }
 
 const columns = `m.id, m.owner_user_id, m.name, m.key, m.about, m.transport, m.url, m.credential_id,
-  m.header_names_json, m.headers_origin, m.proxy_mode, m.timeout_s, m.loading, m.use_instructions,
+  m.header_names_json, m.proxy_mode, m.timeout_s, m.loading, m.use_instructions,
   m.server_json, m.catalog_revision, m.listed_at, m.check_error, m.row_version, m.cache_revision,
   m.created_at, m.updated_at, json_array_length(m.tools_json) AS tool_count,
   cr.key_hint AS key_hint, cr.name AS credential_name,
@@ -125,7 +124,6 @@ const fields = (row: McpConnectionRow, reveal: boolean) => {
     credentialId: mine ? (row.credential_id as CredentialId | null) : null,
     credentialName: mine ? row.credential_name : null,
     headerNames: mine ? (JSON.parse(row.header_names_json) as Array<string>) : [],
-    headersOrigin: mine ? row.headers_origin : null,
     proxyMode: mine ? row.proxy_mode : ("inherit" as const),
     program: mine && row.command_json !== null ? programOf(row.command_json) : null,
     envNames: mine ? (JSON.parse(row.env_names_json) as Array<string>) : [],

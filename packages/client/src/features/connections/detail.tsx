@@ -32,10 +32,8 @@ import { Select } from "../../ui/Select.tsx"
 import { Alert, Badge, Card, CardHeader, EmptyState } from "../../ui/Surface.tsx"
 import { useTitle } from "../shell.tsx"
 import { modelListsChanged } from "../chat/modelChoices.ts"
-import { AllowHostDialog } from "../credentials.tsx"
 import {
   effectiveBaseUrl,
-  effectiveOrigin,
   generationDefaultsAtom,
   modelsAtom,
   parseOptionalInt,
@@ -101,26 +99,9 @@ const draftOf = (connection: Connection): SettingsDraft => ({
   provider: providerDraftOf(connection.providerSettings)
 })
 
-/**
- * The origin a draft's base URL would send to, and whether the connection's key isn't allowed
- * there while it is allowed where the connection points now: saving would stop the key.
- */
-const keyStopsAt = (
-  props: ConnectionSectionProps,
-  draftUrl: string,
-  defaultUrl: string | null
-): { origin: string; credential: Credential } | null => {
-  const credential = props.credentials.find((entry) => entry.id === props.connection.credentialId)
-  const origin = originOf(draftUrl.trim() || defaultUrl || "")
-  if (credential === undefined || origin === null || credential.origins.includes(origin)) return null
-  return origin === effectiveOrigin(props.connection, props) ? null : { origin, credential }
-}
-
 export function SettingsSection(props: ConnectionSectionProps) {
   const { connection, kinds, providers } = props
   const action = useAction()
-  /** Asking before a save that stops the key; then letting the key go to the new address. */
-  const [keyStep, setKeyStep] = useState<{ step: "confirm" | "allow"; url: string } | null>(null)
   const [presets, setPresets] = useState<{ live: ReadonlyArray<LibraryRef>; archived: ReadonlyArray<LibraryRef> }>({
     live: [],
     archived: []
@@ -170,13 +151,11 @@ export function SettingsSection(props: ConnectionSectionProps) {
     cacheTtlS: ttl.problem
   }
   const shown = (problem: string | null) => (submitted ? problem : null)
-  const stops = keyStopsAt(props, values.baseUrl, defaultUrl)
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     setSubmitted(true)
     if (Object.values(problems).some((problem) => problem !== null)) return focusFirstInvalid(event.currentTarget)
-    if (stops !== null) return setKeyStep({ step: "confirm", url: values.baseUrl.trim() || defaultUrl || stops.origin })
     void save()
   }
 
@@ -247,7 +226,7 @@ export function SettingsSection(props: ConnectionSectionProps) {
         )}
         <Field
           label="Base URL"
-          about="Connect to this address instead of the provider’s default. Empty uses the default. Keys go only to allowed addresses."
+          about="Connect to this address instead of the provider’s default. Empty uses the default."
           error={shown(problems.baseUrl)}
         >
           <Input
@@ -259,12 +238,6 @@ export function SettingsSection(props: ConnectionSectionProps) {
             spellCheck={false}
           />
         </Field>
-        {stops !== null && (
-          <Alert tone="warning" title="The key won't go to this address">
-            The key “{stops.credential.name}” is allowed only for addresses you entered it for. After you save, enter it
-            again to allow {stops.origin}, or keep the old address.
-          </Alert>
-        )}
         <Field
           label="Select a prompt preset"
           about="Switching to this connection selects this preset. You can still switch the preset afterward."
@@ -400,76 +373,18 @@ export function SettingsSection(props: ConnectionSectionProps) {
           )}
         </div>
       </form>
-      {stops !== null && (
-        <ConfirmDialog
-          open={keyStep?.step === "confirm"}
-          onOpenChange={(open) => !open && setKeyStep(null)}
-          title="Save the new address?"
-          description={`The key “${stops.credential.name}” won't be sent to ${stops.origin}. Enter it again to allow that address, or keep the old one.`}
-          confirmLabel="Save, then enter the key"
-          confirmHint="Saves the settings, then asks for the key again to allow the new address."
-          pending={action.pending}
-          onConfirm={async () => {
-            const url = keyStep?.url ?? stops.origin
-            if (await save()) setKeyStep({ step: "allow", url })
-            else setKeyStep(null)
-          }}
-        />
-      )}
-      {keyStep?.step === "allow" && (
-        <KeyAgain
-          credentialId={connection.credentialId}
-          credentials={props.credentials}
-          url={keyStep.url}
-          onClose={() => setKeyStep(null)}
-        />
-      )}
     </Card>
-  )
-}
-
-/** Asks for the key again for the address just saved (`AllowHostDialog`), while that key is the connection's. */
-function KeyAgain({
-  credentialId,
-  credentials,
-  url,
-  onClose
-}: {
-  credentialId: CredentialId | null
-  credentials: ReadonlyArray<Credential>
-  url: string
-  onClose: () => void
-}) {
-  const credential = credentials.find((entry) => entry.id === credentialId)
-  if (credential === undefined) return null
-  return <AllowHostDialog credential={credential} url={url} open onOpenChange={(open) => !open && onClose()} />
-}
-
-/**
- * A secret is typed for the address shown when its dialog opened. If a reload (after a
- * StaleWrite) shows the connection now points elsewhere, the typed secret is dropped and
- * the user decides again: otherwise one more click would send it where someone else chose.
- */
-function AddressChanged({ from, to }: { from: string | null; to: string | null }) {
-  if (from === to) return null
-  return (
-    <Alert tone="warning" title="The address changed">
-      The address changed from {from ?? "none"} to {to ?? "none"}. Enter the key again if it should go to{" "}
-      {to ?? "that address"}.
-    </Alert>
   )
 }
 
 function SetKeyDialog({
   connection,
-  origin,
   aws,
   google = false,
   open,
   onOpenChange
 }: {
   connection: Connection
-  origin: string | null
   /** The provider takes an AWS access key: its ID and secret are typed apart. */
   aws: boolean
   /** The provider takes a service account's key file. */
@@ -478,15 +393,13 @@ function SetKeyDialog({
   onOpenChange: (open: boolean) => void
 }) {
   const action = useAction()
-  const [opened] = useState(origin)
-  /** The address the key in the field was typed for; null while it's empty. */
-  const [typedFor, setTypedFor] = useState<string | null>(null)
+  const [hasKey, setHasKey] = useState(false)
   /** For an AWS key, which of its two required parts are still empty. */
   const [awsEmpty, setAwsEmpty] = useState({ accessKeyId: true, secretAccessKey: true })
   const awsTyped = (name: "accessKeyId" | "secretAccessKey") => (empty: boolean) => {
     const next = { ...awsEmpty, [name]: empty }
     setAwsEmpty(next)
-    setTypedFor(next.accessKeyId || next.secretAccessKey ? null : origin)
+    setHasKey(!next.accessKeyId && !next.secretAccessKey)
   }
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -502,23 +415,18 @@ function SetKeyDialog({
     <Dialog open={open} onOpenChange={onOpenChange} title="Enter a new key">
       <form onSubmit={submit} className="flex flex-col gap-4">
         {aws ? (
-          // Keyed by the address, so a changed address empties the fields.
-          <AwsKeyFields key={origin} origin={origin} error={null} onEmptyChange={awsTyped} />
+          <AwsKeyFields error={null} onEmptyChange={awsTyped} />
         ) : google ? (
           <ServiceAccountKeyField
-            key={origin}
             about="A service account’s JSON key file, with the Vertex AI User role. The key itself is never sent."
-            origin={origin}
             error={null}
-            onLoad={(account) => setTypedFor(account ? origin : null)}
+            onLoad={(account) => setHasKey(account !== null)}
           />
         ) : (
-          <Field label="Key" about={origin ? `The key is sent only to ${origin}. It's never shown again.` : undefined}>
-            {/* Keyed by the address, so a changed address empties the field. */}
-            <SecretInput key={origin} name="apiKey" onEmptyChange={(empty) => setTypedFor(empty ? null : origin)} />
+          <Field label="Key" about="It's never shown again.">
+            <SecretInput name="apiKey" onEmptyChange={(empty) => setHasKey(!empty)} />
           </Field>
         )}
-        <AddressChanged from={opened} to={origin} />
         <ErrorAlert error={action.error} />
         <DialogActions>
           <Button hint="Closes this dialog without applying changes." onClick={() => onOpenChange(false)}>
@@ -529,7 +437,7 @@ function SetKeyDialog({
             type="submit"
             variant="primary"
             pending={action.pending}
-            disabled={typedFor === null || typedFor !== origin}
+            disabled={!hasKey}
           >
             Save key
           </Button>
@@ -562,7 +470,7 @@ function UseSavedKeyDialog({
       open={open}
       onOpenChange={onOpenChange}
       title="Use a saved key"
-      description="A saved key is sent only to the addresses it was allowed for."
+      description="Choose a key saved in Settings → Keys."
     >
       <form onSubmit={submit} className="flex flex-col gap-4">
         <Field label="Saved key">
@@ -595,53 +503,13 @@ function UseSavedKeyDialog({
   )
 }
 
-/**
- * First on the page while the connection's key isn't allowed for its address: every reply
- * fails until the key is entered again (ARCHITECTURE §3.12, keys bound to origins).
- */
-export function KeyBlockedSection(props: ConnectionSectionProps) {
-  const { connection, credentials } = props
-  const [open, setOpen] = useState(false)
-  const origin = effectiveOrigin(connection, props)
-  const credential = credentials.find((entry) => entry.id === connection.credentialId)
-  if (credential === undefined || origin === null || credential.origins.includes(origin)) return null
-  return (
-    <>
-      <Alert
-        tone="warning"
-        title="Enter the key again"
-        actions={
-          <Button hint="Asks for the key again, then lets it go to this address." onClick={() => setOpen(true)}>
-            Enter the key again
-          </Button>
-        }
-      >
-        The key “{credential.name}” isn't allowed for {origin}, so replies through this connection fail. That happens
-        when the address changes, or when the key is replaced without allowing it. If you made neither change, check the
-        address first.
-      </Alert>
-      {open && (
-        <AllowHostDialog
-          credential={credential}
-          url={effectiveBaseUrl(connection, props) ?? origin}
-          open
-          onOpenChange={setOpen}
-        />
-      )}
-    </>
-  )
-}
-
 export function KeySection(props: ConnectionSectionProps) {
   const { connection, credentials } = props
   const remove = useAction()
-  const [dialog, setDialog] = useState<"set" | "saved" | "remove" | "allow" | null>(null)
-  const origin = effectiveOrigin(connection, props)
+  const [dialog, setDialog] = useState<"set" | "saved" | "remove" | null>(null)
   const provider = providerOf(connection, props.providers)
   const auth = { ...provider?.defaults, ...connection.providerSettings }.auth
   const aws = auth === "aws-sigv4"
-  const credential = credentials.find((entry) => entry.id === connection.credentialId)
-  const blocked = credential !== undefined && origin !== null && !credential.origins.includes(origin)
   const close = (open: boolean) => setDialog(open ? dialog : null)
 
   return (
@@ -651,7 +519,7 @@ export function KeySection(props: ConnectionSectionProps) {
         about="Once saved, a key is never shown again: only its last four characters."
         actions={
           <>
-            <Button hint="Gives it a key you type, sent only to its address." onClick={() => setDialog("set")}>
+            <Button hint="Gives it a key you type." onClick={() => setDialog("set")}>
               Enter a new key
             </Button>
             <Button
@@ -696,18 +564,9 @@ export function KeySection(props: ConnectionSectionProps) {
       ) : (
         <p className="text-sm text-muted">No key. Requests go without one.</p>
       )}
-      {blocked && (
-        <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2 text-sm">
-          <span className="font-medium text-warning">Not allowed for {origin}, so replies fail.</span>
-          <Button hint="Asks for the key again, then lets it go to this address." onClick={() => setDialog("allow")}>
-            Enter the key again
-          </Button>
-        </div>
-      )}
       {dialog === "set" && (
         <SetKeyDialog
           connection={connection}
-          origin={origin}
           aws={aws}
           google={auth === "gcp-service-account"}
           open
@@ -715,14 +574,6 @@ export function KeySection(props: ConnectionSectionProps) {
         />
       )}
       {dialog === "saved" && <UseSavedKeyDialog {...props} open onOpenChange={close} />}
-      {dialog === "allow" && credential && origin && (
-        <AllowHostDialog
-          credential={credential}
-          url={effectiveBaseUrl(connection, props) ?? origin}
-          open
-          onOpenChange={close}
-        />
-      )}
       <ConfirmDialog
         open={dialog === "remove"}
         onOpenChange={close}
@@ -753,32 +604,28 @@ export function KeySection(props: ConnectionSectionProps) {
 interface HeaderRow {
   readonly id: number
   readonly name: string
-  /** The address the value in the field was typed for; null while it's empty. */
-  readonly valueFor: string | null
+  readonly filled: boolean
 }
 
 function HeadersDialog({
   connection,
-  origin,
   open,
   onOpenChange
 }: {
   connection: Connection
-  origin: string | null
   open: boolean
   onOpenChange: (open: boolean) => void
 }) {
   const action = useAction()
   const [rows, setRows] = useState<ReadonlyArray<HeaderRow>>(() =>
     connection.headerNames.length > 0
-      ? connection.headerNames.map((name, id) => ({ id, name, valueFor: null }))
-      : [{ id: 0, name: "", valueFor: null }]
+      ? connection.headerNames.map((name, id) => ({ id, name, filled: false }))
+      : [{ id: 0, name: "", filled: false }]
   )
   const update = (id: number, change: Partial<HeaderRow>) =>
     setRows(rows.map((row) => (row.id === id ? { ...row, ...change } : row)))
   const filled = rows.filter((row) => row.name.trim() !== "")
-  const [opened] = useState(origin)
-  const missingValue = filled.some((row) => row.valueFor === null || row.valueFor !== origin)
+  const missingValue = filled.some((row) => !row.filled)
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -804,7 +651,7 @@ function HeadersDialog({
       open={open}
       onOpenChange={onOpenChange}
       title="Custom headers"
-      description={`These replace all current headers. Values often hold secrets, so they're never shown again${origin ? `, and they're sent only to ${origin}` : ""}.`}
+      description="These replace all current headers. Values often hold secrets, so they're never shown again."
     >
       <form onSubmit={submit} className="flex flex-col gap-4">
         <div aria-hidden="true" className="grid grid-cols-[1fr_1fr_2.25rem] gap-2 text-sm font-medium">
@@ -822,11 +669,7 @@ function HeadersDialog({
               />
             </Field>
             <Field label={<span className="sr-only">Header {index + 1} value</span>}>
-              <SecretInput
-                key={origin}
-                name={`value-${row.id}`}
-                onEmptyChange={(empty) => update(row.id, { valueFor: empty ? null : origin })}
-              />
+              <SecretInput name={`value-${row.id}`} onEmptyChange={(empty) => update(row.id, { filled: !empty })} />
             </Field>
             <Button
               hint="Removes this request header."
@@ -843,13 +686,12 @@ function HeadersDialog({
             hint="Adds an empty request header."
             variant="ghost"
             onClick={() =>
-              setRows([...rows, { id: Math.max(-1, ...rows.map((row) => row.id)) + 1, name: "", valueFor: null }])
+              setRows([...rows, { id: Math.max(-1, ...rows.map((row) => row.id)) + 1, name: "", filled: false }])
             }
           >
             Add a header
           </Button>
         </div>
-        <AddressChanged from={opened} to={origin} />
         <ErrorAlert error={action.error} />
         <DialogActions>
           <Button hint="Closes this dialog without applying changes." onClick={() => onOpenChange(false)}>
@@ -897,14 +739,7 @@ export function HeadersSection(props: ConnectionSectionProps) {
       ) : (
         <p className="text-sm text-muted">None.</p>
       )}
-      {open && (
-        <HeadersDialog
-          connection={connection}
-          origin={effectiveOrigin(connection, props)}
-          open
-          onOpenChange={setOpen}
-        />
-      )}
+      {open && <HeadersDialog connection={connection} open onOpenChange={setOpen} />}
     </Card>
   )
 }

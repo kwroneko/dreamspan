@@ -123,8 +123,6 @@ const connectionFields = {
   credentialName: Schema.NullOr(Schema.String),
   /** Header names only: values are never shown again. */
   headerNames: Schema.Array(Schema.String),
-  /** The origin the header values were set for; null without headers. */
-  headersOrigin: Schema.NullOr(Schema.String),
   proxyMode: ProxyMode,
   /** A local program and its arguments (spec/MCP.md §2.2); null for a remote server or a shared one. */
   program: Schema.NullOr(Schema.Struct({ command: Schema.String, args: Schema.Array(Schema.String) })),

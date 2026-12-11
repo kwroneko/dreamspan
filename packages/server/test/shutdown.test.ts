@@ -108,7 +108,7 @@ describe("shutdown", () => {
         const client = yield* RpcClient.make(shutdownApi)
         const writes = Array.from({ length: 400 }, (_, i) =>
           client
-            .CreateCredential({ name: `k${i}`, apiKey: `sk-burst-key-${i}-xxxxxxxx`, urls: ["http://127.0.0.1:9"] })
+            .CreateCredential({ name: `k${i}`, apiKey: `sk-burst-key-${i}-xxxxxxxx` })
             .pipe(Effect.match({ onSuccess: () => acknowledged++, onFailure: () => undefined }))
         )
         yield* Effect.forkDetach(Effect.all(writes, { concurrency: 20 }))

@@ -58,7 +58,6 @@ export const operationExclusions: Readonly<Record<string, string>> = {
   AddUserModel: "User-only security, consent, account, credential or network configuration.",
   AdoptRemoteCard:
     "Exposed as the sources.adopt command (adopt_remote_card): a receipted workshop creation with Undo that always asks.",
-  AllowCredentialHost: "User-only security, consent, account, credential or network configuration.",
   AmendVersion: "Not exposed in W6: no approved, complete undo adapter for this UI workflow.",
   AnswerToolApproval: "User-only security, consent, account, credential or network configuration.",
   ApplyHistoryEdits: "Not exposed in W6: no approved, complete undo adapter for this UI workflow.",

@@ -590,7 +590,7 @@ describe("when prices are asked again (PRICES §4.5, §4.6)", () => {
       )
       assert.strictEqual((yield* state)?.state, "supported")
       assert.deepStrictEqual((yield* feedOf("m"))?.price, { input: 2, output: 10 })
-    }).pipe(Effect.scoped, Effect.provide(layer({ now: time.now, bindKeysToOrigins: false })))
+    }).pipe(Effect.scoped, Effect.provide(layer({ now: time.now })))
   })
 
   it.live("asks again when due, with the ETag; a 304 only moves fetchedAt", () => {

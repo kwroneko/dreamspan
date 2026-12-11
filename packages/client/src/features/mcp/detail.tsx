@@ -1,7 +1,6 @@
 // One MCP server's page (spec/MCP.md §13.1). Its sections are entries in the `mcp.sections` slot,
 // so a plugin can add its own, as for provider connections.
 import type { Credential, CredentialId, ProxyMode } from "@dreamspan/shared/providers.ts"
-import { originOf } from "@dreamspan/shared/providers.ts"
 import {
   MCP_DESCRIPTION_LIMIT,
   type McpCall,
@@ -29,7 +28,6 @@ import { Select } from "../../ui/Select.tsx"
 import { Alert, Badge, Card, CardHeader, EmptyState } from "../../ui/Surface.tsx"
 import { Tooltip } from "../../ui/Tooltip.tsx"
 import { formatWhen } from "../chat/chatTitle.ts"
-import { AllowHostDialog } from "../credentials.tsx"
 import { useDurableForm } from "../editor/durable.tsx"
 import { useTitle } from "../shell.tsx"
 import {
@@ -311,7 +309,6 @@ function SetKeyDialog({
   onOpenChange: (open: boolean) => void
 }) {
   const action = useAction()
-  const origin = connection.url === null ? null : originOf(connection.url)
   const [empty, setEmpty] = useState(true)
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -326,10 +323,7 @@ function SetKeyDialog({
   return (
     <Dialog open onOpenChange={onOpenChange} title="Enter a bearer token">
       <form onSubmit={submit} className="flex flex-col gap-4">
-        <Field
-          label="Token"
-          about={origin ? `Sent only to ${origin}, as “Authorization: Bearer”. It's never shown again.` : undefined}
-        >
+        <Field label="Token" about="Sent as “Authorization: Bearer”. It's never shown again.">
           <SecretInput name="apiKey" onEmptyChange={setEmpty} />
         </Field>
         <ErrorAlert error={action.error} />
@@ -374,7 +368,7 @@ function SavedKeyDialog({
       open
       onOpenChange={onOpenChange}
       title="Use a saved key"
-      description="A saved key is sent only to the addresses it was allowed for."
+      description="Choose a key saved in Settings → Keys."
     >
       <form onSubmit={submit} className="flex flex-col gap-4">
         <Field label="Saved key">
@@ -426,7 +420,6 @@ function HeadersDialog({
   const names = env ? connection.envNames : connection.headerNames
   const word = env ? "variable" : "header"
   const action = useAction()
-  const origin = connection.url === null ? null : originOf(connection.url)
   const [rows, setRows] = useState<ReadonlyArray<HeaderRow>>(() =>
     names.length > 0 ? names.map((name, id) => ({ id, name, filled: false })) : [{ id: 0, name: "", filled: false }]
   )
@@ -465,7 +458,7 @@ function HeadersDialog({
       description={
         env
           ? "These replace all current variables. Values often hold secrets, so they're never shown again. Only this program gets them."
-          : `These replace all current headers. Values often hold secrets, so they're never shown again${origin ? `, and they're sent only to ${origin}` : ""}.`
+          : "These replace all current headers. Values often hold secrets, so they're never shown again."
       }
     >
       <form onSubmit={submit} className="flex flex-col gap-4">
@@ -619,12 +612,8 @@ function ProgramOutput({ connection }: { connection: McpConnection }) {
 function OwnSignIn(props: McpSectionProps) {
   const { connection, credentials } = props
   const remove = useAction()
-  const [dialog, setDialog] = useState<"key" | "saved" | "remove" | "allow" | "headers" | null>(null)
+  const [dialog, setDialog] = useState<"key" | "saved" | "remove" | "headers" | null>(null)
   const close = (open: boolean) => setDialog(open ? dialog : null)
-  const origin = connection.url === null ? null : originOf(connection.url)
-  const credential = credentials.find((entry) => entry.id === connection.credentialId)
-  const keyBlocked = credential !== undefined && origin !== null && !credential.origins.includes(origin)
-  const headersBlocked = connection.headerNames.length > 0 && connection.headersOrigin !== origin
   return (
     <Card>
       <CardHeader
@@ -650,27 +639,8 @@ function OwnSignIn(props: McpSectionProps) {
           ) : (
             <p className="text-sm text-muted">None.</p>
           )}
-          {keyBlocked && (
-            <Alert
-              tone="warning"
-              title={`This key isn't allowed for ${origin}`}
-              actions={
-                <Button
-                  hint="Asks for the key again, then lets it go to this address."
-                  onClick={() => setDialog("allow")}
-                >
-                  Allow it
-                </Button>
-              }
-            >
-              Requests are refused until you enter the key again for this address.
-            </Alert>
-          )}
           <div className="flex flex-wrap gap-2">
-            <Button
-              hint="Gives the server a token you type, sent only to its address."
-              onClick={() => setDialog("key")}
-            >
+            <Button hint="Gives the server a token you type." onClick={() => setDialog("key")}>
               Enter a token
             </Button>
             <Button
@@ -714,11 +684,6 @@ function OwnSignIn(props: McpSectionProps) {
           ) : (
             <p className="text-sm text-muted">None.</p>
           )}
-          {headersBlocked && (
-            <Alert tone="warning" title="The headers were set for another address">
-              Requests are refused until you set them again for {origin}.
-            </Alert>
-          )}
           <div>
             <Button hint="Opens the request header editor." onClick={() => setDialog("headers")}>
               {connection.headerNames.length > 0 ? "Replace headers" : "Add headers"}
@@ -729,9 +694,6 @@ function OwnSignIn(props: McpSectionProps) {
       {dialog === "key" && <SetKeyDialog connection={connection} onOpenChange={close} />}
       {dialog === "saved" && <SavedKeyDialog {...props} onOpenChange={close} />}
       {dialog === "headers" && <HeadersDialog connection={connection} onOpenChange={close} />}
-      {dialog === "allow" && credential && connection.url && (
-        <AllowHostDialog credential={credential} url={connection.url} open onOpenChange={close} />
-      )}
       <ConfirmDialog
         open={dialog === "remove"}
         onOpenChange={close}

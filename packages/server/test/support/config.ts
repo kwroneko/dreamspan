@@ -60,7 +60,6 @@ export const testConfig = (overrides: Partial<AppConfigShape> = {}): AppConfigSh
   clientDist: join(tmpdir(), "rp-no-client"),
   secretKey: Option.none(),
   secretKeyFile: Option.none(),
-  keyHostBinding: true,
   mcpLocalPrograms: false,
   ...overrides
 })

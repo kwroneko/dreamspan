@@ -45,7 +45,7 @@ export class McpApi extends RpcGroup.make(
     error: Schema.Union([NotFound, ServerError])
   }),
   /**
-   * A new remote server. A typed key becomes a credential bound to its address. The app then
+   * A new remote server. A typed key becomes a saved credential. The app then
    * checks it once (initialize and the tool list, nothing of the user's), as the user asked.
    */
   Rpc.make("CreateMcpConnection", {
@@ -63,7 +63,7 @@ export class McpApi extends RpcGroup.make(
     success: Schema.Struct({ connection: McpConnection, check: Schema.NullOr(McpCheck) }),
     error: Schema.Union([McpRefused, NotFound, StaleWrite, ServerError])
   }),
-  /** A key typed for the connection, bound to its address; null for none. */
+  /** A key typed for the connection; null for none. */
   Rpc.make("SetMcpKey", {
     payload: {
       connectionId: McpConnectionId,
@@ -79,7 +79,7 @@ export class McpApi extends RpcGroup.make(
     success: McpConnection,
     error: Schema.Union([NotFound, ServerError])
   }),
-  /** Header values, bound to the connection's address like a key; null removes them all. */
+  /** Replaces the custom headers (write-only); null removes them all. */
   Rpc.make("SetMcpHeaders", {
     payload: {
       connectionId: McpConnectionId,

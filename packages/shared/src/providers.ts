@@ -45,8 +45,7 @@ export const CredentialId = idSchema("CredentialId", "credential")
 export type CredentialId = typeof CredentialId.Type
 
 /**
- * The origin a key is sent to: scheme, host and port, as the URL standard defines it.
- * A key is bound to origins, not full URLs, so changing a path never needs the key again.
+ * The origin of a URL: scheme, host and port, as the URL standard defines it.
  */
 export const originOf = (url: string): string | null => {
   try {
@@ -58,14 +57,13 @@ export const originOf = (url: string): string | null => {
 }
 
 /**
- * A stored key (spec/PROVIDERS.md §5). Stored once, used by any number of connections,
- * and sent only to the origins it was entered for. Only the last 4 characters show.
+ * A stored key (spec/PROVIDERS.md §5). Stored once and used by any number of connections.
+ * Write-only: only the last 4 characters show.
  */
 export class Credential extends Schema.Class<Credential>("Credential")({
   id: CredentialId,
   name: Schema.String,
   keyHint: Schema.String,
-  origins: Schema.Array(Schema.String),
   /** How many connections use it. */
   usedBy: Schema.Int,
   rowVersion: Schema.Int,

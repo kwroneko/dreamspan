@@ -62,8 +62,8 @@ A local program runs code on the server, so it is an RCE by design (DESIGN §11 
 
 ### 2.3 Keys and headers
 
-- **A key** ("Bearer token" in the form) is an ordinary credential (`credentials`, ARCHITECTURE §3.12): typed once, write-only, host-bound to the server's origin, listed in Settings → Credentials with its users, sent as `Authorization: Bearer <key>`. Changing the address to another origin makes it unusable until retyped (`AllowCredentialHost`), as for a provider connection.
-- **Headers** are encrypted (`headers_enc`, bound to `mcp:<id>:headers`), with only the names in the clear and `headers_origin` recording the origin they were set for (as connections' 0008 rule).
+- **A key** ("Bearer token" in the form) is an ordinary credential (`credentials`, ARCHITECTURE §3.12): typed once, write-only, listed in Settings → Keys with its users, sent as `Authorization: Bearer <key>`.
+- **Headers** are encrypted (`headers_enc`, bound to `mcp:<id>:headers`), with only the names in the clear. (Origin binding was removed on 2026-12-11.)
 - **Program environment values** are encrypted the same way (`env_enc`, `mcp:<id>:env`), names in the clear.
 - Every value joins the request-local secret inventory (ARCHITECTURE §3.12), so it is scrubbed from errors, logs, stored results and the inspector, including a server echoing it in a result.
 

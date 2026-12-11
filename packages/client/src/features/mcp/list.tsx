@@ -250,11 +250,7 @@ function NewServerForm({
             <Field
               label="Bearer token"
               about="A key the server gave you, if it needs one. It's never shown again."
-              description={
-                origin
-                  ? `Optional. Sent only to ${origin}.${hasSavedKeys ? " A saved key can be chosen on the next page." : ""}`
-                  : "Optional."
-              }
+              description={hasSavedKeys ? "Optional. A saved key can be chosen on the next page." : "Optional."}
             >
               <SecretInput name="apiKey" memory={tokens} memoryKey={url.trim()} />
             </Field>

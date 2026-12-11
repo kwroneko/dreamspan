@@ -183,7 +183,7 @@ Plugins attach metadata without changing the kernel's formats:
 
 **So the fix is worth something only against a stolen session and an XSS,** plus in-page plugins that don't bother to escalate. It does nothing against server plugins, which remain full access by design. Its benefit is real but modest, so its cost in annoyance has to be small.
 
-**[D] Decided and built (owner, 2026-10-11; ARCHITECTURE.md §3.12):** credentials bound to hosts, on by default, switchable only from outside the app (`KEY_HOST_BINDING`). Keys get more protection than chats because they're money, and easy key theft is what makes a frontend worth attacking.
+**[D] Reversed (owner, 2026-12-11; ARCHITECTURE.md §3.12):** origin/host binding (`KEY_HOST_BINDING`, `AllowCredentialHost`, `origins_json`, `headers_origin`) was removed as unnecessary friction for users. Saved keys remain encrypted at rest, write-only, scrubbed from errors/logs, and never follow cross-origin redirects; they can be freely reused across connections and endpoints without re-entering them. (Originally decided 2026-10-11.)
 
 **The design as proposed:**
 , instead of clearing keys on edit. It also addresses the other annoyance, re-pasting the same key for a second endpoint on the same platform:

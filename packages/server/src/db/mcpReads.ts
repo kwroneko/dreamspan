@@ -37,16 +37,15 @@ export const makeMcpReadHandlers = Effect.gen(function* () {
         const [credential] =
           row.credential_id === null
             ? []
-            : yield* sql<{ id: string; key_enc: Uint8Array; origins_json: string }>`
-                SELECT id, key_enc, origins_json FROM credentials WHERE id = ${row.credential_id}`
+            : yield* sql<{ id: string; key_enc: Uint8Array }>`
+                SELECT id, key_enc FROM credentials WHERE id = ${row.credential_id}`
         return {
           // Everything about it, for the client that reaches it: never sent to a browser.
           connection: toMcpConnection(row, true),
           credential: credential
             ? {
                 id: credential.id as CredentialId,
-                keyEnc: credential.key_enc,
-                origins: JSON.parse(credential.origins_json) as Array<string>
+                keyEnc: credential.key_enc
               }
             : null,
           headersEnc: secrets!.headers_enc,

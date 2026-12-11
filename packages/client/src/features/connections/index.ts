@@ -5,7 +5,6 @@ import {
   ConnectionPage,
   DeleteSection,
   HeadersSection,
-  KeyBlockedSection,
   KeySection,
   RouteSection,
   SettingsSection,
@@ -46,8 +45,6 @@ export const register = () => {
     path: "connections/$connectionId",
     component: ConnectionPage
   })
-  // A key that no longer goes to the address: replies fail until it is entered again.
-  connectionSections.register({ id: "key-blocked", order: 1, component: KeyBlockedSection })
   // Which model new chats use; a new connection fetches its models here at once.
   connectionSections.register({ id: "default-model", order: 5, component: DefaultModelSection })
   // Near the top, so the test is in reach without scrolling past the settings (owner, 2026-11-20).

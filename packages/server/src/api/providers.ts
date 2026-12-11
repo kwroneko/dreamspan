@@ -312,20 +312,16 @@ export const makeProviderHandlers = Effect.gen(function* () {
       Effect.flatMap(userId, (id) => reader.ListCredentials({ userId: id })).pipe(
         Effect.catchTag(["StorageError", "RpcClientError"], toServerError("ListCredentials"))
       ),
-    CreateCredential: ({ name, apiKey, urls }) =>
-      Effect.flatMap(userId, (id) => providers.createCredential({ userId: id, name, apiKey, urls })),
+    CreateCredential: ({ name, apiKey }) =>
+      Effect.flatMap(userId, (id) => providers.createCredential({ userId: id, name, apiKey })),
     RenameCredential: ({ credentialId, name }) =>
       Effect.flatMap(userId, (id) => writer.RenameCredential({ userId: id, credentialId, name })).pipe(
         Effect.catchTag(["StorageError", "RpcClientError"], toServerError("RenameCredential"))
       ),
-    ReplaceCredentialKey: ({ credentialId, apiKey, urls }) =>
+    ReplaceCredentialKey: ({ credentialId, apiKey }) =>
       Effect.flatMap(userId, (id) =>
-        providers
-          .replaceCredentialKey(id, credentialId, apiKey, urls)
-          .pipe(Effect.tap(() => warmth.refreshUser(id, true)))
+        providers.replaceCredentialKey(id, credentialId, apiKey).pipe(Effect.tap(() => warmth.refreshUser(id, true)))
       ),
-    AllowCredentialHost: ({ credentialId, apiKey, url }) =>
-      Effect.flatMap(userId, (id) => providers.allowCredentialOrigin({ userId: id, credentialId, apiKey, url })),
     DeleteCredential: ({ credentialId }) =>
       Effect.flatMap(userId, (id) =>
         writer.DeleteCredential({ userId: id, credentialId }).pipe(Effect.tap(() => warmth.refreshUser(id, true)))

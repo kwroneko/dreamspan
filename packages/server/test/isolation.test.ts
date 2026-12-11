@@ -1095,19 +1095,7 @@ const matrix: { readonly [Tag in Rpc.Tag<AppRpcs>]: Entry } = {
   ReplaceCredentialKey: {
     probe: (actor, owner) =>
       refused(
-        actor.api.ReplaceCredentialKey({ credentialId: owner.credentialId, apiKey: "sk-replaced-key", urls: [] }),
-        "ProviderError:unusable"
-      )
-  },
-  // With the right key typed: knowing a key still doesn't open someone else's credential.
-  AllowCredentialHost: {
-    probe: (actor, owner) =>
-      refused(
-        actor.api.AllowCredentialHost({
-          credentialId: owner.credentialId,
-          apiKey: credentialKey(owner.user.handle),
-          url: "https://evil.example"
-        }),
+        actor.api.ReplaceCredentialKey({ credentialId: owner.credentialId, apiKey: "sk-replaced-key" }),
         "ProviderError:unusable"
       )
   },
@@ -4964,8 +4952,7 @@ const seed = Effect.gen(function* () {
     Effect.gen(function* () {
       const credential = yield* api.CreateCredential({
         name: "Mine",
-        apiKey: credentialKey(user.handle),
-        urls: ["http://127.0.0.1:9/v1"]
+        apiKey: credentialKey(user.handle)
       })
       const connection = yield* api.CreateConnection({
         kind: "openai-chat",

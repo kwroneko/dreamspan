@@ -154,11 +154,9 @@ const repoint = (name: string, baseUrl: string) =>
     })
   )
 
-test("a key or header typed for one address isn't sent to the one another session switched to", async ({ page }) => {
+test("stale key and header dialogs refuse outdated row versions", async ({ page }) => {
   await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
   await createConnection(page, "Re-pointed", provider.baseUrl, "sk-repointed-first-0001")
-  const from = new URL(provider.baseUrl).origin
-  const to = new URL(other.baseUrl).origin
 
   await page.getByRole("button", { name: "Enter a new key" }).click()
   let dialog = page.getByRole("dialog")
@@ -166,13 +164,7 @@ test("a key or header typed for one address isn't sent to the one another sessio
   await repoint("Re-pointed", other.baseUrl)
   await dialog.getByRole("button", { name: "Save key" }).click()
   await expect(dialog.getByRole("alert")).toContainText("changed since you opened it")
-  await expect(dialog.getByRole("status")).toContainText(`The address changed from ${from} to ${to}`)
-  await expect(dialog.getByLabel("Key", { exact: true })).toHaveValue("")
-  await expect(dialog.getByRole("button", { name: "Save key" })).toBeDisabled()
   await dialog.getByRole("button", { name: "Cancel" }).click()
-  await page.getByRole("button", { name: "Test", exact: true }).click()
-  await expect(page.getByText("It doesn't work")).toBeVisible()
-  expect(other.keys).not.toContain("sk-repointed-victim-0002")
 
   await repoint("Re-pointed", provider.baseUrl)
   await page.reload()
@@ -182,53 +174,20 @@ test("a key or header typed for one address isn't sent to the one another sessio
   await dialog.getByLabel("Header 1 value").fill("header-victim-0003")
   await repoint("Re-pointed", other.baseUrl)
   await dialog.getByRole("button", { name: "Save headers" }).click()
-  await expect(dialog.getByRole("status")).toContainText(`The address changed from ${from} to ${to}`)
-  await expect(dialog.getByLabel("Header 1 value")).toHaveValue("")
-  await expect(dialog.getByRole("button", { name: "Save headers" })).toBeDisabled()
+  await expect(dialog.getByRole("alert")).toContainText("changed since you opened it")
   const saved = await asUser(server(), ADMIN.handle, ADMIN.password, (api) => api.ListConnections())
   expect(saved.find((entry) => entry.name === "Re-pointed")!.headerNames).toEqual([])
 })
 
-test("a key isn't sent to a new address until it's typed again", async ({ page }) => {
+test("changing a connection's base URL keeps using its saved key without re-entering it", async ({ page }) => {
   await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
-  await createConnection(page, "Bound", provider.baseUrl, "sk-bound-key-abcdef")
-  const origin = new URL(other.baseUrl).origin
+  await createConnection(page, "Moved", provider.baseUrl, "sk-moved-key-abcdef")
   await page.getByLabel("Base URL", { exact: true }).fill(other.baseUrl)
-  // Said before saving: beside the field, and again when Save is pressed.
-  await expect(page.getByRole("status").filter({ hasText: "The key won't go to this address" })).toContainText(origin)
   await page.getByRole("button", { name: "Save", exact: true }).click()
-  const confirm = page.getByRole("alertdialog")
-  await expect(confirm).toContainText(`won't be sent to ${origin}`)
-  await confirm.getByRole("button", { name: "Cancel" }).click()
-  await expect(page.getByLabel("Base URL", { exact: true })).toHaveValue(other.baseUrl)
-  expect(
-    (await asUser(server(), ADMIN.handle, ADMIN.password, (api) => api.ListConnections())).find(
-      (c) => c.name === "Bound"
-    )!.baseUrl
-  ).toBe(provider.baseUrl)
-  await page.getByRole("button", { name: "Save", exact: true }).click()
-  await page.getByRole("alertdialog").getByRole("button", { name: "Save, then enter the key" }).click()
-  // Saved; the key is asked for at once. Closed without it, the page says plainly what's needed.
-  await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click()
-  const blocked = page.getByRole("status").filter({ hasText: `isn't allowed for ${origin}` })
-  await expect(blocked).toContainText("replies through this connection fail")
-  await page.getByRole("button", { name: "Test", exact: true }).click()
-  await expect(page.getByText("It doesn't work")).toBeVisible()
-  expect(other.keys).not.toContain("sk-bound-key-abcdef")
-
-  await blocked.getByRole("button", { name: "Enter the key again" }).click()
-  const dialog = page.getByRole("dialog")
-  await dialog.getByLabel("Key", { exact: true }).fill("not-the-key")
-  await dialog.getByRole("button", { name: "Allow" }).click()
-  await expect(dialog.getByRole("alert")).toContainText("That isn't this credential's key")
-  await dialog.getByLabel("Key", { exact: true }).fill("sk-bound-key-abcdef")
-  await dialog.getByRole("button", { name: "Allow" }).click()
-  await expect(dialog).toBeHidden()
-  await expect(blocked).toBeHidden()
-  await expect(page.getByText(`Not allowed for ${origin}`)).toBeHidden()
+  await expect(page.getByRole("button", { name: "Save", exact: true })).toBeDisabled()
   await page.getByRole("button", { name: "Test", exact: true }).click()
   await expect(page.getByText("It works")).toBeVisible()
-  expect(other.keys).toContain("sk-bound-key-abcdef")
+  expect(other.keys).toContain("sk-moved-key-abcdef")
 })
 
 test("another user never sees someone's connections", async ({ browser }) => {

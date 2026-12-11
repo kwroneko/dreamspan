@@ -905,13 +905,11 @@ const make = (options: CardSourcesOptions = {}) =>
           const trimmed = key?.trim() ?? ""
           let credentialId: string | null = null
           if (trimmed !== "") {
-            const scheme = adapter.scheme ?? "https"
             const credential = yield* providers
               .createCredential({
                 userId: user.id,
                 name: `${adapter.name} API key`,
-                apiKey: trimmed,
-                urls: adapter.hosts.map((host) => `${scheme}://${host}`)
+                apiKey: trimmed
               })
               .pipe(Effect.catch(storage("saving the key")))
             credentialId = credential.id

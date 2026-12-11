@@ -137,12 +137,6 @@ const AppConfigFromEnv = Config.all({
   /** A file holding the server secret, e.g. a Docker secret. */
   secretKeyFile: Config.option(Config.String(serverEnvironment.SECRET_KEY_FILE)),
   /**
-   * Keys are sent only to the hosts their credential was entered for (spec/PLUGINS.md
-   * §6.1). A security setting, so it's configurable only here, outside the app: no RPC,
-   * setting or agent tool can change it (owner, 2026-10-11).
-   */
-  keyHostBinding: Config.Boolean(serverEnvironment.KEY_HOST_BINDING).pipe(Config.withDefault(true)),
-  /**
    * `on` lets admins add MCP servers that are local programs (spec/MCP.md §2.2), run in the
    * command sandbox. A security setting, so only here, outside the app; default off.
    */

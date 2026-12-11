@@ -43,7 +43,6 @@ export interface ConnectionRow {
   readonly credential_name: string | null
   readonly credential_hint: string | null
   readonly headers_enc: Uint8Array | null
-  readonly headers_origin: string | null
   readonly header_names_json: string
   readonly access_token_enc: Uint8Array | null
   readonly access_token_hint: string | null
@@ -103,7 +102,6 @@ export interface CredentialRow {
   readonly name: string
   readonly key_enc: Uint8Array
   readonly key_hint: string
-  readonly origins_json: string
   readonly row_version: number
   readonly created_at: number
   readonly updated_at: number
@@ -125,7 +123,6 @@ export const toCredential = (row: CredentialRow) =>
     id: row.id as CredentialId,
     name: row.name,
     keyHint: row.key_hint,
-    origins: decodeNames(JSON.parse(row.origins_json)),
     usedBy: row.used_by,
     rowVersion: row.row_version,
     createdAt: row.created_at,

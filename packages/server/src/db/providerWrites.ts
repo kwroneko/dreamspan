@@ -83,7 +83,6 @@ export const makeProviderWriteHandlers = Effect.gen(function* () {
       readonly credentialId: string
       readonly name: string
       readonly key: { readonly enc: Uint8Array; readonly hint: string }
-      readonly origins: ReadonlyArray<string>
     },
     connectionOwned: boolean
   ) => {
@@ -94,7 +93,6 @@ export const makeProviderWriteHandlers = Effect.gen(function* () {
       name: credential.name,
       key_enc: credential.key.enc,
       key_hint: credential.key.hint,
-      origins_json: JSON.stringify([...new Set(credential.origins)]),
       connection_owned: connectionOwned ? 1 : 0,
       created_at: now,
       updated_at: now
@@ -202,8 +200,8 @@ export const makeProviderWriteHandlers = Effect.gen(function* () {
         return yield* setSecrets(userId, connectionId, { credential_id: credentialId })
       }).pipe(transaction(sql, "SetConnectionCredential")),
 
-    CreateCredential: ({ userId, credentialId, name, key, origins }) =>
-      insertCredential(userId, { credentialId, name, key, origins }, false).pipe(
+    CreateCredential: ({ userId, credentialId, name, key }) =>
+      insertCredential(userId, { credentialId, name, key }, false).pipe(
         Effect.andThen(reloadCredential(credentialId)),
         transaction(sql, "CreateCredential")
       ),
@@ -216,26 +214,14 @@ export const makeProviderWriteHandlers = Effect.gen(function* () {
         return yield* reloadCredential(credentialId)
       }).pipe(transaction(sql, "RenameCredential")),
 
-    ReplaceCredentialKey: ({ userId, credentialId, key, origins }) =>
+    ReplaceCredentialKey: ({ userId, credentialId, key }) =>
       Effect.gen(function* () {
         yield* ownedCredential(userId, credentialId)
         yield* sql`UPDATE credentials SET key_enc = ${key.enc}, key_hint = ${key.hint},
-                     origins_json = ${JSON.stringify([...new Set(origins)])}, updated_at = ${Date.now()},
-                     row_version = row_version + 1
+                     updated_at = ${Date.now()}, row_version = row_version + 1
                    WHERE id = ${credentialId}`
         return yield* reloadCredential(credentialId)
       }).pipe(transaction(sql, "ReplaceCredentialKey")),
-
-    AddCredentialOrigin: ({ userId, credentialId, origin }) =>
-      Effect.gen(function* () {
-        const row = yield* ownedCredential(userId, credentialId)
-        const origins = new Set(JSON.parse(row.origins_json) as Array<string>)
-        origins.add(origin)
-        yield* sql`UPDATE credentials SET origins_json = ${JSON.stringify([...origins])}, updated_at = ${Date.now()},
-                     row_version = row_version + 1
-                   WHERE id = ${credentialId}`
-        return yield* reloadCredential(credentialId)
-      }).pipe(transaction(sql, "AddCredentialOrigin")),
 
     DeleteCredential: ({ userId, credentialId }) =>
       Effect.gen(function* () {
@@ -257,7 +243,7 @@ export const makeProviderWriteHandlers = Effect.gen(function* () {
         }
         return yield* setSecrets(userId, connectionId, {
           headers_enc: headers?.enc ?? null,
-          headers_origin: headers?.origin ?? null,
+          headers_origin: null,
           header_names_json: JSON.stringify(headers?.names ?? [])
         })
       }).pipe(transaction(sql, "SetConnectionHeaders")),

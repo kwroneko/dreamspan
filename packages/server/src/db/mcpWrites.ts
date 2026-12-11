@@ -89,7 +89,6 @@ export const makeMcpWriteHandlers = Effect.gen(function* () {
       readonly credentialId: string
       readonly name: string
       readonly key: { readonly enc: Uint8Array; readonly hint: string }
-      readonly origins: ReadonlyArray<string>
     },
     at: number
   ) =>
@@ -99,7 +98,6 @@ export const makeMcpWriteHandlers = Effect.gen(function* () {
       name: credential.name,
       key_enc: credential.key.enc,
       key_hint: credential.key.hint,
-      origins_json: JSON.stringify([...new Set(credential.origins)]),
       connection_owned: 1,
       created_at: at,
       updated_at: at
@@ -232,7 +230,7 @@ export const makeMcpWriteHandlers = Effect.gen(function* () {
           {
             headers_enc: headers?.enc ?? null,
             header_names_json: JSON.stringify(headers?.names ?? []),
-            headers_origin: headers?.origin ?? null
+            headers_origin: null
           },
           at
         )

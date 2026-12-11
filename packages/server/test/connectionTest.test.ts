@@ -181,8 +181,7 @@ describe("checking a connection", () => {
       const credential = yield* providers.createCredential({
         userId: owner,
         name: "Ana's",
-        apiKey: KEY,
-        urls: [server.url]
+        apiKey: KEY
       })
       const other = (yield* writer.EnsureUser({ handle: "bo", displayName: "Bo" })).id as UserId
       const refused = yield* providers

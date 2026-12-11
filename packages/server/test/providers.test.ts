@@ -332,8 +332,7 @@ describe("connections", () => {
         userId: ana,
         credentialId: uuidv7() as CredentialId,
         name: "Ana's key",
-        key: { enc: bytes("x"), hint: "abcd" },
-        origins: []
+        key: { enc: bytes("x"), hint: "abcd" }
       })
       const bos = yield* create(bo)
       assert.deepStrictEqual(yield* reader.ListCredentials({ userId: bo }), [])
@@ -358,13 +357,8 @@ describe("connections", () => {
         writer.ReplaceCredentialKey({
           userId: bo,
           credentialId: credential.id,
-          key: { enc: bytes("y"), hint: "efgh" },
-          origins: []
+          key: { enc: bytes("y"), hint: "efgh" }
         }),
-        "NotFound"
-      )
-      yield* fails(
-        writer.AddCredentialOrigin({ userId: bo, credentialId: credential.id, origin: "https://evil.example" }),
         "NotFound"
       )
       yield* fails(writer.DeleteCredential({ userId: bo, credentialId: credential.id }), "NotFound")
@@ -379,8 +373,7 @@ describe("connections", () => {
         userId: ana,
         credentialId: uuidv7() as CredentialId,
         name: "Local key",
-        key: { enc: bytes("ciphertext"), hint: "1234" },
-        origins: ["http://127.0.0.1:8081"]
+        key: { enc: bytes("ciphertext"), hint: "1234" }
       })
       const keyed = yield* writer.SetConnectionCredential({
         userId: ana,
@@ -395,7 +388,7 @@ describe("connections", () => {
         userId: ana,
         connectionId: conn.id,
         expectedRowVersion: keyed.rowVersion,
-        headers: { enc: bytes("header ciphertext"), names: ["X-Gateway-Token"], origin: "https://gw.example" }
+        headers: { enc: bytes("header ciphertext"), names: ["X-Gateway-Token"] }
       })
       assert.deepStrictEqual(headed.headerNames, ["X-Gateway-Token"])
       const listed = JSON.stringify(yield* reader.ListConnections({ userId: ana }))
@@ -403,7 +396,6 @@ describe("connections", () => {
       // The provider layer gets the ciphertext, to decrypt on the main thread.
       const resolved = yield* reader.ResolveConnection({ userId: ana, connectionId: conn.id })
       assert.strictEqual(new TextDecoder().decode(resolved.credential!.keyEnc), "ciphertext")
-      assert.deepStrictEqual(resolved.credential!.origins, ["http://127.0.0.1:8081"])
       assert.notInclude(JSON.stringify(yield* reader.ListCredentials({ userId: ana })), "ciphertext")
       const cleared = yield* writer.SetConnectionCredential({ userId: ana, connectionId: conn.id, credentialId: null })
       assert.isFalse(cleared.hasKey)
@@ -459,8 +451,7 @@ describe("connections", () => {
         userId: ana,
         credentialId: uuidv7() as CredentialId,
         name: "k",
-        key: { enc: bytes("k"), hint: "abcd" },
-        origins: []
+        key: { enc: bytes("k"), hint: "abcd" }
       })
       yield* writer.SetConnectionCredential({ userId: ana, connectionId: conn.id, credentialId: credential.id })
       const item = yield* writer.DeleteConnection({ userId: ana, connectionId: conn.id })

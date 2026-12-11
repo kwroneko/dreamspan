@@ -493,7 +493,7 @@ function NewConnectionForm({
     ...(hasDefault ? [{ value: "", label: "Keep the current default" }] : []),
     ...listed.map((key) => ({ value: key, label: key }))
   ]
-  const sentTo = origin ? `It's sent only to ${origin} and never shown again.` : "It's never shown again."
+  const sentTo = "It's never shown again."
   const typed = (name: keyof typeof noKeys) => (empty: boolean) => {
     stale()
     setKeyEmpty((current) => ({ ...current, [name]: empty }))
@@ -596,7 +596,7 @@ function NewConnectionForm({
         )}
         <div className="flex flex-col gap-2">
           {keyMode === "saved" ? (
-            <Field label="API key" about="A saved key is sent only to the addresses it was allowed for.">
+            <Field label="API key" about="Choose a key saved in Settings → Keys.">
               <Select
                 items={credentials.map((credential) => ({
                   value: credential.id,
@@ -610,11 +610,10 @@ function NewConnectionForm({
               />
             </Field>
           ) : aws ? (
-            <AwsKeyFields origin={origin} error={shown(problems.apiKey)} onEmptyChange={typed} />
+            <AwsKeyFields error={shown(problems.apiKey)} onEmptyChange={typed} />
           ) : google ? (
             <ServiceAccountKeyField
               about={provider?.auth.find((choice) => choice.id === parsed.settings.auth)?.about}
-              origin={origin}
               error={shown(problems.apiKey)}
               onLoad={(account) => {
                 stale()
