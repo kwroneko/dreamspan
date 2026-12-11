@@ -27,7 +27,7 @@ A self-hosted roleplay web app for desktop and mobile browsers. Bring your own m
 
    You can also run `npm start` on any platform. The first run installs dependencies and builds the app automatically.
 
-4. Open `http://127.0.0.1:8080`. By default Dreamspan listens only on loopback and stores data in `./data` (override with `DATA_DIR` and `PORT`). Go to **Settings → Account** to set a password for the local admin account, then add a model under **Settings → Connections**.
+4. Open `http://127.0.0.1:8080`. By default Dreamspan listens only on loopback and stores data in `./data` (override with `HOST`, `PORT`, and `DATA_DIR`). Go to **Settings → Account** to set a password for the local admin account, then add a model under **Settings → Connections**. To access Dreamspan from a phone, another device on your LAN, or a remote server, see [Network access & LAN hosting](docs/NETWORKING.md).
 
 ### Run with Docker
 
@@ -36,6 +36,7 @@ See [docker/README.md](docker/README.md) for a Docker Compose setup, reverse-pro
 ## Documentation
 
 - [User guide](docs/GUIDE.md) — connecting models, importing from SillyTavern, summaries, workshops, and exports
+- [Network access & LAN hosting](docs/NETWORKING.md) — listening on `0.0.0.0`, phone/LAN access, reverse proxies, and environment variables
 - [Preset macros](docs/MACROS.md) — supported, stubbed, and unsupported SillyTavern `{{macros}}` in presets
 - [Local model servers](docs/LOCAL-MODELS.md) — connecting LM Studio, `llama.cpp`, or MLX
 - [Docker & self-hosting](docker/README.md) — container deployment, HTTPS proxy, and command sandboxing

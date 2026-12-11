@@ -30,9 +30,9 @@ secrets:
     file: ../dreamspan-secrets/admin-password
 ```
 
-Binding to `127.0.0.1` keeps the published port accessible only from the host. Run `docker compose up -d --wait` and open `http://127.0.0.1:8080`. Sign in as `admin` with the password you chose. This file seeds the password when there is no enabled admin with a password. Change it in **Settings → Account** after signing in.
+Binding to `127.0.0.1` keeps the published port accessible only from the host. Inside the container Dreamspan already listens on `0.0.0.0`, so to reach it from other devices on your LAN change `"127.0.0.1:8080:8080"` to `"8080:8080"` (keeping `ADMIN_PASSWORD_FILE` or another exposure setting). Run `docker compose up -d --wait` and open `http://127.0.0.1:8080`. Sign in as `admin` with the password you chose. This file seeds the password when there is no enabled admin with a password. Change it in **Settings → Account** after signing in.
 
-For remote use, put the app behind an HTTPS reverse proxy that supports WebSockets. Set `PUBLIC_ORIGINS` to the exact browser-facing origin and keep the app's port private. If the proxy supplies the user identity, configure proxy authentication and trusted peers as described in the [architecture guide](../ARCHITECTURE.md#4-authentication).
+For remote use, put the app behind an HTTPS reverse proxy that supports WebSockets. Set `PUBLIC_ORIGINS` to the exact browser-facing origin and keep the app's port private. See [Network access and LAN hosting](../docs/NETWORKING.md) for LAN, `ALLOWED_IPS`, `PUBLIC_ORIGINS`, and proxy authentication settings, or the [architecture guide](../ARCHITECTURE.md#4-authentication) for implementation details.
 
 See the [user guide](../docs/GUIDE.md) for first-run setup, the [changelog](../CHANGELOG.md) for release changes, and the [upgrade and rollback runbook](../docs/ROLLBACK.md) before updating.
 
