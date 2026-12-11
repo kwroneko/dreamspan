@@ -67,7 +67,7 @@ for (const chars of [28_000, 40_000]) {
             name: i % 2 ? "Sam" : "Mira",
             user: i % 2 === 1,
             minute: i,
-            mes: `Turn ${i}: ${"a".repeat(100)}`
+            mes: `Turn ${i}: ${"a".repeat(chars === 28_000 && i === 49 ? 3_000 : 100)}`
           })
         )
       ])

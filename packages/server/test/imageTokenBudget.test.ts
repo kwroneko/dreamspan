@@ -105,10 +105,74 @@ describe("images in the context budget", () => {
     )
   })
 
-  it("fails explicitly when the newest image cannot fit the history target", async () => {
+  it("fails explicitly when the newest image cannot fit the model's context window", async () => {
     await expect(assembled(fixture(history([19]), { key: "gpt-4o-mini" }))).rejects.toMatchObject({
       reason: "budget",
       message: expect.stringMatching(/image.*25,?501.*limit/i)
+    })
+  })
+
+  it("never lets summaries block a newest message whose image fits the model's context", async () => {
+    const base = fixture(history([19]), { key: "gpt-4o-mini", context: 128_000 })
+    const snapshot = await assembled({
+      ...base,
+      preset: { ...base.preset!, samplers: { ...base.preset!.samplers, openai_max_context: 128_000 } },
+      events: [{ depth: null, event: { scope: null, data: { key: "lcm.settings", value: { enabled: true } } } }]
+    })
+    expect(sentText(snapshot)).toEqual(["19"])
+    expect(snapshot.request.messages.flatMap((m) => m.images ?? []).map((i) => i.mediaId)).toEqual(["media-19"])
+  })
+
+  it("never lets summaries' 12,000-token recent target block a newest image after a cut", async () => {
+    const messages: Array<FixtureMessage> = [
+      ...Array.from({ length: 12 }, (_, i): FixtureMessage => ({
+        side: i % 2 === 0 ? "assistant" : "user",
+        content: `message ${i} ${"word ".repeat(700)}`
+      })),
+      {
+        side: "user",
+        content: "message 12 look at this",
+        images: [{ mediaId: "media-big", sha256: "f".repeat(64), width: 4000, height: 3000 }]
+      }
+    ]
+    const base = fixture(messages, { key: "gpt-5.6", context: 128_000 })
+    const snapshot = await assembled({
+      ...base,
+      preset: { ...base.preset!, samplers: { ...base.preset!.samplers, openai_max_context: 128_000 } },
+      events: [{ depth: null, event: { scope: null, data: { key: "lcm.settings", value: { enabled: true } } } }]
+    })
+    expect(sentText(snapshot)).toEqual(["12"])
+    expect(snapshot.request.messages.flatMap((m) => m.images ?? []).map((i) => i.mediaId)).toEqual(["media-big"])
+  })
+
+  it("keeps a newest image that exceeds the stepped 80% target when it fits the full context", async () => {
+    const messages: Array<FixtureMessage> = [
+      ...Array.from({ length: 10 }, (_, i): FixtureMessage => ({
+        side: i % 2 === 0 ? "assistant" : "user",
+        content: `message ${i} ${"word ".repeat(600)}`
+      })),
+      {
+        side: "user",
+        content: "message 10 look at this",
+        images: [{ mediaId: "media-wide", sha256: "e".repeat(64), width: 4500, height: 3000 }]
+      }
+    ]
+    // 20,000 context (80% target ~15,800): 4500×3000 on gpt-5.6 is 15,984 tokens (> target, < window).
+    const snapshot = await assembled(fixture(messages, { key: "gpt-5.6" }))
+    expect(sentText(snapshot)).toEqual(["10"])
+    expect(snapshot.request.messages.flatMap((m) => m.images ?? []).map((i) => i.mediaId)).toEqual(["media-wide"])
+  })
+
+  it("reports the model's real history limit, not the summary recent target, on true context overflow", async () => {
+    const base = fixture(history([19]), { key: "gpt-4o-mini", context: 20_000 })
+    await expect(
+      assembled({
+        ...base,
+        events: [{ depth: null, event: { scope: null, data: { key: "lcm.settings", value: { enabled: true } } } }]
+      })
+    ).rejects.toMatchObject({
+      reason: "budget",
+      message: expect.stringMatching(/history limit is 19,\d{3} tokens.*context size/i)
     })
   })
 

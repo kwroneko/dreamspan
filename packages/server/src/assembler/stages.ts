@@ -2454,7 +2454,8 @@ const composeStage = sync("compose", (assembly) => {
     prefillInput +
     prefixOutput +
     (belowHistory && assembly.lorebooks?.length ? loreAllowance(assembly) - loreCost : 0)
-  let maximum = contextBudget(assembly) - reserve
+  const contextMaximum = contextBudget(assembly) - reserve
+  let maximum = contextMaximum
   let desiredTarget = targetBudget(assembly) - reserve
   let admittedExamples = examples
   // A cut inside a failed range replaces the whole range, never just an unexplained prefix.
@@ -2729,6 +2730,26 @@ const composeStage = sync("compose", (assembly) => {
     }
   }
   start = normalizedStart(start)
+  // Stepped history targets and LCM's recent-message/summary reserves decide when older history
+  // leaves; they never block sending a newest message that fits the model's context window.
+  if (historyRequested && !assembly.request.summarizing && projected.length > 0 && start >= projected.length) {
+    const newestStart = normalizedStart(projected.length - 1)
+    if (newestStart < projected.length) {
+      const fitsNewest = () => {
+        const built = candidate(newestStart, Number.POSITIVE_INFINITY, true, false)
+        const pieces = new Set(built.messages.flatMap((m) => m.pieces))
+        return (
+          lines.slice(newestStart).every((line) => !line.content || line.pieces.every((piece) => pieces.has(piece))) &&
+          cost(built) <= contextMaximum
+        )
+      }
+      if (!fitsNewest() && !doc.pin_examples && admittedExamples.length > 0) admittedExamples = []
+      if (fitsNewest()) {
+        start = newestStart
+        budget = contextMaximum
+      }
+    }
+  }
   // A summary must see its whole declared range, including its images; partial input
   // would permanently replace unseen material with a summary that never described it.
   if (assembly.request.summarizing && start > 0) {
@@ -2749,12 +2770,13 @@ const composeStage = sync("compose", (assembly) => {
     const newest = lines.at(-1)!
     const images = (newest.images ?? []).filter((image) => image.estimate?.sent !== false)
     const imageTokens = images.reduce((sum, image) => sum + budgetTokens(image.estimate), 0)
-    const limit = Math.max(0, budget - minimum)
+    const baseCost = cost(candidate(projected.length, Number.POSITIVE_INFINITY, true, false, false))
+    const limit = Math.max(0, contextMaximum - baseCost)
     throw new AssemblyFailed({
       reason: "budget",
       message: images.length
-        ? `The newest message's ${images.length === 1 ? "image needs" : "images need"} about ${imageTokens.toLocaleString("en-US")} tokens; the history limit is ${limit.toLocaleString("en-US")} tokens. Reduce the images or increase the context target.`
-        : `The newest message needs about ${countMessage(newest).toLocaleString("en-US")} tokens; the history limit is ${limit.toLocaleString("en-US")} tokens. Shorten it or increase the context target.`,
+        ? `The newest message's ${images.length === 1 ? "image needs" : "images need"} about ${imageTokens.toLocaleString("en-US")} tokens; the history limit is ${limit.toLocaleString("en-US")} tokens. Reduce the images or increase the context size.`
+        : `The newest message needs about ${countMessage(newest).toLocaleString("en-US")} tokens; the history limit is ${limit.toLocaleString("en-US")} tokens. Shorten it or increase the context size.`,
       contextBudget: contextBudgetInfo(fixedCost),
       preset: { ref: need(assembly, "preset").ref, scope: need(assembly, "preset").scope }
     })
@@ -2808,10 +2830,10 @@ const composeStage = sync("compose", (assembly) => {
   // the image it would charge can be the one dispatch leaves out by the last-N limit.
   const imageHistory = lines.some((line) => line.images?.length)
   const admitted = candidate(start, imageHistory ? Number.POSITIVE_INFINITY : budget)
-  if (imageHistory && cost(admitted) > budget)
+  if (imageHistory && cost(admitted) > contextMaximum)
     throw new AssemblyFailed({
       reason: "budget",
-      message: `The image-bearing history needs about ${cost(admitted).toLocaleString("en-US")} tokens; the context input limit is ${budget.toLocaleString("en-US")} tokens. Reduce the images or increase the context target.`
+      message: `The image-bearing history needs about ${cost(admitted).toLocaleString("en-US")} tokens; the context input limit is ${contextMaximum.toLocaleString("en-US")} tokens. Reduce the images or increase the context size.`
     })
   const composition = {
     ...admitted,

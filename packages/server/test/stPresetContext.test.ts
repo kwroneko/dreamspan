@@ -8,7 +8,7 @@ import { prepareTokenizer } from "../src/importer/tokenizer.ts"
 
 const countText = await prepareTokenizer("o200k_base")
 
-const folder = (descriptionChars = 20_000) =>
+const folder = (descriptionChars = 20_000, newestChars = 100) =>
   new Map([
     ["settings.json", encode({ oai_settings: { preset_settings_openai: "Roomy" } })],
     ["characters/Mira.png", card("Mira", "Hello.", {}, { description: "x".repeat(descriptionChars) })],
@@ -32,7 +32,7 @@ const folder = (descriptionChars = 20_000) =>
             name: i % 2 ? "Sam" : "Mira",
             user: i % 2 === 1,
             minute: i,
-            mes: `Turn ${i}: ${"a".repeat(100)}`
+            mes: `Turn ${i}: ${"a".repeat(i === 49 ? newestChars : 100)}`
           })
         )
       ])
@@ -91,7 +91,7 @@ layer(serverLayer(testConfig()), { excludeTestServices: true, timeout: "90 secon
   it.effect("returns a newest-message refusal before Send and clears it when the model budget is repaired", () =>
     Effect.gen(function* () {
       const api = yield* client()
-      yield* importStFolder(folder(28_000))
+      yield* importStFolder(folder(28_000, 3_000))
       const connection = yield* api.CreateConnection({
         kind: "openai-chat",
         settings: {
