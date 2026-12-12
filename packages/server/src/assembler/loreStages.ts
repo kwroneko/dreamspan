@@ -237,7 +237,8 @@ export const loreActivationStage: AssemblerStage = {
             ...(need(assembly, "mode").loreBelowHistory ? { hardBudget: loreAllowance(assembly) } : {}),
             scanDepth: 2,
             wholeWords: true,
-            recursive: true
+            recursive: true,
+            estimateByLength: true
           },
           randomFor(
             JSON.stringify([

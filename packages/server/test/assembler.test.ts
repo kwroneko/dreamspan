@@ -1202,7 +1202,8 @@ describe("the context assembler", () => {
         regex_scripts: [
           regexScript("strip", { findRegex: "/<thinking>[\\s\\S]*?<\\/thinking>/g", maxDepth: 1 }),
           regexScript("wrap", { findRegex: "/(late)/", replaceString: "[{{match}}|$1|{{char}}]", trimStrings: ["t"] }),
-          regexScript("backreference", { findRegex: "/(a)\\1/" })
+          regexScript("backreference", { findRegex: "/(Write) (?=it)/", replaceString: "$1 carefully " }),
+          regexScript("invalid", { findRegex: "/[/" })
         ]
       }
     })
@@ -1219,10 +1220,10 @@ describe("the context assembler", () => {
     expect(contents(off)).toContain("assistant: <thinking>new</thinking>Write it down.")
     const on = await withRegexDeadline({ ...fixture, preset: { ...doc, regex_approved: true } })
     // Within its depths only: the oldest reply keeps its thinking.
-    expect(contents(on)).toContain("assistant: Write it down.")
+    expect(contents(on)).toContain("assistant: Write carefully it down.")
     expect(contents(on)).toContain("assistant: <thinking>old</thinking>You're [lae|lae|Mira].")
     expect(on.issues).toEqual([expect.objectContaining({ kind: "regex_skipped" })])
-    expect(on.issues[0]!.message).toContain("backreference")
+    expect(on.issues[0]!.message).toContain("invalid")
   })
 
   it("keeps skipped prompt text out of stable history when the regex budget expires", async () => {

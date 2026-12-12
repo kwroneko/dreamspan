@@ -49,6 +49,7 @@ import type { SubagentWorkspaces } from "./agent/tools/files.ts"
 import { defaultReplyOutput, type ReplyOutputStrategy } from "./chat/replyOutput.ts"
 import { replySectionsParser, type ReplyParser } from "./chat/replySections.ts"
 import { continueJoinParser } from "./chat/continueJoin.ts"
+import { prefillPrefixParser } from "./chat/prefillPrefix.ts"
 import { regexLiveRewrite, type LiveRewrite } from "./chat/liveRewrites.ts"
 import {
   directSummary,
@@ -214,6 +215,7 @@ export class ExecutionRegistry extends Context.Service<
       yield* replies.register(defaultReplyOutput)
       const replyParsers = makeRegistry<ReplyParser>()
       yield* replyParsers.register(continueJoinParser)
+      yield* replyParsers.register(prefillPrefixParser)
       yield* replyParsers.register(replySectionsParser)
       const liveRewrites = makeRegistry<LiveRewrite>()
       yield* liveRewrites.register(regexLiveRewrite)

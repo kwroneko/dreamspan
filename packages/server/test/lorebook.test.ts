@@ -453,6 +453,38 @@ describe("Astra review regressions", () => {
     )
   })
 
+  it("L03b estimateByLength charges O(N) tokenCharacters and matches Math.ceil(len/4) budgets", () => {
+    const entries = Array.from({ length: 500 }, (_, i) => entry({ constant: true, content: "a".repeat(2000) }, i))
+    const result = matchLorebooks(
+      [book(entries)],
+      { messages: [] },
+      { budget: 1e9, hardBudget: 1e9, recursive: false, estimateByLength: true },
+      () => 0.5,
+      (text) => Math.ceil(text.length / 4)
+    )
+    expect(result.activated).toHaveLength(500)
+    expect(result.issues).toEqual([])
+    expect(result.work.tokenCharacters).toBe(500 * 2001)
+    // Exact parity on budget boundaries with estimateTokens.
+    const small = Array.from({ length: 20 }, (_, i) => entry({ constant: true, content: "x".repeat(37 + i) }, i))
+    const exact = matchLorebooks(
+      [book(small)],
+      { messages: [] },
+      { budget: 120, hardBudget: 110, recursive: false },
+      () => 0.5,
+      (text) => Math.ceil(text.length / 4)
+    )
+    const fast = matchLorebooks(
+      [book(small)],
+      { messages: [] },
+      { budget: 120, hardBudget: 110, recursive: false, estimateByLength: true },
+      () => 0.5,
+      (text) => Math.ceil(text.length / 4)
+    )
+    expect(fast.activated.map((a) => a.entry.uid)).toEqual(exact.activated.map((a) => a.entry.uid))
+    expect(fast.skipped.map((s) => [s.entry.uid, s.reason])).toEqual(exact.skipped.map((s) => [s.entry.uid, s.reason]))
+  })
+
   it("L04 collapses repeated regex refusals and bounds issue collection", () => {
     const result = run([{ keys: Array.from({ length: 2000 }, (_, i) => `/(?=cat)${i}/`) }])
     expect(result.issues.length).toBeLessThanOrEqual(2)

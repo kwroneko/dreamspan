@@ -1,11 +1,17 @@
-// Preset regex scripts on V8's linear-time engine (ARCHITECTURE §15): what runs matches what
-// ST's pattern matches, and what the linear engine can't run is refused, never backtracked.
+// Preset regex scripts on VM-timed standard V8 RegExp, and lorebook/section patterns on V8's
+// linear-time engine (ARCHITECTURE §15).
 import { describe, expect, it } from "vitest"
-import { caseless, compile, makeRegexDeadline, run } from "../src/assembler/regex.ts"
+import { caseless, compile, compileLinear, makeRegexDeadline, run } from "../src/assembler/regex.ts"
 
-const linear = (source: string) => {
+const compiled = (source: string) => {
   const regex = compile(source)
-  if (!(regex instanceof RegExp)) throw new Error(`${source} wasn't compiled: ${regex}`)
+  if (!(regex instanceof RegExp)) throw new Error(`${source} wasn't compiled`)
+  return regex
+}
+
+const linear = (pattern: string, flags = "") => {
+  const regex = compileLinear(pattern, flags)
+  if (!(regex instanceof RegExp)) throw new Error(`${pattern} wasn't compiled: ${regex}`)
   expect(regex.flags).toContain("l")
   return regex
 }
@@ -44,36 +50,46 @@ describe("preset regex scripts", () => {
     }
   })
 
-  it("runs ST's patterns on the linear engine, flags and all", () => {
-    expect(run(linear("/<thinking>[\\s\\S]*?<\\/thinking>/gi"), "", [], "a<THINKING>x</thinking>b")).toBe("ab")
-    expect(run(linear("/(?<who>mira)/giu"), "[$<who>]", [], "Mira and MIRA")).toBe("[Mira] and [MIRA]")
-    // The catastrophic pattern runs, in linear time, rather than being refused.
-    expect(run(linear("/(a+)+$/gi"), "x", [], `${"a".repeat(5000)}!`)).toBe(`${"a".repeat(5000)}!`)
-    // Empty matches of a pattern with many groups, where V8's own replace never returns.
-    expect(run(linear(`/${"(a*)".repeat(40)}/g`), "[$1]", [], "baab")).toBe("[]b[aa][]b[]")
-    expect(run(linear("/(?:)/g"), "-", [], "ab")).toBe("-a-b-")
-  })
-
-  it("refuses what only a backtracking engine can run", () => {
-    for (const source of ["/(a)\\1/g", "/(?=a)a/", "/(a{1,30}){1,30}$/", "/\\p{L}+/u"]) {
-      expect(compile(source), source).toBe("unsafe")
-    }
+  it("runs ST's patterns including lookaheads, lookbehinds, backreferences, and Unicode properties", () => {
+    expect(run(compiled("/<thinking>[\\s\\S]*?<\\/thinking>/gi"), "", [], "a<THINKING>x</thinking>b")).toBe("ab")
+    expect(run(compiled("/(?<who>mira)/giu"), "[$<who>]", [], "Mira and MIRA")).toBe("[Mira] and [MIRA]")
+    expect(run(compiled("/<(think|plan)>[\\s\\S]*?<\\/\\1>/gi"), "", [], "x<think>a</think><plan>b</plan>y")).toBe("xy")
+    expect(run(compiled("/foo(?=bar)/g"), "baz", [], "foobar foo")).toBe("bazbar foo")
+    expect(run(compiled("/(?<!no)yes/g"), "OK", [], "noyes yes")).toBe("noyes OK")
+    expect(run(compiled("/\\p{L}+/gu"), "W", [], "café 123")).toBe("W 123")
+    // Empty matches of a pattern with many groups.
+    expect(run(compiled(`/${"(a*)".repeat(40)}/g`), "[$1]", [], "baab")).toBe("[]b[aa][]b[]")
+    expect(run(compiled("/(?:)/g"), "-", [], "ab")).toBe("-a-b-")
     expect(compile("/[/")).toBeNull()
     // ST takes an unknown flag for part of the pattern, as written.
-    expect(String(compile("/[a-z]/v"))).toBe("/\\/[a-z]\\/v/l")
+    expect(String(compile("/[a-z]/v"))).toBe("/\\/[a-z]\\/v/")
   })
 
-  it("interrupts an expensive linear engine call with the shared VM deadline", () => {
-    const regex = linear(`/${"(a*)".repeat(300)}b/`)
-    const deadline = makeRegexDeadline(10)
-    let started = false
-    expect(
-      deadline.run(() => {
-        started = true
-        regex.test("a".repeat(100000))
-      })
-    ).toBe(false)
-    expect(started).toBe(true)
-    expect(deadline.expired).toBe(true)
+  it("keeps compileLinear strict for lorebook keys and reply-section tags", () => {
+    expect(run(linear("(a+)+$", "gi"), "x", [], `${"a".repeat(5000)}!`)).toBe(`${"a".repeat(5000)}!`)
+    for (const [pattern, flags] of [
+      ["(a)\\1", "g"],
+      ["(?=a)a", ""],
+      ["(a{1,30}){1,30}$", ""],
+      ["\\p{L}+", "u"]
+    ] as const) {
+      expect(compileLinear(pattern, flags), pattern).toBe("unsafe")
+    }
+    expect(compileLinear("[", "")).toBeNull()
+  })
+
+  it("interrupts catastrophic backtracking and expensive patterns with the shared VM deadline", () => {
+    for (const regex of [compiled("/(a+)+$/i"), linear(`${"(a*)".repeat(300)}b`)]) {
+      const deadline = makeRegexDeadline(15)
+      let started = false
+      expect(
+        deadline.run(() => {
+          started = true
+          regex.test(`${"a".repeat(100000)}!`)
+        })
+      ).toBe(false)
+      expect(started).toBe(true)
+      expect(deadline.expired).toBe(true)
+    }
   })
 })

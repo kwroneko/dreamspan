@@ -508,7 +508,11 @@ const readPreset = (file: Json, r: ReportBuilder): PresetDoc => {
       assistant: str("assistant_prefill", ""),
       impersonation: str("assistant_impersonation", ""),
       continue: bool("continue_prefill", false),
-      continue_postfix: str("continue_postfix", " ")
+      continue_postfix: str("continue_postfix", " "),
+      ...(src.prefill_include_in_reply !== undefined
+        ? { include_in_reply: bool("prefill_include_in_reply", false) }
+        : {}),
+      ...(src.prefill_hide_in_chat !== undefined ? { hide_in_chat: bool("prefill_hide_in_chat", false) } : {})
     },
     regex,
     // A file never grants itself permission to run its scripts (DESIGN §11).
@@ -974,6 +978,8 @@ export const exportStPreset = (stored: PresetDoc): Json => {
     assistant_impersonation: doc.prefill.impersonation,
     continue_prefill: doc.prefill.continue,
     continue_postfix: doc.prefill.continue_postfix,
+    ...(doc.prefill.include_in_reply !== undefined ? { prefill_include_in_reply: doc.prefill.include_in_reply } : {}),
+    ...(doc.prefill.hide_in_chat !== undefined ? { prefill_hide_in_chat: doc.prefill.hide_in_chat } : {}),
     prompts,
     prompt_order: [{ character_id: GLOBAL_ORDER_ID, order }],
     extensions: { ...doc.extensions, ...(regex_scripts.length > 0 ? { regex_scripts } : {}) }

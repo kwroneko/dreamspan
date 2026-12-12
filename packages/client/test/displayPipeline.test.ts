@@ -8,6 +8,7 @@ import {
   applyDisplayTransforms,
   displayTransforms,
   macroDisplay,
+  replyPrefixDisplay,
   type DisplayInput
 } from "../src/features/chat/displayPipeline.ts"
 import { run, OutputLimit } from "@dreamspan/shared/regexReplace.ts"
@@ -63,6 +64,15 @@ const script = (fields: Partial<RegexScript> = {}): RegexScript => ({
 })
 const regex = (scripts: ReadonlyArray<RegexScript>, text = "Hi Ana", depth = 0, placement = 2) =>
   runDisplayRegex({ text, scripts, depth, placement, names: input.names, card: {} })
+
+it("replyPrefixDisplay hides an included model prefill in chat without touching human messages or reasoning", () => {
+  const base = { ...input, text: "*Mira sighs.* Late again.", hiddenReplyPrefix: "*Mira sighs.* " }
+  expect(replyPrefixDisplay(base).text).toBe("Late again.")
+  expect(replyPrefixDisplay({ ...base, text: "*Mira sighs.*Late again." }).text).toBe("Late again.")
+  expect(replyPrefixDisplay({ ...base, version: { ...version, writer: "human" } }).text).toBe(base.text)
+  expect(replyPrefixDisplay({ ...base, placement: 6 }).text).toBe(base.text)
+  expect(replyPrefixDisplay({ ...input, text: base.text }).text).toBe(base.text)
+})
 
 it("output macros require opt-in, human text stays verbatim and assembly never takes the display flag", () => {
   expect(macroDisplay(input).text).toBe(version.content)
@@ -139,7 +149,18 @@ it("invalid, excessive and output-amplifying scripts keep safe input with explan
   const bomb = regex([script({ find_regex: "/a/g", replace_string: "x".repeat(100_000) })], "a".repeat(20))
   expect(bomb.text).toBe("a".repeat(20))
   expect(bomb.issues).toHaveLength(1)
-  expect(regex(Array.from({ length: 101 }, () => script({ find_regex: "nomatch" }))).issues).toHaveLength(1)
+  expect(regex(Array.from({ length: 2_001 }, () => script({ find_regex: "nomatch" }))).issues).toHaveLength(1)
+  // Large preset packs (hundreds of scripts and patterns > 2,000 chars) run cleanly without hitting old caps.
+  const longPattern = `/(?:${"z".repeat(3_000)}|Ana)/g`
+  expect(
+    regex(
+      [
+        ...Array.from({ length: 600 }, () => script({ find_regex: "nomatch" })),
+        script({ find_regex: longPattern, replace_string: "Mira" })
+      ],
+      "Hi Ana"
+    )
+  ).toEqual({ text: "Hi Mira", issues: [] })
 })
 
 it("a regex macro limit skips the script instead of replacing text with an unresolved macro", () => {

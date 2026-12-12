@@ -158,7 +158,8 @@ const StTextSwitches = Schema.Struct({
   pin_examples: Schema.optionalKey(Schema.Boolean),
   strip_examples: Schema.optionalKey(Schema.Boolean),
   collapse_newlines: Schema.optionalKey(Schema.Boolean),
-  reply_sections: Schema.optionalKey(ReplySectionSettings)
+  reply_sections: Schema.optionalKey(ReplySectionSettings),
+  reply_prefix: Schema.optionalKey(Schema.Struct({ assistant: Schema.String, hide_in_chat: Schema.Boolean }))
 })
 
 export const StLoreMapping = Schema.Struct({

@@ -325,7 +325,11 @@ export const replySectionsParser: ReplyParser = {
     if (!settings?.enabled) return null
     const pairs = compilePairs(settings)
     if (pairs.length === 0) return null
-    return parseReply(pairs, request.initial, request.initial ? null : generation.request.prefill)
+    return parseReply(
+      pairs,
+      request.initial,
+      request.initial || generation.request.replyPrefix ? null : generation.request.prefill
+    )
   }
 }
 

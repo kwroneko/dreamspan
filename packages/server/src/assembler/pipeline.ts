@@ -418,6 +418,8 @@ export interface Assembly {
   postNames?: AssembledRequest["names"]
   /** The prefill to send, when the model takes one. */
   prefill?: string
+  /** Untrimmed expanded prefill to prepend onto the saved reply when `prefill.include_in_reply` is on. */
+  replyPrefix?: string
   /**
    * Continue on a model that takes no prefill (owner, 2026-10-31): the reply so far, sent as the
    * model's own message just before the end-of-request instruction, its piece, and what goes

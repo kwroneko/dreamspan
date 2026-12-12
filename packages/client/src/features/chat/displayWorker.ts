@@ -9,7 +9,7 @@ import { displayRegexApplies } from "./displayScripts.ts"
 // start doesn't fail the job and show the text its scripts would change.
 
 /** How long one job may run in a loaded worker, and how long a worker may take to load. */
-const JOB_MS = 500
+const JOB_MS = 1_000
 const STARTUP_MS = 10_000
 
 /** A new worker, once it has loaded; null if it couldn't start or load in time. */

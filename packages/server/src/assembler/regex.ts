@@ -77,15 +77,23 @@ export const caseless = (pattern: string) => {
   return out
 }
 
-/** ST's regexFromString: `/pattern/flags`, or the whole text as a pattern; null when it isn't one. */
-export const compile = (source: string): RegExp | "unsafe" | null => {
+/**
+ * ST's regexFromString: `/pattern/flags`, or the whole text as a pattern; null when it isn't one.
+ * Uses standard V8 RegExp so lookaheads, lookbehinds, backreferences, and native `i`/`u` flags
+ * work as in SillyTavern; execution and compilation are bounded by the VM deadline below.
+ */
+export const compile = (source: string): RegExp | null => {
   const m = /(\/?)(.+)\1([a-z]*)/i.exec(source)
   if (!m) return null
   const [pattern, flags] = m[3] && !/^(?!.*?(.).*?\1)[gmixXsuUAJ]+$/.test(m[3]) ? [source, ""] : [m[2]!, m[3] ?? ""]
-  return compileLinear(pattern, flags)
+  try {
+    return new RegExp(pattern, flags)
+  } catch {
+    return null
+  }
 }
 
-/** The assembler's safe engine, shared by scripts and lorebook keys. */
+/** The assembler's linear-time engine, used for lorebook keys and reply-section tag pairs. */
 export const compileLinear = (pattern: string, flags: string): RegExp | "unsafe" | null => {
   try {
     new RegExp(pattern, flags)

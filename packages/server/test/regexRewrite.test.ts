@@ -162,18 +162,19 @@ describe("regex scripts on text as it's written", () => {
     expect((await rewrite(fixture({ preset: scripts }), reply, "ac"))[0]!.text).toBe("bd")
   })
 
-  it("expands macros in the replacement, and reports a script it can't run", async () => {
+  it("expands macros in the replacement, runs backreferences, and skips invalid patterns", async () => {
     const [out] = await rewrite(
       fixture({
         preset: [
           script("name", { find_regex: "/NAME/g", replace_string: "{{char}}" }),
-          script("backtracking", { find_regex: "/(a)\\1/g" })
+          script("backtracking", { find_regex: "/(a)\\1/g", replace_string: "A" }),
+          script("invalid", { find_regex: "/[/" })
         ]
       }),
       reply,
       "NAME aa"
     )
-    expect(out!.text).toBe("Mira aa")
+    expect(out!.text).toBe("Mira A")
   })
 })
 

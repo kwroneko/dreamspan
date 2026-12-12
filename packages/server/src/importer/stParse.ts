@@ -140,7 +140,22 @@ const parseLibraryFile = (
       if (expect === "preset" && parsed.library?.kind === "preset" && textSwitches) {
         // Global in ST, prompt-local here. Both content and reimport hashes must
         // include the copied settings, including when only settings.json changed.
-        const doc = { ...JSON.parse(parsed.library.docJson), ...textSwitches }
+        const { reply_prefix, ...topSwitches } = textSwitches
+        const base = JSON.parse(parsed.library.docJson) as Record<string, unknown>
+        const prefill = base.prefill as
+          { assistant?: string; include_in_reply?: boolean; hide_in_chat?: boolean } | undefined
+        const withPrefill =
+          reply_prefix && prefill && !prefill.assistant
+            ? {
+                prefill: {
+                  ...prefill,
+                  assistant: reply_prefix.assistant,
+                  include_in_reply: true,
+                  ...(reply_prefix.hide_in_chat ? { hide_in_chat: true } : {})
+                }
+              }
+            : {}
+        const doc = { ...base, ...topSwitches, ...withPrefill }
         parsed = new ParsedFile({
           ...parsed,
           library: {

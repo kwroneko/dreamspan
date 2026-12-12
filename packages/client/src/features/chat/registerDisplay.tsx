@@ -14,7 +14,7 @@ import { ChatWidthPreference } from "./ChatWidth.tsx"
 import { MessageColorPreferences } from "./MessageColors.tsx"
 import { MessageToolbarPreferences } from "./MessageToolbarPreferences.tsx"
 const StMarkdown = lazy(() => import("../../ui/StMarkdown.tsx").then((module) => ({ default: module.StMarkdown })))
-import { displayTransforms, macroDisplay } from "./displayPipeline.ts"
+import { displayTransforms, macroDisplay, replyPrefixDisplay } from "./displayPipeline.ts"
 import { macroDisplayPart, regexDisplayPart } from "./displayParts.ts"
 import { regexDisplay } from "./displayWorker.ts"
 import { builtinDisplayScriptLists, displayScriptLists } from "./displayScripts.ts"
@@ -69,6 +69,7 @@ export const registerDisplay = () => [
   appTools.register({ id: "display.chat-width", order: 0, component: ChatWidthPreference }),
   // Which message actions show as buttons, from the account (messageActions.tsx).
   appTools.register({ id: "display.message-toolbar", order: 0, component: MessageToolbarPreferences }),
+  displayTransforms.register({ id: "display.reply-prefix", order: 5, transform: replyPrefixDisplay }),
   displayTransforms.register({ ...macroDisplayPart, transform: macroDisplay }),
   displayTransforms.register({ ...regexDisplayPart, transform: regexDisplay }),
   ...builtinDisplayScriptLists.map((list) => displayScriptLists.register(list)),

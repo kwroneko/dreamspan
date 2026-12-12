@@ -63,6 +63,11 @@ interface Settings {
   /** Emergency guard only. A timeout makes the result non-replayable. */
   readonly regexMs?: number
   /** Callers may lower, but cannot raise, these per-activation limits. */
+  /**
+   * When true, `countTokens` is `Math.ceil(text.length / 4)` (`estimateTokens`), so combined-content
+   * budgets are computed in O(1) from cumulative lengths instead of O(N^2) string concatenation.
+   */
+  readonly estimateByLength?: boolean
   readonly workLimits?: Partial<typeof workLimits>
 }
 
@@ -458,6 +463,9 @@ export const matchLorebooks = (
   let hardContent = ""
   let charged = ""
   const bookCharged = new Map<string, string>()
+  let hardLength = 0
+  let chargedLength = 0
+  const bookChargedLength = new Map<string, number>()
   let overflow = false
   const exhaustedBooks = new Set<string>()
   let step = 0
@@ -619,6 +627,8 @@ export const matchLorebooks = (
       }
       let newContent = ""
       const newBookContent = new Map<string, string>()
+      let newLength = 0
+      const newBookLength = new Map<string, number>()
       const contributions: Array<string> = []
       let chargedTokens: number | undefined
       const bookChargedTokens = new Map<string, number>()
@@ -654,43 +664,82 @@ export const matchLorebooks = (
           entry = { ...entry, content }
         }
         charge(source, "scannedCharacters", entry.content.length + 1)
-        const nextHard = entry.content ? hardContent + (hardContent ? "\n" : "") + entry.content : hardContent
-        if (settings.hardBudget !== undefined && nextHard && tokens(source, nextHard) + 3 > settings.hardBudget) {
-          skip(source, "budget")
-          continue
-        }
-        const forBook = (newBookContent.get(source.book) ?? "") + entry.content + "\n"
         const bookBudget = source.document.token_budget
-        if (!entry.ignore_budget && bookBudget !== null && bookBudget > 0) {
-          let previous = bookChargedTokens.get(source.book)
-          if (previous === undefined) {
-            previous = tokens(source, bookCharged.get(source.book) ?? "")
-            bookChargedTokens.set(source.book, previous)
-          }
-          if (previous + tokens(source, forBook) >= bookBudget) {
+        if (settings.estimateByLength) {
+          charge(source, "tokenCharacters", entry.content.length + 1)
+          const nextHardLength = entry.content
+            ? hardLength + (hardLength > 0 ? 1 : 0) + entry.content.length
+            : hardLength
+          if (
+            settings.hardBudget !== undefined &&
+            nextHardLength > 0 &&
+            Math.ceil(nextHardLength / 4) + 3 > settings.hardBudget
+          ) {
             skip(source, "budget")
-            exhaustedBooks.add(source.book)
             continue
           }
-        }
-        newContent += entry.content + "\n"
-        newBookContent.set(source.book, forBook)
-        if (!entry.ignore_budget) {
-          chargedTokens ??= tokens(source, charged)
-          if (chargedTokens + tokens(source, newContent) >= settings.budget) {
+          const nextBookLength = (newBookLength.get(source.book) ?? 0) + entry.content.length + 1
+          if (!entry.ignore_budget && bookBudget !== null && bookBudget > 0) {
+            const previous = Math.ceil((bookChargedLength.get(source.book) ?? 0) / 4)
+            if (previous + Math.ceil(nextBookLength / 4) >= bookBudget) {
+              skip(source, "budget")
+              exhaustedBooks.add(source.book)
+              continue
+            }
+          }
+          newLength += entry.content.length + 1
+          newBookLength.set(source.book, nextBookLength)
+          if (!entry.ignore_budget) {
+            if (Math.ceil(chargedLength / 4) + Math.ceil(newLength / 4) >= settings.budget) {
+              skip(source, "budget")
+              overflow = true
+              continue
+            }
+          }
+          hardLength = nextHardLength
+        } else {
+          const nextHard = entry.content ? hardContent + (hardContent ? "\n" : "") + entry.content : hardContent
+          if (settings.hardBudget !== undefined && nextHard && tokens(source, nextHard) + 3 > settings.hardBudget) {
             skip(source, "budget")
-            overflow = true
             continue
           }
+          const forBook = (newBookContent.get(source.book) ?? "") + entry.content + "\n"
+          if (!entry.ignore_budget && bookBudget !== null && bookBudget > 0) {
+            let previous = bookChargedTokens.get(source.book)
+            if (previous === undefined) {
+              previous = tokens(source, bookCharged.get(source.book) ?? "")
+              bookChargedTokens.set(source.book, previous)
+            }
+            if (previous + tokens(source, forBook) >= bookBudget) {
+              skip(source, "budget")
+              exhaustedBooks.add(source.book)
+              continue
+            }
+          }
+          newContent += entry.content + "\n"
+          newBookContent.set(source.book, forBook)
+          if (!entry.ignore_budget) {
+            chargedTokens ??= tokens(source, charged)
+            if (chargedTokens + tokens(source, newContent) >= settings.budget) {
+              skip(source, "budget")
+              overflow = true
+              continue
+            }
+          }
+          hardContent = nextHard
         }
-        hardContent = nextHard
         activated.set(source, { book: source.book, entry, step, why })
         skipped.delete(source)
         if (entry.group) admittedGroups.add(entry.group)
         if (recursive(source) && !entry.prevent_recursion) contributions.push(entry.content)
       }
-      charged += newContent
-      for (const [book, content] of newBookContent) bookCharged.set(book, (bookCharged.get(book) ?? "") + content)
+      if (settings.estimateByLength) {
+        chargedLength += newLength
+        for (const [book, len] of newBookLength) bookChargedLength.set(book, (bookChargedLength.get(book) ?? 0) + len)
+      } else {
+        charged += newContent
+        for (const [book, content] of newBookContent) bookCharged.set(book, (bookCharged.get(book) ?? "") + content)
+      }
       if (overflow) break
       const text = contributions.join("\n")
       if (text) recursion.push(text)

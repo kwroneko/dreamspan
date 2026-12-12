@@ -203,7 +203,17 @@ export const LegacyPresetDoc = Schema.Struct({
     /** Continue sends the message being continued as a prefill instead of a nudge prompt. */
     continue: Schema.Boolean,
     /** Appended to the continued message: ST offers "", " ", "\n" and "\n\n". */
-    continue_postfix: Schema.String
+    continue_postfix: Schema.String,
+    /**
+     * Prepend the expanded prefill onto the saved reply (ST's "Start reply with" /
+     * `user_prompt_bias` behavior) whenever the prefill is sent. Absent: false.
+     */
+    include_in_reply: Schema.optionalKey(Schema.Boolean),
+    /**
+     * When `include_in_reply` is on, hide that leading prefix in chat display while keeping it
+     * in the saved reply and history (ST's "Show reply prefix in chat" off). Absent: false.
+     */
+    hide_in_chat: Schema.optionalKey(Schema.Boolean)
   }),
   /**
    * Tagged sections at the start of a reply (spec/REPLY-SECTIONS.md): which tags, on or off,

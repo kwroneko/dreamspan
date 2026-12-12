@@ -15,7 +15,7 @@ import { STRETCH_VIEW } from "@dreamspan/shared/knowledge.ts"
 import { Schema } from "effect"
 
 /** Bump whenever identical inputs would assemble differently. Missing means version 0. */
-export const ASSEMBLER_VERSION = 88
+export const ASSEMBLER_VERSION = 89
 
 export type Role = "system" | "user" | "assistant"
 
@@ -174,6 +174,11 @@ export interface AssembledRequest {
   readonly messages: ReadonlyArray<RequestMessage>
   /** Starts the model's reply, when the model can be prefilled; dropped and reported otherwise. */
   readonly prefill: string | null
+  /**
+   * Untrimmed expanded prefill to prepend onto the saved reply (ST's "Start reply with" /
+   * `prefill.include_in_reply`), present only when `prefill` was sent and the switch is on.
+   */
+  readonly replyPrefix?: string
   /**
    * Continue without a prefill (owner, 2026-10-31): the reply so far is the last assistant
    * message, and `join` goes before the new text unless that starts with whitespace.

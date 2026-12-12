@@ -72,6 +72,7 @@ import { cardFields, makeMacroEnvironment, type MacroEnvironment, type MessagePo
 import {
   applyScripts,
   compile,
+  makeRegexDeadline,
   makeScriptRunner,
   PLACEMENT,
   REGEX_MS,
@@ -1341,7 +1342,8 @@ const prefill = (assembly: Assembly) => {
   const type = need(assembly, "cast").type
   const raw = type === "impersonate" ? doc.prefill.impersonation : doc.prefill.assistant
   const id = type === "impersonate" ? "prefill.impersonation" : "prefill.assistant"
-  const text = raw ? presetText(assembly, id, raw).text.trimEnd() : ""
+  const expanded = raw ? presetText(assembly, id, raw).text : ""
+  const text = expanded.trimEnd()
   if (!text) return
   if (assembly.request.agent && type !== "impersonate") {
     assembly.issues.push({
@@ -1352,6 +1354,7 @@ const prefill = (assembly: Assembly) => {
   }
   if (assembly.model && assembly.model.prefill !== "none" && !assembly.model.continueUnavailable) {
     assembly.prefill = text
+    if (doc.prefill.include_in_reply) assembly.replyPrefix = expanded
   } else {
     assembly.issues.push({
       kind: "prefill_dropped",
@@ -1463,25 +1466,26 @@ const chatLine = (
   }
 }
 
-/** Patterns longer than this, after the case rewrite, are left out. */
-const MAX_PATTERN = 2_000
+/** Patterns longer than this are left out. */
+const MAX_PATTERN = 20_000
 /** Scripts after this many are left out. */
-const MAX_SCRIPTS = 100
+const MAX_SCRIPTS = 1_000
 
 const SCOPE_NAMES = { global: "global", preset: "preset's", character: "character's" } as const
 
 /**
  * The scripts of every registered list, in order (ARCHITECTURE §15): the prompt-only ones for
- * a context, or for a rewrite the ones with neither flag; the pattern compiled, with its macros
- * expanded when the script asks for that, and the replacement and trim strings expanded. Each
- * list decides whether its scripts may run (approval). A script that can't run safely is left
- * out and reported.
+ * a context, or for a rewrite the ones with neither flag; the pattern compiled under the shared
+ * VM deadline, with its macros expanded when the script asks for that, and the replacement and
+ * trim strings expanded. Each list decides whether its scripts may run (approval). A script that
+ * can't run safely is left out and reported.
  */
 const compileScripts = (
   assembly: Assembly,
   lists: ReadonlyArray<{ readonly source: ScriptSource; readonly scripts: ReadonlyArray<RegexScript> }>
 ): ScriptRunner => {
   const limits = { ms: REGEX_MS, output: REGEX_OUTPUT }
+  const deadline = makeRegexDeadline(limits.ms)
   const wanted = (script: RegexScript) =>
     assembly.request.rewrite ? !script.prompt_only && !script.markdown_only : script.prompt_only
   const usable = lists.flatMap(({ source, scripts }) =>
@@ -1495,35 +1499,54 @@ const compileScripts = (
       message: `Only the first ${MAX_SCRIPTS} of the ${usable.length} ${assembly.request.rewrite ? "" : "prompt "}regex scripts run.`
     })
   }
-  const list = usable.slice(0, MAX_SCRIPTS).flatMap(({ source, script }): Array<PromptScript> => {
+  const list: Array<PromptScript> = []
+  for (const { source, script } of usable.slice(0, MAX_SCRIPTS)) {
+    if (deadline.expired) break
     const what = source.scope === "preset" ? "The" : `The ${SCOPE_NAMES[source.scope]}`
     const skip = (why: string) => {
       assembly.issues.push({
         kind: "regex_skipped",
         message: `${what} regex script "${script.name}" was left out: ${why}.`
       })
-      return []
     }
     // The preset's pieces keep their ids; other lists' are namespaced by scope.
     const key = source.scope === "preset" ? `regex:${script.id}` : `regex:${source.scope}:${script.id}`
-    if (script.substitute_regex === "escaped") return skip("macros escaped into its pattern aren't supported")
+    if (script.substitute_regex === "escaped") {
+      skip("macros escaped into its pattern aren't supported")
+      continue
+    }
     const find =
       script.substitute_regex === "raw"
         ? presetText(assembly, `${key}:find`, script.find_regex).text
         : script.find_regex
-    const regex = compile(find)
-    if (regex === "unsafe") {
-      return skip(
-        "it needs backtracking (backreferences, lookaheads, nested counted repeats or Unicode properties), which could stall the server"
-      )
+    if (find.length > MAX_PATTERN) {
+      skip("its pattern is too long")
+      continue
     }
-    if (regex === null) return skip("its pattern isn't a valid regular expression")
-    if (regex.source.length > MAX_PATTERN) return skip("its pattern is too long")
+    let regex: RegExp | null = null
+    const compiled = deadline.run(() => {
+      regex = compile(find)
+    })
+    if (!compiled) {
+      assembly.issues.push({
+        kind: "regex_skipped",
+        message: `The regex scripts ran out of time (${REGEX_MS} ms for one context): the rest of the messages are sent without them.`
+      })
+      break
+    }
+    if (regex === null) {
+      skip("its pattern isn't a valid regular expression")
+      continue
+    }
+    if ((regex as RegExp).source.length > MAX_PATTERN) {
+      skip("its pattern is too long")
+      continue
+    }
     const replacement = script.replace_string ? presetText(assembly, `${key}:replace`, script.replace_string).text : ""
     const trim = script.trim_strings.map((t, i) => presetText(assembly, `${key}:trim:${i}`, t).text)
-    return [{ ref: { scope: source.scope, id: script.id, name: script.name }, script, regex, replacement, trim }]
-  })
-  return makeScriptRunner(list, limits)
+    list.push({ ref: { scope: source.scope, id: script.id, name: script.name }, script, regex, replacement, trim })
+  }
+  return makeScriptRunner(list, limits, deadline)
 }
 
 /** The example dialogue of one card, block by block (setOpenAIMessageExamples). */
@@ -3158,6 +3181,7 @@ const requestStage = sync("request", (assembly) => {
       assembly.model?.maxImages ?? DEFAULT_MAX_IMAGES
     ),
     prefill: assembly.prefill ?? null,
+    ...(assembly.replyPrefix ? { replyPrefix: assembly.replyPrefix } : {}),
     ...(assembly.continuation ? { continuation: { join: assembly.continuation.join } } : {}),
     samplers: {
       temperature: s.temperature,

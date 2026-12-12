@@ -65,6 +65,8 @@ export interface StSettings {
     readonly collapse_newlines?: boolean
     /** ST's reasoning formatting (spec/REPLY-SECTIONS.md), its tags literal, as written. */
     readonly reply_sections?: ReplySectionSettings
+    /** ST's "Start reply with" (`user_prompt_bias` + `show_user_prompt_bias`). */
+    readonly reply_prefix?: { readonly assistant: string; readonly hide_in_chat: boolean }
   }
   readonly selectedPreset: string | null
   /** ST's default persona avatar, used by an imported chat without a user turn or lock. */
@@ -228,10 +230,23 @@ export const parseStSettings = (bytes: Uint8Array, issues: ReportBuilder): StSet
       }
     : null
   const reasoning = Predicate.isObject(powerUser.reasoning) ? replySectionsFrom(powerUser.reasoning) : null
+  const replyPrefix =
+    typeof powerUser.user_prompt_bias === "string" && powerUser.user_prompt_bias !== ""
+      ? {
+          assistant: boundedTo(powerUser.user_prompt_bias, 20_000),
+          hide_in_chat: powerUser.show_user_prompt_bias === false
+        }
+      : null
   const globalRegex = globalScripts(extensions.regex, issues)
   return {
-    ...(switches || reasoning
-      ? { textSwitches: { ...switches, ...(reasoning ? { reply_sections: reasoning } : {}) } }
+    ...(switches || reasoning || replyPrefix
+      ? {
+          textSwitches: {
+            ...switches,
+            ...(reasoning ? { reply_sections: reasoning } : {}),
+            ...(replyPrefix ? { reply_prefix: replyPrefix } : {})
+          }
+        }
       : {}),
     ...(Object.keys(tagNames).length ? { tagNames } : {}),
     ...(Object.keys(characterTags).length ? { characterTags } : {}),

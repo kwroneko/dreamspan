@@ -7,7 +7,12 @@ import type { RegexScript } from "@dreamspan/shared/docs/regexScript.ts"
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import { useViewPrefs } from "../../ui/viewPrefs.ts"
 import { castView, modelNameOf, useCast } from "./cast.ts"
-import { applyDisplayTransforms, type DisplayInput, displayTransforms } from "./displayPipeline.ts"
+import {
+  applyDisplayTransforms,
+  type DisplayInput,
+  displayTransforms,
+  stripHiddenReplyPrefix
+} from "./displayPipeline.ts"
 import { useDisplayContext } from "./DisplaySettings.tsx"
 import {
   displayRegexApplies,
@@ -17,7 +22,7 @@ import {
   messageCharacter,
   sameScripts
 } from "./displayScripts.ts"
-import { displayText } from "./macros.ts"
+import { displayText, expandForDisplay } from "./macros.ts"
 import type { ChatSession } from "./session.ts"
 
 const NO_SCRIPTS: ReadonlyArray<RegexScript> = []
@@ -57,11 +62,13 @@ export function useDisplayed(
   const { version, session, parentSlotId, depth } = at
   const viewer = useViewPrefs()
   const stages = useSyncExternalStore(displayTransforms.subscribe, displayTransforms.snapshot)
+  const display = useDisplayContext()
   const needsContext =
     stages.entries.some((stage) => stage.needsContext) ||
     version.macroMode === "template" ||
     viewer.prefs.outputMacros ||
-    viewer.prefs.displayRegex
+    viewer.prefs.displayRegex ||
+    display.hiddenReplyPrefix !== null
   const cast = useCast()
   const read = useCallback(
     () => (needsContext ? session.castAfter(parentSlotId) : undefined),
@@ -82,7 +89,6 @@ export function useDisplayed(
     () => (positionCast ? castView(positionCast, [...cast.cards.values()]) : cast),
     [positionCast, cast]
   )
-  const display = useDisplayContext()
   const characterId = messageCharacter(display.cast, version.speakerEntityId, placement === 1 ? 1 : 2)
   const readCharacterScripts = useCallback(
     () => display.cards?.get(characterId) ?? NO_SCRIPTS,
@@ -119,19 +125,43 @@ export function useDisplayed(
   const listPending = asyncLists && (scriptResult?.lists !== lists || scriptResult.context !== scriptContext)
   const originalScripts = useMemo(() => displayScripts(lists.entries, scriptContext), [lists, scriptContext])
   const scripts = asyncLists && !listPending ? scriptResult!.scripts : originalScripts
+  const names = useMemo(
+    () => ({ user: here.user, char: modelNameOf(here, version.speakerEntityId) ?? here.char }),
+    [here, version.speakerEntityId]
+  )
+  const hiddenReplyPrefix = useMemo(() => {
+    if (!display.hiddenReplyPrefix || version.writer !== "model" || placement === 6) return undefined
+    const raw = placement === 1 ? display.hiddenReplyPrefix.impersonation : display.hiddenReplyPrefix.assistant
+    if (!raw) return undefined
+    const expanded = expandForDisplay(raw, "template", names, fields ?? {})
+    return expanded.issue || !expanded.text ? undefined : expanded.text
+  }, [display.hiddenReplyPrefix, version.writer, placement, names, fields])
   const input = useMemo(
     (): DisplayInput => ({
       text,
       version,
-      names: { user: here.user, char: modelNameOf(here, version.speakerEntityId) ?? here.char },
+      names,
       card: fields ?? {},
       prefs: viewer.prefs,
       scripts,
       placement,
       streaming,
-      depth: display.leafDepth === null ? null : Math.max(0, display.leafDepth - depth)
+      depth: display.leafDepth === null ? null : Math.max(0, display.leafDepth - depth),
+      ...(hiddenReplyPrefix ? { hiddenReplyPrefix } : {})
     }),
-    [text, version, here, fields, viewer.prefs, scripts, display.leafDepth, depth, placement, streaming]
+    [
+      text,
+      version,
+      names,
+      fields,
+      viewer.prefs,
+      scripts,
+      display.leafDepth,
+      depth,
+      placement,
+      streaming,
+      hiddenReplyPrefix
+    ]
   )
   const [result, setResult] = useState<{
     input: DisplayInput
@@ -201,7 +231,9 @@ export function useDisplayed(
         result.input.prefs.displayRegex === viewer.prefs.displayRegex &&
         sameScripts(result.input.scripts, scripts)
     }
-  const expanded = displayText(text, version.macroMode, input.names, input.card, version.frozenMacros ?? {})
+  const visibleText =
+    version.writer === "model" && placement !== 6 ? stripHiddenReplyPrefix(text, hiddenReplyPrefix) : text
+  const expanded = displayText(visibleText, version.macroMode, input.names, input.card, version.frozenMacros ?? {})
   if (viewer.prefs.displayRegex && displayRegexApplies(scripts, placement))
     return streaming
       ? { text: null, issues: [], current: false }

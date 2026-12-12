@@ -17,6 +17,8 @@ export interface DisplayInput {
   readonly placement: 1 | 2 | 6
   readonly depth: number | null
   readonly streaming?: boolean
+  /** Expanded preset prefill to hide at the start of model replies in chat display. */
+  readonly hiddenReplyPrefix?: string
 }
 export interface DisplayResult {
   readonly text: string
@@ -53,5 +55,21 @@ export const applyDisplayTransforms = async (
   }
   return { text, issues }
 }
+
+export const stripHiddenReplyPrefix = (text: string, prefix: string | undefined): string => {
+  if (!prefix) return text
+  if (text.startsWith(prefix)) return text.slice(prefix.length)
+  const trimmed = prefix.trimEnd()
+  if (trimmed && text.startsWith(trimmed)) return text.slice(trimmed.length)
+  return text
+}
+
+export const replyPrefixDisplay = (input: DisplayInput): DisplayResult => ({
+  text:
+    input.version.writer === "model" && input.placement !== 6
+      ? stripHiddenReplyPrefix(input.text, input.hiddenReplyPrefix)
+      : input.text,
+  issues: []
+})
 
 export const macroDisplay = macroDisplayPart.transform

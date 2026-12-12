@@ -45,6 +45,26 @@ describe("importing an ST chat-completion preset", () => {
     expect(prompt(again, "main")?.content).toBe("KEEP ME")
   })
 
+  it("round-trips prefill include_in_reply and hide_in_chat switches", () => {
+    const imported = load(
+      preset({
+        assistant_prefill: "*{{char}} nods.* ",
+        prefill_include_in_reply: true,
+        prefill_hide_in_chat: true
+      })
+    ).doc
+    expect(imported.prefill).toMatchObject({
+      assistant: "*{{char}} nods.* ",
+      include_in_reply: true,
+      hide_in_chat: true
+    })
+    const exported = exportStPreset(imported)
+    expect(exported.prefill_include_in_reply).toBe(true)
+    expect(exported.prefill_hide_in_chat).toBe(true)
+    const reimported = load(exported).doc
+    expect(reimported.prefill).toMatchObject({ include_in_reply: true, hide_in_chat: true })
+  })
+
   it("reads a preset shaped like ST's default, using only the global prompt order", () => {
     const result = load(fixture("default"))
     const { doc } = result

@@ -193,6 +193,18 @@ export function PresetSettings({ store, call }: { store: EditorStore; call: Call
             label="Start of a reply written as you"
             rows={3}
           />
+          <SwitchField
+            store={store}
+            path={["prefill", "include_in_reply"]}
+            label="Include prefill in the saved reply"
+            about="Prepend the expanded prefill onto the start of the saved reply when the model took it (SillyTavern’s “Start reply with”)."
+          />
+          <SwitchField
+            store={store}
+            path={["prefill", "hide_in_chat"]}
+            label="Hide included prefill in chat"
+            about="When included in the saved reply, hide that leading prefix in chat display while keeping it in history (SillyTavern’s “Show reply prefix in chat” off)."
+          />
           {/* No switch for ST's continue prefill (owner, 2026-11-02): nothing here reads it, and
               `prefill.continue` is kept as imported, for exports back to ST. */}
           <SelectField

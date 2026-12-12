@@ -74,6 +74,8 @@ export interface DisplayScriptSources {
   readonly cast: Pick<Cast, "participants" | "playedByMe"> | null
   readonly leafDepth: number | null
   readonly panels: PanelSources | null
+  /** Preset prefill hidden from chat display (ST's "Show reply prefix in chat" off). */
+  readonly hiddenReplyPrefix: { readonly assistant: string; readonly impersonation: string } | null
 }
 const DisplayContext = createContext<DisplayScriptSources>({
   global: NO_SCRIPTS,
@@ -81,7 +83,8 @@ const DisplayContext = createContext<DisplayScriptSources>({
   cards: null,
   cast: null,
   leafDepth: null,
-  panels: null
+  panels: null,
+  hiddenReplyPrefix: null
 })
 export const useDisplayContext = () => useContext(DisplayContext)
 const presetQuery = Atom.family((key: string): Atom.Atom<AsyncResult.AsyncResult<EditorSnapshot | null, unknown>> => {
@@ -177,6 +180,14 @@ function ScriptDisplay({
   const presetNetwork = presetScripts && snapshot?.doc.html_network_approved === true
   const presetRef = snapshot?.ref.id ?? null
   const presetName = snapshot?.ref.label ?? ""
+  const prefill = snapshot?.doc.prefill as
+    { assistant?: string; impersonation?: string; include_in_reply?: boolean; hide_in_chat?: boolean } | undefined
+  const hiddenReplyPrefix = useMemo(() => {
+    if (prefill?.include_in_reply !== true || prefill?.hide_in_chat !== true) return null
+    const assistant = typeof prefill.assistant === "string" ? prefill.assistant : ""
+    const impersonation = typeof prefill.impersonation === "string" ? prefill.impersonation : ""
+    return assistant || impersonation ? { assistant, impersonation } : null
+  }, [prefill?.include_in_reply, prefill?.hide_in_chat, prefill?.assistant, prefill?.impersonation])
   const panelSources = useMemo((): PanelSources | null => {
     if (!panels || store === null) return null
     return {
@@ -204,9 +215,10 @@ function ScriptDisplay({
       cards: on ? store : null,
       cast: on ? cast : null,
       leafDepth,
-      panels: panelSources
+      panels: panelSources,
+      hiddenReplyPrefix
     }),
-    [globalScripts, preset, store, on, cast, leafDepth, panelSources]
+    [globalScripts, preset, store, on, cast, leafDepth, panelSources, hiddenReplyPrefix]
   )
   return <DisplayContext value={value}>{children}</DisplayContext>
 }
@@ -214,7 +226,7 @@ export function DisplayProvider({ session, view, children }: ChatSurfaceProps) {
   const viewer = useViewPrefs()
   const on = viewer.prefs.displayRegex && view.history !== null
   const panels = viewer.prefs.htmlFormatting && view.history !== null
-  const refId = on || panels ? (view.history?.preset?.ref ?? null) : null
+  const refId = view.history?.preset?.ref ?? null
   const chatId = view.chat?.id
   const key = `${view.forkId}:${view.leafSlotId}`
   const loadedEntry = view.entries.find((entry) => entry.slotId === view.leafSlotId)
