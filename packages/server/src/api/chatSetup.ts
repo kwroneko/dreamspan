@@ -15,6 +15,7 @@ import {
   Cast,
   CardForChat,
   type CastChange,
+  HudNote,
   ShellCards,
   ShellForks,
   ShellLibrary
@@ -23,6 +24,7 @@ import { StartChatInput } from "@dreamspan/shared/chatStart.ts"
 import { cardTextOfDoc } from "../db/cards.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import { awayAt } from "@dreamspan/shared/knowledge.ts"
+import { readNoteCondition } from "@dreamspan/shared/docs/note.ts"
 import { type ChatState, foldState, type StateEventData, swappedCard } from "@dreamspan/shared/state.ts"
 import { Effect, Option, Queue, Schema, Semaphore, Stream } from "effect"
 import { ChatHub } from "../chat/ChatHub.ts"
@@ -499,8 +501,9 @@ export const makeChatSetupHandlers = Effect.gen(function* () {
     slotId: SlotId | null,
     forkId?: ForkId | null,
     displayEnd = true,
-    past = false
-  ) => Effect.map(castsAt(user, chatId, [slotId], forkId, displayEnd, past), ([cast]) => cast!)
+    past = false,
+    includeHud = false
+  ) => Effect.map(castsAt(user, chatId, [slotId], forkId, displayEnd, past, includeHud), ([cast]) => cast!)
 
   /**
    * The casts at several positions of one fork, as `castAt` reads each: the state at each, then
@@ -515,7 +518,8 @@ export const makeChatSetupHandlers = Effect.gen(function* () {
     slotIds: ReadonlyArray<SlotId | null>,
     forkId?: ForkId | null,
     displayEnd = true,
-    past = false
+    past = false,
+    includeHud = false
   ) =>
     Effect.gen(function* () {
       const authors = past
@@ -569,6 +573,60 @@ export const makeChatSetupHandlers = Effect.gen(function* () {
       const roleProjections = yield* reader.RoleProjections()
       const mergeLayouts = yield* reader.MergeLayouts()
       const contextViews = yield* reader.ContextViews()
+      const hudNotes =
+        includeHud && slotIds.length === 1 && positions[0]
+          ? (() => {
+              const st = positions[0].state
+              const awaySet = new Set(awayAt(st))
+              const presentSet = new Set<string>(
+                [...st.participants, ...st.playedByMe].filter((id) => !st.absent.includes(id) && !awaySet.has(id))
+              )
+              return presentSet
+            })()
+          : null
+      const resolvedHudNotes =
+        hudNotes !== null
+          ? (yield* chatNotesAt(reader, user, { chatId, slotId: slotIds[0] ?? null, forkId }).pipe(
+              Effect.orElseSucceed(() => [])
+            ))
+              .filter((note) => {
+                if (!note.active || note.doc["hud"] !== true || note.doc["hidden"] === true) return false
+                const condition = readNoteCondition(note.doc["condition"])
+                const rawSubjects: ReadonlyArray<EntityId> =
+                  note.card !== null
+                    ? [note.card]
+                    : condition.when === "not_muted" || condition.when === "turn"
+                      ? condition.cards
+                      : []
+                const subjects = rawSubjects.map((id) => swappedCard(positions[0]!.events, id) as EntityId)
+                // Character-scoped HUD notes show only while at least one subject character is present
+                // (not departed, muted, or away). Chat-wide HUD notes always show.
+                return subjects.length === 0 || subjects.some((id) => hudNotes.has(id))
+              })
+              .map((note) => {
+                const condition = readNoteCondition(note.doc["condition"])
+                const rawSubject: EntityId | undefined =
+                  note.card !== null
+                    ? note.card
+                    : (condition.when === "not_muted" || condition.when === "turn") && condition.cards.length === 1
+                      ? condition.cards[0]
+                      : undefined
+                const subjectCard = rawSubject ? (swappedCard(positions[0]!.events, rawSubject) as EntityId) : undefined
+                const rawSummary = note.doc["summary"]
+                const summary =
+                  typeof rawSummary === "string" ? rawSummary.replace(/\s+/g, " ").trim().slice(0, 120) : ""
+                const rawTitle = typeof note.doc["title"] === "string" ? note.doc["title"].trim() : ""
+                return new HudNote({
+                  entityId: note.ref.entityId,
+                  refId: note.ref.id,
+                  revisionId: note.ref.headRevisionId,
+                  ...(subjectCard ? { card: subjectCard } : {}),
+                  title: rawTitle || note.ref.label || "Note",
+                  ...(summary ? { summary } : {}),
+                  content: String(note.doc["content"] ?? "")
+                })
+              })
+          : []
       return positions.map((position) => {
         const ids = idsOf(position)
         const all = read.get(JSON.stringify(bindingsOf(position.state)))!
@@ -592,12 +650,13 @@ export const makeChatSetupHandlers = Effect.gen(function* () {
             return current && current !== id ? ([[id, current]] as const) : []
           })
         const swappedCards = swappedEntries.length > 0 ? Object.fromEntries(swappedEntries) : undefined
-        return pastMembers.length === 0 && swappedCards === undefined
+        return pastMembers.length === 0 && swappedCards === undefined && resolvedHudNotes.length === 0
           ? cast
           : new Cast({
               ...cast,
               ...(pastMembers.length === 0 ? {} : { pastMembers }),
-              ...(swappedCards === undefined ? {} : { swappedCards })
+              ...(swappedCards === undefined ? {} : { swappedCards }),
+              ...(resolvedHudNotes.length === 0 ? {} : { hudNotes: resolvedHudNotes })
             })
       })
     })
@@ -950,7 +1009,7 @@ export const makeChatSetupHandlers = Effect.gen(function* () {
         const exact = (call?.expected as { proof?: { storyAt?: unknown } } | undefined)?.proof?.storyAt !== undefined
         const id = yield* userId
         // Who wrote earlier and left (the Cast tab's "Earlier in this chat"), at the display end only.
-        const cast = yield* castAt(id, chatId, slotId, forkId, !exact, !exact)
+        const cast = yield* castAt(id, chatId, slotId, forkId, !exact, !exact, !exact)
         if (cast.background?.mode !== "image") return cast
         const available = yield* reader
           .GetMediaFile({ userId: id, mediaId: cast.background.mediaId, backgroundOnly: true })
@@ -1180,7 +1239,7 @@ export const makeChatSetupHandlers = Effect.gen(function* () {
           })
         }
         hub.publish(chatId, { _tag: "State" })
-        return yield* castAt(id, chatId, slotId, forkId, displayEnd)
+        return yield* castAt(id, chatId, slotId, forkId, displayEnd, false, true)
       }).pipe(internal("ChangeCast")),
 
     // The notes the context assembler reads at this position: the chat's own and its characters'.

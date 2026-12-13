@@ -1277,6 +1277,14 @@ function ChatSurface({
   const { prefs } = useViewPrefs()
   const [rail] = useCoverageRail(view.lcm?.enabled === true)
   const [summariesInChat] = useSummariesInChat()
+  const [, setNoteFocus] = usePlaceParam("note", "")
+  const openNote = useCallback(
+    (refId?: string) => {
+      if (refId) setNoteFocus(refId, true)
+      show("notes")
+    },
+    [show, setNoteFocus]
+  )
   const openSummaries = useCallback(
     (summaryId: string | null) => {
       setFocus(summaryId)
@@ -1439,7 +1447,7 @@ function ChatSurface({
                   onSwitch={switchView}
                 />
               )}
-              <SlotOutlet slot={chatComposerNotes} props={{ view, session }} />
+              <SlotOutlet slot={chatComposerNotes} props={{ view, session, onOpenNote: openNote }} />
               <SlotOutlet slot={chatComposer} props={{ session, view, onSettings: show, onBeforeSubmit }} />
               <SlotOutlet slot={chatOverlays} props={{ session, view }} />
             </div>

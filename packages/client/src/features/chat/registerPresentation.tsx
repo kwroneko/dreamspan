@@ -58,6 +58,9 @@ function deferred<P extends object>(load: () => Promise<{ default: ComponentType
 const SummaryDefaults = deferred<Parameters<typeof import("./ChatDefaults.tsx").SummaryDefaults>[0]>(() =>
   import("./ChatDefaults.tsx").then((m) => ({ default: m.SummaryDefaults }))
 )
+const ChatHud = deferred<Parameters<typeof import("./ChatHud.tsx").ChatHud>[0]>(() =>
+  import("./ChatHud.tsx").then((m) => ({ default: m.ChatHud }))
+)
 const EditChatCard = deferred<Parameters<typeof import("./CardForkDialogs.tsx").EditChatCard>[0]>(() =>
   import("./CardForkDialogs.tsx").then((m) => ({ default: m.EditChatCard }))
 )
@@ -146,6 +149,12 @@ export const registerPresentation = () => [
     id: "composer.image-tokens",
     order: 10,
     component: ({ view }) => (view.history?.imageTokens ? <NextImagesNote images={view.history.imageTokens} /> : null)
+  }),
+  chatComposerNotes.register({
+    id: "composer.hud",
+    order: 20,
+    component: ({ view, session, onOpenNote }) =>
+      view.cast?.hudNotes?.length ? <ChatHud view={view} session={session} onOpenNote={onOpenNote} /> : null
   }),
   chatComposer.register({
     id: "chat.composer",

@@ -329,7 +329,6 @@ export function NotesTab({
   const workingPins = snapshot.cast?.workingPins ?? []
   const workingBudget = snapshot.cast?.workingBudget ?? DEFAULT_WORKING_BUDGET
   const spoilerSafe = snapshot.cast?.spoilerSafe === true
-  const [readView, setReadView] = useState(false)
   const [showHidden, setShowHidden] = useState(false)
   const [picking, setPicking] = useState<Group | null>(null)
   // The note just added: it scrolls into view and flashes once it shows (owner, 2026-11-02).
@@ -384,16 +383,7 @@ export function NotesTab({
                 spoilerSafe={spoilerSafe}
               />
               {/* At the right at every width, with the page-level controls (owner, 2026-11-02). */}
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                {visible.length > 0 && (
-                  <Switch
-                    checked={readView}
-                    onCheckedChange={setReadView}
-                    hint="Render open notes as formatted Markdown (great for party sheets, tables, and trackers). Click Edit on any note to change it."
-                  >
-                    Read view
-                  </Switch>
-                )}
+              <div className="flex justify-end">
                 <NoteListControls ids={visible.map((n) => n.ref.id)} blocks={blocks} />
               </div>
               {/* The chat's and each card's notes side by side as the panel widens (26rem each at least). */}
@@ -418,7 +408,6 @@ export function NotesTab({
                       call={call}
                       blocks={blocks}
                       settings={settings}
-                      readView={readView}
                       onRelinked={(entry) => relinked(entry.ref.id)}
                       added={added}
                       onRevealed={revealed}
@@ -454,7 +443,6 @@ export function NotesTab({
                           call={call}
                           blocks={blocks}
                           settings={settings}
-                          readView={readView}
                           onRelinked={(entry) => relinked(entry.ref.id)}
                           added={added}
                           onRevealed={revealed}
@@ -490,7 +478,6 @@ export function NotesTab({
                       call={call}
                       blocks={blocks}
                       settings={settings}
-                      readView={readView}
                       onRelinked={(entry) => relinked(entry.ref.id)}
                       added={added}
                       onRevealed={revealed}

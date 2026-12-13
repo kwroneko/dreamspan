@@ -372,6 +372,20 @@ describe("End-to-end: pin_context by call_id, hidden notes, and tail context ass
                     hidden: true
                   })
                 }
+              },
+              {
+                index: 2,
+                id: "c_hud",
+                type: "function",
+                function: {
+                  name: "write_note",
+                  arguments: JSON.stringify({
+                    title: "Party",
+                    content: "## Status\nHP 24/32 · AC 16",
+                    hud: true,
+                    summary: "HP 24/32 · AC 16"
+                  })
+                }
               }
             ]
           },
@@ -381,9 +395,16 @@ describe("End-to-end: pin_context by call_id, hidden notes, and tail context ass
       ],
       // Turn 1, request 3: send final reply
       toolCall("c_send1", "send_message", { message: "You peer down the shadowed corridor." }),
-      // Turn 2, request 1: reply directly (we inspect what the provider received!)
+      // Turn 2, request 1: update HUD note section & summary
+      toolCall("c_edit_hud", "edit_note", {
+        note: "Party",
+        section: "Status",
+        content: "HP 17/32 · AC 16",
+        summary: "HP 17/32 · AC 16"
+      }),
+      // Turn 2, request 2: reply
       toolCall("c_send2", "send_message", { message: "You spot a loose flagstone ahead." }),
-      // Turn 1 swipe: no pins created!
+      // Turn 1 swipe: no pins or HUD notes created!
       toolCall("c_swipe", "send_message", { message: "Alternate corridor reply." })
     ]
 
@@ -419,12 +440,16 @@ describe("End-to-end: pin_context by call_id, hidden notes, and tail context ass
         ]
       })
 
-      // Verify Cast reflects working pin and spoilerSafe, and DM note is hidden.
+      // Verify Cast reflects working pin, spoilerSafe, and HUD note (excluding hidden DM note).
       const castAfter1 = yield* api.GetCast({ chatId: chat.id, forkId: chat.currentForkId, slotId: v1.slotId })
       assert.strictEqual(castAfter1.spoilerSafe, true)
       assert.strictEqual(castAfter1.workingPins?.length, 1)
       assert.strictEqual(castAfter1.workingPins![0]!.id, "check1")
       assert.include(castAfter1.workingPins![0]!.content, "Perception: 1d20+5 = ")
+      assert.strictEqual(castAfter1.hudNotes?.length, 1)
+      assert.strictEqual(castAfter1.hudNotes![0]!.title, "Party")
+      assert.strictEqual(castAfter1.hudNotes![0]!.summary, "HP 24/32 · AC 16")
+      assert.include(castAfter1.hudNotes![0]!.content, "HP 24/32")
 
       const notesAfter1 = yield* api.ListChatNotes({ chatId: chat.id, forkId: chat.currentForkId, slotId: v1.slotId })
       const dmNote = notesAfter1.find((n) => n.doc["title"] === "DM Secrets")
@@ -449,6 +474,12 @@ describe("End-to-end: pin_context by call_id, hidden notes, and tail context ass
       assert.include(bodyStr, "Active Perception Check")
       assert.include(bodyStr, "Pit trap in hallway.")
 
+      // Confirm HUD note edit updated summary and section content in Cast.
+      const castAfter2 = yield* api.GetCast({ chatId: chat.id, forkId: chat.currentForkId, slotId: r2.entry.slotId })
+      assert.strictEqual(castAfter2.hudNotes?.length, 1)
+      assert.strictEqual(castAfter2.hudNotes![0]!.summary, "HP 17/32 · AC 16")
+      assert.include(castAfter2.hudNotes![0]!.content, "HP 17/32")
+
       // Unpin via ChangeCast and confirm workingPins clears cleanly.
       yield* api.ChangeCast({
         chatId: chat.id,
@@ -459,13 +490,14 @@ describe("End-to-end: pin_context by call_id, hidden notes, and tail context ass
       const castUnpinned = yield* api.GetCast({ chatId: chat.id, forkId: chat.currentForkId, slotId: r2.entry.slotId })
       assert.isUndefined(castUnpinned.workingPins)
 
-      // Swipe Turn 1: pins and hidden DM note from v1 must disappear on the new swipe!
+      // Swipe Turn 1: pins, HUD note, and hidden DM note from v1 must disappear on the new swipe!
       const me = yield* api.Whoami()
       const { entry: slot1 } = yield* reader.GetSlot({ userId: me.id, slotId: v1.slotId })
       const swipe1 = yield* api.Regenerate({ slotId: slot1.slotId, expectedRowVersion: slot1.rowVersion })
       yield* eventually(() => finished(events, swipe1.version.id) !== undefined)
       const castSwiped = yield* api.GetCast({ chatId: chat.id, forkId: chat.currentForkId, slotId: v1.slotId })
       assert.isUndefined(castSwiped.workingPins)
+      assert.isUndefined(castSwiped.hudNotes)
 
       assert.isDefined(writer)
       assert.isDefined(pinContext)
@@ -555,4 +587,149 @@ describe("End-to-end: pin_context by call_id, hidden notes, and tail context ass
       )
     }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
   })
+
+  it.live(
+    "character-scoped HUD notes follow presence/away, stay in DM context while present, and remain readable on demand via list_notes",
+    () => {
+      const config = testConfig()
+      const chunk = (delta: Record<string, unknown>, finish: string | null = null) => ({
+        id: "chatcmpl-hud",
+        object: "chat.completion.chunk",
+        model: "mock-model",
+        choices: [{ index: 0, delta, finish_reason: finish }]
+      })
+      const toolCall = (id: string, name: string, args: unknown) => [
+        chunk(
+          {
+            role: "assistant",
+            tool_calls: [{ index: 0, id, type: "function", function: { name, arguments: JSON.stringify(args) } }]
+          },
+          null
+        ),
+        chunk({}, "tool_calls")
+      ]
+
+      const turns: Array<ReadonlyArray<unknown>> = [
+        // Turn 1: DM writes a HUD note scoped to Tobin (present) + a chat-wide Combat HUD note
+        [
+          chunk(
+            {
+              role: "assistant",
+              tool_calls: [
+                {
+                  index: 0,
+                  id: "c_tobin",
+                  type: "function",
+                  function: {
+                    name: "write_note",
+                    arguments: JSON.stringify({
+                      title: "Tobin Sheet",
+                      for: "Tobin",
+                      hud: true,
+                      summary: "HP 24/32 · AC 16",
+                      content: "## Stats\nHP 24/32, AC 16, Longsword +5."
+                    })
+                  }
+                },
+                {
+                  index: 1,
+                  id: "c_combat",
+                  type: "function",
+                  function: {
+                    name: "write_note",
+                    arguments: JSON.stringify({
+                      title: "Combat",
+                      hud: true,
+                      summary: "Rd 1 · Road",
+                      content: "Two wolves ahead."
+                    })
+                  }
+                }
+              ]
+            },
+            null
+          ),
+          chunk({}, "tool_calls")
+        ],
+        toolCall("c_s1", "send_message", { message: "The wolves prowl closer." }),
+        // Turn 2 (while Tobin is away): DM calls list_notes({ note: "Tobin Sheet" }) to read Tobin's sheet on demand
+        toolCall("c_read_away", "list_notes", { note: "Tobin Sheet" }),
+        toolCall("c_s2", "send_message", { message: "Meanwhile, back at camp..." })
+      ]
+
+      let idx = 0
+      return Effect.gen(function* () {
+        const mock = yield* Effect.acquireRelease(
+          Effect.promise(() =>
+            startMockProvider((_req, res) => {
+              const events = turns[idx++] ?? toolCall("c_fb", "send_message", { message: "Done." })
+              sse(res, [...events, "[DONE]"])
+            })
+          ),
+          (m) => Effect.promise(() => m.close())
+        )
+        const api = yield* client()
+        const {
+          version: v1,
+          events,
+          chat
+        } = yield* generateReply(api, {
+          connection: { kind: "openai-chat", baseUrl: `${mock.url}/v1` },
+          model: {},
+          mira: { description: "An impartial tabletop DM." },
+          state: [
+            { key: "agent.enabled", value: { on: true } },
+            { key: "agent.tools", value: { tools: ["list_notes", "write_note", "edit_note"] } }
+          ]
+        })
+
+        // Turn 1: both Combat (chat-wide) and Tobin Sheet (scoped to Tobin via not_muted) appear in Cast.hudNotes.
+        const cast1 = yield* api.GetCast({ chatId: chat.id, forkId: chat.currentForkId, slotId: v1.slotId })
+        const tobinId = cast1.playedByMe[0]!
+        assert.strictEqual(cast1.hudNotes?.length, 2)
+        const tobinHud = cast1.hudNotes!.find((n) => n.title === "Tobin Sheet")
+        const combatHud = cast1.hudNotes!.find((n) => n.title === "Combat")
+        assert.isDefined(tobinHud)
+        assert.strictEqual(tobinHud!.card, tobinId)
+        assert.strictEqual(tobinHud!.summary, "HP 24/32 · AC 16")
+        assert.isDefined(combatHud)
+        assert.isUndefined(combatHud!.card)
+
+        // Mark Tobin as away: Tobin Sheet disappears from Cast.hudNotes, while Combat remains!
+        yield* api.ChangeCast({
+          chatId: chat.id,
+          forkId: chat.currentForkId,
+          slotId: v1.slotId,
+          change: { _tag: "Away", entityId: tobinId, away: true }
+        })
+        const castAway = yield* api.GetCast({ chatId: chat.id, forkId: chat.currentForkId, slotId: v1.slotId })
+        assert.deepStrictEqual(
+          castAway.hudNotes?.map((n) => n.title),
+          ["Combat"]
+        )
+
+        // Turn 2 while Tobin is away: Tobin Sheet is NOT auto-injected into DM context,
+        // but list_notes({ note: "Tobin Sheet" }) reads its full content on demand!
+        const u2 = yield* posted(
+          api.SendMessage({
+            chatId: chat.id,
+            parentSlotId: v1.slotId as SlotId,
+            branch: false,
+            content: "Check on Tobin back at camp."
+          })
+        )
+        const r2 = yield* posted(api.Generate({ chatId: chat.id, parentSlotId: u2.entry.slotId, branch: false }))
+        yield* eventually(() => finished(events, r2.entry.version.id) !== undefined)
+
+        const reqs = mock.requests()
+        // First request of Turn 2 (before list_notes ran): Combat is in context, Tobin Sheet is NOT.
+        const turn2First = JSON.stringify(reqs.at(-2)!.body)
+        assert.include(turn2First, "Two wolves ahead.")
+        assert.notInclude(turn2First, "Longsword +5")
+        // Second request of Turn 2 (after list_notes({ note: "Tobin Sheet" })): tool result carries Tobin's full sheet!
+        const turn2Second = JSON.stringify(reqs.at(-1)!.body)
+        assert.include(turn2Second, "Longsword +5")
+      }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
+    }
+  )
 })

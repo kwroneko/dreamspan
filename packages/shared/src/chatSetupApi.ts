@@ -344,6 +344,18 @@ export const RoleProjectionOption = Schema.Struct({
   description: Schema.optionalKey(Schema.String)
 })
 
+/** An active note shown in the composer-docked player HUD (`NoteDoc.hud`, spec/AGENTIC-RP.md §3). */
+export class HudNote extends Schema.Class<HudNote>("HudNote")({
+  entityId: EntityId,
+  refId: RefId,
+  revisionId: RevisionId,
+  /** Character this HUD note belongs to (card-owned or single-character scoped); absent: chat-wide. */
+  card: Schema.optionalKey(EntityId),
+  title: Schema.String,
+  summary: Schema.optionalKey(Schema.String),
+  content: Schema.String
+}) {}
+
 /**
  * Who is in a chat, and its settings, at one position: the fold of its state events
  * (DATA-MODEL §5.2), with every card named there.
@@ -442,6 +454,8 @@ export class Cast extends Schema.Class<Cast>("Cast")({
   workingBudget: Schema.optionalKey(Schema.Number),
   /** Read-only reference folder in `/files` attached to a story chat (`story.reference_folder`); absent: none. */
   storyReferenceFolder: Schema.optionalKey(Schema.Struct({ path: Schema.String, inode: Schema.NullOr(Schema.Number) })),
+  /** Active non-hidden HUD notes for the composer-docked HUD (`NoteDoc.hud`); absent: none. */
+  hudNotes: Schema.optionalKey(Schema.Array(HudNote)),
   /** Active and departed cards, including former personas, to retain historical names and portraits. */
   cards: Schema.Array(CastCard),
   /**

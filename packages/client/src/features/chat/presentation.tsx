@@ -185,7 +185,11 @@ export const versionFailureActions = defineSlot<{ version: import("@dreamspan/sh
  * Notes about the next request just above the composer, such as its images' token estimate, and
  * bars that act on the chat there (the selected messages' Delete).
  */
-export const chatComposerNotes = defineSlot<{ view: ChatView; session: ChatSession }>("chat.composer-notes")
+export const chatComposerNotes = defineSlot<{
+  view: ChatView
+  session: ChatSession
+  onOpenNote?: ((refId?: string) => void) | undefined
+}>("chat.composer-notes")
 
 export const accountSettingSections = defineSlot<import("./ChatDefaults.tsx").SummaryDefaultsProps>(
   "chat.account-setting-sections"

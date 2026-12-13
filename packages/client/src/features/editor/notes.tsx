@@ -533,6 +533,9 @@ function SharedUse({ refId }: { refId: string }) {
 export function NoteSettings({ store, cards = [] }: { store: EditorStore; cards?: ReadonlyArray<NoteCard> }) {
   const owner = useValue<{ card?: string; chat?: string; shared?: string } | undefined>(store, ["owner"])
   const exportable = useValue<boolean | undefined>(store, ["exportable"]) !== false
+  const hud = useValue<boolean | undefined>(store, ["hud"]) === true
+  const hidden = useValue<boolean | undefined>(store, ["hidden"]) === true
+  const summary = useValue<string | undefined>(store, ["summary"]) ?? ""
   const card = owner?.card !== undefined
   // A note sent in a prompt's place goes where that prompt goes (DESIGN §4.2).
   const inPlace = replacesInPlace({
@@ -576,13 +579,47 @@ export function NoteSettings({ store, cards = [] }: { store: EditorStore; cards?
           label="The agent may edit it"
           hint="Lets the model change this note with its tools, unless a chat says otherwise. A file never turns this on."
         />
-        <SwitchField
-          store={store}
-          path={["hidden"]}
-          label="Hide in DM notes (spoilers)"
+        <Switch
+          checked={hud && !hidden}
+          onCheckedChange={(on) => {
+            store.setValue(["hud"], on ? true : undefined)
+            if (on && hidden) store.setValue(["hidden"], undefined)
+            if (!on && summary) store.setValue(["summary"], undefined)
+          }}
+          hint="Shows this note in the live player HUD bar above the composer while active. Mutually exclusive with hidden DM notes."
+        >
+          Show in chat HUD
+        </Switch>
+        <Switch
+          checked={hidden}
+          onCheckedChange={(on) => {
+            store.setValue(["hidden"], on ? true : undefined)
+            if (on && hud) {
+              store.setValue(["hud"], undefined)
+              if (summary) store.setValue(["summary"], undefined)
+            }
+          }}
           hint="Keeps this note collapsed under a spoiler-gated DM notes disclosure in the Notes tab while still sending it to the model."
-        />
+        >
+          Hide in DM notes (spoilers)
+        </Switch>
       </div>
+      {hud && !hidden && (
+        <Field
+          label="HUD summary"
+          description="Optional short 1-line glance shown on the collapsed HUD pill above the composer."
+        >
+          <Input
+            value={summary}
+            maxLength={120}
+            placeholder="e.g. HP 24/32 · AC 16 · Slots 2/4"
+            onChange={(event) => {
+              const next = event.currentTarget.value
+              store.setValue(["summary"], next.trim() ? next.slice(0, 120) : undefined)
+            }}
+          />
+        </Field>
+      )}
     </div>
   )
 }

@@ -269,9 +269,19 @@ export const NoteDoc = Schema.Struct({
   agent_editable: Schema.optionalKey(Schema.Boolean),
   /**
    * [P] Hidden from the main Notes list behind a spoiler-gated "DM notes" disclosure (spec/AGENTIC-RP.md §3).
-   * Still sent to the model as normal. Absent is false.
+   * Still sent to the model as normal. Mutually exclusive with `hud`. Absent is false.
    */
   hidden: Schema.optionalKey(Schema.Boolean),
+  /**
+   * [P] Shown in the live player HUD docked above the chat composer (spec/AGENTIC-RP.md §3).
+   * Still editable in the Notes tab and sent to the model. Mutually exclusive with `hidden`. Absent is false.
+   */
+  hud: Schema.optionalKey(Schema.Boolean),
+  /**
+   * [P] Optional short single-line glance summary shown on the collapsed HUD pill/bar
+   * (e.g. `HP 24/32 · AC 16 · Slots 2/4`). Used when `hud` is true.
+   */
+  summary: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(160))),
   /**
    * [P] What an imported note was in ST: the Summarize extension's summary (DESIGN §8.1), kept
    * in its own note; or a card's Character Author's Note from ST's settings

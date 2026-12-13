@@ -200,6 +200,8 @@ export interface NoteViewV1 {
   readonly editable: boolean
   readonly linked: boolean
   readonly hidden?: boolean
+  readonly hud?: boolean
+  readonly summary?: string
   readonly content: string
 }
 export interface NotesReadContextV1 {

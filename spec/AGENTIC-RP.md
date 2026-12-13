@@ -47,13 +47,12 @@ Extends existing branch-causal Notes rather than adding a parallel state system:
 
 - **`NoteDoc.hidden` (`packages/shared/src/docs/note.ts`):** optional boolean (`hidden?: boolean`). Still assembled into the model's context as normal.
 - **Note tools (`packages/server/src/agent/tools/notes.ts`):**
-  - `write_note`: adds optional `hidden?: boolean` (DM-only / spoiler-hidden in the UI).
-  - `edit_note`: adds optional `section?: string` (replaces a Markdown heading section — e.g. `"Combat"` or `"## Combat"` — up to the next heading of the same or higher level, with optional `create_section?: boolean` to append a new `## Section` when missing) and optional `hidden?: boolean`.
-  - `list_notes`: tags hidden notes as `[DM-only / hidden]` so the agent knows which notes are private behind the screen.
-- **Client Notes UI (`ChatNotes.tsx`, `NoteList.tsx`, `notes.tsx`):**
-  - `NoteSettings` gains a **"Hide in DM notes (spoilers)"** switch.
-  - `NotesTab` separates `hidden: true` notes into a collapsed **"DM notes (N hidden)"** disclosure below ordinary notes so players never accidentally read module secrets.
-  - **Rendered Markdown read view** in `NoteBlock` / `NotesTab`: a clean **Read / Edit** toggle (using the existing `<Markdown>` renderer) lets players view active Markdown notes (party HP tables, spell slots, quests, clocks) as a clean formatted HUD without raw textareas, while clicking Edit opens the standard editor immediately.
+  - `write_note`: adds optional `hidden?: boolean` (DM-only / spoiler-hidden), `hud?: boolean` (mutually exclusive with `hidden`, displays the note in the composer-docked player HUD), `summary?: string` (short 1-line glance shown on the collapsed HUD bar/pill), and `scope?: "present" | "turn"` with `for` (defaults to `"present"` / `when: "not_muted"` for `hud=true` notes so party sheets stay in the DM's context and HUD while that character is present and drop out automatically when muted, away, or departed).
+  - `edit_note`: adds optional `section?: string` (replaces a Markdown heading section — e.g. `"Combat"` or `"## Combat"` — up to the next heading of the same or higher level, with optional `create_section?: boolean` to append a new `## Section` when missing) plus optional `hidden?: boolean`, `hud?: boolean`, and `summary?: string`.
+  - `list_notes`: tags hidden notes as `hidden DM note` and HUD notes as `HUD` (with summary), and accepts optional `note?: string` to read any note's full text on demand (e.g. an away character's sheet or off-by-default note).
+- **Composer-Docked Player HUD (`ChatHud.tsx`) & Notes Tab (`ChatNotes.tsx`, `NoteList.tsx`, `notes.tsx`):**
+  - The Notes tab stays purely for editing and managing notes; `NoteSettings` offers mutually exclusive **"Show in chat HUD"** (with an optional 1-line **HUD summary** field) and **"Hide in DM notes (spoilers)"** switches, and `NotesTab` collapses `hidden: true` notes under a **"DM notes (N hidden)"** disclosure.
+  - Active non-hidden `hud: true` notes appear directly above the composer via `chatComposerNotes` (`ChatHud.tsx`), completely absent in chats without HUD notes. Character-scoped HUD notes automatically drop out when their character is muted, `away`, or departed, and visible pills are ordered **active composer speaker first → chat-wide → other present party members** so switching who you play in the composer brings that character's sheet to slot 1 immediately while keeping allies one tap away. Collapsed, it takes a single row (full-width `Title · summary` bar for 1 note; horizontally scrollable inline-summary pills with an update dot for 2+ notes). Clicking any pill expands that note into a docked rendered-Markdown drawer right above the strip (1 note at a time, capped height, `Escape` or Hide to collapse, plus a quiet **Edit** button that jumps straight to that note in the Notes tab).
 
 ---
 

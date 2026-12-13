@@ -28,13 +28,12 @@ import {
 } from "../../ui/Block.tsx"
 import { Icon } from "../../ui/Icon.tsx"
 import { InlineRename } from "../../ui/InlineRename.tsx"
-import { Markdown } from "../../ui/Markdown.tsx"
 import { Menu, MenuItem, MenuLinkItem, MenuSeparator } from "../../ui/Menu.tsx"
 import { openOnPlainClick } from "../../ui/links.ts"
 import { type OpenBlocks, useOpenBlocks } from "../../ui/openBlocks.ts"
 import { revealAdded } from "../../ui/reveal.ts"
 import { Badge } from "../../ui/Surface.tsx"
-import { IconButton, Tooltip } from "../../ui/Tooltip.tsx"
+import { Tooltip } from "../../ui/Tooltip.tsx"
 import { useTruncated } from "../../ui/useTruncated.ts"
 import { WindowClose } from "../../ui/WindowClose.tsx"
 import { browserEnv } from "./backup.ts"
@@ -102,7 +101,6 @@ export function NoteBlock({
   onSettingsOpenChange,
   onRelinked,
   large,
-  readView = false,
   reveal = false,
   onRevealed
 }: {
@@ -115,8 +113,6 @@ export function NoteBlock({
   onSettingsOpenChange: (open: boolean) => void
   /** Told after it was saved as a shared note, unlinked from one, or its shared note restored. */
   onRelinked?: (() => void) | undefined
-  /** Render note text as formatted Markdown instead of raw editor until clicked to edit. */
-  readView?: boolean | undefined
   /** Shown in the large editor over the chat, with a way back. */
   large?:
     | {
@@ -170,6 +166,7 @@ export function NoteBlock({
   const exportable = useValue<unknown>(store, ["exportable"])
   const agentEditable = useValue<unknown>(store, ["agent_editable"])
   const hiddenNote = useValue<unknown>(store, ["hidden"])
+  const hudNote = useValue<unknown>(store, ["hud"])
   const replaces = useValue<unknown>(store, ["replaces"])
   const ownPosition = useValue<unknown>(store, ["own_position"])
   const targetNames = useNoteTargetNames()
@@ -187,6 +184,7 @@ export function NoteBlock({
         exportable,
         agent_editable: agentEditable,
         hidden: hiddenNote,
+        hud: hudNote,
         replaces,
         own_position: ownPosition,
         link
@@ -194,8 +192,6 @@ export function NoteBlock({
     : entry.doc
   const { title, derived } = noteTitle(doc["title"], doc["content"], ref.label)
   const linked = doc["link"] !== undefined
-  const [localEdit, setLocalEdit] = useState(false)
-  const showingRendered = readView && !localEdit && !linked && loaded && typedContent.trim() !== ""
   const settingsShown = settingsOpen
   /** Closed, the note opens with its settings; open, its settings open or close. */
   const toggleSettings = () => {
@@ -332,6 +328,7 @@ export function NoteBlock({
       {!entry.control && doc["on_by_default"] === true && <Badge>On in every chat</Badge>}
       {entry.sharedBinned && <Badge tone="warning">linked note is in the bin</Badge>}
       {doc["exportable"] === false && card && <Badge>Private</Badge>}
+      {doc["hud"] === true && doc["hidden"] !== true && <Badge>HUD</Badge>}
       {doc["hidden"] === true && <Badge>DM</Badge>}
       {doc["kind"] === "imported_summary" && <Badge>summary</Badge>}
     </div>
@@ -382,14 +379,6 @@ export function NoteBlock({
                   <span data-note-save className="inline-flex h-8 items-center @max-[22rem]/note-header:h-6">
                     <SaveRevision store={store} />
                   </span>
-                )}
-                {open && readView && !linked && loaded && (
-                  <IconButton
-                    icon={localEdit ? "eye" : "edit"}
-                    label={localEdit ? `Show rendered Markdown for ${title}` : `Edit ${title}`}
-                    hint={localEdit ? "Return to rendered Markdown view." : "Edit this note's Markdown text."}
-                    onClick={() => setLocalEdit((v) => !v)}
-                  />
                 )}
                 <BlockOptionsToggle
                   open={open && settingsShown}
@@ -488,13 +477,6 @@ export function NoteBlock({
                     onUnlink={() => void relink("unlink")}
                     onRestore={() => void restoreShared()}
                   />
-                ) : showingRendered ? (
-                  <div
-                    data-note-rendered=""
-                    className="rounded-md border border-border bg-surface px-3 py-2 text-sm text-text"
-                  >
-                    <Markdown text={typedContent} streaming={false} />
-                  </div>
                 ) : (
                   <TextField
                     store={store}
@@ -580,7 +562,6 @@ export function NoteList({
   blocks,
   settings,
   onRelinked,
-  readView = false,
   added = null,
   onRevealed
 }: {
@@ -595,8 +576,6 @@ export function NoteList({
   settings: OpenBlocks
   /** A note was saved as a shared note, unlinked from one, or had its shared note restored. */
   onRelinked?: ((entry: NoteListEntry) => void) | undefined
-  /** Render open notes as formatted Markdown instead of raw editors. */
-  readView?: boolean | undefined
   /** The note just added (its ref id), revealed once it shows. */
   added?: string | null | undefined
   onRevealed?: (() => void) | undefined
@@ -619,7 +598,6 @@ export function NoteList({
       settingsOpen={settings.isOpen(entry.ref.id)}
       onSettingsOpenChange={(open) => settings.setOpen(entry.ref.id, open)}
       onRelinked={() => onRelinked?.(entry)}
-      readView={readView}
       reveal={added === entry.ref.id}
       onRevealed={onRevealed}
     />

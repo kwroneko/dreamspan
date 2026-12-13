@@ -17,26 +17,46 @@ const named = (notes: ReadonlyArray<NoteViewV1>, title: string) => {
   }
 }
 
-export const listNotes: NoteReadToolV1<Record<string, never>> = {
+export const listNotes: NoteReadToolV1<{ readonly note?: string }> = {
   source: import.meta.url,
   id: "list_notes",
   label: "Looked at the notes",
-  explanation: "List this chat's notes",
+  explanation: "List or read this chat's notes",
   effect: "read",
   description:
-    "Lists the chat's notes and its characters' notes: title, whose it is, whether it's on, and whether you may change it. On notes are already in your context.",
-  parameters: Type.Object({}),
-  execute: (context) =>
+    "Lists the chat's notes and its characters' notes (title, owner, on/off, HUD/DM status, editable). Pass `note` with a title to read that note's full text on demand (useful for notes that are off or belong to an away character).",
+  parameters: Type.Object({
+    note: Type.Optional(
+      Type.String({ description: "Optional note title to read in full instead of listing all notes." })
+    )
+  }),
+  summarize: (args) => (args.note ? `“${args.note}”` : ""),
+  execute: (context, args) =>
     safely(
       "list_notes",
       Effect.gen(function* () {
         const notes = yield* context.notes
+        if (args.note && args.note.trim()) {
+          const target = named(notes, args.note)
+          if ("isError" in target) return target
+          const flags = [
+            `${target.owner}'s`,
+            target.active ? "on" : "off",
+            ...(target.hidden
+              ? ["hidden DM note"]
+              : target.hud
+                ? [`HUD${target.summary ? `: ${target.summary}` : ""}`]
+                : []),
+            ...(target.editable && !target.linked ? ["you may change it"] : [])
+          ].join("; ")
+          return { text: `“${target.title}” (${flags})\n\n${target.content}` }
+        }
         if (notes.length === 0) return { text: "The chat has no notes." }
         return {
           text: notes
             .map(
               (n) =>
-                `“${n.title}” (${n.owner}'s; ${n.active ? "on" : "off"}${n.hidden ? "; hidden DM note" : ""}${n.editable && !n.linked ? "; you may change it" : ""})${
+                `“${n.title}” (${n.owner}'s; ${n.active ? "on" : "off"}${n.hidden ? "; hidden DM note" : n.hud ? `; HUD${n.summary ? `: ${n.summary}` : ""}` : ""}${n.editable && !n.linked ? "; you may change it" : ""})${
                   n.active ? "" : `: ${n.content.replace(/\s+/g, " ").slice(0, 200)}`
                 }`
             )

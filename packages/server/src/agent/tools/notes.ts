@@ -26,10 +26,21 @@ export interface NoteView {
   readonly linked: boolean
   /** Hidden from the main Notes list behind a DM-notes spoiler disclosure (spec/AGENTIC-RP.md §3). */
   readonly hidden: boolean
+  /** Shown in the live composer-docked player HUD (spec/AGENTIC-RP.md §3). */
+  readonly hud: boolean
+  /** Optional short 1-line glance summary shown on the HUD pill/bar. */
+  readonly summary: string | undefined
   readonly content: string
   /** The note's document and revision as the position shows them: what an edit starts from. */
   readonly doc: Doc
   readonly revision: RevisionId
+}
+
+/** Normalizes an optional HUD pill summary to a single trimmed line (max 120 chars). */
+const normalizeSummary = (value: unknown): string | undefined => {
+  if (typeof value !== "string") return undefined
+  const clean = value.replace(/\s+/g, " ").trim().slice(0, 120)
+  return clean ? clean : undefined
 }
 
 /** Whether the chat lets agent replies change a note: its own override, else the note's flag. */
@@ -96,6 +107,8 @@ export const notesAt = (context: NotesPosition) =>
           editable: noteEditable(state, entry.ref.entityId, doc),
           linked: entry.linked !== null,
           hidden: doc["hidden"] === true,
+          hud: doc["hud"] === true && doc["hidden"] !== true,
+          summary: doc["hud"] === true && doc["hidden"] !== true ? normalizeSummary(doc["summary"]) : undefined,
           content: String(entry.linked ? entry.doc["content"] : (doc["content"] ?? "")),
           doc,
           revision
@@ -166,6 +179,8 @@ export const notesContextV1 = (
           editable: n.editable,
           linked: n.linked,
           ...(n.hidden ? { hidden: true } : {}),
+          ...(n.hud ? { hud: true } : {}),
+          ...(n.summary ? { summary: n.summary } : {}),
           content: n.content
         })
       )
@@ -236,7 +251,10 @@ export const writeNote: RolloutTool<{
   readonly content: string
   readonly depth?: number
   readonly for?: string
+  readonly scope?: "present" | "turn"
   readonly hidden?: boolean
+  readonly hud?: boolean
+  readonly summary?: string
 }> = {
   source: import.meta.url,
   id: "write_note",
@@ -244,16 +262,41 @@ export const writeNote: RolloutTool<{
   explanation: "Write new notes for this chat",
   effect: "chat_state",
   description:
-    "Writes a new note for the chat, on from the next message on: a lasting fact the story should keep (an injury, an outfit, a promise, where someone is, or structured campaign state). It goes at the end of your context unless you give a depth. Set hidden=true for behind-the-screen DM/GM notes (secrets, traps, NPC motives) that stay spoiler-gated from the player. Use edit_note to change a note that exists rather than writing another.",
+    "Writes a new note for the chat, on from the next message on: a lasting fact the story should keep (an injury, an outfit, a promise, where someone is, or structured campaign state). It goes at the end of your context unless you give a depth. Set hud=true (with an optional short 1-line summary) for player-facing live trackers (character sheet, party status, combat, quests) so they appear in the player's HUD bar above the composer; pair with for='<character>' for a party member's sheet so it stays in context and in the HUD while that character is present (and drops out when they are away). Set hidden=true for behind-the-screen DM/GM notes (secrets, traps, NPC motives) that stay spoiler-gated from the player. Use edit_note to change a note that exists rather than writing another.",
   parameters: Type.Object({
     title: Type.String({ description: "A short title, unique among the notes." }),
     content: Type.String({ description: "The note's text (Markdown tables and headings supported)." }),
     depth: Type.Optional(
       Type.Integer({ minimum: 1, maximum: 100, description: "Place it this many messages from the end instead." })
     ),
-    for: Type.Optional(Type.String({ description: "A character's name: the note applies only on their turns." })),
+    for: Type.Optional(
+      Type.String({
+        description:
+          "A character's name. With hud=true (or scope='present'), applies whenever that character is present in the scene (including on DM turns) and ties the HUD pill to them. Otherwise applies only on that character's turns."
+      })
+    ),
+    scope: Type.Optional(
+      Type.Union([Type.Literal("present"), Type.Literal("turn")], {
+        description:
+          "With for: 'present' includes the note whenever the character is present in the scene (default for hud=true); 'turn' includes it only on that character's own turns (default for non-HUD notes)."
+      })
+    ),
     hidden: Type.Optional(
-      Type.Boolean({ description: "True for a spoiler-gated DM-only note hidden from the main Notes list." })
+      Type.Boolean({
+        description: "True for a spoiler-gated DM-only note hidden from the player (mutually exclusive with hud)."
+      })
+    ),
+    hud: Type.Optional(
+      Type.Boolean({
+        description:
+          "True to display this note in the player's live HUD bar above the composer (mutually exclusive with hidden)."
+      })
+    ),
+    summary: Type.Optional(
+      Type.String({
+        description:
+          "Short glanceable 1-line status shown on the collapsed HUD pill (aim for ≤ 40 chars, e.g. 'HP 24/32 · Slots 2/4' or 'Rd 3 · 2 wolves'). Used with hud=true."
+      })
     )
   }),
   summarize: ({ title }) => `“${title}”`,
@@ -265,12 +308,18 @@ export const writeNote: RolloutTool<{
         if (!title) return { text: "Give the note a title.", isError: true }
         if (args.content.length > NOTE_CHARS)
           return { text: `A note holds at most ${NOTE_CHARS} characters.`, isError: true }
+        if (args.hidden === true && args.hud === true)
+          return { text: "A note can't be both hidden (DM-only) and shown in the player HUD.", isError: true }
         const { notes, state } = yield* notesAt(context)
         if (notes.some((n) => n.title.trim().toLowerCase() === title.toLowerCase()))
           return { text: `A note called “${title}” exists: change it with edit_note.`, isError: true }
         const found = args.for === undefined ? null : yield* castMember(context, state, args.for)
         if (found && !found.ok) return found.error
         const member = found
+        const hud = args.hud === true
+        const summary = hud ? normalizeSummary(args.summary) : undefined
+        const forWhen: "not_muted" | "turn" =
+          args.scope === "present" || (args.scope === undefined && hud) ? "not_muted" : "turn"
         const doc: Doc = {
           schema_version: NOTE_SCHEMA_VERSION,
           title,
@@ -283,7 +332,9 @@ export const writeNote: RolloutTool<{
           // A note the agent wrote is one it may change again [P]; the user can turn that off.
           agent_editable: true,
           ...(args.hidden === true ? { hidden: true } : {}),
-          ...(member ? { condition: { when: "turn", cards: [member.card.entityId] } } : {})
+          ...(hud ? { hud: true } : {}),
+          ...(summary ? { summary } : {}),
+          ...(member ? { condition: { when: forWhen, cards: [member.card.entityId] } } : {})
         }
         const { result } = yield* context.writer.ApplyRolloutEffect({
           userId: context.userId,
@@ -293,7 +344,7 @@ export const writeNote: RolloutTool<{
           notes: [{ create: doc }],
           result: savedToolResult(
             context,
-            `Wrote ${args.hidden === true ? "hidden DM note " : ""}“${title}”: it's on from the next message on.`
+            `Wrote ${args.hidden === true ? "hidden DM note " : hud ? "HUD note " : ""}“${title}”: it's on from the next message on.`
           )
         })
         return { text: result }
@@ -364,6 +415,8 @@ export const editNote: RolloutTool<{
   readonly create_section?: boolean
   readonly content?: string
   readonly hidden?: boolean
+  readonly hud?: boolean
+  readonly summary?: string
 }> = {
   source: import.meta.url,
   id: "edit_note",
@@ -371,7 +424,7 @@ export const editNote: RolloutTool<{
   explanation: "Change the notes you let it change",
   effect: "chat_state",
   description:
-    "Changes a note's text from the next message on, by its title: update a single Markdown section (section + content, preferred for structured sheets/trackers), replace one exact passage (find + replace), or give the whole new text as content. Only notes you may change.",
+    "Changes a note's text from the next message on, by its title: update a single Markdown section (section + content, preferred for structured sheets/trackers), replace one exact passage (find + replace), or give the whole new text as content. You may also update hud, summary (short 1-line HUD pill status), or hidden. Only notes you may change.",
   parameters: Type.Object({
     note: Type.String({ description: "The note's title." }),
     section: Type.Optional(
@@ -390,6 +443,16 @@ export const editNote: RolloutTool<{
     ),
     hidden: Type.Optional(
       Type.Boolean({ description: "Optionally mark or unmark this note as a spoiler-gated hidden DM note." })
+    ),
+    hud: Type.Optional(
+      Type.Boolean({
+        description: "Optionally show or remove this note from the player's live HUD bar above the composer."
+      })
+    ),
+    summary: Type.Optional(
+      Type.String({
+        description: "Short glanceable 1-line status for the HUD pill (aim for ≤ 40 chars; empty string clears it)."
+      })
     )
   }),
   summarize: ({ note, section }) => (section ? `“${note}” (${section})` : `“${note}”`),
@@ -397,6 +460,8 @@ export const editNote: RolloutTool<{
     safely(
       "edit_note",
       Effect.gen(function* () {
+        if (args.hidden === true && args.hud === true)
+          return { text: "A note can't be both hidden (DM-only) and shown in the player HUD.", isError: true }
         const target = named((yield* notesAt(context)).notes, args.note)
         if ("isError" in target) return target
         const refused = noteRefusal(target)
@@ -421,11 +486,28 @@ export const editNote: RolloutTool<{
         if ("error" in next) return { text: `${next.error} (“${target.title}”)`, isError: true }
         if (next.text.length > NOTE_CHARS)
           return { text: `A note holds at most ${NOTE_CHARS} characters.`, isError: true }
-        const nextHidden = args.hidden === undefined ? target.hidden : args.hidden
-        if (next.text === target.content && nextHidden === target.hidden)
+        const nextHidden = args.hidden !== undefined ? args.hidden : args.hud === true ? false : target.hidden
+        const nextHud = args.hud !== undefined ? args.hud : args.hidden === true ? false : target.hud
+        const nextSummary = !nextHud
+          ? undefined
+          : args.summary !== undefined
+            ? normalizeSummary(args.summary)
+            : target.summary
+        if (
+          next.text === target.content &&
+          nextHidden === target.hidden &&
+          nextHud === target.hud &&
+          nextSummary === target.summary
+        )
           return { text: `“${target.title}” already says that.` }
-        const { hidden: _prevHidden, ...restDoc } = target.doc
-        const nextDoc: Doc = { ...restDoc, content: next.text, ...(nextHidden ? { hidden: true } : {}) }
+        const { hidden: _prevHidden, hud: _prevHud, summary: _prevSummary, ...restDoc } = target.doc
+        const nextDoc: Doc = {
+          ...restDoc,
+          content: next.text,
+          ...(nextHidden ? { hidden: true } : {}),
+          ...(nextHud ? { hud: true } : {}),
+          ...(nextSummary ? { summary: nextSummary } : {})
+        }
         const { result } = yield* context.writer.ApplyRolloutEffect({
           userId: context.userId,
           rolloutId: context.rolloutId,
