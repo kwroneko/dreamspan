@@ -252,7 +252,7 @@ function NewServerForm({
               about="A key the server gave you, if it needs one. It's never shown again."
               description={hasSavedKeys ? "Optional. A saved key can be chosen on the next page." : "Optional."}
             >
-              <SecretInput name="apiKey" memory={tokens} memoryKey={url.trim()} />
+              <SecretInput name="apiKey" memory={tokens} />
             </Field>
           </>
         )}
