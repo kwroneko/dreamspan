@@ -526,7 +526,16 @@ test("a switch keys on the item in front, not the previous one peeking 40px unde
   await lineUnderBar(page, s[4]!.id, chat.entries[24]!.slotId)
 })
 
-test("no bar in a chat without summaries", async ({ page }) => {
+test("no bar or boundary divider in a chat without summaries", async ({ page }) => {
+  let lcmLoaded = false
+  await page.routeWebSocket(/\/rpc$/, (socket) => {
+    const upstream = socket.connectToServer()
+    socket.onMessage((data) => upstream.send(data))
+    upstream.onMessage((data) => {
+      if (typeof data === "string" && data.includes('"cursorDepth":')) lcmLoaded = true
+      socket.send(data)
+    })
+  })
   const chat = await admin((api) =>
     Effect.gen(function* () {
       const chat = yield* api.CreateChat({ title: "No summaries" })
@@ -537,7 +546,8 @@ test("no bar in a chat without summaries", async ({ page }) => {
   await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
   await page.goto(`${server().url}/chats/${chat.id}`)
   await expect(page.getByText("A lone message.")).toBeVisible()
-  await expect(page.getByTestId("lcm-boundary")).toBeVisible()
+  await expect.poll(() => lcmLoaded).toBe(true)
+  await expect(page.getByTestId("lcm-boundary")).toHaveCount(0)
   await expect(page.getByTestId("summary-tabs")).toHaveCount(0)
   await expect(page.locator("[data-summary-bar-room]")).toHaveCount(0)
 })

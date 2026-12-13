@@ -3,7 +3,7 @@
 // sees the chat; and every chat screen at phone and desktop width, light and dark.
 import { join } from "node:path"
 import { expect, type Locator, type Page, test } from "@playwright/test"
-import type { Chat, SlotId } from "@dreamspan/shared/chat.ts"
+import type { Chat, ChatId, SlotId } from "@dreamspan/shared/chat.ts"
 import type { SendResult } from "@dreamspan/shared/chatApi.ts"
 import { Effect } from "effect"
 import { messageMenu, showActions } from "./support/message.ts"
@@ -11,6 +11,7 @@ import { expectFlashedThenUnmarked, recordFlashes } from "./support/flashes.ts"
 import { REPLY, startProvider } from "./support/provider.ts"
 import { asPage, asUser } from "./support/rpc.ts"
 import { ADMIN, apiLogin, serverPerFile, startServer, withAdmin } from "./support/server.ts"
+import { level1 } from "./support/summaries.ts"
 
 // About two seconds a reply: long enough to stop one, short enough to wait for.
 const server = serverPerFile({ ...withAdmin, FAKE_GENERATOR_TPS: "80", FAKE_GENERATOR_TOKENS: "160" })
@@ -294,6 +295,11 @@ test("a branch reply stays at the end when its summary divider arrives during an
   await newChat(page, "Divider race")
   await send(page, "First")
   await repliesDone(page, 1)
+  const chatId = page.url().match(/\/chats\/([^/?#]+)/)![1]! as ChatId
+  const path = await asPage(page, server(), (api) =>
+    api.ReadPath({ chatId, leafSlotId: null, range: { _tag: "Bottom" }, limit: 10 })
+  )
+  await level1(server().dataDir, chatId, [path.entries[0]!], "First message summarized.", { status: "failed" })
   await messageMenu(page.getByRole("article", { name: "Your message" }), "Branch from here")
   await expect(replies(page)).toHaveCount(0)
   await expect(page.getByTestId("lcm-boundary")).toHaveCount(1)

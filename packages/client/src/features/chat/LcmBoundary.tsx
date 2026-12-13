@@ -1,5 +1,6 @@
-// Where verbatim history starts (DESIGN §8.1): a divider in the message list, always there
-// with LCM on, saying what stands in for the messages above it. It opens the summaries.
+// Where verbatim history starts (DESIGN §8.1): a divider in the message list, shown with LCM on
+// once something is summarized or summary work is running, queued or failed, saying what stands
+// in for the messages above it. It opens the summaries.
 import type { LcmState } from "@dreamspan/shared/lcm.ts"
 import { Badge } from "../../ui/Surface.tsx"
 import { Tooltip } from "../../ui/Tooltip.tsx"
