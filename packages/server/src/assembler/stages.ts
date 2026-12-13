@@ -51,10 +51,12 @@ import {
   branchOwned,
   type ChatState,
   DEFAULT_HTML_DEPTH,
+  DEFAULT_WORKING_BUDGET,
   foldState,
   noteSwitches,
   swappedCard
 } from "@dreamspan/shared/state.ts"
+import { formatWorkingContext } from "@dreamspan/shared/workingContext.ts"
 import { htmlDepthForm } from "./htmlDepth.ts"
 import { anyOf, noteCondition } from "@dreamspan/shared/docs/note.ts"
 import { AWAY_ACTS_AS_MUTED, awayAt } from "@dreamspan/shared/knowledge.ts"
@@ -3032,6 +3034,44 @@ const libraryAttachmentsStage = sync("library-attachments", (assembly) => {
   )
 })
 
+/**
+ * Tail working context for story chats (spec/AGENTIC-RP.md §4.3, §5.2): active branch-causal
+ * pinned references (`<working_context>`) and any read-only reference folder manifest, prepended
+ * to the volatile end-of-request tail so history KV-cache prefixes are never invalidated.
+ */
+const workingContextStage = sync("working-context", (assembly) => {
+  if (assembly.request.summarizing || assembly.request.agent?.workshop) return
+  const state = need(assembly, "state")
+  const pins = state.workingPins ?? []
+  const manifest = assembly.request.agent?.referenceManifest?.trim() ?? ""
+  if (pins.length === 0 && !manifest) return
+  const previous = assembly.renderEndOfRequest
+  assembly.renderEndOfRequest = () => {
+    const end = previous?.()
+    const env = need(assembly, "macros")
+    const count = assembly.countText ?? estimateTokens
+    const currentDepth = (assembly.history?.length ?? 0) + 1
+    const extras: Array<{ readonly text: string; readonly piece: number }> = []
+    if (manifest) {
+      const piece = env.verbatim("story:reference-folder", { kind: "assembler", what: "Reference folder" }, manifest)
+      extras.push({ text: manifest, piece })
+    }
+    if (pins.length > 0) {
+      const budget = state.workingBudget ?? DEFAULT_WORKING_BUDGET
+      const rendered = formatWorkingContext(pins, budget, currentDepth, count)
+      const piece = env.verbatim("story:working-context", { kind: "assembler", what: "Working context" }, rendered)
+      extras.push({ text: rendered, piece })
+    }
+    if (extras.length === 0) return end
+    return {
+      role: "user",
+      content: [...extras.map((e) => e.text), end?.content].filter(Boolean).join("\n\n"),
+      pieces: [...extras.map((e) => e.piece), ...(end?.pieces ?? [])],
+      kind: "volatile"
+    }
+  }
+})
+
 /** Workshop text has its own registered stage and inspector piece, after end-of-request. */
 const workshopInstructionsStage = sync("workshop-instructions", (assembly) => {
   if (!assembly.request.agent?.workshop || assembly.request.summarizing) return
@@ -3416,6 +3456,7 @@ const builtinStages: ReadonlyArray<AssemblerStage> = [
   loreActivationStage,
   htmlDepthStage,
   endOfRequestStage,
+  workingContextStage,
   nameLabelStage,
   workshopInstructionsStage,
   composeStage,

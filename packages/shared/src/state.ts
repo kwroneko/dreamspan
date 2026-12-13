@@ -17,6 +17,21 @@ import { makeRegistry, type Registry } from "./registry.ts"
 export const DEFAULT_REQUEST_CAP = 12
 /** The highest request cap a chat can set. */
 export const MAX_REQUEST_CAP = 100
+/** Default, min, max token budget and item cap for pinned working references (spec/AGENTIC-RP.md §4). */
+export const DEFAULT_WORKING_BUDGET = 6_000
+export const MIN_WORKING_BUDGET = 1_000
+export const MAX_WORKING_BUDGET = 32_000
+export const MAX_WORKING_PINS = 16
+
+/** One branch-causal pinned working reference injected into the tail (spec/AGENTIC-RP.md §4.1). */
+export const WorkingPin = Schema.Struct({
+  id: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
+  title: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+  content: Schema.String.check(Schema.isMaxLength(32_000)),
+  source: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(200))),
+  pinnedAtDepth: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)))
+})
+export type WorkingPin = typeof WorkingPin.Type
 
 const event = <K extends string, V extends Schema.Top>(key: K, value: V) =>
   Schema.Struct({ key: Schema.Literal(key), value })
@@ -197,6 +212,46 @@ export const StateEventData = Schema.Union([
    * account's Stories switch. `on: null` drops the chat's choice: the account's holds again.
    */
   event("agent.mcp", Schema.Struct({ connection: McpConnectionId, on: Schema.NullOr(Schema.Boolean) })),
+  /**
+   * Whether the story helper subagent (`ask_helper`) may also call this MCP server's tools
+   * (spec/AGENTIC-RP.md §5.3). Explicit per-branch opt-in for read-only MCP corpora/compendiums.
+   */
+  event("agent.mcp_helper", Schema.Struct({ connection: McpConnectionId, on: Schema.Boolean })),
+  /**
+   * Spoiler-safe steps (DM mode, spec/AGENTIC-RP.md §2.2): keep live streaming steps collapsed
+   * and hide step titles behind an explicit reveal click, while showing public dice rolls.
+   */
+  event("agent.spoiler_safe", Schema.Struct({ on: Schema.Boolean })),
+  /** Branch-causal pinned working reference injected at the tail (spec/AGENTIC-RP.md §4.1). */
+  event("agent.working_pin", WorkingPin),
+  /** Removes one or all pinned working references from this point on (spec/AGENTIC-RP.md §4.1). */
+  event(
+    "agent.working_unpin",
+    Schema.Struct({
+      id: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64))),
+      all: Schema.optionalKey(Schema.Literal(true))
+    })
+  ),
+  /** Token budget for pinned working references on this branch; null uses `DEFAULT_WORKING_BUDGET`. */
+  event(
+    "agent.working_budget",
+    Schema.Struct({
+      tokens: Schema.NullOr(
+        Schema.Int.check(Schema.isBetween({ minimum: MIN_WORKING_BUDGET, maximum: MAX_WORKING_BUDGET }))
+      )
+    })
+  ),
+  /**
+   * Read-only reference folder in `/files` attached to a story chat (spec/AGENTIC-RP.md §5.2):
+   * null detaches it. Read-only, so swiping and branching stay strictly causal.
+   */
+  event(
+    "story.reference_folder",
+    Schema.Struct({
+      path: Schema.NullOr(Schema.String.check(Schema.isMaxLength(4096))),
+      inode: Schema.NullOr(Schema.Number)
+    })
+  ),
   event("rollout.continuity", Schema.Literals(["fork", "resume_previous"])),
   event("lorebook.binding", Schema.Struct({ entity: EntityId, ref: Schema.NullOr(RefId) })),
   event("lorebook.attach", Schema.Struct({ ref: RefId })),
@@ -344,6 +399,12 @@ export const stateKeyIds: { readonly [K in StateEventData["key"]]: StateKeyIds<V
     ids: { note: { table: "entity", kind: "note", chatOwned: true }, card: { table: "entity", kind: "card" } }
   },
   "agent.mcp": { ids: { connection: { table: "mcp_connection" } } },
+  "agent.mcp_helper": { ids: { connection: { table: "mcp_connection" } } },
+  "agent.spoiler_safe": { ids: {} },
+  "agent.working_pin": { ids: {} },
+  "agent.working_unpin": { ids: {} },
+  "agent.working_budget": { ids: {} },
+  "story.reference_folder": { ids: {} },
   "rollout.continuity": { ids: {} },
   "lorebook.binding": { ids: { entity: { table: "entity", kind: "card" }, ref: { table: "ref", kind: "lorebook" } } },
   "lorebook.attach": { ids: { ref: { table: "ref", kind: "lorebook" } } },
@@ -588,6 +649,16 @@ export interface ChatState {
   readonly agentPermissions: Readonly<Record<string, boolean>>
   /** `agent.mcp`: MCP servers this branch turns on or off, by connection id; absent: none chosen. */
   readonly agentMcp?: Readonly<Record<string, boolean>>
+  /** `agent.mcp_helper`: MCP servers opted in for `ask_helper` on this branch; absent: none. */
+  readonly agentMcpHelper?: Readonly<Record<string, boolean>>
+  /** `agent.spoiler_safe`: spoiler-safe steps (DM mode); absent or false: normal step display. */
+  readonly spoilerSafe?: boolean
+  /** `agent.working_pin` / `agent.working_unpin`: active pinned working references, oldest first. */
+  readonly workingPins?: ReadonlyArray<WorkingPin>
+  /** `agent.working_budget`: token budget for working pins; absent: `DEFAULT_WORKING_BUDGET`. */
+  readonly workingBudget?: number
+  /** `story.reference_folder`: read-only `/files` folder attached to a story chat; absent: none. */
+  readonly storyReferenceFolder?: { readonly path: string; readonly inode: number | null }
   readonly rolloutContinuity: "fork" | "resume_previous" | null
   readonly lorebookBindings: Readonly<Record<string, string | null>>
   /** The attached lorebooks that are on, in listed order. */
@@ -824,6 +895,41 @@ const applyCore = (
       const agentMcp = data.value.on === null ? kept : { ...kept, [data.value.connection]: data.value.on }
       const { agentMcp: _old, ...rest } = state
       return Object.keys(agentMcp).length ? { ...rest, agentMcp } : rest
+    }
+    case "agent.mcp_helper": {
+      const { [data.value.connection]: _was, ...kept } = state.agentMcpHelper ?? {}
+      const agentMcpHelper = data.value.on ? { ...kept, [data.value.connection]: true } : kept
+      const { agentMcpHelper: _old, ...rest } = state
+      return Object.keys(agentMcpHelper).length ? { ...rest, agentMcpHelper } : rest
+    }
+    case "agent.spoiler_safe": {
+      const { spoilerSafe: _was, ...rest } = state
+      return data.value.on ? { ...rest, spoilerSafe: true } : rest
+    }
+    case "agent.working_pin": {
+      const existing = state.workingPins ?? []
+      const idx = existing.findIndex((p) => p.id === data.value.id)
+      const next =
+        idx >= 0
+          ? existing.map((p, i) => (i === idx ? data.value : p))
+          : [...existing, data.value].slice(-MAX_WORKING_PINS)
+      return { ...state, workingPins: next }
+    }
+    case "agent.working_unpin": {
+      const { workingPins: existing, ...rest } = state
+      if (!existing?.length || data.value.all) return rest
+      const next = data.value.id ? existing.filter((p) => p.id !== data.value.id) : existing
+      return next.length > 0 ? { ...rest, workingPins: next } : rest
+    }
+    case "agent.working_budget": {
+      const { workingBudget: _was, ...rest } = state
+      return data.value.tokens === null ? rest : { ...rest, workingBudget: data.value.tokens }
+    }
+    case "story.reference_folder": {
+      const { storyReferenceFolder: _was, ...rest } = state
+      return data.value.path === null
+        ? rest
+        : { ...rest, storyReferenceFolder: { path: data.value.path, inode: data.value.inode } }
     }
     case "rollout.continuity":
       return { ...state, rolloutContinuity: data.value }

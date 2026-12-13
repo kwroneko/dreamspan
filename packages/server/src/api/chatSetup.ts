@@ -125,6 +125,22 @@ const toEvent = (change: Exclude<CastChange, { readonly _tag: "Persona" }>): Sta
       return { key: "agent.permission", value: { ...change.target, on: change.on } }
     case "McpConnection":
       return { key: "agent.mcp", value: { connection: change.connection, on: change.on } }
+    case "McpHelper":
+      return { key: "agent.mcp_helper", value: { connection: change.connection, on: change.on } }
+    case "SpoilerSafe":
+      return { key: "agent.spoiler_safe", value: { on: change.on } }
+    case "WorkingUnpin":
+      return {
+        key: "agent.working_unpin",
+        value: {
+          ...(change.id === undefined ? {} : { id: change.id }),
+          ...(change.all === undefined ? {} : { all: change.all })
+        }
+      }
+    case "WorkingBudget":
+      return { key: "agent.working_budget", value: { tokens: change.tokens } }
+    case "StoryReferenceFolder":
+      return { key: "story.reference_folder", value: { path: change.path, inode: null } }
   }
 }
 
@@ -664,6 +680,11 @@ export const makeChatSetupHandlers = Effect.gen(function* () {
       ...(state.outputContract === null ? {} : { outputContract: state.outputContract }),
       ...(state.decisionsOff?.length ? { decisionsOff: state.decisionsOff } : {}),
       ...(state.agentMcp ? { agentMcp: state.agentMcp } : {}),
+      ...(state.agentMcpHelper ? { agentMcpHelper: state.agentMcpHelper } : {}),
+      ...(state.spoilerSafe === true ? { spoilerSafe: true } : {}),
+      ...(state.workingPins?.length ? { workingPins: state.workingPins } : {}),
+      ...(state.workingBudget === undefined ? {} : { workingBudget: state.workingBudget }),
+      ...(state.storyReferenceFolder ? { storyReferenceFolder: state.storyReferenceFolder } : {}),
       roleProjections,
       ...(state.mergeLayout === null ? {} : { mergeLayout: state.mergeLayout }),
       ...(mergeLayouts.length ? { mergeLayouts } : {}),
@@ -1126,6 +1147,25 @@ export const makeChatSetupHandlers = Effect.gen(function* () {
             const assistant = before.cards.find((card) => !card.persona && before.participants.includes(card.entityId))
             yield* writer.RememberWorkshopFolder({ userId: id, cardId: assistant?.entityId ?? null, ...folder })
           }
+        } else if (change._tag === "StoryReferenceFolder") {
+          const chat = yield* reader.GetChat({ userId: id, chatId })
+          if (chat.kind === "workshop") return yield* new NotFound({ entity: "story", id: chatId })
+          const value =
+            change.path === null
+              ? { path: null, inode: null }
+              : yield* files
+                  .folderAt(id, change.path)
+                  .pipe(Effect.mapError(() => new NotFound({ entity: "folder", id: change.path! })))
+          yield* writer.AddStateEvent({
+            userId: id,
+            chatId,
+            forkId: forkId ?? null,
+            slotId,
+            displayEnd,
+            versionId: null,
+            scope: null,
+            data: { key: "story.reference_folder", value }
+          })
         } else {
           yield* writer.AddStateEvent({
             userId: id,

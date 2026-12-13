@@ -6,7 +6,7 @@ import { ChatBrowse, ChatFilterCounts } from "./chatBrowse.ts"
 // anything else is NotFound.
 import { Schema } from "effect"
 import { AvatarCrop } from "./media.ts"
-import { HtmlDepth, MAX_REQUEST_CAP } from "./state.ts"
+import { HtmlDepth, MAX_REQUEST_CAP, MAX_WORKING_BUDGET, MIN_WORKING_BUDGET, WorkingPin } from "./state.ts"
 import { RefusalRetryKindConfig } from "./refusalRetry.ts"
 import { REPLACEABLE_CARD_FIELDS, ReplaceTarget } from "./docs/note.ts"
 import { Rpc, RpcGroup } from "effect/rpc"
@@ -432,6 +432,16 @@ export class Cast extends Schema.Class<Cast>("Cast")({
   decisionsOff: Schema.optionalKey(Schema.Array(Schema.String)),
   /** MCP servers this branch turns on or off (`agent.mcp`), by connection id; absent: none chosen. */
   agentMcp: Schema.optionalKey(Schema.Record(Schema.String, Schema.Boolean)),
+  /** MCP servers opted in for `ask_helper` on this branch (`agent.mcp_helper`); absent: none. */
+  agentMcpHelper: Schema.optionalKey(Schema.Record(Schema.String, Schema.Boolean)),
+  /** Spoiler-safe steps (DM mode, `agent.spoiler_safe`); absent: off. */
+  spoilerSafe: Schema.optionalKey(Schema.Boolean),
+  /** Active pinned working references (`agent.working_pin`); absent: none. */
+  workingPins: Schema.optionalKey(Schema.Array(WorkingPin)),
+  /** Working context token budget (`agent.working_budget`); absent: default. */
+  workingBudget: Schema.optionalKey(Schema.Number),
+  /** Read-only reference folder in `/files` attached to a story chat (`story.reference_folder`); absent: none. */
+  storyReferenceFolder: Schema.optionalKey(Schema.Struct({ path: Schema.String, inode: Schema.NullOr(Schema.Number) })),
   /** Active and departed cards, including former personas, to retain historical names and portraits. */
   cards: Schema.Array(CastCard),
   /**
@@ -549,6 +559,23 @@ export const CastChange = Schema.Union([
    * over the account's Stories switch; null follows that switch again (spec/MCP.md §5.1).
    */
   Schema.TaggedStruct("McpConnection", { connection: McpConnectionId, on: Schema.NullOr(Schema.Boolean) }),
+  /** Whether `ask_helper` may also call this MCP server's tools (`agent.mcp_helper`). */
+  Schema.TaggedStruct("McpHelper", { connection: McpConnectionId, on: Schema.Boolean }),
+  /** Spoiler-safe steps (DM mode, `agent.spoiler_safe`). */
+  Schema.TaggedStruct("SpoilerSafe", { on: Schema.Boolean }),
+  /** Unpin one or all working references (`agent.working_unpin`). */
+  Schema.TaggedStruct("WorkingUnpin", {
+    id: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64))),
+    all: Schema.optionalKey(Schema.Literal(true))
+  }),
+  /** Working context token budget (`agent.working_budget`); null uses the default. */
+  Schema.TaggedStruct("WorkingBudget", {
+    tokens: Schema.NullOr(
+      Schema.Int.check(Schema.isBetween({ minimum: MIN_WORKING_BUDGET, maximum: MAX_WORKING_BUDGET }))
+    )
+  }),
+  /** Read-only `/files` reference folder attached to a story chat (`story.reference_folder`); null detaches. */
+  Schema.TaggedStruct("StoryReferenceFolder", { path: Schema.NullOr(Schema.String.check(Schema.isMaxLength(4096))) }),
   Schema.TaggedStruct("Note", { entityId: EntityId, active: Schema.Boolean })
 ])
 export type CastChange = typeof CastChange.Type

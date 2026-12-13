@@ -24,6 +24,8 @@ export interface NoteView {
   readonly editable: boolean
   /** It shows a shared note's text, which only its own editor changes. */
   readonly linked: boolean
+  /** Hidden from the main Notes list behind a DM-notes spoiler disclosure (spec/AGENTIC-RP.md §3). */
+  readonly hidden: boolean
   readonly content: string
   /** The note's document and revision as the position shows them: what an edit starts from. */
   readonly doc: Doc
@@ -93,6 +95,7 @@ export const notesAt = (context: NotesPosition) =>
           active: switches.get(entry.ref.entityId) ?? onByDefault,
           editable: noteEditable(state, entry.ref.entityId, doc),
           linked: entry.linked !== null,
+          hidden: doc["hidden"] === true,
           content: String(entry.linked ? entry.doc["content"] : (doc["content"] ?? "")),
           doc,
           revision
@@ -162,6 +165,7 @@ export const notesContextV1 = (
           active: n.active,
           editable: n.editable,
           linked: n.linked,
+          ...(n.hidden ? { hidden: true } : {}),
           content: n.content
         })
       )
@@ -232,6 +236,7 @@ export const writeNote: RolloutTool<{
   readonly content: string
   readonly depth?: number
   readonly for?: string
+  readonly hidden?: boolean
 }> = {
   source: import.meta.url,
   id: "write_note",
@@ -239,14 +244,17 @@ export const writeNote: RolloutTool<{
   explanation: "Write new notes for this chat",
   effect: "chat_state",
   description:
-    "Writes a new note for the chat, on from the next message on: a lasting fact the story should keep (an injury, an outfit, a promise, where someone is). It goes at the end of your context unless you give a depth. Use edit_note to change a note that exists rather than writing another.",
+    "Writes a new note for the chat, on from the next message on: a lasting fact the story should keep (an injury, an outfit, a promise, where someone is, or structured campaign state). It goes at the end of your context unless you give a depth. Set hidden=true for behind-the-screen DM/GM notes (secrets, traps, NPC motives) that stay spoiler-gated from the player. Use edit_note to change a note that exists rather than writing another.",
   parameters: Type.Object({
     title: Type.String({ description: "A short title, unique among the notes." }),
-    content: Type.String({ description: "The note's text." }),
+    content: Type.String({ description: "The note's text (Markdown tables and headings supported)." }),
     depth: Type.Optional(
       Type.Integer({ minimum: 1, maximum: 100, description: "Place it this many messages from the end instead." })
     ),
-    for: Type.Optional(Type.String({ description: "A character's name: the note applies only on their turns." }))
+    for: Type.Optional(Type.String({ description: "A character's name: the note applies only on their turns." })),
+    hidden: Type.Optional(
+      Type.Boolean({ description: "True for a spoiler-gated DM-only note hidden from the main Notes list." })
+    )
   }),
   summarize: ({ title }) => `“${title}”`,
   execute: (context, args) =>
@@ -274,6 +282,7 @@ export const writeNote: RolloutTool<{
           exportable: false,
           // A note the agent wrote is one it may change again [P]; the user can turn that off.
           agent_editable: true,
+          ...(args.hidden === true ? { hidden: true } : {}),
           ...(member ? { condition: { when: "turn", cards: [member.card.entityId] } } : {})
         }
         const { result } = yield* context.writer.ApplyRolloutEffect({
@@ -282,7 +291,10 @@ export const writeNote: RolloutTool<{
           toolCallId: context.toolCallId,
           events: [],
           notes: [{ create: doc }],
-          result: savedToolResult(context, `Wrote “${title}”: it's on from the next message on.`)
+          result: savedToolResult(
+            context,
+            `Wrote ${args.hidden === true ? "hidden DM note " : ""}“${title}”: it's on from the next message on.`
+          )
         })
         return { text: result }
       })
@@ -298,11 +310,60 @@ export const replaceOnce = (text: string, find: string, replace: string) => {
   return { text: text.slice(0, at) + replace + text.slice(at + find.length) }
 }
 
+const HEADING_RE = /^(#{1,6})\s+(.+?)\s*#*$/
+
+/**
+ * Replaces the body of a Markdown heading section (`## Combat`, etc.) up to the next heading of
+ * the same or higher level. When `createIfMissing` is true and no heading matches, appends a new
+ * `## <section>` block.
+ */
+export const replaceMarkdownSection = (
+  text: string,
+  section: string,
+  body: string,
+  createIfMissing = false
+): { readonly text: string } | { readonly error: string } => {
+  const clean = section.replace(/^#+\s*/, "").trim()
+  if (!clean) return { error: "Give a section heading name." }
+  const wanted = clean.toLowerCase()
+  const lines = text.split("\n")
+  const matches: Array<{ readonly line: number; readonly level: number }> = []
+  for (let i = 0; i < lines.length; i++) {
+    const m = HEADING_RE.exec(lines[i]!)
+    if (m && m[2]!.trim().toLowerCase() === wanted) matches.push({ line: i, level: m[1]!.length })
+  }
+  if (matches.length > 1) return { error: `Several sections are called “${clean}”.` }
+  if (matches.length === 0) {
+    if (!createIfMissing)
+      return { error: `No section called “${clean}” is in it. Pass create_section: true to add it.` }
+    const prefix = text.trimEnd()
+    const block = body.trim() ? `## ${clean}\n${body.trimEnd()}` : `## ${clean}`
+    return { text: prefix ? `${prefix}\n\n${block}` : block }
+  }
+  const { line: start, level } = matches[0]!
+  let end = lines.length
+  for (let i = start + 1; i < lines.length; i++) {
+    const m = HEADING_RE.exec(lines[i]!)
+    if (m && m[1]!.length <= level) {
+      end = i
+      break
+    }
+  }
+  const replacementLines = body === "" ? [] : body.replace(/^\n+|\n+$/g, "").split("\n")
+  const before = lines.slice(0, start + 1)
+  const after = lines.slice(end)
+  const next = [...before, ...replacementLines, ...(after.length > 0 ? ["", ...after] : [])]
+  return { text: next.join("\n") }
+}
+
 export const editNote: RolloutTool<{
   readonly note: string
   readonly find?: string
   readonly replace?: string
+  readonly section?: string
+  readonly create_section?: boolean
   readonly content?: string
+  readonly hidden?: boolean
 }> = {
   source: import.meta.url,
   id: "edit_note",
@@ -310,14 +371,28 @@ export const editNote: RolloutTool<{
   explanation: "Change the notes you let it change",
   effect: "chat_state",
   description:
-    "Changes a note's text from the next message on, by its title: replace one exact passage (find and replace, the usual way), or give the whole new text as content. Only notes you may change.",
+    "Changes a note's text from the next message on, by its title: update a single Markdown section (section + content, preferred for structured sheets/trackers), replace one exact passage (find + replace), or give the whole new text as content. Only notes you may change.",
   parameters: Type.Object({
     note: Type.String({ description: "The note's title." }),
+    section: Type.Optional(
+      Type.String({
+        description:
+          "Markdown heading name to replace (e.g. 'Combat' or '## Combat'). Provide new section body in content."
+      })
+    ),
+    create_section: Type.Optional(
+      Type.Boolean({ description: "With section: append a new '## <section>' block if the heading doesn't exist yet." })
+    ),
     find: Type.Optional(Type.String({ description: "The passage to change, exactly as it stands, once in the note." })),
     replace: Type.Optional(Type.String({ description: "What it becomes; empty removes it." })),
-    content: Type.Optional(Type.String({ description: "The note's whole new text, in place of find and replace." }))
+    content: Type.Optional(
+      Type.String({ description: "The section's new body (when section is set) or the note's whole new text." })
+    ),
+    hidden: Type.Optional(
+      Type.Boolean({ description: "Optionally mark or unmark this note as a spoiler-gated hidden DM note." })
+    )
   }),
-  summarize: ({ note }) => `“${note}”`,
+  summarize: ({ note, section }) => (section ? `“${note}” (${section})` : `“${note}”`),
   execute: (context, args) =>
     safely(
       "edit_note",
@@ -326,22 +401,37 @@ export const editNote: RolloutTool<{
         if ("isError" in target) return target
         const refused = noteRefusal(target)
         if (refused) return { text: refused, isError: true }
-        const next =
-          args.content !== undefined
-            ? { text: args.content }
-            : replaceOnce(target.content, args.find ?? "", args.replace ?? "")
+        const hasTextEdit =
+          args.section !== undefined ||
+          args.content !== undefined ||
+          args.find !== undefined ||
+          args.replace !== undefined
+        const next = !hasTextEdit
+          ? { text: target.content }
+          : args.section !== undefined
+            ? replaceMarkdownSection(
+                target.content,
+                args.section,
+                args.content ?? args.replace ?? "",
+                args.create_section === true
+              )
+            : args.content !== undefined
+              ? { text: args.content }
+              : replaceOnce(target.content, args.find ?? "", args.replace ?? "")
         if ("error" in next) return { text: `${next.error} (“${target.title}”)`, isError: true }
         if (next.text.length > NOTE_CHARS)
           return { text: `A note holds at most ${NOTE_CHARS} characters.`, isError: true }
-        if (next.text === target.content) return { text: `“${target.title}” already says that.` }
+        const nextHidden = args.hidden === undefined ? target.hidden : args.hidden
+        if (next.text === target.content && nextHidden === target.hidden)
+          return { text: `“${target.title}” already says that.` }
+        const { hidden: _prevHidden, ...restDoc } = target.doc
+        const nextDoc: Doc = { ...restDoc, content: next.text, ...(nextHidden ? { hidden: true } : {}) }
         const { result } = yield* context.writer.ApplyRolloutEffect({
           userId: context.userId,
           rolloutId: context.rolloutId,
           toolCallId: context.toolCallId,
           events: [],
-          notes: [
-            { revise: { note: target.entity, parent: target.revision, doc: { ...target.doc, content: next.text } } }
-          ],
+          notes: [{ revise: { note: target.entity, parent: target.revision, doc: nextDoc } }],
           result: savedToolResult(context, `Changed “${target.title}” from the next message on.`)
         })
         return { text: result }

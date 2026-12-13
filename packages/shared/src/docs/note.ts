@@ -268,6 +268,11 @@ export const NoteDoc = Schema.Struct({
    */
   agent_editable: Schema.optionalKey(Schema.Boolean),
   /**
+   * [P] Hidden from the main Notes list behind a spoiler-gated "DM notes" disclosure (spec/AGENTIC-RP.md §3).
+   * Still sent to the model as normal. Absent is false.
+   */
+  hidden: Schema.optionalKey(Schema.Boolean),
+  /**
    * [P] What an imported note was in ST: the Summarize extension's summary (DESIGN §8.1), kept
    * in its own note; or a card's Character Author's Note from ST's settings
    * (`extension_settings.note.chara`), which a re-import finds by it. A chat's imported author's

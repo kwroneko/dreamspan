@@ -39,11 +39,14 @@ const settingsLink = (
 
 export function McpServersFieldset({
   session,
-  choices
+  choices,
+  helperChoices = {}
 }: {
   session: ChatSession
   /** The branch's own choices (`agent.mcp`), by connection id. */
   choices: Readonly<Record<string, boolean>>
+  /** MCP servers also allowed inside `ask_helper` (`agent.mcp_helper`), by connection id. */
+  helperChoices?: Readonly<Record<string, boolean>>
 }) {
   const result = useAtomValue(storyServersAtom)
   const [pending, setPending] = useState<string | null>(null)
@@ -58,6 +61,12 @@ export function McpServersFieldset({
   const write = async (server: StoryMcpServer, on: boolean | null) => {
     setPending(server.connectionId)
     const outcome = await session.changeCast({ _tag: "McpConnection", connection: server.connectionId, on })
+    setPending(null)
+    setError(outcome.ok ? null : `That wasn't changed: ${outcome.error.message}`)
+  }
+  const writeHelper = async (server: StoryMcpServer, on: boolean) => {
+    setPending(server.connectionId)
+    const outcome = await session.changeCast({ _tag: "McpHelper", connection: server.connectionId, on })
     setPending(null)
     setError(outcome.ok ? null : `That wasn't changed: ${outcome.error.message}`)
   }
@@ -109,6 +118,19 @@ export function McpServersFieldset({
                 >
                   {server.name}
                 </Checkbox>
+                {on && !none && (
+                  <div className="mt-1 pl-6">
+                    <Checkbox
+                      checked={helperChoices[server.connectionId] === true}
+                      disabled={busy}
+                      hintInline={false}
+                      hint={`Lets the story helper subagent call ${server.name}'s tools during multi-step research. Enable only for read-only servers.`}
+                      onCheckedChange={(next) => void writeHelper(server, next)}
+                    >
+                      <span className="text-xs text-muted">Also allow in story helper (read-only)</span>
+                    </Checkbox>
+                  </div>
+                )}
               </Row>
             )
           })

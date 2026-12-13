@@ -20,7 +20,7 @@ export const nameBlock = (name: string, text: string) => `<${name}>\n${text}\n</
  * The fixed tags the context holds: summaries, quoted tool data and its metadata, and a story
  * excerpt a side chat reads.
  */
-export const CONTEXT_TAGS = ["summary", "tool_data", "result_metadata", "story_excerpt"] as const
+export const CONTEXT_TAGS = ["summary", "tool_data", "result_metadata", "story_excerpt", "working_context"] as const
 
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 

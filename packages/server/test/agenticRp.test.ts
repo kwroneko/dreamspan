@@ -1,0 +1,558 @@
+// Tests for spec/AGENTIC-RP.md Units 1–4:
+// - `roll_dice` parser, unbiased RNG, public/hidden presentation
+// - Upgraded notes (`hidden` DM-only flag, Markdown section replacement in `edit_note`)
+// - Universal branch-causal working context (`pin_context` by call_id & content, replace, budget,
+//   tail assembly without touching history, and swipe reversion)
+// - Cached PDF extraction (`pdfjs-dist`), confined read-only story reference folder tools & manifest
+// - `ask_helper` opt-in MCP access (`agent.mcp_helper`) and story reference file inheritance
+import { assert, describe, it } from "@effect/vitest"
+import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import type { ChatId, ForkId, SlotId, VersionId } from "@dreamspan/shared/chat.ts"
+import type { UserId } from "@dreamspan/shared/domain.ts"
+import { foldState, type FoldableEvent } from "@dreamspan/shared/state.ts"
+import { formatWorkingContext } from "@dreamspan/shared/workingContext.ts"
+import { STORY_HELPER } from "@dreamspan/shared/subagents.ts"
+import { Effect } from "effect"
+import { evaluateDice, parseDiceExpression, rollDice } from "../src/agent/tools/dice.ts"
+import { replaceMarkdownSection } from "../src/agent/tools/notes.ts"
+import { makeStoryFileTools } from "../src/agent/tools/storyFiles.ts"
+import { pinContext, unpinContext } from "../src/agent/tools/workingContext.ts"
+import type { ToolContext } from "../src/agent/tools.ts"
+import { looksLikeContextMarkup } from "../src/assembler/contextMarkup.ts"
+import { extractPdf, formatPdfOutline, formatPdfPages, parsePageSpec, searchPdf } from "../src/files/pdfReader.ts"
+import { Reader, Writer } from "../src/db/Database.ts"
+import { client, posted, serverLayer, testConfig } from "./support/config.ts"
+import { fakeTool, startFakeMcpServer } from "./support/fakeMcpServer.ts"
+import { eventually, finished, generateReply } from "./support/generation.ts"
+import { sse, startMockProvider } from "./support/mockProvider.ts"
+import { completions, isChild, mockProvider, scripted, TRIGGER } from "./support/subagentScript.ts"
+
+/** Builds a minimal valid multi-page PDF with real text streams for `pdfjs-dist` testing. */
+const makeMinimalPdf = (pages: ReadonlyArray<string>): Buffer => {
+  const esc = (s: string) => s.replace(/\\/g, "\\\\").replace(/\(/g, "\\(").replace(/\)/g, "\\)")
+  const objects: Array<string> = []
+  // 1: Catalog, 2: Pages, 3: Font
+  const pageIds: Array<number> = []
+  const pageObjs: Array<string> = []
+  let nextId = 4
+  for (const text of pages) {
+    const contentId = nextId++
+    const pageId = nextId++
+    pageIds.push(pageId)
+    const stream = `BT /F1 12 Tf 72 720 Td (${esc(text)}) Tj ET`
+    pageObjs.push(
+      `${contentId} 0 obj\n<< /Length ${Buffer.byteLength(stream)} >>\nstream\n${stream}\nendstream\nendobj\n`
+    )
+    pageObjs.push(
+      `${pageId} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents ${contentId} 0 R >>\nendobj\n`
+    )
+  }
+  objects.push(`1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n`)
+  objects.push(
+    `2 0 obj\n<< /Type /Pages /Kids [${pageIds.map((id) => `${id} 0 R`).join(" ")}] /Count ${pageIds.length} >>\nendobj\n`
+  )
+  objects.push(`3 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n`)
+  objects.push(...pageObjs)
+
+  let body = "%PDF-1.4\n"
+  const offsets: Array<number> = [0]
+  for (const obj of objects) {
+    offsets.push(Buffer.byteLength(body))
+    body += obj
+  }
+  const xrefAt = Buffer.byteLength(body)
+  body += `xref\n0 ${offsets.length}\n0000000000 65535 f \n`
+  for (let i = 1; i < offsets.length; i++) {
+    body += `${String(offsets[i]!).padStart(10, "0")} 00000 n \n`
+  }
+  body += `trailer\n<< /Size ${offsets.length} /Root 1 0 R >>\nstartxref\n${xrefAt}\n%%EOF\n`
+  return Buffer.from(body, "utf8")
+}
+
+describe("Unit 1: roll_dice", () => {
+  it("parses and evaluates standard notation including keep/drop and arithmetic", () => {
+    const seq = (values: ReadonlyArray<number>) => {
+      let i = 0
+      return () => values[i++]!
+    }
+    const adv = evaluateDice("2d20kh1 + 5", seq([4, 17]))
+    assert.isTrue(adv.ok)
+    if (adv.ok) {
+      assert.strictEqual(adv.result.normalized, "2d20kh1+5")
+      assert.strictEqual(adv.result.total, 22)
+    }
+
+    const disadv = evaluateDice("2d20kl1 - 1", seq([19, 6]))
+    assert.isTrue(disadv.ok)
+    if (disadv.ok) assert.strictEqual(disadv.result.total, 5)
+
+    const stat = evaluateDice("4d6dl1", seq([2, 5, 6, 3]))
+    assert.isTrue(stat.ok)
+    if (stat.ok) assert.strictEqual(stat.result.total, 14)
+
+    const multi = evaluateDice("2d6 + 1d4 - 2", seq([3, 4, 2]))
+    assert.isTrue(multi.ok)
+    if (multi.ok) assert.strictEqual(multi.result.total, 7)
+  })
+
+  it("rejects malformed or out-of-bounds formulas", () => {
+    for (const bad of ["", "0d6", "1d1", "2d6kh3", "101d6", "1d1001", "+1d20", "foo", "1d20+"]) {
+      const parsed = parseDiceExpression(bad)
+      assert.isFalse(parsed.ok, `expected "${bad}" to fail`)
+    }
+  })
+
+  it.effect("executes rollDice tool with unbiased bounds and presentation metadata", () =>
+    Effect.gen(function* () {
+      const out = yield* rollDice.execute({} as ToolContext, {
+        expression: "2d20kh1+4",
+        reason: "Dexterity save",
+        hidden: true
+      })
+      assert.isFalse(out.isError === true)
+      assert.include(out.text, "Dexterity save: 2d20kh1+4 = ")
+      assert.include(out.text, "Visibility: hidden DM roll")
+      assert.isDefined(out.presentation)
+      assert.include(out.presentation!.title, "Dexterity save: 2d20kh1+4 → ")
+      assert.include(out.presentation!.subtitle ?? "", "Hidden · ")
+    })
+  )
+})
+
+describe("Unit 2: Markdown section edits for notes", () => {
+  it("replaces a heading section cleanly while keeping surrounding sections intact", () => {
+    const doc = [
+      "# Campaign Tracker",
+      "",
+      "## Party",
+      "| Name | HP |",
+      "| Lyra | 28/28 |",
+      "",
+      "## Combat",
+      "Round 1: Goblin A (7 HP)",
+      "### Notes",
+      "Torch lit",
+      "",
+      "## Quests",
+      "- Find the crypt"
+    ].join("\n")
+
+    const replaced = replaceMarkdownSection(doc, "Combat", "Round 2: Goblin A (2 HP)")
+    assert.isTrue("text" in replaced)
+    if ("text" in replaced) {
+      assert.include(replaced.text, "## Party\n| Name | HP |")
+      assert.include(replaced.text, "## Combat\nRound 2: Goblin A (2 HP)")
+      assert.notInclude(replaced.text, "Round 1")
+      assert.include(replaced.text, "## Quests\n- Find the crypt")
+    }
+
+    const missing = replaceMarkdownSection(doc, "Loot", "50 gp", false)
+    assert.isTrue("error" in missing)
+
+    const appended = replaceMarkdownSection(doc, "Loot", "- 50 gp\n- Silver dagger", true)
+    assert.isTrue("text" in appended)
+    if ("text" in appended) {
+      assert.include(appended.text, "## Loot\n- 50 gp\n- Silver dagger")
+    }
+  })
+})
+
+describe("Unit 3: Working context folding and formatting", () => {
+  it("folds pin, replace, unpin, budget, spoilerSafe, referenceFolder, and mcpHelper state events", () => {
+    const events: Array<FoldableEvent> = [
+      { scope: null, data: { key: "agent.spoiler_safe", value: { on: true } } },
+      { scope: null, data: { key: "agent.working_budget", value: { tokens: 8000 } } },
+      {
+        scope: null,
+        data: {
+          key: "agent.working_pin",
+          value: {
+            id: "p1",
+            title: "Room 14",
+            content: "Hidden trap behind tapestry.",
+            source: "ref_read_file",
+            pinnedAtDepth: 5
+          }
+        }
+      },
+      {
+        scope: null,
+        data: {
+          key: "agent.working_pin",
+          value: { id: "p2", title: "Goblin Boss", content: "AC 17, HP 21", pinnedAtDepth: 6 }
+        }
+      },
+      { scope: null, data: { key: "agent.working_unpin", value: { id: "p1" } } },
+      { scope: null, data: { key: "story.reference_folder", value: { path: "/files/Campaign", inode: 123 } } }
+    ]
+    const state = foldState(events)
+    assert.strictEqual(state.spoilerSafe, true)
+    assert.strictEqual(state.workingBudget, 8000)
+    assert.deepStrictEqual(
+      state.workingPins?.map((p) => p.id),
+      ["p2"]
+    )
+    assert.deepStrictEqual(state.storyReferenceFolder, { path: "/files/Campaign", inode: 123 })
+
+    const rendered = formatWorkingContext(state.workingPins ?? [], state.workingBudget ?? 6000, 10)
+    assert.include(rendered, `<working_context`)
+    assert.include(rendered, `id="p2"`)
+    assert.include(rendered, `age="4 turns ago"`)
+    assert.isTrue(looksLikeContextMarkup(rendered, []))
+  })
+})
+
+describe("Unit 4: Cached PDF reader and confined read-only story reference folder", () => {
+  it("extracts multi-page PDF text, caches by SHA-256, parses page specs, and searches", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "dreamspan-pdf-"))
+    try {
+      const pdfBytes = makeMinimalPdf([
+        "Chapter One: Barovia Village and the Blood on the Vine tavern.",
+        "Chapter Two: Old Bonegrinder windmill guarded by night hags."
+      ])
+      const cacheDir = join(dir, "pdf-cache")
+      const first = await extractPdf(pdfBytes, cacheDir)
+      assert.strictEqual(first.pageCount, 2)
+      assert.include(first.pages[0]!, "Barovia Village")
+      assert.include(first.pages[1]!, "Old Bonegrinder")
+
+      // Second read hits disk cache cleanly.
+      const second = await extractPdf(pdfBytes, cacheDir)
+      assert.deepStrictEqual(second, first)
+
+      const spec = parsePageSpec("2", first.pageCount)
+      assert.isTrue(spec.ok)
+      if (spec.ok) {
+        const formatted = formatPdfPages(first, spec.pages)
+        assert.include(formatted, "--- Page 2 of 2 ---")
+        assert.include(formatted, "night hags")
+      }
+
+      const outline = formatPdfOutline(first, "module.pdf")
+      assert.include(outline, "2 pages")
+
+      const hits = searchPdf(first, "old bonegrinder")
+      assert.strictEqual(hits.length, 1)
+      assert.strictEqual(hits[0]!.page, 2)
+      assert.include(hits[0]!.excerpt, "Old Bonegrinder")
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it("reads text, PDFs, images, manifest, and refuses symlinks/path traversal in story reference folder", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "dreamspan-storyfiles-"))
+    try {
+      const filesDir = join(dir, "files")
+      const homesDir = join(dir, "homes")
+      const userId = "user-1" as UserId
+      const campaignDir = join(filesDir, userId, "Campaign")
+      await mkdir(campaignDir, { recursive: true })
+      await writeFile(join(campaignDir, "INDEX.md"), "# Lost Mine\nChapter 1: Goblin Arrows\n", "utf8")
+      await writeFile(join(campaignDir, "room1.md"), "Line 1\nSecret door behind the altar.\n", "utf8")
+      await writeFile(join(campaignDir, "module.pdf"), makeMinimalPdf(["Wave Echo Cave holds the Forge of Spells."]))
+      // Plant a symlink pointing outside the reference folder.
+      const secretFile = join(dir, "outside-secret.txt")
+      await writeFile(secretFile, "TOP SECRET", "utf8")
+      await symlink(secretFile, join(campaignDir, "evil-link.txt"))
+
+      const host = makeStoryFileTools({
+        filesDir,
+        homesDir,
+        dataDir: dir,
+        locateFolder: (_uid, stored) => Effect.succeed(stored.path)
+      })
+
+      const manifest = await Effect.runPromise(host.manifestFor(userId, { path: "/files/Campaign", inode: null }))
+      assert.isNotNull(manifest)
+      assert.include(manifest!, "INDEX.md")
+      assert.include(manifest!, "Lost Mine")
+      assert.notInclude(manifest!, "evil-link.txt")
+
+      const mockContext = {
+        userId,
+        chatId: "chat-1" as ChatId,
+        forkId: null as ForkId | null,
+        slotId: "slot-1" as SlotId,
+        versionId: "ver-1" as VersionId,
+        rolloutId: "roll-1",
+        toolCallId: "call-1",
+        leafSlotId: null,
+        viewers: null,
+        cache: new Map(),
+        reader: {
+          StateEventsAt: () =>
+            Effect.succeed([
+              {
+                scope: null,
+                data: { key: "story.reference_folder", value: { path: "/files/Campaign", inode: null } }
+              }
+            ])
+        }
+      } as unknown as ToolContext
+
+      const [refList, refSearch, refRead] = host.tools as [
+        (typeof host.tools)[number],
+        (typeof host.tools)[number],
+        (typeof host.tools)[number]
+      ]
+
+      const listed = await Effect.runPromise(refList.execute(mockContext, {} as never))
+      assert.include(listed.text, "room1.md")
+      assert.include(listed.text, "module.pdf")
+      assert.notInclude(listed.text, "evil-link.txt")
+
+      const readPdf = await Effect.runPromise(refRead.execute(mockContext, { path: "module.pdf", pages: "1" } as never))
+      assert.isFalse(readPdf.isError === true)
+      assert.include(readPdf.text, "Forge of Spells")
+
+      const searchRes = await Effect.runPromise(refSearch.execute(mockContext, { query: "Forge Spells" } as never))
+      assert.include(searchRes.text, "module.pdf (p. 1)")
+
+      // Traversal and symlink must be refused.
+      const escaped = await Effect.runPromise(refRead.execute(mockContext, { path: "../outside-secret.txt" } as never))
+      assert.isTrue(escaped.isError === true)
+      const linked = await Effect.runPromise(refRead.execute(mockContext, { path: "evil-link.txt" } as never))
+      assert.isTrue(linked.isError === true)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+})
+
+describe("End-to-end: pin_context by call_id, hidden notes, and tail context assembly", () => {
+  it.live("pins from a rollout tool result, injects <working_context> in next turn, and reverts on swipe", () => {
+    const config = testConfig()
+    const chunk = (delta: unknown, finish: string | null) => ({
+      id: "cmpl-rp",
+      object: "chat.completion.chunk",
+      model: "served-model",
+      choices: [{ index: 0, delta, finish_reason: finish }]
+    })
+    const toolCall = (id: string, name: string, args: unknown) => [
+      chunk(
+        {
+          role: "assistant",
+          tool_calls: [{ index: 0, id, type: "function", function: { name, arguments: JSON.stringify(args) } }]
+        },
+        null
+      ),
+      chunk({}, "tool_calls")
+    ]
+
+    const turns: Array<ReadonlyArray<unknown>> = [
+      // Turn 1 (initial generateReply): roll dice
+      toolCall("c_dice", "roll_dice", { expression: "1d20+5", reason: "Perception" }),
+      // Turn 1, request 2: pin the dice call_id + write a hidden DM note
+      [
+        chunk(
+          {
+            role: "assistant",
+            tool_calls: [
+              {
+                index: 0,
+                id: "c_pin",
+                type: "function",
+                function: {
+                  name: "pin_context",
+                  arguments: JSON.stringify({ call_id: "c_dice", title: "Active Perception Check", id: "check1" })
+                }
+              },
+              {
+                index: 1,
+                id: "c_note",
+                type: "function",
+                function: {
+                  name: "write_note",
+                  arguments: JSON.stringify({
+                    title: "DM Secrets",
+                    content: "## Traps\nPit trap in hallway.",
+                    hidden: true
+                  })
+                }
+              }
+            ]
+          },
+          null
+        ),
+        chunk({}, "tool_calls")
+      ],
+      // Turn 1, request 3: send final reply
+      toolCall("c_send1", "send_message", { message: "You peer down the shadowed corridor." }),
+      // Turn 2, request 1: reply directly (we inspect what the provider received!)
+      toolCall("c_send2", "send_message", { message: "You spot a loose flagstone ahead." }),
+      // Turn 1 swipe: no pins created!
+      toolCall("c_swipe", "send_message", { message: "Alternate corridor reply." })
+    ]
+
+    let idx = 0
+    return Effect.gen(function* () {
+      const mock = yield* Effect.acquireRelease(
+        Effect.promise(() =>
+          startMockProvider((_req, res) => {
+            const events = turns[idx++] ?? toolCall("c_fallback", "send_message", { message: "Done." })
+            sse(res, [...events, "[DONE]"])
+          })
+        ),
+        (m) => Effect.promise(() => m.close())
+      )
+      const api = yield* client()
+      const reader = yield* Reader
+      const writer = yield* Writer
+      const {
+        version: v1,
+        events,
+        chat
+      } = yield* generateReply(api, {
+        connection: { kind: "openai-chat", baseUrl: `${mock.url}/v1` },
+        model: {},
+        mira: { description: "An impartial tabletop DM." },
+        state: [
+          { key: "agent.enabled", value: { on: true } },
+          {
+            key: "agent.tools",
+            value: { tools: ["roll_dice", "pin_context", "unpin_context", "list_notes", "write_note", "edit_note"] }
+          },
+          { key: "agent.spoiler_safe", value: { on: true } }
+        ]
+      })
+
+      // Verify Cast reflects working pin and spoilerSafe, and DM note is hidden.
+      const castAfter1 = yield* api.GetCast({ chatId: chat.id, forkId: chat.currentForkId, slotId: v1.slotId })
+      assert.strictEqual(castAfter1.spoilerSafe, true)
+      assert.strictEqual(castAfter1.workingPins?.length, 1)
+      assert.strictEqual(castAfter1.workingPins![0]!.id, "check1")
+      assert.include(castAfter1.workingPins![0]!.content, "Perception: 1d20+5 = ")
+
+      const notesAfter1 = yield* api.ListChatNotes({ chatId: chat.id, forkId: chat.currentForkId, slotId: v1.slotId })
+      const dmNote = notesAfter1.find((n) => n.doc["title"] === "DM Secrets")
+      assert.isDefined(dmNote)
+      assert.strictEqual(dmNote!.doc["hidden"], true)
+
+      // Turn 2: confirm provider request includes <working_context> at the tail!
+      const u2 = yield* posted(
+        api.SendMessage({
+          chatId: chat.id,
+          parentSlotId: v1.slotId as SlotId,
+          branch: false,
+          content: "I step carefully forward."
+        })
+      )
+      const r2 = yield* posted(api.Generate({ chatId: chat.id, parentSlotId: u2.entry.slotId, branch: false }))
+      yield* eventually(() => finished(events, r2.entry.version.id) !== undefined)
+
+      const turn2Req = mock.requests().at(-1)!
+      const bodyStr = JSON.stringify(turn2Req.body)
+      assert.include(bodyStr, "<working_context")
+      assert.include(bodyStr, "Active Perception Check")
+      assert.include(bodyStr, "Pit trap in hallway.")
+
+      // Unpin via ChangeCast and confirm workingPins clears cleanly.
+      yield* api.ChangeCast({
+        chatId: chat.id,
+        forkId: chat.currentForkId,
+        slotId: r2.entry.slotId,
+        change: { _tag: "WorkingUnpin", id: "check1" }
+      })
+      const castUnpinned = yield* api.GetCast({ chatId: chat.id, forkId: chat.currentForkId, slotId: r2.entry.slotId })
+      assert.isUndefined(castUnpinned.workingPins)
+
+      // Swipe Turn 1: pins and hidden DM note from v1 must disappear on the new swipe!
+      const me = yield* api.Whoami()
+      const { entry: slot1 } = yield* reader.GetSlot({ userId: me.id, slotId: v1.slotId })
+      const swipe1 = yield* api.Regenerate({ slotId: slot1.slotId, expectedRowVersion: slot1.rowVersion })
+      yield* eventually(() => finished(events, swipe1.version.id) !== undefined)
+      const castSwiped = yield* api.GetCast({ chatId: chat.id, forkId: chat.currentForkId, slotId: v1.slotId })
+      assert.isUndefined(castSwiped.workingPins)
+
+      assert.isDefined(writer)
+      assert.isDefined(pinContext)
+      assert.isDefined(unpinContext)
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
+  })
+
+  it.live("ask_helper receives read-only MCP tools only when opted in via agent.mcp_helper", () => {
+    const config = testConfig()
+    return Effect.gen(function* () {
+      const mcp = yield* Effect.acquireRelease(
+        Effect.promise(() =>
+          startFakeMcpServer({
+            tools: [
+              fakeTool("dnd_lookup", {
+                description: "Look up a rule.",
+                annotations: { readOnlyHint: true }
+              })
+            ],
+            call: async () => ({
+              content: [{ type: "text", text: "Fireball deals 8d6 fire damage in a 20-foot radius." }]
+            })
+          })
+        ),
+        (s) => Effect.promise(() => s.close())
+      )
+      const script = scripted({
+        parent: [{ name: STORY_HELPER, args: { task: "Look up Fireball damage." }, id: "h1" }],
+        child: (done, body) => {
+          const mcpTool = (body.tools ?? []).map((t) => t.function.name).find((n) => n.startsWith("mcp_"))
+          return done === 0 && mcpTool ? { name: mcpTool, args: {}, id: "m1" } : undefined
+        },
+        report: "Fireball deals 8d6 fire damage.",
+        answer: "Flames erupt."
+      })
+      const provider = yield* mockProvider(script.handler)
+      const api = yield* client()
+      const created = yield* api.CreateMcpConnection({
+        settings: { name: "DndArchive", about: "", transport: "streamable-http", url: mcp.streamableUrl, timeoutS: 30 }
+      })
+      assert.isTrue(created.check.ok, created.check.detail)
+      const connId = created.connection.id
+
+      // 1. MCP enabled on story, but NOT opted into story helper: helper gets NO mcp_* tool.
+      yield* generateReply(api, {
+        connection: { kind: "openai-chat", baseUrl: `${provider.url}/v1` },
+        model: {},
+        content: `${TRIGGER} cast fireball`,
+        state: [
+          { key: "agent.enabled", value: { on: true } },
+          { key: "output.contract", value: "final_text" },
+          { key: "agent.tools", value: { tools: ["search_chat", STORY_HELPER] } },
+          { key: "agent.mcp", value: { connection: connId, on: true } }
+        ]
+      })
+      const childrenBefore = completions(provider.requests()).filter(isChild)
+      assert.isAbove(childrenBefore.length, 0)
+      const beforeTools = (childrenBefore[0]!.tools ?? []).map((t) => t.function.name)
+      assert.isEmpty(beforeTools.filter((n) => n.startsWith("mcp_")))
+      assert.lengthOf(
+        mcp.methods().filter((m) => m === "tools/call"),
+        0
+      )
+
+      // 2. Now opt the server into story helper via agent.mcp_helper: helper gets mcp_* + read_result and calls it!
+      const beforeReqCount = provider.requests().length
+      yield* generateReply(api, {
+        connection: { kind: "openai-chat", baseUrl: `${provider.url}/v1` },
+        model: {},
+        content: `${TRIGGER} cast fireball again`,
+        state: [
+          { key: "agent.enabled", value: { on: true } },
+          { key: "output.contract", value: "final_text" },
+          { key: "agent.tools", value: { tools: ["search_chat", STORY_HELPER] } },
+          { key: "agent.mcp", value: { connection: connId, on: true } },
+          { key: "agent.mcp_helper", value: { connection: connId, on: true } }
+        ]
+      })
+      const childrenAfter = completions(provider.requests().slice(beforeReqCount)).filter(isChild)
+      assert.isAbove(childrenAfter.length, 0)
+      const afterTools = (childrenAfter[0]!.tools ?? []).map((t) => t.function.name)
+      assert.isNotEmpty(afterTools.filter((n) => n.startsWith("mcp_")))
+      assert.include(afterTools, "read_result")
+      assert.lengthOf(
+        mcp.methods().filter((m) => m === "tools/call"),
+        1
+      )
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
+  })
+})

@@ -12,12 +12,15 @@ import type { ChatNote } from "@dreamspan/shared/chatSetupApi.ts"
 import type { SharedNote } from "@dreamspan/shared/editorApi.ts"
 import type { SummaryFill } from "@dreamspan/shared/inspectorApi.ts"
 import type { Placement } from "@dreamspan/shared/docs/note.ts"
+import { DEFAULT_WORKING_BUDGET, type WorkingPin } from "@dreamspan/shared/state.ts"
+import { approxPinTokens } from "@dreamspan/shared/workingContext.ts"
 import { AsyncResult } from "effect/reactivity"
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import { AsyncView, ErrorAlert } from "../../actions.tsx"
 import type { AppError } from "../../errors.ts"
 import { AppClient } from "../../rpc.ts"
 import { Switch } from "../../ui/Choice.tsx"
+import { Icon } from "../../ui/Icon.tsx"
 import { Tooltip } from "../../ui/Tooltip.tsx"
 import { useDeletedToast } from "../bin/deleted.ts"
 import { useCaller } from "../editor/caller.ts"
@@ -197,6 +200,104 @@ function useChatNotes(session: ChatSession, leafSlotId: SlotId | null) {
   return { atom, listed, error, add, call, position, cardsOf, entries, relinked }
 }
 
+/** Branch-causal pinned working references (spec/AGENTIC-RP.md §4.3), spoiler-gated in DM mode. */
+function WorkingContextSection({
+  session,
+  pins,
+  budget,
+  spoilerSafe
+}: {
+  session: ChatSession
+  pins: ReadonlyArray<WorkingPin>
+  budget: number
+  spoilerSafe: boolean
+}) {
+  const [open, setOpen] = useState(!spoilerSafe)
+  const [busy, setBusy] = useState(false)
+  const [expanded, setExpanded] = useState<string | null>(null)
+  if (pins.length === 0) return null
+  const used = pins.reduce((sum, pin) => sum + approxPinTokens(pin.content), 0)
+  const unpin = async (id?: string) => {
+    setBusy(true)
+    await session.changeCast(id ? { _tag: "WorkingUnpin", id } : { _tag: "WorkingUnpin", all: true })
+    setBusy(false)
+  }
+  return (
+    <section
+      aria-label="Working context"
+      data-working-context=""
+      className="flex flex-col gap-2 rounded-lg border border-border bg-surface p-2.5"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => setOpen((v) => !v)}
+          className="flex items-center gap-1.5 text-left text-xs font-medium text-text outline-none hover:text-accent focus-visible:ring-2 focus-visible:ring-focus"
+        >
+          <Icon name={open ? "down" : "right"} size={14} className="text-muted" />
+          <Icon name={spoilerSafe && !open ? "eyeOff" : "pin"} size={14} className="text-accent" />
+          <span>
+            Working context ({pins.length} pinned · ~{used.toLocaleString("en-US")} / {budget.toLocaleString("en-US")}{" "}
+            tok)
+          </span>
+        </button>
+        {open && (
+          <Button
+            variant="ghost"
+            className="h-6! px-1.5 text-xs"
+            disabled={busy}
+            hint="Unpins all working references on this branch from the next reply on."
+            onClick={() => void unpin()}
+          >
+            Clear all
+          </Button>
+        )}
+      </div>
+      {open && (
+        <ul className="flex flex-col gap-1.5">
+          {pins.map((pin) => {
+            const tokens = approxPinTokens(pin.content)
+            const showing = expanded === pin.id
+            return (
+              <li key={pin.id} className="flex flex-col gap-1 rounded-md border border-border bg-canvas px-2.5 py-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    aria-expanded={showing}
+                    onClick={() => setExpanded(showing ? null : pin.id)}
+                    className="flex min-w-0 flex-1 items-center gap-1.5 text-left text-xs outline-none hover:text-accent focus-visible:ring-2 focus-visible:ring-focus"
+                  >
+                    <Icon name={showing ? "down" : "right"} size={12} className="shrink-0 text-muted" />
+                    <span className="truncate font-medium text-text">{pin.title}</span>
+                    <span className="shrink-0 text-muted">
+                      ({pin.id} · ~{tokens} tok{pin.source ? ` · ${pin.source}` : ""})
+                    </span>
+                  </button>
+                  <Button
+                    variant="ghost"
+                    className="h-6! shrink-0 px-1.5 text-xs"
+                    disabled={busy}
+                    hint={`Unpins “${pin.title}” from the next reply on this branch.`}
+                    onClick={() => void unpin(pin.id)}
+                  >
+                    Unpin
+                  </Button>
+                </div>
+                {showing && (
+                  <pre className="max-h-48 overflow-auto rounded bg-surface p-2 font-mono text-xs whitespace-pre-wrap text-muted [overflow-wrap:anywhere]">
+                    {pin.content}
+                  </pre>
+                )}
+              </li>
+            )
+          })}
+        </ul>
+      )}
+    </section>
+  )
+}
+
 /**
  * The side panel's Notes tab: the chat's notes at the latest message of the branch shown,
  * grouped by owner, to turn on and off, add (new or a shared note), edit and delete.
@@ -222,8 +323,14 @@ export function NotesTab({
     entries,
     relinked
   } = useChatNotes(session, leafSlotId)
+  const snapshot = useSyncExternalStore(session.subscribe, session.snapshot)
   // A chat not started yet has no notes of its own (the server refuses them).
-  const refused = notStarted(useSyncExternalStore(session.subscribe, session.snapshot).chat)
+  const refused = notStarted(snapshot.chat)
+  const workingPins = snapshot.cast?.workingPins ?? []
+  const workingBudget = snapshot.cast?.workingBudget ?? DEFAULT_WORKING_BUDGET
+  const spoilerSafe = snapshot.cast?.spoilerSafe === true
+  const [readView, setReadView] = useState(false)
+  const [showHidden, setShowHidden] = useState(false)
   const [picking, setPicking] = useState<Group | null>(null)
   // The note just added: it scrolls into view and flashes once it shows (owner, 2026-11-02).
   const [added, setAdded] = useState<string | null>(null)
@@ -265,11 +372,30 @@ export function NotesTab({
         {(notes) => {
           // Every cast card has a group, with notes or not, then any other card a note belongs to.
           const named = cardsOf(notes)
-          const own = notes.filter((n) => n.card === null)
+          const visible = notes.filter((n) => n.doc["hidden"] !== true)
+          const hiddenNotes = notes.filter((n) => n.doc["hidden"] === true)
+          const own = visible.filter((n) => n.card === null)
           return (
             <>
+              <WorkingContextSection
+                session={session}
+                pins={workingPins}
+                budget={workingBudget}
+                spoilerSafe={spoilerSafe}
+              />
               {/* At the right at every width, with the page-level controls (owner, 2026-11-02). */}
-              <NoteListControls ids={notes.map((n) => n.ref.id)} blocks={blocks} />
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                {visible.length > 0 && (
+                  <Switch
+                    checked={readView}
+                    onCheckedChange={setReadView}
+                    hint="Render open notes as formatted Markdown (great for party sheets, tables, and trackers). Click Edit on any note to change it."
+                  >
+                    Read view
+                  </Switch>
+                )}
+                <NoteListControls ids={visible.map((n) => n.ref.id)} blocks={blocks} />
+              </div>
               {/* The chat's and each card's notes side by side as the panel widens (26rem each at least). */}
               <div className="grid gap-5 @4xl:grid-cols-[repeat(auto-fill,minmax(26rem,1fr))] @4xl:gap-x-8">
                 <section aria-label="This chat's notes" className="flex min-w-0 flex-col gap-1.5">
@@ -292,6 +418,7 @@ export function NotesTab({
                       call={call}
                       blocks={blocks}
                       settings={settings}
+                      readView={readView}
                       onRelinked={(entry) => relinked(entry.ref.id)}
                       added={added}
                       onRevealed={revealed}
@@ -299,7 +426,7 @@ export function NotesTab({
                   )}
                 </section>
                 {named.map(({ entity, name }) => {
-                  const theirs = notes.filter((n) => n.card === entity)
+                  const theirs = visible.filter((n) => n.card === entity)
                   const group: Group = { card: entity as EntityId, name }
                   return (
                     <section
@@ -327,6 +454,7 @@ export function NotesTab({
                           call={call}
                           blocks={blocks}
                           settings={settings}
+                          readView={readView}
                           onRelinked={(entry) => relinked(entry.ref.id)}
                           added={added}
                           onRevealed={revealed}
@@ -336,6 +464,40 @@ export function NotesTab({
                   )
                 })}
               </div>
+              {hiddenNotes.length > 0 && (
+                <section
+                  aria-label="DM notes"
+                  data-dm-notes=""
+                  className="flex flex-col gap-2 rounded-lg border border-border bg-surface p-2.5"
+                >
+                  <button
+                    type="button"
+                    aria-expanded={showHidden}
+                    onClick={() => setShowHidden((v) => !v)}
+                    className="flex items-center gap-1.5 text-left text-xs font-medium text-muted outline-none hover:text-text focus-visible:ring-2 focus-visible:ring-focus"
+                  >
+                    <Icon name={showHidden ? "down" : "right"} size={14} />
+                    <Icon name={showHidden ? "eye" : "eyeOff"} size={14} />
+                    <span>
+                      DM notes ({hiddenNotes.length} hidden — click to {showHidden ? "hide" : "reveal spoilers"})
+                    </span>
+                  </button>
+                  {showHidden && (
+                    <NoteList
+                      label="Hidden DM notes"
+                      entries={entries(hiddenNotes, true)}
+                      cards={named}
+                      call={call}
+                      blocks={blocks}
+                      settings={settings}
+                      readView={readView}
+                      onRelinked={(entry) => relinked(entry.ref.id)}
+                      added={added}
+                      onRevealed={revealed}
+                    />
+                  )}
+                </section>
+              )}
             </>
           )
         }}

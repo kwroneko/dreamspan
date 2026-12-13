@@ -40,6 +40,8 @@ import { frozenOffer, type Skill } from "../agent/toolLoading.ts"
 import { DecisionEngine } from "../decision/engine.ts"
 import { RefusalJudge } from "../decision/RefusalJudge.ts"
 import { McpConnections } from "../mcp/McpConnections.ts"
+import { STORY_REF_TOOLS } from "../agent/tools/storyFiles.ts"
+import { WorkshopFiles } from "../files/WorkshopFiles.ts"
 import {
   enabledServers,
   enabledStoryServers,
@@ -75,6 +77,7 @@ export const layer = Layer.effect(
     const refusalJudge = Option.getOrUndefined(yield* Effect.serviceOption(RefusalJudge))
     // MCP servers' tools (spec/MCP.md M2), where the server runs the MCP client.
     const mcp = Option.getOrUndefined(yield* Effect.serviceOption(McpConnections))
+    const workshopFiles = Option.getOrUndefined(yield* Effect.serviceOption(WorkshopFiles))
 
     // Rollouts a previous process left running ended with it; their versions were
     // interrupted the same way (Generations).
@@ -420,6 +423,13 @@ export const layer = Layer.effect(
               // Tools with effects outside the chat are never offered in an RP turn (DESIGN §7.3).
               return tool && (profile.allowsOutside || !outsideEffect(tool.effect)) ? [tool] : []
             }),
+            // Attached read-only reference folder tools for story chats (spec/AGENTIC-RP.md §5.2).
+            ...(agentic && !profile.allowsOutside && state.storyReferenceFolder
+              ? STORY_REF_TOOLS.flatMap((id) => {
+                  const tool = toolForKind(execution, chat.kind, id)
+                  return tool ? [tool] : []
+                })
+              : []),
             // After the built-in tools: servers in creation order, each one's tools by name (§4.3).
             ...(mcp && mcpServers.length ? mcpOfferTools(mcp, mcpServers) : []),
             // A story pages a long server result with read_result, which reads only this run (§9).
@@ -453,6 +463,10 @@ export const layer = Layer.effect(
               })
             : []
           const turnNotes = notes.map((note) => note.text)
+          const referenceManifest =
+            agentic && !profile.allowsOutside && state.storyReferenceFolder && workshopFiles
+              ? yield* workshopFiles.storyReferenceManifest(userId, state.storyReferenceFolder)
+              : null
           const assemblyNow = Date.now()
           const assembleWith = (admitted?: { readonly stamp: string; readonly lore: ReadonlyArray<LoreAdmission> }) =>
             reader
@@ -480,6 +494,7 @@ export const layer = Layer.effect(
                         speakerCardOnly: plan.assembly?.speakerCardOnly ?? false,
                         ...(plan.assembly?.workshop ? { workshop: true } : {}),
                         ...(turnNotes.length ? { turnNotes } : {}),
+                        ...(referenceManifest ? { referenceManifest } : {}),
                         ...(plan.assembly?.response ? { response: plan.assembly.response } : {}),
                         ...(markerSkills ? { skills: markerSkills } : {})
                       }

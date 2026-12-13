@@ -36,7 +36,7 @@ export const listNotes: NoteReadToolV1<Record<string, never>> = {
           text: notes
             .map(
               (n) =>
-                `“${n.title}” (${n.owner}'s; ${n.active ? "on" : "off"}${n.editable && !n.linked ? "; you may change it" : ""})${
+                `“${n.title}” (${n.owner}'s; ${n.active ? "on" : "off"}${n.hidden ? "; hidden DM note" : ""}${n.editable && !n.linked ? "; you may change it" : ""})${
                   n.active ? "" : `: ${n.content.replace(/\s+/g, " ").slice(0, 200)}`
                 }`
             )

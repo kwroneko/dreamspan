@@ -352,6 +352,8 @@ export interface AgentAssembly {
   readonly workshop?: boolean
   /** A workshop turn's tail lines (agent/turnNotes.ts), sent after its instructions, verbatim. */
   readonly turnNotes?: ReadonlyArray<string>
+  /** Compact read-only reference folder manifest for story chats (spec/AGENTIC-RP.md §5.2). */
+  readonly referenceManifest?: string
   readonly stepSummaries?: Readonly<Record<string, string>>
   /** "model": the reply reserve is the model's max output within a quarter of the context. */
   readonly response?: "model"

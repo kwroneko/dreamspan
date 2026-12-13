@@ -15,6 +15,7 @@ import { ExecutionRegistry } from "../execution.ts"
 import { MediaHolds } from "../importer/MediaHolds.ts"
 import { Formats } from "../importer/Formats.ts"
 import { DISK_RESERVE_BYTES, FILE_TOOLS, makeFileTools } from "../agent/tools/files.ts"
+import { makeStoryFileTools } from "../agent/tools/storyFiles.ts"
 import { reversalNote } from "../agent/reversalNote.ts"
 import { changedNote } from "../agent/changedNote.ts"
 import { COMMANDS_UNSANDBOXED } from "../agent/capabilities.ts"
@@ -69,6 +70,11 @@ export class WorkshopFiles extends Context.Service<
       userId: string,
       stored: { readonly path: string; readonly inode: number | null; readonly host?: true },
       admin?: boolean
+    ) => Effect.Effect<string | null>
+    /** Compact manifest of a story's read-only reference folder (spec/AGENTIC-RP.md §5.2). */
+    readonly storyReferenceManifest: (
+      userId: string,
+      stored: { readonly path: string; readonly inode: number | null }
     ) => Effect.Effect<string | null>
     /** Folders on the server outside Files (HOST_FOLDERS, §3.7), for admins. */
     readonly hostFolders: HostFolders
@@ -188,6 +194,8 @@ export class WorkshopFiles extends Context.Service<
         onChanged: changed
       })
       for (const tool of files.tools) yield* execution.rolloutTools.register(tool)
+      const storyFiles = makeStoryFileTools({ ...dirs, dataDir: config.dataDir, locateFolder: locate })
+      for (const tool of storyFiles.tools) yield* execution.rolloutTools.register(tool)
       yield* execution.portraitSources.register(files.portraits)
       yield* execution.subagentWorkspaces.register(files.workspaces)
       // Subagents' copies the app left unsettled when it stopped mid-run (spec/SUBAGENTS.md
@@ -342,6 +350,7 @@ export class WorkshopFiles extends Context.Service<
                 return now && (stored.inode === null || now.inode === stored.inode) ? now.path : null
               })
             : locate(userId, stored),
+        storyReferenceManifest: (userId, stored) => storyFiles.manifestFor(userId, stored),
         hostFolders,
         unsandboxedAllowed:
           config.allowUnsandboxedCommands && commandSandboxes.list().some((sandbox) => sandbox.unsandboxed),

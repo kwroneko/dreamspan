@@ -501,6 +501,18 @@ const SETTINGS: ReadonlyArray<{
     explanation: `${NEXT}, a reply that uses tools makes at most this many model requests.`
   },
   {
+    id: "spoiler-safe",
+    label: "Spoiler-safe steps",
+    value: (state) => onOff(state.spoilerSafe ?? false),
+    explanation: `${NEXT}, live steps stay hidden behind a reveal toggle while public dice rolls still show.`
+  },
+  {
+    id: "story-reference-folder",
+    label: "Reference folder",
+    value: (state) => state.storyReferenceFolder?.path ?? "none",
+    explanation: `${NEXT}, the model can read files from this read-only folder.`
+  },
+  {
     id: "roles",
     label: "Message roles",
     value: (state) => word(state.rolesProjection ?? "by_writer"),
@@ -550,6 +562,8 @@ const settingsKind = folded({
     "agent.enabled",
     "agent.send_presence",
     "agent.request_cap",
+    "agent.spoiler_safe",
+    "story.reference_folder",
     "output.contract",
     "decision.points",
     "refusal.retry",

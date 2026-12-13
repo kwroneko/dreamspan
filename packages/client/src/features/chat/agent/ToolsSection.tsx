@@ -2,9 +2,15 @@
 import { useDurableText } from "../../editor/durable.tsx"
 import { useState, useSyncExternalStore } from "react"
 import type { CastChange } from "@dreamspan/shared/chatSetupApi.ts"
+import { FILES_TOP } from "@dreamspan/shared/files.ts"
 import { DEFAULT_REQUEST_CAP, MAX_REQUEST_CAP } from "@dreamspan/shared/state.ts"
+import { Button } from "../../../ui/Button.tsx"
 import { Checkbox, RadioGroup, Switch } from "../../../ui/Choice.tsx"
 import { Field, Fieldset, Input } from "../../../ui/Field.tsx"
+import { Icon } from "../../../ui/Icon.tsx"
+import { Popover } from "../../../ui/Popover.tsx"
+import { FolderTree } from "../../files/FolderTree.tsx"
+import { useFilesSource } from "../../files/source.ts"
 import type { ChatSession } from "../session.ts"
 import { McpServersFieldset } from "./McpServersFieldset.tsx"
 import { useReplyTools } from "./replyTools.ts"
@@ -85,6 +91,76 @@ function RequestCapField({
   )
 }
 
+/** Read-only `/files` reference folder picker for story chats (spec/AGENTIC-RP.md §5.2). */
+function ReferenceFolderField({
+  path,
+  disabled,
+  onChoose
+}: {
+  path: string | null
+  disabled: boolean
+  onChoose: (next: string | null) => Promise<boolean>
+}) {
+  const source = useFilesSource()
+  const [open, setOpen] = useState(false)
+  const [version, setVersion] = useState(0)
+  return (
+    <Field
+      label="Reference folder (read-only)"
+      about="Attach a folder from Files (PDFs, Markdown modules, maps) read-only for the model and story helper. Because it's read-only, swiping and branching stay clean."
+      description={
+        path
+          ? `Model and story helper can read files under ${path}.`
+          : "None attached. Attach a folder from Files for modules, rulebooks, or maps."
+      }
+    >
+      <div className="flex flex-wrap items-center gap-2">
+        <Popover
+          open={open}
+          onOpenChange={(next) => {
+            setOpen(next)
+            if (next) setVersion((v) => v + 1)
+          }}
+          title="Choose a reference folder"
+          triggerLabel="Choose a reference folder"
+          triggerDisabled={disabled || !source}
+          hint="Choose a read-only folder from Files for this branch."
+          trigger={
+            <span className="inline-flex items-center gap-1.5 truncate">
+              <Icon name="folder" size={14} />
+              <span className="truncate">{path ?? "Choose folder…"}</span>
+            </span>
+          }
+        >
+          <div className="flex max-h-72 w-72 flex-col gap-2 overflow-y-auto p-1">
+            {source && (
+              <FolderTree
+                source={source}
+                folder={path ?? FILES_TOP}
+                version={version}
+                onFolder={(chosen) => {
+                  setOpen(false)
+                  void onChoose(chosen)
+                }}
+              />
+            )}
+          </div>
+        </Popover>
+        {path && (
+          <Button
+            variant="ghost"
+            disabled={disabled}
+            hint="Detach this reference folder from the branch."
+            onClick={() => void onChoose(null)}
+          >
+            Clear
+          </Button>
+        )}
+      </div>
+    </Field>
+  )
+}
+
 export function ToolsSection({ session }: { session: ChatSession }) {
   const cast = useSyncExternalStore(session.subscribe, () => session.snapshot().cast)
   const { tools: available, error: readError } = useReplyTools(session)
@@ -149,7 +225,31 @@ export function ToolsSection({ session }: { session: ChatSession }) {
           )}
         </Fieldset>
       )}
-      {on && <McpServersFieldset session={session} choices={cast.agentMcp ?? {}} />}
+      {on && (
+        <McpServersFieldset session={session} choices={cast.agentMcp ?? {}} helperChoices={cast.agentMcpHelper ?? {}} />
+      )}
+      {on && (
+        <ReferenceFolderField
+          path={cast.storyReferenceFolder?.path ?? null}
+          disabled={pending}
+          onChoose={(path) => write({ _tag: "StoryReferenceFolder", path })}
+        />
+      )}
+      {on && (
+        <Switch
+          checked={cast.spoilerSafe === true}
+          disabled={pending}
+          onCheckedChange={(next) => void write({ _tag: "SpoilerSafe", on: next })}
+          hint={
+            cast.spoilerSafe === true
+              ? "Click to show live tool steps normally."
+              : "Click to keep tool steps collapsed and spoiler-safe while streaming."
+          }
+          about="DM / spoiler-safe mode: keeps streaming steps collapsed under a neutral badge so module lookups and secret DM notes don't spoil you, while public dice rolls still display cleanly."
+        >
+          Spoiler-safe steps (DM mode)
+        </Switch>
+      )}
       {on && (
         <Fieldset legend="How the reply is given" about={CONTRACT_ABOUT}>
           <RadioGroup<Contract>

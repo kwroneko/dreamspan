@@ -8,6 +8,7 @@ import type { SwipeFile } from "../../db/ops.ts"
 // `shell.run` effect listing the files it changed, with no Undo. A call cut off without its
 // receipt is never run again silently: the permit asks (agent/approvals.ts).
 import { locateFolder } from "../../files/workingFolder.ts"
+import { extractPdf, formatPdfOutline, formatPdfPages, parsePageSpec } from "../../files/pdfReader.ts"
 import { createHash } from "node:crypto"
 import { isUtf8 } from "node:buffer"
 import type { Stats } from "node:fs"
@@ -635,12 +636,14 @@ export const makeFileTools = (deps: FileToolDeps) => {
     storyRead: "account",
     titleField: "path",
     description:
-      "Read a file in your files (/files), the app's source (/app-source, read-only), or a message attachment (/attachments, read-only), with line numbers. Paths are absolute (/files/...) or relative to the working directory. offset and limit are lines (default: the first 2000). Images come back as images when the model can see them; other binary files are described. Read a file before you change it with write_file or edit_file.",
+      "Read a file in your files (/files), the app's source (/app-source, read-only), or a message attachment (/attachments, read-only), with line numbers. Paths are absolute (/files/...) or relative to the working directory. offset and limit are lines (default: the first 2000). For PDFs, pass outline=true for the Table of Contents or pages='1-5' (up to 15 pages) for extracted text. Images come back as images when the model can see them; other binary files are described. Read a file before you change it with write_file or edit_file.",
     parameters: Type.Object(
       {
         path: Type.String({ maxLength: 4096 }),
         offset: Type.Optional(Type.Integer({ minimum: 1 })),
-        limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 20_000 }))
+        limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 20_000 })),
+        pages: Type.Optional(Type.String({ maxLength: 100 })),
+        outline: Type.Optional(Type.Boolean())
       },
       { additionalProperties: false }
     ),
@@ -648,9 +651,25 @@ export const makeFileTools = (deps: FileToolDeps) => {
     execute: wrap("files", (ctx, args, env) =>
       Effect.gen(function* () {
         const { full, hostRoot, segments, mime } = yield* readPlace(ctx, env, String(args.path))
-        const { bytes, info, truncated } = yield* attempt(() => readRegularFile(hostRoot, segments, READ_MAX_BYTES))
-        if (!truncated && mime === null) ctx.cache.set(readKey(full), sha256(bytes))
         const extension = posix.extname(full).toLowerCase()
+        const isPdf = extension === ".pdf" || mime === "application/pdf"
+        const { bytes, info, truncated } = yield* attempt(() =>
+          readRegularFile(hostRoot, segments, isPdf ? 64 * 2 ** 20 : READ_MAX_BYTES)
+        )
+        if (!truncated && mime === null) ctx.cache.set(readKey(full), sha256(bytes))
+        if (isPdf) {
+          if (truncated)
+            return { text: `${full}: PDF is ${info.size.toLocaleString("en-US")} bytes (exceeds 64 MiB read limit).` }
+          const pdf = yield* attempt(() => extractPdf(bytes, join(deps.dataDir, "pdf-cache")))
+          if (args.outline === true) return { text: formatPdfOutline(pdf, full) }
+          const spec =
+            typeof args.pages === "string" && args.pages.trim() ? args.pages.trim() : `1-${Math.min(5, pdf.pageCount)}`
+          const parsed = parsePageSpec(spec, pdf.pageCount)
+          if (!parsed.ok) return { text: parsed.error, isError: true }
+          return {
+            text: `PDF: ${full} (${pdf.pageCount} pages; showing ${spec})\n\n${formatPdfPages(pdf, parsed.pages)}`
+          }
+        }
         const image = mime === null ? IMAGE_TYPES[extension] : Object.values(IMAGE_TYPES).includes(mime) ? mime : null
         if (image && !truncated && bytes.byteLength <= 5 * 2 ** 20)
           return ctx.vision

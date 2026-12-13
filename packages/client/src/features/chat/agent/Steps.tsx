@@ -11,7 +11,7 @@ import type { PathEntry, Version, VersionBlock } from "@dreamspan/shared/chat.ts
 import type { ReasoningDisplay } from "@dreamspan/shared/chatApi.ts"
 import { displayToolData } from "@dreamspan/shared/toolData.ts"
 import { Link } from "@tanstack/react-router"
-import { useEffect, useId, useState } from "react"
+import { useEffect, useId, useState, useSyncExternalStore } from "react"
 import { Icon, type IconName } from "../../../ui/Icon.tsx"
 import { Spinner } from "../../../ui/Spinner.tsx"
 import { Tooltip } from "../../../ui/Tooltip.tsx"
@@ -259,6 +259,7 @@ export function StepPanel({
     setLastLive({ id: version.id, steps: live })
   const viewer = useViewPrefs()
   const preferred: ReasoningDisplay = viewer.prefs.steps
+  const spoilerSafe = useSyncExternalStore(session.subscribe, () => session.snapshot().cast?.spoilerSafe === true)
   const [all, setAll] = useAtom(stepsChoice(version.id))
   const [choice, setChoice] = useState<{ all: typeof all; open: boolean; streaming: boolean } | null>(null)
   const chosen = trace && choice?.all === all ? choice : all
@@ -267,10 +268,16 @@ export function StepPanel({
   // A call waiting for the user stays in sight: the answer is in its row.
   const waiting = waitsForUser(view?.live)
   // Open on its own only after it has streamed a while, and folded a while after the reply (autoOpen.ts).
+  // In spoiler-safe (DM) mode, live steps stay collapsed unless explicitly revealed.
   const sharedAuto = useAtom(stepsAutoOpen(version.id))
   const traceAuto = useState(false)
-  const auto = useAutoOpen(streaming, streaming, preferred === "expanded", trace ? traceAuto : sharedAuto)
-  const open = view !== null && (waiting || isOpen(chosen, phase, auto))
+  const auto = useAutoOpen(
+    streaming,
+    streaming,
+    !spoilerSafe && preferred === "expanded",
+    trace ? traceAuto : sharedAuto
+  )
+  const open = view !== null && (waiting || isOpen(chosen, phase, spoilerSafe ? false : auto))
   const stored = useStoredSteps(session, version, open && view !== null && !generating)
   const id = useId()
   const hintId = useId()
@@ -280,25 +287,35 @@ export function StepPanel({
     ? "The assistant is waiting for your answer below."
     : view.waitingFor > 0
       ? "The assistant goes on when its subagents report back. Stop ends the wait."
-      : open
-        ? streaming
-          ? "Click to hide the steps. Replies after this one show them folded too."
-          : "Click to hide the steps"
-        : streaming
-          ? "Click to show the steps as they happen. Replies after this one show them open too."
-          : "Click to show the steps behind this reply"
+      : spoilerSafe && !open
+        ? "Spoiler-safe mode: click to reveal the steps behind this reply."
+        : open
+          ? streaming
+            ? "Click to hide the steps. Replies after this one show them folded too."
+            : "Click to hide the steps"
+          : streaming
+            ? "Click to show the steps as they happen. Replies after this one show them open too."
+            : "Click to show the steps behind this reply"
   const toggle = () => {
     if (waiting) return
     if (trace) setChoice({ all, open: !open, streaming: phase })
     else setAll({ open: !open, streaming })
     // During a run the choice sticks: later replies show their steps that way too (DESIGN §7.4).
-    if (streaming) {
+    // In spoiler-safe mode, peeking once never flips the account-wide streaming preference.
+    if (streaming && !spoilerSafe) {
       const steps: ReasoningDisplay = open ? "collapsed" : "expanded"
       if (steps !== preferred) void viewer.change({ steps })
     }
   }
   const saved = posted ?? stored?.steps ?? (lastLive?.id === version.id ? lastLive.steps : null)
   const steps = view.live ?? (trace ? (saved?.slice(trace.start, trace.end) ?? null) : saved)
+  const publicDice = (steps ?? []).filter(
+    (step): step is Extract<RolloutStep, { kind: "tool" }> =>
+      step.kind === "tool" &&
+      step.tool === "roll_dice" &&
+      step.status === "done" &&
+      (step.args as { readonly hidden?: boolean } | null)?.hidden !== true
+  )
 
   return (
     <div
@@ -306,7 +323,7 @@ export function StepPanel({
       data-workshop-trace={trace?.id}
       data-steps-panel={streaming ? "running" : "done"}
     >
-      <div className="flex flex-wrap items-center gap-x-2">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <Tooltip label={hint}>
           <button
             type="button"
@@ -318,7 +335,7 @@ export function StepPanel({
             className="-ml-1 flex w-fit max-w-full items-center gap-1.5 rounded-md px-1 py-0.5 text-xs text-muted outline-none hover:bg-surface-raised hover:text-text focus-visible:ring-2 focus-visible:ring-focus"
           >
             <Icon name={open ? "down" : "right"} size={14} />
-            <Icon name="tool" size={14} />
+            <Icon name={spoilerSafe && !open ? "eyeOff" : "tool"} size={14} />
             {streaming ? (
               <>
                 {waiting ? (
@@ -342,10 +359,25 @@ export function StepPanel({
                 )}
               </>
             ) : (
-              <span className="font-medium">{stepsText(view.count, view.ms)}</span>
+              <span className="font-medium">
+                {stepsText(view.count, view.ms)}
+                {spoilerSafe && !open ? " (hidden)" : ""}
+              </span>
             )}
           </button>
         </Tooltip>
+        {!open &&
+          publicDice.map((roll) => (
+            <Tooltip key={roll.id} label={roll.subtitle ?? roll.title}>
+              <span
+                data-public-dice=""
+                className="inline-flex items-center gap-1 rounded-full border border-border bg-surface px-2 py-0.5 text-xs font-medium text-text"
+              >
+                <Icon name="dice" size={12} className="text-accent" />
+                <span>{roll.title}</span>
+              </span>
+            </Tooltip>
+          ))}
         <span id={hintId} hidden>
           {hint}
         </span>

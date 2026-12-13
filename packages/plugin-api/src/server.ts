@@ -199,6 +199,7 @@ export interface NoteViewV1 {
   readonly active: boolean
   readonly editable: boolean
   readonly linked: boolean
+  readonly hidden?: boolean
   readonly content: string
 }
 export interface NotesReadContextV1 {

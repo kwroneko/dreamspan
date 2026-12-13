@@ -18,7 +18,9 @@ import { agentReplyStrategy } from "./agent/strategy.ts"
 import { historyTools, storyTools } from "./agent/tools/history.ts"
 import { runTools, workshopHistoryVariants } from "./agent/tools/runs.ts"
 import { editCard } from "./agent/tools/cardEdit.ts"
+import { rollDice } from "./agent/tools/dice.ts"
 import { editNote, listNotes, switchNote, writeNote } from "./agent/tools/notes.ts"
+import { pinContext, unpinContext } from "./agent/tools/workingContext.ts"
 import { lookupLore } from "./agent/tools/lore.ts"
 import { setPresence } from "./agent/tools/presence.ts"
 import {
@@ -185,6 +187,10 @@ export class ExecutionRegistry extends Context.Service<
         messageAgentTool,
         // SA8: the story helper, a story reply's one subagent; off until This chat → Tools allows it.
         storyHelperTool,
+        // spec/AGENTIC-RP.md: opt-in TTRPG / working-context story tools (off until enabled in This chat → Tools).
+        rollDice,
+        pinContext,
+        unpinContext,
         { ...editCard, kindOverrides: ["workshop"] }
       ] as ReadonlyArray<RolloutTool<never>>)
         yield* rolloutTools.register(tool)

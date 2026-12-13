@@ -576,6 +576,12 @@ export function NoteSettings({ store, cards = [] }: { store: EditorStore; cards?
           label="The agent may edit it"
           hint="Lets the model change this note with its tools, unless a chat says otherwise. A file never turns this on."
         />
+        <SwitchField
+          store={store}
+          path={["hidden"]}
+          label="Hide in DM notes (spoilers)"
+          hint="Keeps this note collapsed under a spoiler-gated DM notes disclosure in the Notes tab while still sending it to the model."
+        />
       </div>
     </div>
   )
