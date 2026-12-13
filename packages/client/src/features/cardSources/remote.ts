@@ -142,8 +142,7 @@ export function useAdoptRemote() {
   const navigate = useNavigate()
   return async (sourceId: string, sourceName: string, remoteId: string): Promise<Adopted | null> => {
     const request = () => call((client) => client("AdoptRemoteCard", { sourceId, remoteId }))
-    const progress = progressToast("Adding card…")
-    const run = async () => {
+    const run = async (progress: ReturnType<typeof progressToast>) => {
       const first = await request()
       if (!first || first.ok || first.problem.reason !== "rate_limited") return first
       // Only a definite refusal before the write is safe to retry. Leave long waits to the user.
@@ -158,9 +157,10 @@ export function useAdoptRemote() {
       progress.update("Adding card…")
       return request()
     }
-    const out = await run().finally(progress.close)
+    const progress = sourceId === "cardex" ? progressToast("Adding card…") : null
+    const out = progress ? await run(progress).finally(progress.close) : await request()
     if (out === null) {
-      showToast({ title: "Adding the card was interrupted", description: "Try adding it again." })
+      if (progress) showToast({ title: "Adding the card was interrupted", description: "Try adding it again." })
       return null
     }
     if (!out.ok) {

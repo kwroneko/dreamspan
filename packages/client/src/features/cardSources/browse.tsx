@@ -163,6 +163,7 @@ function useResults(sourceId: string | null, query: SourceQuery | null) {
   const request = useMemo(() => (key === null ? null : { key, attempt }), [key, attempt])
   const inFlight = useRef<AbortController | null>(null)
   const retried = useRef<string | null>(null)
+  const first = useRef(true)
   const fetchPage = useCallback(
     (page: string | null, controller: AbortController) => {
       inFlight.current?.abort()
@@ -175,6 +176,8 @@ function useResults(sourceId: string | null, query: SourceQuery | null) {
   useEffect(() => {
     if (request === null) return
     const controller = new AbortController()
+    const delay = first.current || sourceId === "cardex" ? 0 : 300
+    first.current = false
     const timer = setTimeout(() => {
       void fetchPage(null, controller).then((out) => {
         if (out === null || controller.signal.aborted) return
@@ -195,12 +198,12 @@ function useResults(sourceId: string | null, query: SourceQuery | null) {
             : { request, items: [], next: null, status: "failed", problem: out.problem }
         )
       })
-    }, 0)
+    }, delay)
     return () => {
       clearTimeout(timer)
       controller.abort()
     }
-  }, [request, fetchPage])
+  }, [request, fetchPage, sourceId])
   useEffect(() => () => inFlight.current?.abort(), [])
   // Nothing from a previous first-page request can supply a cursor during the fetch.
   const current = request === null ? null : results?.request === request ? results : asking(results, request)
@@ -318,7 +321,7 @@ export function useSourceBrowse(
       merged.filters = filters
     }
     // Explicit creator navigation still opens the destination immediately.
-    if (options?.replace === false) submit(merged, options)
+    if (sourceId !== "cardex" || options?.replace === false) submit(merged, options)
     else setDraft({ key, value: merged })
   }
   return {
@@ -348,6 +351,17 @@ export type SourceBrowse = ReturnType<typeof useSourceBrowse>
 
 export function SourceSearch({ browse, className = "" }: { browse: SourceBrowse; className?: string }) {
   const label = `Search ${browse.info!.name}`
+  if (browse.info?.id !== "cardex")
+    return (
+      <Input
+        type="search"
+        aria-label={label}
+        placeholder={label}
+        className={className ? `${className} max-w-none!` : "min-w-0"}
+        value={browse.remote.text}
+        onChange={(event) => browse.change({ text: event.currentTarget.value })}
+      />
+    )
   return (
     <form
       className={`flex min-w-0 items-center gap-2 ${className}`}
@@ -628,7 +642,7 @@ function RemoteTile({ card, browse }: { card: RemoteSummary; browse: SourceBrows
   )
   const addToMine = () => {
     if (adding) return
-    setAdding(true)
+    if (info.id === "cardex") setAdding(true)
     void adopt(info.id, info.name, card.remoteId)
       .finally(() => setAdding(false))
       .then((result) => {
