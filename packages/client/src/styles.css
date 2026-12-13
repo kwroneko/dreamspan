@@ -1136,6 +1136,133 @@ main:has(> [data-fill]) {
     gap: 0.5rem;
   }
 }
+/* Keep stacked corner actions clear of the portraits when both no longer fit on one line.
+ * Content-box width needed: open-link inset (0.25rem) + portraits (1.5rem, 3.125rem, or
+ * ~4.5rem with overflow) + 0.5rem clearance + actions (2rem pin, plus 0.5rem gap and
+ * BranchesButton: ~2.25rem for 1 char, ~2.875rem for 2, ~3.375rem for 3, ~5rem for 4+). */
+@container fork-row (width < 12.75rem) {
+  .fork-row-open:where(
+    :has([data-row-portraits] > .fork-row-overflow):has(+ [data-row-actions] [data-branches-chars="4+"])
+  ) {
+    margin-block-start: 2.5rem;
+  }
+}
+@container fork-row (width < 11.375rem) {
+  .fork-row-open:where(
+    :has([data-row-portraits] > :nth-child(2)):has(+ [data-row-actions] [data-branches-chars="4+"])
+  ) {
+    margin-block-start: 2.5rem;
+  }
+}
+@container fork-row (width < 11.125rem) {
+  .fork-row-open:where(
+    :has([data-row-portraits] > .fork-row-overflow):has(+ [data-row-actions] [data-branches-chars="3"])
+  ) {
+    margin-block-start: 2.5rem;
+  }
+}
+@container fork-row (width < 10.625rem) {
+  .fork-row-open:where(
+    :has([data-row-portraits] > .fork-row-overflow):has(+ [data-row-actions] [data-branches-chars="2"])
+  ) {
+    margin-block-start: 2.5rem;
+  }
+}
+@container fork-row (width < 10rem) {
+  .fork-row-open:where(
+    :has([data-row-portraits] > .fork-row-overflow):has(+ [data-row-actions] [data-branches-button])
+  ) {
+    margin-block-start: 2.5rem;
+  }
+}
+@container fork-row (width < 9.75rem) {
+  .fork-row-open:where(:has([data-row-portraits] > :nth-child(2)):has(+ [data-row-actions] [data-branches-chars="3"])),
+  .fork-row-open:where(:has([data-row-portraits]):has(+ [data-row-actions] [data-branches-chars="4+"])) {
+    margin-block-start: 2.5rem;
+  }
+}
+@container fork-row (width < 9.25rem) {
+  .fork-row-open:where(:has([data-row-portraits] > :nth-child(2)):has(+ [data-row-actions] [data-branches-chars="2"])) {
+    margin-block-start: 2.5rem;
+  }
+}
+@container fork-row (width < 8.625rem) {
+  .fork-row-open:where(:has([data-row-portraits] > :nth-child(2)):has(+ [data-row-actions] [data-branches-button])) {
+    margin-block-start: 2.5rem;
+  }
+}
+@container fork-row (width < 8.125rem) {
+  .fork-row-open:where(:has([data-row-portraits]):has(+ [data-row-actions] [data-branches-chars="3"])) {
+    margin-block-start: 2.5rem;
+  }
+}
+@container fork-row (width < 7.625rem) {
+  .fork-row-open:where(:has([data-row-portraits]):has(+ [data-row-actions] [data-branches-chars="2"])) {
+    margin-block-start: 2.5rem;
+  }
+}
+@container fork-row (width < 7.25rem) {
+  .fork-row-open:where(:has([data-row-portraits] > .fork-row-overflow)) {
+    margin-block-start: 2.5rem;
+  }
+}
+@container fork-row (width < 7rem) {
+  .fork-row-open:where(:has([data-row-portraits]):has(+ [data-row-actions] [data-branches-button])) {
+    margin-block-start: 2.5rem;
+  }
+}
+@container fork-row (width < 5.875rem) {
+  .fork-row-open:where(:has([data-row-portraits] > :nth-child(2))) {
+    margin-block-start: 2.5rem;
+  }
+}
+@container fork-row (width < 4.25rem) {
+  .fork-row-open:where(:has([data-row-portraits])) {
+    margin-block-start: 2.5rem;
+  }
+}
+/* When even the pin and branch controls do not fit side by side inside the row (e.g. 150% font scale
+ * in a minimum-width sidebar), stack them vertically at top-right and clear both lines. */
+@container fork-row (width < 7.5rem) {
+  .fork-row-open:has([data-row-portraits]):has(+ [data-row-actions] [data-branches-chars="4+"]) {
+    margin-block-start: 4.75rem;
+  }
+  .fork-row-open:has([data-row-portraits]) + [data-row-actions]:has([data-branches-chars="4+"]) {
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 0.25rem;
+  }
+}
+@container fork-row (width < 5.875rem) {
+  .fork-row-open:has([data-row-portraits]):has(+ [data-row-actions] [data-branches-chars="3"]) {
+    margin-block-start: 4.75rem;
+  }
+  .fork-row-open:has([data-row-portraits]) + [data-row-actions]:has([data-branches-chars="3"]) {
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 0.25rem;
+  }
+}
+@container fork-row (width < 5.375rem) {
+  .fork-row-open:has([data-row-portraits]):has(+ [data-row-actions] [data-branches-chars="2"]) {
+    margin-block-start: 4.75rem;
+  }
+  .fork-row-open:has([data-row-portraits]) + [data-row-actions]:has([data-branches-chars="2"]) {
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 0.25rem;
+  }
+}
+@container fork-row (width < 4.75rem) {
+  .fork-row-open:has([data-row-portraits]):has(+ [data-row-actions] [data-branches-button]) {
+    margin-block-start: 4.75rem;
+  }
+  .fork-row-open:has([data-row-portraits]) + [data-row-actions]:has([data-branches-button]) {
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 0.25rem;
+  }
+}
 /* Keep the name before the count. The filter's max-content minimum then makes
  * the sort group wrap intact and right-aligned instead of truncating the name.
  * 22rem covers the longest name, ordinary count, select chrome and sort group.

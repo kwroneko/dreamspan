@@ -234,17 +234,20 @@ const shellBranchTexts = (fork: ShellFork) => [
 function BranchesButton({ fork, entity = null }: { fork: ShellFork; entity?: EntityId | null }) {
   const { setScope } = useShellNavigation()
   if (fork.branches < 2) return null
+  const label = fork.branches.toLocaleString()
+  const chars = label.length >= 4 ? "4+" : String(label.length)
   return (
     <Tooltip label={`Show this chat's ${fork.branches} branches`}>
       <button
         type="button"
         aria-label={`${fork.branches} branches of ${fork.chatName}: list them`}
         data-branches-button
+        data-branches-chars={chars}
         onClick={() => setScope({ entity, chat: fork.chat.id })}
         className="inline-flex h-8 shrink-0 items-center gap-0.5 rounded-md px-1.5 text-xs text-muted tabular-nums outline-none hover:bg-hover hover:text-text focus-visible:ring-2 focus-visible:ring-focus"
       >
-        <Icon name="branch" size={14} />
-        {fork.branches.toLocaleString()}
+        <Icon name="branch" size={14} className="size-3.5" />
+        {label}
       </button>
     </Tooltip>
   )
