@@ -45,7 +45,7 @@ import { CardSearchParts } from "./CardSearchParts.tsx"
 import { useSidebarBrowse } from "./useSidebarBrowse.ts"
 import { CardBrowseBar } from "./CardBrowseBar.tsx"
 import { CardGridEmpty } from "./CardGridEmpty.tsx"
-import { SourceResults, useSourceBrowse } from "../cardSources/browse.tsx"
+import { SourceSearch, SourceResults, useSourceBrowse } from "../cardSources/browse.tsx"
 import { SourceChips, SourceFiltersPanel } from "../cardSources/filters.tsx"
 import { GroupGrid, useGroupsSwitch } from "./GroupGrid.tsx"
 import { GroupFaces } from "./GroupFaces.tsx"
@@ -1279,14 +1279,7 @@ function Browser() {
             ]}
           />
           {source ? (
-            <Input
-              type="search"
-              aria-label={`Search ${source.name}`}
-              placeholder={`Search ${source.name}`}
-              className="min-w-0"
-              value={sources.remote.text}
-              onChange={(e) => sources.change({ text: e.currentTarget.value })}
-            />
+            <SourceSearch browse={sources} />
           ) : (
             // On the Characters tab, "In:" follows the box; it takes the next line only where both don't fit.
             <div className={`flex min-w-0 items-center ${grid ? "flex-wrap gap-2" : "gap-1"}`}>

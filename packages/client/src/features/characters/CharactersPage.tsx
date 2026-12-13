@@ -32,7 +32,7 @@ function Home({ data }: { data: ShellLibrary }) {
   )
   const source = sources.info
   // What a tab's back and forward call this place (spec/TAB-HISTORY.md): a search, by its words.
-  const words = (source !== null ? sources.remote.text : search).trim()
+  const words = (source !== null ? sources.applied.text : search).trim()
   useTabPlace(
     source !== null
       ? words

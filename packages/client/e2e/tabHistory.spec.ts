@@ -80,6 +80,7 @@ test("a search left for a result comes back with its words, filter and scroll; â
   await search.fill("a")
   const cover = left.getByRole("checkbox", { name: "Only cards with a cover", exact: true })
   await cover.click()
+  await search.press("Enter")
   const expected = await cover.isChecked()
   await expect(left.locator("[data-source-results]")).toHaveAttribute("aria-busy", "false")
   await expect(left.locator("[data-remote-card]").nth(8)).toBeVisible()

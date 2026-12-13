@@ -6,7 +6,7 @@
 // end of that row; then the checkboxes. On a narrow one the Filters button opens the same
 // panels in a sheet: the tags first, then a folding row per panel, the checkboxes, and Show
 // results. Under the bar, a chip for every filter in effect, the source's own defaults too.
-// Every value is in the URL as it's set, so a reload keeps it.
+// Search and Show results commit the draft to the URL for reload and navigation.
 import type { SourceCapabilities, SourceFilter, SourceFilterValue, SourceQuery } from "@dreamspan/shared/cardSources.ts"
 import {
   type ChangeEvent,
@@ -1435,7 +1435,7 @@ function FiltersSheet({ browse, set, side }: { browse: SourceBrowse; set: SetFil
   const [expanded, setExpanded] = useState<string | null>(null)
   const caps = browse.caps!
   const { panels, switches } = layoutOf(caps)
-  const total = totalLabel(browse.results)
+  const total = browse.dirty ? null : totalLabel(browse.results)
   return (
     <Sheet
       open={browse.filtersOpen}
@@ -1496,7 +1496,10 @@ function FiltersSheet({ browse, set, side }: { browse: SourceBrowse; set: SetFil
             variant="primary"
             className="w-full"
             hint="Closes the filters, to the cards they match."
-            onClick={() => browse.setFiltersOpen(false)}
+            onClick={() => {
+              if (browse.dirty) browse.submit()
+              browse.setFiltersOpen(false)
+            }}
           >
             {total === null ? "Show results" : `Show results (${total})`}
           </Button>

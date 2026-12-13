@@ -140,7 +140,7 @@ export const makeSourceHttp = (
   const get: SourceHttp["get"] = (url, kind, headers = {}) =>
     Effect.gen(function* () {
       yield* checkTarget(url)
-      yield* options.limiter.take(adapter.id, adapter.rate ?? DEFAULT_RATE)
+      yield* options.limiter.take(adapter.id, adapter.rate ?? DEFAULT_RATE, kind === "image")
       options.onRequest?.(adapter.id, url)
       const response = yield* Effect.tryPromise({
         try: async (signal) => {

@@ -85,7 +85,9 @@ test("the archive's count and bar appear once and stay, shown again and searched
     }
     await cardex.click()
     await settle()
-    await watch("searched", () => main.getByRole("searchbox", { name: "Search cardex", exact: true }).fill("e"))
+    const search = main.getByRole("searchbox", { name: "Search cardex", exact: true })
+    await search.fill("e")
+    await watch("searched", () => search.press("Enter"))
   } finally {
     await server.stop()
   }

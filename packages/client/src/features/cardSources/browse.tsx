@@ -19,6 +19,7 @@ import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } fro
 import { useAction } from "../../actions.tsx"
 import { Avatar } from "../../ui/Avatar.tsx"
 import { Button } from "../../ui/Button.tsx"
+import { Input } from "../../ui/Field.tsx"
 import { Icon } from "../../ui/Icon.tsx"
 import { pressedButtonClass } from "../../ui/InlinePanel.tsx"
 import { ContextMenu, Menu, MenuCheckboxItem, MenuItem } from "../../ui/Menu.tsx"
@@ -149,7 +150,7 @@ const asking = (r: Results | null, request: FirstPageRequest): Results => {
 }
 
 /**
- * A source's results for a query, a page at a time: typing waits 300 ms, and a new query
+ * A source's results for a query, a page at a time: each submitted query
  * cancels the one in flight (the server drops the source's request when nobody waits on it).
  * Rate limited, it tries once more by itself when the source says it may.
  */
@@ -162,7 +163,6 @@ function useResults(sourceId: string | null, query: SourceQuery | null) {
   const request = useMemo(() => (key === null ? null : { key, attempt }), [key, attempt])
   const inFlight = useRef<AbortController | null>(null)
   const retried = useRef<string | null>(null)
-  const first = useRef(true)
   const fetchPage = useCallback(
     (page: string | null, controller: AbortController) => {
       inFlight.current?.abort()
@@ -175,8 +175,6 @@ function useResults(sourceId: string | null, query: SourceQuery | null) {
   useEffect(() => {
     if (request === null) return
     const controller = new AbortController()
-    const delay = first.current ? 0 : 300
-    first.current = false
     const timer = setTimeout(() => {
       void fetchPage(null, controller).then((out) => {
         if (out === null || controller.signal.aborted) return
@@ -197,14 +195,14 @@ function useResults(sourceId: string | null, query: SourceQuery | null) {
             : { request, items: [], next: null, status: "failed", problem: out.problem }
         )
       })
-    }, delay)
+    }, 0)
     return () => {
       clearTimeout(timer)
       controller.abort()
     }
   }, [request, fetchPage])
   useEffect(() => () => inFlight.current?.abort(), [])
-  // Nothing from a previous first-page request can supply a cursor during the debounce or fetch.
+  // Nothing from a previous first-page request can supply a cursor during the fetch.
   const current = request === null ? null : results?.request === request ? results : asking(results, request)
   // Rate limited: one automatic retry when the source says it may (§5.4).
   const wait = current?.problem?.reason === "rate_limited" ? (current.problem.retryAfterMs ?? 5000) : null
@@ -283,17 +281,35 @@ export const requirementMet = (filter: SourceFilter, filters: SourceQuery["filte
  */
 export function useSourceBrowse(
   source: string | null,
-  remote: RemoteBrowse,
+  applied: RemoteBrowse,
   onRemote: (remote: RemoteBrowse, options?: { replace?: boolean }) => void
 ) {
   const sources = useEnabledSources()
   const info = sources.find((s) => s.id === source) ?? null
   const sourceId = info?.id ?? null
   const { caps, problem: capsProblem, retry: retryCaps } = useCapabilities(sourceId)
+  // URL navigation restores a submitted search. Keep edits local to this surface until submit.
+  const key = JSON.stringify([source, applied])
+  const [draft, setDraft] = useState<{ key: string; value: RemoteBrowse } | null>(null)
+  if (draft && draft.key !== key) setDraft(null)
+  const remote = draft?.key === key ? draft.value : applied
   const query = caps && info ? queryOf(caps, info, remote) : null
-  const { results, more, retry, waitMs } = useResults(sourceId, query)
+  const submitted = caps && info ? queryOf(caps, info, applied) : null
+  const { results, more, retry, waitMs } = useResults(sourceId, submitted)
   const [filtersOpen, setFiltersOpen] = useState(false)
   const action = useAction()
+  const submit = (value: RemoteBrowse, options?: { replace?: boolean }) => {
+    onRemote(value, options)
+    const ratingId = caps?.ratings?.filterId
+    if (info && ratingId && value.filters[ratingId] !== applied.filters[ratingId]) {
+      const rating = value.filters[ratingId]
+      void action.run(
+        (client) =>
+          client("SetCardSourceRating", { sourceId: info.id, rating: typeof rating === "string" ? rating : null }),
+        [SOURCES_KEY]
+      )
+    }
+  }
   const change = (next: Partial<RemoteBrowse>, options?: { replace?: boolean }) => {
     const merged = { ...remote, ...next }
     if (next.filters) {
@@ -301,17 +317,9 @@ export function useSourceBrowse(
       for (const filter of caps?.filters ?? []) if (!requirementMet(filter, filters)) delete filters[filter.id]
       merged.filters = filters
     }
-    onRemote(merged, options)
-    // The content rating is remembered on the account (§5.3).
-    const ratingId = caps?.ratings?.filterId
-    if (info && ratingId && next.filters && next.filters[ratingId] !== remote.filters[ratingId]) {
-      const value = next.filters[ratingId]
-      void action.run(
-        (client) =>
-          client("SetCardSourceRating", { sourceId: info.id, rating: typeof value === "string" ? value : null }),
-        [SOURCES_KEY]
-      )
-    }
+    // Explicit creator navigation still opens the destination immediately.
+    if (options?.replace === false) submit(merged, options)
+    else setDraft({ key, value: merged })
   }
   return {
     /** Show's source options, each with its count once it's the one open. */
@@ -320,6 +328,9 @@ export function useSourceBrowse(
     info,
     caps,
     query,
+    applied,
+    dirty: JSON.stringify(remote) !== JSON.stringify(applied),
+    submit: () => submit(remote),
     remote,
     change,
     results,
@@ -334,6 +345,32 @@ export function useSourceBrowse(
 }
 
 export type SourceBrowse = ReturnType<typeof useSourceBrowse>
+
+export function SourceSearch({ browse, className = "" }: { browse: SourceBrowse; className?: string }) {
+  const label = `Search ${browse.info!.name}`
+  return (
+    <form
+      className={`flex min-w-0 items-center gap-2 ${className}`}
+      onSubmit={(event) => {
+        event.preventDefault()
+        browse.submit()
+      }}
+    >
+      <Input
+        type="search"
+        aria-label={label}
+        placeholder={label}
+        className="min-w-0 flex-1"
+        fullWidth
+        value={browse.remote.text}
+        onChange={(event) => browse.change({ text: event.currentTarget.value })}
+      />
+      <Button type="submit" variant={browse.dirty ? "primary" : "secondary"} hint="Search with these filters">
+        Search
+      </Button>
+    </form>
+  )
+}
 
 const orderOf = (id: string): SortOrder =>
   /name|title|alpha/i.test(id) ? "name" : /date|added|created|updated|new|time/i.test(id) ? "date" : "count"
@@ -520,6 +557,7 @@ function RemoteTile({ card, browse }: { card: RemoteSummary; browse: SourceBrows
   const navigate = useNavigate()
   const ratingShown = card.rating !== undefined
   const adopt = useAdoptRemote()
+  const [adding, setAdding] = useState(false)
   const character = useCharacterNavigation()
   const router = useRouter()
   // The user's own card for it (§3.7): from the results, or just added here.
@@ -588,14 +626,19 @@ function RemoteTile({ card, browse }: { card: RemoteSummary; browse: SourceBrows
       </span>
     </TileFace>
   )
-  const addToMine = () =>
-    void adopt(info.id, info.name, card.remoteId).then((result) => {
-      if (!result) return
-      setAdded({ entityId: result.entityId, refId: result.refId, archived: false })
-      // The tile flashes once as it becomes yours.
-      setFlash(true)
-      window.setTimeout(() => setFlash(false), 1200)
-    })
+  const addToMine = () => {
+    if (adding) return
+    setAdding(true)
+    void adopt(info.id, info.name, card.remoteId)
+      .finally(() => setAdding(false))
+      .then((result) => {
+        if (!result) return
+        setAdded({ entityId: result.entityId, refId: result.refId, archived: false })
+        // The tile flashes once as it becomes yours.
+        setFlash(true)
+        window.setTimeout(() => setFlash(false), 1200)
+      })
+  }
   return (
     <div
       data-remote-card={card.remoteId}
@@ -669,9 +712,10 @@ function RemoteTile({ card, browse }: { card: RemoteSummary; browse: SourceBrows
           <MenuItem
             icon="plus"
             description={`Adds ${card.name} to your cards without starting a chat.`}
+            disabled={adding}
             onClick={addToMine}
           >
-            Add to my cards
+            {adding ? "Adding…" : "Add to my cards"}
           </MenuItem>
         )}
         {card.url !== undefined && (
@@ -936,7 +980,8 @@ function ProblemAlert({
       const left = Math.max(0, Math.ceil(((wait ?? 0) - (now - since)) / 1000))
       return (
         <Alert tone="warning" actions={retry}>
-          {name} is limiting requests.{left > 0 ? ` Trying again in ${left} s.` : ""}
+          {problem.localQueue ? "Dreamspan is busy." : `${name} is limiting requests.`}
+          {left > 0 ? ` Trying again in ${left} s.` : ""}
         </Alert>
       )
     }

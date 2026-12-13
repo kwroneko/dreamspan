@@ -37,6 +37,48 @@ const archive = (port: number) => ({
 
 const tiles = (scope: ReturnType<Page["locator"]>) => scope.locator("[data-remote-card]")
 
+test("cardex waits for submit and retries a throttled Add without a reload", async ({ page }) => {
+  const port = await freePort()
+  const server = await startServer({ ...withAdmin, FAKE_CARD_SOURCE: String(port) })
+  try {
+    await apiLogin(page.request, server, ADMIN.handle, ADMIN.password)
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.goto(`${server.url}/?show=src.cardex`)
+    const main = page.getByRole("main")
+    const search = main.getByRole("searchbox", { name: "Search cardex", exact: true })
+    const hits = async () => {
+      const response = await fetch(`http://127.0.0.1:${port}/__fake/hits`)
+      return ((await response.json()) as { paths: string[] }).paths
+    }
+    await expect(tiles(main).first()).toBeVisible()
+    await page.waitForLoadState("networkidle")
+    const before = await hits()
+    await search.fill("lan")
+    await main.getByRole("checkbox", { name: "Hide forks", exact: true }).click()
+    // Longer than the old debounce. Neither edits nor a pause should reach the archive.
+    await page.waitForTimeout(600)
+    expect(await hits()).toEqual(before)
+    await expect(page).not.toHaveURL(/sq=|sf=/)
+    await search.fill("lantern")
+    await search.press("Enter")
+    await expect(page).toHaveURL(/sq=lantern/)
+    await expect(page).toHaveURL(/sf=/)
+    await expect(tiles(main).first()).toContainText(/lantern/i)
+    expect(
+      (await hits()).filter((path) => path.startsWith("/api/v1/search?") && path.includes("q=lantern"))
+    ).toHaveLength(1)
+    await archive(port).fail(429, 1, "/api/v1/cards/batch")
+    const tile = tiles(main).first()
+    await tile.getByRole("link").click({ button: "right" })
+    await page.getByRole("menuitem", { name: "Add to my cards", exact: true }).click()
+    await expect(page.getByText(/Retrying Add in/)).toBeVisible()
+    await expect(tile).toHaveAttribute("data-held", "true")
+    expect((await hits()).filter((path) => path.startsWith("/api/v1/cards/batch?"))).toHaveLength(2)
+  } finally {
+    await server.stop()
+  }
+})
+
 test("a source-card draft reload keeps guidance out of the posted messages", async ({ page }) => {
   const port = await freePort()
   const server = await startServer({ ...withAdmin, FAKE_CARD_SOURCE: String(port), FAKE_GENERATOR_TPS: "10000" })
@@ -201,10 +243,12 @@ for (const width of [1440, 390])
         // Search and the source's sorts.
         const search = main.getByRole("searchbox", { name: "Search cardex", exact: true })
         await search.fill("lantern")
+        await search.press("Enter")
         // Text content, not innerText: a tile scrolled out of view skips its rendering (content-visibility).
         await expect.poll(async () => (await tiles(main).allTextContents()).every((t) => /lantern/i.test(t))).toBe(true)
         await expect(page).toHaveURL(/sq=lantern/)
         await main.getByRole("group", { name: "Sort by", exact: true }).getByRole("button", { name: "Name" }).click()
+        await main.getByRole("button", { name: "Search", exact: true }).click()
         await expect(page).toHaveURL(/ssort=name/)
         await search.fill("")
 
@@ -223,6 +267,7 @@ for (const width of [1440, 390])
         const chips = main.getByRole("group", { name: "Active filters", exact: true })
         await expect(chips).toContainText("Hide forks")
         await expect(chips).toContainText("+mystery")
+        await main.getByRole("button", { name: "Search", exact: true }).click()
         await expect(page).toHaveURL(/stags=/)
         await main.screenshot({ path: info.outputPath("home-filters.png") })
         await chips.getByRole("button", { name: "Clear all", exact: true }).click()
@@ -234,10 +279,12 @@ for (const width of [1440, 390])
         // Both the requested order and its one substitute fail; Retry remains available.
         await fake.fail(503, 2, "/api/v1/search")
         await search.fill("amber")
+        await search.press("Enter")
         await expect(main.getByText("Can't reach cardex right now.", { exact: true })).toBeVisible()
         await main.getByRole("button", { name: "Retry", exact: true }).click()
         await expect(tiles(main).first()).toBeVisible()
         await search.fill("")
+        await search.press("Enter")
         await expect(tiles(main)).toHaveCount(48)
         await expectLayout(page, info, `home-cardex-${width}-${theme}`, { scope: "main" })
         await main.screenshot({ path: info.outputPath("home.png") })
@@ -336,10 +383,12 @@ for (const width of [1440, 390])
         await page.goto(server.url)
         await show.getByRole("button", { name: "cardex", exact: true }).click()
         await main.getByRole("searchbox", { name: "Search cardex", exact: true }).fill(edited)
+        await search.press("Enter")
         await expect(
           tiles(main).filter({ has: page.getByRole("link", { name: `Open ${edited}`, exact: true }) })
         ).toHaveAttribute("data-held", "true")
         await main.getByRole("searchbox", { name: "Search cardex", exact: true }).fill("")
+        await search.press("Enter")
 
         // The side panel's Show offers it too, after a separator, and lists its cards.
         await showAppNavigation(page)

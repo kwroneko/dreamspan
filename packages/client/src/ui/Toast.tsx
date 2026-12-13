@@ -34,6 +34,15 @@ export const showToast = (options: {
     data: { actions: options.actions ?? [] }
   })
 
+/** A long-running action can update one notice and dismiss it when it settles. */
+export function progressToast(title: string) {
+  const id = showToast({ title, timeout: 0 })
+  return {
+    update: (title: string) => manager.update(id, { title }),
+    close: () => manager.close(id)
+  }
+}
+
 function ToastList() {
   const { toasts, close } = BaseToast.useToastManager<ToastData>()
   return toasts.map((toast) => (

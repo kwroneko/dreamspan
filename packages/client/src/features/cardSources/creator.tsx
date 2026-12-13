@@ -16,7 +16,7 @@ const escapeListed = (value: string) => value.replace(/\\/g, "\\\\").replace(/,/
 /** The one creator the browsing view is narrowed to, or null. */
 export const shownCreator = (browse: SourceBrowse): string | null => {
   const filterId = browse.caps?.creators?.filterId
-  const value = filterId === undefined ? undefined : browse.remote.filters[filterId]
+  const value = filterId === undefined ? undefined : browse.applied.filters[filterId]
   return typeof value === "string" && value.trim() !== "" ? value.trim() : null
 }
 

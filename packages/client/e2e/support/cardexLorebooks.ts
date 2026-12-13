@@ -64,6 +64,7 @@ export function cardexLorebookTests() {
           await expectLayout(page, info, `lorebook-kind-${width}-${theme}`)
           await kind.getByRole("radio", { name: "Lorebooks", exact: true }).click()
           await closePanel(page, "Kind")
+          await main.getByRole("button", { name: "Search", exact: true }).click()
           const active = main.getByRole("group", { name: "Active filters", exact: true })
           await expect(active).toContainText("Kind: Lorebooks")
           // Neither default applies to lorebooks.

@@ -1829,6 +1829,7 @@ describe("the rate limit and coalescing (§5.5)", () => {
       const refused = yield* Effect.flip(limiter.take("s", rate))
       assert.strictEqual(refused.reason, "rate_limited")
       assert.isAtLeast(refused.retryAfterMs!, 5000)
+      assert.strictEqual(refused.code, "local_queue_full")
       for (const fiber of waiting) yield* Fiber.interrupt(fiber)
       // Time passes and the bucket fills again.
       now += 10_000
@@ -1836,12 +1837,32 @@ describe("the rate limit and coalescing (§5.5)", () => {
     })
   )
 
+  it.live("images leave room for Add and queued requests respect a new cooldown", () =>
+    Effect.gen(function* () {
+      const limiter = makeLimiter(() => 0)
+      const rate = { perSecond: 100, burst: 4 }
+      yield* limiter.take("s", rate, true)
+      const image = yield* Effect.forkChild(Effect.flip(limiter.take("s", rate, true)), { startImmediately: true })
+      for (let n = 0; n < 3; n++) yield* limiter.take("s", rate)
+      const queued = yield* Effect.forkChild(Effect.flip(limiter.take("s", rate)), { startImmediately: true })
+      limiter.limited("s", 20_000)
+      assert.strictEqual(limiter.limited("s", 1_000), 20_000)
+      for (const fiber of [image, queued]) {
+        const failure = yield* Fiber.join(fiber)
+        assert.strictEqual(failure.retryAfterMs, 20_000)
+        assert.isUndefined(failure.code)
+      }
+    })
+  )
+
   it.effect("backoff doubles on 429s in a row, to five minutes, and starts over after a success", () =>
     Effect.sync(() => {
-      const limiter = makeLimiter(() => 0)
+      let now = 0
+      const limiter = makeLimiter(() => now)
       const delays = Array.from({ length: 12 }, () => limiter.limited("s", undefined))
       assert.deepStrictEqual(delays.slice(0, 4), [1000, 2000, 4000, 8000])
       assert.strictEqual(delays.at(-1), 5 * 60_000)
+      now += 5 * 60_000
       limiter.passed("s")
       assert.strictEqual(limiter.limited("s", undefined), 1000)
       assert.strictEqual(limiter.limited("s", 30_000), 30_000)

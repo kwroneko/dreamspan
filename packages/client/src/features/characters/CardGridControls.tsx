@@ -4,7 +4,7 @@ import { CardGroupingControl } from "./cardGrouping.tsx"
 // A card source shown takes over the search, the sort and a Filters button at the row's end.
 import { useId, useLayoutEffect, useRef } from "react"
 import { Input } from "../../ui/Field.tsx"
-import { type SourceBrowse, SourceSortControl } from "../cardSources/browse.tsx"
+import { type SourceBrowse, SourceSearch, SourceSortControl } from "../cardSources/browse.tsx"
 import { RouletteButton } from "../cardSources/RouletteButton.tsx"
 import { SourceSearchOptions } from "../cardSources/filters.tsx"
 import type { CardSearchPart } from "@dreamspan/shared/cardTextSearch.ts"
@@ -192,16 +192,7 @@ export function CardGridControls({
         >
           {shown && sources ? (
             <>
-              <Input
-                type="search"
-                aria-label={`Search ${shown.name}`}
-                placeholder={`Search ${shown.name}`}
-                value={sources.remote.text}
-                onChange={(event) => sources.change({ text: event.currentTarget.value })}
-                {...(filtersId !== undefined
-                  ? { className: "min-w-[min(20rem,100%)] flex-1 basis-48 max-w-none!" }
-                  : {})}
-              />
+              <SourceSearch browse={sources} className="min-w-[min(20rem,100%)] flex-1 basis-48" />
               {filtersId !== undefined && <SourceSearchOptions browse={sources} filtersId={filtersId} />}
             </>
           ) : (

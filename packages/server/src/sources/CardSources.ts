@@ -38,7 +38,7 @@ import type { CredentialId } from "@dreamspan/shared/providers.ts"
 import type { User, UserId } from "@dreamspan/shared/domain.ts"
 import { Forbidden, NotFound, ServerError } from "@dreamspan/shared/errors.ts"
 import { mediaWidth } from "@dreamspan/shared/media.ts"
-import { Context, Effect, Layer, Schedule, Schema } from "effect"
+import { Context, Effect, Layer, Schedule, Schema, Semaphore } from "effect"
 import { AppConfig } from "../config.ts"
 import { cardTextOfDoc } from "../db/cards.ts"
 import { Reader, Writer } from "../db/Database.ts"
@@ -342,6 +342,9 @@ const make = (options: CardSourcesOptions = {}) =>
     yield* sweep
     yield* Effect.forkScoped(Effect.repeat(sweep, Schedule.spaced("10 minutes")))
     const limiter = makeLimiter(options.now)
+    // Queue behind coalescing so duplicate sizes share one slot and abandoned
+    // thumbnails can leave before they spend an upstream request.
+    const imageSlots = Semaphore.makeUnsafe(4)
     const coalescer = makeCoalescer()
     const bypass = { entries: [] as ReadonlyArray<string> }
     const refreshBypass = network.view.pipe(Effect.map((view) => void (bypass.entries = view.bypass)))
@@ -1203,7 +1206,9 @@ const make = (options: CardSourcesOptions = {}) =>
             const served = yield* serve(entry.blob, (entry.value as { mime: string }).mime, null)
             if (served !== null) return served
           }
-          const bytes = yield* ask(user, sourceId, `image:${ref}`, (http) => adapter.image(http, ref))
+          const bytes = yield* ask(user, sourceId, `image:${ref}`, (http) =>
+            imageSlots.withPermit(adapter.image(http, ref))
+          )
           const { mime } = describeImage(bytes)
           if (!IMAGES.has(mime))
             return yield* new SourceFailed({ sourceId, reason: "bad_response", message: "not an image" })

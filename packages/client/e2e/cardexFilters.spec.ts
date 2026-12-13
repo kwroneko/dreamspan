@@ -54,6 +54,7 @@ test("the NSFW controls show the account rating in a fresh tab", async ({ page }
     const panel = await openPanel(page, main, "NSFW")
     await panel.getByRole("radio", { name: "Only NSFW", exact: true }).click()
     await closePanel(page, "NSFW")
+    await page.getByRole("main").getByRole("button", { name: "Search", exact: true }).click()
     await expect.poll(() => new URL(page.url()).searchParams.has("sf")).toBe(true)
     await expect(page.locator("[data-source-chip]").filter({ hasText: "Only NSFW" })).toBeVisible()
 
@@ -82,6 +83,7 @@ test("the cover checkbox follows an explicit setting in a saved search", async (
     await expect(cover).toBeChecked()
     await cover.click()
     await expect(cover).not.toBeChecked()
+    await page.getByRole("main").getByRole("button", { name: "Search", exact: true }).click()
     await expect.poll(() => new URL(page.url()).searchParams.get("sf")).toBe('{"has_cover":"false"}')
   } finally {
     await server.stop()
@@ -101,7 +103,9 @@ test("excluding a result's author keeps the included authors editable", async ({
     await rows.nth(0).click()
     await rows.nth(1).click()
     await closePanel(page, "Authors")
+    await page.getByRole("main").getByRole("button", { name: "Search", exact: true }).click()
     const filters = () => JSON.parse(new URL(page.url()).searchParams.get("sf") ?? "{}") as Record<string, string>
+    await expect.poll(() => filters().any_author).toBeTruthy()
     const included = filters().any_author
     expect(included).toBeTruthy()
     await expect(main.locator("[data-source-results]")).toHaveAttribute("aria-busy", "false")
@@ -119,7 +123,8 @@ test("excluding a result's author keeps the included authors editable", async ({
     await closePanel(page, "Authors")
     await exclusion.getByRole("button", { name: "Remove", exact: true }).click()
     await expect(exclusion).toHaveCount(0)
-    expect(filters()).toEqual({ any_author: included })
+    await main.getByRole("button", { name: "Search", exact: true }).click()
+    await expect.poll(filters).toEqual({ any_author: included })
   } finally {
     await server.stop()
   }
@@ -145,14 +150,16 @@ test("typing and validating a token bound preserves the other bound", async ({ p
     await expect(min).toHaveValue("500")
     expect(tokens()).toEqual({ min: 500, max: 2000 })
     await max.press("Enter")
-    await expect.poll(tokens).toEqual({ min: 500, max: 1500 })
+    expect(tokens()).toEqual({ min: 500, max: 2000 })
 
     await max.fill("100")
     await max.press("Enter")
     await expect.poll(() => max.evaluate((input: HTMLInputElement) => input.validationMessage)).toContain("minimum")
-    expect(tokens()).toEqual({ min: 500, max: 1500 })
+    expect(tokens()).toEqual({ min: 500, max: 2000 })
     await max.fill("1600")
     await min.focus()
+    await closePanel(page, "Tokens")
+    await page.getByRole("main").getByRole("button", { name: "Search", exact: true }).click()
     await expect.poll(tokens).toEqual({ min: 500, max: 1600 })
   } finally {
     await server.stop()
@@ -172,10 +179,12 @@ test("a single author with a comma stays one identity when another author is add
     await expect(chips.filter({ hasText: /^By / })).toHaveText(["By anna,lee"])
     const panel = await openPanel(page, main, "Authors")
     await panel.getByRole("list", { name: "Authors", exact: true }).getByRole("button").first().click()
+    await expect(panel.getByRole("list", { name: "Chosen authors", exact: true }).getByRole("listitem")).toHaveCount(2)
+    await closePanel(page, "Authors")
+    await page.getByRole("main").getByRole("button", { name: "Search", exact: true }).click()
     await expect.poll(() => new URL(page.url()).searchParams.get("sf")).toContain("any_author")
     const filters = JSON.parse(new URL(page.url()).searchParams.get("sf")!) as Record<string, string>
     expect(filters.any_author).toMatch(/^chub\/anna\\,lee,/)
-    await expect(panel.getByRole("list", { name: "Chosen authors", exact: true }).getByRole("listitem")).toHaveCount(2)
   } finally {
     await server.stop()
   }
@@ -268,6 +277,7 @@ for (const width of [1440, 390])
       await expect(await panelSummary(page, main, "Kind")).toHaveAccessibleName("Kind: Characters")
       await expect(await panelSummary(page, main, "Tokens")).toHaveAccessibleName("Tokens: ≥ 100 tokens")
       await closeSheet(page)
+      await page.getByRole("main").getByRole("button", { name: "Search", exact: true }).click()
       await expect
         .poll(async () =>
           (await searches()).some((path) =>
@@ -313,6 +323,7 @@ for (const width of [1440, 390])
       await chips.getByRole("button", { name: "Clear all", exact: true }).click()
       await expect(chosen).toHaveCount(0)
       await expect(chips).toContainText("Characters under 300 tokens hidden (default)")
+      await page.getByRole("main").getByRole("button", { name: "Search", exact: true }).click()
       await expect(page).not.toHaveURL(/stags=|sxtags=/)
       await expect(await panelSummary(page, main, "Tokens")).toHaveAccessibleName("Tokens: ≥ 300 tokens")
 

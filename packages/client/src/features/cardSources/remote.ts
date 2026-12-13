@@ -9,7 +9,7 @@ import { useNavigate } from "@tanstack/react-router"
 import { useContext } from "react"
 import { invalidateKeys } from "../../actions.tsx"
 import { describeCause } from "../../errors.ts"
-import { showToast } from "../../ui/Toast.tsx"
+import { progressToast, showToast } from "../../ui/Toast.tsx"
 import { makeRegistry } from "../../registry.ts"
 import { AppClient } from "../../rpc.ts"
 import type { ReactNode } from "react"
@@ -38,16 +38,20 @@ export const recentAtom = Atom.family((sourceId: string) =>
 
 /** A failed call to a source, as the UI words it (§5.4); `other` for anything that isn't the source's. */
 export type SourceProblem =
-  | { readonly reason: SourceFailure; readonly retryAfterMs?: number }
+  | { readonly reason: SourceFailure; readonly localQueue?: boolean; readonly retryAfterMs?: number }
   | { readonly reason: "other"; readonly message: string }
 
 export type SourceOutcome<A> =
   { readonly ok: true; readonly value: A } | { readonly ok: false; readonly problem: SourceProblem }
 
 const problemOf = (cause: Cause.Cause<unknown>): SourceProblem => {
-  const error = Cause.squash(cause) as { _tag?: string; reason?: SourceFailure; retryAfterMs?: number }
+  const error = Cause.squash(cause) as { _tag?: string; reason?: SourceFailure; code?: string; retryAfterMs?: number }
   if (error?._tag === "SourceFailed" && error.reason)
-    return { reason: error.reason, ...(error.retryAfterMs === undefined ? {} : { retryAfterMs: error.retryAfterMs }) }
+    return {
+      reason: error.reason,
+      ...(error.code === "local_queue_full" ? { localQueue: true } : {}),
+      ...(error.retryAfterMs === undefined ? {} : { retryAfterMs: error.retryAfterMs })
+    }
   if (error?._tag === "NotFound") return { reason: "disabled" }
   return { reason: "other", message: describeCause(cause).message }
 }
@@ -92,6 +96,11 @@ export interface CardSourceView {
 
 export const cardSourceViews = makeRegistry<CardSourceView>()
 
+const limitMessage = (name: string, problem: Exclude<SourceProblem, { reason: "other" }>) => {
+  const seconds = Math.ceil((problem.retryAfterMs ?? 5000) / 1000)
+  return problem.localQueue ? `Dreamspan is busy. Retry in ${seconds}s.` : `${name} rate limit. Retry in ${seconds}s.`
+}
+
 /** A failed call to a source, as a sentence the user can act on (§5.4). */
 export const problemText = (name: string, problem: SourceProblem) =>
   problem.reason === "no_newer_file"
@@ -103,7 +112,7 @@ export const problemText = (name: string, problem: SourceProblem) =>
         : problem.reason === "unreachable"
           ? `Can't reach ${name} right now.`
           : problem.reason === "rate_limited"
-            ? `${name} is limiting requests. Try again in a moment.`
+            ? limitMessage(name, problem)
             : problem.reason === "unauthorized"
               ? `${name} refused the API key.`
               : problem.reason === "disabled"
@@ -132,8 +141,28 @@ export function useAdoptRemote() {
   const registry = useContext(RegistryContext)
   const navigate = useNavigate()
   return async (sourceId: string, sourceName: string, remoteId: string): Promise<Adopted | null> => {
-    const out = await call((client) => client("AdoptRemoteCard", { sourceId, remoteId }))
-    if (out === null) return null
+    const request = () => call((client) => client("AdoptRemoteCard", { sourceId, remoteId }))
+    const progress = progressToast("Adding card…")
+    const run = async () => {
+      const first = await request()
+      if (!first || first.ok || first.problem.reason !== "rate_limited") return first
+      // Only a definite refusal before the write is safe to retry. Leave long waits to the user.
+      const wait = first.problem.retryAfterMs ?? 5000
+      if (wait > 30_000) return first
+      const reason = first.problem.localQueue ? "Dreamspan is busy" : `${sourceName} rate limit`
+      const until = Date.now() + wait + 1
+      for (let left = until - Date.now(); left > 0; left = until - Date.now()) {
+        progress.update(`${reason}. Retrying Add in ${Math.ceil(left / 1000)}s…`)
+        await new Promise((resolve) => setTimeout(resolve, Math.min(1000, left)))
+      }
+      progress.update("Adding card…")
+      return request()
+    }
+    const out = await run().finally(progress.close)
+    if (out === null) {
+      showToast({ title: "Adding the card was interrupted", description: "Try adding it again." })
+      return null
+    }
     if (!out.ok) {
       showToast({ title: "The card wasn't added", description: problemText(sourceName, out.problem) })
       return null

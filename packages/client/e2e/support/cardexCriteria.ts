@@ -151,6 +151,7 @@ export function cardexCriteriaTests() {
             await controls.getByRole("checkbox", { name: "Only cards with a cover", exact: true }).click()
             await closeSheet(page)
             await expect(chips).not.toContainText("without a cover")
+            await scope.getByRole("button", { name: "Search", exact: true }).click()
             await expect(page).toHaveURL(/has_cover%22%3A%22false|has_cover":"false/)
             // Clear all puts it back to its default, ticked again.
             await chips.getByRole("button", { name: "Clear all", exact: true }).click()
@@ -277,6 +278,7 @@ export function cardexCriteriaTests() {
               const direction = scope.getByRole("button", { name: /^Order:/ })
               if (["Newest added", "Newest created", "Name, A to Z", "Most tokens"].includes(label)) {
                 await direction.click()
+                await scope.getByRole("button", { name: "Search", exact: true }).click()
                 await expect(page).toHaveURL(/(?:sreverse|sideSreverse)=true/)
               } else await expect(direction).toBeDisabled()
             }
@@ -296,6 +298,7 @@ export function cardexCriteriaTests() {
             const search = scope.getByRole("searchbox", { name: "Search cardex", exact: true })
             await fetch(`http://127.0.0.1:${port}/__fake/fail?path=/api/v1/search&sort=name&status=500&times=1`)
             await search.fill("synthetic")
+            await search.press("Enter")
             await expect(
               scope.getByText("cardex couldn't use name order just now. Showing best matches.", {
                 exact: true
@@ -319,6 +322,7 @@ export function cardexCriteriaTests() {
             await expect(chips).toContainText("Kind: Characters with a lorebook")
             await expect(scope.getByRole("button", { name: "Order: A to Z", exact: true })).toBeVisible()
             await clear()
+            await search.press("Enter")
             await search.scrollIntoViewIfNeeded()
             const results = scope.locator("[data-source-results]")
             await expect(results).toHaveAttribute("aria-busy", "false")

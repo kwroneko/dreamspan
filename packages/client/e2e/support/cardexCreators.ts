@@ -99,6 +99,7 @@ export function cardexCreatorTests() {
               await scope.getByRole("button", { name: /^Sort by:/ }).click()
               await page.getByRole("menuitemcheckbox", { name: "Name, A to Z", exact: true }).click()
             }
+            await scope.getByRole("button", { name: "Search", exact: true }).click()
             await expect(page).toHaveURL(/(?:ssort|sideSsort)=name/)
             await expect(header).toBeVisible()
             // The URL is the view: a reload, and a second tab, show the same creator.

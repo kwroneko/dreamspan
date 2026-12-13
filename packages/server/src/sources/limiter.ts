@@ -20,7 +20,8 @@ export interface Limiter {
   /** Takes a token for `sourceId`, waiting briefly for one; fails while the source holds us back. */
   readonly take: (
     sourceId: string,
-    rate: { readonly perSecond: number; readonly burst: number }
+    rate: { readonly perSecond: number; readonly burst: number },
+    image?: boolean
   ) => Effect.Effect<void, SourceFailed>
   /** A 429: wait `retryAfterMs` (when given) or back off, doubling on each one in a row. */
   readonly limited: (sourceId: string, retryAfterMs: number | undefined) => number
@@ -38,29 +39,45 @@ export const makeLimiter = (now: () => number = Date.now): Limiter => {
     }
     return b
   }
-  const blocked = (sourceId: string, retryAfterMs: number) =>
+  const blocked = (sourceId: string, retryAfterMs: number, local = false) =>
     new SourceFailed({
       sourceId,
       reason: "rate_limited",
       retryAfterMs,
-      message: `${sourceId} is limiting requests`
+      ...(local ? { code: "local_queue_full" } : {}),
+      message: local ? "Dreamspan’s request queue is full" : `${sourceId} is limiting requests`
     })
-  const take: Limiter["take"] = (sourceId, rate) =>
+  const take = (
+    sourceId: string,
+    rate: Parameters<Limiter["take"]>[1],
+    image = false,
+    waited = 0
+  ): Effect.Effect<void, SourceFailed> =>
     Effect.suspend(() => {
       const b = bucket(sourceId, rate.burst)
       const t = now()
       if (b.blockedUntil > t) return Effect.fail(blocked(sourceId, b.blockedUntil - t))
       b.tokens = Math.min(rate.burst, b.tokens + ((t - b.at) / 1000) * rate.perSecond)
       b.at = t
-      if (b.tokens >= 1) {
+      // Leave room for a lookup, download and metadata request. Images never
+      // reserve future tokens ahead of an interactive request.
+      const reserve = image ? Math.min(3, rate.burst - 1) : 0
+      if (b.tokens >= 1 + reserve) {
         b.tokens -= 1
         return Effect.void
       }
-      const waitMs = Math.ceil(((1 - b.tokens) / rate.perSecond) * 1000)
-      if (waitMs > MAX_WAIT_MS) return Effect.fail(blocked(sourceId, waitMs))
+      const waitMs = Math.ceil(((1 + reserve - b.tokens) / rate.perSecond) * 1000)
+      if (waited + waitMs > MAX_WAIT_MS) return Effect.fail(blocked(sourceId, waitMs, true))
+      if (image) return Effect.andThen(Effect.sleep(waitMs), take(sourceId, rate, true, waited + waitMs))
       // Reserve the token now, so waiters queue in order rather than all waking for one token.
       b.tokens -= 1
-      return Effect.sleep(waitMs)
+      return Effect.andThen(
+        Effect.sleep(waitMs),
+        Effect.suspend(() => {
+          const remaining = b.blockedUntil - now()
+          return remaining > 0 ? Effect.fail(blocked(sourceId, remaining)) : Effect.void
+        })
+      )
     })
   return {
     take,
@@ -69,8 +86,9 @@ export const makeLimiter = (now: () => number = Date.now): Limiter => {
       b.strikes += 1
       const backoff = Math.min(MAX_BACKOFF_MS, 1000 * 2 ** (b.strikes - 1))
       const delay = Math.min(MAX_BACKOFF_MS, Math.max(retryAfterMs ?? 0, backoff))
-      b.blockedUntil = now() + delay
-      return delay
+      const t = now()
+      b.blockedUntil = Math.max(b.blockedUntil, t + delay)
+      return b.blockedUntil - t
     },
     passed: (sourceId) => {
       const b = buckets.get(sourceId)
