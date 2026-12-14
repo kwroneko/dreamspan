@@ -5,6 +5,7 @@
 // the `subagents.models` state key). "Same as this chat's model" tracks the model chip and is the
 // default; picks change only when the user changes them. Picking a model is the consent for its
 // connection (§5.2), so its row says where subagents may then send what they read.
+import { resolveAgentSettings } from "@dreamspan/shared/agentDefaults.ts"
 import { useAtomValue } from "@effect/atom-react"
 import { useNavigate } from "@tanstack/react-router"
 import { AsyncResult } from "effect/reactivity"
@@ -294,8 +295,9 @@ export function SavedSubagentModelsChip({ session }: { session: ChatSession }) {
 export function StorySubagentModelsChip({ session }: { session: ChatSession }) {
   const cast = useSyncExternalStore(session.subscribe, () => session.snapshot().cast)
   const { tools } = useReplyTools(session)
-  if (!cast || cast.agentEnabled !== true || !tools) return null
-  const allowed = cast.agentTools ?? tools.defaultTools
+  const resolved = resolveAgentSettings(cast, cast?.presetAgentDefaults)
+  if (!cast || !resolved.enabled || !tools) return null
+  const allowed = resolved.tools ?? tools.defaultTools
   return tools.tools.some((t) => t.subagents && allowed.includes(t.id)) ? (
     <SubagentModelsChip session={session} />
   ) : null

@@ -5,6 +5,7 @@
 // once the chat has its own choice for a box, Reset beside it goes back to that setting. Shown
 // with the Tools list, for a mode that uses tools.
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react"
+import { resolveAgentSettings } from "@dreamspan/shared/agentDefaults.ts"
 import type { AgentPermissions } from "@dreamspan/shared/agentApi.ts"
 import type { CastChange } from "@dreamspan/shared/chatSetupApi.ts"
 import { AsyncResult } from "effect/reactivity"
@@ -58,8 +59,9 @@ function Row({ children, reset }: { children: ReactNode; reset: ReactNode }) {
 export function AgentPermissionsSection({ session }: { session: ChatSession }) {
   const view = useSyncExternalStore(session.subscribe, session.snapshot)
   const { tools: available } = useReplyTools(session)
-  if (!available || view.cast?.agentEnabled !== true) return null
-  const tools = view.cast.agentTools ?? available.defaultTools
+  const resolved = resolveAgentSettings(view.cast, view.cast?.presetAgentDefaults)
+  if (!available || !resolved.enabled) return null
+  const tools = resolved.tools ?? available.defaultTools
   const offered = (ids: ReadonlyArray<string>) => ids.some((id) => tools.includes(id))
   const cardTool = available.tools.find((t) => t.id === CARD_TOOL)
   return (

@@ -13,15 +13,16 @@ import { presetContext } from "./presetContext.ts"
 import { cacheExpiry } from "./cacheExpiry.ts"
 import { inFork, viewAt, thinkingHiddenSql, withFork } from "./forkState.ts"
 // Context assembly and rebuilding in the reader workers (ARCHITECTURE §15).
-import { Effect } from "effect"
+import { Effect, Option, Schema } from "effect"
 import { SqlClient } from "effect/sql"
 import { withAssemblyModules } from "../assembler/modules.ts"
 import { type PreparedRewrite, WorkerAssembler } from "../assembler/assembler.ts"
 import type { ChatId, EntityId, ForkId } from "@dreamspan/shared/chat.ts"
 import type { ConnectionId, ModelId } from "@dreamspan/shared/providers.ts"
 import type { RefId } from "@dreamspan/shared/library.ts"
-import { newCardDoc } from "@dreamspan/shared/editing.ts"
+import { applyDrafts, newCardDoc } from "@dreamspan/shared/editing.ts"
 import type { CardDoc } from "@dreamspan/shared/docs/card.ts"
+import { PresetAgentDefaults } from "@dreamspan/shared/docs/preset.ts"
 import { withEndOfRequest } from "@dreamspan/shared/presetConditions.ts"
 import type { ReplySections } from "@dreamspan/shared/replySections.ts"
 import { BUILTIN_PRESET_LABEL } from "@dreamspan/shared/generation.ts"
@@ -761,6 +762,51 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
       }).pipe(query("AssembleDraftChat"), (effect) => withAssemblyModules(assembler, effect)),
 
     GetGenerationDefaults: ({ userId }) => readDefaults(sql, userId).pipe(query("GetGenerationDefaults")),
+    GetPresetAgentDefaults: ({ userId, binding }) =>
+      Effect.gen(function* () {
+        let docJson: string | null = null
+        let liveRefId: string | null = null
+        if (binding?.revision) {
+          const [row] = yield* sql<{ doc_json: string }>`
+            SELECT v.doc_json FROM entity_revisions v JOIN entities e ON e.id = v.entity_id
+            WHERE v.id = ${binding.revision} AND e.owner_user_id = ${userId} AND e.kind = 'preset' AND e.deleted_at IS NULL`
+          docJson = row?.doc_json ?? null
+        } else {
+          const refId = binding !== null ? (binding.ref ?? null) : (yield* readDefaults(sql, userId)).preset
+          if (refId !== null) {
+            const [row] = yield* sql<{ id: string; doc_json: string }>`
+              SELECT r.id, h.doc_json FROM entity_refs r
+              JOIN entities e ON e.id = r.entity_id JOIN entity_revisions h ON h.id = r.head_revision_id
+              WHERE r.id = ${refId} AND e.owner_user_id = ${userId} AND e.kind = 'preset' AND e.deleted_at IS NULL`
+            if (row) {
+              docJson = row.doc_json
+              liveRefId = row.id
+            }
+          }
+        }
+        if (docJson === null) return null
+        let doc: Record<string, unknown>
+        try {
+          const parsed: unknown = JSON.parse(docJson)
+          if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return null
+          doc = parsed as Record<string, unknown>
+        } catch {
+          return null
+        }
+        if (liveRefId !== null) {
+          const drafts = yield* sql<{ field: string; content: string }>`
+            SELECT field, content FROM drafts
+            WHERE user_id = ${userId} AND target_kind = 'entity_field' AND status = 'active'
+              AND target_id = ${liveRefId}
+            ORDER BY field`
+          if (drafts.length > 0) {
+            const applied = applyDrafts("preset", doc, drafts)
+            if (applied.problems.length === 0) doc = applied.doc
+          }
+        }
+        if (doc["agent_defaults"] === undefined) return null
+        return Option.getOrNull(Schema.decodeUnknownOption(PresetAgentDefaults)(doc["agent_defaults"]))
+      }).pipe(query("GetPresetAgentDefaults")),
     LorebookPresets: ({ userId, ref }) => readLorebookPresets(sql, userId, ref).pipe(query("LorebookPresets")),
     GetGlobalRegex: ({ userId }) => readGlobalRegex(sql, userId).pipe(query("GetGlobalRegex")),
 

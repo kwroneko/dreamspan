@@ -20,6 +20,7 @@ import { CARD_LOREBOOK_SECTION, cardEditorSections, lorebookEditorSections } fro
 import { EmbeddedLorebook } from "./EmbeddedLorebook.tsx"
 import { EndOfRequest } from "./EndOfRequest.tsx"
 import { SendNudge } from "./SendNudge.tsx"
+import { AgentDefaultsSettings } from "./AgentDefaultsSettings.tsx"
 import { ReplySectionsSettings } from "./ReplySectionsSettings.tsx"
 import { presetEditorSections } from "./presetSections.ts"
 import { registerPresetWarnings } from "./PromptDocument.tsx"
@@ -137,6 +138,7 @@ export const register = () => {
   presetEditorSections.register({ id: "preset.end-of-request", order: 100, component: EndOfRequest })
   presetEditorSections.register({ id: "preset.send-nudge", order: 105, component: SendNudge })
   presetEditorSections.register({ id: "preset.reply-sections", order: 110, component: ReplySectionsSettings })
+  presetEditorSections.register({ id: "preset.agent-defaults", order: 115, component: AgentDefaultsSettings })
   presetEditorSections.register({ id: "preset.panels", order: 120, component: PresetPanelScripts })
   registerPresetWarnings()
   editorTextFields.register({ id: "card.embedded-lorebook", kind: "card", fields: lorebookFields })

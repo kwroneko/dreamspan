@@ -77,6 +77,8 @@ const HOLDS_FOR: Readonly<Record<PromptCondition, ReadonlyArray<string>>> = {
   always: TRIGGERS.map((t) => t.value),
   as_user: ["impersonate", "continue"],
   as_character: ["normal", "swipe", "regenerate", "continue"],
+  as_narrator: ["normal", "swipe", "regenerate", "continue"],
+  as_non_narrator: ["normal", "swipe", "regenerate", "continue"],
   with_direction: ["normal", "continue", "impersonate", "swipe", "regenerate"]
 }
 
@@ -180,6 +182,8 @@ export const CONDITION_LABELS: Readonly<Record<PromptCondition, string>> = {
   always: "Always",
   as_character: "When writing as a character",
   as_user: "When writing as {{user}}",
+  as_narrator: "When writing as a narrator",
+  as_non_narrator: "When writing as a non-narrator",
   with_direction: "When there's guidance"
 }
 

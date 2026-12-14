@@ -1145,13 +1145,20 @@ const conditionHolds = (assembly: Assembly, condition: PromptCondition) => {
   // A summary isn't written as anyone, and has no direction: only prompts sent always.
   if (assembly.request.summarizing) return condition === "always"
   const { speaker, personas } = need(assembly, "cast")
+  const roles = need(assembly, "state").roles
+  const isCharacter = speaker !== null && !personas.includes(speaker)
+  const isNarrator = isCharacter && roles[speaker.entity] === "narrator"
   switch (condition) {
     case "always":
       return true
     case "as_user":
       return speaker !== null && personas.includes(speaker)
     case "as_character":
-      return speaker !== null && !personas.includes(speaker)
+      return isCharacter
+    case "as_narrator":
+      return isNarrator
+    case "as_non_narrator":
+      return isCharacter && !isNarrator
     case "with_direction":
       return Boolean(need(assembly, "target").direction?.trim())
   }
@@ -3057,7 +3064,8 @@ const workingContextStage = sync("working-context", (assembly) => {
       extras.push({ text: manifest, piece })
     }
     if (pins.length > 0) {
-      const budget = state.workingBudget ?? DEFAULT_WORKING_BUDGET
+      const budget =
+        state.workingBudget ?? need(assembly, "preset").doc.agent_defaults?.working_budget ?? DEFAULT_WORKING_BUDGET
       const rendered = formatWorkingContext(pins, budget, currentDepth, count)
       const piece = env.verbatim("story:working-context", { kind: "assembler", what: "Working context" }, rendered)
       extras.push({ text: rendered, piece })

@@ -12,7 +12,8 @@ import type { ChatNote } from "@dreamspan/shared/chatSetupApi.ts"
 import type { SharedNote } from "@dreamspan/shared/editorApi.ts"
 import type { SummaryFill } from "@dreamspan/shared/inspectorApi.ts"
 import type { Placement } from "@dreamspan/shared/docs/note.ts"
-import { DEFAULT_WORKING_BUDGET, type WorkingPin } from "@dreamspan/shared/state.ts"
+import { resolveAgentSettings } from "@dreamspan/shared/agentDefaults.ts"
+import type { WorkingPin } from "@dreamspan/shared/state.ts"
 import { approxPinTokens } from "@dreamspan/shared/workingContext.ts"
 import { AsyncResult } from "effect/reactivity"
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
@@ -327,8 +328,9 @@ export function NotesTab({
   // A chat not started yet has no notes of its own (the server refuses them).
   const refused = notStarted(snapshot.chat)
   const workingPins = snapshot.cast?.workingPins ?? []
-  const workingBudget = snapshot.cast?.workingBudget ?? DEFAULT_WORKING_BUDGET
-  const spoilerSafe = snapshot.cast?.spoilerSafe === true
+  const resolvedAgent = resolveAgentSettings(snapshot.cast, snapshot.cast?.presetAgentDefaults)
+  const workingBudget = resolvedAgent.workingBudget
+  const spoilerSafe = resolvedAgent.spoilerSafe
   const [showHidden, setShowHidden] = useState(false)
   const [picking, setPicking] = useState<Group | null>(null)
   // The note just added: it scrolls into view and flashes once it shows (owner, 2026-11-02).

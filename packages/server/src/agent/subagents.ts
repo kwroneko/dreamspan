@@ -20,6 +20,8 @@ import type { ChatId, SlotId } from "@dreamspan/shared/chat.ts"
 import type { ConnectionId, ModelId } from "@dreamspan/shared/providers.ts"
 import { uuidv7 } from "@dreamspan/shared/id.ts"
 import { makeRegistry } from "@dreamspan/shared/registry.ts"
+import { resolveAgentSettings } from "@dreamspan/shared/agentDefaults.ts"
+import type { RefId, RevisionId } from "@dreamspan/shared/library.ts"
 import { foldState } from "@dreamspan/shared/state.ts"
 import { READ_RESULT } from "./tools/mcp.ts"
 import type {
@@ -946,15 +948,30 @@ const runSubagent = (ctx: ToolContext, args: AgentArgs): Effect.Effect<ToolOutpu
     const runCost = runCostFor(type, limits)
     // Never more than the parent: the type's tools among those the parent was offered, less the
     // capabilities turned off now (§6.1). Ask first stays Ask first: the child's permit asks.
-    // For the story helper, also include MCP tools whose server was explicitly opted in via
-    // `agent.mcp_helper` on this branch (spec/AGENTIC-RP.md §5.3), plus `read_result`.
+    // For the story helper, also include MCP tools whose server was opted in via `agent.mcp_helper`
+    // or the active preset's `agent_defaults.mcp_servers` (spec/AGENTIC-RP.md §5.3), plus `read_result`.
     const helperMcp =
       type.id === "helper"
-        ? (foldState(
-            yield* reader
-              .StateEventsAt({ userId, chatId: ctx.chatId, forkId: ctx.forkId, slotId: ctx.slotId })
-              .pipe(Effect.orElseSucceed(() => []))
-          ).agentMcpHelper ?? {})
+        ? yield* Effect.gen(function* () {
+            const st = foldState(
+              yield* reader
+                .StateEventsAt({ userId, chatId: ctx.chatId, forkId: ctx.forkId, slotId: ctx.slotId })
+                .pipe(Effect.orElseSucceed(() => []))
+            )
+            const b = st.presetBindings[""]
+            const presetDefaults = yield* reader
+              .GetPresetAgentDefaults({
+                userId,
+                binding: b
+                  ? {
+                      ...(b.ref === undefined ? {} : { ref: b.ref as RefId }),
+                      ...(b.revision === undefined ? {} : { revision: b.revision as RevisionId })
+                    }
+                  : null
+              })
+              .pipe(Effect.orElseSucceed(() => null))
+            return resolveAgentSettings(st, presetDefaults).mcpHelperChoices
+          })
         : {}
     const helperHasMcp = Object.values(helperMcp).some(Boolean)
     const { tools, frozen } = yield* childTools(
@@ -1528,17 +1545,28 @@ const runChild = (ctx: ToolContext, host: Host, start: ChildStart): Effect.Effec
     }
     let report = start.resume?.continuation ?? ""
     let startedAt = Date.now()
-    const readStoryMcp = run.reader
-      .StateEventsAt({
+    const readStoryMcp = Effect.gen(function* () {
+      const events = yield* run.reader.StateEventsAt({
         userId,
         chatId: chatId as ChatId,
         slotId: ctx.slotId as SlotId,
         ...(input.request.forkId ? { forkId: input.request.forkId } : {})
       })
-      .pipe(
-        Effect.map((events) => foldState(events).agentMcp ?? {}),
-        Effect.orElseSucceed(() => ({}) as Readonly<Record<string, boolean>>)
-      )
+      const st = foldState(events)
+      const b = st.presetBindings[""]
+      const presetDefaults = yield* run.reader
+        .GetPresetAgentDefaults({
+          userId,
+          binding: b
+            ? {
+                ...(b.ref === undefined ? {} : { ref: b.ref as RefId }),
+                ...(b.revision === undefined ? {} : { revision: b.revision as RevisionId })
+              }
+            : null
+        })
+        .pipe(Effect.orElseSucceed(() => null))
+      return resolveAgentSettings(st, presetDefaults).mcpChoices
+    }).pipe(Effect.orElseSucceed(() => ({}) as Readonly<Record<string, boolean>>))
     const storyMcpChoices = run.allowsOutside === true ? undefined : yield* readStoryMcp
     const permit = makePermit({
       registries: execution,

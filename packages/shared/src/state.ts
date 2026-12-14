@@ -13,15 +13,23 @@ import { McpConnectionId } from "./mcp.ts"
 import { ConnectionId, ModelId } from "./providers.ts"
 import { makeRegistry, type Registry } from "./registry.ts"
 
-/** An agent story reply's request cap without a chat setting (`agent.request_cap`). */
-export const DEFAULT_REQUEST_CAP = 12
-/** The highest request cap a chat can set. */
-export const MAX_REQUEST_CAP = 100
-/** Default, min, max token budget and item cap for pinned working references (spec/AGENTIC-RP.md §4). */
-export const DEFAULT_WORKING_BUDGET = 6_000
-export const MIN_WORKING_BUDGET = 1_000
-export const MAX_WORKING_BUDGET = 32_000
-export const MAX_WORKING_PINS = 16
+import {
+  DEFAULT_REQUEST_CAP,
+  DEFAULT_WORKING_BUDGET,
+  MAX_REQUEST_CAP,
+  MAX_WORKING_BUDGET,
+  MAX_WORKING_PINS,
+  MIN_WORKING_BUDGET
+} from "./agentLimits.ts"
+
+export {
+  DEFAULT_REQUEST_CAP,
+  DEFAULT_WORKING_BUDGET,
+  MAX_REQUEST_CAP,
+  MAX_WORKING_BUDGET,
+  MAX_WORKING_PINS,
+  MIN_WORKING_BUDGET
+}
 
 /** One branch-causal pinned working reference injected into the tail (spec/AGENTIC-RP.md §4.1). */
 export const WorkingPin = Schema.Struct({
@@ -153,12 +161,12 @@ export const StateEventData = Schema.Union([
   event("merge.layout", Schema.String),
   event("macro.binding", Schema.Struct({ name: Schema.String, value: Schema.String })),
   event("macro.unbind", Schema.Struct({ name: Schema.String })),
-  event("agent.enabled", Schema.Struct({ on: Schema.Boolean })),
+  event("agent.enabled", Schema.Struct({ on: Schema.NullOr(Schema.Boolean) })),
   /** Who replies when nobody is picked: a reply policy's id (built-ins `natural`, `list`, `pooled`, `manual`; resolved at use). */
   event("reply.order", Schema.String),
   /** On: one reply per user action, where ST replies with the reply order's whole round (DESIGN §2.3). */
   event("reply.single", Schema.Struct({ on: Schema.Boolean })),
-  event("output.contract", Schema.Literals(["final_text", "send_message", "both", "several"])),
+  event("output.contract", Schema.NullOr(Schema.Literals(["final_text", "send_message", "both", "several"]))),
   /**
    * Card-swap (DESIGN §5.2; spec/CHARACTER-CONTEXT.md §4.1): on, the preset's card places hold only
    * the speaking character's card. A card-layout setting, with or without tools; absent is off.
@@ -214,14 +222,16 @@ export const StateEventData = Schema.Union([
   event("agent.mcp", Schema.Struct({ connection: McpConnectionId, on: Schema.NullOr(Schema.Boolean) })),
   /**
    * Whether the story helper subagent (`ask_helper`) may also call this MCP server's tools
-   * (spec/AGENTIC-RP.md §5.3). Explicit per-branch opt-in for read-only MCP corpora/compendiums.
+   * (spec/AGENTIC-RP.md §5.3). Explicit per-branch opt-in/off for read-only MCP corpora/compendiums;
+   * `on: null` drops the branch choice to follow the active preset's default again.
    */
-  event("agent.mcp_helper", Schema.Struct({ connection: McpConnectionId, on: Schema.Boolean })),
+  event("agent.mcp_helper", Schema.Struct({ connection: McpConnectionId, on: Schema.NullOr(Schema.Boolean) })),
   /**
    * Spoiler-safe steps (DM mode, spec/AGENTIC-RP.md §2.2): keep live streaming steps collapsed
    * and hide step titles behind an explicit reveal click, while showing public dice rolls.
+   * `on: null` drops the branch choice to follow the active preset's default again.
    */
-  event("agent.spoiler_safe", Schema.Struct({ on: Schema.Boolean })),
+  event("agent.spoiler_safe", Schema.Struct({ on: Schema.NullOr(Schema.Boolean) })),
   /** Branch-causal pinned working reference injected at the tail (spec/AGENTIC-RP.md §4.1). */
   event("agent.working_pin", WorkingPin),
   /** Removes one or all pinned working references from this point on (spec/AGENTIC-RP.md §4.1). */
@@ -898,13 +908,13 @@ const applyCore = (
     }
     case "agent.mcp_helper": {
       const { [data.value.connection]: _was, ...kept } = state.agentMcpHelper ?? {}
-      const agentMcpHelper = data.value.on ? { ...kept, [data.value.connection]: true } : kept
+      const agentMcpHelper = data.value.on === null ? kept : { ...kept, [data.value.connection]: data.value.on }
       const { agentMcpHelper: _old, ...rest } = state
       return Object.keys(agentMcpHelper).length ? { ...rest, agentMcpHelper } : rest
     }
     case "agent.spoiler_safe": {
       const { spoilerSafe: _was, ...rest } = state
-      return data.value.on ? { ...rest, spoilerSafe: true } : rest
+      return data.value.on === null ? rest : { ...rest, spoilerSafe: data.value.on }
     }
     case "agent.working_pin": {
       const existing = state.workingPins ?? []

@@ -9,6 +9,7 @@ import { AvatarCrop } from "./media.ts"
 import { HtmlDepth, MAX_REQUEST_CAP, MAX_WORKING_BUDGET, MIN_WORKING_BUDGET, WorkingPin } from "./state.ts"
 import { RefusalRetryKindConfig } from "./refusalRetry.ts"
 import { REPLACEABLE_CARD_FIELDS, ReplaceTarget } from "./docs/note.ts"
+import { PresetAgentDefaults } from "./docs/preset.ts"
 import { Rpc, RpcGroup } from "effect/rpc"
 import {
   CastCard,
@@ -456,6 +457,8 @@ export class Cast extends Schema.Class<Cast>("Cast")({
   storyReferenceFolder: Schema.optionalKey(Schema.Struct({ path: Schema.String, inode: Schema.NullOr(Schema.Number) })),
   /** Active non-hidden HUD notes for the composer-docked HUD (`NoteDoc.hud`); absent: none. */
   hudNotes: Schema.optionalKey(Schema.Array(HudNote)),
+  /** Optional story agent/tools defaults from the active prompt preset (`PresetDoc.agent_defaults`); absent: none. */
+  presetAgentDefaults: Schema.optionalKey(PresetAgentDefaults),
   /** Active and departed cards, including former personas, to retain historical names and portraits. */
   cards: Schema.Array(CastCard),
   /**
@@ -539,8 +542,8 @@ export const CastChange = Schema.Union([
   Schema.TaggedStruct("ReplySingle", { on: Schema.Boolean }),
   /** Card-swap from here on (`cards.rotation`): only the speaker's card where the preset puts cards. */
   Schema.TaggedStruct("CardsRotation", { on: Schema.Boolean }),
-  /** Tools and agent instructions from here on (`agent.enabled`). */
-  Schema.TaggedStruct("AgentEnabled", { on: Schema.Boolean }),
+  /** Tools and agent instructions from here on (`agent.enabled`); null follows the preset/app default. */
+  Schema.TaggedStruct("AgentEnabled", { on: Schema.NullOr(Schema.Boolean) }),
   /** The tools agent replies offer from here on (`agent.tools`), by id; null follows the app default again. */
   Schema.TaggedStruct("AgentTools", {
     tools: Schema.NullOr(Schema.Array(Schema.String.check(Schema.isMaxLength(200))).check(Schema.isMaxLength(100)))
@@ -551,8 +554,8 @@ export const CastChange = Schema.Union([
   Schema.TaggedStruct("RequestCap", {
     cap: Schema.NullOr(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: MAX_REQUEST_CAP })))
   }),
-  /** How agent replies are given from here on (`output.contract`): the send tool, a plain answer, or either. */
-  Schema.TaggedStruct("OutputContract", { contract: Schema.Literals(["send_message", "final_text", "both"]) }),
+  /** How agent replies are given from here on (`output.contract`); null follows the preset/app default. */
+  Schema.TaggedStruct("OutputContract", { contract: Schema.NullOr(Schema.Literals(["send_message", "final_text", "both"])) }),
   /** The decision points off in this chat from here on (`decision.points`), by id: the whole list. */
   Schema.TaggedStruct("DecisionPoints", {
     off: Schema.Array(Schema.String.check(Schema.isMaxLength(200))).check(Schema.isMaxLength(100))
@@ -573,10 +576,10 @@ export const CastChange = Schema.Union([
    * over the account's Stories switch; null follows that switch again (spec/MCP.md §5.1).
    */
   Schema.TaggedStruct("McpConnection", { connection: McpConnectionId, on: Schema.NullOr(Schema.Boolean) }),
-  /** Whether `ask_helper` may also call this MCP server's tools (`agent.mcp_helper`). */
-  Schema.TaggedStruct("McpHelper", { connection: McpConnectionId, on: Schema.Boolean }),
-  /** Spoiler-safe steps (DM mode, `agent.spoiler_safe`). */
-  Schema.TaggedStruct("SpoilerSafe", { on: Schema.Boolean }),
+  /** Whether `ask_helper` may also call this MCP server's tools (`agent.mcp_helper`); null follows the preset default. */
+  Schema.TaggedStruct("McpHelper", { connection: McpConnectionId, on: Schema.NullOr(Schema.Boolean) }),
+  /** Spoiler-safe steps (DM mode, `agent.spoiler_safe`); null follows the preset/app default. */
+  Schema.TaggedStruct("SpoilerSafe", { on: Schema.NullOr(Schema.Boolean) }),
   /** Unpin one or all working references (`agent.working_unpin`). */
   Schema.TaggedStruct("WorkingUnpin", {
     id: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64))),

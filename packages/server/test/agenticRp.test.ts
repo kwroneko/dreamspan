@@ -11,11 +11,15 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { ChatId, ForkId, SlotId, VersionId } from "@dreamspan/shared/chat.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
+import { cleanPresetAgentDefaults, resolveAgentSettings } from "@dreamspan/shared/agentDefaults.ts"
 import { foldState, type FoldableEvent } from "@dreamspan/shared/state.ts"
 import { formatWorkingContext } from "@dreamspan/shared/workingContext.ts"
 import { STORY_HELPER } from "@dreamspan/shared/subagents.ts"
 import { Effect } from "effect"
+import { defaultMode } from "../src/agent/modes.ts"
 import { evaluateDice, parseDiceExpression, rollDice } from "../src/agent/tools/dice.ts"
+import { exportStPreset } from "../src/formats/preset.ts"
+import { builtinPreset } from "../src/db/assemblySources.ts"
 import { replaceMarkdownSection } from "../src/agent/tools/notes.ts"
 import { makeStoryFileTools } from "../src/agent/tools/storyFiles.ts"
 import { pinContext, unpinContext } from "../src/agent/tools/workingContext.ts"
@@ -732,4 +736,268 @@ describe("End-to-end: pin_context by call_id, hidden notes, and tail context ass
       }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
     }
   )
+
+  it("resolves PresetDoc.agent_defaults with tri-state chat overrides, reset to null, and never exports mcp_servers", () => {
+    const presetDefaults = cleanPresetAgentDefaults({
+      enabled: true,
+      tools: ["roll_dice", "write_note"],
+      spoiler_safe: true,
+      output_contract: "both",
+      request_cap: 18,
+      working_budget: 12_000,
+      mcp_servers: [{ id: "mcp-dnd", enabled: true, helper: true }]
+    })
+    assert.isDefined(presetDefaults)
+
+    // 1. Fresh chat with no overrides inherits everything from preset defaults.
+    const emptyState = foldState([])
+    const inherited = resolveAgentSettings(emptyState, presetDefaults)
+    assert.strictEqual(inherited.enabled, true)
+    assert.deepStrictEqual(inherited.tools, ["roll_dice", "write_note"])
+    assert.strictEqual(inherited.spoilerSafe, true)
+    assert.strictEqual(inherited.outputContract, "both")
+    assert.strictEqual(inherited.requestCap, 18)
+    assert.strictEqual(inherited.workingBudget, 12_000)
+    assert.deepStrictEqual(inherited.mcpChoices, { "mcp-dnd": true })
+    assert.deepStrictEqual(inherited.mcpHelperChoices, { "mcp-dnd": true })
+
+    const planned = defaultMode.plan({ state: emptyState, kind: "rp", presetDefaults })
+    assert.strictEqual(planned.strategy, "agent")
+    assert.deepStrictEqual(planned.tools, ["roll_dice", "write_note"])
+    assert.strictEqual(planned.contract, "both")
+    assert.strictEqual(planned.turnCap, 18)
+
+    // 2. Explicit chat `false` overrides preset `true`, and `null` resets back to inheriting from preset.
+    const ev = (data: FoldableEvent["data"]): FoldableEvent => ({ scope: null, data })
+    const overridden = foldState([
+      ev({ key: "agent.enabled", value: { on: false } }),
+      ev({ key: "agent.spoiler_safe", value: { on: false } }),
+      ev({ key: "output.contract", value: "final_text" }),
+      ev({ key: "agent.mcp", value: { connection: "mcp-dnd" as never, on: false } }),
+      ev({ key: "agent.mcp_helper", value: { connection: "mcp-dnd" as never, on: false } })
+    ])
+    const resolvedOverridden = resolveAgentSettings(overridden, presetDefaults)
+    assert.strictEqual(resolvedOverridden.enabled, false)
+    assert.strictEqual(resolvedOverridden.spoilerSafe, false)
+    assert.strictEqual(resolvedOverridden.outputContract, "final_text")
+    assert.deepStrictEqual(resolvedOverridden.mcpChoices, { "mcp-dnd": false })
+    assert.deepStrictEqual(resolvedOverridden.mcpHelperChoices, { "mcp-dnd": false })
+
+    const reset = foldState(
+      [
+        ev({ key: "agent.enabled", value: { on: null } }),
+        ev({ key: "agent.spoiler_safe", value: { on: null } }),
+        ev({ key: "output.contract", value: null }),
+        ev({ key: "agent.mcp", value: { connection: "mcp-dnd" as never, on: null } }),
+        ev({ key: "agent.mcp_helper", value: { connection: "mcp-dnd" as never, on: null } })
+      ],
+      overridden
+    )
+    const resolvedReset = resolveAgentSettings(reset, presetDefaults)
+    assert.strictEqual(resolvedReset.enabled, true)
+    assert.strictEqual(resolvedReset.spoilerSafe, true)
+    assert.strictEqual(resolvedReset.outputContract, "both")
+    assert.deepStrictEqual(resolvedReset.mcpChoices, { "mcp-dnd": true })
+    assert.deepStrictEqual(resolvedReset.mcpHelperChoices, { "mcp-dnd": true })
+
+    // 3. ST preset export never writes instance-local mcp_servers (or private ids).
+    const exported = JSON.stringify(exportStPreset({ ...builtinPreset, agent_defaults: presetDefaults }))
+    assert.notInclude(exported, "mcp-dnd")
+    assert.notInclude(exported, "mcp_servers")
+  })
+
+  it.live("evaluates as_narrator and as_non_narrator preset prompt conditions per speaker role", () => {
+    const config = testConfig()
+    return Effect.gen(function* () {
+      const mock = yield* Effect.acquireRelease(
+        Effect.promise(() =>
+          startMockProvider((_req, res) =>
+            sse(res, [
+              {
+                id: "chatcmpl-narr",
+                object: "chat.completion.chunk",
+                model: "mock-model",
+                choices: [{ index: 0, delta: { role: "assistant", content: "Noted." }, finish_reason: null }]
+              },
+              {
+                id: "chatcmpl-narr",
+                object: "chat.completion.chunk",
+                model: "mock-model",
+                choices: [{ index: 0, delta: {}, finish_reason: "stop" }]
+              },
+              "[DONE]"
+            ])
+          )
+        ),
+        (m) => Effect.promise(() => m.close())
+      )
+      const api = yield* client()
+      const extraPrompts = [
+        {
+          identifier: "dm-only-prompt",
+          name: "DM Only",
+          role: "system" as const,
+          content: "DM_ONLY_MARKER_TOKEN",
+          system_prompt: false,
+          marker: false,
+          injection_position: "relative" as const,
+          injection_depth: 4,
+          injection_order: 100,
+          injection_trigger: [] as Array<string>,
+          forbid_overrides: false,
+          condition: "as_narrator" as const
+        },
+        {
+          identifier: "ally-only-prompt",
+          name: "Ally Only",
+          role: "system" as const,
+          content: "ALLY_ONLY_MARKER_TOKEN",
+          system_prompt: false,
+          marker: false,
+          injection_position: "relative" as const,
+          injection_depth: 4,
+          injection_order: 100,
+          injection_trigger: [] as Array<string>,
+          forbid_overrides: false,
+          condition: "as_non_narrator" as const
+        }
+      ]
+      const { chat, version: v1, events } = yield* generateReply(api, {
+        connection: { kind: "openai-chat", baseUrl: `${mock.url}/v1` },
+        model: {},
+        characters: ["Elara"],
+        presetFields: {
+          prompts: [...builtinPreset.prompts, ...extraPrompts],
+          order: [
+            ...builtinPreset.order,
+            { identifier: "dm-only-prompt", enabled: true },
+            { identifier: "ally-only-prompt", enabled: true }
+          ]
+        },
+        before: (c) =>
+          Effect.gen(function* () {
+            const cast = yield* api.GetCast({ chatId: c.id, forkId: c.currentForkId, slotId: c.activeLeafSlotId })
+            const miraId = cast.participants[0]!
+            yield* api.ChangeCast({
+              chatId: c.id,
+              forkId: c.currentForkId,
+              slotId: c.activeLeafSlotId,
+              change: { _tag: "Role", entityId: miraId, role: "narrator" }
+            })
+          })
+      })
+
+      // 1. Mira (Narrator role) spoke first -> received DM_ONLY_MARKER_TOKEN, NOT ALLY_ONLY_MARKER_TOKEN
+      const dmBody = JSON.stringify(mock.requests().at(-1)!.body)
+      assert.include(dmBody, "DM_ONLY_MARKER_TOKEN")
+      assert.notInclude(dmBody, "ALLY_ONLY_MARKER_TOKEN")
+
+      // 2. Elara (non-narrator AI character) speaks -> receives ALLY_ONLY_MARKER_TOKEN, NOT DM_ONLY_MARKER_TOKEN
+      const castNow = yield* api.GetCast({ chatId: chat.id, forkId: chat.currentForkId, slotId: v1.slotId })
+      const elaraId = castNow.participants[1]!
+      const allyReply = yield* posted(
+        api.Generate({
+          chatId: chat.id,
+          parentSlotId: v1.slotId as SlotId,
+          branch: false,
+          speakerEntityId: elaraId
+        })
+      )
+      yield* eventually(() => finished(events, allyReply.entry.version.id) !== undefined)
+      const allyBody = JSON.stringify(mock.requests().at(-1)!.body)
+      assert.include(allyBody, "ALLY_ONLY_MARKER_TOKEN")
+      assert.notInclude(allyBody, "DM_ONLY_MARKER_TOKEN")
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
+  })
+
+  it.live("applies PresetDoc.agent_defaults (including instance-local MCP + helper) with per-chat tri-state override & reset", () => {
+    const config = testConfig()
+    return Effect.gen(function* () {
+      const mcp = yield* Effect.acquireRelease(
+        Effect.promise(() =>
+          startFakeMcpServer({
+            tools: [
+              fakeTool("dnd_search", {
+                description: "Search D&D lore.",
+                annotations: { readOnlyHint: true }
+              })
+            ],
+            call: async () => ({
+              content: [{ type: "text", text: "Strahd rules Barovia." }]
+            })
+          })
+        ),
+        (s) => Effect.promise(() => s.close())
+      )
+      const script = scripted({
+        parent: [{ name: STORY_HELPER, args: { task: "Look up Strahd." }, id: "ph1" }],
+        child: (done, body) => {
+          const mcpTool = (body.tools ?? []).map((t) => t.function.name).find((n) => n.startsWith("mcp_"))
+          return done === 0 && mcpTool ? { name: mcpTool, args: {}, id: "pm1" } : undefined
+        },
+        report: "Strahd rules Barovia.",
+        answer: "The mists close in."
+      })
+      const provider = yield* mockProvider(script.handler)
+      const api = yield* client()
+      const createdMcp = yield* api.CreateMcpConnection({
+        settings: { name: "DndPreset", about: "", transport: "streamable-http", url: mcp.streamableUrl, timeoutS: 30 }
+      })
+      assert.isTrue(createdMcp.check.ok, createdMcp.check.detail)
+      const mcpId = createdMcp.connection.id
+
+      // Preset enables Tools, STORY_HELPER, spoiler_safe, final_text, AND binds DndPreset MCP + helper!
+      // Zero per-chat agent state events are set!
+      const { chat, version: r1 } = yield* generateReply(api, {
+        connection: { kind: "openai-chat", baseUrl: `${provider.url}/v1` },
+        model: {},
+        content: `${TRIGGER} who rules Barovia?`,
+        presetFields: {
+          agent_defaults: {
+            enabled: true,
+            tools: ["search_chat", STORY_HELPER],
+            spoiler_safe: true,
+            output_contract: "final_text",
+            request_cap: 16,
+            working_budget: 10_000,
+            mcp_servers: [{ id: mcpId, enabled: true, helper: true }]
+          }
+        }
+      })
+
+      // Generating with ZERO per-chat agent state events ran agentic tools + preset MCP + helper MCP!
+      assert.lengthOf(
+        mcp.methods().filter((m) => m === "tools/call"),
+        1
+      )
+
+      // GetCast surfaces presetAgentDefaults cleanly without needing any chat state events.
+      const cast = yield* api.GetCast({ chatId: chat.id, forkId: chat.currentForkId, slotId: r1.slotId })
+      assert.strictEqual(cast.agentEnabled, undefined)
+      assert.strictEqual(cast.presetAgentDefaults?.enabled, true)
+      assert.strictEqual(cast.presetAgentDefaults?.spoiler_safe, true)
+      assert.deepStrictEqual(cast.presetAgentDefaults?.mcp_servers, [{ id: mcpId, enabled: true, helper: true }])
+
+      // Explicitly overriding spoilerSafe to false on the chat wins over preset true, and null resets back!
+      yield* api.ChangeCast({
+        chatId: chat.id,
+        forkId: chat.currentForkId,
+        slotId: r1.slotId,
+        change: { _tag: "SpoilerSafe", on: false }
+      })
+      const castOff = yield* api.GetCast({ chatId: chat.id, forkId: chat.currentForkId, slotId: r1.slotId })
+      assert.strictEqual(castOff.spoilerSafe, false)
+      assert.strictEqual(resolveAgentSettings(castOff, castOff.presetAgentDefaults).spoilerSafe, false)
+
+      yield* api.ChangeCast({
+        chatId: chat.id,
+        forkId: chat.currentForkId,
+        slotId: r1.slotId,
+        change: { _tag: "SpoilerSafe", on: null }
+      })
+      const castReset = yield* api.GetCast({ chatId: chat.id, forkId: chat.currentForkId, slotId: r1.slotId })
+      assert.strictEqual(castReset.spoilerSafe, undefined)
+      assert.strictEqual(resolveAgentSettings(castReset, castReset.presetAgentDefaults).spoilerSafe, true)
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
+  })
 })

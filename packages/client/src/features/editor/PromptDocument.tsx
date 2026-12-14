@@ -83,13 +83,17 @@ const positions = [
   { value: "absolute", label: "At a depth" }
 ]
 /** When a prompt is sent (DESIGN §2.2). */
-const conditions = (["always", "as_character", "as_user", "with_direction"] as const).map((value) => ({
+const conditions = (
+  ["always", "as_character", "as_user", "as_narrator", "as_non_narrator", "with_direction"] as const
+).map((value) => ({
   value,
   label: CONDITION_LABELS[value]
 }))
 const conditionBadges = {
   as_character: "as a character",
   as_user: "as {{user}}",
+  as_narrator: "as narrator",
+  as_non_narrator: "as non-narrator",
   with_direction: "with guidance"
 } as const
 

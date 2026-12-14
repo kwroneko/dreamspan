@@ -3,6 +3,7 @@
 // Changes tab, each change's Undo and Open under its step, the warning before a new version of a
 // reply that changed things outside the chat, and the workshop beside a story (its Workshop tab
 // and "Talk about this chat").
+import { resolveAgentSettings } from "@dreamspan/shared/agentDefaults.ts"
 import { lazy, Suspense } from "react"
 import { stepActions } from "../chat/agent/stepActions.ts"
 import { chatStartSections } from "../chat/ChatsPage.tsx"
@@ -148,11 +149,11 @@ export const register = () => [
     placement: "strip",
     // Where the workshop's chip isn't, with tools on and a chosen tools list (the default list
     // starts no subagents); the chip itself checks that an allowed tool does.
-    available: ({ view }) =>
-      view.chat != null &&
-      !kindShows(view.chat.kind, SUBAGENT_MODELS_CHIP) &&
-      view.cast?.agentEnabled === true &&
-      view.cast.agentTools != null,
+    available: ({ view }) => {
+      if (view.chat == null || kindShows(view.chat.kind, SUBAGENT_MODELS_CHIP)) return false
+      const resolved = resolveAgentSettings(view.cast, view.cast?.presetAgentDefaults)
+      return resolved.enabled && resolved.tools != null
+    },
     component: ({ session }) => <StorySubagentModelsChip session={session} />
   }),
   // What the reply may do: after the request's size and before the workshop's working folder.

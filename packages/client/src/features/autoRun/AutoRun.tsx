@@ -2,6 +2,7 @@
 // and says what will be sent; while a run is on, a row above the composer's box counts them, with
 // Stop. The row is also the run's driver: it is the only thing that starts a reply, and it only
 // does while it is on screen in the tab that started the run.
+import { resolveAgentSettings } from "@dreamspan/shared/agentDefaults.ts"
 import { useAtomValue } from "@effect/atom-react"
 import type { ChatEvent } from "@dreamspan/shared/chatApi.ts"
 import type { VersionId } from "@dreamspan/shared/chat.ts"
@@ -208,7 +209,7 @@ function AutoRunDialog({
   const form = useId()
   const bounds = parseBounds(turns, tokens)
   const problem = blocked(context)
-  const tools = context.view.cast?.agentEnabled === true
+  const tools = resolveAgentSettings(context.view.cast, context.view.cast?.presetAgentDefaults).enabled
   const start = async () => {
     if (bounds.turns === null || bounds.tokenLimit === undefined || problem !== null) return
     const run = newRun(context.view.forkId, bounds.turns, bounds.tokenLimit, tipOf(context))

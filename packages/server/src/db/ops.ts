@@ -1,4 +1,5 @@
 import { BlindChatsMap, BlindStartInput } from "@dreamspan/shared/blind.ts"
+import { PresetAgentDefaults } from "@dreamspan/shared/docs/preset.ts"
 import { RouteGuardEntry, RouteGuardSpend } from "@dreamspan/shared/routeGuard.ts"
 import { ChatBackgroundChange, ChatBackgroundGallery } from "@dreamspan/shared/chatBackgrounds.ts"
 import { DatabaseStartup } from "@dreamspan/shared/databaseStartup.ts"
@@ -7510,6 +7511,20 @@ const ReadOpsOwn = RpcGroup.make(
   Rpc.make("GetGenerationDefaults", {
     payload: { userId: UserId },
     success: GenerationDefaults,
+    error: StorageError
+  }),
+  /** Optional `agent_defaults` of a chat's active preset (binding or user default), including live drafts. */
+  Rpc.make("GetPresetAgentDefaults", {
+    payload: {
+      userId: UserId,
+      binding: Schema.NullOr(
+        Schema.Struct({
+          ref: Schema.optionalKey(RefId),
+          revision: Schema.optionalKey(RevisionId)
+        })
+      )
+    },
+    success: Schema.NullOr(PresetAgentDefaults),
     error: StorageError
   }),
   /** The user's live connections that count through a provider, and whose (`tokenCounting.ts`). */

@@ -25,6 +25,8 @@ import { cardTextOfDoc } from "../db/cards.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import { awayAt } from "@dreamspan/shared/knowledge.ts"
 import { readNoteCondition } from "@dreamspan/shared/docs/note.ts"
+import type { PresetAgentDefaults } from "@dreamspan/shared/docs/preset.ts"
+import type { RefId, RevisionId } from "@dreamspan/shared/library.ts"
 import { type ChatState, foldState, type StateEventData, swappedCard } from "@dreamspan/shared/state.ts"
 import { Effect, Option, Queue, Schema, Semaphore, Stream } from "effect"
 import { ChatHub } from "../chat/ChatHub.ts"
@@ -627,11 +629,41 @@ export const makeChatSetupHandlers = Effect.gen(function* () {
                 })
               })
           : []
+      const presetDefaultsByKey = new Map<string, PresetAgentDefaults | null>()
+      for (const position of positions) {
+        const b = position.state.presetBindings[""]
+        const key = JSON.stringify(b ?? null)
+        if (presetDefaultsByKey.has(key)) continue
+        presetDefaultsByKey.set(
+          key,
+          yield* reader
+            .GetPresetAgentDefaults({
+              userId: user,
+              binding: b
+                ? {
+                    ...(b.ref === undefined ? {} : { ref: b.ref as RefId }),
+                    ...(b.revision === undefined ? {} : { revision: b.revision as RevisionId })
+                  }
+                : null
+            })
+            .pipe(Effect.orElseSucceed(() => null))
+        )
+      }
       return positions.map((position) => {
         const ids = idsOf(position)
         const all = read.get(JSON.stringify(bindingsOf(position.state)))!
         const cards = all.filter((card) => ids.includes(card.entityId))
-        const cast = castOf(position.slotId, position.state, cards, roleProjections, mergeLayouts, contextViews)
+        const presetAgentDefaults =
+          presetDefaultsByKey.get(JSON.stringify(position.state.presetBindings[""] ?? null)) ?? undefined
+        const cast = castOf(
+          position.slotId,
+          position.state,
+          cards,
+          roleProjections,
+          mergeLayouts,
+          contextViews,
+          presetAgentDefaults
+        )
         // A card the fork swapped out (Fork for this chat, Use another version) still names the
         // messages it wrote before; they are its replacement's now, as a reply reads them, so
         // the replacement stands for it here, and it isn't listed in its own right.
@@ -687,7 +719,8 @@ export const makeChatSetupHandlers = Effect.gen(function* () {
     cards: ReadonlyArray<CastCard>,
     roleProjections: Cast["roleProjections"],
     mergeLayouts: Cast["roleProjections"] = [],
-    contextViews: Cast["roleProjections"] = []
+    contextViews: Cast["roleProjections"] = [],
+    presetAgentDefaults?: PresetAgentDefaults
   ) => {
     const persona = cards.find((card) => card.entityId === state.playedByMe.at(-1))
     return new Cast({
@@ -740,10 +773,11 @@ export const makeChatSetupHandlers = Effect.gen(function* () {
       ...(state.decisionsOff?.length ? { decisionsOff: state.decisionsOff } : {}),
       ...(state.agentMcp ? { agentMcp: state.agentMcp } : {}),
       ...(state.agentMcpHelper ? { agentMcpHelper: state.agentMcpHelper } : {}),
-      ...(state.spoilerSafe === true ? { spoilerSafe: true } : {}),
+      ...(state.spoilerSafe === undefined ? {} : { spoilerSafe: state.spoilerSafe }),
       ...(state.workingPins?.length ? { workingPins: state.workingPins } : {}),
       ...(state.workingBudget === undefined ? {} : { workingBudget: state.workingBudget }),
       ...(state.storyReferenceFolder ? { storyReferenceFolder: state.storyReferenceFolder } : {}),
+      ...(presetAgentDefaults === undefined ? {} : { presetAgentDefaults }),
       roleProjections,
       ...(state.mergeLayout === null ? {} : { mergeLayout: state.mergeLayout }),
       ...(mergeLayouts.length ? { mergeLayouts } : {}),

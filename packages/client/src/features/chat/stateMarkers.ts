@@ -478,7 +478,7 @@ const SETTINGS: ReadonlyArray<{
   {
     id: "tools",
     label: "Tools",
-    value: (state) => onOff(state.agentEnabled ?? false),
+    value: (state) => (state.agentEnabled === null ? "default" : onOff(state.agentEnabled)),
     explanation: `${NEXT}, replies are written with or without tools and their instructions.`
   },
   {
@@ -491,7 +491,13 @@ const SETTINGS: ReadonlyArray<{
     id: "output-contract",
     label: "How the reply is given",
     value: (state) =>
-      state.outputContract === "final_text" ? "plain answer" : state.outputContract === "both" ? "either" : "send tool",
+      state.outputContract === null
+        ? "default"
+        : state.outputContract === "final_text"
+          ? "plain answer"
+          : state.outputContract === "both"
+            ? "either"
+            : "send tool",
     explanation: `${NEXT}, a reply that uses tools is either a message it sends, its last answer, or either one.`
   },
   {
@@ -503,7 +509,7 @@ const SETTINGS: ReadonlyArray<{
   {
     id: "spoiler-safe",
     label: "Spoiler-safe steps",
-    value: (state) => onOff(state.spoilerSafe ?? false),
+    value: (state) => (state.spoilerSafe === undefined ? "default" : onOff(state.spoilerSafe)),
     explanation: `${NEXT}, live steps stay hidden behind a reveal toggle while public dice rolls still show.`
   },
   {

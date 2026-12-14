@@ -6,6 +6,7 @@
 // header badge (`StepsBadge`) opens the same element. A call waiting for the user keeps the element
 // open, and the badge says so; what a step offers under its row is registered (`stepActions`).
 import { useAtom, useAtomValue } from "@effect/atom-react"
+import { resolveAgentSettings } from "@dreamspan/shared/agentDefaults.ts"
 import type { RolloutStep } from "@dreamspan/shared/agent.ts"
 import type { PathEntry, Version, VersionBlock } from "@dreamspan/shared/chat.ts"
 import type { ReasoningDisplay } from "@dreamspan/shared/chatApi.ts"
@@ -259,7 +260,10 @@ export function StepPanel({
     setLastLive({ id: version.id, steps: live })
   const viewer = useViewPrefs()
   const preferred: ReasoningDisplay = viewer.prefs.steps
-  const spoilerSafe = useSyncExternalStore(session.subscribe, () => session.snapshot().cast?.spoilerSafe === true)
+  const spoilerSafe = useSyncExternalStore(session.subscribe, () => {
+    const cast = session.snapshot().cast
+    return resolveAgentSettings(cast, cast?.presetAgentDefaults).spoilerSafe
+  })
   const [all, setAll] = useAtom(stepsChoice(version.id))
   const [choice, setChoice] = useState<{ all: typeof all; open: boolean; streaming: boolean } | null>(null)
   const chosen = trace && choice?.all === all ? choice : all

@@ -4,6 +4,7 @@
 // keyed by `identifier` or `id`, so the library merge combines them per element.
 import { Schema } from "effect"
 import { ReplySectionSettings } from "../replySections.ts"
+import { MAX_REQUEST_CAP, MAX_WORKING_BUDGET, MIN_WORKING_BUDGET } from "../agentLimits.ts"
 import { RegexScript } from "./regexScript.ts"
 
 export { RegexScript } from "./regexScript.ts"
@@ -13,7 +14,14 @@ export const PRESET_SCHEMA_VERSION = 1
 export const PromptRole = Schema.Literals(["system", "user", "assistant"])
 export type PromptRole = typeof PromptRole.Type
 
-export const PromptCondition = Schema.Literals(["always", "as_character", "as_user", "with_direction"])
+export const PromptCondition = Schema.Literals([
+  "always",
+  "as_character",
+  "as_user",
+  "as_narrator",
+  "as_non_narrator",
+  "with_direction"
+])
 export type PromptCondition = typeof PromptCondition.Type
 
 const Json = Schema.Record(Schema.String, Schema.Unknown)
@@ -172,6 +180,38 @@ const ordersNamePrompts = () =>
 export const PresetLorebook = Schema.Struct({ id: Schema.String, enabled: Schema.Boolean })
 export type PresetLorebook = typeof PresetLorebook.Type
 
+/**
+ * An instance-local MCP server default bound to a preset by its connection id, matching
+ * `PresetLorebook`: kept locally on the preset document, never written to ST preset exports and
+ * never imported from files so private servers and credentials never leak.
+ */
+export const PresetMcpServer = Schema.Struct({
+  id: Schema.String,
+  enabled: Schema.Boolean,
+  /** Also allow `ask_helper` (story helper subagent) to call this server's tools. */
+  helper: Schema.optionalKey(Schema.Boolean)
+})
+export type PresetMcpServer = typeof PresetMcpServer.Type
+
+/**
+ * Optional story agent/tools defaults carried by a prompt preset (spec/AGENTIC-RP.md).
+ * Any explicit setting on a chat branch overrides the preset default until reset.
+ */
+export const PresetAgentDefaults = Schema.Struct({
+  enabled: Schema.optionalKey(Schema.Boolean),
+  tools: Schema.optionalKey(Schema.Array(Schema.String)),
+  spoiler_safe: Schema.optionalKey(Schema.Boolean),
+  output_contract: Schema.optionalKey(Schema.Literals(["send_message", "final_text", "both"])),
+  request_cap: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: MAX_REQUEST_CAP }))),
+  working_budget: Schema.optionalKey(
+    Schema.Int.check(Schema.isBetween({ minimum: MIN_WORKING_BUDGET, maximum: MAX_WORKING_BUDGET }))
+  ),
+  mcp_servers: Schema.optionalKey(
+    Schema.Array(PresetMcpServer).check(Schema.makeFilter(uniqueBy((m: PresetMcpServer) => m.id, "id")))
+  )
+})
+export type PresetAgentDefaults = typeof PresetAgentDefaults.Type
+
 export const LegacyPresetDoc = Schema.Struct({
   schema_version: Schema.Literal(PRESET_SCHEMA_VERSION),
   prompts: Schema.Array(PresetPrompt).check(
@@ -225,6 +265,8 @@ export const LegacyPresetDoc = Schema.Struct({
   lorebooks: Schema.optionalKey(
     Schema.Array(PresetLorebook).check(Schema.makeFilter(uniqueBy((l: PresetLorebook) => l.id, "id")))
   ),
+  /** Optional story agent/tools defaults for chats using this preset; absent uses app defaults. */
+  agent_defaults: Schema.optionalKey(PresetAgentDefaults),
   /**
    * The user allowed this preset's regex scripts to run, as ST asks once per preset. No script
    * from `regex`, prompt or display, runs until this is true. An import always sets it false,

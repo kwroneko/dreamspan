@@ -1,7 +1,9 @@
 // Internal reply planning (CHARACTER-CONTEXT §1): plugins replace or wrap the default
 // entry. The built-in planner combines independent chat settings; modes are not chat state.
+import { resolveAgentSettings } from "@dreamspan/shared/agentDefaults.ts"
 import { agentInstructions } from "@dreamspan/shared/agentInstructions.ts"
-import { type ChatState, DEFAULT_REQUEST_CAP } from "@dreamspan/shared/state.ts"
+import type { PresetAgentDefaults } from "@dreamspan/shared/docs/preset.ts"
+import { type ChatState } from "@dreamspan/shared/state.ts"
 
 export type OutputContract = "final_text" | "send_message" | "both" | "several"
 
@@ -53,8 +55,12 @@ export interface OrchestrationMode {
   readonly id: string
   readonly label: string
   readonly description: string
-  /** The plan for the turn being generated, from the chat's settings there. */
-  readonly plan: (input: { readonly state: ChatState; readonly kind: string }) => AgentPlan
+  /** The plan for the turn being generated, from the chat's settings and optional preset defaults there. */
+  readonly plan: (input: {
+    readonly state: ChatState
+    readonly kind: string
+    readonly presetDefaults?: PresetAgentDefaults | null | undefined
+  }) => AgentPlan
 }
 
 /** The tools agent replies offer by default (spec/AGENTIC.md §4.5), as far as they're registered. */
@@ -83,12 +89,12 @@ export const defaultMode: OrchestrationMode = {
   id: "default",
   label: "Default",
   description: "Plans each reply from the chat settings.",
-  plan: ({ state }) => {
-    if (state.agentEnabled !== true) return { strategy: "reply", tools: [], contract: "final_text", turnCap: 1 }
+  plan: ({ state, presetDefaults }) => {
+    const effective = resolveAgentSettings(state, presetDefaults)
+    if (!effective.enabled) return { strategy: "reply", tools: [], contract: "final_text", turnCap: 1 }
     // The send tool by default (spec/REPLY-CONTRACT.md §3.1): text outside it is never the reply.
     // A workshop's several messages are no story contract (§3.1: one reply, one message): the default.
-    const chosen =
-      state.outputContract == null || state.outputContract === "several" ? "send_message" : state.outputContract
+    const chosen = effective.outputContract
     // Who is present can only be said through the tool: a chat that requires it asks for the
     // reply through the tool even when the older output preference was final text.
     const sendPresence =
@@ -96,12 +102,12 @@ export const defaultMode: OrchestrationMode = {
     const contract = sendPresence === "required" ? "send_message" : chosen
     return {
       strategy: "agent",
-      tools: state.agentTools ?? DEFAULT_TOOLS,
+      tools: effective.tools ?? DEFAULT_TOOLS,
       contract,
       // Under the send tool alone, the character may pass (§3.1 [D]); `both` and plain answers stay as they were.
       ...(contract === "send_message" ? { noReply: true } : {}),
       ...(sendPresence ? { sendPresence } : {}),
-      turnCap: state.requestCap ?? DEFAULT_REQUEST_CAP,
+      turnCap: effective.requestCap,
       assembly: { instructions: agentInstructions, speakerCardOnly: state.cardsRotation === true }
     }
   }
@@ -112,10 +118,11 @@ export const planTurn = (
   modes: { readonly get: (id: string) => OrchestrationMode | undefined },
   state: ChatState,
   kind = "rp",
-  planner = "default"
+  planner = "default",
+  presetDefaults?: PresetAgentDefaults | null | undefined
 ): { readonly mode: string; readonly plan: AgentPlan } | { readonly unavailable: string } => {
   const id = planner
   const mode = modes.get(id)
   if (!mode) return { unavailable: id }
-  return { mode: id, plan: mode.plan({ state, kind }) }
+  return { mode: id, plan: mode.plan({ state, kind, presetDefaults }) }
 }

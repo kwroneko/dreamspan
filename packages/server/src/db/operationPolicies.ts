@@ -270,7 +270,7 @@ const statePolicy = (id: string): OperationPolicy =>
             const previous = old.listedLorebooks.find((r) => r.ref === c.value.ref)
             push(previous ? (previous.on ? "lorebook.attach" : "lorebook.detach") : "lorebook.remove", c.value)
           }
-          if (c.key === "agent.enabled") push(c.key, { on: old.agentEnabled ?? false })
+          if (c.key === "agent.enabled") push(c.key, { on: old.agentEnabled })
           // null: the chat followed the app default, and does again.
           if (c.key === "agent.tools") push(c.key, { tools: old.agentTools })
           if (c.key === "cards.rotation") push(c.key, { on: old.cardsRotation ?? false })

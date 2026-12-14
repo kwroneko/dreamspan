@@ -17,7 +17,9 @@ import { Providers } from "../providers/Providers.ts"
 import { GenerationFailed, type GenerationRequest, Generator } from "./Generator.ts"
 import { throughParse } from "./replySections.ts"
 import { ChatHub } from "./ChatHub.ts"
+import { resolveAgentSettings } from "@dreamspan/shared/agentDefaults.ts"
 import { foldState } from "@dreamspan/shared/state.ts"
+import type { RefId, RevisionId } from "@dreamspan/shared/library.ts"
 import { planTurn } from "../agent/modes.ts"
 import type { OutputContract } from "../agent/modes.ts"
 import {
@@ -276,19 +278,33 @@ export const layer = Layer.effect(
         return parsed(request, generation, reply)
       })
 
+    const presetBindingOf = (state: ReturnType<typeof foldState>) => {
+      const b = state.presetBindings[""]
+      if (!b) return null
+      return {
+        ...(b.ref === undefined ? {} : { ref: b.ref as RefId }),
+        ...(b.revision === undefined ? {} : { revision: b.revision as RevisionId })
+      }
+    }
+
     /**
-     * A story branch's MCP choices now, at the reply's own slot (spec/MCP.md §5.1): a server the
-     * user turned off there after the run began is off for its calls, a Resume's included.
+     * A story branch's effective MCP choices now, at the reply's own slot (spec/MCP.md §5.1):
+     * active preset defaults overlaid with branch `agent.mcp` choices.
      */
     const branchMcpNow = (request: GenerationRequest) =>
-      reader
-        .StateEventsAt({
+      Effect.gen(function* () {
+        const events = yield* reader.StateEventsAt({
           userId: request.userId,
           chatId: request.chatId,
           slotId: request.slotId,
           forkId: request.forkId ?? null
         })
-        .pipe(Effect.map((events) => foldState(events).agentMcp ?? {}))
+        const state = foldState(events)
+        const presetDefaults = yield* reader
+          .GetPresetAgentDefaults({ userId: request.userId, binding: presetBindingOf(state) })
+          .pipe(Effect.orElseSucceed(() => null))
+        return resolveAgentSettings(state, presetDefaults).mcpChoices
+      })
 
     const generate = (request: GenerationRequest) =>
       request.resume ? Stream.unwrap(resumed(request, request.resume)) : fresh(request)
@@ -355,7 +371,12 @@ export const layer = Layer.effect(
           const profile = execution.chatKinds.get(chat.kind)
           if (!profile)
             return yield* new GenerationFailed({ class: "unavailable", message: "This chat kind is unavailable." })
-          const planned = planTurn(execution.orchestrationModes, state, chat.kind, profile.planner)
+          const presetDefaults = !profile.allowsOutside
+            ? yield* reader
+                .GetPresetAgentDefaults({ userId, binding: presetBindingOf(state) })
+                .pipe(Effect.orElseSucceed(() => null))
+            : null
+          const planned = planTurn(execution.orchestrationModes, state, chat.kind, profile.planner, presetDefaults)
           if ("unavailable" in planned)
             return yield* new GenerationFailed({
               class: "unavailable",
@@ -392,7 +413,7 @@ export const layer = Layer.effect(
           // from storage: planning never reaches a server. A story's own choices are the branch's
           // at the reply's parent, frozen with the run.
           const storyMcp = agentic && mcp !== undefined && admitsEffect({ ...profile, allowsOutside: false }, "mcp")
-          const mcpChoices = state.agentMcp ?? {}
+          const mcpChoices = resolveAgentSettings(state, presetDefaults).mcpChoices
           const mcpListed =
             agentic && mcp && !profile.allowsOutside
               ? storyMcp

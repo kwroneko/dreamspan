@@ -1,9 +1,11 @@
 // Tools and instructions are independent of card layout; the allowed list survives switching off.
 import { useDurableText } from "../../editor/durable.tsx"
-import { useState, useSyncExternalStore } from "react"
+import { useEffect, useState, useSyncExternalStore } from "react"
+import { resolveAgentSettings, type StoryOutputContract } from "@dreamspan/shared/agentDefaults.ts"
 import type { CastChange } from "@dreamspan/shared/chatSetupApi.ts"
 import { FILES_TOP } from "@dreamspan/shared/files.ts"
 import { DEFAULT_REQUEST_CAP, MAX_REQUEST_CAP } from "@dreamspan/shared/state.ts"
+import { onLibraryChange } from "../../../libraryChanges.ts"
 import { Button } from "../../../ui/Button.tsx"
 import { Checkbox, RadioGroup, Switch } from "../../../ui/Choice.tsx"
 import { Field, Fieldset, Input } from "../../../ui/Field.tsx"
@@ -17,11 +19,7 @@ import { useReplyTools } from "./replyTools.ts"
 
 type SendPresence = "off" | "optional" | "required"
 
-type Contract = "send_message" | "final_text" | "both"
-
-/** A workshop's several-message contract isn't a choice here; a story never sets it. */
-const contractOf = (stored: string | undefined): Contract =>
-  stored === "final_text" || stored === "both" ? stored : "send_message"
+type Contract = StoryOutputContract
 
 /** What each way of giving the reply does, from when, and an example. */
 const CONTRACT_ABOUT =
@@ -46,12 +44,18 @@ const CAP_ABOUT = `A reply that uses tools sends the model a request, gets back 
 function RequestCapField({
   place,
   cap,
+  fromPreset,
+  overridden,
+  presetCap,
   disabled,
   onSave
 }: {
   /** The chat: the key what's typed is kept under. */
   place: string
   cap: number
+  fromPreset: boolean
+  overridden: boolean
+  presetCap: number | undefined
   disabled: boolean
   onSave: (cap: number | null) => Promise<boolean>
 }) {
@@ -64,29 +68,48 @@ function RequestCapField({
     if (text === String(cap)) return
     // Left with a number out of range, it goes back to the saved one, as before.
     if (!valid) return void typed.discard()
-    void typed.commit(async () => value === cap || (await onSave(value === DEFAULT_REQUEST_CAP ? null : value)))
+    void typed.commit(async () =>
+      value === cap || (await onSave(presetCap === undefined && value === DEFAULT_REQUEST_CAP ? null : value))
+    )
   }
   return (
     <Field
       label="Model requests per reply"
       about={CAP_ABOUT}
-      description={`At most ${valid ? value : cap} model requests per reply.`}
+      description={`At most ${valid ? value : cap} model requests per reply.${fromPreset ? " From preset." : ""}`}
       error={valid ? null : `A whole number from 1 to ${MAX_REQUEST_CAP}.`}
     >
-      <Input
-        type="number"
-        inputMode="numeric"
-        min={1}
-        max={MAX_REQUEST_CAP}
-        step={1}
-        value={text}
-        disabled={disabled}
-        onChange={(event) => setDraft(event.currentTarget.value)}
-        onBlur={commit}
-        onKeyDown={(event) => {
-          if (event.key === "Enter") commit()
-        }}
-      />
+      <div className="flex items-center gap-2">
+        <Input
+          type="number"
+          inputMode="numeric"
+          min={1}
+          max={MAX_REQUEST_CAP}
+          step={1}
+          value={text}
+          disabled={disabled}
+          onChange={(event) => setDraft(event.currentTarget.value)}
+          onBlur={commit}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") commit()
+          }}
+        />
+        {overridden && (
+          <Button
+            variant="ghost"
+            className="h-8 shrink-0 px-2 text-xs"
+            disabled={disabled}
+            hint={
+              presetCap !== undefined
+                ? `Goes back to the preset default: ${presetCap}.`
+                : `Goes back to the app default: ${DEFAULT_REQUEST_CAP}.`
+            }
+            onClick={() => void onSave(null)}
+          >
+            Reset
+          </Button>
+        )}
+      </div>
     </Field>
   )
 }
@@ -166,15 +189,18 @@ export function ToolsSection({ session }: { session: ChatSession }) {
   const { tools: available, error: readError } = useReplyTools(session)
   const [writeError, setError] = useState<string | null>(null)
   const [pending, setPending] = useState(false)
+  useEffect(() => onLibraryChange(() => void session.rereadCast()), [session])
   if (cast === null) return null
-  const on = cast.agentEnabled === true
+  const preset = cast.presetAgentDefaults
+  const resolved = resolveAgentSettings(cast, preset)
+  const on = resolved.enabled
   const error =
     writeError ??
     readError ??
     (on && cast.sendPresence !== undefined && (cast.contextPerSpeaker ?? "shared") === "shared"
       ? "Choose Separate contexts before asking replies to say who's in the scene. One shared context lets every character read the whole chat."
       : null)
-  const tools = cast.agentTools ?? available?.defaultTools ?? []
+  const tools = resolved.tools ?? available?.defaultTools ?? []
   /** "Replies must say" makes the send tool the way (the reply names who's there with it). */
   const forced = cast.sendPresence === "required"
   const write = async (change: CastChange) => {
@@ -186,17 +212,53 @@ export function ToolsSection({ session }: { session: ChatSession }) {
   }
   return (
     <section aria-label="Tools" className="flex flex-col gap-3">
-      <Switch
-        checked={on}
-        disabled={pending}
-        onCheckedChange={(next) => void write({ _tag: "AgentEnabled", on: next })}
-        hint={on ? "Click to turn tools off." : "Click to let the model use tools while writing replies."}
-        about="Let the model look things up and keep notes before replying. Applies from the next reply on this branch."
-      >
-        Tools
-      </Switch>
+      <div className="flex items-center justify-between gap-2">
+        <div className="min-w-0">
+          <Switch
+            checked={on}
+            disabled={pending}
+            onCheckedChange={(next) => void write({ _tag: "AgentEnabled", on: next })}
+            description={cast.agentEnabled === undefined && preset?.enabled !== undefined ? "From preset" : undefined}
+            hint={on ? "Click to turn tools off." : "Click to let the model use tools while writing replies."}
+            about="Let the model look things up and keep notes before replying. Applies from the next reply on this branch."
+          >
+            Tools
+          </Switch>
+        </div>
+        {cast.agentEnabled !== undefined && preset?.enabled !== undefined && (
+          <Button
+            variant="ghost"
+            className="-my-1 h-6! shrink-0 px-1.5 text-xs"
+            disabled={pending}
+            hint={`Goes back to the preset default: ${preset.enabled ? "on" : "off"}.`}
+            onClick={() => void write({ _tag: "AgentEnabled", on: null })}
+          >
+            Reset
+          </Button>
+        )}
+      </div>
       {on && available && (
         <Fieldset legend="Allowed tools" about="Choose what the model may do while writing a reply.">
+          {cast.agentTools === undefined && preset?.tools !== undefined && (
+            <p className="text-xs text-muted">From preset.</p>
+          )}
+          {cast.agentTools !== undefined && (
+            <div className="flex justify-end">
+              <Button
+                variant="ghost"
+                className="-my-1 h-6! px-1.5 text-xs"
+                disabled={pending}
+                hint={
+                  preset?.tools !== undefined
+                    ? "Goes back to the preset's default tool list."
+                    : "Goes back to the app default tool list."
+                }
+                onClick={() => void write({ _tag: "AgentTools", tools: null })}
+              >
+                Reset
+              </Button>
+            </div>
+          )}
           {available.tools.length === 0 ? (
             <p className="text-sm text-muted">No tools are installed.</p>
           ) : (
@@ -226,7 +288,13 @@ export function ToolsSection({ session }: { session: ChatSession }) {
         </Fieldset>
       )}
       {on && (
-        <McpServersFieldset session={session} choices={cast.agentMcp ?? {}} helperChoices={cast.agentMcpHelper ?? {}} />
+        <McpServersFieldset
+          session={session}
+          choices={cast.agentMcp ?? {}}
+          helperChoices={cast.agentMcpHelper ?? {}}
+          presetChoices={resolved.presetMcp}
+          presetHelperChoices={resolved.presetMcpHelper}
+        />
       )}
       {on && (
         <ReferenceFolderField
@@ -236,25 +304,59 @@ export function ToolsSection({ session }: { session: ChatSession }) {
         />
       )}
       {on && (
-        <Switch
-          checked={cast.spoilerSafe === true}
-          disabled={pending}
-          onCheckedChange={(next) => void write({ _tag: "SpoilerSafe", on: next })}
-          hint={
-            cast.spoilerSafe === true
-              ? "Click to show live tool steps normally."
-              : "Click to keep tool steps collapsed and spoiler-safe while streaming."
-          }
-          about="DM / spoiler-safe mode: keeps streaming steps collapsed under a neutral badge so module lookups and secret DM notes don't spoil you, while public dice rolls still display cleanly."
-        >
-          Spoiler-safe steps (DM mode)
-        </Switch>
+        <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <Switch
+              checked={resolved.spoilerSafe}
+              disabled={pending}
+              description={
+                cast.spoilerSafe === undefined && preset?.spoiler_safe !== undefined ? "From preset" : undefined
+              }
+              onCheckedChange={(next) => void write({ _tag: "SpoilerSafe", on: next })}
+              hint={
+                resolved.spoilerSafe
+                  ? "Click to show live tool steps normally."
+                  : "Click to keep tool steps collapsed and spoiler-safe while streaming."
+              }
+              about="DM / spoiler-safe mode: keeps streaming steps collapsed under a neutral badge so module lookups and secret DM notes don't spoil you, while public dice rolls still display cleanly."
+            >
+              Spoiler-safe steps (DM mode)
+            </Switch>
+          </div>
+          {cast.spoilerSafe !== undefined && preset?.spoiler_safe !== undefined && (
+            <Button
+              variant="ghost"
+              className="-my-1 h-6! shrink-0 px-1.5 text-xs"
+              disabled={pending}
+              hint={`Goes back to the preset default: ${preset.spoiler_safe ? "on" : "off"}.`}
+              onClick={() => void write({ _tag: "SpoilerSafe", on: null })}
+            >
+              Reset
+            </Button>
+          )}
+        </div>
       )}
       {on && (
         <Fieldset legend="How the reply is given" about={CONTRACT_ABOUT}>
+          {cast.outputContract === undefined && preset?.output_contract !== undefined && (
+            <p className="text-xs text-muted">From preset.</p>
+          )}
+          {cast.outputContract !== undefined && preset?.output_contract !== undefined && (
+            <div className="flex justify-end">
+              <Button
+                variant="ghost"
+                className="-my-1 h-6! px-1.5 text-xs"
+                disabled={pending}
+                hint="Goes back to the preset default."
+                onClick={() => void write({ _tag: "OutputContract", contract: null })}
+              >
+                Reset
+              </Button>
+            </div>
+          )}
           <RadioGroup<Contract>
             aria-label="How the reply is given"
-            value={forced ? "send_message" : contractOf(cast.outputContract)}
+            value={forced ? "send_message" : resolved.outputContract}
             disabled={pending}
             onValueChange={(contract) => void write({ _tag: "OutputContract", contract })}
             options={[
@@ -283,7 +385,10 @@ export function ToolsSection({ session }: { session: ChatSession }) {
       {on && (
         <RequestCapField
           place={session.id}
-          cap={cast.requestCap ?? DEFAULT_REQUEST_CAP}
+          cap={resolved.requestCap}
+          fromPreset={cast.requestCap === undefined && preset?.request_cap !== undefined}
+          overridden={cast.requestCap !== undefined}
+          presetCap={preset?.request_cap}
           disabled={pending}
           onSave={(cap) => write({ _tag: "RequestCap", cap })}
         />

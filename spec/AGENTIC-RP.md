@@ -1,6 +1,6 @@
 # Agentic RP: Reference Material, Working Context, and TTRPG Support
 
-**Status**: Partially implemented, 2026-12-13 (Units 1–4 implemented and moved to [ARCHITECTURE.md](../ARCHITECTURE.md); Unit 5 Plugin Static Data Assets remains follow-up). Designed from the owner's 2026-12-13 discussion on making Dreamspan's agentic RP practical for complex scenarios—specifically running tabletop RPGs under rules and running published campaign modules—without hardcoding any single game system into Dreamspan core. Everything below remains **[P] Proposed** unless citing an existing **[D]** in [DESIGN.md](DESIGN.md).
+**Status**: Partially implemented, 2026-12-14 (Units 1–4 plus Preset Narrator Conditions & `PresetDoc.agent_defaults` implemented and moved to [ARCHITECTURE.md](../ARCHITECTURE.md); Unit 5 Plugin Static Data Assets and §7 Causal Sandbox Filesystem remain follow-up). Designed from the owner's 2026-12-13 discussion on making Dreamspan's agentic RP practical for complex scenarios—specifically running tabletop RPGs under rules and running published campaign modules—without hardcoding any single game system into Dreamspan core. Everything below remains **[P] Proposed** unless citing an existing **[D]** in [DESIGN.md](DESIGN.md).
 
 ---
 
@@ -116,14 +116,27 @@ Solves cross-turn working memory for ephemeral RP rollouts while keeping history
 
 ---
 
-## 6. Unit 5 — Companion: Plugin Static Data Assets [P]
+## 6. Preset Narrator Conditions & `PresetDoc.agent_defaults` [P]
+
+- **Narrator prompt conditions (`as_narrator`, `as_non_narrator`):** Added to `PromptCondition` alongside `always`, `as_character`, `as_user`, and `with_direction`, letting a single TTRPG preset carry separate DM instructions and AI party-member instructions without sending both on every turn.
+- **Preset tool defaults (`PresetDoc.agent_defaults`):** Optional preset-level defaults for `enabled`, `tools`, `spoiler_safe`, `output_contract`, `request_cap`, `working_budget`, and instance-local `mcp_servers` (`{ id, enabled, helper? }`, stored by connection id matching `PresetLorebook`, never written to ST preset exports and never imported from untrusted files). Resolved via `resolveAgentSettings` with tri-state per-chat overrides (`null` resets to preset/app default; MCP precedence: branch `agent.mcp` → preset `mcp_servers` → account `Stories` switch). Tools remain chat-wide rather than gated per speaker role.
+
+---
+
+## 7. Future Exploration — Causal `bubblewrap` Sandbox Filesystem [P]
+
+- For scenarios where a DM or agent benefits from real `bash`/Python scripts and structured state files while preserving Dreamspan's branch/swipe causality: attach a content-addressed / git-tree snapshot (`treeHash`) to each version's rollout state, materialize the parent's tree into a scratch `bubblewrap` workspace for the turn, commit the post-turn tree hash on finish, and record the per-turn diff in the version's trace/inspector. Swiping or branching automatically replays from the parent version's tree hash with zero cross-branch state leaks and full per-turn auditability.
+
+---
+
+## 8. Unit 5 — Companion: Plugin Static Data Assets [P]
 
 - Allows plugins to carry read-only static data files (`dataDir` in `dreamspan-plugin.json`, e.g. `"data"`) that bypass `tsc`/`rolldown` compilation and use a higher static-data cap (e.g. 64 MiB total, 32 MiB per file) rather than the 512 KiB / 8 MiB source-code limit in [repo.ts:10](file:///home/admin/projects/rp-harness/packages/server/src/plugins/repo.ts#L10).
 - Enables open-license compendium plugins (such as Open 5e SRD) to ship cleanly without bloating core.
 
 ---
 
-## 7. Verification Plan
+## 9. Verification Plan
 
 Each unit ships with targeted server/shared/client unit tests covering:
 - Dice parser/RNG invariants, invalid formula rejection, hidden vs public step presentation.
