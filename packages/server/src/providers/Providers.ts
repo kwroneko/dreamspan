@@ -35,8 +35,10 @@ import type { ChatId, VersionId } from "@dreamspan/shared/chat.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import { uuidv7 } from "@dreamspan/shared/id.ts"
 import {
+  baseProviderSlug,
   isOpenRouterTarget,
   mergeOpenRouterRouting,
+  normalizeStOpenRouterProvider,
   type OpenRouterProviderCatalogEntry
 } from "@dreamspan/shared/openrouterRouting.ts"
 import {
@@ -2805,6 +2807,44 @@ export const layer = (options: ProvidersOptions = {}) =>
                     : undefined
                   const initial =
                     overrides === undefined ? (payload as Record<string, unknown>) : merged(payload, overrides)
+                  // One-off route exclusions (e.g. "Regenerate elsewhere" or refusal rotation) on OpenRouter.
+                  if (
+                    options.excludeRoutes?.length &&
+                    isOpenRouterTarget({
+                      provider: prepared.provider,
+                      kind: prepared.kind.id,
+                      baseUrl: prepared.baseUrl
+                    })
+                  ) {
+                    const endpoints = model.upstream.endpoints?.list ?? []
+                    const excludedSlugs = options.excludeRoutes
+                      .map((raw) => {
+                        const trimmed = raw.trim()
+                        if (!trimmed) return ""
+                        const lower = trimmed.toLowerCase()
+                        const match = endpoints.find(
+                          (ep) => ep.tag.toLowerCase() === lower || ep.name.toLowerCase() === lower
+                        )
+                        if (match) return trimmed.includes("/") ? match.tag.toLowerCase() : baseProviderSlug(match.tag)
+                        return normalizeStOpenRouterProvider(trimmed)
+                      })
+                      .filter(Boolean)
+                    if (excludedSlugs.length > 0) {
+                      const prev = isPlain(initial.provider) ? { ...initial.provider } : {}
+                      const existing = Array.isArray(prev.ignore)
+                        ? prev.ignore.filter((v): v is string => typeof v === "string")
+                        : []
+                      const seen = new Set(existing.map((s) => s.trim().toLowerCase()))
+                      const nextIgnore = [...existing]
+                      for (const slug of excludedSlugs) {
+                        const key = slug.toLowerCase()
+                        if (seen.has(key)) continue
+                        seen.add(key)
+                        nextIgnore.push(slug)
+                      }
+                      initial.provider = { ...prev, ignore: nextIgnore }
+                    }
+                  }
                   if (sources) markWireSources(initial, sources)
                   const effective = resolveModel(
                     model.key,

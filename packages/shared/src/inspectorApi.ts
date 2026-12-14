@@ -247,7 +247,9 @@ export const RequestFigures = Schema.Struct({
   upstream: Schema.optionalKey(Schema.NullOr(Schema.String)),
   /** Connection and model metadata for quick router actions in the generation popover. */
   connectionId: Schema.optionalKey(Schema.String),
+  connectionName: Schema.optionalKey(Schema.NullOr(Schema.String)),
   connectionKind: Schema.optionalKey(Schema.String),
+  router: Schema.optionalKey(Schema.NullOr(Schema.Literals(["unorouter", "openrouter"]))),
   modelId: Schema.optionalKey(Schema.NullOr(Schema.String)),
   modelKey: Schema.optionalKey(Schema.String)
 })

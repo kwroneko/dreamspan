@@ -1,4 +1,5 @@
 import { ForkNotesDialog } from "./ForkNotesDialog.tsx"
+import { MessageBlockProviderDialog, servedRouteLabel } from "./BlockProviderDialog.tsx"
 import { Link } from "@tanstack/react-router"
 import { lazy, Suspense } from "react"
 import { continueUnavailable, ContinueView, runContinue } from "./ContinueAction.tsx"
@@ -155,6 +156,24 @@ export const registerMessageActions = () => [
         />
       )
     }))
+  }),
+  messageActions.register({
+    id: "message.block-provider",
+    order: 92,
+    group: "context",
+    available: ({ entry }) => entry.version.servedRoute !== undefined,
+    disabled: ({ generating }) => (generating ? "Wait for this reply to finish before blocking its provider." : null),
+    describe: viewOf(({ entry, openDialog }) => {
+      const served = entry.version.servedRoute!
+      const provider = servedRouteLabel(served)
+      return {
+        label: "Block provider…",
+        icon: "ban",
+        hint: `Block ${provider} (served this swipe on ${served.connectionName} · ${served.modelKey}), or regenerate on another provider.`,
+        onSelect: () => openDialog("message.block-provider")
+      }
+    }),
+    dialog: MessageBlockProviderDialog
   }),
   messageActions.register({
     id: "message.copy-text",

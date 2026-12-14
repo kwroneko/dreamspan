@@ -240,6 +240,21 @@ export const ModelRef = Schema.Struct({ provider: Schema.String, model: Schema.S
 export type ModelRef = typeof ModelRef.Type
 
 /**
+ * The multi-provider router route that served a generated version (UnoRouter group or OpenRouter
+ * upstream provider), populated synchronously on `Version` when the connection still exists and
+ * reported an upstream so message actions never pop in late.
+ */
+export const ServedRoute = Schema.Struct({
+  router: Schema.Literals(["unorouter", "openrouter"]),
+  connectionId: Schema.String,
+  connectionName: Schema.String,
+  modelId: Schema.NullOr(Schema.String),
+  modelKey: Schema.String,
+  route: Schema.String
+})
+export type ServedRoute = typeof ServedRoute.Type
+
+/**
  * How a reply's speaker was chosen, when the decision model's "Who replies next" was to choose
  * it (DESIGN §2.3, spec/AGENTIC.md §7): `auto`, not chosen yet (the speaker is Auto's pick, which
  * the reply never shows as its speaker meanwhile); `order`, Auto's pick stood (nothing to ask, or
@@ -314,6 +329,8 @@ export class Version extends Schema.Class<Version>("Version")({
   model: Schema.NullOr(Schema.String),
   /** The provider and model key behind `model`, for its icon; absent where none is recorded. */
   modelRef: Schema.optionalKey(ModelRef),
+  /** Multi-provider router route that served this version (UnoRouter / OpenRouter), when known. */
+  servedRoute: Schema.optionalKey(ServedRoute),
   /** An imported version's generation figures, as its app recorded them; absent otherwise. */
   recorded: Schema.optionalKey(RecordedGeneration),
   /** Set on failed versions only. */

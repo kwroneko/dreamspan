@@ -31,6 +31,8 @@ import {
   RunContext,
   versionMetricsOf
 } from "@dreamspan/shared/inspectorApi.ts"
+import { isOpenRouterTarget } from "@dreamspan/shared/openrouterRouting.ts"
+import { isUnoRouterTarget } from "@dreamspan/shared/unorouterRouting.ts"
 import { separateContextOf } from "./inspectorContexts.ts"
 import type { Assembler } from "../assembler/assembler.ts"
 import { withAssemblyModules } from "../assembler/modules.ts"
@@ -770,7 +772,10 @@ export const makeInspectorReadHandlers = Effect.gen(function* () {
           reported_cost: number | null
           upstream: string | null
           connection_id: string
+          connection_name: string | null
+          connection_provider: string | null
           connection_kind: string | null
+          connection_base_url: string | null
           model_id: string | null
           model_key: string
         }>`
@@ -786,13 +791,27 @@ export const makeInspectorReadHandlers = Effect.gen(function* () {
           SELECT chain.root, q.status, q.started_at, q.first_token_at, q.ended_at, q.output, q.reasoning, q.reasoning_estimated,
             q.first_reasoning_at, q.first_reply_at, q.usage_source, q.input_uncached, q.cache_read, q.cache_write, q.cache_write_long, q.cost, q.cost_currency, q.cost_formula,
             ${recordedPromptTotal(sql, "q.")} AS input_total, json_extract(q.cost_rates_json, '$.reasoning') AS reasoning_rate, q.reported_cost,
-            q.upstream, q.connection_id, conn.kind AS connection_kind, q.model_id, q.model_key
+            q.upstream, q.connection_id, conn.name AS connection_name, conn.provider AS connection_provider,
+            conn.kind AS connection_kind, conn.base_url AS connection_base_url, q.model_id, q.model_key
           FROM chain JOIN llm_requests q INDEXED BY llm_requests_version ON q.version_id = chain.id
-            LEFT JOIN connections conn ON conn.id = q.connection_id
+            LEFT JOIN connections conn ON conn.id = q.connection_id AND conn.deleted_at IS NULL
           WHERE q.purpose IN ('generation', 'workshop') AND q.owner_user_id = ${userId}
           ORDER BY chain.root, q.started_at, q.id`
         const byVersion = new Map<string, Array<RequestFigures>>()
         for (const row of rows) {
+          const target = {
+            provider: row.connection_provider,
+            kind: row.connection_kind,
+            baseUrl: row.connection_base_url
+          }
+          const router: "unorouter" | "openrouter" | null =
+            row.connection_kind === null
+              ? null
+              : isUnoRouterTarget(target)
+                ? "unorouter"
+                : isOpenRouterTarget(target)
+                  ? "openrouter"
+                  : null
           const list = byVersion.get(row.root) ?? []
           list.push({
             status: row.status,
@@ -825,7 +844,9 @@ export const makeInspectorReadHandlers = Effect.gen(function* () {
             reportedCost: row.reported_cost,
             upstream: row.upstream,
             connectionId: row.connection_id,
+            ...(row.connection_name ? { connectionName: row.connection_name } : {}),
             ...(row.connection_kind ? { connectionKind: row.connection_kind } : {}),
+            ...(router ? { router } : {}),
             modelId: row.model_id,
             modelKey: row.model_key
           })

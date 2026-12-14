@@ -1407,6 +1407,30 @@ const matrix: { readonly [Tag in Rpc.Tag<AppRpcs>]: Entry } = {
         "NotFound"
       )
   },
+  GetProviderRouteBlockState: {
+    probe: (actor, owner) =>
+      refused(
+        actor.api.GetProviderRouteBlockState({
+          connectionId: owner.connectionId,
+          modelKey: "claude-sonnet-4-6",
+          route: "vertex-global"
+        }),
+        "NotFound"
+      )
+  },
+  SetProviderRouteBlock: {
+    probe: (actor, owner) =>
+      refused(
+        actor.api.SetProviderRouteBlock({
+          connectionId: owner.connectionId,
+          modelKey: "claude-sonnet-4-6",
+          route: "vertex-global",
+          scope: "connection",
+          action: "block"
+        }),
+        "NotFound"
+      )
+  },
   // Re-pricing reads and writes the caller's own ledger only: the owner's rows never count.
   PreviewCostRecompute: {
     probe: (actor) =>

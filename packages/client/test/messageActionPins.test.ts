@@ -205,4 +205,43 @@ describe("pinned message actions", () => {
       "message.delete-all"
     ])
   })
+
+  it("shows Block provider only on messages with a served router route, unpinned by default and pinnable", () => {
+    const routerReply = contextOf(
+      entryOf("model", 2, {
+        servedRoute: {
+          router: "unorouter",
+          connectionId: "conn-1",
+          connectionName: "Unorouter",
+          modelId: "model-1",
+          modelKey: "gemini-4-argon",
+          route: "gemini-pol-2-gemini-4-argon"
+        }
+      })
+    )
+    const directReply = contextOf(entryOf("model", 2))
+    const humanTurn = contextOf(entryOf("human", 1))
+
+    // Hidden on non-router and human messages.
+    expect(views(directReply).has("message.block-provider")).toBe(false)
+    expect(views(humanTurn).has("message.block-provider")).toBe(false)
+
+    // Present in menu on router messages, unpinned by default, unique icon, clear provider name in hint.
+    const shown = views(routerReply)
+    const blockView = shown.get("message.block-provider")
+    expect(blockView).toBeDefined()
+    expect(blockView!.label).toBe("Block provider…")
+    expect(blockView!.icon).toBe("ban")
+    expect(blockView!.hint).toContain("gemini-pol-2")
+    expect(blockView!.hint).toContain("Unorouter · gemini-4-argon")
+    const usedIcons = [...shown.values()].map((v) => v.icon)
+    expect(new Set(usedIcons).size).toBe(usedIcons.length)
+    expect(buttons(routerReply)).not.toContain("Block provider…")
+
+    // Pinning shows it only on router messages, never on direct or human messages.
+    messageActionPins.choose("message.block-provider", true)
+    expect(buttons(routerReply)).toContain("Block provider…")
+    expect(buttons(directReply)).not.toContain("Block provider…")
+    expect(buttons(humanTurn)).not.toContain("Block provider…")
+  })
 })

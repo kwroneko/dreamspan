@@ -20,6 +20,7 @@ import { Network } from "../net/Network.ts"
 import { Providers, type ProvidersShape, type TestResult } from "../providers/Providers.ts"
 import { recomputeCosts } from "../providers/recompute.ts"
 import { ProviderRegistry } from "../providers/registry.ts"
+import { applyIgnoreMutation, inspectRouterBlockState, routerOfConnection } from "./routerBlocks.ts"
 
 /** Failures the client can't act on are logged here and reported without internals. */
 const toServerError = (operation: string) => (error: unknown) =>
@@ -264,6 +265,166 @@ export const makeDiscountRouterHandlers = Effect.gen(function* () {
           .pipe(Effect.catchTag(["StorageError", "RpcClientError"], toServerError("BlockUnoRouterRoute")))
         yield* warmth.refreshUser(user.id, true)
         return { blockedEntry: group }
+      }),
+    GetProviderRouteBlockState: ({
+      connectionId,
+      modelId,
+      modelKey,
+      route
+    }: {
+      readonly connectionId: ConnectionId
+      readonly modelId?: ModelId | null | undefined
+      readonly modelKey: string
+      readonly route: string
+    }) =>
+      Effect.gen(function* () {
+        const user = yield* CurrentUser
+        const connection = yield* requireConnection(user.id, connectionId)
+        const router = routerOfConnection(connection)
+        if (router === null) return yield* new NotFound({ entity: "router", id: connectionId })
+        const models = yield* reader
+          .ListModels({ userId: user.id, connectionId, includeHidden: true })
+          .pipe(Effect.catchTag(["StorageError", "RpcClientError"], toServerError("GetProviderRouteBlockState")))
+        const model =
+          (modelId ? models.find((m) => m.id === modelId) : undefined) ?? models.find((m) => m.key === modelKey) ?? null
+        return inspectRouterBlockState({ router, connection, model, modelKey, route })
+      }),
+    SetProviderRouteBlock: ({
+      connectionId,
+      modelId,
+      modelKey,
+      route,
+      scope,
+      action,
+      entry: explicitEntry
+    }: {
+      readonly connectionId: ConnectionId
+      readonly modelId?: ModelId | null | undefined
+      readonly modelKey: string
+      readonly route: string
+      readonly scope: "model" | "connection"
+      readonly action: "block" | "unblock"
+      readonly entry?: string | undefined
+    }) =>
+      Effect.gen(function* () {
+        const user = yield* CurrentUser
+        const connection = yield* requireConnection(user.id, connectionId)
+        const router = routerOfConnection(connection)
+        if (router === null) return yield* new NotFound({ entity: "router", id: connectionId })
+        const models = yield* reader
+          .ListModels({ userId: user.id, connectionId, includeHidden: true })
+          .pipe(Effect.catchTag(["StorageError", "RpcClientError"], toServerError("SetProviderRouteBlock")))
+        const model =
+          (modelId ? models.find((m) => m.id === modelId) : undefined) ?? models.find((m) => m.key === modelKey) ?? null
+        const state = inspectRouterBlockState({ router, connection, model, modelKey, route })
+        const targetEntry = explicitEntry?.trim() || (scope === "connection" ? state.connectionEntry : state.modelEntry)
+
+        if (scope === "connection") {
+          if (router === "unorouter") {
+            const current = connection.providerSettings.unorouter ?? {}
+            const { next, changed } = applyIgnoreMutation(current.ignore, targetEntry, action)
+            if (!changed) return { router, entry: targetEntry, changed: false }
+            const { ignore: _dropped, ...restUno } = current
+            const nextUno = next.length > 0 ? { ...restUno, ignore: next } : restUno
+            yield* writer
+              .UpdateConnection({
+                userId: user.id,
+                connectionId,
+                expectedRowVersion: connection.rowVersion,
+                settings: {
+                  name: connection.name,
+                  baseUrl: connection.baseUrl,
+                  compat: connection.compat,
+                  cacheTtlS: connection.cacheTtlS,
+                  maxConcurrent: connection.maxConcurrent,
+                  presetOverrideRefId: connection.presetOverrideRefId,
+                  providerSettings: {
+                    ...connection.providerSettings,
+                    unorouter: nextUno
+                  }
+                }
+              })
+              .pipe(Effect.catchTag(["StorageError", "RpcClientError"], toServerError("SetProviderRouteBlock")))
+          } else {
+            const current = connection.providerSettings.routing ?? {}
+            const { next, changed } = applyIgnoreMutation(current.ignore, targetEntry, action)
+            if (!changed) return { router, entry: targetEntry, changed: false }
+            const { ignore: _dropped, ...restRouting } = current
+            const nextRouting = next.length > 0 ? { ...restRouting, ignore: next } : restRouting
+            yield* writer
+              .UpdateConnection({
+                userId: user.id,
+                connectionId,
+                expectedRowVersion: connection.rowVersion,
+                settings: {
+                  name: connection.name,
+                  baseUrl: connection.baseUrl,
+                  compat: connection.compat,
+                  cacheTtlS: connection.cacheTtlS,
+                  maxConcurrent: connection.maxConcurrent,
+                  presetOverrideRefId: connection.presetOverrideRefId,
+                  providerSettings: {
+                    ...connection.providerSettings,
+                    routing: nextRouting
+                  }
+                }
+              })
+              .pipe(Effect.catchTag(["StorageError", "RpcClientError"], toServerError("SetProviderRouteBlock")))
+          }
+          yield* warmth.refreshUser(user.id, true)
+          return { router, entry: targetEntry, changed: true }
+        }
+
+        if (!model) return yield* new NotFound({ entity: "model", id: modelKey })
+        const currentSettings = model.overrides.settings ?? {}
+        if (router === "unorouter") {
+          const currentUno = currentSettings.unorouter ?? {}
+          const { next, changed } = applyIgnoreMutation(currentUno.ignore, targetEntry, action)
+          if (!changed) return { router, entry: targetEntry, changed: false }
+          const { ignore: _dropped, ...restUno } = currentUno
+          const nextUno =
+            next.length > 0 || currentUno.ignoreMode === "replace" ? { ...restUno, ignore: next } : restUno
+          yield* writer
+            .EditModel({
+              userId: user.id,
+              modelId: model.id,
+              expectedRowVersion: model.rowVersion,
+              overrides: {
+                ...model.overrides,
+                settings: {
+                  ...currentSettings,
+                  unorouter: nextUno
+                }
+              }
+            })
+            .pipe(Effect.catchTag(["StorageError", "RpcClientError"], toServerError("SetProviderRouteBlock")))
+        } else {
+          const currentRouting = (currentSettings.routing ?? {}) as Readonly<Record<string, unknown>>
+          const currentIgnore = Array.isArray(currentRouting.ignore)
+            ? currentRouting.ignore.filter((v): v is string => typeof v === "string")
+            : undefined
+          const { next, changed } = applyIgnoreMutation(currentIgnore, targetEntry, action)
+          if (!changed) return { router, entry: targetEntry, changed: false }
+          const { ignore: _dropped, ...restRouting } = currentRouting
+          const nextRouting =
+            next.length > 0 || currentRouting.ignoreMode === "replace" ? { ...restRouting, ignore: next } : restRouting
+          yield* writer
+            .EditModel({
+              userId: user.id,
+              modelId: model.id,
+              expectedRowVersion: model.rowVersion,
+              overrides: {
+                ...model.overrides,
+                settings: {
+                  ...currentSettings,
+                  routing: nextRouting
+                }
+              }
+            })
+            .pipe(Effect.catchTag(["StorageError", "RpcClientError"], toServerError("SetProviderRouteBlock")))
+        }
+        yield* warmth.refreshUser(user.id, true)
+        return { router, entry: targetEntry, changed: true }
       })
   }
 })

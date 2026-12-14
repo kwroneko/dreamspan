@@ -72,6 +72,36 @@ export const UnoRouterOverview = Schema.Struct({
 })
 export type UnoRouterOverview = typeof UnoRouterOverview.Type
 
+/** Current blocklist status, resolved entries, and inline warnings for one served router route. */
+export const RouterBlockState = Schema.Struct({
+  router: Schema.Literals(["unorouter", "openrouter"]),
+  connectionId: ConnectionId,
+  connectionName: Schema.String,
+  modelId: Schema.NullOr(ModelId),
+  modelKey: Schema.String,
+  /** Original serving upstream recorded on the message (e.g. UnoRouter group or OpenRouter provider). */
+  route: Schema.String,
+  /** Plain human-readable provider/supplier name shown in the dialog and toasts. */
+  displayName: Schema.String,
+  /** Entry added to or removed from the model-level blocklist. */
+  modelEntry: Schema.String,
+  /** Entry added to or removed from the connection-wide blocklist. */
+  connectionEntry: Schema.String,
+  /** Whether this model still exists on the connection (required for model-scoped blocks). */
+  hasModel: Schema.Boolean,
+  /** Whether `modelEntry` is already present in the model's own blocklist. */
+  blockedOnModel: Schema.Boolean,
+  /** Whether `connectionEntry` is already present in the connection's blocklist. */
+  blockedOnConnection: Schema.Boolean,
+  /** Whether the model replaces (rather than extends) the connection blocklist. */
+  modelReplacesIgnore: Schema.Boolean,
+  /** Inline warnings if blocking at model scope (conflicts, 0 eligible providers, etc.). */
+  modelWarnings: Schema.Array(Schema.String),
+  /** Inline warnings if blocking at connection scope (replace mode, conflicts, 0 eligible providers, etc.). */
+  connectionWarnings: Schema.Array(Schema.String)
+})
+export type RouterBlockState = typeof RouterBlockState.Type
+
 export class DiscountRouterApi extends RpcGroup.make(
   /** Sets or clears a connection's optional encrypted Account Access Token (e.g. UnoRouter API access). */
   Rpc.make("SetConnectionAccessToken", {
@@ -143,6 +173,35 @@ export class DiscountRouterApi extends RpcGroup.make(
       reason: Schema.optionalKey(Schema.String)
     },
     success: Schema.Struct({ blockedEntry: Schema.String }),
+    error: Schema.Union([NotFound, StaleWrite, ServerError])
+  }),
+  /** Inspects current block status, normalized entries, and conflict warnings for a UnoRouter or OpenRouter route. */
+  Rpc.make("GetProviderRouteBlockState", {
+    payload: {
+      connectionId: ConnectionId,
+      modelId: Schema.optionalKey(Schema.NullOr(ModelId)),
+      modelKey: Schema.String,
+      route: Schema.String
+    },
+    success: RouterBlockState,
+    error: Schema.Union([NotFound, ServerError])
+  }),
+  /** Blocks or unblocks a UnoRouter or OpenRouter provider at model or connection scope (powers dialog + Undo). */
+  Rpc.make("SetProviderRouteBlock", {
+    payload: {
+      connectionId: ConnectionId,
+      modelId: Schema.optionalKey(Schema.NullOr(ModelId)),
+      modelKey: Schema.String,
+      route: Schema.String,
+      scope: Schema.Literals(["model", "connection"]),
+      action: Schema.Literals(["block", "unblock"]),
+      entry: Schema.optionalKey(Schema.String)
+    },
+    success: Schema.Struct({
+      router: Schema.Literals(["unorouter", "openrouter"]),
+      entry: Schema.String,
+      changed: Schema.Boolean
+    }),
     error: Schema.Union([NotFound, StaleWrite, ServerError])
   })
 ) {}

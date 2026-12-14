@@ -15,6 +15,7 @@ import {
   type ForkId,
   PathEntry,
   RecordedGeneration,
+  type ServedRoute,
   type SlotId,
   type SpeakerPick,
   Version,
@@ -22,7 +23,9 @@ import {
   versionInContext
 } from "@dreamspan/shared/chat.ts"
 import { User, type UserId } from "@dreamspan/shared/domain.ts"
+import { isOpenRouterTarget } from "@dreamspan/shared/openrouterRouting.ts"
 import { recordedModelLabel } from "@dreamspan/shared/stApis.ts"
+import { isUnoRouterTarget } from "@dreamspan/shared/unorouterRouting.ts"
 import { Schema } from "effect"
 
 /**
@@ -174,6 +177,8 @@ export interface VersionRow {
   readonly model_label?: string | null
   /** Its model's connection kind and key, as JSON (`versionExtras`); absent on a row just inserted. */
   readonly model_ref_json?: string | null
+  /** Last serving router route from `llm_requests` + `connections`, as JSON (`versionExtras`). */
+  readonly served_route_json?: string | null
   /** Its agent rollout's tool calls and run time, as JSON (`versionExtras`); null without steps. */
   readonly steps_material?: string | null
   readonly steps_json?: string | null
@@ -212,6 +217,24 @@ export const versionExtras = (alias: string) =>
     WHERE m.id = ${alias}.model_id) AS model_label,
   (SELECT json_object('provider', c.kind, 'model', m.model_key) FROM models m JOIN connections c ON c.id = m.connection_id
     WHERE m.id = ${alias}.model_id) AS model_ref_json,
+  (SELECT json_object(
+      'connectionId', q.connection_id,
+      'connectionName', c.name,
+      'provider', c.provider,
+      'kind', c.kind,
+      'baseUrl', c.base_url,
+      'modelId', q.model_id,
+      'modelKey', q.model_key,
+      'route', q.upstream
+    )
+    FROM llm_requests q INDEXED BY llm_requests_version
+    JOIN connections c ON c.id = q.connection_id AND c.deleted_at IS NULL
+    WHERE q.version_id = ${alias}.id
+      AND q.purpose IN ('generation', 'workshop')
+      AND q.upstream IS NOT NULL
+      AND q.upstream <> ''
+    ORDER BY q.started_at DESC, q.id DESC
+    LIMIT 1) AS served_route_json,
   (SELECT json_object('count', r.step_count, 'ms', r.completed_at - r.started_at) FROM rollouts r
     WHERE r.id = ${alias}.rollout_id AND (r.step_count > 0 OR r.mode IS NOT NULL)) AS steps_json,
   (SELECT json_object('transcript', json(p.transcript_json), 'tools', json_extract(p.context_snapshot_json, '$.agent.tools'),
@@ -286,6 +309,36 @@ export const rewriteColumns = (rewrite: StoredRewrite | undefined) => ({
       : null
 })
 
+/** Multi-provider router route that served this version, when known and the connection still exists. */
+const servedRouteOf = (row: VersionRow): { readonly servedRoute?: ServedRoute } => {
+  if (!row.served_route_json) return {}
+  const parsed = JSON.parse(row.served_route_json) as {
+    readonly connectionId: string
+    readonly connectionName: string
+    readonly provider: string
+    readonly kind: string
+    readonly baseUrl: string | null
+    readonly modelId: string | null
+    readonly modelKey: string
+    readonly route: string
+  }
+  const route = parsed.route?.trim()
+  if (!route) return {}
+  const target = { provider: parsed.provider, kind: parsed.kind, baseUrl: parsed.baseUrl }
+  const router = isUnoRouterTarget(target) ? "unorouter" : isOpenRouterTarget(target) ? "openrouter" : null
+  if (router === null) return {}
+  return {
+    servedRoute: {
+      router,
+      connectionId: parsed.connectionId,
+      connectionName: parsed.connectionName,
+      modelId: parsed.modelId,
+      modelKey: parsed.modelKey,
+      route
+    }
+  }
+}
+
 /** Its model's label and reference: the user's model where one is recorded, else what an import recorded. */
 const modelOf = (row: VersionRow) => {
   const imported = row.recorded_model_json
@@ -299,6 +352,7 @@ const modelOf = (row: VersionRow) => {
   return {
     model: row.model_label ?? (imported ? recordedModelLabel(imported.api, imported.model) : null),
     ...(ref ? { modelRef: ref } : {}),
+    ...servedRouteOf(row),
     ...(row.recorded_generation_json
       ? { recorded: JSON.parse(row.recorded_generation_json) as RecordedGeneration }
       : {})
