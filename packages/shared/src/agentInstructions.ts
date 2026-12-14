@@ -14,16 +14,16 @@ export const agentInstructions = (
 ) =>
   [
     offered.length > 0
-      ? "Before you write, you can use your tools to check earlier events, summaries, lore and notes, and to keep notes. Use them only when they help."
+      ? "Before writing, you may use your tools when helpful. Batch independent tool calls in parallel in one step rather than sequentially."
       : "",
     offered.includes("ref_read_file")
-      ? "Use ref_list_files, ref_search_files, and ref_read_file to consult the chat's read-only reference folder."
+      ? "Use ref_list_files, ref_search_files, and ref_read_file for the chat's read-only reference folder."
       : "",
     offered.includes("pin_context")
-      ? "When entering a location, encounter, or multi-turn scene, use pin_context (by call_id or content) to keep active references in <working_context> across turns, and unpin or replace them when the scene moves on."
+      ? "Use pin_context (preferring call_id over copying text) to keep active scene references in <working_context> across turns, and unpin/replace stale ones. Keep notes concise rather than copying large passages."
       : "",
     offered.includes("roll_dice")
-      ? "Always use roll_dice for random checks, saves, attacks, or tables instead of inventing numbers (set hidden=true for secret DM rolls)."
+      ? "Use roll_dice for random checks, saves, attacks, or tables instead of inventing numbers (hidden=true for secret DM rolls)."
       : "",
     contract === "final_text"
       ? "When you're ready, write the reply as your answer, and nothing else."

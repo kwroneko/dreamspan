@@ -1933,17 +1933,14 @@ const helperTask = (args: HelperArgs) => {
 
 const helperDescription = (entries?: ReadonlyArray<SubagentModelEntry>) =>
   [
-    "Asks the story helper, a subagent with a fresh context and your read tools (plus any attached reference files and opted-in read-only MCP servers), to do one of two things and report back briefly:",
-    "- Do multi-step research/synthesis across long chat history, reference files/PDFs, or rule/campaign corpora (“Find everything in the campaign module about the Abbey and cross-check what the party heard earlier, with exact file/page refs to pin”): put the question in `task`.",
-    "- Check a draft of your reply against the story before you send it: put the draft in `draft`, and in `task` anything to look at especially. It reports contradictions with the messages, summaries, notes and lore; you fix them.",
-    "It sees only what you write, not this conversation, and it can't change anything. You wait for its report, which comes back as this call's result. Do single targeted lookups (one known page, one spell, one search) yourself — only delegate multi-step searches or heavy synthesis.",
+    "Delegate multi-step read-only research (across long history, files, or opted-in MCP corpora) or draft continuity checking (`draft`) to a fresh-context helper. Do single targeted lookups yourself.",
     ...(entries && entries.length > 1
       ? [
-          `Models it may run on (\`model\`, by name; only these):\n${modelLines(entries)}\nWithout \`model\` it runs on ${
+          `Models (\`model\`):\n${modelLines(entries)}\nDefault: ${
             chosenEntry(
               entries,
               builtinSubagentTypes.find((t) => t.id === "helper")
-            )?.alias ?? "the first"
+            )?.alias ?? "first"
           }.`
         ]
       : [])
@@ -1951,18 +1948,12 @@ const helperDescription = (entries?: ReadonlyArray<SubagentModelEntry>) =>
 
 const helperParameters = (entries?: ReadonlyArray<SubagentModelEntry>) =>
   Type.Object({
-    task: Type.String({
-      description: "The question to look up, or what to look at especially in the draft. It can't see this chat."
-    }),
-    draft: Type.Optional(
-      Type.String({ description: "Your draft reply, to check against the story. Absent: it looks the question up." })
-    ),
+    task: Type.String({ description: "Question to research, or focus for checking `draft` (helper sees no chat context)." }),
+    draft: Type.Optional(Type.String({ description: "Draft reply to fact-check against the story." })),
     ...(entries && entries.length > 1
       ? {
           model: Type.Optional(
-            Type.String({
-              description: `The model it runs on, by name from the list above: ${entries.map((e) => e.alias).join(", ")}.`
-            })
+            Type.String({ description: `Model name: ${entries.map((e) => e.alias).join(", ")}.` })
           )
         }
       : {})

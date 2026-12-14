@@ -18,6 +18,7 @@ import { STORY_HELPER } from "@dreamspan/shared/subagents.ts"
 import { Effect } from "effect"
 import { defaultMode } from "../src/agent/modes.ts"
 import { evaluateDice, parseDiceExpression, rollDice } from "../src/agent/tools/dice.ts"
+import { LORE_QUERY_CAP_CHARS, lookupLore } from "../src/agent/tools/lore.ts"
 import { exportStPreset } from "../src/formats/preset.ts"
 import { builtinPreset } from "../src/db/assemblySources.ts"
 import { replaceMarkdownSection } from "../src/agent/tools/notes.ts"
@@ -1000,4 +1001,70 @@ describe("End-to-end: pin_context by call_id, hidden notes, and tail context ass
       assert.strictEqual(resolveAgentSettings(castReset, castReset.presetAgentDefaults).spoilerSafe, true)
     }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
   })
+
+  it.effect("lookup_lore supports list mode, batch entries read, and caps oversized query output to excerpts", () =>
+    Effect.gen(function* () {
+      const longBody = (label: string) => `${label} lore details about Waterdeep. ` + "A".repeat(4500)
+      const stubEntries = [
+        { book: "Faerun", uid: 1, title: "Waterdeep North", keys: ["waterdeep", "north"], content: longBody("North") },
+        { book: "Faerun", uid: 2, title: "Waterdeep Docks", keys: ["waterdeep", "docks"], content: longBody("Docks") },
+        { book: "Faerun", uid: 3, title: "Yawning Portal", keys: ["tavern", "portal"], content: "Famous tavern above Undermountain." }
+      ]
+      const ctx = {
+        userId: "u1" as UserId,
+        chatId: "c1" as ChatId,
+        forkId: null,
+        slotId: "s1" as SlotId,
+        rolloutId: "r1",
+        toolCallId: "tc1",
+        reader: {
+          LookupLore: ({
+            query,
+            entry,
+            entries,
+            list,
+            limit
+          }: {
+            query: string | null
+            entry: string | null
+            entries?: ReadonlyArray<string>
+            list?: boolean
+            limit: number
+          }) => {
+            const named = new Set(
+              [...(entry ? [entry] : []), ...(entries ?? [])].map((s) => s.trim().toLowerCase()).filter(Boolean)
+            )
+            const matched =
+              named.size > 0
+                ? stubEntries.filter((e) => named.has(e.title.toLowerCase()) || named.has(String(e.uid)))
+                : list && !query
+                  ? stubEntries
+                  : stubEntries.filter((e) =>
+                      `${e.title} ${e.keys.join(" ")} ${e.content}`.toLowerCase().includes((query ?? "").toLowerCase())
+                    )
+            return Effect.succeed({ books: 1, total: matched.length, entries: matched.slice(0, limit) })
+          }
+        }
+      } as unknown as ToolContext
+
+      const listed = yield* lookupLore.execute(ctx, { list: true })
+      assert.isUndefined(listed.isError)
+      assert.include(listed.text, "“Waterdeep North”")
+      assert.include(listed.text, "“Yawning Portal”")
+      assert.notInclude(listed.text, "AAAA")
+
+      const bigSearch = yield* lookupLore.execute(ctx, { query: "waterdeep" })
+      assert.isBelow(bigSearch.text.length, LORE_QUERY_CAP_CHARS)
+      assert.include(bigSearch.text, "Showing excerpts for 2 matches")
+      assert.include(bigSearch.text, "entries:")
+      assert.notInclude(bigSearch.text, "A".repeat(400))
+
+      const smallSearch = yield* lookupLore.execute(ctx, { query: "tavern" })
+      assert.include(smallSearch.text, "Famous tavern above Undermountain.")
+
+      const batch = yield* lookupLore.execute(ctx, { entries: ["Waterdeep North", "Yawning Portal"] })
+      assert.include(batch.text, "North lore details about Waterdeep.")
+      assert.include(batch.text, "Famous tavern above Undermountain.")
+    })
+  )
 })

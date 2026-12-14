@@ -381,11 +381,10 @@ export const readResultTool: RolloutTool<{ readonly call: string; readonly offse
   label: "Read more of a server's result",
   explanation: "Read the rest of a long result from an MCP server",
   effect: "read",
-  description:
-    "Reads more of a long result one of your MCP server tools returned in this reply. Use it when a result says it continues; give its call id and the offset it names.",
+  description: "Read more of a shortened MCP tool result from this reply.",
   parameters: Type.Object({
-    call: Type.String({ description: "The tool call id of the server tool's result." }),
-    offset: Type.Optional(Type.Integer({ minimum: 0, description: "Where to start, as the result says (0)." }))
+    call: Type.String({ description: "Tool call id." }),
+    offset: Type.Optional(Type.Integer({ minimum: 0, description: "Start offset (default 0)." }))
   }),
   summarize: ({ call }) => call,
   execute: (context, { call, offset = 0 }) =>

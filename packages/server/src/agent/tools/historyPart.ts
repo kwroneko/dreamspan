@@ -71,13 +71,12 @@ export const searchChat: StoryToolV1<{
   label: "Searched the chat",
   explanation: "Search the chat's earlier messages",
   effect: "read",
-  description:
-    "Searches the story's earlier messages for words, newest first, and returns short excerpts with their message addresses. In a private joined view, copy the v… address exactly into read_messages or before_message; it names only a row you know. Other views use message numbers. A message another thread or chat brought in when it was joined is named by its number there too, as “Message 55 (At the docks #47)”. Use it to find when something happened or was said, then read_messages to read the passage. Don't use it for what's already in front of you.",
+  description: "Search earlier story messages for words (newest first); returns excerpts and addresses.",
   parameters: Type.Object({
-    query: Type.String({ description: "Words that must all appear, case aside." }),
-    speaker: Type.Optional(Type.String({ description: "Only messages by this character." })),
-    limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 20, description: "Most results (8)." })),
-    before_message: Type.Optional(addressParameter("Only messages before this address."))
+    query: Type.String({ description: "All words must appear (case-insensitive)." }),
+    speaker: Type.Optional(Type.String({ description: "Filter by character name." })),
+    limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 20, description: "Max hits (default 8)." })),
+    before_message: Type.Optional(addressParameter("Only before this address."))
   }),
   summarize: ({ query }) => query,
   execute: (context, { query, speaker, limit = 8, before_message }) =>
@@ -101,7 +100,8 @@ export const searchChat: StoryToolV1<{
             .slice(0, Math.min(limit, 20))
           return {
             text: hits.length
-              ? hits.map((m) => `${place(m)}, ${m.speaker}: ${excerpt(m.content, words)}`).join("\n")
+              ? hits.map((m) => `${place(m)}, ${m.speaker}: ${excerpt(m.content, words)}`).join("\n") +
+                "\n[Pass the v… address to read_messages or before_message.]"
               : PRIVATE_EMPTY
           }
         }
@@ -146,14 +146,11 @@ export const readMessages: StoryToolV1<{
   label: "Read earlier messages",
   explanation: "Read earlier messages in full",
   effect: "read",
-  description:
-    "Reads earlier messages of the story verbatim, from an address on. In a private joined view copy the exact v… address returned by search_chat; numbers there refer only to your view, and from: 1 starts at your first known row. Rows there have no joined_from offset; unavailable and stale addresses have the same answer. Use it after search_chat or expand_summary to read a passage in full. A joined thread or chat is one message holding its messages: to start inside it, give its number in joined_from (47 for “Message 55 (At the docks #47)”).",
+  description: "Read earlier story messages verbatim starting at an address (number or v… id).",
   parameters: Type.Object({
-    from: addressParameter("The first message address, or 1 for the start."),
-    count: Type.Optional(Type.Integer({ minimum: 1, maximum: 20, description: "How many (5, at most 20)." })),
-    joined_from: Type.Optional(
-      addressParameter("In a whole-thread numbered join at `from`: the source number there to start at.")
-    )
+    from: addressParameter("Starting address (1 for start)."),
+    count: Type.Optional(Type.Integer({ minimum: 1, maximum: 20, description: "Max messages (default 5)." })),
+    joined_from: Type.Optional(addressParameter("Optional starting number inside a joined thread at `from`."))
   }),
   summarize: ({ from, count = 5 }) =>
     typeof from === "number" ? `Messages ${from}–${from + count - 1}` : `From ${from}`,
@@ -220,14 +217,11 @@ export const expandSummary: StoryToolV1<{
   label: "Opened a summary",
   explanation: "Open a summary for more detail",
   effect: "read",
-  description:
-    "Opens a summary in your context, named by the messages it covers (its from and to): a first-level summary gives its messages, a higher one the summaries it condenses. A summary a joined thread or chat brought is named by its messages there, with its name in joined. This tool is unavailable in a private joined view; use search_chat and read_messages instead. Use it when a summary leaves out a detail you need.",
+  description: "Expand an earlier story summary into its messages or child summaries.",
   parameters: Type.Object({
-    messages: Type.String({ description: "The range the summary covers, as “120–180”." }),
-    joined: Type.Optional(
-      Type.String({ description: "For a joined thread's or chat's summary: its name, as “At the docks”." })
-    ),
-    max_tokens: Type.Optional(Type.Integer({ minimum: 200, maximum: 8000, description: "At most this much (2000)." }))
+    messages: Type.String({ description: "Covered range, e.g. “120–180”." }),
+    joined: Type.Optional(Type.String({ description: "Joined thread/chat title, if any." })),
+    max_tokens: Type.Optional(Type.Integer({ minimum: 200, maximum: 8000, description: "Token cap (default 2000)." }))
   }),
   summarize: ({ messages, joined }) => (joined ? `Messages ${messages} of “${joined}”` : `Messages ${messages}`),
   execute: (context, { messages, joined, max_tokens = 2000 }) =>
@@ -287,11 +281,10 @@ export const searchSummaries: StoryToolV1<{ readonly query: string; readonly lim
   label: "Searched the summaries",
   explanation: "Search the summaries",
   effect: "read",
-  description:
-    "Searches the summaries of earlier parts of the story for words, and returns which messages each match covers; a joined thread's or chat's summary is named by its messages there. This tool is unavailable in a private joined view; use search_chat and read_messages instead. Use it to find roughly when something happened, then expand_summary or read_messages.",
+  description: "Search earlier story summaries for words; returns matching message ranges.",
   parameters: Type.Object({
-    query: Type.String({ description: "Words that must all appear, case aside." }),
-    limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 20, description: "Most results (5)." }))
+    query: Type.String({ description: "All words must appear (case-insensitive)." }),
+    limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 20, description: "Max hits (default 5)." }))
   }),
   summarize: ({ query }) => query,
   execute: (context, { query, limit = 5 }) =>

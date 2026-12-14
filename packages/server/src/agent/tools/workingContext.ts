@@ -90,30 +90,16 @@ export const pinContext: RolloutTool<{
   explanation: "Pin retrieved excerpts into working context across turns",
   effect: "chat_state",
   description:
-    "Pins a retrieved reference excerpt into your branch-causal <working_context> tail block so it stays visible on future turns (reverted automatically on swipe). Prefer passing call_id from a read/MCP/file/helper tool you just called (zero copy tokens!), or provide content directly. Use replace=[...] to swap out stale pins atomically when moving to a new room, encounter, or topic.",
+    "Pin a reference excerpt into <working_context> across turns (reverts on swipe). Prefer `call_id` from a tool result in this turn (0 copy tokens) over `content`.",
   parameters: Type.Object({
-    title: Type.String({
-      description: "Short descriptive label, e.g. 'CoS p.125-127: Old Bonegrinder' or 'Goblin Boss'."
-    }),
-    call_id: Type.Optional(
-      Type.String({
-        description: "Tool call ID from this reply whose result text should be pinned directly without copying."
-      })
-    ),
-    content: Type.Optional(Type.String({ description: "Explicit text to pin (use when not pinning from a call_id)." })),
-    id: Type.Optional(
-      Type.String({ description: "Optional short stable pin ID (e.g. 'room_14'); auto-assigned if omitted." })
-    ),
-    replace: Type.Optional(
-      Type.Array(Type.String(), {
-        description: "Existing pin IDs to unpin atomically in this same call (great for swapping scenes)."
-      })
-    ),
-    offset: Type.Optional(
-      Type.Integer({ minimum: 0, description: "With call_id: character offset into the tool result to start pinning." })
-    ),
+    title: Type.String({ description: "Short label." }),
+    call_id: Type.Optional(Type.String({ description: "Tool call ID from this turn to pin directly." })),
+    content: Type.Optional(Type.String({ description: "Explicit text (if not using `call_id`)." })),
+    id: Type.Optional(Type.String({ description: "Optional stable pin ID." })),
+    replace: Type.Optional(Type.Array(Type.String(), { description: "Stale pin IDs to unpin in this call." })),
+    offset: Type.Optional(Type.Integer({ minimum: 0, description: "Char offset into `call_id` result." })),
     max_chars: Type.Optional(
-      Type.Integer({ minimum: 100, maximum: MAX_PIN_CHARS, description: "With call_id: max characters to pin." })
+      Type.Integer({ minimum: 100, maximum: MAX_PIN_CHARS, description: "Max chars from `call_id`." })
     )
   }),
   summarize: ({ title }) => `“${title}”`,
@@ -249,11 +235,10 @@ export const unpinContext: RolloutTool<{
   label: "Unpinned working reference",
   explanation: "Unpin stale excerpts from working context",
   effect: "chat_state",
-  description:
-    "Removes one or more pinned working references (by their ids from <working_context>) or clears all of them with all=true when moving to a new scene.",
+  description: "Remove pinned working references by `ids` or clear all (`all: true`).",
   parameters: Type.Object({
-    ids: Type.Optional(Type.Array(Type.String(), { description: "Pin IDs to remove, e.g. ['p1', 'p2']." })),
-    all: Type.Optional(Type.Boolean({ description: "True to clear all pinned working references." }))
+    ids: Type.Optional(Type.Array(Type.String(), { description: "Pin IDs to remove." })),
+    all: Type.Optional(Type.Boolean({ description: "Clear all pins." }))
   }),
   summarize: ({ ids, all }) => (all ? "all pins" : (ids ?? []).join(", ") || "pins"),
   execute: (context, args) =>

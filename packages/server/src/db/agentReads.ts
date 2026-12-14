@@ -469,7 +469,7 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
         )
       }).pipe(query("KnowersOf")),
 
-    LookupLore: ({ userId, rolloutId, query: text, entry, limit }) =>
+    LookupLore: ({ userId, rolloutId, query: text, entry, entries: requestedEntries, list, limit }) =>
       Effect.gen(function* () {
         const [row] = yield* sql<{ readonly books: string | null }>`
           SELECT json_extract(p.context_snapshot_json, '$.agentLore') AS books
@@ -483,7 +483,11 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
           .toLowerCase()
           .split(/\s+/)
           .filter((w) => w.length > 0)
-        const named = entry?.trim().toLowerCase() ?? null
+        const namedSet = new Set(
+          [...(entry ? [entry] : []), ...(requestedEntries ?? [])]
+            .map((s) => s.trim().toLowerCase())
+            .filter((s) => s.length > 0)
+        )
         const found: Array<{
           readonly rank: number
           readonly hit: { book: string; uid: number; title: string; keys: Array<string>; content: string }
@@ -500,15 +504,17 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
             const lowerKeys = keys.map((k) => k.toLowerCase())
             const all = [e.comment, e.content, ...keys].join("\n").toLowerCase()
             const rank =
-              named !== null
-                ? e.comment.trim().toLowerCase() === named || String(e.uid) === named
+              namedSet.size > 0
+                ? namedSet.has(e.comment.trim().toLowerCase()) || namedSet.has(String(e.uid))
                   ? 0
                   : -1
-                : words.length === 0 || !words.every((w) => all.includes(w))
-                  ? -1
-                  : words.every((w) => lowerKeys.some((k) => k.includes(w)))
-                    ? 0
-                    : 1
+                : list === true && words.length === 0
+                  ? 0
+                  : words.length === 0 || !words.every((w) => all.includes(w))
+                    ? -1
+                    : words.every((w) => lowerKeys.some((k) => k.includes(w)))
+                      ? 0
+                      : 1
             if (rank < 0) continue
             found.push({
               rank,
@@ -518,6 +524,7 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
         }
         return {
           books: books.length,
+          total: found.length,
           entries: found
             .sort((a, b) => a.rank - b.rank)
             .slice(0, limit)

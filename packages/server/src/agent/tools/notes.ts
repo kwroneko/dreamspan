@@ -262,42 +262,20 @@ export const writeNote: RolloutTool<{
   explanation: "Write new notes for this chat",
   effect: "chat_state",
   description:
-    "Writes a new note for the chat, on from the next message on: a lasting fact the story should keep (an injury, an outfit, a promise, where someone is, or structured campaign state). It goes at the end of your context unless you give a depth. Set hud=true (with an optional short 1-line summary) for player-facing live trackers (character sheet, party status, combat, quests) so they appear in the player's HUD bar above the composer; pair with for='<character>' for a party member's sheet so it stays in context and in the HUD while that character is present (and drops out when they are away). Set hidden=true for behind-the-screen DM/GM notes (secrets, traps, NPC motives) that stay spoiler-gated from the player. Use edit_note to change a note that exists rather than writing another.",
+    "Create a new persistent note (active from next turn; use edit_note for existing ones). hud=true shows in the player HUD bar; hidden=true keeps DM notes spoiler-gated (mutually exclusive).",
   parameters: Type.Object({
-    title: Type.String({ description: "A short title, unique among the notes." }),
-    content: Type.String({ description: "The note's text (Markdown tables and headings supported)." }),
-    depth: Type.Optional(
-      Type.Integer({ minimum: 1, maximum: 100, description: "Place it this many messages from the end instead." })
-    ),
-    for: Type.Optional(
-      Type.String({
-        description:
-          "A character's name. With hud=true (or scope='present'), applies whenever that character is present in the scene (including on DM turns) and ties the HUD pill to them. Otherwise applies only on that character's turns."
-      })
-    ),
+    title: Type.String({ description: "Unique short title." }),
+    content: Type.String({ description: "Markdown body." }),
+    depth: Type.Optional(Type.Integer({ minimum: 1, maximum: 100, description: "Messages from end (default: tail)." })),
+    for: Type.Optional(Type.String({ description: "Character name to scope this note to." })),
     scope: Type.Optional(
       Type.Union([Type.Literal("present"), Type.Literal("turn")], {
-        description:
-          "With for: 'present' includes the note whenever the character is present in the scene (default for hud=true); 'turn' includes it only on that character's own turns (default for non-HUD notes)."
+        description: "With `for`: 'present' while in scene (default for HUD), 'turn' on own turns only."
       })
     ),
-    hidden: Type.Optional(
-      Type.Boolean({
-        description: "True for a spoiler-gated DM-only note hidden from the player (mutually exclusive with hud)."
-      })
-    ),
-    hud: Type.Optional(
-      Type.Boolean({
-        description:
-          "True to display this note in the player's live HUD bar above the composer (mutually exclusive with hidden)."
-      })
-    ),
-    summary: Type.Optional(
-      Type.String({
-        description:
-          "Short glanceable 1-line status shown on the collapsed HUD pill (aim for ≤ 40 chars, e.g. 'HP 24/32 · Slots 2/4' or 'Rd 3 · 2 wolves'). Used with hud=true."
-      })
-    )
+    hidden: Type.Optional(Type.Boolean({ description: "Spoiler-gated DM-only note." })),
+    hud: Type.Optional(Type.Boolean({ description: "Show in player's live HUD bar." })),
+    summary: Type.Optional(Type.String({ description: "Short 1-line HUD pill status (≤40 chars)." }))
   }),
   summarize: ({ title }) => `“${title}”`,
   execute: (context, args) =>
@@ -424,36 +402,17 @@ export const editNote: RolloutTool<{
   explanation: "Change the notes you let it change",
   effect: "chat_state",
   description:
-    "Changes a note's text from the next message on, by its title: update a single Markdown section (section + content, preferred for structured sheets/trackers), replace one exact passage (find + replace), or give the whole new text as content. You may also update hud, summary (short 1-line HUD pill status), or hidden. Only notes you may change.",
+    "Edit an existing note (from next turn): replace a Markdown `section` (+ `content`), replace exact `find`→`replace`, replace full `content`, or update `hud`/`summary`/`hidden`.",
   parameters: Type.Object({
-    note: Type.String({ description: "The note's title." }),
-    section: Type.Optional(
-      Type.String({
-        description:
-          "Markdown heading name to replace (e.g. 'Combat' or '## Combat'). Provide new section body in content."
-      })
-    ),
-    create_section: Type.Optional(
-      Type.Boolean({ description: "With section: append a new '## <section>' block if the heading doesn't exist yet." })
-    ),
-    find: Type.Optional(Type.String({ description: "The passage to change, exactly as it stands, once in the note." })),
-    replace: Type.Optional(Type.String({ description: "What it becomes; empty removes it." })),
-    content: Type.Optional(
-      Type.String({ description: "The section's new body (when section is set) or the note's whole new text." })
-    ),
-    hidden: Type.Optional(
-      Type.Boolean({ description: "Optionally mark or unmark this note as a spoiler-gated hidden DM note." })
-    ),
-    hud: Type.Optional(
-      Type.Boolean({
-        description: "Optionally show or remove this note from the player's live HUD bar above the composer."
-      })
-    ),
-    summary: Type.Optional(
-      Type.String({
-        description: "Short glanceable 1-line status for the HUD pill (aim for ≤ 40 chars; empty string clears it)."
-      })
-    )
+    note: Type.String({ description: "Note title." }),
+    section: Type.Optional(Type.String({ description: "Heading to replace (body in `content`)." })),
+    create_section: Type.Optional(Type.Boolean({ description: "Append `## <section>` if missing." })),
+    find: Type.Optional(Type.String({ description: "Exact unique text to replace." })),
+    replace: Type.Optional(Type.String({ description: "Replacement text (empty deletes)." })),
+    content: Type.Optional(Type.String({ description: "New section body or full note text." })),
+    hidden: Type.Optional(Type.Boolean({ description: "Set DM-only spoiler flag." })),
+    hud: Type.Optional(Type.Boolean({ description: "Set live HUD bar flag." })),
+    summary: Type.Optional(Type.String({ description: "1-line HUD pill status (≤40 chars; empty clears)." }))
   }),
   summarize: ({ note, section }) => (section ? `“${note}” (${section})` : `“${note}”`),
   execute: (context, args) =>

@@ -6850,10 +6850,13 @@ const ReadOpsOwn = RpcGroup.make(
       rolloutId: Schema.String,
       query: Schema.NullOr(Schema.String),
       entry: Schema.NullOr(Schema.String),
+      entries: Schema.optionalKey(Schema.Array(Schema.String)),
+      list: Schema.optionalKey(Schema.Boolean),
       limit: Schema.Int
     },
     success: Schema.Struct({
       books: Schema.Int,
+      total: Schema.Int,
       entries: Schema.Array(
         Schema.Struct({
           book: Schema.String,

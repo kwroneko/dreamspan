@@ -189,18 +189,11 @@ export const rollDice: RolloutTool<{
   label: "Rolled dice",
   explanation: "Roll dice (standard tabletop notation, public or hidden)",
   effect: "read",
-  description:
-    "Rolls unbiased random dice using standard tabletop notation (e.g. '1d20+5', '2d20kh1+4' for advantage, '2d20kl1+4' for disadvantage, '4d6dl1', '2d6+1d4+3'). Always use this instead of inventing random numbers. Set hidden=true for secret DM/GM rolls the player shouldn't see.",
+  description: "Roll unbiased dice (e.g. '1d20+5', '2d20kh1+4', '4d6dl1'). Use instead of inventing numbers.",
   parameters: Type.Object({
-    expression: Type.String({
-      description: "Dice formula, e.g. '1d20+5', '2d20kh1+3', '2d20kl1', '4d6dl1', '8d6'."
-    }),
-    reason: Type.Optional(
-      Type.String({ description: "Short label for what the roll is for, e.g. 'Dexterity save vs DC 15'." })
-    ),
-    hidden: Type.Optional(
-      Type.Boolean({ description: "True for a secret DM roll (hidden from public roll display in spoiler-safe mode)." })
-    )
+    expression: Type.String({ description: "Dice formula (NdM, kh/kl/dh/dl, +/-)." }),
+    reason: Type.Optional(Type.String({ description: "Short label for the roll." })),
+    hidden: Type.Optional(Type.Boolean({ description: "Secret DM roll (hidden in spoiler-safe mode)." }))
   }),
   execute: (_context, args) =>
     Effect.sync(() => {

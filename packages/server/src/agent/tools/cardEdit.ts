@@ -39,18 +39,16 @@ export const editCard: RolloutTool<{
   explanation: "Change the character details you let it change",
   effect: "chat_state",
   description:
-    "Changes a passage of a character's card in this chat from the next message on, when the story changes it for good (a new outfit, a lost arm). Give the passage exactly as it stands, once in the field, and what it becomes; to change it again later, give the passage as you last wrote it. The card itself stays as it is. Only fields you may change.",
+    "Update an editable character card field for this chat (from next turn; original card unchanged). Give exact unique `find` text and `replace`.",
   parameters: Type.Object({
-    character: Type.String({ description: "The character's name." }),
+    character: Type.String({ description: "Character name." }),
     field: Type.Union(
       REPLACEABLE_CARD_FIELDS.map((f) => Type.Literal(f)),
-      { description: "The card field." }
+      { description: "Card field." }
     ),
-    find: Type.String({ description: "The passage to change, exactly as it stands." }),
-    replace: Type.String({ description: "What it becomes; empty removes it." }),
-    wrap: Type.Optional(
-      Type.String({ description: `How the changed passage reads, with {{text}} in it. Default: ${DEFAULT_WRAP}` })
-    )
+    find: Type.String({ description: "Exact unique text to replace." }),
+    replace: Type.String({ description: "Replacement (empty removes)." }),
+    wrap: Type.Optional(Type.String({ description: `Wrapper with {{text}} (default: ${DEFAULT_WRAP}).` }))
   }),
   summarize: ({ character, field }) => `${character}: ${FIELD_NAMES[field] ?? field}`,
   execute: (context, args) =>

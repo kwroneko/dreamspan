@@ -8,14 +8,13 @@ export const presencePart: PresenceTool & { readonly source: string } = {
   label: "Changed who's present",
   explanation: "Mark characters present or away",
   effect: "chat_state",
-  description:
-    "Marks a character as present in the scene or away from it, from the next message on. An away character isn't picked to reply until it's back. Use it when a character leaves or returns in the story.",
+  description: "Mark a character present in or away from the scene (from next turn).",
   parameters: {
     type: "object",
     required: ["character", "present"],
     properties: {
-      character: { type: "string", description: "The character's name." },
-      present: { type: "boolean", description: "True when the character is in the scene." }
+      character: { type: "string", description: "Character name." },
+      present: { type: "boolean", description: "True if present." }
     }
   },
   summarize: ({ character, present }) => `${character}: ${present ? "present" : "away"}`,

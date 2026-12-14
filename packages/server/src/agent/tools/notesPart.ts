@@ -23,12 +23,9 @@ export const listNotes: NoteReadToolV1<{ readonly note?: string }> = {
   label: "Looked at the notes",
   explanation: "List or read this chat's notes",
   effect: "read",
-  description:
-    "Lists the chat's notes and its characters' notes (title, owner, on/off, HUD/DM status, editable). Pass `note` with a title to read that note's full text on demand (useful for notes that are off or belong to an away character).",
+  description: "List chat/character notes, or pass `note` to read one note in full (even if off or away).",
   parameters: Type.Object({
-    note: Type.Optional(
-      Type.String({ description: "Optional note title to read in full instead of listing all notes." })
-    )
+    note: Type.Optional(Type.String({ description: "Title of one note to read in full." }))
   }),
   summarize: (args) => (args.note ? `“${args.note}”` : ""),
   execute: (context, args) =>
@@ -72,11 +69,10 @@ export const switchNote: NoteSwitchToolV1<{ readonly note: string; readonly on: 
   label: "Switched a note",
   explanation: "Switch the notes you let it change",
   effect: "chat_state",
-  description:
-    "Turns one of the notes on or off from the next message on, by its title (list_notes gives them). Only notes you may change.",
+  description: "Toggle an editable note on or off from the next message on.",
   parameters: Type.Object({
-    note: Type.String({ description: "The note's title." }),
-    on: Type.Boolean({ description: "True to turn it on." })
+    note: Type.String({ description: "Note title." }),
+    on: Type.Boolean({ description: "True to enable." })
   }),
   summarize: ({ note, on }) => `“${note}”: ${on ? "on" : "off"}`,
   execute: (context, { note, on }) =>

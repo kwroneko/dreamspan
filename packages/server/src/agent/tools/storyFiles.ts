@@ -144,13 +144,10 @@ export const makeStoryFileTools = (deps: {
     explanation: "List files in the attached read-only reference folder",
     effect: "read",
     replyTool: false,
-    description:
-      "Lists files and subfolders inside this chat's attached read-only reference folder (relative paths). Use this to find chapters, Markdown docs, PDFs, or maps before reading them with ref_read_file.",
+    description: "List files/folders in the chat's read-only reference folder.",
     parameters: Type.Object({
-      path: Type.Optional(Type.String({ description: "Optional subfolder path relative to the reference folder." })),
-      depth: Type.Optional(
-        Type.Integer({ minimum: 1, maximum: 5, description: "How many folder levels deep (default 3)." })
-      )
+      path: Type.Optional(Type.String({ description: "Relative subfolder." })),
+      depth: Type.Optional(Type.Integer({ minimum: 1, maximum: 5, description: "Max depth (default 3)." }))
     }),
     summarize: ({ path }) => path || "reference folder",
     execute: (context, args) =>
@@ -205,21 +202,13 @@ export const makeStoryFileTools = (deps: {
     effect: "read",
     replyTool: false,
     description:
-      "Reads a file inside this chat's attached read-only reference folder. For Markdown/text files, returns numbered lines (use offset/limit). For PDFs, pass outline=true to get the Table of Contents and page count, or pages='1-5' (up to 15 pages) to read specific pages. For images (maps/art), returns the image directly when your model supports vision. Pass this call's call_id to pin_context if you want to keep the excerpt across turns.",
+      "Read a file from the reference folder: text/Markdown lines (`offset`/`limit`), PDF (`outline=true` or `pages='1-5'`), or image (vision).",
     parameters: Type.Object({
-      path: Type.String({ description: "File path relative to the reference folder." }),
-      offset: Type.Optional(
-        Type.Integer({ minimum: 1, description: "Text files: 1-based starting line (default 1)." })
-      ),
-      limit: Type.Optional(
-        Type.Integer({ minimum: 1, maximum: 1000, description: "Text files: max lines (default 300)." })
-      ),
-      pages: Type.Optional(
-        Type.String({ description: "PDFs only: page or range like '5' or '12-16' (default '1-5')." })
-      ),
-      outline: Type.Optional(
-        Type.Boolean({ description: "PDFs only: return the Table of Contents / outline and page count." })
-      )
+      path: Type.String({ description: "Relative file path." }),
+      offset: Type.Optional(Type.Integer({ minimum: 1, description: "Text: 1-based start line." })),
+      limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 1000, description: "Text: max lines (default 300)." })),
+      pages: Type.Optional(Type.String({ description: "PDF: page/range, e.g. '1-5'." })),
+      outline: Type.Optional(Type.Boolean({ description: "PDF: return outline & page count." }))
     }),
     summarize: ({ path, pages, outline }) => (outline ? `${path} (outline)` : pages ? `${path} (p. ${pages})` : path),
     execute: (context, args) =>
@@ -321,11 +310,10 @@ export const makeStoryFileTools = (deps: {
       explanation: "Search text and PDFs in the attached read-only reference folder",
       effect: "read",
       replyTool: false,
-      description:
-        "Searches text, Markdown, JSON, and PDF files inside this chat's attached read-only reference folder for all query words (case-insensitive), returning matching file paths, line or page numbers, and short excerpts.",
+      description: "Search text/Markdown/JSON/PDF files in the reference folder for all words (case-insensitive).",
       parameters: Type.Object({
-        query: Type.String({ description: "Words to search for (all words must appear on the line or PDF page)." }),
-        path: Type.Optional(Type.String({ description: "Optional subfolder relative to the reference folder." })),
+        query: Type.String({ description: "Words that must all appear." }),
+        path: Type.Optional(Type.String({ description: "Relative subfolder." })),
         max_matches: Type.Optional(
           Type.Integer({ minimum: 1, maximum: MAX_SEARCH_MATCHES, description: "Max hits (default 20)." })
         )

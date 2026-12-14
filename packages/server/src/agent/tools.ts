@@ -383,9 +383,8 @@ export const frozenTool = (tool: RolloutTool<never>): FrozenTool => ({
 export const sendMessageDefinition = {
   name: "send_message",
   label: "Sent the message",
-  description:
-    "Sends your reply: the next message of the story, written as it should appear. Call it once, when the reply is ready; it ends your turn.",
-  parameters: Type.Object({ message: Type.String({ description: "The message, exactly as it should appear." }) }),
+  description: "Send your final story reply and end your turn.",
+  parameters: Type.Object({ message: Type.String({ description: "Exact reply text." }) }),
   effect: "read"
 } satisfies FrozenTool
 
@@ -397,15 +396,13 @@ export const sendMessageDefinition = {
 export const noReplyDefinition = {
   name: "no_reply",
   label: "Stayed silent",
-  description:
-    "Passes this turn: your character says nothing now. Call it instead of send_message when your character would stay silent; it ends your turn.",
+  description: "Stay silent this turn instead of calling send_message; ends your turn.",
   parameters: Type.Object({}),
   effect: "read"
 } satisfies FrozenTool
 
 /** What `present` tells the model: the argument's whole contract, since nothing else explains it. */
-const PRESENT_DESCRIPTION =
-  "The names of the characters who are in the scene for this message, yours included. Leave out anyone who isn't there: they don't hear this message, and aren't picked to reply until they're back."
+const PRESENT_DESCRIPTION = "Names of characters present in the scene (yours included); omitted ones are marked away."
 
 /**
  * The send tool of a chat whose replies say who is present (`agent.send_presence`; DESIGN §3.5
@@ -418,7 +415,7 @@ export const sendMessageWithPresence = (mode: "optional" | "required"): FrozenTo
     ...sendMessageDefinition,
     description: `${sendMessageDefinition.description} Say who is in the scene in \`present\`.`,
     parameters: Type.Object({
-      message: Type.String({ description: "The message, exactly as it should appear." }),
+      message: Type.String({ description: "Exact reply text." }),
       present: mode === "required" ? present : Type.Optional(present)
     })
   }
