@@ -23,22 +23,25 @@ export const listNotes: NoteReadToolV1<{ readonly note?: string }> = {
   label: "Looked at the notes",
   explanation: "List or read this chat's notes",
   effect: "read",
-  description: "List chat/character notes, or pass `note` to read one note in full (even if off or away).",
+  description: "List active/editable notes, or pass `note` to read an active note in full (e.g. an away character's sheet).",
   parameters: Type.Object({
-    note: Type.Optional(Type.String({ description: "Title of one note to read in full." }))
+    note: Type.Optional(Type.String({ description: "Title of one active note to read in full." }))
   }),
   summarize: (args) => (args.note ? `“${args.note}”` : ""),
   execute: (context, args) =>
     safely(
       "list_notes",
       Effect.gen(function* () {
-        const notes = yield* context.notes
+        // Disabled non-editable notes are intentionally out of this chat and hidden from the model.
+        const notes = (yield* context.notes).filter((n) => n.active || n.editable)
         if (args.note && args.note.trim()) {
           const target = named(notes, args.note)
           if ("isError" in target) return target
+          if (!target.active)
+            return { text: `“${target.title}” is off for this chat and cannot be read while disabled.`, isError: true }
           const flags = [
             `${target.owner}'s`,
-            target.active ? "on" : "off",
+            "on",
             ...(target.hidden
               ? ["hidden DM note"]
               : target.hud
@@ -53,9 +56,7 @@ export const listNotes: NoteReadToolV1<{ readonly note?: string }> = {
           text: notes
             .map(
               (n) =>
-                `“${n.title}” (${n.owner}'s; ${n.active ? "on" : "off"}${n.hidden ? "; hidden DM note" : n.hud ? `; HUD${n.summary ? `: ${n.summary}` : ""}` : ""}${n.editable && !n.linked ? "; you may change it" : ""})${
-                  n.active ? "" : `: ${n.content.replace(/\s+/g, " ").slice(0, 200)}`
-                }`
+                `“${n.title}” (${n.owner}'s; ${n.active ? "on" : "off"}${n.hidden ? "; hidden DM note" : n.hud ? `; HUD${n.summary ? `: ${n.summary}` : ""}` : ""}${n.editable && !n.linked ? "; you may change it" : ""})`
             )
             .join("\n")
         }

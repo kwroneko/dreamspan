@@ -22,6 +22,7 @@ import { LORE_QUERY_CAP_CHARS, lookupLore } from "../src/agent/tools/lore.ts"
 import { exportStPreset } from "../src/formats/preset.ts"
 import { builtinPreset } from "../src/db/assemblySources.ts"
 import { replaceMarkdownSection } from "../src/agent/tools/notes.ts"
+import { listNotes } from "../src/agent/tools/notesPart.ts"
 import { makeStoryFileTools } from "../src/agent/tools/storyFiles.ts"
 import { pinContext, unpinContext } from "../src/agent/tools/workingContext.ts"
 import type { ToolContext } from "../src/agent/tools.ts"
@@ -1065,6 +1066,77 @@ describe("End-to-end: pin_context by call_id, hidden notes, and tail context ass
       const batch = yield* lookupLore.execute(ctx, { entries: ["Waterdeep North", "Yawning Portal"] })
       assert.include(batch.text, "North lore details about Waterdeep.")
       assert.include(batch.text, "Famous tavern above Undermountain.")
+    })
+  )
+
+  it.effect("list_notes hides disabled non-editable notes and never leaks disabled note content", () =>
+    Effect.gen(function* () {
+      const ctx = {
+        notes: Effect.succeed([
+          {
+            entity: "n1" as never,
+            title: "Disabled Card Note",
+            owner: "Game Master",
+            card: "c1" as never,
+            active: false,
+            editable: false,
+            linked: false,
+            hidden: false,
+            hud: false,
+            summary: undefined,
+            content: "UNRELATED_AU_SECRET_CONTENT"
+          },
+          {
+            entity: "n2" as never,
+            title: "Off Editable Note",
+            owner: "the chat",
+            card: null,
+            active: false,
+            editable: true,
+            linked: false,
+            hidden: false,
+            hud: false,
+            summary: undefined,
+            content: "OFF_EDITABLE_SECRET_CONTENT"
+          },
+          {
+            entity: "n3" as never,
+            title: "Active Party Sheet",
+            owner: "Tobin",
+            card: "c2" as never,
+            active: true,
+            editable: true,
+            linked: false,
+            hidden: false,
+            hud: true,
+            summary: "HP 24/32",
+            content: "ACTIVE_SHEET_BODY"
+          }
+        ])
+      }
+
+      // 1. Listing omits disabled non-editable notes completely and never previews disabled editable note bodies.
+      const listed = yield* listNotes.execute(ctx as never, {})
+      assert.notInclude(listed.text, "Disabled Card Note")
+      assert.notInclude(listed.text, "UNRELATED_AU_SECRET_CONTENT")
+      assert.include(listed.text, "“Off Editable Note” (the chat's; off; you may change it)")
+      assert.notInclude(listed.text, "OFF_EDITABLE_SECRET_CONTENT")
+      assert.include(listed.text, "“Active Party Sheet”")
+
+      // 2. Reading a disabled non-editable note by title fails as not found.
+      const readDisabledLocked = yield* listNotes.execute(ctx as never, { note: "Disabled Card Note" })
+      assert.isTrue(readDisabledLocked.isError)
+      assert.notInclude(readDisabledLocked.text, "UNRELATED_AU_SECRET_CONTENT")
+
+      // 3. Reading a disabled editable note by title refuses while disabled.
+      const readDisabledEditable = yield* listNotes.execute(ctx as never, { note: "Off Editable Note" })
+      assert.isTrue(readDisabledEditable.isError)
+      assert.notInclude(readDisabledEditable.text, "OFF_EDITABLE_SECRET_CONTENT")
+
+      // 4. Reading an active note (e.g. an away character's sheet) still returns its full content.
+      const readActive = yield* listNotes.execute(ctx as never, { note: "Active Party Sheet" })
+      assert.isUndefined(readActive.isError)
+      assert.include(readActive.text, "ACTIVE_SHEET_BODY")
     })
   )
 })
