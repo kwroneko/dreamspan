@@ -587,7 +587,14 @@ export class BranchSwitch extends Schema.Class<BranchSwitch>("BranchSwitch")({
  * with another tab's newer text (§3.10); null without `composer`. `recovered` counts the
  * earlier texts of its session that committing it sent to the bin's recovered texts.
  */
-const Sent = { draft: Schema.NullOr(Draft), recovered: Schema.Int }
+const Sent = {
+  draft: Schema.NullOr(Draft),
+  recovered: Schema.Int,
+  /** Elapsed server time by phase for slow composer reports. Older servers omit it. */
+  timingMs: Schema.optionalKey(
+    Schema.Struct({ prepare: Schema.Int, write: Schema.Int, start: Schema.Int, publish: Schema.Int })
+  )
+}
 
 /**
  * What a send or a Generate did: posted at once, or queued behind a reply still being

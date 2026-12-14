@@ -271,6 +271,67 @@ const message = (page: Page, text: string) =>
 const replied = (page: Page) =>
   expect(page.getByText("generating", { exact: true })).toHaveCount(0, { timeout: 20_000 })
 
+for (const tag of ["SaveComposer", "SendMessage", "Generate"] as const) {
+  test(`a delayed ${tag} offers a private debug report during and after the wait`, async ({ page }) => {
+    const hold = await holdRequest(page, tag)
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, "clipboard", {
+        value: {
+          writeText: async (value: string) => {
+            document.documentElement.dataset.copied = value
+          }
+        }
+      })
+    })
+    if (tag === "Generate") await page.setViewportSize({ width: 390, height: 844 })
+    const chatId = await newChat(page, "Private title canary")
+    const copy = page.getByRole("button", { name: "Copy debug info" })
+    const copied = () => page.evaluate(() => document.documentElement.dataset.copied)
+    await expect(copy).toHaveCount(0)
+    hold.arm()
+    if (tag !== "Generate") {
+      await box(page).fill("Private message canary")
+      if (tag === "SaveComposer") await expect.poll(hold.held).toBe(true)
+      await page.getByRole("button", { name: "Send", exact: true }).click()
+    } else await page.getByRole("button", { name: "Generate", exact: true }).click()
+    await expect.poll(hold.held).toBe(true)
+    await expect(copy).toBeVisible()
+    await copy.click()
+    await expect.poll(copied).toContain("pending")
+    const pending = await copied()
+    expect(pending).toContain(`ms ${tag} (`)
+    if (tag === "SaveComposer") {
+      expect(pending).toContain("Draft queue")
+      expect(pending).not.toContain("SendMessage")
+    }
+    expect(pending).not.toContain(chatId)
+    expect(pending).not.toContain("canary")
+    hold.release()
+    await expect(page.getByText("Your last slow request finished.")).toBeVisible()
+    await copy.click()
+    await expect.poll(copied).toContain("finished")
+    const complete = await copied()
+    expect(complete).toContain("ms Posted")
+    expect(complete).toMatch(/server ms: prepare=\d+ write=\d+ start=\d+ publish=\d+/)
+    expect(complete).not.toContain(chatId)
+    expect(complete).not.toContain("canary")
+    expect(complete).not.toContain(server().url)
+    if (tag === "Generate") {
+      await page.evaluate(() => {
+        navigator.clipboard.writeText = async () => {
+          throw new Error("Clipboard denied")
+        }
+        document.execCommand = () => false
+      })
+      await copy.click()
+      await expect(page.getByText("Clipboard unavailable.", { exact: false })).toBeVisible()
+      await expect(page.locator("pre").filter({ hasText: "Dreamspan composer" })).toHaveText(complete!)
+    }
+    await page.getByRole("button", { name: "Dismiss debug info" }).click()
+    await expect(copy).toHaveCount(0)
+  })
+}
+
 test("a send takes the text as it was at the click; typing while it's saved is the next message", async ({ page }) => {
   const save = await holdRequest(page, "SaveComposer")
   const chatId = await newChat(page, "Typing on")

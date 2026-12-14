@@ -6,6 +6,9 @@ import { Cause, Effect, identity, Latch, Layer, Option, Result, Schedule, Scope 
 import { RpcClient, RpcClientError, RpcMessage, RpcSerialization } from "effect/rpc"
 import { Socket } from "effect/socket"
 
+// Tab-wide liveness counters for slow composer reports. Never store frame contents.
+export const rpcActivity = { opens: 0, frames: 0, requests: 0 }
+
 const DEFAULT_PING_INTERVAL_MS = 15_000
 const DEFAULT_PING_TIMEOUT_MS = 30_000
 const DEFAULT_DRIFT_THRESHOLD_MS = 5_000
@@ -202,6 +205,7 @@ const makeClientProtocolSocket = (
         parser = serialization.makeUnsafe()
         return Effect.gen(function* () {
           const { pull } = yield* socket.reader
+          rpcActivity.opens++
           currentError = undefined
           const keepalive = yield* startKeepalive({
             writePing,
@@ -219,6 +223,7 @@ const makeClientProtocolSocket = (
             Effect.gen(function* () {
               while (true) {
                 const frames = yield* pull
+                rpcActivity.frames += frames.length
                 keepalive.onActivity()
                 for (let i = 0; i < frames.length; i++) {
                   yield* processData(frames[i]!)
@@ -275,6 +280,7 @@ const makeClientProtocolSocket = (
             return Effect.fail(currentError)
           }
           if (request._tag === "Request") {
+            rpcActivity.requests++
             requestClientMap.set(request.id, clientId)
           }
           const encoded = parser.encode(request)

@@ -51,4 +51,6 @@ Ask your host about backups and account removal. Disabling an account blocks sig
 
 ## Report a problem
 
+If **Send** or **Generate** keeps spinning for five seconds, **Copy debug info** appears above the message box. You can copy while you wait or after the request finishes. The finished report includes more timing details. Paste it into your bug report before reloading the page. It includes timing, connection and browser information and leaves out chat text and account details. Nothing is sent automatically.
+
 Tell your tester contact or file an issue in the project repository. Include the version from **Settings → Server status**, your browser and device, the steps to reproduce it, what you expected, and the exact error if one appeared. Use a made-up chat or card to show the problem and remove keys, passwords and private content from screenshots and logs.

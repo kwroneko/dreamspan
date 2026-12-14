@@ -50,6 +50,7 @@ import { AppClient } from "../../rpc.ts"
 import { sessionAtom } from "../../session.ts"
 import { mountedBodies, PERF, perf } from "./perf.ts"
 import { positionOf } from "./position.ts"
+import type { SubmitTrace } from "./submitTrace.ts"
 import type { ComposerSource } from "./composerDraft.ts"
 import { type Copy, copiesOf, pendingOf } from "../editor/backup.ts"
 import { editorKey, MessageDraft, messageCopies, type MessageEditorKey, targetOf } from "./messageDraft.ts"
@@ -1672,7 +1673,8 @@ export class ChatSession {
     /** Auto picked `replySpeaker` and the round, and "Who replies next" is on: the decision model chooses (DESIGN §2.3). */
     autoPick = false,
     /** Cards, lorebooks and presets a workshop's message carries (spec/WORKSHOP-CARDS.md §4). */
-    library?: import("@dreamspan/shared/chat.ts").MessageLibrary
+    library?: import("@dreamspan/shared/chat.ts").MessageLibrary,
+    trace?: SubmitTrace
   ): Promise<{
     readonly sent: boolean
     readonly outcome: Outcome<unknown>
@@ -1680,7 +1682,11 @@ export class ChatSession {
     readonly recovered: number
   }> {
     // What you see is what's sent: typing in open editors reaches the server first.
-    if (reply) await beforeReply()
+    if (reply) {
+      trace?.mark("Save editors")
+      await beforeReply()
+    }
+    trace?.mark("SendMessage")
     const result = await this.queueSnapshot(
       this.call((client) =>
         client("SendMessage", {
@@ -1704,6 +1710,7 @@ export class ChatSession {
       ),
       (value) => (value._tag === "Queued" ? value.queue : null)
     )
+    trace?.result(result.ok ? result.value : null)
     if (!result.ok) {
       if (result.error.tag === "LeafMoved") this.reload()
       return { sent: false, outcome: result, draft: null, recovered: 0 }
@@ -1714,7 +1721,16 @@ export class ChatSession {
     if (!reply) return { sent: true, outcome: result, draft, recovered }
     return {
       sent: true,
-      outcome: await this.generate(result.value.entry.slotId, replySpeaker, "", undefined, round, autoPick),
+      outcome: await this.generate(
+        result.value.entry.slotId,
+        replySpeaker,
+        "",
+        undefined,
+        round,
+        autoPick,
+        undefined,
+        trace
+      ),
       draft,
       recovered
     }
@@ -1776,11 +1792,14 @@ export class ChatSession {
      * the token its last turn was handed (null: its first), which the server checks as it
      * admits the turn.
      */
-    auto?: { readonly allowed: () => boolean; readonly outputLimit?: number; readonly token: string | null }
+    auto?: { readonly allowed: () => boolean; readonly outputLimit?: number; readonly token: string | null },
+    trace?: SubmitTrace
   ): Promise<Outcome<SendResult>> {
+    trace?.mark("Save editors")
     await beforeReply()
     if (auto && !auto.allowed())
       return { ok: false, error: { tag: "Cancelled", message: "Auto replies stopped.", problems: [], reason: null } }
+    trace?.mark("Generate")
     const result = await this.queueSnapshot(
       this.call((client) =>
         client("Generate", {
@@ -1804,6 +1823,7 @@ export class ChatSession {
       ),
       (value) => (value._tag === "Queued" ? value.queue : null)
     )
+    trace?.result(result.ok ? result.value : null)
     if (result.ok) {
       if (result.value._tag === "Posted") this.appended(result.value.entry, result.value.chat)
     } else if (result.error.tag === "LeafMoved") this.reload()

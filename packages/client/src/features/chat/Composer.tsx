@@ -37,6 +37,8 @@ import { restedText } from "./restedText.ts"
 import { composerKeyDown, composerSubmitHint, composerSubmitKey } from "./composerKeys.ts"
 import { SlotOutlet } from "../../slots.tsx"
 import { loadMessageTextEditor } from "../../ui/messageTextLoader.ts"
+import { SlowSubmit } from "./SlowSubmit.tsx"
+import type { SubmitTrace } from "./submitTrace.ts"
 import { buttonClass } from "../../ui/Button.tsx"
 import { Popover } from "../../ui/Popover.tsx"
 import { useViewPrefs } from "../../ui/viewPrefs.ts"
@@ -324,8 +326,8 @@ export function Composer({
   // The text is a server draft per branch tip (composerDraft.ts). Text typed on the card's
   // page while this chat was being made comes along (composerCarry.ts).
   const [workspace] = useState(() => composerWorkspace(session, userId))
-  const { draft, setBusy, setError, syncFork } = workspace
-  const { busy, error } = useSyncExternalStore(workspace.subscribe, workspace.snapshot)
+  const { draft, setError, syncFork } = workspace
+  const { busy, error, slow } = useSyncExternalStore(workspace.subscribe, workspace.snapshot)
   const {
     text: draftText,
     guidance: draftGuidance,
@@ -526,18 +528,22 @@ export function Composer({
    * it, so a reload never shows it; if the chat view went to another fork since, it isn't
    * sent. Text that isn't sent comes back, ahead of anything typed since (composerDraft.ts).
    */
-  const submit = async (run: (from: ComposerSource) => Promise<Sent>) => {
+  const submit = async (
+    action: "Send" | "Guidance",
+    run: (from: ComposerSource, trace: SubmitTrace) => Promise<Sent>
+  ) => {
     if (busy || !ready) return
     onBeforeSubmit?.()
-    setBusy(true)
-    await draft.submit((from) => {
-      if (from.fork !== session.snapshot().forkId) {
-        setError(BRANCH_CHANGED)
-        return Promise.resolve({ sent: false })
-      }
-      return run(from)
-    })
-    setBusy(false)
+    await workspace.run(action, (trace) =>
+      draft.submit((from) => {
+        if (from.fork !== session.snapshot().forkId) {
+          trace.mark("Branch changed")
+          setError(BRANCH_CHANGED)
+          return Promise.resolve({ sent: false })
+        }
+        return run(from, trace)
+      }, trace)
+    )
   }
 
   /** A face picked for one reply goes back to the turn order once that reply is asked for. */
@@ -548,7 +554,8 @@ export function Composer({
   const send = () => {
     if (text.trim() === "" && !attachmentInput?.count) return Promise.resolve()
     const captured = attachmentInput?.capture()
-    return submit(async (from) => {
+    return submit("Send", async (from, trace) => {
+      trace.mark("Prepare attachments")
       await captured?.begin(from)
       let accepted = false
       // The text submitted decides, should it differ from the box the preview read.
@@ -564,6 +571,7 @@ export function Composer({
       try {
         // For the decision model to choose (the server asks it only if two or more can reply).
         const autoPick = nextDecisionOn && plan.auto
+        if (sendRoute !== null) trace.mark("Send route")
         const { sent, outcome, draft, recovered } =
           sendRoute !== null
             ? await sendRoute.send({
@@ -589,13 +597,15 @@ export function Composer({
                 captured?.ids,
                 plan.round,
                 autoPick,
-                captured?.library
+                captured?.library,
+                trace
               )
         accepted = sent
         report(outcome)
         if (sent) replied(from.draftId)
         return sent ? { sent, draft, recovered } : { sent }
       } finally {
+        trace.mark("Finish attachments")
         await captured?.finish(accepted)
       }
     })
@@ -605,18 +615,21 @@ export function Composer({
   const replyNow = async () => {
     if (busy || !ready || replier === null || choice.draftId === null) return
     onBeforeSubmit?.()
-    setBusy(true)
-    const outcome = await session.generate(
-      session.snapshot().leafSlotId,
-      replier,
-      "",
-      undefined,
-      replyPlan.round,
-      nextDecisionOn && replyPlan.auto
-    )
-    report(outcome)
-    if (outcome.ok) replied(choice.draftId)
-    setBusy(false)
+    const draftId = choice.draftId
+    await workspace.run("Reply", async (trace) => {
+      const outcome = await session.generate(
+        session.snapshot().leafSlotId,
+        replier,
+        "",
+        undefined,
+        replyPlan.round,
+        nextDecisionOn && replyPlan.auto,
+        undefined,
+        trace
+      )
+      report(outcome)
+      if (outcome.ok) replied(draftId)
+    })
   }
 
   /**
@@ -628,23 +641,30 @@ export function Composer({
   const generate = async () => {
     if (editing !== null) return reviseGuidance()
     if (busy || !ready) return
-    let outcome: Outcome<unknown> | undefined
     if (guidance && text.trim() !== "") {
-      await submit(async (from) => {
-        const result = await session.generate(session.snapshot().leafSlotId, speaker, from.text, from)
-        outcome = result
+      await submit("Guidance", async (from, trace) => {
+        const result = await session.generate(
+          session.snapshot().leafSlotId,
+          speaker,
+          from.text,
+          from,
+          [],
+          false,
+          undefined,
+          trace
+        )
+        report(result)
         return result.ok
           ? { sent: true, draft: result.value.draft, recovered: result.value.recovered }
           : { sent: false }
       })
-      if (outcome === undefined) return
-      report(outcome)
     } else {
       onBeforeSubmit?.()
-      setBusy(true)
-      outcome = await session.generate(session.snapshot().leafSlotId, speaker)
-      report(outcome)
-      setBusy(false)
+      await workspace.run("Generate", async (trace) => {
+        report(
+          await session.generate(session.snapshot().leafSlotId, speaker, "", undefined, [], false, undefined, trace)
+        )
+      })
     }
   }
 
@@ -655,9 +675,12 @@ export function Composer({
   const reviseGuidance = async () => {
     const entry = editing === null ? undefined : view.entries.find((e) => e.slotId === editing.slotId)
     if (busy || !ready || entry === undefined) return
-    setBusy(true)
-    report(await session.regenerate(entry))
-    setBusy(false)
+    await workspace.run("New swipe", async (trace) => {
+      trace.mark("Regenerate")
+      const outcome = await session.regenerate(entry)
+      if (!outcome.ok) trace.mark("Failed")
+      report(outcome)
+    })
   }
 
   const hasText = text.trim() !== "" || !!attachmentInput?.count
@@ -824,6 +847,7 @@ export function Composer({
     >
       {/* Sent while a reply is written, posting after it: between the messages and the box. */}
       <ComposerControls placement="queue" context={controls} />
+      {slow && <SlowSubmit key={slow.started} trace={slow} dismiss={workspace.dismissSlow} />}
       <ComposerBox
         guidance={guidance}
         header={

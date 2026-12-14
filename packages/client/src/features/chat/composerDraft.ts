@@ -34,6 +34,7 @@ import {
   pendingOf,
   replaceCopies
 } from "../editor/backup.ts"
+import type { SubmitTrace } from "./submitTrace.ts"
 import type { ChatSession, Outcome } from "./session.ts"
 
 /** How long typing pauses before the text is saved. */
@@ -160,6 +161,8 @@ export class ComposerDraft {
   private readonly outgoing = new WeakMap<Copy, number>()
   private timer: unknown = null
   private queue: Promise<void> = Promise.resolve()
+  /** Which serialized operation a new submit would wait behind. */
+  private waiting: "SaveComposer" | "OpenComposer" | null = null
   private readonly listeners = new Set<() => void>()
   private state: ComposerState = {
     text: "",
@@ -318,9 +321,12 @@ export class ComposerDraft {
     // browser backup here would hold the next send behind unrelated IndexedDB work.
     const refresh = !forceRecovery && !branch && this.base !== null && forkOf(this.base) === fork
     const before = refresh ? null : await copiesOfUser(this.userId)
-    const opened = await this.session.call((client) =>
-      client("OpenComposer", { chatId: this.chatId, forkId: fork, ...copyFrom })
-    )
+    this.waiting = "OpenComposer"
+    const opened = await this.session
+      .call((client) => client("OpenComposer", { chatId: this.chatId, forkId: fork, ...copyFrom }))
+      .finally(() => {
+        this.waiting = null
+      })
     // The chat view reports why a read failed. A chat or fork that's gone stays shut; anything
     // else (the connection, say) is tried again.
     if (!opened.ok) {
@@ -605,9 +611,11 @@ export class ComposerDraft {
     const save = pendingOf(copy)!
     if (save.kind !== "composer") throw new Error("expected a composer save")
     this.send(copy)
+    this.waiting = "SaveComposer"
     try {
       return await this.session.call((client) => client("SaveComposer", save.payload))
     } finally {
+      this.waiting = null
       this.arrived(copy)
     }
   }
@@ -695,7 +703,7 @@ export class ComposerDraft {
    * only if it still holds exactly that text (ARCHITECTURE §3.10). If it isn't sent, it comes
    * back to the box, ahead of anything typed since.
    */
-  submit(run: (source: ComposerSource) => Promise<Sent>): Promise<void> {
+  submit(run: (source: ComposerSource) => Promise<Sent>, trace?: SubmitTrace): Promise<void> {
     const from = this.base
     if (from === null || this.held) return Promise.resolve()
     const text = this.text
@@ -707,17 +715,23 @@ export class ComposerDraft {
     if (this.pending === copy) this.pending = null
     this.text = ""
     this.emit()
+    trace?.mark("Draft queue")
+    if (this.waiting) trace?.mark(this.waiting)
     return this.enqueue(async () => {
+      trace?.mark("Draft ready")
       let saved = from
       if (!sending.saved) {
+        trace?.mark("SaveComposer")
         const result = await this.request(copy!)
         if (!result.ok) {
+          trace?.mark("Failed")
           this.error = result.error
           return this.giveBack(text, from)
         }
         this.acknowledge(copy!)
         sending.saved = true
         if (!result.value.accepted || result.value.recovered || result.value.draft === null) {
+          trace?.mark("Draft refused")
           // Its session ended meanwhile (sent from another tab): the text is in the recovered
           // texts unless it was sent already, rather than sent from a draft it wasn't typed in.
           return this.settleSend(result.value.draft ?? (await this.reopen()))
@@ -728,6 +742,7 @@ export class ComposerDraft {
         if (shown(result.value.draft) === text) saved = result.value.draft
       }
       const outcome = await run({ fork: forkOf(saved), draftId: saved.id, session: saved.session, text })
+      trace?.mark("Settle draft")
       if (!outcome.sent) return this.giveBack(text, saved)
       const after = outcome.draft
       if (after !== null && after.id === saved.id && after.session !== saved.session && shown(after) === "") {

@@ -233,6 +233,7 @@ export const makeChatHandlers = Effect.gen(function* () {
     }
   ) =>
     Effect.gen(function* () {
+      const began = performance.now()
       const { composer, round, autoPick, outputLimit, immediate, auto, ...send } = params
       // What the user sends goes through the scripts first, as ST's sendMessageAsUser.
       const written =
@@ -253,6 +254,7 @@ export const makeChatHandlers = Effect.gen(function* () {
               Effect.catchTag("NotFound", () => Effect.succeed(false))
             )
           : false
+      const prepared = performance.now()
       const outcome = yield* sendAttachments(user, params, (attachments) =>
         writer.SendOrQueue({
           userId: user,
@@ -270,10 +272,18 @@ export const makeChatHandlers = Effect.gen(function* () {
           commitDraft: composer === undefined ? null : { draftId: composer.draftId, session: composer.session }
         })
       )
+      const writtenAt = performance.now()
+      const timingMs = (startedAt: number) => ({
+        prepare: Math.round(prepared - began),
+        write: Math.round(writtenAt - prepared),
+        start: Math.round(startedAt - writtenAt),
+        publish: Math.round(performance.now() - startedAt)
+      })
       if (outcome._tag === "Queued") {
         hub.publish(params.chatId, { _tag: "Queue", queue: outcome.queue })
         return {
           _tag: "Queued" as const,
+          timingMs: timingMs(writtenAt),
           queued: outcome.queued,
           queue: outcome.queue,
           draft: outcome.draft,
@@ -311,6 +321,7 @@ export const makeChatHandlers = Effect.gen(function* () {
           forkId: result.forkId
         })
       }
+      const startedAt = performance.now()
       // As the fork it was posted in shows it: naming it saves finding the fork through the slot.
       const entry = yield* publishSlot(user, result.slotId, result.forkId)
       if (wasPending) {
@@ -359,6 +370,7 @@ export const makeChatHandlers = Effect.gen(function* () {
       if (outcome.queue !== undefined) hub.publish(params.chatId, { _tag: "Queue", queue: outcome.queue })
       return {
         _tag: "Posted" as const,
+        timingMs: timingMs(startedAt),
         entry,
         chat: result.chat,
         draft: result.draft,
