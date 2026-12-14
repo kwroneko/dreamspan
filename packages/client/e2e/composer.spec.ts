@@ -43,6 +43,51 @@ const onServer = (chatId: ChatId, forkId: ForkId | null) =>
 
 const leaf = (chatId: ChatId) => admin((api) => api.GetChat({ chatId })).then((chat) => chat.activeLeafSlotId)
 
+for (const [database, storeName] of [
+  ["dreamspan-editor-copies", "copies"],
+  ["dreamspan.message-images", "images"]
+] as const) {
+  test(`after Generate, a text send can finish while ${database} is busy`, async ({ page }) => {
+    await newChat(page, "Busy browser storage")
+    const generate = page.getByRole("button", { name: "Generate", exact: true })
+    await expect(generate).toBeEnabled()
+    // Hold a real write transaction across the tip change and send. Subsequent reads
+    // of this store must wait, while swipes and other server calls can still proceed.
+    const held = await page.evaluateHandle(
+      async ({ database, storeName }) => {
+        const db = await new Promise<IDBDatabase>((resolve, reject) => {
+          const open = indexedDB.open(database)
+          open.onsuccess = () => resolve(open.result)
+          open.onerror = () => reject(open.error)
+        })
+        const tx = db.transaction(storeName, "readwrite")
+        const store = tx.objectStore(storeName)
+        const keepAlive = () => {
+          store.count().onsuccess = keepAlive
+        }
+        keepAlive()
+        db.close()
+        return tx
+      },
+      { database, storeName }
+    )
+    try {
+      await generate.click()
+      const replies = page.getByRole("article", { name: "Reply" })
+      await expect(replies).toHaveCount(1)
+      await expect(page.getByText("generating", { exact: true })).toHaveCount(0)
+      await box(page).fill("Sent after Generate")
+      const send = page.getByRole("button", { name: "Send", exact: true })
+      await send.click()
+      await expect(page.getByRole("article", { name: "Your message" })).toContainText("Sent after Generate")
+      await expect(replies).toHaveCount(2)
+      await expect(generate).toBeEnabled()
+    } finally {
+      await held.evaluate((tx) => tx.abort())
+    }
+  })
+}
+
 test("the composer's text is on the server: a reload and another tab show it, and sending ends it", async ({
   page,
   context

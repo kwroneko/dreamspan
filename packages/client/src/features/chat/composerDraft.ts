@@ -305,7 +305,7 @@ export class ComposerDraft {
     this.env.setTimer(() => void this.enqueue(() => this.goTo(fork, branch)), RETRY_MS)
   }
 
-  private async goTo(fork: ForkId | null, branch: boolean): Promise<void> {
+  private async goTo(fork: ForkId | null, branch: boolean, forceRecovery = false): Promise<void> {
     if (this.requested !== fork) return
     // A send taken from the box before this step ran is answered first.
     if (this.held) return void this.enqueue(() => this.goTo(fork, branch))
@@ -314,7 +314,10 @@ export class ComposerDraft {
     const copyFrom = branch && this.base !== null ? { copyFrom: this.base.id } : {}
     // This browser's copies as they were before the read: one gone by the time they're saved
     // was answered meanwhile (a closing page's keepalive), maybe after the read (`show`).
-    const before = await copiesOfUser(this.userId)
+    // A tip change on the open fork only refreshes the server draft. Scanning every
+    // browser backup here would hold the next send behind unrelated IndexedDB work.
+    const refresh = !forceRecovery && !branch && this.base !== null && forkOf(this.base) === fork
+    const before = refresh ? null : await copiesOfUser(this.userId)
     const opened = await this.session.call((client) =>
       client("OpenComposer", { chatId: this.chatId, forkId: fork, ...copyFrom })
     )
@@ -333,6 +336,8 @@ export class ComposerDraft {
       this.emit()
       return
     }
+    // A replacement draft still needs the snapshot from before its opening read.
+    if (before === null) return this.goTo(fork, branch, true)
     // Another composer: the text goes where it was typed first. A copy that couldn't be saved
     // stays in this browser, and comes back when that composer opens.
     await this.save()

@@ -859,6 +859,8 @@ function ImageScope({
       ids: captured.map((entry) => entry.id),
       ...(library ? { library: library.capture() } : {}),
       begin: async (from: ComposerSource) => {
+        // With no image or file rows to mark, a text send must not wait on IndexedDB.
+        if (captured.length === 0) return
         await enqueue(async () => {
           for (const entry of captured)
             await keepImage({
@@ -875,6 +877,7 @@ function ImageScope({
         // The send may have taken items off the draft, or another tab may have removed them.
         if (sent) library?.sent()
         else library?.reload()
+        if (captured.length === 0) return
         await enqueue(async () => {
           for (const entry of captured) {
             if (sent) await dropImage(entry.id)
