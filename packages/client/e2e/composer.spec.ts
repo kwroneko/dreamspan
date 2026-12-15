@@ -1,3 +1,4 @@
+import { openPanel } from "./support/panel.ts"
 // The composer's text as a server draft (DESIGN §6.2): it survives a reload and shows in
 // another tab, a send ends it, it can be undone from the server's history, and text typed just
 // before the page goes leaves with it, or stays in this browser when it's too long to send.
@@ -666,4 +667,38 @@ test("a copy this browser kept of another chat's composer is saved when a compos
   )
   await newChat(page, "Somewhere else")
   await expect.poll(() => onServer(setup.chatId, null)).toBe("kept in this browser")
+})
+
+test("a reply waiting on an editor can be cancelled without sending later", async ({ page }) => {
+  const hold = await holdRequest(page, "SaveEditorDraft")
+  const id = await newChat(page, "Slow editor")
+  const notes = await openPanel(page, "Notes")
+  await notes
+    .getByRole("region", { name: "This chat's notes" })
+    .getByRole("button", { name: "Add note", exact: true })
+    .click()
+  const note = notes.getByRole("region", { name: "Note Note" })
+  hold.arm()
+  await note.getByRole("textbox", { name: /^Text of/ }).fill("Private note canary")
+  await expect.poll(hold.held).toBe(true)
+  await box(page).fill("Pending message")
+  const send = page.getByRole("button", { name: "Send", exact: true })
+  await send.click()
+  await expect(page.getByRole("button", { name: "Copy debug info" })).toBeVisible()
+  await page.getByRole("button", { name: "Chat actions" }).click()
+  await page.getByRole("menuitem", { name: /Debug info/ }).click()
+  const preview = page.getByRole("dialog", { name: "Debug info", exact: true }).locator("pre")
+  await expect(preview).toContainText("pending: text editors")
+  await expect(preview).not.toContainText("canary")
+  await page.keyboard.press("Escape")
+  await page.getByRole("button", { name: "Cancel send" }).click()
+  await expectTextBox(box(page), "Pending message")
+  await expect(send).toBeEnabled()
+  hold.release()
+  await box(page).fill("Second attempt")
+  await send.click()
+  await expect(message(page, "Second attempt")).toBeVisible()
+  await replied(page)
+  expect(await leaf(id)).not.toBeNull()
+  await expect(page.getByRole("article", { name: "Your message" })).toHaveCount(1)
 })

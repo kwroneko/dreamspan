@@ -54,10 +54,15 @@ import { chatDebug, type SubmitTrace } from "./submitTrace.ts"
 import type { ComposerSource } from "./composerDraft.ts"
 import { type Copy, copiesOf, pendingOf } from "../editor/backup.ts"
 import { editorKey, MessageDraft, messageCopies, type MessageEditorKey, targetOf } from "./messageDraft.ts"
-import { beforeReply, chatStateChanged } from "./replyHooks.ts"
+import { beforeReply, chatStateChanged, prepareReply } from "./replyHooks.ts"
 import { guardReply } from "./replyGuards.ts"
 import { notifyEntriesChanged } from "../../libraryChanges.ts"
 import { postedSteps, stepsChoice, storedStepReads } from "./agent/steps.ts"
+
+const cancelledReply = {
+  ok: false,
+  error: { tag: "Cancelled", message: "Reply cancelled before generation started.", problems: [], reason: null }
+} as const
 
 /** How many slots one read asks for. */
 const PAGE = 60
@@ -1700,10 +1705,8 @@ export class ChatSession {
     readonly recovered: number
   }> {
     // What you see is what's sent: typing in open editors reaches the server first.
-    if (reply) {
-      trace?.mark("Save editors")
-      await beforeReply()
-    }
+    if (reply && !(await prepareReply(trace, "Cancel send")))
+      return { sent: false, outcome: cancelledReply, draft: null, recovered: 0 }
     trace?.mark("SendMessage")
     const result = await this.queueSnapshot(
       this.call((client) =>
@@ -1813,8 +1816,7 @@ export class ChatSession {
     auto?: { readonly allowed: () => boolean; readonly outputLimit?: number; readonly token: string | null },
     trace?: SubmitTrace
   ): Promise<Outcome<SendResult>> {
-    trace?.mark("Save editors")
-    await beforeReply()
+    if (!(await prepareReply(trace))) return cancelledReply
     if (auto && !auto.allowed())
       return { ok: false, error: { tag: "Cancelled", message: "Auto replies stopped.", problems: [], reason: null } }
     trace?.mark("Generate")
@@ -1962,7 +1964,8 @@ export class ChatSession {
    */
   async regenerate(
     entry: PathEntry,
-    options?: { readonly excludeRoutes?: ReadonlyArray<string> }
+    options?: { readonly excludeRoutes?: ReadonlyArray<string> },
+    trace?: SubmitTrace
   ): Promise<Outcome<unknown>> {
     const debug = chatDebug(this)
     debug.event("Swipe")
@@ -1982,7 +1985,8 @@ export class ChatSession {
       }
     })
     if (!go) return { ok: true, value: null }
-    await beforeReply()
+    if (!(await prepareReply(trace))) return cancelledReply
+    trace?.mark("Regenerate")
     const direction = this.guidance({ slotId: entry.slotId, kind: "version" })
     debug.event("Regenerate")
     const result = await this.slotWrite(entry.slotId, (client) =>

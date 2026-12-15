@@ -82,6 +82,7 @@ export interface MessageDraftView {
    */
   readonly images?: MessageImages | undefined
   readonly imagesBusy?: boolean
+  readonly committing?: boolean
   /** Text just added to the end (`append`): the box marks it briefly and scrolls to it. */
   readonly added?: { readonly at: number; readonly length: number } | undefined
 }
@@ -175,6 +176,18 @@ export class MessageDraft {
     return run
   }
 
+  // Save buttons, keyboard shortcuts and remounted views share this draft.
+  // Keep accepting later typing, but never start two writes from the same revision.
+  async commitOnce(work: () => Promise<void>) {
+    if (this.view.committing) return
+    this.set({ committing: true })
+    try {
+      await work()
+    } finally {
+      this.set({ committing: false })
+    }
+  }
+
   /** Opening a fresh field establishes its base before the UI permits its first key. */
   open(): Promise<void> {
     if (this.opened) return Promise.resolve()
@@ -251,7 +264,7 @@ export class MessageDraft {
           this.draft = replayed.value
           this.share(replayed.value)
           this.opened = true
-          await this.acknowledgeBase(copy, save.payload, replayed.value)
+          this.acknowledgeBase(copy, save.payload, replayed.value)
           if (this.pending === copy && this.local === copy.content) {
             this.local = null
             this.pending = null
@@ -312,7 +325,7 @@ export class MessageDraft {
   }
 
   /** Only an exact save can advance copies actually typed from its displayed text. */
-  private async acknowledgeBase(copy: Copy | null, sent: typeof MessageDraftSave.Type, draft: Draft) {
+  private acknowledgeBase(copy: Copy | null, sent: typeof MessageDraftSave.Type, draft: Draft) {
     const images = draft.images ?? []
     const exact =
       draft.status === "active" &&
@@ -332,7 +345,9 @@ export class MessageDraft {
     if (exact && descended) {
       this.base = baseOf(draft)
       this.observedDeletion = null
-      if (this.pending !== copy && this.local !== null) await this.keep(this.local)
+      // keep updates the in-memory base immediately. IndexedDB orders this
+      // replacement before later writes, so a busy disk needn't stall Save.
+      if (this.pending !== copy && this.local !== null) void this.keep(this.local)
     }
     return exact
   }
@@ -461,7 +476,7 @@ export class MessageDraft {
       // The server has exactly the text sent: what's typed from it is on the draft as it is now.
       this.draft = result.value
       this.share(result.value)
-      const exact = await this.acknowledgeBase(copy, payload, result.value)
+      const exact = this.acknowledgeBase(copy, payload, result.value)
       if (this.local === sent && this.view.images === sentImages) {
         this.base = baseOf(result.value)
         this.observedDeletion = null

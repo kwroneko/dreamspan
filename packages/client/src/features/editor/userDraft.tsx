@@ -156,6 +156,12 @@ export class UserDraftStore {
     ...(this.observedDeletion === null ? {} : { observedDeletion: this.observedDeletion }),
     ...this.base
   })
+  // Model settings are flushed before a reply. Once open, their server save
+  // queue must not wait on browser storage. Backup transactions still start
+  // in order, and only an acknowledged copy is removed. Recovery reads wait.
+  private backupWrite(write: Promise<void>) {
+    return this.field === "Custom settings" && this.targetId.startsWith("model:") ? Promise.resolve() : write
+  }
   private remember(content: string, current: boolean, seed = false, editingFrom = this.editingFrom) {
     const previous = current ? this.copy : null
     const copy = makeCopy(
@@ -170,7 +176,7 @@ export class UserDraftStore {
       this.copy = copy
       keepTypedBackup(copy)
     }
-    return { copy, kept: keepCopy(copy, previous) }
+    return { copy, kept: this.backupWrite(keepCopy(copy, previous)) }
   }
   /** The latest unanswered save of this tab's whose text `draft` holds, past its base. */
   private ownSave(draft: Draft | null) {
@@ -290,7 +296,7 @@ export class UserDraftStore {
     if (!accepted && showing) this.update({ text: result.value.status === "active" ? result.value.content : null })
     if (this.copy === copy) this.copy = null
     dropTypedBackup(copy)
-    await dropCopy(copy)
+    await this.backupWrite(dropCopy(copy))
     // Later typing is descended from this acknowledged text. Refile its browser copy
     // now, even if another queued operation delays its own save or the page closes.
     if (accepted && this.copy !== null && this.state.text !== null) await this.remember(this.state.text, true).kept

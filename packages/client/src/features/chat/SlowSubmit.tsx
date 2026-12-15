@@ -1,10 +1,11 @@
-import { useState } from "react"
+import { useState, useSyncExternalStore } from "react"
 import { copyText } from "../../copyText.ts"
 import { Button } from "../../ui/Button.tsx"
 import { showToast } from "../../ui/Toast.tsx"
 import type { SubmitTrace } from "./submitTrace.ts"
 
 export function SlowSubmit({ trace, dismiss }: { trace: SubmitTrace; dismiss: () => void }) {
+  const cancel = useSyncExternalStore(trace.subscribe, trace.cancellation)
   const [manual, setManual] = useState(false)
   const copy = async () => {
     try {
@@ -19,8 +20,17 @@ export function SlowSubmit({ trace, dismiss }: { trace: SubmitTrace; dismiss: ()
     <div className="rounded-md border border-border bg-surface-raised px-2 py-1 text-xs text-muted">
       <div className="flex flex-wrap items-center gap-1">
         <span role="status" className="mr-auto">
-          {trace.done ? "Your last slow request finished." : "This request is taking longer than usual."}
+          {cancel
+            ? "Waiting for editors to save."
+            : trace.done
+              ? "Your last slow request finished."
+              : "This request is taking longer than usual."}
         </span>
+        {cancel && (
+          <Button size="chip" onClick={cancel.cancel}>
+            {cancel.label}
+          </Button>
+        )}
         <Button
           size="chip"
           className="px-2"

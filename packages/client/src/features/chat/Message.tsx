@@ -1,3 +1,4 @@
+import { chatDebug } from "./submitTrace.ts"
 import { blockField, visibleBlockText } from "@dreamspan/shared/chat.ts"
 import type { BlockEdits } from "@dreamspan/shared/chatApi.ts"
 import { StepPanel } from "./agent/Steps.tsx"
@@ -1175,16 +1176,23 @@ export const Message = memo(function Message({
     />
   )
   /** Saves the editor's text; then `after`, a save option's (messageSaveOptions), with that text. */
-  const saveEdit = async (after?: (text: string) => Promise<void>) => {
+  const commitEdit = async (after?: (text: string) => Promise<void>) => {
     if (editor === undefined) return
     // Saving an open edit names its original source, even if an import
     // selected another version while its draft save was still in flight.
     // Its revision must be fresh: the version list can still be cached
     // after another tab amended a human version without changing the count.
+    const debug = chatDebug(session)
+    const written = (result: Outcome<unknown>) => {
+      debug.event(result.ok ? "Edit saved" : result.error.tag === "StaleWrite" ? "Edit conflict" : "Edit failed")
+      report(result)
+    }
     const target = editor.target
+    if (target._tag === "Edit") debug.event("Edit versions")
     const source =
       target._tag === "Edit" ? (await load(true))?.find((candidate) => candidate.id === target.versionId) : undefined
-    if (target._tag === "Edit" && source === undefined) return
+    if (target._tag === "Edit" && source === undefined) return debug.event("Edit failed")
+    debug.event("Edit draft")
     // The text only: its thinking stays as it is (it's edited on its own, editThinking.tsx).
     if (source?.blocks && lastBlock && blockSource) {
       const submissions = await Promise.all(
@@ -1201,8 +1209,9 @@ export const Message = memo(function Message({
         ...(submitted.draft ? { draft: submitted.draft } : {})
       }))
       const images = submissions.at(-1)?.submitted.images
+      debug.event("Edit write")
       const outcome = await session.edit({ ...entry, version: source }, undefined, null, images, undefined, edits)
-      report(outcome)
+      written(outcome)
       if (!outcome.ok) return
       await after?.(visibleBlockText(edits.map((edit, i) => ({ ...submissions[i]!.block, text: edit.text }))))
       const settled = submissions.filter(({ editor, submitted }) => editor.committed(submitted))
@@ -1215,11 +1224,12 @@ export const Message = memo(function Message({
     }
     const submitted = await editor.ready()
     const { text, draft, images } = submitted
+    debug.event("Edit write")
     const outcome =
       editing === "edit"
         ? await session.edit({ ...entry, version: source! }, text, draft, images)
         : await session.writeVersion(entry, text, draft, images)
-    report(outcome)
+    written(outcome)
     if (!outcome.ok) return
     await after?.(text)
     // An edit of a generated version, or of one being written, is saved as a new one; so is
@@ -1233,8 +1243,13 @@ export const Message = memo(function Message({
     session.closeEditor(editor)
   }
 
+  const saveEdit = (after?: (text: string) => Promise<void>) => {
+    if (editor?.snapshot().committing) return chatDebug(session).event("Duplicate edit blocked")
+    return editor?.commitOnce(() => commitEdit(after))
+  }
+
   const cancelEdit = async () => {
-    if (editor === undefined) return
+    if (editor === undefined || editor.snapshot().committing) return
     // Its text goes to the bin's recovered texts, never nowhere (DESIGN §6.2).
     const open = blockSource?.flatMap((block) => {
       const draft = draftFor(block)

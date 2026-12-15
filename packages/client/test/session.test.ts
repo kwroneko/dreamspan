@@ -139,6 +139,39 @@ describe("ChatSession", () => {
     }
   })
 
+  it("a cancelled manual reply never dispatches when a delayed settings save returns", async () => {
+    const { replyHooks } = await import("../src/features/chat/replyHooks.ts")
+    const { SubmitTrace } = await import("../src/features/chat/submitTrace.ts")
+    let release!: () => void
+    const pending = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const remove = replyHooks.register({ id: "connections.model-settings", beforeReply: () => pending })
+    const extra = replyHooks.register({ id: "private-name", beforeReply: async () => {} })
+    const { s, registry } = session()
+    const call = vi.spyOn(s, "call")
+    const trace = new SubmitTrace("Reply")
+    try {
+      const result = s.generate(null, null, "", undefined, [], false, undefined, trace)
+      await Promise.resolve()
+      expect(trace.report()).toContain("pending: model settings")
+      expect(trace.report()).not.toContain("private-name")
+      expect(trace.cancellation()?.label).toBe("Cancel reply")
+      trace.cancellation()!.cancel()
+      expect(await result).toMatchObject({ ok: false, error: { tag: "Cancelled" } })
+      expect(trace.cancellation()).toBeNull()
+      release()
+      await pending
+      expect(call).not.toHaveBeenCalled()
+      expect(trace.report()).toContain("Cancelled before dispatch")
+    } finally {
+      trace.finish()
+      remove()
+      extra()
+      registry.dispose()
+    }
+  })
+
   it("Stop during a reply hook sends no Generate request", async () => {
     const { replyHooks } = await import("../src/features/chat/replyHooks.ts")
     let release!: () => void

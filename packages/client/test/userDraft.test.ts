@@ -7,14 +7,17 @@ import type { useAction } from "../src/actions.tsx"
 import { copiesOf, keepCopy, makeCopy, type Copy } from "../src/features/editor/backup.ts"
 
 vi.hoisted(() => vi.stubGlobal("location", { protocol: "http:", host: "localhost" }))
+const storage = vi.hoisted(() => ({ busy: null as Promise<void> | null }))
 const memory = vi.hoisted(() => new Map<string, Copy>())
 vi.mock("../src/features/editor/backup.ts", async (original) => ({
   ...(await original<typeof import("../src/features/editor/backup.ts")>()),
   keepCopy: async (copy: Copy, previous?: Copy | null) => {
+    if (storage.busy) await storage.busy
     memory.set(copy.key, copy)
     if (previous) memory.delete(previous.key)
   },
   dropCopy: async (copy: Copy) => {
+    if (storage.busy) await storage.busy
     memory.delete(copy.key)
   },
   copiesOf: async () => [...memory.values()]
@@ -1208,4 +1211,24 @@ it("an old change event adopting this tab's lost save after another tab's newer 
   expect(store.snapshot().text).toBe(form({ name: "other tab" }))
   expect(store.snapshot().refused?.content).toBe(form({ name: "AB" }))
   expect(store.snapshot().error).toBeNull()
+})
+
+it("a model settings commit reaches the server while browser backup writes are stalled", async () => {
+  const { store, saves } = harness(draft("original"), "Custom settings", "model:synthetic")
+  store.open()
+  await until(() => store.snapshot().ready)
+  const gate = deferred<void>()
+  storage.busy = gate.promise
+  try {
+    store.type("updated", "original")
+    const apply = vi.fn(async () => true)
+    const result = store.commit("updated", apply)
+    await until(() => apply.mock.calls.length === 1)
+    expect(await result).toBe(true)
+    expect(saves.at(-1)?.content).toBe("updated")
+  } finally {
+    storage.busy = null
+    gate.resolve()
+  }
+  await until(() => memory.size === 0)
 })

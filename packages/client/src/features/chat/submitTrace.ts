@@ -5,6 +5,7 @@ import type { SendResult } from "@dreamspan/shared/chatApi.ts"
 import { rpcConnection } from "../../rpcConnection.ts"
 import { rpcActivity } from "../../rpcProtocol.ts"
 
+export type HookLabel = "text editors" | "model settings" | `other hook ${number}`
 export type SubmitAction = "Send" | "Generate" | "Guidance" | "Reply" | "New swipe"
 type Stage =
   | "Draft queue"
@@ -15,6 +16,7 @@ type Stage =
   | "Finish attachments"
   | "Send route"
   | "Save editors"
+  | "Cancelled before dispatch"
   | "SendMessage"
   | "Generate"
   | "Regenerate"
@@ -49,6 +51,48 @@ export class SubmitTrace {
   private lag = 0
   private readonly timer: ReturnType<typeof setInterval>
   private completed: string | null = null
+
+  private pending: Set<string> | null = null
+  private cancelWait: { label: "Cancel send" | "Cancel reply"; cancel: () => void } | null = null
+  private readonly listeners = new Set<() => void>()
+  readonly subscribe = (listener: () => void) => {
+    this.listeners.add(listener)
+    return () => {
+      this.listeners.delete(listener)
+    }
+  }
+  readonly cancellation = () => this.cancelWait
+
+  // Only the wait can be cancelled. Saves continue, and no late completion
+  // can send a message once the caller has received false.
+  async waitForEditors(
+    saves: ReadonlyArray<{ label: HookLabel; task: Promise<unknown> }>,
+    label: "Cancel send" | "Cancel reply"
+  ) {
+    const pending = new Set(saves.map((save) => save.label))
+    this.pending = pending
+    const cancelled = new Promise<false>((resolve) => {
+      this.cancelWait = { label, cancel: () => resolve(false) }
+    })
+    for (const listener of this.listeners) listener()
+    const done = Promise.allSettled(
+      saves.map(({ label, task }) =>
+        task.finally(() => {
+          pending.delete(label)
+          if (this.pending === pending) this.lines.push(`+${this.elapsed}ms settled: ${label}`)
+        })
+      )
+    )
+    const ready = await Promise.race([done.then(() => true), cancelled])
+    this.cancelWait = null
+    if (!ready) {
+      this.lines.push(`  pending: ${[...pending].join(", ")}`)
+      this.mark("Cancelled before dispatch")
+    }
+    this.pending = null
+    for (const listener of this.listeners) listener()
+    return ready
+  }
 
   constructor(action: SubmitAction) {
     this.lines.push(`Action ${action} (${this.status()})`)
@@ -94,6 +138,7 @@ export class SubmitTrace {
     return [
       `Dreamspan composer v1 · ${this.started} · ${clientInfo()}`,
       ...this.lines,
+      ...(this.pending ? [`  pending: ${[...this.pending].join(", ")}`] : []),
       `+${this.elapsed}ms ${state} (${this.status()})`,
       `WebSocket reconnects=${rpcActivity.opens - this.initial.opens} · max timer delay=${Math.round(this.lag)}ms`
     ].join("\n")
@@ -123,6 +168,13 @@ type Activity =
   | "Swipe returned"
   | "Swipe failed"
   | "Blocked Enter"
+  | "Edit versions"
+  | "Edit draft"
+  | "Edit write"
+  | "Edit saved"
+  | "Edit conflict"
+  | "Edit failed"
+  | "Duplicate edit blocked"
 
 class ChatDebug {
   private readonly attempts: SubmitTrace[] = []

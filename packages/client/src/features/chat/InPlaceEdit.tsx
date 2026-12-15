@@ -325,7 +325,7 @@ export function EditControls({
   selection?: EditSelection | undefined
   layout: "row" | "footer"
 }) {
-  const { text, imagesBusy } = useSyncExternalStore(draft.subscribe, draft.snapshot)
+  const { text, imagesBusy, committing } = useSyncExternalStore(draft.subscribe, draft.snapshot)
   const selected = useSyncExternalStore(selection?.subscribe ?? noSubscribe, selection?.get ?? noSelection)
   const commandSnapshot = useSyncExternalStore(chatCommands.subscribe, chatCommands.snapshot, chatCommands.snapshot)
   const offered = useMessageSaveOptions(entry)
@@ -334,7 +334,9 @@ export function EditControls({
   const shownSave = saves[0]?.here ?? saveLabel
   const commands = editCommands(session, onSave)
   const disabled =
-    imagesBusy || !availableCommands(commands, commandSnapshot).some((command) => command.id === "message.save")
+    committing ||
+    imagesBusy ||
+    !availableCommands(commands, commandSnapshot).some((command) => command.id === "message.save")
   const footer = layout === "footer"
   const label = footer ? "max-sm:sr-only" : undefined
   const tools = base !== undefined && (
@@ -370,6 +372,7 @@ export function EditControls({
           <Button
             type={footer ? "button" : "submit"}
             variant="primary"
+            aria-busy={committing}
             disabled={disabled}
             className={footer ? "max-sm:w-8 max-sm:px-0" : ""}
             {...(footer ? { onClick: () => saveEdit(session, onSave) } : {})}
@@ -382,6 +385,7 @@ export function EditControls({
           <option.component key={option.id} entry={entry} session={session} disabled={disabled} save={onSaveWith} />
         ))}
         <Button
+          disabled={committing}
           onClick={onCancel}
           className={footer ? "max-sm:w-8 max-sm:px-0" : ""}
           hint={

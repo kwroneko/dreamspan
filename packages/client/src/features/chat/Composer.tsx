@@ -687,8 +687,7 @@ export function Composer({
     const entry = editing === null ? undefined : view.entries.find((e) => e.slotId === editing.slotId)
     if (busy || !ready || entry === undefined) return
     await workspace.run("New swipe", async (trace) => {
-      trace.mark("Regenerate")
-      const outcome = await session.regenerate(entry)
+      const outcome = await session.regenerate(entry, undefined, trace)
       if (!outcome.ok) trace.mark("Failed")
       report(outcome)
     })
