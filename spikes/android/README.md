@@ -1,6 +1,6 @@
 # Dreamspan standalone Android spike
 
-**Go for a device trial. No-go for distribution or a claim that Dreamspan runs on Android yet.** The APK builds and its extracted application runs on Linux. We need a device result for the Android runtime, storage, lifecycle and actual WebView. No Termux, desktop companion, external model server, keys or package downloads are part of the phone design.
+**Standalone feasibility confirmed on one Android phone.** The embedded server, SQLite workers and WebView ran together, and saved messages survived a force-stop. The spike uses a synthetic provider. Real provider access, device coverage and memory use under load still need testing before distribution.
 
 This is an isolated synthetic experiment. Do not enter credentials or use personal data. It has a dedicated application ID, a locally generated test signing key and no upgrade or migration path for real user data.
 
@@ -34,7 +34,7 @@ Plugin loading, update checks, card sources, MCP programs, host folders and unsa
 
 ## Results on 2026-12-15
 
-Built from Dreamspan base `0c0db9e8a`. The two-ABI APK was 177,411,001 bytes (169.19 MiB), SHA-256 `6c78e0c310ee4b53c74318cd49575024edc7a4d2463e061431ac6a36a2ee749d`. V3 signature and zip alignment verified. Unpacking the runtime writes 226,024,840 bytes across 11,601 files. Budget roughly 500 MiB for the APK, one ABI’s extracted libraries and unpacked code, plus filesystem overhead, app data and installation headroom. First-run extraction latency on flash is unknown.
+Built from Dreamspan base `0c0db9e8a`. The two-ABI APK was 177,411,001 bytes (169.19 MiB), SHA-256 `6c78e0c310ee4b53c74318cd49575024edc7a4d2463e061431ac6a36a2ee749d`. V3 signature and zip alignment verified. Unpacking the runtime writes 226,024,840 bytes across 11,601 files. Budget roughly 500 MiB for the APK, one ABI’s extracted libraries and unpacked code, plus filesystem overhead, app data and installation headroom.
 
 The final targeted Linux test passed. The extracted payload served the client HTML, a hashed JS asset and matching build ID. It passed FTS5, PNG import, WebP thumbnail, synthetic model request and exact saved reply checks. HTTP and WebSocket upgrade requests without the capability and a cross-origin HTTP request were refused. The second launch recovered the original cast, media and reply after SIGKILL.
 
@@ -51,11 +51,21 @@ Early failures and adjustments:
 - Compiling against just the Android boot class path lacked the lambda metafactory. The build uses JDK 8 API compatibility, Android classes on the compile class path and D8.
 - An early Linux run peaked at 907 MiB on first boot. The final package passes `--optimize-for-size` and constructs the synthetic PNG with zlib to avoid loading an extra copy of Sharp in the main thread. The format and thumbnail workers still have only the WASM fallback. Memory remains a major risk.
 
-## Android acceptance test still required
+## Physical Android trial
 
-The T3 device host reported “Android SDK was not found. Install it with Android Studio or set ANDROID_HOME to your SDK directory.” No device ID was available. Standalone build tools did not provision an emulator or system image. No device was launched and no Android license was accepted on anyone’s behalf.
+On first launch the phone displayed **PNG + reply** and **FTS5**. The WebView rendered the Lighthouse chat and accepted an additional message. After force-stopping the app in Android settings and reopening it, the tester confirmed **Restored reply** and that the additional message was still present. This checks persistence of completed writes. Interruption during streaming remains untested.
+
+| First launch on one phone | Elapsed time | App process RSS |
+| --- | ---: | ---: |
+| Runtime extraction | 1.889 s | — |
+| HTTP ready | 2.110 s | 532 MiB |
+| Synthetic probe complete | 3.195 s | 657 MiB |
+
+HTTP readiness and probe completion are both measured from JavaScript entry, after extraction. The RSS readings are snapshots of the process hosting Node and the Activity. They exclude the separate WebView renderer and do not establish peak memory use. Device model, Android version and page size were not recorded.
+
+## Repeat on additional devices
 
 1. Install the APK on a disposable Android 10+ arm64 device with a current system WebView or an x86_64 emulator. Disconnect external networking. Open **Dreamspan Spike**.
 2. Check for **PNG + reply** and **FTS5** in the status line. It reports milliseconds and RSS at HTTP readiness and probe completion, plus extraction time. Confirm the real client renders and the Lighthouse chat shows “The lighthouse blinks twice.” Send another synthetic message and confirm a reply.
 3. Force-stop the app after the reply finishes. Reopen it and check **Restored reply**, the same story and the extra turn. Measure total app and WebView renderer memory under load and after backgrounding. Repeat on a physical arm64 phone, including a 16 KiB page device.
-4. Treat any native startup failure, unsupported TypeScript/SQLite/worker/WASM feature, refused WebView cookie or WebSocket, lost write, excessive memory or low-memory process kill as a blocker. An SDK and a system image visible to the device host, or a connected test device, are still needed.
+4. Treat any native startup failure, unsupported TypeScript/SQLite/worker/WASM feature, refused WebView cookie or WebSocket, lost write, excessive memory or low-memory process kill as a blocker.
