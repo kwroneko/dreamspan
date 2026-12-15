@@ -19,6 +19,7 @@ import { useViewPrefs } from "../../ui/viewPrefs.ts"
 import {
   type PickerBodyProps,
   PickerFooterButton,
+  PickerLockRow,
   PickerPopover,
   PickerSearch,
   pickerRowClass
@@ -30,6 +31,20 @@ import { VirtualModelList, type ModelListNavigation, type ModelRow } from "./Vir
 
 export interface ModelPickerProps extends PickerBodyProps {
   readonly selection: ModelSelection
+  /** Optional header rendered beneath `Lock for this chat` and above search (e.g. Prep sync switch). */
+  readonly header?: ReactNode
+  /** Optional custom lock hint overriding the default model lock explanation. */
+  readonly lockHint?: string | undefined
+  /** Multi-select mode: selected row values; clicking toggles without closing the popover. */
+  readonly selectedValues?: ReadonlySet<string> | undefined
+  /** Optional selection cap in multi-select mode. */
+  readonly maxSelected?: number | undefined
+  /** Optional per-row tooltip override (e.g. subagent consent text). */
+  readonly rowTooltip?: ((choice: ModelChoice, checked: boolean, disabled: boolean) => string) | undefined
+  /** Optional `data-subagent-add` attribute on unticked catalog rows in multi-select mode. */
+  readonly rowDataAttr?: "subagent-add" | undefined
+  /** Optional test/layout container attribute. */
+  readonly dataAttr?: "subagent-model-picker" | "prep-model-picker" | undefined
 }
 
 /** The registered model picker body (`model.picker`); a plugin may replace or add to it. */
@@ -77,7 +92,20 @@ function pinOrder(
   return { ...previous, pins: { ...kept, ...held } }
 }
 
-export function ModelPicker({ selection, focusRef, focus, onChosen }: ModelPickerProps) {
+export function ModelPicker({
+  selection,
+  focusRef,
+  focus,
+  onChosen,
+  header,
+  lockHint,
+  selectedValues,
+  maxSelected,
+  rowTooltip,
+  rowDataAttr,
+  dataAttr
+}: ModelPickerProps) {
+  const multi = selectedValues !== undefined
   const { prefs, change, error, ready } = useViewPrefs()
   const [query, setQuery] = useState("")
   // ALL lists every connection's models; otherwise a connection's id.
@@ -119,12 +147,23 @@ export function ModelPicker({ selection, focusRef, focus, onChosen }: ModelPicke
     [catalog]
   )
   const ordered = useMemo(() => modelsInOrder(prefs.modelSort, "", catalog, used), [prefs.modelSort, catalog, used])
-  const rows = useMemo(
-    (): ReadonlyArray<ModelRow> => [
+  const rows = useMemo((): ReadonlyArray<ModelRow> => {
+    const trimmed = query.trim()
+    const selectedCatalog =
+      multi && !trimmed && connection === ALL ? catalog.filter((m) => selectedValues.has(m.value)) : []
+    const selectedSet = selectedCatalog.length > 0 ? new Set(selectedCatalog.map((m) => m.value)) : null
+    const lowerOrdered = selectedSet ? ordered.filter((m) => !selectedSet.has(m.value)) : ordered
+    return [
       // The host's own choices lead the list, outside the search's matches.
-      ...(query.trim() ? [] : choices.map((choice) => ({ choice, key: `choice:${choice.value}` }))),
+      ...(trimmed ? [] : choices.map((choice) => ({ choice, key: `choice:${choice.value}` }))),
+      ...(selectedCatalog.length > 0
+        ? [
+            { heading: "Selected", key: "heading:selected" },
+            ...selectedCatalog.map((model) => ({ model, key: `selected:${model.value}`, mixed: true }))
+          ]
+        : []),
       ...modelRows(
-        ordered,
+        lowerOrdered,
         prefs.modelSort,
         query,
         connection === ALL ? "" : connection,
@@ -133,9 +172,21 @@ export function ModelPicker({ selection, focusRef, focus, onChosen }: ModelPicke
         true,
         activePinOrder
       )
-    ],
-    [choices, ordered, prefs.modelSort, query, connection, orderPins, prefs.modelPins, used, activePinOrder]
-  )
+    ]
+  }, [
+    multi,
+    selectedValues,
+    catalog,
+    choices,
+    ordered,
+    prefs.modelSort,
+    query,
+    connection,
+    orderPins,
+    prefs.modelPins,
+    used,
+    activePinOrder
+  ])
   // Refresh reads each connection's model list again: every connection, or the one filtered.
   const known = AsyncResult.isSuccess(allConnections) ? allConnections.value.filter((entry) => !entry.disabled) : []
   const refreshTargets = connection === ALL ? known : known.filter((entry) => entry.id === connection)
@@ -143,6 +194,19 @@ export function ModelPicker({ selection, focusRef, focus, onChosen }: ModelPicke
   const choose = useCallback(
     async (next: string) => {
       if (choosing.current) return
+      if (multi) {
+        choosing.current = true
+        try {
+          if (!(await selection.choose(next))) return
+        } finally {
+          choosing.current = false
+        }
+        if (next.includes(" ") && !selectedValues.has(next)) {
+          const at = Date.now()
+          void change({ modelRecent: { ...prefs.modelRecent, [next]: at } }, { modelRecent: { [next]: at } })
+        }
+        return
+      }
       if (selection.waitForChoice && next !== value) {
         choosing.current = true
         try {
@@ -158,11 +222,28 @@ export function ModelPicker({ selection, focusRef, focus, onChosen }: ModelPicke
       onChosen()
       if (!selection.waitForChoice && next !== value) void selection.choose(next)
     },
-    [change, prefs.modelRecent, onChosen, value, selection]
+    [multi, selectedValues, change, prefs.modelRecent, onChosen, value, selection]
   )
   return (
-    <div data-model-picker="" className="flex min-h-0 flex-col gap-2">
-      <ChatLock lock={selection.lock} kind="model" />
+    <div
+      data-model-picker=""
+      {...(dataAttr === "subagent-model-picker" ? { "data-subagent-model-picker": "" } : {})}
+      {...(dataAttr === "prep-model-picker" ? { "data-prep-model-picker": "" } : {})}
+      className="flex min-h-0 flex-1 flex-col gap-2"
+    >
+      {lockHint && selection.lock ? (
+        <PickerLockRow
+          checked={selection.lock.locked}
+          disabled={selection.lock.disabled}
+          onCheckedChange={selection.lock.change}
+          hint={lockHint}
+        >
+          Lock for this chat
+        </PickerLockRow>
+      ) : (
+        <ChatLock lock={selection.lock} kind="model" />
+      )}
+      {header}
       <Field label="Find a model" labelHidden className="shrink-0">
         <PickerSearch
           label="Find a model"
@@ -216,6 +297,10 @@ export function ModelPicker({ selection, focusRef, focus, onChosen }: ModelPicke
         id={listId}
         rows={rows}
         value={value}
+        selectedValues={selectedValues}
+        maxSelected={maxSelected}
+        rowTooltip={rowTooltip}
+        rowDataAttr={rowDataAttr}
         used={used}
         pins={prefs.modelPins}
         pinsReady={ready}

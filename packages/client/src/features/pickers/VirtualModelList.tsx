@@ -103,6 +103,10 @@ export function VirtualModelList({
   id,
   rows,
   value,
+  selectedValues,
+  maxSelected,
+  rowTooltip,
+  rowDataAttr,
   used,
   pins,
   pinsReady,
@@ -116,6 +120,14 @@ export function VirtualModelList({
   id: string
   rows: ReadonlyArray<ModelRow>
   value: string | null
+  /** Multi-select mode: rows render as checkboxes checked when present in this set. */
+  selectedValues?: ReadonlySet<string> | undefined
+  /** Optional selection cap in multi-select mode; unticked rows disable once reached. */
+  maxSelected?: number | undefined
+  /** Optional custom tooltip per row (e.g. subagent consent explanation). */
+  rowTooltip?: ((choice: ModelChoice, checked: boolean, disabled: boolean) => string) | undefined
+  /** Optional `data-subagent-add` attribute on unticked catalog rows in multi-select mode. */
+  rowDataAttr?: "subagent-add" | undefined
   used: ReadonlyMap<string, number>
   pins: Readonly<Record<string, boolean>>
   pinsReady: boolean
@@ -125,6 +137,8 @@ export function VirtualModelList({
   focusRef?: RefObject<HTMLElement | null> | undefined
 }) {
   "use no memo"
+  const multi = selectedValues !== undefined
+  const itemRole = multi ? "checkbox" : "radio"
   const parent = useRef<HTMLDivElement>(null)
   // The focused row by key, and its place when it was focused: rows regrouped under it (pins
   // changing elsewhere) keep it focused, or its neighbour when it left the list.
@@ -147,7 +161,11 @@ export function VirtualModelList({
   const focused = focusedIndex(rows, focus)
   const current = Math.max(
     0,
-    rows.findIndex((row) => value !== null && valueOf(row) === value)
+    rows.findIndex((row) => {
+      const v = valueOf(row)
+      if (v === null) return false
+      return multi ? selectedValues.has(v) : value !== null && v === value
+    })
   )
   const offsetOf = (index: number) => rows.slice(0, index).reduce((total, row) => total + sizeOf(row), 0)
   const draggablePins: Array<DraggablePin> = []
@@ -299,7 +317,7 @@ export function VirtualModelList({
     pending.current = true
     if (windowed) virtualizer.scrollToIndex(index, { align: "auto" })
     // A mounted row may already be the retained index after focus returned to search.
-    parent.current?.querySelector<HTMLElement>(`[data-model-index="${index}"] [role=radio]`)?.focus()
+    parent.current?.querySelector<HTMLElement>(`[data-model-index="${index}"] [role=${itemRole}]`)?.focus()
   }
   useImperativeHandle(ref, () => ({
     focusCurrent: () => move(current, 1),
@@ -313,7 +331,7 @@ export function VirtualModelList({
     const key = rows[focused]!.key
     const control = focus?.key === key ? focus.control : "radio"
     const row = parent.current?.querySelector<HTMLElement>(`[data-model-index="${focused}"]`)
-    const radio = row?.querySelector<HTMLElement>("[role=radio]")
+    const radio = row?.querySelector<HTMLElement>(`[role=${itemRole}]`)
     const target =
       (control === "pin"
         ? row?.querySelector<HTMLElement>("button[aria-pressed]")
@@ -329,14 +347,14 @@ export function VirtualModelList({
     }
     if (target && document.activeElement !== target && (inside.current || pending.current)) target.focus()
     if (target) pending.current = false
-  }, [focus, focused, rows, windowed, virtualizer])
+  }, [focus, focused, itemRole, rows, windowed, virtualizer])
   return (
     <div
       ref={parent}
       id={id}
-      role="radiogroup"
+      role={multi ? "group" : "radiogroup"}
       data-layout-audit-ignore="inset: Rows are full-width hover targets, edge to edge with the search field, their text 8 px in"
-      aria-label="Model"
+      aria-label={multi ? "Models" : "Model"}
       className="scroll-thumb-only max-h-80 min-h-12 shrink overflow-y-auto"
       onFocus={() => (inside.current = true)}
       onBlur={(event) => {
@@ -399,10 +417,16 @@ export function VirtualModelList({
               </div>
             )
           const choice = "model" in row ? row.model : row.choice
-          const checked = choice.value === value
+          const checked = multi ? selectedValues.has(choice.value) : choice.value === value
+          const disabled = multi && !checked && maxSelected !== undefined && selectedValues.size >= maxSelected
           const pinned = pins[choice.value] === true
           const pinIdx = "model" in row && row.pinnedSection && canReorder ? pinIndexById.get(choice.value) : undefined
           const isDragged = drag?.id === choice.value
+          const defaultTooltip =
+            "model" in row
+              ? `Choose ${modelName(row.model)} (${row.model.modelKey ?? row.model.label}, ${modelConnection(row.model).name}). ${modelTime(used.get(row.model.value))}.${modelWindowHint(row.model)}`
+              : (row.choice.description ?? `Choose ${row.choice.label}`)
+          const tooltipText = rowTooltip ? rowTooltip(choice, checked, disabled) : defaultTooltip
           return (
             <div
               key={item.key}
@@ -412,9 +436,10 @@ export function VirtualModelList({
               style={{ top: item.start, height: item.size }}
               onFocus={(event) => {
                 const el = event.target as HTMLElement
+                const role = el.getAttribute("role")
                 const control = el.closest("[data-pin-handle]")
                   ? "drag"
-                  : el.getAttribute("role") === "radio"
+                  : role === "radio" || role === "checkbox"
                     ? "radio"
                     : "pin"
                 if (focus?.key !== row.key || focus.index !== item.index || focus.control !== control)
@@ -457,47 +482,61 @@ export function VirtualModelList({
                   </button>
                 </Tooltip>
               )}
-              <Tooltip
-                label={
-                  "model" in row
-                    ? `Choose ${modelName(row.model)} (${row.model.modelKey ?? row.model.label}, ${modelConnection(row.model).name}). ${modelTime(used.get(row.model.value))}.${modelWindowHint(row.model)}`
-                    : (row.choice.description ?? `Choose ${row.choice.label}`)
-                }
-              >
+              <Tooltip label={tooltipText}>
                 <button
                   type="button"
-                  role="radio"
+                  role={itemRole}
+                  disabled={disabled}
+                  {...(rowDataAttr === "subagent-add" && !checked && "model" in row
+                    ? { "data-subagent-add": choice.value }
+                    : {})}
                   aria-label={choice.label}
                   aria-checked={checked}
                   {...("model" in row
-                    ? { "aria-description": modelDetail(used.get(row.model.value)) }
+                    ? {
+                        "aria-description": multi
+                          ? `${modelConnection(row.model).name}. ${modelDetail(used.get(row.model.value))}`
+                          : modelDetail(used.get(row.model.value))
+                      }
                     : row.choice.description
                       ? { "aria-description": row.choice.description }
                       : {})}
-                  ref={checked ? (focusRef as RefObject<HTMLButtonElement | null>) : undefined}
+                  ref={
+                    checked && item.index === current ? (focusRef as RefObject<HTMLButtonElement | null>) : undefined
+                  }
                   onPointerDown={(event) => {
                     if (pinIdx === undefined || event.button !== 0 || event.pointerType !== "mouse") return
                     beginPinDrag(choice.value, pinIdx, event.clientY, false)
                   }}
                   onClick={() => {
-                    if (suppressClickRef.current) return
+                    if (suppressClickRef.current || disabled) return
                     onChoose(choice.value)
                   }}
-                  className={`flex h-full min-w-0 flex-1 flex-col justify-center rounded-md ${pinIdx !== undefined ? "pe-2 ps-0.5" : "px-2"} text-left outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-inset`}
+                  className={`flex h-full min-w-0 flex-1 items-center gap-2 rounded-md ${pinIdx !== undefined ? "pe-2 ps-0.5" : "px-2"} text-left outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-inset disabled:opacity-50`}
                 >
-                  <span className={`truncate text-sm ${checked ? "font-medium" : ""}`}>
-                    {"model" in row ? modelName(row.model) : row.choice.label}
-                  </span>
-                  {"model" in row ? (
-                    <Facts model={row.model} used={used.get(row.model.value)} mixed={row.mixed} />
-                  ) : (
-                    row.choice.description && (
-                      <span className="truncate text-xs text-muted">{row.choice.description}</span>
-                    )
+                  {multi && (
+                    <span
+                      aria-hidden
+                      className={`flex size-4 shrink-0 items-center justify-center rounded-sm border ${checked ? "border-accent bg-accent text-accent-contrast" : "border-border"}`}
+                    >
+                      {checked && <Icon name="check" size={12} />}
+                    </span>
                   )}
+                  <span className="flex min-w-0 flex-1 flex-col justify-center">
+                    <span className={`truncate text-sm ${checked ? "font-medium" : ""}`}>
+                      {"model" in row ? modelName(row.model) : row.choice.label}
+                    </span>
+                    {"model" in row ? (
+                      <Facts model={row.model} used={used.get(row.model.value)} mixed={row.mixed} />
+                    ) : (
+                      row.choice.description && (
+                        <span className="truncate text-xs text-muted">{row.choice.description}</span>
+                      )
+                    )}
+                  </span>
                 </button>
               </Tooltip>
-              {checked && (
+              {!multi && checked && (
                 <span aria-hidden className="flex size-6 shrink-0 items-center justify-center text-accent">
                   <Icon name="check" size={16} />
                 </span>

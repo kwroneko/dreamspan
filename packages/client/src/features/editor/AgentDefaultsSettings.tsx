@@ -25,7 +25,8 @@ import { Checkbox } from "../../ui/Choice.tsx"
 import { Field, Fieldset, Input } from "../../ui/Field.tsx"
 import { Select, type SelectItem } from "../../ui/Select.tsx"
 import { Card, CardHeader } from "../../ui/Surface.tsx"
-import { useModelChoiceList } from "../chat/modelChoices.ts"
+import { type ModelChoice, useModelChoiceList } from "../chat/modelChoices.ts"
+import { ModelSelect } from "../pickers/ModelPicker.tsx"
 import { type EditorStore, useValue } from "./store.ts"
 
 const PATH = ["agent_defaults"]
@@ -146,23 +147,14 @@ export function AgentDefaultsSettings({ store }: { store: EditorStore }) {
     true,
     currentPrepPick && currentPrepPick.includes(" ") ? currentPrepPick : null
   )
-  const prepModelItems = useMemo<ReadonlyArray<SelectItem<string>>>(() => {
-    const base: Array<SelectItem<string>> = [
-      { value: "unset", label: "Use account default" },
-      { value: "same", label: "Same as reply model" },
-      { value: "summary", label: "This chat's summary model" }
-    ]
-    const seen = new Set<string>(["unset", "same", "summary"])
-    for (const c of modelChoices) {
-      if (seen.has(c.value)) continue
-      seen.add(c.value)
-      base.push({ value: c.value, label: c.label })
-    }
-    if (currentPrepPick && !seen.has(currentPrepPick)) {
-      base.push({ value: currentPrepPick, label: "Model not found" })
-    }
-    return base
-  }, [modelChoices, currentPrepPick])
+  const prepModelChoices = useMemo<ReadonlyArray<ModelChoice>>(
+    () => [
+      { value: "same", label: "Same as reply model", description: "Single-model agentic loop" },
+      { value: "summary", label: "This chat's summary model", description: "Uses this chat's summary model when set" },
+      ...modelChoices.filter((c) => c.value.includes(" "))
+    ],
+    [modelChoices]
+  )
 
   const save = (next: PresetAgentDefaultsInput | undefined) => {
     store.setValue(PATH, cleanPresetAgentDefaults(next))
@@ -373,10 +365,17 @@ export function AgentDefaultsSettings({ store }: { store: EditorStore }) {
               label="Prep / tools model"
               about="Optional default model for the split-model Prep / tools phase whenever this preset is active. Stored locally by model id — never exported with the preset."
             >
-              <Select<string>
-                items={prepModelItems}
-                value={defaults?.prep_model ?? "unset"}
-                onValueChange={(next) => patch({ prep_model: next === "unset" ? undefined : next })}
+              <ModelSelect
+                items={prepModelChoices}
+                value={defaults?.prep_model ?? null}
+                onValueChange={(next) => patch({ prep_model: next })}
+                placeholder="Use account default"
+                ariaLabel="Prep / tools model default for this preset"
+                clear={{
+                  label: "Use account default",
+                  hint: "Clear this preset's Prep / tools model default so chats follow your account setting.",
+                  onClear: () => patch({ prep_model: undefined })
+                }}
               />
             </Field>
 
