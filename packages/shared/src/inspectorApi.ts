@@ -205,7 +205,10 @@ export const InspectorUsage = Schema.Struct({
    * `native_finish_reason`). Null when none was given; absent from requests recorded before.
    */
   finishReason: Schema.optionalKey(Schema.NullOr(Schema.String)),
-  nativeFinishReason: Schema.optionalKey(Schema.NullOr(Schema.String))
+  nativeFinishReason: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** Model and connection that served this attempt (shown when attempts span 2+ models). */
+  modelKey: Schema.optionalKey(Schema.String),
+  connectionName: Schema.optionalKey(Schema.NullOr(Schema.String))
 })
 export type InspectorUsage = typeof InspectorUsage.Type
 
@@ -287,6 +290,20 @@ export const RefusalRetryCostSummary = Schema.Struct({
 })
 export type RefusalRetryCostSummary = typeof RefusalRetryCostSummary.Type
 
+/** Per-model rollup when a version's requests spanned multiple models (e.g. split-model Prep → Write). */
+export const ModelMetricsGroup = Schema.Struct({
+  modelKey: Schema.String,
+  connectionName: Schema.optionalKey(Schema.String),
+  requests: Schema.Int,
+  elapsedMs: Schema.NullOr(Schema.Number),
+  output: Schema.Int,
+  inputTotal: Schema.NullOr(Schema.Int),
+  cacheRead: Schema.NullOr(Schema.Int),
+  costs: Schema.Array(CostAmount),
+  costUnknown: Schema.Int
+})
+export type ModelMetricsGroup = typeof ModelMetricsGroup.Type
+
 export const VersionMetrics = Schema.Struct({
   versionId: VersionId,
   requests: Schema.Int,
@@ -336,6 +353,8 @@ export const VersionMetrics = Schema.Struct({
   last: RequestFigures,
   /** Costs of prior refused swipes in an automated refusal-retry loop leading to this version. */
   refusalRetries: Schema.optionalKey(RefusalRetryCostSummary),
+  /** Per-model breakdown when requests spanned 2+ models (split-model Prep → Write, fallbacks). */
+  byModel: Schema.optionalKey(Schema.Array(ModelMetricsGroup)),
   /** Tokenizer count of the version's extracted reply sections (`<think>…</think>`), when present. */
   replySectionsTokens: Schema.optionalKey(Schema.Int)
 })
@@ -348,6 +367,40 @@ export const versionMetricsOf = (versionId: VersionId, requests: ReadonlyArray<R
   const counted = ended.filter((r) => r.output !== null)
   const last = requests.at(-1)!
   const inputTotal = ended.some((r) => r.inputTotal !== undefined) ? total(ended, totalInputTokens) : null
+  const grouped = new Map<string, Array<RequestFigures>>()
+  for (const r of requests) {
+    const key = `${r.connectionId ?? ""}\0${r.modelKey ?? ""}`
+    const list = grouped.get(key)
+    if (list) list.push(r)
+    else grouped.set(key, [r])
+  }
+  const byModel: Array<ModelMetricsGroup> | undefined =
+    grouped.size > 1
+      ? [...grouped.values()].map((items) => {
+          const done = items.filter((r) => r.endedAt !== null)
+          const first = items[0]!
+          const doneCounted = done.filter((r) => r.output !== null)
+          const groupInput = done.some((r) => r.inputTotal !== undefined)
+            ? total(done, totalInputTokens)
+            : total(done, (r) =>
+                r.inputUncached === null || r.cacheRead === null || r.cacheWrite === null
+                  ? null
+                  : r.inputUncached + r.cacheRead + r.cacheWrite
+              )
+          const groupCosts = costsOf(done)
+          return {
+            modelKey: first.modelKey ?? "unknown",
+            ...(first.connectionName ? { connectionName: first.connectionName } : {}),
+            requests: items.length,
+            elapsedMs: sum(done.map((r) => r.endedAt! - r.startedAt)),
+            output: doneCounted.reduce((n, r) => n + r.output!, 0),
+            inputTotal: groupInput,
+            cacheRead: total(done, (r) => r.cacheRead),
+            costs: groupCosts.costs,
+            costUnknown: groupCosts.costUnknown
+          }
+        })
+      : undefined
   return {
     versionId,
     requests: requests.length,
@@ -372,6 +425,7 @@ export const versionMetricsOf = (versionId: VersionId, requests: ReadonlyArray<R
     cacheRead: total(ended, (r) => r.cacheRead),
     cacheWrite: total(ended, (r) => r.cacheWrite),
     cacheWriteLong: total(ended, (r) => r.cacheWriteLong),
+    ...(byModel ? { byModel } : {}),
     last
   }
 }

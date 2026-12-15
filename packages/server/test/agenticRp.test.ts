@@ -1608,6 +1608,40 @@ describe("Split-model Agentic RP (Prep → Write → Post + PromptPhase)", () =>
         assert.strictEqual(castAfter2.hudNotes![0]!.summary, "HP 18/32")
         assert.include(castAfter2.hudNotes![0]!.content, "HP 18/32")
 
+        // Confirm Request Inspector keeps Write's sent context (even after Phase 3 Post-sync!),
+        // preserves Prep's toolDeclarations, labels each attempt's modelKey, and includes the Write
+        // turn + <turn_prep> handoff in transcript without adding Write as a chat step!
+        const inspected2 = yield* api.GetRunContext({ versionId: v2.id })
+        assert.strictEqual(inspected2.model?.model, "writer-model")
+        assert.deepStrictEqual(
+          inspected2.requests.map((r) => r.modelKey),
+          ["prep-model", "prep-model", "writer-model", "prep-model", "prep-model"]
+        )
+        assert.isTrue(
+          inspected2.messages.some((m) => m.content.includes("<turn_prep>")),
+          "Inspector Messages should show the Write phase prompt with <turn_prep>"
+        )
+        assert.isDefined(inspected2.toolDeclarations, "Phase 2 Write must not wipe Prep toolDeclarations")
+        const runTranscript2 = yield* api.GetRunTranscript({ versionId: v2.id })
+        const transcript2 = runTranscript2?.entries ?? []
+        assert.isTrue(
+          transcript2.some((e) => e.role === "app" && e.text.includes("<turn_prep>")),
+          "Inspector Steps should include the <turn_prep> handoff"
+        )
+        assert.isTrue(
+          transcript2.some(
+            (e) =>
+              e.role === "assistant" &&
+              e.parts.some((p) => p.type === "text" && p.text.includes("You slip past the guard"))
+          ),
+          "Inspector Steps should include the Phase 2 Write assistant turn"
+        )
+        const chatSteps2 = yield* api.GetRolloutSteps({ versionId: v2.id })
+        assert.isFalse(
+          chatSteps2.some((s) => s.kind === "text" && s.text.includes("You slip past the guard")),
+          "Chat Steps panel must not treat the Write turn as a step"
+        )
+
         // Turn 2 swipe: Prep calls finish_prep({ pass: true }) -> Writer is NOT called, version is silent,
         // and both Phase 1 + Phase 3 note mutations are cleanly reverted!
         const me = yield* api.Whoami()

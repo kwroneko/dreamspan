@@ -21,6 +21,8 @@ export interface ReplyStrategy {
     readonly providers: Providers["Service"]
     /** An agent turn's plan, tools and storage (spec/AGENTIC.md §3); absent for a plain reply. */
     readonly agent?: import("../agent/session.ts").AgentRun
+    /** Optional hook invoked when a plain reply finishes with its final assistant message and ledger request id. */
+    readonly onDone?: (message: AssistantMessage, requestId: string) => void
   }) => Stream.Stream<GenerationChunk, GenerationFailed>
 }
 /** The existing single provider turn, including streaming preference and output decoding. */
@@ -37,7 +39,8 @@ const runPlainReply = ({
   providers,
   resolveImages,
   purpose,
-  target
+  target,
+  onDone
 }: {
   readonly request: Pick<
     GenerationRequest,
@@ -50,6 +53,7 @@ const runPlainReply = ({
   readonly providers: Providers["Service"]
   readonly resolveImages: Parameters<ReplyStrategy["run"]>[0]["resolveImages"]
   readonly purpose?: "generation" | "workshop"
+  readonly onDone?: (message: AssistantMessage, requestId: string) => void
 }) =>
   Stream.unwrap(
     Effect.gen(function* () {
@@ -126,6 +130,7 @@ const runPlainReply = ({
               if (event.type === "done") {
                 if (event.upstream) request.onUpstream?.(event.upstream)
                 keep(event.message)
+                onDone?.(event.message, event.requestId)
               }
             })
           ),

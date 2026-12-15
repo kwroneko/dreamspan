@@ -239,7 +239,28 @@ export const metricsDetails = (m: VersionMetrics, hasReasoning: boolean): Readon
     ...costDetails(m)
   ]
   if (m.requests > 1) {
-    rows.push(["Requests", `${m.requests} (includes original generation, retries and continuations)`])
+    if (m.byModel && m.byModel.length > 1) {
+      rows.push(["Requests", `${m.requests} across ${m.byModel.length} models`])
+      const keyCounts = new Map<string, number>()
+      for (const group of m.byModel) keyCounts.set(group.modelKey, (keyCounts.get(group.modelKey) ?? 0) + 1)
+      for (const group of m.byModel) {
+        const parts: Array<string> = [requestsText(group.requests)]
+        if (group.elapsedMs !== null) parts.push(seconds(group.elapsedMs))
+        if (group.output > 0) parts.push(`${count(group.output)} out`)
+        if (group.inputTotal !== null && group.inputTotal > 0 && group.cacheRead !== null && group.cacheRead > 0) {
+          parts.push(`${Math.round((group.cacheRead / group.inputTotal) * 100)}% cached`)
+        }
+        if (group.costs.length > 0) parts.push(group.costs.map(formatCost).join(" + "))
+        else if (group.costUnknown > 0) parts.push("cost unknown")
+        const label =
+          (keyCounts.get(group.modelKey) ?? 0) > 1 && group.connectionName
+            ? `${group.connectionName} · ${group.modelKey}`
+            : group.modelKey
+        rows.push([label, parts.join(", ")])
+      }
+    } else {
+      rows.push(["Requests", `${m.requests} (includes original generation, retries and continuations)`])
+    }
     rows.push([
       "Last request",
       `${last.endedAt === null ? "running" : seconds(last.endedAt - last.startedAt)}, ${

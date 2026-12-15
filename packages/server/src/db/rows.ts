@@ -235,7 +235,35 @@ export const versionExtras = (alias: string) =>
       AND q.upstream <> ''
     ORDER BY q.started_at DESC, q.id DESC
     LIMIT 1) AS served_route_json,
-  (SELECT json_object('count', r.step_count, 'ms', r.completed_at - r.started_at) FROM rollouts r
+  (SELECT json_object(
+      'count', r.step_count,
+      'ms', CASE WHEN r.completed_at IS NULL THEN NULL ELSE max(
+        0,
+        (r.completed_at - r.started_at)
+        - CASE
+            WHEN r.status = 'completed'
+              AND (SELECT count(*) FROM llm_requests q INDEXED BY llm_requests_rollout
+                   WHERE q.rollout_id = r.id AND q.status = 'complete' AND q.ended_at IS NOT NULL) > 1
+            THEN coalesce(
+              (SELECT max(0, q.ended_at - q.started_at) FROM llm_requests q INDEXED BY llm_requests_rollout
+               WHERE q.rollout_id = r.id AND q.status = 'complete' AND q.ended_at IS NOT NULL
+                 AND q.model_id IS ${alias}.model_id
+               ORDER BY q.started_at DESC, q.id DESC LIMIT 1),
+              (SELECT max(0, q.ended_at - q.started_at) FROM llm_requests q INDEXED BY llm_requests_rollout
+               WHERE q.rollout_id = r.id AND q.status = 'complete' AND q.ended_at IS NOT NULL
+               ORDER BY q.started_at DESC, q.id DESC LIMIT 1),
+              0
+            )
+            ELSE 0
+          END
+        - coalesce(
+            (SELECT sum(max(0, coalesce(a.answered_at, r.completed_at) - a.created_at))
+             FROM tool_approvals a
+             WHERE a.rollout_id = r.id AND a.created_at >= r.started_at),
+            0
+          )
+      ) END
+    ) FROM rollouts r
     WHERE r.id = ${alias}.rollout_id AND (r.step_count > 0 OR r.mode IS NOT NULL)) AS steps_json,
   (SELECT json_object('transcript', json(p.transcript_json), 'tools', json_extract(p.context_snapshot_json, '$.agent.tools'),
     'workshop', r.kind = 'workshop',

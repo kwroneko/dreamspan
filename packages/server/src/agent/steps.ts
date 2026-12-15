@@ -196,7 +196,8 @@ export const placedSteps = (
       steps.push({ step: m.branch, message: index, part: 0 })
       return
     }
-    if (m.role !== "assistant" || index === lastPlain) return
+    if (m.role !== "assistant" || index === lastPlain || (m as { readonly splitPhase?: string }).splitPhase === "write")
+      return
     // A plain turn posted as its own message while the run waited (spec/SUBAGENTS.md §3.2).
     if (messages[index + 1]?.role === "rpPosted" && !m.content.some((p) => p.type === "toolCall")) return
     // A turn that sends the message first, with no text, keeps its thinking as the message's.

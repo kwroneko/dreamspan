@@ -236,6 +236,9 @@ export const makeGenerationWriteHandlers = Effect.gen(function* () {
               ${wire}, '$.toolDeclarations',
               json_patch(coalesce(json_extract(sent_context_json, '$.toolDeclarations'), '{}'),
                 json_extract(${wire}, '$.toolDeclarations')))
+            WHEN json_type(sent_context_json, '$.toolDeclarations') = 'object' THEN json_set(
+              ${wire}, '$.toolDeclarations',
+              json_extract(sent_context_json, '$.toolDeclarations'))
             ELSE ${wire} END
             WHERE rollout_id = ${rolloutId}`
         // The provider layer's notes join the reply's, once each (thinkingBinding.ts).

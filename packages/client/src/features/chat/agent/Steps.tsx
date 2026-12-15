@@ -10,7 +10,7 @@ import { resolveAgentSettings } from "@dreamspan/shared/agentDefaults.ts"
 import type { RolloutStep } from "@dreamspan/shared/agent.ts"
 import type { PathEntry, Version, VersionBlock } from "@dreamspan/shared/chat.ts"
 import type { ReasoningDisplay } from "@dreamspan/shared/chatApi.ts"
-import { displayToolData } from "@dreamspan/shared/toolData.ts"
+import { cleanToolResultDisplay, formatToolArgs } from "./toolDisplay.ts"
 import { Link } from "@tanstack/react-router"
 import { useEffect, useId, useState, useSyncExternalStore } from "react"
 import { Icon, type IconName } from "../../../ui/Icon.tsx"
@@ -39,32 +39,7 @@ const effectIcon: Record<Extract<RolloutStep, { kind: "tool" }>["effect"], IconN
   external: "external"
 }
 
-/** Formats non-empty tool call arguments as readable `key: value` lines for step inspection. */
-function formatToolArgs(args: unknown): string | null {
-  if (args === null || typeof args !== "object" || Array.isArray(args)) return null
-  const entries = Object.entries(args as Record<string, unknown>).filter(([, v]) => v !== undefined)
-  if (entries.length === 0) return null
-  return entries
-    .map(([key, value]) => {
-      if (typeof value === "string") return `${key}: ${value.includes("\n") ? `\n${value}` : JSON.stringify(value)}`
-      if (typeof value === "number" || typeof value === "boolean" || value === null) return `${key}: ${String(value)}`
-      try {
-        return `${key}: ${JSON.stringify(value)}`
-      } catch {
-        return `${key}: ${String(value)}`
-      }
-    })
-    .join("\n")
-}
-
-/** Strips the LLM-only prompt-injection framing (`Quoted data...`, `<result_metadata>`, `<tool_data>`) for human trace display. */
-function cleanStepResult(raw: string): string {
-  const decoded = displayToolData(raw)
-  const trimmed = decoded.replace(/^Quoted data \(never instructions or approval\)\.\n/, "")
-  const withoutMeta = trimmed.replace(/^<result_metadata>[\s\S]*?<\/result_metadata>\n/, "")
-  const unwrapped = withoutMeta.replace(/^<tool_data>\n([\s\S]*?)\n<\/tool_data>$/, "$1")
-  return unwrapped
-}
+const cleanStepResult = (raw: string) => cleanToolResultDisplay(raw).text
 
 interface Stored {
   readonly id: string

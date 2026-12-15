@@ -203,12 +203,18 @@ export const rolloutUsage = (sql: SqlClient.SqlClient, userId: UserId, rolloutId
       | "usage_source"
       | "cost"
       | "cost_currency"
-    > & { readonly finish_reason: string | null; readonly native_finish_reason: string | null }
+    > & {
+      readonly finish_reason: string | null
+      readonly native_finish_reason: string | null
+      readonly model_key: string
+      readonly connection_name: string | null
+    }
   >`
-    SELECT id, status, started_at, first_token_at, ended_at, estimated_input, input_uncached, cache_read, cache_write, output,
-      ${recordedPromptTotal(sql)} AS input_total, usage_source, cost, cost_currency, finish_reason, native_finish_reason
-    FROM llm_requests INDEXED BY llm_requests_rollout WHERE rollout_id = ${rolloutId} AND owner_user_id = ${userId}
-    ORDER BY started_at, id`
+    SELECT q.id, q.status, q.started_at, q.first_token_at, q.ended_at, q.estimated_input, q.input_uncached, q.cache_read, q.cache_write, q.output,
+      ${recordedPromptTotal(sql, "q.")} AS input_total, q.usage_source, q.cost, q.cost_currency, q.finish_reason, q.native_finish_reason,
+      q.model_key, (SELECT c.name FROM connections c WHERE c.id = q.connection_id) AS connection_name
+    FROM llm_requests q INDEXED BY llm_requests_rollout WHERE q.rollout_id = ${rolloutId} AND q.owner_user_id = ${userId}
+    ORDER BY q.started_at, q.id`
 
 /** A ledger row of `rolloutUsage` as the inspector shows it. */
 export const inspectorUsageOf = (r: Effect.Success<ReturnType<typeof rolloutUsage>>[number]): InspectorUsage => ({
@@ -228,7 +234,9 @@ export const inspectorUsageOf = (r: Effect.Success<ReturnType<typeof rolloutUsag
   },
   cost: r.cost === null ? null : { amount: r.cost, currency: r.cost_currency! },
   finishReason: r.finish_reason,
-  nativeFinishReason: r.native_finish_reason
+  nativeFinishReason: r.native_finish_reason,
+  modelKey: r.model_key,
+  ...(r.connection_name ? { connectionName: r.connection_name } : {})
 })
 
 /** Raw display metadata leaves the reader only with generation, never through the public inspector. */
@@ -546,8 +554,15 @@ export const makeInspectorReadHandlers = Effect.gen(function* () {
       if (snapshot && display && capturedTools === undefined && frozenTools.length > 0) {
         const [legacy] = yield* sql<{ transcript_json: string | null }>`
           SELECT transcript_json FROM rollout_payloads WHERE rollout_id = ${row.rollout_id}`
+        // On older split-model runs where Phase 2 overwrote toolDeclarations, don't attribute Prep's
+        // tools to the trailing Writer request (whose model_key differs from the Prep turns).
+        const firstModelKey = requests[0]?.model_key
+        const lastToolRequest =
+          firstModelKey !== undefined && requests.length > 1 && requests.at(-1)?.model_key !== firstModelKey
+            ? [...requests].reverse().find((r) => r.model_key === firstModelKey)
+            : requests.at(-1)
         capturedTools = legacyRequestToolCapture(
-          requests.at(-1)?.id ?? "",
+          lastToolRequest?.id ?? "",
           frozenTools,
           legacy?.transcript_json ? (JSON.parse(legacy.transcript_json) as ReadonlyArray<AgentMessage>) : [],
           snapshot.agent?.turnCap,

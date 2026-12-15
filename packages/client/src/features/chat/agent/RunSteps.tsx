@@ -44,6 +44,7 @@ import { editableText, stepEdit, type StepTarget } from "./resume.ts"
 import { turnsOf } from "./steps.ts"
 import { guardReply } from "../replyGuards.ts"
 import { legacyRequestTools, RequestTools, toolsForRequest } from "./RequestTools.tsx"
+import { cleanToolResultDisplay, formatToolArgs, summarizeToolArgs } from "./toolDisplay.ts"
 import { bytesLabel, callStatusLabels } from "../../mcp/data.ts"
 
 const json = (value: unknown) => JSON.stringify(value, null, 2)
@@ -53,11 +54,13 @@ const count = (n: number | null) => (n === null ? "unknown" : n.toLocaleString()
 /** A titled box, as the inspector's context blocks are: the inspector's label above the verbatim text. */
 function Box({
   title,
+  subtitle,
   note,
   actions,
   children
 }: {
   title: string
+  subtitle?: string
   note?: string
   actions?: ReactNode
   children: ReactNode
@@ -67,7 +70,10 @@ function Box({
       <header
         className={`flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-border bg-surface-raised px-2.5 font-sans text-xs ${actions ? "py-2" : "py-1.5"}`}
       >
-        <span className="font-medium text-text">{title}</span>
+        <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+          <span className="font-medium text-text">{title}</span>
+          {subtitle && <span className="min-w-0 font-normal text-muted [overflow-wrap:anywhere]">{subtitle}</span>}
+        </span>
         <span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
           {note && <span className="min-w-0 text-muted [overflow-wrap:anywhere]">{note}</span>}
           {actions}
@@ -92,6 +98,11 @@ interface McpFacts {
   readonly calls: ReadonlyMap<string, ReadonlyArray<McpCallLine>>
 }
 const McpFactsContext = createContext<McpFacts>({ tools: new Map(), calls: new Map() })
+
+/** Tool calls from earlier turns keyed by call id, so result boxes can show what was queried. */
+const ToolCallsContext = createContext<ReadonlyMap<string, { readonly name: string; readonly args: unknown }>>(
+  new Map()
+)
 
 const clock = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" })
 
@@ -253,32 +264,58 @@ function StepBox({ target, editing, id }: { target: StepTarget; editing: StepEdi
   const step = target.kind === "result" ? target.entry.step : target.part.step
   const original = editableText(target)
   const facts = useContext(McpFactsContext)
+  const toolCalls = useContext(ToolCallsContext)
   const toolName = toolOf(target)
   const server = toolName === null ? undefined : facts.tools.get(toolName)
   const title = titleOf(target, server !== undefined)
   const note = noteOf(target)
+  const matchedCall = target.kind === "result" ? toolCalls.get(target.entry.toolCallId) : undefined
+  const callArgsSummary =
+    target.kind === "result"
+      ? summarizeToolArgs(matchedCall?.args)
+      : target.part.type === "toolCall"
+        ? summarizeToolArgs(target.part.args)
+        : ""
+  const subtitle =
+    target.kind === "result"
+      ? [server !== undefined ? target.entry.tool : null, callArgsSummary || null].filter(Boolean).join(" · ") ||
+        undefined
+      : callArgsSummary || undefined
+  const callArgsBlock = target.kind === "result" && matchedCall ? formatToolArgs(matchedCall.args) : null
   // A server call's box says where it went; its result, what the model was sent of it.
   const callId = target.kind === "part" && target.part.type === "toolCall" ? target.part.id : null
   const sentLines =
     server !== undefined && callId !== null ? (
       <McpSentLines server={server} lines={facts.calls.get(callId) ?? []} />
     ) : null
+  const cleanedResult = target.kind === "result" ? cleanToolResultDisplay(original) : null
   const modelSaw =
     server !== undefined && target.kind === "result" && target.entry.sent !== undefined ? (
       <Disclosure title="What the model saw" hint="Click to show or hide the part of this result the model was sent">
         <Verbatim text={displayToolData(target.entry.sent)} />
       </Disclosure>
+    ) : cleanedResult?.stripped ? (
+      <Disclosure title="Raw wire framing" hint="Click to show or hide the prompt-injection framing sent to the model">
+        <Verbatim text={displayToolData(original)} />
+      </Disclosure>
     ) : null
   const shown =
     target.kind === "result"
-      ? displayToolData(original)
+      ? cleanedResult!.text
       : target.part.type === "toolCall"
-        ? json(target.part.args)
+        ? (formatToolArgs(target.part.args) ?? json(target.part.args))
         : original
+  const resultCallStrip =
+    callArgsBlock !== null ? (
+      <pre className="mb-2 border-b border-border pb-1.5 font-mono text-xs leading-relaxed break-words whitespace-pre-wrap text-muted">
+        {callArgsBlock}
+      </pre>
+    ) : null
   if (editing === null || step === undefined || editing.running)
     return (
-      <Box title={title} {...(note ? { note } : {})}>
+      <Box title={title} {...(subtitle ? { subtitle } : {})} {...(note ? { note } : {})}>
         {sentLines}
+        {resultCallStrip}
         <Verbatim text={shown} />
         {modelSaw}
       </Box>
@@ -311,8 +348,9 @@ function StepBox({ target, editing, id }: { target: StepTarget; editing: StepEdi
     </span>
   )
   return (
-    <Box title={title} {...(note ? { note } : {})} actions={actions}>
+    <Box title={title} {...(subtitle ? { subtitle } : {})} {...(note ? { note } : {})} actions={actions}>
       {sentLines}
+      {!open && resultCallStrip}
       {open ? <StepEditor target={target} editing={editing} id={id} step={step} /> : <Verbatim text={shown} />}
       {!open && modelSaw}
     </Box>
@@ -417,13 +455,17 @@ function Added({
   )
 }
 
-function UsageLine({ request }: { request: InspectorUsage }) {
+function UsageLine({ request, showModel = false }: { request: InspectorUsage; showModel?: boolean }) {
   const c = request.counts
   const input = totalInputTokens(c)
+  const elapsed = request.endedAt !== null ? `${((request.endedAt - request.startedAt) / 1000).toFixed(1)} s` : null
   return (
     <p className="text-xs text-muted tabular-nums">
+      {showModel && request.modelKey ? `${request.modelKey} · ` : ""}
       {requestStatusText(request.status)}: input {count(input)}, cache read {count(c.cacheRead)}, output{" "}
-      {count(c.output)}, cost {request.cost ? `${request.cost.amount.toFixed(4)} ${request.cost.currency}` : "unknown"}
+      {count(c.output)}
+      {elapsed ? `, ${elapsed}` : ""}, cost{" "}
+      {request.cost ? `${request.cost.amount.toFixed(4)} ${request.cost.currency}` : "unknown"}
       {request.usageSource === "estimated" && " (estimated)"}
     </p>
   )
@@ -481,13 +523,29 @@ export function Steps({
   first?: string
 }) {
   const turns = turnsOf(entries)
-  // Each request's ledger row, when they line up one for one (a retry adds a row of its own).
+  const toolCalls = useMemo(() => {
+    const map = new Map<string, { readonly name: string; readonly args: unknown }>()
+    for (const entry of entries) {
+      if (entry.role !== "assistant") continue
+      for (const part of entry.parts) {
+        if (part.type === "toolCall") map.set(part.id, { name: part.name, args: part.args })
+      }
+    }
+    return map
+  }, [entries])
+  const multiModel = new Set(requests.map((r) => r.modelKey).filter((k): k is string => Boolean(k))).size > 1
+  const firstModelKey = requests[0]?.modelKey
+  // Each request's ledger row, when they line up one for one (a retry or split Write phase adds a row of its own).
   const answered = turns.filter((t) => t.answer !== null).length
   const usage = requests.length === answered ? requests : null
   const usageById = new Map(requests.map((request) => [request.id as string, request]))
+  const hasTurnRequestIds = turns.some((t) => t.answer?.requestId !== undefined)
   const sent = requests.flatMap((request, i) => {
     const tools = toolsForRequest(declarations, request.id)
-    return tools === undefined ? [] : [{ request, tools, number: i + 1 }]
+    if (tools !== undefined) return [{ request, tools, number: i + 1 }]
+    // Keep non-tool requests (e.g. a split-model Write request not yet in transcript_json) when turns carry requestIds.
+    if (hasTurnRequestIds) return [{ request, tools: [], number: i + 1 }]
+    return []
   })
   const sentAt = new Map(sent.map(({ request }, i) => [request.id as string, i]))
   const precedingAttempts: Array<{ from: number; to: number }> = []
@@ -499,15 +557,39 @@ export function Steps({
     if (at !== undefined) shown = at + 1
   }
   const withoutAnswer = (start: number, end: number) =>
-    sent.slice(start, end).map(({ request, tools, number }) => (
-      <Card key={request.id}>
-        <CardHeader title={`Attempt ${number}`} about="A provider request without a recorded answer in these steps." />
-        <div className="flex flex-col gap-2">
-          <RequestTools tools={tools} />
-          <UsageLine request={request} />
-        </div>
-      </Card>
-    ))
+    sent.slice(start, end).map(({ request, tools, number }) => {
+      const isSplitWrite =
+        multiModel && tools.length === 0 && request.status === "complete" && request.modelKey !== firstModelKey
+      return (
+        <Card key={request.id}>
+          <CardHeader
+            title={
+              isSplitWrite
+                ? `Request ${number} · Write${request.modelKey ? ` (${request.modelKey})` : ""}`
+                : `Attempt ${number}${multiModel && request.modelKey ? ` · ${request.modelKey}` : ""}`
+            }
+            about={
+              isSplitWrite
+                ? "The reply-writing request sent after prep finished."
+                : "A provider request without a recorded answer in these steps."
+            }
+          />
+          <div className="flex flex-col gap-2">
+            <RequestTools tools={tools} />
+            {isSplitWrite && (
+              <p className="text-sm text-muted">
+                Sent without tools to write the reply. See{" "}
+                <a href="#request-messages" className="underline underline-offset-2 hover:text-text">
+                  Messages above
+                </a>{" "}
+                for the full prompt sent to this model.
+              </p>
+            )}
+            <UsageLine request={request} showModel={multiModel} />
+          </div>
+        </Card>
+      )
+    })
   const loads = new Map<string, string>()
   // A cut span shows just before the entry it was cut at, or after the last.
   const cutsAt = (at: number) => cut.filter((span) => Math.min(span.at, entries.length) === at)
@@ -518,82 +600,97 @@ export function Steps({
     []
   )
   return (
-    <section aria-label="Steps" id="run-steps" className="flex flex-col gap-3">
-      <Tooltip label="The requests in this run and what the model returned for each.">
-        <h2 className="w-fit text-base font-semibold">Steps</h2>
-      </Tooltip>
-      <p className="text-sm text-muted">{first}</p>
-      {turns.map((turn, i) => {
-        const first = starts[i]!
-        const answerAt = first + turn.added.length
-        for (const entry of turn.added) if (entry.role === "toolResult") loads.set(entry.toolCallId, entry.tool)
-        const requestId = turn.answer?.requestId
-        const attempt = requestId === undefined ? usage?.[i] : usageById.get(requestId)
-        const capturedId = requestId ?? usage?.[i]?.id
-        const captured = capturedId === undefined ? undefined : toolsForRequest(declarations, capturedId)
-        const sentTools = captured ?? (turn.answer?.toolsOffered ? legacyRequestTools(tools, loads) : [])
-        const { from, to } = precedingAttempts[i]!
-        return (
-          <Fragment key={i}>
-            {withoutAnswer(from, to)}
-            <Card>
-              <CardHeader
-                title={turn.answer === null ? "Not sent" : `Request ${i + 1}`}
-                about={
-                  turn.answer === null
-                    ? "Messages added before the run stopped."
-                    : "The tools and messages for this turn, followed by the model’s answer."
-                }
-              />
-              <div className="flex flex-col gap-2">
-                <RequestTools tools={sentTools} />
-                {turn.added.length > 0 && (
-                  <>
-                    <Tooltip
-                      label={
-                        turn.answer === null
-                          ? "Messages saved after the last provider request."
-                          : "Messages added since the previous provider request."
-                      }
-                    >
-                      <h3 className="w-fit text-sm font-medium">
-                        {turn.answer === null ? "Added after the last answer" : "Added to the context"}
-                      </h3>
-                    </Tooltip>
-                    {turn.added.map((entry, j) => (
-                      <Fragment key={j}>
-                        {cuts(first + j)}
-                        <Added entry={entry} editing={editing} id={`${first + j}`} />
-                      </Fragment>
-                    ))}
-                  </>
-                )}
-                {turn.answer && (
-                  <>
-                    {cuts(answerAt)}
-                    <Tooltip label="The text, reasoning and tool calls returned for this request.">
-                      <h3 className="w-fit text-sm font-medium">The model's answer</h3>
-                    </Tooltip>
-                    {turn.answer.parts.length === 0 && <p className="text-sm text-muted">Nothing came back.</p>}
-                    {turn.answer.parts.map((part, j) => (
-                      <Part key={j} part={part} editing={editing} id={`${answerAt}:${j}`} />
-                    ))}
-                    {turn.answer.error && (
-                      <p role="note" className="text-sm text-danger">
-                        {turn.answer.error}
-                      </p>
-                    )}
-                    {attempt && <UsageLine request={attempt} />}
-                  </>
-                )}
-              </div>
-            </Card>
-          </Fragment>
-        )
-      })}
-      {withoutAnswer(shown, sent.length)}
-      {cuts(entries.length)}
-    </section>
+    <ToolCallsContext.Provider value={toolCalls}>
+      <section aria-label="Steps" id="run-steps" className="flex flex-col gap-3">
+        <Tooltip label="The requests in this run and what the model returned for each.">
+          <h2 className="w-fit text-base font-semibold">Steps</h2>
+        </Tooltip>
+        <p className="text-sm text-muted">{first}</p>
+        {turns.map((turn, i) => {
+          const first = starts[i]!
+          const answerAt = first + turn.added.length
+          for (const entry of turn.added) if (entry.role === "toolResult") loads.set(entry.toolCallId, entry.tool)
+          const requestId = turn.answer?.requestId
+          const attempt = requestId === undefined ? usage?.[i] : usageById.get(requestId)
+          const capturedId = requestId ?? usage?.[i]?.id
+          const captured = capturedId === undefined ? undefined : toolsForRequest(declarations, capturedId)
+          const sentTools = captured ?? (turn.answer?.toolsOffered ? legacyRequestTools(tools, loads) : [])
+          const { from, to } = precedingAttempts[i]!
+          const isWriteTurn =
+            multiModel &&
+            attempt?.modelKey !== undefined &&
+            attempt.modelKey !== firstModelKey &&
+            sentTools.length === 0
+          const cardTitle =
+            turn.answer === null
+              ? "Not sent"
+              : isWriteTurn
+                ? `Request ${i + 1} · Write${attempt?.modelKey ? ` (${attempt.modelKey})` : ""}`
+                : `Request ${i + 1}${multiModel && attempt?.modelKey ? ` · ${attempt.modelKey}` : ""}`
+          return (
+            <Fragment key={i}>
+              {withoutAnswer(from, to)}
+              <Card>
+                <CardHeader
+                  title={cardTitle}
+                  about={
+                    turn.answer === null
+                      ? "Messages added before the run stopped."
+                      : isWriteTurn
+                        ? "The reply-writing turn, with the prep handoff and the writer model’s response."
+                        : "The tools and messages for this turn, followed by the model’s answer."
+                  }
+                />
+                <div className="flex flex-col gap-2">
+                  <RequestTools tools={sentTools} />
+                  {turn.added.length > 0 && (
+                    <>
+                      <Tooltip
+                        label={
+                          turn.answer === null
+                            ? "Messages saved after the last provider request."
+                            : "Messages added since the previous provider request."
+                        }
+                      >
+                        <h3 className="w-fit text-sm font-medium">
+                          {turn.answer === null ? "Added after the last answer" : "Added to the context"}
+                        </h3>
+                      </Tooltip>
+                      {turn.added.map((entry, j) => (
+                        <Fragment key={j}>
+                          {cuts(first + j)}
+                          <Added entry={entry} editing={editing} id={`${first + j}`} />
+                        </Fragment>
+                      ))}
+                    </>
+                  )}
+                  {turn.answer && (
+                    <>
+                      {cuts(answerAt)}
+                      <Tooltip label="The text, reasoning and tool calls returned for this request.">
+                        <h3 className="w-fit text-sm font-medium">The model's answer</h3>
+                      </Tooltip>
+                      {turn.answer.parts.length === 0 && <p className="text-sm text-muted">Nothing came back.</p>}
+                      {turn.answer.parts.map((part, j) => (
+                        <Part key={j} part={part} editing={editing} id={`${answerAt}:${j}`} />
+                      ))}
+                      {turn.answer.error && (
+                        <p role="note" className="text-sm text-danger">
+                          {turn.answer.error}
+                        </p>
+                      )}
+                      {attempt && <UsageLine request={attempt} showModel={multiModel} />}
+                    </>
+                  )}
+                </div>
+              </Card>
+            </Fragment>
+          )
+        })}
+        {withoutAnswer(shown, sent.length)}
+        {cuts(entries.length)}
+      </section>
+    </ToolCallsContext.Provider>
   )
 }
 

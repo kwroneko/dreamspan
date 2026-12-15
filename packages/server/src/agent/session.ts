@@ -819,7 +819,11 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                 connectionId: activeModel.connectionId as ConnectionId,
                 modelId: activeModel.modelId as ModelId,
                 context: wire.context,
-                inspection: { request: generation.request, model: activeModel, display: generation.inspection },
+                ...(splitPhase?.kind === "post"
+                  ? {}
+                  : {
+                      inspection: { request: generation.request, model: activeModel, display: generation.inspection }
+                    }),
                 options: {
                   ...(activePrefix.cacheRetention ? { cacheRetention: activePrefix.cacheRetention } : {}),
                   ...(request.outputBudget ? { outputBudget: request.outputBudget } : {}),

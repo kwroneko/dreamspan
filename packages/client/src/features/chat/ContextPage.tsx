@@ -649,6 +649,7 @@ const STOP_HINT =
  */
 function Usage({ requests }: { requests: ReadonlyArray<InspectorUsage> }) {
   if (requests.length === 0) return <p className="text-sm text-muted">No request was sent.</p>
+  const multiModel = new Set(requests.map((r) => r.modelKey).filter((k): k is string => Boolean(k))).size > 1
   return (
     <div className="@container">
       <div className="flex flex-col gap-3 @min-[44rem]:hidden" aria-label="Usage by attempt">
@@ -662,6 +663,7 @@ function Usage({ requests }: { requests: ReadonlyArray<InspectorUsage> }) {
                 "Attempt",
                 `${i + 1}: ${requestStatusText(request.status)}${request.usageSource === "estimated" ? " (estimated)" : ""}`
               ],
+              ...(multiModel && request.modelKey ? [["Model", request.modelKey]] : []),
               ["Input", inputText(request)],
               ["Cache read", count(request.counts.cacheRead)],
               ["Cache write", count(request.counts.cacheWrite)],
@@ -674,7 +676,13 @@ function Usage({ requests }: { requests: ReadonlyArray<InspectorUsage> }) {
             ].map(([label, value]) => (
               <div
                 key={label}
-                className={label === "Attempt" ? "col-span-full" : label === "Stop reason" ? "col-span-2" : ""}
+                className={
+                  label === "Attempt" || label === "Model"
+                    ? "col-span-full"
+                    : label === "Stop reason"
+                      ? "col-span-2"
+                      : ""
+                }
               >
                 <dt className="text-muted">
                   {label === "Stop reason" ? (
@@ -685,7 +693,9 @@ function Usage({ requests }: { requests: ReadonlyArray<InspectorUsage> }) {
                     label
                   )}
                 </dt>
-                <dd className={label === "Stop reason" ? "break-words" : "whitespace-nowrap"}>{value}</dd>
+                <dd className={label === "Stop reason" || label === "Model" ? "break-words" : "whitespace-nowrap"}>
+                  {value}
+                </dd>
               </div>
             ))}
           </dl>
@@ -710,35 +720,49 @@ function Usage({ requests }: { requests: ReadonlyArray<InspectorUsage> }) {
           </tr>
         </thead>
         <tbody>
-          {requests.map((request, i) => [
-            <tr key={request.id} className="border-t border-border">
-              <td className="py-1 pr-3">
-                {i + 1}: {requestStatusText(request.status)}
-                {request.usageSource === "estimated" && " (estimated)"}
-              </td>
-              <td className="py-1 pr-3">{inputText(request)}</td>
-              <td className="py-1 pr-3">{count(request.counts.cacheRead)}</td>
-              <td className="py-1 pr-3">{count(request.counts.cacheWrite)}</td>
-              <td className="py-1 pr-3">{count(request.counts.output)}</td>
-              <td className="py-1 pr-3">
-                {request.cost ? `${request.cost.amount.toFixed(4)} ${request.cost.currency}` : "unknown"}
-              </td>
-              <td className="py-1 pr-3">{timings(request).time}</td>
-              <td className="py-1 pr-3">{timings(request).firstToken}</td>
-              <td className="py-1">{timings(request).speed}</td>
-            </tr>,
-            // On a line of its own under the attempt: a tenth column wouldn't fit the page's column.
-            stopText(request) === null ? null : (
-              <tr key={`${request.id}-stop`} data-stop-reason>
-                <td colSpan={9} className="pb-1 text-muted">
-                  <Tooltip label={STOP_HINT}>
-                    <span>Stop reason</span>
-                  </Tooltip>
-                  : <span className="text-text">{stopText(request)}</span>
+          {requests.map((request, i) => {
+            const stop = stopText(request)
+            const showSub = stop !== null || (multiModel && Boolean(request.modelKey))
+            return [
+              <tr key={request.id} className="border-t border-border">
+                <td className="py-1 pr-3">
+                  {i + 1}: {requestStatusText(request.status)}
+                  {request.usageSource === "estimated" && " (estimated)"}
                 </td>
-              </tr>
-            )
-          ])}
+                <td className="py-1 pr-3">{inputText(request)}</td>
+                <td className="py-1 pr-3">{count(request.counts.cacheRead)}</td>
+                <td className="py-1 pr-3">{count(request.counts.cacheWrite)}</td>
+                <td className="py-1 pr-3">{count(request.counts.output)}</td>
+                <td className="py-1 pr-3">
+                  {request.cost ? `${request.cost.amount.toFixed(4)} ${request.cost.currency}` : "unknown"}
+                </td>
+                <td className="py-1 pr-3">{timings(request).time}</td>
+                <td className="py-1 pr-3">{timings(request).firstToken}</td>
+                <td className="py-1">{timings(request).speed}</td>
+              </tr>,
+              // On a line of its own under the attempt: a tenth column wouldn't fit the page's column.
+              !showSub ? null : (
+                <tr key={`${request.id}-stop`} data-stop-reason>
+                  <td colSpan={9} className="pb-1 text-muted">
+                    {multiModel && request.modelKey && (
+                      <>
+                        <span>Model</span>: <span className="text-text">{request.modelKey}</span>
+                        {stop !== null && <span className="mx-1.5">·</span>}
+                      </>
+                    )}
+                    {stop !== null && (
+                      <>
+                        <Tooltip label={STOP_HINT}>
+                          <span>Stop reason</span>
+                        </Tooltip>
+                        : <span className="text-text">{stop}</span>
+                      </>
+                    )}
+                  </td>
+                </tr>
+              )
+            ]
+          })}
         </tbody>
       </table>
     </div>
@@ -1071,7 +1095,7 @@ function Inspector({ run }: { run: RunContext | SummaryRunContext }) {
         </Card>
       )}
       <RequestTools key={requestKey} tools={tools} />
-      <section aria-label="Messages" className="flex flex-col gap-2">
+      <section id="request-messages" aria-label="Messages" className="flex flex-col gap-2">
         <Tooltip label="The message blocks of this request in provider order.">
           <h2 className="w-fit text-base font-semibold">Messages</h2>
         </Tooltip>
@@ -1142,7 +1166,7 @@ export function DraftRequestView({
       )}
       <ViewedFork.Provider value={forkId === null ? {} : { fork: forkId }}>
         <NotSent run={run} />
-        <section aria-label="Messages" className="flex flex-col gap-2">
+        <section id="request-messages" aria-label="Messages" className="flex flex-col gap-2">
           <Tooltip label="The message blocks of this request in provider order.">
             <h2 className="w-fit text-base font-semibold">Messages</h2>
           </Tooltip>

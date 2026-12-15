@@ -34,7 +34,11 @@ export const transcriptEntries = (
   return messages.flatMap((m, at): Array<TranscriptEntry> => {
     if (m.role === "assistant") {
       assistantAt = at
-      const { inspectionRequestId } = m as typeof m & { readonly inspectionRequestId?: string }
+      const { inspectionRequestId, splitPhase } = m as typeof m & {
+        readonly inspectionRequestId?: string
+        readonly splitPhase?: string
+      }
+      const isWritePhase = splitPhase === "write"
       return [
         {
           role: "assistant",
@@ -53,7 +57,7 @@ export const transcriptEntries = (
             ...(stepAt.has(`${at}:-1`) ? [{ type: "text" as const, text: "", step: stepAt.get(`${at}:-1`)! }] : [])
           ],
           stopReason: m.stopReason,
-          toolsOffered: ++request < turnCap && tools > 0,
+          toolsOffered: !isWritePhase && ++request < turnCap && tools > 0,
           ...(inspectionRequestId ? { requestId: inspectionRequestId } : {}),
           ...(m.errorMessage ? { error: m.errorMessage } : {})
         }

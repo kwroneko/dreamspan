@@ -357,4 +357,57 @@ describe("version metrics display", () => {
     expect(reasoningLengthLabel("reasoning", sample, false, null)).toBe("7 words")
     expect(reasoningLengthLabel("sections", sample, false, { reasoning: 0, reasoningEstimated: false })).toBe("7 words")
   })
+
+  it("groups metrics by model when requests span multiple models (split-model Prep -> Write)", () => {
+    const prepReqs = Array.from({ length: 8 }, (_, i) =>
+      request({
+        connectionId: "conn-openrouter",
+        connectionName: "OpenRouter",
+        modelKey: "deepseek/deepseek-v4.1-flash",
+        startedAt: 1000 + i * 3000,
+        firstTokenAt: 1500 + i * 3000,
+        endedAt: 3250 + i * 3000,
+        inputUncached: 4_000,
+        cacheRead: 25_000,
+        cacheWrite: 0,
+        output: 800,
+        cost: { amount: 0.002, currency: "USD", formula: "reported" },
+        reportedCost: 0.002
+      })
+    )
+    const writeReq = request({
+      connectionId: "conn-uno",
+      connectionName: "Unorouter",
+      modelKey: "gemini-4-neon",
+      startedAt: 30_000,
+      firstTokenAt: 40_100,
+      endedAt: 102_500,
+      inputUncached: 26_796,
+      cacheRead: 0,
+      cacheWrite: 0,
+      output: 16_205,
+      cost: { amount: 0.197, currency: "USD", formula: "builtin" },
+      reportedCost: null
+    })
+    const metrics = versionMetricsOf(id, [...prepReqs, writeReq])
+    expect(metrics.byModel).toHaveLength(2)
+    const rows = details(metrics)
+    expect(rows.Requests).toBe("9 across 2 models")
+    expect(rows["deepseek/deepseek-v4.1-flash"]).toBe("8 requests, 18.0 s, 6,400 out, 86% cached, $0.016")
+    expect(rows["gemini-4-neon"]).toBe("1 request, 72.5 s, 16,205 out, $0.197")
+
+    // Single-model multi-request runs do not emit byModel.
+    const singleModel = versionMetricsOf(id, prepReqs.slice(0, 2))
+    expect(singleModel.byModel).toBeUndefined()
+    expect(details(singleModel).Requests).toBe("2 (includes original generation, retries and continuations)")
+
+    // Same modelKey across two different connections disambiguates with connectionName.
+    const sameKeyDifferentConn = versionMetricsOf(id, [
+      request({ connectionId: "conn-a", connectionName: "Alpha", modelKey: "shared-model", output: 100 }),
+      request({ connectionId: "conn-b", connectionName: "Beta", modelKey: "shared-model", output: 200 })
+    ])
+    const disambiguated = details(sameKeyDifferentConn)
+    expect(disambiguated["Alpha · shared-model"]).toContain("1 request")
+    expect(disambiguated["Beta · shared-model"]).toContain("1 request")
+  })
 })
