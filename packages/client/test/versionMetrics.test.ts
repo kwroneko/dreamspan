@@ -1,4 +1,4 @@
-import type { VersionId } from "@dreamspan/shared/chat.ts"
+import { encodeScopedExcludeRoute, excludeRoutesForTarget, type VersionId } from "@dreamspan/shared/chat.ts"
 import { versionMetricsOf, type RequestFigures } from "@dreamspan/shared/inspectorApi.ts"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { DEFAULT_DISPLAY_PREFS } from "@dreamspan/shared/chatApi.ts"
@@ -449,5 +449,26 @@ describe("version metrics display", () => {
     expect(totals!.speedText).toBe("500.0/s")
     expect(totals!.summaryLine).toBe("2 requests · 30,000 in (60% cached) · 1,000 out · 0.0060 USD · 3.5 s")
     expect(summarizeUsage([])).toBeNull()
+  })
+
+  it("scopes one-off excludeRoutes per (connectionId, modelKey) while preserving plain entries", () => {
+    const prepExclusion = encodeScopedExcludeRoute(
+      { connectionId: "conn-or", modelKey: "deepseek/deepseek-r1:free" },
+      "DeepInfra"
+    )
+    const writeExclusion = encodeScopedExcludeRoute(
+      { connectionId: "conn-uno", modelKey: "gemini-4-neon" },
+      "a7-supplier-2051-gemini-4-neon"
+    )
+    const list = [prepExclusion, writeExclusion, "GlobalFallback"]
+    expect(excludeRoutesForTarget(list, "conn-or", "deepseek/deepseek-r1:free")).toEqual([
+      "DeepInfra",
+      "GlobalFallback"
+    ])
+    expect(excludeRoutesForTarget(list, "conn-uno", "gemini-4-neon")).toEqual([
+      "a7-supplier-2051-gemini-4-neon",
+      "GlobalFallback"
+    ])
+    expect(excludeRoutesForTarget(list, "conn-or", "other-model")).toEqual(["GlobalFallback"])
   })
 })

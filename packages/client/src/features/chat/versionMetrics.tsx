@@ -7,7 +7,7 @@
 // token, reasoning time, tokens per second and the last request apart. Unknown figures say so;
 // one not recorded at all isn't shown. In the header, after the time, what the reply cost
 // (msgcost1, the ledger's cost; none for an import or a user's turn), opening the same panel.
-import type { RecordedGeneration, Version } from "@dreamspan/shared/chat.ts"
+import { encodeScopedExcludeRoute, type RecordedGeneration, type Version } from "@dreamspan/shared/chat.ts"
 import { sectionsDisplay } from "@dreamspan/shared/replySections.ts"
 import type {
   CostAmount,
@@ -25,8 +25,9 @@ import { showToast } from "../../ui/Toast.tsx"
 import {
   BlockProviderDialog,
   type BlockProviderTarget,
+  RegenerateElsewhereDialog,
   servedRouteLabel,
-  targetFromServedRoute
+  servedTargetsOf
 } from "./BlockProviderDialog.tsx"
 import { formatFullTime, type MessageDetailProps, messageDetails } from "./messageDetails.tsx"
 import { MetricsLoader } from "./metricsLoader.ts"
@@ -668,16 +669,18 @@ function Figure({ which, ...props }: MessageDetailProps & { which: "time" | "tok
   const figures = useFigures(props)
   const [open, setOpen] = useState(false)
   const [blockOpen, setBlockOpen] = useState(false)
+  const [regenOpen, setRegenOpen] = useState(false)
   const shown = figures === null ? null : figures[which]
   const report = (outcome: Outcome<unknown>) => {
     if (!outcome.ok) showToast({ title: outcome.error.message })
   }
-  const routerTarget = props.entry.version.servedRoute
-    ? targetFromServedRoute(props.entry.version.servedRoute)
-    : (figures?.routerTarget ?? null)
+  const versionTargets = servedTargetsOf(props.entry.version)
+  const routerTargets: ReadonlyArray<BlockProviderTarget> =
+    versionTargets.length > 0 ? versionTargets : figures?.routerTarget ? [figures.routerTarget] : []
   if (figures === null || shown === null) return null
   const rows = figures.rows
-  const providerName = routerTarget ? servedRouteLabel(routerTarget) : null
+  const singleTarget = routerTargets.length === 1 ? routerTargets[0]! : null
+  const providerName = singleTarget ? servedRouteLabel(singleTarget) : null
   const multiModel = figures.byModel && figures.byModel.length > 1
   const groups = multiModel ? figures.byModel! : null
   const keyCounts = new Map<string, number>()
@@ -727,23 +730,39 @@ function Figure({ which, ...props }: MessageDetailProps & { which: "time" | "tok
             ))}
           </dl>
         )}
-        {routerTarget && (
+        {routerTargets.length > 0 && (
           <div className="mt-2 flex flex-wrap gap-1.5 border-t border-border pt-2">
             <Button
               size="chip"
               variant="ghost"
-              hint={`Generates a new swipe excluding ${providerName} for this retry, without blocking it permanently.`}
+              hint={
+                singleTarget
+                  ? `Generates a new swipe excluding ${providerName} for this retry, without blocking it permanently.`
+                  : "Choose which model’s upstream provider(s) to exclude for this retry, without blocking permanently."
+              }
               onClick={() => {
                 setOpen(false)
-                void props.session.regenerate(props.entry, { excludeRoutes: [routerTarget.route] }).then(report)
+                if (singleTarget) {
+                  void props.session
+                    .regenerate(props.entry, {
+                      excludeRoutes: [encodeScopedExcludeRoute(singleTarget, singleTarget.route)]
+                    })
+                    .then(report)
+                } else {
+                  setRegenOpen(true)
+                }
               }}
             >
-              Regenerate elsewhere
+              {singleTarget ? "Regenerate elsewhere" : "Regenerate elsewhere…"}
             </Button>
             <Button
               size="chip"
               variant="ghost"
-              hint={`Choose whether to block ${providerName} for ${routerTarget.modelKey} or across all of ${routerTarget.connectionName}.`}
+              hint={
+                singleTarget
+                  ? `Choose whether to block ${providerName} for ${singleTarget.modelKey} or across all of ${singleTarget.connectionName}.`
+                  : "Choose which model’s upstream provider to block."
+              }
               onClick={() => {
                 setOpen(false)
                 setBlockOpen(true)
@@ -754,13 +773,22 @@ function Figure({ which, ...props }: MessageDetailProps & { which: "time" | "tok
           </div>
         )}
       </Popover>
-      {blockOpen && routerTarget && (
+      {blockOpen && routerTargets.length > 0 && (
         <BlockProviderDialog
-          target={routerTarget}
+          targets={routerTargets}
           entry={props.entry}
           session={props.session}
           report={report}
           closeDialog={() => setBlockOpen(false)}
+        />
+      )}
+      {regenOpen && routerTargets.length > 1 && (
+        <RegenerateElsewhereDialog
+          targets={routerTargets}
+          entry={props.entry}
+          session={props.session}
+          report={report}
+          closeDialog={() => setRegenOpen(false)}
         />
       )}
     </>

@@ -250,9 +250,50 @@ export const ServedRoute = Schema.Struct({
   connectionName: Schema.String,
   modelId: Schema.NullOr(Schema.String),
   modelKey: Schema.String,
-  route: Schema.String
+  route: Schema.String,
+  /** Inferred phase role when a version used multiple models (Prep / Write / Prep & Post). */
+  role: Schema.optionalKey(Schema.Literals(["prep", "write", "prep_post"]))
 })
 export type ServedRoute = typeof ServedRoute.Type
+
+const SCOPED_ROUTE_PREFIX = "scoped:"
+
+/** Encodes a one-off `excludeRoutes` entry scoped to a specific `(connectionId, modelKey)` pair. */
+export const encodeScopedExcludeRoute = (
+  target: { readonly connectionId: string; readonly modelKey: string },
+  route: string
+): string => `${SCOPED_ROUTE_PREFIX}${JSON.stringify([target.connectionId, target.modelKey, route])}`
+
+/** Filters `excludeRoutes` for one `(connectionId, modelKey)` request, unwrapping scoped entries and keeping plain ones. */
+export const excludeRoutesForTarget = (
+  excludeRoutes: ReadonlyArray<string> | undefined,
+  connectionId: string,
+  modelKey: string
+): ReadonlyArray<string> => {
+  if (!excludeRoutes?.length) return []
+  const out: Array<string> = []
+  for (const entry of excludeRoutes) {
+    if (!entry.startsWith(SCOPED_ROUTE_PREFIX)) {
+      out.push(entry)
+      continue
+    }
+    try {
+      const parsed = JSON.parse(entry.slice(SCOPED_ROUTE_PREFIX.length)) as unknown
+      if (
+        Array.isArray(parsed) &&
+        parsed.length === 3 &&
+        typeof parsed[0] === "string" &&
+        typeof parsed[1] === "string" &&
+        typeof parsed[2] === "string"
+      ) {
+        if (parsed[0] === connectionId && parsed[1] === modelKey) out.push(parsed[2])
+      }
+    } catch {
+      // Ignore malformed scoped entry.
+    }
+  }
+  return out
+}
 
 /**
  * How a reply's speaker was chosen, when the decision model's "Who replies next" was to choose
@@ -331,6 +372,8 @@ export class Version extends Schema.Class<Version>("Version")({
   modelRef: Schema.optionalKey(ModelRef),
   /** Multi-provider router route that served this version (UnoRouter / OpenRouter), when known. */
   servedRoute: Schema.optionalKey(ServedRoute),
+  /** All distinct routed models that served requests on this version (chronological), when 2+ models were routed. */
+  servedRoutes: Schema.optionalKey(Schema.Array(ServedRoute)),
   /** An imported version's generation figures, as its app recorded them; absent otherwise. */
   recorded: Schema.optionalKey(RecordedGeneration),
   /** Set on failed versions only. */

@@ -1,7 +1,7 @@
 // Plain-English dialog for blocking or unblocking the upstream provider that served a message
 // on a multi-provider router (UnoRouter or OpenRouter). Shared by the conditional message action
 // (`message.block-provider`) and the Generation metrics popover (`versionMetrics.tsx`).
-import type { PathEntry, ServedRoute } from "@dreamspan/shared/chat.ts"
+import { encodeScopedExcludeRoute, type PathEntry, type ServedRoute, type Version } from "@dreamspan/shared/chat.ts"
 import type { RouterBlockState } from "@dreamspan/shared/discountRouterApi.ts"
 import type { ConnectionId, ModelId } from "@dreamspan/shared/providers.ts"
 import { shortUnoRouterGroup } from "@dreamspan/shared/unorouterRouting.ts"
@@ -24,7 +24,11 @@ export interface BlockProviderTarget {
   readonly modelId: ModelId | null
   readonly modelKey: string
   readonly route: string
+  readonly role?: ServedRoute["role"]
 }
+
+const routeRoleLabel = (role?: ServedRoute["role"]) =>
+  role === "write" ? "Write" : role === "prep" ? "Prep" : role === "prep_post" ? "Prep & Post" : null
 
 /** Short provider/supplier label shown in tooltips, dialog prose, and Undo toasts. */
 export const servedRouteLabel = (target: Pick<ServedRoute, "router" | "route" | "modelKey">): string =>
@@ -36,27 +40,49 @@ export const targetFromServedRoute = (served: ServedRoute): BlockProviderTarget 
   connectionName: served.connectionName,
   modelId: (served.modelId as ModelId | null) ?? null,
   modelKey: served.modelKey,
-  route: served.route
+  route: served.route,
+  ...(served.role ? { role: served.role } : {})
 })
+
+/** All distinct router-served model targets on a version, in chronological order. */
+export const servedTargetsOf = (
+  version: Pick<Version, "servedRoute" | "servedRoutes">
+): ReadonlyArray<BlockProviderTarget> => {
+  if (version.servedRoutes && version.servedRoutes.length > 0) {
+    return version.servedRoutes.map(targetFromServedRoute)
+  }
+  return version.servedRoute ? [targetFromServedRoute(version.servedRoute)] : []
+}
+
+const defaultTargetIndex = (targets: ReadonlyArray<BlockProviderTarget>): number => {
+  const writeIdx = targets.findIndex((t) => t.role === "write")
+  return writeIdx >= 0 ? writeIdx : Math.max(0, targets.length - 1)
+}
 
 type BlockScope = "model" | "connection"
 
 export function BlockProviderDialog({
-  target,
+  target: singleTarget,
+  targets: passedTargets,
   entry,
   session,
   report,
   closeDialog
 }: {
-  readonly target: BlockProviderTarget
+  readonly target?: BlockProviderTarget
+  readonly targets?: ReadonlyArray<BlockProviderTarget>
   readonly entry: PathEntry
   readonly session: ChatSession
   readonly report: (outcome: Outcome<unknown>) => void
   readonly closeDialog: () => void
 }) {
+  const targets = passedTargets && passedTargets.length > 0 ? passedTargets : singleTarget ? [singleTarget] : []
+  const [selectedIdx, setSelectedIdx] = useState(() => defaultTargetIndex(targets))
+  const target = targets[selectedIdx] ?? targets[0]!
   const registry = useContext(RegistryContext)
   const loadAction = useAction()
   const writeAction = useAction()
+  const modelHeadingId = useId()
   const scopeHeadingId = useId()
   const [state, setState] = useState<RouterBlockState | null>(null)
   const [scope, setScope] = useState<BlockScope>("model")
@@ -85,7 +111,7 @@ export function BlockProviderDialog({
     return () => {
       live = false
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- load once for this mounted dialog's target
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- reload whenever selected model target changes
   }, [target.connectionId, target.modelId, target.modelKey, target.route])
 
   const displayName = state?.displayName ?? servedRouteLabel(target)
@@ -153,14 +179,47 @@ export function BlockProviderDialog({
         : {})
     })
     if (regenerate) {
-      report(await session.regenerate(entry, { excludeRoutes: [state.route] }))
+      report(await session.regenerate(entry, { excludeRoutes: [encodeScopedExcludeRoute(target, state.route)] }))
     }
   }
 
   return (
     <Dialog open onOpenChange={(open) => !open && !pending && closeDialog()} title="Block provider">
+      {targets.length > 1 && (
+        <div className="flex flex-col gap-2">
+          <p id={modelHeadingId} className="text-sm font-medium text-text">
+            Which model’s provider?
+          </p>
+          <RadioGroup
+            aria-labelledby={modelHeadingId}
+            value={String(selectedIdx)}
+            onValueChange={(value) => {
+              setSelectedIdx(Number(value))
+              setState(null)
+            }}
+            options={targets.map((item, idx) => {
+              const role = routeRoleLabel(item.role)
+              return {
+                value: String(idx),
+                label: (
+                  <span className="flex flex-wrap items-center gap-1.5">
+                    {role && (
+                      <span className="rounded bg-surface-raised px-1.5 py-0.5 text-[11px] font-medium text-text">
+                        {role}
+                      </span>
+                    )}
+                    <span className="font-mono text-xs">{item.modelKey}</span>
+                  </span>
+                ),
+                description: `Served by ${servedRouteLabel(item)} on ${item.connectionName}`
+              }
+            })}
+          />
+        </div>
+      )}
       <p className="text-sm text-text [overflow-wrap:anywhere]">
-        This swipe was served by <strong className="font-semibold">{displayName}</strong>
+        {targets.length > 1 && routeRoleLabel(target.role) ? `${routeRoleLabel(target.role)} was` : "This swipe was"}{" "}
+        served by <strong className="font-semibold">{displayName}</strong>
         {showRawGroup && (
           <>
             {" "}
@@ -281,17 +340,87 @@ export function BlockProviderDialog({
   )
 }
 
+/** Chooser dialog for one-off `Regenerate elsewhere` when 2+ models on a swipe were served by routers. */
+export function RegenerateElsewhereDialog({
+  targets,
+  entry,
+  session,
+  report,
+  closeDialog
+}: {
+  readonly targets: ReadonlyArray<BlockProviderTarget>
+  readonly entry: PathEntry
+  readonly session: ChatSession
+  readonly report: (outcome: Outcome<unknown>) => void
+  readonly closeDialog: () => void
+}) {
+  const [selected, setSelected] = useState<ReadonlySet<number>>(() => new Set([defaultTargetIndex(targets)]))
+  const [submitting, setSubmitting] = useState(false)
+  const toggle = (idx: number, checked: boolean) => {
+    setSelected((prev) => {
+      const next = new Set(prev)
+      if (checked) next.add(idx)
+      else next.delete(idx)
+      return next
+    })
+  }
+  const run = async () => {
+    if (selected.size === 0 || submitting) return
+    setSubmitting(true)
+    const excludeRoutes = targets
+      .filter((_, idx) => selected.has(idx))
+      .map((item) => encodeScopedExcludeRoute(item, item.route))
+    closeDialog()
+    report(await session.regenerate(entry, { excludeRoutes }))
+  }
+  return (
+    <Dialog open onOpenChange={(open) => !open && !submitting && closeDialog()} title="Regenerate elsewhere">
+      <p className="text-sm text-muted">
+        Choose which provider(s) to exclude for this retry without blocking them permanently.
+      </p>
+      <div className="flex flex-col gap-2">
+        {targets.map((item, idx) => {
+          const role = routeRoleLabel(item.role)
+          return (
+            <Checkbox
+              key={`${item.connectionId}:${item.modelKey}:${idx}`}
+              checked={selected.has(idx)}
+              onCheckedChange={(checked) => toggle(idx, checked)}
+            >
+              <span className="flex flex-col gap-0.5">
+                <span className="flex flex-wrap items-center gap-1.5 text-sm text-text">
+                  {role && (
+                    <span className="rounded bg-surface-raised px-1.5 py-0.5 text-[11px] font-medium text-text">
+                      {role}
+                    </span>
+                  )}
+                  <span className="font-mono text-xs">{item.modelKey}</span>
+                </span>
+                <span className="text-xs text-muted">
+                  Exclude {servedRouteLabel(item)} on {item.connectionName}
+                </span>
+              </span>
+            </Checkbox>
+          )
+        })}
+      </div>
+      <DialogActions>
+        <Button disabled={submitting} onClick={closeDialog}>
+          Cancel
+        </Button>
+        <Button variant="primary" disabled={selected.size === 0} pending={submitting} onClick={() => void run()}>
+          Regenerate
+        </Button>
+      </DialogActions>
+    </Dialog>
+  )
+}
+
 /** Registered dialog wrapper for the `message.block-provider` message action. */
 export function MessageBlockProviderDialog({ entry, session, report, closeDialog }: MessageActionProps) {
-  const served = entry.version.servedRoute
-  if (!served) return null
+  const targets = servedTargetsOf(entry.version)
+  if (targets.length === 0) return null
   return (
-    <BlockProviderDialog
-      target={targetFromServedRoute(served)}
-      entry={entry}
-      session={session}
-      report={report}
-      closeDialog={closeDialog}
-    />
+    <BlockProviderDialog targets={targets} entry={entry} session={session} report={report} closeDialog={closeDialog} />
   )
 }

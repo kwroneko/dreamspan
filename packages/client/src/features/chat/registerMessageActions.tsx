@@ -164,12 +164,15 @@ export const registerMessageActions = () => [
     available: ({ entry }) => entry.version.servedRoute !== undefined,
     disabled: ({ generating }) => (generating ? "Wait for this reply to finish before blocking its provider." : null),
     describe: viewOf(({ entry, openDialog }) => {
+      const multi = (entry.version.servedRoutes?.length ?? 0) > 1
       const served = entry.version.servedRoute!
       const provider = servedRouteLabel(served)
       return {
         label: "Block provider…",
         icon: "ban",
-        hint: `Block ${provider} (served this swipe on ${served.connectionName} · ${served.modelKey}), or regenerate on another provider.`,
+        hint: multi
+          ? "Choose which model’s upstream provider to block, or regenerate elsewhere."
+          : `Block ${provider} (served this swipe on ${served.connectionName} · ${served.modelKey}), or regenerate on another provider.`,
         onSelect: () => openDialog("message.block-provider")
       }
     }),

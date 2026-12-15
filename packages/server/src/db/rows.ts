@@ -217,24 +217,29 @@ export const versionExtras = (alias: string) =>
     WHERE m.id = ${alias}.model_id) AS model_label,
   (SELECT json_object('provider', c.kind, 'model', m.model_key) FROM models m JOIN connections c ON c.id = m.connection_id
     WHERE m.id = ${alias}.model_id) AS model_ref_json,
-  (SELECT json_object(
-      'connectionId', q.connection_id,
-      'connectionName', c.name,
-      'provider', c.provider,
-      'kind', c.kind,
-      'baseUrl', c.base_url,
-      'modelId', q.model_id,
-      'modelKey', q.model_key,
-      'route', q.upstream
-    )
-    FROM llm_requests q INDEXED BY llm_requests_version
-    JOIN connections c ON c.id = q.connection_id AND c.deleted_at IS NULL
-    WHERE q.version_id = ${alias}.id
-      AND q.purpose IN ('generation', 'workshop')
-      AND q.upstream IS NOT NULL
-      AND q.upstream <> ''
-    ORDER BY q.started_at DESC, q.id DESC
-    LIMIT 1) AS served_route_json,
+  (SELECT json_group_array(json_object(
+      'connectionId', sub.connection_id,
+      'connectionName', sub.connection_name,
+      'provider', sub.provider,
+      'kind', sub.kind,
+      'baseUrl', sub.base_url,
+      'modelId', sub.model_id,
+      'modelKey', sub.model_key,
+      'route', sub.upstream,
+      'isWriteModel', sub.is_write_model
+    ))
+    FROM (
+      SELECT q.connection_id, c.name AS connection_name, c.provider, c.kind, c.base_url,
+        q.model_id, q.model_key, q.upstream,
+        CASE WHEN q.model_id IS ${alias}.model_id THEN 1 ELSE 0 END AS is_write_model
+      FROM llm_requests q INDEXED BY llm_requests_version
+      JOIN connections c ON c.id = q.connection_id AND c.deleted_at IS NULL
+      WHERE q.version_id = ${alias}.id
+        AND q.purpose IN ('generation', 'workshop')
+        AND q.upstream IS NOT NULL
+        AND q.upstream <> ''
+      ORDER BY q.started_at ASC, q.id ASC
+    ) sub) AS served_route_json,
   (SELECT json_object(
       'count', r.step_count,
       'ms', CASE WHEN r.completed_at IS NULL THEN NULL ELSE max(
@@ -337,10 +342,12 @@ export const rewriteColumns = (rewrite: StoredRewrite | undefined) => ({
       : null
 })
 
-/** Multi-provider router route that served this version, when known and the connection still exists. */
-const servedRouteOf = (row: VersionRow): { readonly servedRoute?: ServedRoute } => {
+/** Multi-provider router route(s) that served this version, preferring the writer model as primary `servedRoute`. */
+const servedRouteOf = (
+  row: VersionRow
+): { readonly servedRoute?: ServedRoute; readonly servedRoutes?: ReadonlyArray<ServedRoute> } => {
   if (!row.served_route_json) return {}
-  const parsed = JSON.parse(row.served_route_json) as {
+  type RawRoute = {
     readonly connectionId: string
     readonly connectionName: string
     readonly provider: string
@@ -349,22 +356,66 @@ const servedRouteOf = (row: VersionRow): { readonly servedRoute?: ServedRoute } 
     readonly modelId: string | null
     readonly modelKey: string
     readonly route: string
+    readonly isWriteModel?: number
   }
-  const route = parsed.route?.trim()
-  if (!route) return {}
-  const target = { provider: parsed.provider, kind: parsed.kind, baseUrl: parsed.baseUrl }
-  const router = isUnoRouterTarget(target) ? "unorouter" : isOpenRouterTarget(target) ? "openrouter" : null
-  if (router === null) return {}
-  return {
-    servedRoute: {
+  const raw = JSON.parse(row.served_route_json) as RawRoute | ReadonlyArray<RawRoute>
+  const list: ReadonlyArray<RawRoute> = Array.isArray(raw) ? raw : [raw]
+  if (list.length === 0) return {}
+
+  // Group chronologically by (connectionId, modelKey), keeping the latest upstream for each model.
+  const byModel = new Map<
+    string,
+    {
+      readonly item: Omit<ServedRoute, "role">
+      readonly isWrite: boolean
+      readonly indices: Array<number>
+    }
+  >()
+  list.forEach((entry, idx) => {
+    const route = entry.route?.trim()
+    if (!route) return
+    const target = { provider: entry.provider, kind: entry.kind, baseUrl: entry.baseUrl }
+    const router = isUnoRouterTarget(target) ? "unorouter" : isOpenRouterTarget(target) ? "openrouter" : null
+    if (router === null) return
+    const key = `${entry.connectionId}\0${entry.modelKey}`
+    const item: Omit<ServedRoute, "role"> = {
       router,
-      connectionId: parsed.connectionId,
-      connectionName: parsed.connectionName,
-      modelId: parsed.modelId,
-      modelKey: parsed.modelKey,
+      connectionId: entry.connectionId,
+      connectionName: entry.connectionName,
+      modelId: entry.modelId,
+      modelKey: entry.modelKey,
       route
     }
-  }
+    const existing = byModel.get(key)
+    if (existing) {
+      byModel.set(key, {
+        item,
+        isWrite: existing.isWrite || entry.isWriteModel === 1,
+        indices: [...existing.indices, idx]
+      })
+    } else {
+      byModel.set(key, { item, isWrite: entry.isWriteModel === 1, indices: [idx] })
+    }
+  })
+
+  const entries = [...byModel.values()]
+  if (entries.length === 0) return {}
+  if (entries.length === 1) return { servedRoute: entries[0]!.item }
+
+  const writeEntry = entries.find((e) => e.isWrite)
+  const writeIdx = writeEntry ? writeEntry.indices[0]! : -1
+  const routes: Array<ServedRoute> = entries.map((e) => {
+    if (e.isWrite) return { ...e.item, role: "write" as const }
+    if (writeIdx >= 0) {
+      const before = e.indices.some((i) => i < writeIdx)
+      const after = e.indices.some((i) => i > writeIdx)
+      if (before && after) return { ...e.item, role: "prep_post" as const }
+      if (before) return { ...e.item, role: "prep" as const }
+    }
+    return e.item
+  })
+  const primary = routes.find((r) => r.role === "write") ?? routes.at(-1)!
+  return { servedRoute: primary, servedRoutes: routes }
 }
 
 /** Its model's label and reference: the user's model where one is recorded, else what an import recorded. */

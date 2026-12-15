@@ -31,7 +31,7 @@ import type {
 } from "@earendil-works/pi-ai"
 import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript"
 import { estimateTextTokens } from "@earendil-works/pi-ai/utils/estimate"
-import type { ChatId, VersionId } from "@dreamspan/shared/chat.ts"
+import { excludeRoutesForTarget, type ChatId, type VersionId } from "@dreamspan/shared/chat.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import { uuidv7 } from "@dreamspan/shared/id.ts"
 import {
@@ -2810,8 +2810,13 @@ export const layer = (options: ProvidersOptions = {}) =>
                   const initial =
                     overrides === undefined ? (payload as Record<string, unknown>) : merged(payload, overrides)
                   // One-off route exclusions (e.g. "Regenerate elsewhere" or refusal rotation) on OpenRouter.
+                  const openRouterExcludes = excludeRoutesForTarget(
+                    options.excludeRoutes,
+                    prepared.connection.id,
+                    model.key
+                  )
                   if (
-                    options.excludeRoutes?.length &&
+                    openRouterExcludes.length > 0 &&
                     isOpenRouterTarget({
                       provider: prepared.provider,
                       kind: prepared.kind.id,
@@ -2819,7 +2824,7 @@ export const layer = (options: ProvidersOptions = {}) =>
                     })
                   ) {
                     const endpoints = model.upstream.endpoints?.list ?? []
-                    const excludedSlugs = options.excludeRoutes
+                    const excludedSlugs = openRouterExcludes
                       .map((raw) => {
                         const trimmed = raw.trim()
                         if (!trimmed) return ""
@@ -3294,7 +3299,7 @@ export const layer = (options: ProvidersOptions = {}) =>
                 sessionId: request.options?.sessionId ?? null,
                 promptTokensEstimate: approxPromptTokens,
                 isReasoning: effective.reasoning.value,
-                excludeGroups: request.options?.excludeRoutes
+                excludeGroups: excludeRoutesForTarget(request.options?.excludeRoutes, prepared.connection.id, model.key)
               })
               if (selection.error) return yield* providerError("unusable", selection.error)
               if (unoRouting.routingMode === "managed") {
