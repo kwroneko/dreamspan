@@ -130,6 +130,8 @@ interface FormatsOptions {
    * waits for never queues behind an import's files. 1 by default.
    */
   readonly thumbnailSize?: number
+  /** Share one worker pool for imports, thumbnails and token counting on phones. */
+  readonly sharedThumbnails?: boolean
   readonly bundleDir?: string
   /** A test's own worker script. */
   readonly entry?: URL
@@ -215,8 +217,8 @@ export const layer = (options: FormatsOptions) =>
             countTokens: (encoding, texts) => workerFailures(client.CountTokens({ encoding, texts }))
           })
         )
-      ).pipe(pool(options.thumbnailSize ?? 1, "thumbnail worker"))
-      return Layer.effect(
+      )
+      const formats = Layer.effect(
         Formats,
         Effect.gen(function* () {
           const client = yield* ReaderPool.client(FormatOps)
@@ -284,6 +286,10 @@ export const layer = (options: FormatsOptions) =>
             }
           })
         })
-      ).pipe(pool(options.size, "format worker"), Layer.provide(thumbnails))
+      )
+      const formatPool = pool(options.size, "format worker")
+      return options.sharedThumbnails
+        ? formats.pipe(Layer.provide(thumbnails), formatPool)
+        : formats.pipe(formatPool, Layer.provide(thumbnails.pipe(pool(options.thumbnailSize ?? 1, "thumbnail worker"))))
     })
   ).pipe(Layer.provideMerge(StParsers.layer))

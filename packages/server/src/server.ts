@@ -67,6 +67,7 @@ import {
 // Composition of the HTTP server: the RPC endpoint over a WebSocket, login and logout,
 // a health route, and the client build served as a single-page app.
 import { createServer } from "node:http"
+import { embeddedHost } from "./embeddedHost.ts"
 import { readFile } from "node:fs/promises"
 import { randomBytes } from "node:crypto"
 import { join, posix } from "node:path"
@@ -761,6 +762,7 @@ const DatabaseLive = Layer.unwrap(
     Database.layer({
       dataDir: config.dataDir,
       readers: config.dbReaders,
+      sharedPlanner: !!embeddedHost,
       allowNetworkFs: config.dbAllowNetworkFs,
       workers: config.dbWorkers,
       shellPassPauseMs: config.shellPassPauseMs
@@ -817,7 +819,8 @@ const HttpServerLive = Layer.unwrap(
     const make = () => {
       const sockets = new Set<Socket>()
       const upgraded = new WeakSet<Duplex>()
-      const server = createServer()
+      const server = embeddedHost?.createServer() ?? createServer()
+      server
         .on("connection", (socket) => {
           if (policy.allows(socket.remoteAddress)) {
             sockets.add(socket)
@@ -868,7 +871,8 @@ const FormatsLive = Layer.unwrap(
     Formats.layer({
       workers: config.dbWorkers,
       size: config.formatWorkers,
-      thumbnailSize: config.thumbnailWorkers
+      thumbnailSize: config.thumbnailWorkers,
+      sharedThumbnails: !!embeddedHost
     })
   )
 )

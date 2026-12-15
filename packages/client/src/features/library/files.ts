@@ -108,10 +108,16 @@ const streamedDownload = async (
       stop()
       return "aborted"
     }
-    const link = document.createElement("a")
-    link.href = `/library/download?key=${encodeURIComponent(key)}`
-    link.download = ""
-    link.click()
+    // A WebView download listener runs after Chromium has already consumed the
+    // one-use ticket. Let the Activity be its only reader instead.
+    if (import.meta.env.VITE_ANDROID === "1") {
+      location.assign(`/_android/download?key=${encodeURIComponent(key)}`)
+    } else {
+      const link = document.createElement("a")
+      link.href = `/library/download?key=${encodeURIComponent(key)}`
+      link.download = ""
+      link.click()
+    }
     for (;;) {
       await new Promise<void>((resolve) => setTimeout(resolve, 250))
       if (signal.aborted) return "aborted"
@@ -135,6 +141,10 @@ const streamedDownload = async (
 
 /** Downloads a ref as a file. Resolves to an error sentence, or null once the download started. */
 export const downloadExport = async (refId: RefId, format: ExportFormat, label: string): Promise<string | null> => {
+  if (import.meta.env.VITE_ANDROID === "1") {
+    location.assign(`/_android/export?${new URLSearchParams({ refId, format })}`)
+    return null
+  }
   let response: Response
   try {
     response = await fetch("/library/export", {

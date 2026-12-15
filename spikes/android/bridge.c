@@ -4,7 +4,7 @@
 // interface is installed in the WebView. Both paths are internal Android paths.
 extern int node_start(int, char **) __asm__("_ZN4node5StartEiPPc");
 
-JNIEXPORT jint JNICALL Java_org_dreamspan_spike_Main_startNode(
+JNIEXPORT jint JNICALL Java_org_dreamspan_alpha_Main_startNode(
     JNIEnv *env, jclass type, jstring entry, jstring result) {
     // libuv expects writable, contiguous argv storage for the process title.
     const char prefix[] = "node\0--optimize-for-size";

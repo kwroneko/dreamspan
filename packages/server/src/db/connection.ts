@@ -20,7 +20,7 @@ export const writerConnection = (filename: string) =>
       // infrequent enough that the extra fsync per commit doesn't matter.
       yield* sql.unsafe("PRAGMA synchronous = FULL")
       yield* sql.unsafe("PRAGMA temp_store = MEMORY")
-      yield* sql.unsafe("PRAGMA cache_size = -65536")
+      yield* sql.unsafe(process.platform === "android" ? "PRAGMA cache_size = -16384" : "PRAGMA cache_size = -65536")
       // Bounds the WAL file after checkpoints. Auto-checkpoints stay PASSIVE (the default),
       // which never waits for or blocks readers.
       yield* sql.unsafe("PRAGMA journal_size_limit = 67108864")
@@ -36,10 +36,12 @@ export const readerConnection = (filename: string) =>
       yield* sql.unsafe("PRAGMA temp_store = MEMORY")
       // 256 MB: a long path's slot, version and step pages at hundreds of forks (spec/FORK-COST.md §2.3).
       // SQLite allocates it as pages are read, so small libraries don't pay it.
-      yield* sql.unsafe("PRAGMA cache_size = -262144")
+      yield* sql.unsafe(process.platform === "android" ? "PRAGMA cache_size = -32768" : "PRAGMA cache_size = -262144")
       // Eligible main-database pages can be read without copying them into SQLite's page cache.
       // WAL pages still use the ordinary read path (ARCHITECTURE.md §3.5).
-      yield* sql.unsafe("PRAGMA mmap_size = 2147418112")
+      yield* sql.unsafe(
+        process.platform === "android" ? "PRAGMA mmap_size = 67108864" : "PRAGMA mmap_size = 2147418112"
+      )
     })
   ).pipe(Layer.provideMerge(SqliteClient.layer({ filename, readonly: true })))
 

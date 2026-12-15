@@ -36,17 +36,3 @@ for path in ["packages/client/dist", "packages/server/dist/workers"]:
     shutil.copytree(repo / path, stage / path, ignore=shutil.ignore_patterns("*.map"))
 for path in (here / "payload").glob("*.mjs"):
     shutil.copyfile(path, stage / path.name)
-
-# Narrow seams in the APK copy only. Fail if the upstream code changes.
-def replace(path, old, new):
-    file = stage / "packages/server/src" / path
-    source = file.read_text()
-    assert source.count(old) == 1
-    file.write_text(source.replace(old, new))
-
-replace("server.ts", 'import { createServer } from "node:http"',
-        'import { createServer } from "../../../gate.mjs"')
-replace("providers/Providers.ts", 'prepared.transport.fetchFor((route, target) => onRoute(describeRoute(route, target), route))',
-        'syntheticFetch')
-file = stage / "packages/server/src/providers/Providers.ts"
-file.write_text('import { syntheticFetch } from "../../../../model.mjs"\n' + file.read_text())

@@ -25,7 +25,14 @@ const useSettingsNav = () => {
   const session = useSession()
   const groups = useSyncExternalStore(settingsGroups.subscribe, settingsGroups.snapshot)
   const pages = useSyncExternalStore(settingsPages.subscribe, settingsPages.snapshot)
-  return settingsNav(session.user.role === "admin", groups, pages)
+  const sections = settingsNav(session.user.role === "admin", groups, pages)
+  if (import.meta.env.VITE_ANDROID !== "1") return sections
+  return sections
+    .map(({ group, pages }) => ({
+      group,
+      pages: pages.filter((page) => page.id !== "settings.users" && page.id !== "settings.plugins")
+    }))
+    .filter((section) => section.pages.length > 0)
 }
 
 /**

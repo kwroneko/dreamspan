@@ -21,7 +21,10 @@ const howSignedIn = {
   local:
     "No account has a password, so anyone on this machine (or an allowed address) is the admin without logging in. Set a password to require a login.",
   loopback: "This server lets its own machine in as the admin without logging in.",
-  proxy: "Your reverse proxy signs you in and out, and manages passwords."
+  proxy:
+    import.meta.env.VITE_ANDROID === "1"
+      ? "Your library is stored on this device. Anyone who can open the app can use your connections."
+      : "Your reverse proxy signs you in and out, and manages passwords."
 } as const
 
 function OwnPasswordForm() {
@@ -93,6 +96,20 @@ function AccountPage() {
         </dl>
         <p className="mt-3 text-sm text-muted">{howSignedIn[session.via]}</p>
       </Card>
+      {import.meta.env.VITE_ANDROID === "1" && (
+        <Card>
+          <CardHeader
+            title="Backups"
+            description="Save or restore an encrypted copy of your chats, media, settings and API keys. Uninstalling Dreamspan erases your local library."
+          />
+          <Button
+            hint="Close the library and open backup options on the next launch."
+            onClick={() => location.assign("/_android/backups")}
+          >
+            Back up or restore…
+          </Button>
+        </Card>
+      )}
       {session.via !== "proxy" && (
         <Card>
           <CardHeader title="Password" />
@@ -337,7 +354,14 @@ export const register = () => {
     parent: "settings",
     path: "account",
     component: AccountPage,
-    nav: { label: "Account", order: 40, description: "Your account and your password." }
+    nav: {
+      label: "Account",
+      order: 40,
+      description:
+        import.meta.env.VITE_ANDROID === "1"
+          ? "Local storage and encrypted backups."
+          : "Your account and your password."
+    }
   })
   routes.register({
     id: "settings.users",

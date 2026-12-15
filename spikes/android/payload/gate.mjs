@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto"
 import { Server } from "node:http"
 
-export const cookie = "dreamspan_spike=" + randomBytes(32).toString("hex")
+export const cookie = "dreamspan_android=" + randomBytes(32).toString("hex")
 export const listening = Promise.withResolvers()
 
 // Gate dispatch itself. Adding another request listener would still let Effect
@@ -22,7 +22,7 @@ class PrivateServer extends Server {
         return true
       }
       delete req.headers.cookie
-      req.headers["remote-user"] = "spike"
+      req.headers["remote-user"] = "local"
     }
     return super.emit(event, ...args)
   }

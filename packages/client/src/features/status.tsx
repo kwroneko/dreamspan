@@ -84,7 +84,7 @@ function Status() {
           )
         }}
       </AsyncView>
-      {user.role === "admin" && <UpdatesCard />}
+      {import.meta.env.VITE_ANDROID !== "1" && user.role === "admin" && <UpdatesCard />}
     </div>
   )
 }

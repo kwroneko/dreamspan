@@ -39,6 +39,10 @@ export function CardGridEmpty({
           <p>Star a character to keep it here.</p>
         ) : filter === "personas" && !needle ? (
           <p>Cards you play as are kept here. In the library, a card’s menu adds it.</p>
+        ) : import.meta.env.VITE_ANDROID === "1" ? (
+          <Link to="/import" className="text-accent">
+            Import character cards
+          </Link>
         ) : (
           <Tooltip label="Opens the SillyTavern importer.">
             <Link to="/import/st" className="text-accent">

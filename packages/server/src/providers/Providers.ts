@@ -1,3 +1,4 @@
+import { embeddedHost } from "../embeddedHost.ts"
 import { autoConfigurationStamp } from "../chat/autoConfiguration.ts"
 import { AutoRequestGuard } from "../chat/Generator.ts"
 import { summaryResponse } from "./summaryResponse.ts"
@@ -3200,6 +3201,9 @@ export const layer = (options: ProvidersOptions = {}) =>
       const stream: ProvidersShape["stream"] = (request) =>
         Stream.callback<ProviderEvent, ProviderError | ServerError>((queue) =>
           Effect.gen(function* () {
+            if (embeddedHost) {
+              yield* Effect.acquireRelease(Effect.sync(embeddedHost.beginStream), (end) => Effect.sync(end))
+            }
             const offer = (event: ProviderEvent) => void Queue.offerUnsafe(queue, event)
             const prepared = yield* prepare(request.userId, request.connectionId)
             if (prepared.connection.disabled)

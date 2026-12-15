@@ -6,8 +6,14 @@ import { Effect, Layer } from "effect"
 import { RpcClient, RpcSerialization } from "effect/rpc"
 import { Socket } from "effect/socket"
 import { AppApi } from "@dreamspan/shared/api.ts"
-import { cookie } from "./gate.mjs"
-import { baseUrl, description, prompt, reply, sawStory } from "./model.mjs"
+import { once } from "node:events"
+import { model as endpoint, description, prompt, reply, sawStory } from "./model.mjs"
+
+const [port, cookie] = readFileSync("../ready", "utf8").split("\n")
+const saved = existsSync("../state/fixture.json") && JSON.parse(readFileSync("../state/fixture.json", "utf8"))
+endpoint.listen(saved ? saved.providerPort : 0, "127.0.0.1")
+await once(endpoint, "listening")
+const baseUrl = "http://127.0.0.1:" + endpoint.address().port + "/v1"
 
 // Build a small CCv2 PNG without starting another copy of Sharp on the
 // main thread. Dreamspan's worker must decode it to serve the WebP thumbnail.
@@ -50,7 +56,7 @@ function card() {
 
 export async function probe(base, state, step) {
   const marker = join(state, "fixture.json")
-  const previous = existsSync(marker) && JSON.parse(readFileSync(marker, "utf8"))
+  const previous = saved
   step("client")
   const request = async (path, body) => {
     const res = await fetch(base + path, {
@@ -79,7 +85,7 @@ export async function probe(base, state, step) {
       )
     )
     const api = yield* RpcClient.make(AppApi).pipe(Effect.provide(protocol))
-    assert.equal((yield* api.Whoami()).handle, "spike")
+    assert.equal((yield* api.Whoami()).handle, "local")
     let fixture = previous
     if (!fixture) {
       step("PNG import")
@@ -90,7 +96,7 @@ export async function probe(base, state, step) {
       step("model setup")
       const connection = yield* api.CreateConnection({
         kind: "openai-chat",
-        apiKey: null,
+        apiKey: "android-fixture-only",
         settings: {
           name: "Synthetic only",
           baseUrl,
@@ -110,7 +116,7 @@ export async function probe(base, state, step) {
       yield* api.ChangeCast({ chatId, slotId: null, change: { _tag: "Join", entityId } })
       const sent = yield* api.SendMessage({ chatId, parentSlotId: null, branch: false, content: prompt })
       const generated = yield* api.Generate({ chatId, parentSlotId: sent.entry.slotId, branch: false })
-      fixture = { chatId, entityId, slotId: generated.entry.slotId, versionId: generated.entry.version.id }
+      fixture = { chatId, entityId, refId: imported.library.ref.id, providerPort: endpoint.address().port, slotId: generated.entry.slotId, versionId: generated.entry.version.id }
     }
     const { chatId, entityId, slotId, versionId } = fixture
     step(previous ? "restore" : "reply")
@@ -121,7 +127,21 @@ export async function probe(base, state, step) {
     } while (version.status === "generating")
     assert.equal(version.status, "complete")
     assert.equal(version.content, reply)
-    if (!previous) assert.ok(sawStory)
+    if (previous) {
+      step("new reply with restored credential")
+      const sent = yield* api.SendMessage({ chatId, parentSlotId: slotId, branch: false, content: "Again?" })
+      const generated = yield* api.Generate({ chatId, parentSlotId: sent.entry.slotId, branch: false })
+      const next = generated.entry.slotId
+      do {
+        version = (yield* api.ListVersions({ slotId: next })).find((v) => v.id === generated.entry.version.id)
+        if (version.status === "generating") yield* Effect.sleep(100)
+      } while (version.status === "generating")
+      assert.equal(version.status, "complete")
+      assert.equal(version.content, reply)
+      fixture.slotId = next
+      fixture.versionId = version.id
+    }
+    assert.ok(sawStory)
     step("thumbnail")
     const cast = yield* api.GetCast({ chatId, slotId })
     assert.ok(cast.participants.includes(entityId))
@@ -132,11 +152,35 @@ export async function probe(base, state, step) {
       const bytes = Buffer.from(await thumbnail.arrayBuffer())
       assert.equal(bytes.toString("ascii", 8, 12), "WEBP")
     })
-    if (!previous) {
-      writeFileSync(marker + ".tmp", JSON.stringify(fixture))
-      renameSync(marker + ".tmp", marker)
-    }
+    step("card and chat exports")
+    yield* Effect.promise(async () => {
+      const post = async (path, body) => {
+        const res = await fetch(base + path, {
+          method: "POST",
+          headers: { cookie, "content-type": "application/json", "x-export-download": "native" },
+          body: JSON.stringify(body)
+        })
+        assert.equal(res.status, 200, path)
+        return res
+      }
+      const png = await post("/library/export", { refId: fixture.refId, format: "card-png" })
+      assert.equal(Buffer.from(await png.arrayBuffer()).toString("ascii", 1, 4), "PNG")
+      const prepared = await post("/library/chat-export", { chatId, forkId: null, scope: "branch", format: "jsonl" })
+      const { key } = await prepared.json()
+      const download = await request("/library/download?key=" + key)
+      assert.ok((await download.text()).includes(reply))
+    })
+    writeFileSync(marker + ".tmp", JSON.stringify(fixture))
+    renameSync(marker + ".tmp", marker)
   })
   await Effect.runPromise(Effect.scoped(run).pipe(Effect.timeout(60_000)))
   return previous ? "Restored reply" : "PNG + reply"
+}
+
+try {
+  const result = await probe("http://127.0.0.1:" + port, "../state", console.log)
+  assert.ok(!existsSync("../streaming"))
+  console.log(result)
+} finally {
+  endpoint.close()
 }

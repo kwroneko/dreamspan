@@ -204,7 +204,7 @@ export function ImportPage() {
         </header>
       </CenterHeaderContent>
       <div className={into ? "flex flex-col" : "grid gap-6 md:grid-cols-2"}>
-        {!into && (
+        {!into && import.meta.env.VITE_ANDROID !== "1" && (
           <Card className="flex flex-col">
             <CardHeader
               title="Import a SillyTavern folder"

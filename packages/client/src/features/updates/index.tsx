@@ -283,4 +283,7 @@ export function UpdatesCard() {
   )
 }
 
-export const register = () => appBanners.register({ id: "server.updates", order: 9, component: UpdateRibbon })
+export const register = () => {
+  if (import.meta.env.VITE_ANDROID !== "1")
+    appBanners.register({ id: "server.updates", order: 9, component: UpdateRibbon })
+}

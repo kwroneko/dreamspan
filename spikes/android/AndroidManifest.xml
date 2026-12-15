@@ -1,11 +1,16 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.dreamspan.spike"
-    android:versionCode="1" android:versionName="0.1-spike">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.dreamspan.alpha"
+    android:versionCode="1" android:versionName="0.1-alpha.1">
     <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35" />
     <uses-permission android:name="android.permission.INTERNET" />
-    <application android:label="Dreamspan Spike" android:allowBackup="false"
-        android:theme="@android:style/Theme.Material.Light.NoActionBar"
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <application android:label="Dreamspan Alpha" android:icon="@drawable/dreamspan" android:allowBackup="false"
+        android:theme="@android:style/Theme.DeviceDefault.DayNight" android:enableOnBackInvokedCallback="false"
         android:extractNativeLibs="true" android:networkSecurityConfig="@xml/network">
+        <service android:name=".ReplyService" android:exported="false"
+            android:foregroundServiceType="shortService" android:stopWithTask="true"/>
         <activity android:name=".Main" android:exported="true" android:launchMode="singleTask"
+            android:configChanges="orientation|screenSize|smallestScreenSize|keyboardHidden|uiMode"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

@@ -37,6 +37,8 @@ export const DraftClock = Context.Reference<SharedArrayBuffer | null>("rp/db/Dra
 interface DatabaseOptions {
   readonly dataDir: string
   readonly readers: number
+  /** On a phone, let maintenance compete with ordinary reads to save a V8 isolate. */
+  readonly sharedPlanner?: boolean
   readonly allowNetworkFs: boolean
   /** source: the worker TypeScript (development and tests). bundle: the `npm run build` bundles. */
   readonly workers: "source" | "bundle"
@@ -139,7 +141,7 @@ const maintenancePlan = (request: RpcMessage.RequestEncoded) =>
   request.payload.reason !== undefined
 
 /** One production policy, also exercised with held worker requests in the liveness tests. */
-export const readerScheduling = (readers: number) => ({
+export const readerScheduling = (readers: number, sharedPlanner = false) => ({
   background: { tags: BACKGROUND_READS, max: Math.max(1, readers - 1) },
   first: REPLY_READS,
   short: SHORT_READS,
@@ -152,7 +154,7 @@ export const readerScheduling = (readers: number) => ({
     "chatId" in request.payload
       ? JSON.stringify([request.payload.userId, request.payload.chatId, maintenancePlan(request)])
       : undefined,
-  isolated: maintenancePlan
+  ...(sharedPlanner ? {} : { isolated: maintenancePlan })
 })
 
 /** The writer's and readers' entry points. */
@@ -461,7 +463,7 @@ export const layer = (options: DatabaseOptions) => {
             Layer.provide(
               ReaderPool.layer(options.readers, {
                 retryCrashed: true,
-                ...readerScheduling(options.readers)
+                ...readerScheduling(options.readers, options.sharedPlanner)
               })
             ),
             Layer.provide(
