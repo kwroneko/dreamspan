@@ -17,6 +17,7 @@ import { formatWorkingContext } from "@dreamspan/shared/workingContext.ts"
 import { STORY_HELPER } from "@dreamspan/shared/subagents.ts"
 import { Effect } from "effect"
 import { defaultMode } from "../src/agent/modes.ts"
+import { stepsOf } from "../src/agent/steps.ts"
 import { buildTurnPrep } from "../src/agent/splitTurn.ts"
 import { evaluateDice, parseDiceExpression, rollDice } from "../src/agent/tools/dice.ts"
 import { LORE_QUERY_CAP_CHARS, lookupLore } from "../src/agent/tools/lore.ts"
@@ -1308,6 +1309,51 @@ describe("Split-model Agentic RP (Prep → Write → Post + PromptPhase)", () =>
         assert.include(turnPrep, "write_note (Party): Created note Party.")
         assert.include(turnPrep, "Lord of Barovia.")
         assert.include(turnPrep, "Keep the tone tense.")
+
+        // stepsOf prefers semantic string keys (e.g. `query`) over leading numeric keys (`limit`).
+        const [mcpStep] = stepsOf(
+          [
+            {
+              role: "assistant",
+              content: [
+                {
+                  type: "toolCall",
+                  id: "tc_mcp_search",
+                  name: "mcp_dd_dnd_search",
+                  arguments: { limit: 8, query: "berk cutter basher blood chant Sigil slang" }
+                }
+              ],
+              api: "openai-completions",
+              provider: "openai",
+              model: "prep-model",
+              usage: {
+                input: 0,
+                output: 0,
+                cacheRead: 0,
+                cacheWrite: 0,
+                totalTokens: 0,
+                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }
+              },
+              stopReason: "toolUse",
+              timestamp: 1
+            }
+          ],
+          [
+            {
+              name: "mcp_dd_dnd_search",
+              label: "Search D&D Corpus (D&D)",
+              description: "",
+              parameters: {},
+              effect: "mcp"
+            }
+          ],
+          true
+        )
+        assert.isDefined(mcpStep)
+        assert.strictEqual(mcpStep!.kind, "tool")
+        if (mcpStep!.kind === "tool") {
+          assert.strictEqual(mcpStep!.title, "“berk cutter basher blood chant Sigil slang”")
+        }
       })
   )
 

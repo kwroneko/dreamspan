@@ -20,17 +20,54 @@ const endsReply = (name: string) => name === SEND_MESSAGE || name === NO_REPLY |
 const resultText = (content: ReadonlyArray<{ readonly type: string; readonly text?: string }>) =>
   content.flatMap((p) => (p.type === "text" && p.text !== undefined ? [p.text] : [])).join("")
 
+const TITLE_STRING_KEYS = [
+  "query",
+  "search",
+  "q",
+  "title",
+  "name",
+  "note",
+  "path",
+  "file",
+  "expression",
+  "brief",
+  "topic",
+  "book",
+  "pages",
+  "prompt",
+  "message",
+  "text",
+  "url"
+] as const
+
+const TITLE_NUMBER_KEYS = ["book_id", "id", "page", "from"] as const
+
+const clipTitle = (text: string) => (text.length > 80 ? `${text.slice(0, 79)}…` : text)
+
 const title = (args: unknown, field?: string) => {
   if (args === null || typeof args !== "object") return ""
+  const record = args as Record<string, unknown>
   if (field) {
-    const text = (args as Record<string, unknown>)[field]
-    return typeof text === "string" ? (text.length > 80 ? `${text.slice(0, 79)}…` : text) : ""
+    const text = record[field]
+    return typeof text === "string" ? clipTitle(text) : ""
   }
-  const first = Object.values(args as Record<string, unknown>).find(
-    (v) => typeof v === "string" || typeof v === "number"
-  )
-  const text = first === undefined ? "" : String(first)
-  return text.length > 80 ? `“${text.slice(0, 79)}…”` : text ? `“${text}”` : ""
+  for (const key of TITLE_STRING_KEYS) {
+    const v = record[key]
+    if (typeof v === "string" && v.trim() !== "") return `“${clipTitle(v.trim())}”`
+    if (Array.isArray(v) && v.length > 0 && v.every((x) => typeof x === "string")) {
+      const joined = v.join(", ").trim()
+      if (joined) return `“${clipTitle(joined)}”`
+    }
+  }
+  for (const v of Object.values(record)) {
+    if (typeof v === "string" && v.trim() !== "") return `“${clipTitle(v.trim())}”`
+  }
+  for (const key of TITLE_NUMBER_KEYS) {
+    const v = record[key]
+    if (typeof v === "number") return `${key}=${v}`
+  }
+  const firstNum = Object.values(record).find((v) => typeof v === "number")
+  return firstNum === undefined ? "" : `“${String(firstNum)}”`
 }
 
 /**

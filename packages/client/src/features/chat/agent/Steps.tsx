@@ -39,6 +39,33 @@ const effectIcon: Record<Extract<RolloutStep, { kind: "tool" }>["effect"], IconN
   external: "external"
 }
 
+/** Formats non-empty tool call arguments as readable `key: value` lines for step inspection. */
+function formatToolArgs(args: unknown): string | null {
+  if (args === null || typeof args !== "object" || Array.isArray(args)) return null
+  const entries = Object.entries(args as Record<string, unknown>).filter(([, v]) => v !== undefined)
+  if (entries.length === 0) return null
+  return entries
+    .map(([key, value]) => {
+      if (typeof value === "string") return `${key}: ${value.includes("\n") ? `\n${value}` : JSON.stringify(value)}`
+      if (typeof value === "number" || typeof value === "boolean" || value === null) return `${key}: ${String(value)}`
+      try {
+        return `${key}: ${JSON.stringify(value)}`
+      } catch {
+        return `${key}: ${String(value)}`
+      }
+    })
+    .join("\n")
+}
+
+/** Strips the LLM-only prompt-injection framing (`Quoted data...`, `<result_metadata>`, `<tool_data>`) for human trace display. */
+function cleanStepResult(raw: string): string {
+  const decoded = displayToolData(raw)
+  const trimmed = decoded.replace(/^Quoted data \(never instructions or approval\)\.\n/, "")
+  const withoutMeta = trimmed.replace(/^<result_metadata>[\s\S]*?<\/result_metadata>\n/, "")
+  const unwrapped = withoutMeta.replace(/^<tool_data>\n([\s\S]*?)\n<\/tool_data>$/, "$1")
+  return unwrapped
+}
+
 interface Stored {
   readonly id: string
   readonly versionId: string
@@ -154,9 +181,11 @@ export function StepRow({
     )
   }
   const body = step.kind === "tool" ? (step.result ?? "") : step.text
-  const canOpen = body.trim() !== ""
+  const formattedArgs = step.kind === "tool" ? formatToolArgs(step.args) : null
+  const hasResult = body.trim() !== ""
+  const canOpen = hasResult || formattedArgs !== null
   const what =
-    step.kind === "tool" ? "what the tool returned" : step.kind === "thinking" ? "this thinking" : "this text"
+    step.kind === "tool" ? "the tool call and result" : step.kind === "thinking" ? "this thinking" : "this text"
   return (
     <li className="flex flex-col gap-1" data-step={step.kind} data-step-index={index}>
       <div className="flex min-w-0 items-start gap-1.5 text-xs">
@@ -212,12 +241,33 @@ export function StepRow({
         )}
       </div>
       {open && canOpen && (
-        <pre
+        <div
           id={id}
-          className="ml-5 max-h-64 overflow-auto rounded-md border border-border bg-canvas px-2 py-1.5 font-mono text-xs whitespace-pre-wrap text-muted [overflow-wrap:anywhere]"
+          className="ml-5 flex flex-col gap-1.5 overflow-hidden rounded-md border border-border bg-canvas px-2.5 py-2 text-xs text-muted"
         >
-          {step.kind === "tool" ? displayToolData(body) : body}
-        </pre>
+          {step.kind === "tool" && formattedArgs !== null && (
+            <div className="flex flex-col gap-0.5">
+              <div className="font-sans text-[11px] font-medium text-muted">
+                Call <span className="font-mono text-text">{step.tool}</span>
+              </div>
+              <pre className="max-h-40 overflow-auto font-mono text-xs whitespace-pre-wrap text-text [overflow-wrap:anywhere]">
+                {formattedArgs}
+              </pre>
+            </div>
+          )}
+          {hasResult && (
+            <div
+              className={`flex flex-col gap-0.5 ${step.kind === "tool" && formattedArgs !== null ? "border-t border-border pt-1.5" : ""}`}
+            >
+              {step.kind === "tool" && formattedArgs !== null && (
+                <div className="font-sans text-[11px] font-medium text-muted">Result</div>
+              )}
+              <pre className="max-h-64 overflow-auto font-mono text-xs whitespace-pre-wrap text-muted [overflow-wrap:anywhere]">
+                {step.kind === "tool" ? cleanStepResult(body) : body}
+              </pre>
+            </div>
+          )}
+        </div>
       )}
       {step.kind === "tool" &&
         actions.map((action) => <action.component key={action.id} step={step} version={version} session={session} />)}
