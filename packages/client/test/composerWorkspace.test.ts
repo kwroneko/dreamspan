@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest"
-import type { ChatSession } from "../src/features/chat/session.ts"
+import { chatDebug } from "../src/features/chat/submitTrace.ts"
+import type { ChatSession, ChatView } from "../src/features/chat/session.ts"
 import type { ForkId, SlotId } from "@dreamspan/shared/chat.ts"
 import { composerWorkspace } from "../src/features/chat/composerWorkspace.ts"
 
@@ -79,4 +80,34 @@ it("keeps the slow report through quick retries and respects dismissal during a 
   } finally {
     vi.useRealTimers()
   }
+})
+
+it("reports an in-flight attempt before the timer, keeping only recent events and attempts for this chat", async () => {
+  const session = {} as ChatSession
+  const workspace = composerWorkspace(session, "private user")
+  const debug = chatDebug(session)
+  const view = { entries: [], loading: false, error: "private error", queue: [] } as unknown as ChatView
+  await workspace.run("Guidance", async () => {})
+  await workspace.run("Generate", async () => {})
+  await workspace.run("Reply", async () => {})
+  debug.event("Reload")
+  for (let i = 0; i < 12; i++) {
+    debug.event("Swipe")
+    debug.event("Swipe returned")
+  }
+  await workspace.run("Send", async (trace) => {
+    trace.mark("SendMessage")
+    const report = debug.report(view, workspace.snapshot().slow)
+    expect(report).toContain("slow notice=false")
+    expect(report).toContain("ms SendMessage")
+    expect(report).toContain("ms pending")
+    expect(report).toContain("Swipe returned")
+    expect(report).not.toContain("Reload")
+    expect(report).not.toContain("Guidance")
+    expect(report).not.toContain("private")
+    expect(report.match(/Action /g)).toHaveLength(3)
+  })
+  const other = chatDebug({} as ChatSession).report(view, null)
+  expect(other).toContain("No composer submission recorded")
+  expect(other).not.toContain("Swipe")
 })

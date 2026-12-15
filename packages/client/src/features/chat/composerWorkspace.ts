@@ -3,7 +3,7 @@
 // must keep the same draft queue, source composer for branching, and operation status.
 import type { AppError } from "../../errors.ts"
 import { ComposerDraft } from "./composerDraft.ts"
-import { SLOW_SUBMIT_MS, SubmitTrace, type SubmitAction } from "./submitTrace.ts"
+import { chatDebug, SLOW_SUBMIT_MS, SubmitTrace, type SubmitAction } from "./submitTrace.ts"
 import type { ChatSession } from "./session.ts"
 
 class ComposerWorkspace {
@@ -46,6 +46,7 @@ class ComposerWorkspace {
   readonly run = async (action: SubmitAction, work: (trace: SubmitTrace) => Promise<void>) => {
     if (this.state.busy) return
     const trace = new SubmitTrace(action)
+    chatDebug(this.session).submit(trace)
     this.state = { ...this.state, busy: true }
     this.publish()
     let shown = false

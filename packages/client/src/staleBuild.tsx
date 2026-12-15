@@ -41,13 +41,23 @@ export const isChunkLoadError = (error: unknown) => {
   )
 }
 
+// Cache only a validated short revision and the comparison, never raw response
+// headers. A debug report must open even when the server is unreachable.
+let lastBuildCheck = "unavailable"
+export const buildCheckSummary = () => lastBuildCheck
+
 let checking: Promise<string | null> | null = null
 /** The server's current build id, or null when it can't be asked (offline, dev). */
 const serverBuild = () =>
   (checking ??= (async () => {
     try {
       const response = await fetch("/healthz", { cache: "no-store", signal: AbortSignal.timeout(5000) })
-      return response.ok ? response.headers.get("x-client-build") : null
+      if (!response.ok) return null
+      const build = response.headers.get("x-client-build")
+      const commit = response.headers.get("x-app-commit")
+      const revision = commit && /^[a-f0-9]{7,64}$/i.test(commit) ? commit.slice(0, 10) : "unknown"
+      lastBuildCheck = `${revision} · client build ${!build ? "unknown" : build === OWN_BUILD ? "matches" : "differs"}`
+      return build
     } catch {
       return null
     } finally {

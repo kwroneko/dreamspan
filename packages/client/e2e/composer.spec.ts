@@ -271,6 +271,66 @@ const message = (page: Page, text: string) =>
 const replied = (page: Page) =>
   expect(page.getByText("generating", { exact: true })).toHaveCount(0, { timeout: 20_000 })
 
+test("Chat actions can copy debug info before submit and after a fast reply without a slow notice", async ({
+  page
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const hold = await holdRequest(page, "GetComposerImages")
+  hold.arm()
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "clipboard", {
+      value: {
+        writeText: async (value: string) => {
+          document.documentElement.dataset.copied = value
+        }
+      }
+    })
+  })
+  const id = await newChat(page, "Private title canary")
+  await expect.poll(hold.held).toBe(true)
+  await box(page).fill("Private message canary")
+  const send = page.getByRole("button", { name: "Send", exact: true })
+  await expect(send).toBeDisabled()
+  await box(page).press("Control+Enter")
+  const openReport = async () => {
+    await expect(page.getByRole("button", { name: "Copy debug info" })).toHaveCount(0)
+    await page.getByRole("button", { name: "Chat actions" }).click()
+    await page.getByRole("menuitem", { name: /Debug info/ }).click()
+    return page.getByRole("dialog", { name: "Debug info", exact: true })
+  }
+  // With the attachment read still pending, opening the report needs no further network access.
+  await page.route("**/*", (route) => route.abort())
+  const dialog = await openReport()
+  const preview = dialog.locator("pre")
+  await expect(preview).toContainText("Waiting for attachments")
+  await expect(preview).toContainText("Blocked Enter")
+  await expect(preview).toContainText("No composer submission recorded")
+  await page.unroute("**/*")
+  hold.release()
+  await expect
+    .poll(async () => {
+      await dialog.getByRole("button", { name: "Refresh" }).click()
+      return preview.textContent()
+    })
+    .toContain("Composer: Ready")
+  await page.keyboard.press("Escape")
+  await send.click()
+  await expect(message(page, "Private message canary")).toBeVisible()
+  await expect(page.getByRole("article", { name: "Reply" })).toHaveCount(1)
+  await replied(page)
+  await openReport()
+  await expect(preview).toContainText("Action Send")
+  await expect(preview).toContainText("ms Generate")
+  await expect(preview).toContainText("Stream")
+  await expect(preview).toContainText("Last server check")
+  const report = await preview.textContent()
+  expect(report).not.toContain("canary")
+  expect(report).not.toContain(id)
+  expect(report).not.toContain(server().url)
+  await dialog.getByRole("button", { name: "Copy debug info" }).click()
+  await expect.poll(() => page.evaluate(() => document.documentElement.dataset.copied)).toBe(report)
+})
+
 for (const tag of ["SaveComposer", "SendMessage", "Generate"] as const) {
   test(`a delayed ${tag} offers a private debug report during and after the wait`, async ({ page }) => {
     const hold = await holdRequest(page, tag)

@@ -1,5 +1,6 @@
 // One composer attempt. Only fixed stage names, clocks, counters and explicitly
 // selected result fields belong here. Never retain a payload, error or chat id.
+import type { ChatSession, ChatView } from "./session.ts"
 import type { SendResult } from "@dreamspan/shared/chatApi.ts"
 import { rpcConnection } from "../../rpcConnection.ts"
 import { rpcActivity } from "../../rpcProtocol.ts"
@@ -26,6 +27,18 @@ type Stage =
   | "Exception"
 
 export const SLOW_SUBMIT_MS = 5000
+
+const clientInfo = () => {
+  // Report only a recognized browser family and major version, never the full user agent.
+  const browser = navigator.userAgent.match(/(?:Firefox|FxiOS|Edg|CriOS|Chrome|Version)\/\d{1,4}/)?.[0] ?? "unknown"
+  return `build ${import.meta.env.VITE_BUILD_ID} · ${browser}`
+}
+
+const connectionStatus = () => {
+  const visibility = globalThis.document?.visibilityState ?? "unknown"
+  const network = navigator.onLine === false ? "offline" : "online"
+  return `${rpcConnection.status()} ${visibility} ${network}`
+}
 
 export class SubmitTrace {
   readonly started = new Date().toISOString()
@@ -57,9 +70,7 @@ export class SubmitTrace {
   }
 
   private status() {
-    const visibility = globalThis.document?.visibilityState ?? "unknown"
-    const network = navigator.onLine === false ? "offline" : "online"
-    return `${rpcConnection.status()} ${visibility} ${network} frames=${rpcActivity.frames - this.initial.frames} requests=${rpcActivity.requests - this.initial.requests}`
+    return `${connectionStatus()} frames=${rpcActivity.frames - this.initial.frames} requests=${rpcActivity.requests - this.initial.requests}`
   }
 
   mark(stage: Stage) {
@@ -80,10 +91,8 @@ export class SubmitTrace {
   }
 
   private format(state: "pending" | "finished") {
-    // Report only a recognized browser family and major version, never the full user agent.
-    const browser = navigator.userAgent.match(/(?:Firefox|FxiOS|Edg|CriOS|Chrome|Version)\/\d{1,4}/)?.[0] ?? "unknown"
     return [
-      `Dreamspan composer v1 · ${this.started} · build ${import.meta.env.VITE_BUILD_ID} · ${browser}`,
+      `Dreamspan composer v1 · ${this.started} · ${clientInfo()}`,
       ...this.lines,
       `+${this.elapsed}ms ${state} (${this.status()})`,
       `WebSocket reconnects=${rpcActivity.opens - this.initial.opens} · max timer delay=${Math.round(this.lag)}ms`
@@ -93,4 +102,83 @@ export class SubmitTrace {
   report() {
     return this.completed ?? this.format("pending")
   }
+}
+
+// Keep a short, per-session history even when an action never reaches submit,
+// or completes before the reply appears. Only fixed labels enter this buffer.
+export type Blocker =
+  "preferences" | "loading" | "draft" | "choices" | "saving choice" | "attachments" | "turn" | "edit"
+type Activity =
+  | "Hello"
+  | "Slot"
+  | "Version"
+  | "Queue"
+  | "Reload"
+  | "Steps"
+  | "Stream"
+  | "Waiting for cache"
+  | "Cache released"
+  | "Swipe"
+  | "Regenerate"
+  | "Swipe returned"
+  | "Swipe failed"
+  | "Blocked Enter"
+
+class ChatDebug {
+  private readonly attempts: SubmitTrace[] = []
+  private readonly changes: { label: string; first: number; last: number }[] = []
+  private composer = "Not mounted"
+
+  submit(trace: SubmitTrace) {
+    this.attempts.unshift(trace)
+    if (this.attempts.length > 3) this.attempts.pop()
+  }
+
+  readiness(busy: boolean, blockers: Blocker[]) {
+    const next = busy ? "Submitting" : blockers.length ? `Waiting for ${blockers.join(", ")}` : "Ready"
+    if (next === this.composer) return
+    this.composer = next
+    this.record(next)
+  }
+
+  event(label: Activity) {
+    this.record(label)
+  }
+
+  private record(label: string) {
+    const now = performance.now()
+    const previous = this.changes.at(-1)
+    if (previous?.label === label && now - previous.last < 1000) {
+      previous.last = now
+      return
+    }
+    this.changes.push({ label, first: now, last: now })
+    if (this.changes.length > 24) this.changes.shift()
+  }
+
+  report(view: ChatView, slow: SubmitTrace | null) {
+    const now = performance.now()
+    const ago = (at: number) => `-${Math.round(now - at)}ms`
+    const leaf = view.newer === null ? view.entries.at(-1) : undefined
+    const attempts = [...this.attempts]
+    if (slow && !attempts.includes(slow)) attempts.push(slow)
+    return [
+      `Dreamspan chat v2 · ${new Date().toISOString()} · ${clientInfo()}`,
+      `Composer: ${this.composer} · slow notice=${slow !== null}`,
+      `Chat: loading=${view.loading} error=${view.error !== null} queued=${view.queue.length} tip=${leaf?.version.status ?? "unavailable"}`,
+      `Tab: ${connectionStatus()} opens=${rpcActivity.opens} frames=${rpcActivity.frames} requests=${rpcActivity.requests}`,
+      "Recent activity (relative to capture)",
+      ...this.changes.map(
+        ({ label, first, last }) => `${ago(first)}${first === last ? "" : ` to ${ago(last)}`} ${label}`
+      ),
+      ...(attempts.length === 0 ? ["No composer submission recorded."] : attempts.map((trace) => trace.report()))
+    ].join("\n")
+  }
+}
+
+const sessions = new WeakMap<ChatSession, ChatDebug>()
+export function chatDebug(session: ChatSession) {
+  let debug = sessions.get(session)
+  if (!debug) sessions.set(session, (debug = new ChatDebug()))
+  return debug
 }

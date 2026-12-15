@@ -2,9 +2,15 @@ import { useSplitChats } from "./splitChats.ts"
 // The chat header's built-in buttons and dialogs (headerContributions.tsx registers them),
 // loaded with the chat rather than with the app.
 import { useNavigate } from "@tanstack/react-router"
-import { useSyncExternalStore } from "react"
+import { useState, useSyncExternalStore } from "react"
 import { createPortal } from "react-dom"
 import { Away } from "../../ui/away.ts"
+import { useSession } from "../../session.ts"
+import { buildCheckSummary } from "../../staleBuild.tsx"
+import { Button } from "../../ui/Button.tsx"
+import { chatDebug } from "./submitTrace.ts"
+import { composerWorkspace } from "./composerWorkspace.ts"
+import { copy } from "./copy.ts"
 import { Dialog } from "../../ui/Dialog.tsx"
 import { usePanelTogglePlace } from "../workbench/tab.tsx"
 import { useDeletedToast } from "../bin/deleted.ts"
@@ -120,6 +126,35 @@ export function ShortcutsDialog({ onClose }: ChatCommandDialogProps) {
             )
           })}
       </ul>
+    </Dialog>
+  )
+}
+
+// This module is already loaded when the menu is visible. Take a local snapshot
+// so the preview stays selectable and exactly matches what the user shares.
+export function DebugDialog({ context: { session }, onClose }: ChatCommandDialogProps) {
+  const { user } = useSession()
+  const capture = () => {
+    const { slow } = composerWorkspace(session, user.id).snapshot()
+    return [chatDebug(session).report(session.snapshot(), slow), `Last server check: ${buildCheckSummary()}`].join("\n")
+  }
+  const [report, setReport] = useState(capture)
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => !open && onClose()}
+      title="Debug info"
+      description="Recent activity and timings in this chat. The report excludes message text, names and account details. Nothing is sent automatically."
+    >
+      <pre className="max-h-[45dvh] overflow-auto rounded-md border border-border bg-surface-raised p-3 text-xs whitespace-pre-wrap break-words select-all">
+        {report}
+      </pre>
+      <div className="flex flex-wrap justify-end gap-2">
+        <Button onClick={() => setReport(capture())}>Refresh</Button>
+        <Button variant="primary" onClick={() => void copy(report, "Debug info")}>
+          Copy debug info
+        </Button>
+      </div>
     </Dialog>
   )
 }

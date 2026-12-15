@@ -50,7 +50,7 @@ import { AppClient } from "../../rpc.ts"
 import { sessionAtom } from "../../session.ts"
 import { mountedBodies, PERF, perf } from "./perf.ts"
 import { positionOf } from "./position.ts"
-import type { SubmitTrace } from "./submitTrace.ts"
+import { chatDebug, type SubmitTrace } from "./submitTrace.ts"
 import type { ComposerSource } from "./composerDraft.ts"
 import { type Copy, copiesOf, pendingOf } from "../editor/backup.ts"
 import { editorKey, MessageDraft, messageCopies, type MessageEditorKey, targetOf } from "./messageDraft.ts"
@@ -1130,7 +1130,25 @@ export class ChatSession {
 
   private receive(batch: ReadonlyArray<ChatEvent>, anchor: SlotId | null) {
     if (PERF) perf.batches++
+    const debug = chatDebug(this)
     for (const event of batch) {
+      switch (event._tag) {
+        case "Delta":
+        case "Reasoning":
+        case "Section":
+          debug.event("Stream")
+          break
+        case "Hello":
+        case "Reload":
+        case "Queue":
+        case "Slot":
+        case "Version":
+        case "Steps":
+          debug.event(event._tag)
+          break
+        case "WaitingCache":
+          debug.event(event.waiting ? "Waiting for cache" : "Cache released")
+      }
       if (event._tag === "Delta") {
         if (PERF) perf.deltas++
         const list = this.pending.get(event.versionId)
@@ -1946,6 +1964,8 @@ export class ChatSession {
     entry: PathEntry,
     options?: { readonly excludeRoutes?: ReadonlyArray<string> }
   ): Promise<Outcome<unknown>> {
+    const debug = chatDebug(this)
+    debug.event("Swipe")
     // A guard may hold it back (a reply that changed things outside the chat warns first).
     let autoRevert = false
     const go = await guardReply({
@@ -1964,7 +1984,8 @@ export class ChatSession {
     if (!go) return { ok: true, value: null }
     await beforeReply()
     const direction = this.guidance({ slotId: entry.slotId, kind: "version" })
-    return this.slotWrite(entry.slotId, (client) =>
+    debug.event("Regenerate")
+    const result = await this.slotWrite(entry.slotId, (client) =>
       client("Regenerate", {
         slotId: entry.slotId,
         forkId: this.view.forkId,
@@ -1974,6 +1995,8 @@ export class ChatSession {
         ...(options?.excludeRoutes?.length ? { excludeRoutes: [...options.excludeRoutes] } : {})
       })
     )
+    debug.event(result.ok ? "Swipe returned" : "Swipe failed")
+    return result
   }
 
   /**

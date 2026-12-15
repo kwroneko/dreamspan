@@ -30,6 +30,9 @@ const PendingPanel = deferred<PendingHeaderActionProps>(() =>
 const ShortcutsDialog = deferred<ChatCommandDialogProps>(() =>
   import("./headerParts.tsx").then((m) => ({ default: m.ShortcutsDialog }))
 )
+const DebugDialog = deferred<ChatCommandDialogProps>(() =>
+  import("./headerParts.tsx").then((m) => ({ default: m.DebugDialog }))
+)
 const ExportChatDialog = deferred<ChatCommandDialogProps>(() =>
   import("./chatExport.tsx").then((m) => ({ default: m.ExportChatDialog }))
 )
@@ -78,7 +81,8 @@ export const registerChatHeader = () => [
     // Its new chat's name is typed text: a reload opens the dialog again (editor/durable.tsx).
     dialogInUrl: true,
     label: "Make this branch its own chat",
-    description: "Promotes this branch and its child branches into being its own independent chat. Useful if you want to cleanly separate different story paths.",
+    description:
+      "Promotes this branch and its child branches into being its own independent chat. Useful if you want to cleanly separate different story paths.",
     order: 2.5,
     icon: "branch",
     available: ({ view, splitRootId }) =>
@@ -128,6 +132,14 @@ export const registerChatHeader = () => [
     order: 80,
     icon: "keyboard",
     dialog: ShortcutsDialog
+  }),
+  chatCommands.register({
+    id: "chat.debug",
+    label: "Debug info…",
+    description: "View and copy recent timings for this chat, even if a message is stuck.",
+    order: 85,
+    icon: "info",
+    dialog: DebugDialog
   }),
   chatCommands.register({
     id: "chat.delete-group",

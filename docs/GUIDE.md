@@ -51,6 +51,8 @@ Ask your host about backups and account removal. Disabling an account blocks sig
 
 ## Report a problem
 
-If **Send** or **Generate** keeps spinning for five seconds, **Copy debug info** appears above the message box. You can copy while you wait or after the request finishes. The finished report includes more timing details. Paste it into your bug report before reloading the page. It includes timing, connection and browser information and leaves out chat text and account details. Nothing is sent automatically.
+If a chat stalls, open **⋯ Chat actions → Debug info** in the chat header. Choose **Copy debug info** and paste it into your report. You can do this during the stall or shortly afterward, before you close the chat or reload. **Refresh** updates the preview if the chat starts moving again.
+
+A **Copy debug info** shortcut also appears above the message box when a submission takes over five seconds. The menu works even if the shortcut never appears. Reports include recent timings, connection status and browser and build information. They exclude chat text and account details. Nothing is sent automatically.
 
 Tell your tester contact or file an issue in the project repository. Include the version from **Settings → Server status**, your browser and device, the steps to reproduce it, what you expected, and the exact error if one appeared. Use a made-up chat or card to show the problem and remove keys, passwords and private content from screenshots and logs.

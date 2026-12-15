@@ -38,7 +38,7 @@ import { composerKeyDown, composerSubmitHint, composerSubmitKey } from "./compos
 import { SlotOutlet } from "../../slots.tsx"
 import { loadMessageTextEditor } from "../../ui/messageTextLoader.ts"
 import { SlowSubmit } from "./SlowSubmit.tsx"
-import type { SubmitTrace } from "./submitTrace.ts"
+import { chatDebug, type Blocker, type SubmitTrace } from "./submitTrace.ts"
 import { buttonClass } from "../../ui/Button.tsx"
 import { Popover } from "../../ui/Popover.tsx"
 import { useViewPrefs } from "../../ui/viewPrefs.ts"
@@ -402,11 +402,22 @@ export function Composer({
   const turnEntries = useComposerTurn(session, view, cast)
   // Revising an existing reply needs its slot/fork, not the new turn's speaker choice or
   // reply order. Waiting for those reads would disable the visible button while Enter works.
-  const ready =
-    viewPrefs.ready &&
-    (editing !== null
-      ? !view.loading && editStillShown(editing, view)
-      : !attachmentInput?.busy && textReady && choicesReady && !choice.saving && turnEntries !== null)
+  const blockers: Blocker[] = []
+  if (!viewPrefs.ready) blockers.push("preferences")
+  if (view.loading) blockers.push("loading")
+  if (editing !== null) {
+    if (!editStillShown(editing, view)) blockers.push("edit")
+  } else {
+    if (attachmentInput?.busy) blockers.push("attachments")
+    if (!textReady) blockers.push("draft")
+    if (!choicesReady) blockers.push("choices")
+    if (choice.saving) blockers.push("saving choice")
+    if (turnEntries === null) blockers.push("turn")
+  }
+  const ready = blockers.length === 0
+  useLayoutEffect(() => {
+    chatDebug(session).readiness(busy, blockers)
+  })
   const speaker = choice.speaker ?? defaultSpeaker(cast)
   const setPicked = (id: EntityId) => void choices.change({ speaker: id }).then(report)
   const name = nameOf(castView, speaker)
@@ -814,10 +825,10 @@ export function Composer({
     history: <History draft={draft} disabled={editing !== null} />,
     report
   }
-  const onKeyDown = composerKeyDown(
-    () => invokeComposerControl(guidance ? "composer.generate" : "composer.send", controls, "keyboard"),
-    viewPrefs.prefs.enterSends
-  )
+  const onKeyDown = composerKeyDown(() => {
+    if (!ready || busy) chatDebug(session).event("Blocked Enter")
+    return invokeComposerControl(guidance ? "composer.generate" : "composer.send", controls, "keyboard")
+  }, viewPrefs.prefs.enterSends)
   const placeholder =
     editing !== null
       ? "Guidance for this reply…"
