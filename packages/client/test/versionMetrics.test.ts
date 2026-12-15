@@ -18,6 +18,7 @@ import {
   shortCost
 } from "../src/features/chat/versionMetrics.tsx"
 import { reasoningLengthLabel } from "../src/features/chat/Reasoning.tsx"
+import { summarizeUsage } from "../src/features/chat/ContextPage.tsx"
 
 const id = "01900000-0000-7000-8000-000000000001" as VersionId
 const request = (overrides: Partial<RequestFigures> = {}): RequestFigures => ({
@@ -412,5 +413,41 @@ describe("version metrics display", () => {
     const disambiguated = details(sameKeyDifferentConn)
     expect(disambiguated["Alpha · shared-model"]).toContain("1 request")
     expect(disambiguated["Beta · shared-model"]).toContain("1 request")
+  })
+
+  it("sums inspector Usage attempts into totals and a collapsed summary line", () => {
+    const totals = summarizeUsage([
+      {
+        id: "req-1" as import("@dreamspan/shared/inspectorApi.ts").InspectorUsage["id"],
+        status: "complete",
+        startedAt: 1000,
+        firstTokenAt: 2000,
+        endedAt: 3000,
+        usageSource: "reported",
+        counts: { inputUncached: 10_000, cacheRead: 0, cacheWrite: 0, output: 500 },
+        cost: { amount: 0.005, currency: "USD" }
+      },
+      {
+        id: "req-2" as import("@dreamspan/shared/inspectorApi.ts").InspectorUsage["id"],
+        status: "complete",
+        startedAt: 4000,
+        firstTokenAt: 4500,
+        endedAt: 5500,
+        usageSource: "reported",
+        counts: { inputUncached: 2_000, cacheRead: 18_000, cacheWrite: 0, output: 500 },
+        cost: { amount: 0.001, currency: "USD" }
+      }
+    ])
+    expect(totals).not.toBeNull()
+    expect(totals!.requests).toBe(2)
+    expect(totals!.input).toBe(30_000)
+    expect(totals!.cacheRead).toBe(18_000)
+    expect(totals!.cachePct).toBe(60)
+    expect(totals!.output).toBe(1_000)
+    expect(totals!.costText).toBe("0.0060 USD")
+    expect(totals!.elapsedMs).toBe(3_500)
+    expect(totals!.speedText).toBe("500.0/s")
+    expect(totals!.summaryLine).toBe("2 requests · 30,000 in (60% cached) · 1,000 out · 0.0060 USD · 3.5 s")
+    expect(summarizeUsage([])).toBeNull()
   })
 })

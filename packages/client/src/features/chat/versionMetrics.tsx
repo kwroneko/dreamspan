@@ -445,13 +445,6 @@ const focusRing = "rounded-sm tabular-nums outline-none hover:text-text focus-vi
 const roleLabelOf = (role?: ModelMetricsGroup["role"]) =>
   role === "write" ? "Write" : role === "prep" ? "Prep" : role === "prep_post" ? "Prep & Post" : null
 
-/** Orders Write first when inferred so the reply model sits at the top, followed by Prep/other models. */
-const orderedGroups = (groups: ReadonlyArray<ModelMetricsGroup>): ReadonlyArray<ModelMetricsGroup> => {
-  const write = groups.filter((g) => g.role === "write")
-  const rest = groups.filter((g) => g.role !== "write")
-  return write.length > 0 ? [...write, ...rest] : groups
-}
-
 const groupCostText = (g: ModelMetricsGroup): string =>
   g.costs.length > 0 ? g.costs.map(formatCost).join(" + ") : g.costUnknown > 0 ? "cost unknown" : ""
 
@@ -460,15 +453,15 @@ const groupSpeedText = (g: ModelMetricsGroup): string | null => {
   return `${(g.output / (g.streamingMs / 1000)).toFixed(1)} tok/s`
 }
 
-/** Compact, scannable hover tooltip — never a 20-line raw text dump. */
+/** Compact, scannable hover tooltip with the essential metrics up front. */
 function MetricsHoverHint({ figures }: { figures: Figures }) {
   const m = figures.metrics
   if (figures.byModel && figures.byModel.length > 1 && m) {
-    const groups = orderedGroups(figures.byModel)
+    const groups = figures.byModel
     const totalCost = m.costs.length > 0 ? m.costs.map(formatCost).join(" + ") : null
     const totalTime = m.elapsedMs === null ? null : seconds(m.elapsedMs)
     return (
-      <div className="flex min-w-[14rem] flex-col gap-1.5 text-xs tabular-nums">
+      <div className="flex min-w-[16rem] flex-col gap-1.5 py-0.5 text-xs tabular-nums">
         <div className="flex items-baseline justify-between gap-3 font-medium">
           <span>
             {totalCost ?? "Total"}
@@ -476,44 +469,121 @@ function MetricsHoverHint({ figures }: { figures: Figures }) {
           </span>
           <span className="opacity-75">{requestsText(m.requests)}</span>
         </div>
-        <div className="flex flex-col gap-1 border-t border-current/15 pt-1">
+        <div className="flex flex-col gap-1.5 border-t border-current/15 pt-1.5">
           {groups.map((g, i) => {
             const role = roleLabelOf(g.role)
             const cost = groupCostText(g)
-            const parts = [
+            const speed = groupSpeedText(g)
+            const cachePct =
+              g.inputTotal !== null && g.inputTotal > 0 && g.cacheRead !== null
+                ? Math.round((g.cacheRead / g.inputTotal) * 100)
+                : null
+            const stats = [
               g.requests > 1 ? `${g.requests} req` : null,
-              g.elapsedMs === null ? null : seconds(g.elapsedMs),
-              cost || null
+              g.inputTotal !== null
+                ? `${count(g.inputTotal)} in${cachePct !== null ? ` (${cachePct}% cached)` : ""}`
+                : null,
+              g.output > 0 ? `${count(g.output)} out` : null,
+              g.elapsedMs !== null ? seconds(g.elapsedMs) : null,
+              speed
             ].filter(Boolean)
+            const timing: Array<string> = []
+            if (g.requests === 1) {
+              if (g.firstReasoningMs != null) timing.push(`TTFT ${seconds(g.firstReasoningMs)}`)
+              else if (g.firstTokenMs != null) timing.push(`TTFT ${seconds(g.firstTokenMs)}`)
+            }
+            if (g.reasoning != null && g.reasoning > 0) {
+              const rTok = `${g.reasoningEstimated ? "~" : ""}${count(g.reasoning)}`
+              timing.push(g.reasoningMs != null ? `reasoning ${seconds(g.reasoningMs)} (${rTok})` : `reasoning ${rTok}`)
+            }
             return (
-              <div key={`${g.modelKey}-${i}`} className="flex items-baseline justify-between gap-3">
-                <span className="truncate max-w-[11rem]">
-                  {role ? <span className="font-medium">{role} · </span> : null}
-                  {g.modelKey}
-                </span>
-                <span className="shrink-0 opacity-85">{parts.join(" · ")}</span>
+              <div key={`${g.modelKey}-${i}`} className="flex flex-col gap-0.5">
+                <div className="flex items-baseline justify-between gap-2">
+                  <span className="min-w-0 font-medium [overflow-wrap:anywhere]">
+                    {role ? `${role} · ` : ""}
+                    {g.modelKey}
+                  </span>
+                  {cost && <span className="shrink-0 font-medium">{cost}</span>}
+                </div>
+                {stats.length > 0 && <div className="text-[11px] opacity-85">{stats.join(" · ")}</div>}
+                {timing.length > 0 && <div className="text-[11px] opacity-75">{timing.join(" · ")}</div>}
+                {g.upstream && <div className="truncate text-[11px] opacity-75">Route: {g.upstream}</div>}
               </div>
             )
           })}
         </div>
-        <div className="text-[11px] opacity-70">Click for full breakdown</div>
+        <div className="border-t border-current/15 pt-1 text-[11px] opacity-70">Click for full details</div>
       </div>
     )
   }
-  const cachePct =
-    m && m.inputUncached !== null && m.cacheRead !== null && m.cacheWrite !== null
-      ? (() => {
-          const all = m.inputTotal ?? m.inputUncached + m.cacheRead + m.cacheWrite
-          return all > 0 ? `${Math.round((m.cacheRead / all) * 100)}% cached` : null
-        })()
+  if (!m) {
+    return (
+      <div className="flex flex-col gap-1 py-0.5 text-xs tabular-nums">
+        <div className="font-medium">{figures.summary}</div>
+        <div className="text-[11px] opacity-70">Click for full details</div>
+      </div>
+    )
+  }
+  const last = m.last
+  const headline = [
+    figures.cost,
+    m.elapsedMs === null ? null : seconds(m.elapsedMs),
+    m.requests > 1 ? requestsText(m.requests) : null
+  ]
+    .filter(Boolean)
+    .join(" · ")
+  const rows: Array<[string, string]> = []
+  if (m.inputUncached !== null && m.cacheRead !== null && m.cacheWrite !== null) {
+    const all = m.inputTotal ?? m.inputUncached + m.cacheRead + m.cacheWrite
+    const pct = all > 0 ? Math.round((m.cacheRead / all) * 100) : null
+    const cacheBits = [pct !== null ? `${pct}% cached` : null, m.cacheWrite > 0 ? `${count(m.cacheWrite)} write` : null]
+      .filter(Boolean)
+      .join(", ")
+    rows.push(["Input", cacheBits ? `${count(all)} (${cacheBits})` : count(all)])
+  }
+  const streamed = m.reasoningStreamed ?? false
+  const hidden = !streamed && (m.reasoning ?? 0) > 0
+  const streamedTokens = hidden ? m.output - Math.min(m.reasoning!, m.output) : m.output
+  const speed =
+    m.streamingMs !== null && m.streamingMs > 0 && streamedTokens > 0 && m.outputUnknown === 0
+      ? `${(streamedTokens / (m.streamingMs / 1000)).toFixed(1)}/s`
       : null
-  const headline = [figures.cost, figures.summary, cachePct].filter(Boolean).join(" · ")
+  if (m.output > 0) {
+    const outLabel = `${count(m.output)}${m.estimated ? " est." : ""} tokens`
+    rows.push(["Output", speed ? `${outLabel} · ${speed}` : outLabel])
+  }
+  if (m.reasoning != null && m.reasoning > 0) {
+    const rMs =
+      last.firstReasoningAt != null && last.firstReplyAt != null && last.firstReplyAt >= last.firstReasoningAt
+        ? seconds(last.firstReplyAt - last.firstReasoningAt)
+        : null
+    const rTok = `${m.reasoningEstimated ? "~" : ""}${count(m.reasoning)} tokens`
+    rows.push(["Reasoning", rMs ? `${rMs} · ${rTok}` : rTok])
+  }
+  if (last.firstReasoningAt != null) {
+    const bits = [
+      seconds(last.firstReasoningAt - last.startedAt),
+      last.firstReplyAt != null ? `reply ${seconds(last.firstReplyAt - last.startedAt)}` : null
+    ].filter(Boolean)
+    rows.push(["TTFT", bits.join(" · ")])
+  } else if (last.firstTokenAt !== null) {
+    rows.push(["TTFT", seconds(last.firstTokenAt - last.startedAt)])
+  }
+  if (last.upstream) rows.push(["Route", last.upstream])
   return (
-    <div className="flex flex-col gap-1 text-xs tabular-nums">
-      <div className="font-medium">{headline}</div>
-      {m?.last.upstream && <div className="opacity-80">Served by {m.last.upstream}</div>}
-      {m && m.requests > 1 && <div className="opacity-80">{requestsText(m.requests)}</div>}
-      <div className="text-[11px] opacity-70">Click for full breakdown</div>
+    <div className="flex min-w-[15rem] flex-col gap-1.5 py-0.5 text-xs tabular-nums">
+      <div className="font-medium">{headline || figures.summary}</div>
+      {rows.length > 0 && (
+        <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 border-t border-current/15 pt-1 text-[11px]">
+          {rows.map(([label, value]) => (
+            <div key={label} className="contents">
+              <dt className="whitespace-nowrap opacity-75">{label}</dt>
+              <dd className="text-right [overflow-wrap:anywhere]">{value}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      <div className="border-t border-current/15 pt-1 text-[11px] opacity-70">Click for full details</div>
     </div>
   )
 }
@@ -609,7 +679,7 @@ function Figure({ which, ...props }: MessageDetailProps & { which: "time" | "tok
   const rows = figures.rows
   const providerName = routerTarget ? servedRouteLabel(routerTarget) : null
   const multiModel = figures.byModel && figures.byModel.length > 1
-  const groups = multiModel ? orderedGroups(figures.byModel!) : null
+  const groups = multiModel ? figures.byModel! : null
   const keyCounts = new Map<string, number>()
   if (groups) for (const g of groups) keyCounts.set(g.modelKey, (keyCounts.get(g.modelKey) ?? 0) + 1)
   return (

@@ -648,9 +648,87 @@ const STOP_HINT =
  * a wide screen): a table where its nine columns fit (about 680 px with a retried attempt),
  * else label and value pairs, four to a row where they fit and two on the narrowest frames.
  */
+export interface UsageTotals {
+  readonly requests: number
+  readonly input: number | null
+  readonly cacheRead: number | null
+  readonly cacheWrite: number | null
+  readonly cachePct: number | null
+  readonly output: number | null
+  readonly costText: string
+  readonly elapsedMs: number | null
+  readonly speedText: string
+  readonly summaryLine: string
+}
+
+/** Sums an attempt list into a totals row and a compact one-line summary for collapsed Usage headers. */
+export const summarizeUsage = (requests: ReadonlyArray<InspectorUsage>): UsageTotals | null => {
+  if (requests.length === 0) return null
+  const sumNullable = (values: ReadonlyArray<number | null>): number | null => {
+    let acc = 0
+    let any = false
+    for (const v of values) {
+      if (v === null) return null
+      acc += v
+      any = true
+    }
+    return any ? acc : null
+  }
+  const input = sumNullable(requests.map((r) => totalInputTokens(r.counts)))
+  const cacheRead = sumNullable(requests.map((r) => r.counts.cacheRead))
+  const cacheWrite = sumNullable(requests.map((r) => r.counts.cacheWrite))
+  const output = sumNullable(requests.map((r) => r.counts.output))
+  const cachePct = input !== null && input > 0 && cacheRead !== null ? Math.round((cacheRead / input) * 100) : null
+
+  const byCurrency = new Map<string, number>()
+  let costUnknown = 0
+  for (const r of requests) {
+    if (r.cost === null) costUnknown += 1
+    else byCurrency.set(r.cost.currency, (byCurrency.get(r.cost.currency) ?? 0) + r.cost.amount)
+  }
+  const costParts = [...byCurrency.entries()].map(([currency, amount]) => `${amount.toFixed(4)} ${currency}`)
+  const costText =
+    costParts.length === 0
+      ? "unknown"
+      : `${costParts.join(" + ")}${costUnknown > 0 ? ` (+${costUnknown} unknown)` : ""}`
+
+  const ended = requests.filter((r) => r.endedAt !== null)
+  const elapsedMs = ended.length === 0 ? null : ended.reduce((acc, r) => acc + Math.max(0, r.endedAt! - r.startedAt), 0)
+  const allStreamed =
+    ended.length > 0 &&
+    ended.every((r) => r.firstTokenAt !== null && r.endedAt! > r.firstTokenAt! && r.counts.output !== null)
+  const streamingMs = allStreamed ? ended.reduce((acc, r) => acc + (r.endedAt! - r.firstTokenAt!), 0) : null
+  const speedText =
+    output !== null && streamingMs !== null && streamingMs > 0 ? `${(output / (streamingMs / 1000)).toFixed(1)}/s` : "—"
+
+  const summaryBits: Array<string> = [
+    requests.length === 1 ? "1 request" : `${requests.length.toLocaleString()} requests`
+  ]
+  if (input !== null) {
+    summaryBits.push(`${count(input)} in${cachePct !== null && cachePct > 0 ? ` (${cachePct}% cached)` : ""}`)
+  }
+  if (output !== null) summaryBits.push(`${count(output)} out`)
+  if (costParts.length > 0) summaryBits.push(costText)
+  if (elapsedMs !== null) summaryBits.push(seconds(elapsedMs))
+
+  return {
+    requests: requests.length,
+    input,
+    cacheRead,
+    cacheWrite,
+    cachePct,
+    output,
+    costText,
+    elapsedMs,
+    speedText,
+    summaryLine: summaryBits.join(" · ")
+  }
+}
+
 function Usage({ requests }: { requests: ReadonlyArray<InspectorUsage> }) {
   if (requests.length === 0) return <p className="text-sm text-muted">No request was sent.</p>
   const multiModel = new Set(requests.map((r) => r.modelKey).filter((k): k is string => Boolean(k))).size > 1
+  const totals = requests.length > 1 ? summarizeUsage(requests) : null
   return (
     <div className="@container">
       <div className="flex flex-col gap-3 @min-[44rem]:hidden" aria-label="Usage by attempt">
@@ -701,6 +779,34 @@ function Usage({ requests }: { requests: ReadonlyArray<InspectorUsage> }) {
             ))}
           </dl>
         ))}
+        {totals && (
+          <dl
+            data-usage-totals=""
+            className="grid grid-cols-2 gap-x-3 gap-y-2 border-t-2 border-border py-2 text-sm font-medium tabular-nums @min-[28rem]:grid-cols-4"
+          >
+            {[
+              ["Total", `${totals.requests.toLocaleString()} requests`],
+              ["Input", count(totals.input)],
+              [
+                "Cache read",
+                totals.cacheRead === null
+                  ? "unknown"
+                  : `${count(totals.cacheRead)}${totals.cachePct !== null && totals.cachePct > 0 ? ` (${totals.cachePct}%)` : ""}`
+              ],
+              ["Cache write", count(totals.cacheWrite)],
+              ["Output", count(totals.output)],
+              ["Cost", totals.costText],
+              ["Time", totals.elapsedMs === null ? "unknown" : seconds(totals.elapsedMs)],
+              ["First token", "—"],
+              ["Tokens/s", totals.speedText]
+            ].map(([label, value]) => (
+              <div key={label} className={label === "Total" ? "col-span-full" : ""}>
+                <dt className="font-normal text-muted">{label}</dt>
+                <dd className="whitespace-nowrap">{value}</dd>
+              </div>
+            ))}
+          </dl>
+        )}
       </div>
       <table className="w-full text-left text-sm tabular-nums hidden @min-[44rem]:table [&_td]:whitespace-nowrap">
         <thead className="text-muted">
@@ -765,6 +871,25 @@ function Usage({ requests }: { requests: ReadonlyArray<InspectorUsage> }) {
             ]
           })}
         </tbody>
+        {totals && (
+          <tfoot>
+            <tr data-usage-totals="" className="border-t-2 border-border font-medium">
+              <td className="py-1.5 pr-3">Total ({totals.requests.toLocaleString()})</td>
+              <td className="py-1.5 pr-3">{count(totals.input)}</td>
+              <td className="py-1.5 pr-3">
+                {totals.cacheRead === null
+                  ? "unknown"
+                  : `${count(totals.cacheRead)}${totals.cachePct !== null && totals.cachePct > 0 ? ` (${totals.cachePct}%)` : ""}`}
+              </td>
+              <td className="py-1.5 pr-3">{count(totals.cacheWrite)}</td>
+              <td className="py-1.5 pr-3">{count(totals.output)}</td>
+              <td className="py-1.5 pr-3">{totals.costText}</td>
+              <td className="py-1.5 pr-3">{totals.elapsedMs === null ? "unknown" : seconds(totals.elapsedMs)}</td>
+              <td className="py-1.5 pr-3 text-muted">—</td>
+              <td className="py-1.5">{totals.speedText}</td>
+            </tr>
+          </tfoot>
+        )}
       </table>
     </div>
   )
@@ -1119,7 +1244,16 @@ function Inspector({ run }: { run: RunContext | SummaryRunContext }) {
       {tools.length > 0 ? (
         <section aria-label="Usage" className="rounded-md border border-border bg-surface px-2.5 py-1.5">
           <Disclosure
-            title={<h2 className="font-semibold text-text">Usage</h2>}
+            title={
+              <span className="flex min-w-0 flex-1 flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
+                <h2 className="font-semibold text-text">Usage</h2>
+                {run.requests.length > 0 && (
+                  <span className="text-xs font-normal text-muted tabular-nums">
+                    {summarizeUsage(run.requests)?.summaryLine}
+                  </span>
+                )}
+              </span>
+            }
             hint="Show or hide the provider’s usage for each attempt, including timing and cost."
             className="[&>div]:pl-0"
             lazy
