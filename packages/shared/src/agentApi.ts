@@ -13,7 +13,7 @@ import {
   StepEdit,
   SubagentRow
 } from "./agent.ts"
-import { InspectorUsage, RunContext } from "./inspectorApi.ts"
+import { InspectorUsage, RunContext, SplitPhase } from "./inspectorApi.ts"
 import { ChatId, EntityId, ForkId, PathEntry, SlotId, VersionId } from "./chat.ts"
 import { GenerationUnavailable } from "./chatApi.ts"
 import { REPLACEABLE_CARD_FIELDS } from "./docs/note.ts"
@@ -131,7 +131,7 @@ export class AgentApi extends RpcGroup.make(
   }),
   /** A version's run after its request, verbatim, with the tools it was offered; empty for a plain reply. */
   Rpc.make("GetRunTranscript", {
-    payload: { versionId: VersionId },
+    payload: { versionId: VersionId, phase: Schema.optionalKey(SplitPhase) },
     success: RunTranscript,
     error: Schema.Union([NotFound, ServerError])
   }),

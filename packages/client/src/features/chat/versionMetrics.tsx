@@ -9,7 +9,12 @@
 // (msgcost1, the ledger's cost; none for an import or a user's turn), opening the same panel.
 import type { RecordedGeneration, Version } from "@dreamspan/shared/chat.ts"
 import { sectionsDisplay } from "@dreamspan/shared/replySections.ts"
-import type { CostAmount, RefusalRetryCostSummary, VersionMetrics } from "@dreamspan/shared/inspectorApi.ts"
+import type {
+  CostAmount,
+  ModelMetricsGroup,
+  RefusalRetryCostSummary,
+  VersionMetrics
+} from "@dreamspan/shared/inspectorApi.ts"
 import { isOpenRouterTarget } from "@dreamspan/shared/openrouterRouting.ts"
 import type { ConnectionId, ModelId } from "@dreamspan/shared/providers.ts"
 import { isUnoRouterTarget } from "@dreamspan/shared/unorouterRouting.ts"
@@ -334,6 +339,8 @@ export interface Figures {
   readonly summary: string
   readonly rows: ReadonlyArray<readonly [string, string]>
   readonly ownCosts: ReadonlyArray<CostAmount>
+  readonly metrics?: VersionMetrics
+  readonly byModel?: ReadonlyArray<ModelMetricsGroup>
   readonly refusalRetries?: RefusalRetryCostSummary
   /** Serving multi-provider router metadata (UnoRouter / OpenRouter) for quick retry/block actions. */
   readonly routerTarget?: BlockProviderTarget | null
@@ -368,6 +375,8 @@ const ownFigures = (m: VersionMetrics, reasoning: boolean): Figures => {
     summary: metricsSummary(m),
     rows: metricsDetails(m, reasoning),
     ownCosts: m.costs,
+    metrics: m,
+    ...(m.byModel && m.byModel.length > 1 ? { byModel: m.byModel } : {}),
     routerTarget,
     ...(m.refusalRetries ? { refusalRetries: m.refusalRetries } : {})
   }
@@ -433,6 +442,158 @@ const costClass =
   "shrink-0 overflow-hidden text-xs whitespace-nowrap text-muted max-sm:min-w-0 max-sm:shrink max-sm:basis-0 max-sm:grow-[100] max-sm:max-w-max @max-[30rem]/chat:min-w-0 @max-[30rem]/chat:shrink @max-[30rem]/chat:basis-0 @max-[30rem]/chat:grow-[100] @max-[30rem]/chat:max-w-max"
 const focusRing = "rounded-sm tabular-nums outline-none hover:text-text focus-visible:ring-2 focus-visible:ring-focus"
 
+const roleLabelOf = (role?: ModelMetricsGroup["role"]) =>
+  role === "write" ? "Write" : role === "prep" ? "Prep" : role === "prep_post" ? "Prep & Post" : null
+
+/** Orders Write first when inferred so the reply model sits at the top, followed by Prep/other models. */
+const orderedGroups = (groups: ReadonlyArray<ModelMetricsGroup>): ReadonlyArray<ModelMetricsGroup> => {
+  const write = groups.filter((g) => g.role === "write")
+  const rest = groups.filter((g) => g.role !== "write")
+  return write.length > 0 ? [...write, ...rest] : groups
+}
+
+const groupCostText = (g: ModelMetricsGroup): string =>
+  g.costs.length > 0 ? g.costs.map(formatCost).join(" + ") : g.costUnknown > 0 ? "cost unknown" : ""
+
+const groupSpeedText = (g: ModelMetricsGroup): string | null => {
+  if (g.streamingMs == null || g.streamingMs <= 0 || g.output <= 0 || (g.outputUnknown ?? 0) > 0) return null
+  return `${(g.output / (g.streamingMs / 1000)).toFixed(1)} tok/s`
+}
+
+/** Compact, scannable hover tooltip — never a 20-line raw text dump. */
+function MetricsHoverHint({ figures }: { figures: Figures }) {
+  const m = figures.metrics
+  if (figures.byModel && figures.byModel.length > 1 && m) {
+    const groups = orderedGroups(figures.byModel)
+    const totalCost = m.costs.length > 0 ? m.costs.map(formatCost).join(" + ") : null
+    const totalTime = m.elapsedMs === null ? null : seconds(m.elapsedMs)
+    return (
+      <div className="flex min-w-[14rem] flex-col gap-1.5 text-xs tabular-nums">
+        <div className="flex items-baseline justify-between gap-3 font-medium">
+          <span>
+            {totalCost ?? "Total"}
+            {totalTime ? ` · ${totalTime}` : ""}
+          </span>
+          <span className="opacity-75">{requestsText(m.requests)}</span>
+        </div>
+        <div className="flex flex-col gap-1 border-t border-current/15 pt-1">
+          {groups.map((g, i) => {
+            const role = roleLabelOf(g.role)
+            const cost = groupCostText(g)
+            const parts = [
+              g.requests > 1 ? `${g.requests} req` : null,
+              g.elapsedMs === null ? null : seconds(g.elapsedMs),
+              cost || null
+            ].filter(Boolean)
+            return (
+              <div key={`${g.modelKey}-${i}`} className="flex items-baseline justify-between gap-3">
+                <span className="truncate max-w-[11rem]">
+                  {role ? <span className="font-medium">{role} · </span> : null}
+                  {g.modelKey}
+                </span>
+                <span className="shrink-0 opacity-85">{parts.join(" · ")}</span>
+              </div>
+            )
+          })}
+        </div>
+        <div className="text-[11px] opacity-70">Click for full breakdown</div>
+      </div>
+    )
+  }
+  const cachePct =
+    m && m.inputUncached !== null && m.cacheRead !== null && m.cacheWrite !== null
+      ? (() => {
+          const all = m.inputTotal ?? m.inputUncached + m.cacheRead + m.cacheWrite
+          return all > 0 ? `${Math.round((m.cacheRead / all) * 100)}% cached` : null
+        })()
+      : null
+  const headline = [figures.cost, figures.summary, cachePct].filter(Boolean).join(" · ")
+  return (
+    <div className="flex flex-col gap-1 text-xs tabular-nums">
+      <div className="font-medium">{headline}</div>
+      {m?.last.upstream && <div className="opacity-80">Served by {m.last.upstream}</div>}
+      {m && m.requests > 1 && <div className="opacity-80">{requestsText(m.requests)}</div>}
+      <div className="text-[11px] opacity-70">Click for full breakdown</div>
+    </div>
+  )
+}
+
+/** One per-model card in the click popover for multi-model (Prep → Write) generations. */
+function ModelMetricsCard({ group, disambiguate }: { group: ModelMetricsGroup; disambiguate: boolean }) {
+  const role = roleLabelOf(group.role)
+  const title = disambiguate && group.connectionName ? `${group.connectionName} · ${group.modelKey}` : group.modelKey
+  const cost = groupCostText(group)
+  const speed = groupSpeedText(group)
+  const cachePct =
+    group.inputTotal !== null && group.inputTotal > 0 && group.cacheRead !== null
+      ? Math.round((group.cacheRead / group.inputTotal) * 100)
+      : null
+  const rows: Array<[string, string]> = []
+  if (group.upstream) rows.push(["Route", group.upstream])
+  if (group.requests > 1) rows.push(["Requests", requestsText(group.requests)])
+  if (group.elapsedMs !== null) {
+    const timingBits: Array<string> = []
+    if (group.requests === 1) {
+      if (group.firstReasoningMs != null) timingBits.push(`TTFT ${seconds(group.firstReasoningMs)}`)
+      else if (group.firstTokenMs != null) timingBits.push(`TTFT ${seconds(group.firstTokenMs)}`)
+      if (group.firstReplyMs != null && group.firstReasoningMs != null) {
+        timingBits.push(`reply ${seconds(group.firstReplyMs)}`)
+      }
+    }
+    rows.push([
+      "Time",
+      timingBits.length > 0 ? `${seconds(group.elapsedMs)} (${timingBits.join(" · ")})` : seconds(group.elapsedMs)
+    ])
+  }
+  if (group.reasoning != null && group.reasoning > 0) {
+    const rTok = `${group.reasoningEstimated ? "~" : ""}${count(group.reasoning)} tokens`
+    rows.push(["Reasoning", group.reasoningMs != null ? `${seconds(group.reasoningMs)} · ${rTok}` : rTok])
+  }
+  if (group.output > 0) {
+    rows.push(["Output", speed ? `${count(group.output)} tokens · ${speed}` : `${count(group.output)} tokens`])
+  }
+  if (group.inputTotal !== null) {
+    rows.push([
+      "Input",
+      cachePct !== null ? `${count(group.inputTotal)} (${cachePct}% cached)` : count(group.inputTotal)
+    ])
+  }
+  if (group.costSources && group.costSources.length > 0) {
+    const sourceLabel = group.costSources
+      .map((s) =>
+        s === "reported" ? "provider charge" : s === "provider" || s === "builtin" ? "price list" : sourceName(s)
+      )
+      .filter((v, i, a) => a.indexOf(v) === i)
+      .join(", ")
+    rows.push(["Priced by", sourceLabel])
+  }
+  return (
+    <section className="rounded-md border border-border bg-surface px-2.5 py-2">
+      <header className="mb-1.5 flex items-baseline justify-between gap-2 border-b border-border pb-1 text-xs">
+        <div className="flex min-w-0 items-center gap-1.5">
+          {role && (
+            <span className="shrink-0 rounded bg-surface-raised px-1.5 py-0.5 text-[11px] font-medium text-text">
+              {role}
+            </span>
+          )}
+          <span className="truncate font-medium text-text" title={title}>
+            {title}
+          </span>
+        </div>
+        {cost && <span className="shrink-0 font-medium tabular-nums text-text">{cost}</span>}
+      </header>
+      <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-xs tabular-nums">
+        {rows.map(([label, value]) => (
+          <div key={label} className="contents">
+            <dt className="whitespace-nowrap text-muted">{label}</dt>
+            <dd className="text-right text-text [overflow-wrap:anywhere]">{value}</dd>
+          </div>
+        ))}
+      </dl>
+    </section>
+  )
+}
+
 function Figure({ which, ...props }: MessageDetailProps & { which: "time" | "tokens" | "cost" }) {
   const figures = useFigures(props)
   const [open, setOpen] = useState(false)
@@ -447,12 +608,17 @@ function Figure({ which, ...props }: MessageDetailProps & { which: "time" | "tok
   if (figures === null || shown === null) return null
   const rows = figures.rows
   const providerName = routerTarget ? servedRouteLabel(routerTarget) : null
+  const multiModel = figures.byModel && figures.byModel.length > 1
+  const groups = multiModel ? orderedGroups(figures.byModel!) : null
+  const keyCounts = new Map<string, number>()
+  if (groups) for (const g of groups) keyCounts.set(g.modelKey, (keyCounts.get(g.modelKey) ?? 0) + 1)
   return (
     <>
       <Popover
         open={open}
         onOpenChange={setOpen}
         title="Generation"
+        wide={Boolean(multiModel)}
         triggerLabel={`${triggerNames[which]}: ${which === "cost" ? `${shown} · ` : ""}${figures.summary}`}
         // In the header it keeps its width, as the time does: the model's label gives way instead.
         // Where the header wraps, it never starts a line: it takes its width from what the line
@@ -460,20 +626,37 @@ function Figure({ which, ...props }: MessageDetailProps & { which: "time" | "tok
         triggerClassName={which === "cost" ? `${costClass} ${focusRing}` : focusRing}
         trigger={shown}
         align="start"
-        hint={rows.map(([label, value]) => (
-          <div key={label}>
-            {label}: {value}
-          </div>
-        ))}
+        hint={<MetricsHoverHint figures={figures} />}
       >
-        <dl className="grid min-h-0 grid-cols-2 gap-x-3 gap-y-1 overflow-y-auto text-sm">
-          {rows.map(([label, value]) => (
-            <div key={label} className="contents">
-              <dt className="text-muted">{label}</dt>
-              <dd className="tabular-nums [overflow-wrap:anywhere]">{value}</dd>
+        {groups && figures.metrics ? (
+          <div className="flex min-h-0 flex-col gap-2 overflow-y-auto">
+            <div className="flex items-baseline justify-between gap-3 rounded-md border border-border bg-surface-raised px-2.5 py-1.5 text-xs tabular-nums">
+              <span className="text-muted">
+                Total · {requestsText(figures.metrics.requests)}
+                {figures.metrics.elapsedMs !== null ? ` · ${seconds(figures.metrics.elapsedMs)}` : ""}
+              </span>
+              <span className="font-semibold text-text">
+                {figures.metrics.costs.length > 0 ? figures.metrics.costs.map(formatCost).join(" + ") : "—"}
+              </span>
             </div>
-          ))}
-        </dl>
+            {groups.map((group, i) => (
+              <ModelMetricsCard
+                key={`${group.modelKey}-${i}`}
+                group={group}
+                disambiguate={(keyCounts.get(group.modelKey) ?? 0) > 1}
+              />
+            ))}
+          </div>
+        ) : (
+          <dl className="grid min-h-0 grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 overflow-y-auto text-xs">
+            {rows.map(([label, value]) => (
+              <div key={label} className="contents">
+                <dt className="whitespace-nowrap text-muted">{label}</dt>
+                <dd className="text-right tabular-nums [overflow-wrap:anywhere]">{value}</dd>
+              </div>
+            ))}
+          </dl>
+        )}
         {routerTarget && (
           <div className="mt-2 flex flex-wrap gap-1.5 border-t border-border pt-2">
             <Button

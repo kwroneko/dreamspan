@@ -460,10 +460,10 @@ export const makeAgentHandlers = Effect.gen(function* () {
           ),
         "edit"
       ).pipe(internal("ResumeFromStep")),
-    GetRunTranscript: ({ versionId }) =>
-      Effect.flatMap(CurrentUser, (user) => reader.RolloutTranscript({ userId: user.id, versionId })).pipe(
-        internal("GetRunTranscript")
-      ),
+    GetRunTranscript: ({ versionId, phase }) =>
+      Effect.flatMap(CurrentUser, (user) =>
+        reader.RolloutTranscript({ userId: user.id, versionId, ...(phase ? { phase } : {}) })
+      ).pipe(internal("GetRunTranscript")),
     GetModelBehaviour: () =>
       Effect.flatMap(CurrentUser, (user) => reader.ModelBehaviour({ userId: user.id })).pipe(
         internal("GetModelBehaviour")

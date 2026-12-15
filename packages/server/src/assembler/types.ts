@@ -241,9 +241,15 @@ export interface SnapshotInputs {
   readonly model: ModelInput | null
 }
 
+export type SplitPhaseWire = WireContext & {
+  readonly requestIds?: ReadonlyArray<string>
+}
+
 /** Safe provider mapping with indices back to the assembled messages. No transport settings. */
 export interface WireContext {
   readonly workshop?: true
+  /** Per-phase captured requests when a split-model run executed separate Prep / Write / Post phases. */
+  readonly phases?: Partial<Record<"prep" | "write" | "post", SplitPhaseWire>>
   readonly toolDeclarations?: import("../providers/requestTools.ts").CapturedRequestTools
   readonly extraMessageText?: ReadonlyArray<string>
   /** The current history checkpoint was present in the final payload. Server-only. */

@@ -819,11 +819,12 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                 connectionId: activeModel.connectionId as ConnectionId,
                 modelId: activeModel.modelId as ModelId,
                 context: wire.context,
-                ...(splitPhase?.kind === "post"
-                  ? {}
-                  : {
-                      inspection: { request: generation.request, model: activeModel, display: generation.inspection }
-                    }),
+                inspection: {
+                  request: generation.request,
+                  model: activeModel,
+                  display: generation.inspection,
+                  ...(splitPhase ? { phase: splitPhase.kind } : {})
+                },
                 options: {
                   ...(activePrefix.cacheRetention ? { cacheRetention: activePrefix.cacheRetention } : {}),
                   ...(request.outputBudget ? { outputBudget: request.outputBudget } : {}),
@@ -1748,7 +1749,11 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
         const ownMessages = agent.state.messages.slice()
         const messages =
           splitPhase?.kind === "post"
-            ? [...splitPhase.priorMessages, ...ownMessages.filter((m) => m.role !== "rpRequest")]
+            ? [
+                ...splitPhase.priorMessages,
+                { role: "rpSplitPhase", phase: "post", timestamp: Date.now() } as unknown as AgentMessage,
+                ...ownMessages.filter((m) => m.role !== "rpRequest")
+              ]
             : ownMessages
         const record =
           final && sendOnly && (input.purpose ?? "generation") === "generation"

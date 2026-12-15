@@ -449,7 +449,10 @@ export function StepPanel({
               <Link
                 to="/chats/$chatId/context/$versionId"
                 params={{ chatId: session.id, versionId: version.id }}
-                search={session.snapshot().forkId === null ? {} : { fork: session.snapshot().forkId! }}
+                search={{
+                  ...(session.snapshot().forkId === null ? {} : { fork: session.snapshot().forkId! }),
+                  phase: "prep"
+                }}
                 hash="run-steps"
                 className="w-fit text-xs text-muted underline-offset-2 hover:text-text hover:underline focus-visible:ring-2 focus-visible:ring-focus focus-visible:outline-none"
               >

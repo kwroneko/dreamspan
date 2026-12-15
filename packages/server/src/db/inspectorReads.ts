@@ -29,6 +29,8 @@ import {
   type RequestFigures,
   type RequestTools,
   RunContext,
+  type SplitPhase,
+  type SplitPhaseSummary,
   versionMetricsOf
 } from "@dreamspan/shared/inspectorApi.ts"
 import { isOpenRouterTarget } from "@dreamspan/shared/openrouterRouting.ts"
@@ -542,27 +544,107 @@ export const makeInspectorReadHandlers = Effect.gen(function* () {
       readonly started_at: number | null
       readonly sent_context_json: string | null
     },
-    snapshot: ContinuousSnapshot | null
+    snapshot: ContinuousSnapshot | null,
+    requestedPhase?: SplitPhase
   ) =>
     Effect.gen(function* () {
       const chatId = row.chat_id as ChatId
-      const requests = yield* rolloutUsage(sql, userId, row.rollout_id)
-      const wire = row.sent_context_json ? (JSON.parse(row.sent_context_json) as WireContext) : null
+      const allRequests = yield* rolloutUsage(sql, userId, row.rollout_id)
+      const rootWire = row.sent_context_json ? (JSON.parse(row.sent_context_json) as WireContext) : null
+
+      // Split-model runs (Prep → Write → optional Post-sync) have completely separate contexts per phase.
+      let activePhase: SplitPhase | undefined
+      let phases: Array<SplitPhaseSummary> | undefined
+      let wire: WireContext | null = rootWire
+      let requests = allRequests
+      let fallbackModelDisplay: NonNullable<WireContext["display"]>["model"] | null = null
+
+      const recordedPhases = rootWire?.phases
+      const phaseOrder: ReadonlyArray<SplitPhase> = ["prep", "write", "post"]
+      const presentRecorded = recordedPhases ? phaseOrder.filter((p) => recordedPhases[p] !== undefined) : []
+      if (presentRecorded.length > 0 && recordedPhases) {
+        const assigned = new Set<string>()
+        const reqsByPhase = new Map<SplitPhase, Array<(typeof allRequests)[number]>>()
+        for (const p of presentRecorded) {
+          const pw = recordedPhases[p]!
+          const ids = new Set(pw.requestIds ?? [])
+          const matched = ids.size > 0 ? allRequests.filter((r) => ids.has(r.id)) : []
+          for (const r of matched) assigned.add(r.id)
+          reqsByPhase.set(p, matched)
+        }
+        // Any attempt not explicitly listed in requestIds (e.g. a failed retry) matches by model_key.
+        for (const r of allRequests) {
+          if (assigned.has(r.id)) continue
+          const target = presentRecorded.find((p) => recordedPhases[p]?.display?.model?.model === r.model_key)
+          if (target) reqsByPhase.get(target)!.push(r)
+        }
+        phases = presentRecorded.map((p) => {
+          const pw = recordedPhases[p]!
+          const pReqs = reqsByPhase.get(p) ?? []
+          return {
+            phase: p,
+            model: pw.display?.model?.model ?? pReqs[0]?.model_key ?? null,
+            connection: pw.display?.model?.connection ?? pReqs[0]?.connection_name ?? null,
+            requests: pReqs.length,
+            capture: pw.display ? "captured" : "unavailable"
+          }
+        })
+        activePhase =
+          requestedPhase && presentRecorded.includes(requestedPhase)
+            ? requestedPhase
+            : presentRecorded.includes("write")
+              ? "write"
+              : presentRecorded[0]!
+        wire = recordedPhases[activePhase] ?? null
+        requests = reqsByPhase.get(activePhase) ?? []
+      } else if (snapshot?.agent && allRequests.length > 1) {
+        // Retroactive phase separation for split-model runs recorded before `$.phases` existed:
+        // top-level sent_context_json is Write's exact wire; Prep's requests have a different model_key.
+        const writeModelKey = rootWire?.display?.model?.model ?? allRequests.at(-1)?.model_key
+        const writeReqs = writeModelKey ? allRequests.filter((r) => r.model_key === writeModelKey) : []
+        const prepReqs = writeModelKey ? allRequests.filter((r) => r.model_key !== writeModelKey) : []
+        if (writeReqs.length > 0 && prepReqs.length > 0) {
+          phases = [
+            {
+              phase: "prep",
+              model: prepReqs[0]!.model_key,
+              connection: prepReqs[0]!.connection_name,
+              requests: prepReqs.length,
+              capture: "unavailable"
+            },
+            {
+              phase: "write",
+              model: writeModelKey ?? null,
+              connection: rootWire?.display?.model?.connection ?? writeReqs[0]!.connection_name,
+              requests: writeReqs.length,
+              capture: rootWire?.display ? "captured" : "unavailable"
+            }
+          ]
+          activePhase = requestedPhase === "prep" ? "prep" : "write"
+          if (activePhase === "write") {
+            wire = rootWire
+            requests = writeReqs
+          } else {
+            wire = null
+            requests = prepReqs
+            fallbackModelDisplay = {
+              model: prepReqs[0]!.model_key,
+              connection: prepReqs[0]!.connection_name ?? "unknown",
+              kind: "",
+              breakpoints: "none"
+            }
+          }
+        }
+      }
+
       const display = wire?.display
-      const frozenTools = snapshot?.agent?.tools ?? []
-      let capturedTools = wire?.toolDeclarations
-      if (snapshot && display && capturedTools === undefined && frozenTools.length > 0) {
+      const frozenTools = activePhase === "write" ? [] : (snapshot?.agent?.tools ?? [])
+      let capturedTools = activePhase === "write" ? undefined : wire?.toolDeclarations
+      if (activePhase !== "write" && snapshot && capturedTools === undefined && frozenTools.length > 0) {
         const [legacy] = yield* sql<{ transcript_json: string | null }>`
           SELECT transcript_json FROM rollout_payloads WHERE rollout_id = ${row.rollout_id}`
-        // On older split-model runs where Phase 2 overwrote toolDeclarations, don't attribute Prep's
-        // tools to the trailing Writer request (whose model_key differs from the Prep turns).
-        const firstModelKey = requests[0]?.model_key
-        const lastToolRequest =
-          firstModelKey !== undefined && requests.length > 1 && requests.at(-1)?.model_key !== firstModelKey
-            ? [...requests].reverse().find((r) => r.model_key === firstModelKey)
-            : requests.at(-1)
         capturedTools = legacyRequestToolCapture(
-          lastToolRequest?.id ?? "",
+          requests.at(-1)?.id ?? "",
           frozenTools,
           legacy?.transcript_json ? (JSON.parse(legacy.transcript_json) as ReadonlyArray<AgentMessage>) : [],
           snapshot.agent?.turnCap,
@@ -571,7 +653,9 @@ export const makeInspectorReadHandlers = Effect.gen(function* () {
       }
       const model = snapshot?.inputs.model ?? null
       const toolDeclarations =
-        display && capturedTools ? yield* requestToolDisplay(capturedTools, frozenTools, assembler, model) : undefined
+        (display || activePhase === "prep") && capturedTools
+          ? yield* requestToolDisplay(capturedTools, frozenTools, assembler, model)
+          : undefined
       // Captured wire messages are text; their images are the snapshot's, with its estimates.
       const images = wire && snapshot ? wireImages(wire.messages, snapshot.request) : []
       const texts = (wire?.messages ?? []).map((m) => m.content + (m.name ?? ""))
@@ -617,27 +701,35 @@ export const makeInspectorReadHandlers = Effect.gen(function* () {
           0
         ) + textCounts.counts.slice(texts.length).reduce((n, count) => n + count, 0)
       return {
-        chatId,
-        builtAt,
-        status: row.status,
-        type: snapshot?.inputs.type ?? "quiet",
-        mode: snapshot?.inputs.mode ?? "layouts",
-        capture: display ? "captured" : "unavailable",
-        tokenizer: textCounts.tokenizer,
-        ...(separateContext ? { separateContext } : {}),
-        messages,
-        ...(display ? { messageTokens } : {}),
-        ...(toolDeclarations ? { toolDeclarations } : {}),
-        samplers: display ? { ...wire!.samplers } : {},
-        ...(display ?? {
-          model: null,
-          preset: { label: null, scope: "unavailable" },
-          issues: []
-        }),
-        requests: requests.map(inspectorUsageOf)
-      } satisfies InspectedRequest
+        request: {
+          chatId,
+          builtAt,
+          status: row.status,
+          type: snapshot?.inputs.type ?? "quiet",
+          mode: snapshot?.inputs.mode ?? "layouts",
+          capture: display ? "captured" : "unavailable",
+          tokenizer: textCounts.tokenizer,
+          ...(separateContext ? { separateContext } : {}),
+          messages,
+          ...(display ? { messageTokens } : {}),
+          ...(toolDeclarations ? { toolDeclarations } : {}),
+          samplers: display ? { ...wire!.samplers } : {},
+          ...(display ?? {
+            model: fallbackModelDisplay,
+            preset: rootWire?.display?.preset ?? { label: null, scope: "unavailable" },
+            issues: []
+          }),
+          requests: requests.map(inspectorUsageOf)
+        } satisfies InspectedRequest,
+        ...(activePhase ? { phase: activePhase } : {}),
+        ...(phases && phases.length > 1 ? { phases } : {})
+      }
     })
-  const readRun = (userId: import("@dreamspan/shared/domain.ts").UserId, versionId: VersionId) => {
+  const readRun = (
+    userId: import("@dreamspan/shared/domain.ts").UserId,
+    versionId: VersionId,
+    requestedPhase?: SplitPhase
+  ) => {
     return Effect.gen(function* () {
       const [row] = yield* sql<{
         chat_id: string
@@ -658,7 +750,7 @@ export const makeInspectorReadHandlers = Effect.gen(function* () {
           AND v.deleted_at IS NULL AND s.deleted_at IS NULL AND c.deleted_at IS NULL`
       if (!row) return yield* new NotFound({ entity: "context", id: versionId })
       const snapshot = JSON.parse(row.snapshot) as ContinuousSnapshot
-      const request = yield* inspect(userId, row, snapshot)
+      const { request, phase, phases } = yield* inspect(userId, row, snapshot, requestedPhase)
       return new RunContext({
         ...(snapshot.continuity
           ? {
@@ -675,6 +767,8 @@ export const makeInspectorReadHandlers = Effect.gen(function* () {
         versionId,
         ...speakerPickOf(row.speaker_pick_json),
         ...decisionsOffOf(snapshot),
+        ...(phase ? { phase } : {}),
+        ...(phases ? { phases } : {}),
         ...request
       })
     }).pipe(query("RunContext"))
@@ -715,7 +809,7 @@ export const makeInspectorReadHandlers = Effect.gen(function* () {
       if (!row || row.rollout_id === null)
         return yield* new NotFound({ entity: "summary request", id: revisionId ?? summaryId })
       const snapshot = row.snapshot === null ? null : (JSON.parse(row.snapshot) as ContinuousSnapshot)
-      const request = yield* inspect(userId, { ...row, rollout_id: row.rollout_id }, snapshot)
+      const { request } = yield* inspect(userId, { ...row, rollout_id: row.rollout_id }, snapshot)
       const summary = yield* readSummary(sql, userId, summaryId).pipe(
         inSummaryFork(sql, userId, summaryId, row.fork_id)
       )
@@ -753,7 +847,7 @@ export const makeInspectorReadHandlers = Effect.gen(function* () {
       })
     }).pipe(query("SummaryRunContext"))
   const handlers = {
-    RunContext: ({ userId, versionId }) => readRun(userId, versionId),
+    RunContext: ({ userId, versionId, phase }) => readRun(userId, versionId, phase),
     SummaryRunContext: ({ userId, summaryId, revisionId }) => readSummaryRun(userId, summaryId, revisionId),
 
     // A version's generation requests and those of the versions it continued, followed through

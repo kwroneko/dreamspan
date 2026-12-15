@@ -4759,7 +4759,11 @@ const WriteOpsLibraryOwn = RpcGroup.make(
       rolloutId: Schema.String,
       /** Absent: only notes to add, after the response (what the provider says it left out). */
       wire: Schema.optionalKey(Schema.String),
-      issues: Schema.optionalKey(Schema.Array(ContextIssue))
+      issues: Schema.optionalKey(Schema.Array(ContextIssue)),
+      /** Split-model phase this wire belongs to (stored separately under `$.phases[phase]`). */
+      phase: Schema.optionalKey(Schema.Literals(["prep", "write", "post"])),
+      /** Ledger llm_requests.id for this attempt, tracked per phase for split-model inspection. */
+      requestId: Schema.optionalKey(Schema.String)
     },
     success: Schema.Void,
     error: Schema.Union([NotFound, StorageError])
@@ -6628,7 +6632,11 @@ const ReadOpsOwn = RpcGroup.make(
   }),
   /** A version's context as it was sent, with its sources named and its usage (inspectorReads.ts). */
   Rpc.make("RunContext", {
-    payload: { userId: UserId, versionId: VersionId },
+    payload: {
+      userId: UserId,
+      versionId: VersionId,
+      phase: Schema.optionalKey(Schema.Literals(["prep", "write", "post"]))
+    },
     success: RunContext,
     error: Schema.Union([NotFound, StorageError])
   }),
@@ -7259,7 +7267,11 @@ const ReadOpsOwn = RpcGroup.make(
   }),
   /** An agent reply's transcript after its request, verbatim, with its offered tools (agentReads.ts). */
   Rpc.make("RolloutTranscript", {
-    payload: { userId: UserId, versionId: VersionId },
+    payload: {
+      userId: UserId,
+      versionId: VersionId,
+      phase: Schema.optionalKey(Schema.Literals(["prep", "write", "post"]))
+    },
     success: RunTranscript,
     error: Schema.Union([NotFound, StorageError])
   }),

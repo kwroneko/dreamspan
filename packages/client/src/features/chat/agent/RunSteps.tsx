@@ -534,18 +534,13 @@ export function Steps({
     return map
   }, [entries])
   const multiModel = new Set(requests.map((r) => r.modelKey).filter((k): k is string => Boolean(k))).size > 1
-  const firstModelKey = requests[0]?.modelKey
-  // Each request's ledger row, when they line up one for one (a retry or split Write phase adds a row of its own).
+  // Each request's ledger row, when they line up one for one (a retry adds a row of its own).
   const answered = turns.filter((t) => t.answer !== null).length
   const usage = requests.length === answered ? requests : null
   const usageById = new Map(requests.map((request) => [request.id as string, request]))
-  const hasTurnRequestIds = turns.some((t) => t.answer?.requestId !== undefined)
   const sent = requests.flatMap((request, i) => {
     const tools = toolsForRequest(declarations, request.id)
-    if (tools !== undefined) return [{ request, tools, number: i + 1 }]
-    // Keep non-tool requests (e.g. a split-model Write request not yet in transcript_json) when turns carry requestIds.
-    if (hasTurnRequestIds) return [{ request, tools: [], number: i + 1 }]
-    return []
+    return tools === undefined ? [] : [{ request, tools, number: i + 1 }]
   })
   const sentAt = new Map(sent.map(({ request }, i) => [request.id as string, i]))
   const precedingAttempts: Array<{ from: number; to: number }> = []
@@ -557,39 +552,18 @@ export function Steps({
     if (at !== undefined) shown = at + 1
   }
   const withoutAnswer = (start: number, end: number) =>
-    sent.slice(start, end).map(({ request, tools, number }) => {
-      const isSplitWrite =
-        multiModel && tools.length === 0 && request.status === "complete" && request.modelKey !== firstModelKey
-      return (
-        <Card key={request.id}>
-          <CardHeader
-            title={
-              isSplitWrite
-                ? `Request ${number} · Write${request.modelKey ? ` (${request.modelKey})` : ""}`
-                : `Attempt ${number}${multiModel && request.modelKey ? ` · ${request.modelKey}` : ""}`
-            }
-            about={
-              isSplitWrite
-                ? "The reply-writing request sent after prep finished."
-                : "A provider request without a recorded answer in these steps."
-            }
-          />
-          <div className="flex flex-col gap-2">
-            <RequestTools tools={tools} />
-            {isSplitWrite && (
-              <p className="text-sm text-muted">
-                Sent without tools to write the reply. See{" "}
-                <a href="#request-messages" className="underline underline-offset-2 hover:text-text">
-                  Messages above
-                </a>{" "}
-                for the full prompt sent to this model.
-              </p>
-            )}
-            <UsageLine request={request} showModel={multiModel} />
-          </div>
-        </Card>
-      )
-    })
+    sent.slice(start, end).map(({ request, tools, number }) => (
+      <Card key={request.id}>
+        <CardHeader
+          title={`Attempt ${number}${multiModel && request.modelKey ? ` · ${request.modelKey}` : ""}`}
+          about="A provider request without a recorded answer in these steps."
+        />
+        <div className="flex flex-col gap-2">
+          <RequestTools tools={tools} />
+          <UsageLine request={request} showModel={multiModel} />
+        </div>
+      </Card>
+    ))
   const loads = new Map<string, string>()
   // A cut span shows just before the entry it was cut at, or after the last.
   const cutsAt = (at: number) => cut.filter((span) => Math.min(span.at, entries.length) === at)
@@ -616,17 +590,10 @@ export function Steps({
           const captured = capturedId === undefined ? undefined : toolsForRequest(declarations, capturedId)
           const sentTools = captured ?? (turn.answer?.toolsOffered ? legacyRequestTools(tools, loads) : [])
           const { from, to } = precedingAttempts[i]!
-          const isWriteTurn =
-            multiModel &&
-            attempt?.modelKey !== undefined &&
-            attempt.modelKey !== firstModelKey &&
-            sentTools.length === 0
           const cardTitle =
             turn.answer === null
               ? "Not sent"
-              : isWriteTurn
-                ? `Request ${i + 1} · Write${attempt?.modelKey ? ` (${attempt.modelKey})` : ""}`
-                : `Request ${i + 1}${multiModel && attempt?.modelKey ? ` · ${attempt.modelKey}` : ""}`
+              : `Request ${i + 1}${multiModel && attempt?.modelKey ? ` · ${attempt.modelKey}` : ""}`
           return (
             <Fragment key={i}>
               {withoutAnswer(from, to)}
@@ -636,9 +603,7 @@ export function Steps({
                   about={
                     turn.answer === null
                       ? "Messages added before the run stopped."
-                      : isWriteTurn
-                        ? "The reply-writing turn, with the prep handoff and the writer model’s response."
-                        : "The tools and messages for this turn, followed by the model’s answer."
+                      : "The tools and messages for this turn, followed by the model’s answer."
                   }
                 />
                 <div className="flex flex-col gap-2">
@@ -822,7 +787,10 @@ function Transcript({
 }
 
 export function RunSteps({ run }: { run: RunContext }) {
-  const atom = useMemo(() => AppClient.query("GetRunTranscript", { versionId: run.versionId }), [run.versionId])
+  const atom = useMemo(
+    () => AppClient.query("GetRunTranscript", { versionId: run.versionId, ...(run.phase ? { phase: run.phase } : {}) }),
+    [run.versionId, run.phase]
+  )
   const result = useAtomValue(atom)
   // Nothing while it loads (the context above says it's loading); a run without steps adds nothing.
   if (AsyncResult.isFailure(result))
@@ -850,7 +818,10 @@ export function RunSteps({ run }: { run: RunContext }) {
  * same read as the steps below them (one query per version).
  */
 export function RunAttempts({ run }: { run: RunContext }) {
-  const atom = useMemo(() => AppClient.query("GetRunTranscript", { versionId: run.versionId }), [run.versionId])
+  const atom = useMemo(
+    () => AppClient.query("GetRunTranscript", { versionId: run.versionId, ...(run.phase ? { phase: run.phase } : {}) }),
+    [run.versionId, run.phase]
+  )
   const result = useAtomValue(atom)
   if (!AsyncResult.isSuccess(result)) return null
   const { tools, entries, contract } = result.value

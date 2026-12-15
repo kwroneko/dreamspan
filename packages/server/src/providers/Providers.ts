@@ -204,6 +204,8 @@ export interface StreamRequest {
     readonly request: AssembledRequest
     readonly model: ModelInput
     readonly display?: InspectionInputs | undefined
+    /** Split-model phase for separate per-phase request inspection (`prep`, `write`, `post`). */
+    readonly phase?: "prep" | "write" | "post" | undefined
   }
   readonly options?: {
     /** A forced tool used as generated prose, included in usage estimates. */
@@ -3018,6 +3020,8 @@ export const layer = (options: ProvidersOptions = {}) =>
                                   )
                                 : wire
                             ),
+                            ...(request.inspection?.phase ? { phase: request.inspection.phase } : {}),
+                            requestId,
                             // Also among the reply's notes, so the message says it (thinkingBinding.ts).
                             ...(thinkingNotes.length ? { issues: thinkingNotes } : {})
                           })
@@ -3098,6 +3102,7 @@ export const layer = (options: ProvidersOptions = {}) =>
                       writer.RecordSentContext({
                         userId: request.userId,
                         rolloutId,
+                        ...(request.inspection?.phase ? { phase: request.inspection.phase } : {}),
                         issues: [
                           {
                             kind: "reasoning_left_out",

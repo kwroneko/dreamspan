@@ -22,12 +22,10 @@ import { postSyncInstructions, prepInstructions } from "@dreamspan/shared/agentI
 import type { RolloutStep } from "@dreamspan/shared/agent.ts"
 import { foldState } from "@dreamspan/shared/state.ts"
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
-import type { AssistantMessage } from "@earendil-works/pi-ai"
 import type { RefId, RevisionId } from "@dreamspan/shared/library.ts"
 import { planTurn } from "../agent/modes.ts"
 import type { OutputContract } from "../agent/modes.ts"
 import { buildTurnPrep, POST_SYNC_TOOL_IDS, type PrepHandoff } from "../agent/splitTurn.ts"
-import { countSteps } from "../agent/steps.ts"
 import {
   finishPostDefinition,
   finishPrepDefinition,
@@ -841,7 +839,6 @@ export const layer = Layer.effect(
                       readonly steps: ReadonlyArray<RolloutStep>
                     }
                   | undefined
-                let phase2Messages: ReadonlyArray<AgentMessage> | undefined
                 let writtenText = ""
 
                 const prepOutput = outputStrategy.create({
@@ -961,8 +958,6 @@ export const layer = Layer.effect(
                       generation: writerGen,
                       rolloutId
                     })
-                    const writeStartedAt = Date.now()
-                    let writeDone: { readonly message: AssistantMessage; readonly requestId: string } | undefined
                     const rawReply = plainStrategy.run({
                       purpose: profile.purpose,
                       request,
@@ -970,9 +965,7 @@ export const layer = Layer.effect(
                       rolloutId,
                       output: writerOutput,
                       providers,
-                      onDone: (message, requestId) => {
-                        writeDone = { message, requestId }
-                      },
+                      splitPhase: "write",
                       resolveImages: (input) =>
                         hydrateMessageImages(
                           input,
@@ -981,45 +974,12 @@ export const layer = Layer.effect(
                           config.dataDir
                         )
                     })
-                    const saveWriteTurn = Stream.unwrap(
-                      Effect.gen(function* () {
-                        if (!writeDone || !phase1) return Stream.empty
-                        const combined: Array<AgentMessage> = [
-                          ...phase1.messages,
-                          ...(turnPrep
-                            ? [
-                                {
-                                  role: "rpApp",
-                                  content: turnPrep,
-                                  timestamp: writeStartedAt
-                                } as unknown as AgentMessage
-                              ]
-                            : []),
-                          {
-                            ...writeDone.message,
-                            inspectionRequestId: writeDone.requestId,
-                            splitPhase: "write"
-                          } as unknown as AgentMessage
-                        ]
-                        phase2Messages = combined
-                        yield* writer
-                          .SaveRolloutTranscript({
-                            userId,
-                            rolloutId,
-                            transcript: JSON.stringify(combined),
-                            steps: countSteps(combined)
-                          })
-                          .pipe(Effect.catch((error) => Effect.logWarning("saving split write turn failed", error)))
-                        return Stream.empty
-                      })
-                    )
                     return parsed(request, writerGen, emptyAfterPrefill(request, writerGen, false, rawReply)).pipe(
                       Stream.tap((chunk) =>
                         Effect.sync(() => {
                           if (typeof chunk === "string") writtenText += chunk
                         })
-                      ),
-                      Stream.concat(saveWriteTurn)
+                      )
                     )
                   })
                 )
@@ -1109,7 +1069,7 @@ export const layer = Layer.effect(
                           splitPhase: {
                             kind: "post",
                             priorSteps: phase1.steps,
-                            priorMessages: phase2Messages ?? phase1.messages
+                            priorMessages: phase1.messages
                           }
                         },
                         resolveImages: (input) =>

@@ -227,20 +227,76 @@ export const makeGenerationWriteHandlers = Effect.gen(function* () {
         )
       }).pipe(transaction(sql, "StartRollout")),
 
-    RecordSentContext: ({ userId, rolloutId, wire, issues }) =>
+    RecordSentContext: ({ userId, rolloutId, wire, issues, phase, requestId }) =>
       Effect.gen(function* () {
         yield* ownedRollout(userId, rolloutId)
-        if (wire !== undefined)
-          yield* sql`UPDATE rollout_payloads SET sent_context_json =
-            CASE WHEN json_type(${wire}, '$.toolDeclarations') = 'object' THEN json_set(
-              ${wire}, '$.toolDeclarations',
-              json_patch(coalesce(json_extract(sent_context_json, '$.toolDeclarations'), '{}'),
-                json_extract(${wire}, '$.toolDeclarations')))
-            WHEN json_type(sent_context_json, '$.toolDeclarations') = 'object' THEN json_set(
-              ${wire}, '$.toolDeclarations',
-              json_extract(sent_context_json, '$.toolDeclarations'))
-            ELSE ${wire} END
-            WHERE rollout_id = ${rolloutId}`
+        if (wire !== undefined) {
+          if (phase !== undefined) {
+            const [existingRow] = yield* sql<{ sent_context_json: string | null }>`
+              SELECT sent_context_json FROM rollout_payloads WHERE rollout_id = ${rolloutId}`
+            const existing = existingRow?.sent_context_json
+              ? (JSON.parse(existingRow.sent_context_json) as Record<string, unknown>)
+              : {}
+            const incoming = JSON.parse(wire) as Record<string, unknown>
+            const existingPhases =
+              existing.phases && typeof existing.phases === "object" && !Array.isArray(existing.phases)
+                ? { ...(existing.phases as Record<string, Record<string, unknown>>) }
+                : {}
+            const prevPhase = existingPhases[phase]
+            const mergeTools = (
+              prev: Record<string, unknown> | undefined,
+              next: Record<string, unknown> | undefined
+            ): Record<string, unknown> | undefined => {
+              if (!next) return prev
+              if (!prev) return next
+              return {
+                ...prev,
+                ...next,
+                attempts: {
+                  ...((prev.attempts as Record<string, unknown> | undefined) ?? {}),
+                  ...((next.attempts as Record<string, unknown> | undefined) ?? {})
+                },
+                definitions: {
+                  ...((prev.definitions as Record<string, unknown> | undefined) ?? {}),
+                  ...((next.definitions as Record<string, unknown> | undefined) ?? {})
+                }
+              }
+            }
+            const mergedTools = mergeTools(
+              prevPhase?.toolDeclarations as Record<string, unknown> | undefined,
+              incoming.toolDeclarations as Record<string, unknown> | undefined
+            )
+            const prevIds = Array.isArray(prevPhase?.requestIds) ? (prevPhase.requestIds as Array<string>) : []
+            const nextIds = requestId && !prevIds.includes(requestId) ? [...prevIds, requestId] : prevIds
+            const nextPhase: Record<string, unknown> = {
+              ...incoming,
+              ...(mergedTools ? { toolDeclarations: mergedTools } : {}),
+              ...(nextIds.length > 0 ? { requestIds: nextIds } : {})
+            }
+            existingPhases[phase] = nextPhase
+            // Top-level sent_context_json holds Write's exact wire (never polluted with Prep's tools
+            // and never overwritten by Post-sync); Prep sits at top-level only before Write runs.
+            let nextRoot: Record<string, unknown>
+            if (phase === "write") {
+              const { toolDeclarations: _dropTools, ...cleanWrite } = incoming
+              nextRoot = { ...cleanWrite, phases: existingPhases }
+            } else if (phase === "prep" && !existingPhases.write) {
+              nextRoot = { ...nextPhase, phases: existingPhases }
+            } else {
+              nextRoot = { ...existing, phases: existingPhases }
+            }
+            yield* sql`UPDATE rollout_payloads SET sent_context_json = ${JSON.stringify(nextRoot)}
+              WHERE rollout_id = ${rolloutId}`
+          } else {
+            yield* sql`UPDATE rollout_payloads SET sent_context_json =
+              CASE WHEN json_type(${wire}, '$.toolDeclarations') = 'object' THEN json_set(
+                ${wire}, '$.toolDeclarations',
+                json_patch(coalesce(json_extract(sent_context_json, '$.toolDeclarations'), '{}'),
+                  json_extract(${wire}, '$.toolDeclarations')))
+              ELSE ${wire} END
+              WHERE rollout_id = ${rolloutId}`
+          }
+        }
         // The provider layer's notes join the reply's, once each (thinkingBinding.ts).
         for (const issue of issues ?? []) {
           const json = JSON.stringify(issue)
@@ -249,10 +305,17 @@ export const makeGenerationWriteHandlers = Effect.gen(function* () {
             WHERE id = ${rolloutId} AND NOT EXISTS (SELECT 1 FROM json_each(coalesce(context_issues_json, '[]')) i
               WHERE i.value ->> 'kind' = ${issue.kind} AND i.value ->> 'message' = ${issue.message})`
           // Notes from after the response join the sent context's too, which the inspector shows.
-          if (wire === undefined)
+          if (wire === undefined) {
             yield* sql`UPDATE rollout_payloads
               SET sent_context_json = json_insert(sent_context_json, '$.display.issues[#]', json(${json}))
               WHERE rollout_id = ${rolloutId} AND json_type(sent_context_json, '$.display.issues') = 'array'`
+            if (phase !== undefined) {
+              const phasePath = `$.phases.${phase}.display.issues`
+              yield* sql`UPDATE rollout_payloads
+                SET sent_context_json = json_insert(sent_context_json, ${`${phasePath}[#]`}, json(${json}))
+                WHERE rollout_id = ${rolloutId} AND json_type(sent_context_json, ${phasePath}) = 'array'`
+            }
+          }
         }
       }).pipe(transaction(sql, "RecordSentContext")),
 

@@ -21,8 +21,8 @@ export interface ReplyStrategy {
     readonly providers: Providers["Service"]
     /** An agent turn's plan, tools and storage (spec/AGENTIC.md §3); absent for a plain reply. */
     readonly agent?: import("../agent/session.ts").AgentRun
-    /** Optional hook invoked when a plain reply finishes with its final assistant message and ledger request id. */
-    readonly onDone?: (message: AssistantMessage, requestId: string) => void
+    /** Split-model phase tag so the inspector records this phase's exact request separately. */
+    readonly splitPhase?: "write"
   }) => Stream.Stream<GenerationChunk, GenerationFailed>
 }
 /** The existing single provider turn, including streaming preference and output decoding. */
@@ -40,7 +40,7 @@ const runPlainReply = ({
   resolveImages,
   purpose,
   target,
-  onDone
+  splitPhase
 }: {
   readonly request: Pick<
     GenerationRequest,
@@ -53,7 +53,7 @@ const runPlainReply = ({
   readonly providers: Providers["Service"]
   readonly resolveImages: Parameters<ReplyStrategy["run"]>[0]["resolveImages"]
   readonly purpose?: "generation" | "workshop"
-  readonly onDone?: (message: AssistantMessage, requestId: string) => void
+  readonly splitPhase?: "write"
 }) =>
   Stream.unwrap(
     Effect.gen(function* () {
@@ -100,7 +100,12 @@ const runPlainReply = ({
           connectionId: model.connectionId as ConnectionId,
           modelId: model.modelId as ModelId,
           context: wire.context,
-          inspection: { request: generation.request, model, display: generation.inspection },
+          inspection: {
+            request: generation.request,
+            model,
+            display: generation.inspection,
+            ...(splitPhase ? { phase: splitPhase } : {})
+          },
           options: {
             ...(model.settings?.cacheRetention ? { cacheRetention: model.settings.cacheRetention } : {}),
             ...(request.outputBudget ? { outputBudget: request.outputBudget } : {}),
@@ -130,7 +135,6 @@ const runPlainReply = ({
               if (event.type === "done") {
                 if (event.upstream) request.onUpstream?.(event.upstream)
                 keep(event.message)
-                onDone?.(event.message, event.requestId)
               }
             })
           ),

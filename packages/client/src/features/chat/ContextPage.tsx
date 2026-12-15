@@ -17,7 +17,8 @@ import type {
   DraftRequest,
   RunContext,
   InspectorUsage,
-  SourceActivation
+  SourceActivation,
+  SplitPhase
 } from "@dreamspan/shared/inspectorApi.ts"
 import { totalInputTokens } from "@dreamspan/shared/usage.ts"
 import { Link, Navigate, useParams, useSearch } from "@tanstack/react-router"
@@ -979,6 +980,47 @@ function Responses({ run }: { run: SummaryRunContext }) {
  * A reply's request or a summary's: one view. A summary adds its own facts to the request's and
  * its response after the messages; a reply's registered sections (its attempts, steps) are its own.
  */
+const PHASE_LABELS: Record<SplitPhase, string> = {
+  prep: "Prep",
+  write: "Write",
+  post: "Post-sync"
+}
+
+function PhaseSwitcher({ run, viewed }: { run: RunContext; viewed: { readonly fork?: ForkId } }) {
+  const phases = run.phases
+  if (!phases || phases.length < 2) return null
+  return (
+    <nav
+      aria-label="Generation phases"
+      className="flex flex-wrap items-center gap-1.5 rounded-lg border border-border bg-surface p-1.5"
+    >
+      {phases.map((item) => {
+        const active = run.phase === item.phase
+        return (
+          <Link
+            key={item.phase}
+            to="/chats/$chatId/context/$versionId"
+            params={{ chatId: run.chatId, versionId: run.versionId }}
+            search={{ ...viewed, phase: item.phase }}
+            aria-current={active ? "page" : undefined}
+            className={`inline-flex min-w-0 items-center gap-1.5 rounded-md px-2.5 py-1 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-focus ${
+              active
+                ? "bg-accent font-medium text-accent-contrast"
+                : "text-muted hover:bg-surface-raised hover:text-text"
+            }`}
+          >
+            <span>{PHASE_LABELS[item.phase]}</span>
+            {item.model && (
+              <span className={`truncate max-w-[14rem] ${active ? "opacity-90" : "text-muted"}`}>· {item.model}</span>
+            )}
+            <span className={`tabular-nums ${active ? "opacity-80" : "text-muted"}`}>({item.requests})</span>
+          </Link>
+        )
+      })}
+    </nav>
+  )
+}
+
 function Inspector({ run }: { run: RunContext | SummaryRunContext }) {
   const reply = "versionId" in run ? run : null
   const summary = "summary" in run ? run : null
@@ -1100,7 +1142,11 @@ function Inspector({ run }: { run: RunContext | SummaryRunContext }) {
           <h2 className="w-fit text-base font-semibold">Messages</h2>
         </Tooltip>
         {run.capture === "unavailable" ? (
-          <p className="text-sm text-muted">Not sent, or the exact request wasn't kept.</p>
+          <p className="text-sm text-muted">
+            {reply?.phase === "prep"
+              ? "Prep’s initial prompt wasn’t stored separately for runs before this update. Each tool call and result from Prep is shown in Steps below."
+              : "Not sent, or the exact request wasn't kept."}
+          </p>
         ) : (
           <Messages key={requestKey} run={run} />
         )}
@@ -1184,7 +1230,7 @@ const SubagentRunView = lazy(() =>
 
 export function ContextPage() {
   const { chatId, versionId } = useParams({ strict: false }) as { chatId: ChatId; versionId: VersionId }
-  const search = useSearch({ strict: false }) as { fork?: unknown; subagent?: unknown }
+  const search = useSearch({ strict: false }) as { fork?: unknown; subagent?: unknown; phase?: unknown }
   const blind = useBlindChat(chatId)
   if (blind !== null)
     return (
@@ -1285,14 +1331,19 @@ function ReplyContext({
 }: {
   chatId: ChatId
   versionId: VersionId
-  search: { fork?: unknown }
+  search: { fork?: unknown; phase?: unknown }
 }) {
   const viewed = useMemo(
     () => (typeof search.fork === "string" && search.fork !== "" ? { fork: search.fork as ForkId } : {}),
     [search.fork]
   )
+  const requestedPhase: SplitPhase | undefined =
+    search.phase === "prep" || search.phase === "write" || search.phase === "post" ? search.phase : undefined
   useTitle("Request")
-  const atom = useMemo(() => AppClient.query("GetRunContext", { versionId }), [versionId])
+  const atom = useMemo(
+    () => AppClient.query("GetRunContext", { versionId, ...(requestedPhase ? { phase: requestedPhase } : {}) }),
+    [versionId, requestedPhase]
+  )
   return (
     <InspectorPage title="The request a reply was generated from">
       <AsyncView atom={atom} loading="Loading the context…">
@@ -1311,6 +1362,7 @@ function ReplyContext({
                   ← Back to the reply
                 </Link>
               </Tooltip>
+              <PhaseSwitcher run={run} viewed={viewed} />
               <Inspector run={run} />
             </ViewedFork.Provider>
           )

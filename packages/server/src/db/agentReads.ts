@@ -760,7 +760,7 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
           transcript: row.transcript
         }
       }).pipe(query("RolloutMaterial")),
-    RolloutTranscript: ({ userId, versionId }) =>
+    RolloutTranscript: ({ userId, versionId, phase }) =>
       Effect.gen(function* () {
         const [row] = yield* sql<{
           readonly transcript: string | null
@@ -771,19 +771,53 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
           readonly names: string | null
           readonly status: string
           readonly outcome: ContractOutcome | null
+          readonly sent: string | null
         }>`
           SELECT p.transcript_json AS transcript, json_extract(p.context_snapshot_json, '$.agent.tools') AS tools,
             r.status, r.contract_outcome AS outcome,
             json_extract(p.context_snapshot_json, '$.agent.turnCap') AS turn_cap, r.id AS rollout_id,
             json_extract(p.context_snapshot_json, '$.inputs.model') AS model,
-            json_extract(p.context_snapshot_json, '$.request.names') AS names
+            json_extract(p.context_snapshot_json, '$.request.names') AS names,
+            p.sent_context_json AS sent
           FROM versions v JOIN slots s ON s.id = v.slot_id JOIN chats c ON c.id = s.chat_id
           JOIN rollouts r ON r.id = v.rollout_id LEFT JOIN rollout_payloads p ON p.rollout_id = r.id
           WHERE v.id = ${versionId} AND c.owner_user_id = ${userId}
             AND v.deleted_at IS NULL AND s.deleted_at IS NULL AND c.deleted_at IS NULL`
         if (!row) return yield* new NotFound({ entity: "version", id: versionId })
         const tools = row.tools ? (JSON.parse(row.tools) as ReadonlyArray<FrozenTool>) : []
-        const messages = row.transcript ? (JSON.parse(row.transcript) as ReadonlyArray<AgentMessage>) : []
+        const rawMessages = row.transcript ? (JSON.parse(row.transcript) as ReadonlyArray<AgentMessage>) : []
+
+        // Separate split-model phases: Write is a plain single request with no agentic steps;
+        // Prep and Post-sync each show only their own turns.
+        const sentPhases = row.sent
+          ? (JSON.parse(row.sent) as { readonly phases?: Record<string, unknown> }).phases
+          : undefined
+        let hasSplitWrite = sentPhases?.write !== undefined
+        if (!sentPhases && tools.length > 0) {
+          const modelCount = yield* sql<{ readonly n: number }>`
+            SELECT count(DISTINCT model_key) AS n FROM llm_requests INDEXED BY llm_requests_rollout
+            WHERE rollout_id = ${row.rollout_id} AND owner_user_id = ${userId}`
+          if ((modelCount[0]?.n ?? 0) > 1) hasSplitWrite = true
+        }
+        const effectivePhase = hasSplitWrite ? (phase ?? "write") : phase
+        if (effectivePhase === "write") {
+          return { tools: [], entries: [], cut: [] }
+        }
+        const postSplitAt = rawMessages.findIndex(
+          (m) =>
+            (m as { readonly role?: string; readonly phase?: string }).role === "rpSplitPhase" &&
+            (m as { readonly phase?: string }).phase === "post"
+        )
+        const messages =
+          effectivePhase === "post"
+            ? postSplitAt >= 0
+              ? rawMessages.slice(postSplitAt + 1)
+              : []
+            : effectivePhase === "prep"
+              ? (postSplitAt >= 0 ? rawMessages.slice(0, postSplitAt) : rawMessages).filter(
+                  (m) => (m as { readonly splitPhase?: string }).splitPhase !== "write"
+                )
+              : rawMessages
         const turnCap = row.turn_cap ?? Number.MAX_SAFE_INTEGER
         const branches = row.transcript
           ? yield* sql<{ readonly reason: string; readonly fork_index: number; readonly messages_json: string }>`

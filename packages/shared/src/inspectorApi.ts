@@ -290,17 +290,46 @@ export const RefusalRetryCostSummary = Schema.Struct({
 })
 export type RefusalRetryCostSummary = typeof RefusalRetryCostSummary.Type
 
+/** Split-model agentic RP phase (Prep → Write → optional Post-reply sync). */
+export const SplitPhase = Schema.Literals(["prep", "write", "post"])
+export type SplitPhase = typeof SplitPhase.Type
+
+/** Summary of one executed phase in a split-model run, for the Request Inspector phase switcher. */
+export const SplitPhaseSummary = Schema.Struct({
+  phase: SplitPhase,
+  model: Schema.NullOr(Schema.String),
+  connection: Schema.NullOr(Schema.String),
+  requests: Schema.Int,
+  capture: Schema.Literals(["captured", "unavailable"])
+})
+export type SplitPhaseSummary = typeof SplitPhaseSummary.Type
+
 /** Per-model rollup when a version's requests spanned multiple models (e.g. split-model Prep → Write). */
 export const ModelMetricsGroup = Schema.Struct({
   modelKey: Schema.String,
   connectionName: Schema.optionalKey(Schema.String),
+  /** Inferred phase label when multi-model (e.g. "prep", "write", "prep_post"). */
+  role: Schema.optionalKey(Schema.Literals(["prep", "write", "prep_post"])),
   requests: Schema.Int,
   elapsedMs: Schema.NullOr(Schema.Number),
+  streamingMs: Schema.optionalKey(Schema.NullOr(Schema.Number)),
   output: Schema.Int,
+  outputUnknown: Schema.optionalKey(Schema.Int),
+  reasoning: Schema.optionalKey(Schema.NullOr(Schema.Int)),
+  reasoningEstimated: Schema.optionalKey(Schema.Boolean),
   inputTotal: Schema.NullOr(Schema.Int),
+  inputUncached: Schema.optionalKey(Schema.NullOr(Schema.Int)),
   cacheRead: Schema.NullOr(Schema.Int),
+  cacheWrite: Schema.optionalKey(Schema.NullOr(Schema.Int)),
   costs: Schema.Array(CostAmount),
-  costUnknown: Schema.Int
+  costUnknown: Schema.Int,
+  costSources: Schema.optionalKey(Schema.Array(Schema.String)),
+  reportedCost: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+  upstream: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  firstTokenMs: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+  firstReasoningMs: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+  firstReplyMs: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+  reasoningMs: Schema.optionalKey(Schema.NullOr(Schema.Number))
 })
 export type ModelMetricsGroup = typeof ModelMetricsGroup.Type
 
@@ -367,18 +396,34 @@ export const versionMetricsOf = (versionId: VersionId, requests: ReadonlyArray<R
   const counted = ended.filter((r) => r.output !== null)
   const last = requests.at(-1)!
   const inputTotal = ended.some((r) => r.inputTotal !== undefined) ? total(ended, totalInputTokens) : null
-  const grouped = new Map<string, Array<RequestFigures>>()
-  for (const r of requests) {
+  const grouped = new Map<string, { readonly items: Array<RequestFigures>; readonly indices: Array<number> }>()
+  requests.forEach((r, idx) => {
     const key = `${r.connectionId ?? ""}\0${r.modelKey ?? ""}`
-    const list = grouped.get(key)
-    if (list) list.push(r)
-    else grouped.set(key, [r])
+    const bucket = grouped.get(key)
+    if (bucket) {
+      bucket.items.push(r)
+      bucket.indices.push(idx)
+    } else grouped.set(key, { items: [r], indices: [idx] })
+  })
+  const groups = [...grouped.values()]
+  // Infer split-model roles when 2 models were used cleanly (Prep -> Write, or Prep -> Write -> Post).
+  const inferredRoles = new Map<(typeof groups)[number], "prep" | "write" | "prep_post">()
+  if (groups.length === 2) {
+    const [a, b] = groups as [NonNullable<(typeof groups)[number]>, NonNullable<(typeof groups)[number]>]
+    const bSingleWrite = b.items.length === 1 && a.indices[0]! < b.indices[0]!
+    if (bSingleWrite) {
+      inferredRoles.set(b, "write")
+      const aAfterB = a.indices.some((i) => i > b.indices[0]!)
+      inferredRoles.set(a, aAfterB ? "prep_post" : "prep")
+    }
   }
   const byModel: Array<ModelMetricsGroup> | undefined =
-    grouped.size > 1
-      ? [...grouped.values()].map((items) => {
+    groups.length > 1
+      ? groups.map((bucket) => {
+          const { items } = bucket
           const done = items.filter((r) => r.endedAt !== null)
           const first = items[0]!
+          const lastItem = items.at(-1)!
           const doneCounted = done.filter((r) => r.output !== null)
           const groupInput = done.some((r) => r.inputTotal !== undefined)
             ? total(done, totalInputTokens)
@@ -388,16 +433,45 @@ export const versionMetricsOf = (versionId: VersionId, requests: ReadonlyArray<R
                   : r.inputUncached + r.cacheRead + r.cacheWrite
               )
           const groupCosts = costsOf(done)
+          const groupStreamingMs = done.some((r) => r.firstTokenAt === null)
+            ? null
+            : sum(done.map((r) => r.endedAt! - r.firstTokenAt!))
+          const groupReasoning = done.some((r) => r.reasoning === null) ? null : sum(done.map((r) => r.reasoning!))
+          const role = inferredRoles.get(bucket)
+          const firstTokenMs = lastItem.firstTokenAt === null ? null : lastItem.firstTokenAt - lastItem.startedAt
+          const firstReasoningMs =
+            lastItem.firstReasoningAt == null ? null : lastItem.firstReasoningAt - lastItem.startedAt
+          const firstReplyMs = lastItem.firstReplyAt == null ? null : lastItem.firstReplyAt - lastItem.startedAt
+          const reasoningMs =
+            lastItem.firstReasoningAt != null &&
+            lastItem.firstReplyAt != null &&
+            lastItem.firstReplyAt >= lastItem.firstReasoningAt
+              ? lastItem.firstReplyAt - lastItem.firstReasoningAt
+              : null
           return {
             modelKey: first.modelKey ?? "unknown",
             ...(first.connectionName ? { connectionName: first.connectionName } : {}),
+            ...(role ? { role } : {}),
             requests: items.length,
             elapsedMs: sum(done.map((r) => r.endedAt! - r.startedAt)),
+            streamingMs: groupStreamingMs,
             output: doneCounted.reduce((n, r) => n + r.output!, 0),
+            outputUnknown: done.length - doneCounted.length,
+            reasoning: groupReasoning,
+            reasoningEstimated: done.some((r) => r.reasoning !== null && r.reasoningEstimated === true),
             inputTotal: groupInput,
+            inputUncached: total(done, (r) => r.inputUncached),
             cacheRead: total(done, (r) => r.cacheRead),
+            cacheWrite: total(done, (r) => r.cacheWrite),
             costs: groupCosts.costs,
-            costUnknown: groupCosts.costUnknown
+            costUnknown: groupCosts.costUnknown,
+            costSources: groupCosts.costSources,
+            reportedCost: groupCosts.reportedCost,
+            ...(lastItem.upstream ? { upstream: lastItem.upstream } : {}),
+            firstTokenMs,
+            firstReasoningMs,
+            firstReplyMs,
+            reasoningMs
           }
         })
       : undefined
@@ -580,6 +654,10 @@ export class RunContext extends Schema.Class<RunContext>("RunContext")({
   decisionsOff: Schema.optionalKey(
     Schema.Array(Schema.Struct({ id: Schema.String, label: Schema.String, instead: Schema.String }))
   ),
+  /** Which split-model phase this view represents when a run had separate phases. */
+  phase: Schema.optionalKey(SplitPhase),
+  /** All executed phases of a split-model run, in chronological order. */
+  phases: Schema.optionalKey(Schema.Array(SplitPhaseSummary)),
   ...InspectedRequest.fields
 }) {}
 
@@ -899,7 +977,7 @@ export const MAX_METRICS_VERSIONS = 200
 export class InspectorApi extends RpcGroup.make(
   /** The context a version was generated from, as sent; NotFound without one. */
   Rpc.make("GetRunContext", {
-    payload: { versionId: VersionId },
+    payload: { versionId: VersionId, phase: Schema.optionalKey(SplitPhase) },
     success: RunContext,
     error: Schema.Union([NotFound, ServerError])
   }),

@@ -1608,34 +1608,93 @@ describe("Split-model Agentic RP (Prep → Write → Post + PromptPhase)", () =>
         assert.strictEqual(castAfter2.hudNotes![0]!.summary, "HP 18/32")
         assert.include(castAfter2.hudNotes![0]!.content, "HP 18/32")
 
-        // Confirm Request Inspector keeps Write's sent context (even after Phase 3 Post-sync!),
-        // preserves Prep's toolDeclarations, labels each attempt's modelKey, and includes the Write
-        // turn + <turn_prep> handoff in transcript without adding Write as a chat step!
-        const inspected2 = yield* api.GetRunContext({ versionId: v2.id })
-        assert.strictEqual(inspected2.model?.model, "writer-model")
+        // Confirm Request Inspector separates Write, Prep, and Post-sync into distinct exact phases:
+        // 1) Default (Write): pure Writer request — exact Writer messages (<turn_prep>, PHASE_MARKER_WRITE),
+        //    ONLY Write's attempt in Usage, ZERO tools, ZERO agentic steps!
+        const writeInspect = yield* api.GetRunContext({ versionId: v2.id })
+        assert.strictEqual(writeInspect.phase, "write")
         assert.deepStrictEqual(
-          inspected2.requests.map((r) => r.modelKey),
-          ["prep-model", "prep-model", "writer-model", "prep-model", "prep-model"]
+          writeInspect.phases?.map((p) => ({
+            phase: p.phase,
+            model: p.model,
+            requests: p.requests,
+            capture: p.capture
+          })),
+          [
+            { phase: "prep", model: "prep-model", requests: 2, capture: "captured" },
+            { phase: "write", model: "writer-model", requests: 1, capture: "captured" },
+            { phase: "post", model: "prep-model", requests: 2, capture: "captured" }
+          ]
+        )
+        assert.strictEqual(writeInspect.model?.model, "writer-model")
+        assert.deepStrictEqual(
+          writeInspect.requests.map((r) => r.modelKey),
+          ["writer-model"]
+        )
+        assert.isUndefined(writeInspect.toolDeclarations, "Write phase must have zero tool declarations")
+        assert.isTrue(
+          writeInspect.messages.some((m) => m.content.includes("<turn_prep>")),
+          "Write Messages must include <turn_prep>"
         )
         assert.isTrue(
-          inspected2.messages.some((m) => m.content.includes("<turn_prep>")),
-          "Inspector Messages should show the Write phase prompt with <turn_prep>"
+          writeInspect.messages.some((m) => m.content.includes("PHASE_MARKER_WRITE")),
+          "Write Messages must include PHASE_MARKER_WRITE"
         )
-        assert.isDefined(inspected2.toolDeclarations, "Phase 2 Write must not wipe Prep toolDeclarations")
-        const runTranscript2 = yield* api.GetRunTranscript({ versionId: v2.id })
-        const transcript2 = runTranscript2?.entries ?? []
+        assert.isFalse(
+          writeInspect.messages.some((m) => m.content.includes("PHASE_MARKER_PREP")),
+          "Write Messages must not include PHASE_MARKER_PREP"
+        )
+        const writeTranscript = yield* api.GetRunTranscript({ versionId: v2.id })
+        assert.strictEqual(writeTranscript.entries.length, 0, "Write phase must have zero agentic steps")
+        assert.strictEqual(writeTranscript.tools.length, 0, "Write phase must have zero tools")
+
+        // 2) Prep phase: exact Prep request (PHASE_MARKER_PREP, Prep tools, Prep's 2 requests & steps only)
+        const prepInspect = yield* api.GetRunContext({ versionId: v2.id, phase: "prep" })
+        assert.strictEqual(prepInspect.phase, "prep")
+        assert.strictEqual(prepInspect.model?.model, "prep-model")
+        assert.deepStrictEqual(
+          prepInspect.requests.map((r) => r.modelKey),
+          ["prep-model", "prep-model"]
+        )
+        assert.isDefined(prepInspect.toolDeclarations, "Prep phase must keep its tool declarations")
+        assert.isTrue(prepInspect.messages.some((m) => m.content.includes("PHASE_MARKER_PREP")))
+        assert.isFalse(prepInspect.messages.some((m) => m.content.includes("PHASE_MARKER_WRITE")))
+        const prepTranscript = yield* api.GetRunTranscript({ versionId: v2.id, phase: "prep" })
         assert.isTrue(
-          transcript2.some((e) => e.role === "app" && e.text.includes("<turn_prep>")),
-          "Inspector Steps should include the <turn_prep> handoff"
+          prepTranscript.entries.some(
+            (e) => e.role === "assistant" && e.parts.some((p) => p.type === "toolCall" && p.name === "roll_dice")
+          )
         )
+        assert.isFalse(
+          prepTranscript.entries.some(
+            (e) => e.role === "assistant" && e.parts.some((p) => p.type === "toolCall" && p.name === "finish_post")
+          )
+        )
+
+        // 3) Post-sync phase: exact Post request (PHASE_MARKER_POST, written reply, Post's 2 requests & steps only)
+        const postInspect = yield* api.GetRunContext({ versionId: v2.id, phase: "post" })
+        assert.strictEqual(postInspect.phase, "post")
+        assert.strictEqual(postInspect.model?.model, "prep-model")
+        assert.deepStrictEqual(
+          postInspect.requests.map((r) => r.modelKey),
+          ["prep-model", "prep-model"]
+        )
+        assert.isTrue(postInspect.messages.some((m) => m.content.includes("PHASE_MARKER_POST")))
         assert.isTrue(
-          transcript2.some(
-            (e) =>
-              e.role === "assistant" &&
-              e.parts.some((p) => p.type === "text" && p.text.includes("You slip past the guard"))
-          ),
-          "Inspector Steps should include the Phase 2 Write assistant turn"
+          postInspect.messages.some((m) => m.content.includes("You slip past the guard into the torchlit hall."))
         )
+        const postTranscript = yield* api.GetRunTranscript({ versionId: v2.id, phase: "post" })
+        assert.isTrue(
+          postTranscript.entries.some(
+            (e) => e.role === "assistant" && e.parts.some((p) => p.type === "toolCall" && p.name === "finish_post")
+          )
+        )
+        assert.isFalse(
+          postTranscript.entries.some(
+            (e) => e.role === "assistant" && e.parts.some((p) => p.type === "toolCall" && p.name === "roll_dice")
+          )
+        )
+
         const chatSteps2 = yield* api.GetRolloutSteps({ versionId: v2.id })
         assert.isFalse(
           chatSteps2.some((s) => s.kind === "text" && s.text.includes("You slip past the guard")),
