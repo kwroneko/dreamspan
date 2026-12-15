@@ -403,6 +403,8 @@ export const operationPolicies = makeRegistry<OperationPolicy>([
   settingsPolicy("ChangeGenerationDefaults", [
     "chat.persona",
     "generation.model",
+    "generation.prep_model",
+    "generation.prep_post_sync",
     "generation.preset",
     "generation.judge",
     "generation.judge_endings",

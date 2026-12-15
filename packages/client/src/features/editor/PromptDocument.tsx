@@ -31,7 +31,15 @@ import {
 } from "@dreamspan/shared/presetOrder.ts"
 import { WORKSHOP_PIECE_IDS } from "@dreamspan/shared/workshopPreset.ts"
 import { agentInstructions } from "@dreamspan/shared/agentInstructions.ts"
-import { CONDITION_LABELS, conditionOf, presetWarnings, TRIGGERS } from "@dreamspan/shared/presetConditions.ts"
+import {
+  CONDITION_LABELS,
+  conditionOf,
+  PHASE_LABELS,
+  phaseOf,
+  presetWarnings,
+  PROMPT_PHASES,
+  TRIGGERS
+} from "@dreamspan/shared/presetConditions.ts"
 import { DIRECTION_PROMPT } from "@dreamspan/shared/endOfRequest.ts"
 import { type FieldPath, textField } from "@dreamspan/shared/editing.ts"
 import { Link } from "@tanstack/react-router"
@@ -95,6 +103,15 @@ const conditionBadges = {
   as_narrator: "as narrator",
   as_non_narrator: "as non-narrator",
   with_direction: "with guidance"
+} as const
+
+/** Which execution phase receives a prompt (spec/AGENTIC-RP.md). */
+const phases = PROMPT_PHASES.map((value) => ({ value, label: PHASE_LABELS[value] }))
+const phaseBadges = {
+  agentic: "agentic",
+  prep: "prep only",
+  write: "writing reply",
+  post: "post-sync only"
 } as const
 
 const NEW_PROMPT_HINT = "Adds a new prompt at the end of the list."
@@ -262,6 +279,9 @@ function PromptOptions({ store, path, prompt }: { store: EditorStore; path: Fiel
             fallback="always"
           />
         </div>
+        <div className="w-56 max-w-full">
+          <SelectField store={store} path={[...path, "phase"]} label="Phase" items={phases} fallback="all" />
+        </div>
       </div>
       {/* ST's generation types (ST's Triggers), beside the condition (DESIGN §2.2). */}
       <TriggersField store={store} path={[...path, "injection_trigger"]} label="Generation types" items={TRIGGERS} />
@@ -279,15 +299,23 @@ function PromptOptions({ store, path, prompt }: { store: EditorStore; path: Fiel
 const deletable = (entry: PromptOrderEntry, prompt: PresetPrompt) =>
   entry.identifier === "ownTurnNotes" || (entry.identifier !== "main" && !prompt.system_prompt && !prompt.marker)
 
-/** How a prompt is sent: role, position, and any condition or generation types. */
+/** How a prompt is sent: role, position, and any condition, phase or generation types. */
 function SendBadges({ prompt }: { prompt: PresetPrompt }) {
   const condition = conditionOf(prompt)
+  const phase = phaseOf(prompt)
   return (
     <>
       {condition !== "always" && (
         <Tooltip label={`Sent ${CONDITION_LABELS[condition].toLowerCase()}.`}>
           <span tabIndex={0}>
             <Badge tone="accent">{conditionBadges[condition]}</Badge>
+          </span>
+        </Tooltip>
+      )}
+      {phase !== "all" && (
+        <Tooltip label={`Sent in: ${PHASE_LABELS[phase]}.`}>
+          <span tabIndex={0}>
+            <Badge tone="accent">{phaseBadges[phase]}</Badge>
           </span>
         </Tooltip>
       )}

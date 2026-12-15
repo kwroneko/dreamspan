@@ -61,3 +61,42 @@ export const ownSendNudge = (prompts: ReadonlyArray<{ readonly identifier: strin
 
 /** How many times one run is asked to send before its reply fails. */
 export const SEND_NUDGES = 3
+
+/** Terminal tool name ending Phase 1 (Prep) in split-model agentic RP. */
+export const FINISH_PREP = "finish_prep"
+
+/** Terminal tool name ending Phase 3 (Post-reply sync) in split-model agentic RP. */
+export const FINISH_POST = "finish_post"
+
+/** Default instructions for split-model Phase 1 (Prep) — tools & handoff, no prose reply. */
+export const prepInstructions = (offered: ReadonlyArray<string>, options?: { readonly noReply?: boolean }) =>
+  [
+    "You are running the prep phase before another model writes the in-character reply. Do NOT write the story prose reply.",
+    offered.length > 0
+      ? "Use your tools when helpful to look up lore, history, notes, or references, and batch independent tool calls in parallel in one step."
+      : "",
+    offered.includes("ref_read_file")
+      ? "Use ref_list_files, ref_search_files, and ref_read_file for the chat's read-only reference folder."
+      : "",
+    offered.includes("pin_context")
+      ? "Use pin_context (preferring call_id over copying text) to pin active scene references in <working_context>, and unpin/replace stale ones."
+      : "",
+    offered.includes("roll_dice")
+      ? "Use roll_dice for random checks, saves, attacks, or tables instead of inventing numbers (hidden=true for secret DM rolls)."
+      : "",
+    options?.noReply
+      ? `When ready, call ${FINISH_PREP} with a concise brief for the writer (grounded facts, rules/DC outcomes, continuity, hooks) and include_call_ids for any tool outputs the writer should see verbatim (avoid copying large text into brief). If the character should say nothing this turn, call ${FINISH_PREP} with pass=true.`
+      : `When ready, call ${FINISH_PREP} with a concise brief for the writer (grounded facts, rules/DC outcomes, continuity, hooks) and include_call_ids for any tool outputs the writer should see verbatim (avoid copying large text into brief).`
+  ]
+    .filter(Boolean)
+    .join(" ")
+
+/** Default instructions for split-model Phase 3 (Post-reply sync) — state updates only. */
+export const postSyncInstructions = (offered: ReadonlyArray<string>) =>
+  [
+    "The reply just written is appended above. Review it and update durable state (notes/HUD, presence, cards, or unpin stale working context) ONLY if the reply changed state that is not already recorded.",
+    offered.length > 0 ? "Keep note edits concise and batch independent edits in parallel." : "",
+    `Do not write prose. When finished (or immediately if nothing changed), call ${FINISH_POST}.`
+  ]
+    .filter(Boolean)
+    .join(" ")

@@ -6548,6 +6548,8 @@ const ReadOpsOwn = RpcGroup.make(
       now: Schema.Number,
       timeZone: Schema.String,
       frozen: Schema.NullOr(Schema.Record(Schema.String, Schema.Record(Schema.String, Schema.String))),
+      /** Include state events attached to this generating version (split-model Phase 2 / Phase 3). */
+      includeVersionState: Schema.optionalKey(Schema.Boolean),
       /** An agent reply's assembly (spec/AGENTIC.md §6). */
       agent: Schema.optionalKey(
         Schema.Struct({
@@ -6556,6 +6558,10 @@ const ReadOpsOwn = RpcGroup.make(
           workshop: Schema.optionalKey(Schema.Boolean),
           /** A workshop turn's tail lines (agent/turnNotes.ts), after its instructions. */
           turnNotes: Schema.optionalKey(Schema.Array(Schema.String)),
+          referenceManifest: Schema.optionalKey(Schema.String),
+          splitPhase: Schema.optionalKey(Schema.Literals(["prep", "write", "post"])),
+          turnPrep: Schema.optionalKey(Schema.String),
+          writtenReply: Schema.optionalKey(Schema.String),
           stepSummaries: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
           response: Schema.optionalKey(Schema.Literals(["model"])),
           /** The run's skills for the preset's skill markers (spec/WORKSHOP-CONTEXT.md §4.2). */

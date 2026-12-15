@@ -5,7 +5,8 @@
 // the `subagents.models` state key). "Same as this chat's model" tracks the model chip and is the
 // default; picks change only when the user changes them. Picking a model is the consent for its
 // connection (§5.2), so its row says where subagents may then send what they read.
-import { resolveAgentSettings } from "@dreamspan/shared/agentDefaults.ts"
+import { parsePrepModelPick, resolveAgentSettings } from "@dreamspan/shared/agentDefaults.ts"
+import type { ConnectionId, ModelId } from "@dreamspan/shared/providers.ts"
 import { useAtomValue } from "@effect/atom-react"
 import { useNavigate } from "@tanstack/react-router"
 import { AsyncResult } from "effect/reactivity"
@@ -13,7 +14,7 @@ import { useId, useMemo, useState, useSyncExternalStore } from "react"
 import { MAX_PICKS, SAME, SUMMARY, type SubagentSettings } from "@dreamspan/shared/subagents.ts"
 import { ErrorAlert, useAction } from "../../actions.tsx"
 import { AppClient } from "../../rpc.ts"
-import { Checkbox } from "../../ui/Choice.tsx"
+import { Checkbox, Switch } from "../../ui/Choice.tsx"
 import { Field } from "../../ui/Field.tsx"
 import { Icon } from "../../ui/Icon.tsx"
 import { Tooltip } from "../../ui/Tooltip.tsx"
@@ -21,6 +22,7 @@ import { WindowedList } from "../../ui/WindowedList.tsx"
 import { type ModelChoice, useModelChoiceList } from "../chat/modelChoices.ts"
 import { ChipText, chipClass, LoadingChip, PopoverRow } from "../chat/nextReplyStrip.tsx"
 import type { ChatSession } from "../chat/session.ts"
+import { defaultsAtom, useRefreshOnContext } from "../pickers/defaults.ts"
 import { PickerLockRow, PickerPopover, PickerSearch } from "../pickers/PickerParts.tsx"
 import { useReplyTools } from "../chat/agent/replyTools.ts"
 import { capabilitiesAtom, type WorkshopCapability } from "./capabilities.ts"
@@ -288,17 +290,252 @@ export function SavedSubagentModelsChip({ session }: { session: ChatSession }) {
   return subagentsAllowed(result.value) ? <SubagentModelsChip session={session} /> : null
 }
 
+interface PrepModelSelection {
+  readonly loaded: boolean
+  readonly pick: string
+  readonly source: "chat" | "preset" | "account" | "default"
+  readonly postSync: boolean
+  readonly lock: { readonly locked: boolean; readonly change: (locked: boolean) => void }
+  readonly choose: (pick: string) => Promise<boolean>
+  readonly setPostSync: (on: boolean) => Promise<boolean>
+  readonly error: ReturnType<typeof useAction>["error"]
+}
+
+/** Account default + preset default + per-chat Lock for the split-model Prep / tools phase. */
+function usePrepModelSelection(session: ChatSession): PrepModelSelection {
+  const action = useAction()
+  const defaultsResult = useAtomValue(defaultsAtom)
+  useRefreshOnContext(session, defaultsAtom)
+  const defaults = AsyncResult.isSuccess(defaultsResult) ? defaultsResult.value : undefined
+  const cast = useSyncExternalStore(session.subscribe, () => session.snapshot().cast)
+  const resolved = resolveAgentSettings(cast, cast?.presetAgentDefaults, defaults)
+  const locked = cast?.prepModel !== undefined || cast?.postSync !== undefined
+  return {
+    loaded: defaults !== undefined && cast != null,
+    pick: resolved.prepModel,
+    source: resolved.prepModelSource,
+    postSync: resolved.postSync,
+    lock: {
+      locked,
+      change: (on: boolean) => {
+        if (on) {
+          void session.changeCast({ _tag: "PrepModel", pick: resolved.prepModel })
+          void session.changeCast({ _tag: "PostSync", on: resolved.postSync })
+        } else {
+          void session.changeCast({ _tag: "PrepModel", pick: null })
+          void session.changeCast({ _tag: "PostSync", on: null })
+        }
+      }
+    },
+    choose: async (next) => {
+      if (locked) return (await session.changeCast({ _tag: "PrepModel", pick: next })).ok
+      const parsed = parsePrepModelPick(next)
+      const prepModel =
+        parsed.kind === "same"
+          ? null
+          : parsed.kind === "summary"
+            ? ("summary" as const)
+            : { connection: parsed.connection as ConnectionId, model: parsed.model as ModelId }
+      return (await action.run((client) => client("ChangeGenerationDefaults", { change: { prepModel } }), ["settings"]))
+        .ok
+    },
+    setPostSync: async (on) => {
+      if (locked) return (await session.changeCast({ _tag: "PostSync", on })).ok
+      return (
+        await action.run((client) => client("ChangeGenerationDefaults", { change: { prepPostSync: on } }), ["settings"])
+      ).ok
+    },
+    error: action.error
+  }
+}
+
+function PrepModelPickerSection({
+  prep,
+  choices,
+  focusRef
+}: {
+  prep: PrepModelSelection
+  choices: ReadonlyArray<ModelChoice>
+  focusRef?: React.RefObject<HTMLElement | null>
+}) {
+  const [query, setQuery] = useState("")
+  const listId = useId()
+  const folded = query.trim().toLowerCase()
+  const filtered = useMemo(
+    () =>
+      choices.filter(
+        (c) =>
+          c.value.includes(" ") &&
+          (!c.hidden || c.value === prep.pick) &&
+          (folded === "" || c.label.toLowerCase().includes(folded) || (c.modelKey ?? "").toLowerCase().includes(folded))
+      ),
+    [choices, prep.pick, folded]
+  )
+  const optionRow = (value: string, label: string, description?: string) => {
+    const active = prep.pick === value
+    return (
+      <button
+        key={value}
+        type="button"
+        data-prep-model={value}
+        aria-pressed={active}
+        onClick={() => void prep.choose(value)}
+        className={`flex w-full min-w-0 items-start gap-2 rounded-md px-2 py-1.5 text-left text-sm outline-none hover:bg-surface-raised focus-visible:ring-2 focus-visible:ring-focus ${
+          active ? "bg-surface-raised font-medium" : ""
+        }`}
+      >
+        <Icon name="check" size={14} className={`mt-0.5 shrink-0 ${active ? "text-accent" : "opacity-0"}`} />
+        <span className="min-w-0 flex-1">
+          <span className="block [overflow-wrap:anywhere]">{label}</span>
+          {description && <span className="block text-xs font-normal text-muted">{description}</span>}
+        </span>
+      </button>
+    )
+  }
+  return (
+    <div data-prep-model-picker="" className="flex min-h-0 flex-col gap-2">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs font-medium text-muted">Prep / tools model</span>
+        {prep.source === "preset" && !prep.lock.locked && <span className="text-xs text-muted">Preset default</span>}
+      </div>
+      <PickerLockRow
+        checked={prep.lock.locked}
+        disabled={false}
+        onCheckedChange={prep.lock.change}
+        hint="This chat keeps its Prep / tools model and post-reply sync setting when you change them elsewhere."
+      >
+        Lock for this chat
+      </PickerLockRow>
+      <p className="shrink-0 text-xs text-muted">
+        Runs tool calls before the reply model writes prose in 1 plain request.
+      </p>
+      <div role="group" aria-label="Prep / tools model" className="flex shrink-0 flex-col gap-0.5">
+        {optionRow(SAME, "Same as reply model", "Single-model agentic loop")}
+        {optionRow(SUMMARY, SUMMARY_LABEL, "Uses this chat's summary model when set")}
+      </div>
+      <Field label="Search prep models" labelHidden className="shrink-0">
+        <PickerSearch
+          label="Search prep models"
+          placeholder="Search model for tool prep…"
+          value={query}
+          onChange={setQuery}
+          {...(focusRef ? { inputRef: focusRef } : {})}
+          controls={listId}
+        />
+      </Field>
+      <WindowedList
+        id={listId}
+        items={filtered}
+        itemKey={(c) => c.value}
+        estimateSize={40}
+        gap={false}
+        className="flex max-h-48 min-h-0 flex-col overflow-y-auto p-1"
+        renderItem={(choice) => optionRow(choice.value, choice.label)}
+      />
+      {filtered.length === 0 && (
+        <p className="shrink-0 text-xs text-muted">{folded ? "No model matches." : "No models available."}</p>
+      )}
+      {prep.pick !== SAME && (
+        <div className="border-t border-border pt-2">
+          <Switch
+            checked={prep.postSync}
+            onCheckedChange={(on) => void prep.setPostSync(on)}
+            hint="After the reply model finishes writing, run a short pass on the Prep model to update notes, HUD, or presence if the reply changed state."
+          >
+            Post-reply note sync
+          </Switch>
+        </div>
+      )}
+      <ErrorAlert error={prep.error} />
+    </div>
+  )
+}
+
 /**
- * A story's chip (spec/SUBAGENTS.md §9): shown while its tools are on and allow a tool that starts
- * subagents (the story helper), which is off by default.
+ * A story's chip (spec/AGENTIC-RP.md & spec/SUBAGENTS.md §9): shown whenever Tools are enabled.
+ * Always offers the split-model Prep / tools model selector, and includes Subagent models below it
+ * whenever a subagent-capable tool (such as `ask_helper`) is allowed in the chat.
  */
 export function StorySubagentModelsChip({ session }: { session: ChatSession }) {
   const cast = useSyncExternalStore(session.subscribe, () => session.snapshot().cast)
   const { tools } = useReplyTools(session)
+  const prep = usePrepModelSelection(session)
+  const subagents = useSubagentPicks(session)
+  const navigate = useNavigate()
   const resolved = resolveAgentSettings(cast, cast?.presetAgentDefaults)
+  const allowedTools = resolved.tools ?? tools?.defaultTools ?? []
+  const subagentsEnabled = Boolean(tools?.tools.some((t) => t.subagents && allowedTools.includes(t.id)))
+  const extraIds = useMemo(() => {
+    const list = subagents.picks.filter((p) => p.includes(" "))
+    if (prep.pick.includes(" ") && !list.includes(prep.pick)) list.push(prep.pick)
+    return list
+  }, [subagents.picks, prep.pick])
+  const { choices, loaded } = useModelChoiceList(true, extraIds)
   if (!cast || !resolved.enabled || !tools) return null
-  const allowed = resolved.tools ?? tools.defaultTools
-  return tools.tools.some((t) => t.subagents && allowed.includes(t.id)) ? (
-    <SubagentModelsChip session={session} />
-  ) : null
+  if (!prep.loaded || (subagentsEnabled && !subagents.loaded) || !loaded) return <LoadingChip label="Prep & tools" />
+
+  const prepShort = shortLabel(prep.pick, choices)
+  const prepFull = pickLabel(prep.pick, choices)
+  const subNames = subagents.picks.map((pick) => shortLabel(pick, choices))
+  const subText =
+    subNames.length === 0 ? "None" : subNames.length === 1 ? subNames[0]! : `${subNames[0]} +${subNames.length - 1}`
+  const anyLocked = prep.lock.locked || (subagentsEnabled && subagents.lock?.locked === true)
+  const chipLabel =
+    prep.pick !== SAME
+      ? subagentsEnabled
+        ? `Prep: ${prepShort} · Subagents: ${subText}`
+        : `Prep: ${prepShort}`
+      : subagentsEnabled
+        ? `Subagents: ${subText}`
+        : "Prep: Same model"
+  const warn = subagentsEnabled && subNames.length === 0
+  return (
+    <PickerPopover
+      title={subagentsEnabled ? "Prep & subagent models" : "Prep / tools model"}
+      triggerLabel={`Prep model: ${prepFull}${subagentsEnabled ? `. Subagent models: ${subText}` : ""}. Change them`}
+      hint={
+        prep.pick !== SAME
+          ? `Prep / tools model: ${prepFull}${prep.postSync ? " (post-reply sync on)" : ""}`
+          : "Prep / tools model: Same as reply model (click to split tool calls onto a fast model)"
+      }
+      triggerClassName={chipClass(warn ? "warning" : "neutral")}
+      trigger={
+        <>
+          {anyLocked && (
+            <span role="img" aria-label="Models locked for this chat">
+              <Icon name="lock" size={12} />
+            </span>
+          )}
+          <Icon name="tool" size={12} className="text-muted" />
+          <ChipText>{chipLabel}</ChipText>
+        </>
+      }
+      {...(subagentsEnabled
+        ? {
+            footer: (close: () => void) => (
+              <PopoverRow
+                onClick={() => {
+                  close()
+                  void navigate({ to: "/settings/assistant-tools" })
+                }}
+              >
+                Subagent settings…
+              </PopoverRow>
+            )
+          }
+        : {})}
+    >
+      {({ focusRef }) => (
+        <div className="flex min-h-0 flex-col gap-3">
+          <PrepModelPickerSection prep={prep} choices={choices} focusRef={focusRef} />
+          {subagentsEnabled && (
+            <div className="flex min-h-0 flex-col gap-2 border-t border-border pt-3">
+              <span className="text-xs font-medium text-muted">Subagent models</span>
+              <SubagentModelPicker selection={subagents} choices={choices} focusRef={{ current: null }} />
+            </div>
+          )}
+        </div>
+      )}
+    </PickerPopover>
+  )
 }

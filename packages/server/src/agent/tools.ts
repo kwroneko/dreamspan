@@ -431,6 +431,50 @@ export const sendPresenceOf = (definition: Pick<FrozenTool, "parameters">): "opt
   return schema.required?.includes("present") ? "required" : "optional"
 }
 
+/**
+ * Terminal tool for split-model Phase 1 (Prep): hands off a concise brief and optional verbatim
+ * tool call outputs to the Writer model without writing story prose.
+ */
+export const finishPrepDefinition = (noReply: boolean): FrozenTool => ({
+  name: "finish_prep",
+  label: "Prepared handoff",
+  description: noReply
+    ? "Finish preparation and hand off to the writer model. Pass a concise brief and any tool call IDs whose full results the writer should see verbatim, or pass=true if the character says nothing this turn."
+    : "Finish preparation and hand off to the writer model. Pass a concise brief and any tool call IDs whose full results the writer should see verbatim.",
+  parameters: Type.Object({
+    brief: Type.Optional(
+      Type.String({
+        description:
+          "Concise grounding brief for the writer (facts, rules/DC outcomes, continuity, hooks). Do not write story prose."
+      })
+    ),
+    include_call_ids: Type.Optional(
+      Type.Array(Type.String(), {
+        description: "Tool call IDs from this prep phase whose full outputs should be passed verbatim to the writer."
+      })
+    ),
+    ...(noReply
+      ? {
+          pass: Type.Optional(
+            Type.Boolean({
+              description: "Set true if the character stays silent this turn and no reply should be written."
+            })
+          )
+        }
+      : {})
+  }),
+  effect: "read"
+})
+
+/** Terminal tool for split-model Phase 3 (Post-reply sync): ends state synchronization. */
+export const finishPostDefinition: FrozenTool = {
+  name: "finish_post",
+  label: "Finished post-reply sync",
+  description: "Finish post-reply note/state sync and end the turn.",
+  parameters: Type.Object({}),
+  effect: "read"
+}
+
 /** Several-message contracts share the tool shape, with instructions matching their loop. */
 export const severalMessageDefinition: FrozenTool = {
   ...sendMessageDefinition,

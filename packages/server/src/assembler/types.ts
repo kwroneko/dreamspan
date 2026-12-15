@@ -15,7 +15,7 @@ import { STRETCH_VIEW } from "@dreamspan/shared/knowledge.ts"
 import { Schema } from "effect"
 
 /** Bump whenever identical inputs would assemble differently. Missing means version 0. */
-export const ASSEMBLER_VERSION = 90
+export const ASSEMBLER_VERSION = 91
 
 export type Role = "system" | "user" | "assistant"
 
@@ -354,6 +354,16 @@ export interface AgentAssembly {
   readonly turnNotes?: ReadonlyArray<string>
   /** Compact read-only reference folder manifest for story chats (spec/AGENTIC-RP.md §5.2). */
   readonly referenceManifest?: string
+  /**
+   * Split-model agentic RP phase (`"prep"`, `"write"`, or `"post"`). Absent in single-model
+   * agentic mode and workshops. Governs prompt `phase` filtering, tail handoff injection, and
+   * post-reply sync message appending.
+   */
+  readonly splitPhase?: "prep" | "write" | "post"
+  /** Volatile `<turn_prep>` handoff block injected at the tail of Phase 2 (`write`). */
+  readonly turnPrep?: string
+  /** Newly written assistant reply appended before post-sync instructions in Phase 3 (`post`). */
+  readonly writtenReply?: string
   readonly stepSummaries?: Readonly<Record<string, string>>
   /** "model": the reply reserve is the model's max output within a quarter of the context. */
   readonly response?: "model"

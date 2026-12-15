@@ -24,6 +24,18 @@ export const PromptCondition = Schema.Literals([
 ])
 export type PromptCondition = typeof PromptCondition.Type
 
+/**
+ * Which execution phase of an agentic or split-model turn receives this prompt (spec/AGENTIC-RP.md).
+ * Orthogonal to `condition` and `injection_trigger`. Absent is `"all"`.
+ * - `"all"`: plain, single-model agentic, split Prep, split Write, and split Post-sync.
+ * - `"agentic"`: single-model agentic and split Prep (general tool-use rules).
+ * - `"prep"`: split Prep phase only (never single-model agentic).
+ * - `"write"`: plain, single-model agentic, and split Write (prose/style rules).
+ * - `"post"`: split Post-reply sync phase only.
+ */
+export const PromptPhase = Schema.Literals(["all", "agentic", "prep", "write", "post"])
+export type PromptPhase = typeof PromptPhase.Type
+
 const Json = Schema.Record(Schema.String, Schema.Unknown)
 /** ST injects at depths 0 to 10000 (`MAX_INJECTION_DEPTH`). */
 export const InjectionDepth = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 10_000 }))
@@ -57,6 +69,8 @@ export const PresetPrompt = Schema.Struct({
    * always. The end-of-request texts (`endOfRequest.ts`) have none.
    */
   condition: Schema.optionalKey(PromptCondition),
+  /** Which execution phase receives this prompt (`all`, `agentic`, `prep`, `write`, `post`). Absent: `all`. */
+  phase: Schema.optionalKey(PromptPhase),
   /** Fields of the ST prompt this document doesn't model, kept for export. */
   unsupported: Schema.optionalKey(Json)
 })
@@ -206,6 +220,13 @@ export const PresetAgentDefaults = Schema.Struct({
   working_budget: Schema.optionalKey(
     Schema.Int.check(Schema.isBetween({ minimum: MIN_WORKING_BUDGET, maximum: MAX_WORKING_BUDGET }))
   ),
+  /**
+   * Instance-local Prep / tools model default for split-model agentic RP (`"same"`, `"summary"`,
+   * or `"<connection> <model>"`). Never exported to ST preset files or imported from files.
+   */
+  prep_model: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300))),
+  /** Optional default for split-model Post-reply note sync (Off by default). */
+  post_sync: Schema.optionalKey(Schema.Boolean),
   mcp_servers: Schema.optionalKey(
     Schema.Array(PresetMcpServer).check(Schema.makeFilter(uniqueBy((m: PresetMcpServer) => m.id, "id")))
   )

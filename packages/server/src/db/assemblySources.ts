@@ -211,6 +211,8 @@ type Settings = {
   }
   /** A model chosen for this context over the chat's bindings: "Retry with…", a summary job's fallback. */
   readonly modelOverride?: { readonly connection: string; readonly model: string }
+  /** Also fold state events already attached to this generating version (split-model Phase 2/3). */
+  readonly includeVersionState?: boolean
 } & (
   | { readonly userId: UserId; readonly chatId: ChatId; readonly slotId: string; readonly versionId: string }
   | { readonly userId: UserId; readonly chatId: ChatId; readonly next: true; readonly leafSlotId?: string | null }
@@ -653,7 +655,27 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
             AND (e.slot_id IS NULL OR NOT ${slotDeletedIn(sql, eventFork, "s")})
             AND ${applies}
           ORDER BY ${sql.literal(shown === null ? eventOrder("e") : eventOrder("e", "e.position"))}`
-        const applicable = yield* withoutOrphanNoteActivations(sql, rows)
+        const versionRows =
+          settings.includeVersionState && "versionId" in settings
+            ? yield* sql<{
+                id: string
+                key: string
+                scope: string | null
+                value_json: string
+                version_id: string | null
+                origin: string
+                origin_ref: string | null
+                depth: number | null
+              }>`
+                SELECT e.id, e.key, e.scope, e.value_json, e.version_id, e.origin, e.origin_ref,
+                  s.depth AS depth
+                FROM state_events e JOIN slots s ON s.id = e.slot_id
+                WHERE e.chat_id = ${chatId} AND ${owned}
+                  AND e.slot_id = ${settings.slotId} AND e.version_id = ${settings.versionId}
+                  AND ${eventApplies(sql, eventFork, "e")}
+                ORDER BY e.seq ASC, e.id ASC`
+            : []
+        const applicable = yield* withoutOrphanNoteActivations(sql, [...rows, ...versionRows])
         const events = yield* Effect.forEach(applicable, (row) =>
           decodeEvent({ scope: row.scope, data: { key: row.key, value: JSON.parse(row.value_json) } }).pipe(
             Effect.map((event) => ({ ...event, depth: row.depth, id: row.id })),

@@ -17,12 +17,18 @@ import { Providers } from "../providers/Providers.ts"
 import { GenerationFailed, type GenerationRequest, Generator } from "./Generator.ts"
 import { throughParse } from "./replySections.ts"
 import { ChatHub } from "./ChatHub.ts"
-import { resolveAgentSettings } from "@dreamspan/shared/agentDefaults.ts"
+import { parsePrepModelPick, resolveAgentSettings } from "@dreamspan/shared/agentDefaults.ts"
+import { postSyncInstructions, prepInstructions } from "@dreamspan/shared/agentInstructions.ts"
+import type { RolloutStep } from "@dreamspan/shared/agent.ts"
 import { foldState } from "@dreamspan/shared/state.ts"
+import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import type { RefId, RevisionId } from "@dreamspan/shared/library.ts"
 import { planTurn } from "../agent/modes.ts"
 import type { OutputContract } from "../agent/modes.ts"
+import { buildTurnPrep, POST_SYNC_TOOL_IDS, type PrepHandoff } from "../agent/splitTurn.ts"
 import {
+  finishPostDefinition,
+  finishPrepDefinition,
   type FrozenTool,
   frozenTool,
   offeredFor,
@@ -412,8 +418,23 @@ export const layer = Layer.effect(
           // The MCP servers on in this workshop or for this story branch (spec/MCP.md §5.1), read
           // from storage: planning never reaches a server. A story's own choices are the branch's
           // at the reply's parent, frozen with the run.
+          const accountDefaults =
+            agentic && !plainTurn && !profile.allowsOutside
+              ? yield* reader.GetGenerationDefaults({ userId }).pipe(Effect.orElseSucceed(() => null))
+              : null
+          const resolvedAgent = resolveAgentSettings(state, presetDefaults, accountDefaults)
           const storyMcp = agentic && mcp !== undefined && admitsEffect({ ...profile, allowsOutside: false }, "mcp")
-          const mcpChoices = resolveAgentSettings(state, presetDefaults).mcpChoices
+          const mcpChoices = resolvedAgent.mcpChoices
+          const parsedPrep = parsePrepModelPick(resolvedAgent.prepModel)
+          const prepModelChoice: { readonly connection: ConnectionId; readonly model: ModelId } | null =
+            !agentic || plainTurn || profile.allowsOutside || parsedPrep.kind === "same"
+              ? null
+              : parsedPrep.kind === "summary"
+                ? (() => {
+                    const sum = state.modelBindings["summarizer"] ?? accountDefaults?.lcm?.summarizer ?? null
+                    return sum ? { connection: sum.connection as ConnectionId, model: sum.model as ModelId } : null
+                  })()
+                : { connection: parsedPrep.connection as ConnectionId, model: parsedPrep.model as ModelId }
           const mcpListed =
             agentic && mcp && !profile.allowsOutside
               ? storyMcp
@@ -561,6 +582,7 @@ export const layer = Layer.effect(
           // Lorebook entries the keys left out but that ask a decision model (spec/AGENTIC.md §7):
           // only when the user turned the point on for a connection. A yes is assembled in, and
           // frozen in the snapshot.
+          let admittedLore: { readonly stamp: string; readonly lore: ReadonlyArray<LoreAdmission> } | undefined
           if (
             !request.replyOnly &&
             assembled.loreDecision &&
@@ -572,8 +594,10 @@ export const layer = Layer.effect(
               assembled.loreDecision,
               { userId, chatId, slotId, forkId, requestClass: "interactive" }
             )
-            if (outcome.source === "model" && outcome.value.length > 0)
-              assembled = yield* assembleWith({ stamp: assembled.loreDecision.stamp, lore: outcome.value })
+            if (outcome.source === "model" && outcome.value.length > 0) {
+              admittedLore = { stamp: assembled.loreDecision.stamp, lore: outcome.value }
+              assembled = yield* assembleWith(admittedLore)
+            }
           }
           // Points a connection has on that this chat turned off (`decision.points`): nothing was
           // asked; the snapshot says which, so the inspector can say what decided instead.
@@ -648,6 +672,433 @@ export const layer = Layer.effect(
               class: "no_model",
               message: "No model is chosen: bind one to this chat, or choose a default model."
             })
+          }
+
+          // Split-model agentic RP (spec/AGENTIC-RP.md): when a distinct Prep / tools model is
+          // active for this story turn, run Phase 1 (Prep) on the Prep model → Phase 2 (Write) as
+          // 1 plain-text request on the Writer model with `<turn_prep>` → optional Phase 3 (Post).
+          const wantsSplit =
+            agentic &&
+            !plainTurn &&
+            !profile.allowsOutside &&
+            prepModelChoice !== null &&
+            (prepModelChoice.connection !== model.connectionId || prepModelChoice.model !== model.modelId)
+          if (wantsSplit) {
+            const prepAssembled = yield* reader
+              .AssembleContext({
+                userId,
+                chatId,
+                slotId,
+                versionId,
+                forkId,
+                now: assemblyNow,
+                timeZone: "UTC",
+                frozen: null,
+                partialBatch,
+                model: prepModelChoice,
+                ...(admittedLore ? { decisions: admittedLore } : {}),
+                agent: {
+                  instructions: prepInstructions(
+                    tools.map((t) => t.id),
+                    { noReply: plan.noReply === true }
+                  ),
+                  speakerCardOnly: plan.assembly?.speakerCardOnly ?? false,
+                  splitPhase: "prep",
+                  ...(referenceManifest ? { referenceManifest } : {}),
+                  ...(markerSkills ? { skills: markerSkills } : {})
+                }
+              })
+              .pipe(
+                Effect.map((value) => ({ ok: true as const, value })),
+                Effect.catchTag("AssemblyFailed", (error) =>
+                  error.reason === "no_model"
+                    ? Effect.sync(() => {
+                        request.onNotice?.("Prep model is unavailable; using the reply model instead.")
+                        return { ok: false as const }
+                      })
+                    : Effect.fail(new GenerationFailed({ class: error.reason, message: error.message }))
+                ),
+                Effect.catchTag("NotFound", () =>
+                  Effect.fail(
+                    new GenerationFailed({ class: "not_found", message: "The message being generated is gone." })
+                  )
+                ),
+                Effect.catchTag(["StorageError", "RpcClientError"], serverFailure("AssembleContext"))
+              )
+            if (prepAssembled.ok) {
+              let prepGeneration = JSON.parse(prepAssembled.value.generation) as Generation
+              const prepModel = prepGeneration.model
+              if (prepModel === null) {
+                request.onNotice?.("Prep model is unavailable; using the reply model instead.")
+              } else {
+                const prepSnapshot = JSON.parse(prepAssembled.value.snapshot) as ContinuousSnapshot
+                const prepLoading = yield* planToolLoading(
+                  { execution, reader, userId },
+                  {
+                    kind: chat.kind,
+                    tools: runTools,
+                    model: prepModel,
+                    skills: mcpServers.map((entry) => mcpSkillOf(entry.connection, true)),
+                    ...(mcpServers.length ? { loading: mcpLoadingOverrides(mcpServers, true) } : {}),
+                    cards: []
+                  }
+                )
+                const prepFrozenTools: ReadonlyArray<FrozenTool> = [
+                  ...frozenOffer(prepLoading.offer.tools, prepLoading.offer.deferred, frozenTool),
+                  finishPrepDefinition(plan.noReply === true),
+                  ...(prepLoading.offer.deferred.size && loadingWireFor(execution, prepModel)?.dispatcher
+                    ? [{ ...dispatcherDefinition, label: "Called a loaded tool", effect: "read" as const }]
+                    : [])
+                ]
+                const rolloutId = uuidv7()
+                const prepared = yield* prepareToolSnapshots(runTools, {
+                  userId,
+                  chatId,
+                  slotId,
+                  versionId,
+                  forkId: forkId ?? null,
+                  leafSlotId: prepGeneration.leafSlotId as SlotId | null,
+                  viewers: prepGeneration.viewers,
+                  rolloutId,
+                  toolCallId: "",
+                  cache: new Map(),
+                  reader,
+                  writer: toolWriter(writer)
+                }).pipe(Effect.catchCause((cause) => serverFailure("PrepareToolSnapshots")(cause)))
+                if (Object.keys(prepared.frozen).length > 0) snapshot = { ...snapshot, agentToolState: prepared.frozen }
+                if (Object.keys(prepared.state).length > 0)
+                  prepGeneration = { ...prepGeneration, agentToolState: prepared.state }
+
+                const finish = finishing(request, rolloutId)
+                yield* Effect.acquireRelease(
+                  writer.StartRollout({
+                    userId,
+                    chatId,
+                    slotId,
+                    versionId,
+                    rolloutId,
+                    leafSlotId: generation.leafSlotId as SlotId | null,
+                    forkId,
+                    connectionId: model.connectionId as ConnectionId,
+                    modelId: model.modelId as ModelId,
+                    snapshot: `${JSON.stringify({
+                      ...snapshot,
+                      ...(request.storyAt ? { storyAt: request.storyAt } : {}),
+                      ...(decisionsOff.length ? { decisionsOff } : {})
+                    }).slice(0, -1)},"agent":${JSON.stringify({
+                      mode: planned.mode,
+                      contract: plan.contract,
+                      turnCap: plan.turnCap,
+                      inspection: generation.inspection,
+                      tools: prepFrozenTools,
+                      ...(prepLoading.cardSkills.length ? { cardSkills: prepLoading.cardSkills } : {}),
+                      ...(storyMcp && Object.keys(mcpChoices).length ? { mcpChoices } : {})
+                    })}}`,
+                    mode: planned.mode,
+                    issues: generation.issues,
+                    variables: generation.variables,
+                    frozenMessages: generation.frozenMessages.map((m) => ({
+                      ...m,
+                      versionId: m.versionId as VersionId
+                    }))
+                  }),
+                  (_, exit) => finish(exit)
+                ).pipe(
+                  Effect.catchTag("NotFound", () =>
+                    Effect.fail(
+                      new GenerationFailed({ class: "not_found", message: "The model or the message is gone." })
+                    )
+                  ),
+                  Effect.catchTag("AutoRefused", (refused) =>
+                    Effect.fail(
+                      new GenerationFailed({
+                        class: "auto_refused",
+                        message:
+                          refused.reason === "settings"
+                            ? "Not sent: your settings changed after auto replies started this reply."
+                            : "Not sent: this chat changed after auto replies started this reply."
+                      })
+                    )
+                  ),
+                  Effect.catchTag(["StorageError", "RpcClientError"], serverFailure("StartRollout"))
+                )
+
+                const outputStrategy = execution.replies.get("reply")
+                const agentStrategy = execution.replyStrategies.get("agent")
+                const plainStrategy = execution.replyStrategies.get("reply")
+                if (!outputStrategy || !agentStrategy || !plainStrategy)
+                  return yield* new GenerationFailed({
+                    class: "unavailable",
+                    message: "Reply strategy is unavailable."
+                  })
+
+                let phase1:
+                  | {
+                      readonly handoff: PrepHandoff
+                      readonly messages: ReadonlyArray<AgentMessage>
+                      readonly steps: ReadonlyArray<RolloutStep>
+                    }
+                  | undefined
+                let writtenText = ""
+
+                const prepOutput = outputStrategy.create({
+                  prefix: null,
+                  request,
+                  generation: prepGeneration,
+                  rolloutId
+                })
+                const phase1Stream = agentStrategy.run({
+                  purpose: profile.purpose,
+                  request,
+                  generation: prepGeneration,
+                  rolloutId,
+                  output: prepOutput,
+                  providers,
+                  agent: {
+                    plan,
+                    mode: planned.mode,
+                    recentPrefix: prepSnapshot.lcm?.measure?.recentNow,
+                    allowsOutside: false,
+                    tools: prepLoading.offer.tools,
+                    offered: prepFrozenTools,
+                    kind: chat.kind,
+                    cardSkills: prepLoading.cardSkills,
+                    ...(loadingWireFor(execution, prepModel)
+                      ? { loadingWire: loadingWireFor(execution, prepModel)! }
+                      : {}),
+                    reader,
+                    writer,
+                    ...(refusalJudge ? { refusalJudge } : {}),
+                    permit: makePermit({
+                      registries: execution,
+                      reader,
+                      writer,
+                      userId,
+                      chatId,
+                      rolloutId,
+                      story: { mcpChoices, choicesNow: branchMcpNow(request) }
+                    }),
+                    onChanged: (target) => {
+                      hub.publish(target, { _tag: "Reload" })
+                      hub.publish(target, { _tag: "Lcm" })
+                    },
+                    onState: () => hub.publish(chatId, { _tag: "State" }),
+                    onDisplayChanged: () => notices.publish(userId, { _tag: "DisplayPrefsChanged" }),
+                    onLibraryChanged: () => notices.publish(userId, { _tag: "LibraryChanged" }),
+                    splitPhase: {
+                      kind: "prep",
+                      noReply: plan.noReply === true,
+                      onDone: (res) => {
+                        phase1 = res
+                      }
+                    }
+                  },
+                  resolveImages: (input) =>
+                    hydrateMessageImages(
+                      input,
+                      prepModel,
+                      (id) => reader.GetMediaFile({ userId, mediaId: id }),
+                      config.dataDir
+                    )
+                })
+
+                const phase2Stream = Stream.unwrap(
+                  Effect.gen(function* () {
+                    if (!phase1) return Stream.empty
+                    if (phase1.handoff.pass === true && plan.noReply === true) {
+                      return Stream.succeed<import("./Generator.ts").GenerationChunk>({ silent: true })
+                    }
+                    const turnPrep = buildTurnPrep(phase1.messages, prepFrozenTools, phase1.handoff)
+                    const writerAssembled = yield* reader
+                      .AssembleContext({
+                        userId,
+                        chatId,
+                        slotId,
+                        versionId,
+                        forkId,
+                        now: assemblyNow,
+                        timeZone: "UTC",
+                        frozen: null,
+                        partialBatch,
+                        includeVersionState: true,
+                        ...(request.model ? { model: request.model } : {}),
+                        ...(admittedLore ? { decisions: admittedLore } : {}),
+                        agent: {
+                          instructions: "",
+                          speakerCardOnly: plan.assembly?.speakerCardOnly ?? false,
+                          splitPhase: "write",
+                          ...(turnPrep ? { turnPrep } : {})
+                        }
+                      })
+                      .pipe(
+                        Effect.catchTag("AssemblyFailed", (error) =>
+                          Effect.fail(new GenerationFailed({ class: error.reason, message: error.message }))
+                        ),
+                        Effect.catchTag("NotFound", () =>
+                          Effect.fail(
+                            new GenerationFailed({
+                              class: "not_found",
+                              message: "The message being generated is gone."
+                            })
+                          )
+                        ),
+                        Effect.catchTag(["StorageError", "RpcClientError"], serverFailure("AssembleContext"))
+                      )
+                    const writerGen = JSON.parse(writerAssembled.generation) as Generation
+                    const writerModel = writerGen.model
+                    if (writerModel === null) {
+                      return yield* new GenerationFailed({
+                        class: "no_model",
+                        message: "No model is chosen: bind one to this chat, or choose a default model."
+                      })
+                    }
+                    const writerOutput = outputStrategy.create({
+                      prefix: writerModel.prefill === "tool_schema" ? writerGen.request.prefill : null,
+                      request,
+                      generation: writerGen,
+                      rolloutId
+                    })
+                    const rawReply = plainStrategy.run({
+                      purpose: profile.purpose,
+                      request,
+                      generation: writerGen,
+                      rolloutId,
+                      output: writerOutput,
+                      providers,
+                      resolveImages: (input) =>
+                        hydrateMessageImages(
+                          input,
+                          writerModel,
+                          (id) => reader.GetMediaFile({ userId, mediaId: id }),
+                          config.dataDir
+                        )
+                    })
+                    return parsed(request, writerGen, emptyAfterPrefill(request, writerGen, false, rawReply)).pipe(
+                      Stream.tap((chunk) =>
+                        Effect.sync(() => {
+                          if (typeof chunk === "string") writtenText += chunk
+                        })
+                      )
+                    )
+                  })
+                )
+
+                const phase3Stream = Stream.unwrap(
+                  Effect.gen(function* () {
+                    if (!resolvedAgent.postSync || !phase1 || phase1.handoff.pass === true || writtenText.trim() === "")
+                      return Stream.empty
+                    const postTools = prepLoading.offer.tools.filter((t) => POST_SYNC_TOOL_IDS.has(t.id))
+                    if (postTools.length === 0) return Stream.empty
+                    const postAssembled = yield* reader
+                      .AssembleContext({
+                        userId,
+                        chatId,
+                        slotId,
+                        versionId,
+                        forkId,
+                        now: assemblyNow,
+                        timeZone: "UTC",
+                        frozen: null,
+                        partialBatch,
+                        includeVersionState: true,
+                        model: prepModelChoice,
+                        ...(admittedLore ? { decisions: admittedLore } : {}),
+                        agent: {
+                          instructions: postSyncInstructions(postTools.map((t) => t.id)),
+                          speakerCardOnly: plan.assembly?.speakerCardOnly ?? false,
+                          splitPhase: "post",
+                          writtenReply: writtenText
+                        }
+                      })
+                      .pipe(
+                        Effect.map((value) => ({ ok: true as const, value })),
+                        Effect.catch((error) =>
+                          Effect.logWarning("Post-reply sync assembly failed", error).pipe(
+                            Effect.as({ ok: false as const })
+                          )
+                        )
+                      )
+                    if (!postAssembled.ok) {
+                      request.onNotice?.("Post-reply note sync failed; your reply was kept.")
+                      return Stream.empty
+                    }
+                    const postGen = JSON.parse(postAssembled.value.generation) as Generation
+                    const postModel = postGen.model
+                    if (postModel === null) return Stream.empty
+                    const postFrozenTools: ReadonlyArray<FrozenTool> = [
+                      ...postTools.map(frozenTool),
+                      finishPostDefinition
+                    ]
+                    const postOutput = outputStrategy.create({
+                      prefix: null,
+                      request,
+                      generation: postGen,
+                      rolloutId
+                    })
+                    return agentStrategy
+                      .run({
+                        purpose: profile.purpose,
+                        request,
+                        generation: postGen,
+                        rolloutId,
+                        output: postOutput,
+                        providers,
+                        agent: {
+                          plan: {
+                            ...plan,
+                            tools: postTools.map((t) => t.id),
+                            turnCap: Math.min(4, plan.turnCap ?? 4)
+                          },
+                          mode: planned.mode,
+                          allowsOutside: false,
+                          tools: postTools,
+                          offered: postFrozenTools,
+                          kind: chat.kind,
+                          cardSkills: [],
+                          reader,
+                          writer,
+                          ...(refusalJudge ? { refusalJudge } : {}),
+                          onChanged: (target) => {
+                            hub.publish(target, { _tag: "Reload" })
+                            hub.publish(target, { _tag: "Lcm" })
+                          },
+                          onState: () => hub.publish(chatId, { _tag: "State" }),
+                          onDisplayChanged: () => notices.publish(userId, { _tag: "DisplayPrefsChanged" }),
+                          onLibraryChanged: () => notices.publish(userId, { _tag: "LibraryChanged" }),
+                          splitPhase: {
+                            kind: "post",
+                            priorSteps: phase1.steps,
+                            priorMessages: phase1.messages
+                          }
+                        },
+                        resolveImages: (input) =>
+                          hydrateMessageImages(
+                            input,
+                            postModel,
+                            (id) => reader.GetMediaFile({ userId, mediaId: id }),
+                            config.dataDir
+                          )
+                      })
+                      .pipe(
+                        Stream.catch((error) =>
+                          Stream.unwrap(
+                            Effect.logWarning("Post-reply sync failed", error).pipe(
+                              Effect.tap(() =>
+                                Effect.sync(() =>
+                                  request.onNotice?.("Post-reply note sync failed; your reply was kept.")
+                                )
+                              ),
+                              Effect.as(Stream.empty)
+                            )
+                          )
+                        )
+                      )
+                  })
+                )
+
+                return phase1Stream.pipe(Stream.concat(phase2Stream), Stream.concat(phase3Stream))
+              }
+            }
           }
           if (agentic && plan.assembly?.workshop) {
             // Even an empty list tracks dispatch.

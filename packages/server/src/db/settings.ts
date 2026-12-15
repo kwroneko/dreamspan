@@ -18,6 +18,7 @@ import { BLIND_CHATS_KEY, BlindChatsMap } from "@dreamspan/shared/blind.ts"
 import { SourceAdminSettings, SourcePrefs } from "@dreamspan/shared/cardSources.ts"
 import { CostRules } from "@dreamspan/shared/costFormulas.ts"
 import { DecisionPointSetting } from "@dreamspan/shared/decisions.ts"
+import { PrepModelDefault } from "@dreamspan/shared/generation.ts"
 import { LcmDefaults, ModelChoice } from "@dreamspan/shared/lcmSettings.ts"
 import { RefusalRetrySettings } from "@dreamspan/shared/refusalRetry.ts"
 import { GlobalScripts } from "@dreamspan/shared/regexScripts.ts"
@@ -119,6 +120,8 @@ const definitions: ReadonlyArray<SettingDefinition> = [
   },
   { id: ALWAYS_GRANTS, scope: "user", schema: Schema.Record(Schema.String, Schema.Literal("allow")) },
   { id: "generation.model", scope: "user", schema: Schema.NullOr(ModelChoice) },
+  { id: "generation.prep_model", scope: "user", schema: Schema.NullOr(PrepModelDefault) },
+  { id: "generation.prep_post_sync", scope: "user", schema: Schema.Boolean },
   { id: "generation.preset", scope: "user", schema: Schema.NullOr(Schema.String) },
   { id: "generation.judge", scope: "user", schema: Schema.NullOr(ModelChoice) },
   // Whether the judge also reads a reply that was never sent (spec/REPLY-CONTRACT.md §3.6).

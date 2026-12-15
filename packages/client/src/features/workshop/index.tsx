@@ -142,17 +142,16 @@ export const register = () => [
     available: ({ view }) => kindShows(view.chat?.kind, SUBAGENT_MODELS_CHIP),
     component: ({ session }) => <SavedSubagentModelsChip session={session} />
   }),
-  // In a story, the same place, while its tools allow the story helper (spec/SUBAGENTS.md §9).
+  // In a story, right after the model chip whenever Tools are on: hosts the Prep / tools model
+  // selector (split-model agentic RP) and, when a subagent tool is allowed, Subagent models too.
   composerControls.register({
     id: STORY_SUBAGENT_MODELS_CHIP,
     order: 25,
     placement: "strip",
-    // Where the workshop's chip isn't, with tools on and a chosen tools list (the default list
-    // starts no subagents); the chip itself checks that an allowed tool does.
     available: ({ view }) => {
       if (view.chat == null || kindShows(view.chat.kind, SUBAGENT_MODELS_CHIP)) return false
       const resolved = resolveAgentSettings(view.cast, view.cast?.presetAgentDefaults)
-      return resolved.enabled && resolved.tools != null
+      return resolved.enabled
     },
     component: ({ session }) => <StorySubagentModelsChip session={session} />
   }),

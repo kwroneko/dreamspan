@@ -47,12 +47,14 @@ import { declaredTools, replyRoomFor, type ReplyRoom } from "./replyRoom.ts"
 import { contextSize } from "@dreamspan/shared/modelSettings.ts"
 import type { AgentPlan } from "./modes.ts"
 import { countSteps, NO_REPLY, SEND_MESSAGE, stepsOf } from "./steps.ts"
-import { SEND_NUDGES, sendNudgeText } from "@dreamspan/shared/agentInstructions.ts"
+import { FINISH_POST, FINISH_PREP, SEND_NUDGES, sendNudgeText } from "@dreamspan/shared/agentInstructions.ts"
 import { danglingCalls } from "./resume.ts"
-import type { ApprovalPrompt, SubagentRow } from "@dreamspan/shared/agent.ts"
+import type { ApprovalPrompt, RolloutStep, SubagentRow } from "@dreamspan/shared/agent.ts"
 import type { PermitInput, PermitResult } from "./approvals.ts"
 import {
   budgetResult,
+  finishPostDefinition,
+  finishPrepDefinition,
   type FrozenTool,
   frozenTool,
   sendMessageDefinition,
@@ -62,6 +64,7 @@ import {
   type ToolOutput,
   toolWriter
 } from "./tools.ts"
+import type { PrepHandoff } from "./splitTurn.ts"
 import { forTarget, rolloutRequest } from "./wire.ts"
 import { Mailbox } from "./mailbox.ts"
 import { uuidv7 } from "@dreamspan/shared/id.ts"
@@ -169,6 +172,26 @@ export interface AgentRun {
    * its parent. Absent: the run makes its own (its background subagents' reports).
    */
   readonly mailbox?: Mailbox
+  /**
+   * Split-model agentic RP phase (spec/AGENTIC-RP.md): Phase 1 (`prep`) runs tools and ends via
+   * `finish_prep` without streaming prose; Phase 3 (`post`) runs state-mutation tools and ends via
+   * `finish_post` while preserving Phase 1's steps and transcript.
+   */
+  readonly splitPhase?:
+    | {
+        readonly kind: "prep"
+        readonly noReply: boolean
+        readonly onDone: (result: {
+          readonly handoff: PrepHandoff
+          readonly messages: ReadonlyArray<AgentMessage>
+          readonly steps: ReadonlyArray<RolloutStep>
+        }) => void
+      }
+    | {
+        readonly kind: "post"
+        readonly priorSteps: ReadonlyArray<RolloutStep>
+        readonly priorMessages: ReadonlyArray<AgentMessage>
+      }
 }
 
 export interface AgentStrategyInput {
@@ -482,10 +505,13 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
         imagesSent += fits
         return fits
       }
-      const sends = plan.contract !== "final_text"
-      const several = plan.contract === "several"
+      const splitPhase = run.splitPhase
+      const isSplit = splitPhase !== undefined
+      const sends = !isSplit && plan.contract !== "final_text"
+      const several = !isSplit && plan.contract === "several"
       const workshop =
         !run.subagent &&
+        !isSplit &&
         (plan.assembly?.workshop === true || generation.request.workshop === true || run.kind === "workshop")
       const background = several || workshop
       let working = { slotId: request.slotId, versionId: request.versionId }
@@ -493,6 +519,8 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
       let sent: string | undefined
       /** The character passed (`no_reply`): the version is the silent line. */
       let passed = false
+      let prepHandoff: PrepHandoff | undefined
+      let postDone = false
       const send = (message: string) => {
         if (sent !== undefined || passed) return false
         sent = message
@@ -507,7 +535,56 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
         return true
       }
       /** Under the send tool alone, text is never the reply (§3.2): it shows in Steps, not the body. */
-      const sendOnly = plan.contract === "send_message"
+      const sendOnly = !isSplit && plan.contract === "send_message"
+      const finishPrepDef = splitPhase?.kind === "prep" ? finishPrepDefinition(splitPhase.noReply) : undefined
+      const finishPrepTool: AgentTool | undefined = finishPrepDef
+        ? {
+            name: finishPrepDef.name,
+            label: finishPrepDef.label,
+            description: finishPrepDef.description,
+            parameters: finishPrepDef.parameters as AgentTool["parameters"],
+            executionMode: "sequential",
+            execute: async (_id, params) => {
+              if (prepHandoff !== undefined) {
+                return {
+                  content: [{ type: "text", text: "Preparation has already finished." }],
+                  details: null,
+                  isError: true
+                }
+              }
+              const raw = (params ?? {}) as { brief?: unknown; include_call_ids?: unknown; pass?: unknown }
+              const brief = typeof raw.brief === "string" && raw.brief.trim() ? raw.brief.trim() : undefined
+              const includeCallIds = Array.isArray(raw.include_call_ids)
+                ? raw.include_call_ids.filter((id): id is string => typeof id === "string" && id.trim() !== "")
+                : undefined
+              const wantPass = splitPhase?.kind === "prep" && splitPhase.noReply && raw.pass === true
+              prepHandoff = {
+                ...(brief !== undefined ? { brief } : {}),
+                ...(includeCallIds && includeCallIds.length > 0 ? { includeCallIds } : {}),
+                ...(wantPass ? { pass: true } : {})
+              }
+              return {
+                content: [{ type: "text", text: wantPass ? "Passed." : "Prepared." }],
+                details: null,
+                terminate: true
+              }
+            }
+          }
+        : undefined
+      const finishPostTool: AgentTool | undefined =
+        splitPhase?.kind === "post"
+          ? {
+              name: finishPostDefinition.name,
+              label: finishPostDefinition.label,
+              description: finishPostDefinition.description,
+              parameters: finishPostDefinition.parameters as AgentTool["parameters"],
+              executionMode: "sequential",
+              execute: async () => {
+                postDone = true
+                return { content: [{ type: "text", text: "Done." }], details: null, terminate: true }
+              }
+            }
+          : undefined
       /** The pass, where the snapshot froze it beside the send tool. */
       const passDefinition = sendOnly ? run.offered?.find((t) => t.name === NO_REPLY) : undefined
       const passTool = passDefinition
@@ -584,9 +661,11 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
               runPromise(declarePresence(context(id), present)).catch(() => "Who is present could not be saved.")
           )
       // A resume offers the definitions its snapshot froze, exactly as they were sent.
-      const frozen = (run.offered ?? tools.map(frozenTool)).filter(
-        (t) => t.name !== SEND_MESSAGE && t.name !== CALL_TOOL && t.name !== NO_REPLY
+      const frozenBase = (run.offered ?? tools.map(frozenTool)).filter(
+        (t) => t.name !== SEND_MESSAGE && t.name !== CALL_TOOL && t.name !== NO_REPLY && t.name !== FINISH_POST
       )
+      const frozen =
+        finishPrepDef && !frozenBase.some((t) => t.name === FINISH_PREP) ? [...frozenBase, finishPrepDef] : frozenBase
       // Deferred tools (spec/TOOL-LOADING.md): declared from the first request where the wire API
       // declares them (Anthropic), else sent only at their load points (Responses). Without a wire
       // for this model they're all sent from the start, as before.
@@ -603,6 +682,15 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
         ...(passTool
           ? [{ name: passTool.name, description: passTool.description, parameters: passTool.parameters }]
           : []),
+        ...(finishPostTool
+          ? [
+              {
+                name: finishPostTool.name,
+                description: finishPostTool.description,
+                parameters: finishPostTool.parameters
+              }
+            ]
+          : []),
         ...(loadingWire?.declaresDeferred ? frozen.filter((t) => deferred.has(t.name)).map(definition) : [])
       ]
       const dispatch = loadingWire?.dispatcher === true && deferred.size > 0
@@ -613,7 +701,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
       if (run.wireTools) piTools = run.wireTools
       const deferredDefinitions = frozen.filter((t) => deferred.has(t.name)).map(definition)
       const emit = (chunk: GenerationChunk) => void Queue.offerUnsafe(queue, chunk)
-      emit({ agentic: true })
+      if (splitPhase?.kind !== "post") emit({ agentic: true })
       if (several) emit({ several: true })
 
       /** The typed failure behind an `error` turn, for the version's failure class. */
@@ -820,6 +908,8 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                           partialSavedAt = Date.now()
                           savePartial(partial)
                         }, due)
+                      // Split-model Prep and Post phases never stream prose or thinking into the writer's reply body.
+                      if (isSplit) return
                       const decoded = yield* output.decode(event)
                       if (Result.isFailure(decoded) || called) return
                       // Under the send tool alone, a turn's text isn't the reply: it shows in Steps
@@ -1356,6 +1446,8 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
               }
             : passTool
         )
+      if (finishPrepTool) agentTools.push(finishPrepTool)
+      if (finishPostTool) agentTools.push(finishPostTool)
       if (sends)
         agentTools.push(
           dispatch
@@ -1406,7 +1498,11 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                 {
                   role: "rpRequest",
                   timestamp: Date.now(),
-                  ...(sendOnly ? { contract: "send_message" as const } : {})
+                  ...(sendOnly
+                    ? { contract: "send_message" as const }
+                    : splitPhase
+                      ? { contract: splitPhase.kind }
+                      : {})
                 },
                 ...(cap <= 1
                   ? [
@@ -1433,7 +1529,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                   })
                 : null
             ),
-            [sends ? sendTool : undefined, passTool]
+            [sends ? sendTool : undefined, passTool, finishPostTool]
           )
           // A workshop's summaries keep its run within the room for the reply (workshopCompactor.ts).
           if (!execution.chatKinds.get(run.kind ?? "")?.summaryTranscript) {
@@ -1545,6 +1641,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
           if (requests >= cap) return { block: true, reason: "The last model request of this reply can't use tools." }
           if (workshop && toolCall.name === SEND_MESSAGE && (mailbox.waitingFor > 0 || mailbox.hasMail))
             return { block: true, reason: "Wait for your subagents to report before sending the reply." }
+          if (prepHandoff !== undefined || postDone) return { block: true, reason: "This phase has already finished." }
           if (!several && (sent !== undefined || passed))
             return { block: true, reason: "The reply has already been sent." }
           // A process kill after an effect commits must leave its call ID durable,
@@ -1563,7 +1660,15 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
           // A held outgoing send triggered a Mikuswarm refusal redo: finish this turn so siblings settle, then fork.
           if (pendingRedo !== null) return { action: "end" }
           // The cap's request is the last, whatever it asked for; a stop ends the loop here.
-          if (sent !== undefined || passed || requests >= cap || signal?.aborted) return { action: "end" }
+          if (
+            sent !== undefined ||
+            passed ||
+            prepHandoff !== undefined ||
+            postDone ||
+            requests >= cap ||
+            signal?.aborted
+          )
+            return { action: "end" }
           const plain = !message.content.some((p) => p.type === "toolCall")
           const failed = message.stopReason === "error" || message.stopReason === "aborted"
           if (workshop && plain && !failed && (mailbox.waitingFor > 0 || mailbox.hasMail)) return { action: "end" }
@@ -1596,7 +1701,13 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
             mail.length + messages.length === 0 ? undefined : { messages: [...mail, ...messages] }
           if (requests === cap - 1) {
             pendingNudge = undefined
-            return withMail([{ role: "rpApp", content: run.subagent?.writeNow ?? WRITE_NOW, timestamp: Date.now() }])
+            const capNote =
+              splitPhase?.kind === "prep"
+                ? `Finish preparation now and call ${FINISH_PREP}.`
+                : splitPhase?.kind === "post"
+                  ? `Finish syncing notes now and call ${FINISH_POST}.`
+                  : (run.subagent?.writeNow ?? WRITE_NOW)
+            return withMail([{ role: "rpApp", content: capNote, timestamp: Date.now() }])
           }
           if (pendingNudge === undefined)
             return withMail(
@@ -1630,7 +1741,11 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
        * contract, for the per-model metrics (spec/REPLY-CONTRACT.md §3.6).
        */
       const flush = (final = false) => {
-        const messages = agent.state.messages.slice()
+        const ownMessages = agent.state.messages.slice()
+        const messages =
+          splitPhase?.kind === "post"
+            ? [...splitPhase.priorMessages, ...ownMessages.filter((m) => m.role !== "rpRequest")]
+            : ownMessages
         const record =
           final && sendOnly && (input.purpose ?? "generation") === "generation"
             ? contractAttempts(messages, [])
@@ -1682,6 +1797,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
         )
       }
       const shown = new Map<string, string>()
+      let latestSteps: ReadonlyArray<RolloutStep> = []
       const showSteps = (final: boolean, partial?: AssistantMessage, showLastPlain = false) => {
         if (final) stepsFinal = true
         const posted = several
@@ -1713,7 +1829,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
               (workshop && (mailbox.hasMail || mailbox.waitingFor > 0))
           )
           const blocks = workshop ? workshopBlocks(transcript, frozen, false, id, placed) : undefined
-          const steps = placed.map(({ step }) => {
+          const ownSteps = placed.map(({ step }) => {
             const approval = step.kind === "tool" ? waiting.get(step.id) : undefined
             const child = step.kind === "tool" ? children.get(step.id) : undefined
             const progress = step.kind === "tool" && step.status === "running" ? progressOf.get(step.id) : undefined
@@ -1723,6 +1839,8 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
               ? { ...shown, ...approval.presentation, status: "waiting" as const, approval }
               : shown
           })
+          const steps = splitPhase?.kind === "post" ? [...splitPhase.priorSteps, ...ownSteps] : ownSteps
+          if (id === working.versionId) latestSteps = steps
           // The working message says how many background subagents the run waits for (§3.2).
           const json = JSON.stringify([steps, waits, blocks, partial !== undefined])
           if (json === shown.get(id)) continue
@@ -2083,6 +2201,10 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
       mailbox.close()
       yield* Effect.promise(() => flushing)
       showSteps(true)
+      if (splitPhase?.kind === "prep") {
+        const handoff: PrepHandoff = prepHandoff ?? { brief: lastUnsent(agent.state.messages) }
+        splitPhase.onDone({ handoff, messages: agent.state.messages.slice(), steps: latestSteps })
+      }
       yield* Queue.end(queue)
     })
   )

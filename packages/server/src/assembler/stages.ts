@@ -25,9 +25,10 @@ import {
   CARD_JOIN_PREFIX,
   CARD_JOIN_SUFFIX,
   type PresetPrompt,
-  type PromptCondition
+  type PromptCondition,
+  type PromptPhase
 } from "@dreamspan/shared/docs/preset.ts"
-import { conditionOf, triggersFor } from "@dreamspan/shared/presetConditions.ts"
+import { conditionOf, phaseOf, triggersFor } from "@dreamspan/shared/presetConditions.ts"
 import {
   CONTINUE_NUDGE,
   CONTINUE_TEXT,
@@ -1164,6 +1165,37 @@ const conditionHolds = (assembly: Assembly, condition: PromptCondition) => {
   }
 }
 
+/** Which execution phase this assembly represents for preset `phase` filtering (spec/AGENTIC-RP.md). */
+const effectivePhaseOf = (assembly: Assembly): "plain" | "single_agentic" | "prep" | "write" | "post" => {
+  const split = assembly.request.agent?.splitPhase
+  if (split) return split
+  if (assembly.request.agent && !assembly.request.agent.workshop) return "single_agentic"
+  return "plain"
+}
+
+/**
+ * Whether a preset prompt's `phase` admits this execution phase:
+ * - `"all"`: plain, single-model agentic, split Prep, split Write, split Post.
+ * - `"agentic"`: single-model agentic and split Prep (general tool-use rules).
+ * - `"prep"`: split Prep phase only (never single-model agentic).
+ * - `"write"`: plain, single-model agentic, and split Write (prose/style rules).
+ * - `"post"`: split Post-reply sync phase only.
+ */
+const phaseHolds = (assembly: Assembly, phase: PromptPhase): boolean => {
+  if (phase === "all") return true
+  const current = effectivePhaseOf(assembly)
+  switch (phase) {
+    case "agentic":
+      return current === "single_agentic" || current === "prep"
+    case "prep":
+      return current === "prep"
+    case "write":
+      return current === "plain" || current === "single_agentic" || current === "write"
+    case "post":
+      return current === "post"
+  }
+}
+
 /**
  * The prompt collection, as ST's PromptManager builds it: the order's enabled prompts whose
  * condition holds and whose ST triggers allow this generation type, prepared (macros
@@ -1194,7 +1226,9 @@ const collectionOf = (assembly: Assembly): Array<StPrompt> => {
     // Agent instructions in the order only where it's its own message (`agentInstructionsAt`).
     if (prompt.identifier === agentInstructionsPrompt.identifier && agentInstructionsAt(assembly) !== "order") continue
     const condition = conditionOf(prompt)
-    const allowed = entry.enabled && triggersFor(prompt, type) && conditionHolds(assembly, condition)
+    const phase = phaseOf(prompt)
+    const allowed =
+      entry.enabled && triggersFor(prompt, type) && conditionHolds(assembly, condition) && phaseHolds(assembly, phase)
     if (entry.identifier === "chatHistory") afterHistory = true
     if (entry.enabled && !allowed) {
       if (!triggersFor(prompt, type))
@@ -1244,7 +1278,7 @@ const collectionOf = (assembly: Assembly): Array<StPrompt> => {
  */
 const agentInstructionsAt = (assembly: Assembly) => {
   const agent = assembly.request.agent
-  if (!agent || agent.workshop || assembly.request.summarizing) return null
+  if (!agent || agent.workshop || assembly.request.summarizing || agent.splitPhase === "write") return null
   const doc = need(assembly, "preset").doc
   return agentInstructionsPlace(doc.prompts, doc.order).place
 }
@@ -1252,13 +1286,16 @@ const agentInstructionsAt = (assembly: Assembly) => {
 /**
  * The agent instructions' text: the preset's own (macros expanded), or, when it's empty or the
  * preset has no such prompt, the app's default for the tools offered and the reply contract.
+ * Split-model Prep and Post phases always use their phase's harness contract instructions so a
+ * single-model `send_message` override does not contradict `finish_prep` / `finish_post`.
  */
 const agentInstructionsText = (
   assembly: Assembly,
   prompt: PresetPrompt | null,
   condition: PromptCondition = "always"
 ): Text | null => {
-  if (prompt?.content.trim()) {
+  const split = assembly.request.agent?.splitPhase
+  if (split !== "prep" && split !== "post" && prompt?.content.trim()) {
     const text = presetText(
       assembly,
       prompt.identifier,
@@ -1354,11 +1391,13 @@ const prefill = (assembly: Assembly) => {
   const expanded = raw ? presetText(assembly, id, raw).text : ""
   const text = expanded.trimEnd()
   if (!text) return
-  if (assembly.request.agent && type !== "impersonate") {
-    assembly.issues.push({
-      kind: "prefill_dropped",
-      message: "The preset's prefill wasn't sent: the reply mode uses tools."
-    })
+  if (assembly.request.agent && assembly.request.agent.splitPhase !== "write" && type !== "impersonate") {
+    if (assembly.request.agent.splitPhase !== "prep" && assembly.request.agent.splitPhase !== "post") {
+      assembly.issues.push({
+        kind: "prefill_dropped",
+        message: "The preset's prefill wasn't sent: the reply mode uses tools."
+      })
+    }
     return
   }
   if (assembly.model && assembly.model.prefill !== "none" && !assembly.model.continueUnavailable) {
@@ -2953,13 +2992,17 @@ const endOfRequestStage = sync("end-of-request", (assembly) => {
   assembly.renderEndOfRequest = () => {
     const doc = need(assembly, "preset").doc
     const { speaker, personas } = need(assembly, "cast")
+    const split = assembly.request.agent?.splitPhase
     const turn = continuesWithoutPrefill(assembly)
       ? CONTINUE_NUDGE
       : speaker !== null && personas.includes(speaker)
         ? IMPERSONATION_PROMPT
         : GROUP_NUDGE
     const direction = need(assembly, "target").direction?.trim() ? [DIRECTION_PROMPT] : []
-    const parts = [turn, ...direction].flatMap((identifier) => {
+    // Split Prep keeps any OOC direction so Prep sees it, but omits the prose-writing turn nudge;
+    // Split Post omits both and sends only the post-reply sync instructions.
+    const identifiers = split === "post" ? [] : split === "prep" ? direction : [turn, ...direction]
+    const parts = identifiers.flatMap((identifier) => {
       const content = doc.prompts.find((p) => p.identifier === identifier)?.content ?? ""
       if (content.trim() === "") return []
       const text = presetText(assembly, identifier, content)
@@ -3051,7 +3094,8 @@ const workingContextStage = sync("working-context", (assembly) => {
   const state = need(assembly, "state")
   const pins = state.workingPins ?? []
   const manifest = assembly.request.agent?.referenceManifest?.trim() ?? ""
-  if (pins.length === 0 && !manifest) return
+  const turnPrep = assembly.request.agent?.turnPrep?.trim() ?? ""
+  if (pins.length === 0 && !manifest && !turnPrep) return
   const previous = assembly.renderEndOfRequest
   assembly.renderEndOfRequest = () => {
     const end = previous?.()
@@ -3069,6 +3113,10 @@ const workingContextStage = sync("working-context", (assembly) => {
       const rendered = formatWorkingContext(pins, budget, currentDepth, count)
       const piece = env.verbatim("story:working-context", { kind: "assembler", what: "Working context" }, rendered)
       extras.push({ text: rendered, piece })
+    }
+    if (turnPrep) {
+      const piece = env.verbatim("story:turn-prep", { kind: "assembler", what: "Turn prep" }, turnPrep)
+      extras.push({ text: turnPrep, piece })
     }
     if (extras.length === 0) return end
     return {
@@ -3166,6 +3214,15 @@ const messagesStage = sync("messages", (assembly) => {
   const continuation = assembly.continuation
   if (continuation)
     messages.push({ role: "assistant", content: continuation.text, pieces: [continuation.piece], kind: "volatile" })
+  const writtenReply = assembly.request.agent?.writtenReply
+  if (writtenReply) {
+    const piece = need(assembly, "macros").verbatim(
+      "story:written-reply",
+      { kind: "assembler", what: "Written reply" },
+      writtenReply
+    )
+    messages.push({ role: "assistant", content: writtenReply, pieces: [piece], kind: "volatile" })
+  }
   if (end) messages.push({ ...end, kind: "volatile" })
   assembly.endsWithEnd = !!end
   // The only fallback (DESIGN §2.2): without an end-of-request message, a request that would end

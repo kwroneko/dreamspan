@@ -12,6 +12,8 @@ import type { SqlClient } from "effect/sql"
 
 export const DEFAULT_PERSONA = "chat.persona"
 export const DEFAULT_MODEL = "generation.model"
+export const DEFAULT_PREP_MODEL = "generation.prep_model"
+export const DEFAULT_PREP_POST_SYNC = "generation.prep_post_sync"
 export const DEFAULT_PRESET = "generation.preset"
 export const DEFAULT_JUDGE = "generation.judge"
 /** Whether the judge reads a reply that was never sent (spec/REPLY-CONTRACT.md §3.6). */
@@ -78,9 +80,22 @@ export const readDefaults = (sql: SqlClient.SqlClient, userId: UserId) =>
         }
       : null
     const judge = (yield* setting(sql, userId, DEFAULT_JUDGE)) as { connection?: unknown; model?: unknown } | null
+    const prepRaw = yield* setting(sql, userId, DEFAULT_PREP_MODEL)
+    const prepModel =
+      prepRaw === "summary"
+        ? ("summary" as const)
+        : (yield* usable(prepRaw as { connection?: unknown; model?: unknown } | null))
+          ? {
+              connection: (prepRaw as { connection: string }).connection as ConnectionId,
+              model: (prepRaw as { model: string }).model as ModelId
+            }
+          : null
+    const prepPostSync = (yield* setting(sql, userId, DEFAULT_PREP_POST_SYNC)) === true
     return new GenerationDefaults({
       persona: personaOk ? (persona as EntityId) : null,
       model: modelOk ? { connection: model!.connection as ConnectionId, model: model!.model as ModelId } : null,
+      ...(prepModel ? { prepModel } : {}),
+      ...(prepPostSync ? { prepPostSync: true } : {}),
       ...(lcm ? { lcm } : {}),
       ...((yield* usable(judge))
         ? { judge: { connection: judge!.connection as ConnectionId, model: judge!.model as ModelId } }

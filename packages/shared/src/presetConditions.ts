@@ -4,7 +4,7 @@
 // instruction (`endOfRequest.ts`, owner 2026-10-29): four texts of the preset outside the order.
 // ST's group nudge, impersonation prompt and continue nudge map onto three of them; the import
 // and every read of a stored preset go through the same conversion.
-import type { PresetDoc, PresetPrompt, PromptCondition, PromptOrderEntry } from "./docs/preset.ts"
+import type { PresetDoc, PresetPrompt, PromptCondition, PromptOrderEntry, PromptPhase } from "./docs/preset.ts"
 import {
   DIRECTION_PROMPT,
   CONTINUE_NUDGE,
@@ -38,6 +38,21 @@ export const TRIGGERS = [
 
 /** The prompt's condition; absent is always. */
 export const conditionOf = (prompt: PresetPrompt): PromptCondition => prompt.condition ?? "always"
+
+/** The prompt's execution phase; absent is `"all"`. */
+export const phaseOf = (prompt: Pick<PresetPrompt, "phase">): PromptPhase => prompt.phase ?? "all"
+
+/** Execution phases in editor display order. */
+export const PROMPT_PHASES: ReadonlyArray<PromptPhase> = ["all", "agentic", "prep", "write", "post"]
+
+/** Human-readable labels for prompt phases in the preset editor. */
+export const PHASE_LABELS: Readonly<Record<PromptPhase, string>> = {
+  all: "All phases",
+  agentic: "Agentic (with tools)",
+  prep: "Prep phase only",
+  write: "Writing reply",
+  post: "Post-reply sync only"
+}
 
 /**
  * Whether the prompt's ST triggers let it be sent for this generation type, as ST's

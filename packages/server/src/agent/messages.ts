@@ -14,7 +14,7 @@ declare module "@earendil-works/pi-agent-core" {
        * The run gives its reply with the send tool alone (spec/REPLY-CONTRACT.md §3.2): no plain
        * turn is the message, so the steps show them all. Never sent.
        */
-      readonly contract?: "send_message"
+      readonly contract?: "send_message" | "prep" | "post"
     }
     rpUser: {
       readonly role: "rpUser"

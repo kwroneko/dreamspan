@@ -449,6 +449,10 @@ export class Cast extends Schema.Class<Cast>("Cast")({
   agentMcpHelper: Schema.optionalKey(Schema.Record(Schema.String, Schema.Boolean)),
   /** Spoiler-safe steps (DM mode, `agent.spoiler_safe`); absent: off. */
   spoilerSafe: Schema.optionalKey(Schema.Boolean),
+  /** Per-branch Prep / tools model lock (`agent.prep_model`); absent: follows preset → account default. */
+  prepModel: Schema.optionalKey(Schema.String),
+  /** Per-branch post-reply note sync lock (`agent.post_sync`); absent: follows preset → account default. */
+  postSync: Schema.optionalKey(Schema.Boolean),
   /** Active pinned working references (`agent.working_pin`); absent: none. */
   workingPins: Schema.optionalKey(Schema.Array(WorkingPin)),
   /** Working context token budget (`agent.working_budget`); absent: default. */
@@ -555,7 +559,9 @@ export const CastChange = Schema.Union([
     cap: Schema.NullOr(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: MAX_REQUEST_CAP })))
   }),
   /** How agent replies are given from here on (`output.contract`); null follows the preset/app default. */
-  Schema.TaggedStruct("OutputContract", { contract: Schema.NullOr(Schema.Literals(["send_message", "final_text", "both"])) }),
+  Schema.TaggedStruct("OutputContract", {
+    contract: Schema.NullOr(Schema.Literals(["send_message", "final_text", "both"]))
+  }),
   /** The decision points off in this chat from here on (`decision.points`), by id: the whole list. */
   Schema.TaggedStruct("DecisionPoints", {
     off: Schema.Array(Schema.String.check(Schema.isMaxLength(200))).check(Schema.isMaxLength(100))
@@ -580,6 +586,10 @@ export const CastChange = Schema.Union([
   Schema.TaggedStruct("McpHelper", { connection: McpConnectionId, on: Schema.NullOr(Schema.Boolean) }),
   /** Spoiler-safe steps (DM mode, `agent.spoiler_safe`); null follows the preset/app default. */
   Schema.TaggedStruct("SpoilerSafe", { on: Schema.NullOr(Schema.Boolean) }),
+  /** Per-branch Prep / tools model lock (`agent.prep_model`); null follows preset → account default. */
+  Schema.TaggedStruct("PrepModel", { pick: Schema.NullOr(Schema.String.check(Schema.isMaxLength(300))) }),
+  /** Per-branch post-reply note sync lock (`agent.post_sync`); null follows preset → account default. */
+  Schema.TaggedStruct("PostSync", { on: Schema.NullOr(Schema.Boolean) }),
   /** Unpin one or all working references (`agent.working_unpin`). */
   Schema.TaggedStruct("WorkingUnpin", {
     id: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64))),

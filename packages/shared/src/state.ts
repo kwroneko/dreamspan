@@ -232,6 +232,22 @@ export const StateEventData = Schema.Union([
    * `on: null` drops the branch choice to follow the active preset's default again.
    */
   event("agent.spoiler_safe", Schema.Struct({ on: Schema.NullOr(Schema.Boolean) })),
+  /**
+   * Per-branch Prep / tools model lock for split-model agentic RP (spec/AGENTIC-RP.md):
+   * `"same"`, `"summary"`, or `"<connection> <model>"`; null unlocks to follow preset → account default.
+   * Connection/model ids are checked at use against the owner's own connections (matching `subagents.models`).
+   */
+  event(
+    "agent.prep_model",
+    Schema.Struct({
+      pick: Schema.NullOr(Schema.String.check(Schema.isMaxLength(300)))
+    })
+  ),
+  /**
+   * Per-branch post-reply note sync lock for split-model agentic RP (spec/AGENTIC-RP.md);
+   * null unlocks to follow preset → account default (off).
+   */
+  event("agent.post_sync", Schema.Struct({ on: Schema.NullOr(Schema.Boolean) })),
   /** Branch-causal pinned working reference injected at the tail (spec/AGENTIC-RP.md §4.1). */
   event("agent.working_pin", WorkingPin),
   /** Removes one or all pinned working references from this point on (spec/AGENTIC-RP.md §4.1). */
@@ -411,6 +427,8 @@ export const stateKeyIds: { readonly [K in StateEventData["key"]]: StateKeyIds<V
   "agent.mcp": { ids: { connection: { table: "mcp_connection" } } },
   "agent.mcp_helper": { ids: { connection: { table: "mcp_connection" } } },
   "agent.spoiler_safe": { ids: {} },
+  "agent.prep_model": { ids: {} },
+  "agent.post_sync": { ids: {} },
   "agent.working_pin": { ids: {} },
   "agent.working_unpin": { ids: {} },
   "agent.working_budget": { ids: {} },
@@ -663,6 +681,10 @@ export interface ChatState {
   readonly agentMcpHelper?: Readonly<Record<string, boolean>>
   /** `agent.spoiler_safe`: spoiler-safe steps (DM mode); absent or false: normal step display. */
   readonly spoilerSafe?: boolean
+  /** `agent.prep_model`: per-branch Prep / tools model lock (`"same"`, `"summary"`, or `"<connection> <model>"`). */
+  readonly prepModel?: string
+  /** `agent.post_sync`: per-branch post-reply note sync lock. */
+  readonly postSync?: boolean
   /** `agent.working_pin` / `agent.working_unpin`: active pinned working references, oldest first. */
   readonly workingPins?: ReadonlyArray<WorkingPin>
   /** `agent.working_budget`: token budget for working pins; absent: `DEFAULT_WORKING_BUDGET`. */
@@ -915,6 +937,14 @@ const applyCore = (
     case "agent.spoiler_safe": {
       const { spoilerSafe: _was, ...rest } = state
       return data.value.on === null ? rest : { ...rest, spoilerSafe: data.value.on }
+    }
+    case "agent.prep_model": {
+      const { prepModel: _was, ...rest } = state
+      return data.value.pick === null ? rest : { ...rest, prepModel: data.value.pick }
+    }
+    case "agent.post_sync": {
+      const { postSync: _was, ...rest } = state
+      return data.value.on === null ? rest : { ...rest, postSync: data.value.on }
     }
     case "agent.working_pin": {
       const existing = state.workingPins ?? []

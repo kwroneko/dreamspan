@@ -133,6 +133,10 @@ const toEvent = (change: Exclude<CastChange, { readonly _tag: "Persona" }>): Sta
       return { key: "agent.mcp_helper", value: { connection: change.connection, on: change.on } }
     case "SpoilerSafe":
       return { key: "agent.spoiler_safe", value: { on: change.on } }
+    case "PrepModel":
+      return { key: "agent.prep_model", value: { pick: change.pick } }
+    case "PostSync":
+      return { key: "agent.post_sync", value: { on: change.on } }
     case "WorkingUnpin":
       return {
         key: "agent.working_unpin",
@@ -774,6 +778,8 @@ export const makeChatSetupHandlers = Effect.gen(function* () {
       ...(state.agentMcp ? { agentMcp: state.agentMcp } : {}),
       ...(state.agentMcpHelper ? { agentMcpHelper: state.agentMcpHelper } : {}),
       ...(state.spoilerSafe === undefined ? {} : { spoilerSafe: state.spoilerSafe }),
+      ...(state.prepModel === undefined ? {} : { prepModel: state.prepModel }),
+      ...(state.postSync === undefined ? {} : { postSync: state.postSync }),
       ...(state.workingPins?.length ? { workingPins: state.workingPins } : {}),
       ...(state.workingBudget === undefined ? {} : { workingBudget: state.workingBudget }),
       ...(state.storyReferenceFolder ? { storyReferenceFolder: state.storyReferenceFolder } : {}),

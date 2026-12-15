@@ -18,13 +18,14 @@ import {
 } from "@dreamspan/shared/state.ts"
 import { Link } from "@tanstack/react-router"
 import { AsyncResult } from "effect/reactivity"
-import { useState } from "react"
+import { useMemo, useState } from "react"
 import { AppClient } from "../../rpc.ts"
 import { Button } from "../../ui/Button.tsx"
 import { Checkbox } from "../../ui/Choice.tsx"
 import { Field, Fieldset, Input } from "../../ui/Field.tsx"
 import { Select, type SelectItem } from "../../ui/Select.tsx"
 import { Card, CardHeader } from "../../ui/Surface.tsx"
+import { useModelChoiceList } from "../chat/modelChoices.ts"
 import { type EditorStore, useValue } from "./store.ts"
 
 const PATH = ["agent_defaults"]
@@ -94,7 +95,11 @@ function OptionalIntField({
       label={label}
       about={about}
       description={value === undefined ? `App default (${fallback.toLocaleString()}).` : undefined}
-      error={valid ? null : `Leave empty for default, or enter a whole number from ${min.toLocaleString()} to ${max.toLocaleString()}.`}
+      error={
+        valid
+          ? null
+          : `Leave empty for default, or enter a whole number from ${min.toLocaleString()} to ${max.toLocaleString()}.`
+      }
     >
       <div className="flex items-center gap-2">
         <Input
@@ -136,6 +141,28 @@ export function AgentDefaultsSettings({ store }: { store: EditorStore }) {
   const serversResult = useAtomValue(storyServersAtom)
   const available = AsyncResult.isSuccess(replyToolsResult) ? replyToolsResult.value : null
   const servers = AsyncResult.isSuccess(serversResult) ? serversResult.value : null
+  const currentPrepPick = defaults?.prep_model
+  const { choices: modelChoices } = useModelChoiceList(
+    true,
+    currentPrepPick && currentPrepPick.includes(" ") ? currentPrepPick : null
+  )
+  const prepModelItems = useMemo<ReadonlyArray<SelectItem<string>>>(() => {
+    const base: Array<SelectItem<string>> = [
+      { value: "unset", label: "Use account default" },
+      { value: "same", label: "Same as reply model" },
+      { value: "summary", label: "This chat's summary model" }
+    ]
+    const seen = new Set<string>(["unset", "same", "summary"])
+    for (const c of modelChoices) {
+      if (seen.has(c.value)) continue
+      seen.add(c.value)
+      base.push({ value: c.value, label: c.label })
+    }
+    if (currentPrepPick && !seen.has(currentPrepPick)) {
+      base.push({ value: currentPrepPick, label: "Model not found" })
+    }
+    return base
+  }, [modelChoices, currentPrepPick])
 
   const save = (next: PresetAgentDefaultsInput | undefined) => {
     store.setValue(PATH, cleanPresetAgentDefaults(next))
@@ -175,10 +202,7 @@ export function AgentDefaultsSettings({ store }: { store: EditorStore }) {
         }
       />
       <div className="flex flex-col gap-4" data-preset-agent-defaults="">
-        <Field
-          label="Story tools"
-          about="Whether Tools starts on or off for chats using this preset."
-        >
+        <Field label="Story tools" about="Whether Tools starts on or off for chats using this preset.">
           <Select<TriBool>
             items={ENABLED_ITEMS}
             value={toTriBool(defaults?.enabled)}
@@ -331,11 +355,7 @@ export function AgentDefaultsSettings({ store }: { store: EditorStore }) {
                         className="flex items-center justify-between gap-2 rounded-md border border-border px-3 py-2 text-sm text-muted"
                       >
                         <span>An MCP server no longer in this instance</span>
-                        <Button
-                          variant="ghost"
-                          className="h-7 px-2 text-xs"
-                          onClick={() => updateMcp(entry.id, null)}
-                        >
+                        <Button variant="ghost" className="h-7 px-2 text-xs" onClick={() => updateMcp(entry.id, null)}>
                           Remove
                         </Button>
                       </div>
@@ -350,6 +370,28 @@ export function AgentDefaultsSettings({ store }: { store: EditorStore }) {
             </Fieldset>
 
             <Field
+              label="Prep / tools model"
+              about="Optional default model for the split-model Prep / tools phase whenever this preset is active. Stored locally by model id — never exported with the preset."
+            >
+              <Select<string>
+                items={prepModelItems}
+                value={defaults?.prep_model ?? "unset"}
+                onValueChange={(next) => patch({ prep_model: next === "unset" ? undefined : next })}
+              />
+            </Field>
+
+            <Field
+              label="Post-reply note sync"
+              about="When a separate Prep / tools model is active, run a short post-reply pass to sync notes/HUD after the reply is written."
+            >
+              <Select<TriBool>
+                items={SPOILER_ITEMS}
+                value={toTriBool(defaults?.post_sync)}
+                onValueChange={(next) => patch({ post_sync: fromTriBool(next) })}
+              />
+            </Field>
+
+            <Field
               label="Spoiler-safe steps (DM mode)"
               about="Keep streaming tool steps collapsed under a neutral badge while still showing public dice rolls."
             >
@@ -360,10 +402,7 @@ export function AgentDefaultsSettings({ store }: { store: EditorStore }) {
               />
             </Field>
 
-            <Field
-              label="How the reply is given"
-              about="Default output contract for chats using this preset."
-            >
+            <Field label="How the reply is given" about="Default output contract for chats using this preset.">
               <Select<ContractChoice>
                 items={CONTRACT_ITEMS}
                 value={defaults?.output_contract ?? "unset"}

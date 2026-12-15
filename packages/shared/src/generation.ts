@@ -9,9 +9,17 @@ import { ConnectionId } from "./providers.ts"
 /** How the built-in prompt preset is named, apart from an imported preset that ST also calls Default. */
 export const BUILTIN_PRESET_LABEL = "Default (built-in)"
 
+/** The account default for the split-model Prep / tools phase: `"summary"` or a specific model; null is same as reply model. */
+export const PrepModelDefault = Schema.Union([Schema.Literal("summary"), ModelChoice])
+export type PrepModelDefault = typeof PrepModelDefault.Type
+
 export class GenerationDefaults extends Schema.Class<GenerationDefaults>("GenerationDefaults")({
   /** The current account model; none, and replies cannot be generated. */
   model: Schema.NullOr(ModelChoice),
+  /** Account default Prep / tools model for split-model agentic RP; absent or null uses the reply model. */
+  prepModel: Schema.optionalKey(Schema.NullOr(PrepModelDefault)),
+  /** Account default for split-model post-reply note sync; absent is off. */
+  prepPostSync: Schema.optionalKey(Schema.Boolean),
   /** The account persona for new chats only; missing or null means no persona. */
   persona: Schema.optionalKey(Schema.NullOr(EntityId)),
   lcm: Schema.optionalKey(LcmDefaults),
@@ -39,6 +47,8 @@ export class GenerationDefaults extends Schema.Class<GenerationDefaults>("Genera
 export const GenerationDefaultsChange = Schema.Struct({
   persona: Schema.optionalKey(Schema.NullOr(EntityId)),
   model: Schema.optionalKey(Schema.NullOr(ModelChoice)),
+  prepModel: Schema.optionalKey(Schema.NullOr(PrepModelDefault)),
+  prepPostSync: Schema.optionalKey(Schema.Boolean),
   preset: Schema.optionalKey(Schema.NullOr(RefId)),
   judge: Schema.optionalKey(Schema.NullOr(ModelChoice)),
   judgeEndings: Schema.optionalKey(Schema.Boolean),

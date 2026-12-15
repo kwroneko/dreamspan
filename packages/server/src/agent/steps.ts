@@ -1,3 +1,4 @@
+import { FINISH_POST } from "@dreamspan/shared/agentInstructions.ts"
 import { forkStart, isNudge } from "./messages.ts"
 // A transcript as the steps a version shows (spec/AGENTIC.md §5.1): the same projection live,
 // as the loop runs, and afterwards from the stored transcript.
@@ -13,8 +14,8 @@ export const SEND_MESSAGE = "send_message"
 /** A story reply's pass (spec/REPLY-CONTRACT.md §3.1): the ending itself, never a step. */
 export const NO_REPLY = "no_reply"
 
-/** The calls that end the reply: the message, or the pass. */
-const endsReply = (name: string) => name === SEND_MESSAGE || name === NO_REPLY
+/** The calls that end the reply (or post-sync): the message, the pass, or finish_post. */
+const endsReply = (name: string) => name === SEND_MESSAGE || name === NO_REPLY || name === FINISH_POST
 
 const resultText = (content: ReadonlyArray<{ readonly type: string; readonly text?: string }>) =>
   content.flatMap((p) => (p.type === "text" && p.text !== undefined ? [p.text] : [])).join("")
@@ -132,7 +133,12 @@ export const placedSteps = (
   const sendOnly = (messages.find((m) => m.role === "rpRequest") as { contract?: string } | undefined)?.contract
   const writeNowAnswer = messages[plain - 1]?.role === "rpApp" && !isNudge(messages[plain - 1])
   const stray =
-    plain >= 0 && !writeNowAnswer && (sendOnly === "send_message" || messages.slice(0, plain).some((m) => isNudge(m)))
+    plain >= 0 &&
+    !writeNowAnswer &&
+    (sendOnly === "send_message" ||
+      sendOnly === "prep" ||
+      sendOnly === "post" ||
+      messages.slice(0, plain).some((m) => isNudge(m)))
   // A message sent after a plain turn (one the app asked to be sent) makes that turn a step.
   const noFinalText =
     messages.some((m) => m.role === "toolResult" && (m.details as { versionId?: string } | null)?.versionId) &&

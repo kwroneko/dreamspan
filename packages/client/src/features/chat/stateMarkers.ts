@@ -569,6 +569,8 @@ const settingsKind = folded({
     "agent.send_presence",
     "agent.request_cap",
     "agent.spoiler_safe",
+    "agent.prep_model",
+    "agent.post_sync",
     "story.reference_folder",
     "output.contract",
     "decision.points",
@@ -616,6 +618,40 @@ const settingsKind = folded({
             explanation: after.refusalRetry
               ? `${NEXT}, this chat keeps its own refusal retry settings when defaults change elsewhere.`
               : `${NEXT}, this chat follows your default refusal retry settings again.`
+          }
+        ]),
+    ...(before.prepModel === after.prepModel
+      ? []
+      : [
+          {
+            id: "prep-model",
+            text:
+              after.prepModel === undefined
+                ? "Prep model unlocked (follows defaults)"
+                : after.prepModel === "same"
+                  ? "Prep model locked to same as reply model"
+                  : after.prepModel === "summary"
+                    ? "Prep model locked to summary model"
+                    : "Prep model locked for this chat",
+            explanation:
+              after.prepModel === undefined
+                ? `${NEXT}, this chat follows the preset or account default Prep / tools model again.`
+                : `${NEXT}, this chat keeps its own Prep / tools model for split-model turns.`
+          }
+        ]),
+    ...(before.postSync === after.postSync
+      ? []
+      : [
+          {
+            id: "post-sync",
+            text:
+              after.postSync === undefined
+                ? "Post-reply note sync unlocked (follows defaults)"
+                : `Post-reply note sync: ${onOff(after.postSync)}`,
+            explanation:
+              after.postSync === undefined
+                ? `${NEXT}, post-reply note sync follows the preset or account default again.`
+                : `${NEXT}, post-reply note sync is ${onOff(after.postSync)} for this chat.`
           }
         ])
   ]

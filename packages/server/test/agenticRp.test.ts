@@ -11,12 +11,13 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { ChatId, ForkId, SlotId, VersionId } from "@dreamspan/shared/chat.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
-import { cleanPresetAgentDefaults, resolveAgentSettings } from "@dreamspan/shared/agentDefaults.ts"
+import { cleanPresetAgentDefaults, parsePrepModelPick, resolveAgentSettings } from "@dreamspan/shared/agentDefaults.ts"
 import { foldState, type FoldableEvent } from "@dreamspan/shared/state.ts"
 import { formatWorkingContext } from "@dreamspan/shared/workingContext.ts"
 import { STORY_HELPER } from "@dreamspan/shared/subagents.ts"
 import { Effect } from "effect"
 import { defaultMode } from "../src/agent/modes.ts"
+import { buildTurnPrep } from "../src/agent/splitTurn.ts"
 import { evaluateDice, parseDiceExpression, rollDice } from "../src/agent/tools/dice.ts"
 import { LORE_QUERY_CAP_CHARS, lookupLore } from "../src/agent/tools/lore.ts"
 import { exportStPreset } from "../src/formats/preset.ts"
@@ -864,7 +865,11 @@ describe("End-to-end: pin_context by call_id, hidden notes, and tail context ass
           condition: "as_non_narrator" as const
         }
       ]
-      const { chat, version: v1, events } = yield* generateReply(api, {
+      const {
+        chat,
+        version: v1,
+        events
+      } = yield* generateReply(api, {
         connection: { kind: "openai-chat", baseUrl: `${mock.url}/v1` },
         model: {},
         characters: ["Elara"],
@@ -912,96 +917,99 @@ describe("End-to-end: pin_context by call_id, hidden notes, and tail context ass
     }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
   })
 
-  it.live("applies PresetDoc.agent_defaults (including instance-local MCP + helper) with per-chat tri-state override & reset", () => {
-    const config = testConfig()
-    return Effect.gen(function* () {
-      const mcp = yield* Effect.acquireRelease(
-        Effect.promise(() =>
-          startFakeMcpServer({
-            tools: [
-              fakeTool("dnd_search", {
-                description: "Search D&D lore.",
-                annotations: { readOnlyHint: true }
+  it.live(
+    "applies PresetDoc.agent_defaults (including instance-local MCP + helper) with per-chat tri-state override & reset",
+    () => {
+      const config = testConfig()
+      return Effect.gen(function* () {
+        const mcp = yield* Effect.acquireRelease(
+          Effect.promise(() =>
+            startFakeMcpServer({
+              tools: [
+                fakeTool("dnd_search", {
+                  description: "Search D&D lore.",
+                  annotations: { readOnlyHint: true }
+                })
+              ],
+              call: async () => ({
+                content: [{ type: "text", text: "Strahd rules Barovia." }]
               })
-            ],
-            call: async () => ({
-              content: [{ type: "text", text: "Strahd rules Barovia." }]
             })
-          })
-        ),
-        (s) => Effect.promise(() => s.close())
-      )
-      const script = scripted({
-        parent: [{ name: STORY_HELPER, args: { task: "Look up Strahd." }, id: "ph1" }],
-        child: (done, body) => {
-          const mcpTool = (body.tools ?? []).map((t) => t.function.name).find((n) => n.startsWith("mcp_"))
-          return done === 0 && mcpTool ? { name: mcpTool, args: {}, id: "pm1" } : undefined
-        },
-        report: "Strahd rules Barovia.",
-        answer: "The mists close in."
-      })
-      const provider = yield* mockProvider(script.handler)
-      const api = yield* client()
-      const createdMcp = yield* api.CreateMcpConnection({
-        settings: { name: "DndPreset", about: "", transport: "streamable-http", url: mcp.streamableUrl, timeoutS: 30 }
-      })
-      assert.isTrue(createdMcp.check.ok, createdMcp.check.detail)
-      const mcpId = createdMcp.connection.id
+          ),
+          (s) => Effect.promise(() => s.close())
+        )
+        const script = scripted({
+          parent: [{ name: STORY_HELPER, args: { task: "Look up Strahd." }, id: "ph1" }],
+          child: (done, body) => {
+            const mcpTool = (body.tools ?? []).map((t) => t.function.name).find((n) => n.startsWith("mcp_"))
+            return done === 0 && mcpTool ? { name: mcpTool, args: {}, id: "pm1" } : undefined
+          },
+          report: "Strahd rules Barovia.",
+          answer: "The mists close in."
+        })
+        const provider = yield* mockProvider(script.handler)
+        const api = yield* client()
+        const createdMcp = yield* api.CreateMcpConnection({
+          settings: { name: "DndPreset", about: "", transport: "streamable-http", url: mcp.streamableUrl, timeoutS: 30 }
+        })
+        assert.isTrue(createdMcp.check.ok, createdMcp.check.detail)
+        const mcpId = createdMcp.connection.id
 
-      // Preset enables Tools, STORY_HELPER, spoiler_safe, final_text, AND binds DndPreset MCP + helper!
-      // Zero per-chat agent state events are set!
-      const { chat, version: r1 } = yield* generateReply(api, {
-        connection: { kind: "openai-chat", baseUrl: `${provider.url}/v1` },
-        model: {},
-        content: `${TRIGGER} who rules Barovia?`,
-        presetFields: {
-          agent_defaults: {
-            enabled: true,
-            tools: ["search_chat", STORY_HELPER],
-            spoiler_safe: true,
-            output_contract: "final_text",
-            request_cap: 16,
-            working_budget: 10_000,
-            mcp_servers: [{ id: mcpId, enabled: true, helper: true }]
+        // Preset enables Tools, STORY_HELPER, spoiler_safe, final_text, AND binds DndPreset MCP + helper!
+        // Zero per-chat agent state events are set!
+        const { chat, version: r1 } = yield* generateReply(api, {
+          connection: { kind: "openai-chat", baseUrl: `${provider.url}/v1` },
+          model: {},
+          content: `${TRIGGER} who rules Barovia?`,
+          presetFields: {
+            agent_defaults: {
+              enabled: true,
+              tools: ["search_chat", STORY_HELPER],
+              spoiler_safe: true,
+              output_contract: "final_text",
+              request_cap: 16,
+              working_budget: 10_000,
+              mcp_servers: [{ id: mcpId, enabled: true, helper: true }]
+            }
           }
-        }
-      })
+        })
 
-      // Generating with ZERO per-chat agent state events ran agentic tools + preset MCP + helper MCP!
-      assert.lengthOf(
-        mcp.methods().filter((m) => m === "tools/call"),
-        1
-      )
+        // Generating with ZERO per-chat agent state events ran agentic tools + preset MCP + helper MCP!
+        assert.lengthOf(
+          mcp.methods().filter((m) => m === "tools/call"),
+          1
+        )
 
-      // GetCast surfaces presetAgentDefaults cleanly without needing any chat state events.
-      const cast = yield* api.GetCast({ chatId: chat.id, forkId: chat.currentForkId, slotId: r1.slotId })
-      assert.strictEqual(cast.agentEnabled, undefined)
-      assert.strictEqual(cast.presetAgentDefaults?.enabled, true)
-      assert.strictEqual(cast.presetAgentDefaults?.spoiler_safe, true)
-      assert.deepStrictEqual(cast.presetAgentDefaults?.mcp_servers, [{ id: mcpId, enabled: true, helper: true }])
+        // GetCast surfaces presetAgentDefaults cleanly without needing any chat state events.
+        const cast = yield* api.GetCast({ chatId: chat.id, forkId: chat.currentForkId, slotId: r1.slotId })
+        assert.strictEqual(cast.agentEnabled, undefined)
+        assert.strictEqual(cast.presetAgentDefaults?.enabled, true)
+        assert.strictEqual(cast.presetAgentDefaults?.spoiler_safe, true)
+        assert.deepStrictEqual(cast.presetAgentDefaults?.mcp_servers, [{ id: mcpId, enabled: true, helper: true }])
 
-      // Explicitly overriding spoilerSafe to false on the chat wins over preset true, and null resets back!
-      yield* api.ChangeCast({
-        chatId: chat.id,
-        forkId: chat.currentForkId,
-        slotId: r1.slotId,
-        change: { _tag: "SpoilerSafe", on: false }
-      })
-      const castOff = yield* api.GetCast({ chatId: chat.id, forkId: chat.currentForkId, slotId: r1.slotId })
-      assert.strictEqual(castOff.spoilerSafe, false)
-      assert.strictEqual(resolveAgentSettings(castOff, castOff.presetAgentDefaults).spoilerSafe, false)
+        // Explicitly overriding spoilerSafe to false on the chat wins over preset true, and null resets back!
+        yield* api.ChangeCast({
+          chatId: chat.id,
+          forkId: chat.currentForkId,
+          slotId: r1.slotId,
+          change: { _tag: "SpoilerSafe", on: false }
+        })
+        const castOff = yield* api.GetCast({ chatId: chat.id, forkId: chat.currentForkId, slotId: r1.slotId })
+        assert.strictEqual(castOff.spoilerSafe, false)
+        assert.strictEqual(resolveAgentSettings(castOff, castOff.presetAgentDefaults).spoilerSafe, false)
 
-      yield* api.ChangeCast({
-        chatId: chat.id,
-        forkId: chat.currentForkId,
-        slotId: r1.slotId,
-        change: { _tag: "SpoilerSafe", on: null }
-      })
-      const castReset = yield* api.GetCast({ chatId: chat.id, forkId: chat.currentForkId, slotId: r1.slotId })
-      assert.strictEqual(castReset.spoilerSafe, undefined)
-      assert.strictEqual(resolveAgentSettings(castReset, castReset.presetAgentDefaults).spoilerSafe, true)
-    }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
-  })
+        yield* api.ChangeCast({
+          chatId: chat.id,
+          forkId: chat.currentForkId,
+          slotId: r1.slotId,
+          change: { _tag: "SpoilerSafe", on: null }
+        })
+        const castReset = yield* api.GetCast({ chatId: chat.id, forkId: chat.currentForkId, slotId: r1.slotId })
+        assert.strictEqual(castReset.spoilerSafe, undefined)
+        assert.strictEqual(resolveAgentSettings(castReset, castReset.presetAgentDefaults).spoilerSafe, true)
+      }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
+    }
+  )
 
   it.effect("lookup_lore supports list mode, batch entries read, and caps oversized query output to excerpts", () =>
     Effect.gen(function* () {
@@ -1009,7 +1017,13 @@ describe("End-to-end: pin_context by call_id, hidden notes, and tail context ass
       const stubEntries = [
         { book: "Faerun", uid: 1, title: "Waterdeep North", keys: ["waterdeep", "north"], content: longBody("North") },
         { book: "Faerun", uid: 2, title: "Waterdeep Docks", keys: ["waterdeep", "docks"], content: longBody("Docks") },
-        { book: "Faerun", uid: 3, title: "Yawning Portal", keys: ["tavern", "portal"], content: "Famous tavern above Undermountain." }
+        {
+          book: "Faerun",
+          uid: 3,
+          title: "Yawning Portal",
+          keys: ["tavern", "portal"],
+          content: "Famous tavern above Undermountain."
+        }
       ]
       const ctx = {
         userId: "u1" as UserId,
@@ -1138,5 +1152,434 @@ describe("End-to-end: pin_context by call_id, hidden notes, and tail context ass
       assert.isUndefined(readActive.isError)
       assert.include(readActive.text, "ACTIVE_SHEET_BODY")
     })
+  )
+})
+
+describe("Split-model Agentic RP (Prep → Write → Post + PromptPhase)", () => {
+  const chunk = (delta: Record<string, unknown>, finish: string | null) => ({
+    id: "chatcmpl-split",
+    object: "chat.completion.chunk",
+    choices: [{ index: 0, delta, finish_reason: finish }]
+  })
+
+  const toolCall = (id: string, name: string, args: Record<string, unknown>) => [
+    chunk(
+      {
+        role: "assistant",
+        tool_calls: [{ index: 0, id, type: "function", function: { name, arguments: JSON.stringify(args) } }]
+      },
+      null
+    ),
+    chunk({}, "tool_calls")
+  ]
+
+  const textReply = (text: string) => [chunk({ role: "assistant", content: text }, null), chunk({}, "stop")]
+
+  it.effect(
+    "resolveAgentSettings honors branch > preset > account > default for prepModel and postSync and strips prep_model on ST export",
+    () =>
+      Effect.sync(() => {
+        const account = {
+          prepModel: { connection: "c_acc", model: "m_acc" },
+          prepPostSync: true
+        } as const
+        const preset = cleanPresetAgentDefaults({
+          enabled: true,
+          prep_model: "c_pre m_pre",
+          post_sync: false
+        })
+        assert.isDefined(preset)
+        assert.strictEqual(preset!.prep_model, "c_pre m_pre")
+        assert.strictEqual(preset!.post_sync, false)
+
+        // Account default applies when neither chat nor preset sets it.
+        const fromAccount = resolveAgentSettings({}, null, account)
+        assert.strictEqual(fromAccount.prepModel, "c_acc m_acc")
+        assert.strictEqual(fromAccount.prepModelSource, "account")
+        assert.strictEqual(fromAccount.postSync, true)
+        assert.strictEqual(fromAccount.postSyncSource, "account")
+
+        // Preset default overrides account default.
+        const fromPreset = resolveAgentSettings({}, preset, account)
+        assert.strictEqual(fromPreset.prepModel, "c_pre m_pre")
+        assert.strictEqual(fromPreset.prepModelSource, "preset")
+        assert.strictEqual(fromPreset.postSync, false)
+        assert.strictEqual(fromPreset.postSyncSource, "preset")
+
+        // Explicit chat branch lock overrides preset & account (including locking back to "same").
+        const fromChat = resolveAgentSettings({ prepModel: "same", postSync: true }, preset, account)
+        assert.strictEqual(fromChat.prepModel, "same")
+        assert.strictEqual(fromChat.prepModelSource, "chat")
+        assert.strictEqual(fromChat.postSync, true)
+        assert.strictEqual(fromChat.postSyncSource, "chat")
+
+        // parsePrepModelPick parses all forms safely.
+        assert.deepStrictEqual(parsePrepModelPick("same"), { kind: "same" })
+        assert.deepStrictEqual(parsePrepModelPick("summary"), { kind: "summary" })
+        assert.deepStrictEqual(parsePrepModelPick("c1 m1"), { kind: "model", connection: "c1", model: "m1" })
+        assert.deepStrictEqual(parsePrepModelPick("malformed"), { kind: "same" })
+
+        // ST preset export must never leak instance-local prep_model or post_sync.
+        const exported = exportStPreset({ ...builtinPreset, agent_defaults: preset }) as Record<string, unknown>
+        assert.notProperty(exported, "agent_defaults")
+        assert.notInclude(JSON.stringify(exported), "c_pre")
+
+        // buildTurnPrep formats dice, state mutations, include_call_ids (unwrapping <tool_data>), and brief.
+        const turnPrep = buildTurnPrep(
+          [
+            {
+              role: "assistant",
+              content: [
+                {
+                  type: "toolCall",
+                  id: "tc_dice",
+                  name: "roll_dice",
+                  arguments: { expression: "1d20+3", hidden: true }
+                },
+                { type: "toolCall", id: "tc_note", name: "write_note", arguments: { title: "Party" } },
+                { type: "toolCall", id: "tc_lore", name: "lookup_lore", arguments: { query: "Strahd" } }
+              ],
+              api: "openai-completions",
+              provider: "openai",
+              model: "prep-model",
+              usage: {
+                input: 0,
+                output: 0,
+                cacheRead: 0,
+                cacheWrite: 0,
+                totalTokens: 0,
+                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }
+              },
+              stopReason: "toolUse",
+              timestamp: 1
+            },
+            {
+              role: "toolResult",
+              toolCallId: "tc_dice",
+              toolName: "roll_dice",
+              content: [{ type: "text", text: "1d20+3 = 18" }],
+              details: null,
+              isError: false,
+              timestamp: 2
+            },
+            {
+              role: "toolResult",
+              toolCallId: "tc_note",
+              toolName: "write_note",
+              content: [{ type: "text", text: "Created note Party." }],
+              details: null,
+              isError: false,
+              timestamp: 3
+            },
+            {
+              role: "toolResult",
+              toolCallId: "tc_lore",
+              toolName: "lookup_lore",
+              content: [{ type: "text", text: "Lord of Barovia." }],
+              details: null,
+              isError: false,
+              timestamp: 4
+            }
+          ],
+          [
+            { name: "roll_dice", label: "Rolled", description: "", parameters: {}, effect: "read" },
+            {
+              name: "write_note",
+              label: "Wrote note",
+              description: "",
+              parameters: {},
+              effect: "chat_state",
+              titleField: "title"
+            },
+            {
+              name: "lookup_lore",
+              label: "Looked up lore",
+              description: "",
+              parameters: {},
+              effect: "read",
+              titleField: "query"
+            }
+          ],
+          { brief: "Keep the tone tense.", includeCallIds: ["tc_lore"] }
+        )
+        assert.include(turnPrep, "<turn_prep>")
+        assert.include(turnPrep, "1d20+3 = 18")
+        assert.include(turnPrep, "hidden DM roll")
+        assert.include(turnPrep, "write_note (Party): Created note Party.")
+        assert.include(turnPrep, "Lord of Barovia.")
+        assert.include(turnPrep, "Keep the tone tense.")
+      })
+  )
+
+  it.live(
+    "runs Prep -> Write (0 tools + <turn_prep>) -> Post-reply sync, enforces PromptPhase matrix, and reverts on swipe / pass",
+    () => {
+      const config = testConfig()
+
+      // Track every HTTP request sent to the mock provider with its model, tools, and prompt text.
+      const seen: Array<{
+        readonly model: string
+        readonly toolNames: ReadonlyArray<string>
+        readonly text: string
+      }> = []
+
+      const phasePrompt = (id: string, phase: "all" | "agentic" | "prep" | "write" | "post", markerText: string) => ({
+        identifier: id,
+        name: id,
+        role: "system" as const,
+        content: markerText,
+        system_prompt: false,
+        marker: false,
+        injection_position: "relative" as const,
+        injection_depth: 4,
+        injection_order: 100,
+        injection_trigger: [] as Array<string>,
+        forbid_overrides: false,
+        ...(phase === "all" ? {} : { phase })
+      })
+
+      let reqIndex = 0
+      return Effect.gen(function* () {
+        const mock = yield* Effect.acquireRelease(
+          Effect.promise(() =>
+            startMockProvider((req, res) => {
+              const body = req.body as {
+                readonly model?: string
+                readonly tools?: ReadonlyArray<{ readonly function?: { readonly name?: string } }>
+              }
+              const model = body.model ?? ""
+              const toolNames = (body.tools ?? []).map((t) => t.function?.name ?? "")
+              seen.push({ model, toolNames, text: JSON.stringify(req.body) })
+
+              const step = reqIndex++
+              // Turn 1 (Single-model check FIRST — prepModel="same"): verify "prep" NEVER fires in single-model!
+              if (step === 0) {
+                sse(res, [...toolCall("s_send", "send_message", { message: "Single-model reply." }), "[DONE]"])
+                return
+              }
+              // Turn 2 (Split-model 3-phase):
+              // step 1: Phase 1 Prep req 1 (roll_dice + write_note HUD + list_notes)
+              if (step === 1) {
+                sse(res, [
+                  chunk(
+                    {
+                      role: "assistant",
+                      tool_calls: [
+                        {
+                          index: 0,
+                          id: "p_dice",
+                          type: "function",
+                          function: {
+                            name: "roll_dice",
+                            arguments: JSON.stringify({ expression: "1d20+4", reason: "Stealth" })
+                          }
+                        },
+                        {
+                          index: 1,
+                          id: "p_note",
+                          type: "function",
+                          function: {
+                            name: "write_note",
+                            arguments: JSON.stringify({
+                              title: "Party",
+                              content: "## Status\nHP 24/32",
+                              hud: true,
+                              summary: "HP 24/32"
+                            })
+                          }
+                        },
+                        {
+                          index: 2,
+                          id: "p_list",
+                          type: "function",
+                          function: { name: "list_notes", arguments: JSON.stringify({}) }
+                        }
+                      ]
+                    },
+                    null
+                  ),
+                  chunk({}, "tool_calls"),
+                  "[DONE]"
+                ])
+                return
+              }
+              // step 2: Phase 1 Prep req 2 (finish_prep with brief + include_call_ids)
+              if (step === 2) {
+                sse(res, [
+                  ...toolCall("p_finish", "finish_prep", {
+                    brief: "Tobin slipped past the guard cleanly.",
+                    include_call_ids: ["p_list"]
+                  }),
+                  "[DONE]"
+                ])
+                return
+              }
+              // step 3: Phase 2 Write (plain text reply on writer-model)
+              if (step === 3) {
+                sse(res, [...textReply("You slip past the guard into the torchlit hall."), "[DONE]"])
+                return
+              }
+              // step 4: Phase 3 Post-reply sync req 1 (edit_note updating HP to 18/32)
+              if (step === 4) {
+                sse(res, [
+                  ...toolCall("post_edit", "edit_note", {
+                    note: "Party",
+                    section: "Status",
+                    content: "HP 18/32",
+                    summary: "HP 18/32"
+                  }),
+                  "[DONE]"
+                ])
+                return
+              }
+              // step 5: Phase 3 Post-reply sync req 2 (finish_post)
+              if (step === 5) {
+                sse(res, [...toolCall("post_done", "finish_post", {}), "[DONE]"])
+                return
+              }
+              // step 6: Turn 2 swipe -> finish_prep({ pass: true }) skips Writer & Post!
+              if (step === 6) {
+                sse(res, [...toolCall("p_pass", "finish_prep", { pass: true }), "[DONE]"])
+                return
+              }
+              sse(res, [...textReply("Fallback."), "[DONE]"])
+            })
+          ),
+          (m) => Effect.promise(() => m.close())
+        )
+
+        const api = yield* client()
+        const reader = yield* Reader
+        const customPrompts = [
+          phasePrompt("p_all", "all", "PHASE_MARKER_ALL"),
+          phasePrompt("p_agentic", "agentic", "PHASE_MARKER_AGENTIC"),
+          phasePrompt("p_prep", "prep", "PHASE_MARKER_PREP"),
+          phasePrompt("p_write", "write", "PHASE_MARKER_WRITE"),
+          phasePrompt("p_post", "post", "PHASE_MARKER_POST")
+        ]
+        const presetFields = {
+          prompts: [...builtinPreset.prompts, ...customPrompts],
+          order: [...builtinPreset.order, ...customPrompts.map((p) => ({ identifier: p.identifier, enabled: true }))]
+        }
+
+        // Turn 1: Single-model agentic (no prepModel configured yet)
+        const {
+          version: v1,
+          events,
+          chat
+        } = yield* generateReply(api, {
+          connection: { kind: "openai-chat", baseUrl: `${mock.url}/v1` },
+          modelKey: "writer-model",
+          model: {},
+          presetFields,
+          mira: { description: "An impartial tabletop DM." },
+          state: [
+            { key: "agent.enabled", value: { on: true } },
+            {
+              key: "agent.tools",
+              value: { tools: ["roll_dice", "list_notes", "write_note", "edit_note"] }
+            }
+          ]
+        })
+        assert.strictEqual(v1.content, "Single-model reply.")
+        assert.strictEqual(seen.length, 1)
+        // Critical matrix check: single-model agentic gets ALL + AGENTIC + WRITE, and NEVER PREP or POST!
+        assert.strictEqual(seen[0]!.model, "writer-model")
+        assert.include(seen[0]!.text, "PHASE_MARKER_ALL")
+        assert.include(seen[0]!.text, "PHASE_MARKER_AGENTIC")
+        assert.include(seen[0]!.text, "PHASE_MARKER_WRITE")
+        assert.notInclude(seen[0]!.text, "PHASE_MARKER_PREP")
+        assert.notInclude(seen[0]!.text, "PHASE_MARKER_POST")
+
+        // Add a second model ("prep-model") on the same connection and configure it as account Prep model + postSync!
+        const conns = yield* api.ListConnections()
+        const connId = conns[0]!.id
+        const prepModel = yield* api.AddUserModel({
+          connectionId: connId,
+          key: "prep-model",
+          overrides: {}
+        })
+        yield* api.ChangeGenerationDefaults({
+          change: { prepModel: { connection: connId, model: prepModel.id }, prepPostSync: true }
+        })
+
+        // Turn 2: Split-model 3-phase turn (Prep -> Write -> Post)
+        const u2 = yield* posted(
+          api.SendMessage({
+            chatId: chat.id,
+            parentSlotId: v1.slotId as SlotId,
+            branch: false,
+            content: "I sneak past the guard."
+          })
+        )
+        const r2 = yield* posted(api.Generate({ chatId: chat.id, parentSlotId: u2.entry.slotId, branch: false }))
+        yield* eventually(() => finished(events, r2.entry.version.id) !== undefined)
+        const v2 = finished(events, r2.entry.version.id)!
+        assert.strictEqual(v2.status, "complete")
+        assert.strictEqual(v2.content, "You slip past the guard into the torchlit hall.")
+
+        // Requests 1 & 2 = Phase 1 Prep on prep-model
+        assert.strictEqual(seen.length, 6)
+        assert.strictEqual(seen[1]!.model, "prep-model")
+        assert.include(seen[1]!.toolNames, "roll_dice")
+        assert.include(seen[1]!.toolNames, "finish_prep")
+        assert.notInclude(seen[1]!.toolNames, "send_message")
+        assert.include(seen[1]!.text, "PHASE_MARKER_ALL")
+        assert.include(seen[1]!.text, "PHASE_MARKER_AGENTIC")
+        assert.include(seen[1]!.text, "PHASE_MARKER_PREP")
+        assert.notInclude(seen[1]!.text, "PHASE_MARKER_WRITE")
+        assert.notInclude(seen[1]!.text, "PHASE_MARKER_POST")
+
+        // Request 3 = Phase 2 Write on writer-model (0 tools + <turn_prep> + WRITE prompt)
+        assert.strictEqual(seen[3]!.model, "writer-model")
+        assert.strictEqual(seen[3]!.toolNames.length, 0)
+        assert.include(seen[3]!.text, "PHASE_MARKER_ALL")
+        assert.include(seen[3]!.text, "PHASE_MARKER_WRITE")
+        assert.notInclude(seen[3]!.text, "PHASE_MARKER_AGENTIC")
+        assert.notInclude(seen[3]!.text, "PHASE_MARKER_PREP")
+        assert.notInclude(seen[3]!.text, "PHASE_MARKER_POST")
+        assert.include(seen[3]!.text, "<turn_prep>")
+        assert.include(seen[3]!.text, "Stealth: 1d20+4 = ")
+        assert.include(seen[3]!.text, "Tobin slipped past the guard cleanly.")
+        assert.include(seen[3]!.text, "Party")
+
+        // Requests 4 & 5 = Phase 3 Post-reply sync on prep-model (state-mutation tools only + written reply + POST prompt)
+        assert.strictEqual(seen[4]!.model, "prep-model")
+        assert.include(seen[4]!.toolNames, "edit_note")
+        assert.include(seen[4]!.toolNames, "finish_post")
+        assert.notInclude(seen[4]!.toolNames, "roll_dice")
+        assert.notInclude(seen[4]!.toolNames, "list_notes")
+        assert.include(seen[4]!.text, "PHASE_MARKER_ALL")
+        assert.include(seen[4]!.text, "PHASE_MARKER_POST")
+        assert.notInclude(seen[4]!.text, "PHASE_MARKER_AGENTIC")
+        assert.notInclude(seen[4]!.text, "PHASE_MARKER_PREP")
+        assert.notInclude(seen[4]!.text, "PHASE_MARKER_WRITE")
+        assert.include(seen[4]!.text, "You slip past the guard into the torchlit hall.")
+
+        // Confirm Cast has HUD note updated by Phase 3 (HP 18/32)!
+        const castAfter2 = yield* api.GetCast({ chatId: chat.id, forkId: chat.currentForkId, slotId: r2.entry.slotId })
+        assert.strictEqual(castAfter2.hudNotes?.length, 1)
+        assert.strictEqual(castAfter2.hudNotes![0]!.summary, "HP 18/32")
+        assert.include(castAfter2.hudNotes![0]!.content, "HP 18/32")
+
+        // Turn 2 swipe: Prep calls finish_prep({ pass: true }) -> Writer is NOT called, version is silent,
+        // and both Phase 1 + Phase 3 note mutations are cleanly reverted!
+        const me = yield* api.Whoami()
+        const { entry: slot2 } = yield* reader.GetSlot({ userId: me.id, slotId: r2.entry.slotId })
+        const swipe2 = yield* api.Regenerate({ slotId: slot2.slotId, expectedRowVersion: slot2.rowVersion })
+        yield* eventually(() => finished(events, swipe2.version.id) !== undefined)
+        const v2Swipe = finished(events, swipe2.version.id)!
+        assert.strictEqual(v2Swipe.mark, "silent")
+        // Only 1 request made for the pass (step 6); Writer was skipped!
+        assert.strictEqual(seen.length, 7)
+        assert.strictEqual(seen[6]!.model, "prep-model")
+        const castAfterSwipe = yield* api.GetCast({
+          chatId: chat.id,
+          forkId: chat.currentForkId,
+          slotId: r2.entry.slotId
+        })
+        assert.isUndefined(castAfterSwipe.hudNotes)
+      }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
+    }
   )
 })
