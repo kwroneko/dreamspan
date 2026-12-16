@@ -974,6 +974,28 @@ export type DraftChatPreview = typeof DraftChatPreview.Type
 /** Versions one metrics read takes. */
 export const MAX_METRICS_VERSIONS = 200
 
+/** Running spend of a single purpose bucket within a chat (`GetChatCost`). */
+export const ChatCostByPurpose = Schema.Struct({
+  purpose: Schema.String,
+  requests: Schema.Int,
+  amounts: Schema.Array(CostAmount),
+  unpriced: Schema.Int
+})
+export type ChatCostByPurpose = typeof ChatCostByPurpose.Type
+
+/**
+ * Total recorded spend across all `llm_requests` attributed to a chat (all swipes, retries,
+ * prep/write/post-sync phases, summaries, and decisions — exact with zero double-counting).
+ */
+export const ChatCost = Schema.Struct({
+  chatId: ChatId,
+  totalRequests: Schema.Int,
+  amounts: Schema.Array(CostAmount),
+  unpriced: Schema.Int,
+  byPurpose: Schema.Array(ChatCostByPurpose)
+})
+export type ChatCost = typeof ChatCost.Type
+
 export class InspectorApi extends RpcGroup.make(
   /** The context a version was generated from, as sent; NotFound without one. */
   Rpc.make("GetRunContext", {
@@ -1011,6 +1033,12 @@ export class DraftPreviewApi extends RpcGroup.make(
   Rpc.make("GetNextRequest", {
     payload: { chatId: ChatId, forkId: Schema.optionalKey(Schema.NullOr(ForkId)), leafSlotId: Schema.NullOr(SlotId) },
     success: Schema.NullOr(DraftRequest),
+    error: Schema.Union([NotFound, ServerError])
+  }),
+  /** Running total cost across all finished requests attributed to this chat. */
+  Rpc.make("GetChatCost", {
+    payload: { chatId: ChatId },
+    success: ChatCost,
     error: Schema.Union([NotFound, ServerError])
   })
 ) {}

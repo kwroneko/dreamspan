@@ -2405,6 +2405,28 @@ const matrix: { readonly [Tag in Rpc.Tag<AppRpcs>]: Entry } = {
         )
       ]).pipe(Effect.asVoid)
   },
+  SplitSwipe: {
+    probe: (actor, owner) =>
+      Effect.gen(function* () {
+        const theirs = yield* ownSlot(owner)
+        yield* refused(
+          actor.api.SplitSwipe({
+            versionId: owner.chat.versionId,
+            expectedRowVersion: theirs.rowVersion,
+            action: "delete_post_sync"
+          }),
+          "NotFound"
+        )
+        yield* refused(
+          actor.api.SplitSwipe({
+            versionId: owner.chat.versionId,
+            expectedRowVersion: theirs.rowVersion,
+            action: "rewrite_keep_prep"
+          }),
+          "NotFound"
+        )
+      })
+  },
   VersionAmendments: {
     probe: (actor, owner) => refused(actor.api.VersionAmendments({ versionId: owner.chat.versionId }), "NotFound")
   },
@@ -3260,6 +3282,14 @@ const matrix: { readonly [Tag in Rpc.Tag<AppRpcs>]: Entry } = {
         assert.strictEqual(own.length, 1)
         assert.strictEqual(own[0]!.versionId, owner.chat.generatingId)
         assert.strictEqual(own[0]!.requests, 1)
+      })
+  },
+  GetChatCost: {
+    probe: (actor, owner) =>
+      Effect.gen(function* () {
+        yield* refused(actor.api.GetChatCost({ chatId: owner.chat.chatId }), "NotFound")
+        const own = yield* owner.api.GetChatCost({ chatId: owner.chat.chatId })
+        assert.strictEqual(own.chatId, owner.chat.chatId)
       })
   },
   // --- Chat setup, speakers and the send queue (chatSetupApi.ts).

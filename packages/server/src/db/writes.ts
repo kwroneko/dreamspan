@@ -628,7 +628,8 @@ export const makeWriteHandlers = (bin: Bin) =>
         commitDraft,
         commitReasoningDraft,
         blockEdits,
-        cloneWorkshop
+        cloneWorkshop,
+        skipSourceStateCopy
       }) =>
         Effect.gen(function* () {
           // The row version the user saw is the slot's as their fork shows it (slotInFork).
@@ -656,9 +657,11 @@ export const makeWriteHandlers = (bin: Bin) =>
           if (model)
             yield* sql`UPDATE versions SET connection_id = ${model.connection}, model_id = ${model.model}
               WHERE id = ${inserted.id}`
-          // `resumed` versions copy their filtered state events & rollout in StartResumedVersion.
+          // `resumed` versions and partial split swipes copy their filtered state events & rollout explicitly.
           const inheritSourceState =
-            version.sourceVersionId !== undefined && (version.origin === "edited" || version.origin === "generated")
+            !skipSourceStateCopy &&
+            version.sourceVersionId !== undefined &&
+            (version.origin === "edited" || version.origin === "generated")
           const source =
             version.sourceVersionId && (cloneWorkshop || blockEdits !== undefined || inheritSourceState)
               ? yield* ownedVersion(userId, version.sourceVersionId, true)

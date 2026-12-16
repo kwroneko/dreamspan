@@ -1179,6 +1179,25 @@ export class MessageVersionApi extends RpcGroup.make(
     payload: { chatId: ChatId, forkId: ForkId, versionId: VersionId },
     success: PathEntry,
     error: Schema.Union([...Errors])
+  }),
+  /**
+   * Partial split-model swipe on a slot (spec/AGENTIC-RP.md): creates a new flat swipe from a
+   * split-model version:
+   * - `rewrite_keep_prep`: copies Phase 1 Prep's state & handoff, runs Write + optional Post-sync fresh.
+   * - `post_sync`: keeps the reply text and Phase 1 Prep's state, drops any old Post-sync state, and
+   *   runs Phase 3 Post-sync fresh ("Run post-sync" / "Redo post-sync").
+   * - `delete_post_sync`: synchronously creates a swipe keeping the reply text & Phase 1 Prep while
+   *   dropping Phase 3 Post-sync's state changes and steps.
+   */
+  Rpc.make("SplitSwipe", {
+    payload: {
+      versionId: VersionId,
+      forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
+      expectedRowVersion: Schema.Int,
+      action: Schema.Literals(["rewrite_keep_prep", "post_sync", "delete_post_sync"])
+    },
+    success: PathEntry,
+    error: Schema.Union([...WriteErrors, GenerationUnavailable])
   })
 ) {}
 

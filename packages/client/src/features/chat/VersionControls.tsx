@@ -104,7 +104,8 @@ export function Versions({
   onStep,
   onPick,
   onFlag,
-  onOpen
+  onOpen,
+  onRewriteKeepPrep
 }: {
   entry: PathEntry
   /**
@@ -120,6 +121,8 @@ export function Versions({
   onPick: (version: Version) => void
   onFlag: (version: Version, flags: { starred?: boolean; hidden?: boolean }) => void
   onOpen: () => void
+  /** Split-model message: generate a new flat swipe reusing Phase 1 Prep's work. */
+  onRewriteKeepPrep?: (() => void) | undefined
 }) {
   // The ArrowRight command acts on the last reply only (replyCommands.ts).
   const key = latest ? " (ArrowRight outside inputs)" : ""
@@ -169,6 +172,14 @@ export function Versions({
         onFlag={onFlag}
         onOpen={onOpen}
       />
+      {onRewriteKeepPrep && (
+        <IconButton
+          label="Rewrite (keep prep)"
+          hint="Generate a new swipe keeping this turn’s prep work (rolls, lore lookups, and handoff)."
+          icon="write"
+          onClick={onRewriteKeepPrep}
+        />
+      )}
     </div>
   )
 }

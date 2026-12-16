@@ -309,7 +309,10 @@ export const makeDraftPreviewHandlers = Effect.gen(function* () {
         const { id } = yield* CurrentUser
         yield* reader.NextContextAccess({ userId: id, chatId, leafSlotId, forkId: forkId ?? null })
         return yield* reader.NextRequest({ userId: id, chatId, leafSlotId, forkId: forkId ?? null })
-      }).pipe(internal("GetNextRequest"))
+      }).pipe(internal("GetNextRequest")),
+
+    GetChatCost: ({ chatId }) =>
+      Effect.flatMap(CurrentUser, (user) => reader.ChatCost({ userId: user.id, chatId })).pipe(internal("GetChatCost"))
   } satisfies Partial<Parameters<typeof AppApi.of>[0]>
 })
 

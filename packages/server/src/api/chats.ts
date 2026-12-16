@@ -1,3 +1,8 @@
+import type { AgentMessage } from "@earendil-works/pi-agent-core"
+import { uuidv7 } from "@dreamspan/shared/id.ts"
+import { extractSplitPrep } from "../agent/splitTurn.ts"
+import { countSteps, stepsOf } from "../agent/steps.ts"
+import type { FrozenTool } from "../agent/tools.ts"
 import { CustomCssCopies } from "./customCssCopies.ts"
 import { Notices } from "../chat/Notices.ts"
 import { WorkshopFiles } from "../files/WorkshopFiles.ts"
@@ -1232,10 +1237,28 @@ export const makeChatEventHandlers = Effect.gen(function* () {
   }
 })
 
-/** Reads for URL-selected dialogs, served separately to keep core handler inference bounded. */
+/** Reads and split-swipe writes served separately to keep core handler inference bounded. */
 export const makeMessageVersionHandlers = Effect.gen(function* () {
   const reader = yield* Reader
+  const writer = yield* Writer
+  const hub = yield* ChatHub
+  const generator = yield* Generator
+  const generations = yield* Generations
   const userId = Effect.map(CurrentUser, (user) => user.id)
+  const needGenerator = Option.isSome(generator)
+    ? Effect.void
+    : Effect.fail(new GenerationUnavailable({ message: "Generation isn't configured on this server." }))
+  const publishSlot = (id: UserId, slotId: SlotId, forkId: ForkId | null = null) =>
+    Effect.gen(function* () {
+      const { chatId, entry } = yield* reader.GetSlot({ userId: id, slotId, forkId })
+      hub.publish(chatId, { _tag: "Slot", entry })
+      return entry
+    })
+  const speakerNow = (user: UserId, chatId: ChatId, entry: PathEntry, speaker: EntityId | null) =>
+    Effect.map(
+      reader.StateEventsAt({ userId: user, chatId, slotId: entry.parentSlotId, forkId: entry.shownForkId ?? null }),
+      (events) => swappedCard(events, speaker) as EntityId | null
+    )
   return {
     ReadMessageVersion: ({ chatId, forkId, versionId }) =>
       Effect.gen(function* () {
@@ -1244,6 +1267,143 @@ export const makeMessageVersionHandlers = Effect.gen(function* () {
         const slot = yield* reader.GetSlot({ userId: id, slotId: version.slotId, forkId })
         if (slot.chatId !== chatId) return yield* new NotFound({ entity: "version", id: versionId })
         return new PathEntry({ ...slot.entry, version })
-      }).pipe(internal("ReadMessageVersion"))
-  } satisfies Pick<Parameters<typeof AppApi.of>[0], "ReadMessageVersion">
+      }).pipe(internal("ReadMessageVersion")),
+
+    SplitSwipe: ({ versionId, forkId, expectedRowVersion, action }) =>
+      Effect.gen(function* () {
+        if (action !== "delete_post_sync") yield* needGenerator
+        const id = yield* userId
+        const source = yield* reader.GetVersion({ userId: id, versionId })
+        if (source.status === "generating")
+          return yield* new GenerationUnavailable({ message: "It's still being written." })
+        const material = yield* reader.SplitSwipeMaterial({ userId: id, versionId })
+        const rawSent = material.sentContext ? (JSON.parse(material.sentContext) as Record<string, unknown>) : null
+        const rawPhases =
+          rawSent && rawSent.phases && typeof rawSent.phases === "object" && !Array.isArray(rawSent.phases)
+            ? (rawSent.phases as Record<string, Record<string, unknown>>)
+            : null
+        if (!rawSent || !rawPhases?.prep) return yield* new NotFound({ entity: "split prep", id: versionId })
+        if (action === "delete_post_sync" && !rawPhases.post)
+          return yield* new NotFound({ entity: "post-reply sync", id: versionId })
+        if ((action === "post_sync" || action === "delete_post_sync") && source.content.trim() === "")
+          return yield* new GenerationUnavailable({ message: "There is no reply text to run post-sync on." })
+
+        const snapshot = JSON.parse(material.snapshot) as {
+          readonly agent?: { readonly tools?: ReadonlyArray<FrozenTool> }
+        }
+        const snapshotTools = snapshot.agent?.tools ?? []
+        const transcript = material.transcript ? (JSON.parse(material.transcript) as ReadonlyArray<AgentMessage>) : []
+        const extracted = extractSplitPrep(transcript)
+        const prepStepsCount = countSteps(extracted.prepMessages)
+        const prepSteps = stepsOf(extracted.prepMessages, snapshotTools, true)
+
+        const keptPhases: Record<string, Record<string, unknown>> = { prep: rawPhases.prep }
+        if (action !== "rewrite_keep_prep" && rawPhases.write) keptPhases.write = rawPhases.write
+        const keptSentRoot =
+          action === "rewrite_keep_prep"
+            ? { ...rawPhases.prep, phases: keptPhases }
+            : { ...rawSent, phases: keptPhases }
+
+        const { chatId, entry: before } = yield* reader.GetSlot({
+          userId: id,
+          slotId: material.slotId,
+          forkId: forkId ?? null
+        })
+        const model =
+          action === "delete_post_sync"
+            ? undefined
+            : ((yield* shownModel(reader, {
+                userId: id,
+                chatId,
+                slotId: material.slotId,
+                forkId: forkId ?? null
+              })) ??
+              (material.connectionId && material.modelId
+                ? { connection: material.connectionId, model: material.modelId }
+                : undefined))
+        if (
+          action !== "delete_post_sync" &&
+          !model &&
+          Option.isSome(generator) &&
+          generator.value.requiresModel === true
+        )
+          return yield* new GenerationUnavailable({ message: "No model is chosen for this chat. Choose one first." })
+
+        const newRolloutId = uuidv7()
+        const speakerEntityId = yield* speakerNow(id, chatId, before, source.speakerEntityId)
+        const newVersion: NewVersion =
+          action === "delete_post_sync"
+            ? {
+                ...userText(source.content, "edited", speakerEntityId, source.id),
+                ...(source.images === undefined ? {} : { images: source.images }),
+                ...(source.reasoning ? { reasoning: source.reasoning } : {}),
+                ...(source.replySections ? { replySections: source.replySections } : {}),
+                ...(source.direction ? { direction: source.direction } : {})
+              }
+            : action === "post_sync"
+              ? {
+                  ...generating,
+                  content: source.content,
+                  speakerEntityId,
+                  ...(source.images === undefined ? {} : { images: source.images }),
+                  ...(source.reasoning ? { reasoning: source.reasoning } : {}),
+                  ...(source.replySections ? { replySections: source.replySections } : {}),
+                  ...(source.direction ? { direction: source.direction } : {})
+                }
+              : {
+                  ...generating,
+                  speakerEntityId,
+                  ...(source.images === undefined ? {} : { images: source.images }),
+                  ...(source.direction ? { direction: source.direction } : {})
+                }
+
+        const added = yield* writer.PrepareSplitSwipe({
+          userId: id,
+          sourceVersionId: source.id,
+          forkId: forkId ?? null,
+          expectedRowVersion,
+          rolloutId: newRolloutId,
+          completed: action === "delete_post_sync",
+          version: newVersion,
+          ...(model ? { model } : {}),
+          prepTranscript: JSON.stringify(extracted.prepMessages),
+          prepSteps: prepStepsCount,
+          keptSentContext: JSON.stringify(keptSentRoot),
+          dropCallIds: [...extracted.postCallIds],
+          ...(action === "delete_post_sync" ? { completedDurationMs: material.prepDurationMs } : {})
+        })
+
+        if (extracted.postCallIds.length > 0) hub.publish(chatId, { _tag: "State" })
+        const entry = yield* publishSlot(id, material.slotId, added.forkId)
+
+        if (action !== "delete_post_sync") {
+          yield* generations.start({
+            userId: id,
+            chatId: added.chatId,
+            slotId: material.slotId,
+            versionId: added.version.id,
+            forkId: added.forkId,
+            ...(model ? { model } : {}),
+            ...(action === "post_sync"
+              ? {
+                  initial: {
+                    text: source.content,
+                    reasoning: source.reasoning ?? "",
+                    ...(source.replySections ? { sections: source.replySections } : {})
+                  }
+                }
+              : {}),
+            splitSwipe: {
+              mode: action,
+              rolloutId: newRolloutId,
+              prepMessages: extracted.prepMessages,
+              prepHandoff: extracted.handoff,
+              prepTools: snapshotTools,
+              prepSteps
+            }
+          })
+        }
+        return entry
+      }).pipe(Effect.uninterruptible, internal("SplitSwipe"))
+  } satisfies Pick<Parameters<typeof AppApi.of>[0], "ReadMessageVersion" | "SplitSwipe">
 })

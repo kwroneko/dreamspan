@@ -1492,8 +1492,46 @@ describe("Split-model Agentic RP (Prep → Write → Post + PromptPhase)", () =>
                 sse(res, [...toolCall("post_done", "finish_post", {}), "[DONE]"])
                 return
               }
-              // step 6: Turn 2 swipe -> finish_prep({ pass: true }) skips Writer & Post!
+              // step 6 & 7: SplitSwipe("post_sync") -> ONLY Post-sync runs (write_note HP 14/32 + finish_post)
               if (step === 6) {
+                sse(res, [
+                  ...toolCall("post2_write", "write_note", {
+                    title: "Party",
+                    content: "## Status\nHP 14/32",
+                    hud: true,
+                    summary: "HP 14/32"
+                  }),
+                  "[DONE]"
+                ])
+                return
+              }
+              if (step === 7) {
+                sse(res, [...toolCall("post2_done", "finish_post", {}), "[DONE]"])
+                return
+              }
+              // step 8, 9, 10: SplitSwipe("rewrite_keep_prep") -> Write fresh + Post-sync fresh (Prep skipped!)
+              if (step === 8) {
+                sse(res, [...textReply("Alternate slip past the guard."), "[DONE]"])
+                return
+              }
+              if (step === 9) {
+                sse(res, [
+                  ...toolCall("post3_write", "write_note", {
+                    title: "Party",
+                    content: "## Status\nHP 20/32",
+                    hud: true,
+                    summary: "HP 20/32"
+                  }),
+                  "[DONE]"
+                ])
+                return
+              }
+              if (step === 10) {
+                sse(res, [...toolCall("post3_done", "finish_post", {}), "[DONE]"])
+                return
+              }
+              // step 11: Turn 2 full swipe -> finish_prep({ pass: true }) skips Writer & Post!
+              if (step === 11) {
                 sse(res, [...toolCall("p_pass", "finish_prep", { pass: true }), "[DONE]"])
                 return
               }
@@ -1755,23 +1793,108 @@ describe("Split-model Agentic RP (Prep → Write → Post + PromptPhase)", () =>
         const metricsAfterEdit = yield* api.GetVersionMetrics({ versionIds: [v2.id, edited.version.id] })
         assert.strictEqual(metricsAfterEdit.length, 1)
         assert.strictEqual(metricsAfterEdit[0]!.versionId, v2.id)
+        assert.deepStrictEqual(v2.splitPhases, ["prep", "write", "post"])
 
-        // Turn 2 swipe: Prep calls finish_prep({ pass: true }) -> Writer is NOT called, version is silent,
+        // Partial split swipe 1: Delete post-sync (synchronous, 0 new requests) drops Post-sync HUD
+        // while preserving reply text, Phase 1 working-context pin, and Prep/Write phases.
+        const { entry: slotBeforeDelPost } = yield* reader.GetSlot({ userId: me.id, slotId: r2.entry.slotId })
+        const delPost = yield* api.SplitSwipe({
+          versionId: v2.id,
+          expectedRowVersion: slotBeforeDelPost.rowVersion,
+          action: "delete_post_sync"
+        })
+        assert.strictEqual(seen.length, 6)
+        assert.strictEqual(delPost.version.content, "You slip past the guard into the torchlit hall.")
+        assert.deepStrictEqual(delPost.version.splitPhases, ["prep", "write"])
+        const castAfterDelPost = yield* api.GetCast({
+          chatId: chat.id,
+          forkId: chat.currentForkId,
+          slotId: r2.entry.slotId
+        })
+        assert.isUndefined(castAfterDelPost.hudNotes)
+        assert.strictEqual(castAfterDelPost.workingPins?.length, 1)
+        assert.strictEqual(castAfterDelPost.workingPins![0]!.id, "guard-watch")
+
+        // Partial split swipe 2: Run post-sync on the deleted-post swipe -> runs ONLY Phase 3 (2 reqs),
+        // preserves reply text & working-context pin, writes new HUD (HP 14/32), never double-counts v2!
+        const runPost = yield* api.SplitSwipe({
+          versionId: delPost.version.id,
+          expectedRowVersion: delPost.rowVersion,
+          action: "post_sync"
+        })
+        yield* eventually(() => finished(events, runPost.version.id) !== undefined)
+        const vRunPost = finished(events, runPost.version.id)!
+        assert.strictEqual(seen.length, 8)
+        assert.strictEqual(seen[6]!.model, "prep-model")
+        assert.include(seen[6]!.text, "You slip past the guard into the torchlit hall.")
+        assert.include(seen[6]!.text, "<turn_prep>")
+        assert.include(seen[6]!.text, "SECRET_DM_PLAN: The captain is secretly a doppelganger.")
+        assert.strictEqual(vRunPost.content, "You slip past the guard into the torchlit hall.")
+        assert.deepStrictEqual(vRunPost.splitPhases, ["prep", "write", "post"])
+        const castAfterRunPost = yield* api.GetCast({
+          chatId: chat.id,
+          forkId: chat.currentForkId,
+          slotId: r2.entry.slotId
+        })
+        assert.strictEqual(castAfterRunPost.hudNotes?.length, 1)
+        assert.strictEqual(castAfterRunPost.hudNotes![0]!.summary, "HP 14/32")
+        assert.strictEqual(castAfterRunPost.workingPins?.length, 1)
+        const runPostMetrics = yield* api.GetVersionMetrics({ versionIds: [vRunPost.id] })
+        assert.strictEqual(runPostMetrics[0]!.requests, 2)
+
+        // Partial split swipe 3: Rewrite (keep prep) -> skips Prep, runs Write fresh + Post-sync fresh (3 reqs)!
+        const { entry: slotBeforeRewrite } = yield* reader.GetSlot({ userId: me.id, slotId: r2.entry.slotId })
+        const rewrite = yield* api.SplitSwipe({
+          versionId: v2.id,
+          expectedRowVersion: slotBeforeRewrite.rowVersion,
+          action: "rewrite_keep_prep"
+        })
+        yield* eventually(() => finished(events, rewrite.version.id) !== undefined)
+        const vRewrite = finished(events, rewrite.version.id)!
+        assert.strictEqual(seen.length, 11)
+        assert.strictEqual(seen[8]!.model, "writer-model")
+        assert.strictEqual(seen[8]!.toolNames.length, 0)
+        assert.include(seen[8]!.text, "<turn_prep>")
+        assert.include(seen[8]!.text, "Stealth: 1d20+4 = ")
+        assert.include(seen[8]!.text, "Torchlit hall guarded by two sentries.")
+        assert.strictEqual(seen[9]!.model, "prep-model")
+        assert.include(seen[9]!.text, "Alternate slip past the guard.")
+        assert.strictEqual(vRewrite.content, "Alternate slip past the guard.")
+        assert.deepStrictEqual(vRewrite.splitPhases, ["prep", "write", "post"])
+        const castAfterRewrite = yield* api.GetCast({
+          chatId: chat.id,
+          forkId: chat.currentForkId,
+          slotId: r2.entry.slotId
+        })
+        assert.strictEqual(castAfterRewrite.hudNotes?.length, 1)
+        assert.strictEqual(castAfterRewrite.hudNotes![0]!.summary, "HP 20/32")
+        assert.strictEqual(castAfterRewrite.workingPins?.length, 1)
+        const rewriteMetrics = yield* api.GetVersionMetrics({ versionIds: [vRewrite.id] })
+        assert.strictEqual(rewriteMetrics[0]!.requests, 3)
+
+        // Turn 2 full swipe: Prep calls finish_prep({ pass: true }) -> Writer is NOT called, version is silent,
         // and both Phase 1 + Phase 3 note mutations are cleanly reverted!
         const { entry: slot2 } = yield* reader.GetSlot({ userId: me.id, slotId: r2.entry.slotId })
         const swipe2 = yield* api.Regenerate({ slotId: slot2.slotId, expectedRowVersion: slot2.rowVersion })
         yield* eventually(() => finished(events, swipe2.version.id) !== undefined)
         const v2Swipe = finished(events, swipe2.version.id)!
         assert.strictEqual(v2Swipe.mark, "silent")
-        // Only 1 request made for the pass (step 6); Writer was skipped!
-        assert.strictEqual(seen.length, 7)
-        assert.strictEqual(seen[6]!.model, "prep-model")
+        // Only 1 request made for the pass (step 11); Writer was skipped!
+        assert.strictEqual(seen.length, 12)
+        assert.strictEqual(seen[11]!.model, "prep-model")
         const castAfterSwipe = yield* api.GetCast({
           chatId: chat.id,
           forkId: chat.currentForkId,
           slotId: r2.entry.slotId
         })
         assert.isUndefined(castAfterSwipe.hudNotes)
+
+        // Chat running cost total counts every finished llm_request exactly once (zero double-counting).
+        const chatCost = yield* api.GetChatCost({ chatId: chat.id })
+        assert.strictEqual(chatCost.chatId, chat.id)
+        assert.strictEqual(chatCost.totalRequests, seen.length)
+        assert.strictEqual(chatCost.byPurpose[0]!.purpose, "generation")
+        assert.strictEqual(chatCost.byPurpose[0]!.requests, seen.length)
       }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
     }
   )

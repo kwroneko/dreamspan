@@ -374,6 +374,8 @@ export class Version extends Schema.Class<Version>("Version")({
   servedRoute: Schema.optionalKey(ServedRoute),
   /** All distinct routed models that served requests on this version (chronological), when 2+ models were routed. */
   servedRoutes: Schema.optionalKey(Schema.Array(ServedRoute)),
+  /** Recorded split-model phases on this version's rollout (`prep`, `write`, `post`), when split-model ran. */
+  splitPhases: Schema.optionalKey(Schema.Array(Schema.Literals(["prep", "write", "post"]))),
   /** An imported version's generation figures, as its app recorded them; absent otherwise. */
   recorded: Schema.optionalKey(RecordedGeneration),
   /** Set on failed versions only. */

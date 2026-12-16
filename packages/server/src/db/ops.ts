@@ -263,6 +263,7 @@ import {
 } from "@dreamspan/shared/providers.ts"
 import { GenerationDefaults, GenerationDefaultsChange, TokenCountingChoice } from "@dreamspan/shared/generation.ts"
 import {
+  ChatCost,
   DraftChatPreview,
   DraftRequest,
   NextContext,
@@ -2936,7 +2937,9 @@ const WriteOpsLibraryOwn = RpcGroup.make(
        */
       commitDraft: Schema.optionalKey(CommitDraft),
       /** An edit's thinking draft (`version_edit`, field `reasoning`, its source version), committed the same way. */
-      commitReasoningDraft: Schema.optionalKey(ThinkingDraftCommit)
+      commitReasoningDraft: Schema.optionalKey(ThinkingDraftCommit),
+      /** Internal: skip default source-version state/rollout cloning when the caller manages filtered state copying. */
+      skipSourceStateCopy: Schema.optionalKey(Schema.Boolean)
     },
     success: Schema.Struct({ chatId: ChatId, forkId: ForkId, version: Version }),
     error: Schema.Union([NotFound, StaleWrite, StorageError])
@@ -4993,6 +4996,31 @@ const WriteOpsLibraryOwn = RpcGroup.make(
     },
     success: Schema.Struct({ chatId: ChatId, forkId: ForkId, version: Version }),
     error: Schema.Union([NotFound, StaleWrite, NotResumable, StorageError])
+  }),
+  /**
+   * Partial split-model swipe (`rewrite_keep_prep`, `post_sync`, `delete_post_sync`): creates a
+   * new flat swipe cloning the source rollout & Phase 1 state events (excluding any dropped
+   * Post-sync tool calls) without duplicating `llm_requests` rows.
+   */
+  Rpc.make("PrepareSplitSwipe", {
+    payload: {
+      userId: UserId,
+      sourceVersionId: VersionId,
+      forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
+      expectedRowVersion: Schema.Int,
+      rolloutId: Schema.String,
+      completed: Schema.Boolean,
+      version: NewVersion,
+      model: Schema.optionalKey(ModelChoice),
+      prepTranscript: Schema.String,
+      prepSteps: Schema.Int,
+      keptSentContext: Schema.String,
+      dropCallIds: Schema.Array(Schema.String),
+      /** Preserved step duration in ms when `completed` is true (`delete_post_sync`). */
+      completedDurationMs: Schema.optionalKey(Schema.NullOr(Schema.Number))
+    },
+    success: Schema.Struct({ chatId: ChatId, forkId: ForkId, version: Version }),
+    error: Schema.Union([NotFound, StaleWrite, StorageError])
   }),
   /** At startup: rollouts a previous process left running are interrupted. */
   Rpc.make("InterruptRollouts", { success: Schema.Struct({ interrupted: Schema.Int }), error: StorageError }),
@@ -7421,6 +7449,28 @@ const ReadOpsOwn = RpcGroup.make(
     payload: { userId: UserId, versionIds: Schema.Array(VersionId) },
     success: Schema.Array(VersionMetrics),
     error: StorageError
+  }),
+  /** Running total cost across all finished requests attributed to this chat. */
+  Rpc.make("ChatCost", {
+    payload: { userId: UserId, chatId: ChatId },
+    success: ChatCost,
+    error: Schema.Union([NotFound, StorageError])
+  }),
+  /** Rollout payload needed to perform a partial split-model swipe from `versionId`. */
+  Rpc.make("SplitSwipeMaterial", {
+    payload: { userId: UserId, versionId: VersionId },
+    success: Schema.Struct({
+      chatId: ChatId,
+      slotId: SlotId,
+      rolloutId: Schema.String,
+      connectionId: Schema.NullOr(ConnectionId),
+      modelId: Schema.NullOr(ModelId),
+      snapshot: Schema.String,
+      transcript: Schema.NullOr(Schema.String),
+      sentContext: Schema.NullOr(Schema.String),
+      prepDurationMs: Schema.NullOr(Schema.Number)
+    }),
+    error: Schema.Union([NotFound, StorageError])
   }),
   /** Whether a prior request covers the entire requested provider cache endpoint. */
   Rpc.make("CachePrefixWarm", {

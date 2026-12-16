@@ -1,13 +1,15 @@
 import { useSplitChats } from "./splitChats.ts"
 // The chat header's built-in buttons and dialogs (headerContributions.tsx registers them),
 // loaded with the chat rather than with the app.
+import type { ChatCost } from "@dreamspan/shared/inspectorApi.ts"
 import { useNavigate } from "@tanstack/react-router"
-import { useState, useSyncExternalStore } from "react"
+import { useEffect, useState, useSyncExternalStore } from "react"
 import { createPortal } from "react-dom"
 import { Away } from "../../ui/away.ts"
 import { useSession } from "../../session.ts"
 import { buildCheckSummary } from "../../staleBuild.tsx"
 import { Button } from "../../ui/Button.tsx"
+import { Popover } from "../../ui/Popover.tsx"
 import { chatDebug } from "./submitTrace.ts"
 import { composerWorkspace } from "./composerWorkspace.ts"
 import { copy } from "./copy.ts"
@@ -20,7 +22,113 @@ import { useShellForks } from "../characters/shellData.tsx"
 import { PanelToggles } from "./ChatPanels.tsx"
 import { notStarted } from "./chatStarted.ts"
 import { IconButton } from "../../ui/Tooltip.tsx"
+import { formatCost } from "./versionMetrics.tsx"
 import { ChatCommandMenu, type ChatCommandDialogProps, chatCommands, shortcutText } from "./commands.tsx"
+
+const purposeLabel = (purpose: string) => {
+  switch (purpose) {
+    case "generation":
+      return "Replies"
+    case "workshop":
+      return "Workshop"
+    case "summarize":
+    case "condense":
+      return "Summaries"
+    case "decision":
+      return "Decisions"
+    default:
+      return purpose
+  }
+}
+
+/** Running total cost of all finished requests in this chat, with a breakdown popover. */
+export function HeaderChatCost({ session, view }: ChatHeaderActionProps) {
+  const chatId = view.chat?.id ?? null
+  const [cost, setCost] = useState<ChatCost | null>(null)
+  const [open, setOpen] = useState(false)
+  const [refreshTick, setRefreshTick] = useState(0)
+
+  useEffect(() => {
+    if (!chatId) return
+    return session.subscribeVersions((version) => {
+      if (version.status !== "generating") setRefreshTick((n) => n + 1)
+    })
+  }, [chatId, session])
+
+  useEffect(() => {
+    if (!chatId || notStarted(view.chat) !== null) return
+    let active = true
+    void session
+      .call((client) => client("GetChatCost", { chatId }))
+      .then((result) => {
+        if (active && result.ok) setCost(result.value)
+      })
+    return () => {
+      active = false
+    }
+  }, [chatId, view.chat, session, refreshTick, open])
+
+  const shown = cost && cost.chatId === chatId ? cost : null
+  if (!shown || shown.totalRequests === 0) return null
+
+  const totalLabel =
+    shown.amounts.length > 0
+      ? `${shown.amounts.map(formatCost).join(" + ")}${shown.unpriced > 0 ? "+" : ""}`
+      : `${shown.totalRequests} req`
+
+  return (
+    <Popover
+      open={open}
+      onOpenChange={setOpen}
+      title="Chat cost"
+      trigger={
+        <span data-chat-cost="" className="tabular-nums">
+          {totalLabel}
+        </span>
+      }
+      triggerLabel={`Total chat cost: ${totalLabel}`}
+      hint="Running total across all requests in this chat. Click for breakdown."
+      hintSide="bottom"
+      side="bottom"
+      align="end"
+      fit
+      triggerClassName="inline-flex h-7 items-center rounded-md px-2 text-xs font-medium text-muted outline-none hover:bg-surface-raised hover:text-text focus-visible:ring-2 focus-visible:ring-focus"
+    >
+      <div className="flex min-w-56 flex-col gap-2.5 text-xs">
+        <div className="flex items-baseline justify-between gap-4 border-b border-border pb-2">
+          <span className="font-medium text-text">Total</span>
+          <span className="font-medium tabular-nums text-text">
+            {totalLabel}
+            <span className="ml-1.5 font-normal text-muted">
+              ({shown.totalRequests} {shown.totalRequests === 1 ? "request" : "requests"})
+            </span>
+          </span>
+        </div>
+        {shown.byPurpose.length > 0 && (
+          <dl className="flex flex-col gap-1.5">
+            {shown.byPurpose.map((bucket) => {
+              const label =
+                bucket.amounts.length > 0
+                  ? `${bucket.amounts.map(formatCost).join(" + ")}${bucket.unpriced > 0 ? "+" : ""}`
+                  : "unpriced"
+              return (
+                <div key={bucket.purpose} className="flex items-baseline justify-between gap-4">
+                  <dt className="text-muted">
+                    {purposeLabel(bucket.purpose)} <span className="tabular-nums">({bucket.requests})</span>
+                  </dt>
+                  <dd className="tabular-nums text-text">{label}</dd>
+                </div>
+              )
+            })}
+          </dl>
+        )}
+        <p className="text-muted">
+          Summed from every finished request in this chat (including swipes, retries, prep, and post-sync).
+        </p>
+      </div>
+    </Popover>
+  )
+}
 
 /** The pin: pins the fork shown, from its shell row (this chat's forks only). */
 export function HeaderPin({ view }: ChatHeaderActionProps) {

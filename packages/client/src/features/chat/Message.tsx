@@ -1158,6 +1158,10 @@ export const Message = memo(function Message({
       }
     />
   )
+  const canRewriteKeepPrep =
+    version.status !== "generating" &&
+    version.splitPhases?.includes("prep") === true &&
+    version.splitPhases?.includes("write") === true
   // The version controls: in the footer, or in the bar over the version shown while composing.
   const versionControls = (
     <SlotOutlet
@@ -1171,7 +1175,10 @@ export const Message = memo(function Message({
         onStep: (step) => void swipe(step),
         onPick: async (picked) => report(await session.select(entry, picked)),
         onFlag: (target, flags) => void flag(target, flags),
-        onOpen: () => void load(true)
+        onOpen: () => void load(true),
+        ...(canRewriteKeepPrep
+          ? { onRewriteKeepPrep: () => void session.splitSwipe(entry, "rewrite_keep_prep").then(report) }
+          : {})
       }}
     />
   )

@@ -179,6 +179,8 @@ export interface VersionRow {
   readonly model_ref_json?: string | null
   /** Last serving router route from `llm_requests` + `connections`, as JSON (`versionExtras`). */
   readonly served_route_json?: string | null
+  /** Recorded split-model phase keys from `rollout_payloads.sent_context_json` (`versionExtras`). */
+  readonly split_phases_json?: string | null
   /** Its agent rollout's tool calls and run time, as JSON (`versionExtras`); null without steps. */
   readonly steps_material?: string | null
   readonly steps_json?: string | null
@@ -240,6 +242,10 @@ export const versionExtras = (alias: string) =>
         AND q.upstream <> ''
       ORDER BY q.started_at ASC, q.id ASC
     ) sub) AS served_route_json,
+  (SELECT json_group_array(k.key)
+    FROM rollout_payloads p, json_each(json_extract(p.sent_context_json, '$.phases')) k
+    WHERE p.rollout_id = ${alias}.rollout_id
+      AND json_type(p.sent_context_json, '$.phases') = 'object') AS split_phases_json,
   (SELECT json_object(
       'count', r.step_count,
       'ms', CASE WHEN r.completed_at IS NULL THEN NULL ELSE max(
@@ -501,6 +507,17 @@ export const toVersion = (row: VersionRow) =>
     starred: row.starred === 1,
     createdAt: row.created_at,
     ...modelOf(row),
+    ...(() => {
+      if (!row.split_phases_json) return {}
+      try {
+        const raw = JSON.parse(row.split_phases_json) as ReadonlyArray<unknown>
+        const order: ReadonlyArray<"prep" | "write" | "post"> = ["prep", "write", "post"]
+        const phases = order.filter((p) => raw.includes(p))
+        return phases.length > 0 ? { splitPhases: phases } : {}
+      } catch {
+        return {}
+      }
+    })(),
     error: toVersionError(row.error_json),
     ...(row.reasoning ? { reasoning: row.reasoning } : {}),
     ...(row.reply_sections ? { replySections: JSON.parse(row.reply_sections) as ReplySections } : {}),

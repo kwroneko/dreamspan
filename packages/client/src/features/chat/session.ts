@@ -2061,6 +2061,21 @@ export class ChatSession {
     )
   }
 
+  /** Partial split-model swipe: rewrite keeping prep, run/redo post-sync, or delete post-sync. */
+  async splitSwipe(
+    entry: PathEntry,
+    action: "rewrite_keep_prep" | "post_sync" | "delete_post_sync"
+  ): Promise<Outcome<unknown>> {
+    return this.slotWrite(entry.slotId, (client) =>
+      client("SplitSwipe", {
+        versionId: entry.version.id,
+        forkId: this.view.forkId,
+        expectedRowVersion: entry.rowVersion,
+        action
+      })
+    )
+  }
+
   /**
    * Shows another version at once, in this fork only, and puts the slot back as it was if
    * the server refuses.

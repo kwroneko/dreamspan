@@ -213,6 +213,120 @@ export const makeRolloutWriteHandlers = (addSelectedVersion: AddSelectedVersion)
               created_at: now
             })}`
           return added
-        }).pipe(transaction(sql, "StartResumedVersion"))
+        }).pipe(transaction(sql, "StartResumedVersion")),
+
+      PrepareSplitSwipe: ({
+        userId,
+        sourceVersionId,
+        forkId,
+        expectedRowVersion,
+        rolloutId,
+        completed,
+        version,
+        model,
+        prepTranscript,
+        prepSteps,
+        keptSentContext,
+        dropCallIds,
+        completedDurationMs
+      }) =>
+        Effect.gen(function* () {
+          if (model && !(yield* ownedModel(sql, userId, model.connection, model.model)))
+            return yield* new NotFound({ entity: "model", id: model.model })
+          const [source] = yield* sql<{
+            readonly rollout_id: string
+            readonly slot_id: string
+            readonly connection_id: string | null
+            readonly model_id: string | null
+          }>`
+            SELECT r.id AS rollout_id, v.slot_id, r.connection_id, r.model_id
+            FROM versions v JOIN slots s ON s.id = v.slot_id JOIN chats c ON c.id = s.chat_id
+            JOIN rollouts r ON r.id = v.rollout_id
+            WHERE v.id = ${sourceVersionId} AND c.owner_user_id = ${userId} AND r.kind = 'generation'
+              AND v.deleted_at IS NULL AND s.deleted_at IS NULL AND c.deleted_at IS NULL`
+          if (!source) return yield* new NotFound({ entity: "split rollout", id: sourceVersionId })
+          const added = yield* addSelectedVersion({
+            userId,
+            slotId: source.slot_id as never,
+            forkId: forkId ?? null,
+            version,
+            expectedRowVersion,
+            skipSourceStateCopy: true,
+            ...(version.writer !== "model"
+              ? {}
+              : model
+                ? { model }
+                : source.connection_id && source.model_id
+                  ? { model: { connection: source.connection_id as never, model: source.model_id as never } }
+                  : {})
+          })
+          const now = Date.now()
+          const status = completed ? "completed" : "running"
+          const dur = completedDurationMs ?? null
+          yield* sql`INSERT INTO rollouts (id, chat_id, kind, status, slot_id, leaf_slot_id, parent_rollout_id,
+              role, connection_id, model_id, request_class, context_issues_json, history_start_slot_id,
+              history_start_depth, history_depth, fork_id, step_count, mode, created_at, started_at, updated_at, completed_at)
+            SELECT ${rolloutId}, chat_id, kind, ${status}, ${source.slot_id}, leaf_slot_id, id, role,
+              coalesce(${model?.connection ?? null}, connection_id), coalesce(${model?.model ?? null}, model_id),
+              request_class, context_issues_json, history_start_slot_id, history_start_depth, history_depth,
+              ${added.forkId}, ${prepSteps}, mode,
+              ${completed ? sql`created_at` : now},
+              ${completed ? sql`started_at` : now},
+              ${now},
+              ${completed ? (dur === null ? sql`completed_at` : sql`started_at + ${dur}`) : null}
+            FROM rollouts WHERE id = ${source.rollout_id}`
+          yield* sql`INSERT INTO rollout_payloads (rollout_id, context_snapshot_json, transcript_json, sent_context_json)
+            SELECT ${rolloutId}, context_snapshot_json, ${prepTranscript}, ${keptSentContext}
+            FROM rollout_payloads WHERE rollout_id = ${source.rollout_id}`
+          yield* sql`INSERT INTO lore_activations (rollout_id, entries_json, message_offset)
+            SELECT ${rolloutId}, entries_json, message_offset FROM lore_activations WHERE rollout_id = ${source.rollout_id}`
+          yield* sql`UPDATE version_records SET rollout_id = ${rolloutId}, updated_at = ${now}
+            WHERE id = ${added.version.id}`
+          // Copy active causal state events attached to the source version EXCEPT those produced by
+          // dropped Phase 3 Post-sync tool calls. Never copy llm_requests rows!
+          const prefix = `${source.rollout_id}:`
+          const dropped = new Set(dropCallIds.map((id) => effectRef(source.rollout_id, id)))
+          const events = yield* sql<{
+            readonly key: string
+            readonly scope: string | null
+            readonly value_json: string
+            readonly origin: string
+            readonly origin_ref: string | null
+            readonly slot_chain_id: string | null
+            readonly slot_depth: number | null
+          }>`
+            SELECT key, scope, value_json, origin, origin_ref, slot_chain_id, slot_depth
+            FROM state_events e WHERE e.version_id = ${sourceVersionId} AND ${eventApplies(sql, added.forkId, "e")} ORDER BY e.seq`
+          const copied = events.filter((e) => !e.origin_ref || !dropped.has(e.origin_ref))
+          if (copied.length > 0) {
+            const [next] = yield* sql<{ n: number }>`
+              SELECT coalesce(max(seq), -1) + 1 AS n FROM state_events
+              WHERE chat_id = ${added.chatId} AND slot_id = ${source.slot_id}`
+            for (const [i, e] of copied.entries()) {
+              yield* sql`INSERT INTO state_events ${sql.insert({
+                id: uuidv7(),
+                chat_id: added.chatId,
+                slot_id: source.slot_id,
+                version_id: added.version.id,
+                seq: next!.n + i,
+                fork_id: added.forkId,
+                fork_seq: yield* nextSeq(sql, added.chatId),
+                key: e.key,
+                scope: e.scope,
+                value_json: e.value_json,
+                origin: e.origin,
+                origin_ref: e.origin_ref?.startsWith(prefix)
+                  ? `${rolloutId}:${e.origin_ref.slice(prefix.length)}`
+                  : e.origin_ref === source.rollout_id
+                    ? rolloutId
+                    : e.origin_ref,
+                slot_chain_id: e.slot_chain_id,
+                slot_depth: e.slot_depth,
+                created_at: now
+              })}`
+            }
+          }
+          return added
+        }).pipe(transaction(sql, "PrepareSplitSwipe"))
     } satisfies Partial<Handlers>
   })

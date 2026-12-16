@@ -18,7 +18,8 @@ import type { Tool } from "@earendil-works/pi-ai"
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import type { LorebookDoc } from "@dreamspan/shared/docs/lorebook.ts"
 import type { ActivityCursor, ActivityRow, ContractOutcome, ContractRecord, CutSpan } from "@dreamspan/shared/agent.ts"
-import type { ChatId } from "@dreamspan/shared/chat.ts"
+import type { ChatId, SlotId } from "@dreamspan/shared/chat.ts"
+import type { ConnectionId, ModelId } from "@dreamspan/shared/providers.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import { Effect } from "effect"
 import { SqlClient } from "effect/sql"
@@ -760,6 +761,57 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
           transcript: row.transcript
         }
       }).pipe(query("RolloutMaterial")),
+    SplitSwipeMaterial: ({ userId, versionId }) =>
+      Effect.gen(function* () {
+        const [row] = yield* sql<{
+          readonly chat_id: string
+          readonly slot_id: string
+          readonly rollout_id: string
+          readonly connection_id: string | null
+          readonly model_id: string | null
+          readonly snapshot: string | null
+          readonly transcript: string | null
+          readonly sent_context: string | null
+          readonly started_at: number | null
+          readonly completed_at: number | null
+        }>`
+          SELECT s.chat_id, v.slot_id, r.id AS rollout_id, r.connection_id, r.model_id,
+            p.context_snapshot_json AS snapshot, p.transcript_json AS transcript, p.sent_context_json AS sent_context,
+            r.started_at, r.completed_at
+          FROM versions v JOIN slots s ON s.id = v.slot_id JOIN chats c ON c.id = s.chat_id
+          JOIN rollouts r ON r.id = v.rollout_id LEFT JOIN rollout_payloads p ON p.rollout_id = r.id
+          WHERE v.id = ${versionId} AND c.owner_user_id = ${userId} AND r.kind = 'generation'
+            AND v.deleted_at IS NULL AND s.deleted_at IS NULL AND c.deleted_at IS NULL`
+        if (!row || row.snapshot === null) return yield* new NotFound({ entity: "split rollout", id: versionId })
+        let prepDurationMs: number | null = null
+        if (row.sent_context) {
+          try {
+            const sent = JSON.parse(row.sent_context) as {
+              readonly phases?: { readonly prep?: { readonly requestIds?: ReadonlyArray<string> } }
+            }
+            const prepIds = sent.phases?.prep?.requestIds ?? []
+            if (prepIds.length > 0) {
+              const [dur] = yield* sql<{ readonly ms: number | null }>`
+                SELECT sum(max(0, ended_at - started_at)) AS ms FROM llm_requests
+                WHERE id IN ${sql.in([...prepIds])} AND owner_user_id = ${userId} AND ended_at IS NOT NULL`
+              if (dur?.ms !== null && dur?.ms !== undefined) prepDurationMs = dur.ms
+            }
+          } catch {
+            // Ignore malformed sent_context_json.
+          }
+        }
+        return {
+          chatId: row.chat_id as ChatId,
+          slotId: row.slot_id as SlotId,
+          rolloutId: row.rollout_id,
+          connectionId: row.connection_id as ConnectionId | null,
+          modelId: row.model_id as ModelId | null,
+          snapshot: row.snapshot,
+          transcript: row.transcript,
+          sentContext: row.sent_context,
+          prepDurationMs
+        }
+      }).pipe(query("SplitSwipeMaterial")),
     RolloutTranscript: ({ userId, versionId, phase }) =>
       Effect.gen(function* () {
         const [row] = yield* sql<{

@@ -157,3 +157,82 @@ export const buildTurnPrep = (
   if (sections.length === 0) return ""
   return `<turn_prep>\n${sections.join("\n\n")}\n</turn_prep>`
 }
+
+export interface ExtractedSplitPrep {
+  readonly prepMessages: ReadonlyArray<AgentMessage>
+  readonly handoff: PrepHandoff
+  readonly postCallIds: ReadonlyArray<string>
+  readonly hasPost: boolean
+}
+
+const isSplitPostMarker = (m: AgentMessage): boolean => {
+  const rec = m as unknown as { readonly role?: string; readonly phase?: string }
+  return rec.role === "rpSplitPhase" && rec.phase === "post"
+}
+
+/**
+ * Slices a saved split-model rollout transcript at the `{ role: "rpSplitPhase", phase: "post" }`
+ * boundary written by `session.ts`, returning Phase 1's messages, its `PrepHandoff` payload, and
+ * all Phase 3 Post-sync tool call IDs (so partial swipes can drop Post-sync's `state_events`
+ * cleanly while preserving Phase 1's state and handoff).
+ */
+export const extractSplitPrep = (transcript: ReadonlyArray<AgentMessage>): ExtractedSplitPrep => {
+  const markerIdx = transcript.findIndex(isSplitPostMarker)
+  const hasPost = markerIdx >= 0
+  const prepMessages = hasPost ? transcript.slice(0, markerIdx) : transcript.slice()
+  const postMessages = hasPost ? transcript.slice(markerIdx + 1) : []
+
+  const postCallIds: Array<string> = []
+  for (const m of postMessages) {
+    if (m.role !== "assistant") continue
+    for (const part of m.content) {
+      if (part.type === "toolCall") postCallIds.push(part.id)
+    }
+  }
+
+  let handoff: PrepHandoff = {}
+  let foundFinishPrep = false
+  for (let i = prepMessages.length - 1; i >= 0; i--) {
+    const m = prepMessages[i]!
+    if (m.role !== "assistant") continue
+    for (let j = m.content.length - 1; j >= 0; j--) {
+      const part = m.content[j]!
+      if (part.type === "toolCall" && part.name === "finish_prep") {
+        const raw = (part.arguments ?? {}) as {
+          readonly brief?: unknown
+          readonly include_call_ids?: unknown
+          readonly pass?: unknown
+        }
+        handoff = {
+          ...(typeof raw.brief === "string" && raw.brief.trim() ? { brief: raw.brief.trim() } : {}),
+          ...(Array.isArray(raw.include_call_ids)
+            ? {
+                includeCallIds: raw.include_call_ids.filter((v): v is string => typeof v === "string")
+              }
+            : {}),
+          ...(raw.pass === true ? { pass: true } : {})
+        }
+        foundFinishPrep = true
+        break
+      }
+    }
+    if (foundFinishPrep) break
+  }
+
+  if (!foundFinishPrep) {
+    for (let i = prepMessages.length - 1; i >= 0; i--) {
+      const m = prepMessages[i]!
+      if (m.role !== "assistant") continue
+      const text = m.content
+        .flatMap((p) => (p.type === "text" && p.text ? [p.text] : []))
+        .join("")
+        .trim()
+      if (text) {
+        handoff = { brief: text }
+        break
+      }
+    }
+  }
+
+  return { prepMessages, handoff, postCallIds, hasPost }
+}

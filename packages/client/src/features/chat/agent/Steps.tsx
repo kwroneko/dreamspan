@@ -15,6 +15,7 @@ import { Link } from "@tanstack/react-router"
 import { useEffect, useId, useState, useSyncExternalStore } from "react"
 import { Icon, type IconName } from "../../../ui/Icon.tsx"
 import { Spinner } from "../../../ui/Spinner.tsx"
+import { showToast } from "../../../ui/Toast.tsx"
 import { Tooltip } from "../../../ui/Tooltip.tsx"
 import { useViewPrefs } from "../../../ui/viewPrefs.ts"
 import { useAutoOpen } from "../autoOpen.ts"
@@ -310,7 +311,29 @@ export function StepPanel({
   const stored = useStoredSteps(session, version, open && view !== null && !generating)
   const id = useId()
   const hintId = useId()
+  const [postBusy, setPostBusy] = useState<"post_sync" | "delete_post_sync" | null>(null)
   if (view === null) return null
+
+  const splitPhases = version.splitPhases
+  const canPostControl =
+    !streaming &&
+    !trace &&
+    version.status !== "generating" &&
+    splitPhases?.includes("prep") === true &&
+    splitPhases?.includes("write") === true
+  const hasPost = splitPhases?.includes("post") === true
+  const runPostAction = async (action: "post_sync" | "delete_post_sync") => {
+    if (postBusy !== null) return
+    const slotEntry = session.snapshot().entries.find((e) => e.slotId === version.slotId)
+    if (!slotEntry) return
+    setPostBusy(action)
+    try {
+      const outcome = await session.splitSwipe(slotEntry, action)
+      if (!outcome.ok) showToast({ title: "Post-sync action failed", description: outcome.error.message })
+    } finally {
+      setPostBusy(null)
+    }
+  }
 
   const hint = waiting
     ? "The assistant is waiting for your answer below."
@@ -407,6 +430,48 @@ export function StepPanel({
               </span>
             </Tooltip>
           ))}
+        {canPostControl && (
+          <span className="inline-flex items-center gap-1" data-post-sync-controls="">
+            {hasPost ? (
+              <>
+                <Tooltip label="Redo post-sync: create a new swipe re-running post-reply state sync on this reply.">
+                  <button
+                    type="button"
+                    disabled={postBusy !== null}
+                    onClick={() => void runPostAction("post_sync")}
+                    className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-muted outline-none hover:bg-surface-raised hover:text-text focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-50"
+                  >
+                    <Icon name="regenerate" size={12} />
+                    <span>Redo post-sync</span>
+                  </button>
+                </Tooltip>
+                <Tooltip label="Delete post-sync: create a new swipe dropping this turn’s post-sync state changes.">
+                  <button
+                    type="button"
+                    disabled={postBusy !== null}
+                    onClick={() => void runPostAction("delete_post_sync")}
+                    className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-muted outline-none hover:bg-surface-raised hover:text-danger focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-50"
+                  >
+                    <Icon name="trash" size={12} />
+                    <span>Delete post-sync</span>
+                  </button>
+                </Tooltip>
+              </>
+            ) : (
+              <Tooltip label="Run post-sync: create a new swipe running post-reply state sync on this reply.">
+                <button
+                  type="button"
+                  disabled={postBusy !== null}
+                  onClick={() => void runPostAction("post_sync")}
+                  className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-muted outline-none hover:bg-surface-raised hover:text-text focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-50"
+                >
+                  <Icon name="tool" size={12} />
+                  <span>Run post-sync</span>
+                </button>
+              </Tooltip>
+            )}
+          </span>
+        )}
         <span id={hintId} hidden>
           {hint}
         </span>

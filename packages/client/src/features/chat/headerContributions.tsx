@@ -22,7 +22,7 @@ function deferred<P extends object>(load: () => Promise<{ default: ComponentType
     </Suspense>
   )
 }
-const part = <K extends "HeaderPin" | "HeaderPanel" | "HeaderMenu">(name: K) =>
+const part = <K extends "HeaderChatCost" | "HeaderPin" | "HeaderPanel" | "HeaderMenu">(name: K) =>
   deferred<ChatHeaderActionProps>(() => import("./headerParts.tsx").then((m) => ({ default: m[name] })))
 const PendingPanel = deferred<PendingHeaderActionProps>(() =>
   import("./headerParts.tsx").then((m) => ({ default: m.HeaderPanel }))
@@ -48,6 +48,7 @@ const SplitChatCommandDialog = deferred<ChatCommandDialogProps>(() =>
 )
 
 export const registerChatHeader = () => [
+  chatHeaderActions.register({ id: "chat.cost", order: 5, component: part("HeaderChatCost") }),
   chatHeaderActions.register({ id: "chat.pin", order: 10, component: part("HeaderPin") }),
   chatHeaderActions.register({ id: "chat.menu", order: 20, component: part("HeaderMenu") }),
   // The center header's own end controls (the split buttons) sit before the panel toggle,

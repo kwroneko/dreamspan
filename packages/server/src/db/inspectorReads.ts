@@ -1117,7 +1117,61 @@ export const makeInspectorReadHandlers = Effect.gen(function* () {
             ...(replySectionsTokens !== undefined ? { replySectionsTokens } : {})
           }
         })
-      }).pipe(query("VersionMetrics"))
+      }).pipe(query("VersionMetrics")),
+
+    ChatCost: ({ userId, chatId }) =>
+      Effect.gen(function* () {
+        const [owned] = yield* sql<{ readonly id: string }>`
+          SELECT id FROM chats WHERE id = ${chatId} AND owner_user_id = ${userId} AND deleted_at IS NULL`
+        if (!owned) return yield* new NotFound({ entity: "chat", id: chatId })
+        const rows = yield* sql<{
+          readonly purpose: string
+          readonly currency: string
+          readonly requests: number
+          readonly amount: number
+          readonly priced: number
+          readonly unpriced: number
+        }>`
+          SELECT q.purpose, coalesce(nullif(q.cost_currency, ''), 'USD') AS currency,
+            count(*) AS requests,
+            coalesce(sum(CASE WHEN q.cost IS NOT NULL THEN q.cost ELSE 0 END), 0) AS amount,
+            sum(CASE WHEN q.cost IS NOT NULL THEN 1 ELSE 0 END) AS priced,
+            sum(CASE WHEN q.cost IS NULL THEN 1 ELSE 0 END) AS unpriced
+          FROM llm_requests q INDEXED BY llm_requests_chat
+          WHERE q.chat_id = ${chatId} AND q.owner_user_id = ${userId} AND q.ended_at IS NOT NULL
+          GROUP BY q.purpose, coalesce(nullif(q.cost_currency, ''), 'USD')`
+        const totalAmounts = new Map<string, number>()
+        const byPurposeMap = new Map<string, { requests: number; unpriced: number; amounts: Map<string, number> }>()
+        let totalRequests = 0
+        let totalUnpriced = 0
+        for (const r of rows) {
+          totalRequests += r.requests
+          totalUnpriced += r.unpriced
+          if (r.priced > 0) totalAmounts.set(r.currency, (totalAmounts.get(r.currency) ?? 0) + r.amount)
+          let bucket = byPurposeMap.get(r.purpose)
+          if (!bucket) {
+            bucket = { requests: 0, unpriced: 0, amounts: new Map() }
+            byPurposeMap.set(r.purpose, bucket)
+          }
+          bucket.requests += r.requests
+          bucket.unpriced += r.unpriced
+          if (r.priced > 0) bucket.amounts.set(r.currency, (bucket.amounts.get(r.currency) ?? 0) + r.amount)
+        }
+        const toAmounts = (m: Map<string, number>): Array<CostAmount> =>
+          [...m].map(([currency, amount]) => ({ currency, amount }))
+        return {
+          chatId,
+          totalRequests,
+          amounts: toAmounts(totalAmounts),
+          unpriced: totalUnpriced,
+          byPurpose: [...byPurposeMap].map(([purpose, b]) => ({
+            purpose,
+            requests: b.requests,
+            amounts: toAmounts(b.amounts),
+            unpriced: b.unpriced
+          }))
+        }
+      }).pipe(query("ChatCost"))
   } satisfies Partial<Parameters<typeof ReadOps.of>[0]>
   return handlers
 })
