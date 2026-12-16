@@ -1,7 +1,14 @@
 // The subagent & split-model Prep model chips (spec/SUBAGENTS.md §5.1a; spec/AGENTIC-RP.md):
 // beside the model chip, reusing the main `ModelPicker` (search, connection filter, sort, pinned
 // models with drag-to-reorder, recents, pricing, context windows, Refresh, Manage connections…).
-import { parsePrepModelPick, resolveAgentSettings } from "@dreamspan/shared/agentDefaults.ts"
+import {
+  parsePostSyncModelPick,
+  parsePrepModelPick,
+  resolveAgentSettings,
+  SPLIT_WORKFLOW_OPTIONS
+} from "@dreamspan/shared/agentDefaults.ts"
+import type { SplitWorkflowMode } from "@dreamspan/shared/docs/preset.ts"
+import type { PostSyncModelDefault } from "@dreamspan/shared/generation.ts"
 import type { ConnectionId, ModelId } from "@dreamspan/shared/providers.ts"
 import { useAtomValue } from "@effect/atom-react"
 import { useNavigate } from "@tanstack/react-router"
@@ -10,8 +17,8 @@ import { useMemo, useState, useSyncExternalStore } from "react"
 import { MAX_PICKS, SAME, SUMMARY, type SubagentSettings } from "@dreamspan/shared/subagents.ts"
 import { useAction } from "../../actions.tsx"
 import { AppClient } from "../../rpc.ts"
-import { Switch } from "../../ui/Choice.tsx"
 import { Icon } from "../../ui/Icon.tsx"
+import { Select, type SelectItem } from "../../ui/Select.tsx"
 import { useViewPrefs } from "../../ui/viewPrefs.ts"
 import { type ModelChoice, useModelChoiceList } from "../chat/modelChoices.ts"
 import { ChipText, chipClass, LoadingChip, PopoverRow } from "../chat/nextReplyStrip.tsx"
@@ -113,9 +120,45 @@ const SUBAGENT_TRACKING: ReadonlyArray<ModelChoice> = [
 ]
 
 const PREP_TRACKING: ReadonlyArray<ModelChoice> = [
-  { value: SAME, label: "Same as reply model", description: "Single-model agentic loop" },
+  { value: SAME, label: "Same as reply model", description: "Run Prep on the same model as Write" },
   { value: SUMMARY, label: SUMMARY_LABEL, description: "Uses this chat's summary model when set" }
 ]
+
+const postSyncTracking = (hasPrep: boolean, current: string): ReadonlyArray<ModelChoice> => [
+  { value: "off", label: "Off", description: "No post-reply state sync pass" },
+  ...(hasPrep || current === "prep"
+    ? [{ value: "prep", label: "Same as prep model", description: "Runs post-sync on the Prep model" }]
+    : []),
+  { value: "write", label: "Same as reply model", description: "Runs post-sync on the reply model" },
+  { value: SUMMARY, label: SUMMARY_LABEL, description: "Uses this chat's summary model when set" }
+]
+
+const postSyncShortLabel = (pick: string, choices: ReadonlyArray<ModelChoice>): string => {
+  if (pick === "off") return "Off"
+  if (pick === "prep") return "Prep model"
+  if (pick === "write") return "Reply model"
+  if (pick === SUMMARY) return "Summary model"
+  const label = choices.find((c) => c.value === pick)?.label
+  return label ? label.slice(label.indexOf(" · ") + 3) : "Model not found"
+}
+
+const WORKFLOW_ITEMS: ReadonlyArray<SelectItem<SplitWorkflowMode>> = SPLIT_WORKFLOW_OPTIONS.map((opt) => ({
+  value: opt.value,
+  label: opt.label
+}))
+
+const workflowShortName = (mode: SplitWorkflowMode): string => {
+  switch (mode) {
+    case "single":
+      return "Single model"
+    case "agent_writer":
+      return "Agent → Write"
+    case "research_writer":
+      return "Research → Write"
+    case "research_agent":
+      return "Research → Agent"
+  }
+}
 
 function SubagentModelPicker({
   selection,
@@ -268,16 +311,28 @@ export function SavedSubagentModelsChip({ session }: { session: ChatSession }) {
 
 interface PrepModelSelection {
   readonly loaded: boolean
+  readonly splitMode: SplitWorkflowMode
+  readonly splitModeSource: "chat" | "preset" | "account" | "default"
   readonly pick: string
   readonly source: "chat" | "preset" | "account" | "default"
+  readonly postSyncModel: string
   readonly postSync: boolean
+  readonly postSyncSource: "chat" | "preset" | "account" | "default"
   readonly lock: { readonly locked: boolean; readonly change: (locked: boolean) => void }
+  readonly setSplitMode: (mode: SplitWorkflowMode) => Promise<boolean>
   readonly choose: (pick: string) => Promise<boolean>
-  readonly setPostSync: (on: boolean) => Promise<boolean>
+  readonly setPostSyncModel: (pick: string) => Promise<boolean>
   readonly error: ReturnType<typeof useAction>["error"]
 }
 
-/** Account default + preset default + per-chat Lock for the split-model Prep / tools phase. */
+const toAccountPostSyncModel = (pick: string): PostSyncModelDefault => {
+  const parsed = parsePostSyncModelPick(pick)
+  if (parsed.kind === "off" || parsed.kind === "prep" || parsed.kind === "write" || parsed.kind === "summary")
+    return parsed.kind
+  return { connection: parsed.connection as ConnectionId, model: parsed.model as ModelId }
+}
+
+/** Account default + preset default + per-chat Lock for the Turn workflow, Prep model, and Post-sync model. */
 function usePrepModelSelection(session: ChatSession): PrepModelSelection {
   const action = useAction()
   const defaultsResult = useAtomValue(defaultsAtom)
@@ -285,23 +340,40 @@ function usePrepModelSelection(session: ChatSession): PrepModelSelection {
   const defaults = AsyncResult.isSuccess(defaultsResult) ? defaultsResult.value : undefined
   const cast = useSyncExternalStore(session.subscribe, () => session.snapshot().cast)
   const resolved = resolveAgentSettings(cast, cast?.presetAgentDefaults, defaults)
-  const locked = cast?.prepModel !== undefined || cast?.postSync !== undefined
+  const locked =
+    cast?.splitMode !== undefined ||
+    cast?.prepModel !== undefined ||
+    cast?.postSyncModel !== undefined ||
+    cast?.postSync !== undefined
   return {
     loaded: defaults !== undefined && cast != null,
+    splitMode: resolved.splitMode,
+    splitModeSource: resolved.splitModeSource,
     pick: resolved.prepModel,
     source: resolved.prepModelSource,
+    postSyncModel: resolved.postSyncModel,
     postSync: resolved.postSync,
+    postSyncSource: resolved.postSyncSource,
     lock: {
       locked,
       change: (on: boolean) => {
         if (on) {
+          void session.changeCast({ _tag: "SplitMode", mode: resolved.splitMode })
           void session.changeCast({ _tag: "PrepModel", pick: resolved.prepModel })
-          void session.changeCast({ _tag: "PostSync", on: resolved.postSync })
+          void session.changeCast({ _tag: "PostSyncModel", pick: resolved.postSyncModel })
         } else {
+          void session.changeCast({ _tag: "SplitMode", mode: null })
           void session.changeCast({ _tag: "PrepModel", pick: null })
-          void session.changeCast({ _tag: "PostSync", on: null })
+          void session.changeCast({ _tag: "PostSyncModel", pick: null })
+          if (cast?.postSync !== undefined) void session.changeCast({ _tag: "PostSync", on: null })
         }
       }
+    },
+    setSplitMode: async (mode) => {
+      if (locked) return (await session.changeCast({ _tag: "SplitMode", mode })).ok
+      return (
+        await action.run((client) => client("ChangeGenerationDefaults", { change: { splitMode: mode } }), ["settings"])
+      ).ok
     },
     choose: async (next) => {
       if (locked) return (await session.changeCast({ _tag: "PrepModel", pick: next })).ok
@@ -315,10 +387,17 @@ function usePrepModelSelection(session: ChatSession): PrepModelSelection {
       return (await action.run((client) => client("ChangeGenerationDefaults", { change: { prepModel } }), ["settings"]))
         .ok
     },
-    setPostSync: async (on) => {
-      if (locked) return (await session.changeCast({ _tag: "PostSync", on })).ok
+    setPostSyncModel: async (next) => {
+      if (locked) return (await session.changeCast({ _tag: "PostSyncModel", pick: next })).ok
+      const postSyncModel = toAccountPostSyncModel(next)
       return (
-        await action.run((client) => client("ChangeGenerationDefaults", { change: { prepPostSync: on } }), ["settings"])
+        await action.run(
+          (client) =>
+            client("ChangeGenerationDefaults", {
+              change: { postSyncModel, prepPostSync: postSyncModel !== "off" }
+            }),
+          ["settings"]
+        )
       ).ok
     },
     error: action.error
@@ -338,18 +417,28 @@ function PrepModelPickerSection({
   refresh: () => void
   body: PickerBodyProps
 }) {
-  const models = useMemo<ReadonlyArray<ModelChoice>>(
-    () => [...PREP_TRACKING, ...choices.filter((c) => c.value.includes(" ") && (!c.hidden || c.value === prep.pick))],
-    [choices, prep.pick]
-  )
+  const hasPrep = prep.splitMode !== "single"
+  const [phaseTarget, setPhaseTarget] = useState<"prep" | "post">("prep")
+  const activeTarget = hasPrep ? phaseTarget : "post"
+  const activeValue = activeTarget === "prep" ? prep.pick : prep.postSyncModel
+
+  const models = useMemo<ReadonlyArray<ModelChoice>>(() => {
+    const tracking = activeTarget === "prep" ? PREP_TRACKING : postSyncTracking(hasPrep, prep.postSyncModel)
+    return [...tracking, ...choices.filter((c) => c.value.includes(" ") && (!c.hidden || c.value === activeValue))]
+  }, [activeTarget, hasPrep, prep.postSyncModel, choices, activeValue])
+
+  const workflowMeta = SPLIT_WORKFLOW_OPTIONS.find((opt) => opt.value === prep.splitMode)
+  const prepShort = shortLabel(prep.pick, choices)
+  const postShort = postSyncShortLabel(prep.postSyncModel, choices)
+
   const pickerSelection: ModelSelection = {
     loaded: prep.loaded,
-    value: prep.pick,
-    current: models.find((m) => m.value === prep.pick),
+    value: activeValue,
+    current: models.find((m) => m.value === activeValue),
     models,
     used,
     lock: { locked: prep.lock.locked, disabled: false, change: prep.lock.change },
-    choose: prep.choose,
+    choose: activeTarget === "prep" ? prep.choose : prep.setPostSyncModel,
     refresh,
     error: prep.error
   }
@@ -358,21 +447,61 @@ function PrepModelPickerSection({
       {...body}
       selection={pickerSelection}
       dataAttr="prep-model-picker"
-      lockHint="This chat keeps its Prep / tools model and post-reply sync setting when you change them elsewhere."
+      lockHint="This chat keeps its turn workflow, Prep model, and Post-sync model when you change them elsewhere."
       header={
         <div className="flex shrink-0 flex-col gap-2">
-          <p className="text-xs text-muted">
-            Runs tool calls before the reply model writes prose in 1 plain request.
-            {prep.source === "preset" && !prep.lock.locked ? " (Preset default)" : ""}
-          </p>
-          {prep.pick !== SAME && (
-            <Switch
-              checked={prep.postSync}
-              onCheckedChange={(on) => void prep.setPostSync(on)}
-              hint="After the reply model finishes writing, run a short pass on the Prep model to update notes, HUD, or presence if the reply changed state."
+          <div className="flex flex-col gap-1">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-text">Turn workflow</span>
+              {prep.splitModeSource === "preset" && !prep.lock.locked && (
+                <span className="text-xs text-muted">Preset default</span>
+              )}
+            </div>
+            <Select<SplitWorkflowMode>
+              ariaLabel="Turn workflow"
+              items={WORKFLOW_ITEMS}
+              value={prep.splitMode}
+              onValueChange={(next) => void prep.setSplitMode(next)}
+            />
+            {workflowMeta && <p className="text-xs text-muted">{workflowMeta.description}</p>}
+          </div>
+          {hasPrep ? (
+            <div
+              role="tablist"
+              aria-label="Phase model to pick"
+              className="grid shrink-0 grid-cols-2 gap-1 rounded-md border border-border bg-surface p-0.5"
             >
-              Post-reply note sync
-            </Switch>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTarget === "prep"}
+                onClick={() => setPhaseTarget("prep")}
+                className={`truncate rounded px-2 py-1 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-focus ${
+                  activeTarget === "prep" ? "bg-surface-raised text-text" : "text-muted hover:text-text"
+                }`}
+              >
+                Prep: {prepShort}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTarget === "post"}
+                onClick={() => setPhaseTarget("post")}
+                className={`truncate rounded px-2 py-1 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-focus ${
+                  activeTarget === "post" ? "bg-surface-raised text-text" : "text-muted hover:text-text"
+                }`}
+              >
+                Post-sync: {postShort}
+              </button>
+            </div>
+          ) : (
+            <div className="flex items-center justify-between gap-2 pt-0.5">
+              <span className="text-xs font-medium text-text">Post-reply sync</span>
+              <span className="text-xs text-muted">
+                {postShort}
+                {prep.postSyncSource === "preset" && !prep.lock.locked ? " · Preset" : ""}
+              </span>
+            </div>
           )}
         </div>
       }
@@ -382,8 +511,8 @@ function PrepModelPickerSection({
 
 /**
  * A story's chip (spec/AGENTIC-RP.md & spec/SUBAGENTS.md §9): shown whenever Tools are enabled.
- * Always offers the split-model Prep / tools model picker, and adds a Subagents tab whenever
- * a subagent-capable tool (such as `ask_helper`) is allowed in the chat. Both use the main `ModelPicker`.
+ * Always offers the Turn workflow, Prep model, and Post-sync model picker, and adds a Subagents tab
+ * whenever a subagent-capable tool (such as `ask_helper`) is allowed in the chat.
  */
 export function StorySubagentModelsChip({ session }: { session: ChatSession }) {
   useViewPrefs()
@@ -402,35 +531,43 @@ export function StorySubagentModelsChip({ session }: { session: ChatSession }) {
   const extraIds = useMemo(() => {
     const list = subagents.picks.filter((p) => p.includes(" "))
     if (prep.pick.includes(" ") && !list.includes(prep.pick)) list.push(prep.pick)
+    if (prep.postSyncModel.includes(" ") && !list.includes(prep.postSyncModel)) list.push(prep.postSyncModel)
     return list
-  }, [subagents.picks, prep.pick])
+  }, [subagents.picks, prep.pick, prep.postSyncModel])
   const { choices, loaded } = useModelChoiceList(true, extraIds)
   if (!cast || !resolved.enabled || !tools) return null
-  if (!prep.loaded || (subagentsEnabled && !subagents.loaded) || !loaded) return <LoadingChip label="Prep & tools" />
+  if (!prep.loaded || (subagentsEnabled && !subagents.loaded) || !loaded) return <LoadingChip label="Workflow" />
 
   const prepShort = shortLabel(prep.pick, choices)
   const prepFull = pickLabel(prep.pick, choices)
+  const postShort = postSyncShortLabel(prep.postSyncModel, choices)
   const subNames = subagents.picks.map((pick) => shortLabel(pick, choices))
   const subText =
     subNames.length === 0 ? "None" : subNames.length === 1 ? subNames[0]! : `${subNames[0]} +${subNames.length - 1}`
   const anyLocked = prep.lock.locked || (subagentsEnabled && subagents.lock?.locked === true)
-  const chipLabel =
-    prep.pick !== SAME
-      ? subagentsEnabled
-        ? `Prep: ${prepShort} · Subagents: ${subText}`
-        : `Prep: ${prepShort}`
-      : subagentsEnabled
-        ? `Subagents: ${subText}`
-        : "Prep: Same model"
+  const workflowBase =
+    prep.splitMode === "single"
+      ? prep.postSync
+        ? prep.postSyncModel === "write"
+          ? "Single · Post"
+          : `Single · Post: ${postShort}`
+        : "Single model"
+      : `${workflowShortName(prep.splitMode)}${prep.pick !== SAME ? `: ${prepShort}` : ""}${prep.postSync ? " · Post" : ""}`
+  const chipLabel = subagentsEnabled
+    ? prep.splitMode === "single" && !prep.postSync
+      ? `Subagents: ${subText}`
+      : `${workflowBase} · Subagents: ${subText}`
+    : workflowBase
   const warn = subagentsEnabled && subNames.length === 0
+  const workflowLabel = SPLIT_WORKFLOW_OPTIONS.find((opt) => opt.value === prep.splitMode)?.label ?? prep.splitMode
   return (
     <PickerPopover
-      title={subagentsEnabled ? "Prep & subagent models" : "Prep / tools model"}
-      triggerLabel={`Prep model: ${prepFull}${subagentsEnabled ? `. Subagent models: ${subText}` : ""}. Change them`}
+      title={subagentsEnabled ? "Turn workflow & subagents" : "Turn workflow"}
+      triggerLabel={`Workflow: ${workflowLabel}${prep.splitMode !== "single" ? `. Prep: ${prepFull}` : ""}${prep.postSync ? `. Post-sync: ${postShort}` : ""}${subagentsEnabled ? `. Subagent models: ${subText}` : ""}. Change them`}
       hint={
-        prep.pick !== SAME
-          ? `Prep / tools model: ${prepFull}${prep.postSync ? " (post-reply sync on)" : ""}`
-          : "Prep / tools model: Same as reply model (click to split tool calls onto a fast model)"
+        prep.splitMode === "single"
+          ? `Turn workflow: ${workflowLabel}${prep.postSync ? ` · Post-sync: ${postShort}` : " (click to configure split phases or post-reply sync)"}`
+          : `Turn workflow: ${workflowLabel} · Prep: ${prepFull}${prep.postSync ? ` · Post-sync: ${postShort}` : ""}`
       }
       triggerClassName={chipClass(warn ? "warning" : "neutral")}
       onOpen={() => {
@@ -480,7 +617,7 @@ export function StorySubagentModelsChip({ session }: { session: ChatSession }) {
                   activeTab === "prep" ? "bg-surface-raised text-text" : "text-muted hover:text-text"
                 }`}
               >
-                Prep / tools
+                Workflow
               </button>
               <button
                 type="button"

@@ -3,6 +3,7 @@ import { LcmDefaults, LcmSettingsChange, ModelChoice } from "./lcmSettings.ts"
 // model and a default preset, both the user's own.
 import { Schema } from "effect"
 import { EntityId } from "./chat.ts"
+import { SplitWorkflowMode } from "./docs/preset.ts"
 import { RefId } from "./library.ts"
 import { ConnectionId } from "./providers.ts"
 
@@ -13,13 +14,27 @@ export const BUILTIN_PRESET_LABEL = "Default (built-in)"
 export const PrepModelDefault = Schema.Union([Schema.Literal("summary"), ModelChoice])
 export type PrepModelDefault = typeof PrepModelDefault.Type
 
+/** Account default for the independent Post-reply sync phase: `"off"`, `"prep"`, `"write"`, `"summary"`, or a specific model. */
+export const PostSyncModelDefault = Schema.Union([
+  Schema.Literal("off"),
+  Schema.Literal("prep"),
+  Schema.Literal("write"),
+  Schema.Literal("summary"),
+  ModelChoice
+])
+export type PostSyncModelDefault = typeof PostSyncModelDefault.Type
+
 export class GenerationDefaults extends Schema.Class<GenerationDefaults>("GenerationDefaults")({
   /** The current account model; none, and replies cannot be generated. */
   model: Schema.NullOr(ModelChoice),
+  /** Account default turn workflow mode for agentic RP; absent follows preset or defaults to single (or agent_writer if prepModel is set). */
+  splitMode: Schema.optionalKey(Schema.NullOr(SplitWorkflowMode)),
   /** Account default Prep / tools model for split-model agentic RP; absent or null uses the reply model. */
   prepModel: Schema.optionalKey(Schema.NullOr(PrepModelDefault)),
-  /** Account default for split-model post-reply note sync; absent is off. */
+  /** Legacy boolean account default for split-model post-reply note sync; superseded by `postSyncModel`. */
   prepPostSync: Schema.optionalKey(Schema.Boolean),
+  /** Account default model for the independent Post-reply sync phase; absent or null is off (unless legacy `prepPostSync` is true). */
+  postSyncModel: Schema.optionalKey(Schema.NullOr(PostSyncModelDefault)),
   /** The account persona for new chats only; missing or null means no persona. */
   persona: Schema.optionalKey(Schema.NullOr(EntityId)),
   lcm: Schema.optionalKey(LcmDefaults),
@@ -47,8 +62,10 @@ export class GenerationDefaults extends Schema.Class<GenerationDefaults>("Genera
 export const GenerationDefaultsChange = Schema.Struct({
   persona: Schema.optionalKey(Schema.NullOr(EntityId)),
   model: Schema.optionalKey(Schema.NullOr(ModelChoice)),
+  splitMode: Schema.optionalKey(Schema.NullOr(SplitWorkflowMode)),
   prepModel: Schema.optionalKey(Schema.NullOr(PrepModelDefault)),
   prepPostSync: Schema.optionalKey(Schema.Boolean),
+  postSyncModel: Schema.optionalKey(Schema.NullOr(PostSyncModelDefault)),
   preset: Schema.optionalKey(Schema.NullOr(RefId)),
   judge: Schema.optionalKey(Schema.NullOr(ModelChoice)),
   judgeEndings: Schema.optionalKey(Schema.Boolean),

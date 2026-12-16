@@ -316,11 +316,7 @@ export function StepPanel({
 
   const splitPhases = version.splitPhases
   const canPostControl =
-    !streaming &&
-    !trace &&
-    version.status !== "generating" &&
-    splitPhases?.includes("prep") === true &&
-    splitPhases?.includes("write") === true
+    !streaming && !trace && version.status !== "generating" && splitPhases?.includes("write") === true
   const hasPost = splitPhases?.includes("post") === true
   const runPostAction = async (action: "post_sync" | "delete_post_sync") => {
     if (postBusy !== null) return
@@ -516,7 +512,7 @@ export function StepPanel({
                 params={{ chatId: session.id, versionId: version.id }}
                 search={{
                   ...(session.snapshot().forkId === null ? {} : { fork: session.snapshot().forkId! }),
-                  phase: "prep"
+                  phase: splitPhases?.includes("prep") ? "prep" : "write"
                 }}
                 hash="run-steps"
                 className="w-fit text-xs text-muted underline-offset-2 hover:text-text hover:underline focus-visible:ring-2 focus-visible:ring-focus focus-visible:outline-none"

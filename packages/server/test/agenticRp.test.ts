@@ -11,7 +11,12 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { ChatId, ForkId, SlotId, VersionId } from "@dreamspan/shared/chat.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
-import { cleanPresetAgentDefaults, parsePrepModelPick, resolveAgentSettings } from "@dreamspan/shared/agentDefaults.ts"
+import {
+  cleanPresetAgentDefaults,
+  parsePostSyncModelPick,
+  parsePrepModelPick,
+  resolveAgentSettings
+} from "@dreamspan/shared/agentDefaults.ts"
 import { foldState, type FoldableEvent } from "@dreamspan/shared/state.ts"
 import { formatWorkingContext } from "@dreamspan/shared/workingContext.ts"
 import { STORY_HELPER } from "@dreamspan/shared/subagents.ts"
@@ -1177,7 +1182,7 @@ describe("Split-model Agentic RP (Prep → Write → Post + PromptPhase)", () =>
   const textReply = (text: string) => [chunk({ role: "assistant", content: text }, null), chunk({}, "stop")]
 
   it.effect(
-    "resolveAgentSettings honors branch > preset > account > default for prepModel and postSync and strips prep_model on ST export",
+    "resolveAgentSettings honors branch > preset > account > default for splitMode, prepModel, and postSyncModel and strips local models on ST export",
     () =>
       Effect.sync(() => {
         const account = {
@@ -1186,44 +1191,81 @@ describe("Split-model Agentic RP (Prep → Write → Post + PromptPhase)", () =>
         } as const
         const preset = cleanPresetAgentDefaults({
           enabled: true,
+          split_mode: "research_agent",
           prep_model: "c_pre m_pre",
-          post_sync: false
+          post_sync: false,
+          post_sync_model: "c_post m_post"
         })
         assert.isDefined(preset)
+        assert.strictEqual(preset!.split_mode, "research_agent")
         assert.strictEqual(preset!.prep_model, "c_pre m_pre")
         assert.strictEqual(preset!.post_sync, false)
+        assert.strictEqual(preset!.post_sync_model, "c_post m_post")
 
-        // Account default applies when neither chat nor preset sets it.
+        // Backwards compatibility: account with prepModel != "same" and no explicit splitMode infers "agent_writer".
         const fromAccount = resolveAgentSettings({}, null, account)
+        assert.strictEqual(fromAccount.splitMode, "agent_writer")
+        assert.strictEqual(fromAccount.splitModeSource, "account")
         assert.strictEqual(fromAccount.prepModel, "c_acc m_acc")
         assert.strictEqual(fromAccount.prepModelSource, "account")
+        assert.strictEqual(fromAccount.postSyncModel, "prep")
         assert.strictEqual(fromAccount.postSync, true)
         assert.strictEqual(fromAccount.postSyncSource, "account")
 
-        // Preset default overrides account default.
-        const fromPreset = resolveAgentSettings({}, preset, account)
+        // Preset default overrides account default (post_sync: false turns postSync off despite post_sync_model? No, post_sync_model overrides post_sync when explicitly set, while post_sync alone resolves portable default).
+        const presetPortable = cleanPresetAgentDefaults({
+          enabled: true,
+          split_mode: "research_writer",
+          prep_model: "c_pre m_pre",
+          post_sync: false
+        })
+        const fromPreset = resolveAgentSettings({}, presetPortable, account)
+        assert.strictEqual(fromPreset.splitMode, "research_writer")
+        assert.strictEqual(fromPreset.splitModeSource, "preset")
         assert.strictEqual(fromPreset.prepModel, "c_pre m_pre")
         assert.strictEqual(fromPreset.prepModelSource, "preset")
+        assert.strictEqual(fromPreset.postSyncModel, "off")
         assert.strictEqual(fromPreset.postSync, false)
         assert.strictEqual(fromPreset.postSyncSource, "preset")
 
-        // Explicit chat branch lock overrides preset & account (including locking back to "same").
-        const fromChat = resolveAgentSettings({ prepModel: "same", postSync: true }, preset, account)
+        // Portable preset post_sync: true in single-model mode defaults postSyncModel to "write".
+        const singleWithPost = resolveAgentSettings({}, { split_mode: "single", post_sync: true }, {})
+        assert.strictEqual(singleWithPost.splitMode, "single")
+        assert.strictEqual(singleWithPost.postSyncModel, "write")
+        assert.strictEqual(singleWithPost.postSync, true)
+
+        // Explicit chat branch lock overrides preset & account (including locking back to "single" + "same" + "write").
+        const fromChat = resolveAgentSettings(
+          { splitMode: "single", prepModel: "same", postSyncModel: "write" },
+          preset,
+          account
+        )
+        assert.strictEqual(fromChat.splitMode, "single")
+        assert.strictEqual(fromChat.splitModeSource, "chat")
         assert.strictEqual(fromChat.prepModel, "same")
         assert.strictEqual(fromChat.prepModelSource, "chat")
+        assert.strictEqual(fromChat.postSyncModel, "write")
         assert.strictEqual(fromChat.postSync, true)
         assert.strictEqual(fromChat.postSyncSource, "chat")
 
-        // parsePrepModelPick parses all forms safely.
+        // parsePrepModelPick & parsePostSyncModelPick parse all forms safely.
         assert.deepStrictEqual(parsePrepModelPick("same"), { kind: "same" })
         assert.deepStrictEqual(parsePrepModelPick("summary"), { kind: "summary" })
         assert.deepStrictEqual(parsePrepModelPick("c1 m1"), { kind: "model", connection: "c1", model: "m1" })
         assert.deepStrictEqual(parsePrepModelPick("malformed"), { kind: "same" })
 
-        // ST preset export must never leak instance-local prep_model or post_sync.
+        assert.deepStrictEqual(parsePostSyncModelPick("off"), { kind: "off" })
+        assert.deepStrictEqual(parsePostSyncModelPick("prep"), { kind: "prep" })
+        assert.deepStrictEqual(parsePostSyncModelPick("write"), { kind: "write" })
+        assert.deepStrictEqual(parsePostSyncModelPick("summary"), { kind: "summary" })
+        assert.deepStrictEqual(parsePostSyncModelPick("c1 m1"), { kind: "model", connection: "c1", model: "m1" })
+        assert.deepStrictEqual(parsePostSyncModelPick("malformed"), { kind: "off" })
+
+        // ST preset export must never leak instance-local prep_model or post_sync_model.
         const exported = exportStPreset({ ...builtinPreset, agent_defaults: preset }) as Record<string, unknown>
         assert.notProperty(exported, "agent_defaults")
         assert.notInclude(JSON.stringify(exported), "c_pre")
+        assert.notInclude(JSON.stringify(exported), "c_post")
 
         // buildTurnPrep formats dice, state mutations, include_call_ids (unwrapping <tool_data>), and brief.
         const turnPrep = buildTurnPrep(
@@ -1616,15 +1658,15 @@ describe("Split-model Agentic RP (Prep → Write → Post + PromptPhase)", () =>
         assert.strictEqual(v2.status, "complete")
         assert.strictEqual(v2.content, "You slip past the guard into the torchlit hall.")
 
-        // Requests 1 & 2 = Phase 1 Prep on prep-model (postSync ON -> durable note mutations moved to Phase 3; pin_context stays in Prep!)
+        // Requests 1 & 2 = Phase 1 Prep on prep-model (agent_writer keeps ALL enabled tools in Prep, even when Post-sync is also enabled!)
         assert.strictEqual(seen.length, 6)
         assert.strictEqual(seen[1]!.model, "prep-model")
         assert.include(seen[1]!.toolNames, "roll_dice")
         assert.include(seen[1]!.toolNames, "pin_context")
         assert.include(seen[1]!.toolNames, "unpin_context")
+        assert.include(seen[1]!.toolNames, "write_note")
+        assert.include(seen[1]!.toolNames, "edit_note")
         assert.include(seen[1]!.toolNames, "finish_prep")
-        assert.notInclude(seen[1]!.toolNames, "write_note")
-        assert.notInclude(seen[1]!.toolNames, "edit_note")
         assert.notInclude(seen[1]!.toolNames, "send_message")
         assert.include(seen[1]!.text, "PHASE_MARKER_ALL")
         assert.include(seen[1]!.text, "PHASE_MARKER_AGENTIC")
@@ -1895,6 +1937,243 @@ describe("Split-model Agentic RP (Prep → Write → Post + PromptPhase)", () =>
         assert.strictEqual(chatCost.totalRequests, seen.length)
         assert.strictEqual(chatCost.byPurpose[0]!.purpose, "generation")
         assert.strictEqual(chatCost.byPurpose[0]!.requests, seen.length)
+      }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
+    }
+  )
+
+  it.live(
+    "supports research_writer, research_agent (DM tools on Write), and single + independent postSyncModel workflows",
+    () => {
+      const config = testConfig()
+      const seen: Array<{
+        readonly model: string
+        readonly toolNames: ReadonlyArray<string>
+        readonly text: string
+      }> = []
+      let reqIndex = 0
+      return Effect.gen(function* () {
+        const mock = yield* Effect.acquireRelease(
+          Effect.promise(() =>
+            startMockProvider((req, res) => {
+              const body = req.body as {
+                readonly model?: string
+                readonly tools?: ReadonlyArray<{ readonly function?: { readonly name?: string } }>
+              }
+              seen.push({
+                model: body.model ?? "",
+                toolNames: (body.tools ?? []).map((t) => t.function?.name ?? ""),
+                text: JSON.stringify(req.body)
+              })
+              const step = reqIndex++
+              // Turn 1 (`research_writer`): Prep short-circuits with empty finish_prep -> Write plain prose (0 tools)
+              if (step === 0) {
+                sse(res, [...toolCall("rw_done", "finish_prep", {}), "[DONE]"])
+                return
+              }
+              if (step === 1) {
+                sse(res, [...textReply("Quiet tavern evening."), "[DONE]"])
+                return
+              }
+              // Turn 2 (`research_agent`): Prep pins research -> Write rolls dice & sends message!
+              if (step === 2) {
+                sse(res, [
+                  ...toolCall("ra_pin", "pin_context", {
+                    id: "lock-dc",
+                    title: "Chest Lock",
+                    content: "DC 14 thieves' tools check."
+                  }),
+                  "[DONE]"
+                ])
+                return
+              }
+              if (step === 3) {
+                sse(res, [...toolCall("ra_finish", "finish_prep", { brief: "Lock DC 14." }), "[DONE]"])
+                return
+              }
+              if (step === 4) {
+                sse(res, [...toolCall("ra_dice", "roll_dice", { expression: "1d20+5", reason: "Pick Lock" }), "[DONE]"])
+                return
+              }
+              if (step === 5) {
+                sse(res, [
+                  ...toolCall("ra_send", "send_message", { message: "The tumbler clicks open cleanly." }),
+                  "[DONE]"
+                ])
+                return
+              }
+              // Turn 3 (`single` + independent `postSyncModel: "write"`): Write sends reply -> Post-sync writes HUD note!
+              if (step === 6) {
+                sse(res, [...toolCall("sp_send", "send_message", { message: "You pocket the silver key." }), "[DONE]"])
+                return
+              }
+              if (step === 7) {
+                sse(res, [
+                  ...toolCall("sp_note", "write_note", {
+                    title: "Inventory",
+                    content: "Silver key",
+                    hud: true,
+                    summary: "Silver key"
+                  }),
+                  "[DONE]"
+                ])
+                return
+              }
+              if (step === 8) {
+                sse(res, [...toolCall("sp_post_done", "finish_post", {}), "[DONE]"])
+                return
+              }
+              sse(res, [...textReply("Fallback."), "[DONE]"])
+            })
+          ),
+          (m) => Effect.promise(() => m.close())
+        )
+
+        const api = yield* client()
+        const reader = yield* Reader
+        const {
+          version: v1,
+          events,
+          chat
+        } = yield* generateReply(api, {
+          connection: { kind: "openai-chat", baseUrl: `${mock.url}/v1` },
+          modelKey: "writer-model",
+          model: {},
+          mira: { description: "An impartial tabletop DM." },
+          state: [
+            { key: "agent.enabled", value: { on: true } },
+            {
+              key: "agent.tools",
+              value: {
+                tools: ["roll_dice", "list_notes", "write_note", "edit_note", "pin_context", "unpin_context"]
+              }
+            },
+            { key: "agent.split_mode", value: { mode: "research_writer" } },
+            { key: "agent.prep_model", value: { pick: "same" } },
+            { key: "agent.post_sync_model", value: { pick: "off" } }
+          ]
+        })
+
+        // Turn 1 (`research_writer` on same model): Prep gets research/pin tools ONLY (NO roll_dice / write_note / edit_note); Write gets 0 tools!
+        assert.strictEqual(v1.content, "Quiet tavern evening.")
+        assert.strictEqual(seen.length, 2)
+        assert.strictEqual(seen[0]!.model, "writer-model")
+        assert.include(seen[0]!.toolNames, "pin_context")
+        assert.include(seen[0]!.toolNames, "list_notes")
+        assert.include(seen[0]!.toolNames, "finish_prep")
+        assert.notInclude(seen[0]!.toolNames, "roll_dice")
+        assert.notInclude(seen[0]!.toolNames, "write_note")
+        assert.notInclude(seen[0]!.toolNames, "edit_note")
+        assert.strictEqual(seen[1]!.model, "writer-model")
+        assert.strictEqual(seen[1]!.toolNames.length, 0)
+
+        // Add prep-model and switch to `research_agent`!
+        const conns = yield* api.ListConnections()
+        const connId = conns[0]!.id
+        const prepModel = yield* api.AddUserModel({ connectionId: connId, key: "prep-model", overrides: {} })
+        const me = yield* api.Whoami()
+        yield* api.ChangeCast({
+          chatId: chat.id,
+          forkId: chat.currentForkId,
+          slotId: v1.slotId as SlotId,
+          change: { _tag: "SplitMode", mode: "research_agent" }
+        })
+        yield* api.ChangeCast({
+          chatId: chat.id,
+          forkId: chat.currentForkId,
+          slotId: v1.slotId as SlotId,
+          change: { _tag: "PrepModel", pick: `${connId} ${prepModel.id}` }
+        })
+
+        // Turn 2 (`research_agent`): Prep gets research/pin tools ONLY; Write gets DM tools (roll_dice/notes) + <turn_prep> and NO pin_context!
+        const u2 = yield* posted(
+          api.SendMessage({
+            chatId: chat.id,
+            parentSlotId: v1.slotId as SlotId,
+            branch: false,
+            content: "I pick the chest lock."
+          })
+        )
+        const r2 = yield* posted(api.Generate({ chatId: chat.id, parentSlotId: u2.entry.slotId, branch: false }))
+        yield* eventually(() => finished(events, r2.entry.version.id) !== undefined)
+        const v2 = finished(events, r2.entry.version.id)!
+        assert.strictEqual(v2.content, "The tumbler clicks open cleanly.")
+        assert.strictEqual(seen.length, 6)
+        // Prep (steps 2 & 3):
+        assert.strictEqual(seen[2]!.model, "prep-model")
+        assert.include(seen[2]!.toolNames, "pin_context")
+        assert.notInclude(seen[2]!.toolNames, "roll_dice")
+        assert.notInclude(seen[2]!.toolNames, "write_note")
+        // Write (steps 4 & 5): DM tools only + <turn_prep>, NO pin_context!
+        assert.strictEqual(seen[4]!.model, "writer-model")
+        assert.include(seen[4]!.toolNames, "roll_dice")
+        assert.include(seen[4]!.toolNames, "write_note")
+        assert.include(seen[4]!.toolNames, "edit_note")
+        assert.include(seen[4]!.toolNames, "list_notes")
+        assert.include(seen[4]!.toolNames, "send_message")
+        assert.notInclude(seen[4]!.toolNames, "pin_context")
+        assert.notInclude(seen[4]!.toolNames, "unpin_context")
+        assert.include(seen[4]!.text, "<turn_prep>")
+        assert.include(seen[4]!.text, "Lock DC 14.")
+        // Inspector cleanly separates Prep and agentic Write (Write shows its real toolDeclarations & transcript!).
+        const raWriteInspect = yield* api.GetRunContext({ versionId: v2.id, phase: "write" })
+        assert.strictEqual(raWriteInspect.phase, "write")
+        assert.isDefined(raWriteInspect.toolDeclarations)
+        const raWriteTranscript = yield* api.GetRunTranscript({ versionId: v2.id, phase: "write" })
+        assert.isAbove(raWriteTranscript.entries.length, 0)
+
+        // Turn 3 (`single` + independent `postSyncModel: "write"`): NO Prep; Write has all tools; Post-sync runs right after on writer-model!
+        yield* api.ChangeCast({
+          chatId: chat.id,
+          forkId: chat.currentForkId,
+          slotId: r2.entry.slotId,
+          change: { _tag: "SplitMode", mode: "single" }
+        })
+        yield* api.ChangeCast({
+          chatId: chat.id,
+          forkId: chat.currentForkId,
+          slotId: r2.entry.slotId,
+          change: { _tag: "PostSyncModel", pick: "write" }
+        })
+        const u3 = yield* posted(
+          api.SendMessage({
+            chatId: chat.id,
+            parentSlotId: r2.entry.slotId,
+            branch: false,
+            content: "I take the silver key."
+          })
+        )
+        const r3 = yield* posted(api.Generate({ chatId: chat.id, parentSlotId: u3.entry.slotId, branch: false }))
+        yield* eventually(() => finished(events, r3.entry.version.id) !== undefined)
+        const v3 = finished(events, r3.entry.version.id)!
+        assert.strictEqual(v3.content, "You pocket the silver key.")
+        assert.deepStrictEqual(v3.splitPhases, ["write", "post"])
+        assert.strictEqual(seen.length, 9)
+        assert.strictEqual(seen[6]!.model, "writer-model")
+        assert.include(seen[6]!.toolNames, "roll_dice")
+        assert.include(seen[6]!.toolNames, "pin_context")
+        assert.include(seen[6]!.toolNames, "send_message")
+        assert.strictEqual(seen[7]!.model, "writer-model")
+        assert.include(seen[7]!.toolNames, "write_note")
+        assert.include(seen[7]!.toolNames, "finish_post")
+        assert.notInclude(seen[7]!.toolNames, "roll_dice")
+        const castAfter3 = yield* api.GetCast({ chatId: chat.id, forkId: chat.currentForkId, slotId: r3.entry.slotId })
+        assert.strictEqual(castAfter3.hudNotes?.length, 1)
+        assert.strictEqual(castAfter3.hudNotes![0]!.summary, "Silver key")
+
+        // Delete post-sync on a `single + post` turn cleanly drops the Post-sync HUD note!
+        const { entry: slot3 } = yield* reader.GetSlot({ userId: me.id, slotId: r3.entry.slotId })
+        const delPost3 = yield* api.SplitSwipe({
+          versionId: v3.id,
+          expectedRowVersion: slot3.rowVersion,
+          action: "delete_post_sync"
+        })
+        assert.deepStrictEqual(delPost3.version.splitPhases, ["write"])
+        const castAfterDel3 = yield* api.GetCast({
+          chatId: chat.id,
+          forkId: chat.currentForkId,
+          slotId: r3.entry.slotId
+        })
+        assert.isUndefined(castAfterDel3.hudNotes)
       }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
     }
   )

@@ -5,10 +5,11 @@
 import { useAtomValue } from "@effect/atom-react"
 import {
   cleanPresetAgentDefaults,
+  SPLIT_WORKFLOW_OPTIONS,
   type PresetAgentDefaultsInput,
   type StoryOutputContract
 } from "@dreamspan/shared/agentDefaults.ts"
-import type { PresetAgentDefaults, PresetMcpServer } from "@dreamspan/shared/docs/preset.ts"
+import type { PresetAgentDefaults, PresetMcpServer, SplitWorkflowMode } from "@dreamspan/shared/docs/preset.ts"
 import {
   DEFAULT_REQUEST_CAP,
   DEFAULT_WORKING_BUDGET,
@@ -56,6 +57,12 @@ const CONTRACT_ITEMS: ReadonlyArray<SelectItem<ContractChoice>> = [
   { value: "send_message", label: "Send tool" },
   { value: "final_text", label: "Plain answer" },
   { value: "both", label: "Either" }
+]
+
+type WorkflowChoice = "unset" | SplitWorkflowMode
+const WORKFLOW_ITEMS: ReadonlyArray<SelectItem<WorkflowChoice>> = [
+  { value: "unset", label: "Use account / chat default" },
+  ...SPLIT_WORKFLOW_OPTIONS.map((opt) => ({ value: opt.value, label: opt.label }))
 ]
 
 const MCP_ITEMS: ReadonlyArray<SelectItem<TriBool>> = [
@@ -143,13 +150,25 @@ export function AgentDefaultsSettings({ store }: { store: EditorStore }) {
   const available = AsyncResult.isSuccess(replyToolsResult) ? replyToolsResult.value : null
   const servers = AsyncResult.isSuccess(serversResult) ? serversResult.value : null
   const currentPrepPick = defaults?.prep_model
-  const { choices: modelChoices } = useModelChoiceList(
-    true,
-    currentPrepPick && currentPrepPick.includes(" ") ? currentPrepPick : null
+  const currentPostPick = defaults?.post_sync_model
+  const extraPicks = useMemo(
+    () => [currentPrepPick, currentPostPick].filter((p): p is string => Boolean(p && p.includes(" "))),
+    [currentPrepPick, currentPostPick]
   )
+  const { choices: modelChoices } = useModelChoiceList(true, extraPicks)
   const prepModelChoices = useMemo<ReadonlyArray<ModelChoice>>(
     () => [
-      { value: "same", label: "Same as reply model", description: "Single-model agentic loop" },
+      { value: "same", label: "Same as reply model", description: "Run Prep on the same model as Write" },
+      { value: "summary", label: "This chat's summary model", description: "Uses this chat's summary model when set" },
+      ...modelChoices.filter((c) => c.value.includes(" "))
+    ],
+    [modelChoices]
+  )
+  const postSyncModelChoices = useMemo<ReadonlyArray<ModelChoice>>(
+    () => [
+      { value: "off", label: "Off", description: "No post-reply state sync pass" },
+      { value: "prep", label: "Same as prep model", description: "Runs post-sync on the Prep model" },
+      { value: "write", label: "Same as reply model", description: "Runs post-sync on the reply model" },
       { value: "summary", label: "This chat's summary model", description: "Uses this chat's summary model when set" },
       ...modelChoices.filter((c) => c.value.includes(" "))
     ],
@@ -362,8 +381,20 @@ export function AgentDefaultsSettings({ store }: { store: EditorStore }) {
             </Fieldset>
 
             <Field
+              label="Turn workflow"
+              about="Portable default phase layout for chats using this preset (Single model, Agent + plain writer, Research + plain writer, or Research + agent writer)."
+              description={SPLIT_WORKFLOW_OPTIONS.find((opt) => opt.value === defaults?.split_mode)?.description}
+            >
+              <Select<WorkflowChoice>
+                items={WORKFLOW_ITEMS}
+                value={defaults?.split_mode ?? "unset"}
+                onValueChange={(next) => patch({ split_mode: next === "unset" ? undefined : next })}
+              />
+            </Field>
+
+            <Field
               label="Prep / tools model"
-              about="Optional default model for the split-model Prep / tools phase whenever this preset is active. Stored locally by model id — never exported with the preset."
+              about="Optional default model for the Prep phase whenever this preset is active. Stored locally by model id — never exported with the preset."
             >
               <ModelSelect
                 items={prepModelChoices}
@@ -381,12 +412,30 @@ export function AgentDefaultsSettings({ store }: { store: EditorStore }) {
 
             <Field
               label="Post-reply note sync"
-              about="When a separate Prep / tools model is active, run a short post-reply pass to sync notes/HUD after the reply is written."
+              about="Portable default: whether to run a post-reply pass to update notes, HUD, or presence after the reply is written (works with any turn workflow)."
             >
               <Select<TriBool>
                 items={SPOILER_ITEMS}
                 value={toTriBool(defaults?.post_sync)}
                 onValueChange={(next) => patch({ post_sync: fromTriBool(next) })}
+              />
+            </Field>
+
+            <Field
+              label="Post-reply sync model"
+              about="Optional instance-local model override for the post-reply sync pass whenever this preset is active. Stored locally by model id — never exported with the preset."
+            >
+              <ModelSelect
+                items={postSyncModelChoices}
+                value={defaults?.post_sync_model ?? null}
+                onValueChange={(next) => patch({ post_sync_model: next })}
+                placeholder="Use account / post-sync default"
+                ariaLabel="Post-reply sync model default for this preset"
+                clear={{
+                  label: "Use account default",
+                  hint: "Clear this preset's Post-reply sync model override so chats follow your account setting.",
+                  onClear: () => patch({ post_sync_model: undefined })
+                }}
               />
             </Field>
 

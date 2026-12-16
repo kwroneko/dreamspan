@@ -1,3 +1,4 @@
+import { SPLIT_WORKFLOW_OPTIONS } from "@dreamspan/shared/agentDefaults.ts"
 import { sceneBackgroundName } from "@dreamspan/shared/chatBackgrounds.ts"
 // The timeline's change markers (DESIGN §3.4): a quiet line under the message after which
 // something the next replies are written from changed: who's in the chat, who's muted, which
@@ -569,7 +570,9 @@ const settingsKind = folded({
     "agent.send_presence",
     "agent.request_cap",
     "agent.spoiler_safe",
+    "agent.split_mode",
     "agent.prep_model",
+    "agent.post_sync_model",
     "agent.post_sync",
     "story.reference_folder",
     "output.contract",
@@ -620,6 +623,21 @@ const settingsKind = folded({
               : `${NEXT}, this chat follows your default refusal retry settings again.`
           }
         ]),
+    ...(before.splitMode === after.splitMode
+      ? []
+      : [
+          {
+            id: "split-mode",
+            text:
+              after.splitMode === undefined
+                ? "Turn workflow unlocked (follows defaults)"
+                : `Turn workflow: ${SPLIT_WORKFLOW_OPTIONS.find((opt) => opt.value === after.splitMode)?.label ?? after.splitMode}`,
+            explanation:
+              after.splitMode === undefined
+                ? `${NEXT}, this chat follows the preset or account default turn workflow again.`
+                : `${NEXT}, replies use this turn workflow for this chat.`
+          }
+        ]),
     ...(before.prepModel === after.prepModel
       ? []
       : [
@@ -637,6 +655,29 @@ const settingsKind = folded({
               after.prepModel === undefined
                 ? `${NEXT}, this chat follows the preset or account default Prep / tools model again.`
                 : `${NEXT}, this chat keeps its own Prep / tools model for split-model turns.`
+          }
+        ]),
+    ...(before.postSyncModel === after.postSyncModel
+      ? []
+      : [
+          {
+            id: "post-sync-model",
+            text:
+              after.postSyncModel === undefined
+                ? "Post-reply sync unlocked (follows defaults)"
+                : after.postSyncModel === "off"
+                  ? "Post-reply sync: off"
+                  : after.postSyncModel === "prep"
+                    ? "Post-reply sync: same as prep model"
+                    : after.postSyncModel === "write"
+                      ? "Post-reply sync: same as reply model"
+                      : after.postSyncModel === "summary"
+                        ? "Post-reply sync: summary model"
+                        : "Post-reply sync model locked for this chat",
+            explanation:
+              after.postSyncModel === undefined
+                ? `${NEXT}, post-reply sync follows the preset or account default again.`
+                : `${NEXT}, this chat keeps its own post-reply sync setting.`
           }
         ]),
     ...(before.postSync === after.postSync

@@ -852,24 +852,44 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
           if ((modelCount[0]?.n ?? 0) > 1) hasSplitWrite = true
         }
         const effectivePhase = hasSplitWrite ? (phase ?? "write") : phase
-        if (effectivePhase === "write") {
-          return { tools: [], entries: [], cut: [] }
-        }
+        const writeSplitAt = rawMessages.findIndex(
+          (m) =>
+            (m as { readonly role?: string; readonly phase?: string }).role === "rpSplitPhase" &&
+            (m as { readonly phase?: string }).phase === "write"
+        )
         const postSplitAt = rawMessages.findIndex(
           (m) =>
             (m as { readonly role?: string; readonly phase?: string }).role === "rpSplitPhase" &&
             (m as { readonly phase?: string }).phase === "post"
         )
+        const hasPrepPhase = sentPhases?.prep !== undefined
+        if (effectivePhase === "write" && writeSplitAt < 0 && hasPrepPhase) {
+          return { tools: [], entries: [], cut: [] }
+        }
+        const firstSplitAt =
+          writeSplitAt >= 0 && postSplitAt >= 0
+            ? Math.min(writeSplitAt, postSplitAt)
+            : writeSplitAt >= 0
+              ? writeSplitAt
+              : postSplitAt
         const messages =
           effectivePhase === "post"
             ? postSplitAt >= 0
               ? rawMessages.slice(postSplitAt + 1)
               : []
-            : effectivePhase === "prep"
-              ? (postSplitAt >= 0 ? rawMessages.slice(0, postSplitAt) : rawMessages).filter(
-                  (m) => (m as { readonly splitPhase?: string }).splitPhase !== "write"
-                )
-              : rawMessages
+            : effectivePhase === "write"
+              ? writeSplitAt >= 0
+                ? postSplitAt > writeSplitAt
+                  ? rawMessages.slice(writeSplitAt + 1, postSplitAt)
+                  : rawMessages.slice(writeSplitAt + 1)
+                : postSplitAt >= 0
+                  ? rawMessages.slice(0, postSplitAt)
+                  : rawMessages
+              : effectivePhase === "prep"
+                ? (firstSplitAt >= 0 ? rawMessages.slice(0, firstSplitAt) : rawMessages).filter(
+                    (m) => (m as { readonly splitPhase?: string }).splitPhase !== "write"
+                  )
+                : rawMessages
         const turnCap = row.turn_cap ?? Number.MAX_SAFE_INTEGER
         const branches = row.transcript
           ? yield* sql<{ readonly reason: string; readonly fork_index: number; readonly messages_json: string }>`

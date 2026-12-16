@@ -12,8 +12,10 @@ import type { SqlClient } from "effect/sql"
 
 export const DEFAULT_PERSONA = "chat.persona"
 export const DEFAULT_MODEL = "generation.model"
+export const DEFAULT_SPLIT_MODE = "generation.split_mode"
 export const DEFAULT_PREP_MODEL = "generation.prep_model"
 export const DEFAULT_PREP_POST_SYNC = "generation.prep_post_sync"
+export const DEFAULT_POST_SYNC_MODEL = "generation.post_sync_model"
 export const DEFAULT_PRESET = "generation.preset"
 export const DEFAULT_JUDGE = "generation.judge"
 /** Whether the judge reads a reply that was never sent (spec/REPLY-CONTRACT.md §3.6). */
@@ -80,6 +82,14 @@ export const readDefaults = (sql: SqlClient.SqlClient, userId: UserId) =>
         }
       : null
     const judge = (yield* setting(sql, userId, DEFAULT_JUDGE)) as { connection?: unknown; model?: unknown } | null
+    const splitModeRaw = yield* setting(sql, userId, DEFAULT_SPLIT_MODE)
+    const splitMode =
+      splitModeRaw === "single" ||
+      splitModeRaw === "agent_writer" ||
+      splitModeRaw === "research_writer" ||
+      splitModeRaw === "research_agent"
+        ? splitModeRaw
+        : null
     const prepRaw = yield* setting(sql, userId, DEFAULT_PREP_MODEL)
     const prepModel =
       prepRaw === "summary"
@@ -91,11 +101,23 @@ export const readDefaults = (sql: SqlClient.SqlClient, userId: UserId) =>
             }
           : null
     const prepPostSync = (yield* setting(sql, userId, DEFAULT_PREP_POST_SYNC)) === true
+    const postRaw = yield* setting(sql, userId, DEFAULT_POST_SYNC_MODEL)
+    const postSyncModel =
+      postRaw === "off" || postRaw === "prep" || postRaw === "write" || postRaw === "summary"
+        ? postRaw
+        : (yield* usable(postRaw as { connection?: unknown; model?: unknown } | null))
+          ? {
+              connection: (postRaw as { connection: string }).connection as ConnectionId,
+              model: (postRaw as { model: string }).model as ModelId
+            }
+          : null
     return new GenerationDefaults({
       persona: personaOk ? (persona as EntityId) : null,
       model: modelOk ? { connection: model!.connection as ConnectionId, model: model!.model as ModelId } : null,
+      ...(splitMode ? { splitMode } : {}),
       ...(prepModel ? { prepModel } : {}),
       ...(prepPostSync ? { prepPostSync: true } : {}),
+      ...(postSyncModel ? { postSyncModel } : {}),
       ...(lcm ? { lcm } : {}),
       ...((yield* usable(judge))
         ? { judge: { connection: judge!.connection as ConnectionId, model: judge!.model as ModelId } }

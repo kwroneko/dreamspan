@@ -1279,7 +1279,8 @@ const collectionOf = (assembly: Assembly): Array<StPrompt> => {
  */
 const agentInstructionsAt = (assembly: Assembly) => {
   const agent = assembly.request.agent
-  if (!agent || agent.workshop || assembly.request.summarizing || agent.splitPhase === "write") return null
+  if (!agent || agent.workshop || assembly.request.summarizing) return null
+  if (agent.splitPhase === "write" && !agent.instructions.trim()) return null
   const doc = need(assembly, "preset").doc
   return agentInstructionsPlace(doc.prompts, doc.order).place
 }
@@ -1403,7 +1404,11 @@ const prefill = (assembly: Assembly) => {
   const expanded = raw ? presetText(assembly, id, raw).text : ""
   const text = expanded.trimEnd()
   if (!text) return
-  if (assembly.request.agent && assembly.request.agent.splitPhase !== "write" && type !== "impersonate") {
+  if (
+    assembly.request.agent &&
+    (assembly.request.agent.splitPhase !== "write" || assembly.request.agent.instructions.trim() !== "") &&
+    type !== "impersonate"
+  ) {
     if (assembly.request.agent.splitPhase !== "prep" && assembly.request.agent.splitPhase !== "post") {
       assembly.issues.push({
         kind: "prefill_dropped",

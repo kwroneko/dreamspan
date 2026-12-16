@@ -214,6 +214,19 @@ export const PresetMcpServer = Schema.Struct({
 export type PresetMcpServer = typeof PresetMcpServer.Type
 
 /**
+ * High-level turn workflow mode for agentic RP (spec/AGENTIC-RP.md):
+ * - `"single"`: one model, one phase, all enabled tools (default).
+ * - `"agent_writer"`: Prep model acts as behind-the-scenes DM/referee with all enabled tools;
+ *   Writer writes prose with 0 tools (1 request, prefill intact).
+ * - `"research_writer"`: Prep model handles read/research & `<working_context>` pins only;
+ *   Writer writes prose with 0 tools; optional Post-sync saves story state.
+ * - `"research_agent"`: Prep model handles read/research & pins only; Writer keeps DM tools
+ *   (`roll_dice`, notes/HUD, presence, cards) and owns DM decisions & rolls.
+ */
+export const SplitWorkflowMode = Schema.Literals(["single", "agent_writer", "research_writer", "research_agent"])
+export type SplitWorkflowMode = typeof SplitWorkflowMode.Type
+
+/**
  * Optional story agent/tools defaults carried by a prompt preset (spec/AGENTIC-RP.md).
  * Any explicit setting on a chat branch overrides the preset default until reset.
  */
@@ -226,13 +239,20 @@ export const PresetAgentDefaults = Schema.Struct({
   working_budget: Schema.optionalKey(
     Schema.Int.check(Schema.isBetween({ minimum: MIN_WORKING_BUDGET, maximum: MAX_WORKING_BUDGET }))
   ),
+  /** Portable default turn workflow mode carried by the preset (`single`, `agent_writer`, `research_writer`, `research_agent`). */
+  split_mode: Schema.optionalKey(SplitWorkflowMode),
   /**
    * Instance-local Prep / tools model default for split-model agentic RP (`"same"`, `"summary"`,
    * or `"<connection> <model>"`). Never exported to ST preset files or imported from files.
    */
   prep_model: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300))),
-  /** Optional default for split-model Post-reply note sync (Off by default). */
+  /** Portable default for whether Post-reply sync should run after Write (Off by default). */
   post_sync: Schema.optionalKey(Schema.Boolean),
+  /**
+   * Instance-local Post-reply sync model override (`"off"`, `"prep"`, `"write"`, `"summary"`, or
+   * `"<connection> <model>"`). Never exported to ST preset files or imported from files.
+   */
+  post_sync_model: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300))),
   mcp_servers: Schema.optionalKey(
     Schema.Array(PresetMcpServer).check(Schema.makeFilter(uniqueBy((m: PresetMcpServer) => m.id, "id")))
   )

@@ -1282,7 +1282,9 @@ export const makeMessageVersionHandlers = Effect.gen(function* () {
           rawSent && rawSent.phases && typeof rawSent.phases === "object" && !Array.isArray(rawSent.phases)
             ? (rawSent.phases as Record<string, Record<string, unknown>>)
             : null
-        if (!rawSent || !rawPhases?.prep) return yield* new NotFound({ entity: "split prep", id: versionId })
+        if (!rawSent || !rawPhases) return yield* new NotFound({ entity: "split rollout", id: versionId })
+        if (action === "rewrite_keep_prep" && !rawPhases.prep)
+          return yield* new NotFound({ entity: "split prep", id: versionId })
         if (action === "delete_post_sync" && !rawPhases.post)
           return yield* new NotFound({ entity: "post-reply sync", id: versionId })
         if ((action === "post_sync" || action === "delete_post_sync") && source.content.trim() === "")
@@ -1294,13 +1296,16 @@ export const makeMessageVersionHandlers = Effect.gen(function* () {
         const snapshotTools = snapshot.agent?.tools ?? []
         const transcript = material.transcript ? (JSON.parse(material.transcript) as ReadonlyArray<AgentMessage>) : []
         const extracted = extractSplitPrep(transcript)
-        const prepStepsCount = countSteps(extracted.prepMessages)
-        const prepSteps = stepsOf(extracted.prepMessages, snapshotTools, true)
+        const keptMessages = action === "rewrite_keep_prep" ? extracted.prepMessages : extracted.prePostMessages
+        const dropCallIds = action === "rewrite_keep_prep" ? extracted.writeAndPostCallIds : extracted.postCallIds
+        const prepStepsCount = countSteps(keptMessages)
+        const prepSteps = stepsOf(keptMessages, snapshotTools, true)
 
-        const keptPhases: Record<string, Record<string, unknown>> = { prep: rawPhases.prep }
+        const keptPhases: Record<string, Record<string, unknown>> = {}
+        if (rawPhases.prep) keptPhases.prep = rawPhases.prep
         if (action !== "rewrite_keep_prep" && rawPhases.write) keptPhases.write = rawPhases.write
         const keptSentRoot =
-          action === "rewrite_keep_prep"
+          action === "rewrite_keep_prep" && rawPhases.prep
             ? { ...rawPhases.prep, phases: keptPhases }
             : { ...rawSent, phases: keptPhases }
 
@@ -1366,14 +1371,14 @@ export const makeMessageVersionHandlers = Effect.gen(function* () {
           completed: action === "delete_post_sync",
           version: newVersion,
           ...(model ? { model } : {}),
-          prepTranscript: JSON.stringify(extracted.prepMessages),
+          prepTranscript: JSON.stringify(keptMessages),
           prepSteps: prepStepsCount,
           keptSentContext: JSON.stringify(keptSentRoot),
-          dropCallIds: [...extracted.postCallIds],
+          dropCallIds: [...dropCallIds],
           ...(action === "delete_post_sync" ? { completedDurationMs: material.prepDurationMs } : {})
         })
 
-        if (extracted.postCallIds.length > 0) hub.publish(chatId, { _tag: "State" })
+        if (dropCallIds.length > 0) hub.publish(chatId, { _tag: "State" })
         const entry = yield* publishSlot(id, material.slotId, added.forkId)
 
         if (action !== "delete_post_sync") {
@@ -1396,7 +1401,7 @@ export const makeMessageVersionHandlers = Effect.gen(function* () {
             splitSwipe: {
               mode: action,
               rolloutId: newRolloutId,
-              prepMessages: extracted.prepMessages,
+              prepMessages: keptMessages,
               prepHandoff: extracted.handoff,
               prepTools: snapshotTools,
               prepSteps

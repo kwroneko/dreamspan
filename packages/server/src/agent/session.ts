@@ -188,6 +188,15 @@ export interface AgentRun {
         }) => void
       }
     | {
+        readonly kind: "write"
+        readonly priorSteps: ReadonlyArray<RolloutStep>
+        readonly priorMessages: ReadonlyArray<AgentMessage>
+        readonly onDone: (result: {
+          readonly messages: ReadonlyArray<AgentMessage>
+          readonly steps: ReadonlyArray<RolloutStep>
+        }) => void
+      }
+    | {
         readonly kind: "post"
         readonly priorSteps: ReadonlyArray<RolloutStep>
         readonly priorMessages: ReadonlyArray<AgentMessage>
@@ -506,12 +515,12 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
         return fits
       }
       const splitPhase = run.splitPhase
-      const isSplit = splitPhase !== undefined
-      const sends = !isSplit && plan.contract !== "final_text"
-      const several = !isSplit && plan.contract === "several"
+      const isNonWriteSplit = splitPhase?.kind === "prep" || splitPhase?.kind === "post"
+      const sends = !isNonWriteSplit && plan.contract !== "final_text"
+      const several = !isNonWriteSplit && plan.contract === "several"
       const workshop =
         !run.subagent &&
-        !isSplit &&
+        !splitPhase &&
         (plan.assembly?.workshop === true || generation.request.workshop === true || run.kind === "workshop")
       const background = several || workshop
       let working = { slotId: request.slotId, versionId: request.versionId }
@@ -535,7 +544,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
         return true
       }
       /** Under the send tool alone, text is never the reply (§3.2): it shows in Steps, not the body. */
-      const sendOnly = !isSplit && plan.contract === "send_message"
+      const sendOnly = !isNonWriteSplit && plan.contract === "send_message"
       const finishPrepDef = splitPhase?.kind === "prep" ? finishPrepDefinition(splitPhase.noReply) : undefined
       const finishPrepTool: AgentTool | undefined = finishPrepDef
         ? {
@@ -914,7 +923,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                           savePartial(partial)
                         }, due)
                       // Split-model Prep and Post phases never stream prose or thinking into the writer's reply body.
-                      if (isSplit) return
+                      if (isNonWriteSplit) return
                       const decoded = yield* output.decode(event)
                       if (Result.isFailure(decoded) || called) return
                       // Under the send tool alone, a turn's text isn't the reply: it shows in Steps
@@ -1505,7 +1514,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                   timestamp: Date.now(),
                   ...(sendOnly
                     ? { contract: "send_message" as const }
-                    : splitPhase
+                    : splitPhase?.kind === "prep" || splitPhase?.kind === "post"
                       ? { contract: splitPhase.kind }
                       : {})
                 },
@@ -1745,16 +1754,23 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
        * `final`: the run ended, so a story reply under the send tool records how it met the
        * contract, for the per-model metrics (spec/REPLY-CONTRACT.md §3.6).
        */
-      const flush = (final = false) => {
-        const ownMessages = agent.state.messages.slice()
-        const messages =
-          splitPhase?.kind === "post"
+      const combineMessages = (ownMessages: ReadonlyArray<AgentMessage>): Array<AgentMessage> =>
+        splitPhase?.kind === "post"
+          ? [
+              ...splitPhase.priorMessages,
+              { role: "rpSplitPhase", phase: "post", timestamp: Date.now() } as unknown as AgentMessage,
+              ...ownMessages.filter((m) => m.role !== "rpRequest")
+            ]
+          : splitPhase?.kind === "write" && splitPhase.priorMessages.length > 0
             ? [
                 ...splitPhase.priorMessages,
-                { role: "rpSplitPhase", phase: "post", timestamp: Date.now() } as unknown as AgentMessage,
+                { role: "rpSplitPhase", phase: "write", timestamp: Date.now() } as unknown as AgentMessage,
                 ...ownMessages.filter((m) => m.role !== "rpRequest")
               ]
-            : ownMessages
+            : [...ownMessages]
+      const flush = (final = false) => {
+        const ownMessages = agent.state.messages.slice()
+        const messages = combineMessages(ownMessages)
         const record =
           final && sendOnly && (input.purpose ?? "generation") === "generation"
             ? contractAttempts(messages, [])
@@ -1848,7 +1864,10 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
               ? { ...shown, ...approval.presentation, status: "waiting" as const, approval }
               : shown
           })
-          const steps = splitPhase?.kind === "post" ? [...splitPhase.priorSteps, ...ownSteps] : ownSteps
+          const steps =
+            splitPhase?.kind === "post" || splitPhase?.kind === "write"
+              ? [...splitPhase.priorSteps, ...ownSteps]
+              : ownSteps
           if (id === working.versionId) latestSteps = steps
           // The working message says how many background subagents the run waits for (§3.2).
           const json = JSON.stringify([steps, waits, blocks, partial !== undefined])
@@ -2213,6 +2232,8 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
       if (splitPhase?.kind === "prep") {
         const handoff: PrepHandoff = prepHandoff ?? { brief: lastUnsent(agent.state.messages) }
         splitPhase.onDone({ handoff, messages: agent.state.messages.slice(), steps: latestSteps })
+      } else if (splitPhase?.kind === "write") {
+        splitPhase.onDone({ messages: combineMessages(agent.state.messages.slice()), steps: latestSteps })
       }
       yield* Queue.end(queue)
     })

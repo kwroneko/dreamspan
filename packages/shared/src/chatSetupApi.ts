@@ -449,10 +449,14 @@ export class Cast extends Schema.Class<Cast>("Cast")({
   agentMcpHelper: Schema.optionalKey(Schema.Record(Schema.String, Schema.Boolean)),
   /** Spoiler-safe steps (DM mode, `agent.spoiler_safe`); absent: off. */
   spoilerSafe: Schema.optionalKey(Schema.Boolean),
+  /** Per-branch turn workflow mode lock (`agent.split_mode`); absent: follows preset → account default. */
+  splitMode: Schema.optionalKey(Schema.Literals(["single", "agent_writer", "research_writer", "research_agent"])),
   /** Per-branch Prep / tools model lock (`agent.prep_model`); absent: follows preset → account default. */
   prepModel: Schema.optionalKey(Schema.String),
-  /** Per-branch post-reply note sync lock (`agent.post_sync`); absent: follows preset → account default. */
+  /** Legacy per-branch post-reply note sync lock (`agent.post_sync`); absent: follows preset → account default. */
   postSync: Schema.optionalKey(Schema.Boolean),
+  /** Per-branch Post-reply sync model lock (`agent.post_sync_model`); absent: follows preset → account default. */
+  postSyncModel: Schema.optionalKey(Schema.String),
   /** Active pinned working references (`agent.working_pin`); absent: none. */
   workingPins: Schema.optionalKey(Schema.Array(WorkingPin)),
   /** Working context token budget (`agent.working_budget`); absent: default. */
@@ -586,10 +590,16 @@ export const CastChange = Schema.Union([
   Schema.TaggedStruct("McpHelper", { connection: McpConnectionId, on: Schema.NullOr(Schema.Boolean) }),
   /** Spoiler-safe steps (DM mode, `agent.spoiler_safe`); null follows the preset/app default. */
   Schema.TaggedStruct("SpoilerSafe", { on: Schema.NullOr(Schema.Boolean) }),
+  /** Per-branch turn workflow mode lock (`agent.split_mode`); null follows preset → account default. */
+  Schema.TaggedStruct("SplitMode", {
+    mode: Schema.NullOr(Schema.Literals(["single", "agent_writer", "research_writer", "research_agent"]))
+  }),
   /** Per-branch Prep / tools model lock (`agent.prep_model`); null follows preset → account default. */
   Schema.TaggedStruct("PrepModel", { pick: Schema.NullOr(Schema.String.check(Schema.isMaxLength(300))) }),
-  /** Per-branch post-reply note sync lock (`agent.post_sync`); null follows preset → account default. */
+  /** Legacy per-branch post-reply note sync lock (`agent.post_sync`); null follows preset → account default. */
   Schema.TaggedStruct("PostSync", { on: Schema.NullOr(Schema.Boolean) }),
+  /** Per-branch Post-reply sync model lock (`agent.post_sync_model`); null follows preset → account default. */
+  Schema.TaggedStruct("PostSyncModel", { pick: Schema.NullOr(Schema.String.check(Schema.isMaxLength(300))) }),
   /** Unpin one or all working references (`agent.working_unpin`). */
   Schema.TaggedStruct("WorkingUnpin", {
     id: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64))),

@@ -12,11 +12,7 @@ export interface PrepHandoff {
   readonly pass?: boolean
 }
 
-/**
- * Durable chat-state mutation tools that move out of Phase 1 (Prep) into Phase 3 (Post-reply sync)
- * when Post-reply sync is enabled. `pin_context` and `unpin_context` stay in Prep so Prep can still
- * manage retrieved lore in `<working_context>`.
- */
+/** Durable chat-state mutation tools (notes/HUD, presence, cards). */
 export const DURABLE_MUTATION_TOOL_IDS: ReadonlySet<string> = new Set([
   "write_note",
   "edit_note",
@@ -24,6 +20,12 @@ export const DURABLE_MUTATION_TOOL_IDS: ReadonlySet<string> = new Set([
   "set_presence",
   "edit_card"
 ])
+
+/** Tools withheld from Research Prep (`research_writer` / `research_agent`): dice and durable state mutations. */
+export const DM_WRITER_TOOL_IDS: ReadonlySet<string> = new Set(["roll_dice", ...DURABLE_MUTATION_TOOL_IDS])
+
+/** DM tools offered to the Writer in `research_agent` mode (dice, note reads/edits, presence, cards — no MCP/file/lore clutter). */
+export const WRITE_DM_TOOL_IDS: ReadonlySet<string> = new Set(["roll_dice", "list_notes", ...DURABLE_MUTATION_TOOL_IDS])
 
 /** Story tools permitted during optional Phase 3 (Post-reply sync): chat state mutations only. */
 export const POST_SYNC_TOOL_IDS: ReadonlySet<string> = new Set([...DURABLE_MUTATION_TOOL_IDS, "unpin_context"])
@@ -159,36 +161,53 @@ export const buildTurnPrep = (
 }
 
 export interface ExtractedSplitPrep {
+  /** Phase 1 (Prep) messages alone (before any `write` or `post` phase marker). */
   readonly prepMessages: ReadonlyArray<AgentMessage>
+  /** Everything before the `post` phase marker (Prep + any agentic Write messages). */
+  readonly prePostMessages: ReadonlyArray<AgentMessage>
   readonly handoff: PrepHandoff
+  /** Tool call IDs from both Write and Post phases (dropped on `rewrite_keep_prep`). */
+  readonly writeAndPostCallIds: ReadonlyArray<string>
+  /** Tool call IDs from the Post phase alone (dropped on `post_sync` / `delete_post_sync`). */
   readonly postCallIds: ReadonlyArray<string>
   readonly hasPost: boolean
 }
 
-const isSplitPostMarker = (m: AgentMessage): boolean => {
+const splitMarkerPhase = (m: AgentMessage): "write" | "post" | null => {
   const rec = m as unknown as { readonly role?: string; readonly phase?: string }
-  return rec.role === "rpSplitPhase" && rec.phase === "post"
+  if (rec.role !== "rpSplitPhase") return null
+  return rec.phase === "write" || rec.phase === "post" ? rec.phase : null
+}
+
+const toolCallIdsIn = (messages: ReadonlyArray<AgentMessage>): Array<string> => {
+  const ids: Array<string> = []
+  for (const m of messages) {
+    if (m.role !== "assistant") continue
+    for (const part of m.content) {
+      if (part.type === "toolCall") ids.push(part.id)
+    }
+  }
+  return ids
 }
 
 /**
- * Slices a saved split-model rollout transcript at the `{ role: "rpSplitPhase", phase: "post" }`
- * boundary written by `session.ts`, returning Phase 1's messages, its `PrepHandoff` payload, and
- * all Phase 3 Post-sync tool call IDs (so partial swipes can drop Post-sync's `state_events`
- * cleanly while preserving Phase 1's state and handoff).
+ * Slices a saved multi-phase rollout transcript at its `{ role: "rpSplitPhase" }` boundaries
+ * (`write` and/or `post`), returning Phase 1's messages, its `PrepHandoff` payload, pre-post
+ * messages, and the tool call IDs belonging to Write/Post so partial swipes drop only the exact
+ * superseded phase's `state_events`.
  */
 export const extractSplitPrep = (transcript: ReadonlyArray<AgentMessage>): ExtractedSplitPrep => {
-  const markerIdx = transcript.findIndex(isSplitPostMarker)
-  const hasPost = markerIdx >= 0
-  const prepMessages = hasPost ? transcript.slice(0, markerIdx) : transcript.slice()
-  const postMessages = hasPost ? transcript.slice(markerIdx + 1) : []
+  const writeIdx = transcript.findIndex((m) => splitMarkerPhase(m) === "write")
+  const postIdx = transcript.findIndex((m) => splitMarkerPhase(m) === "post")
+  const hasPost = postIdx >= 0
+  const firstBoundary = writeIdx >= 0 && postIdx >= 0 ? Math.min(writeIdx, postIdx) : writeIdx >= 0 ? writeIdx : postIdx
+  const prepMessages = firstBoundary >= 0 ? transcript.slice(0, firstBoundary) : transcript.slice()
+  const prePostMessages = hasPost ? transcript.slice(0, postIdx) : transcript.slice()
+  const afterPrepMessages = firstBoundary >= 0 ? transcript.slice(firstBoundary + 1) : []
+  const postMessages = hasPost ? transcript.slice(postIdx + 1) : []
 
-  const postCallIds: Array<string> = []
-  for (const m of postMessages) {
-    if (m.role !== "assistant") continue
-    for (const part of m.content) {
-      if (part.type === "toolCall") postCallIds.push(part.id)
-    }
-  }
+  const writeAndPostCallIds = toolCallIdsIn(afterPrepMessages)
+  const postCallIds = toolCallIdsIn(postMessages)
 
   let handoff: PrepHandoff = {}
   let foundFinishPrep = false
@@ -234,5 +253,5 @@ export const extractSplitPrep = (transcript: ReadonlyArray<AgentMessage>): Extra
     }
   }
 
-  return { prepMessages, handoff, postCallIds, hasPost }
+  return { prepMessages, prePostMessages, handoff, writeAndPostCallIds, postCallIds, hasPost }
 }

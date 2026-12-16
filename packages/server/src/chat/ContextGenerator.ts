@@ -17,7 +17,7 @@ import { Providers } from "../providers/Providers.ts"
 import { GenerationFailed, type GenerationRequest, Generator } from "./Generator.ts"
 import { throughParse } from "./replySections.ts"
 import { ChatHub } from "./ChatHub.ts"
-import { parsePrepModelPick, resolveAgentSettings } from "@dreamspan/shared/agentDefaults.ts"
+import { parsePostSyncModelPick, parsePrepModelPick, resolveAgentSettings } from "@dreamspan/shared/agentDefaults.ts"
 import {
   postSyncContract,
   postSyncInstructions,
@@ -31,7 +31,13 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import type { RefId, RevisionId } from "@dreamspan/shared/library.ts"
 import { planTurn } from "../agent/modes.ts"
 import type { OutputContract } from "../agent/modes.ts"
-import { buildTurnPrep, DURABLE_MUTATION_TOOL_IDS, POST_SYNC_TOOL_IDS, type PrepHandoff } from "../agent/splitTurn.ts"
+import {
+  buildTurnPrep,
+  DM_WRITER_TOOL_IDS,
+  POST_SYNC_TOOL_IDS,
+  WRITE_DM_TOOL_IDS,
+  type PrepHandoff
+} from "../agent/splitTurn.ts"
 import {
   finishPostDefinition,
   finishPrepDefinition,
@@ -434,15 +440,7 @@ export const layer = Layer.effect(
           const storyMcp = agentic && mcp !== undefined && admitsEffect({ ...profile, allowsOutside: false }, "mcp")
           const mcpChoices = resolvedAgent.mcpChoices
           const parsedPrep = parsePrepModelPick(resolvedAgent.prepModel)
-          const prepModelChoice: { readonly connection: ConnectionId; readonly model: ModelId } | null =
-            !agentic || plainTurn || profile.allowsOutside || parsedPrep.kind === "same"
-              ? null
-              : parsedPrep.kind === "summary"
-                ? (() => {
-                    const sum = state.modelBindings["summarizer"] ?? accountDefaults?.lcm?.summarizer ?? null
-                    return sum ? { connection: sum.connection as ConnectionId, model: sum.model as ModelId } : null
-                  })()
-                : { connection: parsedPrep.connection as ConnectionId, model: parsedPrep.model as ModelId }
+          const parsedPost = parsePostSyncModelPick(resolvedAgent.postSyncModel)
           const mcpListed =
             agentic && mcp && !profile.allowsOutside
               ? storyMcp
@@ -682,6 +680,219 @@ export const layer = Layer.effect(
             })
           }
 
+          const replyModelChoice: { readonly connection: ConnectionId; readonly model: ModelId } = request.model ?? {
+            connection: model.connectionId as ConnectionId,
+            model: model.modelId as ModelId
+          }
+          const summaryModelChoice: { readonly connection: ConnectionId; readonly model: ModelId } | null = (() => {
+            const sum = state.modelBindings["summarizer"] ?? accountDefaults?.lcm?.summarizer ?? null
+            return sum ? { connection: sum.connection as ConnectionId, model: sum.model as ModelId } : null
+          })()
+          const prepModelChoice: { readonly connection: ConnectionId; readonly model: ModelId } =
+            parsedPrep.kind === "same"
+              ? replyModelChoice
+              : parsedPrep.kind === "summary"
+                ? (summaryModelChoice ?? replyModelChoice)
+                : { connection: parsedPrep.connection as ConnectionId, model: parsedPrep.model as ModelId }
+          const postSyncModelChoice: { readonly connection: ConnectionId; readonly model: ModelId } | null =
+            parsedPost.kind === "off"
+              ? null
+              : parsedPost.kind === "prep"
+                ? prepModelChoice
+                : parsedPost.kind === "write"
+                  ? replyModelChoice
+                  : parsedPost.kind === "summary"
+                    ? (summaryModelChoice ?? replyModelChoice)
+                    : { connection: parsedPost.connection as ConnectionId, model: parsedPost.model as ModelId }
+
+          const buildWriteStream = (opts: {
+            readonly rolloutId: string
+            readonly outputStrategy: NonNullable<ReturnType<typeof execution.replies.get>>
+            readonly agentStrategy: NonNullable<ReturnType<typeof execution.replyStrategies.get>>
+            readonly plainStrategy: NonNullable<ReturnType<typeof execution.replyStrategies.get>>
+            readonly writeRunTools: ReadonlyArray<RolloutTool<never>>
+            readonly turnPrep: string
+            readonly priorSteps: ReadonlyArray<RolloutStep>
+            readonly priorMessages: ReadonlyArray<AgentMessage>
+            readonly onChunk: (chunk: import("./Generator.ts").GenerationChunk) => void
+            readonly onDone: (result: {
+              readonly messages: ReadonlyArray<AgentMessage>
+              readonly steps: ReadonlyArray<RolloutStep>
+            }) => void
+          }): Stream.Stream<import("./Generator.ts").GenerationChunk, GenerationFailed> =>
+            Stream.unwrap(
+              Effect.gen(function* () {
+                const writeIsAgentic = opts.writeRunTools.length > 0
+                const writeHasMcp = writeIsAgentic && opts.writeRunTools.some((t) => t.id.startsWith("mcp:"))
+                const writeHasStoryFiles =
+                  writeIsAgentic &&
+                  opts.writeRunTools.some((t) => (STORY_REF_TOOLS as ReadonlyArray<string>).includes(t.id))
+                const writerAssembled = yield* reader
+                  .AssembleContext({
+                    userId,
+                    chatId,
+                    slotId,
+                    versionId,
+                    forkId,
+                    now: assemblyNow,
+                    timeZone: "UTC",
+                    frozen: null,
+                    partialBatch,
+                    includeVersionState: true,
+                    ...(request.model ? { model: request.model } : {}),
+                    ...(admittedLore ? { decisions: admittedLore } : {}),
+                    agent: {
+                      instructions: writeIsAgentic
+                        ? (plan.assembly?.instructions(
+                            opts.writeRunTools.map((t) => t.id),
+                            plan.contract,
+                            { off, noReply: plan.noReply === true }
+                          ) ?? "")
+                        : "",
+                      speakerCardOnly: plan.assembly?.speakerCardOnly ?? false,
+                      splitPhase: "write",
+                      ...(opts.turnPrep ? { turnPrep: opts.turnPrep } : {}),
+                      ...(writeHasStoryFiles && referenceManifest ? { referenceManifest } : {}),
+                      ...(writeHasMcp && markerSkills ? { skills: markerSkills } : {})
+                    }
+                  })
+                  .pipe(
+                    Effect.catchTag("AssemblyFailed", (error) =>
+                      Effect.fail(new GenerationFailed({ class: error.reason, message: error.message }))
+                    ),
+                    Effect.catchTag("NotFound", () =>
+                      Effect.fail(
+                        new GenerationFailed({
+                          class: "not_found",
+                          message: "The message being generated is gone."
+                        })
+                      )
+                    ),
+                    Effect.catchTag(["StorageError", "RpcClientError"], serverFailure("AssembleContext"))
+                  )
+                const writerGen = JSON.parse(writerAssembled.generation) as Generation
+                const writerSnapshot = JSON.parse(writerAssembled.snapshot) as ContinuousSnapshot
+                const writerModel = writerGen.model
+                if (writerModel === null) {
+                  return yield* new GenerationFailed({
+                    class: "no_model",
+                    message: "No model is chosen: bind one to this chat, or choose a default model."
+                  })
+                }
+                if (!writeIsAgentic) {
+                  const writerOutput = opts.outputStrategy.create({
+                    prefix: writerModel.prefill === "tool_schema" ? writerGen.request.prefill : null,
+                    request,
+                    generation: writerGen,
+                    rolloutId: opts.rolloutId
+                  })
+                  const rawReply = opts.plainStrategy.run({
+                    purpose: profile.purpose,
+                    request,
+                    generation: writerGen,
+                    rolloutId: opts.rolloutId,
+                    output: writerOutput,
+                    providers,
+                    splitPhase: "write",
+                    resolveImages: (input) =>
+                      hydrateMessageImages(
+                        input,
+                        writerModel,
+                        (id) => reader.GetMediaFile({ userId, mediaId: id }),
+                        config.dataDir
+                      )
+                  })
+                  return parsed(request, writerGen, emptyAfterPrefill(request, writerGen, false, rawReply)).pipe(
+                    Stream.tap((chunk) => Effect.sync(() => opts.onChunk(chunk)))
+                  )
+                }
+                const writeLoading = yield* planToolLoading(
+                  { execution, reader, userId },
+                  {
+                    kind: chat.kind,
+                    tools: opts.writeRunTools,
+                    model: writerModel,
+                    skills: writeHasMcp ? mcpServers.map((entry) => mcpSkillOf(entry.connection, true)) : [],
+                    ...(writeHasMcp && mcpServers.length ? { loading: mcpLoadingOverrides(mcpServers, true) } : {}),
+                    cards: []
+                  }
+                )
+                const writeFrozenTools: ReadonlyArray<FrozenTool> = [
+                  ...frozenOffer(writeLoading.offer.tools, writeLoading.offer.deferred, frozenTool),
+                  ...contractTools,
+                  ...(writeLoading.offer.deferred.size && loadingWireFor(execution, writerModel)?.dispatcher
+                    ? [{ ...dispatcherDefinition, label: "Called a loaded tool", effect: "read" as const }]
+                    : [])
+                ]
+                const writerOutput = opts.outputStrategy.create({
+                  prefix: null,
+                  request,
+                  generation: writerGen,
+                  rolloutId: opts.rolloutId
+                })
+                const rawReply = opts.agentStrategy.run({
+                  purpose: profile.purpose,
+                  request,
+                  generation: writerGen,
+                  rolloutId: opts.rolloutId,
+                  output: writerOutput,
+                  providers,
+                  agent: {
+                    plan: {
+                      ...plan,
+                      tools: opts.writeRunTools.map((t) => t.id)
+                    },
+                    ...(writerSnapshot.sendNudge === undefined ? {} : { sendNudge: writerSnapshot.sendNudge }),
+                    mode: planned.mode,
+                    recentPrefix: writerSnapshot.lcm?.measure?.recentNow,
+                    allowsOutside: false,
+                    tools: writeLoading.offer.tools,
+                    offered: writeFrozenTools,
+                    kind: chat.kind,
+                    cardSkills: writeLoading.cardSkills,
+                    ...(loadingWireFor(execution, writerModel)
+                      ? { loadingWire: loadingWireFor(execution, writerModel)! }
+                      : {}),
+                    reader,
+                    writer,
+                    ...(refusalJudge ? { refusalJudge } : {}),
+                    permit: makePermit({
+                      registries: execution,
+                      reader,
+                      writer,
+                      userId,
+                      chatId,
+                      rolloutId: opts.rolloutId,
+                      story: { mcpChoices, choicesNow: branchMcpNow(request) }
+                    }),
+                    onChanged: (target) => {
+                      hub.publish(target, { _tag: "Reload" })
+                      hub.publish(target, { _tag: "Lcm" })
+                    },
+                    onState: () => hub.publish(chatId, { _tag: "State" }),
+                    onDisplayChanged: () => notices.publish(userId, { _tag: "DisplayPrefsChanged" }),
+                    onLibraryChanged: () => notices.publish(userId, { _tag: "LibraryChanged" }),
+                    splitPhase: {
+                      kind: "write",
+                      priorSteps: opts.priorSteps,
+                      priorMessages: opts.priorMessages,
+                      onDone: opts.onDone
+                    }
+                  },
+                  resolveImages: (input) =>
+                    hydrateMessageImages(
+                      input,
+                      writerModel,
+                      (id) => reader.GetMediaFile({ userId, mediaId: id }),
+                      config.dataDir
+                    )
+                })
+                return parsed(request, writerGen, emptyAfterPrefill(request, writerGen, true, rawReply)).pipe(
+                  Stream.tap((chunk) => Effect.sync(() => opts.onChunk(chunk)))
+                )
+              })
+            )
+
           // Partial split-model swipe (`rewrite_keep_prep` or `post_sync`): reuse the kept Prep
           // phase & rollout created by `PrepareSplitSwipe` without re-running Phase 1.
           if (request.splitSwipe) {
@@ -704,103 +915,47 @@ export const layer = Layer.effect(
             let writtenText = request.initial?.text ?? ""
             let writtenReasoningText = request.initial?.reasoning ?? ""
             let writtenSections: ReplySections | undefined = request.initial?.sections
+            let writeDone:
+              { readonly messages: ReadonlyArray<AgentMessage>; readonly steps: ReadonlyArray<RolloutStep> } | undefined
 
             const initStream = Stream.fromIterable<import("./Generator.ts").GenerationChunk>([
               { agentic: true },
               ...(sw.prepSteps.length > 0 ? [{ steps: sw.prepSteps }] : [])
             ])
 
+            const rewriteTools =
+              resolvedAgent.splitMode === "research_agent" ? runTools.filter((t) => WRITE_DM_TOOL_IDS.has(t.id)) : []
             const writeStream =
               sw.mode === "rewrite_keep_prep"
-                ? Stream.unwrap(
-                    Effect.gen(function* () {
-                      const writerAssembled = yield* reader
-                        .AssembleContext({
-                          userId,
-                          chatId,
-                          slotId,
-                          versionId,
-                          forkId,
-                          now: assemblyNow,
-                          timeZone: "UTC",
-                          frozen: null,
-                          partialBatch,
-                          includeVersionState: true,
-                          ...(request.model ? { model: request.model } : {}),
-                          ...(admittedLore ? { decisions: admittedLore } : {}),
-                          agent: {
-                            instructions: "",
-                            speakerCardOnly: plan.assembly?.speakerCardOnly ?? false,
-                            splitPhase: "write",
-                            ...(turnPrep ? { turnPrep } : {})
-                          }
-                        })
-                        .pipe(
-                          Effect.catchTag("AssemblyFailed", (error) =>
-                            Effect.fail(new GenerationFailed({ class: error.reason, message: error.message }))
-                          ),
-                          Effect.catchTag("NotFound", () =>
-                            Effect.fail(
-                              new GenerationFailed({
-                                class: "not_found",
-                                message: "The message being generated is gone."
-                              })
-                            )
-                          ),
-                          Effect.catchTag(["StorageError", "RpcClientError"], serverFailure("AssembleContext"))
-                        )
-                      const writerGen = JSON.parse(writerAssembled.generation) as Generation
-                      const writerModel = writerGen.model
-                      if (writerModel === null) {
-                        return yield* new GenerationFailed({
-                          class: "no_model",
-                          message: "No model is chosen: bind one to this chat, or choose a default model."
-                        })
+                ? buildWriteStream({
+                    rolloutId,
+                    outputStrategy,
+                    agentStrategy,
+                    plainStrategy,
+                    writeRunTools: rewriteTools,
+                    turnPrep,
+                    priorSteps: sw.prepSteps,
+                    priorMessages: prepMessages,
+                    onChunk: (chunk) => {
+                      if (typeof chunk === "string") {
+                        writtenText += chunk
+                      } else if (typeof chunk === "object" && chunk !== null) {
+                        if ("reasoning" in chunk && typeof chunk.reasoning === "string") {
+                          writtenReasoningText += chunk.reasoning
+                        } else if ("sections" in chunk && chunk.sections) {
+                          writtenSections = chunk.sections
+                        }
                       }
-                      const writerOutput = outputStrategy.create({
-                        prefix: writerModel.prefill === "tool_schema" ? writerGen.request.prefill : null,
-                        request,
-                        generation: writerGen,
-                        rolloutId
-                      })
-                      const rawReply = plainStrategy.run({
-                        purpose: profile.purpose,
-                        request,
-                        generation: writerGen,
-                        rolloutId,
-                        output: writerOutput,
-                        providers,
-                        splitPhase: "write",
-                        resolveImages: (input) =>
-                          hydrateMessageImages(
-                            input,
-                            writerModel,
-                            (id) => reader.GetMediaFile({ userId, mediaId: id }),
-                            config.dataDir
-                          )
-                      })
-                      return parsed(request, writerGen, emptyAfterPrefill(request, writerGen, false, rawReply)).pipe(
-                        Stream.tap((chunk) =>
-                          Effect.sync(() => {
-                            if (typeof chunk === "string") {
-                              writtenText += chunk
-                            } else if (typeof chunk === "object" && chunk !== null) {
-                              if ("reasoning" in chunk && typeof chunk.reasoning === "string") {
-                                writtenReasoningText += chunk.reasoning
-                              } else if ("sections" in chunk && chunk.sections) {
-                                writtenSections = chunk.sections
-                              }
-                            }
-                          })
-                        )
-                      )
-                    })
-                  )
+                    },
+                    onDone: (res) => {
+                      writeDone = res
+                    }
+                  })
                 : Stream.empty
 
             const postStream = Stream.unwrap(
               Effect.gen(function* () {
-                const shouldPost = sw.mode === "post_sync" || resolvedAgent.postSync
+                const shouldPost = sw.mode === "post_sync" || postSyncModelChoice !== null
                 if (!shouldPost || writtenText.trim() === "") return Stream.empty
                 const postTools = runTools.filter((t) => POST_SYNC_TOOL_IDS.has(t.id))
                 if (postTools.length === 0) {
@@ -809,11 +964,7 @@ export const layer = Layer.effect(
                   }
                   return Stream.empty
                 }
-                const postModelChoice = prepModelChoice ??
-                  request.model ?? {
-                    connection: model.connectionId as ConnectionId,
-                    model: model.modelId as ModelId
-                  }
+                const postModelChoice = postSyncModelChoice ?? prepModelChoice
                 const reasoningParts: Array<string> = []
                 const nativeReasoning = writtenReasoningText.trim()
                 if (nativeReasoning) reasoningParts.push(nativeReasoning)
@@ -903,8 +1054,8 @@ export const layer = Layer.effect(
                       onLibraryChanged: () => notices.publish(userId, { _tag: "LibraryChanged" }),
                       splitPhase: {
                         kind: "post",
-                        priorSteps: sw.prepSteps,
-                        priorMessages: prepMessages
+                        priorSteps: writeDone?.steps ?? sw.prepSteps,
+                        priorMessages: writeDone?.messages ?? prepMessages
                       }
                     },
                     resolveImages: (input) =>
@@ -933,101 +1084,133 @@ export const layer = Layer.effect(
             return initStream.pipe(Stream.concat(writeStream), Stream.concat(postStream))
           }
 
-          // Split-model agentic RP (spec/AGENTIC-RP.md): when a distinct Prep / tools model is
-          // active for this story turn, run Phase 1 (Prep) on the Prep model → Phase 2 (Write) as
-          // 1 plain-text request on the Writer model with `<turn_prep>` → optional Phase 3 (Post).
-          const wantsSplit =
-            agentic &&
-            !plainTurn &&
-            !profile.allowsOutside &&
-            prepModelChoice !== null &&
-            (prepModelChoice.connection !== model.connectionId || prepModelChoice.model !== model.modelId)
-          if (wantsSplit) {
-            // When Post-reply sync is enabled, durable state mutations (notes/HUD, presence, cards)
-            // run after the Writer finishes; Prep keeps read/search/dice/working-context tools only.
-            const prepRunTools = resolvedAgent.postSync
-              ? runTools.filter((t) => !DURABLE_MUTATION_TOOL_IDS.has(t.id))
-              : runTools
-            const prepAssembled = yield* reader
-              .AssembleContext({
-                userId,
-                chatId,
-                slotId,
-                versionId,
-                forkId,
-                now: assemblyNow,
-                timeZone: "UTC",
-                frozen: null,
-                partialBatch,
-                model: prepModelChoice,
-                ...(admittedLore ? { decisions: admittedLore } : {}),
-                agent: {
-                  instructions: prepInstructions(
-                    prepRunTools.map((t) => t.id),
-                    { noReply: plan.noReply === true }
-                  ),
-                  splitContract: prepContract(plan.noReply === true),
-                  speakerCardOnly: plan.assembly?.speakerCardOnly ?? false,
-                  splitPhase: "prep",
-                  ...(referenceManifest ? { referenceManifest } : {}),
-                  ...(markerSkills ? { skills: markerSkills } : {})
-                }
-              })
-              .pipe(
-                Effect.map((value) => ({ ok: true as const, value })),
-                Effect.catchTag("AssemblyFailed", (error) =>
-                  error.reason === "no_model"
-                    ? Effect.sync(() => {
-                        request.onNotice?.("Prep model is unavailable; using the reply model instead.")
-                        return { ok: false as const }
-                      })
-                    : Effect.fail(new GenerationFailed({ class: error.reason, message: error.message }))
-                ),
-                Effect.catchTag("NotFound", () =>
-                  Effect.fail(
-                    new GenerationFailed({ class: "not_found", message: "The message being generated is gone." })
+          // Multi-phase turn workflows (spec/AGENTIC-RP.md):
+          //   - `single`: no Prep phase; enters multi-phase only when independent Post-sync is on.
+          //   - `agent_writer`: Prep has ALL enabled tools (DM/referee, never stripped even with Post-sync) → 0-tool Write.
+          //   - `research_writer`: Prep has read/research/pins only → 0-tool Write.
+          //   - `research_agent`: Prep has read/research/pins only → Write has DM tools (dice/notes/presence/cards).
+          // Independent Post-sync (`postSyncModel !== "off"`) runs after Write in ANY workflow.
+          const postRunTools = postSyncModelChoice !== null ? runTools.filter((t) => POST_SYNC_TOOL_IDS.has(t.id)) : []
+          const hasPrepPhase = resolvedAgent.splitMode !== "single"
+          const hasPostPhase = postSyncModelChoice !== null && postRunTools.length > 0
+          const wantsMultiPhase = agentic && !plainTurn && !profile.allowsOutside && (hasPrepPhase || hasPostPhase)
+          if (wantsMultiPhase) {
+            const writeRunTools: ReadonlyArray<RolloutTool<never>> =
+              resolvedAgent.splitMode === "agent_writer" || resolvedAgent.splitMode === "research_writer"
+                ? []
+                : resolvedAgent.splitMode === "research_agent"
+                  ? runTools.filter((t) => WRITE_DM_TOOL_IDS.has(t.id))
+                  : runTools
+            const prepRunTools =
+              resolvedAgent.splitMode === "research_writer" || resolvedAgent.splitMode === "research_agent"
+                ? runTools.filter((t) => !DM_WRITER_TOOL_IDS.has(t.id))
+                : runTools
+            const prepAssembled = hasPrepPhase
+              ? yield* reader
+                  .AssembleContext({
+                    userId,
+                    chatId,
+                    slotId,
+                    versionId,
+                    forkId,
+                    now: assemblyNow,
+                    timeZone: "UTC",
+                    frozen: null,
+                    partialBatch,
+                    model: prepModelChoice,
+                    ...(admittedLore ? { decisions: admittedLore } : {}),
+                    agent: {
+                      instructions: prepInstructions(
+                        prepRunTools.map((t) => t.id),
+                        {
+                          noReply: plan.noReply === true,
+                          mode:
+                            resolvedAgent.splitMode === "research_writer" ||
+                            resolvedAgent.splitMode === "research_agent"
+                              ? resolvedAgent.splitMode
+                              : "agent_writer"
+                        }
+                      ),
+                      splitContract: prepContract(plan.noReply === true),
+                      speakerCardOnly: plan.assembly?.speakerCardOnly ?? false,
+                      splitPhase: "prep",
+                      ...(referenceManifest ? { referenceManifest } : {}),
+                      ...(markerSkills ? { skills: markerSkills } : {})
+                    }
+                  })
+                  .pipe(
+                    Effect.map((value) => ({ ok: true as const, value })),
+                    Effect.catchTag("AssemblyFailed", (error) =>
+                      error.reason === "no_model"
+                        ? Effect.sync(() => {
+                            request.onNotice?.("Prep model is unavailable; using the reply model instead.")
+                            return { ok: false as const }
+                          })
+                        : Effect.fail(new GenerationFailed({ class: error.reason, message: error.message }))
+                    ),
+                    Effect.catchTag("NotFound", () =>
+                      Effect.fail(
+                        new GenerationFailed({ class: "not_found", message: "The message being generated is gone." })
+                      )
+                    ),
+                    Effect.catchTag(["StorageError", "RpcClientError"], serverFailure("AssembleContext"))
                   )
-                ),
-                Effect.catchTag(["StorageError", "RpcClientError"], serverFailure("AssembleContext"))
-              )
+              : { ok: true as const, value: null }
             if (prepAssembled.ok) {
-              let prepGeneration = JSON.parse(prepAssembled.value.generation) as Generation
-              const prepModel = prepGeneration.model
-              if (prepModel === null) {
+              let prepGeneration = prepAssembled.value
+                ? (JSON.parse(prepAssembled.value.generation) as Generation)
+                : null
+              const prepModel = prepGeneration?.model ?? null
+              if (hasPrepPhase && prepModel === null) {
                 request.onNotice?.("Prep model is unavailable; using the reply model instead.")
               } else {
-                const prepSnapshot = JSON.parse(prepAssembled.value.snapshot) as ContinuousSnapshot
-                const prepLoading = yield* planToolLoading(
-                  { execution, reader, userId },
-                  {
-                    kind: chat.kind,
-                    tools: prepRunTools,
-                    model: prepModel,
-                    skills: mcpServers.map((entry) => mcpSkillOf(entry.connection, true)),
-                    ...(mcpServers.length ? { loading: mcpLoadingOverrides(mcpServers, true) } : {}),
-                    cards: []
-                  }
-                )
-                const prepFrozenTools: ReadonlyArray<FrozenTool> = [
-                  ...frozenOffer(prepLoading.offer.tools, prepLoading.offer.deferred, frozenTool),
-                  finishPrepDefinition(plan.noReply === true),
-                  ...(prepLoading.offer.deferred.size && loadingWireFor(execution, prepModel)?.dispatcher
-                    ? [{ ...dispatcherDefinition, label: "Called a loaded tool", effect: "read" as const }]
-                    : [])
-                ]
-                // Snapshot tool metadata includes Phase 3 Post-sync tools too so step labels and
-                // inspector tool metadata resolve for both Prep and Post-sync calls (each phase's
-                // wire request still receives only its own `prepFrozenTools` / `postFrozenTools`).
-                const postRunTools = resolvedAgent.postSync ? runTools.filter((t) => POST_SYNC_TOOL_IDS.has(t.id)) : []
-                const prepToolNames = new Set(prepFrozenTools.map((t) => t.name))
-                const snapshotFrozenTools: ReadonlyArray<FrozenTool> =
-                  postRunTools.length > 0
+                const prepSnapshot = prepAssembled.value
+                  ? (JSON.parse(prepAssembled.value.snapshot) as ContinuousSnapshot)
+                  : null
+                const prepLoading =
+                  hasPrepPhase && prepModel
+                    ? yield* planToolLoading(
+                        { execution, reader, userId },
+                        {
+                          kind: chat.kind,
+                          tools: prepRunTools,
+                          model: prepModel,
+                          skills: mcpServers.map((entry) => mcpSkillOf(entry.connection, true)),
+                          ...(mcpServers.length ? { loading: mcpLoadingOverrides(mcpServers, true) } : {}),
+                          cards: []
+                        }
+                      )
+                    : null
+                const prepFrozenTools: ReadonlyArray<FrozenTool> =
+                  prepLoading && prepModel
                     ? [
-                        ...prepFrozenTools,
-                        ...postRunTools.map(frozenTool).filter((t) => !prepToolNames.has(t.name)),
-                        finishPostDefinition
+                        ...frozenOffer(prepLoading.offer.tools, prepLoading.offer.deferred, frozenTool),
+                        finishPrepDefinition(plan.noReply === true),
+                        ...(prepLoading.offer.deferred.size && loadingWireFor(execution, prepModel)?.dispatcher
+                          ? [{ ...dispatcherDefinition, label: "Called a loaded tool", effect: "read" as const }]
+                          : [])
                       ]
-                    : prepFrozenTools
+                    : []
+                // Snapshot tool metadata includes Prep, Write, and Post tools (deduplicated by name)
+                // so step labels and inspector tool metadata resolve across every phase.
+                const seenNames = new Set<string>()
+                const snapshotFrozenTools: Array<FrozenTool> = []
+                const addFrozen = (list: ReadonlyArray<FrozenTool>) => {
+                  for (const t of list) {
+                    if (seenNames.has(t.name)) continue
+                    seenNames.add(t.name)
+                    snapshotFrozenTools.push(t)
+                  }
+                }
+                addFrozen(prepFrozenTools)
+                if (writeRunTools.length > 0) {
+                  addFrozen(writeRunTools.map(frozenTool))
+                  addFrozen(contractTools)
+                }
+                if (hasPostPhase) {
+                  addFrozen(postRunTools.map(frozenTool))
+                  addFrozen([finishPostDefinition])
+                }
                 const rolloutId = uuidv7()
                 const prepared = yield* prepareToolSnapshots(runTools, {
                   userId,
@@ -1035,8 +1218,8 @@ export const layer = Layer.effect(
                   slotId,
                   versionId,
                   forkId: forkId ?? null,
-                  leafSlotId: prepGeneration.leafSlotId as SlotId | null,
-                  viewers: prepGeneration.viewers,
+                  leafSlotId: (prepGeneration ?? generation).leafSlotId as SlotId | null,
+                  viewers: (prepGeneration ?? generation).viewers,
                   rolloutId,
                   toolCallId: "",
                   cache: new Map(),
@@ -1044,7 +1227,7 @@ export const layer = Layer.effect(
                   writer: toolWriter(writer)
                 }).pipe(Effect.catchCause((cause) => serverFailure("PrepareToolSnapshots")(cause)))
                 if (Object.keys(prepared.frozen).length > 0) snapshot = { ...snapshot, agentToolState: prepared.frozen }
-                if (Object.keys(prepared.state).length > 0)
+                if (Object.keys(prepared.state).length > 0 && prepGeneration)
                   prepGeneration = { ...prepGeneration, agentToolState: prepared.state }
 
                 const finish = finishing(request, rolloutId)
@@ -1069,7 +1252,7 @@ export const layer = Layer.effect(
                       turnCap: plan.turnCap,
                       inspection: generation.inspection,
                       tools: snapshotFrozenTools,
-                      ...(prepLoading.cardSkills.length ? { cardSkills: prepLoading.cardSkills } : {}),
+                      ...(prepLoading?.cardSkills.length ? { cardSkills: prepLoading.cardSkills } : {}),
                       ...(storyMcp && Object.keys(mcpChoices).length ? { mcpChoices } : {})
                     })}}`,
                     mode: planned.mode,
@@ -1116,72 +1299,80 @@ export const layer = Layer.effect(
                       readonly messages: ReadonlyArray<AgentMessage>
                       readonly steps: ReadonlyArray<RolloutStep>
                     }
+                  | undefined = hasPrepPhase ? undefined : { handoff: {}, messages: [], steps: [] }
+                let writeDone:
+                  | {
+                      readonly messages: ReadonlyArray<AgentMessage>
+                      readonly steps: ReadonlyArray<RolloutStep>
+                    }
                   | undefined
                 let writtenText = ""
                 let writtenReasoningText = ""
                 let writtenSections: ReplySections | undefined
                 let phase2TurnPrep = ""
 
-                const prepOutput = outputStrategy.create({
-                  prefix: null,
-                  request,
-                  generation: prepGeneration,
-                  rolloutId
-                })
-                const phase1Stream = agentStrategy.run({
-                  purpose: profile.purpose,
-                  request,
-                  generation: prepGeneration,
-                  rolloutId,
-                  output: prepOutput,
-                  providers,
-                  agent: {
-                    plan,
-                    mode: planned.mode,
-                    recentPrefix: prepSnapshot.lcm?.measure?.recentNow,
-                    allowsOutside: false,
-                    tools: prepLoading.offer.tools,
-                    offered: prepFrozenTools,
-                    kind: chat.kind,
-                    cardSkills: prepLoading.cardSkills,
-                    ...(loadingWireFor(execution, prepModel)
-                      ? { loadingWire: loadingWireFor(execution, prepModel)! }
-                      : {}),
-                    reader,
-                    writer,
-                    ...(refusalJudge ? { refusalJudge } : {}),
-                    permit: makePermit({
-                      registries: execution,
-                      reader,
-                      writer,
-                      userId,
-                      chatId,
-                      rolloutId,
-                      story: { mcpChoices, choicesNow: branchMcpNow(request) }
-                    }),
-                    onChanged: (target) => {
-                      hub.publish(target, { _tag: "Reload" })
-                      hub.publish(target, { _tag: "Lcm" })
-                    },
-                    onState: () => hub.publish(chatId, { _tag: "State" }),
-                    onDisplayChanged: () => notices.publish(userId, { _tag: "DisplayPrefsChanged" }),
-                    onLibraryChanged: () => notices.publish(userId, { _tag: "LibraryChanged" }),
-                    splitPhase: {
-                      kind: "prep",
-                      noReply: plan.noReply === true,
-                      onDone: (res) => {
-                        phase1 = res
-                      }
-                    }
-                  },
-                  resolveImages: (input) =>
-                    hydrateMessageImages(
-                      input,
-                      prepModel,
-                      (id) => reader.GetMediaFile({ userId, mediaId: id }),
-                      config.dataDir
-                    )
-                })
+                const phase1Stream =
+                  hasPrepPhase && prepGeneration && prepModel && prepLoading && prepSnapshot
+                    ? agentStrategy.run({
+                        purpose: profile.purpose,
+                        request,
+                        generation: prepGeneration,
+                        rolloutId,
+                        output: outputStrategy.create({
+                          prefix: null,
+                          request,
+                          generation: prepGeneration,
+                          rolloutId
+                        }),
+                        providers,
+                        agent: {
+                          plan,
+                          mode: planned.mode,
+                          recentPrefix: prepSnapshot.lcm?.measure?.recentNow,
+                          allowsOutside: false,
+                          tools: prepLoading.offer.tools,
+                          offered: prepFrozenTools,
+                          kind: chat.kind,
+                          cardSkills: prepLoading.cardSkills,
+                          ...(loadingWireFor(execution, prepModel)
+                            ? { loadingWire: loadingWireFor(execution, prepModel)! }
+                            : {}),
+                          reader,
+                          writer,
+                          ...(refusalJudge ? { refusalJudge } : {}),
+                          permit: makePermit({
+                            registries: execution,
+                            reader,
+                            writer,
+                            userId,
+                            chatId,
+                            rolloutId,
+                            story: { mcpChoices, choicesNow: branchMcpNow(request) }
+                          }),
+                          onChanged: (target) => {
+                            hub.publish(target, { _tag: "Reload" })
+                            hub.publish(target, { _tag: "Lcm" })
+                          },
+                          onState: () => hub.publish(chatId, { _tag: "State" }),
+                          onDisplayChanged: () => notices.publish(userId, { _tag: "DisplayPrefsChanged" }),
+                          onLibraryChanged: () => notices.publish(userId, { _tag: "LibraryChanged" }),
+                          splitPhase: {
+                            kind: "prep",
+                            noReply: plan.noReply === true,
+                            onDone: (res) => {
+                              phase1 = res
+                            }
+                          }
+                        },
+                        resolveImages: (input) =>
+                          hydrateMessageImages(
+                            input,
+                            prepModel,
+                            (id) => reader.GetMediaFile({ userId, mediaId: id }),
+                            config.dataDir
+                          )
+                      })
+                    : Stream.empty
 
                 const phase2Stream = Stream.unwrap(
                   Effect.gen(function* () {
@@ -1189,97 +1380,45 @@ export const layer = Layer.effect(
                     if (phase1.handoff.pass === true && plan.noReply === true) {
                       return Stream.succeed<import("./Generator.ts").GenerationChunk>({ silent: true })
                     }
-                    const turnPrep = buildTurnPrep(phase1.messages, prepFrozenTools, phase1.handoff)
+                    const turnPrep = hasPrepPhase ? buildTurnPrep(phase1.messages, prepFrozenTools, phase1.handoff) : ""
                     phase2TurnPrep = turnPrep
-                    const writerAssembled = yield* reader
-                      .AssembleContext({
-                        userId,
-                        chatId,
-                        slotId,
-                        versionId,
-                        forkId,
-                        now: assemblyNow,
-                        timeZone: "UTC",
-                        frozen: null,
-                        partialBatch,
-                        includeVersionState: true,
-                        ...(request.model ? { model: request.model } : {}),
-                        ...(admittedLore ? { decisions: admittedLore } : {}),
-                        agent: {
-                          instructions: "",
-                          speakerCardOnly: plan.assembly?.speakerCardOnly ?? false,
-                          splitPhase: "write",
-                          ...(turnPrep ? { turnPrep } : {})
-                        }
-                      })
-                      .pipe(
-                        Effect.catchTag("AssemblyFailed", (error) =>
-                          Effect.fail(new GenerationFailed({ class: error.reason, message: error.message }))
-                        ),
-                        Effect.catchTag("NotFound", () =>
-                          Effect.fail(
-                            new GenerationFailed({
-                              class: "not_found",
-                              message: "The message being generated is gone."
-                            })
-                          )
-                        ),
-                        Effect.catchTag(["StorageError", "RpcClientError"], serverFailure("AssembleContext"))
-                      )
-                    const writerGen = JSON.parse(writerAssembled.generation) as Generation
-                    const writerModel = writerGen.model
-                    if (writerModel === null) {
-                      return yield* new GenerationFailed({
-                        class: "no_model",
-                        message: "No model is chosen: bind one to this chat, or choose a default model."
-                      })
-                    }
-                    const writerOutput = outputStrategy.create({
-                      prefix: writerModel.prefill === "tool_schema" ? writerGen.request.prefill : null,
-                      request,
-                      generation: writerGen,
-                      rolloutId
-                    })
-                    const rawReply = plainStrategy.run({
-                      purpose: profile.purpose,
-                      request,
-                      generation: writerGen,
+                    return buildWriteStream({
                       rolloutId,
-                      output: writerOutput,
-                      providers,
-                      splitPhase: "write",
-                      resolveImages: (input) =>
-                        hydrateMessageImages(
-                          input,
-                          writerModel,
-                          (id) => reader.GetMediaFile({ userId, mediaId: id }),
-                          config.dataDir
-                        )
-                    })
-                    return parsed(request, writerGen, emptyAfterPrefill(request, writerGen, false, rawReply)).pipe(
-                      Stream.tap((chunk) =>
-                        Effect.sync(() => {
-                          if (typeof chunk === "string") {
-                            writtenText += chunk
-                          } else if (typeof chunk === "object" && chunk !== null) {
-                            if ("reasoning" in chunk && typeof chunk.reasoning === "string") {
-                              writtenReasoningText += chunk.reasoning
-                            } else if ("sections" in chunk && chunk.sections) {
-                              writtenSections = chunk.sections
-                            }
+                      outputStrategy,
+                      agentStrategy,
+                      plainStrategy,
+                      writeRunTools,
+                      turnPrep,
+                      priorSteps: phase1.steps,
+                      priorMessages: phase1.messages,
+                      onChunk: (chunk) => {
+                        if (typeof chunk === "string") {
+                          writtenText += chunk
+                        } else if (typeof chunk === "object" && chunk !== null) {
+                          if ("reasoning" in chunk && typeof chunk.reasoning === "string") {
+                            writtenReasoningText += chunk.reasoning
+                          } else if ("sections" in chunk && chunk.sections) {
+                            writtenSections = chunk.sections
                           }
-                        })
-                      )
-                    )
+                        }
+                      },
+                      onDone: (res) => {
+                        writeDone = res
+                      }
+                    })
                   })
                 )
 
                 const phase3Stream = Stream.unwrap(
                   Effect.gen(function* () {
-                    if (!resolvedAgent.postSync || !phase1 || phase1.handoff.pass === true || writtenText.trim() === "")
+                    if (
+                      !hasPostPhase ||
+                      !postSyncModelChoice ||
+                      !phase1 ||
+                      phase1.handoff.pass === true ||
+                      writtenText.trim() === ""
+                    )
                       return Stream.empty
-                    const postTools = runTools.filter((t) => POST_SYNC_TOOL_IDS.has(t.id))
-                    if (postTools.length === 0) return Stream.empty
                     const reasoningParts: Array<string> = []
                     const nativeReasoning = writtenReasoningText.trim()
                     if (nativeReasoning) reasoningParts.push(nativeReasoning)
@@ -1303,10 +1442,10 @@ export const layer = Layer.effect(
                         frozen: null,
                         partialBatch,
                         includeVersionState: true,
-                        model: prepModelChoice,
+                        model: postSyncModelChoice,
                         ...(admittedLore ? { decisions: admittedLore } : {}),
                         agent: {
-                          instructions: postSyncInstructions(postTools.map((t) => t.id)),
+                          instructions: postSyncInstructions(postRunTools.map((t) => t.id)),
                           splitContract: postSyncContract(),
                           speakerCardOnly: plan.assembly?.speakerCardOnly ?? false,
                           splitPhase: "post",
@@ -1331,7 +1470,7 @@ export const layer = Layer.effect(
                     const postModel = postGen.model
                     if (postModel === null) return Stream.empty
                     const postFrozenTools: ReadonlyArray<FrozenTool> = [
-                      ...postTools.map(frozenTool),
+                      ...postRunTools.map(frozenTool),
                       finishPostDefinition
                     ]
                     const postOutput = outputStrategy.create({
@@ -1351,12 +1490,12 @@ export const layer = Layer.effect(
                         agent: {
                           plan: {
                             ...plan,
-                            tools: postTools.map((t) => t.id),
+                            tools: postRunTools.map((t) => t.id),
                             turnCap: Math.min(4, plan.turnCap ?? 4)
                           },
                           mode: planned.mode,
                           allowsOutside: false,
-                          tools: postTools,
+                          tools: postRunTools,
                           offered: postFrozenTools,
                           kind: chat.kind,
                           cardSkills: [],
@@ -1372,8 +1511,8 @@ export const layer = Layer.effect(
                           onLibraryChanged: () => notices.publish(userId, { _tag: "LibraryChanged" }),
                           splitPhase: {
                             kind: "post",
-                            priorSteps: phase1.steps,
-                            priorMessages: phase1.messages
+                            priorSteps: writeDone?.steps ?? phase1.steps,
+                            priorMessages: writeDone?.messages ?? phase1.messages
                           }
                         },
                         resolveImages: (input) =>

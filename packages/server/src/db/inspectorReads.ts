@@ -638,8 +638,12 @@ export const makeInspectorReadHandlers = Effect.gen(function* () {
       }
 
       const display = wire?.display
-      const frozenTools = activePhase === "write" ? [] : (snapshot?.agent?.tools ?? [])
-      let capturedTools = activePhase === "write" ? undefined : wire?.toolDeclarations
+      const writeHasTools =
+        activePhase === "write" &&
+        wire?.toolDeclarations !== undefined &&
+        Object.keys(wire.toolDeclarations.definitions).length > 0
+      const frozenTools = activePhase === "write" && !writeHasTools ? [] : (snapshot?.agent?.tools ?? [])
+      let capturedTools = activePhase === "write" && !writeHasTools ? undefined : wire?.toolDeclarations
       if (activePhase !== "write" && snapshot && capturedTools === undefined && frozenTools.length > 0) {
         const [legacy] = yield* sql<{ transcript_json: string | null }>`
           SELECT transcript_json FROM rollout_payloads WHERE rollout_id = ${row.rollout_id}`

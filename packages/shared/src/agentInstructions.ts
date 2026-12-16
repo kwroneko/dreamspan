@@ -68,9 +68,16 @@ export const FINISH_PREP = "finish_prep"
 /** Terminal tool name ending Phase 3 (Post-reply sync) in split-model agentic RP. */
 export const FINISH_POST = "finish_post"
 
-/** Default base instructions for split-model Phase 1 (Prep) when `utility_prompts.prep_prompt` is empty. */
-export const DEFAULT_PREP_PROMPT =
-  "You are the behind-the-scenes librarian and rules assistant preparing context before another model writes the in-character reply. Do NOT write story prose, do NOT decide how the scene unfolds, do NOT script NPC dialogue or reactions, and do NOT write plot outlines or story beats. Only gather grounded facts, lore, rules, and mechanics the writer needs."
+/** Default base instructions for `agent_writer` Phase 1 (DM / referee Prep) when `utility_prompts.prep_prompt` is empty. */
+export const DEFAULT_AGENT_PREP_PROMPT =
+  "You are the behind-the-scenes DM and rules referee preparing this turn before another model writes the prose reply. Look up any needed lore or rules, roll dice for uncertain actions or NPC checks, update your DM and HUD notes, and decide the turn's concrete outcomes and hooks. Do NOT write story prose or dictate exact dialogue or wording—keep your handoff to concise decisions, mechanics, and facts so the writer has creative freedom."
+
+/** Default base instructions for `research_writer` / `research_agent` Phase 1 (Research Prep) when `utility_prompts.prep_prompt` is empty. */
+export const DEFAULT_RESEARCH_PREP_PROMPT =
+  "You are a behind-the-scenes research librarian preparing context before another model writes the reply. Only look up lore, past events, notes, or rules when the turn genuinely needs information not already in context. Do NOT write story prose, decide how the scene unfolds, or script NPC dialogue or reactions. If this is routine dialogue or everything needed is already in context, call finish_prep immediately with an empty brief—doing nothing is the right default."
+
+/** Default base instructions shown in the Preset Editor when `utility_prompts.prep_prompt` is empty. */
+export const DEFAULT_PREP_PROMPT = DEFAULT_AGENT_PREP_PROMPT
 
 /** Default base instructions for split-model Phase 3 (Post-reply sync) when `utility_prompts.post_sync_prompt` is empty. */
 export const DEFAULT_POST_SYNC_PROMPT =
@@ -79,19 +86,21 @@ export const DEFAULT_POST_SYNC_PROMPT =
 /** Minimal terminal-tool contract appended to custom `prep_prompt` overrides that omit `finish_prep`. */
 export const prepContract = (noReply: boolean) =>
   noReply
-    ? `When ready, call ${FINISH_PREP} (prefer include_call_ids over copying large tool outputs, and keep brief to terse factual bullets with no prose or scene direction). If the character should say nothing this turn, call ${FINISH_PREP} with pass=true.`
-    : `When ready, call ${FINISH_PREP} (prefer include_call_ids over copying large tool outputs, and keep brief to terse factual bullets with no prose or scene direction).`
+    ? `When ready, call ${FINISH_PREP} (prefer include_call_ids over copying large tool outputs, and keep brief to terse factual bullets with no prose or scripted dialogue). If the character should say nothing this turn, call ${FINISH_PREP} with pass=true.`
+    : `When ready, call ${FINISH_PREP} (prefer include_call_ids over copying large tool outputs, and keep brief to terse factual bullets with no prose or scripted dialogue).`
 
 /** Minimal terminal-tool contract appended to custom `post_sync_prompt` overrides that omit `finish_post`. */
 export const postSyncContract = () => `When finished (or immediately if nothing changed), call ${FINISH_POST}.`
 
-/** Default instructions for split-model Phase 1 (Prep) — librarian research & mechanics, no prose or plotting. */
-export const prepInstructions = (offered: ReadonlyArray<string>, options?: { readonly noReply?: boolean }) =>
-  [
-    DEFAULT_PREP_PROMPT,
-    offered.length > 0
-      ? "Use your tools when helpful to look up lore, history, notes, or references, and batch independent tool calls in parallel in one step."
-      : "",
+/** Default instructions for split-model Phase 1 (Prep), tailored to `agent_writer` vs `research_*`. */
+export const prepInstructions = (
+  offered: ReadonlyArray<string>,
+  options?: { readonly noReply?: boolean; readonly mode?: "agent_writer" | "research_writer" | "research_agent" }
+) => {
+  const researchOnly = options?.mode === "research_writer" || options?.mode === "research_agent"
+  return [
+    researchOnly ? DEFAULT_RESEARCH_PREP_PROMPT : DEFAULT_AGENT_PREP_PROMPT,
+    offered.length > 0 ? "Batch independent tool calls in parallel in one step rather than sequentially." : "",
     offered.includes("ref_read_file")
       ? "Use ref_list_files, ref_search_files, and ref_read_file for the chat's read-only reference folder."
       : "",
@@ -99,12 +108,13 @@ export const prepInstructions = (offered: ReadonlyArray<string>, options?: { rea
       ? "Use pin_context (preferring call_id over copying text) to pin active scene references in <working_context>, and unpin/replace stale ones."
       : "",
     offered.includes("roll_dice")
-      ? "Only call roll_dice when the player's latest message directly attempts an uncertain or contested action (or requires a random table/secret DM check); never invent numbers, and set hidden=true for secret DM rolls."
+      ? "Use roll_dice for random checks, saves, attacks, or tables instead of inventing numbers (hidden=true for secret DM rolls)."
       : "",
     prepContract(options?.noReply === true)
   ]
     .filter(Boolean)
     .join(" ")
+}
 
 /** Default instructions for split-model Phase 3 (Post-reply sync) — state updates only. */
 export const postSyncInstructions = (offered: ReadonlyArray<string>) =>

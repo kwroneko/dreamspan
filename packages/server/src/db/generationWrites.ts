@@ -17,8 +17,10 @@ import {
   JUDGE_ENDINGS,
   DEFAULT_LCM,
   DEFAULT_MODEL,
+  DEFAULT_SPLIT_MODE,
   DEFAULT_PREP_MODEL,
   DEFAULT_PREP_POST_SYNC,
+  DEFAULT_POST_SYNC_MODEL,
   DEFAULT_PERSONA,
   DEFAULT_PRESET,
   GLOBAL_REGEX,
@@ -439,16 +441,20 @@ export const makeGenerationWriteHandlers = Effect.gen(function* () {
           defaults.judge,
           defaults.lcm?.fallback,
           defaults.lcm?.summarizer,
-          defaults.prepModel && defaults.prepModel !== "summary" ? defaults.prepModel : null
+          defaults.prepModel && defaults.prepModel !== "summary" ? defaults.prepModel : null,
+          defaults.postSyncModel && typeof defaults.postSyncModel === "object" ? defaults.postSyncModel : null
         ])
           if (choice && !(yield* ownedModel(sql, userId, choice.connection, choice.model)))
             return yield* new NotFound({ entity: "model", id: choice.model })
         const locked = yield* connectionLock(userId, model)
         if (defaults.persona !== undefined) yield* putSetting(userId, DEFAULT_PERSONA, defaults.persona)
         yield* putSetting(userId, DEFAULT_MODEL, model)
+        if (defaults.splitMode !== undefined) yield* putSetting(userId, DEFAULT_SPLIT_MODE, defaults.splitMode)
         if (defaults.prepModel !== undefined) yield* putSetting(userId, DEFAULT_PREP_MODEL, defaults.prepModel)
         if (defaults.prepPostSync !== undefined)
           yield* putSetting(userId, DEFAULT_PREP_POST_SYNC, defaults.prepPostSync)
+        if (defaults.postSyncModel !== undefined)
+          yield* putSetting(userId, DEFAULT_POST_SYNC_MODEL, defaults.postSyncModel)
         yield* putSetting(userId, DEFAULT_PRESET, locked ?? preset)
         if (defaults.lcm !== undefined) yield* putSetting(userId, DEFAULT_LCM, defaults.lcm)
         if (defaults.judge !== undefined) yield* putSetting(userId, DEFAULT_JUDGE, defaults.judge)
@@ -484,15 +490,18 @@ export const makeGenerationWriteHandlers = Effect.gen(function* () {
           change.judge,
           change.fallback,
           change.summarizer,
-          change.prepModel && change.prepModel !== "summary" ? change.prepModel : null
+          change.prepModel && change.prepModel !== "summary" ? change.prepModel : null,
+          change.postSyncModel && typeof change.postSyncModel === "object" ? change.postSyncModel : null
         ])
           if (choice && !(yield* ownedModel(sql, userId, choice.connection, choice.model)))
             return yield* new NotFound({ entity: "model", id: choice.model })
         const locked = yield* connectionLock(userId, change.model ?? null)
         if (locked && change.preset === undefined) yield* putSetting(userId, DEFAULT_PRESET, locked)
         if (change.model !== undefined) yield* putSetting(userId, DEFAULT_MODEL, change.model)
+        if (change.splitMode !== undefined) yield* putSetting(userId, DEFAULT_SPLIT_MODE, change.splitMode)
         if (change.prepModel !== undefined) yield* putSetting(userId, DEFAULT_PREP_MODEL, change.prepModel)
         if (change.prepPostSync !== undefined) yield* putSetting(userId, DEFAULT_PREP_POST_SYNC, change.prepPostSync)
+        if (change.postSyncModel !== undefined) yield* putSetting(userId, DEFAULT_POST_SYNC_MODEL, change.postSyncModel)
         if (change.preset !== undefined) yield* putSetting(userId, DEFAULT_PRESET, change.preset)
         if (change.judge !== undefined) yield* putSetting(userId, DEFAULT_JUDGE, change.judge)
         if (change.judgeEndings !== undefined) yield* putSetting(userId, JUDGE_ENDINGS, change.judgeEndings)
