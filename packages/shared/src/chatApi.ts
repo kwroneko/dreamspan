@@ -9,6 +9,7 @@ import {
   WorkshopBackground,
   DEFAULT_CHAT_BACKGROUND
 } from "./chatBackgrounds.ts"
+import { ChatCostWindowId } from "./inspectorApi.ts"
 import { RolloutStep } from "./agent.ts"
 import { Rpc, RpcGroup } from "effect/rpc"
 import { BinItem, CannotDeleteLastFork } from "./bin.ts"
@@ -219,7 +220,9 @@ const displayFields = {
    * The chat panel's tools in the user's order, by tab value (owner, 2026-11-17, DESIGN §10.1
    * "Tab order"); empty is the usual order, and a tool it doesn't name follows those it does.
    */
-  panelTabOrder: Schema.Array(Schema.String.check(Schema.isMaxLength(200))).check(Schema.isMaxLength(200))
+  panelTabOrder: Schema.Array(Schema.String.check(Schema.isMaxLength(200))).check(Schema.isMaxLength(200)),
+  /** Which chat-cost timeframe (`total`, `24h`, `6h`, `2h`, `1h`) is shown in the chat header by default. */
+  chatCostWindow: ChatCostWindowId
 }
 /**
  * The account's display preferences: set once and the same in every browser tab. How a tab
@@ -271,7 +274,8 @@ export const DisplayPrefsChange = Schema.Struct({
   messageDetails: Schema.optionalKey(displayFields.messageDetails),
   stateMarkers: Schema.optionalKey(displayFields.stateMarkers),
   /** The whole order, replacing what's stored. */
-  panelTabOrder: Schema.optionalKey(displayFields.panelTabOrder)
+  panelTabOrder: Schema.optionalKey(displayFields.panelTabOrder),
+  chatCostWindow: Schema.optionalKey(displayFields.chatCostWindow)
 })
 export type DisplayPrefsChange = typeof DisplayPrefsChange.Type
 /**
@@ -327,7 +331,8 @@ export const DEFAULT_DISPLAY_PREFS: DisplayPrefs = {
   dismissedInfo: {},
   messageDetails: {},
   stateMarkers: {},
-  panelTabOrder: []
+  panelTabOrder: [],
+  chatCostWindow: "total"
 }
 export type DisplayPrefs = typeof DisplayPrefs.Type
 

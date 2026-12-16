@@ -1128,6 +1128,13 @@ export const makeInspectorReadHandlers = Effect.gen(function* () {
         const [owned] = yield* sql<{ readonly id: string }>`
           SELECT id FROM chats WHERE id = ${chatId} AND owner_user_id = ${userId} AND deleted_at IS NULL`
         if (!owned) return yield* new NotFound({ entity: "chat", id: chatId })
+        const now = Date.now()
+        const hour = 60 * 60 * 1000
+        const cut24h = now - 24 * hour
+        const cut12h = now - 12 * hour
+        const cut6h = now - 6 * hour
+        const cut2h = now - 2 * hour
+        const cut1h = now - 1 * hour
         const rows = yield* sql<{
           readonly purpose: string
           readonly currency: string
@@ -1135,17 +1142,76 @@ export const makeInspectorReadHandlers = Effect.gen(function* () {
           readonly amount: number
           readonly priced: number
           readonly unpriced: number
+          readonly r24h: number
+          readonly a24h: number
+          readonly p24h: number
+          readonly u24h: number
+          readonly r12h: number
+          readonly a12h: number
+          readonly p12h: number
+          readonly u12h: number
+          readonly r6h: number
+          readonly a6h: number
+          readonly p6h: number
+          readonly u6h: number
+          readonly r2h: number
+          readonly a2h: number
+          readonly p2h: number
+          readonly u2h: number
+          readonly r1h: number
+          readonly a1h: number
+          readonly p1h: number
+          readonly u1h: number
         }>`
           SELECT q.purpose, coalesce(nullif(q.cost_currency, ''), 'USD') AS currency,
             count(*) AS requests,
             coalesce(sum(CASE WHEN q.cost IS NOT NULL THEN q.cost ELSE 0 END), 0) AS amount,
             sum(CASE WHEN q.cost IS NOT NULL THEN 1 ELSE 0 END) AS priced,
-            sum(CASE WHEN q.cost IS NULL THEN 1 ELSE 0 END) AS unpriced
+            sum(CASE WHEN q.cost IS NULL THEN 1 ELSE 0 END) AS unpriced,
+            sum(CASE WHEN q.ended_at >= ${cut24h} THEN 1 ELSE 0 END) AS r24h,
+            coalesce(sum(CASE WHEN q.ended_at >= ${cut24h} AND q.cost IS NOT NULL THEN q.cost ELSE 0 END), 0) AS a24h,
+            sum(CASE WHEN q.ended_at >= ${cut24h} AND q.cost IS NOT NULL THEN 1 ELSE 0 END) AS p24h,
+            sum(CASE WHEN q.ended_at >= ${cut24h} AND q.cost IS NULL THEN 1 ELSE 0 END) AS u24h,
+            sum(CASE WHEN q.ended_at >= ${cut12h} THEN 1 ELSE 0 END) AS r12h,
+            coalesce(sum(CASE WHEN q.ended_at >= ${cut12h} AND q.cost IS NOT NULL THEN q.cost ELSE 0 END), 0) AS a12h,
+            sum(CASE WHEN q.ended_at >= ${cut12h} AND q.cost IS NOT NULL THEN 1 ELSE 0 END) AS p12h,
+            sum(CASE WHEN q.ended_at >= ${cut12h} AND q.cost IS NULL THEN 1 ELSE 0 END) AS u12h,
+            sum(CASE WHEN q.ended_at >= ${cut6h} THEN 1 ELSE 0 END) AS r6h,
+            coalesce(sum(CASE WHEN q.ended_at >= ${cut6h} AND q.cost IS NOT NULL THEN q.cost ELSE 0 END), 0) AS a6h,
+            sum(CASE WHEN q.ended_at >= ${cut6h} AND q.cost IS NOT NULL THEN 1 ELSE 0 END) AS p6h,
+            sum(CASE WHEN q.ended_at >= ${cut6h} AND q.cost IS NULL THEN 1 ELSE 0 END) AS u6h,
+            sum(CASE WHEN q.ended_at >= ${cut2h} THEN 1 ELSE 0 END) AS r2h,
+            coalesce(sum(CASE WHEN q.ended_at >= ${cut2h} AND q.cost IS NOT NULL THEN q.cost ELSE 0 END), 0) AS a2h,
+            sum(CASE WHEN q.ended_at >= ${cut2h} AND q.cost IS NOT NULL THEN 1 ELSE 0 END) AS p2h,
+            sum(CASE WHEN q.ended_at >= ${cut2h} AND q.cost IS NULL THEN 1 ELSE 0 END) AS u2h,
+            sum(CASE WHEN q.ended_at >= ${cut1h} THEN 1 ELSE 0 END) AS r1h,
+            coalesce(sum(CASE WHEN q.ended_at >= ${cut1h} AND q.cost IS NOT NULL THEN q.cost ELSE 0 END), 0) AS a1h,
+            sum(CASE WHEN q.ended_at >= ${cut1h} AND q.cost IS NOT NULL THEN 1 ELSE 0 END) AS p1h,
+            sum(CASE WHEN q.ended_at >= ${cut1h} AND q.cost IS NULL THEN 1 ELSE 0 END) AS u1h
           FROM llm_requests q INDEXED BY llm_requests_chat
           WHERE q.chat_id = ${chatId} AND q.owner_user_id = ${userId} AND q.ended_at IS NOT NULL
           GROUP BY q.purpose, coalesce(nullif(q.cost_currency, ''), 'USD')`
         const totalAmounts = new Map<string, number>()
         const byPurposeMap = new Map<string, { requests: number; unpriced: number; amounts: Map<string, number> }>()
+        type WindowAccum = { requests: number; unpriced: number; amounts: Map<string, number> }
+        const makeAccum = (): WindowAccum => ({ requests: 0, unpriced: 0, amounts: new Map() })
+        const w24h = makeAccum()
+        const w12h = makeAccum()
+        const w6h = makeAccum()
+        const w2h = makeAccum()
+        const w1h = makeAccum()
+        const addWindow = (
+          acc: WindowAccum,
+          currency: string,
+          requests: number,
+          amount: number,
+          priced: number,
+          unpriced: number
+        ) => {
+          acc.requests += requests
+          acc.unpriced += unpriced
+          if (priced > 0) acc.amounts.set(currency, (acc.amounts.get(currency) ?? 0) + amount)
+        }
         let totalRequests = 0
         let totalUnpriced = 0
         for (const r of rows) {
@@ -1160,6 +1226,11 @@ export const makeInspectorReadHandlers = Effect.gen(function* () {
           bucket.requests += r.requests
           bucket.unpriced += r.unpriced
           if (r.priced > 0) bucket.amounts.set(r.currency, (bucket.amounts.get(r.currency) ?? 0) + r.amount)
+          addWindow(w24h, r.currency, r.r24h, r.a24h, r.p24h, r.u24h)
+          addWindow(w12h, r.currency, r.r12h, r.a12h, r.p12h, r.u12h)
+          addWindow(w6h, r.currency, r.r6h, r.a6h, r.p6h, r.u6h)
+          addWindow(w2h, r.currency, r.r2h, r.a2h, r.p2h, r.u2h)
+          addWindow(w1h, r.currency, r.r1h, r.a1h, r.p1h, r.u1h)
         }
         const toAmounts = (m: Map<string, number>): Array<CostAmount> =>
           [...m].map(([currency, amount]) => ({ currency, amount }))
@@ -1173,7 +1244,24 @@ export const makeInspectorReadHandlers = Effect.gen(function* () {
             requests: b.requests,
             amounts: toAmounts(b.amounts),
             unpriced: b.unpriced
-          }))
+          })),
+          windows: [
+            {
+              window: "24h" as const,
+              requests: w24h.requests,
+              amounts: toAmounts(w24h.amounts),
+              unpriced: w24h.unpriced
+            },
+            {
+              window: "12h" as const,
+              requests: w12h.requests,
+              amounts: toAmounts(w12h.amounts),
+              unpriced: w12h.unpriced
+            },
+            { window: "6h" as const, requests: w6h.requests, amounts: toAmounts(w6h.amounts), unpriced: w6h.unpriced },
+            { window: "2h" as const, requests: w2h.requests, amounts: toAmounts(w2h.amounts), unpriced: w2h.unpriced },
+            { window: "1h" as const, requests: w1h.requests, amounts: toAmounts(w1h.amounts), unpriced: w1h.unpriced }
+          ]
         }
       }).pipe(query("ChatCost"))
   } satisfies Partial<Parameters<typeof ReadOps.of>[0]>

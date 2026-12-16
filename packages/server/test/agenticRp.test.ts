@@ -1931,12 +1931,25 @@ describe("Split-model Agentic RP (Prep → Write → Post + PromptPhase)", () =>
         })
         assert.isUndefined(castAfterSwipe.hudNotes)
 
-        // Chat running cost total counts every finished llm_request exactly once (zero double-counting).
+        // Chat running cost total counts every finished llm_request exactly once (zero double-counting),
+        // and includes rolling 24h / 6h / 2h / 1h window totals.
         const chatCost = yield* api.GetChatCost({ chatId: chat.id })
         assert.strictEqual(chatCost.chatId, chat.id)
         assert.strictEqual(chatCost.totalRequests, seen.length)
         assert.strictEqual(chatCost.byPurpose[0]!.purpose, "generation")
         assert.strictEqual(chatCost.byPurpose[0]!.requests, seen.length)
+        assert.deepStrictEqual(
+          chatCost.windows.map((w) => ({ window: w.window, requests: w.requests })),
+          [
+            { window: "24h", requests: seen.length },
+            { window: "12h", requests: seen.length },
+            { window: "6h", requests: seen.length },
+            { window: "2h", requests: seen.length },
+            { window: "1h", requests: seen.length }
+          ]
+        )
+        const updatedPrefs = yield* api.SetDisplayPrefs({ prefs: { chatCostWindow: "12h" } })
+        assert.strictEqual(updatedPrefs.chatCostWindow, "12h")
       }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
     }
   )

@@ -7,12 +7,13 @@ import { composerChoice } from "./speaker.ts"
 import { type ComponentType, lazy, Suspense } from "react"
 import { CenterHeaderEnd } from "../../ui/CenterHeader.tsx"
 import { showToast } from "../../ui/Toast.tsx"
+import type { BranchControlProps } from "./BranchControl.tsx"
 import type { ChatHeaderActionProps, PendingHeaderActionProps } from "./ChatHeader.tsx"
 import { castCharacters } from "./chatTitle.ts"
 import { type ChatCommandDialogProps, chatCommands } from "./commands.tsx"
 import { requestBranches } from "./forks.ts"
 import { mergesInto } from "./kindLooks.ts"
-import { chatHeaderActions, pendingChatHeaderActions } from "./presentation.tsx"
+import { chatBranchControls, chatHeaderActions, pendingChatHeaderActions } from "./presentation.tsx"
 
 function deferred<P extends object>(load: () => Promise<{ default: ComponentType<P> }>) {
   const Component = lazy(load)
@@ -22,8 +23,11 @@ function deferred<P extends object>(load: () => Promise<{ default: ComponentType
     </Suspense>
   )
 }
-const part = <K extends "HeaderChatCost" | "HeaderPin" | "HeaderPanel" | "HeaderMenu">(name: K) =>
+const part = <K extends "HeaderPin" | "HeaderPanel" | "HeaderMenu">(name: K) =>
   deferred<ChatHeaderActionProps>(() => import("./headerParts.tsx").then((m) => ({ default: m[name] })))
+const HeaderChatCost = deferred<BranchControlProps>(() =>
+  import("./headerParts.tsx").then((m) => ({ default: m.HeaderChatCost }))
+)
 const PendingPanel = deferred<PendingHeaderActionProps>(() =>
   import("./headerParts.tsx").then((m) => ({ default: m.HeaderPanel }))
 )
@@ -48,7 +52,8 @@ const SplitChatCommandDialog = deferred<ChatCommandDialogProps>(() =>
 )
 
 export const registerChatHeader = () => [
-  chatHeaderActions.register({ id: "chat.cost", order: 5, component: part("HeaderChatCost") }),
+  // Sit to the left of the branch switcher (`order: 10`), using the open space without shifting it.
+  chatBranchControls.register({ id: "chat.cost", order: 5, component: HeaderChatCost }),
   chatHeaderActions.register({ id: "chat.pin", order: 10, component: part("HeaderPin") }),
   chatHeaderActions.register({ id: "chat.menu", order: 20, component: part("HeaderMenu") }),
   // The center header's own end controls (the split buttons) sit before the panel toggle,

@@ -974,6 +974,20 @@ export type DraftChatPreview = typeof DraftChatPreview.Type
 /** Versions one metrics read takes. */
 export const MAX_METRICS_VERSIONS = 200
 
+/** Timeframe choices for the chat header running-cost display (`GetChatCost`). */
+export const CHAT_COST_WINDOWS = ["total", "24h", "12h", "6h", "2h", "1h"] as const
+export const ChatCostWindowId = Schema.Literals(CHAT_COST_WINDOWS)
+export type ChatCostWindowId = typeof ChatCostWindowId.Type
+
+/** Rolling time-window spend within a chat (`GetChatCost`). */
+export const ChatCostWindow = Schema.Struct({
+  window: Schema.Literals(["24h", "12h", "6h", "2h", "1h"]),
+  requests: Schema.Int,
+  amounts: Schema.Array(CostAmount),
+  unpriced: Schema.Int
+})
+export type ChatCostWindow = typeof ChatCostWindow.Type
+
 /** Running spend of a single purpose bucket within a chat (`GetChatCost`). */
 export const ChatCostByPurpose = Schema.Struct({
   purpose: Schema.String,
@@ -985,14 +999,16 @@ export type ChatCostByPurpose = typeof ChatCostByPurpose.Type
 
 /**
  * Total recorded spend across all `llm_requests` attributed to a chat (all swipes, retries,
- * prep/write/post-sync phases, summaries, and decisions — exact with zero double-counting).
+ * prep/write/post-sync phases, summaries, and decisions — exact with zero double-counting),
+ * plus rolling 24h / 6h / 2h / 1h window totals.
  */
 export const ChatCost = Schema.Struct({
   chatId: ChatId,
   totalRequests: Schema.Int,
   amounts: Schema.Array(CostAmount),
   unpriced: Schema.Int,
-  byPurpose: Schema.Array(ChatCostByPurpose)
+  byPurpose: Schema.Array(ChatCostByPurpose),
+  windows: Schema.Array(ChatCostWindow)
 })
 export type ChatCost = typeof ChatCost.Type
 
