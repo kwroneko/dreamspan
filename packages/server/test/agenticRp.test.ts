@@ -1404,7 +1404,7 @@ describe("Split-model Agentic RP (Prep → Write → Post + PromptPhase)", () =>
                 return
               }
               // Turn 2 (Split-model 3-phase):
-              // step 1: Phase 1 Prep req 1 (roll_dice + write_note HUD + list_notes)
+              // step 1: Phase 1 Prep req 1 (roll_dice + pin_context + list_notes; durable note mutations belong in Post-sync!)
               if (step === 1) {
                 sse(res, [
                   chunk(
@@ -1422,15 +1422,14 @@ describe("Split-model Agentic RP (Prep → Write → Post + PromptPhase)", () =>
                         },
                         {
                           index: 1,
-                          id: "p_note",
+                          id: "p_pin",
                           type: "function",
                           function: {
-                            name: "write_note",
+                            name: "pin_context",
                             arguments: JSON.stringify({
-                              title: "Party",
-                              content: "## Status\nHP 24/32",
-                              hud: true,
-                              summary: "HP 24/32"
+                              id: "guard-watch",
+                              title: "Guard Watch",
+                              content: "Torchlit hall guarded by two sentries."
                             })
                           }
                         },
@@ -1453,25 +1452,35 @@ describe("Split-model Agentic RP (Prep → Write → Post + PromptPhase)", () =>
               if (step === 2) {
                 sse(res, [
                   ...toolCall("p_finish", "finish_prep", {
-                    brief: "Tobin slipped past the guard cleanly.",
+                    brief: "Stealth check succeeded; torchlit hall ahead.",
                     include_call_ids: ["p_list"]
                   }),
                   "[DONE]"
                 ])
                 return
               }
-              // step 3: Phase 2 Write (plain text reply on writer-model)
+              // step 3: Phase 2 Write (plain text reply + private reasoning on writer-model)
               if (step === 3) {
-                sse(res, [...textReply("You slip past the guard into the torchlit hall."), "[DONE]"])
+                sse(res, [
+                  chunk(
+                    {
+                      role: "assistant",
+                      reasoning_content: "SECRET_DM_PLAN: The captain is secretly a doppelganger."
+                    },
+                    null
+                  ),
+                  ...textReply("You slip past the guard into the torchlit hall."),
+                  "[DONE]"
+                ])
                 return
               }
-              // step 4: Phase 3 Post-reply sync req 1 (edit_note updating HP to 18/32)
+              // step 4: Phase 3 Post-reply sync req 1 (write_note creating Party HUD with HP 18/32)
               if (step === 4) {
                 sse(res, [
-                  ...toolCall("post_edit", "edit_note", {
-                    note: "Party",
-                    section: "Status",
-                    content: "HP 18/32",
+                  ...toolCall("post_write", "write_note", {
+                    title: "Party",
+                    content: "## Status\nHP 18/32",
+                    hud: true,
                     summary: "HP 18/32"
                   }),
                   "[DONE]"
@@ -1505,7 +1514,12 @@ describe("Split-model Agentic RP (Prep → Write → Post + PromptPhase)", () =>
         ]
         const presetFields = {
           prompts: [...builtinPreset.prompts, ...customPrompts],
-          order: [...builtinPreset.order, ...customPrompts.map((p) => ({ identifier: p.identifier, enabled: true }))]
+          order: [...builtinPreset.order, ...customPrompts.map((p) => ({ identifier: p.identifier, enabled: true }))],
+          utility_prompts: {
+            ...builtinPreset.utility_prompts,
+            prep_prompt: "CUSTOM_PREP_OVERRIDE for {{char}}",
+            post_sync_prompt: "CUSTOM_POST_OVERRIDE for {{char}}"
+          }
         }
 
         // Turn 1: Single-model agentic (no prepModel configured yet)
@@ -1523,7 +1537,7 @@ describe("Split-model Agentic RP (Prep → Write → Post + PromptPhase)", () =>
             { key: "agent.enabled", value: { on: true } },
             {
               key: "agent.tools",
-              value: { tools: ["roll_dice", "list_notes", "write_note", "edit_note"] }
+              value: { tools: ["roll_dice", "list_notes", "write_note", "edit_note", "pin_context", "unpin_context"] }
             }
           ]
         })
@@ -1564,19 +1578,25 @@ describe("Split-model Agentic RP (Prep → Write → Post + PromptPhase)", () =>
         assert.strictEqual(v2.status, "complete")
         assert.strictEqual(v2.content, "You slip past the guard into the torchlit hall.")
 
-        // Requests 1 & 2 = Phase 1 Prep on prep-model
+        // Requests 1 & 2 = Phase 1 Prep on prep-model (postSync ON -> durable note mutations moved to Phase 3; pin_context stays in Prep!)
         assert.strictEqual(seen.length, 6)
         assert.strictEqual(seen[1]!.model, "prep-model")
         assert.include(seen[1]!.toolNames, "roll_dice")
+        assert.include(seen[1]!.toolNames, "pin_context")
+        assert.include(seen[1]!.toolNames, "unpin_context")
         assert.include(seen[1]!.toolNames, "finish_prep")
+        assert.notInclude(seen[1]!.toolNames, "write_note")
+        assert.notInclude(seen[1]!.toolNames, "edit_note")
         assert.notInclude(seen[1]!.toolNames, "send_message")
         assert.include(seen[1]!.text, "PHASE_MARKER_ALL")
         assert.include(seen[1]!.text, "PHASE_MARKER_AGENTIC")
         assert.include(seen[1]!.text, "PHASE_MARKER_PREP")
+        assert.include(seen[1]!.text, "CUSTOM_PREP_OVERRIDE for Mira")
+        assert.include(seen[1]!.text, "finish_prep")
         assert.notInclude(seen[1]!.text, "PHASE_MARKER_WRITE")
         assert.notInclude(seen[1]!.text, "PHASE_MARKER_POST")
 
-        // Request 3 = Phase 2 Write on writer-model (0 tools + <turn_prep> + WRITE prompt)
+        // Request 3 = Phase 2 Write on writer-model (0 tools + <turn_prep> + <working_context> + WRITE prompt)
         assert.strictEqual(seen[3]!.model, "writer-model")
         assert.strictEqual(seen[3]!.toolNames.length, 0)
         assert.include(seen[3]!.text, "PHASE_MARKER_ALL")
@@ -1586,21 +1606,28 @@ describe("Split-model Agentic RP (Prep → Write → Post + PromptPhase)", () =>
         assert.notInclude(seen[3]!.text, "PHASE_MARKER_POST")
         assert.include(seen[3]!.text, "<turn_prep>")
         assert.include(seen[3]!.text, "Stealth: 1d20+4 = ")
-        assert.include(seen[3]!.text, "Tobin slipped past the guard cleanly.")
-        assert.include(seen[3]!.text, "Party")
+        assert.include(seen[3]!.text, "Stealth check succeeded; torchlit hall ahead.")
+        assert.include(seen[3]!.text, "Torchlit hall guarded by two sentries.")
 
-        // Requests 4 & 5 = Phase 3 Post-reply sync on prep-model (state-mutation tools only + written reply + POST prompt)
+        // Requests 4 & 5 = Phase 3 Post-reply sync on prep-model (state-mutation tools + <turn_prep> + <writer_reasoning> + written reply + POST prompt)
         assert.strictEqual(seen[4]!.model, "prep-model")
+        assert.include(seen[4]!.toolNames, "write_note")
         assert.include(seen[4]!.toolNames, "edit_note")
         assert.include(seen[4]!.toolNames, "finish_post")
         assert.notInclude(seen[4]!.toolNames, "roll_dice")
         assert.notInclude(seen[4]!.toolNames, "list_notes")
         assert.include(seen[4]!.text, "PHASE_MARKER_ALL")
         assert.include(seen[4]!.text, "PHASE_MARKER_POST")
+        assert.include(seen[4]!.text, "CUSTOM_POST_OVERRIDE for Mira")
+        assert.include(seen[4]!.text, "finish_post")
         assert.notInclude(seen[4]!.text, "PHASE_MARKER_AGENTIC")
         assert.notInclude(seen[4]!.text, "PHASE_MARKER_PREP")
         assert.notInclude(seen[4]!.text, "PHASE_MARKER_WRITE")
         assert.include(seen[4]!.text, "You slip past the guard into the torchlit hall.")
+        assert.include(seen[4]!.text, "<turn_prep>")
+        assert.include(seen[4]!.text, "Stealth: 1d20+4 = ")
+        assert.include(seen[4]!.text, "<writer_reasoning>")
+        assert.include(seen[4]!.text, "SECRET_DM_PLAN: The captain is secretly a doppelganger.")
 
         // Confirm Cast has HUD note updated by Phase 3 (HP 18/32)!
         const castAfter2 = yield* api.GetCast({ chatId: chat.id, forkId: chat.currentForkId, slotId: r2.entry.slotId })
@@ -1701,9 +1728,36 @@ describe("Split-model Agentic RP (Prep → Write → Post + PromptPhase)", () =>
           "Chat Steps panel must not treat the Write turn as a step"
         )
 
+        // Editing an agentic reply preserves BOTH its causal state (HUD note + working pin) AND its
+        // rollout steps trace, without copying llm_requests rows (zero cost double-counting)!
+        const me = yield* api.Whoami()
+        const { entry: slotBeforeEdit } = yield* reader.GetSlot({ userId: me.id, slotId: r2.entry.slotId })
+        const edited = yield* api.EditVersion({
+          slotId: slotBeforeEdit.slotId,
+          sourceVersionId: v2.id,
+          content: "You slip silently past the guard into the torchlit hall.",
+          expectedRowVersion: slotBeforeEdit.rowVersion
+        })
+        assert.strictEqual(edited.version.steps?.count, v2.steps?.count)
+        assert.strictEqual(edited.version.steps?.ms, v2.steps?.ms)
+        const editedSteps = yield* api.GetRolloutSteps({ versionId: edited.version.id })
+        assert.strictEqual(editedSteps.length, chatSteps2.length)
+        const castAfterEdit = yield* api.GetCast({
+          chatId: chat.id,
+          forkId: chat.currentForkId,
+          slotId: r2.entry.slotId
+        })
+        assert.strictEqual(castAfterEdit.hudNotes?.length, 1)
+        assert.strictEqual(castAfterEdit.hudNotes![0]!.summary, "HP 18/32")
+        assert.strictEqual(castAfterEdit.workingPins?.length, 1)
+        assert.strictEqual(castAfterEdit.workingPins![0]!.id, "guard-watch")
+        // VersionMetrics must NOT double-count or fabricate requests on the human edit.
+        const metricsAfterEdit = yield* api.GetVersionMetrics({ versionIds: [v2.id, edited.version.id] })
+        assert.strictEqual(metricsAfterEdit.length, 1)
+        assert.strictEqual(metricsAfterEdit[0]!.versionId, v2.id)
+
         // Turn 2 swipe: Prep calls finish_prep({ pass: true }) -> Writer is NOT called, version is silent,
         // and both Phase 1 + Phase 3 note mutations are cleanly reverted!
-        const me = yield* api.Whoami()
         const { entry: slot2 } = yield* reader.GetSlot({ userId: me.id, slotId: r2.entry.slotId })
         const swipe2 = yield* api.Regenerate({ slotId: slot2.slotId, expectedRowVersion: slot2.rowVersion })
         yield* eventually(() => finished(events, swipe2.version.id) !== undefined)

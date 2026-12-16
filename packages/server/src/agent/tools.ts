@@ -445,7 +445,7 @@ export const finishPrepDefinition = (noReply: boolean): FrozenTool => ({
     brief: Type.Optional(
       Type.String({
         description:
-          "Concise grounding brief for the writer (facts, rules/DC outcomes, continuity, hooks). Do not write story prose."
+          "Terse factual bullets for the writer (established lore/rules, exact roll outcomes, relevant continuity). Prefer include_call_ids over copying tool text; do NOT write story prose, plot outlines, scene beats, or scripted NPC dialogue/reactions."
       })
     ),
     include_call_ids: Type.Optional(

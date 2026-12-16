@@ -7,6 +7,7 @@ import { prepareTextTokens } from "./textTokens.ts"
 import { mergeLayoutStage } from "./merges.ts"
 import { gapLinesStage } from "./gapLines.ts"
 import { budgetTokens } from "@dreamspan/shared/imageTokens.ts"
+import { FINISH_POST, FINISH_PREP } from "@dreamspan/shared/agentInstructions.ts"
 import { replySectionsOf, sectionsPrefix } from "@dreamspan/shared/replySections.ts"
 import { modelName } from "@dreamspan/shared/cardNames.ts"
 import { nameBlock, speakerLabel, speakerLabelOnce } from "./contextMarkup.ts"
@@ -1295,6 +1296,17 @@ const agentInstructionsText = (
   condition: PromptCondition = "always"
 ): Text | null => {
   const split = assembly.request.agent?.splitPhase
+  if (split === "prep" || split === "post") {
+    const utility = need(assembly, "preset").doc.utility_prompts
+    const custom = (split === "prep" ? utility.prep_prompt : utility.post_sync_prompt)?.trim()
+    if (custom) {
+      const terminal = split === "prep" ? FINISH_PREP : FINISH_POST
+      const contract = assembly.request.agent?.splitContract?.trim()
+      const raw = !custom.includes(terminal) && contract ? `${custom}\n\n${contract}` : custom
+      const text = presetText(assembly, split === "prep" ? "prep_prompt" : "post_sync_prompt", raw)
+      return text.text.trim() ? text : null
+    }
+  }
   if (split !== "prep" && split !== "post" && prompt?.content.trim()) {
     const text = presetText(
       assembly,
@@ -3095,7 +3107,8 @@ const workingContextStage = sync("working-context", (assembly) => {
   const pins = state.workingPins ?? []
   const manifest = assembly.request.agent?.referenceManifest?.trim() ?? ""
   const turnPrep = assembly.request.agent?.turnPrep?.trim() ?? ""
-  if (pins.length === 0 && !manifest && !turnPrep) return
+  const writtenReasoning = assembly.request.agent?.writtenReasoning?.trim() ?? ""
+  if (pins.length === 0 && !manifest && !turnPrep && !writtenReasoning) return
   const previous = assembly.renderEndOfRequest
   assembly.renderEndOfRequest = () => {
     const end = previous?.()
@@ -3117,6 +3130,11 @@ const workingContextStage = sync("working-context", (assembly) => {
     if (turnPrep) {
       const piece = env.verbatim("story:turn-prep", { kind: "assembler", what: "Turn prep" }, turnPrep)
       extras.push({ text: turnPrep, piece })
+    }
+    if (writtenReasoning) {
+      const wrapped = `<writer_reasoning>\n${writtenReasoning}\n</writer_reasoning>`
+      const piece = env.verbatim("story:writer-reasoning", { kind: "assembler", what: "Writer reasoning" }, wrapped)
+      extras.push({ text: wrapped, piece })
     }
     if (extras.length === 0) return end
     return {

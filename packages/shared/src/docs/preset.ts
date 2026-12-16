@@ -136,7 +136,13 @@ const UtilityPrompts = Schema.Struct({
    * Absent means the defaults (`ABSENT_GAP_DEFAULT`, `ABSENT_JOIN_DEFAULT`, which is empty).
    */
   absent_gap_prompt: Schema.optionalKey(Schema.String),
-  absent_join_prompt: Schema.optionalKey(Schema.String)
+  absent_join_prompt: Schema.optionalKey(Schema.String),
+  /**
+   * Split-model agentic RP (spec/AGENTIC-RP.md): optional preset overrides for Phase 1 (Prep)
+   * and Phase 3 (Post-reply sync) base instructions. Empty or absent uses the app's defaults.
+   */
+  prep_prompt: Schema.optionalKey(Schema.String),
+  post_sync_prompt: Schema.optionalKey(Schema.String)
 })
 export type UtilityPrompts = typeof UtilityPrompts.Type
 

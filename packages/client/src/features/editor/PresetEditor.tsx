@@ -5,6 +5,7 @@ import { Tooltip } from "../../ui/Tooltip.tsx"
 import { CARD_JOIN_PREFIX, CARD_JOIN_SUFFIX } from "@dreamspan/shared/docs/preset.ts"
 import { MERGE_JOIN_DEFAULT, MERGE_SECTION_DEFAULT } from "@dreamspan/shared/mergeApi.ts"
 import { ABSENT_GAP_DEFAULT, ABSENT_JOIN_DEFAULT } from "@dreamspan/shared/knowledge.ts"
+import { DEFAULT_POST_SYNC_PROMPT, DEFAULT_PREP_PROMPT } from "@dreamspan/shared/agentInstructions.ts"
 import { type ReactNode, useState } from "react"
 import type { SearchMatch } from "./searchNavigation.ts"
 import { PromptDocument } from "./PromptDocument.tsx"
@@ -92,6 +93,26 @@ function AbsentTemplate({ store, which }: { store: EditorStore; which: "absent_g
             : `Default: ${JSON.stringify(fallback)}`
           : undefined
       }
+    />
+  )
+}
+
+function SplitPhaseTemplate({ store, which }: { store: EditorStore; which: "prep_prompt" | "post_sync_prompt" }) {
+  const stored = useValue<string | undefined>(store, ["utility_prompts", which])
+  const isPrep = which === "prep_prompt"
+  const fallback = isPrep ? DEFAULT_PREP_PROMPT : DEFAULT_POST_SYNC_PROMPT
+  return (
+    <TextField
+      store={store}
+      path={["utility_prompts", which]}
+      label={isPrep ? "Split-model prep instructions" : "Split-model post-sync instructions"}
+      rows={3}
+      about={
+        isPrep
+          ? "Sent to the Prep model in split-model agentic RP instead of the built-in librarian instructions. Leave empty for the default. If omitted, the finish_prep handoff contract is appended automatically."
+          : "Sent to the Post-reply sync model in split-model agentic RP instead of the built-in state-sync instructions. Leave empty for the default. If omitted, the finish_post contract is appended automatically."
+      }
+      description={!stored?.trim() ? `Default: ${fallback}` : undefined}
     />
   )
 }
@@ -221,7 +242,7 @@ export function PresetSettings({ store, call }: { store: EditorStore; call: Call
         <details>
           <Tooltip label="Shows the preset’s utility prompts.">
             <summary className="cursor-pointer text-sm text-muted">
-              Show the {UTILITY.length + 6} utility prompts
+              Show the {UTILITY.length + 8} utility prompts
             </summary>
           </Tooltip>
           <div className="mt-3 flex flex-col gap-3">
@@ -234,6 +255,8 @@ export function PresetSettings({ store, call }: { store: EditorStore; call: Call
             <MergeTemplate store={store} which="merge_join_prompt" />
             <AbsentTemplate store={store} which="absent_gap_prompt" />
             <AbsentTemplate store={store} which="absent_join_prompt" />
+            <SplitPhaseTemplate store={store} which="prep_prompt" />
+            <SplitPhaseTemplate store={store} which="post_sync_prompt" />
           </div>
         </details>
       </Card>

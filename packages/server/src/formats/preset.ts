@@ -414,7 +414,14 @@ const readPreset = (file: Json, r: ReportBuilder): PresetDoc => {
   const utility_prompts: UtilityPrompts = {
     ...mapDefaults(DEFAULT_UTILITY_PROMPTS),
     ...Object.fromEntries(
-      ["merge_section_prompt", "merge_join_prompt", "absent_gap_prompt", "absent_join_prompt"]
+      [
+        "merge_section_prompt",
+        "merge_join_prompt",
+        "absent_gap_prompt",
+        "absent_join_prompt",
+        "prep_prompt",
+        "post_sync_prompt"
+      ]
         .filter((key) => src[key] !== undefined)
         .map((key) => [key, str(key, "")])
     )

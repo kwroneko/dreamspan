@@ -30,10 +30,12 @@ import { DraftTooLarge, NotFound, StaleWrite, WriteOps } from "./ops.ts"
 import { newChatLcmSettings, ownedModel } from "./generationSettings.ts"
 import { forkColumns, forkThrough, shownElsewhere, withDisplayEnd } from "./forks.ts"
 import {
+  eventApplies,
   forkAt,
   imageExcludedSql,
   imageTarget,
   insertFork,
+  nextSeq,
   slotDeletedIn,
   thinkingHiddenSql,
   thinkingTarget,
@@ -646,15 +648,19 @@ export const makeWriteHandlers = (bin: Bin) =>
             n: number
           }>`SELECT coalesce(max(ordinal), -1) + 1 AS n FROM versions WHERE slot_id = ${slotId}`
           const cast = yield* presenceBefore(sql, slot.chat_id, slotId, fork.id)
-          const inserted = yield* insertVersion(slotId, next!.n, version, Date.now(), fork.id, undefined, cast)
+          const now = Date.now()
+          const inserted = yield* insertVersion(slotId, next!.n, version, now, fork.id, undefined, cast)
           // A workshop reply's version records where the story stands: its run reads there (§2.2).
           yield* recordStoryAt(sql, slot.chat_id, slotId, [inserted.id], fork.id)
           // The model chosen for it shows from the start; its rollout records the same one.
           if (model)
             yield* sql`UPDATE versions SET connection_id = ${model.connection}, model_id = ${model.model}
               WHERE id = ${inserted.id}`
+          // `resumed` versions copy their filtered state events & rollout in StartResumedVersion.
+          const inheritSourceState =
+            version.sourceVersionId !== undefined && (version.origin === "edited" || version.origin === "generated")
           const source =
-            version.sourceVersionId && (cloneWorkshop || blockEdits !== undefined)
+            version.sourceVersionId && (cloneWorkshop || blockEdits !== undefined || inheritSourceState)
               ? yield* ownedVersion(userId, version.sourceVersionId, true)
               : null
           if (source && source.slot_id !== slotId)
@@ -665,7 +671,115 @@ export const makeWriteHandlers = (bin: Bin) =>
               : null
           if (workshop && workshop.content !== inserted.content)
             yield* sql`UPDATE version_records SET content = ${workshop.content} WHERE id = ${inserted.id}`
-          const row = model || workshop ? yield* ownedVersion(userId, inserted.id as VersionId, true) : inserted
+          // Editing an agentic story reply preserves its rollout trace (steps + inspector context)
+          // without copying llm_requests rows (so usage/cost is never double-counted).
+          let clonedRolloutId: string | null = null
+          if (source && !workshop && version.origin === "edited" && source.rollout_id) {
+            const [agentRollout] = yield* sql<{ readonly id: string }>`
+              SELECT id FROM rollouts
+              WHERE id = ${source.rollout_id} AND (step_count > 0 OR mode IS NOT NULL)`
+            if (agentRollout) {
+              clonedRolloutId = uuidv7()
+              const [stepsMsRow] = yield* sql<{ readonly ms: number | null }>`
+                SELECT CASE WHEN r.completed_at IS NULL THEN NULL ELSE max(
+                  0,
+                  (r.completed_at - r.started_at)
+                  - CASE
+                      WHEN r.status = 'completed'
+                        AND (SELECT count(*) FROM llm_requests q INDEXED BY llm_requests_rollout
+                             WHERE q.rollout_id = r.id AND q.status = 'complete' AND q.ended_at IS NOT NULL) > 1
+                      THEN coalesce(
+                        (SELECT max(0, q.ended_at - q.started_at) FROM llm_requests q INDEXED BY llm_requests_rollout
+                         WHERE q.rollout_id = r.id AND q.status = 'complete' AND q.ended_at IS NOT NULL
+                           AND q.model_id IS (SELECT model_id FROM versions WHERE id = ${source.id})
+                         ORDER BY q.started_at DESC, q.id DESC LIMIT 1),
+                        (SELECT max(0, q.ended_at - q.started_at) FROM llm_requests q INDEXED BY llm_requests_rollout
+                         WHERE q.rollout_id = r.id AND q.status = 'complete' AND q.ended_at IS NOT NULL
+                         ORDER BY q.started_at DESC, q.id DESC LIMIT 1),
+                        0
+                      )
+                      ELSE 0
+                    END
+                  - coalesce(
+                      (SELECT sum(max(0, coalesce(a.answered_at, r.completed_at) - a.created_at))
+                       FROM tool_approvals a
+                       WHERE a.rollout_id = r.id AND a.created_at >= r.started_at),
+                      0
+                    )
+                ) END AS ms
+                FROM rollouts r WHERE r.id = ${source.rollout_id}`
+              const stepsMs = stepsMsRow?.ms ?? null
+              yield* sql`INSERT INTO rollouts (id, chat_id, kind, status, slot_id, leaf_slot_id, parent_rollout_id,
+                  role, connection_id, model_id, request_class, created_at, started_at, updated_at, completed_at,
+                  context_issues_json, history_start_slot_id, history_start_depth, history_depth, fork_id, step_count, mode)
+                SELECT ${clonedRolloutId}, chat_id, kind, 'completed', slot_id, leaf_slot_id, id,
+                  role, connection_id, model_id, request_class, created_at, started_at, updated_at,
+                  CASE WHEN ${stepsMs} IS NULL THEN completed_at ELSE started_at + ${stepsMs} END,
+                  context_issues_json, history_start_slot_id, history_start_depth, history_depth, ${fork.id}, step_count, mode
+                FROM rollouts WHERE id = ${source.rollout_id}`
+              yield* sql`INSERT INTO rollout_payloads (rollout_id, context_snapshot_json, transcript_json, sent_context_json)
+                SELECT ${clonedRolloutId}, context_snapshot_json, transcript_json, sent_context_json
+                FROM rollout_payloads WHERE rollout_id = ${source.rollout_id}`
+              yield* sql`INSERT INTO lore_activations (rollout_id, entries_json, message_offset)
+                SELECT ${clonedRolloutId}, entries_json, message_offset
+                FROM lore_activations WHERE rollout_id = ${source.rollout_id}`
+              yield* sql`UPDATE version_records SET rollout_id = ${clonedRolloutId} WHERE id = ${inserted.id}`
+            }
+          }
+          const row =
+            model || workshop || clonedRolloutId
+              ? yield* ownedVersion(userId, inserted.id as VersionId, true)
+              : inserted
+          // Preserve causal chat state (HUD/note edits, working-context pins, variables, presence)
+          // attached to the source version when editing or continuing a message in the same slot.
+          if (source && inheritSourceState) {
+            const sourceEvents = yield* sql<{
+              readonly key: string
+              readonly scope: string | null
+              readonly value_json: string
+              readonly origin: string
+              readonly origin_ref: string | null
+              readonly slot_chain_id: string | null
+              readonly slot_depth: number | null
+            }>`SELECT key, scope, value_json, origin, origin_ref, slot_chain_id, slot_depth
+              FROM state_events e
+              WHERE e.version_id = ${source.id} AND ${eventApplies(sql, fork.id, "e")}
+              ORDER BY e.seq`
+            if (sourceEvents.length > 0) {
+              const [nextEvent] = yield* sql<{ n: number }>`
+                SELECT coalesce(max(seq), -1) + 1 AS n FROM state_events
+                WHERE chat_id = ${slot.chat_id} AND slot_id = ${slotId}`
+              const targetRollout = row.rollout_id
+              const prefix = source.rollout_id ? `${source.rollout_id}:` : null
+              for (const [i, e] of sourceEvents.entries()) {
+                const originRef =
+                  targetRollout && source.rollout_id && targetRollout !== source.rollout_id
+                    ? prefix && e.origin_ref?.startsWith(prefix)
+                      ? `${targetRollout}:${e.origin_ref.slice(prefix.length)}`
+                      : e.origin_ref === source.rollout_id
+                        ? targetRollout
+                        : e.origin_ref
+                    : e.origin_ref
+                yield* sql`INSERT INTO state_events ${sql.insert({
+                  id: uuidv7(),
+                  chat_id: slot.chat_id,
+                  slot_id: slotId,
+                  version_id: inserted.id,
+                  seq: nextEvent!.n + i,
+                  fork_id: fork.id,
+                  fork_seq: yield* nextSeq(sql, slot.chat_id),
+                  key: e.key,
+                  scope: e.scope,
+                  value_json: e.value_json,
+                  origin: e.origin,
+                  origin_ref: originRef,
+                  slot_chain_id: e.slot_chain_id,
+                  slot_depth: e.slot_depth,
+                  created_at: now
+                })}`
+              }
+            }
+          }
           if (source && workshop)
             for (const field of workshop.fields)
               yield* drafts.commit(userId, field.draft ?? null, {

@@ -6564,8 +6564,10 @@ const ReadOpsOwn = RpcGroup.make(
           turnNotes: Schema.optionalKey(Schema.Array(Schema.String)),
           referenceManifest: Schema.optionalKey(Schema.String),
           splitPhase: Schema.optionalKey(Schema.Literals(["prep", "write", "post"])),
+          splitContract: Schema.optionalKey(Schema.String),
           turnPrep: Schema.optionalKey(Schema.String),
           writtenReply: Schema.optionalKey(Schema.String),
+          writtenReasoning: Schema.optionalKey(Schema.String),
           stepSummaries: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
           response: Schema.optionalKey(Schema.Literals(["model"])),
           /** The run's skills for the preset's skill markers (spec/WORKSHOP-CONTEXT.md §4.2). */

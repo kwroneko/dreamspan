@@ -12,15 +12,21 @@ export interface PrepHandoff {
   readonly pass?: boolean
 }
 
-/** Story tools permitted during optional Phase 3 (Post-reply sync): chat state mutations only. */
-export const POST_SYNC_TOOL_IDS: ReadonlySet<string> = new Set([
+/**
+ * Durable chat-state mutation tools that move out of Phase 1 (Prep) into Phase 3 (Post-reply sync)
+ * when Post-reply sync is enabled. `pin_context` and `unpin_context` stay in Prep so Prep can still
+ * manage retrieved lore in `<working_context>`.
+ */
+export const DURABLE_MUTATION_TOOL_IDS: ReadonlySet<string> = new Set([
   "write_note",
   "edit_note",
   "switch_note",
   "set_presence",
-  "edit_card",
-  "unpin_context"
+  "edit_card"
 ])
+
+/** Story tools permitted during optional Phase 3 (Post-reply sync): chat state mutations only. */
+export const POST_SYNC_TOOL_IDS: ReadonlySet<string> = new Set([...DURABLE_MUTATION_TOOL_IDS, "unpin_context"])
 
 /** Per-included-tool-output cap to prevent an accidental huge dump into Writer's tail. */
 const INCLUDED_CALL_MAX_CHARS = 24_000

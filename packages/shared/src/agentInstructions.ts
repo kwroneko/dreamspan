@@ -68,10 +68,27 @@ export const FINISH_PREP = "finish_prep"
 /** Terminal tool name ending Phase 3 (Post-reply sync) in split-model agentic RP. */
 export const FINISH_POST = "finish_post"
 
-/** Default instructions for split-model Phase 1 (Prep) — tools & handoff, no prose reply. */
+/** Default base instructions for split-model Phase 1 (Prep) when `utility_prompts.prep_prompt` is empty. */
+export const DEFAULT_PREP_PROMPT =
+  "You are the behind-the-scenes librarian and rules assistant preparing context before another model writes the in-character reply. Do NOT write story prose, do NOT decide how the scene unfolds, do NOT script NPC dialogue or reactions, and do NOT write plot outlines or story beats. Only gather grounded facts, lore, rules, and mechanics the writer needs."
+
+/** Default base instructions for split-model Phase 3 (Post-reply sync) when `utility_prompts.post_sync_prompt` is empty. */
+export const DEFAULT_POST_SYNC_PROMPT =
+  "The newly written reply (along with the prep handoff and the writer's private reasoning/notes, when present) is shown above. Review what actually happened and update durable chat state (notes/HUD, presence, cards, or unpinning stale working context) ONLY where state changed and is not already recorded. Persist any hidden DM plans, secret counters, or behind-the-scenes facts from the writer's private notes into hidden notes (hidden=true) rather than leaking them into visible HUD notes. Do not write story prose."
+
+/** Minimal terminal-tool contract appended to custom `prep_prompt` overrides that omit `finish_prep`. */
+export const prepContract = (noReply: boolean) =>
+  noReply
+    ? `When ready, call ${FINISH_PREP} (prefer include_call_ids over copying large tool outputs, and keep brief to terse factual bullets with no prose or scene direction). If the character should say nothing this turn, call ${FINISH_PREP} with pass=true.`
+    : `When ready, call ${FINISH_PREP} (prefer include_call_ids over copying large tool outputs, and keep brief to terse factual bullets with no prose or scene direction).`
+
+/** Minimal terminal-tool contract appended to custom `post_sync_prompt` overrides that omit `finish_post`. */
+export const postSyncContract = () => `When finished (or immediately if nothing changed), call ${FINISH_POST}.`
+
+/** Default instructions for split-model Phase 1 (Prep) — librarian research & mechanics, no prose or plotting. */
 export const prepInstructions = (offered: ReadonlyArray<string>, options?: { readonly noReply?: boolean }) =>
   [
-    "You are running the prep phase before another model writes the in-character reply. Do NOT write the story prose reply.",
+    DEFAULT_PREP_PROMPT,
     offered.length > 0
       ? "Use your tools when helpful to look up lore, history, notes, or references, and batch independent tool calls in parallel in one step."
       : "",
@@ -82,11 +99,9 @@ export const prepInstructions = (offered: ReadonlyArray<string>, options?: { rea
       ? "Use pin_context (preferring call_id over copying text) to pin active scene references in <working_context>, and unpin/replace stale ones."
       : "",
     offered.includes("roll_dice")
-      ? "Use roll_dice for random checks, saves, attacks, or tables instead of inventing numbers (hidden=true for secret DM rolls)."
+      ? "Only call roll_dice when the player's latest message directly attempts an uncertain or contested action (or requires a random table/secret DM check); never invent numbers, and set hidden=true for secret DM rolls."
       : "",
-    options?.noReply
-      ? `When ready, call ${FINISH_PREP} with a concise brief for the writer (grounded facts, rules/DC outcomes, continuity, hooks) and include_call_ids for any tool outputs the writer should see verbatim (avoid copying large text into brief). If the character should say nothing this turn, call ${FINISH_PREP} with pass=true.`
-      : `When ready, call ${FINISH_PREP} with a concise brief for the writer (grounded facts, rules/DC outcomes, continuity, hooks) and include_call_ids for any tool outputs the writer should see verbatim (avoid copying large text into brief).`
+    prepContract(options?.noReply === true)
   ]
     .filter(Boolean)
     .join(" ")
@@ -94,9 +109,9 @@ export const prepInstructions = (offered: ReadonlyArray<string>, options?: { rea
 /** Default instructions for split-model Phase 3 (Post-reply sync) — state updates only. */
 export const postSyncInstructions = (offered: ReadonlyArray<string>) =>
   [
-    "The reply just written is appended above. Review it and update durable state (notes/HUD, presence, cards, or unpin stale working context) ONLY if the reply changed state that is not already recorded.",
+    DEFAULT_POST_SYNC_PROMPT,
     offered.length > 0 ? "Keep note edits concise and batch independent edits in parallel." : "",
-    `Do not write prose. When finished (or immediately if nothing changed), call ${FINISH_POST}.`
+    postSyncContract()
   ]
     .filter(Boolean)
     .join(" ")

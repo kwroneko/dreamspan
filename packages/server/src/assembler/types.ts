@@ -366,10 +366,14 @@ export interface AgentAssembly {
    * post-reply sync message appending.
    */
   readonly splitPhase?: "prep" | "write" | "post"
-  /** Volatile `<turn_prep>` handoff block injected at the tail of Phase 2 (`write`). */
+  /** Minimal terminal-tool contract appended when a preset overrides `prep_prompt` / `post_sync_prompt` without mentioning it. */
+  readonly splitContract?: string
+  /** Volatile `<turn_prep>` handoff block injected at the tail of Phase 2 (`write`) and Phase 3 (`post`). */
   readonly turnPrep?: string
   /** Newly written assistant reply appended before post-sync instructions in Phase 3 (`post`). */
   readonly writtenReply?: string
+  /** Writer's private reasoning / extracted hidden sections passed to Phase 3 (`post`) for hidden DM note sync. */
+  readonly writtenReasoning?: string
   readonly stepSummaries?: Readonly<Record<string, string>>
   /** "model": the reply reserve is the model's max output within a quarter of the context. */
   readonly response?: "model"

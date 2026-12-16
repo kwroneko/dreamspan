@@ -18,14 +18,20 @@ import { GenerationFailed, type GenerationRequest, Generator } from "./Generator
 import { throughParse } from "./replySections.ts"
 import { ChatHub } from "./ChatHub.ts"
 import { parsePrepModelPick, resolveAgentSettings } from "@dreamspan/shared/agentDefaults.ts"
-import { postSyncInstructions, prepInstructions } from "@dreamspan/shared/agentInstructions.ts"
+import {
+  postSyncContract,
+  postSyncInstructions,
+  prepContract,
+  prepInstructions
+} from "@dreamspan/shared/agentInstructions.ts"
+import { type ReplySections, sectionsDisplay } from "@dreamspan/shared/replySections.ts"
 import type { RolloutStep } from "@dreamspan/shared/agent.ts"
 import { foldState } from "@dreamspan/shared/state.ts"
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import type { RefId, RevisionId } from "@dreamspan/shared/library.ts"
 import { planTurn } from "../agent/modes.ts"
 import type { OutputContract } from "../agent/modes.ts"
-import { buildTurnPrep, POST_SYNC_TOOL_IDS, type PrepHandoff } from "../agent/splitTurn.ts"
+import { buildTurnPrep, DURABLE_MUTATION_TOOL_IDS, POST_SYNC_TOOL_IDS, type PrepHandoff } from "../agent/splitTurn.ts"
 import {
   finishPostDefinition,
   finishPrepDefinition,
@@ -684,6 +690,11 @@ export const layer = Layer.effect(
             prepModelChoice !== null &&
             (prepModelChoice.connection !== model.connectionId || prepModelChoice.model !== model.modelId)
           if (wantsSplit) {
+            // When Post-reply sync is enabled, durable state mutations (notes/HUD, presence, cards)
+            // run after the Writer finishes; Prep keeps read/search/dice/working-context tools only.
+            const prepRunTools = resolvedAgent.postSync
+              ? runTools.filter((t) => !DURABLE_MUTATION_TOOL_IDS.has(t.id))
+              : runTools
             const prepAssembled = yield* reader
               .AssembleContext({
                 userId,
@@ -699,9 +710,10 @@ export const layer = Layer.effect(
                 ...(admittedLore ? { decisions: admittedLore } : {}),
                 agent: {
                   instructions: prepInstructions(
-                    tools.map((t) => t.id),
+                    prepRunTools.map((t) => t.id),
                     { noReply: plan.noReply === true }
                   ),
+                  splitContract: prepContract(plan.noReply === true),
                   speakerCardOnly: plan.assembly?.speakerCardOnly ?? false,
                   splitPhase: "prep",
                   ...(referenceManifest ? { referenceManifest } : {}),
@@ -736,7 +748,7 @@ export const layer = Layer.effect(
                   { execution, reader, userId },
                   {
                     kind: chat.kind,
-                    tools: runTools,
+                    tools: prepRunTools,
                     model: prepModel,
                     skills: mcpServers.map((entry) => mcpSkillOf(entry.connection, true)),
                     ...(mcpServers.length ? { loading: mcpLoadingOverrides(mcpServers, true) } : {}),
@@ -750,6 +762,19 @@ export const layer = Layer.effect(
                     ? [{ ...dispatcherDefinition, label: "Called a loaded tool", effect: "read" as const }]
                     : [])
                 ]
+                // Snapshot tool metadata includes Phase 3 Post-sync tools too so step labels and
+                // inspector tool metadata resolve for both Prep and Post-sync calls (each phase's
+                // wire request still receives only its own `prepFrozenTools` / `postFrozenTools`).
+                const postRunTools = resolvedAgent.postSync ? runTools.filter((t) => POST_SYNC_TOOL_IDS.has(t.id)) : []
+                const prepToolNames = new Set(prepFrozenTools.map((t) => t.name))
+                const snapshotFrozenTools: ReadonlyArray<FrozenTool> =
+                  postRunTools.length > 0
+                    ? [
+                        ...prepFrozenTools,
+                        ...postRunTools.map(frozenTool).filter((t) => !prepToolNames.has(t.name)),
+                        finishPostDefinition
+                      ]
+                    : prepFrozenTools
                 const rolloutId = uuidv7()
                 const prepared = yield* prepareToolSnapshots(runTools, {
                   userId,
@@ -790,7 +815,7 @@ export const layer = Layer.effect(
                       contract: plan.contract,
                       turnCap: plan.turnCap,
                       inspection: generation.inspection,
-                      tools: prepFrozenTools,
+                      tools: snapshotFrozenTools,
                       ...(prepLoading.cardSkills.length ? { cardSkills: prepLoading.cardSkills } : {}),
                       ...(storyMcp && Object.keys(mcpChoices).length ? { mcpChoices } : {})
                     })}}`,
@@ -840,6 +865,9 @@ export const layer = Layer.effect(
                     }
                   | undefined
                 let writtenText = ""
+                let writtenReasoningText = ""
+                let writtenSections: ReplySections | undefined
+                let phase2TurnPrep = ""
 
                 const prepOutput = outputStrategy.create({
                   prefix: null,
@@ -909,6 +937,7 @@ export const layer = Layer.effect(
                       return Stream.succeed<import("./Generator.ts").GenerationChunk>({ silent: true })
                     }
                     const turnPrep = buildTurnPrep(phase1.messages, prepFrozenTools, phase1.handoff)
+                    phase2TurnPrep = turnPrep
                     const writerAssembled = yield* reader
                       .AssembleContext({
                         userId,
@@ -977,7 +1006,15 @@ export const layer = Layer.effect(
                     return parsed(request, writerGen, emptyAfterPrefill(request, writerGen, false, rawReply)).pipe(
                       Stream.tap((chunk) =>
                         Effect.sync(() => {
-                          if (typeof chunk === "string") writtenText += chunk
+                          if (typeof chunk === "string") {
+                            writtenText += chunk
+                          } else if (typeof chunk === "object" && chunk !== null) {
+                            if ("reasoning" in chunk && typeof chunk.reasoning === "string") {
+                              writtenReasoningText += chunk.reasoning
+                            } else if ("sections" in chunk && chunk.sections) {
+                              writtenSections = chunk.sections
+                            }
+                          }
                         })
                       )
                     )
@@ -988,8 +1025,19 @@ export const layer = Layer.effect(
                   Effect.gen(function* () {
                     if (!resolvedAgent.postSync || !phase1 || phase1.handoff.pass === true || writtenText.trim() === "")
                       return Stream.empty
-                    const postTools = prepLoading.offer.tools.filter((t) => POST_SYNC_TOOL_IDS.has(t.id))
+                    const postTools = runTools.filter((t) => POST_SYNC_TOOL_IDS.has(t.id))
                     if (postTools.length === 0) return Stream.empty
+                    const reasoningParts: Array<string> = []
+                    const nativeReasoning = writtenReasoningText.trim()
+                    if (nativeReasoning) reasoningParts.push(nativeReasoning)
+                    const sectionReasoning = sectionsDisplay(writtenSections).trim()
+                    if (sectionReasoning && sectionReasoning !== nativeReasoning) reasoningParts.push(sectionReasoning)
+                    const combinedReasoning = reasoningParts.join("\n\n")
+                    const maxReasoningChars = 24_000
+                    const writtenReasoning =
+                      combinedReasoning.length <= maxReasoningChars
+                        ? combinedReasoning
+                        : `${combinedReasoning.slice(0, maxReasoningChars)}\n[Truncated at ${maxReasoningChars} characters.]`
                     const postAssembled = yield* reader
                       .AssembleContext({
                         userId,
@@ -1006,9 +1054,12 @@ export const layer = Layer.effect(
                         ...(admittedLore ? { decisions: admittedLore } : {}),
                         agent: {
                           instructions: postSyncInstructions(postTools.map((t) => t.id)),
+                          splitContract: postSyncContract(),
                           speakerCardOnly: plan.assembly?.speakerCardOnly ?? false,
                           splitPhase: "post",
-                          writtenReply: writtenText
+                          ...(phase2TurnPrep ? { turnPrep: phase2TurnPrep } : {}),
+                          writtenReply: writtenText,
+                          ...(writtenReasoning ? { writtenReasoning } : {})
                         }
                       })
                       .pipe(
