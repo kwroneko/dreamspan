@@ -5,6 +5,7 @@
 import { Cause, Effect, identity, Latch, Layer, Option, Result, Schedule, Scope } from "effect"
 import { RpcClient, RpcClientError, RpcMessage, RpcSerialization } from "effect/rpc"
 import { Socket } from "effect/socket"
+import { clearPendingRequests, requestEnded, requestStarted } from "./rpcTimings.ts"
 
 // Tab-wide liveness counters for slow composer reports. Never store frame contents.
 export const rpcActivity = { opens: 0, frames: 0, requests: 0 }
@@ -175,6 +176,7 @@ const makeClientProtocolSocket = (
                 if (clientId !== undefined) {
                   if (response._tag === "Exit") {
                     requestClientMap.delete(requestId)
+                    requestEnded(requestId)
                   }
                   return writeResponse(clientId, response)
                 }
@@ -244,6 +246,7 @@ const makeClientProtocolSocket = (
       }).pipe(
         Option.isSome(hooks) ? Effect.ensuring(hooks.value.onDisconnect) : identity,
         Effect.tapCause((cause) => {
+          clearPendingRequests()
           const error = Cause.findError(cause)
           const hasError = Result.isSuccess(error)
           const rpcError = new RpcClientError.RpcClientError({
@@ -282,7 +285,8 @@ const makeClientProtocolSocket = (
           if (request._tag === "Request") {
             rpcActivity.requests++
             requestClientMap.set(request.id, clientId)
-          }
+            requestStarted(request.id, request.tag)
+          } else if (request._tag === "Interrupt") requestEnded(request.requestId)
           const encoded = parser.encode(request)
           if (encoded === undefined) return Effect.void
           return Effect.orDie(writer.write(encoded))

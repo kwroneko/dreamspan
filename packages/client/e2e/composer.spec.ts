@@ -361,6 +361,8 @@ for (const tag of ["SaveComposer", "SendMessage", "Generate"] as const) {
     await expect.poll(copied).toContain("pending")
     const pending = await copied()
     expect(pending).toContain(`ms ${tag} (`)
+    expect(pending).toMatch(new RegExp(`Tab chat RPCs pending: .*${tag} [0-9]+ms`))
+    expect(pending).toContain("Last server check")
     if (tag === "SaveComposer") {
       expect(pending).toContain("Draft queue")
       expect(pending).not.toContain("SendMessage")
@@ -386,7 +388,12 @@ for (const tag of ["SaveComposer", "SendMessage", "Generate"] as const) {
       })
       await copy.click()
       await expect(page.getByText("Clipboard unavailable.", { exact: false })).toBeVisible()
-      await expect(page.locator("pre").filter({ hasText: "Dreamspan composer" })).toHaveText(complete!)
+      const manual = page.locator("pre").filter({ hasText: "Dreamspan composer" })
+      await expect(manual).toContainText(
+        complete!.slice(complete!.indexOf("Dreamspan composer"), complete!.indexOf("Last server check")).trim()
+      )
+      await expect(manual).toContainText("Slow Generate")
+      await expect(manual).not.toContainText("canary")
     }
     await page.getByRole("button", { name: "Dismiss debug info" }).click()
     await expect(copy).toHaveCount(0)
@@ -689,9 +696,17 @@ test("a reply waiting on an editor can be cancelled without sending later", asyn
   await page.getByRole("menuitem", { name: /Debug info/ }).click()
   const preview = page.getByRole("dialog", { name: "Debug info", exact: true }).locator("pre")
   await expect(preview).toContainText("pending: text editors")
+  await expect(preview).toContainText(/Tab chat RPCs pending: .*SaveEditorDraft \d+ms/)
   await expect(preview).not.toContainText("canary")
   await page.keyboard.press("Escape")
-  await page.getByRole("button", { name: "Cancel send" }).click()
+  await expect(page.getByRole("button", { name: "Cancel send" })).toBeVisible()
+  await page.getByRole("button", { name: "Dismiss debug info" }).click()
+  await page.getByRole("button", { name: "Chat actions" }).click()
+  await page.getByRole("menuitem", { name: /Debug info/ }).click()
+  await page
+    .getByRole("dialog", { name: "Debug info", exact: true })
+    .getByRole("button", { name: "Cancel send" })
+    .click()
   await expectTextBox(box(page), "Pending message")
   await expect(send).toBeEnabled()
   hold.release()
@@ -701,4 +716,41 @@ test("a reply waiting on an editor can be cancelled without sending later", asyn
   await replied(page)
   expect(await leaf(id)).not.toBeNull()
   await expect(page.getByRole("article", { name: "Your message" })).toHaveCount(1)
+})
+
+test("a disabled phone composer offers a report and keeps the stalled request after recovery", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const hold = await holdRequest(page, "GetComposerImages")
+  hold.arm()
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "clipboard", {
+      value: {
+        writeText: async (value: string) => {
+          document.documentElement.dataset.copied = value
+        }
+      }
+    })
+  })
+  const id = await newChat(page, "Private canary")
+  await expect.poll(hold.held).toBe(true)
+  await box(page).fill("Private canary")
+  const send = page.getByRole("button", { name: "Send", exact: true })
+  await expect(send).toBeDisabled()
+  await expect(page.getByText("Still preparing the message box.")).toBeVisible()
+  const copy = page.getByRole("button", { name: "Copy debug info" })
+  await expect(copy).toBeInViewport()
+  hold.release()
+  await expect(send).toBeEnabled()
+  await expect(page.getByText("Your last slow request finished.")).toBeVisible()
+  await copy.click()
+  const copied = () => page.evaluate(() => document.documentElement.dataset.copied)
+  await expect.poll(copied).toContain("Slow Composer setup")
+  const report = await copied()
+  expect(report).toMatch(/Slow Composer setup.*Waiting for attachments/)
+  expect(report).toMatch(/Tab chat RPCs pending: .*GetComposerImages \d+ms/)
+  expect(report).toContain("Composer: Ready")
+  expect(report).not.toContain("canary")
+  expect(report).not.toContain(id)
+  await page.getByRole("button", { name: "Dismiss debug info" }).click()
+  await expect(copy).toHaveCount(0)
 })

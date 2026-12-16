@@ -8,6 +8,8 @@ import type { ChatSession } from "./session.ts"
 
 class ComposerWorkspace {
   readonly draft: ComposerDraft
+  private active: SubmitTrace | null = null
+  readonly current = () => this.active
   private state: { busy: boolean; error: AppError | null; slow: SubmitTrace | null } = {
     busy: false,
     error: null,
@@ -46,12 +48,15 @@ class ComposerWorkspace {
   readonly run = async (action: SubmitAction, work: (trace: SubmitTrace) => Promise<void>) => {
     if (this.state.busy) return
     const trace = new SubmitTrace(action)
-    chatDebug(this.session).submit(trace)
+    this.active = trace
+    const debug = chatDebug(this.session)
+    debug.submit(trace)
     this.state = { ...this.state, busy: true }
     this.publish()
     let shown = false
     const timer = setTimeout(() => {
       shown = true
+      debug.sample(action)
       this.state = { ...this.state, slow: trace }
       this.publish()
     }, SLOW_SUBMIT_MS)
@@ -63,6 +68,7 @@ class ComposerWorkspace {
     } finally {
       clearTimeout(timer)
       trace.finish()
+      this.active = null
       // The timer may have been throttled. Keep an earlier report through quick
       // retries, and respect a dismissal while the slow request was in flight.
       const slow = !shown && trace.elapsed >= SLOW_SUBMIT_MS ? trace : this.state.slow

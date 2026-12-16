@@ -1252,7 +1252,7 @@ export const Message = memo(function Message({
 
   const saveEdit = (after?: (text: string) => Promise<void>) => {
     if (editor?.snapshot().committing) return chatDebug(session).event("Duplicate edit blocked")
-    return editor?.commitOnce(() => commitEdit(after))
+    return editor?.commitOnce(() => chatDebug(session).observe("Message edit", () => commitEdit(after)))
   }
 
   const cancelEdit = async () => {

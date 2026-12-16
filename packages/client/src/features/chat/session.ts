@@ -1985,22 +1985,25 @@ export class ChatSession {
       }
     })
     if (!go) return { ok: true, value: null }
-    if (!(await prepareReply(trace))) return cancelledReply
-    trace?.mark("Regenerate")
-    const direction = this.guidance({ slotId: entry.slotId, kind: "version" })
-    debug.event("Regenerate")
-    const result = await this.slotWrite(entry.slotId, (client) =>
-      client("Regenerate", {
-        slotId: entry.slotId,
-        forkId: this.view.forkId,
-        expectedRowVersion: entry.rowVersion,
-        ...(autoRevert ? { autoRevert: entry.version.id } : {}),
-        ...(direction === undefined ? {} : { direction }),
-        ...(options?.excludeRoutes?.length ? { excludeRoutes: [...options.excludeRoutes] } : {})
-      })
-    )
-    debug.event(result.ok ? "Swipe returned" : "Swipe failed")
-    return result
+    const request = async () => {
+      if (!(await prepareReply(trace))) return cancelledReply
+      trace?.mark("Regenerate")
+      const direction = this.guidance({ slotId: entry.slotId, kind: "version" })
+      debug.event("Regenerate")
+      const result = await this.slotWrite(entry.slotId, (client) =>
+        client("Regenerate", {
+          slotId: entry.slotId,
+          forkId: this.view.forkId,
+          expectedRowVersion: entry.rowVersion,
+          ...(autoRevert ? { autoRevert: entry.version.id } : {}),
+          ...(direction === undefined ? {} : { direction }),
+          ...(options?.excludeRoutes?.length ? { excludeRoutes: [...options.excludeRoutes] } : {})
+        })
+      )
+      debug.event(result.ok ? "Swipe returned" : "Swipe failed")
+      return result
+    }
+    return trace ? request() : debug.observe("Swipe", request)
   }
 
   /**
@@ -2010,16 +2013,18 @@ export class ChatSession {
    * its direction.
    */
   async continueVersion(entry: PathEntry, useComposerGuidance = true): Promise<Outcome<unknown>> {
-    await beforeReply()
-    const direction = useComposerGuidance ? (this.guidance({ slotId: entry.slotId, kind: "continue" }) ?? "") : ""
-    return this.slotWrite(entry.slotId, (client) =>
-      client("ContinueVersion", {
-        versionId: entry.version.id,
-        forkId: this.view.forkId,
-        expectedRowVersion: entry.rowVersion,
-        ...(direction ? { direction } : {})
-      })
-    )
+    return chatDebug(this).observe("Continue", async () => {
+      await beforeReply()
+      const direction = useComposerGuidance ? (this.guidance({ slotId: entry.slotId, kind: "continue" }) ?? "") : ""
+      return this.slotWrite(entry.slotId, (client) =>
+        client("ContinueVersion", {
+          versionId: entry.version.id,
+          forkId: this.view.forkId,
+          expectedRowVersion: entry.rowVersion,
+          ...(direction ? { direction } : {})
+        })
+      )
+    })
   }
 
   /**

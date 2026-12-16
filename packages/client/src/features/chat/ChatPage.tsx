@@ -1,3 +1,4 @@
+import { SlowSubmit } from "./SlowSubmit.tsx"
 import { ChatBackdrop } from "./ChatBackdrop.tsx"
 import { useCoverageRail, useSummariesInChat } from "./chatViewParams.ts"
 import { usePlaceParam, usePlaceNotice } from "../../usePlaceParam.ts"
@@ -1448,6 +1449,7 @@ function ChatSurface({
                 />
               )}
               <SlotOutlet slot={chatComposerNotes} props={{ view, session, onOpenNote: openNote }} />
+              <SlowSubmit session={session} />
               <SlotOutlet slot={chatComposer} props={{ session, view, onSettings: show, onBeforeSubmit }} />
               <SlotOutlet slot={chatOverlays} props={{ session, view }} />
             </div>

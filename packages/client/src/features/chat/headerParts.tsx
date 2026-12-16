@@ -6,14 +6,11 @@ import { useNavigate } from "@tanstack/react-router"
 import { useEffect, useState, useSyncExternalStore } from "react"
 import { createPortal } from "react-dom"
 import { Away } from "../../ui/away.ts"
-import { useSession } from "../../session.ts"
-import { buildCheckSummary } from "../../staleBuild.tsx"
 import { Button } from "../../ui/Button.tsx"
 import { Icon } from "../../ui/Icon.tsx"
 import { Popover } from "../../ui/Popover.tsx"
 import { useViewPrefs } from "../../ui/viewPrefs.ts"
-import { chatDebug } from "./submitTrace.ts"
-import { composerWorkspace } from "./composerWorkspace.ts"
+import { useChatDiagnostics } from "./SlowSubmit.tsx"
 import { copy } from "./copy.ts"
 import { Dialog } from "../../ui/Dialog.tsx"
 import { usePanelTogglePlace } from "../workbench/tab.tsx"
@@ -308,11 +305,7 @@ export function ShortcutsDialog({ onClose }: ChatCommandDialogProps) {
 // This module is already loaded when the menu is visible. Take a local snapshot
 // so the preview stays selectable and exactly matches what the user shares.
 export function DebugDialog({ context: { session }, onClose }: ChatCommandDialogProps) {
-  const { user } = useSession()
-  const capture = () => {
-    const { slow } = composerWorkspace(session, user.id).snapshot()
-    return [chatDebug(session).report(session.snapshot(), slow), `Last server check: ${buildCheckSummary()}`].join("\n")
-  }
+  const { capture, cancel } = useChatDiagnostics(session)
   const [report, setReport] = useState(capture)
   return (
     <Dialog
@@ -325,6 +318,16 @@ export function DebugDialog({ context: { session }, onClose }: ChatCommandDialog
         {report}
       </pre>
       <div className="flex flex-wrap justify-end gap-2">
+        {cancel && (
+          <Button
+            onClick={() => {
+              cancel.cancel()
+              onClose()
+            }}
+          >
+            {cancel.label}
+          </Button>
+        )}
         <Button onClick={() => setReport(capture())}>Refresh</Button>
         <Button variant="primary" onClick={() => void copy(report, "Debug info")}>
           Copy debug info

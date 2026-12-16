@@ -37,7 +37,6 @@ import { restedText } from "./restedText.ts"
 import { composerKeyDown, composerSubmitHint, composerSubmitKey } from "./composerKeys.ts"
 import { SlotOutlet } from "../../slots.tsx"
 import { loadMessageTextEditor } from "../../ui/messageTextLoader.ts"
-import { SlowSubmit } from "./SlowSubmit.tsx"
 import { chatDebug, type Blocker, type SubmitTrace } from "./submitTrace.ts"
 import { buttonClass } from "../../ui/Button.tsx"
 import { Popover } from "../../ui/Popover.tsx"
@@ -327,7 +326,7 @@ export function Composer({
   // page while this chat was being made comes along (composerCarry.ts).
   const [workspace] = useState(() => composerWorkspace(session, userId))
   const { draft, setError, syncFork } = workspace
-  const { busy, error, slow } = useSyncExternalStore(workspace.subscribe, workspace.snapshot)
+  const { busy, error } = useSyncExternalStore(workspace.subscribe, workspace.snapshot)
   const {
     text: draftText,
     guidance: draftGuidance,
@@ -418,6 +417,10 @@ export function Composer({
   useLayoutEffect(() => {
     chatDebug(session).readiness(busy, blockers)
   })
+  // Keep the same clock when one missing prerequisite gives way to another.
+  useEffect(() => {
+    if (!busy && !ready) return chatDebug(session).watch("Composer setup")
+  }, [session, busy, ready])
   const speaker = choice.speaker ?? defaultSpeaker(cast)
   const setPicked = (id: EntityId) => void choices.change({ speaker: id }).then(report)
   const name = nameOf(castView, speaker)
@@ -857,7 +860,6 @@ export function Composer({
     >
       {/* Sent while a reply is written, posting after it: between the messages and the box. */}
       <ComposerControls placement="queue" context={controls} />
-      {slow && <SlowSubmit key={slow.started} trace={slow} dismiss={workspace.dismissSlow} />}
       <ComposerBox
         guidance={guidance}
         header={

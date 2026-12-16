@@ -53,6 +53,10 @@ Ask your host about backups and account removal. Disabling an account blocks sig
 
 If a chat stalls, open **⋯ Chat actions → Debug info** in the chat header. Choose **Copy debug info** and paste it into your report. You can do this during the stall or shortly afterward, before you close the chat or reload. **Refresh** updates the preview if the chat starts moving again.
 
-A **Copy debug info** shortcut also appears above the message box when a submission takes over five seconds. The menu works even if the shortcut never appears. While Dreamspan waits for editors to save, **Cancel send** puts an unsent message back in the box. **Cancel reply** stops a pending reply request and leaves any posted message in the chat. The editors continue saving. Reports include recent timings, connection status and browser and build information. They exclude chat text and account details. Nothing is sent automatically.
+After five seconds, **Copy debug info** also appears above the message box for a slow send, message edit, swipe, continuation or wait for the box to become ready. The report keeps a snapshot of the latest delay, including which requests were still waiting. You can use the menu even if the shortcut never appears or you dismissed it.
+
+While Dreamspan waits for editors to save, the menu and the shortcut both offer cancellation. **Cancel send** puts an unsent message back in the box. **Cancel reply** stops a pending reply request and leaves any posted message in the chat. The editors continue saving.
+
+Reports include recent request names and timings across this browser tab, connection status and browser and build information. They exclude chat text and account details. Nothing is sent automatically.
 
 Tell your tester contact or file an issue in the project repository. Include the version from **Settings → Server status**, your browser and device, the steps to reproduce it, what you expected, and the exact error if one appeared. Use a made-up chat or card to show the problem and remove keys, passwords and private content from screenshots and logs.

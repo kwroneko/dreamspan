@@ -111,3 +111,33 @@ it("reports an in-flight attempt before the timer, keeping only recent events an
   expect(other).toContain("No composer submission recorded")
   expect(other).not.toContain("Swipe")
 })
+
+it("reports overlapping edit and swipe waits without making the composer busy or reviving dismissed notices", () => {
+  vi.useFakeTimers()
+  try {
+    const session = {} as ChatSession
+    const debug = chatDebug(session)
+    const workspace = composerWorkspace(session, "user")
+    const edit = debug.watch("Message edit")
+    vi.advanceTimersByTime(4999)
+    expect(debug.snapshot()).toBeNull()
+    const swipe = debug.watch("Swipe")
+    vi.advanceTimersByTime(1)
+    expect(debug.snapshot()).toMatchObject({ kind: "Message edit", finished: false })
+    vi.advanceTimersByTime(4999)
+    expect(debug.snapshot()).toMatchObject({ kind: "Swipe", finished: false })
+    swipe()
+    expect(debug.snapshot()).toMatchObject({ kind: "Message edit", finished: false })
+    expect(workspace.snapshot().busy).toBe(false)
+    debug.dismiss()
+    edit()
+    expect(debug.snapshot()).toBeNull()
+    const next = debug.watch("Continue")
+    vi.advanceTimersByTime(5000)
+    next()
+    expect(debug.snapshot()).toMatchObject({ kind: "Continue", finished: true })
+    expect(vi.getTimerCount()).toBe(0)
+  } finally {
+    vi.useRealTimers()
+  }
+})

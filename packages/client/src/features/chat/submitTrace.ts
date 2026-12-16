@@ -4,6 +4,7 @@ import type { ChatSession, ChatView } from "./session.ts"
 import type { SendResult } from "@dreamspan/shared/chatApi.ts"
 import { rpcConnection } from "../../rpcConnection.ts"
 import { rpcActivity } from "../../rpcProtocol.ts"
+import { requestTimings } from "../../rpcTimings.ts"
 
 export type HookLabel = "text editors" | "model settings" | `other hook ${number}`
 export type SubmitAction = "Send" | "Generate" | "Guidance" | "Reply" | "New swipe"
@@ -176,7 +177,73 @@ type Activity =
   | "Edit failed"
   | "Duplicate edit blocked"
 
+type Wait = "Composer setup" | "Message edit" | "Swipe" | "Continue"
+type Notice = { kind: Wait; started: number; finished: boolean }
+
 class ChatDebug {
+  private readonly listeners = new Set<() => void>()
+  private readonly waiting = new Set<Notice>()
+  private notice: Notice | null = null
+  private lastSample: string | null = null
+  readonly snapshot = () => this.notice
+  readonly subscribe = (listener: () => void) => {
+    this.listeners.add(listener)
+    return () => {
+      this.listeners.delete(listener)
+    }
+  }
+
+  private show(notice: Notice | null) {
+    this.notice = notice
+    for (const listener of this.listeners) listener()
+  }
+
+  readonly dismiss = () => {
+    this.waiting.clear()
+    this.show(null)
+  }
+
+  // Capture evidence while the wait is happening. Activity may roll out of
+  // the recent list or the request may finish before the user copies it.
+  sample(kind: Wait | SubmitAction) {
+    this.lastSample = [
+      `Slow ${kind} · ${new Date().toISOString()} · ${this.composer}`,
+      `Last activity: ${this.changes.at(-1)?.label ?? "none"}`,
+      requestTimings()
+    ].join("\n")
+  }
+
+  // These operations can stall independently of workspace.run. Don't mark
+  // the composer busy or prevent unrelated actions while observing them.
+  watch(kind: Wait) {
+    const started = performance.now()
+    const notice: Notice = { kind, started, finished: false }
+    let fired = false
+    const reveal = () => {
+      fired = true
+      this.sample(kind)
+      this.waiting.add(notice)
+      this.show(notice)
+    }
+    const timer = setTimeout(reveal, SLOW_SUBMIT_MS)
+    return () => {
+      clearTimeout(timer)
+      if (!fired && performance.now() - started >= SLOW_SUBMIT_MS) reveal()
+      if (!this.waiting.delete(notice)) return
+      this.record(`${kind} finished after ${Math.round(performance.now() - started)}ms`)
+      if (this.notice === notice) this.show([...this.waiting].at(-1) ?? { ...notice, finished: true })
+    }
+  }
+
+  async observe<A>(kind: Wait, work: () => Promise<A>) {
+    const finish = this.watch(kind)
+    try {
+      return await work()
+    } finally {
+      finish()
+    }
+  }
+
   private readonly attempts: SubmitTrace[] = []
   private readonly changes: { label: string; first: number; last: number }[] = []
   private composer = "Not mounted"
@@ -216,9 +283,11 @@ class ChatDebug {
     if (slow && !attempts.includes(slow)) attempts.push(slow)
     return [
       `Dreamspan chat v2 · ${new Date().toISOString()} · ${clientInfo()}`,
-      `Composer: ${this.composer} · slow notice=${slow !== null}`,
+      `Composer: ${this.composer} · slow notice=${slow !== null || this.notice !== null}`,
       `Chat: loading=${view.loading} error=${view.error !== null} queued=${view.queue.length} tip=${leaf?.version.status ?? "unavailable"}`,
       `Tab: ${connectionStatus()} opens=${rpcActivity.opens} frames=${rpcActivity.frames} requests=${rpcActivity.requests}`,
+      requestTimings(),
+      ...(this.lastSample ? [this.lastSample] : []),
       "Recent activity (relative to capture)",
       ...this.changes.map(
         ({ label, first, last }) => `${ago(first)}${first === last ? "" : ` to ${ago(last)}`} ${label}`
