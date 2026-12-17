@@ -17,7 +17,14 @@ const connection = (id: string, name: string, kind = "openai-chat", disabled = f
   kind,
   disabled
 })
-const model = (id: string, key: string, hidden = false) => ({ id, key, hidden, upstream: {}, overrides: {} })
+const model = (id: string, key: string, hidden = false, missingSince: number | null = null) => ({
+  id,
+  key,
+  hidden,
+  missingSince,
+  upstream: {},
+  overrides: {}
+})
 
 /** A client whose ListModels answers by connection id. */
 const fakeClient = (
@@ -98,6 +105,26 @@ it.effect("a disabled connection's models are omitted from pickers", () =>
     assert.deepStrictEqual(
       read.models.map((choice) => choice.label),
       ["Alpha · prose"]
+    )
+  })
+)
+
+it.effect("marks models with missingSince as missing so pickers hide delisted models", () =>
+  Effect.gen(function* () {
+    const read = yield* readModelChoices(
+      fakeClient(
+        {
+          a: Effect.succeed([model("m1", "prose"), model("m2", "flux-image", false, 1_750_000_000_000)])
+        },
+        [connection("a", "Alpha")]
+      )
+    )
+    assert.deepStrictEqual(
+      read.models.map((choice) => ({ label: choice.label, missing: choice.missing })),
+      [
+        { label: "Alpha · prose", missing: false },
+        { label: "Alpha · flux-image", missing: true }
+      ]
     )
   })
 )

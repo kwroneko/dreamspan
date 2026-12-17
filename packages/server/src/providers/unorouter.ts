@@ -304,6 +304,19 @@ export const fetchUnoRouterModelGroups = (
     return parsed
   })
 
+const UNOROUTER_NON_CHAT_TAGS = new Set(["image", "embedding", "tts", "stt", "rerank", "moderation", "music"])
+const UNOROUTER_NON_CHAT_ENDPOINTS = new Set([
+  "image-generation",
+  "aihorde",
+  "embedding",
+  "audio",
+  "video",
+  "rerank",
+  "moderation",
+  "midjourney",
+  "suno"
+])
+
 /** List UnoRouter models (`/v1/models`) enriched with public catalog prices, discounts, and capabilities. */
 export const listUnoRouterModels = (request: ListRequest): Effect.Effect<Array<ListedModel>, ModelListError> =>
   Effect.gen(function* () {
@@ -325,10 +338,20 @@ export const listUnoRouterModels = (request: ListRequest): Effect.Effect<Array<L
       const id = str(m?.id)
       if (!m || !id) continue
       const cat = catalog.get(unoRouterCatalogName(id))
+      const tags = new Set((cat?.tags ?? []).map((t) => t.toLowerCase()))
+      const itemEndpoints = Array.isArray(m.supported_endpoint_types)
+        ? m.supported_endpoint_types.filter((t): t is string => typeof t === "string")
+        : []
+      const endpoints = new Set([...(cat?.supportedEndpoints ?? []), ...itemEndpoints].map((e) => e.toLowerCase()))
+      if (
+        [...tags].some((t) => UNOROUTER_NON_CHAT_TAGS.has(t)) ||
+        [...endpoints].some((e) => UNOROUTER_NON_CHAT_ENDPOINTS.has(e))
+      ) {
+        continue
+      }
       const isFree = cat?.isFree === true || id.endsWith(":free")
       const context = num(m.context_length) ?? num(m.context_window)
       const maxOutput = num(m.max_output_tokens)
-      const tags = new Set((cat?.tags ?? []).map((t) => t.toLowerCase()))
       const price = isFree
         ? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cacheWriteLong: 0 }
         : cat && cat.fixedPrice === null && (cat.inputPrice > 0 || cat.outputPrice > 0)

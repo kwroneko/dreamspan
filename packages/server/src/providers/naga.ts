@@ -148,6 +148,9 @@ export const parseNagaModelPricing = (
   return { price, maxPrice }
 }
 
+const NAGA_NON_CHAT_KINDS = new Set(["image", "video", "audio", "embedding", "moderation", "rerank"])
+const NAGA_NON_TEXT_OUTPUTS = new Set(["image", "video", "audio"])
+
 /** Parse NagaAI's `GET /v1/models` response into structured catalog records. */
 const parseNagaModels = (raw: unknown): Array<NagaCatalogModel> => {
   const root = record(raw)
@@ -159,7 +162,9 @@ const parseNagaModels = (raw: unknown): Array<NagaCatalogModel> => {
     const id = str(m?.id)
     if (!m || !id) continue
     const kinds = Array.isArray(m.kinds) ? m.kinds.filter((k): k is string => typeof k === "string") : []
-    if (kinds.length > 0 && !kinds.includes("chat")) continue
+    const lowerKinds = kinds.map((k) => k.toLowerCase())
+    if (lowerKinds.length > 0 && !lowerKinds.includes("chat")) continue
+    if (lowerKinds.some((k) => NAGA_NON_CHAT_KINDS.has(k))) continue
     const availability = str(record(m.availability)?.status) ?? null
     if (availability === "not_yet_served") continue
 
@@ -173,6 +178,15 @@ const parseNagaModels = (raw: unknown): Array<NagaCatalogModel> => {
     const inputModalities = Array.isArray(arch?.input_modalities)
       ? arch.input_modalities.filter((v): v is string => typeof v === "string")
       : []
+    const outputModalities = Array.isArray(arch?.output_modalities)
+      ? arch.output_modalities.filter((v): v is string => typeof v === "string").map((v) => v.toLowerCase())
+      : []
+    if (
+      outputModalities.some((v) => NAGA_NON_TEXT_OUTPUTS.has(v)) ||
+      (outputModalities.length > 0 && !outputModalities.includes("text"))
+    ) {
+      continue
+    }
 
     const { price, maxPrice } = parseNagaModelPricing(Array.isArray(m.pricing) ? m.pricing : m.naga_pricing)
     out.push({

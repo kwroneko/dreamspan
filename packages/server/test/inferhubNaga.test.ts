@@ -329,6 +329,18 @@ describe("NagaAI protocol, listing, balance, inline usage.charge.cost, and routi
                   ]
                 },
                 {
+                  id: "google/gemini-nano-banana-3",
+                  kinds: ["chat", "image"],
+                  availability: { status: "served" },
+                  architecture: { input_modalities: ["text", "image"], output_modalities: ["text", "image"] }
+                },
+                {
+                  id: "openai/gpt-5.4-image-2",
+                  kinds: ["chat"],
+                  availability: { status: "served" },
+                  architecture: { input_modalities: ["text", "image"], output_modalities: ["text", "image"] }
+                },
+                {
                   id: "future/not-ready",
                   kinds: ["chat"],
                   availability: { status: "not_yet_served" }

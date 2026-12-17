@@ -274,10 +274,20 @@ describe("UnoRouter listing, balance, and RouteGuard runtime", () => {
       const fetchMock: typeof fetch = async (input) => {
         const url = String(input)
         if (url.endsWith("/v1/models")) {
-          return new Response(JSON.stringify({ data: [{ id: "claude-sonnet-4-6" }] }), {
-            status: 200,
-            headers: { "content-type": "application/json" }
-          })
+          return new Response(
+            JSON.stringify({
+              data: [
+                { id: "claude-sonnet-4-6" },
+                { id: "gemini-nano-banana-2.1" },
+                { id: "flux.2-pro" },
+                { id: "text-embedding-3-large:free" }
+              ]
+            }),
+            {
+              status: 200,
+              headers: { "content-type": "application/json" }
+            }
+          )
         }
         if (url.endsWith("/api/pricing/catalog")) {
           return new Response(
@@ -290,7 +300,36 @@ describe("UnoRouter listing, balance, and RouteGuard runtime", () => {
                   original_input_price: 3.0,
                   original_output_price: 15.0,
                   is_free: false,
-                  online: true
+                  online: true,
+                  tags: ["Text", "Vision", "Audio", "Video"],
+                  supported_endpoint_types: ["openai"]
+                },
+                {
+                  model_name: "gemini-nano-banana-2.1",
+                  input_price: 0,
+                  output_price: 0,
+                  is_free: false,
+                  online: true,
+                  tags: ["Image", "Vision"],
+                  supported_endpoint_types: ["gemini", "openai"]
+                },
+                {
+                  model_name: "flux.2-pro",
+                  input_price: 0,
+                  output_price: 0,
+                  is_free: false,
+                  online: true,
+                  tags: ["Image"],
+                  supported_endpoint_types: ["image-generation"]
+                },
+                {
+                  model_name: "text-embedding-3-large:free",
+                  input_price: 0,
+                  output_price: 0,
+                  is_free: true,
+                  online: true,
+                  tags: ["Embedding"],
+                  supported_endpoint_types: ["openai", "embedding"]
                 }
               ]
             }),

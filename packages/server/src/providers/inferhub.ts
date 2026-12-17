@@ -184,6 +184,10 @@ export const fetchInferHubCatalog = (
     return parseInferHubModels(raw)
   })
 
+const INFERHUB_NON_CHAT_OUTPUTS = new Set(["image", "video", "audio", "embedding"])
+const isInferHubNonChat = (item: InferHubCatalogModel): boolean =>
+  item.outputModality !== null && INFERHUB_NON_CHAT_OUTPUTS.has(item.outputModality.toLowerCase())
+
 /** List InferHub models with live marketplace ask prices, official discounts, and synthesized alias metadata. */
 export const listInferHubModels = (request: ListRequest): Effect.Effect<Array<ListedModel>, ModelListError> =>
   Effect.gen(function* () {
@@ -192,7 +196,7 @@ export const listInferHubModels = (request: ListRequest): Effect.Effect<Array<Li
     // cheapest ask price, official list price, context window, vision, and reasoning metadata.
     const byNorm = new Map<string, Array<InferHubCatalogModel>>()
     for (const item of catalog) {
-      if (item.isAlias || item.outputModality === "image" || item.outputModality === "video") continue
+      if (item.isAlias || isInferHubNonChat(item)) continue
       const norm = inferHubNormalizeModelName(item.id)
       const list = byNorm.get(norm) ?? []
       list.push(item)
@@ -201,7 +205,7 @@ export const listInferHubModels = (request: ListRequest): Effect.Effect<Array<Li
 
     const out: Array<ListedModel> = []
     for (const item of catalog) {
-      if (item.outputModality === "image" || item.outputModality === "video") continue
+      if (isInferHubNonChat(item)) continue
       const members = item.isAlias ? (byNorm.get(inferHubNormalizeModelName(item.id)) ?? []) : [item]
       // Skip bare aliases with no backing text rail (image/video-only or currently unserved/retired aliases).
       if (item.isAlias && members.length === 0 && !item.isFree && item.minAskIn === null && item.officialIn === null) {

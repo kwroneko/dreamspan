@@ -71,7 +71,7 @@ export function useModelChoices(
 }
 
 interface Read {
-  readonly models: ReadonlyArray<ModelChoice & { readonly hidden: boolean }>
+  readonly models: ReadonlyArray<ModelChoice & { readonly hidden: boolean; readonly missing: boolean }>
   readonly connections: number
   readonly failed: ReadonlyArray<ModelListFailure>
   readonly error: string | null
@@ -127,7 +127,8 @@ export const readModelChoices = (client: AppClient["Service"]) =>
                 efforts: supportedEfforts(resolved),
                 price,
                 originalPrice: model.upstream.originalPrice ?? null,
-                hidden: model.hidden
+                hidden: model.hidden,
+                missing: typeof model.missingSince === "number"
               }
             })
           : []
@@ -213,11 +214,18 @@ export function useModelChoiceList(
   }, [enabled, lookedFor, attempt, version])
   const choices = useMemo(
     () =>
-      (read?.models ?? []).flatMap(({ hidden, ...choice }) =>
-        !hidden
+      (read?.models ?? []).flatMap(({ hidden, missing, ...choice }) =>
+        !hidden && !missing
           ? [choice]
           : currentValues.includes(choice.value)
-            ? [{ ...choice, hidden: true, label: `${choice.label} (hidden)`, name: `${choice.name} (hidden)` }]
+            ? [
+                {
+                  ...choice,
+                  hidden: true,
+                  label: `${choice.label} (${hidden ? "hidden" : "no longer listed"})`,
+                  name: `${choice.name} (${hidden ? "hidden" : "no longer listed"})`
+                }
+              ]
             : []
       ),
     [read, currentValues]
