@@ -125,6 +125,13 @@ const definitions: ReadonlyArray<SettingDefinition> = [
   { id: "generation.prep_model", scope: "user", schema: Schema.NullOr(PrepModelDefault) },
   { id: "generation.prep_post_sync", scope: "user", schema: Schema.Boolean },
   { id: "generation.post_sync_model", scope: "user", schema: Schema.NullOr(PostSyncModelDefault) },
+  { id: "generation.image_model", scope: "user", schema: Schema.NullOr(ModelChoice) },
+  { id: "generation.sidecar_model", scope: "user", schema: Schema.NullOr(PostSyncModelDefault) },
+  {
+    id: "generation.sidecar_timing",
+    scope: "user",
+    schema: Schema.NullOr(Schema.Literals(["during_write", "after_write"]))
+  },
   { id: "generation.preset", scope: "user", schema: Schema.NullOr(Schema.String) },
   { id: "generation.judge", scope: "user", schema: Schema.NullOr(ModelChoice) },
   // Whether the judge also reads a reply that was never sent (spec/REPLY-CONTRACT.md §3.6).

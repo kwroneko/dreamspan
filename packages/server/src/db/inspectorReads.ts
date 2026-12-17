@@ -560,8 +560,24 @@ export const makeInspectorReadHandlers = Effect.gen(function* () {
       let requests = allRequests
       let fallbackModelDisplay: NonNullable<WireContext["display"]>["model"] | null = null
 
+      const [sidecarRow] = yield* sql<{
+        readonly id: string
+        readonly sent_context_json: string | null
+      }>`
+        SELECT r.id, p.sent_context_json
+        FROM rollouts r LEFT JOIN rollout_payloads p ON p.rollout_id = r.id
+        WHERE r.spawned_by_rollout_id = ${row.rollout_id} AND r.role = 'sidecar'
+        ORDER BY r.created_at DESC, r.id DESC LIMIT 1`
+      const sidecarReqs = sidecarRow ? yield* rolloutUsage(sql, userId, sidecarRow.id) : []
+      const sidecarRaw = sidecarRow?.sent_context_json
+        ? (JSON.parse(sidecarRow.sent_context_json) as WireContext & {
+            readonly phases?: Partial<Record<SplitPhase, WireContext>>
+          })
+        : null
+      const sidecarWire: WireContext | null = sidecarRaw ? (sidecarRaw.phases?.sidecar ?? sidecarRaw) : null
+
       const recordedPhases = rootWire?.phases
-      const phaseOrder: ReadonlyArray<SplitPhase> = ["prep", "write", "post"]
+      const phaseOrder: ReadonlyArray<"prep" | "write" | "post"> = ["prep", "write", "post"]
       const presentRecorded = recordedPhases ? phaseOrder.filter((p) => recordedPhases[p] !== undefined) : []
       if (presentRecorded.length > 0 && recordedPhases) {
         const assigned = new Set<string>()
@@ -590,14 +606,48 @@ export const makeInspectorReadHandlers = Effect.gen(function* () {
             capture: pw.display ? "captured" : "unavailable"
           }
         })
+        if (sidecarRow) {
+          reqsByPhase.set("sidecar", [...sidecarReqs])
+          phases.push({
+            phase: "sidecar",
+            model: sidecarWire?.display?.model?.model ?? sidecarReqs[0]?.model_key ?? null,
+            connection: sidecarWire?.display?.model?.connection ?? sidecarReqs[0]?.connection_name ?? null,
+            requests: sidecarReqs.length,
+            capture: sidecarWire?.display ? "captured" : "unavailable"
+          })
+        }
+        const allPhaseKeys: ReadonlyArray<SplitPhase> = [
+          ...presentRecorded,
+          ...(sidecarRow ? (["sidecar"] as const) : [])
+        ]
         activePhase =
-          requestedPhase && presentRecorded.includes(requestedPhase)
+          requestedPhase && allPhaseKeys.includes(requestedPhase)
             ? requestedPhase
             : presentRecorded.includes("write")
               ? "write"
               : presentRecorded[0]!
-        wire = recordedPhases[activePhase] ?? null
+        wire = activePhase === "sidecar" ? sidecarWire : (recordedPhases[activePhase] ?? null)
         requests = reqsByPhase.get(activePhase) ?? []
+      } else if (sidecarRow) {
+        phases = [
+          {
+            phase: "write",
+            model: rootWire?.display?.model?.model ?? allRequests[0]?.model_key ?? null,
+            connection: rootWire?.display?.model?.connection ?? allRequests[0]?.connection_name ?? null,
+            requests: allRequests.length,
+            capture: rootWire?.display ? "captured" : "unavailable"
+          },
+          {
+            phase: "sidecar",
+            model: sidecarWire?.display?.model?.model ?? sidecarReqs[0]?.model_key ?? null,
+            connection: sidecarWire?.display?.model?.connection ?? sidecarReqs[0]?.connection_name ?? null,
+            requests: sidecarReqs.length,
+            capture: sidecarWire?.display ? "captured" : "unavailable"
+          }
+        ]
+        activePhase = requestedPhase === "sidecar" ? "sidecar" : "write"
+        wire = activePhase === "sidecar" ? sidecarWire : rootWire
+        requests = activePhase === "sidecar" ? sidecarReqs : allRequests
       } else if (snapshot?.agent && allRequests.length > 1) {
         // Retroactive phase separation for split-model runs recorded before `$.phases` existed:
         // top-level sent_context_json is Write's exact wire; Prep's requests have a different model_key.
@@ -1015,7 +1065,7 @@ export const makeInspectorReadHandlers = Effect.gen(function* () {
             FROM llm_requests q
             WHERE q.version_id IN ${sql.in([...allRetryVersionIds])}
               AND q.owner_user_id = ${userId}
-              AND q.purpose IN ('generation', 'workshop', 'decision')
+              AND q.purpose IN ('generation', 'workshop', 'decision', 'image_gen')
               AND q.ended_at IS NOT NULL`
           for (const row of retryReqRows) {
             const list = retryRequestsByVersion.get(row.version_id) ?? []

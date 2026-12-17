@@ -72,6 +72,7 @@ const oracle: { readonly [K in StateEventData["key"]]?: Expected } = {
   "lorebook.embedded": { value: (t) => ({ entity: t.card.entity, on: false }) },
   "agent.mcp": { value: (t) => ({ connection: t.mcp, on: true }) },
   "agent.mcp_helper": { value: (t) => ({ connection: t.mcp, on: true }) },
+  "agent.mcp_sidecar": { value: (t) => ({ connection: t.mcp, on: true }) },
   "agent.permission": { value: (t) => ({ note: t.note.entity, card: t.card.entity, field: "description", on: true }) },
   "workshop.attached": { value: (t) => ({ chat: t.chat }), creationOnly: true },
   // Written only by CreateWorkshop and the fork hook (pairing), and by the version insert (story_at).

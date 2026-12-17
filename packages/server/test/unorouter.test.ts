@@ -348,9 +348,12 @@ describe("UnoRouter listing, balance, and RouteGuard runtime", () => {
         fetch: fetchMock,
         scrub: (s) => s
       })
-      assert.strictEqual(listed.length, 1)
-      assert.strictEqual(listed[0]!.upstream.price?.input, 1.5)
-      assert.strictEqual(listed[0]!.upstream.originalPrice?.input, 3.0)
+      const chatListed = listed.filter((m) => !m.upstream.imageOnly)
+      const imageListed = listed.filter((m) => m.upstream.imageGen === true)
+      assert.strictEqual(chatListed.length, 1)
+      assert.isAtLeast(imageListed.length, 1)
+      assert.strictEqual(chatListed[0]!.upstream.price?.input, 1.5)
+      assert.strictEqual(chatListed[0]!.upstream.originalPrice?.input, 3.0)
     })
   )
 

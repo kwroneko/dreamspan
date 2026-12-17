@@ -34,7 +34,7 @@ export const presetPages = [
     sections: [
       { id: "defaults", label: "Tool defaults", detail: "Built-in tools and MCP servers" },
       { id: "workflow", label: "Workflow", detail: "Models, reply format and limits" },
-      { id: "split", label: "Split models", detail: "Prep and post-reply instructions" },
+      { id: "split", label: "Split models", detail: "Prep, post-reply and sidecar instructions" },
       { id: "nudge", label: "Unsent replies", detail: "Reminder to use the send tool" }
     ]
   },
@@ -63,6 +63,7 @@ export function presetSectionFor([key, field]: FieldPath): PresetSection {
       switch (field) {
         case "prep_prompt":
         case "post_sync_prompt":
+        case "sidecar_prompt":
           return "split"
         case "merge_section_prompt":
         case "merge_join_prompt":

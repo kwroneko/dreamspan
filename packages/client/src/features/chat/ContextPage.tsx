@@ -1108,7 +1108,8 @@ function Responses({ run }: { run: SummaryRunContext }) {
 const PHASE_LABELS: Record<SplitPhase, string> = {
   prep: "Prep",
   write: "Write",
-  post: "Post-sync"
+  post: "Post-sync",
+  sidecar: "Sidecar"
 }
 
 function PhaseSwitcher({ run, viewed }: { run: RunContext; viewed: { readonly fork?: ForkId } }) {

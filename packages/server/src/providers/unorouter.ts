@@ -304,9 +304,8 @@ export const fetchUnoRouterModelGroups = (
     return parsed
   })
 
-const UNOROUTER_NON_CHAT_TAGS = new Set(["image", "embedding", "tts", "stt", "rerank", "moderation", "music"])
+const UNOROUTER_NON_CHAT_TAGS = new Set(["embedding", "tts", "stt", "rerank", "moderation", "music"])
 const UNOROUTER_NON_CHAT_ENDPOINTS = new Set([
-  "image-generation",
   "aihorde",
   "embedding",
   "audio",
@@ -347,6 +346,25 @@ export const listUnoRouterModels = (request: ListRequest): Effect.Effect<Array<L
         [...tags].some((t) => UNOROUTER_NON_CHAT_TAGS.has(t)) ||
         [...endpoints].some((e) => UNOROUTER_NON_CHAT_ENDPOINTS.has(e))
       ) {
+        continue
+      }
+      const isImageGen = tags.has("image") || endpoints.has("image-generation")
+      if (isImageGen) {
+        const isFreeImg = cat?.isFree === true || id.endsWith(":free")
+        const perRequest = !isFreeImg && cat?.fixedPrice != null && cat.fixedPrice >= 0 ? cat.fixedPrice : undefined
+        out.push({
+          key: id,
+          upstream: {
+            imageGen: true,
+            imageOnly: true,
+            imageWire: "openai-images",
+            ...(isFreeImg
+              ? { price: { input: 0, output: 0, perRequest: 0 } }
+              : perRequest !== undefined
+                ? { price: { input: 0, output: 0, perRequest } }
+                : {})
+          }
+        })
         continue
       }
       const isFree = cat?.isFree === true || id.endsWith(":free")

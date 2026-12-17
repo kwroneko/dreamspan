@@ -291,7 +291,7 @@ export const RefusalRetryCostSummary = Schema.Struct({
 export type RefusalRetryCostSummary = typeof RefusalRetryCostSummary.Type
 
 /** Split-model agentic RP phase (Prep → Write → optional Post-reply sync). */
-export const SplitPhase = Schema.Literals(["prep", "write", "post"])
+export const SplitPhase = Schema.Literals(["prep", "write", "post", "sidecar"])
 export type SplitPhase = typeof SplitPhase.Type
 
 /** Summary of one executed phase in a split-model run, for the Request Inspector phase switcher. */

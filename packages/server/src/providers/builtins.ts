@@ -22,6 +22,7 @@ import { builtinTextCounters } from "./textCounters.ts"
 import { builtinModelCatalogs } from "./contextCatalog.ts"
 import { builtinContextLimitParsers, builtinOutputLimitParsers } from "./contextLimits.ts"
 import { systemOneKind } from "./systemOne.ts"
+import { builtinImageAdapters, falKind, novelaiKind } from "./imageGen.ts"
 import { bedrockKind } from "./bedrock.ts"
 import { bedrockOpenAIChatKind, bedrockOpenAIResponsesKind } from "./bedrockOpenAI.ts"
 import { vertexKind } from "./vertex.ts"
@@ -59,6 +60,7 @@ export const builtinKinds: ReadonlyArray<ProviderKindEntry> = [
     streams: completions,
     defaultBaseUrl: "https://api.openai.com/v1",
     keyOptional: true,
+    imageCapable: true,
     list: "openai"
   }),
   kind({
@@ -79,6 +81,7 @@ export const builtinKinds: ReadonlyArray<ProviderKindEntry> = [
     streams: openAIResponsesApi(),
     defaultBaseUrl: "https://api.openai.com/v1",
     keyOptional: false,
+    imageCapable: true,
     list: "openai"
   }),
   kind({
@@ -89,6 +92,7 @@ export const builtinKinds: ReadonlyArray<ProviderKindEntry> = [
     streams: completions,
     defaultBaseUrl: "https://openrouter.ai/api/v1",
     keyOptional: false,
+    imageCapable: true,
     list: "openai"
   }),
   kind({
@@ -99,6 +103,7 @@ export const builtinKinds: ReadonlyArray<ProviderKindEntry> = [
     streams: openAIResponsesApi(),
     defaultBaseUrl: "https://openrouter.ai/api/v1",
     keyOptional: false,
+    imageCapable: true,
     list: "openai"
   }),
   kind({
@@ -109,6 +114,7 @@ export const builtinKinds: ReadonlyArray<ProviderKindEntry> = [
     streams: completions,
     defaultBaseUrl: "https://api.unorouter.com/v1",
     keyOptional: false,
+    imageCapable: true,
     list: "unorouter"
   }),
   kind({
@@ -119,6 +125,7 @@ export const builtinKinds: ReadonlyArray<ProviderKindEntry> = [
     streams: anthropicMessagesApi(),
     defaultBaseUrl: "https://api.unorouter.com",
     keyOptional: false,
+    imageCapable: true,
     list: "unorouter"
   }),
   kind({
@@ -129,6 +136,7 @@ export const builtinKinds: ReadonlyArray<ProviderKindEntry> = [
     streams: completions,
     defaultBaseUrl: "https://api.inferhub.dev/v1",
     keyOptional: false,
+    imageCapable: true,
     list: "inferhub"
   }),
   kind({
@@ -139,6 +147,7 @@ export const builtinKinds: ReadonlyArray<ProviderKindEntry> = [
     streams: openAIResponsesApi(),
     defaultBaseUrl: "https://api.inferhub.dev/v1",
     keyOptional: false,
+    imageCapable: true,
     list: "inferhub"
   }),
   kind({
@@ -149,6 +158,7 @@ export const builtinKinds: ReadonlyArray<ProviderKindEntry> = [
     streams: anthropicMessagesApi(),
     defaultBaseUrl: "https://api.inferhub.dev",
     keyOptional: false,
+    imageCapable: true,
     list: "inferhub"
   }),
   kind({
@@ -159,6 +169,7 @@ export const builtinKinds: ReadonlyArray<ProviderKindEntry> = [
     streams: googleGenerativeAIApi(),
     defaultBaseUrl: "https://api.inferhub.dev/v1beta",
     keyOptional: false,
+    imageCapable: true,
     list: "inferhub"
   }),
   kind({
@@ -169,6 +180,7 @@ export const builtinKinds: ReadonlyArray<ProviderKindEntry> = [
     streams: completions,
     defaultBaseUrl: "https://api.naga.ac/v1",
     keyOptional: false,
+    imageCapable: true,
     list: "naga"
   }),
   kind({
@@ -179,6 +191,7 @@ export const builtinKinds: ReadonlyArray<ProviderKindEntry> = [
     streams: openAIResponsesApi(),
     defaultBaseUrl: "https://api.naga.ac/v1",
     keyOptional: false,
+    imageCapable: true,
     list: "nagaResponses"
   }),
   kind({
@@ -189,6 +202,7 @@ export const builtinKinds: ReadonlyArray<ProviderKindEntry> = [
     streams: anthropicMessagesApi(),
     defaultBaseUrl: "https://api.naga.ac",
     keyOptional: false,
+    imageCapable: true,
     list: "nagaMessages"
   }),
   kind({
@@ -209,6 +223,7 @@ export const builtinKinds: ReadonlyArray<ProviderKindEntry> = [
     streams: googleGenerativeAIApi(),
     defaultBaseUrl: "https://generativelanguage.googleapis.com/v1beta",
     keyOptional: false,
+    imageCapable: true,
     list: "google"
   }),
   // Claude on Amazon Bedrock: Anthropic's Messages API in Bedrock's framing and signing.
@@ -219,7 +234,10 @@ export const builtinKinds: ReadonlyArray<ProviderKindEntry> = [
   bedrockOpenAIResponsesKind,
   bedrockOpenAIChatKind,
   // Decision models (spec/AGENTIC.md §7): asked only for the points a user turns on.
-  systemOneKind
+  systemOneKind,
+  // Dedicated image-only providers (spec/IMAGE-MODELS-AND-SIDECAR.md §2).
+  novelaiKind,
+  falKind
 ].map((entry) => ({ ...entry, ...(outputLimiters[entry.api] ? { limitOutput: outputLimiters[entry.api]! } : {}) }))
 
 /** The registry with every built-in registered for the layer's lifetime. */
@@ -229,6 +247,7 @@ export const layer = Layer.effectDiscard(
     // Providers first: each names its kinds (API types) and sets its connections' defaults.
     for (const provider of builtinProviders) yield* registry.providers.register(provider)
     for (const entry of builtinKinds) yield* registry.kinds.register(entry)
+    for (const adapter of builtinImageAdapters) yield* registry.imageGenerators.register(adapter)
     for (const shim of builtinShims) yield* registry.shims.register(shim)
     // Signed reasoning goes back only into the conversation that wrote it (thinkingBinding.ts).
     for (const binding of builtinThinkingBindings) yield* registry.thinkingBindings.register(binding)

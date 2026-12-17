@@ -47,6 +47,7 @@ import { shownModel } from "../chat/shownModel.ts"
 import { ChatHub } from "../chat/ChatHub.ts"
 import { Generator } from "../chat/Generator.ts"
 import { Generations } from "../chat/Generations.ts"
+import { SidecarRunner } from "../chat/SidecarRunner.ts"
 import { Reader, Writer } from "../db/Database.ts"
 import { rewriteText } from "../chat/rewrites.ts"
 import { DraftTooLarge } from "../db/ops.ts"
@@ -1220,13 +1221,21 @@ export const makeChatEventHandlers = Effect.gen(function* () {
   const hub = yield* ChatHub
   const warmth = yield* CacheWarmth
   const generations = yield* Generations
+  const sidecars = yield* Effect.serviceOption(SidecarRunner)
   const userId = Effect.map(CurrentUser, (user) => user.id)
   return {
     SubscribeChat: ({ chatId }: { readonly chatId: ChatId }) =>
       Stream.unwrap(
         Effect.gen(function* () {
           const id = yield* userId
-          const queue = yield* hub.subscribe(chatId, () => ({ _tag: "Hello", live: generations.live(chatId) }))
+          const queue = yield* hub.subscribe(chatId, () => {
+            const liveSidecars = Option.isSome(sidecars) ? sidecars.value.liveIn(chatId) : []
+            return {
+              _tag: "Hello",
+              live: generations.live(chatId),
+              ...(liveSidecars.length > 0 ? { liveSidecars } : {})
+            }
+          })
           // Checked once subscribed, so a chat deleted in between can't leave a subscription
           // its close missed. Nothing is sent before it, so nothing reaches another user.
           yield* reader.GetChat({ userId: id, chatId })
@@ -1244,6 +1253,7 @@ export const makeMessageVersionHandlers = Effect.gen(function* () {
   const hub = yield* ChatHub
   const generator = yield* Generator
   const generations = yield* Generations
+  const sidecars = yield* Effect.serviceOption(SidecarRunner)
   const userId = Effect.map(CurrentUser, (user) => user.id)
   const needGenerator = Option.isSome(generator)
     ? Effect.void
@@ -1409,6 +1419,35 @@ export const makeMessageVersionHandlers = Effect.gen(function* () {
           })
         }
         return entry
-      }).pipe(Effect.uninterruptible, internal("SplitSwipe"))
-  } satisfies Pick<Parameters<typeof AppApi.of>[0], "ReadMessageVersion" | "SplitSwipe">
+      }).pipe(Effect.uninterruptible, internal("SplitSwipe")),
+    RunSidecar: ({ versionId, forkId }) =>
+      Effect.gen(function* () {
+        yield* needGenerator
+        if (Option.isNone(sidecars))
+          return yield* new GenerationUnavailable({ message: "Sidecar runner is unavailable on this server." })
+        const id = yield* userId
+        const started = yield* sidecars.value.runManual({ userId: id, versionId, forkId: forkId ?? null })
+        return { started }
+      }).pipe(internal("RunSidecar")),
+    StopSidecar: ({ versionId }) =>
+      Effect.gen(function* () {
+        const id = yield* userId
+        const stopped = Option.isSome(sidecars) ? yield* sidecars.value.stop(id, versionId) : false
+        return { stopped }
+      }).pipe(internal("StopSidecar")),
+    UpdateChatBackground: ({ chatId, mediaId, name, description }) =>
+      Effect.gen(function* () {
+        const id = yield* userId
+        return yield* writer.UpdateChatBackground({
+          userId: id,
+          ...(chatId === undefined ? {} : { chatId }),
+          mediaId,
+          ...(name === undefined ? {} : { name }),
+          ...(description === undefined ? {} : { description })
+        })
+      }).pipe(internal("UpdateChatBackground"))
+  } satisfies Pick<
+    Parameters<typeof AppApi.of>[0],
+    "ReadMessageVersion" | "SplitSwipe" | "RunSidecar" | "StopSidecar" | "UpdateChatBackground"
+  >
 })

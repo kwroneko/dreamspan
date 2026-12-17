@@ -155,6 +155,7 @@ import { TextTokens } from "./providers/TextTokens.ts"
 import { CacheWarmth } from "./chat/CacheWarmth.ts"
 import { ChatHub } from "./chat/ChatHub.ts"
 import { Generations } from "./chat/Generations.ts"
+import { SidecarRunner } from "./chat/SidecarRunner.ts"
 import * as ContextGenerator from "./chat/ContextGenerator.ts"
 import { Generator } from "./chat/Generator.ts"
 import { AppConfig } from "./config.ts"
@@ -941,6 +942,7 @@ export const serverWith = <E>(
         )
         .pipe(
           Layer.provideMerge(generator),
+          Layer.provideMerge(SidecarRunner.layer),
           Layer.provideMerge(summaries),
           // The refusal judge registers itself with the summary checks the summarizer runs.
           Layer.provideMerge(RefusalJudge.layer.pipe(Layer.provideMerge(SummaryChecks.layer))),

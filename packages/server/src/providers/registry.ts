@@ -17,6 +17,7 @@ import type { ModelCatalog } from "./contextCatalog.ts"
 import type { ContextLimitParser, OutputLimitParser } from "./contextLimits.ts"
 import type { CompatShim } from "./shims.ts"
 import type { ThinkingBinding } from "./thinkingBinding.ts"
+import type { ImageGeneratorAdapter } from "./imageGen.ts"
 import { ProviderDefinitions } from "./definitions.ts"
 
 export type Catalog = Readonly<Record<string, Model<Api>>>
@@ -60,6 +61,10 @@ export interface ProviderKindEntry {
   readonly secretsOf?: (apiKey: string) => ReadonlyArray<string>
   /** Its model list is a catalog, fetched from nowhere: a test of the connection sends nothing. */
   readonly listsCatalog?: boolean
+  /** Generates images only (spec/IMAGE-MODELS-AND-SIDECAR.md); refused for text replies. */
+  readonly imageOnly?: boolean
+  /** May list image-generation models alongside text models. */
+  readonly imageCapable?: boolean
 }
 
 /** What a kind's transport is given besides the fetch it wraps. */
@@ -236,6 +241,8 @@ export interface ProviderRegistryShape {
   readonly shims: Registry<CompatShim>
   /** Wire formats whose signed reasoning is bound to its conversation (thinkingBinding.ts). */
   readonly thinkingBindings: Registry<ThinkingBinding>
+  /** Normalized image generation wire adapters (spec/IMAGE-MODELS-AND-SIDECAR.md). */
+  readonly imageGenerators: Registry<ImageGeneratorAdapter>
 }
 
 export class ProviderRegistry extends Context.Service<ProviderRegistry, ProviderRegistryShape>()(
@@ -258,7 +265,8 @@ export const empty = Layer.effect(
       contextLimits: makeRegistry<ContextLimitParser>(),
       outputLimits: makeRegistry<OutputLimitParser>(),
       shims: makeRegistry<CompatShim>(),
-      thinkingBindings: makeRegistry<ThinkingBinding>()
+      thinkingBindings: makeRegistry<ThinkingBinding>(),
+      imageGenerators: makeRegistry<ImageGeneratorAdapter>()
     })
   )
 ).pipe(Layer.provideMerge(ProviderDefinitions.layer))

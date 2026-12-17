@@ -68,6 +68,9 @@ export const FINISH_PREP = "finish_prep"
 /** Terminal tool name ending Phase 3 (Post-reply sync) in split-model agentic RP. */
 export const FINISH_POST = "finish_post"
 
+/** Terminal tool name ending the 4th role (Sidecar phase) in multi-phase agentic RP. */
+export const FINISH_SIDECAR = "finish_sidecar"
+
 /** Default base instructions for `agent_writer` Phase 1 (DM / referee Prep) when `utility_prompts.prep_prompt` is empty. */
 export const DEFAULT_AGENT_PREP_PROMPT =
   "You are the behind-the-scenes DM and rules referee preparing this turn before another model writes the prose reply. Look up any needed lore or rules, roll dice for uncertain actions or NPC checks, update your DM and HUD notes, and decide the turn's concrete outcomes and hooks. Do NOT write story prose or dictate exact dialogue or wording—keep your handoff to concise decisions, mechanics, and facts so the writer has creative freedom."
@@ -83,6 +86,10 @@ export const DEFAULT_PREP_PROMPT = DEFAULT_AGENT_PREP_PROMPT
 export const DEFAULT_POST_SYNC_PROMPT =
   "The newly written reply (along with the prep handoff and the writer's private reasoning/notes, when present) is shown above. Review what actually happened and update durable chat state (notes/HUD, presence, cards, or unpinning stale working context) ONLY where state changed and is not already recorded. Persist any hidden DM plans, secret counters, or behind-the-scenes facts from the writer's private notes into hidden notes (hidden=true) rather than leaking them into visible HUD notes. Do not write story prose."
 
+/** Default base instructions for the 4th role (Sidecar phase) when `utility_prompts.sidecar_prompt` is empty. */
+export const DEFAULT_SIDECAR_PROMPT =
+  "You are an asynchronous sidecar agent running alongside this roleplay turn. Do NOT write story prose or modify dialogue. Check <story_assets> (or call list_assets) before generating anything: reuse an existing background or asset when the location/scene matches, pass character card portraits or saved reference assets (via reference_media_ids / references) for visual consistency, and always supply a short memorable name and clear 1–2 sentence visual description when saving a new background or reusable asset. If you have vision, inspect generated images before committing them with attach_image or set_chat_background; skip generation when nothing visually significant changed."
+
 /** Minimal terminal-tool contract appended to custom `prep_prompt` overrides that omit `finish_prep`. */
 export const prepContract = (noReply: boolean) =>
   noReply
@@ -91,6 +98,10 @@ export const prepContract = (noReply: boolean) =>
 
 /** Minimal terminal-tool contract appended to custom `post_sync_prompt` overrides that omit `finish_post`. */
 export const postSyncContract = () => `When finished (or immediately if nothing changed), call ${FINISH_POST}.`
+
+/** Minimal terminal-tool contract appended to custom `sidecar_prompt` overrides that omit `finish_sidecar`. */
+export const sidecarContract = () =>
+  `When finished (or immediately if nothing needs to be done), call ${FINISH_SIDECAR}.`
 
 /** Default instructions for split-model Phase 1 (Prep), tailored to `agent_writer` vs `research_*`. */
 export const prepInstructions = (
@@ -122,6 +133,24 @@ export const postSyncInstructions = (offered: ReadonlyArray<string>) =>
     DEFAULT_POST_SYNC_PROMPT,
     offered.length > 0 ? "Keep note edits concise and batch independent edits in parallel." : "",
     postSyncContract()
+  ]
+    .filter(Boolean)
+    .join(" ")
+
+/** Default instructions for the 4th role (Sidecar phase). */
+export const sidecarInstructions = (offered: ReadonlyArray<string>, timing: "during_write" | "after_write") =>
+  [
+    DEFAULT_SIDECAR_PROMPT,
+    timing === "during_write"
+      ? "You are running in parallel while the writer drafts this turn; rely on the conversation history and <turn_prep> handoff."
+      : "The newly written reply is shown above; align any visual or sidecar actions with what actually happened.",
+    offered.includes("attach_image")
+      ? "Use attach_image to attach an illustration to this message (excluded from future writer context by default)."
+      : "",
+    offered.includes("set_chat_background")
+      ? "Use set_chat_background only when the scene location, lighting, or atmosphere changes."
+      : "",
+    sidecarContract()
   ]
     .filter(Boolean)
     .join(" ")

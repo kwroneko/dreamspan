@@ -16,7 +16,8 @@ export const RequestPurpose = Schema.Literals([
   "workshop",
   "idle_job",
   "edit",
-  "test"
+  "test",
+  "image_gen"
 ])
 export type RequestPurpose = typeof RequestPurpose.Type
 

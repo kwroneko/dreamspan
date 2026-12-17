@@ -184,9 +184,12 @@ export const fetchInferHubCatalog = (
     return parseInferHubModels(raw)
   })
 
-const INFERHUB_NON_CHAT_OUTPUTS = new Set(["image", "video", "audio", "embedding"])
+const INFERHUB_NON_CHAT_OUTPUTS = new Set(["video", "audio", "embedding"])
+const isInferHubImage = (item: InferHubCatalogModel): boolean =>
+  item.outputModality !== null && item.outputModality.toLowerCase() === "image"
 const isInferHubNonChat = (item: InferHubCatalogModel): boolean =>
-  item.outputModality !== null && INFERHUB_NON_CHAT_OUTPUTS.has(item.outputModality.toLowerCase())
+  item.outputModality !== null &&
+  (INFERHUB_NON_CHAT_OUTPUTS.has(item.outputModality.toLowerCase()) || isInferHubImage(item))
 
 /** List InferHub models with live marketplace ask prices, official discounts, and synthesized alias metadata. */
 export const listInferHubModels = (request: ListRequest): Effect.Effect<Array<ListedModel>, ModelListError> =>
@@ -205,6 +208,20 @@ export const listInferHubModels = (request: ListRequest): Effect.Effect<Array<Li
 
     const out: Array<ListedModel> = []
     for (const item of catalog) {
+      if (isInferHubImage(item)) {
+        const label = item.upstreamLabel ?? null
+        const name = label && item.prefix ? `${label} (${item.prefix})` : (label ?? undefined)
+        out.push({
+          key: item.id,
+          upstream: {
+            ...(name ? { name } : {}),
+            imageGen: true,
+            imageOnly: true,
+            imageWire: "openai-images"
+          }
+        })
+        continue
+      }
       if (isInferHubNonChat(item)) continue
       const members = item.isAlias ? (byNorm.get(inferHubNormalizeModelName(item.id)) ?? []) : [item]
       // Skip bare aliases with no backing text rail (image/video-only or currently unserved/retired aliases).

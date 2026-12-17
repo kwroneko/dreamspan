@@ -17,7 +17,13 @@ import { Providers } from "../providers/Providers.ts"
 import { GenerationFailed, type GenerationRequest, Generator } from "./Generator.ts"
 import { throughParse } from "./replySections.ts"
 import { ChatHub } from "./ChatHub.ts"
-import { parsePostSyncModelPick, parsePrepModelPick, resolveAgentSettings } from "@dreamspan/shared/agentDefaults.ts"
+import {
+  parseImageModelPick,
+  parsePostSyncModelPick,
+  parsePrepModelPick,
+  parseSidecarModelPick,
+  resolveAgentSettings
+} from "@dreamspan/shared/agentDefaults.ts"
 import {
   postSyncContract,
   postSyncInstructions,
@@ -33,11 +39,17 @@ import { planTurn } from "../agent/modes.ts"
 import type { OutputContract } from "../agent/modes.ts"
 import {
   buildTurnPrep,
+  DEFAULT_SIDECAR_TOOL_IDS,
   DM_WRITER_TOOL_IDS,
   POST_SYNC_TOOL_IDS,
   WRITE_DM_TOOL_IDS,
   type PrepHandoff
 } from "../agent/splitTurn.ts"
+import { makeRolloutMediaHost } from "../agent/mediaHost.ts"
+import { VISUAL_MEDIA_TOOL_IDS } from "../agent/tools/visualMedia.ts"
+import { buildStoryAssetsManifest } from "../agent/visualAssetsManifest.ts"
+import { SidecarRunner } from "./SidecarRunner.ts"
+import type { Tool } from "@earendil-works/pi-ai"
 import {
   finishPostDefinition,
   finishPrepDefinition,
@@ -98,6 +110,7 @@ export const layer = Layer.effect(
     // MCP servers' tools (spec/MCP.md M2), where the server runs the MCP client.
     const mcp = Option.getOrUndefined(yield* Effect.serviceOption(McpConnections))
     const workshopFiles = Option.getOrUndefined(yield* Effect.serviceOption(WorkshopFiles))
+    const sidecarRunner = Option.getOrUndefined(yield* Effect.serviceOption(SidecarRunner))
 
     // Rollouts a previous process left running ended with it; their versions were
     // interrupted the same way (Generations).
@@ -441,6 +454,23 @@ export const layer = Layer.effect(
           const mcpChoices = resolvedAgent.mcpChoices
           const parsedPrep = parsePrepModelPick(resolvedAgent.prepModel)
           const parsedPost = parsePostSyncModelPick(resolvedAgent.postSyncModel)
+          const parsedSidecar = parseSidecarModelPick(resolvedAgent.sidecarModel)
+          const parsedImg = parseImageModelPick(resolvedAgent.imageModel)
+          const defaultImageModel: { readonly connection: ConnectionId; readonly model: ModelId } | null = parsedImg
+            ? { connection: parsedImg.connection as ConnectionId, model: parsedImg.model as ModelId }
+            : (accountDefaults?.imageModel ?? null)
+          const makeMediaFor = (targetRolloutId: string) =>
+            makeRolloutMediaHost({
+              dataDir: config.dataDir,
+              userId,
+              chatId,
+              versionId,
+              rolloutId: targetRolloutId,
+              reader,
+              writer,
+              providers,
+              defaultImageModel
+            })
           const mcpListed =
             agentic && mcp && !profile.allowsOutside
               ? storyMcp
@@ -515,6 +545,11 @@ export const layer = Layer.effect(
             agentic && !profile.allowsOutside && state.storyReferenceFolder && workshopFiles
               ? yield* workshopFiles.storyReferenceManifest(userId, state.storyReferenceFolder)
               : null
+          const hasVisualTools = !profile.allowsOutside && tools.some((t) => VISUAL_MEDIA_TOOL_IDS.has(t.id))
+          const assetsManifest =
+            agentic && hasVisualTools
+              ? yield* buildStoryAssetsManifest(reader, { userId, chatId, forkId, leafSlotId: parent })
+              : ""
           const assemblyNow = Date.now()
           const assembleWith = (admitted?: { readonly stamp: string; readonly lore: ReadonlyArray<LoreAdmission> }) =>
             reader
@@ -543,6 +578,7 @@ export const layer = Layer.effect(
                         ...(plan.assembly?.workshop ? { workshop: true } : {}),
                         ...(turnNotes.length ? { turnNotes } : {}),
                         ...(referenceManifest ? { referenceManifest } : {}),
+                        ...(assetsManifest ? { assetsManifest } : {}),
                         ...(plan.assembly?.response ? { response: plan.assembly.response } : {}),
                         ...(markerSkills ? { skills: markerSkills } : {})
                       }
@@ -704,6 +740,40 @@ export const layer = Layer.effect(
                   : parsedPost.kind === "summary"
                     ? (summaryModelChoice ?? replyModelChoice)
                     : { connection: parsedPost.connection as ConnectionId, model: parsedPost.model as ModelId }
+          const sidecarModelChoice: { readonly connection: ConnectionId; readonly model: ModelId } | null =
+            parsedSidecar.kind === "off" || !sidecarRunner
+              ? null
+              : parsedSidecar.kind === "prep"
+                ? prepModelChoice
+                : parsedSidecar.kind === "write"
+                  ? replyModelChoice
+                  : parsedSidecar.kind === "summary"
+                    ? (summaryModelChoice ?? replyModelChoice)
+                    : { connection: parsedSidecar.connection as ConnectionId, model: parsedSidecar.model as ModelId }
+          const sidecarBuiltinTools: Array<RolloutTool<never>> =
+            sidecarModelChoice !== null
+              ? (resolvedAgent.sidecarTools ?? DEFAULT_SIDECAR_TOOL_IDS).flatMap((id) => {
+                  const tool = toolForKind(execution, chat.kind, id)
+                  return tool && !outsideEffect(tool.effect) ? [tool] : []
+                })
+              : []
+          const sidecarMcpTools: ReadonlyArray<RolloutTool<never>> =
+            sidecarModelChoice !== null && mcp && !profile.allowsOutside
+              ? yield* reader.McpStoryConnections({ userId }).pipe(
+                  Effect.map((conns) => {
+                    const servers = enabledStoryServers(conns, resolvedAgent.mcpSidecarChoices).filter(
+                      (s) => s.connection.transport !== "stdio" || mcp.localPrograms
+                    )
+                    return servers.length ? mcpOfferTools(mcp, servers) : []
+                  }),
+                  Effect.orElseSucceed(() => [] as Array<RolloutTool<never>>)
+                )
+              : []
+          const sidecarRunTools: ReadonlyArray<RolloutTool<never>> = [...sidecarBuiltinTools, ...sidecarMcpTools]
+          const sameModelChoice = (
+            a: { readonly connection: ConnectionId; readonly model: ModelId },
+            b: { readonly connection: ConnectionId; readonly model: ModelId }
+          ) => a.connection === b.connection && a.model === b.model
 
           const buildWriteStream = (opts: {
             readonly rolloutId: string
@@ -718,6 +788,7 @@ export const layer = Layer.effect(
             readonly onDone: (result: {
               readonly messages: ReadonlyArray<AgentMessage>
               readonly steps: ReadonlyArray<RolloutStep>
+              readonly wireTools: ReadonlyArray<Tool>
             }) => void
           }): Stream.Stream<import("./Generator.ts").GenerationChunk, GenerationFailed> =>
             Stream.unwrap(
@@ -753,6 +824,11 @@ export const layer = Layer.effect(
                       splitPhase: "write",
                       ...(opts.turnPrep ? { turnPrep: opts.turnPrep } : {}),
                       ...(writeHasStoryFiles && referenceManifest ? { referenceManifest } : {}),
+                      ...(writeIsAgentic &&
+                      opts.writeRunTools.some((t) => VISUAL_MEDIA_TOOL_IDS.has(t.id)) &&
+                      assetsManifest
+                        ? { assetsManifest }
+                        : {}),
                       ...(writeHasMcp && markerSkills ? { skills: markerSkills } : {})
                     }
                   })
@@ -855,6 +931,7 @@ export const layer = Layer.effect(
                       : {}),
                     reader,
                     writer,
+                    media: makeMediaFor(opts.rolloutId),
                     ...(refusalJudge ? { refusalJudge } : {}),
                     permit: makePermit({
                       registries: execution,
@@ -1093,7 +1170,12 @@ export const layer = Layer.effect(
           const postRunTools = postSyncModelChoice !== null ? runTools.filter((t) => POST_SYNC_TOOL_IDS.has(t.id)) : []
           const hasPrepPhase = resolvedAgent.splitMode !== "single"
           const hasPostPhase = postSyncModelChoice !== null && postRunTools.length > 0
-          const wantsMultiPhase = agentic && !plainTurn && !profile.allowsOutside && (hasPrepPhase || hasPostPhase)
+          const hasSidecarPhase =
+            sidecarModelChoice !== null && sidecarRunTools.length > 0 && sidecarRunner !== undefined
+          const effectiveSidecarTiming: "during_write" | "after_write" =
+            resolvedAgent.sidecarTiming === "during_write" && hasPrepPhase ? "during_write" : "after_write"
+          const wantsMultiPhase =
+            agentic && !plainTurn && !profile.allowsOutside && (hasPrepPhase || hasPostPhase || hasSidecarPhase)
           if (wantsMultiPhase) {
             const writeRunTools: ReadonlyArray<RolloutTool<never>> =
               resolvedAgent.splitMode === "agent_writer" || resolvedAgent.splitMode === "research_writer"
@@ -1135,6 +1217,9 @@ export const layer = Layer.effect(
                       speakerCardOnly: plan.assembly?.speakerCardOnly ?? false,
                       splitPhase: "prep",
                       ...(referenceManifest ? { referenceManifest } : {}),
+                      ...(prepRunTools.some((t) => VISUAL_MEDIA_TOOL_IDS.has(t.id)) && assetsManifest
+                        ? { assetsManifest }
+                        : {}),
                       ...(markerSkills ? { skills: markerSkills } : {})
                     }
                   })
@@ -1298,12 +1383,14 @@ export const layer = Layer.effect(
                       readonly handoff: PrepHandoff
                       readonly messages: ReadonlyArray<AgentMessage>
                       readonly steps: ReadonlyArray<RolloutStep>
+                      readonly wireTools: ReadonlyArray<Tool>
                     }
-                  | undefined = hasPrepPhase ? undefined : { handoff: {}, messages: [], steps: [] }
+                  | undefined = hasPrepPhase ? undefined : { handoff: {}, messages: [], steps: [], wireTools: [] }
                 let writeDone:
                   | {
                       readonly messages: ReadonlyArray<AgentMessage>
                       readonly steps: ReadonlyArray<RolloutStep>
+                      readonly wireTools: ReadonlyArray<Tool>
                     }
                   | undefined
                 let writtenText = ""
@@ -1339,6 +1426,7 @@ export const layer = Layer.effect(
                             : {}),
                           reader,
                           writer,
+                          media: makeMediaFor(rolloutId),
                           ...(refusalJudge ? { refusalJudge } : {}),
                           permit: makePermit({
                             registries: execution,
@@ -1374,6 +1462,44 @@ export const layer = Layer.effect(
                       })
                     : Stream.empty
 
+                const launchSidecar = (timing: "during_write" | "after_write", writtenReasoningTextArg?: string) =>
+                  hasSidecarPhase && sidecarModelChoice && sidecarRunner
+                    ? sidecarRunner.launch({
+                        userId,
+                        chatId,
+                        forkId,
+                        slotId,
+                        versionId,
+                        parentRolloutId: rolloutId,
+                        leafSlotId: generation.leafSlotId as SlotId | null,
+                        model: sidecarModelChoice,
+                        defaultImageModel,
+                        timing,
+                        tools: sidecarRunTools,
+                        ...(phase2TurnPrep ? { turnPrep: phase2TurnPrep } : {}),
+                        ...(timing === "after_write" ? { writtenReply: writtenText } : {}),
+                        ...(timing === "after_write" && writtenReasoningTextArg
+                          ? { writtenReasoning: writtenReasoningTextArg }
+                          : {}),
+                        speakerCardOnly: plan.assembly?.speakerCardOnly ?? false,
+                        ...(plan.turnCap !== undefined ? { turnCap: plan.turnCap } : {}),
+                        ...(timing === "during_write" && phase1 && sameModelChoice(sidecarModelChoice, prepModelChoice)
+                          ? { sharedWireTools: phase1.wireTools }
+                          : timing === "after_write" &&
+                              hasPrepPhase &&
+                              phase1 &&
+                              sameModelChoice(sidecarModelChoice, prepModelChoice)
+                            ? { sharedWireTools: phase1.wireTools }
+                            : timing === "after_write" &&
+                                !hasPrepPhase &&
+                                writeDone &&
+                                sameModelChoice(sidecarModelChoice, replyModelChoice)
+                              ? { sharedWireTools: writeDone.wireTools }
+                              : {}),
+                        request
+                      })
+                    : Effect.void
+
                 const phase2Stream = Stream.unwrap(
                   Effect.gen(function* () {
                     if (!phase1) return Stream.empty
@@ -1382,7 +1508,11 @@ export const layer = Layer.effect(
                     }
                     const turnPrep = hasPrepPhase ? buildTurnPrep(phase1.messages, prepFrozenTools, phase1.handoff) : ""
                     phase2TurnPrep = turnPrep
-                    return buildWriteStream({
+                    const startedDuringWrite = hasSidecarPhase && effectiveSidecarTiming === "during_write"
+                    if (startedDuringWrite) {
+                      yield* launchSidecar("during_write")
+                    }
+                    const writeStream = buildWriteStream({
                       rolloutId,
                       outputStrategy,
                       agentStrategy,
@@ -1406,19 +1536,18 @@ export const layer = Layer.effect(
                         writeDone = res
                       }
                     })
+                    return startedDuringWrite && sidecarRunner
+                      ? writeStream.pipe(
+                          Stream.onExit((exit) =>
+                            Exit.isFailure(exit) ? sidecarRunner.cancelInternal(versionId) : Effect.void
+                          )
+                        )
+                      : writeStream
                   })
                 )
 
                 const phase3Stream = Stream.unwrap(
                   Effect.gen(function* () {
-                    if (
-                      !hasPostPhase ||
-                      !postSyncModelChoice ||
-                      !phase1 ||
-                      phase1.handoff.pass === true ||
-                      writtenText.trim() === ""
-                    )
-                      return Stream.empty
                     const reasoningParts: Array<string> = []
                     const nativeReasoning = writtenReasoningText.trim()
                     if (nativeReasoning) reasoningParts.push(nativeReasoning)
@@ -1430,6 +1559,26 @@ export const layer = Layer.effect(
                       combinedReasoning.length <= maxReasoningChars
                         ? combinedReasoning
                         : `${combinedReasoning.slice(0, maxReasoningChars)}\n[Truncated at ${maxReasoningChars} characters.]`
+
+                    // Non-blocking after_write Sidecar fires right when Write finishes (concurrently with Post-sync & reading).
+                    if (
+                      hasSidecarPhase &&
+                      effectiveSidecarTiming === "after_write" &&
+                      phase1 &&
+                      phase1.handoff.pass !== true &&
+                      writtenText.trim() !== ""
+                    ) {
+                      yield* launchSidecar("after_write", writtenReasoning || undefined)
+                    }
+
+                    if (
+                      !hasPostPhase ||
+                      !postSyncModelChoice ||
+                      !phase1 ||
+                      phase1.handoff.pass === true ||
+                      writtenText.trim() === ""
+                    )
+                      return Stream.empty
                     const postAssembled = yield* reader
                       .AssembleContext({
                         userId,
@@ -1449,6 +1598,9 @@ export const layer = Layer.effect(
                           splitContract: postSyncContract(),
                           speakerCardOnly: plan.assembly?.speakerCardOnly ?? false,
                           splitPhase: "post",
+                          ...(postRunTools.some((t) => VISUAL_MEDIA_TOOL_IDS.has(t.id)) && assetsManifest
+                            ? { assetsManifest }
+                            : {}),
                           ...(phase2TurnPrep ? { turnPrep: phase2TurnPrep } : {}),
                           writtenReply: writtenText,
                           ...(writtenReasoning ? { writtenReasoning } : {})
@@ -1501,6 +1653,7 @@ export const layer = Layer.effect(
                           cardSkills: [],
                           reader,
                           writer,
+                          media: makeMediaFor(rolloutId),
                           ...(refusalJudge ? { refusalJudge } : {}),
                           onChanged: (target) => {
                             hub.publish(target, { _tag: "Reload" })
@@ -1664,6 +1817,7 @@ export const layer = Layer.effect(
                     ...(loadingWireFor(execution, model) ? { loadingWire: loadingWireFor(execution, model)! } : {}),
                     reader,
                     writer,
+                    media: makeMediaFor(rolloutId),
                     ...(refusalJudge ? { refusalJudge } : {}),
                     ...(profile.allowsOutside
                       ? {

@@ -1,0 +1,885 @@
+// Targeted tests for spec/IMAGE-MODELS-AND-SIDECAR.md (Units 1–4):
+// - Unified image-model discovery & filtering across OpenRouter, OpenAI, Google, NovelAI (V5 & V4.5), fal.ai
+// - Wire adapters (NovelAI V5 multipart + ZIP + transparent, NovelAI V4.5 JSON + ZIP, fal.ai, OpenAI, OpenRouter, Google)
+// - Branch-causal story assets, self-describing backgrounds, CCv3 card assets, <story_assets> manifest
+// - Non-blocking Sidecar 4th phase (KV-cache prefix sharing, attach_image default exclusion, RunSidecar, Inspector/Transcript)
+import { assert, describe, it } from "@effect/vitest"
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
+import type { AddressInfo } from "node:net"
+import { crc32 } from "node:zlib"
+import type { ChatEvent } from "@dreamspan/shared/chatApi.ts"
+import { cleanPresetAgentDefaults, resolveAgentSettings } from "@dreamspan/shared/agentDefaults.ts"
+import { isImageGenModel, isImageOnlyModel } from "@dreamspan/shared/providers.ts"
+import { foldState, type FoldableEvent } from "@dreamspan/shared/state.ts"
+import { Effect } from "effect"
+import { buildStoryAssetsManifest } from "../src/agent/visualAssetsManifest.ts"
+import { Reader } from "../src/db/Database.ts"
+import {
+  FAL_CATALOG,
+  falAdapter,
+  googleGeminiImageAdapter,
+  googleImagenAdapter,
+  NOVELAI_CATALOG,
+  novelAiAdapter,
+  openAiImagesAdapter,
+  openRouterImageAdapter
+} from "../src/providers/imageGen.ts"
+import { modelListers } from "../src/providers/modelLists.ts"
+import { client, serverLayer, testConfig } from "./support/config.ts"
+import { eventually, generateReply } from "./support/generation.ts"
+import { sse, startMockProvider } from "./support/mockProvider.ts"
+
+/** Valid 1x1 red PNG (67 bytes). */
+const ONE_PX_PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC",
+  "base64"
+)
+
+/** Builds a minimal valid stored-entry ZIP archive containing the given files. */
+const makeStoredZip = (files: ReadonlyArray<{ readonly name: string; readonly bytes: Uint8Array }>): Uint8Array => {
+  const locals: Array<Buffer> = []
+  const centrals: Array<Buffer> = []
+  let offset = 0
+  for (const file of files) {
+    const nameBytes = Buffer.from(file.name, "utf8")
+    const crc = crc32(file.bytes) >>> 0
+    const size = file.bytes.byteLength
+    const local = Buffer.alloc(30 + nameBytes.length + size)
+    local.writeUInt32LE(0x04034b50, 0)
+    local.writeUInt16LE(20, 4)
+    local.writeUInt16LE(0, 6)
+    local.writeUInt16LE(0, 8) // stored
+    local.writeUInt16LE(0, 10)
+    local.writeUInt16LE(0, 12)
+    local.writeUInt32LE(crc, 14)
+    local.writeUInt32LE(size, 18)
+    local.writeUInt32LE(size, 22)
+    local.writeUInt16LE(nameBytes.length, 26)
+    local.writeUInt16LE(0, 28)
+    nameBytes.copy(local, 30)
+    Buffer.from(file.bytes).copy(local, 30 + nameBytes.length)
+    locals.push(local)
+
+    const central = Buffer.alloc(46 + nameBytes.length)
+    central.writeUInt32LE(0x02014b50, 0)
+    central.writeUInt16LE(20, 4)
+    central.writeUInt16LE(20, 6)
+    central.writeUInt16LE(0, 8)
+    central.writeUInt16LE(0, 10)
+    central.writeUInt16LE(0, 12)
+    central.writeUInt16LE(0, 14)
+    central.writeUInt32LE(crc, 16)
+    central.writeUInt32LE(size, 20)
+    central.writeUInt32LE(size, 24)
+    central.writeUInt16LE(nameBytes.length, 28)
+    central.writeUInt16LE(0, 30)
+    central.writeUInt16LE(0, 32)
+    central.writeUInt16LE(0, 34)
+    central.writeUInt16LE(0, 36)
+    central.writeUInt32LE(0, 38)
+    central.writeUInt32LE(offset, 42)
+    nameBytes.copy(central, 46)
+    centrals.push(central)
+
+    offset += local.length
+  }
+  const cdSize = centrals.reduce((sum, b) => sum + b.length, 0)
+  const eocd = Buffer.alloc(22)
+  eocd.writeUInt32LE(0x06054b50, 0)
+  eocd.writeUInt16LE(0, 4)
+  eocd.writeUInt16LE(0, 6)
+  eocd.writeUInt16LE(files.length, 8)
+  eocd.writeUInt16LE(files.length, 10)
+  eocd.writeUInt32LE(cdSize, 12)
+  eocd.writeUInt32LE(offset, 16)
+  eocd.writeUInt16LE(0, 20)
+  return Buffer.concat([...locals, ...centrals, eocd])
+}
+
+/** Spins up a tiny local HTTP server for adapter/lister tests. */
+const withHttpServer = (handler: (req: IncomingMessage, res: ServerResponse, body: Buffer) => void) =>
+  Effect.acquireRelease(
+    Effect.promise(
+      () =>
+        new Promise<{ readonly url: string; readonly close: () => Promise<void> }>((resolve, reject) => {
+          const server = createServer((req, res) => {
+            const chunks: Array<Buffer> = []
+            req.on("data", (chunk: Buffer) => chunks.push(chunk))
+            req.on("end", () => handler(req, res, Buffer.concat(chunks)))
+          })
+          server.on("error", reject)
+          server.listen(0, "127.0.0.1", () => {
+            const addr = server.address() as AddressInfo
+            resolve({
+              url: `http://127.0.0.1:${addr.port}`,
+              close: () => new Promise<void>((done) => server.close(() => done()))
+            })
+          })
+        })
+    ),
+    (s) => Effect.promise(() => s.close())
+  )
+
+describe("Unit 1: Image-model discovery & wire adapters", () => {
+  it("exposes NovelAI V5 & V4.5 and fal.ai catalogs as image-only models", () => {
+    const v5 = NOVELAI_CATALOG.find((m) => m.key === "nai-diffusion-5-full")
+    const v45 = NOVELAI_CATALOG.find((m) => m.key === "nai-diffusion-4-5-full")
+    assert.isDefined(v5)
+    assert.isDefined(v45)
+    assert.isTrue(isImageGenModel({ upstream: v5!.upstream, overrides: {} }))
+    assert.isTrue(isImageOnlyModel({ upstream: v5!.upstream, overrides: {} }))
+    assert.strictEqual(v5!.upstream.imageWire, "novelai")
+    assert.isTrue(FAL_CATALOG.length > 0)
+    assert.isTrue(isImageOnlyModel({ upstream: FAL_CATALOG[0]!.upstream, overrides: {} }))
+    assert.strictEqual(FAL_CATALOG[0]!.upstream.imageWire, "fal")
+  })
+
+  it.effect("OpenRouter, OpenAI, and Google listers tag image models while preserving text models", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const server = yield* withHttpServer((req, res) => {
+          res.setHeader("content-type", "application/json")
+          if (req.url === "/or/models") {
+            res.end(
+              JSON.stringify({
+                data: [
+                  {
+                    id: "google/gemini-2.5-flash-image",
+                    name: "Gemini 2.5 Flash Image",
+                    context_length: 32768,
+                    architecture: {
+                      input_modalities: ["text", "image"],
+                      output_modalities: ["text", "image"]
+                    },
+                    pricing: { prompt: "0.0000003", completion: "0.00003", image: "0.039" }
+                  },
+                  {
+                    id: "black-forest-labs/flux.2-pro",
+                    name: "Flux 2 Pro",
+                    architecture: {
+                      input_modalities: ["text"],
+                      output_modalities: ["image"]
+                    },
+                    pricing: { image: "0.05" }
+                  },
+                  {
+                    id: "anthropic/claude-sonnet-4",
+                    name: "Claude Sonnet 4",
+                    context_length: 200000,
+                    architecture: {
+                      input_modalities: ["text", "image"],
+                      output_modalities: ["text"]
+                    },
+                    pricing: { prompt: "0.000003", completion: "0.000015" }
+                  }
+                ]
+              })
+            )
+            return
+          }
+          if (req.url === "/oa/models") {
+            res.end(
+              JSON.stringify({
+                data: [{ id: "gpt-image-1" }, { id: "dall-e-3" }, { id: "gpt-4.1" }, { id: "text-embedding-3-large" }]
+              })
+            )
+            return
+          }
+          if (req.url?.startsWith("/google/models")) {
+            res.end(
+              JSON.stringify({
+                models: [
+                  {
+                    name: "models/gemini-2.5-flash-image",
+                    displayName: "Gemini 2.5 Flash Image",
+                    supportedGenerationMethods: ["generateContent"]
+                  },
+                  {
+                    name: "models/imagen-3.0-generate-002",
+                    displayName: "Imagen 3",
+                    supportedGenerationMethods: ["predict"]
+                  },
+                  {
+                    name: "models/gemini-2.5-pro",
+                    displayName: "Gemini 2.5 Pro",
+                    supportedGenerationMethods: ["generateContent"]
+                  }
+                ]
+              })
+            )
+            return
+          }
+          res.statusCode = 404
+          res.end("{}")
+        })
+
+        const orModels = yield* modelListers.openai({
+          baseUrl: "https://openrouter.ai/api/v1",
+          apiKey: "k",
+          headers: {},
+          fetch: (_input, init) => fetch(`${server.url}/or/models`, init),
+          scrub: (s) => s
+        })
+        const orGemini = orModels.find((m) => m.key === "google/gemini-2.5-flash-image")
+        const orFlux = orModels.find((m) => m.key === "black-forest-labs/flux.2-pro")
+        const orClaude = orModels.find((m) => m.key === "anthropic/claude-sonnet-4")
+        assert.isTrue(orGemini?.upstream.imageGen)
+        assert.isUndefined(orGemini?.upstream.imageOnly)
+        assert.strictEqual(orGemini?.upstream.imageWire, "openrouter")
+        assert.isTrue(orFlux?.upstream.imageGen)
+        assert.isTrue(orFlux?.upstream.imageOnly)
+        assert.isUndefined(orClaude?.upstream.imageGen)
+
+        const oaModels = yield* modelListers.openai({
+          baseUrl: `${server.url}/oa`,
+          apiKey: "k",
+          headers: {},
+          fetch,
+          scrub: (s) => s
+        })
+        assert.isTrue(oaModels.some((m) => m.key === "gpt-image-1" && m.upstream.imageOnly === true))
+        assert.isTrue(oaModels.some((m) => m.key === "dall-e-3" && m.upstream.imageWire === "openai-images"))
+        assert.isTrue(oaModels.some((m) => m.key === "gpt-4.1" && !m.upstream.imageGen))
+
+        const googleModels = yield* modelListers.google({
+          baseUrl: `${server.url}/google`,
+          apiKey: "k",
+          headers: {},
+          fetch,
+          scrub: (s) => s
+        })
+        assert.isTrue(
+          googleModels.some(
+            (m) =>
+              m.key === "imagen-3.0-generate-002" &&
+              m.upstream.imageOnly === true &&
+              m.upstream.imageWire === "google-imagen"
+          )
+        )
+        assert.isTrue(
+          googleModels.some(
+            (m) =>
+              m.key === "gemini-2.5-flash-image" &&
+              m.upstream.imageGen === true &&
+              m.upstream.imageWire === "google-gemini"
+          )
+        )
+        assert.isTrue(googleModels.some((m) => m.key === "gemini-2.5-pro" && !m.upstream.imageGen))
+      })
+    )
+  )
+
+  it.effect(
+    "NovelAI adapter sends V5 multipart (params_version 4 + transparent) & V4.5 JSON (params_version 3) and extracts ZIP PNG",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const seen: Array<{ readonly url: string; readonly contentType: string; readonly body: string }> = []
+          const zipBody = makeStoredZip([{ name: "image_0.png", bytes: ONE_PX_PNG }])
+          const server = yield* withHttpServer((req, res, body) => {
+            seen.push({
+              url: req.url ?? "",
+              contentType: String(req.headers["content-type"] ?? ""),
+              body: body.toString("latin1")
+            })
+            res.setHeader("content-type", "application/x-zip-compressed")
+            res.end(zipBody)
+          })
+
+          // V5 with transparent + reference image -> multipart/form-data with params_version 4
+          const v5Res = yield* novelAiAdapter.generate({
+            baseUrl: server.url,
+            apiKey: "nai-token",
+            headers: {},
+            fetch,
+            scrub: (s) => s,
+            request: {
+              modelKey: "nai-diffusion-5-full",
+              prompt: "harbor tavern at dusk",
+              negativePrompt: "blurry",
+              transparent: true,
+              references: [{ bytes: ONE_PX_PNG, mime: "image/png", role: "character", strength: 0.8 }]
+            },
+            signal: new AbortController().signal
+          })
+          assert.strictEqual(v5Res.images.length, 1)
+          assert.strictEqual(v5Res.images[0]!.mime, "image/png")
+          assert.strictEqual(v5Res.images[0]!.width, 1)
+          assert.strictEqual(seen[0]!.url, "/ai/generate-image")
+          assert.include(seen[0]!.contentType, "multipart/form-data")
+          assert.include(seen[0]!.body, '"params_version":4')
+          assert.include(seen[0]!.body, '"transparent":true')
+          assert.include(seen[0]!.body, "director_reference_images")
+
+          // V4.5 with reference image -> JSON with params_version 3 + director_reference_images
+          const v45Res = yield* novelAiAdapter.generate({
+            baseUrl: server.url,
+            apiKey: "nai-token",
+            headers: {},
+            fetch,
+            scrub: (s) => s,
+            request: {
+              modelKey: "nai-diffusion-4-5-full",
+              prompt: "moonlit pier",
+              references: [{ bytes: ONE_PX_PNG, mime: "image/png", role: "character" }]
+            },
+            signal: new AbortController().signal
+          })
+          assert.strictEqual(v45Res.images.length, 1)
+          assert.include(seen[1]!.contentType, "application/json")
+          const v45Json = JSON.parse(seen[1]!.body) as {
+            readonly model: string
+            readonly parameters: {
+              readonly params_version: number
+              readonly director_reference_images?: ReadonlyArray<string>
+            }
+          }
+          assert.strictEqual(v45Json.model, "nai-diffusion-4-5-full")
+          assert.strictEqual(v45Json.parameters.params_version, 3)
+          assert.strictEqual(v45Json.parameters.director_reference_images?.length, 1)
+        })
+      )
+  )
+
+  it.effect("fal.ai, OpenAI, OpenRouter, and Google image adapters decode image bytes cleanly", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const server = yield* withHttpServer((req, res) => {
+          if (req.url === "/img.png") {
+            res.setHeader("content-type", "image/png")
+            res.end(ONE_PX_PNG)
+            return
+          }
+          res.setHeader("content-type", "application/json")
+          if (req.url === "/fal/fal-ai/flux-pro/v1.1") {
+            res.end(
+              JSON.stringify({ images: [{ url: `http://${req.headers.host}/img.png`, content_type: "image/png" }] })
+            )
+            return
+          }
+          if (req.url === "/oa/v1/images/generations" || req.url === "/oa/v1/images/edits") {
+            res.end(JSON.stringify({ data: [{ b64_json: ONE_PX_PNG.toString("base64") }] }))
+            return
+          }
+          if (req.url === "/or/chat/completions") {
+            res.end(
+              JSON.stringify({
+                model: "google/gemini-2.5-flash-image",
+                usage: { cost: 0.039 },
+                choices: [
+                  {
+                    message: {
+                      role: "assistant",
+                      content: "Here is your scene.",
+                      images: [{ image_url: { url: `data:image/png;base64,${ONE_PX_PNG.toString("base64")}` } }]
+                    }
+                  }
+                ]
+              })
+            )
+            return
+          }
+          if (req.url?.includes(":generateContent")) {
+            res.end(
+              JSON.stringify({
+                candidates: [
+                  {
+                    content: {
+                      parts: [{ inlineData: { mimeType: "image/png", data: ONE_PX_PNG.toString("base64") } }]
+                    }
+                  }
+                ]
+              })
+            )
+            return
+          }
+          if (req.url?.includes(":predict")) {
+            res.end(
+              JSON.stringify({
+                predictions: [{ bytesBase64Encoded: ONE_PX_PNG.toString("base64"), mimeType: "image/png" }]
+              })
+            )
+            return
+          }
+          res.statusCode = 404
+          res.end("{}")
+        })
+
+        const signal = new AbortController().signal
+        const falOut = yield* falAdapter.generate({
+          baseUrl: `${server.url}/fal`,
+          apiKey: "fal-k",
+          headers: {},
+          fetch,
+          scrub: (s) => s,
+          request: { modelKey: "fal-ai/flux-pro/v1.1", prompt: "neon alley" },
+          signal
+        })
+        assert.strictEqual(falOut.images.length, 1)
+
+        const oaOut = yield* openAiImagesAdapter.generate({
+          baseUrl: `${server.url}/oa/v1`,
+          apiKey: "oa-k",
+          headers: {},
+          fetch,
+          scrub: (s) => s,
+          request: { modelKey: "gpt-image-1", prompt: "foggy harbor" },
+          signal
+        })
+        assert.strictEqual(oaOut.images.length, 1)
+
+        const oaEditOut = yield* openAiImagesAdapter.generate({
+          baseUrl: `${server.url}/oa/v1`,
+          apiKey: "oa-k",
+          headers: {},
+          fetch,
+          scrub: (s) => s,
+          request: {
+            modelKey: "gpt-image-1",
+            prompt: "add rain",
+            references: [{ bytes: ONE_PX_PNG, mime: "image/png" }]
+          },
+          signal
+        })
+        assert.strictEqual(oaEditOut.images.length, 1)
+
+        const orOut = yield* openRouterImageAdapter.generate({
+          baseUrl: `${server.url}/or`,
+          apiKey: "or-k",
+          headers: {},
+          fetch,
+          scrub: (s) => s,
+          request: { modelKey: "google/gemini-2.5-flash-image", prompt: "starlit tower" },
+          signal
+        })
+        assert.strictEqual(orOut.images.length, 1)
+        assert.strictEqual(orOut.costUsd, 0.039)
+
+        const gemOut = yield* googleGeminiImageAdapter.generate({
+          baseUrl: `${server.url}/google`,
+          apiKey: "g-k",
+          headers: {},
+          fetch,
+          scrub: (s) => s,
+          request: { modelKey: "gemini-2.5-flash-image", prompt: "glass conservatory" },
+          signal
+        })
+        assert.strictEqual(gemOut.images.length, 1)
+
+        const imgOut = yield* googleImagenAdapter.generate({
+          baseUrl: `${server.url}/google`,
+          apiKey: "g-k",
+          headers: {},
+          fetch,
+          scrub: (s) => s,
+          request: { modelKey: "imagen-3.0-generate-002", prompt: "desert oasis" },
+          signal
+        })
+        assert.strictEqual(imgOut.images.length, 1)
+      })
+    )
+  )
+})
+
+describe("Unit 2: Story assets, state folding & manifest", () => {
+  it("folds chat.asset / chat.asset_remove and sidecar/image settings cleanly", () => {
+    const events: ReadonlyArray<FoldableEvent> = [
+      {
+        scope: "",
+        data: {
+          key: "chat.asset",
+          value: {
+            id: "tavern-ref",
+            mediaId: "m-1",
+            kind: "location",
+            name: "The Drowned Lantern",
+            description: "Rainy harbor tavern with brass lamps"
+          }
+        }
+      },
+      { scope: "", data: { key: "agent.image_model", value: { pick: "conn-1 model-1" } } },
+      { scope: "", data: { key: "agent.sidecar_model", value: { pick: "prep" } } },
+      { scope: "", data: { key: "agent.sidecar_timing", value: { timing: "during_write" } } },
+      { scope: "", data: { key: "agent.mcp_sidecar", value: { connection: "mcp-1", on: true } } }
+    ]
+    const state = foldState(events)
+    assert.strictEqual(state.storyAssets?.find((a) => a.id === "tavern-ref")?.name, "The Drowned Lantern")
+    assert.strictEqual(state.imageModel, "conn-1 model-1")
+    assert.strictEqual(state.sidecarModel, "prep")
+    assert.strictEqual(state.sidecarTiming, "during_write")
+    assert.isTrue(state.agentMcpSidecar["mcp-1"])
+
+    const removed = foldState([{ scope: "", data: { key: "chat.asset_remove", value: { id: "tavern-ref" } } }], state)
+    assert.isUndefined(removed.storyAssets?.find((a) => a.id === "tavern-ref"))
+  })
+
+  it("strips instance-local image_model and sidecar_model from portable preset defaults", () => {
+    const cleaned = cleanPresetAgentDefaults({
+      enabled: true,
+      sidecar: true,
+      sidecar_timing: "during_write",
+      sidecar_model: "conn-local model-local",
+      image_model: "conn-img model-img"
+    })
+    assert.strictEqual(cleaned?.sidecar, true)
+    assert.strictEqual(cleaned?.sidecar_timing, "during_write")
+    assert.strictEqual(cleaned?.sidecar_model, "conn-local model-local")
+    assert.strictEqual(cleaned?.image_model, "conn-img model-img")
+
+    const resolved = resolveAgentSettings({}, cleaned, undefined)
+    assert.isTrue(resolved.sidecar)
+    assert.strictEqual(resolved.sidecarTiming, "during_write")
+    assert.strictEqual(resolved.sidecarModel, "conn-local model-local")
+    assert.strictEqual(resolved.imageModel, "conn-img model-img")
+  })
+})
+
+describe("Unit 3: End-to-end Image Generation + Non-Blocking Sidecar Pass", () => {
+  it.live(
+    "runs Prep -> Write -> non-blocking Sidecar with NovelAI V5, attach_image (LLM-excluded), background & asset reuse",
+    () => {
+      const config = testConfig()
+      return Effect.gen(function* () {
+        const seenLlm: Array<{
+          readonly model: string
+          readonly toolNames: ReadonlyArray<string>
+          readonly text: string
+        }> = []
+        let llmStep = 0
+
+        // Mock LLM server:
+        // 0) Prep: calls finish_prep
+        // 1) Write: writes reply prose (no tools)
+        // 2) Sidecar turn 1: calls generate_image
+        // 3) Sidecar turn 2: calls attach_image, set_chat_background, save_asset
+        // 4) Sidecar turn 3: calls finish_sidecar
+        const llm = yield* Effect.acquireRelease(
+          Effect.promise(() =>
+            startMockProvider((mockReq, res) => {
+              const req = mockReq.body as {
+                readonly model?: string
+                readonly tools?: ReadonlyArray<{
+                  readonly function?: { readonly name?: string }
+                  readonly name?: string
+                }>
+                readonly messages?: ReadonlyArray<unknown>
+              }
+              const toolNames = (req.tools ?? []).map((t) => t.function?.name ?? t.name ?? "")
+              const text = JSON.stringify(req.messages ?? [])
+              seenLlm.push({ model: req.model ?? "", toolNames, text })
+              const step = llmStep++
+              if (step === 0) {
+                sse(res, [
+                  {
+                    choices: [
+                      {
+                        delta: {
+                          tool_calls: [
+                            {
+                              index: 0,
+                              id: "call_prep_1",
+                              type: "function",
+                              function: {
+                                name: "finish_prep",
+                                arguments: JSON.stringify({
+                                  notes: "Wren steps onto the foggy harbor pier under yellow gaslamps."
+                                })
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    ]
+                  },
+                  { choices: [{ delta: {}, finish_reason: "tool_calls" }] },
+                  "[DONE]"
+                ])
+                return
+              }
+              if (step === 1) {
+                sse(res, [
+                  {
+                    choices: [
+                      { delta: { content: "Wren steps onto the wet planks of the harbor pier, lantern raised." } }
+                    ]
+                  },
+                  { choices: [{ delta: {}, finish_reason: "stop" }] },
+                  "[DONE]"
+                ])
+                return
+              }
+              if (step === 2) {
+                sse(res, [
+                  {
+                    choices: [
+                      {
+                        delta: {
+                          tool_calls: [
+                            {
+                              index: 0,
+                              id: "call_sc_gen",
+                              type: "function",
+                              function: {
+                                name: "generate_image",
+                                arguments: JSON.stringify({
+                                  prompt: "foggy harbor pier at night, yellow gaslamp, anime illustration",
+                                  aspect_ratio: "16:9"
+                                })
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    ]
+                  },
+                  { choices: [{ delta: {}, finish_reason: "tool_calls" }] },
+                  "[DONE]"
+                ])
+                return
+              }
+              if (step === 3) {
+                const match = /mediaId=\\"([a-zA-Z0-9_-]+)\\"/.exec(text)
+                const generatedMediaId = match?.[1] ?? "missing"
+                sse(res, [
+                  {
+                    choices: [
+                      {
+                        delta: {
+                          tool_calls: [
+                            {
+                              index: 0,
+                              id: "call_sc_attach",
+                              type: "function",
+                              function: {
+                                name: "attach_image",
+                                arguments: JSON.stringify({
+                                  media_id: generatedMediaId,
+                                  alt_text: "Wren on the foggy harbor pier"
+                                })
+                              }
+                            },
+                            {
+                              index: 1,
+                              id: "call_sc_bg",
+                              type: "function",
+                              function: {
+                                name: "set_chat_background",
+                                arguments: JSON.stringify({
+                                  background: generatedMediaId,
+                                  name: "Foggy Harbor Pier",
+                                  description: "Wet wooden pier at night lit by warm yellow gaslamps"
+                                })
+                              }
+                            },
+                            {
+                              index: 2,
+                              id: "call_sc_asset",
+                              type: "function",
+                              function: {
+                                name: "save_asset",
+                                arguments: JSON.stringify({
+                                  id: "harbor-pier-night",
+                                  media_id: generatedMediaId,
+                                  kind: "location",
+                                  name: "Foggy Harbor Pier",
+                                  description: "Establishing shot of the harbor pier at night"
+                                })
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    ]
+                  },
+                  { choices: [{ delta: {}, finish_reason: "tool_calls" }] },
+                  "[DONE]"
+                ])
+                return
+              }
+              sse(res, [
+                {
+                  choices: [
+                    {
+                      delta: {
+                        tool_calls: [
+                          {
+                            index: 0,
+                            id: "call_sc_done",
+                            type: "function",
+                            function: {
+                              name: "finish_sidecar",
+                              arguments: JSON.stringify({ summary: "Illustrated pier" })
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                },
+                { choices: [{ delta: {}, finish_reason: "tool_calls" }] },
+                "[DONE]"
+              ])
+            })
+          ),
+          (m) => Effect.promise(() => m.close())
+        )
+
+        // Mock NovelAI V5 server
+        let naiCalls = 0
+        const zipBody = makeStoredZip([{ name: "image_0.png", bytes: ONE_PX_PNG }])
+        const nai = yield* withHttpServer((_req, res) => {
+          naiCalls++
+          res.setHeader("content-type", "application/x-zip-compressed")
+          res.end(zipBody)
+        })
+
+        const api = yield* client()
+        const reader = yield* Reader
+
+        // Connect NovelAI (image-only) and set it as default image model before chat generation
+        const naiConn = yield* api.CreateConnection({
+          kind: "novelai",
+          settings: {
+            name: "NovelAI",
+            baseUrl: nai.url,
+            compat: {},
+            cacheTtlS: null,
+            maxConcurrent: null,
+            presetOverrideRefId: null
+          },
+          apiKey: "nai-test-key"
+        })
+        yield* api.RefreshModels({ connectionId: naiConn.id })
+        const naiModels = yield* api.ListModels({ connectionId: naiConn.id, includeHidden: true })
+        const v5Model = naiModels.find((m) => m.key === "nai-diffusion-5-full")!
+        assert.isDefined(v5Model)
+
+        const events: Array<ChatEvent> = []
+        const { chat, version } = yield* generateReply(api, {
+          connection: { kind: "openai-chat", baseUrl: `${llm.url}/v1`, apiKey: "test-key" },
+          modelKey: "writer-model",
+          model: { capabilities: { tools: true, vision: true } },
+          content: "Look out over the pier.",
+          mira: {
+            description: "Harbor watchwoman",
+            extensions: { sd_character_prompt: "short dark hair, waxed green cloak" }
+          },
+          events,
+          state: [
+            { key: "agent.enabled", value: { on: true } },
+            {
+              key: "agent.tools",
+              value: {
+                tools: [
+                  "list_assets",
+                  "inspect_image",
+                  "generate_image",
+                  "attach_image",
+                  "save_asset",
+                  "set_chat_background"
+                ]
+              }
+            },
+            { key: "agent.split_mode", value: { mode: "agent_writer" } },
+            { key: "agent.sidecar_model", value: { pick: "prep" } },
+            { key: "agent.sidecar_timing", value: { timing: "after_write" } }
+          ],
+          before: () =>
+            Effect.gen(function* () {
+              const conns = yield* api.ListConnections()
+              const llmConn = conns.find((c) => c.kind === "openai-chat")!
+              const prepModel = yield* api.AddUserModel({
+                connectionId: llmConn.id,
+                key: "prep-model",
+                overrides: { capabilities: { tools: true, vision: true } }
+              })
+              yield* api.ChangeGenerationDefaults({
+                change: {
+                  prepModel: { connection: llmConn.id, model: prepModel.id },
+                  imageModel: { connection: naiConn.id, model: v5Model.id }
+                }
+              })
+            })
+        })
+
+        assert.strictEqual(version.content, "Wren steps onto the wet planks of the harbor pier, lantern raised.")
+
+        // Wait for non-blocking Sidecar to complete
+        yield* eventually(() =>
+          events.some((e) => e._tag === "Sidecar" && e.versionId === version.id && e.status === "done")
+        )
+
+        assert.strictEqual(naiCalls, 1, `Expected 1 NovelAI call; seenLlm[3]=${seenLlm[3]?.text ?? "none"}`)
+        // Sidecar ran on prep-model and saw the written reply & <story_assets> manifest
+        assert.isAtLeast(seenLlm.length, 5)
+        assert.strictEqual(seenLlm[2]!.model, "prep-model")
+        assert.include(seenLlm[2]!.text, "Wren steps onto the wet planks of the harbor pier")
+        assert.include(seenLlm[2]!.text, "<story_assets>")
+        assert.include(seenLlm[2]!.text, "short dark hair, waxed green cloak")
+
+        // Verify attachment persisted AND excluded from future LLM context by default!
+        const me = yield* api.Whoami()
+        const assets = yield* reader.ListStoryVisualAssets({
+          userId: me.id,
+          chatId: chat.id,
+          forkId: chat.currentForkId,
+          leafSlotId: version.slotId
+        })
+        assert.strictEqual(assets.recentAttachments.length, 1)
+        assert.isTrue(assets.recentAttachments[0]!.excluded, "attach_image should exclude from LLM context by default")
+        assert.strictEqual(assets.activeBackground?.mode, "image")
+        if (assets.activeBackground?.mode === "image") {
+          assert.strictEqual(assets.activeBackground.name, "Foggy Harbor Pier")
+          assert.strictEqual(
+            assets.activeBackground.description,
+            "Wet wooden pier at night lit by warm yellow gaslamps"
+          )
+        }
+        assert.strictEqual(assets.chatBackgrounds.length, 1)
+        assert.strictEqual(
+          assets.chatBackgrounds[0]!.description,
+          "Wet wooden pier at night lit by warm yellow gaslamps"
+        )
+        assert.strictEqual(assets.storyAssets.length, 1)
+        assert.strictEqual(assets.storyAssets[0]!.id, "harbor-pier-night")
+        assert.strictEqual(assets.cardAssets[0]!.sdPrompt?.positive, "short dark hair, waxed green cloak")
+
+        // Verify <story_assets> manifest surfaces all persisted visual assets on the next turn
+        const manifest = yield* buildStoryAssetsManifest(reader, {
+          userId: me.id,
+          chatId: chat.id,
+          forkId: chat.currentForkId,
+          leafSlotId: version.slotId
+        })
+        assert.include(manifest, "<story_assets>")
+        assert.include(manifest, "Foggy Harbor Pier")
+        assert.include(manifest, "Wet wooden pier at night lit by warm yellow gaslamps")
+        assert.include(manifest, "harbor-pier-night")
+        assert.include(manifest, "short dark hair, waxed green cloak")
+
+        // Verify UpdateChatBackground edits description cleanly
+        const updatedBg = yield* api.UpdateChatBackground({
+          mediaId: assets.chatBackgrounds[0]!.mediaId,
+          chatId: chat.id,
+          description: "Storm-swept wooden pier at midnight"
+        })
+        assert.strictEqual(updatedBg.description, "Storm-swept wooden pier at midnight")
+
+        // Verify Request Inspector & RolloutTranscript expose the "sidecar" phase
+        const runCtx = yield* api.GetRunContext({ versionId: version.id, phase: "sidecar" })
+        assert.strictEqual(runCtx.phase, "sidecar")
+        assert.isTrue(runCtx.phases?.some((p) => p.phase === "sidecar"))
+        const scTranscript = yield* api.GetRunTranscript({ versionId: version.id, phase: "sidecar" })
+        assert.isTrue(
+          scTranscript.entries.some(
+            (e) => e.role === "assistant" && e.parts.some((p) => p.type === "toolCall" && p.name === "generate_image")
+          )
+        )
+
+        // Verify image_gen request was logged in chat cost under purpose "image_gen"
+        const cost = yield* api.GetChatCost({ chatId: chat.id })
+        assert.isTrue(cost.byPurpose.some((b) => b.purpose === "image_gen" && b.requests === 1))
+      }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
+    }
+  )
+})

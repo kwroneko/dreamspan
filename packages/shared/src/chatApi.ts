@@ -5,6 +5,7 @@ import { Schema } from "effect"
 import {
   ChatBackground,
   ChatBackgroundChange,
+  ChatBackgroundEntry,
   ChatBackgroundOverrides,
   WorkshopBackground,
   DEFAULT_CHAT_BACKGROUND
@@ -399,6 +400,16 @@ export const ChatEvent = Schema.Union([
         blocks: Schema.optionalKey(Schema.Array(VersionBlock)),
         waitingFor: Schema.optionalKey(Schema.Int)
       })
+    ),
+    /** Active non-blocking Sidecar child rollouts running in this chat (spec/IMAGE-MODELS-AND-SIDECAR.md §4). */
+    liveSidecars: Schema.optionalKey(
+      Schema.Array(
+        Schema.Struct({
+          versionId: VersionId,
+          label: Schema.optionalKey(Schema.String),
+          steps: Schema.optionalKey(Schema.Array(RolloutStep))
+        })
+      )
     )
   }),
   /**
@@ -422,6 +433,13 @@ export const ChatEvent = Schema.Union([
     blockBoundary: Schema.optionalKey(Schema.Boolean),
     /** Background subagents the run waits for (spec/SUBAGENTS.md §3.2): "Waiting for 2 subagents". */
     waitingFor: Schema.optionalKey(Schema.Int)
+  }),
+  /** Live progress or completion of an asynchronous Sidecar child rollout on a version. */
+  Schema.TaggedStruct("Sidecar", {
+    versionId: VersionId,
+    status: Schema.Literals(["running", "done", "failed", "stopped"]),
+    label: Schema.optionalKey(Schema.String),
+    steps: Schema.optionalKey(Schema.Array(RolloutStep))
   }),
   /** Reasoning appended to a generating version at `offset`, as `Delta` is for its text. */
   Schema.TaggedStruct("Reasoning", {
@@ -1208,6 +1226,32 @@ export class MessageVersionApi extends RpcGroup.make(
     },
     success: PathEntry,
     error: Schema.Union([...WriteErrors, GenerationUnavailable])
+  }),
+  /** Manually starts or re-runs the Sidecar phase on a completed version (non-blocking). */
+  Rpc.make("RunSidecar", {
+    payload: {
+      versionId: VersionId,
+      forkId: Schema.optionalKey(Schema.NullOr(ForkId))
+    },
+    success: Schema.Struct({ started: Schema.Boolean }),
+    error: Schema.Union([...Errors, GenerationUnavailable])
+  }),
+  /** Stops a running Sidecar child rollout on a version. */
+  Rpc.make("StopSidecar", {
+    payload: { versionId: VersionId },
+    success: Schema.Struct({ stopped: Schema.Boolean }),
+    error: Schema.Union([...Errors])
+  }),
+  /** Updates a saved chat or global background entry's name and/or visual description. */
+  Rpc.make("UpdateChatBackground", {
+    payload: {
+      chatId: Schema.optionalKey(ChatId),
+      mediaId: Schema.String,
+      name: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(255))),
+      description: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMaxLength(1000))))
+    },
+    success: ChatBackgroundEntry,
+    error: Schema.Union([...Errors])
   })
 ) {}
 

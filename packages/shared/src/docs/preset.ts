@@ -33,7 +33,7 @@ export type PromptCondition = typeof PromptCondition.Type
  * - `"write"`: plain, single-model agentic, and split Write (prose/style rules).
  * - `"post"`: split Post-reply sync phase only.
  */
-export const PromptPhase = Schema.Literals(["all", "agentic", "prep", "write", "post"])
+export const PromptPhase = Schema.Literals(["all", "agentic", "prep", "write", "post", "sidecar"])
 export type PromptPhase = typeof PromptPhase.Type
 
 const Json = Schema.Record(Schema.String, Schema.Unknown)
@@ -142,7 +142,9 @@ const UtilityPrompts = Schema.Struct({
    * and Phase 3 (Post-reply sync) base instructions. Empty or absent uses the app's defaults.
    */
   prep_prompt: Schema.optionalKey(Schema.String),
-  post_sync_prompt: Schema.optionalKey(Schema.String)
+  post_sync_prompt: Schema.optionalKey(Schema.String),
+  /** Optional preset override for the 4th role (Sidecar phase) instructions (spec/IMAGE-MODELS-AND-SIDECAR.md). */
+  sidecar_prompt: Schema.optionalKey(Schema.String)
 })
 export type UtilityPrompts = typeof UtilityPrompts.Type
 
@@ -209,7 +211,9 @@ export const PresetMcpServer = Schema.Struct({
   id: Schema.String,
   enabled: Schema.Boolean,
   /** Also allow `ask_helper` (story helper subagent) to call this server's tools. */
-  helper: Schema.optionalKey(Schema.Boolean)
+  helper: Schema.optionalKey(Schema.Boolean),
+  /** Also allow the Sidecar phase to call this server's tools. */
+  sidecar: Schema.optionalKey(Schema.Boolean)
 })
 export type PresetMcpServer = typeof PresetMcpServer.Type
 
@@ -253,6 +257,21 @@ export const PresetAgentDefaults = Schema.Struct({
    * `"<connection> <model>"`). Never exported to ST preset files or imported from files.
    */
   post_sync_model: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300))),
+  /** Portable default for whether the Sidecar phase should run (Off by default). */
+  sidecar: Schema.optionalKey(Schema.Boolean),
+  /** Portable default timing for the Sidecar phase (`during_write` after Prep, or `after_write`). */
+  sidecar_timing: Schema.optionalKey(Schema.Literals(["during_write", "after_write"])),
+  /** Portable optional tool subset offered to the Sidecar phase. */
+  sidecar_tools: Schema.optionalKey(Schema.Array(Schema.String)),
+  /**
+   * Instance-local Sidecar model override (`"off"`, `"prep"`, `"write"`, `"summary"`, or
+   * `"<connection> <model>"`). Never exported to ST preset files or imported from files.
+   */
+  sidecar_model: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300))),
+  /**
+   * Instance-local default image generation model (`"<connection> <model>"`). Never exported to ST preset files.
+   */
+  image_model: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300))),
   mcp_servers: Schema.optionalKey(
     Schema.Array(PresetMcpServer).check(Schema.makeFilter(uniqueBy((m: PresetMcpServer) => m.id, "id")))
   )

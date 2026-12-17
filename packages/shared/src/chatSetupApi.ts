@@ -457,6 +457,16 @@ export class Cast extends Schema.Class<Cast>("Cast")({
   postSync: Schema.optionalKey(Schema.Boolean),
   /** Per-branch Post-reply sync model lock (`agent.post_sync_model`); absent: follows preset → account default. */
   postSyncModel: Schema.optionalKey(Schema.String),
+  /** Per-branch default image generation model (`agent.image_model`); absent: follows preset → account default. */
+  imageModel: Schema.optionalKey(Schema.String),
+  /** Per-branch Sidecar model lock (`agent.sidecar_model`); absent: follows preset → account default. */
+  sidecarModel: Schema.optionalKey(Schema.String),
+  /** Per-branch Sidecar timing lock (`agent.sidecar_timing`); absent: follows preset → account default. */
+  sidecarTiming: Schema.optionalKey(Schema.Literals(["during_write", "after_write"])),
+  /** Per-branch Sidecar tool list override (`agent.sidecar_tools`); absent: default media/asset tools. */
+  sidecarTools: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** MCP servers opted in for the Sidecar phase on this branch (`agent.mcp_sidecar`); absent: none. */
+  agentMcpSidecar: Schema.optionalKey(Schema.Record(Schema.String, Schema.Boolean)),
   /** Active pinned working references (`agent.working_pin`); absent: none. */
   workingPins: Schema.optionalKey(Schema.Array(WorkingPin)),
   /** Working context token budget (`agent.working_budget`); absent: default. */
@@ -600,6 +610,20 @@ export const CastChange = Schema.Union([
   Schema.TaggedStruct("PostSync", { on: Schema.NullOr(Schema.Boolean) }),
   /** Per-branch Post-reply sync model lock (`agent.post_sync_model`); null follows preset → account default. */
   Schema.TaggedStruct("PostSyncModel", { pick: Schema.NullOr(Schema.String.check(Schema.isMaxLength(300))) }),
+  /** Per-branch image generation model lock (`agent.image_model`); null follows preset → account default. */
+  Schema.TaggedStruct("ImageModel", { pick: Schema.NullOr(Schema.String.check(Schema.isMaxLength(300))) }),
+  /** Per-branch Sidecar model lock (`agent.sidecar_model`); null follows preset → account default. */
+  Schema.TaggedStruct("SidecarModel", { pick: Schema.NullOr(Schema.String.check(Schema.isMaxLength(300))) }),
+  /** Per-branch Sidecar timing lock (`agent.sidecar_timing`); null follows preset → account default. */
+  Schema.TaggedStruct("SidecarTiming", {
+    timing: Schema.NullOr(Schema.Literals(["during_write", "after_write"]))
+  }),
+  /** Per-branch Sidecar tool subset override (`agent.sidecar_tools`); null uses defaults. */
+  Schema.TaggedStruct("SidecarTools", {
+    tools: Schema.NullOr(Schema.Array(Schema.String.check(Schema.isMaxLength(100))).check(Schema.isMaxLength(64)))
+  }),
+  /** Opt an MCP server into or out of the Sidecar phase (`agent.mcp_sidecar`). */
+  Schema.TaggedStruct("McpSidecar", { connection: McpConnectionId, on: Schema.NullOr(Schema.Boolean) }),
   /** Unpin one or all working references (`agent.working_unpin`). */
   Schema.TaggedStruct("WorkingUnpin", {
     id: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64))),

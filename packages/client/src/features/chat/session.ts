@@ -93,6 +93,14 @@ export const liveBlocks = Atom.family((_id: VersionId) => Atom.make<ReadonlyArra
 export const liveSteps = Atom.family((_id: VersionId) => Atom.make<ReadonlyArray<RolloutStep> | null>(null))
 /** How many background subagents a generating reply waits for (spec/SUBAGENTS.md §3.2); 0: none. */
 export const liveWaitingFor = Atom.family((_id: VersionId) => Atom.make(0))
+/** Live status of a non-blocking sidecar pass attached to a message version (spec/IMAGE-MODELS-AND-SIDECAR.md). */
+export interface LiveSidecarState {
+  readonly status: "running" | "completed" | "stopped" | "failed"
+  readonly label?: string
+  readonly steps?: ReadonlyArray<RolloutStep>
+  readonly error?: string
+}
+export const liveSidecar = Atom.family((_id: VersionId) => Atom.make<LiveSidecarState | null>(null))
 
 /** Multiple workbench views share live atoms in the same registry. */
 const liveOwners = new WeakMap<AtomRegistry.AtomRegistry, Map<VersionId, number>>()
@@ -1254,6 +1262,13 @@ export class ChatSession {
           if (blocks) this.registry.set(liveBlocks(versionId), blocks)
           if (waitingFor) this.registry.set(liveWaitingFor(versionId), waitingFor)
         }
+        for (const { versionId, label, steps } of event.liveSidecars ?? []) {
+          this.registry.set(liveSidecar(versionId), {
+            status: "running",
+            ...(label ? { label } : {}),
+            ...(steps ? { steps } : {})
+          })
+        }
         // The first Hello opens the chat. Another means the socket reconnected, and
         // anything may have changed meanwhile.
         if (this.hellos++ === 0) return void this.open(anchor)
@@ -1320,6 +1335,22 @@ export class ChatSession {
           this.registry.set(liveReasoning(event.versionId), "")
         }
         this.registry.set(liveWaitingFor(event.versionId), event.waitingFor ?? 0)
+        return
+      case "Sidecar":
+        if (event.status === "running") {
+          this.registry.set(liveSidecar(event.versionId), {
+            status: "running",
+            ...(event.label ? { label: event.label } : {}),
+            ...(event.steps ? { steps: event.steps } : {})
+          })
+        } else if (event.status === "failed") {
+          this.registry.set(liveSidecar(event.versionId), {
+            status: "failed",
+            ...(event.label ? { error: event.label } : {})
+          })
+        } else {
+          this.registry.set(liveSidecar(event.versionId), null)
+        }
         return
       case "WorkshopSwipe":
         this.invalidate(["rollout-effects", "library", "chats", "chat-lists", "bin"])
@@ -2079,6 +2110,16 @@ export class ChatSession {
         action
       })
     )
+  }
+
+  /** Manually run (or re-run) the non-blocking sidecar pass on a finished message version. */
+  async runSidecar(versionId: VersionId): Promise<Outcome<unknown>> {
+    return this.call((client) => client("RunSidecar", { versionId, forkId: this.view.forkId }))
+  }
+
+  /** Stop an active sidecar pass running on a message version. */
+  async stopSidecar(versionId: VersionId): Promise<Outcome<unknown>> {
+    return this.call((client) => client("StopSidecar", { versionId }))
   }
 
   /**

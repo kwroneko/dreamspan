@@ -548,6 +548,19 @@ export const migrationDefinitions = {
         )
       )`
     ]
+  },
+  // spec/IMAGE-MODELS-AND-SIDECAR.md §3.1: rollout-held media handles for generated & MCP tool images.
+  "0047_rollout_media": {
+    statements: [
+      `CREATE TABLE rollout_media (
+        rollout_id TEXT NOT NULL REFERENCES rollouts(id) ON DELETE CASCADE,
+        media_id TEXT NOT NULL REFERENCES media_assets(id),
+        owner_user_id TEXT NOT NULL REFERENCES users(id),
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (rollout_id, media_id)
+      ) STRICT`,
+      `CREATE INDEX rollout_media_media ON rollout_media(media_id)`
+    ]
   }
 } satisfies Readonly<Record<string, MigrationDefinition>>
 

@@ -16,6 +16,9 @@ export const DEFAULT_SPLIT_MODE = "generation.split_mode"
 export const DEFAULT_PREP_MODEL = "generation.prep_model"
 export const DEFAULT_PREP_POST_SYNC = "generation.prep_post_sync"
 export const DEFAULT_POST_SYNC_MODEL = "generation.post_sync_model"
+export const DEFAULT_IMAGE_MODEL = "generation.image_model"
+export const DEFAULT_SIDECAR_MODEL = "generation.sidecar_model"
+export const DEFAULT_SIDECAR_TIMING = "generation.sidecar_timing"
 export const DEFAULT_PRESET = "generation.preset"
 export const DEFAULT_JUDGE = "generation.judge"
 /** Whether the judge reads a reply that was never sent (spec/REPLY-CONTRACT.md §3.6). */
@@ -111,6 +114,26 @@ export const readDefaults = (sql: SqlClient.SqlClient, userId: UserId) =>
               model: (postRaw as { model: string }).model as ModelId
             }
           : null
+    const imageRaw = (yield* setting(sql, userId, DEFAULT_IMAGE_MODEL)) as {
+      connection?: unknown
+      model?: unknown
+    } | null
+    const imageModel = (yield* usable(imageRaw))
+      ? { connection: imageRaw!.connection as ConnectionId, model: imageRaw!.model as ModelId }
+      : null
+    const sidecarRaw = yield* setting(sql, userId, DEFAULT_SIDECAR_MODEL)
+    const sidecarModel =
+      sidecarRaw === "off" || sidecarRaw === "prep" || sidecarRaw === "write" || sidecarRaw === "summary"
+        ? sidecarRaw
+        : (yield* usable(sidecarRaw as { connection?: unknown; model?: unknown } | null))
+          ? {
+              connection: (sidecarRaw as { connection: string }).connection as ConnectionId,
+              model: (sidecarRaw as { model: string }).model as ModelId
+            }
+          : null
+    const sidecarTimingRaw = yield* setting(sql, userId, DEFAULT_SIDECAR_TIMING)
+    const sidecarTiming =
+      sidecarTimingRaw === "during_write" || sidecarTimingRaw === "after_write" ? sidecarTimingRaw : null
     return new GenerationDefaults({
       persona: personaOk ? (persona as EntityId) : null,
       model: modelOk ? { connection: model!.connection as ConnectionId, model: model!.model as ModelId } : null,
@@ -118,6 +141,9 @@ export const readDefaults = (sql: SqlClient.SqlClient, userId: UserId) =>
       ...(prepModel ? { prepModel } : {}),
       ...(prepPostSync ? { prepPostSync: true } : {}),
       ...(postSyncModel ? { postSyncModel } : {}),
+      ...(imageModel ? { imageModel } : {}),
+      ...(sidecarModel ? { sidecarModel } : {}),
+      ...(sidecarTiming ? { sidecarTiming } : {}),
       ...(lcm ? { lcm } : {}),
       ...((yield* usable(judge))
         ? { judge: { connection: judge!.connection as ConnectionId, model: judge!.model as ModelId } }

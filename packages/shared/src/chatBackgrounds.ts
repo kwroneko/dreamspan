@@ -11,7 +11,8 @@ export const SceneBackground = Schema.Union([
   Schema.Struct({
     mode: Schema.Literal("image"),
     mediaId: Schema.String.check(Schema.isMaxLength(100)),
-    name: Schema.String.check(Schema.isMaxLength(255))
+    name: Schema.String.check(Schema.isMaxLength(255)),
+    description: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(1000)))
   }),
   Schema.Struct({ mode: Schema.Literal("solid") }),
   Schema.Struct({ mode: Schema.Literal("default") })
@@ -52,6 +53,7 @@ export const ChatBackgroundOverrides = Schema.Record(Schema.String.check(Schema.
 export const ChatBackgroundEntry = Schema.Struct({
   mediaId: Schema.String,
   name: Schema.String.check(Schema.isMaxLength(255)),
+  description: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(1000))),
   addedAt: Schema.Int
 })
 export type ChatBackgroundEntry = typeof ChatBackgroundEntry.Type

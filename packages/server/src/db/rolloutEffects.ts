@@ -1,10 +1,11 @@
-import { readBackgroundHolds } from "./backgroundMedia.ts"
+import { backgroundHeldBy, backgroundKey, MAX_LOCAL_BACKGROUNDS, readBackgroundHolds } from "./backgroundMedia.ts"
 import { nextReceiptTime, pendingOperationReceipt, recoveredOperationText } from "./operationReceipts.ts"
 // A rollout's chat-state effects (spec/AGENTIC.md §4.3): a tool call's notes and state events,
 // attached to the version being generated so they hold only while it's shown (a swipe reverses
 // them), written with the call's receipt in one transaction. A call already receipted writes
 // nothing again and answers with what it answered the first time: a resume re-runs it harmlessly.
-import type { ChatId, EntityId, SlotId } from "@dreamspan/shared/chat.ts"
+import type { ChatId, EntityId, SlotId, VersionId } from "@dreamspan/shared/chat.ts"
+import { uuidv7 } from "@dreamspan/shared/id.ts"
 import { parsePresence, presenceOf } from "@dreamspan/shared/knowledge.ts"
 import { NOTE_SCHEMA_VERSION } from "@dreamspan/shared/docs/note.ts"
 import type { Doc } from "@dreamspan/shared/library.ts"
@@ -13,9 +14,12 @@ import { type FoldableEvent, foldState, type StoredStateEventData } from "@dream
 type EventData = typeof StoredStateEventData.Type
 import { Effect } from "effect"
 import type { LibrarySteps } from "./editorWrites.ts"
+import { imageTarget, writeOverride } from "./forkState.ts"
 import { makeGraphWrites } from "./graphWrites.ts"
+import { mediaHeldBy, mediaPath, rolloutMediaHeldBy } from "./media.ts"
 import { NotFound, type WriteOps } from "./ops.ts"
 import { presenceJson } from "./participation.ts"
+import { putUserSetting } from "./settings.ts"
 import { stateEventsThrough } from "./stateRead.ts"
 import { withoutPurged } from "./stateRefs.ts"
 import { transaction } from "./tx.ts"
@@ -133,16 +137,50 @@ export const makeRolloutEffectHandlers = (steps: LibrarySteps) => {
         }
         for (const data of [...written, ...events]) {
           if (data.key === "chat.background" && data.value.mode === "image") {
-            const { mediaId } = data.value
+            const { mediaId, name, description } = data.value
             const global = yield* readBackgroundHolds(sql, userId)
-            if (!global.some((entry) => entry.mediaId === mediaId)) {
-              const [split] = yield* sql<{
-                id: string
-              }>`SELECT id FROM forks WHERE id = ${rollout.fork_id} AND split_chat = 1`
-              const local = yield* readBackgroundHolds(sql, userId, split?.id ?? rollout.chat_id)
-              if (!local.some((entry) => entry.mediaId === mediaId))
-                return yield* new NotFound({ entity: "background", id: mediaId })
+            const [split] = yield* sql<{
+              id: string
+            }>`SELECT id FROM forks WHERE id = ${rollout.fork_id} AND split_chat = 1`
+            const targetChat = split?.id ?? rollout.chat_id
+            const local = yield* readBackgroundHolds(sql, userId, targetChat)
+            const inGlobal = global.some((entry) => entry.mediaId === mediaId)
+            const inLocal = local.some((entry) => entry.mediaId === mediaId)
+            if (!inGlobal && !inLocal) {
+              // Allow newly generated / rollout-held / owned media and register it into the chat-local gallery.
+              const [owned] = yield* sql<{ id: string }>`
+                SELECT m.id FROM media_assets m
+                WHERE m.id = ${mediaId}
+                  AND (${mediaHeldBy(sql, "m.id", userId)} OR ${rolloutMediaHeldBy(sql, "m.id", userId)})`
+              if (!owned) return yield* new NotFound({ entity: "background", id: mediaId })
+              yield* sql`INSERT INTO media_refs ${sql.insert({ media_id: mediaId, owner_user_id: userId })} ON CONFLICT DO NOTHING`
+              if (local.length < MAX_LOCAL_BACKGROUNDS) {
+                yield* putUserSetting(sql, userId, backgroundKey(targetChat), [
+                  {
+                    mediaId,
+                    name,
+                    ...(description?.trim() ? { description: description.trim() } : {}),
+                    addedAt: Date.now(),
+                    galleryOnly: false
+                  },
+                  ...local
+                ])
+              }
+            } else if (inLocal && description?.trim()) {
+              const updated = local.map((entry) =>
+                entry.mediaId === mediaId && !entry.description ? { ...entry, description: description.trim() } : entry
+              )
+              yield* putUserSetting(sql, userId, backgroundKey(targetChat), updated)
             }
+          }
+          if (data.key === "chat.asset") {
+            const { mediaId } = data.value
+            const [owned] = yield* sql<{ id: string }>`
+              SELECT m.id FROM media_assets m
+              WHERE m.id = ${mediaId}
+                AND (${mediaHeldBy(sql, "m.id", userId)} OR ${rolloutMediaHeldBy(sql, "m.id", userId)} OR ${backgroundHeldBy(sql, "m.id", userId)})`
+            if (!owned) return yield* new NotFound({ entity: "media", id: mediaId })
+            yield* sql`INSERT INTO media_refs ${sql.insert({ media_id: mediaId, owner_user_id: userId })} ON CONFLICT DO NOTHING`
           }
           yield* graph.insertStateEvent(
             userId,
@@ -260,6 +298,142 @@ export const makeRolloutEffectHandlers = (steps: LibrarySteps) => {
           created_at: Date.now()
         })}`
         return { left, back, replayed: false }
-      }).pipe(transaction(sql, "DeclareRolloutPresence"))
+      }).pipe(transaction(sql, "DeclareRolloutPresence")),
+
+    RecordRolloutMedia: ({ userId, rolloutId, sha256, mime, byteSize, width, height }) =>
+      Effect.gen(function* () {
+        const [owned] = yield* sql<{ id: string }>`
+          SELECT r.id FROM rollouts r JOIN chats c ON c.id = r.chat_id
+          WHERE r.id = ${rolloutId} AND c.owner_user_id = ${userId} AND c.deleted_at IS NULL`
+        if (!owned) return yield* new NotFound({ entity: "rollout", id: rolloutId })
+        const now = Date.now()
+        yield* sql`INSERT INTO media_assets ${sql.insert({
+          id: uuidv7(),
+          sha256,
+          mime,
+          width,
+          height,
+          byte_size: byteSize,
+          path: mediaPath(sha256),
+          created_at: now
+        })} ON CONFLICT (sha256) DO NOTHING`
+        const [row] = yield* sql<{ id: string }>`SELECT id FROM media_assets WHERE sha256 = ${sha256}`
+        const mediaId = row!.id
+        yield* sql`INSERT INTO rollout_media ${sql.insert({
+          rollout_id: rolloutId,
+          media_id: mediaId,
+          owner_user_id: userId,
+          created_at: now
+        })} ON CONFLICT DO NOTHING`
+        return { mediaId }
+      }).pipe(transaction(sql, "RecordRolloutMedia")),
+
+    AttachRolloutImage: ({ userId, rolloutId, toolCallId, mediaId, altText, excludeFromContext, result }) =>
+      Effect.gen(function* () {
+        const [rollout] = yield* sql<{
+          readonly chat_id: string
+          readonly fork_id: string | null
+          readonly version_id: string
+          readonly slot_id: string
+          readonly original_version_id: string
+          readonly status: string
+        }>`
+          SELECT r.chat_id, r.fork_id, v.id AS version_id, v.slot_id,
+            coalesce(CASE WHEN v.fork_id IS NOT NULL THEN v.source_version_id END, v.id) AS original_version_id,
+            r.status
+          FROM rollouts r JOIN chats c ON c.id = r.chat_id
+          JOIN versions v ON v.rollout_id = coalesce(r.spawned_by_rollout_id, r.id)
+          WHERE r.id = ${rolloutId} AND c.owner_user_id = ${userId} AND c.deleted_at IS NULL AND v.deleted_at IS NULL
+          ORDER BY (v.status = 'generating') DESC, v.created_at DESC, v.id DESC LIMIT 1`
+        if (!rollout) return yield* new NotFound({ entity: "rollout", id: rolloutId })
+        const [receipt] = yield* sql<{ readonly result_json: string }>`
+          SELECT result_json FROM rollout_receipts WHERE rollout_id = ${rolloutId} AND tool_call_id = ${toolCallId}`
+        if (receipt) {
+          return {
+            result: JSON.parse(receipt.result_json) as string,
+            replayed: true,
+            versionId: rollout.version_id as VersionId
+          }
+        }
+        if (rollout.status !== "running" && rollout.status !== "created")
+          return yield* new NotFound({ entity: "running rollout", id: rolloutId })
+        const [media] = yield* sql<{ id: string }>`
+          SELECT m.id FROM media_assets m
+          WHERE m.id = ${mediaId}
+            AND (${mediaHeldBy(sql, "m.id", userId)} OR ${rolloutMediaHeldBy(sql, "m.id", userId)} OR ${backgroundHeldBy(sql, "m.id", userId)})`
+        if (!media) return yield* new NotFound({ entity: "media", id: mediaId })
+
+        yield* sql`INSERT INTO media_refs ${sql.insert({ media_id: mediaId, owner_user_id: userId })} ON CONFLICT DO NOTHING`
+        const [existing] = yield* sql<{ ordinal: number }>`
+          SELECT ordinal FROM version_attachments WHERE version_id = ${rollout.version_id} AND media_id = ${mediaId} LIMIT 1`
+        if (!existing) {
+          const [maxRow] = yield* sql<{ next: number }>`
+            SELECT coalesce(max(ordinal), -1) + 1 AS next FROM version_attachments WHERE version_id = ${rollout.version_id}`
+          yield* sql`INSERT INTO version_attachments (version_id, ordinal, media_id, kind, alt_text, name, path)
+            VALUES (${rollout.version_id}, ${maxRow!.next}, ${mediaId}, 'image', ${altText ?? null}, NULL, NULL)`
+        }
+        if (excludeFromContext !== false) {
+          const forkId =
+            rollout.fork_id ??
+            (yield* sql<{
+              current_fork_id: string
+            }>`SELECT current_fork_id FROM chats WHERE id = ${rollout.chat_id}`)[0]?.current_fork_id
+          if (forkId) {
+            yield* writeOverride(
+              sql,
+              { id: forkId, chatId: rollout.chat_id },
+              {
+                kind: "image_exclude",
+                targetId: imageTarget(rollout.original_version_id, mediaId),
+                slotId: rollout.slot_id,
+                valueId: null,
+                flag: 1
+              }
+            )
+          }
+        }
+        yield* sql`INSERT INTO rollout_receipts ${sql.insert({
+          rollout_id: rolloutId,
+          tool_call_id: toolCallId,
+          result_json: JSON.stringify(result),
+          created_at: Date.now()
+        })}`
+        return { result, replayed: false, versionId: rollout.version_id as VersionId }
+      }).pipe(transaction(sql, "AttachRolloutImage")),
+
+    StartSidecarRollout: ({ userId, parentRolloutId, rolloutId, connectionId, modelId, snapshot, mode }) =>
+      Effect.gen(function* () {
+        const [parent] = yield* sql<{
+          readonly chat_id: string
+          readonly kind: string
+          readonly slot_id: string | null
+          readonly leaf_slot_id: string | null
+          readonly fork_id: string | null
+          readonly version_id: string
+        }>`
+          SELECT r.chat_id, r.kind, r.slot_id, r.leaf_slot_id, r.fork_id, v.id AS version_id
+          FROM rollouts r JOIN chats c ON c.id = r.chat_id
+          JOIN versions v ON v.rollout_id = r.id
+          WHERE r.id = ${parentRolloutId} AND c.owner_user_id = ${userId} AND c.deleted_at IS NULL AND v.deleted_at IS NULL
+          ORDER BY v.created_at DESC, v.id DESC LIMIT 1`
+        if (!parent) return yield* new NotFound({ entity: "rollout", id: parentRolloutId })
+        const now = Date.now()
+        yield* sql`INSERT INTO rollouts (
+          id, chat_id, kind, status, slot_id, leaf_slot_id, parent_rollout_id,
+          spawned_by_rollout_id, spawned_by_call_id, agent_handle,
+          role, connection_id, model_id, request_class, context_issues_json,
+          history_start_slot_id, history_start_depth, history_depth,
+          fork_id, step_count, mode, created_at, started_at, updated_at
+        ) VALUES (
+          ${rolloutId}, ${parent.chat_id}, ${parent.kind}, 'running', ${parent.slot_id}, ${parent.leaf_slot_id}, NULL,
+          ${parentRolloutId}, ${`sidecar:${rolloutId}`}, 'sidecar',
+          'sidecar', ${connectionId}, ${modelId}, 'background', '[]',
+          NULL, NULL, NULL,
+          ${parent.fork_id}, 0, ${mode}, ${now}, ${now}, ${now}
+        )`
+        yield* sql`INSERT INTO rollout_payloads (rollout_id, context_snapshot_json, transcript_json)
+          VALUES (${rolloutId}, ${snapshot}, '[]')`
+        return { rolloutId, versionId: parent.version_id as VersionId }
+      }).pipe(transaction(sql, "StartSidecarRollout"))
   } satisfies Partial<Parameters<typeof WriteOps.of>[0]>
 }

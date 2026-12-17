@@ -43,7 +43,12 @@ import { workshopDefaultsOf } from "./workshopDefaults.ts"
 import { contractAttempts, underSendContract } from "../agent/contract.ts"
 import { knowsSql, readKnowers } from "./knowers.ts"
 import { threadStretches } from "./threadStretches.ts"
-import { foldState } from "@dreamspan/shared/state.ts"
+import { foldState, type FoldableEvent } from "@dreamspan/shared/state.ts"
+import { readBackgroundHolds } from "./backgroundMedia.ts"
+import { stateEventsThrough } from "./stateRead.ts"
+import { withoutPurged } from "./stateRefs.ts"
+import { imageExcludedIn, originalSql } from "./forkState.ts"
+import type { CardDoc } from "@dreamspan/shared/docs/card.ts"
 import { chatKinds } from "@dreamspan/shared/chatKinds.ts"
 import { resolveLcm } from "@dreamspan/shared/lcmSettings.ts"
 import { sqlSources } from "./assemblySources.ts"
@@ -836,6 +841,49 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
           WHERE v.id = ${versionId} AND c.owner_user_id = ${userId}
             AND v.deleted_at IS NULL AND s.deleted_at IS NULL AND c.deleted_at IS NULL`
         if (!row) return yield* new NotFound({ entity: "version", id: versionId })
+        if (phase === "sidecar") {
+          const [sc] = yield* sql<{
+            readonly transcript: string | null
+            readonly tools: string | null
+            readonly model: string | null
+            readonly turn_cap: number | null
+          }>`
+            SELECT p.transcript_json AS transcript,
+              json_extract(p.context_snapshot_json, '$.agent.tools') AS tools,
+              json_extract(p.context_snapshot_json, '$.inputs.model') AS model,
+              json_extract(p.context_snapshot_json, '$.agent.turnCap') AS turn_cap
+            FROM rollouts r LEFT JOIN rollout_payloads p ON p.rollout_id = r.id
+            WHERE r.spawned_by_rollout_id = ${row.rollout_id} AND r.role = 'sidecar'
+            ORDER BY r.created_at DESC, r.id DESC LIMIT 1`
+          if (!sc) return { tools: [], entries: [], cut: [] }
+          const scTools = sc.tools ? (JSON.parse(sc.tools) as ReadonlyArray<FrozenTool>) : []
+          const scMessages = sc.transcript ? (JSON.parse(sc.transcript) as ReadonlyArray<AgentMessage>) : []
+          const scTurnCap = sc.turn_cap ?? Number.MAX_SAFE_INTEGER
+          const scCount = yield* prepareTextTokens(
+            assembler.textCounters.list(),
+            sc.model ? (JSON.parse(sc.model) as ModelInput) : null
+          )
+          return {
+            tools: scTools.map((t) => ({
+              name: t.name,
+              label: t.label,
+              description: t.description,
+              parameters: t.parameters,
+              ...(t.capability ? { capability: t.capability } : {}),
+              ...(t.titleField ? { titleField: t.titleField } : {}),
+              effect: t.effect,
+              tokens: scCount(JSON.stringify({ name: t.name, description: t.description, parameters: t.parameters })),
+              ...(t.deferred ? { deferred: true } : {})
+            })),
+            entries: transcriptEntries(
+              scMessages,
+              scTools.length,
+              scTurnCap,
+              placedSteps(scMessages, scTools, true, versionId)
+            ),
+            cut: []
+          }
+        }
         const tools = row.tools ? (JSON.parse(row.tools) as ReadonlyArray<FrozenTool>) : []
         const rawMessages = row.transcript ? (JSON.parse(row.transcript) as ReadonlyArray<AgentMessage>) : []
 
@@ -1039,6 +1087,223 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
           rows: page,
           before: rows.length > limit && last ? { startedAt: last.startedAt, id: last.id, kind: last.kind } : null
         }
-      }).pipe(query("ListActivity"))
+      }).pipe(query("ListActivity")),
+
+    ListStoryVisualAssets: ({ userId, chatId, forkId, leafSlotId, rolloutId }) =>
+      Effect.gen(function* () {
+        const [chat] = yield* sql<{ readonly id: string; readonly current_fork_id: string }>`
+          SELECT id, current_fork_id FROM chats WHERE id = ${chatId} AND owner_user_id = ${userId} AND deleted_at IS NULL`
+        if (!chat) return yield* new NotFound({ entity: "chat", id: chatId })
+        const effectiveFork = forkId ?? (chat.current_fork_id as never)
+        const [forkRow] = yield* sql<{
+          readonly id: string
+          readonly tip_slot_id: string | null
+          readonly split_chat: number
+        }>`SELECT id, tip_slot_id, split_chat FROM forks WHERE id = ${effectiveFork} AND chat_id = ${chatId}`
+        const targetLeaf = (leafSlotId ?? forkRow?.tip_slot_id ?? null) as SlotId | null
+        const rawEvents = yield* stateEventsThrough(sql, chatId, targetLeaf, forkRow?.id ?? null)
+        const filtered = yield* withoutPurged(
+          sql,
+          rawEvents.map((e) => ({
+            scope: e.scope,
+            data: { key: e.key, value: JSON.parse(e.value_json) }
+          })) as Array<FoldableEvent>
+        )
+        const state = foldState(filtered)
+
+        const galleryChatId = forkRow?.split_chat === 1 ? forkRow.id : chatId
+        const [chatHolds, globalHolds] = yield* Effect.all([
+          readBackgroundHolds(sql, userId, galleryChatId),
+          readBackgroundHolds(sql, userId)
+        ])
+        const chatBackgrounds = chatHolds.map(({ mediaId, name, description, addedAt }) => ({
+          mediaId,
+          name,
+          ...(description ? { description } : {}),
+          addedAt
+        }))
+        const globalBackgrounds = globalHolds.map(({ mediaId, name, description, addedAt }) => ({
+          mediaId,
+          name,
+          ...(description ? { description } : {}),
+          addedAt
+        }))
+
+        const descByMedia = new Map<string, string>()
+        for (const entry of [...chatBackgrounds, ...globalBackgrounds]) {
+          if (entry.description && !descByMedia.has(entry.mediaId)) descByMedia.set(entry.mediaId, entry.description)
+        }
+        const bg = state.background
+        const activeBackground =
+          bg === null
+            ? null
+            : bg.mode === "image"
+              ? {
+                  mode: "image" as const,
+                  mediaId: bg.mediaId,
+                  name: bg.name,
+                  ...(bg.description || descByMedia.get(bg.mediaId)
+                    ? { description: bg.description ?? descByMedia.get(bg.mediaId)! }
+                    : {})
+                }
+              : { mode: bg.mode }
+
+        const storyAssets = (state.storyAssets ?? []).map((a) => ({
+          id: a.id,
+          mediaId: a.mediaId,
+          name: a.name,
+          kind: a.kind,
+          description: a.description,
+          ...(a.characterIds?.length ? { characterIds: [...a.characterIds] } : {})
+        }))
+
+        const awaySet = new Set(state.away)
+        const absentSet = new Set(state.absent)
+        const cardAssets: Array<{
+          readonly characterId: string
+          readonly characterName: string
+          readonly present: boolean
+          readonly sdPrompt?: { readonly positive: string; readonly negative: string }
+          readonly assets: Array<{
+            readonly mediaId: string
+            readonly type: string
+            readonly name: string
+            readonly description?: string
+          }>
+        }> = []
+
+        const nameByEntity = new Map<string, string>()
+        for (const entityId of state.participants) {
+          const bound = state.cardBindings[entityId]
+          let docJson: string | null = null
+          if (bound?.revision) {
+            const [rev] = yield* sql<{ doc_json: string }>`
+              SELECT r.doc_json FROM entity_revisions r JOIN entities e ON e.id = r.entity_id
+              WHERE r.id = ${bound.revision} AND e.owner_user_id = ${userId} AND e.deleted_at IS NULL`
+            docJson = rev?.doc_json ?? null
+          }
+          if (!docJson) {
+            const [head] = yield* sql<{ doc_json: string }>`
+              SELECT r.doc_json FROM entity_refs ref JOIN entity_revisions r ON r.id = ref.head_revision_id
+              JOIN entities e ON e.id = ref.entity_id
+              WHERE e.id = ${entityId} AND e.owner_user_id = ${userId} AND e.deleted_at IS NULL
+              LIMIT 1`
+            docJson = head?.doc_json ?? null
+          }
+          if (!docJson) continue
+          let doc: CardDoc
+          try {
+            doc = JSON.parse(docJson) as CardDoc
+          } catch {
+            continue
+          }
+          nameByEntity.set(entityId, doc.name)
+          const assets: Array<{
+            readonly mediaId: string
+            readonly type: string
+            readonly name: string
+            readonly description?: string
+          }> = []
+          if (doc.avatar_media_id) {
+            assets.push({ mediaId: doc.avatar_media_id, type: "icon", name: "main" })
+          }
+          for (const asset of doc.assets ?? []) {
+            if (asset.type.toLowerCase() === "icon" && asset.name.toLowerCase() === "main") continue
+            const mediaId = doc.asset_media_ids?.[asset.uri]
+            if (!mediaId) continue
+            assets.push({
+              mediaId,
+              type: asset.type,
+              name: asset.name,
+              ...(asset.description ? { description: asset.description } : {})
+            })
+          }
+          const rawSd = (doc.extensions as { readonly sd_character_prompt?: unknown } | undefined)?.sd_character_prompt
+          const sdObj = rawSd && typeof rawSd === "object" ? (rawSd as Record<string, unknown>) : null
+          const sdPositive =
+            typeof rawSd === "string" ? rawSd.trim() : typeof sdObj?.positive === "string" ? sdObj.positive.trim() : ""
+          const sdNegative = typeof sdObj?.negative === "string" ? sdObj.negative.trim() : ""
+          const present = !awaySet.has(entityId) && !absentSet.has(entityId)
+          cardAssets.push({
+            characterId: entityId,
+            characterName: doc.name,
+            present,
+            ...(sdPositive || sdNegative ? { sdPrompt: { positive: sdPositive, negative: sdNegative } } : {}),
+            assets
+          })
+        }
+
+        // Recent image attachments on the current branch path (including LLM-excluded illustrations)
+        const recentAttachments: Array<{
+          readonly mediaId: string
+          readonly versionId: string
+          readonly speakerName: string | null
+          readonly altText: string | null
+          readonly excluded: boolean
+        }> = []
+        if (targetLeaf && forkRow) {
+          const fork: string | null =
+            (yield* forkThrough(sql, chatId, targetLeaf, chat.current_fork_id))?.id ?? forkRow.id
+          const rows = yield* sql<{
+            media_id: string
+            version_id: string
+            speaker_entity_id: string | null
+            alt_text: string | null
+            excluded: number
+          }>`
+            WITH RECURSIVE path(id, depth_n) AS (
+              SELECT id, 1 FROM slots WHERE id = ${targetLeaf} AND chat_id = ${chatId}
+              UNION ALL
+              SELECT s.parent_slot_id, p.depth_n + 1 FROM slots s JOIN path p ON s.id = p.id
+              WHERE s.parent_slot_id IS NOT NULL AND p.depth_n < 80
+            )
+            SELECT va.media_id, v.id AS version_id, v.speaker_entity_id, va.alt_text,
+              ${imageExcludedIn(sql, fork, `(${originalSql("v")})`, "va.media_id")} AS excluded
+            FROM path p
+            JOIN slots s ON s.id = p.id
+            JOIN versions v ON v.id = ${shownIn(sql, fork, "s")}
+            JOIN version_attachments va ON va.version_id = v.id AND va.kind <> 'file'
+            WHERE NOT ${slotDeletedIn(sql, fork, "s")}
+            ORDER BY p.depth_n ASC, va.ordinal DESC
+            LIMIT 12`
+          for (const row of rows) {
+            recentAttachments.push({
+              mediaId: row.media_id,
+              versionId: row.version_id,
+              speakerName: row.speaker_entity_id ? (nameByEntity.get(row.speaker_entity_id) ?? null) : null,
+              altText: row.alt_text,
+              excluded: row.excluded === 1
+            })
+          }
+        }
+
+        const rolloutMedia = rolloutId
+          ? (yield* sql<{ media_id: string; mime: string; width: number | null; height: number | null }>`
+                SELECT rm.media_id, m.mime, m.width, m.height
+                FROM rollout_media rm JOIN media_assets m ON m.id = rm.media_id
+                WHERE rm.owner_user_id = ${userId}
+                  AND rm.rollout_id IN (
+                    SELECT ${rolloutId}
+                    UNION SELECT spawned_by_rollout_id FROM rollouts WHERE id = ${rolloutId} AND spawned_by_rollout_id IS NOT NULL
+                    UNION SELECT id FROM rollouts WHERE spawned_by_rollout_id = ${rolloutId}
+                  )
+                ORDER BY rm.created_at DESC LIMIT 20`).map((r) => ({
+              mediaId: r.media_id,
+              mime: r.mime,
+              width: r.width,
+              height: r.height
+            }))
+          : []
+
+        return {
+          activeBackground,
+          chatBackgrounds,
+          globalBackgrounds,
+          storyAssets,
+          cardAssets,
+          recentAttachments,
+          rolloutMedia
+        }
+      }).pipe(query("ListStoryVisualAssets"))
   } satisfies Partial<Parameters<typeof ReadOps.of>[0]>
 })

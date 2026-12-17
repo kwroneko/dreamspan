@@ -19,7 +19,7 @@ import { showToast } from "../../../ui/Toast.tsx"
 import { Tooltip } from "../../../ui/Tooltip.tsx"
 import { useViewPrefs } from "../../../ui/viewPrefs.ts"
 import { useAutoOpen } from "../autoOpen.ts"
-import { liveBlocks, liveSteps, liveWaitingFor, type ChatSession } from "../session.ts"
+import { liveBlocks, liveSidecar, liveSteps, liveWaitingFor, type ChatSession } from "../session.ts"
 import {
   excerpt,
   isOpen,
@@ -269,6 +269,7 @@ export function StepPanel({
 }) {
   const live = useAtomValue(liveSteps(version.id))
   const waitingFor = useAtomValue(liveWaitingFor(version.id))
+  const sidecar = useAtomValue(liveSidecar(version.id))
   const posted = useAtomValue(postedSteps(version.id))
   const generating = version.status === "generating"
   const view = trace
@@ -312,7 +313,97 @@ export function StepPanel({
   const id = useId()
   const hintId = useId()
   const [postBusy, setPostBusy] = useState<"post_sync" | "delete_post_sync" | null>(null)
-  if (view === null) return null
+  const [sidecarBusy, setSidecarBusy] = useState(false)
+  const cast = useSyncExternalStore(session.subscribe, () => session.snapshot().cast)
+  const agentResolved = resolveAgentSettings(cast, cast?.presetAgentDefaults)
+  const canRunSidecar =
+    !trace &&
+    agentResolved.enabled &&
+    version.writer === "model" &&
+    version.status === "complete" &&
+    sidecar?.status !== "running" &&
+    (agentResolved.sidecar || (version.splitPhases?.length ?? 0) > 0 || (version.steps?.count ?? 0) > 0)
+
+  const handleRunSidecar = async () => {
+    if (sidecarBusy) return
+    setSidecarBusy(true)
+    try {
+      const outcome = await session.runSidecar(version.id)
+      if (!outcome.ok) showToast({ title: "Sidecar failed", description: outcome.error.message })
+    } finally {
+      setSidecarBusy(false)
+    }
+  }
+  const handleStopSidecar = async () => {
+    if (sidecarBusy) return
+    setSidecarBusy(true)
+    try {
+      const outcome = await session.stopSidecar(version.id)
+      if (!outcome.ok) showToast({ title: "Couldn’t stop sidecar", description: outcome.error.message })
+    } finally {
+      setSidecarBusy(false)
+    }
+  }
+
+  const sidecarPill =
+    !trace && sidecar?.status === "running" ? (
+      <span
+        data-sidecar-status="running"
+        className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface px-2 py-0.5 text-xs text-muted"
+      >
+        <span className="animate-pulse font-medium text-text motion-reduce:animate-none">
+          Sidecar{sidecar.label ? ` · ${sidecar.label}` : " · Running…"}
+        </span>
+        <Tooltip label="Stop this sidecar pass without affecting the message.">
+          <button
+            type="button"
+            disabled={sidecarBusy}
+            onClick={() => void handleStopSidecar()}
+            className="inline-flex items-center gap-0.5 rounded px-1 text-xs text-muted outline-none hover:bg-surface-raised hover:text-danger focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-50"
+          >
+            <Icon name="close" size={11} />
+            <span>Stop</span>
+          </button>
+        </Tooltip>
+      </span>
+    ) : !trace && sidecar?.status === "failed" ? (
+      <span
+        data-sidecar-status="failed"
+        className="inline-flex items-center gap-1.5 rounded-full border border-danger/40 bg-surface px-2 py-0.5 text-xs text-danger"
+      >
+        <span>Sidecar failed{sidecar.error ? `: ${sidecar.error}` : ""}</span>
+        <button
+          type="button"
+          disabled={sidecarBusy}
+          onClick={() => void handleRunSidecar()}
+          className="underline underline-offset-2 hover:text-text"
+        >
+          Retry
+        </button>
+      </span>
+    ) : null
+
+  if (view === null) {
+    if (!sidecarPill && !canRunSidecar) return null
+    return (
+      <div className="flex flex-wrap items-center gap-2">
+        {sidecarPill}
+        {canRunSidecar && agentResolved.sidecar && (
+          <Tooltip label="Run the non-blocking sidecar pass on this reply.">
+            <button
+              type="button"
+              disabled={sidecarBusy}
+              onClick={() => void handleRunSidecar()}
+              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-muted outline-none hover:bg-surface-raised hover:text-text focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-50"
+            >
+              <Icon name="image" size={12} />
+              <span>Run sidecar</span>
+            </button>
+          </Tooltip>
+        )}
+      </div>
+    )
+  }
 
   const splitPhases = version.splitPhases
   const canPostControl =
@@ -467,6 +558,20 @@ export function StepPanel({
               </Tooltip>
             )}
           </span>
+        )}
+        {sidecarPill}
+        {canRunSidecar && !sidecarPill && (
+          <Tooltip label="Run the non-blocking sidecar pass on this reply.">
+            <button
+              type="button"
+              disabled={sidecarBusy}
+              onClick={() => void handleRunSidecar()}
+              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-muted outline-none hover:bg-surface-raised hover:text-text focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-50"
+            >
+              <Icon name="image" size={12} />
+              <span>Run sidecar</span>
+            </button>
+          </Tooltip>
         )}
         <span id={hintId} hidden>
           {hint}

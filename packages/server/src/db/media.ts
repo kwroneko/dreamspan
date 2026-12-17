@@ -42,6 +42,11 @@ export const attachedFrom = (sql: SqlClient.SqlClient, column: string, userId: s
   sql`EXISTS (SELECT 1 FROM file_versions f WHERE f.media_id = ${sql.literal(column)}
     AND f.owner_user_id = ${userId} AND f.origin = 'attachment' AND f.path = ${path})`
 
+/** Media produced by an agent tool during a rollout (generated or MCP images, spec/IMAGE-MODELS-AND-SIDECAR.md). */
+export const rolloutMediaHeldBy = (sql: SqlClient.SqlClient, column: string, userId: string) =>
+  sql`EXISTS (SELECT 1 FROM rollout_media rm WHERE rm.media_id = ${sql.literal(column)}
+    AND rm.owner_user_id = ${userId})`
+
 /** An upload the account can preview in its composer until it sends or removes it. */
 export const stagedAttachmentHeldBy = (sql: SqlClient.SqlClient, column: string, userId: string) =>
   sql`EXISTS (
@@ -62,6 +67,7 @@ export const discardUnheldMedia = (sql: SqlClient.SqlClient, mediaId: string) =>
     AND NOT EXISTS (SELECT 1 FROM composer_images WHERE media_id = media_assets.id)
     AND NOT EXISTS (SELECT 1 FROM swept_composer_files WHERE media_id = media_assets.id)
     AND NOT EXISTS (SELECT 1 FROM custom_css_files WHERE media_id = media_assets.id)
+    AND NOT EXISTS (SELECT 1 FROM rollout_media WHERE media_id = media_assets.id)
     RETURNING sha256`
 
 export interface MediaUpload {

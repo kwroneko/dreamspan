@@ -2470,6 +2470,35 @@ const matrix: { readonly [Tag in Rpc.Tag<AppRpcs>]: Entry } = {
         )
       })
   },
+  RunSidecar: {
+    probe: (actor, owner) =>
+      refused(
+        actor.api.RunSidecar({
+          versionId: owner.chat.versionId
+        }),
+        "NotFound"
+      )
+  },
+  StopSidecar: {
+    probe: (actor, owner) =>
+      refused(
+        actor.api.StopSidecar({
+          versionId: owner.chat.versionId
+        }),
+        "NotFound"
+      )
+  },
+  UpdateChatBackground: {
+    probe: (actor, owner) =>
+      refused(
+        actor.api.UpdateChatBackground({
+          mediaId: "missing-media",
+          chatId: owner.chat.chatId,
+          description: "stolen"
+        }),
+        "NotFound"
+      )
+  },
   VersionAmendments: {
     probe: (actor, owner) => refused(actor.api.VersionAmendments({ versionId: owner.chat.versionId }), "NotFound")
   },

@@ -60,6 +60,10 @@ export interface ProviderDefinition {
   readonly defaultFor?: ReadonlyArray<string>
   /** It answers decision questions (spec/AGENTIC.md §7) and writes no replies. */
   readonly decisions?: boolean
+  /** It generates images only (spec/IMAGE-MODELS-AND-SIDECAR.md) and writes no replies. */
+  readonly imageOnly?: boolean
+  /** It may surface image-generation models alongside chat models. */
+  readonly imageCapable?: boolean
 }
 
 const apiKey: Choice = { id: "api-key", label: "API key", about: "A key from the provider’s console." }
@@ -121,7 +125,8 @@ export const builtinProviders: ReadonlyArray<ProviderDefinition> = [
       "Cached input is part of the input count, billed at the cached price.",
       "Caching is automatic and best effort, so the estimate counts only what the last request read."
     ],
-    defaultFor: ["openai-responses"]
+    defaultFor: ["openai-responses"],
+    imageCapable: true
   },
   {
     id: "anthropic",
@@ -296,7 +301,8 @@ export const builtinProviders: ReadonlyArray<ProviderDefinition> = [
       "Costs are OpenRouter’s own figures for each request.",
       "For Gemini, OpenRouter reports the same tokens as both written and read."
     ],
-    defaultFor: ["openrouter", "openrouter-responses"]
+    defaultFor: ["openrouter", "openrouter-responses"],
+    imageCapable: true
   },
   {
     id: "unorouter",
@@ -329,7 +335,8 @@ export const builtinProviders: ReadonlyArray<ProviderDefinition> = [
       "Estimated from the active supplier group’s live catalog ratio (input, cache read, and 1.25× cache write).",
       "Add an optional Account Access Token to reconcile exact billed USD charges and tokens from UnoRouter’s account log."
     ],
-    defaultFor: ["unorouter", "unorouter-anthropic"]
+    defaultFor: ["unorouter", "unorouter-anthropic"],
+    imageCapable: true
   },
   {
     id: "inferhub",
@@ -372,7 +379,8 @@ export const builtinProviders: ReadonlyArray<ProviderDefinition> = [
       "Exact consumer USD cost reported inline on Chat Completions (usage.cost).",
       "Model picker shows live minimum ask prices vs. official list prices (% off)."
     ],
-    defaultFor: ["inferhub", "inferhub-responses", "inferhub-anthropic", "inferhub-google"]
+    defaultFor: ["inferhub", "inferhub-responses", "inferhub-anthropic", "inferhub-google"],
+    imageCapable: true
   },
   {
     id: "naga",
@@ -411,7 +419,8 @@ export const builtinProviders: ReadonlyArray<ProviderDefinition> = [
       "Exact USD cost reported inline on every response across all dialects (usage.charge.cost).",
       "Add an optional Provisioning Key to display live account balance and 7-day activity."
     ],
-    defaultFor: ["naga", "naga-responses", "naga-anthropic"]
+    defaultFor: ["naga", "naga-responses", "naga-anthropic"],
+    imageCapable: true
   },
   {
     id: "deepseek",
@@ -444,7 +453,8 @@ export const builtinProviders: ReadonlyArray<ProviderDefinition> = [
       "Caching is automatic; cache reads are counted apart from other input.",
       "Cache lifetime is unknown. This app doesn’t create saved caches."
     ],
-    defaultFor: ["google"]
+    defaultFor: ["google"],
+    imageCapable: true
   },
   {
     id: "openai-compatible",
@@ -462,7 +472,8 @@ export const builtinProviders: ReadonlyArray<ProviderDefinition> = [
     cacheContract: "openai",
     cacheLifetime: null,
     accounting: ["Counted as the server reports usage; without a report, estimated from the text."],
-    defaultFor: ["openai-chat"]
+    defaultFor: ["openai-chat"],
+    imageCapable: true
   },
   {
     id: "openrouter-decisions",
@@ -496,6 +507,41 @@ export const builtinProviders: ReadonlyArray<ProviderDefinition> = [
     accounting: [],
     defaultFor: ["system-one"],
     decisions: true
+  },
+  {
+    id: "novelai",
+    label: "NovelAI (Images)",
+    about:
+      "NovelAI Diffusion V5 and V4.5 image generation with Precise Character, Style, and Outfit References and native transparency.",
+    apis: [{ id: "novelai", label: "NovelAI Image API", about: "NovelAI’s /ai/generate-image endpoint." }],
+    baseUrl: "https://image.novelai.net",
+    keyOptional: false,
+    auth: [{ ...apiKey, about: "A Persistent API Token from NovelAI User Settings → Account." }],
+    defaults: {},
+    settings: [],
+    cacheContract: null,
+    cacheLifetime: null,
+    accounting: ["NovelAI bills in Anlas (subscription Opus generations at standard sizes may cost 0 Anlas)."],
+    defaultFor: ["novelai"],
+    imageOnly: true,
+    imageCapable: true
+  },
+  {
+    id: "fal",
+    label: "fal.ai (Images)",
+    about: "Hosted image generation models (Flux, Flux Kontext, Seedream, Recraft, Nano Banana) via fal.ai.",
+    apis: [{ id: "fal", label: "fal.ai Run API", about: "fal.ai’s synchronous/queue model endpoints." }],
+    baseUrl: "https://fal.run",
+    keyOptional: false,
+    auth: [{ ...apiKey, about: "An API key from fal.ai Dashboard → Keys." }],
+    defaults: {},
+    settings: [],
+    cacheContract: null,
+    cacheLifetime: null,
+    accounting: ["Billed per image or megapixel by fal.ai."],
+    defaultFor: ["fal"],
+    imageOnly: true,
+    imageCapable: true
   }
 ]
 

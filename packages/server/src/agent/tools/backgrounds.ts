@@ -55,17 +55,39 @@ const safely = <E>(effect: Effect.Effect<ToolOutput, E>) =>
 
 const isSolid = (choice: string) => choice === "solid" || choice === "none"
 
-export const setChatBackground: RolloutTool<{ background: string }> = {
+const setChatBgParameters = Type.Object(
+  {
+    background: backgroundName,
+    name: Type.Optional(
+      Type.String({
+        minLength: 1,
+        maxLength: 255,
+        description:
+          "Short memorable name when registering a newly generated or rollout mediaId as a reusable background."
+      })
+    ),
+    description: Type.Optional(
+      Type.String({
+        maxLength: 1000,
+        description:
+          "Concise 1-2 sentence visual description (setting, lighting, time of day) so future turns know what this background depicts and can reuse it."
+      })
+    )
+  },
+  strict
+)
+
+export const setChatBackground: RolloutTool<Static<typeof setChatBgParameters>> = {
   source: import.meta.url,
   id: "set_chat_background",
   label: "Set scene background",
   effect: "chat_state",
-  explanation: "Change the scene background using this chat’s images or the global gallery.",
+  explanation: "Change the scene background using this chat’s images, the global gallery, or a newly generated image.",
   description:
-    "Change the scene background for this reply and the messages that follow it. Give a gallery image name or mediaId, solid for a plain background, default to follow the account setting again, or list to see the available images. Chat-local images are searched first.",
-  parameters: Type.Object({ background: backgroundName }, strict),
-  summarize: ({ background }) => background,
-  execute: (ctx, { background }) =>
+    "Change the scene background for this reply and the messages that follow it. Give an existing gallery image name or mediaId, a newly generated/rollout mediaId (with a short name and 1-2 sentence visual description so future turns can reuse it), 'solid' for a plain background, 'default' to follow the account setting again, or 'list' to see available backgrounds with their descriptions.",
+  parameters: setChatBgParameters,
+  summarize: ({ background, name }) => name?.trim() || background,
+  execute: (ctx, { background, name, description }) =>
     safely(
       Effect.gen(function* () {
         const selection = background.trim()
@@ -74,8 +96,27 @@ export const setChatBackground: RolloutTool<{ background: string }> = {
         if (selection === "default") value = { mode: "default" }
         else if (isSolid(selection)) value = { mode: "solid" }
         else {
-          const { mediaId, name } = yield* findImage(selection, yield* readGalleries(ctx, ctx.chatId))
-          value = { mode: "image", mediaId, name }
+          const galleries = yield* readGalleries(ctx, ctx.chatId)
+          const existing = yield* findImage(selection, galleries).pipe(Effect.orElseSucceed(() => null))
+          if (existing) {
+            const desc = description?.trim() || existing.description
+            value = {
+              mode: "image",
+              mediaId: existing.mediaId,
+              name: existing.name,
+              ...(desc ? { description: desc } : {})
+            }
+          } else {
+            // Treat as a rollout/owned mediaId to register into the chat-local gallery.
+            const label = name?.trim() || selection.slice(0, 64)
+            const desc = description?.trim()
+            value = {
+              mode: "image",
+              mediaId: selection,
+              name: label,
+              ...(desc ? { description: desc } : {})
+            }
+          }
         }
         const saved = yield* ctx.writer.ApplyRolloutEffect({
           userId: ctx.userId,

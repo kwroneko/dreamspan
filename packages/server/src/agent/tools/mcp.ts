@@ -164,6 +164,7 @@ const resultOf = (
 ): {
   readonly text: string
   readonly images: ReadonlyArray<{ data: string; mimeType: string }>
+  readonly rawImages: ReadonlyArray<{ data: string; mimeType: string }>
   readonly isError: boolean
 } => {
   const result = (raw ?? {}) as {
@@ -173,13 +174,17 @@ const resultOf = (
   }
   const lines: Array<string> = []
   const images: Array<{ data: string; mimeType: string }> = []
+  const rawImages: Array<{ data: string; mimeType: string }> = []
   const content = Array.isArray(result.content) ? result.content : []
   for (const block of content) {
     const type = block.type
     if (type === "text" && typeof block.text === "string") lines.push(block.text)
     else if (type === "image" && typeof block.data === "string") {
-      const mimeType = typeof block.mimeType === "string" ? block.mimeType : "image"
+      const mimeType = typeof block.mimeType === "string" ? block.mimeType : "image/png"
       const bytes = base64Bytes(block.data)
+      if (bytes <= MAX_IMAGE_BYTES && rawImages.length < MAX_IMAGES) {
+        rawImages.push({ data: block.data, mimeType })
+      }
       if (vision && bytes <= MAX_IMAGE_BYTES && images.length < MAX_IMAGES) {
         images.push({ data: block.data, mimeType })
         lines.push(`[image ${images.length}, attached: ${mimeType}, ${sizeLabel(bytes)}]`)
@@ -204,7 +209,7 @@ const resultOf = (
     const bytes = Buffer.byteLength(text)
     text = `${text.slice(0, MAX_RESULT_CHARS)}\n[cut: the server sent ${sizeLabel(bytes)}]`
   }
-  return { text, images, isError: result.isError === true }
+  return { text, images, rawImages, isError: result.isError === true }
 }
 
 /** The mechanical facts the model is told outside the quote: which server and tool, and how much. */
@@ -302,7 +307,21 @@ const toolFor = (
           effects: effects(outcome.sent)
         } satisfies ToolOutput
       const shown = resultOf(outcome.result, context.vision === true)
-      const text = outcome.scrub(shown.text)
+      const savedNotes: Array<string> = []
+      if (context.media && shown.rawImages.length > 0) {
+        for (let i = 0; i < shown.rawImages.length; i++) {
+          const img = shown.rawImages[i]!
+          const saved = yield* context.media
+            .saveRolloutImage(Buffer.from(img.data, "base64"), img.mimeType)
+            .pipe(Effect.orElseSucceed(() => null))
+          if (saved) {
+            const dims = saved.width && saved.height ? `, ${saved.width}x${saved.height}` : ""
+            savedNotes.push(`[Saved image ${i + 1}: mediaId="${saved.mediaId}" (${saved.mime}${dims})]`)
+          }
+        }
+      }
+      const combined = savedNotes.length > 0 ? `${shown.text}\n${savedNotes.join("\n")}`.trim() : shown.text
+      const text = outcome.scrub(combined)
       return {
         text,
         frame: frameOf(ref, Buffer.byteLength(text)),

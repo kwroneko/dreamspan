@@ -16,7 +16,9 @@ export const CardAsset = Schema.Struct({
   type: Schema.String,
   uri: Schema.String,
   name: Schema.String,
-  ext: Schema.String
+  ext: Schema.String,
+  /** Optional human/agent description (CCv3 extension; omitted when empty on export). */
+  description: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(1000)))
 })
 export type CardAsset = typeof CardAsset.Type
 

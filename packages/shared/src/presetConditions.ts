@@ -43,7 +43,7 @@ export const conditionOf = (prompt: PresetPrompt): PromptCondition => prompt.con
 export const phaseOf = (prompt: Pick<PresetPrompt, "phase">): PromptPhase => prompt.phase ?? "all"
 
 /** Execution phases in editor display order. */
-export const PROMPT_PHASES: ReadonlyArray<PromptPhase> = ["all", "agentic", "prep", "write", "post"]
+export const PROMPT_PHASES: ReadonlyArray<PromptPhase> = ["all", "agentic", "prep", "write", "post", "sidecar"]
 
 /** Human-readable labels for prompt phases in the preset editor. */
 export const PHASE_LABELS: Readonly<Record<PromptPhase, string>> = {
@@ -51,7 +51,8 @@ export const PHASE_LABELS: Readonly<Record<PromptPhase, string>> = {
   agentic: "Agentic (with tools)",
   prep: "Prep phase only",
   write: "Writing reply",
-  post: "Post-reply sync only"
+  post: "Post-reply sync only",
+  sidecar: "Sidecar phase only"
 }
 
 /**

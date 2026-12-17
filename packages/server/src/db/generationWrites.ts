@@ -21,6 +21,9 @@ import {
   DEFAULT_PREP_MODEL,
   DEFAULT_PREP_POST_SYNC,
   DEFAULT_POST_SYNC_MODEL,
+  DEFAULT_IMAGE_MODEL,
+  DEFAULT_SIDECAR_MODEL,
+  DEFAULT_SIDECAR_TIMING,
   DEFAULT_PERSONA,
   DEFAULT_PRESET,
   GLOBAL_REGEX,
@@ -442,7 +445,9 @@ export const makeGenerationWriteHandlers = Effect.gen(function* () {
           defaults.lcm?.fallback,
           defaults.lcm?.summarizer,
           defaults.prepModel && defaults.prepModel !== "summary" ? defaults.prepModel : null,
-          defaults.postSyncModel && typeof defaults.postSyncModel === "object" ? defaults.postSyncModel : null
+          defaults.postSyncModel && typeof defaults.postSyncModel === "object" ? defaults.postSyncModel : null,
+          defaults.imageModel ?? null,
+          defaults.sidecarModel && typeof defaults.sidecarModel === "object" ? defaults.sidecarModel : null
         ])
           if (choice && !(yield* ownedModel(sql, userId, choice.connection, choice.model)))
             return yield* new NotFound({ entity: "model", id: choice.model })
@@ -455,6 +460,10 @@ export const makeGenerationWriteHandlers = Effect.gen(function* () {
           yield* putSetting(userId, DEFAULT_PREP_POST_SYNC, defaults.prepPostSync)
         if (defaults.postSyncModel !== undefined)
           yield* putSetting(userId, DEFAULT_POST_SYNC_MODEL, defaults.postSyncModel)
+        if (defaults.imageModel !== undefined) yield* putSetting(userId, DEFAULT_IMAGE_MODEL, defaults.imageModel)
+        if (defaults.sidecarModel !== undefined) yield* putSetting(userId, DEFAULT_SIDECAR_MODEL, defaults.sidecarModel)
+        if (defaults.sidecarTiming !== undefined)
+          yield* putSetting(userId, DEFAULT_SIDECAR_TIMING, defaults.sidecarTiming)
         yield* putSetting(userId, DEFAULT_PRESET, locked ?? preset)
         if (defaults.lcm !== undefined) yield* putSetting(userId, DEFAULT_LCM, defaults.lcm)
         if (defaults.judge !== undefined) yield* putSetting(userId, DEFAULT_JUDGE, defaults.judge)
@@ -491,7 +500,9 @@ export const makeGenerationWriteHandlers = Effect.gen(function* () {
           change.fallback,
           change.summarizer,
           change.prepModel && change.prepModel !== "summary" ? change.prepModel : null,
-          change.postSyncModel && typeof change.postSyncModel === "object" ? change.postSyncModel : null
+          change.postSyncModel && typeof change.postSyncModel === "object" ? change.postSyncModel : null,
+          change.imageModel ?? null,
+          change.sidecarModel && typeof change.sidecarModel === "object" ? change.sidecarModel : null
         ])
           if (choice && !(yield* ownedModel(sql, userId, choice.connection, choice.model)))
             return yield* new NotFound({ entity: "model", id: choice.model })
@@ -502,6 +513,9 @@ export const makeGenerationWriteHandlers = Effect.gen(function* () {
         if (change.prepModel !== undefined) yield* putSetting(userId, DEFAULT_PREP_MODEL, change.prepModel)
         if (change.prepPostSync !== undefined) yield* putSetting(userId, DEFAULT_PREP_POST_SYNC, change.prepPostSync)
         if (change.postSyncModel !== undefined) yield* putSetting(userId, DEFAULT_POST_SYNC_MODEL, change.postSyncModel)
+        if (change.imageModel !== undefined) yield* putSetting(userId, DEFAULT_IMAGE_MODEL, change.imageModel)
+        if (change.sidecarModel !== undefined) yield* putSetting(userId, DEFAULT_SIDECAR_MODEL, change.sidecarModel)
+        if (change.sidecarTiming !== undefined) yield* putSetting(userId, DEFAULT_SIDECAR_TIMING, change.sidecarTiming)
         if (change.preset !== undefined) yield* putSetting(userId, DEFAULT_PRESET, change.preset)
         if (change.judge !== undefined) yield* putSetting(userId, DEFAULT_JUDGE, change.judge)
         if (change.judgeEndings !== undefined) yield* putSetting(userId, JUDGE_ENDINGS, change.judgeEndings)

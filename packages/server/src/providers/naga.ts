@@ -30,6 +30,8 @@ export interface NagaCatalogModel {
   readonly vision: boolean
   readonly tools: boolean
   readonly reasoning: boolean
+  readonly imageGen: boolean
+  readonly imageOnly: boolean
   readonly price: Price | null
   readonly maxPrice: { readonly input: number; readonly output: number } | null
 }
@@ -148,8 +150,8 @@ export const parseNagaModelPricing = (
   return { price, maxPrice }
 }
 
-const NAGA_NON_CHAT_KINDS = new Set(["image", "video", "audio", "embedding", "moderation", "rerank"])
-const NAGA_NON_TEXT_OUTPUTS = new Set(["image", "video", "audio"])
+const NAGA_NON_CHAT_KINDS = new Set(["video", "audio", "embedding", "moderation", "rerank"])
+const NAGA_NON_TEXT_OUTPUTS = new Set(["video", "audio"])
 
 /** Parse NagaAI's `GET /v1/models` response into structured catalog records. */
 const parseNagaModels = (raw: unknown): Array<NagaCatalogModel> => {
@@ -163,7 +165,6 @@ const parseNagaModels = (raw: unknown): Array<NagaCatalogModel> => {
     if (!m || !id) continue
     const kinds = Array.isArray(m.kinds) ? m.kinds.filter((k): k is string => typeof k === "string") : []
     const lowerKinds = kinds.map((k) => k.toLowerCase())
-    if (lowerKinds.length > 0 && !lowerKinds.includes("chat")) continue
     if (lowerKinds.some((k) => NAGA_NON_CHAT_KINDS.has(k))) continue
     const availability = str(record(m.availability)?.status) ?? null
     if (availability === "not_yet_served") continue
@@ -181,12 +182,12 @@ const parseNagaModels = (raw: unknown): Array<NagaCatalogModel> => {
     const outputModalities = Array.isArray(arch?.output_modalities)
       ? arch.output_modalities.filter((v): v is string => typeof v === "string").map((v) => v.toLowerCase())
       : []
-    if (
-      outputModalities.some((v) => NAGA_NON_TEXT_OUTPUTS.has(v)) ||
-      (outputModalities.length > 0 && !outputModalities.includes("text"))
-    ) {
-      continue
-    }
+    if (outputModalities.some((v) => NAGA_NON_TEXT_OUTPUTS.has(v))) continue
+    const isImageGen = lowerKinds.includes("image") || outputModalities.includes("image")
+    const isChat =
+      (lowerKinds.length === 0 || lowerKinds.includes("chat")) &&
+      (outputModalities.length === 0 || outputModalities.includes("text"))
+    if (!isChat && !isImageGen) continue
 
     const { price, maxPrice } = parseNagaModelPricing(Array.isArray(m.pricing) ? m.pricing : m.naga_pricing)
     out.push({
@@ -197,6 +198,8 @@ const parseNagaModels = (raw: unknown): Array<NagaCatalogModel> => {
       vision: inputModalities.includes("image"),
       tools: params?.tools !== undefined,
       reasoning: params?.reasoning_effort !== undefined,
+      imageGen: isImageGen,
+      imageOnly: isImageGen,
       price,
       maxPrice
     })
@@ -237,6 +240,8 @@ export const listNagaModels = (
         ...(m.vision ? { vision: true } : {}),
         ...(m.tools ? { tools: true } : {}),
         ...(m.reasoning ? { reasoning: true } : {}),
+        ...(m.imageGen ? { imageGen: true, imageWire: "openai-images" as const } : {}),
+        ...(m.imageOnly ? { imageOnly: true } : {}),
         ...(m.price !== null ? { price: m.price, priceFrom: "list" as const } : {}),
         ...(m.maxPrice !== null && m.price !== null && m.maxPrice.input > m.price.input
           ? { originalPrice: m.maxPrice }

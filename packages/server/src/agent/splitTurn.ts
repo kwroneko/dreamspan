@@ -28,7 +28,21 @@ export const DM_WRITER_TOOL_IDS: ReadonlySet<string> = new Set(["roll_dice", ...
 export const WRITE_DM_TOOL_IDS: ReadonlySet<string> = new Set(["roll_dice", "list_notes", ...DURABLE_MUTATION_TOOL_IDS])
 
 /** Story tools permitted during optional Phase 3 (Post-reply sync): chat state mutations only. */
-export const POST_SYNC_TOOL_IDS: ReadonlySet<string> = new Set([...DURABLE_MUTATION_TOOL_IDS, "unpin_context"])
+export const POST_SYNC_TOOL_IDS: ReadonlySet<string> = new Set([
+  ...DURABLE_MUTATION_TOOL_IDS,
+  "unpin_context",
+  "set_chat_background"
+])
+
+/** Default tools offered to the 4th role (Sidecar phase) when no explicit sidecar tool subset is configured. */
+export const DEFAULT_SIDECAR_TOOL_IDS: ReadonlyArray<string> = [
+  "list_assets",
+  "inspect_image",
+  "generate_image",
+  "attach_image",
+  "set_chat_background",
+  "save_asset"
+]
 
 /** Per-included-tool-output cap to prevent an accidental huge dump into Writer's tail. */
 const INCLUDED_CALL_MAX_CHARS = 24_000

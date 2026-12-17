@@ -141,6 +141,16 @@ const toEvent = (change: Exclude<CastChange, { readonly _tag: "Persona" }>): Sta
       return { key: "agent.post_sync", value: { on: change.on } }
     case "PostSyncModel":
       return { key: "agent.post_sync_model", value: { pick: change.pick } }
+    case "ImageModel":
+      return { key: "agent.image_model", value: { pick: change.pick } }
+    case "SidecarModel":
+      return { key: "agent.sidecar_model", value: { pick: change.pick } }
+    case "SidecarTiming":
+      return { key: "agent.sidecar_timing", value: { timing: change.timing } }
+    case "SidecarTools":
+      return { key: "agent.sidecar_tools", value: { tools: change.tools } }
+    case "McpSidecar":
+      return { key: "agent.mcp_sidecar", value: { connection: change.connection, on: change.on ?? false } }
     case "WorkingUnpin":
       return {
         key: "agent.working_unpin",
@@ -789,6 +799,11 @@ export const makeChatSetupHandlers = Effect.gen(function* () {
       ...(state.prepModel === undefined ? {} : { prepModel: state.prepModel }),
       ...(state.postSync === undefined ? {} : { postSync: state.postSync }),
       ...(state.postSyncModel === undefined ? {} : { postSyncModel: state.postSyncModel }),
+      ...(state.imageModel === undefined ? {} : { imageModel: state.imageModel }),
+      ...(state.sidecarModel === undefined ? {} : { sidecarModel: state.sidecarModel }),
+      ...(state.sidecarTiming === undefined ? {} : { sidecarTiming: state.sidecarTiming }),
+      ...(state.sidecarTools === undefined ? {} : { sidecarTools: state.sidecarTools }),
+      ...(state.agentMcpSidecar ? { agentMcpSidecar: state.agentMcpSidecar } : {}),
       ...(state.workingPins?.length ? { workingPins: state.workingPins } : {}),
       ...(state.workingBudget === undefined ? {} : { workingBudget: state.workingBudget }),
       ...(state.storyReferenceFolder ? { storyReferenceFolder: state.storyReferenceFolder } : {}),

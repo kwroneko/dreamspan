@@ -1,10 +1,12 @@
 // Tools and instructions are independent of card layout; the allowed list survives switching off.
 import { useDurableText } from "../../editor/durable.tsx"
-import { useEffect, useState, useSyncExternalStore } from "react"
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react"
 import { resolveAgentSettings, type StoryOutputContract } from "@dreamspan/shared/agentDefaults.ts"
 import type { CastChange } from "@dreamspan/shared/chatSetupApi.ts"
 import { FILES_TOP } from "@dreamspan/shared/files.ts"
 import { DEFAULT_REQUEST_CAP, MAX_REQUEST_CAP } from "@dreamspan/shared/state.ts"
+import { useAtomValue } from "@effect/atom-react"
+import { AsyncResult } from "effect/reactivity"
 import { onLibraryChange } from "../../../libraryChanges.ts"
 import { Button } from "../../../ui/Button.tsx"
 import { Checkbox, RadioGroup, Switch } from "../../../ui/Choice.tsx"
@@ -13,6 +15,9 @@ import { Icon } from "../../../ui/Icon.tsx"
 import { Popover } from "../../../ui/Popover.tsx"
 import { FolderTree } from "../../files/FolderTree.tsx"
 import { useFilesSource } from "../../files/source.ts"
+import { defaultsAtom } from "../../pickers/defaults.ts"
+import { ModelSelect } from "../../pickers/ModelPicker.tsx"
+import { useImageModelChoiceList, type ModelChoice } from "../modelChoices.ts"
 import type { ChatSession } from "../session.ts"
 import { McpServersFieldset } from "./McpServersFieldset.tsx"
 import { useReplyTools } from "./replyTools.ts"
@@ -68,8 +73,9 @@ function RequestCapField({
     if (text === String(cap)) return
     // Left with a number out of range, it goes back to the saved one, as before.
     if (!valid) return void typed.discard()
-    void typed.commit(async () =>
-      value === cap || (await onSave(presetCap === undefined && value === DEFAULT_REQUEST_CAP ? null : value))
+    void typed.commit(
+      async () =>
+        value === cap || (await onSave(presetCap === undefined && value === DEFAULT_REQUEST_CAP ? null : value))
     )
   }
   return (
@@ -187,12 +193,24 @@ function ReferenceFolderField({
 export function ToolsSection({ session }: { session: ChatSession }) {
   const cast = useSyncExternalStore(session.subscribe, () => session.snapshot().cast)
   const { tools: available, error: readError } = useReplyTools(session)
+  const defaultsResult = useAtomValue(defaultsAtom)
+  const accountDefaults = AsyncResult.isSuccess(defaultsResult) ? defaultsResult.value : undefined
   const [writeError, setError] = useState<string | null>(null)
   const [pending, setPending] = useState(false)
   useEffect(() => onLibraryChange(() => void session.rereadCast()), [session])
+  const preset = cast?.presetAgentDefaults
+  const resolved = resolveAgentSettings(cast, preset, accountDefaults)
+  const { choices: imageModelChoices } = useImageModelChoiceList(resolved.enabled, resolved.imageModel)
+  const imageItems = useMemo<ReadonlyArray<ModelChoice>>(
+    () => [
+      ...(resolved.imageModel && !imageModelChoices.some((c) => c.value === resolved.imageModel)
+        ? [{ value: resolved.imageModel, label: "Model not found", description: "Its connection or model is gone" }]
+        : []),
+      ...imageModelChoices
+    ],
+    [imageModelChoices, resolved.imageModel]
+  )
   if (cast === null) return null
-  const preset = cast.presetAgentDefaults
-  const resolved = resolveAgentSettings(cast, preset)
   const on = resolved.enabled
   const error =
     writeError ??
@@ -292,9 +310,58 @@ export function ToolsSection({ session }: { session: ChatSession }) {
           session={session}
           choices={cast.agentMcp ?? {}}
           helperChoices={cast.agentMcpHelper ?? {}}
+          sidecarChoices={cast.agentMcpSidecar ?? {}}
           presetChoices={resolved.presetMcp}
           presetHelperChoices={resolved.presetMcpHelper}
+          presetSidecarChoices={resolved.presetMcpSidecar}
         />
+      )}
+      {on && (
+        <Field
+          label="Image generation model"
+          about="Model used when the assistant or sidecar calls generate_image on this branch. Overrides your preset and account default."
+          description={
+            cast.imageModel === undefined
+              ? resolved.imageModelSource === "preset"
+                ? "From preset."
+                : resolved.imageModelSource === "account"
+                  ? "From account default (Settings → Image models)."
+                  : "No default set. Configure one in Settings → Image models or pick one here."
+              : undefined
+          }
+        >
+          <div className="flex items-center gap-2">
+            <div className="min-w-0 flex-1">
+              <ModelSelect
+                ariaLabel="Image generation model for this chat"
+                items={imageItems}
+                value={resolved.imageModel}
+                placeholder="Choose an image model…"
+                onValueChange={(pick) => void write({ _tag: "ImageModel", pick })}
+                {...(cast.imageModel !== undefined
+                  ? {
+                      clear: {
+                        label: "Follow preset / account default",
+                        hint: "Reset this chat's image model override.",
+                        onClear: () => void write({ _tag: "ImageModel", pick: null })
+                      }
+                    }
+                  : {})}
+              />
+            </div>
+            {cast.imageModel !== undefined && (
+              <Button
+                variant="ghost"
+                className="h-8 shrink-0 px-2 text-xs"
+                disabled={pending}
+                hint="Goes back to the preset or account default image model."
+                onClick={() => void write({ _tag: "ImageModel", pick: null })}
+              >
+                Reset
+              </Button>
+            )}
+          </div>
+        </Field>
       )}
       {on && (
         <ReferenceFolderField

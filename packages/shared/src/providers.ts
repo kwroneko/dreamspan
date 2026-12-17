@@ -23,6 +23,17 @@ export type ProviderKind = typeof ProviderKind.Type
 export const WireApi = Schema.NonEmptyString
 export type WireApi = typeof WireApi.Type
 
+/** Wire format used to invoke an image-generation model (spec/IMAGE-MODELS-AND-SIDECAR.md). */
+export const ImageWireKind = Schema.Literals([
+  "openai-images",
+  "openrouter",
+  "google-gemini",
+  "google-imagen",
+  "novelai",
+  "fal"
+])
+export type ImageWireKind = typeof ImageWireKind.Type
+
 /** A provider kind as the client lists it, in picker order. */
 export class ProviderKindInfo extends Schema.Class<ProviderKindInfo>("ProviderKindInfo")({
   id: ProviderKind,
@@ -32,7 +43,11 @@ export class ProviderKindInfo extends Schema.Class<ProviderKindInfo>("ProviderKi
   /** Whether a key is optional (local OpenAI-compatible servers often take none). */
   keyOptional: Schema.Boolean,
   /** The kind answers decision questions (spec/AGENTIC.md §7) and writes no replies. */
-  decisions: Schema.optionalKey(Schema.Boolean)
+  decisions: Schema.optionalKey(Schema.Boolean),
+  /** The kind generates images only (spec/IMAGE-MODELS-AND-SIDECAR.md) and writes no replies. */
+  imageOnly: Schema.optionalKey(Schema.Boolean),
+  /** The kind may list image-generation models alongside text models. */
+  imageCapable: Schema.optionalKey(Schema.Boolean)
 }) {}
 
 export const ConnectionId = idSchema("ConnectionId", "connection")
@@ -118,6 +133,8 @@ export const ProviderSettings = Schema.Struct({
   region: Schema.optionalKey(Schema.String),
   /** The Google Cloud project requests are billed to (Vertex AI). Unset: the service account key's own. */
   project: Schema.optionalKey(Schema.String),
+  /** Suppresses image-generation models from this connection in image model pickers (spec/IMAGE-MODELS-AND-SIDECAR.md). */
+  imageModelsDisabled: Schema.optionalKey(Schema.Boolean),
   /**
    * How a cache marker is written on the wire, where the provider's API takes another encoding than
    * the API type's own: `prompt_cache_breakpoint` for OpenAI's APIs on AWS Bedrock.
@@ -190,7 +207,11 @@ export class ProviderInfo extends Schema.Class<ProviderInfo>("ProviderInfo")({
   /** What it refuses or needs for some models (compatibility shims), in the user's terms. */
   rules: Schema.Array(Schema.String),
   /** The provider answers decision questions (spec/AGENTIC.md §7) and writes no replies. */
-  decisions: Schema.optionalKey(Schema.Boolean)
+  decisions: Schema.optionalKey(Schema.Boolean),
+  /** The provider generates images only (spec/IMAGE-MODELS-AND-SIDECAR.md) and writes no replies. */
+  imageOnly: Schema.optionalKey(Schema.Boolean),
+  /** The provider may list image-generation models alongside chat models. */
+  imageCapable: Schema.optionalKey(Schema.Boolean)
 }) {}
 
 /** A connection as the user sees it. Secrets appear only as whether they're set. */
@@ -304,7 +325,13 @@ const capabilityFields = {
   cacheBreakpoints: Schema.optionalKey(CacheBreakpoints),
   cacheLayout: Schema.optionalKey(CacheLayout),
   compat: Schema.optionalKey(Compat),
-  sampling: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown))
+  sampling: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
+  /** Whether this model supports image generation (spec/IMAGE-MODELS-AND-SIDECAR.md). */
+  imageGen: Schema.optionalKey(Schema.Boolean),
+  /** Whether this model generates images only (hidden from text chat model pickers). */
+  imageOnly: Schema.optionalKey(Schema.Boolean),
+  /** Wire adapter used for image generation on this model. */
+  imageWire: Schema.optionalKey(ImageWireKind)
 }
 
 /**
@@ -888,3 +915,37 @@ export class ModelUse extends Schema.Class<ModelUse>("ModelUse")({
   modelId: ModelId,
   lastUsedAt: Schema.Number
 }) {}
+
+/** Whether a model supports image generation (from upstream metadata or user overrides). */
+export const isImageGenModel = (model: {
+  readonly upstream: Pick<ModelUpstream, "imageGen" | "imageOnly">
+  readonly overrides: Pick<ModelOverrides, "imageGen" | "imageOnly">
+}): boolean =>
+  (model.overrides.imageGen ?? model.upstream.imageGen ?? model.overrides.imageOnly ?? model.upstream.imageOnly) ===
+  true
+
+/** Whether a model generates images only and must be kept out of text chat pickers. */
+export const isImageOnlyModel = (model: {
+  readonly upstream: Pick<ModelUpstream, "imageOnly">
+  readonly overrides: Pick<ModelOverrides, "imageOnly">
+}): boolean => (model.overrides.imageOnly ?? model.upstream.imageOnly) === true
+
+/** Effective image generation wire format for a model, falling back from connection kind when unset. */
+export const imageWireOf = (
+  model: {
+    readonly key: string
+    readonly upstream: Pick<ModelUpstream, "imageWire">
+    readonly overrides: Pick<ModelOverrides, "imageWire">
+  },
+  connectionKind: string
+): ImageWireKind => {
+  const explicit = model.overrides.imageWire ?? model.upstream.imageWire
+  if (explicit) return explicit
+  if (connectionKind === "novelai") return "novelai"
+  if (connectionKind === "fal") return "fal"
+  if (connectionKind === "openrouter" || connectionKind === "openrouter-responses") return "openrouter"
+  if (connectionKind === "google" || connectionKind === "inferhub-google") {
+    return /^imagen-/i.test(model.key) ? "google-imagen" : "google-gemini"
+  }
+  return "openai-images"
+}

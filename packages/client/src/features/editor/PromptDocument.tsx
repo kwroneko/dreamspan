@@ -111,7 +111,8 @@ const phaseBadges = {
   agentic: "agentic",
   prep: "prep only",
   write: "writing reply",
-  post: "post-sync only"
+  post: "post-sync only",
+  sidecar: "sidecar only"
 } as const
 
 const NEW_PROMPT_HINT = "Adds a new prompt at the end of the list."

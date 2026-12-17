@@ -35,6 +35,8 @@ const purposeLabel = (purpose: string) => {
       return "Summaries"
     case "decision":
       return "Decisions"
+    case "image_gen":
+      return "Image generation"
     default:
       return purpose
   }

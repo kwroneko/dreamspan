@@ -1,0 +1,492 @@
+// General-purpose story media & visual asset tools (spec/IMAGE-MODELS-AND-SIDECAR.md §3):
+// usable in any story phase (single-model, Prep, Sidecar, Post-sync) with native image providers
+// or MCP image servers alike.
+import type { ConnectionId, ModelId } from "@dreamspan/shared/providers.ts"
+import { isImageGenModel } from "@dreamspan/shared/providers.ts"
+import { Type, type Static } from "@earendil-works/pi-ai"
+import { Effect } from "effect"
+import type { ImageAspectRatio, ImageGenReference, ImageReferenceRole } from "../../providers/imageGen.ts"
+import { savedToolResult } from "../toolData.ts"
+import type { RolloutTool, ToolContext, ToolOutput } from "../tools.ts"
+
+const strict = { additionalProperties: false } as const
+const MAX_GENERATE_PER_ROLLOUT = 3
+const MAX_INSPECT_BYTES = 5 * 1024 * 1024
+const GEN_COUNT_KEY = "visualMedia:generateCount"
+
+const safely = <E>(effect: Effect.Effect<ToolOutput, E>) =>
+  effect.pipe(
+    Effect.catch((error) => {
+      const failure = error as { _tag?: string; message?: string }
+      const text =
+        failure._tag === "NotFound"
+          ? "That image or chat asset is unavailable."
+          : failure._tag === "StorageError" || failure._tag === "RpcClientError"
+            ? "Could not read or save visual assets right now."
+            : (failure.message ?? "The visual tool call failed.")
+      return Effect.succeed({ text, isError: true })
+    })
+  )
+
+// --- list_assets ---------------------------------------------------------------------
+
+const listAssetsParams = Type.Object(
+  {
+    kind: Type.Optional(
+      Type.Union([
+        Type.Literal("all"),
+        Type.Literal("background"),
+        Type.Literal("character"),
+        Type.Literal("asset"),
+        Type.Literal("recent")
+      ])
+    ),
+    query: Type.Optional(Type.String({ maxLength: 200 }))
+  },
+  strict
+)
+
+export const listAssetsTool: RolloutTool<Static<typeof listAssetsParams>> = {
+  source: import.meta.url,
+  id: "list_assets",
+  label: "Listed visual assets",
+  effect: "read",
+  explanation:
+    "List cast card portraits/CCv3 assets, saved backgrounds/assets with descriptions, and recent chat images.",
+  description:
+    "List available visual assets on this branch: the active scene background, saved chat & global backgrounds (with descriptions), branch-saved reusable assets (character reference sheets, locations), present cast card portraits and CCv3 gallery assets (icons, expressions, backgrounds), and recent message illustrations. Filter optionally by kind ('all', 'background', 'character', 'asset', 'recent') or a search query.",
+  parameters: listAssetsParams,
+  summarize: ({ kind, query }) =>
+    [kind && kind !== "all" ? kind : null, query?.trim() || null].filter(Boolean).join(" · "),
+  execute: (ctx, { kind = "all", query }) =>
+    safely(
+      Effect.gen(function* () {
+        const res = yield* ctx.reader.ListStoryVisualAssets({
+          userId: ctx.userId,
+          chatId: ctx.chatId,
+          forkId: ctx.forkId,
+          leafSlotId: ctx.leafSlotId,
+          rolloutId: ctx.rolloutId
+        })
+        const q = query?.trim().toLowerCase() ?? ""
+        const matches = (...parts: ReadonlyArray<string | null | undefined>) =>
+          !q || parts.some((p) => p && p.toLowerCase().includes(q))
+
+        const out: Record<string, unknown> = {}
+        if (kind === "all" || kind === "background") {
+          out.activeBackground = res.activeBackground
+          out.chatBackgrounds = res.chatBackgrounds.filter((b) => matches(b.name, b.description, b.mediaId))
+          out.globalBackgrounds = res.globalBackgrounds.filter((b) => matches(b.name, b.description, b.mediaId))
+        }
+        if (kind === "all" || kind === "asset" || kind === "background") {
+          out.storyAssets = res.storyAssets.filter((a) => matches(a.name, a.description, a.kind, a.mediaId))
+        }
+        if (kind === "all" || kind === "character") {
+          out.cardAssets = res.cardAssets
+            .map((c) => ({
+              ...c,
+              assets: c.assets.filter((a) => matches(c.characterName, a.name, a.type, a.description, a.mediaId))
+            }))
+            .filter((c) => c.assets.length > 0 || matches(c.characterName, c.sdPrompt?.positive))
+        }
+        if (kind === "all" || kind === "recent") {
+          out.recentAttachments = res.recentAttachments.filter((a) => matches(a.altText, a.speakerName, a.mediaId))
+          out.rolloutMedia = res.rolloutMedia
+        }
+        return { text: JSON.stringify(out, null, 2) }
+      })
+    )
+}
+
+// --- inspect_image -------------------------------------------------------------------
+
+const inspectImageParams = Type.Object(
+  {
+    media_id: Type.String({
+      minLength: 1,
+      maxLength: 100,
+      description: "The mediaId of a card portrait, gallery asset, background, recent illustration, or generated image."
+    })
+  },
+  strict
+)
+
+export const inspectImageTool: RolloutTool<Static<typeof inspectImageParams>> = {
+  source: import.meta.url,
+  id: "inspect_image",
+  label: "Inspected an image",
+  effect: "read",
+  explanation: "Load a card portrait, background, or chat image by mediaId into vision context on demand.",
+  description:
+    "View an image by its mediaId (from list_assets, <story_assets>, or an earlier tool call) so you can inspect visual details, character appearance, outfit, or scene continuity.",
+  parameters: inspectImageParams,
+  summarize: ({ media_id }) => media_id,
+  execute: (ctx, { media_id }) =>
+    safely(
+      Effect.gen(function* () {
+        if (!ctx.media) return { text: "Image inspection is unavailable in this run.", isError: true }
+        const file = yield* ctx.media.readOwnedMedia(media_id.trim())
+        if (!ctx.vision) {
+          return {
+            text: `Loaded image ${media_id.trim()} (${file.mime}, ${file.bytes.byteLength} bytes), but the current model does not support vision input.`
+          }
+        }
+        if (file.bytes.byteLength > MAX_INSPECT_BYTES) {
+          return {
+            text: `Image ${media_id.trim()} is too large (${Math.round(file.bytes.byteLength / 1024)} KB; limit 5 MB) to inspect directly.`,
+            isError: true
+          }
+        }
+        return {
+          text: `Inspecting image ${media_id.trim()} (${file.mime}, ${Math.round(file.bytes.byteLength / 1024)} KB).`,
+          images: [{ data: Buffer.from(file.bytes).toString("base64"), mimeType: file.mime }]
+        }
+      })
+    )
+}
+
+// --- generate_image ------------------------------------------------------------------
+
+const AspectRatioSchema = Type.Union([
+  Type.Literal("1:1"),
+  Type.Literal("16:9"),
+  Type.Literal("9:16"),
+  Type.Literal("4:3"),
+  Type.Literal("3:4"),
+  Type.Literal("3:2"),
+  Type.Literal("2:3")
+])
+
+const ReferenceSpecSchema = Type.Object(
+  {
+    media_id: Type.String({ minLength: 1, maxLength: 100 }),
+    role: Type.Optional(
+      Type.Union([Type.Literal("character"), Type.Literal("style"), Type.Literal("outfit"), Type.Literal("scene")])
+    ),
+    caption: Type.Optional(Type.String({ maxLength: 500 })),
+    strength: Type.Optional(Type.Number({ minimum: 0, maximum: 5 }))
+  },
+  strict
+)
+
+const generateImageParams = Type.Object(
+  {
+    prompt: Type.String({
+      minLength: 1,
+      maxLength: 8000,
+      description: "Detailed visual prompt describing subject, composition, lighting, setting, mood, and style."
+    }),
+    negative_prompt: Type.Optional(Type.String({ maxLength: 2000 })),
+    aspect_ratio: Type.Optional(AspectRatioSchema),
+    reference_media_ids: Type.Optional(
+      Type.Array(Type.String({ minLength: 1, maxLength: 100 }), {
+        maxItems: 4,
+        description:
+          "Optional mediaIds (card portraits, saved character sheets, or previous scene images) for consistency."
+      })
+    ),
+    references: Type.Optional(
+      Type.Array(ReferenceSpecSchema, {
+        maxItems: 4,
+        description:
+          "Optional structured references with role ('character', 'style', 'outfit', 'scene') and optional caption/strength."
+      })
+    ),
+    transparent: Type.Optional(
+      Type.Boolean({ description: "Request transparent background where supported (e.g. NovelAI V5 / OpenAI Images)." })
+    ),
+    seed: Type.Optional(Type.Integer({ minimum: 0, maximum: 4294967295 })),
+    model: Type.Optional(
+      Type.String({
+        maxLength: 300,
+        description:
+          "Optional model key or '<connectionId> <modelId>' override; omit to use the chat/account default image model."
+      })
+    )
+  },
+  strict
+)
+
+const resolveImageTarget = (
+  ctx: ToolContext,
+  override?: string
+): Effect.Effect<{ readonly connectionId: ConnectionId; readonly modelId: ModelId }, Error> =>
+  Effect.gen(function* () {
+    const trimmed = override?.trim()
+    if (trimmed) {
+      const space = trimmed.indexOf(" ")
+      if (space > 0 && space < trimmed.length - 1) {
+        return {
+          connectionId: trimmed.slice(0, space) as ConnectionId,
+          modelId: trimmed.slice(space + 1) as ModelId
+        }
+      }
+      // Search user's enabled image-capable connections by model key.
+      const connections = yield* ctx.reader
+        .ListConnections({ userId: ctx.userId })
+        .pipe(Effect.mapError((e) => new Error(String(e))))
+      for (const conn of connections) {
+        if (conn.disabled || conn.providerSettings.imageModelsDisabled) continue
+        const models = yield* ctx.reader
+          .ListModels({ userId: ctx.userId, connectionId: conn.id, includeHidden: false })
+          .pipe(Effect.orElseSucceed(() => []))
+        const hit = models.find(
+          (m) =>
+            m.key.toLowerCase() === trimmed.toLowerCase() ||
+            (m.upstream.name?.toLowerCase() === trimmed.toLowerCase() && isImageGenModel(m))
+        )
+        if (hit) return { connectionId: conn.id, modelId: hit.id }
+      }
+      return yield* Effect.fail(new Error(`Image model "${trimmed}" was not found on any enabled connection.`))
+    }
+    const def = ctx.media?.defaultImageModel
+    if (def) return { connectionId: def.connection, modelId: def.model }
+    return yield* Effect.fail(
+      new Error("No default image model is configured. Pick one in Settings → Image models or This chat → Tools.")
+    )
+  })
+
+export const generateImageTool: RolloutTool<Static<typeof generateImageParams>> = {
+  source: import.meta.url,
+  id: "generate_image",
+  label: "Generated an image",
+  effect: "read",
+  explanation: "Generate an image with the configured image model (supports character/scene references and vision QA).",
+  description:
+    "Generate a draft image using the chat or account's image model. Returns a mediaId (and displays the image if you have vision so you can inspect quality before committing). Does NOT attach the image to the message or change the background automatically — call attach_image, set_chat_background, or save_asset with the returned mediaId once satisfied.",
+  parameters: generateImageParams,
+  summarize: ({ prompt, aspect_ratio }) =>
+    `${aspect_ratio ? `[${aspect_ratio}] ` : ""}${prompt.replace(/\s+/g, " ").trim().slice(0, 80)}`,
+  execute: (ctx, args) =>
+    safely(
+      Effect.gen(function* () {
+        if (!ctx.media?.generateImage) {
+          return { text: "Image generation is unavailable in this run.", isError: true }
+        }
+        const used = (ctx.cache.get(GEN_COUNT_KEY) as number | undefined) ?? 0
+        if (used >= MAX_GENERATE_PER_ROLLOUT) {
+          return {
+            text: `Reached the per-turn image generation limit (${MAX_GENERATE_PER_ROLLOUT}). Commit one of the generated mediaIds or skip.`,
+            isError: true
+          }
+        }
+        const target = yield* resolveImageTarget(ctx, args.model)
+        const refSpecs: Array<{
+          readonly mediaId: string
+          readonly role?: ImageReferenceRole
+          readonly caption?: string
+          readonly strength?: number
+        }> = [
+          ...(args.references ?? []).map((r) => ({
+            mediaId: r.media_id,
+            ...(r.role ? { role: r.role } : {}),
+            ...(r.caption ? { caption: r.caption } : {}),
+            ...(r.strength !== undefined ? { strength: r.strength } : {})
+          })),
+          ...(args.reference_media_ids ?? []).map((id) => ({ mediaId: id }))
+        ].slice(0, 4)
+
+        const references: Array<ImageGenReference> = []
+        for (const spec of refSpecs) {
+          const loaded = yield* ctx.media.readOwnedMedia(spec.mediaId.trim())
+          references.push({
+            bytes: loaded.bytes,
+            mime: loaded.mime,
+            ...(spec.role ? { role: spec.role } : {}),
+            ...(spec.caption ? { caption: spec.caption } : {}),
+            ...(spec.strength !== undefined ? { strength: spec.strength } : {})
+          })
+        }
+
+        ctx.cache.set(GEN_COUNT_KEY, used + 1)
+        ctx.progress?.("Generating image…")
+        const generated = yield* ctx.media
+          .generateImage({
+            connectionId: target.connectionId,
+            modelId: target.modelId,
+            request: {
+              prompt: args.prompt,
+              ...(args.negative_prompt ? { negativePrompt: args.negative_prompt } : {}),
+              ...(args.aspect_ratio ? { aspectRatio: args.aspect_ratio as ImageAspectRatio } : {}),
+              ...(references.length > 0 ? { references } : {}),
+              ...(args.transparent !== undefined ? { transparent: args.transparent } : {}),
+              ...(args.seed !== undefined ? { seed: args.seed } : {})
+            }
+          })
+          .pipe(
+            Effect.ensuring(Effect.sync(() => ctx.progress?.(null))),
+            Effect.mapError((e) => new Error(e.message))
+          )
+
+        const savedLines: Array<string> = []
+        const visionImages: Array<{ readonly data: string; readonly mimeType: string }> = []
+        for (let i = 0; i < generated.images.length; i++) {
+          const img = generated.images[i]!
+          const saved = yield* ctx.media.saveRolloutImage(img.bytes, img.mime)
+          const dims = saved.width && saved.height ? `${saved.width}x${saved.height}` : "unknown size"
+          savedLines.push(
+            `Generated image ${i + 1}: mediaId="${saved.mediaId}" (${saved.mime}, ${dims})${img.revisedPrompt ? `\nRevised prompt: ${img.revisedPrompt}` : ""}`
+          )
+          if (ctx.vision && img.bytes.byteLength <= MAX_INSPECT_BYTES) {
+            visionImages.push({ data: Buffer.from(img.bytes).toString("base64"), mimeType: saved.mime })
+          }
+        }
+        return {
+          text: `${savedLines.join("\n")}\n\nNext: call attach_image, set_chat_background, or save_asset with the mediaId if this looks good (attempt ${used + 1}/${MAX_GENERATE_PER_ROLLOUT}).`,
+          ...(visionImages.length > 0 ? { images: visionImages } : {})
+        }
+      })
+    )
+}
+
+// --- attach_image --------------------------------------------------------------------
+
+const attachImageParams = Type.Object(
+  {
+    media_id: Type.String({ minLength: 1, maxLength: 100 }),
+    alt_text: Type.Optional(
+      Type.String({
+        maxLength: 1000,
+        description: "Short caption / description of the illustration (kept for accessibility and future asset lookup)."
+      })
+    ),
+    include_in_context: Type.Optional(
+      Type.Boolean({
+        description:
+          "Whether future Writer/Prep LLM turns should receive this image as vision input. Defaults to false to avoid token bloat and cache churn."
+      })
+    )
+  },
+  strict
+)
+
+export const attachImageTool: RolloutTool<Static<typeof attachImageParams>> = {
+  source: import.meta.url,
+  id: "attach_image",
+  label: "Attached an image",
+  effect: "chat_state",
+  explanation: "Attach a generated or saved image to the current reply message (excluded from LLM context by default).",
+  description:
+    "Attach an image (by mediaId) to the current reply message so the user sees it inline. By default the image is excluded from future LLM context (preserving prompt caches and supporting text-only writers); set include_in_context=true only if future writer turns must see it.",
+  parameters: attachImageParams,
+  summarize: ({ alt_text, media_id }) => alt_text?.trim().slice(0, 80) || media_id,
+  execute: (ctx, { media_id, alt_text, include_in_context }) =>
+    safely(
+      Effect.gen(function* () {
+        const saved = yield* ctx.writer.AttachRolloutImage({
+          userId: ctx.userId,
+          rolloutId: ctx.rolloutId,
+          toolCallId: ctx.toolCallId,
+          mediaId: media_id.trim(),
+          ...(alt_text?.trim() ? { altText: alt_text.trim() } : {}),
+          excludeFromContext: include_in_context !== true,
+          result: savedToolResult(
+            ctx,
+            `Attached image ${media_id.trim()}${alt_text?.trim() ? ` (${alt_text.trim()})` : ""}.`
+          )
+        })
+        if (!saved.replayed) ctx.onChanged?.(ctx.chatId)
+        return { text: saved.result }
+      })
+    )
+}
+
+// --- save_asset ----------------------------------------------------------------------
+
+const saveAssetParams = Type.Object(
+  {
+    media_id: Type.String({ minLength: 1, maxLength: 100 }),
+    name: Type.String({
+      minLength: 1,
+      maxLength: 255,
+      description: "Short slug or memorable name (e.g. 'aria_winter_coat', 'guildhall_interior')."
+    }),
+    kind: Type.Union([
+      Type.Literal("background"),
+      Type.Literal("character_ref"),
+      Type.Literal("location"),
+      Type.Literal("other")
+    ]),
+    description: Type.String({
+      minLength: 1,
+      maxLength: 1000,
+      description:
+        "Concise 1-2 sentence visual description so future turns know what this asset shows and when to reuse it."
+    }),
+    id: Type.Optional(
+      Type.String({
+        minLength: 1,
+        maxLength: 64,
+        description: "Optional stable slug id; pass an existing asset id to update it in place."
+      })
+    ),
+    character_ids: Type.Optional(Type.Array(Type.String({ maxLength: 100 }), { maxItems: 16 }))
+  },
+  strict
+)
+
+const slugify = (text: string) =>
+  text
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 48) || "asset"
+
+export const saveAssetTool: RolloutTool<Static<typeof saveAssetParams>> = {
+  source: import.meta.url,
+  id: "save_asset",
+  label: "Saved a reusable asset",
+  effect: "chat_state",
+  explanation:
+    "Save a generated or chat image as a named, described branch asset (character ref, location, background).",
+  description:
+    "Save a mediaId into this branch's reusable visual asset catalog with a memorable name and description (e.g. a character reference sheet, outfit variant, or recurring location) so future turns can find and reuse it without regenerating.",
+  parameters: saveAssetParams,
+  summarize: ({ name, kind }) => `${name} (${kind})`,
+  execute: (ctx, { media_id, name, kind, description, id, character_ids }) =>
+    safely(
+      Effect.gen(function* () {
+        const assetId = id?.trim() || `${kind}_${slugify(name)}`
+        const saved = yield* ctx.writer.ApplyRolloutEffect({
+          userId: ctx.userId,
+          rolloutId: ctx.rolloutId,
+          toolCallId: ctx.toolCallId,
+          events: [
+            {
+              key: "chat.asset",
+              value: {
+                id: assetId,
+                mediaId: media_id.trim(),
+                name: name.trim(),
+                kind,
+                description: description.trim(),
+                ...(character_ids?.length ? { characterIds: character_ids } : {})
+              }
+            }
+          ],
+          result: savedToolResult(
+            ctx,
+            `Saved ${kind} asset "${name.trim()}" (id="${assetId}", mediaId="${media_id.trim()}").`
+          )
+        })
+        return { text: saved.result }
+      })
+    )
+}
+
+export const visualMediaTools: ReadonlyArray<RolloutTool<never>> = [
+  listAssetsTool as RolloutTool<never>,
+  inspectImageTool as RolloutTool<never>,
+  generateImageTool as RolloutTool<never>,
+  attachImageTool as RolloutTool<never>,
+  saveAssetTool as RolloutTool<never>
+]
+
+export const VISUAL_MEDIA_TOOL_IDS: ReadonlySet<string> = new Set([
+  "list_assets",
+  "inspect_image",
+  "generate_image",
+  "attach_image",
+  "save_asset",
+  "set_chat_background"
+])

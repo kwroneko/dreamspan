@@ -360,12 +360,14 @@ export interface AgentAssembly {
   readonly turnNotes?: ReadonlyArray<string>
   /** Compact read-only reference folder manifest for story chats (spec/AGENTIC-RP.md §5.2). */
   readonly referenceManifest?: string
+  /** Compact reusable visual assets manifest for story chats (spec/IMAGE-MODELS-AND-SIDECAR.md §3.2). */
+  readonly assetsManifest?: string
   /**
-   * Split-model agentic RP phase (`"prep"`, `"write"`, or `"post"`). Absent in single-model
-   * agentic mode and workshops. Governs prompt `phase` filtering, tail handoff injection, and
-   * post-reply sync message appending.
+   * Split-model agentic RP phase (`"prep"`, `"write"`, `"post"`, or `"sidecar"`). Absent in
+   * single-model agentic mode and workshops. Governs prompt `phase` filtering, tail handoff
+   * injection, and post-reply sync / sidecar message appending.
    */
-  readonly splitPhase?: "prep" | "write" | "post"
+  readonly splitPhase?: "prep" | "write" | "post" | "sidecar"
   /** Minimal terminal-tool contract appended when a preset overrides `prep_prompt` / `post_sync_prompt` without mentioning it. */
   readonly splitContract?: string
   /** Volatile `<turn_prep>` handoff block injected at the tail of Phase 2 (`write`) and Phase 3 (`post`). */

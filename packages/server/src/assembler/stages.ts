@@ -7,7 +7,7 @@ import { prepareTextTokens } from "./textTokens.ts"
 import { mergeLayoutStage } from "./merges.ts"
 import { gapLinesStage } from "./gapLines.ts"
 import { budgetTokens } from "@dreamspan/shared/imageTokens.ts"
-import { FINISH_POST, FINISH_PREP } from "@dreamspan/shared/agentInstructions.ts"
+import { FINISH_POST, FINISH_PREP, FINISH_SIDECAR } from "@dreamspan/shared/agentInstructions.ts"
 import { replySectionsOf, sectionsPrefix } from "@dreamspan/shared/replySections.ts"
 import { modelName } from "@dreamspan/shared/cardNames.ts"
 import { nameBlock, speakerLabel, speakerLabelOnce } from "./contextMarkup.ts"
@@ -1167,7 +1167,7 @@ const conditionHolds = (assembly: Assembly, condition: PromptCondition) => {
 }
 
 /** Which execution phase this assembly represents for preset `phase` filtering (spec/AGENTIC-RP.md). */
-const effectivePhaseOf = (assembly: Assembly): "plain" | "single_agentic" | "prep" | "write" | "post" => {
+const effectivePhaseOf = (assembly: Assembly): "plain" | "single_agentic" | "prep" | "write" | "post" | "sidecar" => {
   const split = assembly.request.agent?.splitPhase
   if (split) return split
   if (assembly.request.agent && !assembly.request.agent.workshop) return "single_agentic"
@@ -1176,11 +1176,12 @@ const effectivePhaseOf = (assembly: Assembly): "plain" | "single_agentic" | "pre
 
 /**
  * Whether a preset prompt's `phase` admits this execution phase:
- * - `"all"`: plain, single-model agentic, split Prep, split Write, split Post.
+ * - `"all"`: plain, single-model agentic, split Prep, split Write, split Post, and Sidecar.
  * - `"agentic"`: single-model agentic and split Prep (general tool-use rules).
  * - `"prep"`: split Prep phase only (never single-model agentic).
  * - `"write"`: plain, single-model agentic, and split Write (prose/style rules).
  * - `"post"`: split Post-reply sync phase only.
+ * - `"sidecar"`: Sidecar phase only.
  */
 const phaseHolds = (assembly: Assembly, phase: PromptPhase): boolean => {
   if (phase === "all") return true
@@ -1194,6 +1195,8 @@ const phaseHolds = (assembly: Assembly, phase: PromptPhase): boolean => {
       return current === "plain" || current === "single_agentic" || current === "write"
     case "post":
       return current === "post"
+    case "sidecar":
+      return current === "sidecar"
   }
 }
 
@@ -1297,18 +1300,21 @@ const agentInstructionsText = (
   condition: PromptCondition = "always"
 ): Text | null => {
   const split = assembly.request.agent?.splitPhase
-  if (split === "prep" || split === "post") {
+  if (split === "prep" || split === "post" || split === "sidecar") {
     const utility = need(assembly, "preset").doc.utility_prompts
-    const custom = (split === "prep" ? utility.prep_prompt : utility.post_sync_prompt)?.trim()
+    const custom = (
+      split === "prep" ? utility.prep_prompt : split === "post" ? utility.post_sync_prompt : utility.sidecar_prompt
+    )?.trim()
     if (custom) {
-      const terminal = split === "prep" ? FINISH_PREP : FINISH_POST
+      const terminal = split === "prep" ? FINISH_PREP : split === "post" ? FINISH_POST : FINISH_SIDECAR
       const contract = assembly.request.agent?.splitContract?.trim()
       const raw = !custom.includes(terminal) && contract ? `${custom}\n\n${contract}` : custom
-      const text = presetText(assembly, split === "prep" ? "prep_prompt" : "post_sync_prompt", raw)
+      const id = split === "prep" ? "prep_prompt" : split === "post" ? "post_sync_prompt" : "sidecar_prompt"
+      const text = presetText(assembly, id, raw)
       return text.text.trim() ? text : null
     }
   }
-  if (split !== "prep" && split !== "post" && prompt?.content.trim()) {
+  if (split !== "prep" && split !== "post" && split !== "sidecar" && prompt?.content.trim()) {
     const text = presetText(
       assembly,
       prompt.identifier,
@@ -1409,7 +1415,11 @@ const prefill = (assembly: Assembly) => {
     (assembly.request.agent.splitPhase !== "write" || assembly.request.agent.instructions.trim() !== "") &&
     type !== "impersonate"
   ) {
-    if (assembly.request.agent.splitPhase !== "prep" && assembly.request.agent.splitPhase !== "post") {
+    if (
+      assembly.request.agent.splitPhase !== "prep" &&
+      assembly.request.agent.splitPhase !== "post" &&
+      assembly.request.agent.splitPhase !== "sidecar"
+    ) {
       assembly.issues.push({
         kind: "prefill_dropped",
         message: "The preset's prefill wasn't sent: the reply mode uses tools."
@@ -3017,8 +3027,9 @@ const endOfRequestStage = sync("end-of-request", (assembly) => {
         : GROUP_NUDGE
     const direction = need(assembly, "target").direction?.trim() ? [DIRECTION_PROMPT] : []
     // Split Prep keeps any OOC direction so Prep sees it, but omits the prose-writing turn nudge;
-    // Split Post omits both and sends only the post-reply sync instructions.
-    const identifiers = split === "post" ? [] : split === "prep" ? direction : [turn, ...direction]
+    // Split Post and Sidecar omit both and send only their phase instructions.
+    const identifiers =
+      split === "post" || split === "sidecar" ? [] : split === "prep" ? direction : [turn, ...direction]
     const parts = identifiers.flatMap((identifier) => {
       const content = doc.prompts.find((p) => p.identifier === identifier)?.content ?? ""
       if (content.trim() === "") return []
@@ -3111,9 +3122,10 @@ const workingContextStage = sync("working-context", (assembly) => {
   const state = need(assembly, "state")
   const pins = state.workingPins ?? []
   const manifest = assembly.request.agent?.referenceManifest?.trim() ?? ""
+  const assetsManifest = assembly.request.agent?.assetsManifest?.trim() ?? ""
   const turnPrep = assembly.request.agent?.turnPrep?.trim() ?? ""
   const writtenReasoning = assembly.request.agent?.writtenReasoning?.trim() ?? ""
-  if (pins.length === 0 && !manifest && !turnPrep && !writtenReasoning) return
+  if (pins.length === 0 && !manifest && !assetsManifest && !turnPrep && !writtenReasoning) return
   const previous = assembly.renderEndOfRequest
   assembly.renderEndOfRequest = () => {
     const end = previous?.()
@@ -3124,6 +3136,14 @@ const workingContextStage = sync("working-context", (assembly) => {
     if (manifest) {
       const piece = env.verbatim("story:reference-folder", { kind: "assembler", what: "Reference folder" }, manifest)
       extras.push({ text: manifest, piece })
+    }
+    if (assetsManifest) {
+      const piece = env.verbatim(
+        "story:visual-assets",
+        { kind: "assembler", what: "Story visual assets" },
+        assetsManifest
+      )
+      extras.push({ text: assetsManifest, piece })
     }
     if (pins.length > 0) {
       const budget =

@@ -4,11 +4,13 @@
 import {
   parsePostSyncModelPick,
   parsePrepModelPick,
+  parseSidecarModelPick,
   resolveAgentSettings,
   SPLIT_WORKFLOW_OPTIONS
 } from "@dreamspan/shared/agentDefaults.ts"
 import type { SplitWorkflowMode } from "@dreamspan/shared/docs/preset.ts"
 import type { PostSyncModelDefault } from "@dreamspan/shared/generation.ts"
+import type { SidecarTiming } from "@dreamspan/shared/state.ts"
 import type { ConnectionId, ModelId } from "@dreamspan/shared/providers.ts"
 import { useAtomValue } from "@effect/atom-react"
 import { useNavigate } from "@tanstack/react-router"
@@ -131,6 +133,20 @@ const postSyncTracking = (hasPrep: boolean, current: string): ReadonlyArray<Mode
     : []),
   { value: "write", label: "Same as reply model", description: "Runs post-sync on the reply model" },
   { value: SUMMARY, label: SUMMARY_LABEL, description: "Uses this chat's summary model when set" }
+]
+
+const sidecarTracking = (hasPrep: boolean, current: string): ReadonlyArray<ModelChoice> => [
+  { value: "off", label: "Off", description: "No parallel sidecar pass" },
+  ...(hasPrep || current === "prep"
+    ? [{ value: "prep", label: "Same as prep model", description: "Runs sidecar on the Prep model (shares KV cache)" }]
+    : []),
+  { value: "write", label: "Same as reply model", description: "Runs sidecar on the reply model (shares KV cache)" },
+  { value: SUMMARY, label: SUMMARY_LABEL, description: "Uses this chat's summary model when set" }
+]
+
+const SIDECAR_TIMING_ITEMS: ReadonlyArray<SelectItem<SidecarTiming>> = [
+  { value: "after_write", label: "After write (non-blocking)" },
+  { value: "during_write", label: "During write (parallel after Prep)" }
 ]
 
 const postSyncShortLabel = (pick: string, choices: ReadonlyArray<ModelChoice>): string => {
@@ -318,10 +334,16 @@ interface PrepModelSelection {
   readonly postSyncModel: string
   readonly postSync: boolean
   readonly postSyncSource: "chat" | "preset" | "account" | "default"
+  readonly sidecarModel: string
+  readonly sidecar: boolean
+  readonly sidecarSource: "chat" | "preset" | "account" | "default"
+  readonly sidecarTiming: SidecarTiming
   readonly lock: { readonly locked: boolean; readonly change: (locked: boolean) => void }
   readonly setSplitMode: (mode: SplitWorkflowMode) => Promise<boolean>
   readonly choose: (pick: string) => Promise<boolean>
   readonly setPostSyncModel: (pick: string) => Promise<boolean>
+  readonly setSidecarModel: (pick: string) => Promise<boolean>
+  readonly setSidecarTiming: (timing: SidecarTiming) => Promise<boolean>
   readonly error: ReturnType<typeof useAction>["error"]
 }
 
@@ -332,7 +354,14 @@ const toAccountPostSyncModel = (pick: string): PostSyncModelDefault => {
   return { connection: parsed.connection as ConnectionId, model: parsed.model as ModelId }
 }
 
-/** Account default + preset default + per-chat Lock for the Turn workflow, Prep model, and Post-sync model. */
+const toAccountSidecarModel = (pick: string): PostSyncModelDefault => {
+  const parsed = parseSidecarModelPick(pick)
+  if (parsed.kind === "off" || parsed.kind === "prep" || parsed.kind === "write" || parsed.kind === "summary")
+    return parsed.kind
+  return { connection: parsed.connection as ConnectionId, model: parsed.model as ModelId }
+}
+
+/** Account default + preset default + per-chat Lock for the Turn workflow, Prep, Post-sync, and Sidecar models. */
 function usePrepModelSelection(session: ChatSession): PrepModelSelection {
   const action = useAction()
   const defaultsResult = useAtomValue(defaultsAtom)
@@ -344,7 +373,9 @@ function usePrepModelSelection(session: ChatSession): PrepModelSelection {
     cast?.splitMode !== undefined ||
     cast?.prepModel !== undefined ||
     cast?.postSyncModel !== undefined ||
-    cast?.postSync !== undefined
+    cast?.postSync !== undefined ||
+    cast?.sidecarModel !== undefined ||
+    cast?.sidecarTiming !== undefined
   return {
     loaded: defaults !== undefined && cast != null,
     splitMode: resolved.splitMode,
@@ -354,6 +385,10 @@ function usePrepModelSelection(session: ChatSession): PrepModelSelection {
     postSyncModel: resolved.postSyncModel,
     postSync: resolved.postSync,
     postSyncSource: resolved.postSyncSource,
+    sidecarModel: resolved.sidecarModel,
+    sidecar: resolved.sidecar,
+    sidecarSource: resolved.sidecarSource,
+    sidecarTiming: resolved.sidecarTiming,
     lock: {
       locked,
       change: (on: boolean) => {
@@ -361,10 +396,14 @@ function usePrepModelSelection(session: ChatSession): PrepModelSelection {
           void session.changeCast({ _tag: "SplitMode", mode: resolved.splitMode })
           void session.changeCast({ _tag: "PrepModel", pick: resolved.prepModel })
           void session.changeCast({ _tag: "PostSyncModel", pick: resolved.postSyncModel })
+          void session.changeCast({ _tag: "SidecarModel", pick: resolved.sidecarModel })
+          void session.changeCast({ _tag: "SidecarTiming", timing: resolved.sidecarTiming })
         } else {
           void session.changeCast({ _tag: "SplitMode", mode: null })
           void session.changeCast({ _tag: "PrepModel", pick: null })
           void session.changeCast({ _tag: "PostSyncModel", pick: null })
+          void session.changeCast({ _tag: "SidecarModel", pick: null })
+          void session.changeCast({ _tag: "SidecarTiming", timing: null })
           if (cast?.postSync !== undefined) void session.changeCast({ _tag: "PostSync", on: null })
         }
       }
@@ -400,6 +439,22 @@ function usePrepModelSelection(session: ChatSession): PrepModelSelection {
         )
       ).ok
     },
+    setSidecarModel: async (next) => {
+      if (locked) return (await session.changeCast({ _tag: "SidecarModel", pick: next })).ok
+      const sidecarModel = toAccountSidecarModel(next)
+      return (
+        await action.run((client) => client("ChangeGenerationDefaults", { change: { sidecarModel } }), ["settings"])
+      ).ok
+    },
+    setSidecarTiming: async (timing) => {
+      if (locked) return (await session.changeCast({ _tag: "SidecarTiming", timing })).ok
+      return (
+        await action.run(
+          (client) => client("ChangeGenerationDefaults", { change: { sidecarTiming: timing } }),
+          ["settings"]
+        )
+      ).ok
+    },
     error: action.error
   }
 }
@@ -418,18 +473,25 @@ function PrepModelPickerSection({
   body: PickerBodyProps
 }) {
   const hasPrep = prep.splitMode !== "single"
-  const [phaseTarget, setPhaseTarget] = useState<"prep" | "post">("prep")
-  const activeTarget = hasPrep ? phaseTarget : "post"
-  const activeValue = activeTarget === "prep" ? prep.pick : prep.postSyncModel
+  const [phaseTarget, setPhaseTarget] = useState<"prep" | "post" | "sidecar">(hasPrep ? "prep" : "post")
+  const activeTarget = !hasPrep && phaseTarget === "prep" ? "post" : phaseTarget
+  const activeValue =
+    activeTarget === "prep" ? prep.pick : activeTarget === "post" ? prep.postSyncModel : prep.sidecarModel
 
   const models = useMemo<ReadonlyArray<ModelChoice>>(() => {
-    const tracking = activeTarget === "prep" ? PREP_TRACKING : postSyncTracking(hasPrep, prep.postSyncModel)
+    const tracking =
+      activeTarget === "prep"
+        ? PREP_TRACKING
+        : activeTarget === "post"
+          ? postSyncTracking(hasPrep, prep.postSyncModel)
+          : sidecarTracking(hasPrep, prep.sidecarModel)
     return [...tracking, ...choices.filter((c) => c.value.includes(" ") && (!c.hidden || c.value === activeValue))]
-  }, [activeTarget, hasPrep, prep.postSyncModel, choices, activeValue])
+  }, [activeTarget, hasPrep, prep.postSyncModel, prep.sidecarModel, choices, activeValue])
 
   const workflowMeta = SPLIT_WORKFLOW_OPTIONS.find((opt) => opt.value === prep.splitMode)
   const prepShort = shortLabel(prep.pick, choices)
   const postShort = postSyncShortLabel(prep.postSyncModel, choices)
+  const sidecarShort = postSyncShortLabel(prep.sidecarModel, choices)
 
   const pickerSelection: ModelSelection = {
     loaded: prep.loaded,
@@ -438,7 +500,8 @@ function PrepModelPickerSection({
     models,
     used,
     lock: { locked: prep.lock.locked, disabled: false, change: prep.lock.change },
-    choose: activeTarget === "prep" ? prep.choose : prep.setPostSyncModel,
+    choose:
+      activeTarget === "prep" ? prep.choose : activeTarget === "post" ? prep.setPostSyncModel : prep.setSidecarModel,
     refresh,
     error: prep.error
   }
@@ -447,7 +510,7 @@ function PrepModelPickerSection({
       {...body}
       selection={pickerSelection}
       dataAttr="prep-model-picker"
-      lockHint="This chat keeps its turn workflow, Prep model, and Post-sync model when you change them elsewhere."
+      lockHint="This chat keeps its turn workflow, Prep, Post-sync, and Sidecar models when you change them elsewhere."
       header={
         <div className="flex shrink-0 flex-col gap-2">
           <div className="flex flex-col gap-1">
@@ -465,42 +528,58 @@ function PrepModelPickerSection({
             />
             {workflowMeta && <p className="text-xs text-muted">{workflowMeta.description}</p>}
           </div>
-          {hasPrep ? (
-            <div
-              role="tablist"
-              aria-label="Phase model to pick"
-              className="grid shrink-0 grid-cols-2 gap-1 rounded-md border border-border bg-surface p-0.5"
-            >
+          <div
+            role="tablist"
+            aria-label="Phase model to pick"
+            className={`grid shrink-0 gap-1 rounded-md border border-border bg-surface p-0.5 ${
+              hasPrep ? "grid-cols-3" : "grid-cols-2"
+            }`}
+          >
+            {hasPrep && (
               <button
                 type="button"
                 role="tab"
                 aria-selected={activeTarget === "prep"}
                 onClick={() => setPhaseTarget("prep")}
-                className={`truncate rounded px-2 py-1 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-focus ${
+                className={`truncate rounded px-1.5 py-1 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-focus ${
                   activeTarget === "prep" ? "bg-surface-raised text-text" : "text-muted hover:text-text"
                 }`}
               >
                 Prep: {prepShort}
               </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeTarget === "post"}
-                onClick={() => setPhaseTarget("post")}
-                className={`truncate rounded px-2 py-1 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-focus ${
-                  activeTarget === "post" ? "bg-surface-raised text-text" : "text-muted hover:text-text"
-                }`}
-              >
-                Post-sync: {postShort}
-              </button>
-            </div>
-          ) : (
-            <div className="flex items-center justify-between gap-2 pt-0.5">
-              <span className="text-xs font-medium text-text">Post-reply sync</span>
-              <span className="text-xs text-muted">
-                {postShort}
-                {prep.postSyncSource === "preset" && !prep.lock.locked ? " · Preset" : ""}
-              </span>
+            )}
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTarget === "post"}
+              onClick={() => setPhaseTarget("post")}
+              className={`truncate rounded px-1.5 py-1 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-focus ${
+                activeTarget === "post" ? "bg-surface-raised text-text" : "text-muted hover:text-text"
+              }`}
+            >
+              Post: {postShort}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTarget === "sidecar"}
+              onClick={() => setPhaseTarget("sidecar")}
+              className={`truncate rounded px-1.5 py-1 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-focus ${
+                activeTarget === "sidecar" ? "bg-surface-raised text-text" : "text-muted hover:text-text"
+              }`}
+            >
+              Sidecar: {sidecarShort}
+            </button>
+          </div>
+          {activeTarget === "sidecar" && (
+            <div className="flex flex-col gap-1">
+              <span className="text-xs font-medium text-text">Sidecar timing</span>
+              <Select<SidecarTiming>
+                ariaLabel="Sidecar timing"
+                items={SIDECAR_TIMING_ITEMS}
+                value={prep.sidecarTiming}
+                onValueChange={(next) => void prep.setSidecarTiming(next)}
+              />
             </div>
           )}
         </div>
@@ -532,8 +611,9 @@ export function StorySubagentModelsChip({ session }: { session: ChatSession }) {
     const list = subagents.picks.filter((p) => p.includes(" "))
     if (prep.pick.includes(" ") && !list.includes(prep.pick)) list.push(prep.pick)
     if (prep.postSyncModel.includes(" ") && !list.includes(prep.postSyncModel)) list.push(prep.postSyncModel)
+    if (prep.sidecarModel.includes(" ") && !list.includes(prep.sidecarModel)) list.push(prep.sidecarModel)
     return list
-  }, [subagents.picks, prep.pick, prep.postSyncModel])
+  }, [subagents.picks, prep.pick, prep.postSyncModel, prep.sidecarModel])
   const { choices, loaded } = useModelChoiceList(true, extraIds)
   if (!cast || !resolved.enabled || !tools) return null
   if (!prep.loaded || (subagentsEnabled && !subagents.loaded) || !loaded) return <LoadingChip label="Workflow" />
@@ -541,20 +621,20 @@ export function StorySubagentModelsChip({ session }: { session: ChatSession }) {
   const prepShort = shortLabel(prep.pick, choices)
   const prepFull = pickLabel(prep.pick, choices)
   const postShort = postSyncShortLabel(prep.postSyncModel, choices)
+  const sidecarShort = postSyncShortLabel(prep.sidecarModel, choices)
   const subNames = subagents.picks.map((pick) => shortLabel(pick, choices))
   const subText =
     subNames.length === 0 ? "None" : subNames.length === 1 ? subNames[0]! : `${subNames[0]} +${subNames.length - 1}`
   const anyLocked = prep.lock.locked || (subagentsEnabled && subagents.lock?.locked === true)
+  const sidecarSuffix = prep.sidecar ? " · Sidecar" : ""
   const workflowBase =
     prep.splitMode === "single"
       ? prep.postSync
-        ? prep.postSyncModel === "write"
-          ? "Single · Post"
-          : `Single · Post: ${postShort}`
-        : "Single model"
-      : `${workflowShortName(prep.splitMode)}${prep.pick !== SAME ? `: ${prepShort}` : ""}${prep.postSync ? " · Post" : ""}`
+        ? `${prep.postSyncModel === "write" ? "Single · Post" : `Single · Post: ${postShort}`}${sidecarSuffix}`
+        : `Single model${sidecarSuffix}`
+      : `${workflowShortName(prep.splitMode)}${prep.pick !== SAME ? `: ${prepShort}` : ""}${prep.postSync ? " · Post" : ""}${sidecarSuffix}`
   const chipLabel = subagentsEnabled
-    ? prep.splitMode === "single" && !prep.postSync
+    ? prep.splitMode === "single" && !prep.postSync && !prep.sidecar
       ? `Subagents: ${subText}`
       : `${workflowBase} · Subagents: ${subText}`
     : workflowBase
@@ -563,11 +643,11 @@ export function StorySubagentModelsChip({ session }: { session: ChatSession }) {
   return (
     <PickerPopover
       title={subagentsEnabled ? "Turn workflow & subagents" : "Turn workflow"}
-      triggerLabel={`Workflow: ${workflowLabel}${prep.splitMode !== "single" ? `. Prep: ${prepFull}` : ""}${prep.postSync ? `. Post-sync: ${postShort}` : ""}${subagentsEnabled ? `. Subagent models: ${subText}` : ""}. Change them`}
+      triggerLabel={`Workflow: ${workflowLabel}${prep.splitMode !== "single" ? `. Prep: ${prepFull}` : ""}${prep.postSync ? `. Post-sync: ${postShort}` : ""}${prep.sidecar ? `. Sidecar: ${sidecarShort}` : ""}${subagentsEnabled ? `. Subagent models: ${subText}` : ""}. Change them`}
       hint={
         prep.splitMode === "single"
-          ? `Turn workflow: ${workflowLabel}${prep.postSync ? ` · Post-sync: ${postShort}` : " (click to configure split phases or post-reply sync)"}`
-          : `Turn workflow: ${workflowLabel} · Prep: ${prepFull}${prep.postSync ? ` · Post-sync: ${postShort}` : ""}`
+          ? `Turn workflow: ${workflowLabel}${prep.postSync ? ` · Post-sync: ${postShort}` : ""}${prep.sidecar ? ` · Sidecar: ${sidecarShort}` : !prep.postSync ? " (click to configure split phases, post-reply sync, or sidecar)" : ""}`
+          : `Turn workflow: ${workflowLabel} · Prep: ${prepFull}${prep.postSync ? ` · Post-sync: ${postShort}` : ""}${prep.sidecar ? ` · Sidecar: ${sidecarShort}` : ""}`
       }
       triggerClassName={chipClass(warn ? "warning" : "neutral")}
       onOpen={() => {

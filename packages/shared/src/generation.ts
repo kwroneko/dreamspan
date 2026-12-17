@@ -35,6 +35,12 @@ export class GenerationDefaults extends Schema.Class<GenerationDefaults>("Genera
   prepPostSync: Schema.optionalKey(Schema.Boolean),
   /** Account default model for the independent Post-reply sync phase; absent or null is off (unless legacy `prepPostSync` is true). */
   postSyncModel: Schema.optionalKey(Schema.NullOr(PostSyncModelDefault)),
+  /** Account default model for image generation tools (spec/IMAGE-MODELS-AND-SIDECAR.md); absent or null means none. */
+  imageModel: Schema.optionalKey(Schema.NullOr(ModelChoice)),
+  /** Account default model for the 4th role (Sidecar phase); absent or null is off. */
+  sidecarModel: Schema.optionalKey(Schema.NullOr(PostSyncModelDefault)),
+  /** Account default timing for the Sidecar phase (`during_write` or `after_write`). */
+  sidecarTiming: Schema.optionalKey(Schema.NullOr(Schema.Literals(["during_write", "after_write"]))),
   /** The account persona for new chats only; missing or null means no persona. */
   persona: Schema.optionalKey(Schema.NullOr(EntityId)),
   lcm: Schema.optionalKey(LcmDefaults),
@@ -66,6 +72,9 @@ export const GenerationDefaultsChange = Schema.Struct({
   prepModel: Schema.optionalKey(Schema.NullOr(PrepModelDefault)),
   prepPostSync: Schema.optionalKey(Schema.Boolean),
   postSyncModel: Schema.optionalKey(Schema.NullOr(PostSyncModelDefault)),
+  imageModel: Schema.optionalKey(Schema.NullOr(ModelChoice)),
+  sidecarModel: Schema.optionalKey(Schema.NullOr(PostSyncModelDefault)),
+  sidecarTiming: Schema.optionalKey(Schema.NullOr(Schema.Literals(["during_write", "after_write"]))),
   preset: Schema.optionalKey(Schema.NullOr(RefId)),
   judge: Schema.optionalKey(Schema.NullOr(ModelChoice)),
   judgeEndings: Schema.optionalKey(Schema.Boolean),

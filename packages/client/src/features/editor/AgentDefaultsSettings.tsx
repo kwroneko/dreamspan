@@ -15,7 +15,8 @@ import {
   DEFAULT_WORKING_BUDGET,
   MAX_REQUEST_CAP,
   MAX_WORKING_BUDGET,
-  MIN_WORKING_BUDGET
+  MIN_WORKING_BUDGET,
+  type SidecarTiming
 } from "@dreamspan/shared/state.ts"
 import { Link } from "@tanstack/react-router"
 import { AsyncResult } from "effect/reactivity"
@@ -26,7 +27,7 @@ import { Checkbox } from "../../ui/Choice.tsx"
 import { Field, Fieldset, Input } from "../../ui/Field.tsx"
 import { Select, type SelectItem } from "../../ui/Select.tsx"
 import { Card, CardHeader } from "../../ui/Surface.tsx"
-import { type ModelChoice, useModelChoiceList } from "../chat/modelChoices.ts"
+import { type ModelChoice, useImageModelChoiceList, useModelChoiceList } from "../chat/modelChoices.ts"
 import { ModelSelect } from "../pickers/ModelPicker.tsx"
 import { type EditorStore, useValue } from "./store.ts"
 
@@ -63,6 +64,13 @@ type WorkflowChoice = "unset" | SplitWorkflowMode
 const WORKFLOW_ITEMS: ReadonlyArray<SelectItem<WorkflowChoice>> = [
   { value: "unset", label: "Use account / chat default" },
   ...SPLIT_WORKFLOW_OPTIONS.map((opt) => ({ value: opt.value, label: opt.label }))
+]
+
+type SidecarTimingChoice = "unset" | SidecarTiming
+const SIDECAR_TIMING_ITEMS: ReadonlyArray<SelectItem<SidecarTimingChoice>> = [
+  { value: "unset", label: "Use account default (After write)" },
+  { value: "after_write", label: "After write (non-blocking)" },
+  { value: "during_write", label: "During write (parallel after Prep)" }
 ]
 
 const MCP_ITEMS: ReadonlyArray<SelectItem<TriBool>> = [
@@ -151,11 +159,15 @@ export function AgentDefaultsSettings({ store, workflow = false }: { store: Edit
   const servers = AsyncResult.isSuccess(serversResult) ? serversResult.value : null
   const currentPrepPick = defaults?.prep_model
   const currentPostPick = defaults?.post_sync_model
+  const currentSidecarPick = defaults?.sidecar_model
+  const currentImagePick = defaults?.image_model
   const extraPicks = useMemo(
-    () => [currentPrepPick, currentPostPick].filter((p): p is string => Boolean(p && p.includes(" "))),
-    [currentPrepPick, currentPostPick]
+    () =>
+      [currentPrepPick, currentPostPick, currentSidecarPick].filter((p): p is string => Boolean(p && p.includes(" "))),
+    [currentPrepPick, currentPostPick, currentSidecarPick]
   )
   const { choices: modelChoices } = useModelChoiceList(true, extraPicks)
+  const { choices: imageModelChoices } = useImageModelChoiceList(true, currentImagePick ?? null)
   const prepModelChoices = useMemo<ReadonlyArray<ModelChoice>>(
     () => [
       { value: "same", label: "Same as reply model", description: "Run Prep on the same model as Write" },
@@ -169,6 +181,20 @@ export function AgentDefaultsSettings({ store, workflow = false }: { store: Edit
       { value: "off", label: "Off", description: "No post-reply state sync pass" },
       { value: "prep", label: "Same as prep model", description: "Runs post-sync on the Prep model" },
       { value: "write", label: "Same as reply model", description: "Runs post-sync on the reply model" },
+      { value: "summary", label: "This chat's summary model", description: "Uses this chat's summary model when set" },
+      ...modelChoices.filter((c) => c.value.includes(" "))
+    ],
+    [modelChoices]
+  )
+  const sidecarModelChoices = useMemo<ReadonlyArray<ModelChoice>>(
+    () => [
+      { value: "off", label: "Off", description: "No parallel sidecar pass" },
+      { value: "prep", label: "Same as prep model", description: "Runs sidecar on the Prep model (shares KV cache)" },
+      {
+        value: "write",
+        label: "Same as reply model",
+        description: "Runs sidecar on the reply model (shares KV cache)"
+      },
       { value: "summary", label: "This chat's summary model", description: "Uses this chat's summary model when set" },
       ...modelChoices.filter((c) => c.value.includes(" "))
     ],
@@ -340,14 +366,17 @@ export function AgentDefaultsSettings({ store, workflow = false }: { store: Edit
                                     updateMcp(server.connectionId, {
                                       id: server.connectionId,
                                       enabled: next === "on",
-                                      ...(next === "on" && entry?.helper !== undefined ? { helper: entry.helper } : {})
+                                      ...(next === "on" && entry?.helper !== undefined ? { helper: entry.helper } : {}),
+                                      ...(next === "on" && entry?.sidecar !== undefined
+                                        ? { sidecar: entry.sidecar }
+                                        : {})
                                     })
                                 }}
                               />
                             </div>
                           </div>
                           {mode === "on" && !none && (
-                            <div className="pt-0.5">
+                            <div className="flex flex-col gap-1 pt-0.5">
                               <Checkbox
                                 checked={entry?.helper === true}
                                 hintInline={false}
@@ -356,11 +385,27 @@ export function AgentDefaultsSettings({ store, workflow = false }: { store: Edit
                                   updateMcp(server.connectionId, {
                                     id: server.connectionId,
                                     enabled: true,
-                                    ...(next ? { helper: true } : {})
+                                    ...(next ? { helper: true } : {}),
+                                    ...(entry?.sidecar === true ? { sidecar: true } : {})
                                   })
                                 }
                               >
                                 <span className="text-xs text-muted">Also allow in story helper (read-only)</span>
+                              </Checkbox>
+                              <Checkbox
+                                checked={entry?.sidecar === true}
+                                hintInline={false}
+                                hint={`Default sidecar access to ${server.name} for chats using this preset.`}
+                                onCheckedChange={(next) =>
+                                  updateMcp(server.connectionId, {
+                                    id: server.connectionId,
+                                    enabled: true,
+                                    ...(entry?.helper === true ? { helper: true } : {}),
+                                    ...(next ? { sidecar: true } : {})
+                                  })
+                                }
+                              >
+                                <span className="text-xs text-muted">Also allow in sidecar</span>
                               </Checkbox>
                             </div>
                           )}
@@ -445,6 +490,64 @@ export function AgentDefaultsSettings({ store, workflow = false }: { store: Edit
                   label: "Use account default",
                   hint: "Clear this preset's Post-reply sync model override so chats follow your account setting.",
                   onClear: () => patch({ post_sync_model: undefined })
+                }}
+              />
+            </Field>
+
+            <Field
+              label="Sidecar pass"
+              about="Portable default: whether to run a non-blocking parallel/background sidecar agent pass (for media generation, scene assets, or MCP side effects)."
+            >
+              <Select<TriBool>
+                items={SPOILER_ITEMS}
+                value={toTriBool(defaults?.sidecar)}
+                onValueChange={(next) => patch({ sidecar: fromTriBool(next) })}
+              />
+            </Field>
+
+            <Field
+              label="Sidecar timing"
+              about="When the sidecar runs relative to Write: After write sees the finished reply; During write runs alongside Write right after Prep."
+            >
+              <Select<SidecarTimingChoice>
+                items={SIDECAR_TIMING_ITEMS}
+                value={defaults?.sidecar_timing ?? "unset"}
+                onValueChange={(next) => patch({ sidecar_timing: next === "unset" ? undefined : next })}
+              />
+            </Field>
+
+            <Field
+              label="Sidecar model"
+              about="Optional instance-local model override for the sidecar phase whenever this preset is active. Stored locally by model id — never exported with the preset."
+            >
+              <ModelSelect
+                items={sidecarModelChoices}
+                value={defaults?.sidecar_model ?? null}
+                onValueChange={(next) => patch({ sidecar_model: next })}
+                placeholder="Use account / sidecar default"
+                ariaLabel="Sidecar model default for this preset"
+                clear={{
+                  label: "Use account default",
+                  hint: "Clear this preset's Sidecar model override so chats follow your account setting.",
+                  onClear: () => patch({ sidecar_model: undefined })
+                }}
+              />
+            </Field>
+
+            <Field
+              label="Image generation model"
+              about="Optional instance-local image model override for generate_image whenever this preset is active. Stored locally by model id — never exported with the preset."
+            >
+              <ModelSelect
+                items={imageModelChoices}
+                value={defaults?.image_model ?? null}
+                onValueChange={(next) => patch({ image_model: next })}
+                placeholder="Use account default (Settings → Image models)"
+                ariaLabel="Image generation model default for this preset"
+                clear={{
+                  label: "Use account default",
+                  hint: "Clear this preset's image model override so chats follow Settings → Image models.",
+                  onClear: () => patch({ image_model: undefined })
                 }}
               />
             </Field>

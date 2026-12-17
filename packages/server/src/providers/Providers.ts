@@ -7,6 +7,7 @@ import { captureRequestTools } from "./requestTools.ts"
 import { sdkCapabilityDefaults } from "./sdkDefaults.ts"
 import { documentedCachePolicy } from "./cachePolicy.ts"
 import { hasImageBlocks, limitImages } from "./images.ts"
+import { type ImageGenRequest, type ImageGenResult } from "./imageGen.ts"
 import { imageSample, payloadImages } from "./imageSamples.ts"
 import { captureToolArguments } from "./toolArguments.ts"
 // The provider layer (spec/PROVIDERS.md): one streaming entry point over pi-ai for the
@@ -86,6 +87,8 @@ import {
   ProviderKindInfo,
   type ProviderSettings,
   type ProxyMode,
+  imageWireOf,
+  isImageOnlyModel,
   originOf,
   resolveModel
 } from "@dreamspan/shared/providers.ts"
@@ -226,8 +229,8 @@ export interface StreamRequest {
     readonly request: AssembledRequest
     readonly model: ModelInput
     readonly display?: InspectionInputs | undefined
-    /** Split-model phase for separate per-phase request inspection (`prep`, `write`, `post`). */
-    readonly phase?: "prep" | "write" | "post" | undefined
+    /** Split-model phase for separate per-phase request inspection (`prep`, `write`, `post`, `sidecar`). */
+    readonly phase?: "prep" | "write" | "post" | "sidecar" | undefined
   }
   readonly options?: {
     /** A forced tool used as generated prose, included in usage estimates. */
@@ -895,6 +898,18 @@ export interface ProvidersShape {
    * or not its answers parse. Every billed attempt counts. Never retried.
    */
   readonly decide: (request: DecideRequest) => Effect.Effect<DecideResult, ProviderError | ServerError>
+  /** Generates one or more images on an image-capable connection and records usage/cost in the ledger. */
+  readonly generateImage: (request: {
+    readonly userId: UserId
+    readonly connectionId: ConnectionId
+    readonly modelId: ModelId
+    readonly input: Omit<ImageGenRequest, "modelKey">
+    readonly attribution: {
+      readonly chatId: ChatId | null
+      readonly rolloutId: string | null
+      readonly versionId?: VersionId | null
+    }
+  }) => Effect.Effect<ImageGenResult, ProviderError | ServerError>
   /**
    * What a request with these counts would cost through the cost formulas, as the ledger
    * would record it (PROVIDERS §9.3): null when no formula prices this model. Nothing is sent.
@@ -3551,9 +3566,20 @@ export const layer = (options: ProvidersOptions = {}) =>
                 "unusable",
                 `${prepared.connection.name} answers decision questions only; choose another connection for replies`
               )
+            if (prepared.kind.imageOnly)
+              return yield* providerError(
+                "unusable",
+                `${prepared.connection.name} generates images only; choose another connection for replies`
+              )
             const model = yield* fromStorage(reader.GetModel({ userId: request.userId, modelId: request.modelId }))
             if (model.connectionId !== prepared.connection.id) {
               return yield* providerError("unusable", "that model belongs to another connection")
+            }
+            if (isImageOnlyModel(model)) {
+              return yield* providerError(
+                "unusable",
+                `${model.key} is an image-generation model and cannot write chat replies`
+              )
             }
             const pricing = {
               settings: yield* fromStorage(reader.GetCostSettings({ userId: request.userId })),
@@ -4131,6 +4157,7 @@ export const layer = (options: ProvidersOptions = {}) =>
           const done = (error: ProviderError | null) => replyOf(prepared, key, started, route, text, error)
           if (prepared.kind.decide)
             return done(providerError("unusable", "this API type answers decision questions only"))
+          if (prepared.kind.imageOnly) return done(providerError("unusable", "this API type generates images only"))
           const [described] = yield* describeModels(prepared.kind, prepared.provider, [
             listed.find((model) => model.key === key) ?? { key, upstream: {} }
           ])
@@ -4777,6 +4804,178 @@ export const layer = (options: ProvidersOptions = {}) =>
           }
         })
 
+      const generateImage: ProvidersShape["generateImage"] = (request) =>
+        Effect.gen(function* () {
+          const prepared = yield* prepare(request.userId, request.connectionId)
+          if (prepared.connection.disabled)
+            return yield* providerError(
+              "unusable",
+              `${prepared.connection.name} is disabled; re-enable it in Settings → Connections or pick another model`
+            )
+          if (prepared.connection.providerSettings.imageModelsDisabled)
+            return yield* providerError(
+              "unusable",
+              `${prepared.connection.name} is disabled for image generation; enable it in Settings → Image models`
+            )
+          if (prepared.kind.decide)
+            return yield* providerError(
+              "unusable",
+              `${prepared.connection.name} answers decision questions only; choose an image-capable connection`
+            )
+          const model = yield* fromStorage(reader.GetModel({ userId: request.userId, modelId: request.modelId }))
+          if (model.connectionId !== prepared.connection.id)
+            return yield* providerError("unusable", "that model belongs to another connection")
+          const wireKind = imageWireOf(model, prepared.kind.id)
+          const adapter = registry.imageGenerators.get(wireKind)
+          if (!adapter)
+            return yield* providerError("unusable", `No image generation adapter is available for ${wireKind}.`)
+          const requestId = uuidv7() as LlmRequestId
+          const pricing = {
+            settings: yield* fromStorage(reader.GetCostSettings({ userId: request.userId })),
+            kind: prepared.kind.id,
+            connectionId: prepared.connection.id,
+            model: model.key
+          }
+          const target = { kind: prepared.kind.id, api: prepared.api, model: model.key }
+          return yield* limiter
+            .withSlot(
+              prepared.connection.id,
+              limitsOf(prepared),
+              () =>
+                Effect.gen(function* () {
+                  const allowed = yield* fromStorage(
+                    writer.OpenLlmRequest({
+                      userId: request.userId,
+                      request: {
+                        id: requestId,
+                        connectionId: prepared.connection.id,
+                        modelId: model.id,
+                        chatId: request.attribution.chatId,
+                        rolloutId: request.attribution.rolloutId,
+                        versionId: request.attribution.versionId ?? null,
+                        purpose: "image_gen",
+                        api: prepared.api,
+                        provider: prepared.kind.piProvider,
+                        modelKey: model.key,
+                        startedAt: Date.now(),
+                        reservation: { tokens: 1024, cost: null, currency: null }
+                      }
+                    })
+                  )
+                  if (!allowed)
+                    return yield* providerError("budget_held", "The image generation request is held at its limit.")
+
+                  const closeLedger = (
+                    status: "complete" | "failed" | "aborted",
+                    error: ProviderError | null,
+                    result?: ImageGenResult
+                  ) =>
+                    Effect.gen(function* () {
+                      const emptyTokenCounts: TokenCounts = {
+                        inputUncached: null,
+                        output: null,
+                        reasoning: null,
+                        cacheRead: null,
+                        cacheWrite: null,
+                        cacheWriteLong: null
+                      }
+                      const reportedCostObj =
+                        result?.costUsd !== undefined && result.costUsd !== null
+                          ? { amount: result.costUsd, currency: result.costCurrency ?? "USD" }
+                          : null
+                      const sources = sourcesOf(prepared, model)
+                      const listPrice = firstPrice(sources)
+                      const fallbackCost =
+                        reportedCostObj !== null
+                          ? { ...reportedCostObj, formula: "reported" }
+                          : listPrice?.perRequest !== undefined
+                            ? {
+                                amount: listPrice.perRequest,
+                                currency: listPrice.currency ?? "USD",
+                                formula: "per_request"
+                              }
+                            : costOf(registry.costs.list(), target, {
+                                counts: emptyTokenCounts,
+                                pricing,
+                                capture: { ...emptyCapture(), reportedCost: reportedCostObj },
+                                price: listPrice,
+                                sources
+                              })
+                      yield* writer
+                        .CloseLlmRequest({
+                          userId: request.userId,
+                          request: {
+                            id: requestId,
+                            status,
+                            endedAt: Date.now(),
+                            firstTokenAt: null,
+                            responseModel: result?.responseModel
+                              ? prepared.scrub(result.responseModel).slice(0, 256)
+                              : null,
+                            upstream: result?.upstream ? prepared.scrub(result.upstream).slice(0, 128) : null,
+                            counts: emptyTokenCounts,
+                            usageSource: reportedCostObj ? "reported" : "none",
+                            rawUsage: null,
+                            reportedCost: result?.costUsd ?? null,
+                            cost: fallbackCost,
+                            error:
+                              error === null
+                                ? null
+                                : { reason: error.reason, message: error.message, status: error.status }
+                          }
+                        })
+                        .pipe(Effect.catch((e) => Effect.logError(`could not close image ledger row ${requestId}`, e)))
+                    })
+
+                  const controller = new AbortController()
+                  const out = yield* adapter
+                    .generate({
+                      baseUrl: prepared.baseUrl,
+                      apiKey: prepared.apiKey,
+                      headers: prepared.headers,
+                      fetch: fetchFor(prepared, () => {}),
+                      scrub: prepared.scrub,
+                      request: { ...request.input, modelKey: model.key },
+                      signal: controller.signal
+                    })
+                    .pipe(
+                      Effect.mapError((err) =>
+                        scrubbed(
+                          prepared,
+                          providerError(
+                            err.reason === "auth"
+                              ? "auth"
+                              : err.reason === "rate_limit"
+                                ? "rate_limited"
+                                : err.reason === "network"
+                                  ? "network"
+                                  : err.reason === "bad_request"
+                                    ? "bad_request"
+                                    : "unknown",
+                            err.message,
+                            err.status !== null ? { status: err.status } : undefined
+                          )
+                        )
+                      ),
+                      Effect.onInterrupt(() =>
+                        Effect.sync(() => controller.abort()).pipe(
+                          Effect.andThen(closeLedger("aborted", providerError("aborted", "stopped")))
+                        )
+                      ),
+                      Effect.tapError((err) => closeLedger("failed", err)),
+                      Effect.tap((res) => closeLedger("complete", null, res))
+                    )
+                  return out
+                }),
+              { kind: "inference" }
+            )
+            .pipe(
+              Effect.mapError((e) =>
+                e._tag === "ProviderError" || e._tag === "ServerError" ? e : providerError("network", String(e))
+              )
+            )
+        })
+
       return Providers.of({
         estimateCost,
         estimateNextCost,
@@ -4784,6 +4983,7 @@ export const layer = (options: ProvidersOptions = {}) =>
         countImageTokens,
         countTextTokens,
         decide,
+        generateImage,
         kinds: () =>
           registry.kinds.list().map(
             (entry) =>
@@ -4793,7 +4993,9 @@ export const layer = (options: ProvidersOptions = {}) =>
                 api: entry.api,
                 defaultBaseUrl: entry.defaultBaseUrl,
                 keyOptional: entry.keyOptional,
-                ...(entry.decide ? { decisions: true } : {})
+                ...(entry.decide ? { decisions: true } : {}),
+                ...(entry.imageOnly ? { imageOnly: true } : {}),
+                ...(entry.imageCapable ? { imageCapable: true } : {})
               })
           ),
         providers: () =>
@@ -4820,7 +5022,9 @@ export const layer = (options: ProvidersOptions = {}) =>
                   cacheLifetime: provider.cacheLifetime,
                   accounting: provider.accounting,
                   rules: providerRules(registry.shims.list(), provider.id),
-                  ...(provider.decisions ? { decisions: true } : {})
+                  ...(provider.decisions ? { decisions: true } : {}),
+                  ...(provider.imageOnly ? { imageOnly: true } : {}),
+                  ...(provider.imageCapable ? { imageCapable: true } : {})
                 })
             ),
         createConnection,

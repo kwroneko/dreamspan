@@ -48,7 +48,12 @@ export const makeDisplayPrefsReadHandlers = Effect.gen(function* () {
       Effect.gen(function* () {
         if (chatId !== undefined) yield* checkBackgroundChat(sql, userId, chatId)
         const gallery = yield* readBackgroundHolds(sql, userId, chatId)
-        return gallery.map(({ mediaId, name, addedAt }) => ({ mediaId, name, addedAt }))
+        return gallery.map(({ mediaId, name, description, addedAt }) => ({
+          mediaId,
+          name,
+          ...(description ? { description } : {}),
+          addedAt
+        }))
       }).pipe(query("ListChatBackgrounds")),
     GetDisplayPrefs: ({ userId }) => readDisplayPrefs(sql, userId).pipe(query("GetDisplayPrefs"))
   } satisfies Partial<Parameters<typeof ReadOps.of>[0]>
@@ -76,7 +81,8 @@ export const recordBackground = Effect.fnUntraced(function* (
   userId: UserId,
   name: string,
   media: MediaUpload,
-  chatId?: ChatId
+  chatId?: ChatId,
+  description?: string
 ) {
   if (chatId !== undefined) yield* checkBackgroundChat(sql, userId, chatId)
   const gallery = yield* readBackgroundHolds(sql, userId, chatId)
@@ -95,7 +101,13 @@ export const recordBackground = Effect.fnUntraced(function* (
   const { mediaId, created } = yield* recordMediaReference(sql, userId, media, true)
   const addedAt = Date.now()
   yield* putUserSetting(sql, userId, backgroundKey(chatId), [
-    { mediaId, name, addedAt, galleryOnly: created || asset?.galleryOnly === 1 },
+    {
+      mediaId,
+      name,
+      ...(description?.trim() ? { description: description.trim() } : {}),
+      addedAt,
+      galleryOnly: created || asset?.galleryOnly === 1
+    },
     ...gallery
   ])
   return { mediaId, addedAt }
@@ -251,6 +263,35 @@ export const makeDisplayPrefsWriteHandlers = Effect.gen(function* () {
       ),
     DeleteChatBackground: ({ userId, mediaId, chatId }) =>
       deleteBackground(sql, userId, mediaId, chatId).pipe(transaction(sql, "DeleteChatBackground")),
+    UpdateChatBackground: ({ userId, chatId, mediaId, name, description }) =>
+      Effect.gen(function* () {
+        if (chatId !== undefined) yield* checkBackgroundChat(sql, userId, chatId)
+        const gallery = yield* readBackgroundHolds(sql, userId, chatId)
+        const idx = gallery.findIndex((entry) => entry.mediaId === mediaId)
+        if (idx < 0) return yield* new NotFound({ entity: "background", id: mediaId })
+        const current = gallery[idx]!
+        const nextDesc =
+          description === undefined
+            ? current.description
+            : description === null || description.trim() === ""
+              ? undefined
+              : description.trim()
+        const updatedEntry = {
+          mediaId: current.mediaId,
+          name: name !== undefined ? name.trim() : current.name,
+          ...(nextDesc ? { description: nextDesc } : {}),
+          addedAt: current.addedAt,
+          galleryOnly: current.galleryOnly
+        }
+        const next = gallery.map((entry, i) => (i === idx ? updatedEntry : entry))
+        yield* saveGallery(sql, userId, chatId, next)
+        return {
+          mediaId: updatedEntry.mediaId,
+          name: updatedEntry.name,
+          ...(updatedEntry.description ? { description: updatedEntry.description } : {}),
+          addedAt: updatedEntry.addedAt
+        }
+      }).pipe(transaction(sql, "UpdateChatBackground")),
     SetDisplayPrefs: ({ userId, prefs }) =>
       changeDisplayPrefs(sql, userId, prefs).pipe(transaction(sql, "SetDisplayPrefs"))
   } satisfies Partial<Parameters<typeof WriteOps.of>[0]>

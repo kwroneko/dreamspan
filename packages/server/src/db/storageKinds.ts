@@ -133,7 +133,7 @@ export const storageKinds = makeRegistry<StorageKind>([
   },
   {
     id: "llm_requests.purpose",
-    values: ["generation", "summarize", "condense", "decision", "workshop", "idle_job", "edit", "test"]
+    values: ["generation", "summarize", "condense", "decision", "workshop", "idle_job", "edit", "test", "image_gen"]
   },
   {
     id: "summary_revisions.origin",

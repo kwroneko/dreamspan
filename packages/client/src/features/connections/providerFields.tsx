@@ -49,6 +49,7 @@ export interface ProviderDraft {
   readonly rateLimitUnit?: RateLimitUnit
   readonly rateLimitScope?: LimitScope
   readonly priceEndpoint?: boolean
+  readonly imageModelsDisabled?: boolean
   readonly routing?: OpenRouterRouting | undefined
   readonly unorouter?: UnoRouterRouting | undefined
   readonly inferhub?: InferHubRouting | undefined
@@ -161,6 +162,7 @@ export const parseProviderDraft = (provider: ProviderInfo | undefined, draft: Pr
     ...(draft.maxConcurrentScope === "inference" ? { maxConcurrentScope: "inference" as const } : {}),
     ...(rateLimit !== undefined ? { rateLimit } : {}),
     ...(draft.priceEndpoint !== undefined ? { priceEndpoint: draft.priceEndpoint } : {}),
+    ...(draft.imageModelsDisabled !== undefined ? { imageModelsDisabled: draft.imageModelsDisabled } : {}),
     ...(draft.routing !== undefined ? { routing: draft.routing } : {}),
     ...(draft.unorouter !== undefined ? { unorouter: draft.unorouter } : {}),
     ...(draft.inferhub !== undefined ? { inferhub: draft.inferhub } : {}),

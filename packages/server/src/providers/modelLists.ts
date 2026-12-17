@@ -32,21 +32,33 @@ const OpenAiModel = Schema.Struct({
   context_length: OptionalNumber,
   top_provider: Schema.optionalKey(Schema.NullOr(Schema.Struct({ max_completion_tokens: OptionalNumber }))),
   architecture: Schema.optionalKey(
-    Schema.NullOr(Schema.Struct({ input_modalities: Schema.optionalKey(Schema.Array(Schema.String)) }))
+    Schema.NullOr(
+      Schema.Struct({
+        input_modalities: Schema.optionalKey(Schema.Array(Schema.String)),
+        output_modalities: Schema.optionalKey(Schema.Array(Schema.String))
+      })
+    )
   ),
   supported_parameters: Schema.optionalKey(Schema.Array(Schema.String)),
   pricing: Schema.optionalKey(
     Schema.NullOr(
-      Schema.Struct({ prompt: PerToken, completion: PerToken, input_cache_read: PerToken, input_cache_write: PerToken })
+      Schema.Struct({
+        prompt: PerToken,
+        completion: PerToken,
+        input_cache_read: PerToken,
+        input_cache_write: PerToken,
+        image: PerToken
+      })
     )
   ),
   // vLLM: the context the server was started with.
   max_model_len: OptionalNumber,
   // Groq and Requesty (`context_window`), Requesty (`max_output_tokens`), xAI's language-models
-  // list (`input_modalities`): each documents the field in its models-list response.
+  // list (`input_modalities` / `output_modalities`): each documents the field in its models-list response.
   context_window: OptionalNumber,
   max_output_tokens: OptionalNumber,
-  input_modalities: Schema.optionalKey(Schema.NullOr(Schema.Array(Schema.String)))
+  input_modalities: Schema.optionalKey(Schema.NullOr(Schema.Array(Schema.String))),
+  output_modalities: Schema.optionalKey(Schema.NullOr(Schema.Array(Schema.String)))
 })
 const OpenAiList = Schema.Struct({ data: Schema.Array(OpenAiModel) })
 
@@ -176,10 +188,29 @@ const defined = <A extends Record<string, unknown>>(record: A) =>
     [K in keyof A]?: NonNullable<A[K]>
   }
 
-const fromOpenAi = (model: typeof OpenAiModel.Type): ModelUpstream => {
+const OPENAI_IMAGE_ONLY_RE = /^(?:gpt-image-|dall-e-|chatgpt-image-)/i
+
+const fromOpenAi = (model: typeof OpenAiModel.Type, isOpenRouter = false): ModelUpstream => {
   const input = perMillion(model.pricing?.prompt)
   const output = perMillion(model.pricing?.completion)
   const modalities = model.architecture?.input_modalities ?? model.input_modalities ?? undefined
+  const outModalities = (model.architecture?.output_modalities ?? model.output_modalities ?? undefined)?.map((m) =>
+    m.toLowerCase()
+  )
+  const hasImageOut = outModalities?.includes("image") === true
+  const openAiImageOnly = OPENAI_IMAGE_ONLY_RE.test(model.id)
+  const imageGen = hasImageOut || openAiImageOnly || undefined
+  const imageOnly =
+    openAiImageOnly || (hasImageOut && outModalities !== undefined && !outModalities.includes("text")) || undefined
+  const imageWire = imageGen ? (isOpenRouter ? ("openrouter" as const) : ("openai-images" as const)) : undefined
+  const perImageRaw = model.pricing?.image
+  const perImage =
+    perImageRaw !== undefined &&
+    perImageRaw !== null &&
+    Number.isFinite(Number(perImageRaw)) &&
+    Number(perImageRaw) >= 0
+      ? Number(perImageRaw)
+      : undefined
   const parameters = model.supported_parameters
   return defined({
     name: model.name,
@@ -189,15 +220,21 @@ const fromOpenAi = (model: typeof OpenAiModel.Type): ModelUpstream => {
     tools: parameters ? parameters.includes("tools") : undefined,
     reasoning: parameters ? parameters.includes("reasoning") : undefined,
     compat: parameters?.includes("verbosity") ? { supportsVerbosity: true } : undefined,
+    imageGen,
+    imageOnly,
+    imageWire,
     price:
       input !== undefined && output !== undefined
         ? defined({
             input,
             output,
             cacheRead: perMillion(model.pricing?.input_cache_read),
-            cacheWrite: perMillion(model.pricing?.input_cache_write)
+            cacheWrite: perMillion(model.pricing?.input_cache_write),
+            ...(perImage !== undefined ? { perRequest: perImage } : {})
           })
-        : undefined
+        : perImage !== undefined
+          ? { input: 0, output: 0, perRequest: perImage }
+          : undefined
   }) as ModelUpstream
 }
 
@@ -286,13 +323,20 @@ const fromAnthropic = (model: typeof AnthropicModel.Type): ModelUpstream =>
     maxOutput: model.max_tokens ?? undefined
   }) as ModelUpstream
 
-const fromGoogle = (model: typeof GoogleModel.Type): ModelUpstream =>
-  defined({
+const fromGoogle = (model: typeof GoogleModel.Type): ModelUpstream => {
+  const key = model.name.replace(/^models\//, "")
+  const methods = model.supportedGenerationMethods ?? []
+  const isImagen = /^imagen-/i.test(key) && methods.includes("predict")
+  const isGeminiImage = /image/i.test(key) && methods.includes("generateContent")
+  return defined({
     name: model.displayName,
     context: model.inputTokenLimit ?? undefined,
     maxOutput: model.outputTokenLimit ?? undefined,
-    reasoning: model.thinking
+    reasoning: model.thinking,
+    ...(isImagen ? { imageGen: true, imageOnly: true, imageWire: "google-imagen" as const } : {}),
+    ...(isGeminiImage ? { imageGen: true, imageWire: "google-gemini" as const } : {})
   }) as ModelUpstream
+}
 
 // --- Fetching -----------------------------------------------------------------------
 
@@ -454,15 +498,17 @@ export const modelListers: Record<
   nagaMessages: (request) => listNagaModels(request, "messages"),
   nagaResponses: (request) => listNagaModels(request, "responses"),
 
-  openai: (request) =>
-    getJson(
+  openai: (request) => {
+    const isOpenRouter = URL.canParse(request.baseUrl) && new URL(request.baseUrl).hostname === "openrouter.ai"
+    return getJson(
       request,
       joinUrl(request.baseUrl, "models"),
       request.apiKey ? { authorization: `Bearer ${request.apiKey}` } : {}
     ).pipe(
       Effect.flatMap(decode(OpenAiList)),
-      Effect.map((list) => list.data.map((model) => ({ key: model.id, upstream: fromOpenAi(model) })))
-    ),
+      Effect.map((list) => list.data.map((model) => ({ key: model.id, upstream: fromOpenAi(model, isOpenRouter) })))
+    )
+  },
 
   openrouterDecisions: (request) => {
     const parsed = URL.canParse(request.baseUrl) ? new URL(request.baseUrl) : null
@@ -505,10 +551,13 @@ export const modelListers: Record<
         )
         const list = yield* getJson(request, url, auth).pipe(Effect.flatMap(decode(GoogleList)))
         for (const model of list.models ?? []) {
-          // Embedding and other non-chat models can't be used for generation.
-          if (model.supportedGenerationMethods && !model.supportedGenerationMethods.includes("generateContent"))
-            continue
-          models.push({ key: model.name.replace(/^models\//, ""), upstream: fromGoogle(model) })
+          const methods = model.supportedGenerationMethods
+          const key = model.name.replace(/^models\//, "")
+          const isGenerate = !methods || methods.includes("generateContent")
+          const isImagen = /^imagen-/i.test(key) && methods?.includes("predict") === true
+          // Embedding and other non-chat/non-image models can't be used for generation.
+          if (!isGenerate && !isImagen) continue
+          models.push({ key, upstream: fromGoogle(model) })
         }
         token = list.nextPageToken
         if (!token) break

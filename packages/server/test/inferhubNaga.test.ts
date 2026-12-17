@@ -169,8 +169,10 @@ describe("InferHub protocol, listing, usage, and fetch wrapper", () => {
         scrub: (s) => s
       })
 
-      // Image-output model and unbacked aliases excluded from chat picker
-      assert.isUndefined(models.find((m) => m.key === "grok/grok-imagine-image"))
+      // Image-output models are retained as imageOnly (excluded from text chat pickers, available to image pickers);
+      // unbacked aliases remain excluded.
+      const imgModel = models.find((m) => m.key === "grok/grok-imagine-image")
+      assert.isTrue(imgModel?.upstream.imageGen === true && imgModel?.upstream.imageOnly === true)
       assert.isUndefined(models.find((m) => m.key === "gemini-2.5-flash-image"))
 
       const cc = models.find((m) => m.key === "cc/claude-sonnet-5-5")!
@@ -373,15 +375,18 @@ describe("NagaAI protocol, listing, balance, inline usage.charge.cost, and routi
         "chat.completions"
       )
       assert.strictEqual(seenEndpointHeader, "chat.completions")
-      assert.strictEqual(listed.length, 2)
-      assert.strictEqual(listed[0]!.key, "anthropic/claude-sonnet-5.5")
-      assert.strictEqual(listed[0]!.upstream.price?.input, 1)
-      assert.strictEqual(listed[0]!.upstream.originalPrice?.input, 2)
-      assert.isTrue(listed[0]!.upstream.vision)
-      assert.isTrue(listed[0]!.upstream.tools)
-      assert.isTrue(listed[0]!.upstream.reasoning)
-      assert.strictEqual(listed[1]!.key, "google/gemini-4-carbon")
-      assert.strictEqual(listed[1]!.upstream.price?.input, 0.5)
+      const chatListed = listed.filter((m) => !m.upstream.imageOnly)
+      const imageListed = listed.filter((m) => m.upstream.imageGen === true)
+      assert.strictEqual(chatListed.length, 2)
+      assert.isAtLeast(imageListed.length, 1)
+      assert.strictEqual(chatListed[0]!.key, "anthropic/claude-sonnet-5.5")
+      assert.strictEqual(chatListed[0]!.upstream.price?.input, 1)
+      assert.strictEqual(chatListed[0]!.upstream.originalPrice?.input, 2)
+      assert.isTrue(chatListed[0]!.upstream.vision)
+      assert.isTrue(chatListed[0]!.upstream.tools)
+      assert.isTrue(chatListed[0]!.upstream.reasoning)
+      assert.strictEqual(chatListed[1]!.key, "google/gemini-4-carbon")
+      assert.strictEqual(chatListed[1]!.upstream.price?.input, 0.5)
 
       const bal = yield* fetchNagaBalance(
         {

@@ -67,8 +67,32 @@ const StorySlotId = idSchema("SlotId", "storySlot")
  * plain string, so `stateKeyProblems` can find them. A plugin's keys (`<plugin>/<key>`)
  * are registered through the same API as these built-ins.
  */
+export const SidecarTiming = Schema.Literals(["during_write", "after_write"])
+export type SidecarTiming = typeof SidecarTiming.Type
+
+export const StoryAssetKind = Schema.Literals(["background", "character_ref", "location", "other"])
+export type StoryAssetKind = typeof StoryAssetKind.Type
+
+/** Branch-causal reusable story visual asset (spec/IMAGE-MODELS-AND-SIDECAR.md §3.2). */
+export const StoryAsset = Schema.Struct({
+  id: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
+  mediaId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(100)),
+  name: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(255)),
+  kind: StoryAssetKind,
+  description: Schema.String.check(Schema.isMaxLength(1000)),
+  characterIds: Schema.optionalKey(
+    Schema.Array(Schema.String.check(Schema.isMaxLength(100))).check(Schema.isMaxLength(16))
+  ),
+  prompt: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(2000)))
+})
+export type StoryAsset = typeof StoryAsset.Type
+
+export const MAX_STORY_ASSETS = 64
+
 export const StateEventData = Schema.Union([
   event("chat.background", SceneBackground),
+  event("chat.asset", StoryAsset),
+  event("chat.asset_remove", Schema.Struct({ id: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)) })),
   event("lcm.settings", LcmSettings),
   event("card.swap", Schema.Struct({ entity: EntityId, replaces: EntityId })),
   event("participant.join", Schema.Struct({ entity: EntityId })),
@@ -264,6 +288,36 @@ export const StateEventData = Schema.Union([
       pick: Schema.NullOr(Schema.String.check(Schema.isMaxLength(300)))
     })
   ),
+  /** Per-branch default image generation model (`"<connection> <model>"` or null to follow account default). */
+  event(
+    "agent.image_model",
+    Schema.Struct({
+      pick: Schema.NullOr(Schema.String.check(Schema.isMaxLength(300)))
+    })
+  ),
+  /** Per-branch Sidecar phase model lock (`"off"`, `"prep"`, `"write"`, `"summary"`, or `"<connection> <model>"`). */
+  event(
+    "agent.sidecar_model",
+    Schema.Struct({
+      pick: Schema.NullOr(Schema.String.check(Schema.isMaxLength(300)))
+    })
+  ),
+  /** Per-branch Sidecar trigger timing lock (`"during_write"` or `"after_write"`); null follows preset/account default. */
+  event(
+    "agent.sidecar_timing",
+    Schema.Struct({
+      timing: Schema.NullOr(SidecarTiming)
+    })
+  ),
+  /** Per-branch Sidecar tool list override; null uses the default sidecar tool set. */
+  event(
+    "agent.sidecar_tools",
+    Schema.Struct({
+      tools: Schema.NullOr(Schema.Array(Schema.String.check(Schema.isMaxLength(100))).check(Schema.isMaxLength(64)))
+    })
+  ),
+  /** Per-branch MCP server opt-in for the Sidecar phase. */
+  event("agent.mcp_sidecar", Schema.Struct({ connection: McpConnectionId, on: Schema.Boolean })),
   /** Branch-causal pinned working reference injected at the tail (spec/AGENTIC-RP.md §4.1). */
   event("agent.working_pin", WorkingPin),
   /** Removes one or all pinned working references from this point on (spec/AGENTIC-RP.md §4.1). */
@@ -447,6 +501,11 @@ export const stateKeyIds: { readonly [K in StateEventData["key"]]: StateKeyIds<V
   "agent.prep_model": { ids: {} },
   "agent.post_sync": { ids: {} },
   "agent.post_sync_model": { ids: {} },
+  "agent.image_model": { ids: {} },
+  "agent.sidecar_model": { ids: {} },
+  "agent.sidecar_timing": { ids: {} },
+  "agent.sidecar_tools": { ids: {} },
+  "agent.mcp_sidecar": { ids: { connection: { table: "mcp_connection" } } },
   "agent.working_pin": { ids: {} },
   "agent.working_unpin": { ids: {} },
   "agent.working_budget": { ids: {} },
@@ -461,6 +520,8 @@ export const stateKeyIds: { readonly [K in StateEventData["key"]]: StateKeyIds<V
   "context.html_depth": { ids: {} },
   "var.set": { ids: {} },
   "chat.background": { ids: {} },
+  "chat.asset": { ids: {} },
+  "chat.asset_remove": { ids: {} },
   "workshop.attached": { ids: { chat: { table: "chat" } } },
   "workshop.paired": { ids: { fork: { table: "storyFork" } } },
   "workshop.story_at": { ids: { leaf: { table: "storySlot" } } },
@@ -707,6 +768,18 @@ export interface ChatState {
   readonly postSync?: boolean
   /** `agent.post_sync_model`: per-branch Post-reply sync model lock (`"off"`, `"prep"`, `"write"`, `"summary"`, or `"<connection> <model>"`). */
   readonly postSyncModel?: string
+  /** `agent.image_model`: per-branch image generation model lock (`"<connection> <model>"`). */
+  readonly imageModel?: string
+  /** `agent.sidecar_model`: per-branch Sidecar model lock (`"off"`, `"prep"`, `"write"`, `"summary"`, or `"<connection> <model>"`). */
+  readonly sidecarModel?: string
+  /** `agent.sidecar_timing`: per-branch Sidecar timing lock (`"during_write"` | `"after_write"`). */
+  readonly sidecarTiming?: SidecarTiming
+  /** `agent.sidecar_tools`: per-branch Sidecar tool list override. */
+  readonly sidecarTools?: ReadonlyArray<string>
+  /** `agent.mcp_sidecar`: MCP servers opted in for the Sidecar phase on this branch. */
+  readonly agentMcpSidecar?: Readonly<Record<string, boolean>>
+  /** `chat.asset` / `chat.asset_remove`: branch-causal reusable story visual assets. */
+  readonly storyAssets?: ReadonlyArray<StoryAsset>
   /** `agent.working_pin` / `agent.working_unpin`: active pinned working references, oldest first. */
   readonly workingPins?: ReadonlyArray<WorkingPin>
   /** `agent.working_budget`: token budget for working pins; absent: `DEFAULT_WORKING_BUDGET`. */
@@ -976,6 +1049,24 @@ const applyCore = (
       const { postSyncModel: _was, ...rest } = state
       return data.value.pick === null ? rest : { ...rest, postSyncModel: data.value.pick }
     }
+    case "agent.image_model": {
+      const { imageModel: _was, ...rest } = state
+      return data.value.pick === null ? rest : { ...rest, imageModel: data.value.pick }
+    }
+    case "agent.sidecar_model": {
+      const { sidecarModel: _was, ...rest } = state
+      return data.value.pick === null ? rest : { ...rest, sidecarModel: data.value.pick }
+    }
+    case "agent.sidecar_timing": {
+      const { sidecarTiming: _was, ...rest } = state
+      return data.value.timing === null ? rest : { ...rest, sidecarTiming: data.value.timing }
+    }
+    case "agent.sidecar_tools": {
+      const { sidecarTools: _was, ...rest } = state
+      return data.value.tools === null ? rest : { ...rest, sidecarTools: data.value.tools }
+    }
+    case "agent.mcp_sidecar":
+      return { ...state, agentMcpSidecar: { ...state.agentMcpSidecar, [data.value.connection]: data.value.on } }
     case "agent.working_pin": {
       const existing = state.workingPins ?? []
       const idx = existing.findIndex((p) => p.id === data.value.id)
@@ -1024,6 +1115,21 @@ const applyCore = (
       return { ...state, htmlDepth: data.value }
     case "chat.background":
       return { ...state, background: data.value }
+    case "chat.asset": {
+      const existing = state.storyAssets ?? []
+      const idx = existing.findIndex((a) => a.id === data.value.id)
+      const next =
+        idx >= 0
+          ? existing.map((a, i) => (i === idx ? data.value : a))
+          : [...existing, data.value].slice(-MAX_STORY_ASSETS)
+      return { ...state, storyAssets: next }
+    }
+    case "chat.asset_remove": {
+      const { storyAssets: existing, ...rest } = state
+      if (!existing?.length) return rest
+      const next = existing.filter((a) => a.id !== data.value.id)
+      return next.length > 0 ? { ...rest, storyAssets: next } : rest
+    }
     case "var.set":
       return { ...state, vars: { ...state.vars, [data.value.name]: data.value.value } }
     case "workshop.attached":

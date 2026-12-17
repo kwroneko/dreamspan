@@ -4,7 +4,11 @@
 import { CARD_JOIN_PREFIX, CARD_JOIN_SUFFIX } from "@dreamspan/shared/docs/preset.ts"
 import { MERGE_JOIN_DEFAULT, MERGE_SECTION_DEFAULT } from "@dreamspan/shared/mergeApi.ts"
 import { ABSENT_GAP_DEFAULT, ABSENT_JOIN_DEFAULT } from "@dreamspan/shared/knowledge.ts"
-import { DEFAULT_POST_SYNC_PROMPT, DEFAULT_PREP_PROMPT } from "@dreamspan/shared/agentInstructions.ts"
+import {
+  DEFAULT_POST_SYNC_PROMPT,
+  DEFAULT_PREP_PROMPT,
+  DEFAULT_SIDECAR_PROMPT
+} from "@dreamspan/shared/agentInstructions.ts"
 import { type ReactNode, useContext, useLayoutEffect, useRef, useState } from "react"
 import { usePlaceValue } from "../../usePlaceParam.ts"
 import { TabRow } from "../../ui/Tabs.tsx"
@@ -99,25 +103,43 @@ function AbsentTemplate({ store, which }: { store: EditorStore; which: "absent_g
   )
 }
 
-function SplitPhaseTemplate({ store, which }: { store: EditorStore; which: "prep_prompt" | "post_sync_prompt" }) {
+function SplitPhaseTemplate({
+  store,
+  which
+}: {
+  store: EditorStore
+  which: "prep_prompt" | "post_sync_prompt" | "sidecar_prompt"
+}) {
   const stored = useValue<string | undefined>(store, ["utility_prompts", which])
-  const isPrep = which === "prep_prompt"
-  const fallback = isPrep ? DEFAULT_PREP_PROMPT : DEFAULT_POST_SYNC_PROMPT
+  const fallback =
+    which === "prep_prompt"
+      ? DEFAULT_PREP_PROMPT
+      : which === "post_sync_prompt"
+        ? DEFAULT_POST_SYNC_PROMPT
+        : DEFAULT_SIDECAR_PROMPT
+  const label =
+    which === "prep_prompt"
+      ? "Split-model prep instructions"
+      : which === "post_sync_prompt"
+        ? "Split-model post-sync instructions"
+        : "Sidecar instructions"
+  const about =
+    which === "prep_prompt"
+      ? "Sent to the Prep model in split-model agentic RP instead of the built-in librarian instructions. Leave empty for the default. If omitted, the finish_prep handoff contract is appended automatically."
+      : which === "post_sync_prompt"
+        ? "Sent to the Post-reply sync model in split-model agentic RP instead of the built-in state-sync instructions. Leave empty for the default. If omitted, the finish_post contract is appended automatically."
+        : "Sent to the Sidecar model (parallel or non-blocking post-reply pass) instead of the built-in instructions. Leave empty for the default. If omitted, the finish_sidecar contract is appended automatically."
+  const viewDefaultLabel =
+    which === "prep_prompt"
+      ? "View default prep instructions"
+      : which === "post_sync_prompt"
+        ? "View default post-sync instructions"
+        : "View default sidecar instructions"
   return (
     <div className="flex min-w-0 flex-col gap-1">
-      <TextField
-        store={store}
-        path={["utility_prompts", which]}
-        label={isPrep ? "Split-model prep instructions" : "Split-model post-sync instructions"}
-        rows={3}
-        about={
-          isPrep
-            ? "Sent to the Prep model in split-model agentic RP instead of the built-in librarian instructions. Leave empty for the default. If omitted, the finish_prep handoff contract is appended automatically."
-            : "Sent to the Post-reply sync model in split-model agentic RP instead of the built-in state-sync instructions. Leave empty for the default. If omitted, the finish_post contract is appended automatically."
-        }
-      />
+      <TextField store={store} path={["utility_prompts", which]} label={label} rows={3} about={about} />
       {!stored?.trim() && (
-        <Disclosure title={isPrep ? "View default prep instructions" : "View default post-sync instructions"}>
+        <Disclosure title={viewDefaultLabel}>
           <span className="text-sm whitespace-pre-wrap text-muted [overflow-wrap:anywhere]">{fallback}</span>
         </Disclosure>
       )}
@@ -447,6 +469,7 @@ function PresetSettings({
           <div className="flex flex-col gap-4">
             <SplitPhaseTemplate store={store} which="prep_prompt" />
             <SplitPhaseTemplate store={store} which="post_sync_prompt" />
+            <SplitPhaseTemplate store={store} which="sidecar_prompt" />
           </div>
         </Card>
       )

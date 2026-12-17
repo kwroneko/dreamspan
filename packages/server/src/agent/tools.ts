@@ -52,6 +52,37 @@ export interface ToolContext {
   readonly writer: ToolWriter
   /** Reads a card portrait from a path the agent can read (agent/portraits.ts); absent: none can be set. */
   readonly portraits?: import("./portraits.ts").PortraitSource
+  /** Rollout media & image-generation host (spec/IMAGE-MODELS-AND-SIDECAR.md); absent outside story/agent runs. */
+  readonly media?: {
+    readonly dataDir: string
+    readonly defaultImageModel?: {
+      readonly connection: import("@dreamspan/shared/providers.ts").ConnectionId
+      readonly model: import("@dreamspan/shared/providers.ts").ModelId
+    } | null
+    readonly generateImage?: (input: {
+      readonly connectionId: import("@dreamspan/shared/providers.ts").ConnectionId
+      readonly modelId: import("@dreamspan/shared/providers.ts").ModelId
+      readonly request: Omit<import("../providers/imageGen.ts").ImageGenRequest, "modelKey">
+    }) => Effect.Effect<
+      import("../providers/imageGen.ts").ImageGenResult,
+      import("../providers/errors.ts").ProviderError | import("@dreamspan/shared/errors.ts").ServerError
+    >
+    readonly saveRolloutImage: (
+      bytes: Uint8Array,
+      fallbackMime?: string
+    ) => Effect.Effect<
+      {
+        readonly mediaId: string
+        readonly mime: string
+        readonly width: number | null
+        readonly height: number | null
+      },
+      Error
+    >
+    readonly readOwnedMedia: (
+      mediaId: string
+    ) => Effect.Effect<{ readonly bytes: Uint8Array; readonly mime: string }, Error>
+  }
   /** Values a tool works out once per rollout (the path, the summaries), by key. */
   readonly cache: Map<string, unknown>
   /**
@@ -472,6 +503,17 @@ export const finishPostDefinition: FrozenTool = {
   label: "Finished post-reply sync",
   description: "Finish post-reply note/state sync and end the turn.",
   parameters: Type.Object({}),
+  effect: "read"
+}
+
+/** Terminal tool for the 4th role (Sidecar phase): ends sidecar work cleanly. */
+export const finishSidecarDefinition: FrozenTool = {
+  name: "finish_sidecar",
+  label: "Finished sidecar",
+  description: "Finish sidecar work for this turn (call with no other tools if nothing needed to be done).",
+  parameters: Type.Object({
+    note: Type.Optional(Type.String({ description: "Optional brief status note for the run inspector." }))
+  }),
   effect: "read"
 }
 

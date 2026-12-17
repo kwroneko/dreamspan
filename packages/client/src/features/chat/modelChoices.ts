@@ -1,5 +1,12 @@
 // The user's models as picker items, "connection · model", for the places that choose one.
-import { resolveModel, type Connection, type Model, type Price } from "@dreamspan/shared/providers.ts"
+import {
+  isImageGenModel,
+  isImageOnlyModel,
+  resolveModel,
+  type Connection,
+  type Model,
+  type Price
+} from "@dreamspan/shared/providers.ts"
 import { supportedEfforts, type ReasoningEffort } from "@dreamspan/shared/modelSettings.ts"
 import { Cause, Effect, Exit } from "effect"
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react"
@@ -83,12 +90,14 @@ interface Read {
  */
 export const readModelChoices = (client: AppClient["Service"]) =>
   Effect.gen(function* () {
-    // Connections that answer decision questions write no replies (spec/AGENTIC.md §7): not offered.
-    const decisionKinds = new Set(
-      (yield* client("ListProviderKinds", undefined)).flatMap((kind) => (kind.decisions ? [kind.id as string] : []))
+    // Connections that answer decision questions or only generate images write no text replies: not offered.
+    const excludedKinds = new Set(
+      (yield* client("ListProviderKinds", undefined)).flatMap((kind) =>
+        kind.decisions || kind.imageOnly ? [kind.id as string] : []
+      )
     )
     const connections: ReadonlyArray<Connection> = (yield* client("ListConnections", undefined)).filter(
-      (connection) => !connection.disabled && !decisionKinds.has(connection.kind)
+      (connection) => !connection.disabled && !excludedKinds.has(connection.kind)
     )
     const lists = yield* Effect.forEach(
       connections,
@@ -102,37 +111,106 @@ export const readModelChoices = (client: AppClient["Service"]) =>
       connections: connections.length,
       models: lists.flatMap(({ connection, exit }) =>
         Exit.isSuccess(exit)
-          ? exit.value.map((model: Model) => {
-              const resolved = resolveModel(
-                model.key,
-                model.upstream,
-                model.overrides,
-                connection.compat,
-                connection.providerSettings,
-                connection
-              )
-              const feedPrice =
-                connection.providerSettings?.priceEndpoint === true && model.upstream.priceFeed?.available !== false
-                  ? (model.upstream.priceFeed?.price ?? null)
-                  : null
-              const price = feedPrice ?? resolved.price ?? null
-              return {
-                value: modelValue(connection.id, model.id),
-                label: `${connection.name} · ${model.key}`,
-                connectionId: connection.id,
-                connectionName: connection.name,
-                modelKey: model.key,
-                name: resolved.name.value,
-                window: { tokens: resolved.context.value, assumed: resolved.context.source === "unknown" },
-                efforts: supportedEfforts(resolved),
-                price,
-                originalPrice: model.upstream.originalPrice ?? null,
-                hidden: model.hidden,
-                missing: typeof model.missingSince === "number"
-              }
-            })
+          ? exit.value
+              .filter((model: Model) => !isImageOnlyModel(model))
+              .map((model: Model) => {
+                const resolved = resolveModel(
+                  model.key,
+                  model.upstream,
+                  model.overrides,
+                  connection.compat,
+                  connection.providerSettings,
+                  connection
+                )
+                const feedPrice =
+                  connection.providerSettings?.priceEndpoint === true && model.upstream.priceFeed?.available !== false
+                    ? (model.upstream.priceFeed?.price ?? null)
+                    : null
+                const price = feedPrice ?? resolved.price ?? null
+                return {
+                  value: modelValue(connection.id, model.id),
+                  label: `${connection.name} · ${model.key}`,
+                  connectionId: connection.id,
+                  connectionName: connection.name,
+                  modelKey: model.key,
+                  name: resolved.name.value,
+                  window: { tokens: resolved.context.value, assumed: resolved.context.source === "unknown" },
+                  efforts: supportedEfforts(resolved),
+                  price,
+                  originalPrice: model.upstream.originalPrice ?? null,
+                  hidden: model.hidden,
+                  missing: typeof model.missingSince === "number"
+                }
+              })
           : []
       ),
+      failed: lists.flatMap(({ connection, exit }) =>
+        Exit.isFailure(exit) ? [{ connection: connection.name, message: failureMessage(exit.cause) }] : []
+      ),
+      error: null
+    } satisfies Read
+  })
+
+/**
+ * Every image-capable model across active connections (dedicated image providers like NovelAI / fal.ai,
+ * plus image-capable models exposed by connected LLM providers unless `imageModelsDisabled` is set).
+ */
+export const readImageModelChoices = (client: AppClient["Service"]) =>
+  Effect.gen(function* () {
+    const kinds = yield* client("ListProviderKinds", undefined)
+    const imageOnlyKinds = new Set(kinds.flatMap((kind) => (kind.imageOnly ? [kind.id as string] : [])))
+    const imageCapableKinds = new Set(
+      kinds.flatMap((kind) => (kind.imageOnly || kind.imageCapable ? [kind.id as string] : []))
+    )
+    const connections: ReadonlyArray<Connection> = (yield* client("ListConnections", undefined)).filter(
+      (connection) =>
+        !connection.disabled &&
+        imageCapableKinds.has(connection.kind) &&
+        connection.providerSettings?.imageModelsDisabled !== true
+    )
+    const lists = yield* Effect.forEach(
+      connections,
+      (connection) =>
+        Effect.exit(
+          client("ListModels", { connectionId: connection.id, includeHidden: true }).pipe(Effect.timeout(READ_TIMEOUT))
+        ).pipe(Effect.map((exit) => ({ connection, exit }))),
+      { concurrency: 4 }
+    )
+    return {
+      connections: connections.length,
+      models: lists.flatMap(({ connection, exit }) => {
+        if (!Exit.isSuccess(exit)) return []
+        const isImageOnlyConn = imageOnlyKinds.has(connection.kind)
+        return exit.value
+          .filter((model: Model) => isImageOnlyConn || isImageGenModel(model))
+          .map((model: Model) => {
+            const resolved = resolveModel(
+              model.key,
+              model.upstream,
+              model.overrides,
+              connection.compat,
+              connection.providerSettings,
+              connection
+            )
+            const feedPrice =
+              connection.providerSettings?.priceEndpoint === true && model.upstream.priceFeed?.available !== false
+                ? (model.upstream.priceFeed?.price ?? null)
+                : null
+            const price = feedPrice ?? resolved.price ?? null
+            return {
+              value: modelValue(connection.id, model.id),
+              label: `${connection.name} · ${model.key}`,
+              connectionId: connection.id,
+              connectionName: connection.name,
+              modelKey: model.key,
+              name: resolved.name.value,
+              price,
+              originalPrice: model.upstream.originalPrice ?? null,
+              hidden: model.hidden,
+              missing: typeof model.missingSince === "number"
+            }
+          })
+      }),
       failed: lists.flatMap(({ connection, exit }) =>
         Exit.isFailure(exit) ? [{ connection: connection.name, message: failureMessage(exit.cause) }] : []
       ),
@@ -153,12 +231,14 @@ export const readModelChoices = (client: AppClient["Service"]) =>
  * every connection's models anew, the provider's list for each).
  */
 const lastReads = new Map<string, Read>()
+const lastImageReads = new Map<string, Read>()
 
 /** Counts the times lists were fetched from providers again (Refresh): every mounted list reads once more, in place. */
 let listVersion = 0
 const listWatchers = new Set<() => void>()
 export const modelListsChanged = () => {
   lastReads.clear()
+  lastImageReads.clear()
   listVersion++
   for (const watcher of [...listWatchers]) watcher()
 }
@@ -203,6 +283,83 @@ export function useModelChoiceList(
         })
       }
       const result = await reading.done
+      if (live && version === listVersion)
+        setRead(result.ok ? result.value : { models: [], connections: 0, failed: [], error: result.error.message })
+    }
+    void readLatest()
+    return () => {
+      live = false
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once when enabled, once per missing model, and per retry
+  }, [enabled, lookedFor, attempt, version])
+  const choices = useMemo(
+    () =>
+      (read?.models ?? []).flatMap(({ hidden, missing, ...choice }) =>
+        !hidden && !missing
+          ? [choice]
+          : currentValues.includes(choice.value)
+            ? [
+                {
+                  ...choice,
+                  hidden: true,
+                  label: `${choice.label} (${hidden ? "hidden" : "no longer listed"})`,
+                  name: `${choice.name} (${hidden ? "hidden" : "no longer listed"})`
+                }
+              ]
+            : []
+      ),
+    [read, currentValues]
+  )
+  return {
+    loaded: read !== null,
+    connections: read?.connections ?? 0,
+    failed: read?.failed ?? [],
+    error: read?.error ?? null,
+    retry: () => {
+      setRead(null)
+      setAttempt((n) => n + 1)
+    },
+    choices
+  }
+}
+
+let readingImages: {
+  readonly userId: string
+  readonly version: number
+  readonly done: Promise<ActionResult<Read>>
+} | null = null
+
+export function useImageModelChoiceList(
+  enabled: boolean,
+  current: string | ReadonlyArray<string> | null = null
+): ModelChoiceList {
+  const action = useAction()
+  const userId = useSession().user.id
+  const [ownRead, setRead] = useState<Read | null>(null)
+  const read = ownRead ?? (enabled ? (lastImageReads.get(userId) ?? null) : null)
+  const currentKey = typeof current === "string" ? current : (current ?? []).join("\n")
+  const currentValues = useMemo(() => (currentKey ? currentKey.split("\n") : []), [currentKey])
+  const missing =
+    read === null ? null : (currentValues.find((value) => !read.models.some((model) => model.value === value)) ?? null)
+  const [lookedFor, setLookedFor] = useState<string | null>(null)
+  if (missing && lookedFor !== missing) setLookedFor(missing)
+  const [attempt, setAttempt] = useState(0)
+  const version = useSyncExternalStore(subscribeToLists, readVersion)
+  useEffect(() => {
+    if (!enabled) return
+    let live = true
+    const readLatest = async () => {
+      if (readingImages?.userId === userId && readingImages.version < version) await readingImages.done
+      if (!live || version !== listVersion) return
+      if (readingImages === null || readingImages.userId !== userId) {
+        const done = action.run((client) => readImageModelChoices(client))
+        readingImages = { userId, version, done }
+        void done.then((result) => {
+          if (readingImages?.done === done) readingImages = null
+          if (result.ok && version === listVersion) lastImageReads.set(userId, result.value)
+        })
+      }
+      const result = await readingImages.done
       if (live && version === listVersion)
         setRead(result.ok ? result.value : { models: [], connections: 0, failed: [], error: result.error.message })
     }

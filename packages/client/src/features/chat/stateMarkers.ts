@@ -574,6 +574,9 @@ const settingsKind = folded({
     "agent.prep_model",
     "agent.post_sync_model",
     "agent.post_sync",
+    "agent.image_model",
+    "agent.sidecar_model",
+    "agent.sidecar_timing",
     "story.reference_folder",
     "output.contract",
     "decision.points",
@@ -694,6 +697,59 @@ const settingsKind = folded({
                 ? `${NEXT}, post-reply note sync follows the preset or account default again.`
                 : `${NEXT}, post-reply note sync is ${onOff(after.postSync)} for this chat.`
           }
+        ]),
+    ...(before.imageModel === after.imageModel
+      ? []
+      : [
+          {
+            id: "image-model",
+            text:
+              after.imageModel === undefined
+                ? "Image model unlocked (follows defaults)"
+                : "Image model locked for this chat",
+            explanation:
+              after.imageModel === undefined
+                ? `${NEXT}, generate_image follows the preset or account default image model again.`
+                : `${NEXT}, generate_image uses the image model locked for this chat.`
+          }
+        ]),
+    ...(before.sidecarModel === after.sidecarModel
+      ? []
+      : [
+          {
+            id: "sidecar-model",
+            text:
+              after.sidecarModel === undefined
+                ? "Sidecar model unlocked (follows defaults)"
+                : after.sidecarModel === "off"
+                  ? "Sidecar: off"
+                  : after.sidecarModel === "prep"
+                    ? "Sidecar: same as prep model"
+                    : after.sidecarModel === "write"
+                      ? "Sidecar: same as reply model"
+                      : after.sidecarModel === "summary"
+                        ? "Sidecar: summary model"
+                        : "Sidecar model locked for this chat",
+            explanation:
+              after.sidecarModel === undefined
+                ? `${NEXT}, sidecar follows the preset or account default again.`
+                : `${NEXT}, this chat keeps its own sidecar model setting.`
+          }
+        ]),
+    ...(before.sidecarTiming === after.sidecarTiming
+      ? []
+      : [
+          {
+            id: "sidecar-timing",
+            text:
+              after.sidecarTiming === undefined
+                ? "Sidecar timing unlocked (follows defaults)"
+                : `Sidecar timing: ${after.sidecarTiming === "during_write" ? "during write" : "after write"}`,
+            explanation:
+              after.sidecarTiming === undefined
+                ? `${NEXT}, sidecar timing follows the preset or account default again.`
+                : `${NEXT}, the sidecar runs ${after.sidecarTiming === "during_write" ? "in parallel during write" : "non-blocking after write"}.`
+          }
         ])
   ]
 })
@@ -718,10 +774,60 @@ const backgroundKind = folded({
   }
 })
 
+const storyAssetKind = folded({
+  id: "story-assets",
+  order: 85,
+  label: "Saved story assets",
+  description: "Shows where a reusable visual asset was saved or removed on this branch.",
+  keys: ["chat.asset", "chat.asset_remove"],
+  open: { panel: "chat", label: "This chat" },
+  changes: (before, after) => {
+    const out: Array<StateChange> = []
+    const beforeMap = new Map((before.storyAssets ?? []).map((a) => [a.id, a]))
+    const afterMap = new Map((after.storyAssets ?? []).map((a) => [a.id, a]))
+    for (const [id, asset] of afterMap) {
+      const prev = beforeMap.get(id)
+      if (!prev) {
+        out.push({
+          id: `asset-add:${id}`,
+          text: `Saved ${asset.kind} asset: ${asset.name}`,
+          explanation: asset.description
+            ? `${asset.description} Available to visual tools from the next reply.`
+            : "Available to visual tools from the next reply."
+        })
+      } else if (prev.name !== asset.name || prev.description !== asset.description || prev.mediaId !== asset.mediaId) {
+        out.push({
+          id: `asset-edit:${id}`,
+          text: `Updated ${asset.kind} asset: ${asset.name}`,
+          explanation: asset.description || "Updated reusable visual asset on this branch."
+        })
+      }
+    }
+    for (const [id, prev] of beforeMap) {
+      if (!afterMap.has(id)) {
+        out.push({
+          id: `asset-rm:${id}`,
+          text: `Removed asset: ${prev.name}`,
+          explanation: "No longer listed among reusable visual assets on this branch."
+        })
+      }
+    }
+    return out
+  }
+})
+
 export const registerStateMarkerKinds = () =>
-  [castKind, muteKind, notesKind, modelKind, presetKind, lorebookKind, settingsKind, backgroundKind].map((kind) =>
-    stateMarkerKinds.register(kind)
-  )
+  [
+    castKind,
+    muteKind,
+    notesKind,
+    modelKind,
+    presetKind,
+    lorebookKind,
+    settingsKind,
+    backgroundKind,
+    storyAssetKind
+  ].map((kind) => stateMarkerKinds.register(kind))
 
 // --- One session's marks
 

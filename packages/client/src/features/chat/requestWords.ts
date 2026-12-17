@@ -36,6 +36,8 @@ export const requestPurposeText = (
       return "Rewriting text"
     case "test":
       return "Testing the connection"
+    case "image_gen":
+      return "Generating an image"
   }
 }
 

@@ -17,7 +17,7 @@ import { AppClient } from "../../rpc.ts"
 import { useSession } from "../../session.ts"
 import { Button } from "../../ui/Button.tsx"
 import { ContentImage } from "../../ui/ContentImage.tsx"
-import { Field, Fieldset } from "../../ui/Field.tsx"
+import { Field, Fieldset, Input } from "../../ui/Field.tsx"
 import { Icon } from "../../ui/Icon.tsx"
 import { Select } from "../../ui/Select.tsx"
 import { Slider } from "../../ui/Slider.tsx"
@@ -105,39 +105,107 @@ function Gallery({
   if (items.length === 0) return null
   return (
     <div className="grid grid-cols-[repeat(auto-fill,minmax(5.25rem,1fr))] gap-2" aria-label={label} role="group">
-      {items.map(({ mediaId, name }) => (
-        <div key={mediaId} className="relative min-w-0">
-          <Button
-            className={`relative ${choiceStyle(selected === mediaId)}`}
-            aria-label={name}
-            title={name}
-            aria-pressed={selected === mediaId}
-            disabled={disabled}
-            onClick={() => choose(mediaId)}
-          >
-            <ContentImage
-              frameClassName="absolute inset-0"
-              className="size-full object-cover"
-              alt=""
-              src={`${backgroundUrl(mediaId)}?w=160`}
-              loading="lazy"
-            />
-          </Button>
-          {remove && (
-            <button
-              type="button"
-              aria-label={`Remove ${name}`}
-              title={`Remove ${name}`}
+      {items.map(({ mediaId, name, description }) => {
+        const tooltip = description ? `${name} — ${description}` : name
+        return (
+          <div key={mediaId} className="relative min-w-0">
+            <Button
+              className={`relative ${choiceStyle(selected === mediaId)}`}
+              aria-label={name}
+              title={tooltip}
+              aria-pressed={selected === mediaId}
               disabled={disabled}
-              onClick={() => remove(mediaId)}
-              className="absolute top-1 right-1 inline-flex size-6 items-center justify-center rounded-sm bg-surface text-text shadow-sm hover:text-danger focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-50"
+              onClick={() => choose(mediaId)}
             >
-              <Icon name="close" size={14} />
-            </button>
-          )}
-        </div>
-      ))}
+              <ContentImage
+                frameClassName="absolute inset-0"
+                className="size-full object-cover"
+                alt=""
+                src={`${backgroundUrl(mediaId)}?w=160`}
+                loading="lazy"
+              />
+            </Button>
+            {remove && (
+              <button
+                type="button"
+                aria-label={`Remove ${name}`}
+                title={`Remove ${name}`}
+                disabled={disabled}
+                onClick={() => remove(mediaId)}
+                className="absolute top-1 right-1 inline-flex size-6 items-center justify-center rounded-sm bg-surface text-text shadow-sm hover:text-danger focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-50"
+              >
+                <Icon name="close" size={14} />
+              </button>
+            )}
+          </div>
+        )
+      })}
     </div>
+  )
+}
+
+function SelectedBackgroundDescription({
+  mediaId,
+  name,
+  description,
+  chatId,
+  disabled,
+  onSaved
+}: {
+  mediaId: string
+  name: string
+  description: string | undefined
+  chatId?: ChatId
+  disabled: boolean
+  onSaved: () => void
+}) {
+  const action = useAction()
+  const userId = useSession().user.id
+  const [draft, setDraft] = useState<string | null>(null)
+  const value = draft ?? description ?? ""
+  const dirty = value.trim() !== (description ?? "").trim()
+  const save = async () => {
+    const trimmed = value.trim()
+    const result = await action.run(
+      (client) =>
+        client("UpdateChatBackground", {
+          mediaId,
+          ...(chatId !== undefined ? { chatId } : {}),
+          description: trimmed === "" ? null : trimmed
+        }),
+      [galleryKey(userId), "displayPrefs"]
+    )
+    if (result.ok) {
+      setDraft(null)
+      onSaved()
+    }
+  }
+  return (
+    <Field
+      label={`Description for “${name}”`}
+      about="Shown to the assistant and sidecar in the visual asset manifest so they know when to reuse this background."
+    >
+      <div className="flex items-center gap-2">
+        <Input
+          value={value}
+          disabled={disabled || action.pending}
+          placeholder="e.g. Rainy harbor tavern interior at night, warm lanterns"
+          onValueChange={setDraft}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && dirty) void save()
+          }}
+        />
+        <Button
+          variant="secondary"
+          className="h-8 shrink-0 px-2.5 text-xs"
+          disabled={disabled || !dirty}
+          pending={action.pending}
+          onClick={() => void save()}
+        >
+          Save
+        </Button>
+      </div>
+    </Field>
   )
 }
 
@@ -246,6 +314,22 @@ function ManagedGallery({
         disabled={disabled || action.pending}
         remove={(id) => void change(galleryPath(chatId, id), { method: "DELETE" })}
       />
+      {selected &&
+        (() => {
+          const active = gallery.items.find((item) => item.mediaId === selected)
+          if (!active) return null
+          return (
+            <SelectedBackgroundDescription
+              key={active.mediaId}
+              mediaId={active.mediaId}
+              name={active.name}
+              description={active.description}
+              {...(chatId !== undefined ? { chatId } : {})}
+              disabled={disabled || action.pending}
+              onSaved={() => gallery.refresh()}
+            />
+          )
+        })()}
       {gallery.failed && (
         <Button className="w-fit" onClick={() => gallery.refresh()}>
           Reload backgrounds

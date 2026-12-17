@@ -2,7 +2,7 @@
 // a branch win over optional defaults carried by the active prompt preset (`PresetDoc.agent_defaults`),
 // which in turn win over account/app defaults (and for MCP servers, over the account's Stories switch).
 import type { PresetAgentDefaults, SplitWorkflowMode } from "./docs/preset.ts"
-import { DEFAULT_REQUEST_CAP, DEFAULT_WORKING_BUDGET } from "./state.ts"
+import { DEFAULT_REQUEST_CAP, DEFAULT_WORKING_BUDGET, type SidecarTiming } from "./state.ts"
 
 export type StoryOutputContract = "send_message" | "final_text" | "both"
 
@@ -49,6 +49,10 @@ export interface AccountPrepDefaults {
   readonly prepPostSync?: boolean | undefined
   readonly postSyncModel?:
     "off" | "prep" | "write" | "summary" | { readonly connection: string; readonly model: string } | null | undefined
+  readonly imageModel?: { readonly connection: string; readonly model: string } | null | undefined
+  readonly sidecarModel?:
+    "off" | "prep" | "write" | "summary" | { readonly connection: string; readonly model: string } | null | undefined
+  readonly sidecarTiming?: SidecarTiming | null | undefined
 }
 
 /** Parsed Prep / tools model pick (`"same"`, `"summary"`, or a specific model). */
@@ -104,6 +108,30 @@ export const parsePostSyncModelPick = (pick: string | null | undefined): ParsedP
   return { kind: "model", connection: pick.slice(0, space), model: pick.slice(space + 1) }
 }
 
+/** Converts an account-level `imageModel` setting into its canonical `"<conn> <model>"` pick or null. */
+export const accountImageModelPick = (imageModel: AccountPrepDefaults["imageModel"]): string | null =>
+  imageModel ? `${imageModel.connection} ${imageModel.model}` : null
+
+/** Converts an account-level `sidecarModel` setting into its canonical string pick. */
+export const accountSidecarModelPick = (sidecarModel: AccountPrepDefaults["sidecarModel"]): string => {
+  if (!sidecarModel) return "off"
+  if (typeof sidecarModel === "string") return sidecarModel
+  return `${sidecarModel.connection} ${sidecarModel.model}`
+}
+
+/** Parses a Sidecar model pick string into its structured form. */
+export const parseSidecarModelPick = parsePostSyncModelPick
+
+/** Parses an image model pick (`"<connection> <model>"`) into its structured form or null. */
+export const parseImageModelPick = (
+  pick: string | null | undefined
+): { readonly connection: string; readonly model: string } | null => {
+  if (!pick) return null
+  const space = pick.indexOf(" ")
+  if (space <= 0 || space === pick.length - 1) return null
+  return { connection: pick.slice(0, space), model: pick.slice(space + 1) }
+}
+
 /** The subset of `ChatState` or `Cast` that holds per-chat agent overrides. */
 export interface AgentSettingsInput {
   readonly agentEnabled?: boolean | null | undefined
@@ -116,8 +144,13 @@ export interface AgentSettingsInput {
   readonly prepModel?: string | null | undefined
   readonly postSync?: boolean | null | undefined
   readonly postSyncModel?: string | null | undefined
+  readonly imageModel?: string | null | undefined
+  readonly sidecarModel?: string | null | undefined
+  readonly sidecarTiming?: SidecarTiming | null | undefined
+  readonly sidecarTools?: ReadonlyArray<string> | null | undefined
   readonly agentMcp?: Readonly<Record<string, boolean>> | undefined
   readonly agentMcpHelper?: Readonly<Record<string, boolean>> | undefined
+  readonly agentMcpSidecar?: Readonly<Record<string, boolean>> | undefined
 }
 
 export interface ResolvedAgentSettings {
@@ -141,14 +174,29 @@ export interface ResolvedAgentSettings {
   readonly postSync: boolean
   /** Where `postSyncModel` / `postSync` came from. */
   readonly postSyncSource: "chat" | "preset" | "account" | "default"
+  /** Canonical default image model pick (`"<connection> <model>"`) or null. */
+  readonly imageModel: string | null
+  readonly imageModelSource: "chat" | "preset" | "account" | "default"
+  /** Canonical Sidecar model pick (`"off"`, `"prep"`, `"write"`, `"summary"`, or `"<connection> <model>"`). */
+  readonly sidecarModel: string
+  readonly sidecar: boolean
+  readonly sidecarSource: "chat" | "preset" | "account" | "default"
+  /** Trigger timing for Sidecar (`during_write` after Prep, or `after_write`). */
+  readonly sidecarTiming: SidecarTiming
+  /** Explicit Sidecar tool IDs override, or null for the default media/asset tool set. */
+  readonly sidecarTools: ReadonlyArray<string> | null
   /** Preset MCP defaults overlaid with the branch's explicit `agent.mcp` choices. */
   readonly mcpChoices: Readonly<Record<string, boolean>>
   /** Preset MCP helper defaults overlaid with the branch's explicit `agent.mcp_helper` choices. */
   readonly mcpHelperChoices: Readonly<Record<string, boolean>>
+  /** Preset MCP sidecar defaults overlaid with the branch's explicit `agent.mcp_sidecar` choices. */
+  readonly mcpSidecarChoices: Readonly<Record<string, boolean>>
   /** Preset-level MCP server defaults alone, keyed by connection id (for UI inheritance hints). */
   readonly presetMcp: Readonly<Record<string, boolean>>
   /** Preset-level MCP helper defaults alone, keyed by connection id (for UI inheritance hints). */
   readonly presetMcpHelper: Readonly<Record<string, boolean>>
+  /** Preset-level MCP sidecar defaults alone, keyed by connection id. */
+  readonly presetMcpSidecar: Readonly<Record<string, boolean>>
 }
 
 const storyContract = (value: string | null | undefined): StoryOutputContract | null =>
@@ -167,12 +215,15 @@ export const resolveAgentSettings = (
 ): ResolvedAgentSettings => {
   const presetMcp: Record<string, boolean> = {}
   const presetMcpHelper: Record<string, boolean> = {}
+  const presetMcpSidecar: Record<string, boolean> = {}
   for (const entry of preset?.mcp_servers ?? []) {
     presetMcp[entry.id] = entry.enabled
     if (entry.helper !== undefined) presetMcpHelper[entry.id] = entry.helper
+    if (entry.sidecar !== undefined) presetMcpSidecar[entry.id] = entry.sidecar
   }
   const mcpChoices: Record<string, boolean> = { ...presetMcp, ...(chat?.agentMcp ?? {}) }
   const mcpHelperChoices: Record<string, boolean> = { ...presetMcpHelper, ...(chat?.agentMcpHelper ?? {}) }
+  const mcpSidecarChoices: Record<string, boolean> = { ...presetMcpSidecar, ...(chat?.agentMcpSidecar ?? {}) }
 
   const prepModelSource: ResolvedAgentSettings["prepModelSource"] =
     chat?.prepModel != null
@@ -230,6 +281,42 @@ export const resolveAgentSettings = (
     postSyncSource = "default"
   }
 
+  const accountImagePick = accountImageModelPick(account?.imageModel)
+  const imageModelSource: ResolvedAgentSettings["imageModelSource"] =
+    chat?.imageModel != null
+      ? "chat"
+      : preset?.image_model !== undefined
+        ? "preset"
+        : accountImagePick !== null
+          ? "account"
+          : "default"
+  const imageModel = chat?.imageModel ?? preset?.image_model ?? accountImagePick
+
+  const accountSidecarPick = accountSidecarModelPick(account?.sidecarModel)
+  const defaultActiveSidecarPick =
+    accountSidecarPick !== "off" ? accountSidecarPick : splitMode !== "single" ? "prep" : "write"
+  let sidecarModel: string
+  let sidecarSource: ResolvedAgentSettings["sidecarSource"]
+  if (chat?.sidecarModel != null) {
+    sidecarModel = chat.sidecarModel
+    sidecarSource = "chat"
+  } else if (preset?.sidecar_model !== undefined) {
+    sidecarModel = preset.sidecar_model
+    sidecarSource = "preset"
+  } else if (preset?.sidecar !== undefined) {
+    sidecarModel = preset.sidecar ? defaultActiveSidecarPick : "off"
+    sidecarSource = "preset"
+  } else if (account?.sidecarModel != null) {
+    sidecarModel = accountSidecarPick
+    sidecarSource = "account"
+  } else {
+    sidecarModel = "off"
+    sidecarSource = "default"
+  }
+  const sidecarTiming: SidecarTiming =
+    chat?.sidecarTiming ?? preset?.sidecar_timing ?? account?.sidecarTiming ?? "after_write"
+  const sidecarTools = chat?.sidecarTools ?? preset?.sidecar_tools ?? null
+
   return {
     enabled: chat?.agentEnabled ?? preset?.enabled ?? false,
     tools: chat?.agentTools ?? preset?.tools ?? null,
@@ -244,10 +331,19 @@ export const resolveAgentSettings = (
     postSyncModel,
     postSync: postSyncModel !== "off",
     postSyncSource,
+    imageModel,
+    imageModelSource,
+    sidecarModel,
+    sidecar: sidecarModel !== "off",
+    sidecarSource,
+    sidecarTiming,
+    sidecarTools,
     mcpChoices,
     mcpHelperChoices,
+    mcpSidecarChoices,
     presetMcp,
-    presetMcpHelper
+    presetMcpHelper,
+    presetMcpSidecar
   }
 }
 
@@ -272,7 +368,17 @@ export const cleanPresetAgentDefaults = (
     prep_model?: string
     post_sync?: boolean
     post_sync_model?: string
-    mcp_servers?: ReadonlyArray<{ readonly id: string; readonly enabled: boolean; readonly helper?: boolean }>
+    sidecar?: boolean
+    sidecar_timing?: SidecarTiming
+    sidecar_tools?: ReadonlyArray<string>
+    sidecar_model?: string
+    image_model?: string
+    mcp_servers?: ReadonlyArray<{
+      readonly id: string
+      readonly enabled: boolean
+      readonly helper?: boolean
+      readonly sidecar?: boolean
+    }>
   } = {}
   if (input.enabled !== undefined) out.enabled = input.enabled
   if (input.tools !== undefined) out.tools = [...input.tools]
@@ -285,11 +391,18 @@ export const cleanPresetAgentDefaults = (
   if (input.post_sync !== undefined) out.post_sync = input.post_sync
   if (input.post_sync_model !== undefined && input.post_sync_model.trim() !== "")
     out.post_sync_model = input.post_sync_model.trim()
+  if (input.sidecar !== undefined) out.sidecar = input.sidecar
+  if (input.sidecar_timing !== undefined) out.sidecar_timing = input.sidecar_timing
+  if (input.sidecar_tools !== undefined) out.sidecar_tools = [...input.sidecar_tools]
+  if (input.sidecar_model !== undefined && input.sidecar_model.trim() !== "")
+    out.sidecar_model = input.sidecar_model.trim()
+  if (input.image_model !== undefined && input.image_model.trim() !== "") out.image_model = input.image_model.trim()
   if (mcp && mcp.length > 0)
     out.mcp_servers = mcp.map((entry) => ({
       id: entry.id.trim(),
       enabled: entry.enabled,
-      ...(entry.helper === undefined ? {} : { helper: entry.helper })
+      ...(entry.helper === undefined ? {} : { helper: entry.helper }),
+      ...(entry.sidecar === undefined ? {} : { sidecar: entry.sidecar })
     }))
   return Object.keys(out).length > 0 ? out : undefined
 }

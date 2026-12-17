@@ -4764,7 +4764,7 @@ const WriteOpsLibraryOwn = RpcGroup.make(
       wire: Schema.optionalKey(Schema.String),
       issues: Schema.optionalKey(Schema.Array(ContextIssue)),
       /** Split-model phase this wire belongs to (stored separately under `$.phases[phase]`). */
-      phase: Schema.optionalKey(Schema.Literals(["prep", "write", "post"])),
+      phase: Schema.optionalKey(Schema.Literals(["prep", "write", "post", "sidecar"])),
       /** Ledger llm_requests.id for this attempt, tracked per phase for split-model inspection. */
       requestId: Schema.optionalKey(Schema.String)
     },
@@ -4822,6 +4822,65 @@ const WriteOpsLibraryOwn = RpcGroup.make(
       result: Schema.String
     },
     success: Schema.Struct({ result: Schema.String, replayed: Schema.Boolean }),
+    error: Schema.Union([NotFound, StorageError])
+  }),
+  /** Persists a tool-produced image into `media_assets` and holds it under `rollout_media` (spec/IMAGE-MODELS-AND-SIDECAR.md §3.1). */
+  Rpc.make("RecordRolloutMedia", {
+    payload: {
+      userId: UserId,
+      rolloutId: Schema.String,
+      sha256: Schema.String,
+      mime: Schema.String,
+      byteSize: Schema.Int,
+      width: Schema.NullOr(Schema.Int),
+      height: Schema.NullOr(Schema.Int)
+    },
+    success: Schema.Struct({ mediaId: Schema.String }),
+    error: Schema.Union([NotFound, StorageError])
+  }),
+  /** Attaches an owned/rollout media image to the rollout's reply version, default-excluding it from future LLM context. */
+  Rpc.make("AttachRolloutImage", {
+    payload: {
+      userId: UserId,
+      rolloutId: Schema.String,
+      toolCallId: Schema.String,
+      mediaId: Schema.String,
+      altText: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(1000))),
+      excludeFromContext: Schema.optionalKey(Schema.Boolean),
+      result: Schema.String
+    },
+    success: Schema.Struct({ result: Schema.String, replayed: Schema.Boolean, versionId: VersionId }),
+    error: Schema.Union([NotFound, StorageError])
+  }),
+  /** Updates a saved chat or global background's name and/or visual description. */
+  Rpc.make("UpdateChatBackground", {
+    payload: {
+      userId: UserId,
+      chatId: Schema.optionalKey(ChatId),
+      mediaId: Schema.String,
+      name: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(255))),
+      description: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMaxLength(1000))))
+    },
+    success: Schema.Struct({
+      mediaId: Schema.String,
+      name: Schema.String,
+      description: Schema.optionalKey(Schema.String),
+      addedAt: Schema.Int
+    }),
+    error: Schema.Union([NotFound, StorageError])
+  }),
+  /** Starts a linked Sidecar child rollout (`spawned_by_rollout_id`, `role = 'sidecar'`) on an existing turn rollout. */
+  Rpc.make("StartSidecarRollout", {
+    payload: {
+      userId: UserId,
+      parentRolloutId: Schema.String,
+      rolloutId: Schema.String,
+      connectionId: ConnectionId,
+      modelId: ModelId,
+      snapshot: Schema.String,
+      mode: Schema.String
+    },
+    success: Schema.Struct({ rolloutId: Schema.String, versionId: VersionId }),
     error: Schema.Union([NotFound, StorageError])
   }),
   /**
@@ -6495,9 +6554,90 @@ const ReadOpsOwn = RpcGroup.make(
       mediaId: Schema.String,
       attachmentOnly: Schema.optionalKey(Schema.Boolean),
       backgroundOnly: Schema.optionalKey(Schema.Boolean),
-      includeStaged: Schema.optionalKey(Schema.Boolean)
+      includeStaged: Schema.optionalKey(Schema.Boolean),
+      includeRollout: Schema.optionalKey(Schema.Boolean)
     },
     success: StoredFile,
+    error: Schema.Union([NotFound, StorageError])
+  }),
+  /** Reusable visual assets visible to story agents on a branch (spec/IMAGE-MODELS-AND-SIDECAR.md §3.2). */
+  Rpc.make("ListStoryVisualAssets", {
+    payload: {
+      userId: UserId,
+      chatId: ChatId,
+      forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
+      leafSlotId: Schema.optionalKey(Schema.NullOr(SlotId)),
+      rolloutId: Schema.optionalKey(Schema.String)
+    },
+    success: Schema.Struct({
+      activeBackground: Schema.NullOr(
+        Schema.Struct({
+          mode: Schema.Literals(["image", "solid", "default"]),
+          mediaId: Schema.optionalKey(Schema.String),
+          name: Schema.optionalKey(Schema.String),
+          description: Schema.optionalKey(Schema.String)
+        })
+      ),
+      chatBackgrounds: Schema.Array(
+        Schema.Struct({
+          mediaId: Schema.String,
+          name: Schema.String,
+          description: Schema.optionalKey(Schema.String),
+          addedAt: Schema.Int
+        })
+      ),
+      globalBackgrounds: Schema.Array(
+        Schema.Struct({
+          mediaId: Schema.String,
+          name: Schema.String,
+          description: Schema.optionalKey(Schema.String),
+          addedAt: Schema.Int
+        })
+      ),
+      storyAssets: Schema.Array(
+        Schema.Struct({
+          id: Schema.String,
+          mediaId: Schema.String,
+          name: Schema.String,
+          kind: Schema.Literals(["background", "character_ref", "location", "other"]),
+          description: Schema.String,
+          characterIds: Schema.optionalKey(Schema.Array(Schema.String))
+        })
+      ),
+      cardAssets: Schema.Array(
+        Schema.Struct({
+          characterId: Schema.String,
+          characterName: Schema.String,
+          present: Schema.Boolean,
+          sdPrompt: Schema.optionalKey(Schema.Struct({ positive: Schema.String, negative: Schema.String })),
+          assets: Schema.Array(
+            Schema.Struct({
+              mediaId: Schema.String,
+              type: Schema.String,
+              name: Schema.String,
+              description: Schema.optionalKey(Schema.String)
+            })
+          )
+        })
+      ),
+      recentAttachments: Schema.Array(
+        Schema.Struct({
+          mediaId: Schema.String,
+          versionId: Schema.String,
+          speakerName: Schema.NullOr(Schema.String),
+          altText: Schema.NullOr(Schema.String),
+          excluded: Schema.Boolean
+        })
+      ),
+      rolloutMedia: Schema.Array(
+        Schema.Struct({
+          mediaId: Schema.String,
+          mime: Schema.String,
+          width: Schema.NullOr(Schema.Int),
+          height: Schema.NullOr(Schema.Int)
+        })
+      )
+    }),
     error: Schema.Union([NotFound, StorageError])
   }),
   // --- Context assembly (ARCHITECTURE.md §15).
@@ -6591,7 +6731,8 @@ const ReadOpsOwn = RpcGroup.make(
           /** A workshop turn's tail lines (agent/turnNotes.ts), after its instructions. */
           turnNotes: Schema.optionalKey(Schema.Array(Schema.String)),
           referenceManifest: Schema.optionalKey(Schema.String),
-          splitPhase: Schema.optionalKey(Schema.Literals(["prep", "write", "post"])),
+          assetsManifest: Schema.optionalKey(Schema.String),
+          splitPhase: Schema.optionalKey(Schema.Literals(["prep", "write", "post", "sidecar"])),
           splitContract: Schema.optionalKey(Schema.String),
           turnPrep: Schema.optionalKey(Schema.String),
           writtenReply: Schema.optionalKey(Schema.String),
@@ -6665,7 +6806,7 @@ const ReadOpsOwn = RpcGroup.make(
     payload: {
       userId: UserId,
       versionId: VersionId,
-      phase: Schema.optionalKey(Schema.Literals(["prep", "write", "post"]))
+      phase: Schema.optionalKey(Schema.Literals(["prep", "write", "post", "sidecar"]))
     },
     success: RunContext,
     error: Schema.Union([NotFound, StorageError])
@@ -7300,7 +7441,7 @@ const ReadOpsOwn = RpcGroup.make(
     payload: {
       userId: UserId,
       versionId: VersionId,
-      phase: Schema.optionalKey(Schema.Literals(["prep", "write", "post"]))
+      phase: Schema.optionalKey(Schema.Literals(["prep", "write", "post", "sidecar"]))
     },
     success: RunTranscript,
     error: Schema.Union([NotFound, StorageError])
