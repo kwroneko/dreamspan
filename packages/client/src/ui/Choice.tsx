@@ -223,8 +223,11 @@ export function Switch({
   compact = false,
   size = "default",
   mixed = false,
-  trailing = false
+  trailing = false,
+  centered = false
 }: {
+  /** Centre the track and its label together beside a single-line control. */
+  centered?: boolean
   /** Align settings switches in a column at the end of their rows. */
   trailing?: boolean
   /** The values it stands for differ (several entries at once): the thumb sits in the middle. */
@@ -264,7 +267,7 @@ export function Switch({
   const Row = help ? "div" : "label"
   const row = (
     <Row
-      className={`relative flex min-w-0 ${trailing ? "min-h-9 flex-row-reverse items-center justify-between gap-3" : compact || mini ? "items-center gap-2" : "items-start gap-3"}`}
+      className={`relative flex min-w-0 ${trailing ? "min-h-9 flex-row-reverse items-center justify-between gap-3" : compact || mini ? "items-center gap-2" : centered ? "items-center gap-3" : "items-start gap-3"}`}
     >
       <BaseSwitch.Root
         id={id}
@@ -279,7 +282,7 @@ export function Switch({
                 .join(" ")
             }
           : {})}
-        className={`${trailing || compact || mini ? "" : "mt-0.5"} ${mini ? "h-3.5 w-6 p-px" : "h-5 w-9 p-0.5"} flex shrink-0 rounded-full border border-border bg-surface-raised transition-colors data-checked:border-accent data-checked:bg-accent data-disabled:opacity-50 data-mixed:border-dashed ${focusRing}`}
+        className={`${trailing || centered || compact || mini ? "" : "mt-0.5"} ${mini ? "h-3.5 w-6 p-px" : "h-5 w-9 p-0.5"} flex shrink-0 rounded-full border border-border bg-surface-raised transition-colors data-checked:border-accent data-checked:bg-accent data-disabled:opacity-50 data-mixed:border-dashed ${focusRing}`}
       >
         <BaseSwitch.Thumb
           className={`${mini ? "size-2.5 data-checked:translate-x-2.5" : "size-3.5 data-checked:translate-x-4"} rounded-full bg-muted shadow-xs transition-[translate,background-color] data-checked:bg-accent-contrast motion-reduce:transition-none ${mixed ? (mini ? "translate-x-1 opacity-60" : "translate-x-2 opacity-60") : ""}`}

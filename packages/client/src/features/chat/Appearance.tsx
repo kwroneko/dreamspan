@@ -156,21 +156,41 @@ export function ThemeSetting() {
 }
 
 export function FontScaleSetting() {
+  const { prefs, ready, change } = useViewPrefs()
+  return (
+    <>
+      <FontScaleSlider />
+      <Switch
+        trailing
+        checked={prefs.chatFontScale !== null}
+        disabled={!ready}
+        onCheckedChange={(on) => void change({ chatFontScale: on ? prefs.fontScale : null })}
+        about="Set a separate size for messages and the composer in all chats. Turn this off to follow the UI font scale."
+      >
+        Separate chat font scale
+      </Switch>
+      {prefs.chatFontScale !== null && <FontScaleSlider chat />}
+    </>
+  )
+}
+
+function FontScaleSlider({ chat = false }: { chat?: boolean }) {
   const viewer = useViewPrefs()
   const [dragged, setDragged] = useState<number | null>(null)
-  const value = dragged ?? viewer.prefs.fontScale
+  const saved = chat ? (viewer.prefs.chatFontScale ?? viewer.prefs.fontScale) : viewer.prefs.fontScale
+  const save = (scale: number) => {
+    setDragged(null)
+    if (scale !== saved) void viewer.change(chat ? { chatFontScale: scale } : { fontScale: scale })
+  }
   return (
     <Slider
       reset={{
         value: FONT_SCALE.default,
-        label: `Reset to ${FONT_SCALE.default}%`,
-        onClick: () => {
-          setDragged(null)
-          void viewer.change({ fontScale: FONT_SCALE.default })
-        }
+        label: chat ? `Reset chat font scale to ${FONT_SCALE.default}%` : `Reset to ${FONT_SCALE.default}%`,
+        onClick: () => save(FONT_SCALE.default)
       }}
-      label="Font scale"
-      value={value}
+      label={chat ? "Chat font scale" : "UI font scale"}
+      value={dragged ?? saved}
       min={FONT_SCALE.min}
       max={FONT_SCALE.max}
       step={FONT_SCALE.step}
@@ -178,12 +198,13 @@ export function FontScaleSetting() {
       disabled={!viewer.ready}
       valueText={(scale) => `${scale}%`}
       onValueChange={setDragged}
-      onValueCommitted={(scale) => {
-        // Applied on commit rather than mid-drag so resizing the root doesn't shift the slider under the pointer.
-        if (scale !== viewer.prefs.fontScale) void viewer.change({ fontScale: scale })
-        setDragged(null)
-      }}
-      about={`Scales text and controls across the app on all your devices. Default: ${FONT_SCALE.default}%.`}
+      // Resizing the root mid-drag would shift the slider under the pointer.
+      onValueCommitted={save}
+      about={
+        chat
+          ? "Scales message text, including edits and the composer, independently of the interface."
+          : "Scales text and controls on all your devices. Chat text follows this size unless you set a separate scale."
+      }
     />
   )
 }

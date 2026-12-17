@@ -295,7 +295,7 @@ export function DisplaySettings({
           }
         >
           <DisplaySection title="Appearance" icon="type" summary="Theme, font scale and message colours" defaultOpen>
-            <div className="grid gap-4 @lg:grid-cols-2 @lg:gap-6">
+            <div className="grid items-center gap-3 @lg:grid-cols-2 @lg:gap-x-6 @lg:gap-y-4">
               <ThemeSetting />
               <FontScaleSetting />
             </div>

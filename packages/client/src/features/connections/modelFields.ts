@@ -100,7 +100,7 @@ export const MODEL_FIELDS = {
   maxOutput: { label: "Output limit", paths: [["maxOutput"]] },
   context_target: { label: "Trim history to", paths: [settingsPath("context_target")] },
   verbosity: { label: "Verbosity", paths: [settingsPath("samplers", "verbosity")] },
-  stream: { label: "Show the reply as it’s written", paths: [settingsPath("stream")] },
+  stream: { label: "Stream replies", paths: [settingsPath("stream")] },
   stop: { label: "Stop strings", paths: [settingsPath("stop")] },
   ...(Object.fromEntries(
     SAMPLER_KEYS.map((key) => [

@@ -55,6 +55,22 @@ for (const [width, height] of [
     await page.goto(`${server().url}/cards/${cardId}/chat`)
     const tab = await openPanel(page, "Model")
     await expect(tab).not.toContainText("Available once the chat is saved")
+    const stream = tab.getByRole("switch", { name: "Stream replies", exact: true })
+    const verbosity = tab.getByRole("group", { name: "Verbosity", exact: true })
+    await expect(stream).toBeChecked()
+    await expect(stream).toHaveAccessibleDescription(/Show the reply as it’s written/)
+    if (width === 1440) {
+      const resize = page.getByRole("separator", { name: "Resize chat panel", exact: true })
+      await resize.press("End")
+      const selector = (await verbosity.boundingBox())!
+      const track = (await stream.boundingBox())!
+      expect(track.x).toBeGreaterThan(selector.x + selector.width)
+      expect(Math.abs(track.y + track.height / 2 - selector.y - selector.height / 2)).toBeLessThan(1)
+      await resize.dblclick()
+    } else {
+      const selector = (await verbosity.boundingBox())!
+      expect((await stream.boundingBox())!.y).toBeGreaterThan(selector.y + selector.height)
+    }
     await tab.getByRole("tab", { name: "Sampling", exact: true }).click()
     const temperature = tab.getByRole("textbox", { name: "Temperature", exact: true })
     await expect(temperature).toBeVisible({ timeout: 30_000 })

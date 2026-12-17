@@ -3,7 +3,13 @@
 // showed, as hints that `public/theme.js` reads before the first paint, so a reload doesn't flash
 // the defaults. theme.js runs before the app knows who is signed in, so the browser also keeps the
 // account that's signed in; signing out forgets it, and the sign-in page uses the defaults.
-import { FONT_SCALE, type ThemeChoice } from "@dreamspan/shared/chatApi.ts"
+import { FONT_SCALE, type DisplayPrefs, type ThemeChoice } from "@dreamspan/shared/chatApi.ts"
+import type { CSSProperties } from "react"
+
+/** Chat text already inherits the UI scale through rem. Replace that factor when set. */
+export function chatFontStyle({ chatFontScale, fontScale }: Pick<DisplayPrefs, "chatFontScale" | "fontScale">) {
+  return chatFontScale === null ? undefined : ({ "--chat-font-ratio": chatFontScale / fontScale } as CSSProperties)
+}
 
 /** The paint hint's key for one account. `public/theme.js` reads the same one. */
 export const themeHintKey = (userId: string) => `dreamspan.themeHint:${userId}`

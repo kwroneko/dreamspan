@@ -19,6 +19,7 @@ const reset = () =>
       prefs: {
         theme: DEFAULT_DISPLAY_PREFS.theme,
         fontScale: DEFAULT_DISPLAY_PREFS.fontScale,
+        chatFontScale: null,
         customCss: DEFAULT_DISPLAY_PREFS.customCss,
         customCssEnabled: DEFAULT_DISPLAY_PREFS.customCssEnabled
       }
@@ -443,4 +444,49 @@ test("font scale updates root sizing, paints before app load, syncs across tabs 
 
   expect(violations).toEqual([])
   await reset()
+})
+
+test("chat font scale follows the UI until separated, including when composing and editing", async ({ page }, info) => {
+  await reset()
+  const chat = await admin((api) => api.CreateChat({ title: "Text sizing" }))
+  const content = "A quiet morning by the river."
+  await admin((api) => api.SendMessage({ chatId: chat.id, parentSlotId: null, branch: false, content }))
+  await page.setViewportSize({ width: 1440, height: 960 })
+  await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
+  await page.goto(`${server().url}/chats/${chat.id}?panel=interface`)
+  const panel = page.getByRole("tabpanel", { name: "Display" })
+  const ui = panel.getByRole("slider", { name: "UI font scale", exact: true })
+  const separate = panel.getByRole("switch", { name: "Separate chat font scale" })
+  const scale = panel.getByRole("slider", { name: "Chat font scale", exact: true })
+  const text = page.getByTestId("messages").getByText(content, { exact: true })
+  const composer = page.getByTestId("composer")
+  await expect(separate).not.toBeChecked()
+  await expect(scale).toHaveCount(0)
+  await ui.press("PageUp")
+  await expect(text).toHaveCSS("font-size", "20px")
+  await expect(composer).toHaveCSS("font-size", "17.5px")
+  await separate.click()
+  await expect(scale).toHaveAttribute("aria-valuetext", "125%")
+  await scale.press("End")
+  await expect(text).toHaveCSS("font-size", "24px")
+  await expect(composer).toHaveCSS("font-size", "21px")
+  expect(await rootFontPx(page)).toBe(20)
+  if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: info.outputPath("independent-scale.png") })
+  await panel.getByRole("button", { name: "Reset to 100%", exact: true }).click()
+  await expect.poll(async () => (await prefs()).fontScale).toBe(100)
+  await expect.poll(async () => (await prefs()).chatFontScale).toBe(150)
+  await page.reload()
+  await expect(scale).toHaveAttribute("aria-valuetext", "150%")
+  await expect(text).toHaveCSS("font-size", "24px")
+  await expect(composer).toHaveCSS("font-size", "21px")
+  await text.dblclick()
+  await expect(page.getByRole("textbox", { name: "Message text", exact: true })).toHaveCSS("font-size", "24px")
+  await page.keyboard.press("Escape")
+  const card = await admin((api) => api.CreateCard({ label: "Reader", name: "Reader" }))
+  await page.goto(`${server().url}/cards/${card.entityId}/chat?panel=interface`)
+  await expect(composer).toHaveCSS("font-size", "21px")
+  await separate.click()
+  await expect(scale).toHaveCount(0)
+  await expect(composer).toHaveCSS("font-size", "14px")
+  await expect.poll(async () => (await prefs()).chatFontScale).toBeNull()
 })

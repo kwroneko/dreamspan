@@ -9,7 +9,10 @@ import { type ComponentProps, useCallback, useEffect, useLayoutEffect, useRef } 
  * left the list short of its end. The space under the last message closed and reopened with
  * every character typed into text of several lines (owner, 2026-11-23).
  */
-export function AutoGrowTextarea(props: ComponentProps<"textarea"> & { value: string }) {
+export function AutoGrowTextarea({
+  fontScale,
+  ...props
+}: ComponentProps<"textarea"> & { value: string; fontScale: number }) {
   const ref = useRef<HTMLTextAreaElement>(null)
   const twin = useRef<HTMLTextAreaElement | null>(null)
   const fit = useCallback(() => {
@@ -46,7 +49,7 @@ export function AutoGrowTextarea(props: ComponentProps<"textarea"> & { value: st
     measure.style.display = "none"
     if (box.style.height !== fitted) box.style.height = fitted
   }, [])
-  useLayoutEffect(fit, [fit, props.value, props.placeholder])
+  useLayoutEffect(fit, [fit, props.value, props.placeholder, fontScale])
   useEffect(
     () => () => {
       twin.current?.remove()
@@ -72,7 +75,7 @@ export function AutoGrowTextarea(props: ComponentProps<"textarea"> & { value: st
       ref={ref}
       rows={1}
       {...props}
-      className="max-h-[33vh] min-h-9 min-w-0 flex-1 resize-none bg-transparent px-2 py-1.5 text-base text-text outline-none placeholder:text-muted sm:text-sm"
+      className="max-h-[33vh] min-h-9 min-w-0 flex-1 resize-none bg-transparent px-2 py-1.5 chat-input text-text outline-none placeholder:text-muted"
     />
   )
 }

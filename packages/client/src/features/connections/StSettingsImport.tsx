@@ -7,6 +7,7 @@ import { formatByteSize } from "@dreamspan/shared/byteSize.ts"
 import { MAX_PRESET_BYTES } from "@dreamspan/shared/libraryImport.ts"
 import { Field, Input } from "../../ui/Field.tsx"
 import { Alert } from "../../ui/Surface.tsx"
+import { MODEL_FIELDS } from "./modelFields.ts"
 
 /** The settings an import would apply, one row each: "Temperature", "0.7". */
 const NAMES: Readonly<Record<string, string>> = {
@@ -30,7 +31,7 @@ const NAMES: Readonly<Record<string, string>> = {
   use_sysprompt: "System prompt as the system parameter",
   stop: "Stop strings",
   logit_bias: "Token biases",
-  stream: "Show the reply as it’s written",
+  stream: MODEL_FIELDS.stream.label,
   cacheRetention: "Prompt cache lifetime",
   routing: "Routing",
   kind: "API type",

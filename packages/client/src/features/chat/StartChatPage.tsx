@@ -52,6 +52,7 @@ import { AutoGrowTextarea } from "../../ui/AutoGrowTextarea.tsx"
 import { Button } from "../../ui/Button.tsx"
 import { Loading } from "../../ui/Spinner.tsx"
 import { TooltipProvider } from "../../ui/Tooltip.tsx"
+import { chatFontStyle } from "../../ui/appearance.ts"
 import { useViewPrefs } from "../../ui/viewPrefs.ts"
 import { useSession } from "../../session.ts"
 import { useCaller } from "../editor/caller.ts"
@@ -516,7 +517,13 @@ function Pending({
           }
         >
           <SlotOutlet slot={chatColumns} props={{ wide }} />
-          <div ref={chatMain} data-chat-main tabIndex={-1} className="relative flex min-w-0 flex-1 flex-col">
+          <div
+            ref={chatMain}
+            data-chat-main
+            style={chatFontStyle(viewPrefs.prefs)}
+            tabIndex={-1}
+            className="relative flex min-w-0 flex-1 flex-col"
+          >
             <ChatBackdrop prefs={prefs} />
             <PendingChatHeader
               pending={pending}
@@ -601,6 +608,7 @@ function Pending({
                   aria-label={guidance ? "Guidance" : "Message"}
                   id={composerId}
                   data-testid="composer"
+                  fontScale={viewPrefs.prefs.chatFontScale ?? viewPrefs.prefs.fontScale}
                   data-has-attachments={attachments?.count ? true : undefined}
                   value={text}
                   readOnly={!durable.ready}

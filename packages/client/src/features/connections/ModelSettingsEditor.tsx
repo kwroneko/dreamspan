@@ -55,6 +55,7 @@ import {
   biasRowProblem,
   draftProblems,
   type FieldId,
+  MODEL_FIELDS,
   NUMBER_RULES,
   parseNumber,
   SAMPLERS,
@@ -1046,7 +1047,7 @@ export function ModelFields({
       </Group>
 
       <Group title="Reply">
-        <div className="flex flex-wrap items-end gap-x-8 gap-y-3 [&>label]:mb-2">
+        <div className="flex flex-wrap items-end gap-x-6 gap-y-3 max-sm:flex-col max-sm:items-start pointer-coarse:flex-col pointer-coarse:items-start">
           {showVerbosity &&
             wrap(
               "verbosity",
@@ -1071,16 +1072,20 @@ export function ModelFields({
                 />
               </div>
             )}
-          {wrap(
-            "stream",
-            <Switch
-              checked={settings.stream !== false}
-              onCheckedChange={(on) => set("settings", ["stream"], on ? undefined : false)}
-              about="Off: the reply shows once it’s finished."
-            >
-              Show the reply as it’s written
-            </Switch>
-          )}
+          {/* Match the segmented control including its two borders. */}
+          <div className="flex min-h-[calc(2.25rem+2px)] items-center">
+            {wrap(
+              "stream",
+              <Switch
+                centered
+                checked={settings.stream !== false}
+                onCheckedChange={(on) => set("settings", ["stream"], on ? undefined : false)}
+                about="Show the reply as it’s written. Turn this off to show the whole reply at once."
+              >
+                {MODEL_FIELDS.stream.label}
+              </Switch>
+            )}
+          </div>
         </div>
         {wrap(
           "stop",

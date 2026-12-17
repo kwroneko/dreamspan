@@ -40,6 +40,7 @@ import { loadMessageTextEditor } from "../../ui/messageTextLoader.ts"
 import { chatDebug, type Blocker, type SubmitTrace } from "./submitTrace.ts"
 import { buttonClass } from "../../ui/Button.tsx"
 import { Popover } from "../../ui/Popover.tsx"
+import { chatFontStyle } from "../../ui/appearance.ts"
 import { useViewPrefs } from "../../ui/viewPrefs.ts"
 import { defaultSpeaker, listNames, nameOf, quickSpeakers, recentSpeakers, replyFaces, useCast } from "./cast.ts"
 import { planReply } from "./replyPolicy.ts"
@@ -887,7 +888,7 @@ export function Composer({
       >
         {/* The message editor's box (`message.text-editor`), named on itself: two frames can each
             show a composer. Guidance is plain; only the styling changes with it, nothing else. */}
-        <div data-composer-text className="grid min-w-0">
+        <div data-composer-text className="grid min-w-0" style={chatFontStyle(viewPrefs.prefs)}>
           <SlotOutlet
             key={draftId}
             slot={messageTextEditor}
@@ -901,7 +902,7 @@ export function Composer({
               readOnly: !textReady,
               placeholder,
               contentAttributes,
-              surfaceClass: `composer-text text-base sm:text-sm${guidance ? "" : " composer-message"}`,
+              surfaceClass: `composer-text chat-input${guidance ? "" : " composer-message"}`,
               onKeyDown,
               onBlur: typed.flush,
               hostFiles: (data: DataTransfer) => attachmentData(data) || (attachmentInput?.drop?.takes(data) ?? false),

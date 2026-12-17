@@ -140,9 +140,12 @@ export type ThemeChoice = typeof ThemeChoice.Type
 export const CUSTOM_CSS_MAX = 65_536
 /** The user's display choices that follow them across devices (`settings`). */
 const messageColor = Schema.NullOr(Schema.String.check(Schema.isPattern(/^#[\da-f]{6}$/i)))
+const fontScale = Schema.Int.check(Schema.isBetween({ minimum: FONT_SCALE.min, maximum: FONT_SCALE.max }))
 const displayFields = {
   theme: ThemeChoice,
-  fontScale: Schema.Int.check(Schema.isBetween({ minimum: FONT_SCALE.min, maximum: FONT_SCALE.max })),
+  fontScale,
+  /** Independent percentage for chat prose and input. Null follows the interface. */
+  chatFontScale: Schema.NullOr(fontScale),
   /**
    * The user's own stylesheet over the app's (owner, 2026-11-29): applied after it, in every
    * authenticated page, while `customCssEnabled`. Only its length is checked.
@@ -235,6 +238,7 @@ export const DisplayPrefs = Schema.Struct(displayFields)
 export const DisplayPrefsChange = Schema.Struct({
   theme: Schema.optionalKey(displayFields.theme),
   fontScale: Schema.optionalKey(displayFields.fontScale),
+  chatFontScale: Schema.optionalKey(displayFields.chatFontScale),
   customCss: Schema.optionalKey(displayFields.customCss),
   customCssEnabled: Schema.optionalKey(displayFields.customCssEnabled),
   mainTextColor: Schema.optionalKey(displayFields.mainTextColor),
@@ -297,6 +301,7 @@ export class CustomCssApi extends RpcGroup.make(
 export const DEFAULT_DISPLAY_PREFS: DisplayPrefs = {
   theme: "system",
   fontScale: FONT_SCALE.default,
+  chatFontScale: null,
   customCss: "",
   customCssEnabled: true,
   mainTextColor: null,

@@ -68,6 +68,7 @@ import { castCharacters, chatDisplayName } from "./chatTitle.ts"
 import { EnableLcmDialog } from "./EnableLcmDialog.tsx"
 import { LANE_PX, useCoverage } from "./CoverageRail.tsx"
 import { summaryGroups } from "./SummaryGroupHeader.tsx"
+import { chatFontStyle } from "../../ui/appearance.ts"
 import { useViewPrefs } from "../../ui/viewPrefs.ts"
 import { ANCHORED_SCROLL, AnchoredScrollEvent } from "../../ui/anchorScroll.ts"
 import type { CSSProperties } from "react"
@@ -204,6 +205,8 @@ export function MessageList({
   // being read is noted (below), so the rows, their gap and their estimated heights change together.
   const [spacing, setSpacing] = useState(prefs.chatDensity)
   const [fontScale, setFontScale] = useState(prefs.fontScale)
+  const [chatFontScale, setChatFontScale] = useState(prefs.chatFontScale)
+  const textScale = chatFontScale ?? fontScale
   const metrics = densityMetrics(spacing)
   const summarySlots = useSyncExternalStore(
     timelineSummaries.subscribe,
@@ -348,8 +351,8 @@ export function MessageList({
   const [follow, setFollow] = useState(newFollow)
   if (follow.opened !== view.opened) setFollow(newFollow())
   const estimateSize = useCallback(
-    (row: number) => Math.round(rows[row]!.estimate * metrics.estimate * (fontScale / 100)),
-    [rows, metrics.estimate, fontScale]
+    (row: number) => Math.round(rows[row]!.estimate * metrics.estimate * (textScale / 100)),
+    [rows, metrics.estimate, textScale]
   )
   const getItemKey = useCallback((row: number) => rows[row]!.key, [rows])
   const offsetChanged = useRef<((offset: number, isScrolling: boolean) => void) | null>(null)
@@ -505,7 +508,7 @@ export function MessageList({
   const reading = useRef<{ key: string; anchor: ReadingAnchor } | "end" | null>(null)
   const correctReading = useRef<(() => void) | null>(null)
   useLayoutEffect(() => {
-    if (prefs.chatDensity === spacing && prefs.fontScale === fontScale) return
+    if (prefs.chatDensity === spacing && prefs.fontScale === fontScale && prefs.chatFontScale === chatFontScale) return
     const list = parent.current
     const anchor = list === null || follow.pinned ? null : readingAnchor(list)
     const row = anchor === null ? undefined : rows[anchor.row]
@@ -514,7 +517,18 @@ export function MessageList({
     // to estimates, so each is measured afresh, and the list corrected for it, when it's reached.
     setSpacing(prefs.chatDensity)
     setFontScale(prefs.fontScale)
-  }, [prefs.chatDensity, prefs.fontScale, spacing, fontScale, follow, rows, virtualizer])
+    setChatFontScale(prefs.chatFontScale)
+  }, [
+    prefs.chatDensity,
+    prefs.fontScale,
+    prefs.chatFontScale,
+    spacing,
+    fontScale,
+    chatFontScale,
+    follow,
+    rows,
+    virtualizer
+  ])
   useLayoutEffect(() => {
     const list = parent.current
     const kept = reading.current
@@ -580,7 +594,7 @@ export function MessageList({
     frame = requestAnimationFrame(settle)
     return stop
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once per spacing or font-scale change, with the rows of that render
-  }, [spacing, fontScale])
+  }, [spacing, fontScale, chatFontScale])
   // resizeItem schedules a commit with new row positions. Correct after that commit, before
   // paint; waiting only for rAF allows its old DOM positions to show for one frame.
   useLayoutEffect(() => correctReading.current?.())
@@ -1000,6 +1014,7 @@ export function MessageList({
           tabIndex={-1}
           data-testid={embedded ? "side-chat-messages" : "messages"}
           data-chat-density={spacing}
+          style={chatFontStyle({ fontScale, chatFontScale })}
           className="min-h-0 flex-1 overflow-y-auto overscroll-contain outline-none [overflow-anchor:none] [&::-webkit-scrollbar-thumb]:h-4"
         >
           <div className="relative chat-column" style={{ height: virtualizer.getTotalSize() }}>

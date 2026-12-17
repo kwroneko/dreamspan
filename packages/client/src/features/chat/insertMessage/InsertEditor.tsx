@@ -5,6 +5,8 @@
 import type { EntityId, PathEntry, SlotId } from "@dreamspan/shared/chat.ts"
 import type { InsertBody } from "@dreamspan/shared/messagesApi.ts"
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react"
+import { useViewPrefs } from "../../../ui/viewPrefs.ts"
+import { chatFontStyle } from "../../../ui/appearance.ts"
 import { AutoGrowTextarea } from "../../../ui/AutoGrowTextarea.tsx"
 import { Button } from "../../../ui/Button.tsx"
 import { Icon } from "../../../ui/Icon.tsx"
@@ -50,6 +52,7 @@ export function InsertEditor({
   const castView = useCast()
   const choice = useComposerChoice(session)
   const phone = usePhone()
+  const { prefs } = useViewPrefs()
   const fieldId = useId()
   const form = useRef<HTMLFormElement>(null)
   // What had focus as it opened: the text box takes focus once its saved text is read, unless
@@ -200,10 +203,14 @@ export function InsertEditor({
         Message to insert, or a direction for Generate
       </label>
       {/* Framed as the composer's box is: the text box itself has no border. */}
-      <div className="flex rounded-md border border-border bg-surface focus-within:ring-2 focus-within:ring-focus">
+      <div
+        style={chatFontStyle(prefs)}
+        className="flex rounded-md border border-border bg-surface focus-within:ring-2 focus-within:ring-focus"
+      >
         <AutoGrowTextarea
           id={fieldId}
           data-testid="insert-text"
+          fontScale={prefs.chatFontScale ?? prefs.fontScale}
           data-layout-audit-ignore="inset: The textarea fills its own bordered field"
           disabled={loading}
           autoFocus
