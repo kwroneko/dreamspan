@@ -70,7 +70,24 @@ const getJson = (
 export const parseNagaModelPricing = (
   rawPricing: unknown
 ): { readonly price: Price | null; readonly maxPrice: { readonly input: number; readonly output: number } | null } => {
-  if (!Array.isArray(rawPricing)) return { price: null, maxPrice: null }
+  if (!Array.isArray(rawPricing)) {
+    const obj = record(rawPricing)
+    if (!obj) return { price: null, maxPrice: null }
+    const pIn = num(obj.prompt)
+    const pOut = num(obj.completion)
+    if (pIn === undefined || pOut === undefined || pIn < 0 || pOut < 0) return { price: null, maxPrice: null }
+    const pRead = num(obj.input_cache_read)
+    const pWrite = num(obj.input_cache_write)
+    return {
+      price: {
+        input: roundPrice(pIn * 1_000_000),
+        output: roundPrice(pOut * 1_000_000),
+        ...(pRead !== undefined && pRead >= 0 ? { cacheRead: roundPrice(pRead * 1_000_000) } : {}),
+        ...(pWrite !== undefined && pWrite >= 0 ? { cacheWrite: roundPrice(pWrite * 1_000_000) } : {})
+      },
+      maxPrice: null
+    }
+  }
   let input: number | undefined
   let output: number | undefined
   let cacheRead: number | undefined
@@ -157,7 +174,7 @@ const parseNagaModels = (raw: unknown): Array<NagaCatalogModel> => {
       ? arch.input_modalities.filter((v): v is string => typeof v === "string")
       : []
 
-    const { price, maxPrice } = parseNagaModelPricing(m.pricing)
+    const { price, maxPrice } = parseNagaModelPricing(Array.isArray(m.pricing) ? m.pricing : m.naga_pricing)
     out.push({
       id,
       displayName: str(m.display_name) ?? null,
@@ -234,25 +251,34 @@ export const fetchNagaBalance = (
     let recentSpendUsd: number | null = null
     let recentRequests: number | null = null
     if (actRoot) {
-      const totals = record(actRoot.totals) ?? record(actRoot.summary) ?? actRoot
-      recentSpendUsd = num(totals.cost) ?? num(totals.total_cost) ?? num(totals.spend) ?? null
-      recentRequests = num(totals.requests) ?? num(totals.total_requests) ?? null
-      if (recentSpendUsd === null && Array.isArray(actRoot.data)) {
+      const totals = record(actRoot.total_stats) ?? record(actRoot.totals) ?? record(actRoot.summary) ?? actRoot
+      recentSpendUsd = num(totals.total_cost) ?? num(totals.cost) ?? num(totals.spend) ?? null
+      recentRequests = num(totals.total_requests) ?? num(totals.requests) ?? null
+      const rows = Array.isArray(actRoot.daily_stats)
+        ? actRoot.daily_stats
+        : Array.isArray(actRoot.data)
+          ? actRoot.data
+          : null
+      if ((recentSpendUsd === null || recentRequests === null) && rows) {
         let sumCost = 0
         let sumReqs = 0
-        let saw = false
-        for (const row of actRoot.data) {
+        let sawCost = false
+        let sawReqs = false
+        for (const row of rows) {
           const r = record(row)
-          const c = num(r?.cost)
-          const q = num(r?.requests)
+          const c = num(r?.total_cost) ?? num(r?.cost)
+          const q = num(r?.total_requests) ?? num(r?.requests)
           if (c !== undefined) {
             sumCost += c
-            saw = true
+            sawCost = true
           }
-          if (q !== undefined) sumReqs += q
+          if (q !== undefined) {
+            sumReqs += q
+            sawReqs = true
+          }
         }
-        if (saw) recentSpendUsd = roundPrice(sumCost)
-        if (sumReqs > 0) recentRequests = sumReqs
+        if (recentSpendUsd === null && sawCost) recentSpendUsd = roundPrice(sumCost)
+        if (recentRequests === null && sawReqs) recentRequests = sumReqs
       }
     }
     return { availableUsd, recentSpendUsd, recentRequests }

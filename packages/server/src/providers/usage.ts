@@ -211,26 +211,38 @@ export const finalCounts = (
     ].find((v) => Predicate.isNumber(v) && v >= 0)
     const cacheCreation = record(raw.cache_creation)
     const rawWrite1h =
-      cacheCreation && Predicate.isNumber(cacheCreation.ephemeral_1h_input_tokens)
+      cacheCreation &&
+      Predicate.isNumber(cacheCreation.ephemeral_1h_input_tokens) &&
+      cacheCreation.ephemeral_1h_input_tokens >= 0
         ? cacheCreation.ephemeral_1h_input_tokens
         : undefined
     const rawWrite5m =
-      cacheCreation && Predicate.isNumber(cacheCreation.ephemeral_5m_input_tokens)
+      cacheCreation &&
+      Predicate.isNumber(cacheCreation.ephemeral_5m_input_tokens) &&
+      cacheCreation.ephemeral_5m_input_tokens >= 0
         ? cacheCreation.ephemeral_5m_input_tokens
         : undefined
+    const rawWriteFromCreation =
+      rawWrite5m !== undefined || rawWrite1h !== undefined ? (rawWrite5m ?? 0) + (rawWrite1h ?? 0) : undefined
     if (Predicate.isNumber(rawWrite1h) && rawWrite1h > 0 && (counts.cacheWriteLong ?? 0) === 0) {
       counts = { ...counts, cacheWriteLong: rawWrite1h }
     }
-    const rawWrite = [
+    const writeCandidates = [
       raw.cache_creation_input_tokens,
-      rawWrite5m,
+      rawWriteFromCreation,
       record(raw.prompt_tokens_details)?.cached_creation_tokens,
       record(raw.prompt_tokens_details)?.cache_write_tokens,
       record(raw.input_tokens_details)?.cache_write_tokens,
       raw.claude_cache_creation_5_m_tokens
-    ].find((v) => Predicate.isNumber(v) && v >= 0)
-    if (Predicate.isNumber(rawWrite) && (counts.cacheWrite ?? 0) === 0 && rawWrite > 0) {
-      counts = { ...counts, cacheWrite: rawWrite }
+    ]
+    const rawWrite =
+      writeCandidates.find((v) => Predicate.isNumber(v) && v > 0) ??
+      writeCandidates.find((v) => Predicate.isNumber(v) && v >= 0)
+    const minWrite = counts.cacheWriteLong ?? 0
+    if (Predicate.isNumber(rawWrite) && rawWrite > 0 && (counts.cacheWrite ?? 0) < Math.max(rawWrite, minWrite)) {
+      counts = { ...counts, cacheWrite: Math.max(rawWrite, minWrite) }
+    } else if (minWrite > 0 && (counts.cacheWrite ?? 0) < minWrite) {
+      counts = { ...counts, cacheWrite: minWrite }
     }
     if (Predicate.isNumber(hit)) {
       const totalInput = (counts.inputUncached ?? 0) + (counts.cacheRead ?? 0)

@@ -129,7 +129,9 @@ export function SettingsSection(props: ConnectionSectionProps) {
   const provider = providerOf(connection, providers)
   const providerDraft = values.provider ?? providerDraftOf(connection.providerSettings)
   const parsed = parseProviderDraft(provider, providerDraft)
-  const defaultUrl = provider ? providerBaseUrl(provider, parsed.settings) : (kind?.defaultBaseUrl ?? null)
+  const defaultUrl = provider
+    ? providerBaseUrl(provider, parsed.settings, connection.kind)
+    : (kind?.defaultBaseUrl ?? null)
   const editProvider = (draft: ProviderDraft) => edit({ provider: draft })
 
   const concurrency = parseOptionalInt(values.maxConcurrent, 1)

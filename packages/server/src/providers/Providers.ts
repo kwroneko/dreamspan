@@ -1148,7 +1148,7 @@ export const layer = (options: ProvidersOptions = {}) =>
         provider: ProviderDefinition | undefined,
         kind: ProviderKindEntry,
         settings: ProviderSettings | undefined
-      ) => (provider ? providerBaseUrl(provider, settings ?? {}) : kind.defaultBaseUrl)
+      ) => (provider ? providerBaseUrl(provider, settings ?? {}, kind.id) : kind.defaultBaseUrl)
 
       const limitsOf = (prepared: Prepared): ConnectionLimits => ({
         maxConcurrent: prepared.connection.maxConcurrent,
@@ -1571,7 +1571,7 @@ export const layer = (options: ProvidersOptions = {}) =>
           } else {
             resolved = typedKey(accessToken)
           }
-          return yield* fromVersionedStorage(
+          const updated = yield* fromVersionedStorage(
             writer.SetConnectionAccessToken({
               userId,
               connectionId,
@@ -1585,6 +1585,8 @@ export const layer = (options: ProvidersOptions = {}) =>
                     }
             })
           )
+          routeGuard.clearConnectionCaches(connectionId)
+          return updated
         })
 
       const getUnoRouterBalance: ProvidersShape["getUnoRouterBalance"] = (userId, connectionId, refresh = false) =>
@@ -2456,7 +2458,8 @@ export const layer = (options: ProvidersOptions = {}) =>
           /** UnoRouter inline SSE error payload captured during streaming, if any. */
           unoRouterSseError: null as {
             readonly message: string
-            readonly reason: "refused" | "auth" | "unusable" | "rate_limited" | "overloaded"
+            readonly reason:
+              "refused" | "auth" | "unusable" | "rate_limited" | "context_overflow" | "bad_request" | "overloaded"
           } | null,
           /** Structured InferHub HTTP or SSE error details captured on this attempt. */
           inferHubError: null as InferHubClassifiedError | null,
@@ -3218,7 +3221,12 @@ export const layer = (options: ProvidersOptions = {}) =>
                         prepared.kind.id,
                         sources.mapping?.revision,
                         unoRouter?.group ?? null,
-                        naga?.routing.strategy ?? null
+                        naga?.routing.strategy ?? null,
+                        inferHub?.sessionId ?? null,
+                        inferHub
+                          ? [...new Set([...inferHub.routing.ignore, ...inferHub.excludePrefixes])].sort()
+                          : null,
+                        inferHub?.routing.maxPrice ?? null
                       ]
                     })
                     state.pendingIdentity = identity.prefixes.length > 0 ? identity : undefined
@@ -3379,13 +3387,32 @@ export const layer = (options: ProvidersOptions = {}) =>
               Effect.succeed(partialMessage("error", thrown instanceof Error ? thrown.message : String(thrown)))
             )
           )
-          const inferHubErrorToProvider = (err: InferHubClassifiedError): ProviderError => {
+          const inferHubErrorToProvider = (
+            err: InferHubClassifiedError,
+            baseClassified: ProviderError | null
+          ): ProviderError => {
+            if (baseClassified?.reason === "aborted") return baseClassified
+            if (baseClassified?.reason === "context_overflow" || baseClassified?.reason === "length_cutoff") {
+              return baseClassified
+            }
             const capHint =
               err.minInputPerMtok !== null || err.minOutputPerMtok !== null
                 ? ` (cheapest ask: ${err.minInputPerMtok !== null ? `$${err.minInputPerMtok}/1M in` : ""}${err.minInputPerMtok !== null && err.minOutputPerMtok !== null ? ", " : ""}${err.minOutputPerMtok !== null ? `$${err.minOutputPerMtok}/1M out` : ""})`
                 : ""
             const srcPrefix = err.source && err.source !== "inferhub" ? `[${err.source}] ` : ""
             const msg = `${srcPrefix}${err.message}${capHint}`
+            const lower = `${err.code} ${err.message}`.toLowerCase()
+            if (
+              lower.includes("context_length") ||
+              lower.includes("context length") ||
+              lower.includes("maximum context") ||
+              lower.includes("prompt is too long")
+            ) {
+              return providerError("context_overflow", msg, {
+                status: err.status,
+                afterTokens: state.firstTokenAt !== null
+              })
+            }
             if (err.errorClass === "price_cap_unmet" || err.code === "no_provider_under_bid" || err.status === 422) {
               return providerError("unusable", msg, { status: err.status, afterTokens: state.firstTokenAt !== null })
             }
@@ -3399,8 +3426,8 @@ export const layer = (options: ProvidersOptions = {}) =>
             if (err.errorClass === "content_refused") {
               return providerError("refused", msg, { status: err.status, afterTokens: state.firstTokenAt !== null })
             }
-            if (err.errorClass === "unauthorized" || err.status === 401) {
-              return providerError("auth", msg, { status: 401, afterTokens: state.firstTokenAt !== null })
+            if (err.errorClass === "unauthorized" || err.status === 401 || err.status === 403) {
+              return providerError("auth", msg, { status: err.status, afterTokens: state.firstTokenAt !== null })
             }
             if (err.errorClass === "rate_limit" || err.code === "capacity_saturated" || err.status === 429) {
               return providerError("rate_limited", msg, {
@@ -3412,11 +3439,26 @@ export const layer = (options: ProvidersOptions = {}) =>
             if (err.errorClass === "upstream_timeout") {
               return providerError("no_response", msg, { status: err.status, afterTokens: state.firstTokenAt !== null })
             }
-            if (err.errorClass === "invalid_request") {
+            if (err.errorClass === "invalid_request" || err.status === 400 || err.status === 404) {
+              return providerError("bad_request", msg, { status: err.status, afterTokens: state.firstTokenAt !== null })
+            }
+            if (err.status >= 400 && err.status < 500) {
               return providerError("bad_request", msg, { status: err.status, afterTokens: state.firstTokenAt !== null })
             }
             return providerError("overloaded", msg, { status: err.status, afterTokens: state.firstTokenAt !== null })
           }
+          const baseClassified = classify(
+            message,
+            {
+              status: state.status,
+              retryAfterMs: state.retryAfterMs,
+              category: state.capture.refusalCategory
+            },
+            knownContext,
+            state.firstTokenAt !== null,
+            attribution.purpose !== "generation",
+            state.budgetCut ? "budget" : state.roomCut ? "room" : null
+          )
           const classified = state.held
             ? providerError("budget_held", "The backfill is held at its approved limit.")
             : state.silentFor !== null
@@ -3426,23 +3468,14 @@ export const layer = (options: ProvidersOptions = {}) =>
               : state.refused !== null
                 ? providerError("unusable", state.refused)
                 : state.unoRouterSseError !== null
-                  ? providerError(state.unoRouterSseError.reason, state.unoRouterSseError.message, {
-                      afterTokens: state.firstTokenAt !== null
-                    })
+                  ? baseClassified?.reason === "aborted"
+                    ? baseClassified
+                    : providerError(state.unoRouterSseError.reason, state.unoRouterSseError.message, {
+                        afterTokens: state.firstTokenAt !== null
+                      })
                   : state.inferHubError !== null
-                    ? inferHubErrorToProvider(state.inferHubError)
-                    : classify(
-                        message,
-                        {
-                          status: state.status,
-                          retryAfterMs: state.retryAfterMs,
-                          category: state.capture.refusalCategory
-                        },
-                        knownContext,
-                        state.firstTokenAt !== null,
-                        attribution.purpose !== "generation",
-                        state.budgetCut ? "budget" : state.roomCut ? "room" : null
-                      )
+                    ? inferHubErrorToProvider(state.inferHubError, baseClassified)
+                    : baseClassified
           const error = classified === null ? null : scrubbed(prepared, withStatedLimit(classified))
           return { message, error }
         })
@@ -3585,7 +3618,19 @@ export const layer = (options: ProvidersOptions = {}) =>
                   )
                 : null
             // Stable lightweight fingerprint of the conversation's opening prefix (system + first 2 messages)
-            // so RouteGuard passive warm-cache judging handles growing multi-turn chats accurately.
+            // with binary image payloads summarized so multi-MB base64 data never blocks the event loop.
+            const summarizePrefixContent = (content: unknown): unknown => {
+              if (typeof content === "string") return content
+              if (!Array.isArray(content)) return null
+              return content.map((block) => {
+                if (!block || typeof block !== "object") return block
+                const rec = block as Record<string, unknown>
+                if (rec.type === "image" && typeof rec.data === "string") {
+                  return { type: "image", mimeType: rec.mimeType, len: rec.data.length, head: rec.data.slice(0, 32) }
+                }
+                return block
+              })
+            }
             const firstPrefixHash =
               unoActive || inferHubActive || nagaActive
                 ? createHash("sha256")
@@ -3594,7 +3639,7 @@ export const layer = (options: ProvidersOptions = {}) =>
                         request.context.systemPrompt ?? "",
                         request.context.messages.slice(0, 2).map((m) => ({
                           role: m.role,
-                          content: typeof m.content === "string" ? m.content : m.content
+                          content: summarizePrefixContent(m.content)
                         }))
                       ])
                     )
@@ -3869,6 +3914,9 @@ export const layer = (options: ProvidersOptions = {}) =>
                     })
                     continue
                   }
+                  // Every remaining backup candidate failed JIT vetting or is in cooldown;
+                  // do not fall through to retry the already-failed group.
+                  return yield* error
                 }
               }
               // Once: a refusal of signed thinking is sent again without any (the provider's

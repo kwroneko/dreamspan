@@ -4,12 +4,14 @@ import type { Connection, ConnectionId, Model, ModelId } from "@dreamspan/shared
 import { mergeInferHubRouting } from "@dreamspan/shared/inferhubRouting.ts"
 import { mergeNagaRouting } from "@dreamspan/shared/nagaRouting.ts"
 import { emptyPassiveStats, type RouteGuardEntry, type RouteGuardSpend } from "@dreamspan/shared/routeGuard.ts"
+import { builtinProviders, providerBaseUrl } from "@dreamspan/shared/providerDefinitions.ts"
 import { mergeUnoRouterRouting } from "@dreamspan/shared/unorouterRouting.ts"
 import type { AssistantMessage } from "@earendil-works/pi-ai"
 import { Effect } from "effect"
 import { inspectRouterBlockState, routerOfConnection } from "../src/api/routerBlocks.ts"
 import type { Reader, Writer } from "../src/db/Database.ts"
 import { bestEffortCache, documentedCacheMinimum, documentedCachePolicy } from "../src/providers/cachePolicy.ts"
+import { googleRequest } from "../src/providers/googleRequest.ts"
 import {
   fetchInferHubUsage,
   listInferHubModels,
@@ -309,6 +311,16 @@ describe("NagaAI protocol, listing, balance, inline usage.charge.cost, and routi
                   ]
                 },
                 {
+                  id: "google/gemini-4-carbon",
+                  kinds: ["chat"],
+                  availability: { status: "served" },
+                  pricing: { prompt: "0.0000005", completion: "0.0000025" },
+                  naga_pricing: [
+                    { meter: "input_token", unit: "token", price: "0.0000005", conditions: {} },
+                    { meter: "output_token", unit: "token", price: "0.0000025", conditions: {} }
+                  ]
+                },
+                {
                   id: "future/not-ready",
                   kinds: ["chat"],
                   availability: { status: "not_yet_served" }
@@ -324,7 +336,7 @@ describe("NagaAI protocol, listing, balance, inline usage.charge.cost, and routi
             headers: { "content-type": "application/json" }
           })
         }
-        return new Response(JSON.stringify({ totals: { cost: "3.20", requests: 18 } }), {
+        return new Response(JSON.stringify({ total_stats: { total_cost: "3.20", total_requests: 18 } }), {
           status: 200,
           headers: { "content-type": "application/json" }
         })
@@ -341,13 +353,15 @@ describe("NagaAI protocol, listing, balance, inline usage.charge.cost, and routi
         "chat.completions"
       )
       assert.strictEqual(seenEndpointHeader, "chat.completions")
-      assert.strictEqual(listed.length, 1)
+      assert.strictEqual(listed.length, 2)
       assert.strictEqual(listed[0]!.key, "anthropic/claude-sonnet-5.5")
       assert.strictEqual(listed[0]!.upstream.price?.input, 1)
       assert.strictEqual(listed[0]!.upstream.originalPrice?.input, 2)
       assert.isTrue(listed[0]!.upstream.vision)
       assert.isTrue(listed[0]!.upstream.tools)
       assert.isTrue(listed[0]!.upstream.reasoning)
+      assert.strictEqual(listed[1]!.key, "google/gemini-4-carbon")
+      assert.strictEqual(listed[1]!.upstream.price?.input, 0.5)
 
       const bal = yield* fetchNagaBalance(
         {
@@ -465,12 +479,29 @@ describe("NagaAI protocol, listing, balance, inline usage.charge.cost, and routi
     }
     const final = finalCounts(msg, captureAnth, [])
     assert.strictEqual(final.counts.cacheWriteLong, 800)
-    assert.strictEqual(final.counts.cacheWrite, 200)
+    assert.strictEqual(final.counts.cacheWrite, 1000)
   })
 })
 
 describe("UnoRouter fixes, multi-turn passive RouteGuard, cachePolicy, and InferHub routerBlocks", () => {
-  it("classifies UnoRouter SSE errors by refused, auth, unusable, rate_limited, and overloaded", () => {
+  it("resolves per-API default baseUrls and validates prefixed InferHub Google model names", () => {
+    const byId = new Map(builtinProviders.map((p) => [p.id, p]))
+    assert.strictEqual(providerBaseUrl(byId.get("unorouter")!, {}, "unorouter"), "https://api.unorouter.com/v1")
+    assert.strictEqual(providerBaseUrl(byId.get("unorouter")!, {}, "unorouter-anthropic"), "https://api.unorouter.com")
+    assert.strictEqual(providerBaseUrl(byId.get("inferhub")!, {}, "inferhub"), "https://api.inferhub.dev/v1")
+    assert.strictEqual(providerBaseUrl(byId.get("inferhub")!, {}, "inferhub-anthropic"), "https://api.inferhub.dev")
+    assert.strictEqual(providerBaseUrl(byId.get("inferhub")!, {}, "inferhub-google"), "https://api.inferhub.dev/v1beta")
+    assert.strictEqual(providerBaseUrl(byId.get("naga")!, {}, "naga"), "https://api.naga.ac/v1")
+    assert.strictEqual(providerBaseUrl(byId.get("naga")!, {}, "naga-anthropic"), "https://api.naga.ac")
+
+    const req = googleRequest({ model: "ag/gemini-4-argon", contents: [{ role: "user", parts: [{ text: "hi" }] }] })
+    assert.strictEqual(req.model, "models/ag/gemini-4-argon")
+    assert.throws(() =>
+      googleRequest({ model: "allowed/../blocked", contents: [{ role: "user", parts: [{ text: "hi" }] }] })
+    )
+  })
+
+  it("classifies UnoRouter SSE errors by refused, auth, unusable, rate_limited, context_length, bad_request, and overloaded", () => {
     assert.strictEqual(
       isUnoRouterErrorEvent({ error: { code: "content_filter", message: "blocked" } })?.reason,
       "refused"
@@ -481,6 +512,14 @@ describe("UnoRouter fixes, multi-turn passive RouteGuard, cachePolicy, and Infer
     )
     assert.strictEqual(isUnoRouterErrorEvent({ error: { message: "insufficient_quota" } })?.reason, "unusable")
     assert.strictEqual(isUnoRouterErrorEvent({ error: { message: "rate_limit exceeded" } })?.reason, "rate_limited")
+    assert.strictEqual(
+      isUnoRouterErrorEvent({ error: { code: "context_length_exceeded", message: "too long" } })?.reason,
+      "context_overflow"
+    )
+    assert.strictEqual(
+      isUnoRouterErrorEvent({ error: { code: "model_not_found", message: "unknown" } })?.reason,
+      "bad_request"
+    )
     assert.strictEqual(isUnoRouterErrorEvent({ error: { message: "upstream 503" } })?.reason, "overloaded")
   })
 

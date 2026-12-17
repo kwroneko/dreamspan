@@ -321,7 +321,7 @@ function NewConnectionForm({
   const api = provider?.apis.find((entry) => entry.id === values.apiId) ?? provider?.apis[0]
   const parsed = parseProviderDraft(provider, values.provider)
   const aws = parsed.settings.auth === "aws-sigv4"
-  const defaultUrl = provider ? providerBaseUrl(provider, parsed.settings) : null
+  const defaultUrl = provider ? providerBaseUrl(provider, parsed.settings, api?.id) : null
   const origin = originOf(values.baseUrl.trim() || defaultUrl || "")
   const concurrency = parseOptionalInt(values.maxConcurrent, 1)
   const ttl = parseOptionalInt(values.cacheTtlS, 1)

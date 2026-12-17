@@ -208,7 +208,7 @@ export function NagaBalanceSection({ connection, providers }: ConnectionSectionP
   }
 
   const clearToken = async () => {
-    await tokenAction.run(
+    const res = await tokenAction.run(
       (client) =>
         client("SetConnectionAccessToken", {
           connectionId: connection.id,
@@ -217,6 +217,7 @@ export function NagaBalanceSection({ connection, providers }: ConnectionSectionP
         }),
       ["connections"]
     )
+    if (res.ok) setBalance(null)
   }
 
   return (
@@ -241,7 +242,7 @@ export function NagaBalanceSection({ connection, providers }: ConnectionSectionP
         }
       />
 
-      {balance && balance.hasProvisioningKey && (
+      {connection.hasAccessToken && balance && balance.hasProvisioningKey && (
         <div className="mb-4 grid gap-3 rounded-md border border-border bg-surface-raised p-3 text-sm sm:grid-cols-4">
           <div>
             <div className="text-xs text-muted">Available credits</div>

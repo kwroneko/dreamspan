@@ -554,14 +554,14 @@ export const isUnoRouterErrorEvent = (
   raw: unknown
 ): {
   readonly message: string
-  readonly reason: "refused" | "auth" | "unusable" | "rate_limited" | "overloaded"
+  readonly reason: "refused" | "auth" | "unusable" | "rate_limited" | "context_overflow" | "bad_request" | "overloaded"
 } | null => {
   const root = record(raw)
   if (!root) return null
   const classifyReason = (
     message: string,
     code?: string
-  ): "refused" | "auth" | "unusable" | "rate_limited" | "overloaded" => {
+  ): "refused" | "auth" | "unusable" | "rate_limited" | "context_overflow" | "bad_request" | "overloaded" => {
     const lower = `${code ?? ""} ${message}`.toLowerCase()
     if (
       lower.includes("content_filter") ||
@@ -572,6 +572,9 @@ export const isUnoRouterErrorEvent = (
       lower.includes("policy_violation")
     ) {
       return "refused"
+    }
+    if (lower.includes("context_length") || lower.includes("context length") || lower.includes("maximum context")) {
+      return "context_overflow"
     }
     if (lower.includes("invalid_api_key") || lower.includes("unauthorized") || lower.includes("status_code=401")) {
       return "auth"
@@ -585,6 +588,15 @@ export const isUnoRouterErrorEvent = (
     }
     if (lower.includes("rate_limit") || lower.includes("too many requests") || lower.includes("status_code=429")) {
       return "rate_limited"
+    }
+    if (
+      lower.includes("invalid_request") ||
+      lower.includes("bad_request") ||
+      lower.includes("status_code=400") ||
+      lower.includes("status_code=404") ||
+      lower.includes("model_not_found")
+    ) {
+      return "bad_request"
     }
     return "overloaded"
   }

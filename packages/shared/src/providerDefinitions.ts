@@ -19,6 +19,11 @@ interface Choice {
   readonly about: string
 }
 
+interface ApiChoice extends Choice {
+  /** Per-API default address when a provider exposes distinct base URLs per wire (e.g. Anthropic vs. OpenAI vs. Gemini). */
+  readonly baseUrl?: string
+}
+
 /** A setting the advanced section can show: a provider setting, or the connection's cache lifetime. */
 type ProviderSettingName = keyof ProviderSettings | "cacheTtlS"
 
@@ -28,7 +33,7 @@ export interface ProviderDefinition {
   /** What it is, in the user's terms. */
   readonly about: string
   /** The API types it offers, as provider kinds (`id` is the kind); the first is the default. */
-  readonly apis: ReadonlyArray<Choice>
+  readonly apis: ReadonlyArray<ApiChoice>
   /** The default address; null when there's none and it must be entered. */
   readonly baseUrl: string | null
   readonly baseUrlExample?: string
@@ -308,6 +313,7 @@ export const builtinProviders: ReadonlyArray<ProviderDefinition> = [
       {
         id: "unorouter-anthropic",
         label: "Messages (Anthropic)",
+        baseUrl: "https://api.unorouter.com",
         about:
           "Anthropic Messages wire for Claude models on UnoRouter. Note: UnoRouter often omits cache-write counts inline on Messages; add an optional Account Access Token for exact write and cost reconciliation."
       }
@@ -316,7 +322,7 @@ export const builtinProviders: ReadonlyArray<ProviderDefinition> = [
     keyOptional: false,
     auth: [{ ...apiKey, about: "An API key (sk-…) from UnoRouter’s Tokens page." }],
     defaults: { cacheBreakpoints: "auto" },
-    settings: ["unorouter", "cacheTtlS"],
+    settings: ["unorouter", "cacheBreakpoints", "cacheTtlS"],
     cacheContract: "unorouter",
     cacheLifetime: "Depends on the model family and supplier group (~5 minutes for Claude, Gemini, and GPT)",
     accounting: [
@@ -345,11 +351,13 @@ export const builtinProviders: ReadonlyArray<ProviderDefinition> = [
       {
         id: "inferhub-anthropic",
         label: "Messages (Anthropic)",
+        baseUrl: "https://api.inferhub.dev",
         about: "Anthropic Messages wire through InferHub (native SSE event stream)."
       },
       {
         id: "inferhub-google",
         label: "Gemini API",
+        baseUrl: "https://api.inferhub.dev/v1beta",
         about: "Native Gemini generateContent wire through InferHub (works with any InferHub model or alias)."
       }
     ],
@@ -357,7 +365,7 @@ export const builtinProviders: ReadonlyArray<ProviderDefinition> = [
     keyOptional: false,
     auth: [{ ...apiKey, about: "An API key (sk-airo-…) from InferHub Dashboard → API Keys." }],
     defaults: { cacheBreakpoints: "auto" },
-    settings: ["inferhub", "cacheTtlS"],
+    settings: ["inferhub", "cacheBreakpoints", "cacheTtlS"],
     cacheContract: "inferhub",
     cacheLifetime: "Depends on the upstream (~5 minutes for Claude/Gemini/GPT; session-sticky up to ~10 minutes)",
     accounting: [
@@ -376,7 +384,7 @@ export const builtinProviders: ReadonlyArray<ProviderDefinition> = [
         id: "naga",
         label: "Chat Completions",
         about:
-          "Recommended: cross-supports all chat models with top-level cache_control, routing preferences, and exact inline usage.charge.cost."
+          "Recommended: cross-supports all chat models with cache_control breakpoints, routing preferences, and exact inline usage.charge.cost."
       },
       {
         id: "naga-responses",
@@ -386,6 +394,7 @@ export const builtinProviders: ReadonlyArray<ProviderDefinition> = [
       {
         id: "naga-anthropic",
         label: "Messages (Anthropic)",
+        baseUrl: "https://api.naga.ac",
         about:
           "Anthropic Messages wire through NagaAI with cache_control, routing preferences, and exact inline usage.charge.cost."
       }
@@ -394,7 +403,7 @@ export const builtinProviders: ReadonlyArray<ProviderDefinition> = [
     keyOptional: false,
     auth: [{ ...apiKey, about: "An API key (ng-…) from your NagaAI dashboard." }],
     defaults: { cacheBreakpoints: "auto", promptCacheKey: true },
-    settings: ["naga", "promptCacheKey", "cacheTtlS"],
+    settings: ["naga", "cacheBreakpoints", "promptCacheKey", "cacheTtlS"],
     cacheContract: "naga",
     cacheLifetime:
       "Depends on the model family (5 minutes or 1 hour for Claude; 3–5 minutes for Gemini; 5–30 minutes for GPT)",
@@ -551,12 +560,15 @@ export const awsRegionOf = (url: string): string | null => {
   }
 }
 
-/** A provider's default address: its region's, where it has regions and one is set; null when none. */
+/** A provider's default address: its per-API URL when present, else its region's, else its base URL. */
 export const providerBaseUrl = (
   provider: Pick<ProviderDefinition, "baseUrl" | "regionUrl"> &
-    Partial<Pick<ProviderDefinition, "defaults" | "regionUrls">>,
-  settings: ProviderSettings
+    Partial<Pick<ProviderDefinition, "defaults" | "regionUrls" | "apis">>,
+  settings: ProviderSettings,
+  apiId?: string
 ): string | null => {
+  const apiUrl = apiId ? provider.apis?.find((a) => a.id === apiId)?.baseUrl : undefined
+  if (apiUrl) return apiUrl
   const region = settings.region ?? provider.defaults?.region
   if (!provider.regionUrl || !region) return provider.baseUrl
   return provider.regionUrls?.[region] ?? provider.regionUrl.replace("{region}", region)

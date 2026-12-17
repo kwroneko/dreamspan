@@ -95,9 +95,13 @@ const generationFields = [
 
 export const googleRequest = (payload: unknown) => {
   const p = fields(payload, ["model", "contents", "config"], "parameters")
-  if (typeof p.model !== "string" || !/^(?:(?:models|tunedModels)\/)?[\w.-]+$/.test(p.model) || p.model.includes(".."))
+  if (
+    typeof p.model !== "string" ||
+    !/^(?:(?:models|tunedModels)\/)?[\w.-]+(?:\/[\w.-]+){0,3}$/.test(p.model) ||
+    p.model.includes("..")
+  )
     throw new Error("Invalid Google model resource name")
-  const model = p.model.includes("/") ? p.model : `models/${p.model}`
+  const model = /^(?:models|tunedModels)\//.test(p.model) ? p.model : `models/${p.model}`
   const config = fields(
     p.config ?? {},
     [
