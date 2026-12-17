@@ -6,7 +6,9 @@
 // header badge (`StepsBadge`) opens the same element. A call waiting for the user keeps the element
 // open, and the badge says so; what a step offers under its row is registered (`stepActions`).
 import { useAtom, useAtomValue } from "@effect/atom-react"
+import { AsyncResult } from "effect/reactivity"
 import { resolveAgentSettings } from "@dreamspan/shared/agentDefaults.ts"
+import { defaultsAtom } from "../../pickers/defaults.ts"
 import type { RolloutStep } from "@dreamspan/shared/agent.ts"
 import type { PathEntry, Version, VersionBlock } from "@dreamspan/shared/chat.ts"
 import type { ReasoningDisplay } from "@dreamspan/shared/chatApi.ts"
@@ -315,7 +317,9 @@ export function StepPanel({
   const [postBusy, setPostBusy] = useState<"post_sync" | "delete_post_sync" | null>(null)
   const [sidecarBusy, setSidecarBusy] = useState(false)
   const cast = useSyncExternalStore(session.subscribe, () => session.snapshot().cast)
-  const agentResolved = resolveAgentSettings(cast, cast?.presetAgentDefaults)
+  const defaultsResult = useAtomValue(defaultsAtom)
+  const accountDefaults = AsyncResult.isSuccess(defaultsResult) ? defaultsResult.value : null
+  const agentResolved = resolveAgentSettings(cast, cast?.presetAgentDefaults, accountDefaults)
   const canRunSidecar =
     !trace &&
     agentResolved.enabled &&

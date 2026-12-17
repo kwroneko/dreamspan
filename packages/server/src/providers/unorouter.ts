@@ -348,8 +348,14 @@ export const listUnoRouterModels = (request: ListRequest): Effect.Effect<Array<L
       ) {
         continue
       }
-      const isImageGen = tags.has("image") || endpoints.has("image-generation")
-      if (isImageGen) {
+      const UNOROUTER_IMAGE_ONLY_NAME_RE =
+        /(?:^|\/)(?:gpt-image-|dall-e-|chatgpt-image-|imagen-|flux[.-]|ideogram|recraft|seedream|nano-banana)/i
+      const isImageGen =
+        tags.has("image") ||
+        endpoints.has("image-generation") ||
+        (catalog.size === 0 && UNOROUTER_IMAGE_ONLY_NAME_RE.test(id))
+      const isImageOnly = isImageGen && !tags.has("text")
+      if (isImageOnly) {
         const isFreeImg = cat?.isFree === true || id.endsWith(":free")
         const perRequest = !isFreeImg && cat?.fixedPrice != null && cat.fixedPrice >= 0 ? cat.fixedPrice : undefined
         out.push({
@@ -391,6 +397,7 @@ export const listUnoRouterModels = (request: ListRequest): Effect.Effect<Array<L
         ...(tags.has("vision") ? { vision: true } : {}),
         ...(tags.has("tools") ? { tools: true } : {}),
         ...(tags.has("reasoning") ? { reasoning: true } : {}),
+        ...(isImageGen ? { imageGen: true, imageWire: "openai-images" as const } : {}),
         ...(price !== undefined ? { price, priceFrom: "list" as const } : {}),
         ...(originalPrice !== undefined ? { originalPrice } : {})
       }

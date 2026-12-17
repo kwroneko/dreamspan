@@ -317,7 +317,7 @@ export const StateEventData = Schema.Union([
     })
   ),
   /** Per-branch MCP server opt-in for the Sidecar phase. */
-  event("agent.mcp_sidecar", Schema.Struct({ connection: McpConnectionId, on: Schema.Boolean })),
+  event("agent.mcp_sidecar", Schema.Struct({ connection: McpConnectionId, on: Schema.NullOr(Schema.Boolean) })),
   /** Branch-causal pinned working reference injected at the tail (spec/AGENTIC-RP.md §4.1). */
   event("agent.working_pin", WorkingPin),
   /** Removes one or all pinned working references from this point on (spec/AGENTIC-RP.md §4.1). */
@@ -931,7 +931,14 @@ const applyCore = (
         roles: move(state.roles),
         playedByMe: swap(state.playedByMe),
         lorebookBindings: move(state.lorebookBindings),
-        embeddedLorebooks: move(state.embeddedLorebooks)
+        embeddedLorebooks: move(state.embeddedLorebooks),
+        ...(state.storyAssets
+          ? {
+              storyAssets: state.storyAssets.map((a) =>
+                a.characterIds ? { ...a, characterIds: swap(a.characterIds) } : a
+              )
+            }
+          : {})
       }
     }
     case "card.binding":
@@ -1065,8 +1072,12 @@ const applyCore = (
       const { sidecarTools: _was, ...rest } = state
       return data.value.tools === null ? rest : { ...rest, sidecarTools: data.value.tools }
     }
-    case "agent.mcp_sidecar":
-      return { ...state, agentMcpSidecar: { ...state.agentMcpSidecar, [data.value.connection]: data.value.on } }
+    case "agent.mcp_sidecar": {
+      const { [data.value.connection]: _was, ...kept } = state.agentMcpSidecar ?? {}
+      const agentMcpSidecar = data.value.on === null ? kept : { ...kept, [data.value.connection]: data.value.on }
+      const { agentMcpSidecar: _old, ...rest } = state
+      return Object.keys(agentMcpSidecar).length ? { ...rest, agentMcpSidecar } : rest
+    }
     case "agent.working_pin": {
       const existing = state.workingPins ?? []
       const idx = existing.findIndex((p) => p.id === data.value.id)

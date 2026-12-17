@@ -1517,6 +1517,7 @@ const runChild = (ctx: ToolContext, host: Host, start: ChildStart): Effect.Effec
       ...(run.allowsOutside !== undefined ? { allowsOutside: run.allowsOutside } : {}),
       reader: run.reader,
       writer: run.writer,
+      ...(run.media ? { media: run.media } : {}),
       ...(run.onDisplayChanged ? { onDisplayChanged: run.onDisplayChanged } : {}),
       ...(run.onLibraryChanged ? { onLibraryChanged: run.onLibraryChanged } : {}),
       ...(run.onChanged ? { onChanged: run.onChanged } : {}),
@@ -1948,13 +1949,13 @@ const helperDescription = (entries?: ReadonlyArray<SubagentModelEntry>) =>
 
 const helperParameters = (entries?: ReadonlyArray<SubagentModelEntry>) =>
   Type.Object({
-    task: Type.String({ description: "Question to research, or focus for checking `draft` (helper sees no chat context)." }),
+    task: Type.String({
+      description: "Question to research, or focus for checking `draft` (helper sees no chat context)."
+    }),
     draft: Type.Optional(Type.String({ description: "Draft reply to fact-check against the story." })),
     ...(entries && entries.length > 1
       ? {
-          model: Type.Optional(
-            Type.String({ description: `Model name: ${entries.map((e) => e.alias).join(", ")}.` })
-          )
+          model: Type.Optional(Type.String({ description: `Model name: ${entries.map((e) => e.alias).join(", ")}.` }))
         }
       : {})
   })

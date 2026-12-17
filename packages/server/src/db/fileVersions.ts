@@ -207,6 +207,7 @@ export const makeFileVersionWriteHandlers = Effect.gen(function* () {
                 AND NOT EXISTS (SELECT 1 FROM composer_images WHERE media_id = media_assets.id)
                 AND NOT EXISTS (SELECT 1 FROM swept_composer_files WHERE media_id = media_assets.id)
                 AND NOT EXISTS (SELECT 1 FROM custom_css_files WHERE media_id = media_assets.id)
+                AND NOT EXISTS (SELECT 1 FROM rollout_media WHERE media_id = media_assets.id)
               RETURNING id`
           : []
         return { versions: gone.length, attachments: dropped.length, media: removed.length }

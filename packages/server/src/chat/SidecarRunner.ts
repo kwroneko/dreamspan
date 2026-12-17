@@ -15,21 +15,24 @@ import type { ChatId, ForkId, SlotId, VersionId } from "@dreamspan/shared/chat.t
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import { NotFound } from "@dreamspan/shared/errors.ts"
 import { uuidv7 } from "@dreamspan/shared/id.ts"
+import type { RefId, RevisionId } from "@dreamspan/shared/library.ts"
 import type { ConnectionId, ModelId } from "@dreamspan/shared/providers.ts"
 import { foldState, type FoldableEvent } from "@dreamspan/shared/state.ts"
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
-import type { Tool } from "@earendil-works/pi-ai"
 import { Cause, Context, Effect, Exit, Fiber, Layer, Option, Stream } from "effect"
+import { makePermit } from "../agent/approvals.ts"
+import type { skillMarkerInput } from "../agent/loadingPlan.ts"
 import { makeRolloutMediaHost } from "../agent/mediaHost.ts"
 import { DEFAULT_SIDECAR_TOOL_IDS, buildTurnPrep, extractSplitPrep } from "../agent/splitTurn.ts"
 import { type FrozenTool, type RolloutTool, finishSidecarDefinition, frozenTool } from "../agent/tools.ts"
-import { enabledStoryServers, mcpOfferTools } from "../agent/tools/mcp.ts"
+import { enabledSidecarServers, mcpOfferTools, readResultTool } from "../agent/tools/mcp.ts"
 import { VISUAL_MEDIA_TOOL_IDS } from "../agent/tools/visualMedia.ts"
 import { buildStoryAssetsManifest } from "../agent/visualAssetsManifest.ts"
 import type { Generation } from "../assembler/types.ts"
 import { AppConfig } from "../config.ts"
 import { Reader, Writer } from "../db/Database.ts"
 import { executionRegistry, toolForKind } from "../execution.ts"
+import { MediaHolds } from "../importer/MediaHolds.ts"
 import { McpConnections } from "../mcp/McpConnections.ts"
 import { Providers } from "../providers/Providers.ts"
 import { ChatHub } from "./ChatHub.ts"
@@ -49,16 +52,20 @@ export interface SidecarLaunchInput {
   readonly defaultImageModel?: { readonly connection: ConnectionId; readonly model: ModelId } | null
   readonly timing: "during_write" | "after_write"
   readonly tools: ReadonlyArray<RolloutTool<never>>
+  readonly mcpChoices?: Readonly<Record<string, boolean>>
+  readonly assemblyNow?: number
+  readonly partialBatch?: boolean
+  readonly admittedLore?: {
+    readonly stamp: string
+    readonly lore: ReadonlyArray<{ readonly entry: string; readonly probability: number }>
+  }
+  readonly referenceManifest?: string
+  readonly markerSkills?: ReturnType<typeof skillMarkerInput>
   readonly turnPrep?: string
   readonly writtenReply?: string
   readonly writtenReasoning?: string
   readonly speakerCardOnly: boolean
   readonly turnCap?: number
-  /**
-   * When Sidecar uses the exact same `(connection, model)` as Prep (or Write), passing its
-   * exact `wireTools` prefix lets providers that hash `tools` first reuse the warm KV cache.
-   */
-  readonly sharedWireTools?: ReadonlyArray<Tool>
   readonly request: GenerationRequest
 }
 
@@ -81,19 +88,13 @@ const currentLabelOf = (steps: ReadonlyArray<RolloutStep>): string => {
   return "Working…"
 }
 
-const alignedWireTools = (
-  sharedPrefix: ReadonlyArray<Tool> | undefined,
-  ownFrozen: ReadonlyArray<FrozenTool>
-): ReadonlyArray<Tool> | undefined => {
-  if (!sharedPrefix || sharedPrefix.length === 0) return undefined
-  const seen = new Set(sharedPrefix.map((t) => t.name))
-  const extras: Array<Tool> = []
-  for (const t of ownFrozen) {
-    if (seen.has(t.name)) continue
-    seen.add(t.name)
-    extras.push({ name: t.name, description: t.description, parameters: t.parameters as Tool["parameters"] })
+const presetBindingOf = (state: ReturnType<typeof foldState>) => {
+  const b = state.presetBindings[""]
+  if (!b) return null
+  return {
+    ...(b.ref ? { ref: b.ref as RefId } : {}),
+    ...(b.revision ? { revision: b.revision as RevisionId } : {})
   }
-  return [...sharedPrefix, ...extras]
 }
 
 export class SidecarRunner extends Context.Service<
@@ -125,6 +126,7 @@ export class SidecarRunner extends Context.Service<
       const execution = yield* executionRegistry
       const providersOpt = yield* Effect.serviceOption(Providers)
       const mcpOpt = yield* Effect.serviceOption(McpConnections)
+      const holdsOpt = yield* Effect.serviceOption(MediaHolds)
       const scope = yield* Effect.scope
 
       const active = new Map<VersionId, ActiveSidecar>()
@@ -163,8 +165,10 @@ export class SidecarRunner extends Context.Service<
             label: entry.label
           })
 
+          let failureMessage: string | undefined
           const runEffect = Effect.gen(function* () {
             const hasVisualTools = input.tools.some((t) => VISUAL_MEDIA_TOOL_IDS.has(t.id))
+            const hasMcpTools = input.tools.some((t) => t.id.startsWith("mcp:"))
             const assetsManifest = hasVisualTools
               ? yield* buildStoryAssetsManifest(reader, {
                   userId: input.userId,
@@ -181,11 +185,13 @@ export class SidecarRunner extends Context.Service<
                 slotId: input.slotId,
                 versionId: input.versionId,
                 forkId: input.forkId,
-                now: Date.now(),
+                now: input.assemblyNow ?? Date.now(),
                 timeZone: "UTC",
                 frozen: null,
+                ...(input.partialBatch ? { partialBatch: input.partialBatch } : {}),
                 includeVersionState: input.timing === "after_write",
                 model: input.model,
+                ...(input.admittedLore ? { decisions: input.admittedLore } : {}),
                 agent: {
                   instructions: sidecarInstructions(
                     input.tools.map((t) => t.id),
@@ -194,7 +200,9 @@ export class SidecarRunner extends Context.Service<
                   splitContract: sidecarContract(),
                   speakerCardOnly: input.speakerCardOnly,
                   splitPhase: "sidecar",
+                  ...(input.referenceManifest ? { referenceManifest: input.referenceManifest } : {}),
                   ...(assetsManifest ? { assetsManifest } : {}),
+                  ...(hasMcpTools && input.markerSkills ? { skills: input.markerSkills } : {}),
                   ...(input.turnPrep ? { turnPrep: input.turnPrep } : {}),
                   ...(input.writtenReply ? { writtenReply: input.writtenReply } : {}),
                   ...(input.writtenReasoning ? { writtenReasoning: input.writtenReasoning } : {})
@@ -210,6 +218,7 @@ export class SidecarRunner extends Context.Service<
             const sidecarRolloutId = uuidv7()
             const snapshot = JSON.stringify({
               ...JSON.parse(assembled.snapshot),
+              sidecar: { versionId: input.versionId },
               agent: {
                 mode: "default",
                 contract: "final_text",
@@ -227,7 +236,9 @@ export class SidecarRunner extends Context.Service<
                 connectionId: sidecarModel.connectionId as ConnectionId,
                 modelId: sidecarModel.modelId as ModelId,
                 snapshot,
-                mode: "default"
+                mode: "default",
+                forkId: input.forkId,
+                versionId: input.versionId
               })
               .pipe(Effect.mapError((e) => new Error(String(e))))
 
@@ -242,7 +253,6 @@ export class SidecarRunner extends Context.Service<
                 })
                 .pipe(Effect.catch(() => Effect.void))
 
-            const wireTools = alignedWireTools(input.sharedWireTools, sidecarFrozen)
             const media = makeRolloutMediaHost({
               dataDir: config.dataDir,
               userId: input.userId,
@@ -252,8 +262,22 @@ export class SidecarRunner extends Context.Service<
               reader,
               writer,
               providers,
+              ...(Option.isSome(holdsOpt) ? { holds: holdsOpt.value } : {}),
+              ...(input.request.autoGuard !== undefined ? { auto: input.request.autoGuard } : {}),
               defaultImageModel: input.defaultImageModel ?? null
             })
+
+            const choicesNow = reader
+              .StateEventsAt({
+                userId: input.userId,
+                chatId: input.chatId,
+                slotId: input.leafSlotId,
+                forkId: input.forkId
+              })
+              .pipe(
+                Effect.map((events) => foldState(events as unknown as ReadonlyArray<FoldableEvent>).agentMcp ?? {}),
+                Effect.orElseSucceed(() => ({}) as Readonly<Record<string, boolean>>)
+              )
 
             const stream = agentStrategy.run({
               purpose: "generation",
@@ -278,12 +302,20 @@ export class SidecarRunner extends Context.Service<
                 allowsOutside: false,
                 tools: input.tools,
                 offered: sidecarFrozen,
-                ...(wireTools ? { wireTools } : {}),
                 kind: "rp",
                 cardSkills: [],
                 reader,
                 writer,
                 media,
+                permit: makePermit({
+                  registries: execution,
+                  reader,
+                  writer,
+                  userId: input.userId,
+                  chatId: input.chatId,
+                  rolloutId: sidecarRolloutId,
+                  story: { mcpChoices: input.mcpChoices ?? {}, choicesNow }
+                }),
                 onChanged: (target) => {
                   hub.publish(target, { _tag: "Reload" })
                 },
@@ -326,6 +358,7 @@ export class SidecarRunner extends Context.Service<
                       Option.map(Cause.findErrorOption(exit.cause), (e) => (e instanceof Error ? e.message : String(e)))
                     )
                   : null
+                if (errText) failureMessage = errText.slice(0, 240)
                 return finishRollout(status, errText)
               })
             )
@@ -338,10 +371,22 @@ export class SidecarRunner extends Context.Service<
                   : Cause.hasInterruptsOnly(exit.cause)
                     ? ("stopped" as const)
                     : ("failed" as const)
+                const errLabel =
+                  status === "failed"
+                    ? (failureMessage ??
+                      (Exit.isFailure(exit)
+                        ? Option.getOrUndefined(
+                            Option.map(Cause.findErrorOption(exit.cause), (e) =>
+                              (e instanceof Error ? e.message : String(e)).slice(0, 240)
+                            )
+                          )
+                        : undefined))
+                    : undefined
                 hub.publish(input.chatId, {
                   _tag: "Sidecar",
                   versionId: input.versionId,
                   status,
+                  ...(errLabel ? { label: errLabel } : {}),
                   ...(entry.steps.length > 0 ? { steps: [...entry.steps] } : {})
                 })
                 hub.publish(input.chatId, { _tag: "Reload" })
@@ -428,7 +473,14 @@ export class SidecarRunner extends Context.Service<
             .StateEventsAt({ userId, chatId, slotId: slot.entry.parentSlotId, forkId: effectiveFork })
             .pipe(Effect.orElseSucceed(() => []))
           const state = foldState(events as unknown as ReadonlyArray<FoldableEvent>)
-          const resolved = resolveAgentSettings(state, undefined, defaults)
+          const presetBinding = presetBindingOf(state)
+          const presetDefaults = yield* reader
+            .GetPresetAgentDefaults({
+              userId,
+              binding: presetBinding
+            })
+            .pipe(Effect.orElseSucceed(() => null))
+          const resolved = resolveAgentSettings(state, presetDefaults, defaults)
 
           const writeModel =
             material.connectionId && material.modelId
@@ -436,11 +488,19 @@ export class SidecarRunner extends Context.Service<
               : (defaults?.model ?? null)
           if (!writeModel) return false
 
+          const chatSummarizer = state.modelBindings["summarizer"]
+          const summaryModelChoice =
+            chatSummarizer && chatSummarizer.connection && chatSummarizer.model
+              ? { connection: chatSummarizer.connection as ConnectionId, model: chatSummarizer.model as ModelId }
+              : (defaults?.lcm?.summarizer ?? null)
+
           const parsedPrep = parsePrepModelPick(resolved.prepModel)
           const prepModel =
             parsedPrep.kind === "model"
               ? { connection: parsedPrep.connection as ConnectionId, model: parsedPrep.model as ModelId }
-              : writeModel
+              : parsedPrep.kind === "summary" && summaryModelChoice
+                ? summaryModelChoice
+                : writeModel
 
           const parsedSidecar = parseSidecarModelPick(resolved.sidecarModel)
           const sidecarModel: { readonly connection: ConnectionId; readonly model: ModelId } =
@@ -450,8 +510,8 @@ export class SidecarRunner extends Context.Service<
                 ? prepModel
                 : parsedSidecar.kind === "write"
                   ? writeModel
-                  : parsedSidecar.kind === "summary" && defaults?.lcm?.summarizer
-                    ? defaults.lcm.summarizer
+                  : parsedSidecar.kind === "summary" && summaryModelChoice
+                    ? summaryModelChoice
                     : prepModel
 
           const parsedImg = parseImageModelPick(resolved.imageModel)
@@ -467,7 +527,7 @@ export class SidecarRunner extends Context.Service<
           const mcpTools: ReadonlyArray<RolloutTool<never>> = Option.isSome(mcpOpt)
             ? yield* reader.McpStoryConnections({ userId }).pipe(
                 Effect.map((conns) => {
-                  const servers = enabledStoryServers(conns, resolved.mcpSidecarChoices).filter(
+                  const servers = enabledSidecarServers(conns, resolved.mcpChoices, resolved.mcpSidecarChoices).filter(
                     (s) => s.connection.transport !== "stdio" || mcpOpt.value.localPrograms
                   )
                   return servers.length ? mcpOfferTools(mcpOpt.value, servers) : []
@@ -476,7 +536,11 @@ export class SidecarRunner extends Context.Service<
               )
             : []
 
-          const allTools = [...builtinTools, ...mcpTools]
+          const allTools: ReadonlyArray<RolloutTool<never>> = [
+            ...builtinTools,
+            ...mcpTools,
+            ...(mcpTools.length > 0 ? [readResultTool as unknown as RolloutTool<never>] : [])
+          ]
           if (allTools.length === 0) return false
 
           let turnPrep = ""
@@ -505,6 +569,7 @@ export class SidecarRunner extends Context.Service<
             defaultImageModel,
             timing: "after_write",
             tools: allTools,
+            mcpChoices: resolved.mcpChoices,
             ...(turnPrep ? { turnPrep } : {}),
             writtenReply: version.content,
             speakerCardOnly: state.cardsRotation === true,

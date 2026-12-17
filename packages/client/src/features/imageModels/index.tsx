@@ -120,7 +120,7 @@ function ImageModelsPage() {
               {...(currentPick
                 ? {
                     clear: {
-                      label: "None (auto-select first available)",
+                      label: "None (no account default)",
                       hint: "Clear your account default image model.",
                       onClear: () => void setDefault(null)
                     }

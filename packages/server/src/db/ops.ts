@@ -947,6 +947,12 @@ const SavedMediaWriteOps = RpcGroup.make(
   }),
   /** Addresses no revision names any more, and files nothing else uses; the sweep removes their bytes. */
   Rpc.make("PruneSavedMedia", { success: Schema.Int, error: StorageError }),
+  /** Deletes expired rollout_media handles for finished/failed/stopped rollouts and discards unheld media_assets. */
+  Rpc.make("PruneRolloutMedia", {
+    payload: { olderThanMs: Schema.optionalKey(Schema.Int) },
+    success: Schema.Int,
+    error: StorageError
+  }),
   /**
    * The copies of what the account's custom CSS loads from the web (api/customCssCopies.ts), made
    * for `source`: every address's file or failure replaces the account's rows, files no row names
@@ -4878,7 +4884,9 @@ const WriteOpsLibraryOwn = RpcGroup.make(
       connectionId: ConnectionId,
       modelId: ModelId,
       snapshot: Schema.String,
-      mode: Schema.String
+      mode: Schema.String,
+      forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
+      versionId: Schema.optionalKey(VersionId)
     },
     success: Schema.Struct({ rolloutId: Schema.String, versionId: VersionId }),
     error: Schema.Union([NotFound, StorageError])

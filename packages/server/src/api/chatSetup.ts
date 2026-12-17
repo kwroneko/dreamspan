@@ -150,7 +150,7 @@ const toEvent = (change: Exclude<CastChange, { readonly _tag: "Persona" }>): Sta
     case "SidecarTools":
       return { key: "agent.sidecar_tools", value: { tools: change.tools } }
     case "McpSidecar":
-      return { key: "agent.mcp_sidecar", value: { connection: change.connection, on: change.on ?? false } }
+      return { key: "agent.mcp_sidecar", value: { connection: change.connection, on: change.on } }
     case "WorkingUnpin":
       return {
         key: "agent.working_unpin",

@@ -93,7 +93,7 @@ export const builtinKinds: ReadonlyArray<ProviderKindEntry> = [
     defaultBaseUrl: "https://openrouter.ai/api/v1",
     keyOptional: false,
     imageCapable: true,
-    list: "openai"
+    list: "openrouter"
   }),
   kind({
     id: "openrouter-responses",
@@ -104,7 +104,7 @@ export const builtinKinds: ReadonlyArray<ProviderKindEntry> = [
     defaultBaseUrl: "https://openrouter.ai/api/v1",
     keyOptional: false,
     imageCapable: true,
-    list: "openai"
+    list: "openrouter"
   }),
   kind({
     id: "unorouter",

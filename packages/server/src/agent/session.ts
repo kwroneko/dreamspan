@@ -708,7 +708,12 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
           )
       // A resume offers the definitions its snapshot froze, exactly as they were sent.
       const frozenBase = (run.offered ?? tools.map(frozenTool)).filter(
-        (t) => t.name !== SEND_MESSAGE && t.name !== CALL_TOOL && t.name !== NO_REPLY && t.name !== FINISH_POST
+        (t) =>
+          t.name !== SEND_MESSAGE &&
+          t.name !== CALL_TOOL &&
+          t.name !== NO_REPLY &&
+          t.name !== FINISH_POST &&
+          t.name !== FINISH_SIDECAR
       )
       const frozen =
         finishPrepDef && !frozenBase.some((t) => t.name === FINISH_PREP) ? [...frozenBase, finishPrepDef] : frozenBase

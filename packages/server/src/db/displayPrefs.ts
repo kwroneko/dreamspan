@@ -276,9 +276,10 @@ export const makeDisplayPrefsWriteHandlers = Effect.gen(function* () {
             : description === null || description.trim() === ""
               ? undefined
               : description.trim()
+        const trimmedName = name !== undefined ? name.trim() : ""
         const updatedEntry = {
           mediaId: current.mediaId,
-          name: name !== undefined ? name.trim() : current.name,
+          name: trimmedName.length > 0 ? trimmedName : current.name,
           ...(nextDesc ? { description: nextDesc } : {}),
           addedAt: current.addedAt,
           galleryOnly: current.galleryOnly

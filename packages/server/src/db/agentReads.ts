@@ -1158,7 +1158,6 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
         }))
 
         const awaySet = new Set(state.away)
-        const absentSet = new Set(state.absent)
         const cardAssets: Array<{
           readonly characterId: string
           readonly characterName: string
@@ -1174,29 +1173,15 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
 
         const nameByEntity = new Map<string, string>()
         for (const entityId of state.participants) {
+          const library = yield* lib.cardLibraryRef(userId, entityId)
+          if (library === null) continue
           const bound = state.cardBindings[entityId]
-          let docJson: string | null = null
-          if (bound?.revision) {
-            const [rev] = yield* sql<{ doc_json: string }>`
-              SELECT r.doc_json FROM entity_revisions r JOIN entities e ON e.id = r.entity_id
-              WHERE r.id = ${bound.revision} AND e.owner_user_id = ${userId} AND e.deleted_at IS NULL`
-            docJson = rev?.doc_json ?? null
-          }
-          if (!docJson) {
-            const [head] = yield* sql<{ doc_json: string }>`
-              SELECT r.doc_json FROM entity_refs ref JOIN entity_revisions r ON r.id = ref.head_revision_id
-              JOIN entities e ON e.id = ref.entity_id
-              WHERE e.id = ${entityId} AND e.owner_user_id = ${userId} AND e.deleted_at IS NULL
-              LIMIT 1`
-            docJson = head?.doc_json ?? null
-          }
-          if (!docJson) continue
-          let doc: CardDoc
-          try {
-            doc = JSON.parse(docJson) as CardDoc
-          } catch {
-            continue
-          }
+          const binding =
+            bound && (bound.ref !== null || bound.revision !== null)
+              ? { ref: bound.ref ?? undefined, revision: bound.revision ?? undefined }
+              : undefined
+          const used = yield* lib.cardInChat(userId, chatId, entityId, binding)
+          const doc = (yield* lib.loadDoc(used?.revisionId ?? library.head_revision_id)) as unknown as CardDoc
           nameByEntity.set(entityId, doc.name)
           const assets: Array<{
             readonly mediaId: string
@@ -1223,7 +1208,7 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
           const sdPositive =
             typeof rawSd === "string" ? rawSd.trim() : typeof sdObj?.positive === "string" ? sdObj.positive.trim() : ""
           const sdNegative = typeof sdObj?.negative === "string" ? sdObj.negative.trim() : ""
-          const present = !awaySet.has(entityId) && !absentSet.has(entityId)
+          const present = !awaySet.has(entityId)
           cardAssets.push({
             characterId: entityId,
             characterName: doc.name,
@@ -1243,7 +1228,9 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
         }> = []
         if (targetLeaf && forkRow) {
           const fork: string | null =
-            (yield* forkThrough(sql, chatId, targetLeaf, chat.current_fork_id))?.id ?? forkRow.id
+            forkId != null
+              ? forkRow.id
+              : ((yield* forkThrough(sql, chatId, targetLeaf, chat.current_fork_id))?.id ?? forkRow.id)
           const rows = yield* sql<{
             media_id: string
             version_id: string

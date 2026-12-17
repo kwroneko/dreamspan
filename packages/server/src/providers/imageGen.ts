@@ -8,6 +8,8 @@ import { Effect, Schema } from "effect"
 import { defaultLimits } from "../formats/safety.ts"
 import { extract, isZip, readZip } from "../formats/zip.ts"
 import { describeImage } from "../importer/images.ts"
+import { AddressRefused, RedirectRefused } from "../net/Network.ts"
+import { ExternalMediaRefused } from "../net/externalMedia.ts"
 import type { ListedModel } from "./modelLists.ts"
 import type { ProviderKindEntry } from "./registry.ts"
 
@@ -53,7 +55,16 @@ export interface ImageGenResult {
 }
 
 export class ImageGenError extends Schema.TaggedError<ImageGenError>()("ImageGenError", {
-  reason: Schema.Literals(["auth", "bad_request", "rate_limit", "network", "provider", "parse", "unsupported"]),
+  reason: Schema.Literals([
+    "auth",
+    "bad_request",
+    "rate_limit",
+    "network",
+    "provider",
+    "parse",
+    "unsupported",
+    "unusable"
+  ]),
   status: Schema.NullOr(Schema.Int),
   message: Schema.String
 }) {}
@@ -63,6 +74,11 @@ export interface ImageWireCall {
   readonly apiKey: string | null
   readonly headers: Readonly<Record<string, string>>
   readonly fetch: typeof globalThis.fetch
+  /**
+   * Public-only external image downloader (e.g. backed by `makeExternalFetcher`) for
+   * upstream-returned image URLs so they never bypass SSRF protections even for admins.
+   */
+  readonly fetchRemoteImage?: (url: string, signal: AbortSignal) => Promise<Uint8Array>
   readonly scrub: (text: string) => string
   readonly request: ImageGenRequest
   readonly signal: AbortSignal
@@ -73,7 +89,14 @@ export interface ImageGeneratorAdapter {
   readonly generate: (call: ImageWireCall) => Effect.Effect<ImageGenResult, ImageGenError>
 }
 
-const MAX_IMAGE_RESPONSE_BYTES = 32 * 1024 * 1024
+export const MAX_IMAGE_RESPONSE_BYTES = 32 * 1024 * 1024
+export const MAX_IMAGES_PER_RESPONSE = 4
+export const SUPPORTED_IMAGE_MIMES: ReadonlySet<string> = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+  "image/gif"
+])
 
 const readBoundedBytes = async (response: Response): Promise<Uint8Array> => {
   const body = response.body
@@ -119,44 +142,153 @@ const failHttp = (response: Response, scrub: (text: string) => string) =>
     })
   })
 
-const inspectBytes = (bytes: Uint8Array, fallbackMime = "image/png", revisedPrompt?: string): ImageGenOutputImage => {
-  const info = describeImage(bytes)
-  return {
-    bytes,
-    mime: info?.mime ?? fallbackMime,
-    width: info?.width ?? null,
-    height: info?.height ?? null,
-    ...(revisedPrompt ? { revisedPrompt } : {})
+const classifyNetworkError = (error: unknown, scrub: (text: string) => string): ImageGenError => {
+  if (error instanceof RedirectRefused || error instanceof AddressRefused || error instanceof ExternalMediaRefused) {
+    return new ImageGenError({
+      reason: "unusable",
+      status: error instanceof ExternalMediaRefused ? (error.status ?? null) : null,
+      message: scrub(error.message)
+    })
   }
+  return new ImageGenError({ reason: "network", status: null, message: scrub(String(error)) })
 }
 
-const parseDataUrl = (url: string): { readonly bytes: Uint8Array; readonly mime: string } | null => {
-  const match = /^data:(image\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$/i.exec(url.trim())
-  if (!match) return null
-  return { mime: match[1]!.toLowerCase(), bytes: Buffer.from(match[2]!.replace(/\s+/g, ""), "base64") }
+const readBoundedJson = (response: Response, label: string): Effect.Effect<Record<string, unknown>, ImageGenError> =>
+  Effect.gen(function* () {
+    const raw = yield* Effect.tryPromise({
+      try: () => readBoundedBytes(response),
+      catch: (error) => new ImageGenError({ reason: "parse", status: response.status, message: String(error) })
+    })
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(Buffer.from(raw).toString("utf8"))
+    } catch {
+      return yield* new ImageGenError({
+        reason: "parse",
+        status: response.status,
+        message: `${label} response was not JSON.`
+      })
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return yield* new ImageGenError({
+        reason: "parse",
+        status: response.status,
+        message: `${label} response was not a JSON object.`
+      })
+    }
+    return parsed as Record<string, unknown>
+  })
+
+const inspectBytes = (bytes: Uint8Array, revisedPrompt?: string): Effect.Effect<ImageGenOutputImage, ImageGenError> => {
+  const info = describeImage(bytes)
+  if (!SUPPORTED_IMAGE_MIMES.has(info.mime)) {
+    return Effect.fail(
+      new ImageGenError({
+        reason: "parse",
+        status: null,
+        message: `Image provider returned an unsupported or invalid image payload (${info.mime}).`
+      })
+    )
+  }
+  return Effect.succeed({
+    bytes,
+    mime: info.mime,
+    width: info.width,
+    height: info.height,
+    ...(revisedPrompt ? { revisedPrompt } : {})
+  })
+}
+
+const MAX_BASE64_CHARS = Math.ceil((MAX_IMAGE_RESPONSE_BYTES * 4) / 3) + 16
+
+const parseDataUrl = (url: string): Effect.Effect<Uint8Array, ImageGenError> | null => {
+  const trimmed = url.trim()
+  if (!trimmed.toLowerCase().startsWith("data:")) return null
+  const comma = trimmed.indexOf(",")
+  if (comma === -1) {
+    return Effect.fail(new ImageGenError({ reason: "parse", status: null, message: "Malformed image data URL." }))
+  }
+  const header = trimmed.slice(5, comma).toLowerCase()
+  if (!/^image\/[a-z0-9.+-]+;base64$/i.test(header)) {
+    return Effect.fail(new ImageGenError({ reason: "parse", status: null, message: "Unsupported image data URL." }))
+  }
+  const b64 = trimmed.slice(comma + 1).replace(/\s+/g, "")
+  if (b64.length === 0 || b64.length > MAX_BASE64_CHARS) {
+    return Effect.fail(
+      new ImageGenError({ reason: "parse", status: null, message: "Inline image data exceeded the 32 MiB limit." })
+    )
+  }
+  const bytes = Buffer.from(b64, "base64")
+  if (bytes.byteLength === 0 || bytes.byteLength > MAX_IMAGE_RESPONSE_BYTES) {
+    return Effect.fail(
+      new ImageGenError({ reason: "parse", status: null, message: "Inline image data exceeded the 32 MiB limit." })
+    )
+  }
+  return Effect.succeed(bytes)
+}
+
+const validateRemoteImageUrl = (rawUrl: string): Effect.Effect<string, ImageGenError> => {
+  if (rawUrl.length > 8192 || !URL.canParse(rawUrl)) {
+    return Effect.fail(new ImageGenError({ reason: "unusable", status: null, message: "Invalid image URL returned." }))
+  }
+  const parsed = new URL(rawUrl)
+  if (
+    (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+    parsed.username !== "" ||
+    parsed.password !== "" ||
+    (parsed.port !== "" && parsed.port !== "80" && parsed.port !== "443")
+  ) {
+    return Effect.fail(
+      new ImageGenError({
+        reason: "unusable",
+        status: null,
+        message: "Only public HTTP and HTTPS image URLs on standard ports without credentials are allowed."
+      })
+    )
+  }
+  return Effect.succeed(parsed.href)
 }
 
 const fetchRemoteImage = (
   url: string,
   fetchFn: typeof globalThis.fetch,
+  safeDownloader: ((url: string, signal: AbortSignal) => Promise<Uint8Array>) | undefined,
   signal: AbortSignal,
   scrub: (text: string) => string,
   revisedPrompt?: string
 ): Effect.Effect<ImageGenOutputImage, ImageGenError> =>
   Effect.gen(function* () {
     const inline = parseDataUrl(url)
-    if (inline) return inspectBytes(inline.bytes, inline.mime, revisedPrompt)
+    if (inline) {
+      const bytes = yield* inline
+      return yield* inspectBytes(bytes, revisedPrompt)
+    }
+    const safeUrl = yield* validateRemoteImageUrl(url)
+    if (safeDownloader) {
+      const bytes = yield* Effect.tryPromise({
+        try: () => safeDownloader(safeUrl, signal),
+        catch: (error) => classifyNetworkError(error, scrub)
+      })
+      return yield* inspectBytes(bytes, revisedPrompt)
+    }
     const response = yield* Effect.tryPromise({
-      try: () => fetchFn(url, { method: "GET", signal }),
-      catch: (error) => new ImageGenError({ reason: "network", status: null, message: scrub(String(error)) })
+      try: () => fetchFn(safeUrl, { method: "GET", redirect: "error", signal }),
+      catch: (error) => classifyNetworkError(error, scrub)
     })
-    if (!response.ok) return yield* failHttp(response, scrub)
+    if (!response.ok) {
+      // Never echo remote image CDN error bodies into tool output / LLM context.
+      yield* Effect.promise(() => response.body?.cancel().catch(() => {}) ?? Promise.resolve())
+      return yield* new ImageGenError({
+        reason: httpErrorReason(response.status),
+        status: response.status,
+        message: `Image download failed with HTTP ${response.status}.`
+      })
+    }
     const bytes = yield* Effect.tryPromise({
       try: () => readBoundedBytes(response),
       catch: (error) => new ImageGenError({ reason: "parse", status: response.status, message: String(error) })
     })
-    const mime = response.headers.get("content-type")?.split(";")[0]?.trim() || "image/png"
-    return inspectBytes(bytes, mime, revisedPrompt)
+    return yield* inspectBytes(bytes, revisedPrompt)
   })
 
 /** Maps a normalized aspect ratio to NovelAI 1-MP bucket dimensions (multiples of 64). */
@@ -191,17 +323,23 @@ export const novelAiDimensions = (
 }
 
 /** Maps a normalized aspect ratio to OpenAI-compatible image sizes (`WxH`). */
-export const openAiImageSize = (aspectRatio?: ImageAspectRatio, width?: number, height?: number): string => {
+export const openAiImageSize = (
+  aspectRatio?: ImageAspectRatio,
+  width?: number,
+  height?: number,
+  modelKey?: string
+): string => {
   if (width && height && width >= 256 && height >= 256) return `${Math.round(width)}x${Math.round(height)}`
+  const isDalle3 = modelKey !== undefined && /dall-e-3/i.test(modelKey)
   switch (aspectRatio) {
     case "16:9":
     case "3:2":
     case "4:3":
-      return "1536x1024"
+      return isDalle3 ? "1792x1024" : "1536x1024"
     case "9:16":
     case "2:3":
     case "3:4":
-      return "1024x1536"
+      return isDalle3 ? "1024x1792" : "1024x1536"
     case "1:1":
     default:
       return "1024x1024"
@@ -254,6 +392,16 @@ export const novelAiAdapter: ImageGeneratorAdapter = {
         "lowres, bad anatomy, bad hands, text, error, missing fingers, worst quality, low quality"
       const url = joinUrl(baseUrl, "ai/generate-image")
 
+      const v4Prompt = {
+        caption: { base_caption: request.prompt, char_captions: [] },
+        use_coords: false,
+        use_order: true
+      }
+      const v4NegativePrompt = {
+        caption: { base_caption: uc, char_captions: [] },
+        legacy_uc: false
+      }
+
       const baseParams: Record<string, unknown> = isV5
         ? {
             params_version: 4,
@@ -263,11 +411,14 @@ export const novelAiAdapter: ImageGeneratorAdapter = {
             scale: request.scale ?? 5.5,
             sampler: "k_euler_ancestral",
             seed,
+            extra_noise_seed: seed,
             n_samples: 1,
             negative_prompt: uc,
             ucPresetId: 0,
             qualityPresetId: 0,
             add_quality_tags: true,
+            v4_prompt: v4Prompt,
+            v4_negative_prompt: v4NegativePrompt,
             ...(request.transparent === true ? { transparent: true } : {})
           }
         : {
@@ -278,84 +429,54 @@ export const novelAiAdapter: ImageGeneratorAdapter = {
             scale: request.scale ?? 5.5,
             sampler: "k_euler_ancestral",
             seed,
+            extra_noise_seed: seed,
             n_samples: 1,
             negative_prompt: uc,
             ucPreset: 0,
             qualityToggle: true,
-            v4_prompt: {
-              caption: { base_caption: request.prompt, char_captions: [] },
-              use_coords: false,
-              use_order: true
-            },
-            v4_negative_prompt: {
-              caption: { base_caption: uc, char_captions: [] },
-              legacy_uc: false
-            }
+            v4_prompt: v4Prompt,
+            v4_negative_prompt: v4NegativePrompt
           }
 
-      let body: string | FormData
       const reqHeaders: Record<string, string> = {
         accept: "application/zip, image/png, */*",
+        "content-type": "application/json",
         ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),
         ...headers
       }
 
-      if (refs.length > 0 && isV5) {
-        // NovelAI V5 Precise Reference (Character / Style / Outfit) via multipart/form-data
-        const descriptions = refs.map((ref) => {
-          const refType = ref.role === "style" ? "style" : ref.role === "outfit" ? "outfit" : "character"
+      if (refs.length > 0) {
+        // NovelAI V5 & V4.5 Precise Reference via JSON base64 arrays (up to 4)
+        baseParams.director_reference_images = refs.map((ref) => Buffer.from(ref.bytes).toString("base64"))
+        baseParams.director_reference_information_extracted = refs.map(() => 1)
+        baseParams.director_reference_strength_values = refs.map((ref) => ref.strength ?? (isV5 ? 1.0 : 0.6))
+        baseParams.director_reference_secondary_strength_values = refs.map(() => 0.0)
+        baseParams.director_reference_descriptions = refs.map((ref) => {
+          if (isV5) {
+            const refType = ref.role === "style" ? "style" : ref.role === "outfit" ? "outfit" : "character"
+            return {
+              caption: { base_caption: ref.caption?.trim() || refType, char_captions: [] },
+              legacy_uc: false,
+              ...(ref.role === "character" ? { prefer_same_outfit: false } : {})
+            }
+          }
           return {
-            caption: { base_caption: ref.caption?.trim() || refType, char_captions: [] },
-            legacy_uc: false,
-            ...(ref.role === "character" ? { prefer_same_outfit: false } : {})
-          }
-        })
-        const payload = {
-          input: request.prompt,
-          model: request.modelKey,
-          action: "generate",
-          parameters: {
-            ...baseParams,
-            director_reference_information_extracted: refs.map(() => 1),
-            director_reference_strength_values: refs.map((ref) => ref.strength ?? 1.0),
-            director_reference_descriptions: descriptions
-          }
-        }
-        const form = new FormData()
-        form.append("request", new Blob([JSON.stringify(payload)], { type: "application/json" }))
-        refs.forEach((ref, i) => {
-          const ext = ref.mime.includes("jpeg") ? "jpg" : ref.mime.includes("webp") ? "webp" : "png"
-          form.append(
-            "director_reference_images",
-            new Blob([toArrayBuffer(ref.bytes)], { type: ref.mime }),
-            `ref_${i}.${ext}`
-          )
-        })
-        body = form
-      } else {
-        if (refs.length > 0) {
-          // NovelAI V4.5 Precise Reference via JSON base64 arrays (up to 4)
-          baseParams.director_reference_images = refs.map((ref) => Buffer.from(ref.bytes).toString("base64"))
-          baseParams.director_reference_information_extracted = refs.map(() => 1)
-          baseParams.director_reference_strength_values = refs.map((ref) => ref.strength ?? 0.6)
-          baseParams.director_reference_secondary_strength_values = refs.map(() => 0.0)
-          baseParams.director_reference_descriptions = refs.map((ref) => ({
             caption: { base_caption: ref.caption?.trim() || "character&style", char_captions: [] },
             legacy_uc: false
-          }))
-        }
-        reqHeaders["content-type"] = "application/json"
-        body = JSON.stringify({
-          input: request.prompt,
-          model: request.modelKey,
-          action: "generate",
-          parameters: baseParams
+          }
         })
       }
 
+      const body = JSON.stringify({
+        input: request.prompt,
+        model: request.modelKey,
+        action: "generate",
+        parameters: baseParams
+      })
+
       const response = yield* Effect.tryPromise({
         try: () => fetchFn(url, { method: "POST", headers: reqHeaders, body, signal }),
-        catch: (error) => new ImageGenError({ reason: "network", status: null, message: scrub(String(error)) })
+        catch: (error) => classifyNetworkError(error, scrub)
       })
       if (!response.ok) return yield* failHttp(response, scrub)
 
@@ -370,8 +491,11 @@ export const novelAiAdapter: ImageGeneratorAdapter = {
           const archive = readZip(raw, defaultLimits)
           const budget = { used: 0 }
           for (const entry of archive.values()) {
+            if (images.length >= MAX_IMAGES_PER_RESPONSE) break
             const bytes = extract(raw, entry, defaultLimits, budget)
-            images.push(inspectBytes(bytes, "image/png"))
+            const info = describeImage(bytes)
+            if (!SUPPORTED_IMAGE_MIMES.has(info.mime)) continue
+            images.push({ bytes, mime: info.mime, width: info.width, height: info.height })
           }
         } catch (err) {
           return yield* new ImageGenError({
@@ -384,21 +508,23 @@ export const novelAiAdapter: ImageGeneratorAdapter = {
           return yield* new ImageGenError({
             reason: "parse",
             status: response.status,
-            message: "NovelAI returned an empty archive with no images."
+            message: "NovelAI returned an archive with no valid images."
           })
         }
         return { images, responseModel: request.modelKey }
       }
 
-      const info = describeImage(raw)
-      if (!info) {
-        return yield* new ImageGenError({
-          reason: "parse",
-          status: response.status,
-          message: "NovelAI returned an unrecognized response payload."
-        })
-      }
-      return { images: [inspectBytes(raw, info.mime)], responseModel: request.modelKey }
+      const img = yield* inspectBytes(raw).pipe(
+        Effect.mapError(
+          () =>
+            new ImageGenError({
+              reason: "parse",
+              status: response.status,
+              message: "NovelAI returned an unrecognized response payload."
+            })
+        )
+      )
+      return { images: [img], responseModel: request.modelKey }
     })
 }
 
@@ -407,7 +533,7 @@ export const novelAiAdapter: ImageGeneratorAdapter = {
  */
 export const falAdapter: ImageGeneratorAdapter = {
   id: "fal",
-  generate: ({ baseUrl, apiKey, headers, fetch: fetchFn, scrub, request, signal }) =>
+  generate: ({ baseUrl, apiKey, headers, fetch: fetchFn, fetchRemoteImage: safeDownloader, scrub, request, signal }) =>
     Effect.gen(function* () {
       const url = joinUrl(baseUrl, request.modelKey)
       const payload: Record<string, unknown> = {
@@ -441,19 +567,16 @@ export const falAdapter: ImageGeneratorAdapter = {
             body: JSON.stringify(payload),
             signal
           }),
-        catch: (error) => new ImageGenError({ reason: "network", status: null, message: scrub(String(error)) })
+        catch: (error) => classifyNetworkError(error, scrub)
       })
       if (!response.ok) return yield* failHttp(response, scrub)
 
-      const json = yield* Effect.tryPromise({
-        try: () => response.json() as Promise<Record<string, unknown>>,
-        catch: () =>
-          new ImageGenError({ reason: "parse", status: response.status, message: "fal.ai response was not JSON." })
-      })
+      const json = yield* readBoundedJson(response, "fal.ai")
 
       const rawImages: Array<{ url?: string; content_type?: string }> = []
       if (Array.isArray(json.images)) {
         for (const item of json.images) {
+          if (rawImages.length >= MAX_IMAGES_PER_RESPONSE) break
           if (item && typeof item === "object" && typeof (item as { url?: unknown }).url === "string") {
             rawImages.push(item as { url: string; content_type?: string })
           }
@@ -475,7 +598,7 @@ export const falAdapter: ImageGeneratorAdapter = {
       const images: Array<ImageGenOutputImage> = []
       for (const item of rawImages) {
         if (!item.url) continue
-        images.push(yield* fetchRemoteImage(item.url, fetchFn, signal, scrub))
+        images.push(yield* fetchRemoteImage(item.url, fetchFn, safeDownloader, signal, scrub))
       }
       return { images, responseModel: request.modelKey }
     })
@@ -487,11 +610,15 @@ export const falAdapter: ImageGeneratorAdapter = {
  */
 export const openAiImagesAdapter: ImageGeneratorAdapter = {
   id: "openai-images",
-  generate: ({ baseUrl, apiKey, headers, fetch: fetchFn, scrub, request, signal }) =>
+  generate: ({ baseUrl, apiKey, headers, fetch: fetchFn, fetchRemoteImage: safeDownloader, scrub, request, signal }) =>
     Effect.gen(function* () {
       const normalizedBase = baseUrl.replace(/\/+$/, "")
-      const apiBase = /\/v\d+$/.test(normalizedBase) ? normalizedBase : `${normalizedBase}/v1`
-      const size = openAiImageSize(request.aspectRatio, request.width, request.height)
+      const apiBase = /\/v\d+$/.test(normalizedBase)
+        ? normalizedBase
+        : /\/v\d+(?:alpha|beta\d*)$/i.test(normalizedBase)
+          ? normalizedBase.replace(/\/v\d+(?:alpha|beta\d*)$/i, "/v1")
+          : `${normalizedBase}/v1`
+      const size = openAiImageSize(request.aspectRatio, request.width, request.height, request.modelKey)
       const refs = request.references ?? []
       const prompt = request.negativePrompt?.trim()
         ? `${request.prompt}\n\nAvoid: ${request.negativePrompt.trim()}`
@@ -545,14 +672,14 @@ export const openAiImagesAdapter: ImageGeneratorAdapter = {
       // Some newer models (e.g. gpt-image-1) always return b64_json and reject `response_format`.
       let response = yield* Effect.tryPromise({
         try: () => sendRequest(true),
-        catch: (error) => new ImageGenError({ reason: "network", status: null, message: scrub(String(error)) })
+        catch: (error) => classifyNetworkError(error, scrub)
       })
       if (response.status === 400) {
         const errText = yield* Effect.promise(() => response.text().catch(() => ""))
         if (/response_format/i.test(errText)) {
           response = yield* Effect.tryPromise({
             try: () => sendRequest(false),
-            catch: (error) => new ImageGenError({ reason: "network", status: null, message: scrub(String(error)) })
+            catch: (error) => classifyNetworkError(error, scrub)
           })
         } else {
           return yield* new ImageGenError({
@@ -564,21 +691,18 @@ export const openAiImagesAdapter: ImageGeneratorAdapter = {
       }
       if (!response.ok) return yield* failHttp(response, scrub)
 
-      const json = yield* Effect.tryPromise({
-        try: () => response.json() as Promise<Record<string, unknown>>,
-        catch: () =>
-          new ImageGenError({ reason: "parse", status: response.status, message: "Image response was not JSON." })
-      })
+      const json = yield* readBoundedJson(response, "Image")
 
       const data = Array.isArray(json.data) ? (json.data as Array<Record<string, unknown>>) : []
       const images: Array<ImageGenOutputImage> = []
       for (const item of data) {
+        if (images.length >= MAX_IMAGES_PER_RESPONSE) break
         const revised = typeof item.revised_prompt === "string" ? item.revised_prompt : undefined
         if (typeof item.b64_json === "string" && item.b64_json.length > 0) {
           const bytes = Buffer.from(item.b64_json, "base64")
-          images.push(inspectBytes(bytes, "image/png", revised))
+          images.push(yield* inspectBytes(bytes, revised))
         } else if (typeof item.url === "string" && item.url.length > 0) {
-          images.push(yield* fetchRemoteImage(item.url, fetchFn, signal, scrub, revised))
+          images.push(yield* fetchRemoteImage(item.url, fetchFn, safeDownloader, signal, scrub, revised))
         }
       }
       if (images.length === 0) {
@@ -602,7 +726,7 @@ export const openAiImagesAdapter: ImageGeneratorAdapter = {
  */
 export const openRouterImageAdapter: ImageGeneratorAdapter = {
   id: "openrouter",
-  generate: ({ baseUrl, apiKey, headers, fetch: fetchFn, scrub, request, signal }) =>
+  generate: ({ baseUrl, apiKey, headers, fetch: fetchFn, fetchRemoteImage: safeDownloader, scrub, request, signal }) =>
     Effect.gen(function* () {
       const url = joinUrl(baseUrl, "chat/completions")
       const refs = request.references ?? []
@@ -635,27 +759,25 @@ export const openRouterImageAdapter: ImageGeneratorAdapter = {
             body: JSON.stringify(body),
             signal
           }),
-        catch: (error) => new ImageGenError({ reason: "network", status: null, message: scrub(String(error)) })
+        catch: (error) => classifyNetworkError(error, scrub)
       })
       if (!response.ok) return yield* failHttp(response, scrub)
 
-      const json = yield* Effect.tryPromise({
-        try: () => response.json() as Promise<Record<string, unknown>>,
-        catch: () =>
-          new ImageGenError({ reason: "parse", status: response.status, message: "OpenRouter response was not JSON." })
-      })
+      const json = yield* readBoundedJson(response, "OpenRouter")
 
       const choices = Array.isArray(json.choices) ? (json.choices as Array<Record<string, unknown>>) : []
       const message = choices[0]?.message as Record<string, unknown> | undefined
       const urls: Array<string> = []
       if (Array.isArray(message?.images)) {
         for (const img of message.images as Array<Record<string, unknown>>) {
+          if (urls.length >= MAX_IMAGES_PER_RESPONSE) break
           const imgUrl = (img?.image_url as { url?: unknown } | undefined)?.url ?? img?.url
           if (typeof imgUrl === "string" && imgUrl.length > 0) urls.push(imgUrl)
         }
       }
       if (Array.isArray(message?.content)) {
         for (const part of message.content as Array<Record<string, unknown>>) {
+          if (urls.length >= MAX_IMAGES_PER_RESPONSE) break
           if (part?.type === "image_url") {
             const imgUrl = (part.image_url as { url?: unknown } | undefined)?.url
             if (typeof imgUrl === "string" && imgUrl.length > 0) urls.push(imgUrl)
@@ -664,7 +786,7 @@ export const openRouterImageAdapter: ImageGeneratorAdapter = {
       }
       const images: Array<ImageGenOutputImage> = []
       for (const u of urls) {
-        images.push(yield* fetchRemoteImage(u, fetchFn, signal, scrub))
+        images.push(yield* fetchRemoteImage(u, fetchFn, safeDownloader, signal, scrub))
       }
       if (images.length === 0) {
         return yield* new ImageGenError({
@@ -681,6 +803,8 @@ export const openRouterImageAdapter: ImageGeneratorAdapter = {
     })
 }
 
+const googleModelSlug = (modelKey: string) => modelKey.replace(/^(?:models\/|google\/)/i, "")
+
 /**
  * Google Gemini multimodal image generation (`POST /models/<key>:generateContent` with `responseModalities: ["IMAGE", "TEXT"]`).
  */
@@ -688,7 +812,7 @@ export const googleGeminiImageAdapter: ImageGeneratorAdapter = {
   id: "google-gemini",
   generate: ({ baseUrl, apiKey, headers, fetch: fetchFn, scrub, request, signal }) =>
     Effect.gen(function* () {
-      const modelPath = `models/${encodeURIComponent(request.modelKey)}:generateContent`
+      const modelPath = `models/${encodeURIComponent(googleModelSlug(request.modelKey))}:generateContent`
       const url = joinUrl(baseUrl, modelPath)
       const parts: Array<Record<string, unknown>> = (request.references ?? []).map((ref) => ({
         inlineData: { mimeType: ref.mime, data: Buffer.from(ref.bytes).toString("base64") }
@@ -719,35 +843,23 @@ export const googleGeminiImageAdapter: ImageGeneratorAdapter = {
             body: JSON.stringify(body),
             signal
           }),
-        catch: (error) => new ImageGenError({ reason: "network", status: null, message: scrub(String(error)) })
+        catch: (error) => classifyNetworkError(error, scrub)
       })
       if (!response.ok) return yield* failHttp(response, scrub)
 
-      const json = yield* Effect.tryPromise({
-        try: () => response.json() as Promise<Record<string, unknown>>,
-        catch: () =>
-          new ImageGenError({
-            reason: "parse",
-            status: response.status,
-            message: "Gemini image response was not JSON."
-          })
-      })
+      const json = yield* readBoundedJson(response, "Gemini image")
 
       const candidates = Array.isArray(json.candidates) ? (json.candidates as Array<Record<string, unknown>>) : []
       const images: Array<ImageGenOutputImage> = []
       for (const candidate of candidates) {
+        if (images.length >= MAX_IMAGES_PER_RESPONSE) break
         const content = candidate.content as { parts?: ReadonlyArray<Record<string, unknown>> } | undefined
         for (const part of content?.parts ?? []) {
+          if (images.length >= MAX_IMAGES_PER_RESPONSE) break
           const inline = (part.inlineData ?? part.inline_data) as
             { data?: unknown; mimeType?: unknown; mime_type?: unknown } | undefined
           if (inline && typeof inline.data === "string" && inline.data.length > 0) {
-            const mime =
-              typeof inline.mimeType === "string"
-                ? inline.mimeType
-                : typeof inline.mime_type === "string"
-                  ? inline.mime_type
-                  : "image/png"
-            images.push(inspectBytes(Buffer.from(inline.data, "base64"), mime))
+            images.push(yield* inspectBytes(Buffer.from(inline.data, "base64")))
           }
         }
       }
@@ -769,7 +881,7 @@ export const googleImagenAdapter: ImageGeneratorAdapter = {
   id: "google-imagen",
   generate: ({ baseUrl, apiKey, headers, fetch: fetchFn, scrub, request, signal }) =>
     Effect.gen(function* () {
-      const modelPath = `models/${encodeURIComponent(request.modelKey)}:predict`
+      const modelPath = `models/${encodeURIComponent(googleModelSlug(request.modelKey))}:predict`
       const url = joinUrl(baseUrl, modelPath)
       const body = {
         instances: [{ prompt: request.prompt }],
@@ -792,22 +904,18 @@ export const googleImagenAdapter: ImageGeneratorAdapter = {
             body: JSON.stringify(body),
             signal
           }),
-        catch: (error) => new ImageGenError({ reason: "network", status: null, message: scrub(String(error)) })
+        catch: (error) => classifyNetworkError(error, scrub)
       })
       if (!response.ok) return yield* failHttp(response, scrub)
 
-      const json = yield* Effect.tryPromise({
-        try: () => response.json() as Promise<Record<string, unknown>>,
-        catch: () =>
-          new ImageGenError({ reason: "parse", status: response.status, message: "Imagen response was not JSON." })
-      })
+      const json = yield* readBoundedJson(response, "Imagen")
 
       const predictions = Array.isArray(json.predictions) ? (json.predictions as Array<Record<string, unknown>>) : []
       const images: Array<ImageGenOutputImage> = []
       for (const pred of predictions) {
+        if (images.length >= MAX_IMAGES_PER_RESPONSE) break
         if (typeof pred.bytesBase64Encoded === "string" && pred.bytesBase64Encoded.length > 0) {
-          const mime = typeof pred.mimeType === "string" ? pred.mimeType : "image/png"
-          images.push(inspectBytes(Buffer.from(pred.bytesBase64Encoded, "base64"), mime))
+          images.push(yield* inspectBytes(Buffer.from(pred.bytesBase64Encoded, "base64")))
         }
       }
       if (images.length === 0) {

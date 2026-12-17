@@ -562,9 +562,12 @@ export const makeInspectorReadHandlers = Effect.gen(function* () {
 
       const [sidecarRow] = yield* sql<{
         readonly id: string
+        readonly status: string
+        readonly started_at: number | null
         readonly sent_context_json: string | null
+        readonly context_snapshot_json: string | null
       }>`
-        SELECT r.id, p.sent_context_json
+        SELECT r.id, r.status, r.started_at, p.sent_context_json, p.context_snapshot_json
         FROM rollouts r LEFT JOIN rollout_payloads p ON p.rollout_id = r.id
         WHERE r.spawned_by_rollout_id = ${row.rollout_id} AND r.role = 'sidecar'
         ORDER BY r.created_at DESC, r.id DESC LIMIT 1`
@@ -689,32 +692,39 @@ export const makeInspectorReadHandlers = Effect.gen(function* () {
       }
 
       const display = wire?.display
+      const activeSnapshot =
+        activePhase === "sidecar" && sidecarRow?.context_snapshot_json
+          ? (JSON.parse(sidecarRow.context_snapshot_json) as typeof snapshot)
+          : snapshot
+      const activeRolloutId = activePhase === "sidecar" && sidecarRow ? sidecarRow.id : row.rollout_id
+      const activeStatus = activePhase === "sidecar" && sidecarRow ? sidecarRow.status : row.status
+      const activeStartedAt = activePhase === "sidecar" && sidecarRow ? sidecarRow.started_at : row.started_at
       const writeHasTools =
         activePhase === "write" &&
         wire?.toolDeclarations !== undefined &&
         Object.keys(wire.toolDeclarations.definitions).length > 0
-      const frozenTools = activePhase === "write" && !writeHasTools ? [] : (snapshot?.agent?.tools ?? [])
+      const frozenTools = activePhase === "write" && !writeHasTools ? [] : (activeSnapshot?.agent?.tools ?? [])
       let capturedTools = activePhase === "write" && !writeHasTools ? undefined : wire?.toolDeclarations
-      if (activePhase !== "write" && snapshot && capturedTools === undefined && frozenTools.length > 0) {
+      if (activePhase !== "write" && activeSnapshot && capturedTools === undefined && frozenTools.length > 0) {
         const [legacy] = yield* sql<{ transcript_json: string | null }>`
-          SELECT transcript_json FROM rollout_payloads WHERE rollout_id = ${row.rollout_id}`
+          SELECT transcript_json FROM rollout_payloads WHERE rollout_id = ${activeRolloutId}`
         capturedTools = legacyRequestToolCapture(
           requests.at(-1)?.id ?? "",
           frozenTools,
           legacy?.transcript_json ? (JSON.parse(legacy.transcript_json) as ReadonlyArray<AgentMessage>) : [],
-          snapshot.agent?.turnCap,
-          snapshot.inputs.model
+          activeSnapshot.agent?.turnCap,
+          activeSnapshot.inputs.model
         )
       }
-      const model = snapshot?.inputs.model ?? null
+      const model = activeSnapshot?.inputs.model ?? null
       const toolDeclarations =
-        (display || activePhase === "prep") && capturedTools
+        (display || activePhase === "prep" || activePhase === "sidecar") && capturedTools
           ? yield* requestToolDisplay(capturedTools, frozenTools, assembler, model)
           : undefined
       // Captured wire messages are text; their images are the snapshot's, with its estimates.
-      const images = wire && snapshot ? wireImages(wire.messages, snapshot.request) : []
+      const images = wire && activeSnapshot ? wireImages(wire.messages, activeSnapshot.request) : []
       const texts = (wire?.messages ?? []).map((m) => m.content + (m.name ?? ""))
-      const builtAt = snapshot?.inputs.now ?? row.started_at ?? 0
+      const builtAt = activeSnapshot?.inputs.now ?? activeStartedAt ?? 0
       const textCounts = yield* textDisplay(
         sql,
         userId,
@@ -724,18 +734,18 @@ export const makeInspectorReadHandlers = Effect.gen(function* () {
         builtAt
       )
       const current = new Map<string, { readonly revisionId: string; readonly fresh: boolean }>()
-      if (snapshot?.lcm?.selected.length)
+      if (activeSnapshot?.lcm?.selected.length)
         yield* Effect.gen(function* () {
           const [settings] = yield* sql<{
             enabled: number
           }>`SELECT json_extract(value_json, '$.enabled') AS enabled FROM state_events e
             WHERE chat_id = ${chatId} AND slot_id IS NULL AND scope IS NULL AND key = 'lcm.settings' AND ${eventApplies(sql, yield* viewAt(sql, chatId, null), "e")} ORDER BY seq DESC LIMIT 1`
           if (settings?.enabled)
-            for (const summary of (yield* selectSummaryLayer(sql, userId, chatId, snapshot.inputs.leafSlotId))
+            for (const summary of (yield* selectSummaryLayer(sql, userId, chatId, activeSnapshot.inputs.leafSlotId))
               .summaries)
               current.set(summary.id, summary)
-        }).pipe(inFork(sql, chatId, row.fork_id, snapshot.inputs.leafSlotId))
-      const separateContext = snapshot ? yield* separateContextOf(sql, snapshot) : undefined
+        }).pipe(inFork(sql, chatId, row.fork_id, activeSnapshot.inputs.leafSlotId))
+      const separateContext = activeSnapshot ? yield* separateContextOf(sql, activeSnapshot) : undefined
       const messages = display
         ? contextMessages(wire!, images, textCounts.counts, (source) => {
             if (!source.summary) return source
@@ -759,9 +769,9 @@ export const makeInspectorReadHandlers = Effect.gen(function* () {
         request: {
           chatId,
           builtAt,
-          status: row.status,
-          type: snapshot?.inputs.type ?? "quiet",
-          mode: snapshot?.inputs.mode ?? "layouts",
+          status: activeStatus,
+          type: activeSnapshot?.inputs.type ?? "quiet",
+          mode: activeSnapshot?.inputs.mode ?? "layouts",
           capture: display ? "captured" : "unavailable",
           tokenizer: textCounts.tokenizer,
           ...(separateContext ? { separateContext } : {}),

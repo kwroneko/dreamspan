@@ -945,7 +945,7 @@ export const imageWireOf = (
   if (connectionKind === "fal") return "fal"
   if (connectionKind === "openrouter" || connectionKind === "openrouter-responses") return "openrouter"
   if (connectionKind === "google" || connectionKind === "inferhub-google") {
-    return /^imagen-/i.test(model.key) ? "google-imagen" : "google-gemini"
+    return /(?:^|\/)imagen-/i.test(model.key) ? "google-imagen" : "google-gemini"
   }
   return "openai-images"
 }

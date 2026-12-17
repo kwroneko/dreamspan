@@ -712,6 +712,10 @@ export const layer = Layer.unwrap(
         .PruneSavedMedia()
         .pipe(Effect.catch((error) => Effect.logWarning("pruning saved media failed", error).pipe(Effect.as(0))))
       if (pruned > 0) yield* Effect.logInfo(`removed ${pruned} saved media addresses no library entry names`)
+      const prunedRollout = yield* writer
+        .PruneRolloutMedia({})
+        .pipe(Effect.catch((error) => Effect.logWarning("pruning rollout media failed", error).pipe(Effect.as(0))))
+      if (prunedRollout > 0) yield* Effect.logInfo(`pruned ${prunedRollout} expired rollout media handles`)
       const recorded = new Set(yield* reader.ListMediaHashes())
       const deleted = yield* sweepMedia(config.dataDir, recorded, {
         graceMs: MEDIA_GRACE_MS,

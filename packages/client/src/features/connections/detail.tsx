@@ -51,7 +51,7 @@ import { UnoRouterConnectionRouting } from "./UnoRouterRoutingEditor.tsx"
 import { PriceFeedStatus } from "./priceFeedStatus.tsx"
 import { CheckResult, TEST_HINT } from "./check.tsx"
 import type { ConnectionTest } from "@dreamspan/shared/api.ts"
-import { type ModelId, resolveModel, type Model } from "@dreamspan/shared/providers.ts"
+import { type ModelId, isImageOnlyModel, resolveModel, type Model } from "@dreamspan/shared/providers.ts"
 import { useAtomValue } from "@effect/atom-react"
 import { AsyncResult } from "effect/reactivity"
 import {
@@ -967,11 +967,12 @@ export function TestSection(props: ConnectionSectionProps) {
   const [chosen, setChosen] = useState<ModelId | null>(null)
   const defaults = useAtomValue(generationDefaultsAtom)
   const models = useAtomValue(modelsAtom(connection.id, false))
-  const listed = AsyncResult.isSuccess(models) ? models.value : []
+  const isImageOnly = props.kinds.find((k) => k.id === connection.kind)?.imageOnly === true
+  const listed = (AsyncResult.isSuccess(models) ? models.value : []).filter((m) => !isImageOnlyModel(m))
   // The model new chats use, when it's on this connection: what the test sends to unless another is picked.
   const current = AsyncResult.isSuccess(defaults) ? defaults.value.model : null
-  const preferred = current?.connection === connection.id ? current.model : null
-  const target = chosen ?? preferred
+  const preferred = !isImageOnly && current?.connection === connection.id ? current.model : null
+  const target = isImageOnly ? null : (chosen ?? preferred)
   const test = async (modelId: ModelId | null) => {
     const sent = inputs
     setAsked(sent)
@@ -998,9 +999,11 @@ export function TestSection(props: ConnectionSectionProps) {
             {providerLabel(connection, props)} · {effectiveBaseUrl(connection, props)}
           </p>
           <div className="flex items-center gap-2">
-            <Button hint={TEST_HINT} pending={action.pending} onClick={() => void test(target)}>
-              Test
-            </Button>
+            {!isImageOnly && (
+              <Button hint={TEST_HINT} pending={action.pending} onClick={() => void test(target)}>
+                Test
+              </Button>
+            )}
             <Button
               variant={connection.disabled ? "primary" : "ghost"}
               pending={toggleAction.pending}
@@ -1028,14 +1031,14 @@ export function TestSection(props: ConnectionSectionProps) {
         </div>
       </div>
       <ErrorAlert error={toggleAction.error} title="Couldn’t update connection" />
-      {result && (
+      {!isImageOnly && result && (
         <CheckResult
           result={result}
           sending={action.pending}
           onSend={target === null ? undefined : () => void test(target)}
           picker={
             listed.length === 0 ? (
-              <p className="text-muted">Add a model under Models to send it a test message.</p>
+              <p className="text-muted">Add a chat model under Models to send it a test message.</p>
             ) : (
               <Field label="Model to test">
                 <Select

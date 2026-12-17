@@ -561,6 +561,28 @@ export const migrationDefinitions = {
       ) STRICT`,
       `CREATE INDEX rollout_media_media ON rollout_media(media_id)`
     ]
+  },
+  // Keep `composer_images_discard_staged` aligned with `discardUnheldMedia` so deleting a staged
+  // composer image that shares a SHA-256 with `rollout_media` never violates the FK constraint.
+  "0048_rollout_media_trigger": {
+    statements: [
+      "DROP TRIGGER composer_images_discard_staged",
+      `CREATE TRIGGER composer_images_discard_staged AFTER DELETE ON composer_images
+      WHEN OLD.staged = 1 AND OLD.media_id IS NOT NULL
+      BEGIN
+        DELETE FROM media_assets WHERE id = OLD.media_id
+          AND NOT EXISTS (SELECT 1 FROM media_refs WHERE media_id = OLD.media_id)
+          AND NOT EXISTS (SELECT 1 FROM file_versions WHERE media_id = OLD.media_id)
+          AND NOT EXISTS (SELECT 1 FROM saved_media WHERE media_id = OLD.media_id)
+          AND NOT EXISTS (SELECT 1 FROM chats WHERE cover_media_id = OLD.media_id)
+          AND NOT EXISTS (SELECT 1 FROM forks WHERE cover_media_id = OLD.media_id)
+          AND NOT EXISTS (SELECT 1 FROM version_attachments WHERE media_id = OLD.media_id)
+          AND NOT EXISTS (SELECT 1 FROM composer_images WHERE media_id = OLD.media_id)
+          AND NOT EXISTS (SELECT 1 FROM swept_composer_files WHERE media_id = OLD.media_id)
+          AND NOT EXISTS (SELECT 1 FROM custom_css_files WHERE media_id = OLD.media_id)
+          AND NOT EXISTS (SELECT 1 FROM rollout_media WHERE media_id = OLD.media_id);
+      END`
+    ]
   }
 } satisfies Readonly<Record<string, MigrationDefinition>>
 

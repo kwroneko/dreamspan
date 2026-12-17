@@ -1473,7 +1473,9 @@ function ReplyContext({
     [search.fork]
   )
   const requestedPhase: SplitPhase | undefined =
-    search.phase === "prep" || search.phase === "write" || search.phase === "post" ? search.phase : undefined
+    search.phase === "prep" || search.phase === "write" || search.phase === "post" || search.phase === "sidecar"
+      ? search.phase
+      : undefined
   useTitle("Request")
   const atom = useMemo(
     () => AppClient.query("GetRunContext", { versionId, ...(requestedPhase ? { phase: requestedPhase } : {}) }),

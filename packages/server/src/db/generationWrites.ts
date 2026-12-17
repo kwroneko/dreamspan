@@ -357,8 +357,11 @@ export const makeGenerationWriteHandlers = Effect.gen(function* () {
           usage_cost = ${usage!.cost}, completed_at = ${now}, updated_at = ${now}
           WHERE id = ${rolloutId} AND status = 'running'`
         if (versionId === null) return
-        // The version's usage rolls up the subagents its run started (spec/SUBAGENTS.md §2.2):
-        // they end before their parent does, which waits for them.
+        // Resolve the root rollout so child rollouts (including after_write & manual sidecars)
+        // roll up into the version's total usage/cost alongside the parent rollout and siblings.
+        const [rolloutRow] = yield* sql<{ root_id: string }>`
+          SELECT coalesce(spawned_by_rollout_id, id) AS root_id FROM rollouts WHERE id = ${rolloutId}`
+        const rootRolloutId = rolloutRow?.root_id ?? rolloutId
         const [total] = yield* sql<{
           requests: number
           input: number | null
@@ -371,8 +374,8 @@ export const makeGenerationWriteHandlers = Effect.gen(function* () {
           SELECT count(*) AS requests, sum(input_uncached) AS input, sum(output) AS output,
             sum(cache_read) AS cache_read, sum(cache_write) AS cache_write, sum(cost) AS cost,
             min(cost_currency) AS currency
-          FROM llm_requests WHERE rollout_id = ${rolloutId} OR rollout_id IN
-            (SELECT id FROM rollouts WHERE spawned_by_rollout_id = ${rolloutId})`
+          FROM llm_requests WHERE rollout_id = ${rootRolloutId} OR rollout_id IN
+            (SELECT id FROM rollouts WHERE spawned_by_rollout_id = ${rootRolloutId})`
         const [existingUsage] = yield* sql<{ usage_json: string | null }>`
           SELECT usage_json FROM version_records WHERE id = ${versionId}`
         let priorRetries: unknown
@@ -392,7 +395,7 @@ export const makeGenerationWriteHandlers = Effect.gen(function* () {
           cost: total!.cost,
           currency: total!.currency,
           ...(priorRetries !== undefined ? { refusalRetries: priorRetries } : {})
-        })} WHERE id = ${versionId} AND rollout_id = ${rolloutId}`
+        })} WHERE id = ${versionId} AND rollout_id = ${rootRolloutId}`
       }).pipe(transaction(sql, "FinishRollout")),
 
     RecordRefusalRetries: ({ userId, versionId, retries }) =>

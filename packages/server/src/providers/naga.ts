@@ -183,11 +183,15 @@ const parseNagaModels = (raw: unknown): Array<NagaCatalogModel> => {
       ? arch.output_modalities.filter((v): v is string => typeof v === "string").map((v) => v.toLowerCase())
       : []
     if (outputModalities.some((v) => NAGA_NON_TEXT_OUTPUTS.has(v))) continue
+    // On NagaAI, image-generation models (e.g. nano-banana, gpt-image) are listed with
+    // `output_modalities: ["text", "image"]` and are intentionally kept out of text chat pickers
+    // (`imageOnly: true`) while exposed as image-generation models.
     const isImageGen = lowerKinds.includes("image") || outputModalities.includes("image")
-    const isChat =
+    const isTextOnlyChat =
+      !isImageGen &&
       (lowerKinds.length === 0 || lowerKinds.includes("chat")) &&
       (outputModalities.length === 0 || outputModalities.includes("text"))
-    if (!isChat && !isImageGen) continue
+    if (!isTextOnlyChat && !isImageGen) continue
 
     const { price, maxPrice } = parseNagaModelPricing(Array.isArray(m.pricing) ? m.pricing : m.naga_pricing)
     out.push({

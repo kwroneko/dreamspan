@@ -749,11 +749,19 @@ function NewConnectionForm({
         <section aria-label="Test" className="flex flex-col gap-3 border-t border-border pt-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-base font-semibold">{firstModel ? "First chat model" : "Test connection"}</h2>
-            <Button hint={TEST_HINT} onClick={() => void test(sendTo)} pending={testing.pending}>
-              Test
-            </Button>
+            {!isImageOnly && (
+              <Button hint={TEST_HINT} onClick={() => void test(sendTo)} pending={testing.pending}>
+                Test
+              </Button>
+            )}
           </div>
-          {check && (
+          {isImageOnly && (
+            <p className="text-sm text-muted">
+              This is a dedicated image-generation provider. Save the connection and pick a default model in Settings →
+              Image models.
+            </p>
+          )}
+          {!isImageOnly && check && (
             <CheckResult
               result={check}
               sending={testing.pending}

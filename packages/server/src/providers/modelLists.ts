@@ -47,7 +47,8 @@ const OpenAiModel = Schema.Struct({
         completion: PerToken,
         input_cache_read: PerToken,
         input_cache_write: PerToken,
-        image: PerToken
+        image: PerToken,
+        image_output: PerToken
       })
     )
   ),
@@ -188,7 +189,7 @@ const defined = <A extends Record<string, unknown>>(record: A) =>
     [K in keyof A]?: NonNullable<A[K]>
   }
 
-const OPENAI_IMAGE_ONLY_RE = /^(?:gpt-image-|dall-e-|chatgpt-image-)/i
+const OPENAI_IMAGE_ONLY_RE = /(?:^|\/)(?:gpt-image-|dall-e-|chatgpt-image-)/i
 
 const fromOpenAi = (model: typeof OpenAiModel.Type, isOpenRouter = false): ModelUpstream => {
   const input = perMillion(model.pricing?.prompt)
@@ -203,14 +204,15 @@ const fromOpenAi = (model: typeof OpenAiModel.Type, isOpenRouter = false): Model
   const imageOnly =
     openAiImageOnly || (hasImageOut && outModalities !== undefined && !outModalities.includes("text")) || undefined
   const imageWire = imageGen ? (isOpenRouter ? ("openrouter" as const) : ("openai-images" as const)) : undefined
-  const perImageRaw = model.pricing?.image
-  const perImage =
-    perImageRaw !== undefined &&
-    perImageRaw !== null &&
-    Number.isFinite(Number(perImageRaw)) &&
-    Number(perImageRaw) >= 0
-      ? Number(perImageRaw)
-      : undefined
+  // OpenRouter's `pricing.image` is the per-INPUT-image vision charge on text models, NOT a
+  // per-request surcharge. Only `pricing.image_output` (or `pricing.image` on pure image-only
+  // models that have no token pricing) represents an output image generation price.
+  const parseNonNeg = (raw: string | number | null | undefined) =>
+    raw !== undefined && raw !== null && Number.isFinite(Number(raw)) && Number(raw) >= 0 ? Number(raw) : undefined
+  const perImageOut = parseNonNeg(model.pricing?.image_output)
+  const perImageFallback =
+    imageOnly === true && input === undefined && output === undefined ? parseNonNeg(model.pricing?.image) : undefined
+  const perImage = imageGen ? (perImageOut ?? perImageFallback) : undefined
   const parameters = model.supported_parameters
   return defined({
     name: model.name,
@@ -230,7 +232,7 @@ const fromOpenAi = (model: typeof OpenAiModel.Type, isOpenRouter = false): Model
             output,
             cacheRead: perMillion(model.pricing?.input_cache_read),
             cacheWrite: perMillion(model.pricing?.input_cache_write),
-            ...(perImage !== undefined ? { perRequest: perImage } : {})
+            ...(imageOnly === true && perImage !== undefined ? { perRequest: perImage } : {})
           })
         : perImage !== undefined
           ? { input: 0, output: 0, perRequest: perImage }
@@ -482,6 +484,7 @@ const MAX_PAGES = 20
 /** The list formats the built-in kinds use; a plugin kind brings its own lister. */
 export const modelListers: Record<
   | "openai"
+  | "openrouter"
   | "anthropic"
   | "google"
   | "openrouterDecisions"
@@ -497,6 +500,16 @@ export const modelListers: Record<
   naga: (request) => listNagaModels(request, "chat.completions"),
   nagaMessages: (request) => listNagaModels(request, "messages"),
   nagaResponses: (request) => listNagaModels(request, "responses"),
+
+  openrouter: (request) =>
+    getJson(
+      request,
+      joinUrl(request.baseUrl, "models"),
+      request.apiKey ? { authorization: `Bearer ${request.apiKey}` } : {}
+    ).pipe(
+      Effect.flatMap(decode(OpenAiList)),
+      Effect.map((list) => list.data.map((model) => ({ key: model.id, upstream: fromOpenAi(model, true) })))
+    ),
 
   openai: (request) => {
     const isOpenRouter = URL.canParse(request.baseUrl) && new URL(request.baseUrl).hostname === "openrouter.ai"

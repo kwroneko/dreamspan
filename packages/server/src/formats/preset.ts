@@ -420,7 +420,8 @@ const readPreset = (file: Json, r: ReportBuilder): PresetDoc => {
         "absent_gap_prompt",
         "absent_join_prompt",
         "prep_prompt",
-        "post_sync_prompt"
+        "post_sync_prompt",
+        "sidecar_prompt"
       ]
         .filter((key) => src[key] !== undefined)
         .map((key) => [key, str(key, "")])

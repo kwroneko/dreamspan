@@ -8,9 +8,14 @@ import type { ConnectionId, ModelId } from "@dreamspan/shared/providers.ts"
 import { Effect } from "effect"
 import type { Reader, Writer } from "../db/Database.ts"
 import { describeImage } from "../importer/images.ts"
-import { readMedia, storeMedia } from "../importer/mediaFiles.ts"
+import { discardMedia, readMedia, storeMedia } from "../importer/mediaFiles.ts"
+import type { MediaHolds } from "../importer/MediaHolds.ts"
+import { SUPPORTED_IMAGE_MIMES } from "../providers/imageGen.ts"
 import type { Providers } from "../providers/Providers.ts"
 import type { ToolContext } from "./tools.ts"
+
+const MAX_SAVE_IMAGE_BYTES = 32 * 1024 * 1024
+const DEFAULT_READ_MEDIA_MAX_BYTES = 10 * 1024 * 1024
 
 export const makeRolloutMediaHost = (input: {
   readonly dataDir: string
@@ -21,6 +26,8 @@ export const makeRolloutMediaHost = (input: {
   readonly reader: Reader["Service"]
   readonly writer: Writer["Service"]
   readonly providers?: Providers["Service"]
+  readonly holds?: MediaHolds["Service"]
+  readonly auto?: string | null
   readonly defaultImageModel?: { readonly connection: ConnectionId; readonly model: ModelId } | null
 }): NonNullable<ToolContext["media"]> => ({
   dataDir: input.dataDir,
@@ -36,40 +43,75 @@ export const makeRolloutMediaHost = (input: {
             attribution: {
               chatId: input.chatId,
               rolloutId: input.rolloutId,
-              versionId: input.versionId
+              versionId: input.versionId,
+              ...(input.auto !== undefined ? { auto: input.auto } : {})
             }
           })
       }
     : {}),
-  saveRolloutImage: (bytes, fallbackMime = "image/png") =>
+  saveRolloutImage: (bytes) =>
     Effect.gen(function* () {
+      if (bytes.byteLength === 0 || bytes.byteLength > MAX_SAVE_IMAGE_BYTES) {
+        return yield* Effect.fail(new Error("Image bytes are empty or exceed the 32 MiB limit."))
+      }
       const info = describeImage(bytes)
-      const mime = info?.mime ?? fallbackMime
+      if (!SUPPORTED_IMAGE_MIMES.has(info.mime)) {
+        return yield* Effect.fail(
+          new Error(`Unsupported image format (${info.mime}); only PNG, JPEG, GIF, and WebP images are supported.`)
+        )
+      }
       const sha256 = createHash("sha256").update(bytes).digest("hex")
-      yield* storeMedia(input.dataDir, sha256, bytes).pipe(Effect.mapError((e) => new Error(String(e))))
-      const recorded = yield* input.writer
-        .RecordRolloutMedia({
-          userId: input.userId,
-          rolloutId: input.rolloutId,
-          sha256,
-          mime,
-          byteSize: bytes.byteLength,
-          width: info?.width ?? null,
-          height: info?.height ?? null
-        })
-        .pipe(Effect.mapError((e) => new Error(String(e))))
+      const persist = Effect.gen(function* () {
+        yield* storeMedia(input.dataDir, sha256, bytes).pipe(Effect.mapError((e) => new Error(String(e))))
+        return yield* input.writer
+          .RecordRolloutMedia({
+            userId: input.userId,
+            rolloutId: input.rolloutId,
+            sha256,
+            mime: info.mime,
+            byteSize: bytes.byteLength,
+            width: info.width,
+            height: info.height
+          })
+          .pipe(
+            Effect.tapError(() =>
+              discardMedia(
+                input.dataDir,
+                sha256,
+                input.reader
+                  .IsMediaRecorded({ sha256 })
+                  .pipe(Effect.map((recorded) => recorded || (input.holds?.pending.has(sha256) ?? false)))
+              ).pipe(Effect.ignore)
+            ),
+            Effect.mapError((e) => new Error(String(e)))
+          )
+      })
+      const recorded = input.holds ? yield* input.holds.holding([sha256], persist) : yield* persist
       return {
         mediaId: recorded.mediaId,
-        mime,
-        width: info?.width ?? null,
-        height: info?.height ?? null
+        mime: info.mime,
+        width: info.width,
+        height: info.height
       }
     }),
-  readOwnedMedia: (mediaId) =>
+  readOwnedMedia: (mediaId, opts) =>
     Effect.gen(function* () {
+      const maxBytes = opts?.maxBytes ?? DEFAULT_READ_MEDIA_MAX_BYTES
       const file = yield* input.reader
         .GetMediaFile({ userId: input.userId, mediaId, includeRollout: true, includeStaged: true })
         .pipe(Effect.mapError(() => new Error(`Image "${mediaId}" was not found or is not accessible.`)))
+      if (!SUPPORTED_IMAGE_MIMES.has(file.mime)) {
+        return yield* Effect.fail(
+          new Error(`Media "${mediaId}" is ${file.mime}, not a supported inline image (PNG, JPEG, GIF, or WebP).`)
+        )
+      }
+      if (file.byteSize > maxBytes) {
+        return yield* Effect.fail(
+          new Error(
+            `Image "${mediaId}" is too large (${Math.round(file.byteSize / 1024)} KB; limit ${Math.round(maxBytes / (1024 * 1024))} MB).`
+          )
+        )
+      }
       const bytes = yield* readMedia(input.dataDir, file.path).pipe(
         Effect.mapError(() => new Error(`Could not read stored bytes for image "${mediaId}".`))
       )

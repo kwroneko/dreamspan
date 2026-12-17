@@ -62,6 +62,24 @@ export const enabledStoryServers = (
     .filter((connection) => mcpStoryOn(connection, choices) && allowedTools(connection).length > 0)
     .map((connection) => ({ connection, grant: "allow" as const }))
 
+/**
+ * The servers explicitly opted in for the Sidecar phase: must be enabled for this story branch
+ * (`mcpStoryOn`) AND explicitly opted into Sidecar (`sidecarChoices[id] === true`).
+ */
+export const enabledSidecarServers = (
+  connections: ReadonlyArray<McpConnection>,
+  mcpChoices: Readonly<Record<string, boolean>> | undefined,
+  sidecarChoices: Readonly<Record<string, boolean>> | undefined
+): ReadonlyArray<McpWorkshopEntry> =>
+  connections
+    .filter(
+      (connection) =>
+        mcpStoryOn(connection, mcpChoices) &&
+        sidecarChoices?.[connection.id] === true &&
+        allowedTools(connection).length > 0
+    )
+    .map((connection) => ({ connection, grant: "allow" as const }))
+
 /** How many of a server's tools the user allowed. */
 export const allowedToolCount = (connection: McpConnection) => allowedTools(connection).length
 
@@ -308,7 +326,7 @@ const toolFor = (
         } satisfies ToolOutput
       const shown = resultOf(outcome.result, context.vision === true)
       const savedNotes: Array<string> = []
-      if (context.media && shown.rawImages.length > 0) {
+      if (!workshop && context.media && shown.rawImages.length > 0) {
         for (let i = 0; i < shown.rawImages.length; i++) {
           const img = shown.rawImages[i]!
           const saved = yield* context.media

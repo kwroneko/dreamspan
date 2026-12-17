@@ -21,6 +21,20 @@ const readGalleries = (ctx: ToolContext, chatId?: ChatId) =>
     return { local, global }
   })
 
+class AmbiguousBackgroundError extends Error {
+  readonly _tag = "AmbiguousBackgroundError"
+}
+
+const readStoryGalleries = (ctx: ToolContext) =>
+  ctx.reader
+    .ListStoryVisualAssets({
+      userId: ctx.userId,
+      chatId: ctx.chatId,
+      forkId: ctx.forkId,
+      leafSlotId: ctx.leafSlotId
+    })
+    .pipe(Effect.map((res) => ({ local: res.chatBackgrounds, global: res.globalBackgrounds })))
+
 const findImage = (
   name: string,
   { local, global }: { local: ReadonlyArray<ChatBackgroundEntry>; global: ReadonlyArray<ChatBackgroundEntry> }
@@ -33,7 +47,7 @@ const findImage = (
       if (matches.length === 1) return matches[0]!
       if (matches.length > 1)
         return yield* Effect.fail(
-          new Error("Several images have that name. List backgrounds and select one by mediaId.")
+          new AmbiguousBackgroundError("Several images have that name. List backgrounds and select one by mediaId.")
         )
     }
     return yield* Effect.fail(new Error("No available image has that name or mediaId. Use list to see your choices."))
@@ -91,13 +105,15 @@ export const setChatBackground: RolloutTool<Static<typeof setChatBgParameters>> 
     safely(
       Effect.gen(function* () {
         const selection = background.trim()
-        if (selection === "list") return { text: JSON.stringify(yield* readGalleries(ctx, ctx.chatId)) }
+        if (selection === "list") return { text: JSON.stringify(yield* readStoryGalleries(ctx)) }
         let value: SceneBackground
         if (selection === "default") value = { mode: "default" }
         else if (isSolid(selection)) value = { mode: "solid" }
         else {
-          const galleries = yield* readGalleries(ctx, ctx.chatId)
-          const existing = yield* findImage(selection, galleries).pipe(Effect.orElseSucceed(() => null))
+          const galleries = yield* readStoryGalleries(ctx)
+          const existing = yield* findImage(selection, galleries).pipe(
+            Effect.catch((err) => (err instanceof AmbiguousBackgroundError ? Effect.fail(err) : Effect.succeed(null)))
+          )
           if (existing) {
             const desc = description?.trim() || existing.description
             value = {
@@ -107,6 +123,12 @@ export const setChatBackground: RolloutTool<Static<typeof setChatBgParameters>> 
               ...(desc ? { description: desc } : {})
             }
           } else {
+            if (selection.length > 100) {
+              return {
+                text: "No available image has that name or mediaId. Use list to see your choices.",
+                isError: true
+              }
+            }
             // Treat as a rollout/owned mediaId to register into the chat-local gallery.
             const label = name?.trim() || selection.slice(0, 64)
             const desc = description?.trim()
@@ -125,6 +147,7 @@ export const setChatBackground: RolloutTool<Static<typeof setChatBgParameters>> 
           events: [{ key: "chat.background", value }],
           result: savedToolResult(ctx, `Background: ${sceneBackgroundName(value)}`)
         })
+        if (!saved.replayed) ctx.onDisplayChanged?.()
         return { text: saved.result }
       })
     )

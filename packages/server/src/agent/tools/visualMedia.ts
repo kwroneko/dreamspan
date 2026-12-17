@@ -12,6 +12,7 @@ import type { RolloutTool, ToolContext, ToolOutput } from "../tools.ts"
 const strict = { additionalProperties: false } as const
 const MAX_GENERATE_PER_ROLLOUT = 3
 const MAX_INSPECT_BYTES = 5 * 1024 * 1024
+const MAX_REFERENCE_BYTES = 10 * 1024 * 1024
 const GEN_COUNT_KEY = "visualMedia:generateCount"
 
 const safely = <E>(effect: Effect.Effect<ToolOutput, E>) =>
@@ -125,16 +126,10 @@ export const inspectImageTool: RolloutTool<Static<typeof inspectImageParams>> = 
     safely(
       Effect.gen(function* () {
         if (!ctx.media) return { text: "Image inspection is unavailable in this run.", isError: true }
-        const file = yield* ctx.media.readOwnedMedia(media_id.trim())
+        const file = yield* ctx.media.readOwnedMedia(media_id.trim(), { maxBytes: MAX_INSPECT_BYTES })
         if (!ctx.vision) {
           return {
             text: `Loaded image ${media_id.trim()} (${file.mime}, ${file.bytes.byteLength} bytes), but the current model does not support vision input.`
-          }
-        }
-        if (file.bytes.byteLength > MAX_INSPECT_BYTES) {
-          return {
-            text: `Image ${media_id.trim()} is too large (${Math.round(file.bytes.byteLength / 1024)} KB; limit 5 MB) to inspect directly.`,
-            isError: true
           }
         }
         return {
@@ -263,6 +258,12 @@ export const generateImageTool: RolloutTool<Static<typeof generateImageParams>> 
         if (!ctx.media?.generateImage) {
           return { text: "Image generation is unavailable in this run.", isError: true }
         }
+        // Replay receipt if this toolCallId already ran before a resume, preventing double-billing.
+        const prior = yield* ctx.reader
+          .RolloutToolReceipt({ userId: ctx.userId, rolloutId: ctx.rolloutId, toolCallId: ctx.toolCallId })
+          .pipe(Effect.orElseSucceed(() => null))
+        if (prior !== null) return prior
+
         const used = (ctx.cache.get(GEN_COUNT_KEY) as number | undefined) ?? 0
         if (used >= MAX_GENERATE_PER_ROLLOUT) {
           return {
@@ -288,7 +289,7 @@ export const generateImageTool: RolloutTool<Static<typeof generateImageParams>> 
 
         const references: Array<ImageGenReference> = []
         for (const spec of refSpecs) {
-          const loaded = yield* ctx.media.readOwnedMedia(spec.mediaId.trim())
+          const loaded = yield* ctx.media.readOwnedMedia(spec.mediaId.trim(), { maxBytes: MAX_REFERENCE_BYTES })
           references.push({
             bytes: loaded.bytes,
             mime: loaded.mime,
@@ -331,8 +332,19 @@ export const generateImageTool: RolloutTool<Static<typeof generateImageParams>> 
             visionImages.push({ data: Buffer.from(img.bytes).toString("base64"), mimeType: saved.mime })
           }
         }
+        const text = `${savedLines.join("\n")}\n\nNext: call attach_image, set_chat_background, or save_asset with the mediaId if this looks good (attempt ${used + 1}/${MAX_GENERATE_PER_ROLLOUT}).`
+        const recordedText = yield* ctx.writer
+          .RecordRolloutEffects({
+            userId: ctx.userId,
+            rolloutId: ctx.rolloutId,
+            toolCallId: ctx.toolCallId,
+            result: text,
+            isError: false,
+            effects: []
+          })
+          .pipe(Effect.orElseSucceed(() => text))
         return {
-          text: `${savedLines.join("\n")}\n\nNext: call attach_image, set_chat_background, or save_asset with the mediaId if this looks good (attempt ${used + 1}/${MAX_GENERATE_PER_ROLLOUT}).`,
+          text: recordedText,
           ...(visionImages.length > 0 ? { images: visionImages } : {})
         }
       })

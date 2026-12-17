@@ -112,6 +112,7 @@ export const makeChatHandlers = Effect.gen(function* () {
   const warmth = yield* CacheWarmth
   const generations = yield* Generations
   const generator = yield* Generator
+  const sidecars = yield* Effect.serviceOption(SidecarRunner)
 
   const userId = Effect.map(CurrentUser, (user) => user.id)
 
@@ -180,16 +181,21 @@ export const makeChatHandlers = Effect.gen(function* () {
       return chat
     })
 
-  /** Stops the chat's generations whose versions went to the bin. */
+  /** Stops the chat's generations and sidecars whose versions went to the bin. */
   const stopDeleted = (user: UserId, chatId: ChatId) =>
     Effect.gen(function* () {
       const running = generations.runningIn(chatId)
-      const live = new Set(
-        running.length === 0 ? [] : yield* reader.LiveVersions({ userId: user, versionIds: running })
-      )
+      const sidecarVersions = Option.isSome(sidecars) ? sidecars.value.liveIn(chatId).map((s) => s.versionId) : []
+      const all = [...new Set([...running, ...sidecarVersions])]
+      const live = new Set(all.length === 0 ? [] : yield* reader.LiveVersions({ userId: user, versionIds: all }))
       yield* Effect.forEach(running, (versionId) =>
         live.has(versionId) ? Effect.void : Effect.ignore(generations.stop(user, versionId))
       )
+      if (Option.isSome(sidecars)) {
+        yield* Effect.forEach(sidecarVersions, (versionId) =>
+          live.has(versionId) ? Effect.void : Effect.ignore(sidecars.value.stop(user, versionId))
+        )
+      }
     })
 
   /**
@@ -1253,6 +1259,7 @@ export const makeMessageVersionHandlers = Effect.gen(function* () {
   const hub = yield* ChatHub
   const generator = yield* Generator
   const generations = yield* Generations
+  const notices = yield* Notices
   const sidecars = yield* Effect.serviceOption(SidecarRunner)
   const userId = Effect.map(CurrentUser, (user) => user.id)
   const needGenerator = Option.isSome(generator)
@@ -1438,13 +1445,15 @@ export const makeMessageVersionHandlers = Effect.gen(function* () {
     UpdateChatBackground: ({ chatId, mediaId, name, description }) =>
       Effect.gen(function* () {
         const id = yield* userId
-        return yield* writer.UpdateChatBackground({
+        const updated = yield* writer.UpdateChatBackground({
           userId: id,
           ...(chatId === undefined ? {} : { chatId }),
           mediaId,
           ...(name === undefined ? {} : { name }),
           ...(description === undefined ? {} : { description })
         })
+        notices.publish(id, { _tag: "DisplayPrefsChanged" })
+        return updated
       }).pipe(internal("UpdateChatBackground"))
   } satisfies Pick<
     Parameters<typeof AppApi.of>[0],

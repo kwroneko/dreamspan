@@ -244,6 +244,7 @@ export class ChatSession {
   }
   /** Unmounts for the live atoms kept alive while their version generates, shown or not. */
   private readonly live = new Map<VersionId, () => void>()
+  private readonly liveSidecars = new Set<VersionId>()
   /** Deltas received since the last frame, by version. */
   private readonly pending = new Map<VersionId, Array<LiveDelta>>()
   /** Reasoning received since the last frame, by version, applied as the text's deltas are. */
@@ -791,6 +792,8 @@ export class ChatSession {
     if (this.subscription) Effect.runFork(Fiber.interrupt(this.subscription))
     for (const unmount of this.live.values()) unmount()
     this.live.clear()
+    for (const id of this.liveSidecars) this.registry.set(liveSidecar(id), null)
+    this.liveSidecars.clear()
   }
 
   // --- Reading windows
@@ -1262,7 +1265,10 @@ export class ChatSession {
           if (blocks) this.registry.set(liveBlocks(versionId), blocks)
           if (waitingFor) this.registry.set(liveWaitingFor(versionId), waitingFor)
         }
+        const incomingSidecars = new Set<VersionId>()
         for (const { versionId, label, steps } of event.liveSidecars ?? []) {
+          incomingSidecars.add(versionId)
+          this.liveSidecars.add(versionId)
           this.registry.set(liveSidecar(versionId), {
             status: "running",
             ...(label ? { label } : {}),
@@ -1276,6 +1282,12 @@ export class ChatSession {
         // event: its live text would hide the saved one.
         const live = new Set(event.live.map((l) => l.versionId))
         for (const id of [...this.live.keys()]) if (!live.has(id)) this.endLive(id)
+        for (const id of [...this.liveSidecars]) {
+          if (!incomingSidecars.has(id)) {
+            this.liveSidecars.delete(id)
+            this.registry.set(liveSidecar(id), null)
+          }
+        }
         for (const listener of this.choiceListeners) listener(null)
         this.reload()
         return
@@ -1338,17 +1350,20 @@ export class ChatSession {
         return
       case "Sidecar":
         if (event.status === "running") {
+          this.liveSidecars.add(event.versionId)
           this.registry.set(liveSidecar(event.versionId), {
             status: "running",
             ...(event.label ? { label: event.label } : {}),
             ...(event.steps ? { steps: event.steps } : {})
           })
         } else if (event.status === "failed") {
+          this.liveSidecars.add(event.versionId)
           this.registry.set(liveSidecar(event.versionId), {
             status: "failed",
             ...(event.label ? { error: event.label } : {})
           })
         } else {
+          this.liveSidecars.delete(event.versionId)
           this.registry.set(liveSidecar(event.versionId), null)
         }
         return

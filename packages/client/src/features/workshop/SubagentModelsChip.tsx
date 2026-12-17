@@ -392,20 +392,22 @@ function usePrepModelSelection(session: ChatSession): PrepModelSelection {
     lock: {
       locked,
       change: (on: boolean) => {
-        if (on) {
-          void session.changeCast({ _tag: "SplitMode", mode: resolved.splitMode })
-          void session.changeCast({ _tag: "PrepModel", pick: resolved.prepModel })
-          void session.changeCast({ _tag: "PostSyncModel", pick: resolved.postSyncModel })
-          void session.changeCast({ _tag: "SidecarModel", pick: resolved.sidecarModel })
-          void session.changeCast({ _tag: "SidecarTiming", timing: resolved.sidecarTiming })
-        } else {
-          void session.changeCast({ _tag: "SplitMode", mode: null })
-          void session.changeCast({ _tag: "PrepModel", pick: null })
-          void session.changeCast({ _tag: "PostSyncModel", pick: null })
-          void session.changeCast({ _tag: "SidecarModel", pick: null })
-          void session.changeCast({ _tag: "SidecarTiming", timing: null })
-          if (cast?.postSync !== undefined) void session.changeCast({ _tag: "PostSync", on: null })
-        }
+        void (async () => {
+          if (on) {
+            await session.changeCast({ _tag: "SplitMode", mode: resolved.splitMode })
+            await session.changeCast({ _tag: "PrepModel", pick: resolved.prepModel })
+            await session.changeCast({ _tag: "PostSyncModel", pick: resolved.postSyncModel })
+            await session.changeCast({ _tag: "SidecarModel", pick: resolved.sidecarModel })
+            await session.changeCast({ _tag: "SidecarTiming", timing: resolved.sidecarTiming })
+          } else {
+            await session.changeCast({ _tag: "SplitMode", mode: null })
+            await session.changeCast({ _tag: "PrepModel", pick: null })
+            await session.changeCast({ _tag: "PostSyncModel", pick: null })
+            await session.changeCast({ _tag: "SidecarModel", pick: null })
+            await session.changeCast({ _tag: "SidecarTiming", timing: null })
+            if (cast?.postSync !== undefined) await session.changeCast({ _tag: "PostSync", on: null })
+          }
+        })()
       }
     },
     setSplitMode: async (mode) => {
@@ -576,10 +578,15 @@ function PrepModelPickerSection({
               <span className="text-xs font-medium text-text">Sidecar timing</span>
               <Select<SidecarTiming>
                 ariaLabel="Sidecar timing"
-                items={SIDECAR_TIMING_ITEMS}
-                value={prep.sidecarTiming}
+                items={hasPrep ? SIDECAR_TIMING_ITEMS : SIDECAR_TIMING_ITEMS.filter((i) => i.value === "after_write")}
+                value={hasPrep ? prep.sidecarTiming : "after_write"}
                 onValueChange={(next) => void prep.setSidecarTiming(next)}
               />
+              {!hasPrep && (
+                <p className="text-xs text-muted">
+                  Switch Turn workflow to a Prep mode to run Sidecar concurrently during Write.
+                </p>
+              )}
             </div>
           )}
         </div>

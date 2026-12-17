@@ -74,8 +74,10 @@ import { RefusalJudge } from "../decision/RefusalJudge.ts"
 import { McpConnections } from "../mcp/McpConnections.ts"
 import { STORY_REF_TOOLS } from "../agent/tools/storyFiles.ts"
 import { WorkshopFiles } from "../files/WorkshopFiles.ts"
+import { MediaHolds } from "../importer/MediaHolds.ts"
 import {
   enabledServers,
+  enabledSidecarServers,
   enabledStoryServers,
   mcpLoadingOverrides,
   mcpOfferTools,
@@ -111,6 +113,7 @@ export const layer = Layer.effect(
     const mcp = Option.getOrUndefined(yield* Effect.serviceOption(McpConnections))
     const workshopFiles = Option.getOrUndefined(yield* Effect.serviceOption(WorkshopFiles))
     const sidecarRunner = Option.getOrUndefined(yield* Effect.serviceOption(SidecarRunner))
+    const mediaHolds = Option.getOrUndefined(yield* Effect.serviceOption(MediaHolds))
 
     // Rollouts a previous process left running ended with it; their versions were
     // interrupted the same way (Generations).
@@ -235,6 +238,24 @@ export const layer = Layer.effect(
             (t.name === readResultTool.id ? (readResultTool as unknown as RolloutTool<never>) : undefined)
           return tool && admitsEffect(profile, tool.effect) ? [tool] : []
         })
+        const resumeDefaults = !profile.allowsOutside
+          ? yield* reader.GetGenerationDefaults({ userId: request.userId }).pipe(Effect.orElseSucceed(() => null))
+          : null
+        const resumeMedia = !profile.allowsOutside
+          ? makeRolloutMediaHost({
+              dataDir: config.dataDir,
+              userId: request.userId,
+              chatId: request.chatId,
+              versionId: request.versionId,
+              rolloutId,
+              reader,
+              writer,
+              providers,
+              ...(mediaHolds ? { holds: mediaHolds } : {}),
+              ...(request.autoGuard !== undefined ? { auto: request.autoGuard } : {}),
+              defaultImageModel: resumeDefaults?.imageModel ?? null
+            })
+          : undefined
         const reply = strategy.run({
           purpose: profile.purpose,
           request,
@@ -261,6 +282,7 @@ export const layer = Layer.effect(
             ...(loadingWireFor(execution, model) ? { loadingWire: loadingWireFor(execution, model)! } : {}),
             reader,
             writer,
+            ...(resumeMedia ? { media: resumeMedia } : {}),
             ...(refusalJudge ? { refusalJudge } : {}),
             ...(profile.allowsOutside
               ? {
@@ -469,6 +491,8 @@ export const layer = Layer.effect(
               reader,
               writer,
               providers,
+              ...(mediaHolds ? { holds: mediaHolds } : {}),
+              ...(request.autoGuard !== undefined ? { auto: request.autoGuard } : {}),
               defaultImageModel
             })
           const mcpListed =
@@ -761,7 +785,7 @@ export const layer = Layer.effect(
             sidecarModelChoice !== null && mcp && !profile.allowsOutside
               ? yield* reader.McpStoryConnections({ userId }).pipe(
                   Effect.map((conns) => {
-                    const servers = enabledStoryServers(conns, resolvedAgent.mcpSidecarChoices).filter(
+                    const servers = enabledSidecarServers(conns, mcpChoices, resolvedAgent.mcpSidecarChoices).filter(
                       (s) => s.connection.transport !== "stdio" || mcp.localPrograms
                     )
                     return servers.length ? mcpOfferTools(mcp, servers) : []
@@ -769,11 +793,11 @@ export const layer = Layer.effect(
                   Effect.orElseSucceed(() => [] as Array<RolloutTool<never>>)
                 )
               : []
-          const sidecarRunTools: ReadonlyArray<RolloutTool<never>> = [...sidecarBuiltinTools, ...sidecarMcpTools]
-          const sameModelChoice = (
-            a: { readonly connection: ConnectionId; readonly model: ModelId },
-            b: { readonly connection: ConnectionId; readonly model: ModelId }
-          ) => a.connection === b.connection && a.model === b.model
+          const sidecarRunTools: ReadonlyArray<RolloutTool<never>> = [
+            ...sidecarBuiltinTools,
+            ...sidecarMcpTools,
+            ...(sidecarMcpTools.length > 0 ? [readResultTool as unknown as RolloutTool<never>] : [])
+          ]
 
           const buildWriteStream = (opts: {
             readonly rolloutId: string
@@ -821,7 +845,7 @@ export const layer = Layer.effect(
                           ) ?? "")
                         : "",
                       speakerCardOnly: plan.assembly?.speakerCardOnly ?? false,
-                      splitPhase: "write",
+                      ...(resolvedAgent.splitMode !== "single" ? { splitPhase: "write" as const } : {}),
                       ...(opts.turnPrep ? { turnPrep: opts.turnPrep } : {}),
                       ...(writeHasStoryFiles && referenceManifest ? { referenceManifest } : {}),
                       ...(writeIsAgentic &&
@@ -1121,6 +1145,7 @@ export const layer = Layer.effect(
                       cardSkills: [],
                       reader,
                       writer,
+                      media: makeMediaFor(rolloutId),
                       ...(refusalJudge ? { refusalJudge } : {}),
                       onChanged: (target) => {
                         hub.publish(target, { _tag: "Reload" })
@@ -1476,6 +1501,12 @@ export const layer = Layer.effect(
                         defaultImageModel,
                         timing,
                         tools: sidecarRunTools,
+                        mcpChoices,
+                        assemblyNow,
+                        ...(partialBatch ? { partialBatch } : {}),
+                        ...(admittedLore ? { admittedLore } : {}),
+                        ...(referenceManifest ? { referenceManifest } : {}),
+                        ...(markerSkills ? { markerSkills } : {}),
                         ...(phase2TurnPrep ? { turnPrep: phase2TurnPrep } : {}),
                         ...(timing === "after_write" ? { writtenReply: writtenText } : {}),
                         ...(timing === "after_write" && writtenReasoningTextArg
@@ -1483,19 +1514,6 @@ export const layer = Layer.effect(
                           : {}),
                         speakerCardOnly: plan.assembly?.speakerCardOnly ?? false,
                         ...(plan.turnCap !== undefined ? { turnCap: plan.turnCap } : {}),
-                        ...(timing === "during_write" && phase1 && sameModelChoice(sidecarModelChoice, prepModelChoice)
-                          ? { sharedWireTools: phase1.wireTools }
-                          : timing === "after_write" &&
-                              hasPrepPhase &&
-                              phase1 &&
-                              sameModelChoice(sidecarModelChoice, prepModelChoice)
-                            ? { sharedWireTools: phase1.wireTools }
-                            : timing === "after_write" &&
-                                !hasPrepPhase &&
-                                writeDone &&
-                                sameModelChoice(sidecarModelChoice, replyModelChoice)
-                              ? { sharedWireTools: writeDone.wireTools }
-                              : {}),
                         request
                       })
                     : Effect.void
@@ -1817,7 +1835,7 @@ export const layer = Layer.effect(
                     ...(loadingWireFor(execution, model) ? { loadingWire: loadingWireFor(execution, model)! } : {}),
                     reader,
                     writer,
-                    media: makeMediaFor(rolloutId),
+                    ...(!profile.allowsOutside ? { media: makeMediaFor(rolloutId) } : {}),
                     ...(refusalJudge ? { refusalJudge } : {}),
                     ...(profile.allowsOutside
                       ? {

@@ -11,8 +11,15 @@ const MAX_INLINE_BACKGROUNDS = 12
 const MAX_INLINE_ASSETS = 12
 const MAX_INLINE_RECENT = 3
 
-const trimLine = (text: string, max = 140) => {
-  const flat = text.replace(/\s+/g, " ").trim()
+const safeText = (text: string, max = 140) => {
+  // Collapse whitespace/control chars and neutralize `<` / `>` so untrusted card names,
+  // asset names, or descriptions cannot forge closing `</story_assets>` tags or inject lines.
+  const flat = text
+    .replace(/[\u0000-\u001f\u007f]+/g, " ")
+    .replace(/</g, "‹")
+    .replace(/>/g, "›")
+    .replace(/\s+/g, " ")
+    .trim()
   return flat.length <= max ? flat : `${flat.slice(0, max - 1)}…`
 }
 
@@ -38,12 +45,12 @@ export const buildStoryAssetsManifest = (
 
         if (data.activeBackground) {
           if (data.activeBackground.mode === "image") {
-            const desc = data.activeBackground.description ? ` — ${trimLine(data.activeBackground.description)}` : ""
+            const desc = data.activeBackground.description ? ` — ${safeText(data.activeBackground.description)}` : ""
             sections.push(
-              `Active background: "${data.activeBackground.name}" (mediaId="${data.activeBackground.mediaId}")${desc}`
+              `Active background: "${safeText(data.activeBackground.name ?? "", 80)}" (mediaId="${safeText(data.activeBackground.mediaId ?? "", 100)}")${desc}`
             )
           } else {
-            sections.push(`Active background: ${data.activeBackground.mode}`)
+            sections.push(`Active background: ${safeText(data.activeBackground.mode, 32)}`)
           }
         }
 
@@ -53,8 +60,8 @@ export const buildStoryAssetsManifest = (
         ]
         if (allBgs.length > 0) {
           const shown = allBgs.slice(0, MAX_INLINE_BACKGROUNDS).map((b) => {
-            const desc = b.description ? ` — ${trimLine(b.description)}` : ""
-            return `- [${b.scope}] "${b.name}" (mediaId="${b.mediaId}")${desc}`
+            const desc = b.description ? ` — ${safeText(b.description)}` : ""
+            return `- [${b.scope}] "${safeText(b.name, 80)}" (mediaId="${safeText(b.mediaId, 100)}")${desc}`
           })
           if (allBgs.length > MAX_INLINE_BACKGROUNDS) {
             shown.push(
@@ -66,8 +73,8 @@ export const buildStoryAssetsManifest = (
 
         if (data.storyAssets.length > 0) {
           const shown = data.storyAssets.slice(0, MAX_INLINE_ASSETS).map((a) => {
-            const desc = a.description ? ` — ${trimLine(a.description)}` : ""
-            return `- [${a.kind}] "${a.name}" (id="${a.id}", mediaId="${a.mediaId}")${desc}`
+            const desc = a.description ? ` — ${safeText(a.description)}` : ""
+            return `- [${safeText(a.kind, 32)}] "${safeText(a.name, 80)}" (id="${safeText(a.id, 64)}", mediaId="${safeText(a.mediaId, 100)}")${desc}`
           })
           if (data.storyAssets.length > MAX_INLINE_ASSETS) {
             shown.push(
@@ -85,25 +92,25 @@ export const buildStoryAssetsManifest = (
             const main = c.assets.find((a) => a.type.toLowerCase() === "icon" && a.name.toLowerCase() === "main")
             const others = c.assets.filter((a) => a !== main)
             const parts: Array<string> = []
-            if (main) parts.push(`portrait mediaId="${main.mediaId}"`)
+            if (main) parts.push(`portrait mediaId="${safeText(main.mediaId, 100)}"`)
             if (others.length > 0) {
               const preview = others
                 .slice(0, 4)
-                .map((a) => `${a.type}:${a.name}("${a.mediaId}")`)
+                .map((a) => `${safeText(a.type, 24)}:${safeText(a.name, 48)}("${safeText(a.mediaId, 100)}")`)
                 .join(", ")
               parts.push(`gallery: ${preview}${others.length > 4 ? ` +${others.length - 4}` : ""}`)
             }
-            if (c.sdPrompt?.positive) parts.push(`tags: ${trimLine(c.sdPrompt.positive, 80)}`)
-            return `- ${c.characterName}: ${parts.join("; ")}`
+            if (c.sdPrompt?.positive) parts.push(`tags: ${safeText(c.sdPrompt.positive, 80)}`)
+            return `- ${safeText(c.characterName, 80)}: ${parts.join("; ")}`
           })
           sections.push(`Present cast visual references:\n${lines.join("\n")}`)
         }
 
         if (data.recentAttachments.length > 0) {
           const lines = data.recentAttachments.slice(0, MAX_INLINE_RECENT).map((a) => {
-            const who = a.speakerName ? `${a.speakerName}: ` : ""
-            const alt = a.altText ? ` — ${trimLine(a.altText)}` : ""
-            return `- ${who}mediaId="${a.mediaId}"${alt}`
+            const who = a.speakerName ? `${safeText(a.speakerName, 60)}: ` : ""
+            const alt = a.altText ? ` — ${safeText(a.altText)}` : ""
+            return `- ${who}mediaId="${safeText(a.mediaId, 100)}"${alt}`
           })
           sections.push(`Recent illustrations (for scene continuity):\n${lines.join("\n")}`)
         }

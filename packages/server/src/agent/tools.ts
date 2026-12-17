@@ -80,7 +80,8 @@ export interface ToolContext {
       Error
     >
     readonly readOwnedMedia: (
-      mediaId: string
+      mediaId: string,
+      opts?: { readonly maxBytes?: number }
     ) => Effect.Effect<{ readonly bytes: Uint8Array; readonly mime: string }, Error>
   }
   /** Values a tool works out once per rollout (the path, the summaries), by key. */

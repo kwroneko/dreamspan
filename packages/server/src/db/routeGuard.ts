@@ -123,7 +123,7 @@ export const makeRouteGuardReadHandlers = Effect.gen(function* () {
           SELECT model_key FROM (
             SELECT model_key, MAX(started_at) AS last_at
             FROM llm_requests
-            WHERE owner_user_id = ${userId} AND connection_id = ${connectionId}
+            WHERE owner_user_id = ${userId} AND connection_id = ${connectionId} AND purpose <> 'image_gen'
             GROUP BY model_key
             UNION ALL
             SELECT model_key, MAX(updated_at) AS last_at

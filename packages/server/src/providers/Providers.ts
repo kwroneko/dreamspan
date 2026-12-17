@@ -7,7 +7,12 @@ import { captureRequestTools } from "./requestTools.ts"
 import { sdkCapabilityDefaults } from "./sdkDefaults.ts"
 import { documentedCachePolicy } from "./cachePolicy.ts"
 import { hasImageBlocks, limitImages } from "./images.ts"
-import { type ImageGenRequest, type ImageGenResult } from "./imageGen.ts"
+import {
+  type ImageGenRequest,
+  type ImageGenResult,
+  MAX_IMAGE_RESPONSE_BYTES,
+  SUPPORTED_IMAGE_MIMES
+} from "./imageGen.ts"
 import { imageSample, payloadImages } from "./imageSamples.ts"
 import { captureToolArguments } from "./toolArguments.ts"
 // The provider layer (spec/PROVIDERS.md): one streaming entry point over pi-ai for the
@@ -108,9 +113,11 @@ import {
   totalInputTokens
 } from "@dreamspan/shared/usage.ts"
 import { createHash } from "node:crypto"
+import { readFile } from "node:fs/promises"
 import { ServerError, StaleWrite } from "@dreamspan/shared/errors.ts"
 import { Cause, Context, Deferred, Effect, Exit, Layer, Option, Queue, Stream } from "effect"
 import { Reader, Writer } from "../db/Database.ts"
+import { makeExternalFetcher } from "../net/externalMedia.ts"
 import { AddressRefused, Network, type ProxyOverride, type RequestNetwork, RedirectRefused } from "../net/Network.ts"
 import { describeRoute, proxyUrlProblem, requestRoute, type Route } from "../net/route.ts"
 import { Secrets } from "../secrets.ts"
@@ -908,6 +915,7 @@ export interface ProvidersShape {
       readonly chatId: ChatId | null
       readonly rolloutId: string | null
       readonly versionId?: VersionId | null
+      readonly auto?: string | null
     }
   }) => Effect.Effect<ImageGenResult, ProviderError | ServerError>
   /**
@@ -1131,6 +1139,20 @@ export const layer = (options: ProvidersOptions = {}) =>
         })
       const secrets = yield* Secrets
       const network = yield* Network
+      const externalImageFetcher = makeExternalFetcher(network, {
+        maxBytes: MAX_IMAGE_RESPONSE_BYTES,
+        timeoutMs: 60_000,
+        types: SUPPORTED_IMAGE_MIMES,
+        declaredType: false
+      })
+      const fetchExternalImageBytes = async (url: string, signal: AbortSignal): Promise<Uint8Array> => {
+        const file = await externalImageFetcher(url, signal, { allowHost: () => true })
+        try {
+          return new Uint8Array(await readFile(file.path))
+        } finally {
+          await file.dispose().catch(() => {})
+        }
+      }
       const registry = yield* ProviderRegistry
       const fallbackRetry = yield* ProviderRetryPolicy
       const policy = options.retry ?? fallbackRetry
@@ -1687,6 +1709,8 @@ export const layer = (options: ProvidersOptions = {}) =>
             return yield* providerError("bad_request", `${prepared.connection.name} is not a UnoRouter connection`)
           const models = yield* fromStorage(reader.ListModels({ userId, connectionId, includeHidden: true }))
           const model = models.find((m) => m.key === modelKey) ?? null
+          if (model && isImageOnlyModel(model))
+            return yield* providerError("unusable", `${modelKey} generates images only; chat route probes don't apply`)
           const isReasoning = model ? (model.overrides.reasoning ?? model.upstream.reasoning ?? null) : null
           return yield* withGatedFetch(
             prepared,
@@ -1770,6 +1794,8 @@ export const layer = (options: ProvidersOptions = {}) =>
             return yield* providerError("bad_request", `${prepared.connection.name} is not an InferHub connection`)
           const models = yield* fromStorage(reader.ListModels({ userId, connectionId, includeHidden: true }))
           const model = models.find((m) => m.key === modelKey) ?? null
+          if (model && isImageOnlyModel(model))
+            return yield* providerError("unusable", `${modelKey} generates images only; chat route probes don't apply`)
           const isReasoning = model ? (model.overrides.reasoning ?? model.upstream.reasoning ?? null) : null
           return yield* withGatedFetch(
             prepared,
@@ -1830,6 +1856,8 @@ export const layer = (options: ProvidersOptions = {}) =>
             return yield* providerError("bad_request", `${prepared.connection.name} is not a NagaAI connection`)
           const models = yield* fromStorage(reader.ListModels({ userId, connectionId, includeHidden: true }))
           const model = models.find((m) => m.key === modelKey) ?? null
+          if (model && isImageOnlyModel(model))
+            return yield* providerError("unusable", `${modelKey} generates images only; chat route probes don't apply`)
           const isReasoning = model ? (model.overrides.reasoning ?? model.upstream.reasoning ?? null) : null
           const mergedNaga = mergeNagaRouting(
             prepared.settings.naga,
@@ -4021,19 +4049,22 @@ export const layer = (options: ProvidersOptions = {}) =>
               duration: TEST_TIMEOUT_MS,
               orElse: () => Effect.fail(providerError("network", `no answer in ${TEST_TIMEOUT_MS / 1000} s`))
             }),
-            Effect.map((listed) => ({
-              ok: true,
-              // A catalog is built in: nothing was sent to list it.
-              detail: `${listed.length} ${listed.length === 1 ? "model" : "models"} ${catalog ? "in the built-in list" : "listed"}`,
-              route,
-              models: listed.length as number | null,
-              reason: null as ProviderErrorReason | null,
-              status: null as number | null,
-              modelKeys: listed.slice(0, TEST_MODEL_KEYS).map((model) => model.key) as ReadonlyArray<string>,
-              ms: Date.now() - started,
-              catalog,
-              listed
-            })),
+            Effect.map((listed) => {
+              const selectable = prepared.kind.imageOnly ? listed : listed.filter((m) => m.upstream.imageOnly !== true)
+              return {
+                ok: true,
+                // A catalog is built in: nothing was sent to list it.
+                detail: `${listed.length} ${listed.length === 1 ? "model" : "models"} ${catalog ? "in the built-in list" : "listed"}`,
+                route,
+                models: listed.length as number | null,
+                reason: null as ProviderErrorReason | null,
+                status: null as number | null,
+                modelKeys: selectable.slice(0, TEST_MODEL_KEYS).map((model) => model.key) as ReadonlyArray<string>,
+                ms: Date.now() - started,
+                catalog,
+                listed
+              }
+            }),
             Effect.catch((error: ProviderError) =>
               Effect.succeed({
                 ok: false,
@@ -4173,6 +4204,8 @@ export const layer = (options: ProvidersOptions = {}) =>
             missingSince: null,
             rowVersion: 0
           })
+          if (isImageOnlyModel(model))
+            return done(providerError("unusable", `${key} generates images only; choose a chat model to test replies`))
           const effective = resolveModel(key, model.upstream, {}, prepared.connection.compat, prepared.settings, {
             ...prepared.connection,
             provider: prepared.provider
@@ -4812,7 +4845,7 @@ export const layer = (options: ProvidersOptions = {}) =>
               "unusable",
               `${prepared.connection.name} is disabled; re-enable it in Settings → Connections or pick another model`
             )
-          if (prepared.connection.providerSettings.imageModelsDisabled)
+          if (prepared.settings.imageModelsDisabled)
             return yield* providerError(
               "unusable",
               `${prepared.connection.name} is disabled for image generation; enable it in Settings → Image models`
@@ -4825,10 +4858,18 @@ export const layer = (options: ProvidersOptions = {}) =>
           const model = yield* fromStorage(reader.GetModel({ userId: request.userId, modelId: request.modelId }))
           if (model.connectionId !== prepared.connection.id)
             return yield* providerError("unusable", "that model belongs to another connection")
+          const explicitWire = model.overrides.imageWire ?? model.upstream.imageWire
+          if (!prepared.kind.imageCapable && !prepared.kind.imageOnly && !explicitWire)
+            return yield* providerError(
+              "unusable",
+              `${prepared.connection.name} does not support image generation; choose an image-capable connection`
+            )
           const wireKind = imageWireOf(model, prepared.kind.id)
           const adapter = registry.imageGenerators.get(wireKind)
           if (!adapter)
             return yield* providerError("unusable", `No image generation adapter is available for ${wireKind}.`)
+          const auto = request.attribution.auto ?? null
+          if (auto !== null) yield* authorizeAuto(request.userId, auto)
           const requestId = uuidv7() as LlmRequestId
           const pricing = {
             settings: yield* fromStorage(reader.GetCostSettings({ userId: request.userId })),
@@ -4837,6 +4878,9 @@ export const layer = (options: ProvidersOptions = {}) =>
             model: model.key
           }
           const target = { kind: prepared.kind.id, api: prepared.api, model: model.key }
+          const sources = sourcesOf(prepared, model)
+          const listPrice = firstPrice(sources)
+          const reservedPerRequest = listPrice?.perRequest !== undefined ? listPrice.perRequest : null
           return yield* limiter
             .withSlot(
               prepared.connection.id,
@@ -4858,19 +4902,27 @@ export const layer = (options: ProvidersOptions = {}) =>
                         provider: prepared.kind.piProvider,
                         modelKey: model.key,
                         startedAt: Date.now(),
-                        reservation: { tokens: 1024, cost: null, currency: null }
+                        reservation: {
+                          tokens: 1024,
+                          cost: reservedPerRequest,
+                          currency: reservedPerRequest !== null ? (listPrice?.currency ?? "USD") : null
+                        }
                       }
                     })
                   )
                   if (!allowed)
                     return yield* providerError("budget_held", "The image generation request is held at its limit.")
 
+                  let route: RequestRoute | null = null
+                  let closed = false
                   const closeLedger = (
                     status: "complete" | "failed" | "aborted",
                     error: ProviderError | null,
                     result?: ImageGenResult
                   ) =>
                     Effect.gen(function* () {
+                      if (closed) return
+                      closed = true
                       const emptyTokenCounts: TokenCounts = {
                         inputUncached: null,
                         output: null,
@@ -4879,28 +4931,39 @@ export const layer = (options: ProvidersOptions = {}) =>
                         cacheWrite: null,
                         cacheWriteLong: null
                       }
+                      const zeroTokenCounts: TokenCounts = {
+                        inputUncached: 0,
+                        output: 0,
+                        reasoning: 0,
+                        cacheRead: 0,
+                        cacheWrite: 0,
+                        cacheWriteLong: 0
+                      }
                       const reportedCostObj =
-                        result?.costUsd !== undefined && result.costUsd !== null
+                        status === "complete" && result?.costUsd !== undefined && result.costUsd !== null
                           ? { amount: result.costUsd, currency: result.costCurrency ?? "USD" }
                           : null
-                      const sources = sourcesOf(prepared, model)
-                      const listPrice = firstPrice(sources)
-                      const fallbackCost =
-                        reportedCostObj !== null
-                          ? { ...reportedCostObj, formula: "reported" }
-                          : listPrice?.perRequest !== undefined
-                            ? {
-                                amount: listPrice.perRequest,
-                                currency: listPrice.currency ?? "USD",
-                                formula: "per_request"
-                              }
-                            : costOf(registry.costs.list(), target, {
-                                counts: emptyTokenCounts,
-                                pricing,
-                                capture: { ...emptyCapture(), reportedCost: reportedCostObj },
-                                price: listPrice,
-                                sources
-                              })
+                      // Only bill on completed requests; evaluate user/cost formulas with zeroed token counts
+                      // so connection-scoped userCostFormula overrides keep precedence over reported & list prices.
+                      const cost =
+                        status !== "complete"
+                          ? null
+                          : (costOf(registry.costs.list(), target, {
+                              counts: zeroTokenCounts,
+                              pricing,
+                              capture: { ...emptyCapture(), reportedCost: result?.costUsd ?? null },
+                              price: listPrice,
+                              sources
+                            }) ??
+                            (reportedCostObj !== null
+                              ? { ...reportedCostObj, formula: "reported" }
+                              : listPrice?.perRequest !== undefined
+                                ? {
+                                    amount: listPrice.perRequest,
+                                    currency: listPrice.currency ?? "USD",
+                                    formula: "per_request"
+                                  }
+                                : null))
                       yield* writer
                         .CloseLlmRequest({
                           userId: request.userId,
@@ -4916,8 +4979,9 @@ export const layer = (options: ProvidersOptions = {}) =>
                             counts: emptyTokenCounts,
                             usageSource: reportedCostObj ? "reported" : "none",
                             rawUsage: null,
-                            reportedCost: result?.costUsd ?? null,
-                            cost: fallbackCost,
+                            reportedCost: status === "complete" ? (result?.costUsd ?? null) : null,
+                            cost,
+                            route,
                             error:
                               error === null
                                 ? null
@@ -4928,12 +4992,33 @@ export const layer = (options: ProvidersOptions = {}) =>
                     })
 
                   const controller = new AbortController()
-                  const out = yield* adapter
+                  const timeoutMs = Math.max(30_000, Math.min(300_000, (prepared.settings.idleTimeoutS ?? 120) * 1000))
+                  const timer = setTimeout(() => controller.abort(), timeoutMs)
+                  const send = observePause(
+                    prepared.connection.id,
+                    "inference",
+                    fetchFor(prepared, (_desc, r) => {
+                      route = requestRoute(r)
+                    })
+                  )
+                  const guardedFetch: typeof globalThis.fetch = async (input, init) => {
+                    if (auto !== null) {
+                      const configuration = await runProviderEffect(authorizeAuto(request.userId, auto), {
+                        signal: controller.signal
+                      })
+                      if (configuration !== null && configuration !== autoConfigurationStamp()) {
+                        throw new Error(autoChanged().message)
+                      }
+                    }
+                    return send(input, init)
+                  }
+                  return yield* adapter
                     .generate({
                       baseUrl: prepared.baseUrl,
                       apiKey: prepared.apiKey,
                       headers: prepared.headers,
-                      fetch: fetchFor(prepared, () => {}),
+                      fetch: guardedFetch,
+                      fetchRemoteImage: fetchExternalImageBytes,
                       scrub: prepared.scrub,
                       request: { ...request.input, modelKey: model.key },
                       signal: controller.signal
@@ -4947,31 +5032,48 @@ export const layer = (options: ProvidersOptions = {}) =>
                               ? "auth"
                               : err.reason === "rate_limit"
                                 ? "rate_limited"
-                                : err.reason === "network"
-                                  ? "network"
-                                  : err.reason === "bad_request"
-                                    ? "bad_request"
-                                    : "unknown",
+                                : err.reason === "unusable"
+                                  ? "unusable"
+                                  : err.reason === "network"
+                                    ? "network"
+                                    : err.reason === "bad_request"
+                                      ? "bad_request"
+                                      : "unknown",
                             err.message,
                             err.status !== null ? { status: err.status } : undefined
                           )
                         )
                       ),
-                      Effect.onInterrupt(() =>
-                        Effect.sync(() => controller.abort()).pipe(
-                          Effect.andThen(closeLedger("aborted", providerError("aborted", "stopped")))
+                      Effect.onExit((exit) =>
+                        Effect.sync(() => {
+                          clearTimeout(timer)
+                          if (Exit.isFailure(exit)) controller.abort()
+                        }).pipe(
+                          Effect.andThen(
+                            Exit.isSuccess(exit)
+                              ? closeLedger("complete", null, exit.value)
+                              : Cause.hasInterruptsOnly(exit.cause)
+                                ? closeLedger("aborted", providerError("aborted", "stopped"))
+                                : closeLedger(
+                                    "failed",
+                                    Option.getOrElse(Cause.findErrorOption(exit.cause), () =>
+                                      providerError("unknown", prepared.scrub(Cause.pretty(exit.cause)))
+                                    )
+                                  )
+                          )
                         )
-                      ),
-                      Effect.tapError((err) => closeLedger("failed", err)),
-                      Effect.tap((res) => closeLedger("complete", null, res))
+                      )
                     )
-                  return out
                 }),
-              { kind: "inference" }
+              { kind: "inference", maxPauseMs: policy.maxDelayMs }
             )
             .pipe(
               Effect.mapError((e) =>
-                e._tag === "ProviderError" || e._tag === "ServerError" ? e : providerError("network", String(e))
+                e._tag === "ConnectionPausedError"
+                  ? pauseError(e)
+                  : e._tag === "ProviderError" || e._tag === "ServerError"
+                    ? e
+                    : providerError("network", String(e))
               )
             )
         })
