@@ -21,7 +21,7 @@ test.describe("host folders", () => {
   const server = serverPerFile({ ...withAdmin, HOST_FOLDERS: hostRoot, ALLOW_UNSANDBOXED_COMMANDS: "1" })
 
   for (const width of [1440, 390])
-    for (const theme of ["light", "dark"] as const)
+    for (const theme of [width === 390 ? "dark" : "light"] as const)
       test(`an admin works in a folder on the server and turns the sandbox off at ${width} ${theme}`, async ({
         page
       }, info) => {

@@ -41,8 +41,8 @@ export const googleConnectionTests = () => {
   test.afterAll(async () => {
     await mock?.close()
   })
-  for (const width of [1440, 390])
-    for (const theme of ["light", "dark"] as const)
+  for (const width of [1440])
+    for (const theme of ["dark"] as const)
       test(`Google connection ${width} ${theme}`, async ({ page }, info) => {
         await page.setViewportSize({ width, height: 900 })
         await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" })

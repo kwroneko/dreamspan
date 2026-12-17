@@ -2,14 +2,13 @@ import { Effect } from "effect"
 import { asUser } from "./support/rpc.ts"
 import { expect, test } from "@playwright/test"
 import { join, resolve } from "node:path"
-import { tmpdir } from "node:os"
 import { ADMIN, apiLogin, serverPerFile, withAdmin } from "./support/server.ts"
 import { expectLayout } from "./support/layoutAudit.ts"
 
 const server = serverPerFile(withAdmin)
-const shots = resolve(process.env.SCREENSHOT_DIR ?? join(tmpdir(), "rp-cost-screenshots"))
+const shots = process.env.SCREENSHOT_DIR ? resolve(process.env.SCREENSHOT_DIR) : undefined
 for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const) {
+  for (const theme of [width === 390 ? "dark" : "light"] as const) {
     test(`custom cost formulas ${width} ${theme}`, async ({ page }, info) => {
       await page.setViewportSize({ width, height: 1000 })
       await page.emulateMedia({ colorScheme: theme })
@@ -76,12 +75,12 @@ for (const width of [1440, 390])
       await page.getByRole("button", { name: "Save pricing", exact: true }).click()
       await expect(page.getByText("Saved. New requests use these prices; past costs stay as recorded.")).toBeVisible()
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width)
-      await page.screenshot({ path: join(shots, `costs-${width}-${theme}-rates.png`), fullPage: true })
+      if (shots) await page.screenshot({ path: join(shots, `costs-${width}-${theme}-rates.png`), fullPage: true })
       await page.getByRole("heading", { level: 1, name: "Costs", exact: true }).scrollIntoViewIfNeeded()
-      await page.screenshot({ path: join(shots, `costs-${width}-${theme}.png`), fullPage: true })
+      if (shots) await page.screenshot({ path: join(shots, `costs-${width}-${theme}.png`), fullPage: true })
       // Every accepted name must leave the editor and Remove action reachable on phones.
       await page.getByLabel("Name", { exact: true }).fill("x".repeat(160))
-      await page.screenshot({ path: join(shots, `costs-${width}-${theme}-long-name.png`), fullPage: true })
+      if (shots) await page.screenshot({ path: join(shots, `costs-${width}-${theme}-long-name.png`), fullPage: true })
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width)
       const removeBounds = await remove.boundingBox()
       expect(removeBounds!.x + removeBounds!.width).toBeLessThanOrEqual(width)

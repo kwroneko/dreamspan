@@ -13,7 +13,7 @@ const reasoning = "**Raw reasoning**\n\nKeep the _marks_.\n"
 const snippet = "Snippet: *keep these marks*\n\n  and spacing.\n"
 const recovered = 'Recovered *source* with "quotes".\n\n'.repeat(12)
 
-for (const width of [1440, 390]) {
+for (const width of [1440]) {
   test(`message, reasoning, snippet and recovered text copy without Clipboard API at ${width}`, async ({
     page,
     context

@@ -6,6 +6,40 @@ import { databaseFile } from "../../src/db/connection.ts"
 import type { Writer } from "../../src/db/Database.ts"
 import { effectiveOverrideSql } from "../../src/db/forkState.ts"
 
+interface PendingFixture {
+  readonly resolve: (results: Array<Array<Record<string, unknown>>>) => void
+  readonly reject: (error: Error) => void
+}
+
+let sharedWorker: Worker | undefined
+let nextRequestId = 1
+const pending = new Map<number, PendingFixture>()
+
+const getFixtureWorker = () => {
+  if (sharedWorker) return sharedWorker
+  const worker = new Worker(process.env.RP_TEST_LCM_FIXTURE_WORKER ?? new URL("./lcmFixtureWorker.ts", import.meta.url))
+  worker.unref()
+  worker.on("message", (message: { id: number; error?: string; results: Array<Array<Record<string, unknown>>> }) => {
+    const entry = pending.get(message.id)
+    if (!entry) return
+    pending.delete(message.id)
+    if (message.error) entry.reject(new Error(message.error))
+    else entry.resolve(message.results)
+  })
+  const failAll = (error: Error) => {
+    if (sharedWorker === worker) sharedWorker = undefined
+    for (const entry of pending.values()) entry.reject(error)
+    pending.clear()
+  }
+  worker.on("error", (error) => failAll(error instanceof Error ? error : new Error(String(error))))
+  worker.on("exit", (code) => {
+    if (pending.size > 0) failAll(new Error(`fixture worker exited ${code} with ${pending.size} pending request(s)`))
+    else if (sharedWorker === worker) sharedWorker = undefined
+  })
+  sharedWorker = worker
+  return worker
+}
+
 export const fixtureSql = (
   dataDir: string,
   statements: ReadonlyArray<{ sql: string; params?: ReadonlyArray<string | number | null> }>,
@@ -14,23 +48,10 @@ export const fixtureSql = (
   Effect.tryPromise(
     () =>
       new Promise<Array<Array<Record<string, unknown>>>>((resolve, reject) => {
-        const worker = new Worker(
-          process.env.RP_TEST_LCM_FIXTURE_WORKER ?? new URL("./lcmFixtureWorker.ts", import.meta.url),
-          {
-            workerData: { dbPath: databaseFile(dataDir), statements, readOnly: options.readOnly ?? false }
-          }
-        )
-        let result: { error?: string; results: Array<Array<Record<string, unknown>>> } | undefined
-        worker.once("message", (message: typeof result) => {
-          result = message
-        })
-        worker.once("error", reject)
-        worker.once("exit", (code) => {
-          // The helper completes only once the worker closed its connection and exited.
-          if (code !== 0 || result === undefined) reject(new Error(`fixture worker exited ${code} without a result`))
-          else if (result.error) reject(new Error(result.error))
-          else resolve(result.results)
-        })
+        const id = nextRequestId++
+        pending.set(id, { resolve, reject })
+        const worker = getFixtureWorker()
+        worker.postMessage({ id, dbPath: databaseFile(dataDir), statements, readOnly: options.readOnly ?? false })
       })
   )
 

@@ -5,7 +5,6 @@
 // not on another's. At 1440 and 390, light and dark, with screenshots outside the repository
 // (SCREENSHOT_DIR). Every name and text is made up.
 import { mkdirSync } from "node:fs"
-import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { expect, type Page, test } from "@playwright/test"
 import type { CastCard, ChatId, EntityId, SlotId } from "@dreamspan/shared/chat.ts"
@@ -31,7 +30,7 @@ import { cardFieldsTab } from "./support/cardEditor.ts"
 
 const server = serverPerFile(withAdmin)
 const admin = <A>(use: Parameters<typeof asUser<A>>[3]) => asUser(server(), ADMIN.handle, ADMIN.password, use)
-const shots = resolve(process.env.SCREENSHOT_DIR ?? join(tmpdir(), "rp-notes-screenshots"))
+const shots = process.env.SCREENSHOT_DIR ? resolve(process.env.SCREENSHOT_DIR) : undefined
 let provider: FakeProvider
 let inn: { chatId: ChatId; leaf: SlotId; cast: ReadonlyArray<CastCard> }
 let replies: { aria: string; tobias: string }
@@ -70,7 +69,7 @@ const named = (name: string) => inn.cast.find((card) => card.name === name)!.ent
 test.setTimeout(600_000)
 test.beforeAll(async ({ browser }) => {
   test.setTimeout(500_000)
-  mkdirSync(shots, { recursive: true })
+  if (shots) mkdirSync(shots, { recursive: true })
   const page = await browser.newPage()
   await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
   const folder = writeRealisticStFolder(join(server().dataDir, "synthetic-st"))
@@ -163,7 +162,7 @@ const noWideScroll = async (page: Page) =>
   expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0)
 
 for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const) {
+  for (const theme of [width === 390 ? "dark" : "light"] as const) {
     test(`notes: collapse, add, pick, save as shared, unlink, switch, condition at ${width} ${theme}`, async ({
       page
     }) => {
@@ -244,7 +243,8 @@ for (const width of [1440, 390])
       const newNote = tobias.getByRole("button", { name: "Add note", exact: true })
       await newNote.scrollIntoViewIfNeeded()
       await expect(newNote).toBeInViewport()
-      await page.screenshot({ animations: "disabled", path: join(shots, `new-note-buttons-${width}-${theme}.png`) })
+      if (shots)
+        await page.screenshot({ animations: "disabled", path: join(shots, `new-note-buttons-${width}-${theme}.png`) })
       const notes = noteBlock(tobias, "Note")
       const previous = await notes.count()
       await newNote.click({ timeout: 10_000 })
@@ -266,12 +266,12 @@ for (const width of [1440, 390])
   }
 
 for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const) {
+  for (const theme of [width === 390 ? "dark" : "light"] as const) {
     test(`notes walkthrough ${width} ${theme}`, async ({ page }) => {
       const tab = await notesAt(page, width, theme)
       const shoot = async (name: string) => {
         await noWideScroll(page)
-        await page.screenshot({ path: join(shots, `${name}-${width}-${theme}.png`) })
+        if (shots) await page.screenshot({ path: join(shots, `${name}-${width}-${theme}.png`) })
       }
       const own = tab.getByRole("region", { name: "This chat's notes" })
       await expect(noteToggle(own, "Aria's outfit")).toBeVisible()

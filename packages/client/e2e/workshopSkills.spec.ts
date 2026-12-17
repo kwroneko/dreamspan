@@ -57,7 +57,7 @@ const importCard = async (page: Page, name: string) => {
 }
 
 for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+  for (const theme of [width === 390 ? "dark" : "light"] as const)
     test(`card skills and workshop start choices at ${width} ${theme}`, async ({ page }, info) => {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
       await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" })

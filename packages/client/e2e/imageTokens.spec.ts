@@ -68,7 +68,7 @@ test.afterAll(async () => {
 })
 
 for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const) {
+  for (const theme of [width === 390 ? "dark" : "light"] as const) {
     test(`image estimates, draft uploads and inspector at ${width} ${theme}`, async ({ page }) => {
       await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
       await page.setViewportSize({ width, height: 900 })

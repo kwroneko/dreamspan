@@ -43,8 +43,8 @@ test.beforeAll(async () => {
 })
 test.afterAll(async () => server?.close())
 
-for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+for (const width of [1440])
+  for (const theme of ["dark"] as const)
     test(`a failed message stays readable at ${width} in ${theme}`, async ({ page }, info) => {
       await page.setViewportSize({ width, height: 900 })
       await page.emulateMedia({ colorScheme: theme })

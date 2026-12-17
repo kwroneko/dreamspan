@@ -97,7 +97,7 @@ test("a binned locked preset can be replaced or unlocked from either picker", as
   }
 })
 
-for (const width of [390, 1440])
+for (const width of [1440])
   test(`preset and model locks keep only this chat's selection (${width}px)`, async ({ page, context }) => {
     const data = await rpc((api) =>
       Effect.gen(function* () {

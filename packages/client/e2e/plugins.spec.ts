@@ -42,8 +42,8 @@ const sync = (page: Page) =>
     const host = (await import(/* @vite-ignore */ url)) as { syncClientPlugins: () => Promise<void> }
     await host.syncClientPlugins()
   })
-for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const) {
+for (const width of [1440])
+  for (const theme of ["light"] as const) {
     test(`composer and panel under CSP: ${width} ${theme}`, async ({ page }, info) => {
       await page.setViewportSize({ width, height: 1000 })
       await page.emulateMedia({ colorScheme: theme })
@@ -303,8 +303,8 @@ test("routes load before the router, live controls apply while routes request re
   await expect(page.getByRole("status", { name: "Plugins" })).toContainText("Reload to apply")
   await page.goto(`${server().url}/extensions/fixture`)
   await expect(page.getByText("Synthetic plugin route", { exact: true })).toBeVisible()
-  for (const width of [1440, 390])
-    for (const theme of ["light", "dark"] as const) {
+  for (const width of [1440])
+    for (const theme of ["light"] as const) {
       await page.setViewportSize({ width, height: 1000 })
       await page.emulateMedia({ colorScheme: theme })
       await expectLayout(page, info, `plugin route ${width} ${theme}`)

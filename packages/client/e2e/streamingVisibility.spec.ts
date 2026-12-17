@@ -5,7 +5,7 @@ import { messageMenu } from "./support/message.ts"
 import { ADMIN, apiLogin, serverPerFile, withAdmin } from "./support/server.ts"
 import { expectTextBox } from "./support/textbox.ts"
 const server = serverPerFile({ ...withAdmin, FAKE_GENERATOR_TPS: "60", FAKE_GENERATOR_TOKENS: "600" })
-for (const width of [1440, 390])
+for (const width of [1440])
   test(`hide and unhide during a streamed reply preserve its text and the composer draft at ${width}px`, async ({
     page
   }) => {

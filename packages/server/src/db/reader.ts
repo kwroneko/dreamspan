@@ -50,148 +50,158 @@ import { makeMcpReadHandlers } from "./mcpReads.ts"
 import { makeReadHandlers } from "./reads.ts"
 import { makeStImportReadHandlers } from "./stImportReads.ts"
 import { makeStImportPlanReadHandlers } from "./stImportPlanReads.ts"
+import { runWarmWorker } from "./warmWorker.ts"
+import type { WorkerRunner } from "effect/workers"
 
-const { dbPath, binLimits } = workerData as { readonly dbPath: string; readonly binLimits?: BinLimits }
+interface ReaderWorkerData {
+  readonly warmPool?: boolean
+  readonly dbPath: string
+  readonly binLimits?: BinLimits
+}
 
 // A handler's defect answers its own request, so the pool (readerPool.ts) takes a Defect
 // message for the protocol failing. Typed through `OpsOf` and `serveOps`, never inferred against
 // the group (opsOf.ts).
-RpcServer.layer<OpsOf<typeof ReadOps>>(ReadOps, { concurrency: 1, disableFatalDefects: true }).pipe(
-  Layer.provide(
-    serveOps(
-      ReadOps,
-      Effect.flatMap(
-        libraryMergePolicies.register(defaultLibraryMergePolicy).pipe(Effect.andThen(makeAssembler)),
-        (assembler) =>
-          Effect.map(
-            Effect.all([
-              makeHistoryReadHandlers.pipe(
-                Effect.flatMap((history) =>
-                  Effect.map(makeAgentHistoryReadHandlers, (agent) => ({ ...history, ...agent }))
-                )
-              ),
-              makeReadHandlers.pipe(Effect.provideService(BinLimitDefaults, binLimits ?? defaultBinLimits)),
-              makeProviderReadHandlers,
-              makeAccountReadHandlers,
-              makeImportReadHandlers,
-              makeChatSetupReadHandlers,
-              // --- ST data folder import (ARCHITECTURE.md §13)
-              makeStImportReadHandlers,
-              makeStImportPlanReadHandlers,
-              makeEditorReadHandlers,
-              makeAssemblyReadHandlers,
-              makeInspectorReadHandlers,
-              makeLcmPlanningHandlers,
-              makeLcmReadHandlers,
-              makeLcmUiReadHandlers,
-              makeLcmEnableReadHandlers,
-              makeMergeReadHandlers,
-              makeAgentReadHandlers,
-              makeMessageSearchHandlers,
-              makeCardTextSearchHandlers,
-              makeLibraryReplaceReadHandlers,
-              makeWorkshopGrantReadHandlers,
-              makeWorkshopSightReadHandlers,
-              makeWorkshopAttachReadHandlers,
-              makePluginReadHandlers,
-              makeMcpReadHandlers,
-              makeFileVersionReadHandlers,
-              makeFileShareReadHandlers,
-              makeWorkingFolderReadHandlers,
-              makeSubagentReadHandlers,
-              makeSubagentSettingReadHandlers,
-              makePersonaLockReadHandlers,
-              makeBlindChatReadHandlers,
-              makeChangeReversalReadHandlers,
-              makeRouteGuardReadHandlers
-            ]),
-            ([
-              history,
-              core,
-              providers,
-              accounts,
-              imports,
-              chatSetup,
-              stImport,
-              stImportPlan,
-              editor,
-              assembly,
-              inspector,
-              planning,
-              lcm,
-              lcmUi,
-              lcmEnable,
-              merges,
-              agent,
-              messageSearch,
-              cardTextSearch,
-              libraryReplace,
-              grants,
-              sight,
-              attached,
-              plugins,
-              mcp,
-              fileVersions,
-              fileShares,
-              workingFolders,
-              subagents,
-              subagentSettings,
-              personaLocks,
-              blindChats,
-              reversals,
-              routeGuard
-            ]) =>
-              ReadOps.of(
-                stateModuleHandlers(
-                  providerDefinitionHandlers(
-                    moduleHandlers({
-                      ...history,
-                      ...core,
-                      ...providers,
-                      ...routeGuard,
-                      ...accounts,
-                      ...imports,
-                      ...chatSetup,
-                      ...stImport,
-                      ...stImportPlan,
-                      ...editor,
-                      ...reversals,
-                      ...assembly,
-                      ...inspector,
-                      ...planning,
-                      ...lcm,
-                      ...lcmUi,
-                      ...lcmEnable,
-                      ...merges,
-                      ...agent,
-                      ...messageSearch,
-                      ...cardTextSearch,
-                      ...libraryReplace,
-                      ...grants,
-                      ...sight,
-                      ...attached,
-                      ...plugins,
-                      ...mcp,
-                      ...fileVersions,
-                      ...fileShares,
-                      ...workingFolders,
-                      ...personaLocks,
-                      ...blindChats,
-                      ...subagents,
-                      ...subagentSettings
-                    })
+const serveReader = ({ dbPath, binLimits }: ReaderWorkerData, runner: Layer.Layer<WorkerRunner.WorkerRunnerPlatform>) =>
+  RpcServer.layer<OpsOf<typeof ReadOps>>(ReadOps, { concurrency: 1, disableFatalDefects: true }).pipe(
+    Layer.provide(
+      serveOps(
+        ReadOps,
+        Effect.flatMap(
+          libraryMergePolicies.register(defaultLibraryMergePolicy).pipe(Effect.andThen(makeAssembler)),
+          (assembler) =>
+            Effect.map(
+              Effect.all([
+                makeHistoryReadHandlers.pipe(
+                  Effect.flatMap((history) =>
+                    Effect.map(makeAgentHistoryReadHandlers, (agent) => ({ ...history, ...agent }))
+                  )
+                ),
+                makeReadHandlers.pipe(Effect.provideService(BinLimitDefaults, binLimits ?? defaultBinLimits)),
+                makeProviderReadHandlers,
+                makeAccountReadHandlers,
+                makeImportReadHandlers,
+                makeChatSetupReadHandlers,
+                // --- ST data folder import (ARCHITECTURE.md §13)
+                makeStImportReadHandlers,
+                makeStImportPlanReadHandlers,
+                makeEditorReadHandlers,
+                makeAssemblyReadHandlers,
+                makeInspectorReadHandlers,
+                makeLcmPlanningHandlers,
+                makeLcmReadHandlers,
+                makeLcmUiReadHandlers,
+                makeLcmEnableReadHandlers,
+                makeMergeReadHandlers,
+                makeAgentReadHandlers,
+                makeMessageSearchHandlers,
+                makeCardTextSearchHandlers,
+                makeLibraryReplaceReadHandlers,
+                makeWorkshopGrantReadHandlers,
+                makeWorkshopSightReadHandlers,
+                makeWorkshopAttachReadHandlers,
+                makePluginReadHandlers,
+                makeMcpReadHandlers,
+                makeFileVersionReadHandlers,
+                makeFileShareReadHandlers,
+                makeWorkingFolderReadHandlers,
+                makeSubagentReadHandlers,
+                makeSubagentSettingReadHandlers,
+                makePersonaLockReadHandlers,
+                makeBlindChatReadHandlers,
+                makeChangeReversalReadHandlers,
+                makeRouteGuardReadHandlers
+              ]),
+              ([
+                history,
+                core,
+                providers,
+                accounts,
+                imports,
+                chatSetup,
+                stImport,
+                stImportPlan,
+                editor,
+                assembly,
+                inspector,
+                planning,
+                lcm,
+                lcmUi,
+                lcmEnable,
+                merges,
+                agent,
+                messageSearch,
+                cardTextSearch,
+                libraryReplace,
+                grants,
+                sight,
+                attached,
+                plugins,
+                mcp,
+                fileVersions,
+                fileShares,
+                workingFolders,
+                subagents,
+                subagentSettings,
+                personaLocks,
+                blindChats,
+                reversals,
+                routeGuard
+              ]) =>
+                ReadOps.of(
+                  stateModuleHandlers(
+                    providerDefinitionHandlers(
+                      moduleHandlers({
+                        ...history,
+                        ...core,
+                        ...providers,
+                        ...routeGuard,
+                        ...accounts,
+                        ...imports,
+                        ...chatSetup,
+                        ...stImport,
+                        ...stImportPlan,
+                        ...editor,
+                        ...reversals,
+                        ...assembly,
+                        ...inspector,
+                        ...planning,
+                        ...lcm,
+                        ...lcmUi,
+                        ...lcmEnable,
+                        ...merges,
+                        ...agent,
+                        ...messageSearch,
+                        ...cardTextSearch,
+                        ...libraryReplace,
+                        ...grants,
+                        ...sight,
+                        ...attached,
+                        ...plugins,
+                        ...mcp,
+                        ...fileVersions,
+                        ...fileShares,
+                        ...workingFolders,
+                        ...personaLocks,
+                        ...blindChats,
+                        ...subagents,
+                        ...subagentSettings
+                      })
+                    )
                   )
                 )
-              )
-          ).pipe(Effect.provideService(WorkerAssembler, assembler))
+            ).pipe(Effect.provideService(WorkerAssembler, assembler))
+        )
       )
-    )
-  ),
-  Layer.provide(readerConnection(dbPath)),
-  Layer.provide(RpcServer.layerProtocolWorkerRunner),
-  Layer.provide(NodeWorkerRunner.layer),
-  Layer.launch,
-  Effect.tapCause((cause) => Effect.logError("Database reader stopped", cause)),
-  Effect.provide(serverLogs),
-  NodeRuntime.runMain({ disableErrorReporting: true })
-)
+    ),
+    Layer.provide(readerConnection(dbPath)),
+    Layer.provide(RpcServer.layerProtocolWorkerRunner),
+    Layer.provide(runner),
+    Layer.launch,
+    Effect.tapCause((cause) => Effect.logError("Database reader stopped", cause)),
+    Effect.provide(serverLogs)
+  )
+
+const initial = workerData as ReaderWorkerData
+if (initial.warmPool) runWarmWorker(serveReader)
+else NodeRuntime.runMain(serveReader(initial, NodeWorkerRunner.layer), { disableErrorReporting: true })

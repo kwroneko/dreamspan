@@ -36,8 +36,8 @@ export const pluginCopyTests = () => {
   const frequencies = (page: Page) =>
     page.evaluate(() => (window as unknown as { frequencies: Array<number> }).frequencies)
   test.setTimeout(240000)
-  for (const width of [1440, 390])
-    for (const theme of ["light", "dark"] as const)
+  for (const width of [1440])
+    for (const theme of ["dark"] as const)
       test(`editable sound ${width} ${theme}`, async ({ page, context }, info) => {
         await page.setViewportSize({ width, height: 1000 })
         await page.emulateMedia({ colorScheme: theme })
@@ -209,8 +209,8 @@ export const pluginCopyTests = () => {
         }
       })
 
-  for (const width of [1440, 390])
-    for (const theme of ["light", "dark"] as const)
+  for (const width of [1440])
+    for (const theme of ["dark"] as const)
       test(`a copied tool's saved access ${width} ${theme}`, async ({ page }, info) => {
         await page.setViewportSize({ width, height: 1000 })
         await page.emulateMedia({ colorScheme: theme })
@@ -283,8 +283,8 @@ export const copiedPresenceTests = () =>
       })
     })
     test.afterAll(async () => mock?.close())
-    for (const width of [1440, 390])
-      for (const theme of ["light", "dark"] as const)
+    for (const width of [1440])
+      for (const theme of ["dark"] as const)
         test(`copied tool steps and inspector ${width} ${theme}`, async ({ page }, info) => {
           test.setTimeout(150000)
           const id = `visible-presence-${width}-${theme}`

@@ -42,8 +42,10 @@ const buildStamp = async (dataDir: string, owner: string, id: string, folder: st
 const root = fileURLToPath(new URL("../../../../", import.meta.url))
 /** Hash the installed source/API closure as well as dependencies and generated worker stamp. */
 export const pluginAppStamp = async (dataDir: string) => {
-  const hash = createHash("sha256")
   const dataRoot = resolve(dataDir)
+  if (process.env.RP_TEST_APP_STAMP && dataRoot !== root && !dataRoot.startsWith(root + "/"))
+    return process.env.RP_TEST_APP_STAMP
+  const hash = createHash("sha256")
   const visit = async (dir: string) => {
     if (dir === dataRoot || dir.startsWith(dataRoot + "/")) return
     for (const entry of (await readdir(dir, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {

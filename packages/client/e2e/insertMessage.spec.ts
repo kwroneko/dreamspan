@@ -115,7 +115,7 @@ for (const [width, height] of [
   [1440, 900],
   [390, 844]
 ] as const) {
-  for (const theme of ["light", "dark"] as const) {
+  for (const theme of ["light"] as const) {
     test(`insert below, written and generated as two cast members, undo and restore (${width}px, ${theme})`, async ({
       page
     }) => {
@@ -267,7 +267,7 @@ for (const [width, height] of [
 }
 
 for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+  for (const theme of [width === 390 ? "dark" : "light"] as const)
     test(`insert above, duplicate written and generated, summary line (${width}px, ${theme})`, async ({ page }) => {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
       await page.emulateMedia({ colorScheme: theme })
@@ -353,7 +353,7 @@ for (const width of [1440, 390])
     })
 
 for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const) {
+  for (const theme of [width === 390 ? "dark" : "light"] as const) {
     test(`duplicate display end, then append after a deleted tip (${width}px, ${theme})`, async ({ page }) => {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
       await page.emulateMedia({ colorScheme: theme })

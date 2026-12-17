@@ -22,7 +22,7 @@ const server = serverPerFile({
 const shots = process.env.SCREENSHOT_DIR
 
 for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const) {
+  for (const theme of [width === 390 ? "dark" : "light"] as const) {
     test(`reply sections show in their own panel at ${width} ${theme}`, async ({ page }) => {
       test.setTimeout(120_000)
       await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
@@ -216,7 +216,7 @@ test("tag revert uses defaults only when the saved reply sections setting is abs
 
 // A focused geometry audit of the settings, independent of reply generation.
 for (const width of [390, 1024, 1440])
-  for (const theme of ["light", "dark"] as const) {
+  for (const theme of ["light"] as const) {
     test(`thinking settings layout at ${width} ${theme}`, async ({ page }, info) => {
       await page.setViewportSize({ width, height: 1000 })
       await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" })

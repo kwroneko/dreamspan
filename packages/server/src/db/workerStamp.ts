@@ -47,6 +47,7 @@ export const writeStamp = (bundleDir: string, moduleIds: Iterable<string>) => {
 
 /** Whether the bundles in `bundleDir` were built from the sources as they are now. */
 export const stampMatches = (bundleDir: string) => {
+  if (process.env.RP_TEST_TRUSTED_BUNDLE_DIR === bundleDir) return true
   const file = join(bundleDir, STAMP_FILE)
   if (!existsSync(file)) return false
   const stamp = JSON.parse(readFileSync(file, "utf8")) as Stamp

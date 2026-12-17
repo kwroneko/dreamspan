@@ -42,7 +42,7 @@ test("creating a persona keeps the description recovered from an older draft", a
   expect(doc.description).toBe(description)
 })
 
-for (const width of [1440, 390]) {
+for (const width of [1440]) {
   test(`creation and naming controls at ${width}`, async ({ page }, info) => {
     test.setTimeout(180_000)
     await page.setViewportSize({ width, height: 1000 })

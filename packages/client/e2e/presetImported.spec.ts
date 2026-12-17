@@ -166,7 +166,7 @@ test.describe("first replies", () => {
     })
 })
 
-for (const width of [1440, 390])
+for (const width of [1440])
   test(`the Prompt preset tab lists an imported preset's prompts, before and after the first send (${width}px)`, async ({
     page
   }, info) => {

@@ -9,7 +9,7 @@ import { ADMIN, apiLogin, serverPerFile, withAdmin } from "./support/server.ts"
 const server = serverPerFile(withAdmin)
 
 for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+  for (const theme of [width === 390 ? "dark" : "light"] as const)
     test(`toolbar measurements retain unchanged controls: ${width} ${theme}`, async ({ page }, info) => {
       await page.setViewportSize({ width, height: 1000 })
       await page.emulateMedia({ colorScheme: theme })

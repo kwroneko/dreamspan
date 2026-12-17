@@ -2,7 +2,7 @@
 // directory and a random loopback port, serving the client build. Stopped by PID. A file
 // that asks for the fake generator gets the development entry point, which has it.
 import { type ChildProcess, spawn } from "node:child_process"
-import { mkdtempSync, rmSync } from "node:fs"
+import { copyFileSync, existsSync, mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { type APIRequestContext, test } from "@playwright/test"
@@ -31,6 +31,8 @@ const waitForExit = (child: ChildProcess) =>
 
 const startOnce = async (env: Record<string, string>): Promise<TestServer | null> => {
   const dataDir = mkdtempSync(join(tmpdir(), "rp-browser-"))
+  const templateDb = process.env.RP_TEST_TEMPLATE_DB
+  if (templateDb && existsSync(templateDb)) copyFileSync(templateDb, join(dataDir, "dreamspan.db"))
   const serverPort = nextPort()
   // The development entry point reads the test-only settings (the fake generator, decision
   // deadlines, the fake card archive on a port the test names, a synthetic summary style).
@@ -63,6 +65,9 @@ const startOnce = async (env: Record<string, string>): Promise<TestServer | null
         ...(entry === "packages/server/src/main.ts" ? { FAKE_CARD_SOURCE: "off" } : {}),
         // Saved card media is synthetic: no browser test downloads from another site.
         FAKE_SAVED_MEDIA: "on",
+        // Disposable test databases: skip per-commit fsync and spawn format workers lazily.
+        RP_TEST_FAST_SQLITE: "1",
+        RP_TEST_LAZY_FORMATS: "1",
         ...env
       },
       stdio: ["ignore", "pipe", "pipe", "ipc"]
@@ -117,7 +122,7 @@ const startOnce = async (env: Record<string, string>): Promise<TestServer | null
           () => false
         ))
       if (ok) return true
-      await new Promise((done) => setTimeout(done, 100))
+      await new Promise((done) => setTimeout(done, 25))
     }
     return false
   }

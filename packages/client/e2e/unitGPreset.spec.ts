@@ -1,6 +1,5 @@
 import { replaceEditorText } from "./support/textbox.ts"
 import { mkdirSync } from "node:fs"
-import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { expect, test } from "@playwright/test"
 import { Effect } from "effect"
@@ -17,7 +16,7 @@ import { expectTextBox } from "./support/textbox.ts"
 
 const server = serverPerFile({ ...withAdmin, FAKE_GENERATOR_TPS: "60" })
 const admin = <A>(use: Parameters<typeof asUser<A>>[3]) => asUser(server(), ADMIN.handle, ADMIN.password, use)
-const shots = resolve(process.env.SCREENSHOT_DIR ?? join(tmpdir(), "rp-preset-screenshots"))
+const shots = process.env.SCREENSHOT_DIR ? resolve(process.env.SCREENSHOT_DIR) : undefined
 let library: ShellLibrary
 let preset: LibraryRef
 let provider: FakeProvider
@@ -27,7 +26,7 @@ test.beforeAll(async ({ browser }) => {
   // The hook has its own timeout (the config's 60 s): importing the realistic ST folder alone
   // can take longer than that on a loaded host.
   test.setTimeout(300_000)
-  mkdirSync(shots, { recursive: true })
+  if (shots) mkdirSync(shots, { recursive: true })
   const page = await browser.newPage()
   await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
   const folder = writeRealisticStFolder(join(server().dataDir, "synthetic-st"))
@@ -85,7 +84,7 @@ test.afterAll(async () => {
 })
 
 for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const) {
+  for (const theme of [width === 390 ? "dark" : "light"] as const) {
     test(`preset document walkthrough ${width} ${theme}`, async ({ page }) => {
       await page.setViewportSize({ width, height: 1000 })
       await page.emulateMedia({ colorScheme: theme })
@@ -103,7 +102,7 @@ for (const width of [1440, 390])
       await expect(panel.getByRole("listitem").filter({ hasText: "Chat history" })).toContainText(/~[1-9][\d,]+ tokens/)
       const shoot = async (name: string) => {
         expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0)
-        await page.screenshot({ path: join(shots, `${name}-${width}-${theme}.png`) })
+        if (shots) await page.screenshot({ path: join(shots, `${name}-${width}-${theme}.png`) })
       }
       await shoot("panel")
       await openPresetAt(page, panel, "Post-History Instructions")

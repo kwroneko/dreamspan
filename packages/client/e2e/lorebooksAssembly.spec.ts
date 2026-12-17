@@ -134,7 +134,7 @@ const setUp = async (page: Page, width: number, theme: "light" | "dark", login =
 }
 
 for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+  for (const theme of [width === 390 ? "dark" : "light"] as const)
     test(`lorebooks, overrides and joined definitions ${width} ${theme}`, async ({ page }) => {
       const shoot = await setUp(page, width, theme)
       await page.goto(`${server().url}/chats/${ariaChat}`)
@@ -201,7 +201,7 @@ test("a prompt that forbids overrides says so in both editors; entries by positi
   await saveRevision(overlay)
   await overlay.getByRole("button", { name: "Close", exact: true }).click()
   for (const width of [1440, 390])
-    for (const theme of ["light", "dark"] as const) {
+    for (const theme of [width === 390 ? "dark" : "light"] as const) {
       const shoot = await setUp(page, width, theme, false)
       await page.goto(`${server().url}/chats/${ariaChat}`)
       const panel = await openPanel(page, "Prompt preset")
@@ -246,7 +246,7 @@ test("a prompt that forbids overrides says so in both editors; entries by positi
   const before = await admin((api) => api.GetNextContext({ chatId: ariaChat, leafSlotId: null }))
   expect(before.presetContext?.cacheAfter.length).toBeGreaterThan(0)
   for (const width of [1440, 390])
-    for (const theme of ["light", "dark"] as const) {
+    for (const theme of [width === 390 ? "dark" : "light"] as const) {
       const shoot = await setUp(page, width, theme, false)
       await page.goto(`${server().url}/chats/${ariaChat}/context/${first}`)
       await expect(page.getByText("Breakpoints").first()).toBeVisible({ timeout: 30_000 })

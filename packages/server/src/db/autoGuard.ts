@@ -376,6 +376,8 @@ export const trackAutoRuns = (sql: SqlClient.SqlClient) =>
   Effect.gen(function* () {
     for (const statement of statements) yield* sql.unsafe(statement)
     tracking = true
+    actor = null
+    sweepAfter = 0
   })
 
 interface GuardRow {

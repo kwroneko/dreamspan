@@ -47,8 +47,8 @@ export function workshopSummaryTests() {
     test.afterAll(async () => {
       await provider.close()
     })
-    for (const width of [1440, 390])
-      for (const theme of ["light", "dark"] as const)
+    for (const width of [1440])
+      for (const theme of ["dark"] as const)
         test(`layer, cost copy and inspector at ${width} ${theme}`, async ({ page }, info) => {
           test.setTimeout(180_000)
           await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })

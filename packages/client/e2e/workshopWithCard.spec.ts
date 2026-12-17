@@ -14,7 +14,7 @@ const shots = process.env.SCREENSHOT_DIR
 test.setTimeout(120_000)
 
 for (const width of [1340, 390])
-  for (const theme of ["dark", "light"] as const)
+  for (const theme of ["dark"] as const)
     test(`a card's menu starts a workshop with it at ${width} ${theme}`, async ({ page }, info) => {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
       await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" })

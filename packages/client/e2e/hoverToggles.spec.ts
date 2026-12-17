@@ -57,7 +57,7 @@ const reveal = async (page: Page, surface: Locator, toggle: Locator, opener: Loc
 }
 
 for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+  for (const theme of [width === 390 ? "dark" : "light"] as const)
     test(`grid toggle visibility ${width} ${theme}`, async ({ page }) => {
       await page.setViewportSize({ width, height: 900 })
       await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" })

@@ -65,7 +65,8 @@ for (const width of [1250, 1920, 390])
 
       const slug = `${width}-${scheme}`
       await expectLayout(page, info, `settings-interface-${slug}`)
-      await page.screenshot({ path: info.outputPath(`interface-${slug}.png`), fullPage: false })
+      if (process.env.SCREENSHOT_DIR)
+        await page.screenshot({ path: info.outputPath(`interface-${slug}.png`), fullPage: false })
 
       // The other theme than the system's, then the system's own, kept on the account.
       const other = scheme === "light" ? dark : light
@@ -79,7 +80,8 @@ for (const width of [1250, 1920, 390])
       await page.waitForFunction(() => document.body !== null)
       expect(await dataTheme(page)).toBe(otherName)
       await expect(other).toBeChecked()
-      await page.screenshot({ path: info.outputPath(`interface-${slug}-as-${otherName}.png`), fullPage: false })
+      if (process.env.SCREENSHOT_DIR)
+        await page.screenshot({ path: info.outputPath(`interface-${slug}-as-${otherName}.png`), fullPage: false })
       await (scheme === "light" ? light : dark).click()
       await expect.poll(() => dataTheme(page)).toBe(scheme)
       await expect.poll(() => canvasOf(page)).toBe(systemCanvas)
@@ -104,12 +106,14 @@ for (const width of [1250, 1920, 390])
         .locator("[data-layout-overlay] [role], [data-layout-overlay] > *")
         .filter({ hasText: "--canvas" })
       await expect(popup.first()).toBeVisible()
-      await page.screenshot({ path: info.outputPath(`interface-${slug}-css-help.png`), fullPage: false })
+      if (process.env.SCREENSHOT_DIR)
+        await page.screenshot({ path: info.outputPath(`interface-${slug}-css-help.png`), fullPage: false })
       expect(await popup.first().evaluate((node) => getComputedStyle(node).getPropertyValue("--accent").trim())).toBe(
         MARK
       )
       await page.mouse.move(0, 0)
-      await page.screenshot({ path: info.outputPath(`interface-${slug}-custom.png`), fullPage: false })
+      if (process.env.SCREENSHOT_DIR)
+        await page.screenshot({ path: info.outputPath(`interface-${slug}-custom.png`), fullPage: false })
       await page.reload()
       await expect.poll(() => token(page, "--accent")).toBe(MARK)
 
@@ -140,7 +144,8 @@ for (const width of [1250, 1920, 390])
       )
       await failures.scrollIntoViewIfNeeded()
       await expectLayout(page, info, `settings-interface-${slug}-not-copied`)
-      await page.screenshot({ path: info.outputPath(`interface-${slug}-not-copied.png`), fullPage: false })
+      if (process.env.SCREENSHOT_DIR)
+        await page.screenshot({ path: info.outputPath(`interface-${slug}-not-copied.png`), fullPage: false })
 
       // A stylesheet that hides the page: the address's customCss=off loads without it.
       await admin((api) => api.SetDisplayPrefs({ prefs: { customCss: "main { display: none !important; }" } }))

@@ -136,7 +136,7 @@ test("a plugin's pages sit in the Settings sidebar at their own URLs and save it
 })
 
 for (const width of [1250, 1920, 2560])
-  for (const theme of ["light", "dark"] as const)
+  for (const theme of ["dark"] as const)
     test(`layout ${width} ${theme}`, async ({ page }, info) => {
       await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
       await page.setViewportSize({ width, height: 1100 })

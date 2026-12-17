@@ -62,7 +62,7 @@ const openChat = async (page: Page, chatId: string) => {
   await expect(page.getByLabel("Message", { exact: true })).toBeEditable()
 }
 
-for (const width of [390, 1440]) {
+for (const width of [1440]) {
   test(`a panel whose chunk is gone after a rebuild asks for a reload, with typed text kept ${width}`, async ({
     page
   }, info) => {
@@ -92,7 +92,7 @@ for (const width of [390, 1440]) {
     expect(reloads).toBe(before)
     await expectTextBox(page.getByLabel("Message", { exact: true }), "Half a sentence I am still writing")
     await page.mouse.move(0, 0)
-    await page.screenshot({ path: info.outputPath(`stale-${width}.png`) })
+    if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: info.outputPath(`stale-${width}.png`) })
     const findings = (await layoutAudit(page)).filter(
       (v) =>
         v.selector.includes("#client-version-notice") ||

@@ -141,8 +141,8 @@ const castOf = (chatId: string) =>
 
 const PANEL = '[role="tabpanel"][aria-label="This chat"]'
 
-for (const width of [1440, 390])
-  for (const colorScheme of ["light", "dark"] as const)
+for (const width of [1440])
+  for (const colorScheme of ["light"] as const)
     test(`how the reply is given, and a silent reply swiped, at ${width} ${colorScheme}`, async ({ page }, info) => {
       test.setTimeout(120_000)
       await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 })

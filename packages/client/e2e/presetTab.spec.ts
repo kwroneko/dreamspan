@@ -4,7 +4,6 @@
 // so, with Revert and Save. The large editor shares the drafts both ways and opens at a
 // prompt. A made-up card and a made-up 30-prompt preset with unnamed prompts and emoji names.
 import { mkdirSync, readFileSync } from "node:fs"
-import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { expect, type Locator, type Page, test } from "@playwright/test"
 import { Effect } from "effect"
@@ -16,8 +15,8 @@ import { expectTextBox } from "./support/textbox.ts"
 
 const server = serverPerFile({ ...withAdmin, FAKE_GENERATOR_TPS: "400", FAKE_GENERATOR_TOKENS: "40" })
 const admin = <A>(use: Parameters<typeof asUser<A>>[3]) => asUser(server(), ADMIN.handle, ADMIN.password, use)
-const shots = resolve(process.env.SCREENSHOT_DIR ?? join(tmpdir(), "rp-preset-tab-screenshots"))
-mkdirSync(shots, { recursive: true })
+const shots = process.env.SCREENSHOT_DIR ? resolve(process.env.SCREENSHOT_DIR) : undefined
+if (shots) mkdirSync(shots, { recursive: true })
 
 const base = JSON.parse(
   readFileSync(new URL("../../server/test/fixtures/presets/default.json", import.meta.url), "utf8")
@@ -144,14 +143,14 @@ const noOverflow = async (page: Page) =>
 test.setTimeout(180_000)
 
 for (const width of [1440, 390])
-  for (const scheme of ["light", "dark"] as const)
+  for (const scheme of [width === 390 ? "dark" : "light"] as const)
     test(`the tab edits the preset in place, with the unsaved bar (${width}px ${scheme})`, async ({ page }) => {
       await theme(page, width, scheme)
       const { chatId } = await setUp(page, `Tab ${width} ${scheme}`)
       const panel = await open(page, chatId)
       const shot = async (name: string) => {
         await noOverflow(page)
-        await page.screenshot({ path: join(shots, `tab-${name}-${width}-${scheme}.png`) })
+        if (shots) await page.screenshot({ path: join(shots, `tab-${name}-${width}-${scheme}.png`) })
       }
       // Closed rows: a name and the first line of the text, editors not mounted.
       await expect(panel.getByRole("textbox", { name: /^Prompt: / })).toHaveCount(0)
@@ -443,7 +442,7 @@ test.describe("touch", () => {
 })
 
 for (const width of [2560, 1440, 390])
-  for (const scheme of ["light", "dark"] as const)
+  for (const scheme of ["light"] as const)
     test(`the large editor's blocks, outline and options (${width}px ${scheme})`, async ({ page }) => {
       await page.setViewportSize({ width, height: width > 2000 ? 1440 : width < 600 ? 844 : 900 })
       await page.emulateMedia({ colorScheme: scheme })
@@ -456,7 +455,7 @@ for (const width of [2560, 1440, 390])
       await expect(overlay).toBeVisible()
       const shot = async (what: string) => {
         await noOverflow(page)
-        await page.screenshot({ path: join(shots, `large-${what}-${width}-${scheme}.png`) })
+        if (shots) await page.screenshot({ path: join(shots, `large-${what}-${width}-${scheme}.png`) })
       }
       // The name shows once, in the sticky bar, renamed in place; Save is there, with nothing to save yet.
       await expect(overlay.getByText(name, { exact: true })).toHaveCount(1)

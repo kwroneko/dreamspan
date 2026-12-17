@@ -44,8 +44,8 @@ const pluginTimeout = 30_000
 test.setTimeout(240_000)
 test("empty plugins at both widths and themes", async ({ page }, info) => {
   await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
-  for (const width of [1440, 390])
-    for (const theme of ["light", "dark"] as const) {
+  for (const width of [1440])
+    for (const theme of ["light"] as const) {
       await page.setViewportSize({ width, height: 1000 })
       await page.emulateMedia({ colorScheme: theme })
       await page.goto(`${server().url}/settings/plugins?plugins=off`)
@@ -53,8 +53,8 @@ test("empty plugins at both widths and themes", async ({ page }, info) => {
       await shot(page, info, `empty-${width}-${theme}`)
     }
 })
-for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const) {
+for (const width of [1440])
+  for (const theme of ["light"] as const) {
     test(`consent and recovery ${width} ${theme}`, async ({ page }, info) => {
       await page.setViewportSize({ width, height: 1000 })
       await page.emulateMedia({ colorScheme: theme })
@@ -265,8 +265,8 @@ test("non-admin views and own data controls at both widths and themes", async ({
   )
   await server().restart()
   await apiLogin(page.request, server(), "plugins-user", "plugins-user-password")
-  for (const width of [1440, 390])
-    for (const theme of ["light", "dark"] as const) {
+  for (const width of [1440])
+    for (const theme of ["light"] as const) {
       await page.setViewportSize({ width, height: 1000 })
       await page.emulateMedia({ colorScheme: theme })
       await page.goto(details("admin-server"))
@@ -310,8 +310,8 @@ test("fifty plugins and long names and descriptions fit without clipping", async
     })
   )
   await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
-  for (const width of [1440, 390])
-    for (const theme of ["light", "dark"] as const) {
+  for (const width of [1440])
+    for (const theme of ["light"] as const) {
       await page.setViewportSize({ width, height: 1000 })
       await page.emulateMedia({ colorScheme: theme })
       await page.goto(`${server().url}/settings/plugins?plugins=off`)

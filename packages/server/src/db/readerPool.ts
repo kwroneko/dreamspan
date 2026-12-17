@@ -3,7 +3,7 @@
 // is interrupted and keeps routing to a crashed worker until it respawns. node:sqlite can't
 // stop a running query, so both sent reads to a busy or dead reader while another idled.
 // Here a reader stays busy until it answers, and a crashed reader gets nothing until it's back.
-import { Cause, Deferred, Effect, Exit, Layer, Option, Result, Schedule, Schema, type Stream } from "effect"
+import { Cause, Deferred, Effect, Exit, Layer, Option, Result, Schedule, Schema, Scope, type Stream } from "effect"
 import { type Rpc, RpcClient, RpcClientError, RpcMessage, type RpcSerialization } from "effect/rpc"
 import { asGroup, type OpsGroup, type OpsOf } from "./opsOf.ts"
 import { Worker, WorkerError } from "effect/workers"
@@ -114,7 +114,8 @@ export const layer = (
     first,
     short,
     isolated,
-    affinity
+    affinity,
+    lazy = false
   }: {
     name?: string
     retryCrashed?: boolean
@@ -133,6 +134,8 @@ export const layer = (
     isolated?: (request: RpcMessage.RequestEncoded) => boolean
     /** Prefer the reader that last completed this key, only while it is idle. Never reserves capacity. */
     affinity?: (request: RpcMessage.RequestEncoded) => string | undefined
+    /** Spawn workers on first request instead of eagerly during layer construction. */
+    lazy?: boolean
   } = {}
 ) =>
   Layer.effect(
@@ -140,6 +143,8 @@ export const layer = (
     RpcClient.Protocol.make(
       Effect.fnUntraced(function* (writeResponse) {
         const platform = yield* Worker.WorkerPlatform
+        const spawner = yield* Worker.Spawner
+        const layerScope = yield* Effect.scope
         const readers: Array<Reader> = []
         const queue: Array<Job> = []
         let priorityBurst = 0
@@ -147,6 +152,8 @@ export const layer = (
         const routes = new Map<string, number>()
         const started = Deferred.makeUnsafe<void, RpcClientError.RpcClientError>()
         const diedBeforeStart = new Set<number>()
+        let ordinarySpawned = false
+        let isolatedSpawned = false
 
         // Uninterruptible, so a reader is never left reserved for a request it wasn't sent.
         const dispatch: Effect.Effect<void> = Effect.uninterruptible(
@@ -314,31 +321,52 @@ export const layer = (
           )
         }
 
-        for (let id = 0; id < size + (isolated ? 1 : 0); id++) {
-          const reader: Reader = {
-            id,
-            worker: yield* platform.spawn<RpcMessage.FromServerEncoded, RpcMessage.FromClientEncoded>(id),
-            ready: false,
-            job: undefined,
-            deadline: undefined,
-            timedOut: false
-          }
-          readers.push(reader)
-          yield* Effect.suspend(() => reader.worker.run(onResponse(reader), { onSpawn: onStart(reader) })).pipe(
-            Effect.tapCause(onCrash(reader)),
-            // A spawn that throws, e.g. refusing a stale bundle, is a defect, which retry skips.
-            Effect.catchDefect(Effect.fail),
-            Effect.tapError(() =>
-              Effect.map(platform.spawn<RpcMessage.FromServerEncoded, RpcMessage.FromClientEncoded>(id), (worker) => {
-                reader.worker = worker
-              })
-            ),
-            Effect.retry(Schedule.spaced(RESPAWN_MS)),
-            Effect.interruptible,
-            Effect.forkScoped
+        const spawnOne = (id: number) =>
+          Effect.gen(function* () {
+            const reader: Reader = {
+              id,
+              worker: yield* platform.spawn<RpcMessage.FromServerEncoded, RpcMessage.FromClientEncoded>(id),
+              ready: false,
+              job: undefined,
+              deadline: undefined,
+              timedOut: false
+            }
+            readers.push(reader)
+            yield* Effect.suspend(() => reader.worker.run(onResponse(reader), { onSpawn: onStart(reader) })).pipe(
+              Effect.tapCause(onCrash(reader)),
+              // A spawn that throws, e.g. refusing a stale bundle, is a defect, which retry skips.
+              Effect.catchDefect(Effect.fail),
+              Effect.tapError(() =>
+                Effect.map(platform.spawn<RpcMessage.FromServerEncoded, RpcMessage.FromClientEncoded>(id), (worker) => {
+                  reader.worker = worker
+                })
+              ),
+              Effect.retry(Schedule.spaced(RESPAWN_MS)),
+              Effect.interruptible,
+              Effect.forkScoped
+            )
+          }).pipe(Effect.provideService(Worker.Spawner, spawner), Scope.provide(layerScope))
+
+        const ensureOrdinary = Effect.suspend(() => {
+          if (ordinarySpawned) return Effect.void
+          ordinarySpawned = true
+          return Effect.forEach(
+            Array.from({ length: size }, (_, id) => id),
+            spawnOne,
+            { discard: true }
           )
+        })
+
+        const ensureIsolated = Effect.suspend(() => {
+          if (isolatedSpawned) return Effect.void
+          isolatedSpawned = true
+          return spawnOne(size)
+        })
+
+        if (!lazy) {
+          yield* ensureOrdinary
+          yield* Deferred.await(started)
         }
-        yield* Deferred.await(started)
 
         const running = (clientId: number, requestId: string | number) =>
           readers.find((reader) => reader.job?.clientId === clientId && reader.job.request.id === requestId)
@@ -359,7 +387,7 @@ export const layer = (
                 crashed: false,
                 interrupted: false
               })
-              return dispatch
+              return Effect.andThen(Effect.orDie(isolated?.(message) ? ensureIsolated : ensureOrdinary), dispatch)
             case "Interrupt": {
               const queued = queue.findIndex((job) => job.clientId === clientId && job.request.id === message.requestId)
               if (queued !== -1) {

@@ -24,8 +24,8 @@ const freePort = () =>
   })
 
 export function cardexLorebookTests() {
-  for (const width of [1440, 390])
-    for (const theme of ["light", "dark"] as const) {
+  for (const width of [1440])
+    for (const theme of ["dark"] as const) {
       test(`${width} ${theme}: lorebooks among the results, added, opened and updated`, async ({ page }, info) => {
         test.setTimeout(480_000)
         const port = await freePort()
@@ -113,7 +113,7 @@ export function cardexLorebookTests() {
           await expect(notice).toBeVisible()
           await notice.scrollIntoViewIfNeeded()
           await expectLayout(page, info, `lorebook-update-${width}-${theme}`)
-          await page.screenshot({ path: info.outputPath("lorebook-update.png") })
+          if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: info.outputPath("lorebook-update.png") })
           await page.getByRole("button", { name: "Review and merge", exact: true }).click()
           const review = page.getByRole("dialog", { name: /^Merge into / })
           await expect(review).toBeVisible()

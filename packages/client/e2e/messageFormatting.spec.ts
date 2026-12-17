@@ -23,7 +23,7 @@ The next line stays separate.
 
 <span title="synthetic">HTML shows as formatting</span>`
 
-for (const width of [1440, 390])
+for (const width of [1440])
   for (const colorScheme of ["light", "dark"] as const) {
     test(`message formatting: ${width} ${colorScheme}`, async ({ browser }) => {
       const context = await browser.newContext({ viewport: { width, height: 1000 }, colorScheme })

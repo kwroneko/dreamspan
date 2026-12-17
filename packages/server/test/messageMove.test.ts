@@ -17,6 +17,7 @@ import { slotDeletedIn } from "../src/db/forkState.ts"
 import { docFor } from "./support/docs.ts"
 import { tempDir } from "./support/tempDir.ts"
 import { testWorkers } from "./support/bundles.ts"
+import { slowIt } from "./support/slow.ts"
 
 const said = (content: string, speaker: string) =>
   new NewVersion({
@@ -390,120 +391,128 @@ describe("moving messages", () => {
     60_000
   )
 
-  it.live(
-    "matches an array oracle over random moves, deletions, insertions, appends and forks anywhere at hundreds of messages",
-    () =>
-      run((dataDir) =>
-        Effect.gen(function* () {
-          const t = yield* setup(dataDir)
-          let seed = 7
-          const random = (n: number) => {
-            seed = (seed * 1103515245 + 12345) % 2147483648
-            return seed % n
-          }
-          const ids: Array<SlotId> = []
-          let parent: SlotId | null = null
-          for (let i = 0; i < 600; i++) {
-            parent = yield* t.append(t.main, parent, `m${i}`)
-            ids.push(parent)
-          }
-          // Oracle: the full display order (deleted included) and the deleted set, per fork.
-          const forks = new Map<ForkId, { order: Array<SlotId>; deleted: Set<SlotId> }>([
-            [t.main, { order: [...ids], deleted: new Set() }]
-          ])
-          const forkIds = [t.main]
-          const names = new Map<string, string>(ids.map((id, i) => [id, `m${i}`]))
-          const label = (id: string | undefined) => (id === undefined ? "-" : (names.get(id) ?? "?"))
-          const log: Array<string> = []
-          let last = ""
-          // Sibling forks from the start: moves in one never reach another.
-          for (let i = 0; i < 3; i++) {
-            const made = yield* t.fork(t.main, ids.at(-1)!)
-            forks.set(made, { order: [...ids], deleted: new Set() })
+  const runMoveOracle = (initialCount: number, steps: number) =>
+    run((dataDir) =>
+      Effect.gen(function* () {
+        const t = yield* setup(dataDir)
+        let seed = 7
+        const random = (n: number) => {
+          seed = (seed * 1103515245 + 12345) % 2147483648
+          return seed % n
+        }
+        const ids: Array<SlotId> = []
+        let parent: SlotId | null = null
+        for (let i = 0; i < initialCount; i++) {
+          parent = yield* t.append(t.main, parent, `m${i}`)
+          ids.push(parent)
+        }
+        // Oracle: the full display order (deleted included) and the deleted set, per fork.
+        const forks = new Map<ForkId, { order: Array<SlotId>; deleted: Set<SlotId> }>([
+          [t.main, { order: [...ids], deleted: new Set() }]
+        ])
+        const forkIds = [t.main]
+        const names = new Map<string, string>(ids.map((id, i) => [id, `m${i}`]))
+        const label = (id: string | undefined) => (id === undefined ? "-" : (names.get(id) ?? "?"))
+        const log: Array<string> = []
+        let last = ""
+        // Sibling forks from the start: moves in one never reach another.
+        for (let i = 0; i < 3; i++) {
+          const made = yield* t.fork(t.main, ids.at(-1)!)
+          forks.set(made, { order: [...ids], deleted: new Set() })
+          forkIds.push(made)
+        }
+        for (let step = 0; step < steps; step++) {
+          const forkId = forkIds[random(forkIds.length)]!
+          const state = forks.get(forkId)!
+          const visible = state.order.filter((id) => !state.deleted.has(id))
+          const roll = random(20)
+          last = `fork ${forkIds.indexOf(forkId)}: `
+          if (roll <= 1 && forkIds.length < 12) {
+            // A fork at any message shown (rarely before the first): it shows exactly what its
+            // parent shows up to there.
+            const at = random(40) === 0 || visible.length === 0 ? null : visible[random(visible.length)]!
+            const made = yield* t.fork(forkId, at)
+            const order = at === null ? [] : state.order.slice(0, state.order.indexOf(at) + 1)
+            forks.set(made, { order, deleted: new Set(order.filter((id) => state.deleted.has(id))) })
             forkIds.push(made)
-          }
-          for (let step = 0; step < 400; step++) {
-            const forkId = forkIds[random(forkIds.length)]!
-            const state = forks.get(forkId)!
-            const visible = state.order.filter((id) => !state.deleted.has(id))
-            const roll = random(20)
-            last = `fork ${forkIds.indexOf(forkId)}: `
-            if (roll <= 1 && forkIds.length < 12) {
-              // A fork at any message shown (rarely before the first): it shows exactly what its
-              // parent shows up to there.
-              const at = random(40) === 0 || visible.length === 0 ? null : visible[random(visible.length)]!
-              const made = yield* t.fork(forkId, at)
-              const order = at === null ? [] : state.order.slice(0, state.order.indexOf(at) + 1)
-              forks.set(made, { order, deleted: new Set(order.filter((id) => state.deleted.has(id))) })
-              forkIds.push(made)
-              last += `fork at ${label(at ?? undefined)}`
-            } else if (roll === 2 && visible.length > 10) {
-              const victim = random(4) === 0 ? visible.at(-1)! : visible[random(visible.length)]!
-              yield* t.remove(forkId, victim)
-              state.deleted.add(victim)
-              last += `delete ${label(victim)}`
-            } else if (roll === 3 && visible.length > 0) {
-              const anchor = visible[random(visible.length)]!
-              const made = yield* t.insert(forkId, anchor, `x${step}`)
-              names.set(made, `x${step}`)
-              last += `insert x${step} below ${label(anchor)}`
-              state.order.splice(state.order.indexOf(anchor) + 1, 0, made)
-            } else if (roll === 4) {
-              // Sent in the fork: below its tip, shown last.
-              const made = yield* t.append(forkId, yield* t.tip(forkId), `n${step}`)
-              names.set(made, `n${step}`)
-              last += `append n${step}`
-              state.order.push(made)
-            } else if (visible.length > 0) {
-              const index = random(visible.length)
-              const slot = visible[index]!
-              const direction = random(2) === 0 ? "up" : "down"
-              const exit = yield* Effect.exit(t.move(forkId, slot, direction))
-              const neighbour = visible[direction === "up" ? index - 1 : index + 1]
-              last += `${label(slot)} ${direction}`
-              if (neighbour === undefined) {
-                assert.isTrue(Exit.isFailure(exit), "an end can't move further")
-                continue
-              }
-              assert.isTrue(Exit.isSuccess(exit), `moved ${direction}`)
-              if ((roll === 5 || roll === 6) && Exit.isSuccess(exit)) {
-                // Undone at once: the order is back as it was.
-                yield* t.undo(forkId, exit.value.undo)
-                last += " undone"
-              } else {
-                state.order.splice(state.order.indexOf(slot), 1)
-                const at = state.order.indexOf(neighbour)
-                state.order.splice(direction === "up" ? at : at + 1, 0, slot)
-              }
+            last += `fork at ${label(at ?? undefined)}`
+          } else if (roll === 2 && visible.length > 10) {
+            const victim = random(4) === 0 ? visible.at(-1)! : visible[random(visible.length)]!
+            yield* t.remove(forkId, victim)
+            state.deleted.add(victim)
+            last += `delete ${label(victim)}`
+          } else if (roll === 3 && visible.length > 0) {
+            const anchor = visible[random(visible.length)]!
+            const made = yield* t.insert(forkId, anchor, `x${step}`)
+            names.set(made, `x${step}`)
+            last += `insert x${step} below ${label(anchor)}`
+            state.order.splice(state.order.indexOf(anchor) + 1, 0, made)
+          } else if (roll === 4) {
+            // Sent in the fork: below its tip, shown last.
+            const made = yield* t.append(forkId, yield* t.tip(forkId), `n${step}`)
+            names.set(made, `n${step}`)
+            last += `append n${step}`
+            state.order.push(made)
+          } else if (visible.length > 0) {
+            const index = random(visible.length)
+            const slot = visible[index]!
+            const direction = random(2) === 0 ? "up" : "down"
+            const exit = yield* Effect.exit(t.move(forkId, slot, direction))
+            const neighbour = visible[direction === "up" ? index - 1 : index + 1]
+            last += `${label(slot)} ${direction}`
+            if (neighbour === undefined) {
+              assert.isTrue(Exit.isFailure(exit), "an end can't move further")
+              continue
             }
-            log.push(last)
-            // What each fork shows (a deleted last message can leave its line, so deleted ones aren't compared).
-            for (const [id, expected] of forks) {
-              const actual = (yield* t.display(id)).filter((slot) => !slot.deleted).map((slot) => slot.id)
-              const shown = expected.order.filter((slot) => !expected.deleted.has(slot))
-              const at = actual.findIndex((slot, i) => slot !== shown[i])
-              if (at >= 0 || actual.length !== shown.length)
-                assert.fail(
-                  `moves ${(yield* t.moves(id)).map((m) => `${label(m.id)}>${label(m.anchorId ?? undefined)}@${m.seq}`).join(" ")}; ` +
-                    `step ${step} (${log.slice(-4).join("; ")}), fork ${forkIds.indexOf(id)}, from ${at}: ` +
-                    `${actual
-                      .slice(Math.max(0, at - 3), at + 4)
-                      .map(label)
-                      .join(" ")} instead of ` +
-                    `${shown
-                      .slice(Math.max(0, at - 3), at + 4)
-                      .map(label)
-                      .join(" ")}`
-                )
+            assert.isTrue(Exit.isSuccess(exit), `moved ${direction}`)
+            if ((roll === 5 || roll === 6) && Exit.isSuccess(exit)) {
+              // Undone at once: the order is back as it was.
+              yield* t.undo(forkId, exit.value.undo)
+              last += " undone"
+            } else {
+              state.order.splice(state.order.indexOf(slot), 1)
+              const at = state.order.indexOf(neighbour)
+              state.order.splice(direction === "up" ? at : at + 1, 0, slot)
             }
           }
-          for (const [id, expected] of forks)
-            assert.deepStrictEqual(
-              yield* t.path(id),
-              expected.order.filter((slot) => !expected.deleted.has(slot))
-            )
-        })
-      ),
+          log.push(last)
+          // What each fork shows (a deleted last message can leave its line, so deleted ones aren't compared).
+          for (const [id, expected] of forks) {
+            const actual = (yield* t.display(id)).filter((slot) => !slot.deleted).map((slot) => slot.id)
+            const shown = expected.order.filter((slot) => !expected.deleted.has(slot))
+            const at = actual.findIndex((slot, i) => slot !== shown[i])
+            if (at >= 0 || actual.length !== shown.length)
+              assert.fail(
+                `moves ${(yield* t.moves(id)).map((m) => `${label(m.id)}>${label(m.anchorId ?? undefined)}@${m.seq}`).join(" ")}; ` +
+                  `step ${step} (${log.slice(-4).join("; ")}), fork ${forkIds.indexOf(id)}, from ${at}: ` +
+                  `${actual
+                    .slice(Math.max(0, at - 3), at + 4)
+                    .map(label)
+                    .join(" ")} instead of ` +
+                  `${shown
+                    .slice(Math.max(0, at - 3), at + 4)
+                    .map(label)
+                    .join(" ")}`
+              )
+          }
+        }
+        for (const [id, expected] of forks)
+          assert.deepStrictEqual(
+            yield* t.path(id),
+            expected.order.filter((slot) => !expected.deleted.has(slot))
+          )
+      })
+    )
+
+  it.live(
+    "matches an array oracle over random moves, deletions, insertions, appends and forks",
+    () => runMoveOracle(50, 80),
+    60_000
+  )
+
+  slowIt.live(
+    "matches an array oracle over random moves, deletions, insertions, appends and forks anywhere at hundreds of messages",
+    () => runMoveOracle(600, 400),
     300_000
   )
 })

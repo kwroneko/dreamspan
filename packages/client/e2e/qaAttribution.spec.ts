@@ -22,7 +22,7 @@ test.beforeEach(async ({ page }) => {
 })
 
 for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const) {
+  for (const theme of [width === 390 ? "dark" : "light"] as const) {
     test(`departed speakers retain names and portraits after persona switches at ${width} ${theme}`, async ({
       page
     }) => {

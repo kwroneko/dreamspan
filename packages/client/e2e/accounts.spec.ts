@@ -150,7 +150,7 @@ test.describe("with an admin password", () => {
         "Brings back this tab's changes"
       )
       const screenshot = `new-user-refused-${width}-dark.png`
-      await other.screenshot({ path: info.outputPath(screenshot) })
+      if (process.env.SCREENSHOT_DIR) await other.screenshot({ path: info.outputPath(screenshot) })
       if (process.env.SCREENSHOT_DIR) await other.screenshot({ path: `${process.env.SCREENSHOT_DIR}/${screenshot}` })
       await use.click()
       await expect(use).toHaveCount(0)

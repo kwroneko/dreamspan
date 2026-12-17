@@ -63,7 +63,7 @@ const downloaded = async (page: Page, click: () => Promise<void>) => {
 }
 
 for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+  for (const theme of [width === 390 ? "dark" : "light"] as const)
     test(`export asks about unsaved changes; counts name their tokenizer (${width}, ${theme})`, async ({ page }) => {
       test.setTimeout(150_000)
       await page.setViewportSize({ width, height: 900 })
@@ -125,7 +125,7 @@ for (const width of [1440, 390])
     })
 
 for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+  for (const theme of [width === 390 ? "dark" : "light"] as const)
     test(`cast Export submenu works by hover, click and keyboard (${width}, ${theme})`, async ({ page }) => {
       test.setTimeout(150_000)
       await page.setViewportSize({ width, height: 900 })
@@ -461,7 +461,7 @@ test("export asks about a linked note slot's own unsaved fields", async ({ page 
 })
 
 for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+  for (const theme of [width === 390 ? "dark" : "light"] as const)
     test(`Disable all and a prompt added wait unsaved, Revert takes them back (${width}, ${theme})`, async ({
       page
     }) => {
@@ -517,7 +517,7 @@ for (const width of [1440, 390])
     })
 
 for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+  for (const theme of [width === 390 ? "dark" : "light"] as const)
     test(`a connection's token counts stay on this server until the user chooses a provider, and say which one gets the text (${width}, ${theme})`, async ({
       page
     }) => {

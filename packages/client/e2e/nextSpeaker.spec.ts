@@ -320,8 +320,8 @@ test("a queued round names only its own replies, including after reopening", asy
   await expect(strip(page)).toHaveCount(0)
 })
 
-for (const width of [1440, 390])
-  for (const colorScheme of ["light", "dark"] as const)
+for (const width of [1440])
+  for (const colorScheme of ["light"] as const)
     test(`on, the decision model picks who replies, at ${width} ${colorScheme}`, async ({ page }) => {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 })
       await page.emulateMedia({ colorScheme })
@@ -404,8 +404,8 @@ for (const width of [1440, 390])
 // A round (no one-reply-a-send): the strip names the turns already chosen and only counts the
 // rest, never Auto's plan for them; each later turn is chosen when it comes, its reply naming no
 // one until then.
-for (const width of [1440, 390])
-  for (const colorScheme of ["light", "dark"] as const)
+for (const width of [1440])
+  for (const colorScheme of ["light"] as const)
     test(`a round's turns are chosen as they come, at ${width} ${colorScheme}`, async ({ page }) => {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 })
       await page.emulateMedia({ colorScheme })

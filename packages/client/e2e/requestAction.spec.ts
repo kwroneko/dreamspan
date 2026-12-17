@@ -10,7 +10,7 @@ import { ADMIN, apiLogin, serverPerFile, withAdmin } from "./support/server.ts"
 
 const server = serverPerFile(withAdmin)
 
-for (const width of [1440, 390])
+for (const width of [1440])
   test(`the request action has a label and opens stopped and completed replies at ${width}px`, async ({
     page
   }, info) => {

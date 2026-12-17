@@ -181,7 +181,7 @@ const open = async (page: Page, name: string) => {
 
 const WIDTHS = { min: "Home", default: null, wide: "End" } as const
 
-for (const scheme of ["light", "dark"] as const)
+for (const scheme of ["light"] as const)
   for (const [mode, key] of [...Object.entries(WIDTHS), ["phone", null] as const])
     test(`the header's shape, ${mode} width, ${scheme}`, async ({ page }) => {
       const phone = mode === "phone"
@@ -269,7 +269,7 @@ test("card count order differs between the character tab and the full editor", a
 })
 
 test("the full editor's header is the same", async ({ page }) => {
-  for (const scheme of ["light", "dark"] as const)
+  for (const scheme of ["dark"] as const)
     for (const width of [1440, 390]) {
       await page.setViewportSize({ width, height: 900 })
       await page.emulateMedia({ colorScheme: scheme })

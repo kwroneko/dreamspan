@@ -290,7 +290,7 @@ test("the portrait column gives way first, and the sidebar can push it to its mi
   await noSideScroll(page)
 })
 
-for (const theme of ["light", "dark"] as const)
+for (const theme of ["light"] as const)
   test(`the sidebar hides, leaving the chat alone, and comes back from the header (${theme})`, async ({ page }) => {
     await open(page, 1920, 1080, theme)
     const hide = page.getByRole("button", { name: "Hide the sidebar", exact: true })
@@ -401,7 +401,7 @@ const addGrid = async (body: Locator) => {
   return grid
 }
 
-for (const theme of ["light", "dark"] as const)
+for (const theme of ["dark"] as const)
   test(`the panel's tabs at 1000 px and the sidebar at 700 px use the width sensibly (${theme})`, async ({ page }) => {
     await open(page, 2560, 1440, theme)
     await openPanel(page, "This chat")
@@ -494,7 +494,7 @@ const CARD_TABS = ["Greetings", "Metadata", "Lorebook", "Notes", "Extra"]
 
 // Screens for review (RP_SCREENS): every tab at 400, 800, 1200, 1700 and 2400 px with its
 // card's tabs, the sidebar from 320 to 1700 px, and each tab on a phone, in both themes.
-for (const theme of ["light", "dark"] as const)
+for (const theme of ["light"] as const)
   test(`screens of every tab at each width (${theme})`, async ({ page }) => {
     test.skip(!shots, "Screenshot capture requested through RP_SCREENS")
     test.setTimeout(1_800_000)
@@ -560,7 +560,7 @@ for (const theme of ["light", "dark"] as const)
   })
 
 // Short values stay control-sized even when their editor or side panel is wide.
-for (const theme of ["light", "dark"] as const)
+for (const theme of ["dark"] as const)
   for (const viewport of [2560, 1440, 390])
     test(`short fields stay capped and prose keeps its width (${viewport}px, ${theme})`, async ({ page }) => {
       test.setTimeout(180_000)

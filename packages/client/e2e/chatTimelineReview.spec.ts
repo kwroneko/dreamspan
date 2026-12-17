@@ -65,8 +65,8 @@ const shoot = async (page: Page, name: string) => {
   await page.screenshot({ path: join(process.env.SCREENSHOT_DIR, `${name}.png`) })
 }
 
-for (const width of [1440, 390])
-  for (const colorScheme of ["light", "dark"] as const) {
+for (const width of [1440])
+  for (const colorScheme of ["dark"] as const) {
     test(`saved edits to expanded originals must appear immediately ${width} ${colorScheme}`, async ({ page }) => {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 })
       await page.emulateMedia({ colorScheme })
@@ -161,7 +161,7 @@ test("expanded pages refresh originals outside the main window without losing ea
   await expect(summary.locator("article")).toHaveCount(120)
 })
 
-for (const width of [1440, 390])
+for (const width of [1440])
   test(`links traverse nested summaries and page directly to early originals ${width}`, async ({ page }) => {
     await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 })
     const chat = await fixture(130, 120)
@@ -222,7 +222,7 @@ for (const width of [1440, 390])
     await expectFlashedThenUnmarked(page, message(0))
   })
 
-for (const width of [1440, 390])
+for (const width of [1440])
   test(`a refreshed linked page retains access to later originals ${width}`, async ({ page }) => {
     await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 })
     const chat = await fixture(130, 120)

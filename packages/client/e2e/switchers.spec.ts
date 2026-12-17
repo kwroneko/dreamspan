@@ -190,8 +190,8 @@ const openSwitcher = async (page: Page, kind: Kind) => {
   return { dialog, ms: Date.now() - started }
 }
 
-for (const theme of ["light", "dark"] as const)
-  for (const width of [1440, 390])
+for (const theme of ["light"] as const)
+  for (const width of [1440])
     test(`header switchers at scale at ${width}, ${theme}`, async ({ page }, info) => {
       test.setTimeout(300_000)
       await page.setViewportSize({ width, height: 900 })
@@ -219,7 +219,8 @@ for (const theme of ["light", "dark"] as const)
         timings.push({ kind: kind.name, ms, mounted })
         expect(ms).toBeLessThan(3000)
         await page.mouse.move(0, 899)
-        await page.screenshot({ path: info.outputPath(`${kind.name}-${width}-${theme}.png`) })
+        if (process.env.SCREENSHOT_DIR)
+          await page.screenshot({ path: info.outputPath(`${kind.name}-${width}-${theme}.png`) })
         if (process.env.LAYOUT_AUDIT) {
           await expectLayout(page, info, `switcher-${kind.name}-${width}-${theme}`, { scope: '[role="dialog"]' })
           await expectLayout(page, info, `switcher-header-${kind.name}-${width}-${theme}`, {

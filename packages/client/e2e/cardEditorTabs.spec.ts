@@ -101,7 +101,7 @@ const renameNickname = (scope: Locator, value: string) => rename(scope, "the nic
 const renameDisplay = (scope: Locator, value: string) => rename(scope, "the display name", "Display name", value)
 
 for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+  for (const theme of [width === 390 ? "dark" : "light"] as const)
     test(`the character tab holds every field in tabs, at ${width} ${theme}`, async ({ page }) => {
       await page.setViewportSize({ width, height: 900 })
       await page.emulateMedia({ colorScheme: theme })
@@ -276,7 +276,7 @@ test("a rename asks about past messages on confirm, as the owner's matrix says",
 })
 
 for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+  for (const theme of [width === 390 ? "dark" : "light"] as const)
     test(`the full editor has the same names, tabs and actions, at ${width} ${theme}`, async ({ page }) => {
       await page.setViewportSize({ width, height: 900 })
       await page.emulateMedia({ colorScheme: theme })

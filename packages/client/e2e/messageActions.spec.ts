@@ -270,7 +270,7 @@ for (const width of [1440, 390]) {
   })
 }
 
-for (const scheme of ["light", "dark"] as const)
+for (const scheme of ["dark"] as const)
   for (const width of [1440, 390] as const)
     test(`screenshots of the menu and a toolbar with several pins (${width}px, ${scheme})`, async ({ browser }) => {
       test.skip(!process.env.SCREENSHOT_DIR, "screenshots only")

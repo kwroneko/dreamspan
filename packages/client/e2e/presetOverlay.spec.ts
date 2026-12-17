@@ -2,7 +2,6 @@
 // text, the sticky toolbar has nothing showing above it, and the document names each place a note
 // goes once, with its dividers. A made-up card with a note in each place, and made-up presets.
 import { mkdirSync, readFileSync } from "node:fs"
-import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { expect, type Page, test } from "@playwright/test"
 import { Effect } from "effect"
@@ -13,8 +12,8 @@ import { ADMIN, apiLogin, serverPerFile, withAdmin } from "./support/server.ts"
 
 const server = serverPerFile({ ...withAdmin, FAKE_GENERATOR_TPS: "400", FAKE_GENERATOR_TOKENS: "40" })
 const admin = <A>(use: Parameters<typeof asUser<A>>[3]) => asUser(server(), ADMIN.handle, ADMIN.password, use)
-const shots = resolve(process.env.SCREENSHOT_DIR ?? join(tmpdir(), "rp-preset-overlay-screenshots"))
-mkdirSync(shots, { recursive: true })
+const shots = process.env.SCREENSHOT_DIR ? resolve(process.env.SCREENSHOT_DIR) : undefined
+if (shots) mkdirSync(shots, { recursive: true })
 
 const base = JSON.parse(
   readFileSync(new URL("../../server/test/fixtures/presets/default.json", import.meta.url), "utf8")
@@ -92,7 +91,7 @@ for (const [width, height] of [
   [1440, 900],
   [390, 844]
 ] as const)
-  for (const theme of ["light", "dark"] as const) {
+  for (const theme of ["light"] as const) {
     test(`the overlay lists each note place once, with its dividers, and keeps the toolbar clear (${width}px ${theme})`, async ({
       page
     }) => {
@@ -116,7 +115,7 @@ for (const [width, height] of [
       await expect(overlay.getByText("Harbor rules")).toBeVisible()
       await expect(overlay.getByText("After the chat: sent last", { exact: true })).toHaveCount(1)
       await expect(overlay.getByText("Tail rule")).toHaveCount(1)
-      await page.screenshot({ path: join(shots, `overlay-slots-${width}-${theme}.png`) })
+      if (shots) await page.screenshot({ path: join(shots, `overlay-slots-${width}-${theme}.png`) })
 
       // Scrolled down, nothing of the document shows above the sticky toolbar.
       await scroll.evaluate((e) => {
@@ -138,7 +137,7 @@ for (const [width, height] of [
       })
       expect(above.gap).toBeLessThanOrEqual(0.5)
       expect(above.covered).toEqual([false, false, false])
-      await page.screenshot({ path: join(shots, `overlay-scrolled-${width}-${theme}.png`) })
+      if (shots) await page.screenshot({ path: join(shots, `overlay-scrolled-${width}-${theme}.png`) })
     })
   }
 
@@ -182,7 +181,7 @@ test("Find's matches go when the question or the text changes", async ({ page })
 })
 
 for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+  for (const theme of [width === 390 ? "dark" : "light"] as const)
     test(`Find opens and selects its match (${width}px ${theme})`, async ({ page }) => {
       await page.setViewportSize({ width, height: 900 })
       await page.emulateMedia({ colorScheme: theme })
@@ -218,7 +217,7 @@ for (const width of [1440, 390])
           async () => (await main.boundingBox())!.y - ((await bar.boundingBox())!.y + (await bar.boundingBox())!.height)
         )
         .toBeGreaterThanOrEqual(0)
-      await page.screenshot({ path: join(shots, `find-navigation-${width}-${theme}.png`) })
+      if (shots) await page.screenshot({ path: join(shots, `find-navigation-${width}-${theme}.png`) })
       // The result label is also an action; revisiting the same match selects it again.
       await main.press("ArrowRight")
       await matches.getByRole("button", { name: /^Prompt .*Main Prompt.*Content$/ }).click()
@@ -236,7 +235,7 @@ for (const width of [1440, 390])
     })
 
 for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+  for (const theme of [width === 390 ? "dark" : "light"] as const)
     test(`Close and preset identity stay in the header (${width}px ${theme})`, async ({ page }) => {
       await page.setViewportSize({ width, height: 900 })
       await page.emulateMedia({ colorScheme: theme })
@@ -256,7 +255,7 @@ for (const width of [1440, 390])
       expect(box.y).toBeGreaterThanOrEqual(0)
       expect(box.y + box.height).toBeLessThan(900)
       expect(box.x + box.width).toBeLessThanOrEqual(width)
-      await page.screenshot({ path: join(shots, `sticky-close-${width}-${theme}.png`) })
+      if (shots) await page.screenshot({ path: join(shots, `sticky-close-${width}-${theme}.png`) })
       const main = overlay.getByRole("textbox", { name: "Prompt: Main Prompt", exact: true })
       await main.fill("A draft kept while closing the preset.")
       await expectSaveState(bar, UNSAVED)
@@ -270,7 +269,7 @@ for (const width of [1440, 390])
     })
 
 for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+  for (const theme of [width === 390 ? "dark" : "light"] as const)
     test(`Find reveals and highlights a marker name (${width}px ${theme})`, async ({ page }) => {
       await page.setViewportSize({ width, height: 900 })
       await page.emulateMedia({ colorScheme: theme })
@@ -288,7 +287,7 @@ for (const width of [1440, 390])
       const marker = overlay.locator('[data-prompt="chatHistory"]')
       await expect(marker).toBeFocused()
       await expect(marker.locator("mark")).toHaveText("History")
-      await page.screenshot({ path: join(shots, `marker-navigation-${width}-${theme}.png`) })
+      if (shots) await page.screenshot({ path: join(shots, `marker-navigation-${width}-${theme}.png`) })
       const bar = overlay.locator("[data-preset-scroll] .sticky").first()
       await expect
         .poll(

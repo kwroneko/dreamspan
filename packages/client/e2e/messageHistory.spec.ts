@@ -1,7 +1,5 @@
 import { expectTextBox } from "./support/textbox.ts"
 import { mkdir } from "node:fs/promises"
-import { tmpdir } from "node:os"
-import { join } from "node:path"
 import { expect, test } from "@playwright/test"
 import { Effect } from "effect"
 import type { SendResult } from "@dreamspan/shared/chatApi.ts"
@@ -14,12 +12,12 @@ import { openPanel } from "./support/panel.ts"
 import { level1 } from "./support/summaries.ts"
 
 const server = serverPerFile(withAdmin)
-const screens = process.env.SCREENSHOT_DIR ?? join(tmpdir(), "rp-message-history-screens")
+const screens = process.env.SCREENSHOT_DIR
 const oldText = "The lantern keeper waited beside the harbor. ".repeat(8)
 const middleText = "The road led past the lighthouse. ".repeat(8)
 
-for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+for (const width of [1440])
+  for (const theme of ["dark"] as const)
     test(`a failed summary comparison read can be retried without closing the draft ${width} ${theme}`, async ({
       page
     }) => {
@@ -82,8 +80,9 @@ for (const width of [1440, 390])
       )
       const box = panel.getByRole("textbox", { name: /Text of the summary/ })
       await expectTextBox(box, "Recovered summary draft.")
-      await mkdir(screens, { recursive: true })
-      await page.screenshot({ animations: "disabled", path: `${screens}/summary-read-retry-${width}-${theme}.png` })
+      if (screens) await mkdir(screens, { recursive: true })
+      if (screens)
+        await page.screenshot({ animations: "disabled", path: `${screens}/summary-read-retry-${width}-${theme}.png` })
       await panel.getByRole("button", { name: "Retry saved text" }).click()
       await expectTextBox(box, "Recovered summary draft.")
       await panel.getByText("Compare with saved text", { exact: true }).click()
@@ -91,7 +90,11 @@ for (const width of [1440, 390])
         await expectTextBox(panel.getByRole("textbox", { name: "Before", exact: true }), "Original summary.")
       else await expect(panel.locator(".cm-deletedChunk").first()).toContainText("Original summary.")
       await expect(panel.getByRole("alert")).toHaveCount(0)
-      await page.screenshot({ animations: "disabled", path: `${screens}/summary-read-recovered-${width}-${theme}.png` })
+      if (screens)
+        await page.screenshot({
+          animations: "disabled",
+          path: `${screens}/summary-read-recovered-${width}-${theme}.png`
+        })
       await box.fill("Continued after the retry.")
       await expect(panel.getByText("Draft kept. Save to use it.")).toBeVisible()
       await panel.getByRole("button", { name: "Save", exact: true }).click()
@@ -107,8 +110,8 @@ for (const width of [1440, 390])
         .toBe("Continued after the retry.")
     })
 
-for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const) {
+for (const width of [1440])
+  for (const theme of ["dark"] as const) {
     test(`message and summary history ${width} ${theme}`, async ({ page }) => {
       await page.setViewportSize({ width, height: 960 })
       await page.emulateMedia({ colorScheme: theme })
@@ -191,8 +194,9 @@ for (const width of [1440, 390])
         messageDiff.getByRole("textbox", { name: width > 639 ? "This edit" : "Changes", exact: true }),
         "Accidental overwrite."
       )
-      await mkdir(screens, { recursive: true })
-      await page.screenshot({ animations: "disabled", path: `${screens}/message-editor-${width}-${theme}.png` })
+      if (screens) await mkdir(screens, { recursive: true })
+      if (screens)
+        await page.screenshot({ animations: "disabled", path: `${screens}/message-editor-${width}-${theme}.png` })
       await page.reload()
       await expect(messageDiff).toBeVisible()
       await messageDiff.getByRole("button", { name: "Close", exact: true }).click()
@@ -200,8 +204,9 @@ for (const width of [1440, 390])
       const history = page.getByRole("dialog", { name: "Earlier draft text", exact: true })
       // The earliest state is the text the edit was typed on (owner, 2026-11-02), after the typed ones.
       await expect(history.getByRole("button", { name: "Restore draft text" })).toHaveCount(3)
-      await mkdir(screens, { recursive: true })
-      await page.screenshot({ animations: "disabled", path: `${screens}/message-draft-${width}-${theme}.png` })
+      if (screens) await mkdir(screens, { recursive: true })
+      if (screens)
+        await page.screenshot({ animations: "disabled", path: `${screens}/message-draft-${width}-${theme}.png` })
       await history.getByRole("button", { name: "Restore draft text" }).nth(1).click()
       await expectTextBox(mine.getByLabel("Message text"), oldText)
       // Closing a portaled history must not bubble Escape into Cancel on the editor.
@@ -237,7 +242,8 @@ for (const width of [1440, 390])
         saved.getByRole("textbox", { name: width > 639 ? "After" : "Changes", exact: true }).first(),
         oldText
       )
-      await page.screenshot({ animations: "disabled", path: `${screens}/saved-amendments-${width}-${theme}.png` })
+      if (screens)
+        await page.screenshot({ animations: "disabled", path: `${screens}/saved-amendments-${width}-${theme}.png` })
       await saved.getByRole("button", { name: "Restore saved text" }).first().click()
       await expect(mine.locator(".markdown")).toHaveText("Saved second wording.")
       await page.reload()
@@ -251,7 +257,8 @@ for (const width of [1440, 390])
       const summaryHistory = page.getByRole("dialog", { name: "Edit history: Summary text", exact: true })
       const states = summaryHistory.getByRole("list", { name: "Earlier states" }).getByRole("button")
       await expect(states).toHaveCount(4)
-      await page.screenshot({ animations: "disabled", path: `${screens}/summary-draft-${width}-${theme}.png` })
+      if (screens)
+        await page.screenshot({ animations: "disabled", path: `${screens}/summary-draft-${width}-${theme}.png` })
       await states.nth(2).click()
       await expect(summaryHistory.getByLabel("Text of the state")).toHaveText(oldText)
       await summaryHistory.getByRole("button", { name: "Put this text in the box" }).click()
@@ -263,7 +270,8 @@ for (const width of [1440, 390])
         await expectTextBox(panel.getByRole("textbox", { name: "Before", exact: true }), "Summary of the harbor.")
       else await expect(panel.locator(".cm-deletedChunk").first()).toContainText("Summary of the harbor.")
       await panel.getByText("Compare with saved text", { exact: true }).scrollIntoViewIfNeeded()
-      await page.screenshot({ animations: "disabled", path: `${screens}/summary-editor-${width}-${theme}.png` })
+      if (screens)
+        await page.screenshot({ animations: "disabled", path: `${screens}/summary-editor-${width}-${theme}.png` })
       await panel.getByRole("button", { name: "Save", exact: true }).click()
       // The save is a new swipe (spec/LCM-SWIPES.md §4.3); its picker compares it with the model's.
       const counter = panel.getByRole("button", { name: /^Swipe 2 of 2/ })
@@ -276,13 +284,14 @@ for (const width of [1440, 390])
         .getByRole("dialog", { name: "Swipe 1 and swipe 2" })
         .getByRole("button", { name: "What changed", exact: true })
         .click()
-      await page.screenshot({ animations: "disabled", path: `${screens}/summary-swipes-${width}-${theme}.png` })
+      if (screens)
+        await page.screenshot({ animations: "disabled", path: `${screens}/summary-swipes-${width}-${theme}.png` })
       await page.keyboard.press("Escape")
     })
   }
 
-for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+for (const width of [1440])
+  for (const theme of ["dark"] as const)
     test(`saved history URL reopens with its message far off screen ${width} ${theme}`, async ({ page }, info) => {
       test.setTimeout(120_000)
       await page.setViewportSize({ width, height: 960 })

@@ -101,6 +101,9 @@ const marked = process.env.DURABILITY_GAPS !== "show"
 const places: ReadonlyArray<Place> = [...chatPlaces, ...libraryPlaces, ...settingsPlaces]
 
 for (const at of places) {
+  const typeValue = (box: Locator, marker: string) =>
+    (at.type ?? (at.numeric ? (field: Locator, value: string) => field.fill(value) : typeMarker))(box, marker)
+
   const run = async (page: Page, when: "before save" | "after save" | "mode") => {
     test.setTimeout(120_000)
     if (at.viewport) await page.setViewportSize(at.viewport)
@@ -112,7 +115,7 @@ for (const at of places) {
     const marker = at.numeric
       ? { "before save": "271", "after save": "314", mode: "161" }[when]
       : `durable-${ctx.tag}-${when.replace(" ", "-")}`
-    await (at.type ?? (at.numeric ? (field: Locator, value: string) => field.fill(value) : typeMarker))(box, marker)
+    await typeValue(box, marker)
     await expect.poll(() => valueOf(box)).toContain(marker)
     if (when === "before save") await page.waitForTimeout(150)
     else await settle(page, marker)
@@ -132,18 +135,49 @@ for (const at of places) {
   }
 
   test.describe(at.name, () => {
-    test(`${at.name}: text typed just before a reload is back`, async ({ page }) => {
-      test.fail(marked && at.gaps?.text !== undefined, at.gaps?.text)
-      await run(page, "before save")
-    })
-    test(`${at.name}: text typed and saved is back after a reload`, async ({ page }) => {
-      test.fail(marked && at.gaps?.text !== undefined, at.gaps?.text)
-      await run(page, "after save")
-    })
-    test(`${at.name}: a reload reopens it where it was, with the text`, async ({ page }) => {
-      const gap = at.gaps?.text ?? at.gaps?.mode
-      test.fail(marked && gap !== undefined, gap)
-      await run(page, "mode")
-    })
+    if (at.gaps?.text === undefined && at.gaps?.mode === undefined) {
+      test(`${at.name}: survives reload before save, after save, and reopens in mode`, async ({ page }) => {
+        test.setTimeout(120_000)
+        if (at.viewport) await page.setViewportSize(at.viewport)
+        const ctx = context()
+        await authenticate(page)
+        const state = await at.setup(ctx)
+        const box = await at.open(page, state, ctx)
+        const beforeMarker = at.numeric ? "271" : `durable-${ctx.tag}-before-save`
+        await typeValue(box, beforeMarker)
+        await expect.poll(() => valueOf(box)).toContain(beforeMarker)
+        await page.waitForTimeout(150)
+        await page.reload()
+        let again = at.shown(page, state)
+        const back = await again
+          .waitFor({ state: "visible", timeout: 5000 })
+          .then(() => true)
+          .catch(() => false)
+        if (!back) again = await at.open(page, state, ctx)
+        await expect.poll(() => valueOf(again), { timeout: 15_000 }).toContain(beforeMarker)
+
+        const afterMarker = at.numeric ? "314" : `durable-${ctx.tag}-after-save`
+        await typeValue(again, afterMarker)
+        await expect.poll(() => valueOf(again)).toContain(afterMarker)
+        await settle(page, afterMarker)
+        await page.reload()
+        if (at.mode) await expect(at.mode(page, state)).toBeVisible()
+        await expect.poll(() => valueOf(at.shown(page, state)), { timeout: 15_000 }).toContain(afterMarker)
+      })
+    } else {
+      test(`${at.name}: text typed just before a reload is back`, async ({ page }) => {
+        test.fail(marked && at.gaps?.text !== undefined, at.gaps?.text)
+        await run(page, "before save")
+      })
+      test(`${at.name}: text typed and saved is back after a reload`, async ({ page }) => {
+        test.fail(marked && at.gaps?.text !== undefined, at.gaps?.text)
+        await run(page, "after save")
+      })
+      test(`${at.name}: a reload reopens it where it was, with the text`, async ({ page }) => {
+        const gap = at.gaps?.text ?? at.gaps?.mode
+        test.fail(marked && gap !== undefined, gap)
+        await run(page, "mode")
+      })
+    }
   })
 }

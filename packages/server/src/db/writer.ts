@@ -59,140 +59,147 @@ import { makeStImportWriteHandlers } from "./stImportWrites.ts"
 import { makeStImportJobWriteHandlers } from "./stImportJobWrites.ts"
 import { trackSummaryTouches } from "./summaryValidity.ts"
 import { attributed, trackAutoRuns } from "./autoGuard.ts"
+import { runWarmWorker } from "./warmWorker.ts"
+import type { WorkerRunner } from "effect/workers"
 
-const {
-  dbPath,
-  binLimits = defaultBinLimits,
-  draftClock = null
-} = workerData as {
+interface WriterWorkerData {
+  readonly warmPool?: boolean
   readonly draftClock?: SharedArrayBuffer | null
   readonly dbPath: string
   readonly binLimits?: BinLimits
 }
 
-const handlers = Layer.unwrap(
-  Effect.gen(function* () {
-    // After the migrations, which make the tables it watches.
-    yield* installStorageKindValidation
-    yield* trackSummaryTouches(yield* SqlClient.SqlClient)
-    yield* trackAutoRuns(yield* SqlClient.SqlClient)
-    // One bin (and draft store) for every handler group.
-    const bin = makeBin(
-      yield* SqlClient.SqlClient,
-      binLimits,
-      draftClock === null ? Date.now : () => Number(Atomics.load(new BigInt64Array(draftClock), 0))
-    )
-    // The old workshop pages' first messages, which nothing reads now: to recovered texts with
-    // their history, before anything else is written (pendingChats.ts).
-    yield* fileLegacyWorkshopDrafts(yield* SqlClient.SqlClient, bin).pipe(
-      transaction(yield* SqlClient.SqlClient, "FileLegacyWorkshopDrafts")
-    )
-    const [graph, library, binOps, providers, accounts, chatSetup, generation] = yield* Effect.all([
-      makeWriteHandlers(bin),
-      makeLibraryWriteHandlers(bin),
-      makeBinWriteHandlers(bin, binLimits),
-      makeProviderWriteHandlers,
-      makeAccountWriteHandlers,
-      makeChatSetupWriteHandlers(bin),
-      makeGenerationWriteHandlers
-    ])
-    // --- ST data folder import (ARCHITECTURE.md §13)
-    const prefix = makeStImportPrefix()
-    const stImport = yield* makeStImportWriteHandlers(prefix)
-    const adoption = yield* makeAdoptWriteHandlers(
-      library.ImportFile,
-      chatSetup.StartChat,
-      library.CommitEditorDrafts,
-      bin.drafts
-    )
-    const startup = yield* StartupReport
-    const startupReport = new DatabaseStartup({
-      broken: startup.broken.map((row) => new BrokenReferences(row)),
-      applied: startup.applied
-    })
-    const { handlers: effects, binForSwipe } = yield* makeWorkshopEffectHandlers(
-      {
-        ...library,
-        ...chatSetup,
-        ...graph,
-        ...binOps,
-        ...generation,
-        ...(yield* makeHistoryWriteHandlers),
-        // A card added from a card source by the workshop (cardextools1).
-        AdoptRemoteCard: adoption.AdoptRemoteCard
-      },
-      bin
-    )
-    const reversals = yield* makeChangeReversalWriteHandlers({ EditRef: library.EditRef })
-    const swipes = yield* makeWorkshopSwipeHandlers(bin.drafts, { ...graph, ...binOps, ...reversals, binForSwipe })
-    const served = WriteOps.of(
-      providerDefinitionHandlers(
-        stateModuleHandlers(
-          stImportPrefixHandlers(
-            {
-              GetDatabaseStartup: () => Effect.succeed(startupReport),
-              ...(yield* makeHistoryWriteHandlers),
-              ...(yield* makeInsertWriteHandlers(bin)),
-              ...(yield* makeMoveWriteHandlers(bin)),
-              ...(yield* makeMergeWriteHandlers(bin)),
-              // --- Parallel threads (spec/THREADS.md §5)
-              ...(yield* makeThreadWriteHandlers(bin)),
-              ...(yield* makeNoteCopyWriteHandlers(bin)),
+const makeHandlers = (binLimits: BinLimits, draftClock: SharedArrayBuffer | null) =>
+  Layer.unwrap(
+    Effect.gen(function* () {
+      // After the migrations, which make the tables it watches.
+      yield* installStorageKindValidation
+      yield* trackSummaryTouches(yield* SqlClient.SqlClient)
+      yield* trackAutoRuns(yield* SqlClient.SqlClient)
+      // One bin (and draft store) for every handler group.
+      const bin = makeBin(
+        yield* SqlClient.SqlClient,
+        binLimits,
+        draftClock === null ? Date.now : () => Number(Atomics.load(new BigInt64Array(draftClock), 0))
+      )
+      // The old workshop pages' first messages, which nothing reads now: to recovered texts with
+      // their history, before anything else is written (pendingChats.ts).
+      yield* fileLegacyWorkshopDrafts(yield* SqlClient.SqlClient, bin).pipe(
+        transaction(yield* SqlClient.SqlClient, "FileLegacyWorkshopDrafts")
+      )
+      const [graph, library, binOps, providers, accounts, chatSetup, generation] = yield* Effect.all([
+        makeWriteHandlers(bin),
+        makeLibraryWriteHandlers(bin),
+        makeBinWriteHandlers(bin, binLimits),
+        makeProviderWriteHandlers,
+        makeAccountWriteHandlers,
+        makeChatSetupWriteHandlers(bin),
+        makeGenerationWriteHandlers
+      ])
+      // --- ST data folder import (ARCHITECTURE.md §13)
+      const prefix = makeStImportPrefix()
+      const stImport = yield* makeStImportWriteHandlers(prefix)
+      const adoption = yield* makeAdoptWriteHandlers(
+        library.ImportFile,
+        chatSetup.StartChat,
+        library.CommitEditorDrafts,
+        bin.drafts
+      )
+      const startup = yield* StartupReport
+      const startupReport = new DatabaseStartup({
+        broken: startup.broken.map((row) => new BrokenReferences(row)),
+        applied: startup.applied
+      })
+      const { handlers: effects, binForSwipe } = yield* makeWorkshopEffectHandlers(
+        {
+          ...library,
+          ...chatSetup,
+          ...graph,
+          ...binOps,
+          ...generation,
+          ...(yield* makeHistoryWriteHandlers),
+          // A card added from a card source by the workshop (cardextools1).
+          AdoptRemoteCard: adoption.AdoptRemoteCard
+        },
+        bin
+      )
+      const reversals = yield* makeChangeReversalWriteHandlers({ EditRef: library.EditRef })
+      const swipes = yield* makeWorkshopSwipeHandlers(bin.drafts, { ...graph, ...binOps, ...reversals, binForSwipe })
+      const served = WriteOps.of(
+        providerDefinitionHandlers(
+          stateModuleHandlers(
+            stImportPrefixHandlers(
+              {
+                GetDatabaseStartup: () => Effect.succeed(startupReport),
+                ...(yield* makeHistoryWriteHandlers),
+                ...(yield* makeInsertWriteHandlers(bin)),
+                ...(yield* makeMoveWriteHandlers(bin)),
+                ...(yield* makeMergeWriteHandlers(bin)),
+                // --- Parallel threads (spec/THREADS.md §5)
+                ...(yield* makeThreadWriteHandlers(bin)),
+                ...(yield* makeNoteCopyWriteHandlers(bin)),
 
-              ...graph,
-              ...library,
-              ...binOps,
-              ...providers,
-              ...(yield* makeRouteGuardWriteHandlers),
-              // --- MCP servers (spec/MCP.md §12)
-              ...(yield* makeMcpWriteHandlers),
-              ...accounts,
-              ...chatSetup,
-              ...effects,
-              ...reversals,
-              ...swipes,
-              ...(yield* makeWorkshopGrantWriteHandlers),
-              ...(yield* makeWorkshopSightWriteHandlers),
-              ...(yield* makePersonaLockWriteHandlers),
-              ...(yield* makeBlindChatWriteHandlers),
-              ...(yield* makePluginWriteHandlers),
-              ...(yield* makeFileVersionWriteHandlers),
-              ...(yield* makeFileShareWriteHandlers),
-              ...(yield* makeWorkingFolderWriteHandlers),
-              ...stImport,
-              ...(yield* makeStImportJobWriteHandlers),
-              ...generation,
-              ...(yield* makeLcmWriteHandlers(bin)),
-              ...(yield* makeLcmQueueHandlers),
-              ...(yield* makeLcmUiWriteHandlers),
-              ...(yield* makeLcmEnableWriteHandlers(bin)),
-              ...(yield* makeRolloutWriteHandlers(graph.AddSelectedVersion)),
-              // --- Subagents (spec/SUBAGENTS.md §11)
-              ...(yield* makeSubagentWriteHandlers),
-              ...(yield* makeSubagentSettingWriteHandlers),
-              ...(yield* makeSubagentResumeHandlers),
-              ...adoption,
-              ...(yield* makeDecisionWriteHandlers(bin))
-            },
-            prefix
+                ...graph,
+                ...library,
+                ...binOps,
+                ...providers,
+                ...(yield* makeRouteGuardWriteHandlers),
+                // --- MCP servers (spec/MCP.md §12)
+                ...(yield* makeMcpWriteHandlers),
+                ...accounts,
+                ...chatSetup,
+                ...effects,
+                ...reversals,
+                ...swipes,
+                ...(yield* makeWorkshopGrantWriteHandlers),
+                ...(yield* makeWorkshopSightWriteHandlers),
+                ...(yield* makePersonaLockWriteHandlers),
+                ...(yield* makeBlindChatWriteHandlers),
+                ...(yield* makePluginWriteHandlers),
+                ...(yield* makeFileVersionWriteHandlers),
+                ...(yield* makeFileShareWriteHandlers),
+                ...(yield* makeWorkingFolderWriteHandlers),
+                ...stImport,
+                ...(yield* makeStImportJobWriteHandlers),
+                ...generation,
+                ...(yield* makeLcmWriteHandlers(bin)),
+                ...(yield* makeLcmQueueHandlers),
+                ...(yield* makeLcmUiWriteHandlers),
+                ...(yield* makeLcmEnableWriteHandlers(bin)),
+                ...(yield* makeRolloutWriteHandlers(graph.AddSelectedVersion)),
+                // --- Subagents (spec/SUBAGENTS.md §11)
+                ...(yield* makeSubagentWriteHandlers),
+                ...(yield* makeSubagentSettingWriteHandlers),
+                ...(yield* makeSubagentResumeHandlers),
+                ...adoption,
+                ...(yield* makeDecisionWriteHandlers(bin))
+              },
+              prefix
+            )
           )
         )
       )
-    )
-    // Each says who is writing, for the Auto runs its writes reach (db/autoGuard.ts).
-    const tracked = attributed(served)
-    return serveOps(WriteOps, Effect.succeed(tracked))
-  })
-)
+      // Each says who is writing, for the Auto runs its writes reach (db/autoGuard.ts).
+      const tracked = attributed(served)
+      return serveOps(WriteOps, Effect.succeed(tracked))
+    })
+  )
 
-RpcServer.layer<OpsOf<typeof WriteOps>>(WriteOps, { concurrency: 1 }).pipe(
-  Layer.provide(handlers),
-  Layer.provide(Migrations),
-  Layer.provide(writerConnection(dbPath)),
-  Layer.provide(RpcServer.layerProtocolWorkerRunner),
-  Layer.provide(NodeWorkerRunner.layer),
-  Layer.launch,
-  Effect.tapCause((cause) => Effect.logError("Database writer stopped", cause)),
-  Effect.provide(serverLogs),
-  NodeRuntime.runMain({ disableErrorReporting: true })
-)
+const serveWriter = (
+  { dbPath, binLimits = defaultBinLimits, draftClock = null }: WriterWorkerData,
+  runner: Layer.Layer<WorkerRunner.WorkerRunnerPlatform>
+) =>
+  RpcServer.layer<OpsOf<typeof WriteOps>>(WriteOps, { concurrency: 1 }).pipe(
+    Layer.provide(makeHandlers(binLimits, draftClock)),
+    Layer.provide(Migrations),
+    Layer.provide(writerConnection(dbPath)),
+    Layer.provide(RpcServer.layerProtocolWorkerRunner),
+    Layer.provide(runner),
+    Layer.launch,
+    Effect.tapCause((cause) => Effect.logError("Database writer stopped", cause)),
+    Effect.provide(serverLogs)
+  )
+
+const initial = workerData as WriterWorkerData
+if (initial.warmPool) runWarmWorker(serveWriter)
+else NodeRuntime.runMain(serveWriter(initial, NodeWorkerRunner.layer), { disableErrorReporting: true })

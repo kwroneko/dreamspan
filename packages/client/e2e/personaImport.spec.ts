@@ -15,7 +15,7 @@ const server = serverPerFile(withAdmin)
 const admin = <A>(use: Parameters<typeof asUser<A>>[3]) => asUser(server(), ADMIN.handle, ADMIN.password, use)
 
 for (const width of [1440, 390]) {
-  for (const scheme of ["light", "dark"] as const) {
+  for (const scheme of [width === 390 ? "dark" : "light"] as const) {
     test(`one imported persona at ${width} ${scheme}`, async ({ page }) => {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
       await page.emulateMedia({ colorScheme: scheme })

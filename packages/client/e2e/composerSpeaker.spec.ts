@@ -85,7 +85,7 @@ test.beforeEach(async ({ page }) => {
   await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
 })
 
-for (const theme of ["light", "dark"] as const)
+for (const theme of ["light"] as const)
   test(`the composer speaker picker over message portraits at 1024px ${theme}`, async ({ page }) => {
     await page.setViewportSize({ width: 1024, height: 900 })
     await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" })

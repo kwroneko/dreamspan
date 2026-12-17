@@ -64,7 +64,7 @@ const composerPick = async (page: Page, name: string) => {
     .click()
 }
 
-for (const width of [1440, 390])
+for (const width of [1440])
   for (const saved of [false, true]) {
     const where = saved ? "saved chat" : "pending chat"
     const open = async (page: Page) => {

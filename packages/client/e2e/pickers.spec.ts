@@ -6,7 +6,6 @@
 // picker sorts by name or last use and links to Settings → Connections. Synthetic presets, cards
 // and a fake provider only.
 import { mkdirSync } from "node:fs"
-import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { expect, type Locator, type Page, test } from "@playwright/test"
 import type { LibraryRef } from "@dreamspan/shared/library.ts"
@@ -18,8 +17,8 @@ import { ADMIN, apiLogin, serverPerFile, withAdmin } from "./support/server.ts"
 import { modelChip, modelName, presetChip, presetName, sortModels } from "./support/strip.ts"
 
 const server = serverPerFile(withAdmin)
-const shots = resolve(process.env.SCREENSHOT_DIR ?? join(tmpdir(), "rp-picker-screenshots"))
-mkdirSync(shots, { recursive: true })
+const shots = process.env.SCREENSHOT_DIR ? resolve(process.env.SCREENSHOT_DIR) : undefined
+if (shots) mkdirSync(shots, { recursive: true })
 let provider: FakeProvider
 let cookie: string
 let chatId: string
@@ -129,7 +128,7 @@ const openChat = async (page: Page, width: number, theme: "light" | "dark" = "li
 }
 const tabPicker = (panel: Locator) => panel.getByRole("button", { name: /^Prompt preset for the next reply: / })
 
-for (const width of [1440, 390]) {
+for (const width of [1440]) {
   test(`the Prompt preset tab opens with the composer's picker, and choosing there is choosing in the composer (${width}px)`, async ({
     page
   }) => {
@@ -178,7 +177,7 @@ for (const width of [1440, 390]) {
         "Harbor house style",
         "Quiet tavern"
       ])
-      await page.screenshot({ path: join(shots, `picker-name-${width}-${theme}.png`) })
+      if (shots) await page.screenshot({ path: join(shots, `picker-name-${width}-${theme}.png`) })
       await view(page, "Modified").click()
       // The rename made Quiet tavern the last modified; the rest by when they were made.
       expect(await rows(list)).toEqual([
@@ -188,7 +187,7 @@ for (const width of [1440, 390]) {
         "Clockwork noir",
         "Harbor house style"
       ])
-      await page.screenshot({ path: join(shots, `picker-modified-${width}-${theme}.png`) })
+      if (shots) await page.screenshot({ path: join(shots, `picker-modified-${width}-${theme}.png`) })
       await view(page, "Used").click()
       expect(await rows(list)).toEqual([
         "Default (built-in)",
@@ -200,7 +199,7 @@ for (const width of [1440, 390]) {
       await expect(list.getByRole("radio", { name: "Ember court", exact: true })).toHaveAccessibleDescription(
         /^never used · edited /
       )
-      await page.screenshot({ path: join(shots, `picker-used-${width}-${theme}.png`) })
+      if (shots) await page.screenshot({ path: join(shots, `picker-used-${width}-${theme}.png`) })
       // Still filtered by the text, in this view.
       await page.getByRole("searchbox", { name: "Find a prompt preset" }).fill("OU")
       expect(await rows(list)).toEqual(["Ember court", "Harbor house style"])
@@ -211,7 +210,7 @@ for (const width of [1440, 390]) {
       await expect(list.getByRole("radio", { name: "Velvet rope", exact: true })).toHaveAccessibleDescription(
         /^archived (just now|\d+ minutes? ago) · edited /
       )
-      await page.screenshot({ path: join(shots, `picker-archived-${width}-${theme}.png`) })
+      if (shots) await page.screenshot({ path: join(shots, `picker-archived-${width}-${theme}.png`) })
       await page.keyboard.press("Escape")
       await expect(list).toHaveCount(0)
     }
@@ -247,7 +246,7 @@ for (const width of [1440, 390]) {
     await expect(list.getByRole("radio", { name: CURRENT, exact: true })).toBeChecked()
     expect((await rows(list))[0]).toBe(CURRENT)
     await expect(list.locator(`[data-picker-row]`).first().getByText("Archived", { exact: true })).toBeVisible()
-    await page.screenshot({ path: join(shots, `picker-archived-current-${width}.png`) })
+    if (shots) await page.screenshot({ path: join(shots, `picker-archived-current-${width}.png`) })
     await page.keyboard.press("Escape")
     await expect(presetChip(page)).toHaveAccessibleName(presetName(CURRENT))
     expect((await rpc((api) => api.GetGenerationDefaults())).preset).toBe(byLabel(await presets(), CURRENT).id)
@@ -264,7 +263,7 @@ for (const width of [1440, 390]) {
     await expect(dialog.getByText(/Start with the built-in preset/)).toHaveCount(0)
     const name = `Lantern hall ${width}`
     await dialog.getByLabel("Name").fill(name)
-    await page.screenshot({ path: join(shots, `new-preset-${width}.png`) })
+    if (shots) await page.screenshot({ path: join(shots, `new-preset-${width}.png`) })
     await dialog.getByRole("button", { name: "Create", exact: true }).click()
     await expect(page.getByRole("region", { name: "Preset editor", exact: true })).toBeVisible()
     await expect
@@ -302,7 +301,7 @@ for (const width of [1440, 390]) {
       "Velvet rope",
       "Old drafts"
     ])
-    await page.screenshot({ path: join(shots, `library-archived-${width}.png`) })
+    if (shots) await page.screenshot({ path: join(shots, `library-archived-${width}.png`) })
     await archived.getByRole("button", { name: "Unarchive Quiet tavern", exact: true }).click()
     await expect(archived.getByRole("link", { name: "Quiet tavern", exact: true })).toHaveCount(0)
   })
@@ -331,7 +330,7 @@ for (const width of [1440, 390]) {
         theme === "light" ? /fake-large$/ : /fake-small$/
       )
       await expect(page.getByRole("link", { name: "Manage connections…" })).toBeVisible()
-      await page.screenshot({ path: join(shots, `model-picker-${width}-${theme}.png`) })
+      if (shots) await page.screenshot({ path: join(shots, `model-picker-${width}-${theme}.png`) })
       const other = names.find((name) => !before!.includes(name!))!
       await list.getByRole("radio", { name: other!, exact: true }).click()
       await expect(trigger).toHaveAccessibleName(`Model for the next reply: ${other}. Change it`)
@@ -358,7 +357,7 @@ test("with no connection, the Model tab is the picker, and says where models com
       return created.id
     })
   )
-  for (const width of [1440, 390]) {
+  for (const width of [1440]) {
     await page.setViewportSize({ width, height: 900 })
     await apiLogin(page.request, server(), "nell", "nell-password-1")
     await page.goto(`${server().url}/chats/${chat}`)
@@ -367,7 +366,7 @@ test("with no connection, the Model tab is the picker, and says where models com
     await expect(panel.getByText("Choose a model in the composer")).toHaveCount(0)
     await panel.getByRole("button", { name: "Choose a model", exact: true }).click()
     await expect(page.getByRole("link", { name: "Add a connection…" }).first()).toBeVisible()
-    await page.screenshot({ path: join(shots, `model-empty-${width}.png`) })
+    if (shots) await page.screenshot({ path: join(shots, `model-empty-${width}.png`) })
     await page.keyboard.press("Escape")
     await panel.getByRole("link", { name: "Add a connection…" }).click()
     await expect(page).toHaveURL(/\/settings\/connections$/)

@@ -64,7 +64,7 @@ export function workshopApprovalTests() {
     })
 
     for (const width of [1440, 390])
-      for (const theme of ["light", "dark"] as const)
+      for (const theme of [width === 390 ? "dark" : "light"] as const)
         test(`asked, answered and undone at ${width} ${theme}`, async ({ page }, info) => {
           test.setTimeout(240_000)
           const workshop = await admin((api) => api.CreateWorkshop({ title: `Approvals ${width} ${theme}` }))

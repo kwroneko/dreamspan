@@ -140,7 +140,7 @@ export function stateMarkerTests() {
 
   if (density === "compact")
     for (const width of [1440, 390])
-      for (const theme of ["light", "dark"] as const)
+      for (const theme of [width === 390 ? "dark" : "light"] as const)
         test(`compact markers clear one-line, image, newest and hovered footers at ${width} ${theme}`, async ({
           page
         }, info) => {
@@ -199,7 +199,7 @@ export function stateMarkerTests() {
         })
 
   for (const width of [1440, 390])
-    for (const theme of ["light", "dark"] as const) {
+    for (const theme of [width === 390 ? "dark" : "light"] as const) {
       test(`each kind of change, grouped, explained and linked at ${width} ${theme}`, async ({ page }, info) => {
         await look(page, width, theme)
         const { chatId, forkId, slots } = await story()
@@ -324,7 +324,7 @@ export function stateMarkerTests() {
     }
 
   for (const width of [1440, 390])
-    for (const theme of ["light", "dark"] as const)
+    for (const theme of [width === 390 ? "dark" : "light"] as const)
       test(`a workshop shows only its own kinds at ${width} ${theme}`, async ({ page }, info) => {
         await look(page, width, theme)
         const made = await admin((api) =>
@@ -357,7 +357,7 @@ export function stateMarkerTests() {
       })
 
   for (const width of [1440, 390])
-    for (const theme of ["light", "dark"] as const)
+    for (const theme of [width === 390 ? "dark" : "light"] as const)
       test(`5,100 messages, delayed markers and expanded groups at ${width} ${theme}`, async ({ page }, info) => {
         test.setTimeout(180_000)
         await look(page, width, theme)

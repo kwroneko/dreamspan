@@ -119,7 +119,7 @@ const stopLog = () => {
   return { stops, logger }
 }
 
-describe("reader pool", () => {
+describe.concurrent("reader pool", () => {
   it.live("session lookup cannot leave another account's short RPC behind a history queue", () => {
     const gate = makeGate()
     return Effect.gen(function* () {

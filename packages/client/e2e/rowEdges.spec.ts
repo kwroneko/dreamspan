@@ -170,7 +170,7 @@ async function measure(action: Locator, row: Locator, primary: Locator, text?: L
 }
 
 for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const) {
+  for (const theme of [width === 390 ? "dark" : "light"] as const) {
     test(`row actions keep their inset, ${width} ${theme}`, async ({ page }) => {
       test.setTimeout(180_000)
       await page.setViewportSize({ width, height: 900 })

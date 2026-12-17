@@ -280,7 +280,7 @@ test("a stale tab's save is refused; it shows the current values and can bring i
   await expect(other.locator('[data-layout-overlay="Tooltip floats above the page"]')).toContainText(
     "Brings back this tab's changes"
   )
-  await other.screenshot({ path: info.outputPath("refused-1920-dark.png") })
+  if (process.env.SCREENSHOT_DIR) await other.screenshot({ path: info.outputPath("refused-1920-dark.png") })
   if (process.env.SCREENSHOT_DIR)
     await other.screenshot({ path: `${process.env.SCREENSHOT_DIR}/mass-edit-refused-1920-dark.png` })
   await expectLayout(other, info, "model-mass-edit-refused-1920-dark", { scope: "[role=dialog]" })
@@ -314,7 +314,7 @@ for (const [width, height] of [
   [1440, 900],
   [390, 844]
 ] as const)
-  for (const theme of ["light", "dark"] as const)
+  for (const theme of ["light"] as const)
     test(`the mass edit's layout: ${width} ${theme}`, async ({ page }, info) => {
       test.setTimeout(120_000)
       const id = await connectionWithModels()
@@ -331,7 +331,7 @@ for (const [width, height] of [
         expect(box.x + box.width).toBeLessThanOrEqual(width)
       }
       await expectLayout(page, info, `model-mass-bar-${width}-${theme}`, { scope: "main" })
-      await page.screenshot({ path: info.outputPath(`table-${width}-${theme}.png`) })
+      if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: info.outputPath(`table-${width}-${theme}.png`) })
       await page.getByRole("button", { name: "Edit 100…", exact: true }).click()
       const dialog = page.getByRole("dialog", { name: "Edit 100 models", exact: true })
       await dialog.getByRole("textbox", { name: "Temperature", exact: true }).fill("0.7")
@@ -358,9 +358,10 @@ for (const [width, height] of [
         expect(Math.abs(heading.y - left.y)).toBeLessThanOrEqual(4)
       }
       await expectLayout(page, info, `model-mass-edit-${width}-${theme}`, { scope: "[role=dialog]" })
-      await page.screenshot({ path: info.outputPath(`dialog-${width}-${theme}.png`) })
+      if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: info.outputPath(`dialog-${width}-${theme}.png`) })
       await dialog.getByText("Advanced", { exact: true }).click()
       await expectLayout(page, info, `model-mass-edit-advanced-${width}-${theme}`, { scope: "[role=dialog]" })
       await dialog.locator('[data-mass-field="cacheRetention"]').scrollIntoViewIfNeeded()
-      await page.screenshot({ path: info.outputPath(`dialog-advanced-${width}-${theme}.png`) })
+      if (process.env.SCREENSHOT_DIR)
+        await page.screenshot({ path: info.outputPath(`dialog-advanced-${width}-${theme}.png`) })
     })

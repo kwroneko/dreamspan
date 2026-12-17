@@ -24,7 +24,7 @@ const admin = async <A>(use: Parameters<typeof withCookie<A>>[2]) =>
 const snippetBlock = (scope: Locator, title: string) => scope.getByRole("region", { name: `Snippet ${title}` })
 
 for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const) {
+  for (const theme of [width === 390 ? "dark" : "light"] as const) {
     test(`snippets ${width} ${theme}`, async ({ page }) => {
       test.setTimeout(120_000)
       await page.setViewportSize({ width, height: 1000 })

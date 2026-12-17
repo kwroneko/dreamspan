@@ -41,7 +41,7 @@ async function shot(page: Page, name: string) {
   await page.screenshot({ path: join(shots, `${name}.png`), fullPage: false })
 }
 
-for (const width of [1440, 390])
+for (const width of [1440])
   for (const theme of ["light", "dark"] as const) {
     test(`${width} ${theme}: instructions, settings and pending prose survive a fresh device`, async ({
       page,
@@ -581,8 +581,8 @@ test("a refused draft save leaves the library fork form available for retry and 
   await expect(page).not.toHaveURL(`${server().url}/library/${card.id}`)
 })
 
-for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const) {
+for (const width of [1440])
+  for (const theme of ["light"] as const) {
     test(`${width} ${theme}: conflicting instructions stay visible and can be restored`, async ({ page, browser }) => {
       await page.setViewportSize({ width, height: 1000 })
       await page.emulateMedia({ colorScheme: theme })

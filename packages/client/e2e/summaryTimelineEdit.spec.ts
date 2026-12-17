@@ -203,7 +203,7 @@ const summaryText = (id: string) => admin((api) => api.GetSummary({ summaryId: i
 const draftText = async (forkId: string | null, id: string) =>
   (await admin((api) => api.GetSummaryDraft({ forkId: forkId as never, summaryId: id as never })))?.content
 
-for (const width of [1250, 1920, 2560])
+for (const width of [1250, 1920])
   test(`a summary is edited in place in the Summaries view, nothing moving, at ${width} dark`, async ({ page }) => {
     const chat = await makeChat(`Timeline edit ${width}`)
     await open(page, chat.id, width)

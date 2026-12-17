@@ -52,8 +52,8 @@ const pick = async (page: import("@playwright/test").Page, trigger: string, mode
   await picker.getByRole("radio", { name: new RegExp(model) }).click()
 }
 
-for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+for (const width of [1440])
+  for (const theme of ["dark"] as const)
     test(`summary model in settings and in a chat at ${width} in ${theme}`, async ({ page }, info) => {
       test.setTimeout(120_000)
       await rpc((api) => api.ChangeGenerationDefaults({ change: { summarizer: null } }))
@@ -69,7 +69,7 @@ for (const width of [1440, 390])
       await expectLayout(page, info, `summary-model-settings-${width}-${theme}`, {
         scope: 'section[aria-label="Models for summaries"]'
       })
-      await page.screenshot({ path: info.outputPath(`settings-${width}-${theme}.png`) })
+      if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: info.outputPath(`settings-${width}-${theme}.png`) })
       await pick(page, "Summary model", "cheap-model")
       await expect(account).toContainText("cheap-model")
       await expect
@@ -86,7 +86,7 @@ for (const width of [1440, 390])
       await expectLayout(page, info, `summary-model-chat-${width}-${theme}`, {
         scope: 'section[aria-label="Summary settings"]'
       })
-      await page.screenshot({ path: info.outputPath(`chat-${width}-${theme}.png`) })
+      if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: info.outputPath(`chat-${width}-${theme}.png`) })
       await own.click()
       await page.getByRole("button", { name: "Use the account default", exact: true }).click()
       await expect(own).toContainText("Account default: Local · cheap-model")

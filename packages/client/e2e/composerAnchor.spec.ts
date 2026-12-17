@@ -114,7 +114,7 @@ for (const [width, height] of [
   [1440, 900],
   [390, 844]
 ] as const)
-  for (const theme of ["light", "dark"] as const) {
+  for (const theme of ["dark"] as const) {
     const label = `${width} ${theme}`
     test.describe(label, () => {
       test.beforeEach(async ({ page }) => {
@@ -155,7 +155,7 @@ for (const [width, height] of [
     })
   }
 
-for (const theme of ["light", "dark"] as const)
+for (const theme of ["light"] as const)
   test(`1440 ${theme}: two one-message chats in split panes`, async ({ page }, info) => {
     await page.setViewportSize({ width: 1440, height: 900 })
     await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" })

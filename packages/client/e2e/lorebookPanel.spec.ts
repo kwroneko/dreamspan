@@ -4,7 +4,6 @@
 // Disable all and Edit N entries as unsaved changes Revert takes back, search and replace by Content /
 // Keys / Both, and a preset sending a book. Made-up books, card and preset only.
 import { mkdirSync, readFileSync } from "node:fs"
-import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { expect, type Locator, type Page, test } from "@playwright/test"
 import { Effect } from "effect"
@@ -16,8 +15,8 @@ import { NOTHING_TO_SAVE, UNSAVED, expectSaveState } from "./support/saveRevisio
 
 const server = serverPerFile(withAdmin)
 const admin = <A>(use: Parameters<typeof asUser<A>>[3]) => asUser(server(), ADMIN.handle, ADMIN.password, use)
-const shots = resolve(process.env.SCREENSHOT_DIR ?? join(tmpdir(), "rp-lorebook-panel-screenshots"))
-mkdirSync(shots, { recursive: true })
+const shots = process.env.SCREENSHOT_DIR ? resolve(process.env.SCREENSHOT_DIR) : undefined
+if (shots) mkdirSync(shots, { recursive: true })
 
 const presetFile = JSON.parse(
   readFileSync(new URL("../../server/test/fixtures/presets/default.json", import.meta.url), "utf8")
@@ -167,7 +166,7 @@ for (const [width, scheme] of [
     await expect(fog.getByText("40%", { exact: true })).toBeVisible()
     await expect(fog.getByText("AND ANY: night", { exact: true })).toBeVisible()
     await expect(editor.getByRole("button", { name: /^Keys of Lamp: lamp, lantern/ })).toBeVisible()
-    await page.screenshot({ path: join(shots, `panel-${width}-${scheme}.png`), fullPage: false })
+    if (shots) await page.screenshot({ path: join(shots, `panel-${width}-${scheme}.png`), fullPage: false })
 
     // Expand all (owner, 2026-11-02: open entries are for skimming): each shows its title, its
     // keys on a quiet line under it and its text, and none of its settings.
@@ -265,7 +264,7 @@ for (const [width, scheme] of [
     await expect(own.getByText(/saving it saves the card/)).toHaveCount(0)
     await expect(own.getByRole("button", { name: /^Keys of .*: lens/ })).toBeVisible()
     await noOverflow(page)
-    await page.screenshot({ path: join(shots, `panel-card-${width}-${scheme}.png`), fullPage: false })
+    if (shots) await page.screenshot({ path: join(shots, `panel-card-${width}-${scheme}.png`), fullPage: false })
   })
 }
 
@@ -284,7 +283,7 @@ test("a preset sends a book: attached in the Prompt preset tab, listed from the 
   // Attaching waits behind the unsaved bar (owner, 2026-11-02): Revert takes it off again.
   const bar = presetTab.getByRole("region", { name: "Unsaved changes" })
   await expect(bar).toContainText("1 lorebook attached")
-  await page.screenshot({ path: join(shots, "preset-block-1440.png"), fullPage: false })
+  if (shots) await page.screenshot({ path: join(shots, "preset-block-1440.png"), fullPage: false })
   await presetTab.getByRole("button", { name: "Revert", exact: true }).click()
   await expect(attached).toHaveCount(0)
   await presetTab.getByRole("button", { name: "Attach a lorebook", exact: true }).click()
@@ -331,5 +330,5 @@ test("the large editor: Look in, the pencil rename, text and keys first, Revert"
   await page.getByRole("textbox", { name: "Entry content" }).fill("Boats knock at the quay.")
   await page.getByRole("button", { name: "Revert", exact: true }).click()
   await expectTextBox(page.getByRole("textbox", { name: "Entry content" }), "Boats rock at the quay.")
-  await page.screenshot({ path: join(shots, "large-1440-dark.png"), fullPage: false })
+  if (shots) await page.screenshot({ path: join(shots, "large-1440-dark.png"), fullPage: false })
 })

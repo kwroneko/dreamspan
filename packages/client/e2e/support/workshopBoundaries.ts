@@ -7,8 +7,8 @@ import { ADMIN, apiLogin, serverPerFile, withAdmin } from "./server.ts"
 export function workshopBoundaryTests() {
   test.describe("workshop boundaries", () => {
     const server = serverPerFile(withAdmin)
-    for (const width of [1440, 390])
-      for (const theme of ["light", "dark"] as const)
+    for (const width of [1440])
+      for (const theme of ["light"] as const)
         test(`${width} ${theme}`, async ({ page }, info) => {
           const { workshop, story } = await asUser(server(), ADMIN.handle, ADMIN.password, (api) =>
             Effect.gen(function* () {

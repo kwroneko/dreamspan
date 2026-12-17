@@ -77,7 +77,7 @@ const greeting = [
 ].join("\n")
 
 for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+  for (const theme of [width === 390 ? "dark" : "light"] as const)
     test(`a panel's scripts run once its card allows them, walled off, at ${width} (${theme})`, async ({
       page
     }, info) => {

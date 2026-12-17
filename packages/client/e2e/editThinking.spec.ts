@@ -102,7 +102,7 @@ test("the phone thinking editor locks its disclosure, message actions and pendin
 })
 
 for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+  for (const theme of [width === 390 ? "dark" : "light"] as const)
     test(`a reply's thinking is edited, deleted and added on its own, and exported, at ${width} ${theme}`, async ({
       page
     }, info) => {

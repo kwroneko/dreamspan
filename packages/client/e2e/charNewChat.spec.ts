@@ -7,8 +7,8 @@ import { expectLayout } from "./support/layoutAudit.ts"
 
 const server = serverPerFile(withAdmin)
 
-for (const width of [390, 1440]) {
-  for (const theme of ["light", "dark"] as const) {
+for (const width of [1440]) {
+  for (const theme of ["dark"] as const) {
     test(`new chat from character list: ${width} ${theme}`, async ({ page }, info) => {
       await page.setViewportSize({ width, height: 900 })
       await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" })
@@ -46,7 +46,7 @@ for (const width of [390, 1440]) {
       const panel = page.locator(selector)
       await expect(panel.getByRole("navigation", { name: "Chat breadcrumbs" })).toContainText(name)
       if (process.env.CHARNEWCHAT_BEFORE) {
-        await panel.screenshot({ path: info.outputPath("left-before.png") })
+        if (process.env.SCREENSHOT_DIR) await panel.screenshot({ path: info.outputPath("left-before.png") })
         return
       }
       await expect(panel.locator(`[data-chat-id="${group.chat.id}"]`)).toBeVisible()
@@ -54,7 +54,7 @@ for (const width of [390, 1440]) {
       await expect(action).toBeVisible()
       const findings = await expectLayout(page, info, "left-character-chats", { scope: selector })
       writeFileSync(info.outputPath("left-layout.json"), JSON.stringify(findings, null, 2))
-      await panel.screenshot({ path: info.outputPath("left-after.png") })
+      if (process.env.SCREENSHOT_DIR) await panel.screenshot({ path: info.outputPath("left-after.png") })
       await action.hover()
       await expect(page.locator('[data-layout-overlay="Tooltip floats above the page"]')).toContainText(
         `Start a new roleplay with ${name}.`

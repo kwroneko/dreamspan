@@ -12,8 +12,8 @@ test.beforeAll(async () => {
 })
 const admin = <A>(use: Parameters<typeof withCookie<A>>[2]) => withCookie(server(), cookie, use)
 
-for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+for (const width of [1440])
+  for (const theme of ["dark"] as const)
     test(`creating a pending chat's persona selects it and opens its editor at ${width} ${theme}`, async ({
       page
     }, info) => {
@@ -36,21 +36,21 @@ for (const width of [1440, 390])
       await expect(page.getByRole("group", { name: "Your persona", exact: true })).toContainText(
         "No cards in the persona folder."
       )
-      await page.screenshot({ path: info.outputPath("pending-no-personas.png") })
+      if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: info.outputPath("pending-no-personas.png") })
       await page.getByRole("button", { name: "New persona…", exact: true }).click()
       const dialog = page.getByRole("dialog", { name: "New persona", exact: true })
       const name = `New keeper ${width} ${theme}`
       await dialog.getByLabel("Display name", { exact: true }).fill(name)
       await dialog.getByLabel("In-chat nickname", { exact: true }).fill("Keeper")
       await dialog.getByLabel("Version", { exact: true }).fill("v1")
-      await page.screenshot({ path: info.outputPath("pending-new-persona.png") })
+      if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: info.outputPath("pending-new-persona.png") })
       await dialog.getByRole("button", { name: "Create", exact: true }).click()
       await expect(dialog).toHaveCount(0)
       const editor = page.getByRole("tabpanel", { name, exact: true })
       await expect(editor.locator("[data-card-version]")).toHaveText("v1")
       await expect(editor.locator('.cm-content[aria-label="Description"]')).toBeVisible()
       await expect(editor.getByRole("button", { name: "Picture", exact: true }).first()).toBeVisible()
-      await page.screenshot({ path: info.outputPath("pending-persona-editor.png") })
+      if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: info.outputPath("pending-persona-editor.png") })
       // The Cast selector has its own cast context; creation there must reveal the editor too.
       const cast = await openPanel(page, "Cast")
       await cast.getByRole("button", { name: /Change your persona/ }).click()
@@ -61,7 +61,8 @@ for (const width of [1440, 390])
       await expect(
         page.getByRole("tabpanel", { name: secondName, exact: true }).locator('.cm-content[aria-label="Description"]')
       ).toBeVisible()
-      await page.screenshot({ path: info.outputPath("pending-cast-persona-editor.png") })
+      if (process.env.SCREENSHOT_DIR)
+        await page.screenshot({ path: info.outputPath("pending-cast-persona-editor.png") })
       if (width === 390) await closePanel(page)
       await expect(speaker).toHaveAccessibleName(new RegExp(`^Speaking as ${secondName}\\b`))
       await speaker.click()

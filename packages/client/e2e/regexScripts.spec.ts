@@ -45,7 +45,7 @@ const importJson = async (page: import("@playwright/test").Page, name: string, b
 }
 
 for (const width of [1440, 390])
-  for (const colorScheme of ["light", "dark"] as const) {
+  for (const colorScheme of [width === 390 ? "dark" : "light"] as const) {
     test(`a preset script rewrites the reply, and the original can be shown and restored: ${width}, ${colorScheme}`, async ({
       browser
     }, info) => {

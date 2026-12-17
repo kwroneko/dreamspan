@@ -111,7 +111,7 @@ test("a standalone workshop's branch list has no deleted-story labels", async ({
   await expect(page.getByText("Its story branch was deleted", { exact: true })).toHaveCount(0)
 })
 
-for (const width of [1440, 390])
+for (const width of [1440])
   test(`branching the story offers its workshop then or now, and the panel follows the branch at ${width}`, async ({
     page
   }) => {

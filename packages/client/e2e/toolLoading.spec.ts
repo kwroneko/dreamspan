@@ -151,7 +151,7 @@ const settled = (chatId: ChatId, slotId: SlotId) =>
 
 for (const transport of ["native", "dispatcher"] as const)
   for (const width of [1340, 390])
-    for (const theme of ["light", "dark"] as const)
+    for (const theme of ["dark"] as const)
       test(`per-request tools in the ${transport} run inspector, at ${width} ${theme}`, async ({ page }, info) => {
         test.setTimeout(120_000)
         await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })

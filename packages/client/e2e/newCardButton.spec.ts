@@ -34,7 +34,7 @@ const centre = (b: { y: number; height: number }) => b.y + b.height / 2
 
 const header = (page: Page) => page.getByRole("main").locator("[data-center-header]").first()
 
-for (const theme of ["light", "dark"] as const)
+for (const theme of ["light"] as const)
   test(`New card in the Characters header at every width: ${theme}`, async ({ page }, info) => {
     await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
     await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" })

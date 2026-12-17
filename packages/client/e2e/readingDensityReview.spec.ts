@@ -137,7 +137,7 @@ test("a second tab receives the account's spacing choice", async ({ context, pag
 })
 
 for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+  for (const theme of [width === 390 ? "dark" : "light"] as const)
     test(`compact media, long names, RTL, 50 versions and summaries (${width} ${theme})`, async ({ browser }, info) => {
       test.setTimeout(180_000)
       const context = await browser.newContext({

@@ -13,7 +13,7 @@ const openCast = async (page: Page) => {
   await expect(cast(page)).toBeVisible()
 }
 for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const) {
+  for (const theme of [width === 390 ? "dark" : "light"] as const) {
     test(`fork for chat and branch inheritance at ${width} ${theme}`, async ({ page }) => {
       test.setTimeout(120_000)
       await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 })

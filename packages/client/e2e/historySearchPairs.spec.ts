@@ -63,7 +63,7 @@ test("a replacement in one search box clears only match skips on changed revisio
 })
 
 for (const width of [390, 1024, 1440])
-  for (const theme of ["light", "dark"] as const)
+  for (const theme of ["light"] as const)
     test(`independent search boxes reveal, remove and replace each scope at ${width} ${theme}`, async ({ page }) => {
       await page.setViewportSize({ width, height: 900 })
       await page.emulateMedia({ colorScheme: theme })

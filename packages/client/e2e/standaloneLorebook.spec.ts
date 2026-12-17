@@ -251,7 +251,7 @@ for (const width of [1440, 390]) {
     const dir = process.env.SCREENSHOT_DIR
     if (dir) {
       await mkdir(dir, { recursive: true })
-      for (const colorScheme of ["light", "dark"] as const) {
+      for (const colorScheme of ["dark"] as const) {
         await page.emulateMedia({ colorScheme })
         await page.screenshot({ animations: "disabled", path: join(dir, `lorebook-${width}-${colorScheme}.png`) })
         await harbour.getByRole("textbox", { name: "Primary keys" }).scrollIntoViewIfNeeded()

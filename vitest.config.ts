@@ -1,4 +1,5 @@
-import { availableParallelism, loadavg } from "node:os"
+import { readFileSync } from "node:fs"
+import { availableParallelism, freemem, loadavg } from "node:os"
 import { join } from "node:path"
 import { defineConfig } from "vitest/config"
 
@@ -11,12 +12,45 @@ const SLOW_SERVER_FILES = [
   "test/protocol/*.model.test.ts",
   "test/*Scale.test.ts",
   "test/historyPerf.test.ts",
-  // Process spawns, with time limits on startup and shutdown.
+  // Process spawns, compiler/sandbox builds, and time limits on startup and shutdown.
   "test/startup.test.ts",
   "test/shutdown.test.ts",
   "test/resumeKill.test.ts",
   "test/pluginHost.test.ts",
-  "test/pluginCopies.test.ts"
+  "test/pluginCopies.test.ts",
+  "test/pluginWorkingCopy.test.ts",
+  "test/pluginBuildCache.test.ts"
+]
+
+/**
+ * Fast server test files that use `vi.mock`, `vi.stubEnv`/`vi.stubGlobal`, or mutate
+ * `process.env` / global singletons: they run with full per-file isolation (`isolate: true`).
+ * All other fast server files share their worker's module cache (`isolate: false`), avoiding
+ * hundreds of redundant process forks and module-graph evaluations.
+ */
+const ISOLATED_SERVER_FILES = [
+  "test/connectionNetwork.test.ts",
+  "test/draftPreview.test.ts",
+  "test/externalMedia.test.ts",
+  "test/externalMediaDns.test.ts",
+  "test/externalMediaStreaming.test.ts",
+  "test/filesRaces.test.ts",
+  "test/globalSetup.test.ts",
+  "test/imageSmoke.test.ts",
+  "test/launcher.test.ts",
+  "test/lcmBackfillFormula.test.ts",
+  "test/mcpLocal.test.ts",
+  "test/noSandboxContainment.test.ts",
+  "test/protocol/composerDeletionReplay.test.ts",
+  "test/protocol/draft-regressions.test.ts",
+  "test/protocol/handoffDeletionReview.test.ts",
+  "test/protocol/messageReplayAck.test.ts",
+  "test/protocol/userDraftRootClear.test.ts",
+  "test/providerInventory.test.ts",
+  "test/sandboxEscapes.test.ts",
+  "test/stImportReimport.test.ts",
+  "test/stReimportParity.test.ts",
+  "test/streamedMedia.test.ts"
 ]
 
 /**
@@ -42,11 +76,25 @@ const tags = [{ name: "slow", description: "Timing, scale or soak: run by npm ru
  * moves in between. Projects given different values refuse to start ("Projects … have
  * different 'maxWorkers' but same 'sequence.groupOrder'").
  */
+const availableMemoryBytes = () => {
+  if (process.platform === "linux") {
+    try {
+      const match = /^MemAvailable:\s+(\d+)\s+kB$/m.exec(readFileSync("/proc/meminfo", "utf8"))
+      if (match) return Number(match[1]) * 1024
+    } catch {
+      // fall through to os.freemem()
+    }
+  }
+  return freemem()
+}
+
 const once = globalThis as { rpVitestMaxWorkers?: number }
 const maxWorkers = (once.rpVitestMaxWorkers ??= (() => {
   const cores = availableParallelism()
   const free = Math.floor(cores - (loadavg()[0] ?? 0)) - 2
-  return Math.max(2, Math.floor(cores / 4), Math.min(cores - 2, free))
+  // Reserve ~1.5 GiB per worker and cap default concurrency at 8 so full runs stay well within host RAM.
+  const byMemory = Math.max(2, Math.floor((availableMemoryBytes() - 2 * 1024 ** 3) / (1.5 * 1024 ** 3)))
+  return Math.max(2, Math.min(8, byMemory, Math.max(Math.floor(cores / 4), Math.min(cores - 2, free))))
 })())
 
 /**
@@ -75,15 +123,26 @@ const server = {
 export default defineConfig({
   test: {
     maxWorkers,
+    maxConcurrency: 3,
+    fsModuleCache: true,
     projects: [
-      { test: { ...unit, name: "shared", root: "packages/shared" } },
+      { test: { ...unit, name: "shared", root: "packages/shared", isolate: false } },
       { test: { ...unit, name: "client", root: "packages/client" } },
       {
         test: {
           ...server,
           name: "server",
+          isolate: false,
           include: ["test/**/*.test.ts"],
-          exclude: [...SLOW_SERVER_FILES, ...LIVE_SERVER_FILES]
+          exclude: [...SLOW_SERVER_FILES, ...LIVE_SERVER_FILES, ...ISOLATED_SERVER_FILES]
+        }
+      },
+      {
+        test: {
+          ...server,
+          name: "server-isolated",
+          isolate: true,
+          include: ISOLATED_SERVER_FILES
         }
       },
       {

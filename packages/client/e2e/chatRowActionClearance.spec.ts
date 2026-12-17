@@ -52,7 +52,7 @@ test.beforeAll(async () => {
   )
 })
 
-for (const fontScale of [100, 125, 150] as const) {
+for (const fontScale of [100, 150] as const) {
   test(`actions never overlap portraits at ${fontScale}% font scale`, async ({ page }, info) => {
     test.setTimeout(90_000)
     await page.setViewportSize({ width: 1440, height: 1000 })

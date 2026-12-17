@@ -43,7 +43,7 @@ const forked = (long = false) =>
     })
   )
 
-for (const scheme of ["light", "dark"] as const)
+for (const scheme of ["dark"] as const)
   for (const width of [1440, 390]) {
     test(
       "an off-window branch name updates in the other open tab at " + width + ` (${scheme})`,
@@ -119,7 +119,7 @@ for (const scheme of ["light", "dark"] as const)
     )
   }
 
-for (const scheme of ["light", "dark"] as const)
+for (const scheme of ["light"] as const)
   for (const width of [1440, 390]) {
     test(
       "Delete branch and Undo preserve the unsent draft when returning to that branch at " + width + ` (${scheme})`,

@@ -347,7 +347,7 @@ for (const [width, height] of [
   [1440, 900],
   [390, 844]
 ] as const)
-  for (const scheme of ["light", "dark"] as const)
+  for (const scheme of ["dark"] as const)
     test(`the request of a swipe, part by part, at ${width} ${scheme}`, async ({ page }) => {
       await page.setViewportSize({ width, height })
       await page.emulateMedia({ colorScheme: scheme })

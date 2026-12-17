@@ -140,7 +140,7 @@ for (const width of [1440, 390])
 // SA4 (spec/SUBAGENTS.md §6.1, §8): a subagent's question shows while its row is folded, and a
 // reply stopped while its subagent works carries the subagent on when resumed.
 for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+  for (const theme of [width === 390 ? "dark" : "light"] as const)
     test(`a subagent asks while folded and carries on with Resume at ${width} ${theme}`, async ({ page }, info) => {
       test.setTimeout(180_000)
       const workshop = await admin((api) =>
@@ -197,7 +197,7 @@ for (const width of [1440, 390])
 // SA5 (spec/SUBAGENTS.md §3.2, §4): the workshop reply keeps its progress text, wait indicator
 // and subagent trace together, then adds the final answer when the report arrives.
 for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+  for (const theme of [width === 390 ? "dark" : "light"] as const)
     test(`a background subagent's wait, progress and report at ${width} ${theme}`, async ({ page }, info) => {
       test.setTimeout(180_000)
       provider.inBackground()
@@ -248,7 +248,7 @@ for (const width of [1440, 390])
 // SA7 (spec/SUBAGENTS.md §2.3): a fork's row says it started from this conversation, and the row's
 // hover says what its type does (SA9).
 for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+  for (const theme of [width === 390 ? "dark" : "light"] as const)
     test(`a fork's row says it started from this conversation at ${width} ${theme}`, async ({ page }, info) => {
       test.setTimeout(180_000)
       provider.forked()

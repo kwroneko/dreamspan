@@ -4,7 +4,6 @@
 // never part of its name. A note's Position select and a note's actions menu, at 1440 and 390, light
 // and dark, with screenshots outside the repository (SCREENSHOT_DIR). The card is made up.
 import { mkdirSync } from "node:fs"
-import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { expect, type Locator, type Page, test } from "@playwright/test"
 import type { RefId } from "@dreamspan/shared/library.ts"
@@ -15,14 +14,14 @@ import { asUser } from "./support/rpc.ts"
 import { ADMIN, apiLogin, serverPerFile, withAdmin } from "./support/server.ts"
 
 const server = serverPerFile(withAdmin)
-const shots = resolve(process.env.SCREENSHOT_DIR ?? join(tmpdir(), "rp-explain-screenshots"))
+const shots = process.env.SCREENSHOT_DIR ? resolve(process.env.SCREENSHOT_DIR) : undefined
 let chatId = ""
 let provider: FakeProvider
 
 const admin = <A>(use: Parameters<typeof asUser<A>>[3]) => asUser(server(), ADMIN.handle, ADMIN.password, use)
 
 test.beforeAll(async ({ playwright }) => {
-  mkdirSync(shots, { recursive: true })
+  if (shots) mkdirSync(shots, { recursive: true })
   provider = await startProvider()
   const connection = await admin((api) =>
     api.CreateConnection({
@@ -95,7 +94,7 @@ const openOutfit = async (page: Page) => {
   return { notes, note: await noteSettings(hers, "Outfit") }
 }
 
-for (const theme of ["light", "dark"] as const) {
+for (const theme of ["dark"] as const) {
   test(`${theme}, with a mouse: beside the item hovered or reached with the keys`, async ({ browser }) => {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: theme })
     const page = await context.newPage()
@@ -121,7 +120,7 @@ for (const theme of ["light", "dark"] as const) {
     // Level with the row it explains.
     const row = (await page.getByRole("option", { name: "With the definitions" }).boundingBox())!
     expect(Math.abs((await explanation(page).boundingBox())!.y - row.y)).toBeLessThan(2)
-    await page.screenshot({ path: join(shots, `select-1440-${theme}.png`) })
+    if (shots) await page.screenshot({ path: join(shots, `select-1440-${theme}.png`) })
     await page.keyboard.press("Escape")
     await expect(explanation(page)).toHaveCount(0)
 
@@ -144,7 +143,7 @@ for (const theme of ["light", "dark"] as const) {
     await expect(page.getByRole("menuitem", { name: "Save as shared note", exact: true })).toHaveAccessibleDescription(
       /Turns this note.s text into a shared note/
     )
-    await page.screenshot({ path: join(shots, `menu-1440-${theme}.png`) })
+    if (shots) await page.screenshot({ path: join(shots, `menu-1440-${theme}.png`) })
     // Leaving the list puts it away.
     await page.mouse.move(5, 5)
     await expect(explanation(page)).toHaveCount(0)
@@ -177,7 +176,7 @@ for (const theme of ["light", "dark"] as const) {
     const list = (await page.getByRole("listbox").boundingBox())!
     expect(list.x).toBeGreaterThanOrEqual(0)
     expect(list.x + list.width).toBeLessThanOrEqual(390)
-    await page.screenshot({ path: join(shots, `select-390-${theme}.png`) })
+    if (shots) await page.screenshot({ path: join(shots, `select-390-${theme}.png`) })
     await start.tap()
 
     await note.getByRole("button", { name: "Actions for Outfit" }).tap()
@@ -189,7 +188,7 @@ for (const theme of ["light", "dark"] as const) {
         .getByRole("menuitem", { name: "Save as shared note", exact: true })
         .getByText(/Turns this note.s text into a shared note/)
     ).toBeVisible()
-    await page.screenshot({ path: join(shots, `menu-390-${theme}.png`) })
+    if (shots) await page.screenshot({ path: join(shots, `menu-390-${theme}.png`) })
     await page.keyboard.press("Escape")
 
     // A choice: the chosen one's explanation under the row, as nothing hovers; a book's
@@ -200,11 +199,11 @@ for (const theme of ["light", "dark"] as const) {
     await expect(
       page.getByRole("menuitem", { name: "Remove from this chat" }).getByText(/^Removes this lorebook from this chat/)
     ).toBeVisible()
-    await page.screenshot({ path: join(shots, `lorebook-menu-390-${theme}.png`) })
+    if (shots) await page.screenshot({ path: join(shots, `lorebook-menu-390-${theme}.png`) })
     await page.keyboard.press("Escape")
     const where = page.getByRole("region", { name: "Where entries go" })
     await expect(where).toContainText(/one block just after the history/)
-    await page.screenshot({ path: join(shots, `choice-390-${theme}.png`) })
+    if (shots) await page.screenshot({ path: join(shots, `choice-390-${theme}.png`) })
     await context.close()
   })
 
@@ -226,13 +225,13 @@ for (const theme of ["light", "dark"] as const) {
     await expect(below).toHaveAccessibleDescription(/one block just after the history/)
     await below.hover()
     await expect(page.getByText(/^Click to use each entry’s position/).last()).toBeVisible()
-    await page.screenshot({ path: join(shots, `choice-1440-${theme}.png`) })
+    if (shots) await page.screenshot({ path: join(shots, `choice-1440-${theme}.png`) })
 
     // The owner's example: a book's ⋯ item and its switch say what they do.
     await lore.getByRole("button", { name: "More for Saltmarsh" }).click()
     await page.getByRole("menuitem", { name: "Remove from this chat" }).hover()
     await expect(explanation(page)).toHaveText(/^Removes this lorebook from this chat\./)
-    await page.screenshot({ path: join(shots, `lorebook-menu-1440-${theme}.png`) })
+    if (shots) await page.screenshot({ path: join(shots, `lorebook-menu-1440-${theme}.png`) })
     await page.keyboard.press("Escape")
     // The row's switch: its explanation as its description, and in a tooltip on hover.
     const book = lore.getByRole("switch", { name: /^Saltmarsh/ })
@@ -246,7 +245,7 @@ for (const theme of ["light", "dark"] as const) {
     await page.getByRole("menuitem", { name: "Branches…" }).hover()
     await expect(explanation(page)).toHaveText("Switch to, rename or delete this chat's branches.")
     await beside(menu, explanation(page))
-    await page.screenshot({ path: join(shots, `chat-menu-1440-${theme}.png`) })
+    if (shots) await page.screenshot({ path: join(shots, `chat-menu-1440-${theme}.png`) })
     await page.keyboard.press("Escape")
 
     // A button: its hint on hover and as its description.
@@ -255,7 +254,7 @@ for (const theme of ["light", "dark"] as const) {
     await expect(save).toHaveAccessibleDescription("Saves a key once, for any number of connections to use.")
     await save.hover()
     await expect(page.getByText("Saves a key once, for any number of connections to use.").last()).toBeVisible()
-    await page.screenshot({ path: join(shots, `button-1440-${theme}.png`) })
+    if (shots) await page.screenshot({ path: join(shots, `button-1440-${theme}.png`) })
     await save.click()
     const cancel = page.getByRole("dialog").getByRole("button", { name: "Cancel", exact: true })
     await expect(cancel).toHaveAccessibleDescription("Closes this dialog without applying changes.")

@@ -66,6 +66,7 @@ for (const [width, height] of [
     } else {
       expect(size.scroll).toBeGreaterThan(size.client)
     }
-    await page.screenshot({ path: info.outputPath(`chat-actions-menu-${width}x${height}-dark.png`) })
+    if (process.env.SCREENSHOT_DIR)
+      await page.screenshot({ path: info.outputPath(`chat-actions-menu-${width}x${height}-dark.png`) })
     await expectLayout(page, info, `chat actions menu ${width}x${height}`, { scope: '[role="menu"]', hovered: true })
   })

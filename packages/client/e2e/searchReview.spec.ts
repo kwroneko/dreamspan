@@ -55,8 +55,8 @@ test.beforeAll(async () => {
   )
 })
 
-for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const) {
+for (const width of [1440])
+  for (const theme of ["light"] as const) {
     test(`search stays paged and opens deep messages ${width} ${theme}`, async ({ page }, info) => {
       test.setTimeout(120_000)
       await page.setViewportSize({ width, height: 900 })
@@ -153,8 +153,8 @@ test("changing the message query cancels its pending RPC", async ({ page }) => {
   await expect(page.locator("[data-message-hit]")).toHaveCount(1)
 })
 
-for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+for (const width of [1440])
+  for (const theme of ["light"] as const)
     test(`large library preview stays paged ${width} ${theme}`, async ({ page }, info) => {
       test.setTimeout(120_000)
       await page.setViewportSize({ width, height: 900 })

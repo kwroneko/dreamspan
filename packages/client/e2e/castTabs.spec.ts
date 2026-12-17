@@ -5,6 +5,7 @@
 // when the names don't fit, and the strip never overflows its panel, at 1340 and 390.
 import { expect, test, type Locator } from "@playwright/test"
 import { Effect } from "effect"
+import { showAppNavigation } from "./support/appMenu.ts"
 import { expectLayout } from "./support/layoutAudit.ts"
 import { openPanel } from "./support/panel.ts"
 import { asUser } from "./support/rpc.ts"
@@ -88,5 +89,124 @@ for (const width of [1340, 390])
       expect(box!.height).toBe(height)
     }
     await expectLayout(page, info, `cast-tabs-names-${width}`, { scope: "[data-chat-panel-tabs]" })
-    await page.screenshot({ path: info.outputPath(`cast-tabs-${width}.png`) })
+    if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: info.outputPath(`cast-tabs-${width}.png`) })
   })
+
+test("row follows the latest speaker, 1440 dark", async ({ page }, info) => {
+  const orderNames = ["Mira", "Wren", "Aria", "River", "Ash", "Fern"]
+  const fixture = await asUser(server(), ADMIN.handle, ADMIN.password, (api) =>
+    Effect.gen(function* () {
+      const cards = []
+      for (const name of orderNames) cards.push(yield* api.CreateCard({ label: name, name }))
+      const started = yield* api.StartChat({
+        cards: cards.map((card) => card.entityId),
+        persona: null,
+        greeting: null,
+        first: { _tag: "Send", content: "The harbour lamps glow.", speakerEntityId: cards[0]!.entityId }
+      })
+      yield* api.RenameChat({ chatId: started.chat.id, name: "Harbour six" })
+      return { started, speaker: cards[5]!.entityId }
+    })
+  )
+  await page.setViewportSize({ width: 1440, height: 1000 })
+  await page.emulateMedia({ colorScheme: "dark" })
+  await page.addInitScript((value) => localStorage.setItem("dreamspan.theme", value), "dark")
+  await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
+  await page.goto(`${server().url}/chats/${fixture.started.chat.id}?side=chats`)
+  await showAppNavigation(page)
+  const row = page
+    .getByRole("complementary", { name: "Sidebar", exact: true })
+    .locator("[data-fork-row]")
+    .filter({ has: page.locator(`[data-chat-id="${fixture.started.chat.id}"]`) })
+    .first()
+  const portraits = row.locator("[data-row-portraits]")
+  await expect(portraits).toHaveAttribute("aria-label", `Characters: ${orderNames.join(", ")}`)
+  const visibleFaces = portraits.locator("[data-portrait]").filter({ visible: true })
+  await expect(visibleFaces).toHaveCount(2)
+  const before = await visibleFaces.allTextContents()
+  if (process.env.SCREENSHOT_DIR) await row.screenshot({ path: info.outputPath("before-six-dark.png") })
+  await asUser(server(), ADMIN.handle, ADMIN.password, (api) =>
+    api.SendMessage({
+      chatId: fixture.started.chat.id,
+      parentSlotId: fixture.started.entry.slotId,
+      speakerEntityId: fixture.speaker,
+      content: "Fern answers from the quay.",
+      branch: false
+    })
+  )
+  const ordered = ["Fern", ...orderNames.slice(0, 5)]
+  await expect(portraits).toHaveAttribute("aria-label", `Characters: ${ordered.join(", ")}`)
+  await expect.poll(() => visibleFaces.allTextContents()).not.toEqual(before)
+  if (process.env.SCREENSHOT_DIR) await row.screenshot({ path: info.outputPath("after-six-dark.png") })
+  await portraits.hover()
+  await expect(
+    page
+      .locator('[data-layout-overlay="Tooltip floats above the page"]')
+      .filter({ hasText: `Characters: ${ordered.join(", ")}` })
+  ).toBeVisible()
+  await page.goto(`${server().url}/`)
+  const tile = page
+    .locator("[data-fork-row]")
+    .filter({ has: page.locator(`[data-chat-id="${fixture.started.chat.id}"]`) })
+    .first()
+  await expect(tile.locator("[data-row-portraits]")).toHaveAttribute("aria-label", `Characters: ${ordered.join(", ")}`)
+})
+
+test("same-named cards show their versions at 1440 in light", async ({ page }, info) => {
+  test.setTimeout(120_000)
+  const versionsChatId = await asUser(server(), ADMIN.handle, ADMIN.password, (api) =>
+    Effect.gen(function* () {
+      yield* api.SetDisplayPrefs({
+        prefs: { chatDensity: process.env.STACK_DENSITY === "compact" ? "compact" : "comfortable" }
+      })
+      const summer = yield* api.CreateCard({ label: "Mira", name: "Mira", version: "Summer coast" })
+      const winter = yield* api.CreateCard({ label: "Mira", name: "Mira", version: "Winter keep" })
+      const tobin = yield* api.CreateCard({ label: "Tobin", name: "Tobin" })
+      const ana = yield* api.CreateCard({ label: "Ana", name: "Ana", version: "Traveller" })
+      yield* api.SetPersona({ entityId: ana.entityId, persona: true })
+      const chat = yield* api.CreateChat({ title: "Two Miras" })
+      for (const id of [summer.entityId, winter.entityId, tobin.entityId, ana.entityId])
+        yield* api.ChangeCast({ chatId: chat.id, slotId: null, change: { _tag: "Join", entityId: id } })
+      yield* api.ChangeCast({
+        chatId: chat.id,
+        slotId: null,
+        change: { _tag: "PlayedByMe", entityIds: [ana.entityId] }
+      })
+      return chat.id
+    })
+  )
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" })
+  await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
+  await page.goto(`${server().url}/chats/${versionsChatId}`)
+
+  const cast = await openPanel(page, "Cast")
+  const tabs = page.getByRole("tablist", { name: "Characters", exact: true })
+  await expect(tabs.getByRole("tab", { name: "Mira · Summer coast", exact: true })).toHaveCount(1)
+  await expect(tabs.getByRole("tab", { name: "Mira · Winter keep", exact: true })).toHaveCount(1)
+  await expect(tabs.getByRole("tab", { name: "Tobin", exact: true })).toHaveCount(1)
+  const characters = cast.getByRole("list", { name: "Characters in this chat", exact: true })
+  const miras = characters.getByRole("listitem", { name: "Mira", exact: true })
+  await expect(miras).toHaveCount(2)
+  await expect(miras.locator("[data-card-version]")).toHaveText(["Summer coast", "Winter keep"])
+  await expect(
+    characters.getByRole("listitem", { name: "Tobin", exact: true }).locator("[data-card-version]")
+  ).toHaveCount(0)
+  await expect(cast.getByRole("group", { name: "Your persona" }).locator("[data-card-version]")).toHaveText("Traveller")
+  await expectLayout(page, info, "cast-versions-1440-light", { scope: '[role="tabpanel"]' })
+  await expectLayout(page, info, "cast-tabs-1440-light", { scope: "[data-chat-panel-tabs]" })
+  if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: info.outputPath("cast-1440-light.png") })
+
+  await page.getByRole("button", { name: /^Next:.*Choose who replies next/ }).click()
+  await expect(page.getByRole("radio", { name: "Mira · Summer coast", exact: true })).toBeVisible()
+  await expect(page.getByRole("radio", { name: "Mira · Winter keep", exact: true })).toBeVisible()
+  await expectLayout(page, info, "next-versions-1440-light", { scope: '[role="dialog"]' })
+  await page.keyboard.press("Escape")
+  await page.getByRole("button", { name: /^Speaking as / }).click()
+  const speakAs = page.getByRole("group", { name: "Speak as", exact: true })
+  const options = speakAs.getByRole("option", { name: "Mira", exact: true })
+  await expect(options).toHaveCount(2)
+  await expect(options.locator("[data-card-version]")).toHaveText(["Summer coast", "Winter keep"])
+  await expectLayout(page, info, "speak-as-versions-1440-light", { scope: '[role="dialog"]' })
+  if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: info.outputPath("speak-as-1440-light.png") })
+})

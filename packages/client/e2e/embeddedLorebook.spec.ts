@@ -219,7 +219,7 @@ for (const width of [1440, 390]) {
     const dir = process.env.SCREENSHOT_DIR
     if (dir) {
       await mkdir(dir, { recursive: true })
-      for (const colorScheme of ["light", "dark"] as const) {
+      for (const colorScheme of ["light"] as const) {
         await page.emulateMedia({ colorScheme })
         const section = page
           .locator("section")

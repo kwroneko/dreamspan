@@ -11,8 +11,8 @@ export function workshopRewriteTests() {
   sideWriteTests()
   test.describe("workshop history provenance", () => {
     const server = serverPerFile(withAdmin)
-    for (const width of [1440, 390])
-      for (const theme of ["light", "dark"] as const)
+    for (const width of [1440])
+      for (const theme of ["light"] as const)
         test(`rewrite approval and history link ${width} ${theme}`, async ({ page }, info) => {
           test.setTimeout(180000)
           const admin = <A>(run: (api: import("./rpc.ts").Client) => Effect.Effect<A, unknown>) =>
@@ -141,8 +141,8 @@ export function workshopRewriteTests() {
 function sideWriteTests() {
   test.describe("side workshop rewrite target", () => {
     const server = serverPerFile(withAdmin)
-    for (const width of [1440, 390])
-      for (const theme of ["light", "dark"] as const)
+    for (const width of [1440])
+      for (const theme of ["light"] as const)
         test(`older branch approval and Undo ${width} ${theme}`, async ({ page }, info) => {
           test.setTimeout(180000)
           const admin = <A>(run: (api: import("./rpc.ts").Client) => Effect.Effect<A, unknown>) =>

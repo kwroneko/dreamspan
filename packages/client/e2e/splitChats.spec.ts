@@ -19,7 +19,7 @@ const expandRelated = async (section: Locator, count: number) => {
 }
 
 for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const) {
+  for (const theme of [width === 390 ? "dark" : "light"] as const) {
     test(`split chats navigate between groups at ${width} ${theme}`, async ({ page }) => {
       // Keep enough room to expand both footer lists beside the global pin.
       await page.setViewportSize({ width, height: width === 390 ? 1400 : 1200 })

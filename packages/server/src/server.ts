@@ -843,6 +843,7 @@ const HttpServerLive = Layer.unwrap(
         close(callback)
         inFlight.closing = true
         server.closeIdleConnections()
+        if (inFlight.count <= 0 && sockets.size === 0) return server
         const deadline = Date.now() + DRAIN_MS
         let quiet = 0
         const drain = setInterval(() => {
@@ -868,7 +869,8 @@ const FormatsLive = Layer.unwrap(
     Formats.layer({
       workers: config.dbWorkers,
       size: config.formatWorkers,
-      thumbnailSize: config.thumbnailWorkers
+      thumbnailSize: config.thumbnailWorkers,
+      ...(process.env.RP_TEST_LAZY_FORMATS === "1" ? { lazy: true } : {})
     })
   )
 )

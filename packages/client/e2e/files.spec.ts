@@ -34,7 +34,7 @@ test.describe("files", () => {
   const server = serverPerFile(withAdmin)
 
   for (const width of [1440, 390])
-    for (const theme of ["light", "dark"] as const)
+    for (const theme of [width === 390 ? "dark" : "light"] as const)
       test(`browse, open, upload, rename and delete at ${width} ${theme}`, async ({ page }, info) => {
         test.setTimeout(120_000)
         const phone = width === 390
@@ -287,7 +287,7 @@ test.describe("files", () => {
 
   // The storage line on the Files page, its details and Reset, and an upload that doesn't fit.
   for (const width of [1440, 390])
-    for (const theme of ["light", "dark"] as const)
+    for (const theme of [width === 390 ? "dark" : "light"] as const)
       test(`storage usage and a refused upload at ${width} ${theme}`, async ({ page }, info) => {
         const handle = `quota${width}${theme}`
         const password = "quota-password-1"

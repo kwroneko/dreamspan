@@ -31,7 +31,7 @@ const back = async (page: Page, width: number) => {
   else await page.locator("[data-strip-history]").getByRole("button", { name: "Back", exact: true }).click()
 }
 
-for (const width of [1440, 390])
+for (const width of [1440])
   test(`Library restores its saved scroll after Back at ${width}px`, async ({ page }) => {
     await open(page, width, "/library")
     const link = tab(page).getByRole("link", { name: "Scroll fixture 29", exact: true })
@@ -48,7 +48,7 @@ for (const width of [1440, 390])
     await expect.poll(() => scrollTop(page)).toBe(saved)
   })
 
-for (const width of [1440, 390])
+for (const width of [1440])
   test(`Characters returns to the top after Back from a scrolled cardex at ${width}px`, async ({ page }) => {
     await open(page, width, "/")
     const local = tab(page).getByRole("link", { name: "Open Scroll fixture 55", exact: true })

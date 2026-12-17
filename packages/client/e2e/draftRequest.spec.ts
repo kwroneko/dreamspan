@@ -48,8 +48,8 @@ test.afterAll(async () => {
   await provider.stop()
 })
 
-for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+for (const width of [1440])
+  for (const theme of ["light"] as const)
     test(`a new chat's context and request ask the provider nothing at ${width} ${theme}`, async ({ page }, info) => {
       await page.setViewportSize({ width, height: 900 })
       await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" })

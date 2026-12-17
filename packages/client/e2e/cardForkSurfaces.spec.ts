@@ -28,7 +28,7 @@ test.beforeAll(async ({ browser }) => {
   await page.close()
 })
 for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const) {
+  for (const theme of [width === 390 ? "dark" : "light"] as const) {
     test(`library and editor forks ${width} ${theme}`, async ({ page }) => {
       test.setTimeout(180_000)
       await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 })
@@ -272,7 +272,7 @@ test("family comparison reads both current saved heads and excludes drafts", asy
 })
 
 for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const) {
+  for (const theme of [width === 390 ? "dark" : "light"] as const) {
     test(`fork dialog preserves long card names at ${width} ${theme}`, async ({ page }) => {
       await page.emulateMedia({ colorScheme: theme })
       await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 })

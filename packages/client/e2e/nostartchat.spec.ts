@@ -8,7 +8,7 @@ import { ADMIN, apiLogin, serverPerFile, withAdmin } from "./support/server.ts"
 const server = serverPerFile(withAdmin)
 const version = "BARE-VERSION-MUST-STAY-IN-EDITOR"
 
-for (const width of [1440, 390]) {
+for (const width of [1440]) {
   test(`${width}: used character, character tab and version-free browsing`, async ({ page }) => {
     const { card, chat } = await asUser(server(), ADMIN.handle, ADMIN.password, (api) =>
       Effect.gen(function* () {

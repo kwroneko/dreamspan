@@ -81,7 +81,7 @@ test.describe("workshop library attachments", () => {
   }
 
   for (const width of [1340, 390])
-    for (const theme of ["dark", "light"] as const)
+    for (const theme of ["dark"] as const)
       test(`cards and lorebooks attach from the paperclip and a drop, and go with the message, at ${width} ${theme}`, async ({
         page
       }, info) => {

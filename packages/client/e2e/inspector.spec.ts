@@ -155,7 +155,7 @@ test("inserted history keeps its displayed numbers in the inspector at desktop a
   )
   await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
   for (const width of [1440, 390])
-    for (const theme of ["light", "dark"] as const) {
+    for (const theme of [width === 390 ? "dark" : "light"] as const) {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
       await page.emulateMedia({ colorScheme: theme })
       await page.goto(`${server().url}/chats/${made.chatId}/context/${made.version}`)
@@ -650,7 +650,7 @@ for (const [width, height] of [
   [1440, 900],
   [390, 844]
 ] as const)
-  for (const theme of ["light", "dark"] as const)
+  for (const theme of [width === 390 ? "dark" : "light"] as const)
     test(`a long request scrolls with its page alone, at ${width} ${theme}`, async ({ page }, info) => {
       await page.setViewportSize({ width, height })
       await page.emulateMedia({ colorScheme: theme })
@@ -664,7 +664,8 @@ for (const [width, height] of [
       expect(await top("Usage")).toBeLessThan(prompt)
       await expectOneScroller(pane, `top ${width} ${theme}`)
       await shoot(page, `inspector-scroll-top-${width}-${theme}`)
-      await page.screenshot({ path: info.outputPath(`inspector-scroll-top-${width}-${theme}.png`) })
+      if (process.env.SCREENSHOT_DIR)
+        await page.screenshot({ path: info.outputPath(`inspector-scroll-top-${width}-${theme}.png`) })
       // Partway down, with a few turns open: the rows are still the pane's own.
       await scrollPane(pane, { at: 40 * 120 })
       await expect(messages.locator("[data-index]").first()).toBeVisible()
@@ -675,7 +676,8 @@ for (const [width, height] of [
         await row.click()
       await expectOneScroller(pane, `middle ${width} ${theme}`)
       expect(await messages.getByRole("listitem").count()).toBeLessThan(80)
-      await page.screenshot({ path: info.outputPath(`inspector-scroll-middle-${width}-${theme}.png`) })
+      if (process.env.SCREENSHOT_DIR)
+        await page.screenshot({ path: info.outputPath(`inspector-scroll-middle-${width}-${theme}.png`) })
       await shoot(page, `inspector-scroll-middle-${width}-${theme}`)
       if (process.env.LAYOUT_AUDIT) await expectLayout(page, info, `inspector-scroll-${width}-${theme}`)
       await scrollPane(pane, { to: "end" })
@@ -695,7 +697,7 @@ test("the inspector in a workbench frame scrolls with its frame alone", async ({
   await scrollPane(messages.getByRole("list"), { to: "end" })
   await expect(messages.getByText("#10000", { exact: true })).toBeVisible()
   await expectOneScroller(messages.getByRole("list"), "frame end")
-  await page.screenshot({ path: info.outputPath("inspector-scroll-frame-1440.png") })
+  if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: info.outputPath("inspector-scroll-frame-1440.png") })
   await shoot(page, "inspector-scroll-frame-1440")
   if (process.env.LAYOUT_AUDIT) await expectLayout(page, info, "inspector-scroll-frame-1440")
 })
@@ -711,7 +713,7 @@ const widths = [
   { name: "page-1440", viewport: 1440, shares: [], table: true }
 ] as const
 for (const { name, viewport, shares, table: wide } of widths)
-  for (const theme of ["light", "dark"] as const)
+  for (const theme of [viewport < 1000 ? "dark" : "light"] as const)
     test(`the inspector fits its frame, ${name} ${theme}`, async ({ page }, info) => {
       await page.setViewportSize({ width: viewport, height: viewport < 640 ? 844 : 900 })
       await page.emulateMedia({ colorScheme: theme })
@@ -894,7 +896,7 @@ test("a namespaced provenance source renders its title and library link", async 
     await save(JSON.stringify(changed))
     await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
     for (const width of [1440, 390])
-      for (const theme of ["light", "dark"] as const) {
+      for (const theme of [width === 390 ? "dark" : "light"] as const) {
         await page.setViewportSize({ width, height: 900 })
         await page.emulateMedia({ colorScheme: theme })
         await page.goto(`${server().url}/chats/${chat.id}/context/${chat.reply}`)
@@ -959,7 +961,7 @@ test("a rewritten piece shows in its source's box, labelled changed before sendi
     await save(JSON.stringify(changed))
     await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
     for (const width of [1440, 390])
-      for (const theme of ["light", "dark"] as const) {
+      for (const theme of [width === 390 ? "dark" : "light"] as const) {
         await page.setViewportSize({ width, height: 900 })
         await page.emulateMedia({ colorScheme: theme })
         await page.goto(`${server().url}/chats/${chat.id}/context/${chat.reply}`)

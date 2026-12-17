@@ -1,8 +1,11 @@
 import { TransportApi, TransportJson, type TransportRpcs } from "@dreamspan/shared/transportApi.ts"
 import { Summarizer } from "../../src/lcm/Summarizer.ts"
 import * as ContextGenerator from "../../src/chat/ContextGenerator.ts"
+import { copyFileSync, existsSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import * as Formats from "../../src/importer/Formats.ts"
+import { ProviderRetryPolicy } from "../../src/providers/Providers.ts"
 import type { ChatId, ForkId } from "@dreamspan/shared/chat.ts"
 import type { Draft } from "@dreamspan/shared/drafts.ts"
 import { Effect, Layer, Option } from "effect"
@@ -23,6 +26,13 @@ import { tempDir } from "./tempDir.ts"
  * could be taken in between: by another test file, another test run on the host, or,
  * across a restart, by anything at all.
  */
+/** Copies the run's pre-migrated empty template database into `dataDir` when available. */
+const seedTemplateDb = (dataDir: string) => {
+  const template = process.env.RP_TEST_TEMPLATE_DB
+  if (template && existsSync(template)) copyFileSync(template, join(dataDir, "dreamspan.db"))
+  return dataDir
+}
+
 export const testConfig = (overrides: Partial<AppConfigShape> = {}): AppConfigShape => ({
   plugins: true,
   host: "127.0.0.1",
@@ -31,7 +41,7 @@ export const testConfig = (overrides: Partial<AppConfigShape> = {}): AppConfigSh
   updateCheckIntervalMs: 1_800_000,
   updateRemote: "origin",
   updateBranch: "master",
-  dataDir: tempDir("server"),
+  dataDir: overrides.dataDir ?? seedTemplateDb(tempDir("server")),
   filesDir: "",
   commandSandbox: "",
   hostFolders: [],
@@ -69,6 +79,19 @@ export const testConfig = (overrides: Partial<AppConfigShape> = {}): AppConfigSh
  * what it checks. A test with a dozen full-cost hashes took over 30 s at a load average of 75.
  */
 const testPasswordCost = Layer.succeed(PasswordCost)({ n: 2 ** 10, r: 8, p: 1 })
+/** Fast retry backoff for tests: same attempt count as production, milliseconds instead of 1s+2s+4s sleeps. */
+const testRetryPolicy = Layer.succeed(ProviderRetryPolicy)({ maxRetries: 3, baseDelayMs: 5, maxDelayMs: 50 })
+
+const lazyFormats = Layer.unwrap(
+  Effect.map(AppConfig, (config) =>
+    Formats.layer({
+      workers: config.dbWorkers,
+      size: config.formatWorkers,
+      thumbnailSize: config.thumbnailWorkers,
+      lazy: true
+    })
+  )
+)
 
 /** The test server, with the generator its configuration picks unless one is given. */
 export const serverLayer = (
@@ -86,8 +109,8 @@ export const serverLayer = (
       Effect.andThen(Effect.flatMap(CustomCssCopies, (copies) => copies.fetchers.disable("media.custom-css")))
     )
   ).pipe(
-    Layer.provideMerge(serverWith(generator ?? ContextGenerator.layer, summaries, undefined, undefined, sources)),
-    Layer.provide([Layer.succeed(AppConfig)(config), testPasswordCost, testBundles])
+    Layer.provideMerge(serverWith(generator ?? ContextGenerator.layer, summaries, lazyFormats, undefined, sources)),
+    Layer.provide([Layer.succeed(AppConfig)(config), testPasswordCost, testRetryPolicy, testBundles])
   )
 
 export const withServer = (config: AppConfigShape) => Effect.provide(serverLayer(config))

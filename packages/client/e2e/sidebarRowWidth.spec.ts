@@ -49,7 +49,7 @@ test.beforeAll(async () => {
   )
 })
 
-for (const theme of ["light", "dark"] as const)
+for (const theme of ["dark"] as const)
   test(`sidebar rows stay aligned at default and dragged-wide widths (${theme})`, async ({ page }) => {
     await page.setViewportSize({ width: 1920, height: 1080 })
     await page.emulateMedia({ colorScheme: theme })

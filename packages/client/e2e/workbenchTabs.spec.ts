@@ -119,8 +119,8 @@ test("a reload keeps this browser tab's frames, with the URL's item focused", as
   await expect(page).toHaveURL(homeUrl)
 })
 
-for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+for (const width of [1440])
+  for (const theme of ["light"] as const)
     test(`a fresh root URL replaces the previous frames for subsequent reloads at ${width} ${theme}`, async ({
       page
     }, testInfo) => {

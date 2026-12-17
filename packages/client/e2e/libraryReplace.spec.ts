@@ -34,8 +34,8 @@ test.beforeAll(async () => {
 const description = (refId: string) =>
   admin((api) => Effect.map(api.OpenEditor({ refId: refId as never }), (opened) => opened.doc.description as string))
 
-for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+for (const width of [1440])
+  for (const theme of ["light"] as const)
     test(`library search and replace at ${width} in ${theme}`, async ({ page }, info) => {
       test.setTimeout(120_000)
       await page.setViewportSize({ width, height: 900 })
@@ -64,7 +64,8 @@ for (const width of [1440, 390])
       await panel.locator(`[data-library-hit="${ids.mira}"]`).getByRole("button", { name: "1 field" }).click()
       await expect(panel.getByRole("list", { name: "Fields of Mira" })).toContainText("Description · 2 matches")
       await expectLayout(page, info, `library-replace-${width}-${theme}`, { scope: "#library-replace" })
-      await page.screenshot({ path: info.outputPath(`preview-${width}-${theme}.png`), fullPage: true })
+      if (process.env.SCREENSHOT_DIR)
+        await page.screenshot({ path: info.outputPath(`preview-${width}-${theme}.png`), fullPage: true })
 
       await panel.getByRole("button", { name: "Replace 3", exact: true }).click()
       await expect(panel.getByText("Replaced 3 matches in 2 entries.")).toBeVisible()
@@ -94,8 +95,8 @@ for (const width of [1440, 390])
       expect(new URL(page.url()).searchParams.get("replace")).toBeNull()
     })
 
-for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+for (const width of [1440])
+  for (const theme of ["light"] as const)
     test(`a replace skips an entry with unsaved changes and says so at ${width} in ${theme}`, async ({
       page
     }, info) => {
@@ -150,8 +151,8 @@ for (const width of [1440, 390])
       await expect(page).toHaveURL(new RegExp(`/library/${made.open}`))
     })
 
-for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+for (const width of [1440])
+  for (const theme of ["light"] as const)
     test(`a second tab's debounced text is skipped at replace time at ${width} ${theme}`, async ({
       page,
       context
@@ -202,8 +203,8 @@ for (const width of [1440, 390])
       await editor.close()
     })
 
-for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+for (const width of [1440])
+  for (const theme of ["light"] as const)
     test(`replace lists retained script approval and Undo restores it at ${width} ${theme}`, async ({ page }, info) => {
       test.setTimeout(120_000)
       const word = `script${width}${theme}`

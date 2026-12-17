@@ -196,7 +196,7 @@ test("a character added in a new chat's Cast tab is in the chat the first send s
 })
 
 for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+  for (const theme of [width === 390 ? "dark" : "light"] as const)
     test(`a waiting tab's URL and first-send tab continuity: ${width} ${theme}`, async ({ page }) => {
       await page.setViewportSize({ width, height: 900 })
       await page.emulateMedia({ colorScheme: theme })

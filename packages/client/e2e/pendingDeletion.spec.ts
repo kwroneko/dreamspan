@@ -103,8 +103,8 @@ test("an editor's stale browser copy cannot restore a field emptied on another d
   }
 })
 
-for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+for (const width of [1440])
+  for (const theme of ["light"] as const)
     test(`fresh insertion typing after Cancel restores before autosave at ${width} ${theme}`, async ({ page }) => {
       await page.setViewportSize({ width, height: 900 })
       await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" })

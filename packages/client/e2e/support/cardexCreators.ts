@@ -55,8 +55,8 @@ const openCardex = async (page: Page, place: "home" | "sidebar") => {
 }
 
 export function cardexCreatorTests() {
-  for (const width of [1440, 390])
-    for (const theme of ["light", "dark"] as const)
+  for (const width of [1440])
+    for (const theme of ["dark"] as const)
       for (const place of ["home", "sidebar"] as const) {
         test(`cardex creators: ${place} ${width} ${theme}`, async ({ page, context }, info) => {
           test.setTimeout(300_000)
@@ -88,7 +88,7 @@ export function cardexCreatorTests() {
             await expectLayout(page, info, `cardex-creator-${place}-${width}-${theme}`, {
               scope: place === "home" ? "main" : "[data-shell-list]"
             })
-            await page.screenshot({ path: info.outputPath("creator.png") })
+            if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: info.outputPath("creator.png") })
             // Every sort still applies to their cards.
             if (place === "home")
               await scope

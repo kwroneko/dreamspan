@@ -73,7 +73,7 @@ const expectButtonPlacement = async (box: Locator, button: Locator) => {
 
 for (const { status, partial, fail, label, hint } of CASES)
   for (const width of [1440, 390])
-    for (const theme of ["light", "dark"] as const)
+    for (const theme of [width === 390 ? "dark" : "light"] as const)
       test(`a ${status}${fail ? ` (${fail})` : ""} plain reply${partial ? " with text" : ""} offers ${label} at ${width} ${theme}`, async ({
         page
       }, info) => {

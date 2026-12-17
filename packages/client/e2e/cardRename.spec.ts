@@ -81,7 +81,7 @@ const shot = async (page: Page, name: string) => {
 }
 
 for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const) {
+  for (const theme of [width === 390 ? "dark" : "light"] as const) {
     test(`card rename scopes and diff/undo ${width} ${theme}`, async ({ page }) => {
       test.setTimeout(180_000)
       await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 })

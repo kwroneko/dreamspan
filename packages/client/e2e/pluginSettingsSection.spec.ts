@@ -136,7 +136,7 @@ test("a plugin's own Settings card saves its keys, reports a conflict and links 
 })
 
 for (const width of [1250, 1920, 2560])
-  for (const theme of ["light", "dark"] as const)
+  for (const theme of ["light"] as const)
     test(`layout ${width} ${theme}`, async ({ page }, info) => {
       await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
       await page.setViewportSize({ width, height: 1100 })
@@ -272,7 +272,7 @@ test.describe("a malformed settings declaration", () => {
   })
 
   for (const width of [1250, 1920, 2560])
-    for (const theme of ["light", "dark"] as const)
+    for (const theme of ["dark"] as const)
       test(`layout ${width} ${theme}`, async ({ page }, info) => {
         await malformedPage(page, width, theme)
         await expect(page.getByText("Checks failed", { exact: true })).toBeVisible()

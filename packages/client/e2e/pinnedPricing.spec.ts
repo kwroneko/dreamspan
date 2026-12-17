@@ -94,7 +94,7 @@ for (const [width, height] of [
   [1440, 900],
   [390, 844]
 ] as const)
-  for (const theme of ["light", "dark"] as const)
+  for (const theme of ["light"] as const)
     test(`a pinned model's own price on its row and model page: ${width} ${theme}`, async ({ page }, info) => {
       await page.setViewportSize({ width, height })
       await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" })

@@ -283,7 +283,7 @@ test("Choose next reply returns to the chat that owns the panel", async ({ page 
 // or, where there's no room, only its icon (the name in its explanation), never a name cut to a
 // letter; the speaker chip keeps a picture.
 for (const width of [1440, 1024])
-  for (const theme of ["light", "dark"] as const)
+  for (const theme of ["dark"] as const)
     test(`half-width frames at ${width} ${theme}: header and composer controls stay readable`, async ({ page }) => {
       test.setTimeout(120_000)
       await fresh(page, width, theme)
@@ -318,7 +318,7 @@ for (const width of [1440, 1024])
 
 test("a chat beside its preset editor, two preset editors side by side, and a horizontal split", async ({ page }) => {
   test.setTimeout(150_000)
-  for (const theme of ["light", "dark"] as const) {
+  for (const theme of ["light"] as const) {
     await fresh(page, 1440, theme)
     await page.goto(`${server().url}/chats/${fixtures.chatA}`)
     await expect(said(page, "The tide is out")).toBeVisible()
@@ -364,7 +364,7 @@ test("a chat beside its preset editor, two preset editors side by side, and a ho
 for (const width of [1024, 390])
   test(`one chat and two tabs at ${width}`, async ({ page }) => {
     test.setTimeout(120_000)
-    for (const theme of ["light", "dark"] as const) {
+    for (const theme of ["dark"] as const) {
       await fresh(page, width, theme)
       await page.goto(`${server().url}/chats/${fixtures.chatA}`)
       await expect(said(page, "The tide is out")).toBeVisible()

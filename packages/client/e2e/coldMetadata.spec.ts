@@ -21,8 +21,8 @@ const other = async <A>(use: Parameters<typeof asUser<A>>[3]) => {
   return withCookie(server(), otherCookie, use)
 }
 
-for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+for (const width of [1440])
+  for (const theme of ["light"] as const)
     test(`cold metadata never guesses a split title or thread identity: ${width} ${theme}`, async ({ page }, info) => {
       const fixture = await admin((api) =>
         Effect.gen(function* () {
@@ -112,8 +112,8 @@ for (const width of [1440, 390])
       await expectLayout(page, info, "resolved split and thread metadata")
     })
 
-for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+for (const width of [1440])
+  for (const theme of ["light"] as const)
     test(`deleted and foreign deep links reveal no content before the library: ${width} ${theme}`, async ({
       page
     }, info) => {

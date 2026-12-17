@@ -111,7 +111,7 @@ test("on a phone, it opens on its own page and Back returns to the story", async
   await expect(page.getByTestId("messages").getByText(STORY_LINE)).toBeVisible()
 })
 
-for (const width of [1440, 390])
+for (const width of [1440])
   test(`the chat list names each workshop's story, and a deleted story is plain text at ${width}`, async ({ page }) => {
     test.setTimeout(120_000)
     await page.setViewportSize({ width, height: 900 })

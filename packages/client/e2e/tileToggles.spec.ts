@@ -78,7 +78,7 @@ for (const width of [1440, 390])
       await expect(ordinary).toBeVisible()
       await page.mouse.move(0, 0)
       await ordinary.scrollIntoViewIfNeeded()
-      await main.screenshot({ path: info.outputPath("all-rest.png") })
+      if (process.env.SCREENSHOT_DIR) await main.screenshot({ path: info.outputPath("all-rest.png") })
 
       // At rest only a toggle that's on shows: the favourite's star; no archive anywhere.
       const rest = await measure(ordinary)
@@ -93,7 +93,7 @@ for (const width of [1440, 390])
       // Hovered, both show in their corners; nothing else moved.
       await ordinary.hover()
       await expect(archive(ordinary)).toHaveCSS("opacity", "1")
-      await main.screenshot({ path: info.outputPath("all-hovered.png") })
+      if (process.env.SCREENSHOT_DIR) await main.screenshot({ path: info.outputPath("all-hovered.png") })
       const hovered = await measure(ordinary)
       expectPlaced(hovered)
       expect([hovered.star!.opacity, hovered.archive!.opacity]).toEqual([1, 1])
@@ -104,7 +104,7 @@ for (const width of [1440, 390])
           exact: true
         })
       ).toBeVisible()
-      await ordinary.screenshot({ path: info.outputPath("archive-hover.png") })
+      if (process.env.SCREENSHOT_DIR) await ordinary.screenshot({ path: info.outputPath("archive-hover.png") })
 
       // Focus inside reveals them too, so the keyboard reaches them.
       await page.mouse.move(0, 0)
@@ -123,7 +123,7 @@ for (const width of [1440, 390])
       const archivedFavourite = tile(page, "Pilot 002")
       await expect(archived).toBeVisible()
       await page.mouse.move(0, 0)
-      await main.screenshot({ path: info.outputPath("archived-rest.png") })
+      if (process.env.SCREENSHOT_DIR) await main.screenshot({ path: info.outputPath("archived-rest.png") })
       const a = await measure(archived)
       expectPlaced(a)
       expect([a.star!.opacity, a.archive!.opacity]).toEqual([0, 1])
@@ -136,7 +136,7 @@ for (const width of [1440, 390])
       await expect(
         page.getByText("Click to unarchive Pilot 001: back in All and searches", { exact: true })
       ).toBeVisible()
-      await main.screenshot({ path: info.outputPath("archived-hovered.png") })
+      if (process.env.SCREENSHOT_DIR) await main.screenshot({ path: info.outputPath("archived-hovered.png") })
       expectPlaced(await measure(archived))
     })
 
@@ -156,7 +156,7 @@ test("390 touch: both toggles stay shown, in their corners", async ({ browser },
     const m = await measure(ordinary)
     expectPlaced(m)
     expect([m.star!.opacity, m.archive!.opacity]).toEqual([1, 1])
-    await page.getByRole("main").screenshot({ path: info.outputPath("touch.png") })
+    if (process.env.SCREENSHOT_DIR) await page.getByRole("main").screenshot({ path: info.outputPath("touch.png") })
   } finally {
     await context.close()
   }

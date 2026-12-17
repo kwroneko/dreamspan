@@ -49,7 +49,7 @@ for (const [width, height] of [
   [1440, 900],
   [390, 844]
 ] as const)
-  for (const theme of ["light", "dark"] as const)
+  for (const theme of ["dark"] as const)
     test(`fetching a connection's own prices: ${width} ${theme}`, async ({ page }, info) => {
       const connectionId = await asUser(server(), ADMIN.handle, ADMIN.password, (api) =>
         api

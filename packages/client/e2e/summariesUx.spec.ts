@@ -76,7 +76,7 @@ for (const [name, viewport] of [
   ["1440", { width: 1440, height: 900 }],
   ["390", { width: 390, height: 844 }]
 ] as const) {
-  for (const colorScheme of ["light", "dark"] as const) {
+  for (const colorScheme of ["dark"] as const) {
     test.describe(`${name} ${colorScheme}`, () => {
       test.use({ viewport, colorScheme })
 

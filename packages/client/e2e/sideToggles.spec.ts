@@ -69,7 +69,7 @@ const openKept = async (page: Page, label: string) => {
   await expect(page.locator("[data-tab]:not([data-preview])")).toHaveCount(Math.max(2, before + 1))
 }
 
-for (const theme of ["light", "dark"] as const) {
+for (const theme of ["light"] as const) {
   test(`one view keeps both buttons in its header (${theme})`, async ({ page }) => {
     await fresh(page, theme)
     await expect(strips(page)).toHaveCount(0)

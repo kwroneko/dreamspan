@@ -18,7 +18,7 @@ const server = serverPerFile(withAdmin)
 const audit = async (page: Page, info: Parameters<typeof expectLayout>[1], name: string, scope: string) => {
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   if (!process.env.LAYOUT_AUDIT) return
-  for (const colorScheme of ["light", "dark"] as const) {
+  for (const colorScheme of ["light"] as const) {
     await page.emulateMedia({ colorScheme })
     await expectLayout(page, info, `${name}-${colorScheme}`, { scope })
   }

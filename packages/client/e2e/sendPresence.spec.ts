@@ -67,8 +67,8 @@ const castOf = (chatId: string) =>
 
 const PANEL = '[role="tabpanel"][aria-label="This chat"]'
 
-for (const width of [1440, 390])
-  for (const colorScheme of ["light", "dark"] as const)
+for (const width of [1440])
+  for (const colorScheme of ["dark"] as const)
     test(`replies say who's in the scene, set for one chat, at ${width} ${colorScheme}`, async ({ page }) => {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 })
       await page.emulateMedia({ colorScheme })

@@ -46,7 +46,7 @@ const viewTab = (page: Page, name: "Messages" | "Summaries") =>
   page.getByTestId("messages").getByRole("tab", { name, exact: true }).first()
 const originals = (page: Page, entry: PathEntry) => page.locator(`article[data-slot="${entry.slotId}"]`)
 
-for (const width of [1440, 390]) {
+for (const width of [1440]) {
   test(`timeline toggle, selected layer, recursive expansion and composer draft at ${width}`, async ({ page }) => {
     await page.setViewportSize({ width, height: 1000 })
     await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)

@@ -18,9 +18,14 @@ export const writerConnection = (filename: string) =>
       yield* sql.unsafe("PRAGMA foreign_keys = ON")
       // FULL: a committed transaction survives power loss. Writes are small and
       // infrequent enough that the extra fsync per commit doesn't matter.
-      yield* sql.unsafe("PRAGMA synchronous = FULL")
+      // Test runs set RP_TEST_FAST_SQLITE=1 on disposable temp databases.
+      yield* sql.unsafe(
+        process.env.RP_TEST_FAST_SQLITE === "1" ? "PRAGMA synchronous = OFF" : "PRAGMA synchronous = FULL"
+      )
       yield* sql.unsafe("PRAGMA temp_store = MEMORY")
-      yield* sql.unsafe("PRAGMA cache_size = -65536")
+      yield* sql.unsafe(
+        process.env.RP_TEST_FAST_SQLITE === "1" ? "PRAGMA cache_size = -4096" : "PRAGMA cache_size = -65536"
+      )
       // Bounds the WAL file after checkpoints. Auto-checkpoints stay PASSIVE (the default),
       // which never waits for or blocks readers.
       yield* sql.unsafe("PRAGMA journal_size_limit = 67108864")
@@ -34,6 +39,11 @@ export const readerConnection = (filename: string) =>
       const sql = yield* SqlClient.SqlClient
       yield* sql.unsafe("PRAGMA query_only = ON")
       yield* sql.unsafe("PRAGMA temp_store = MEMORY")
+      if (process.env.RP_TEST_FAST_SQLITE === "1") {
+        // Disposable test databases are tiny; keep per-reader page cache small and skip 2 GB mmap.
+        yield* sql.unsafe("PRAGMA cache_size = -4096")
+        return
+      }
       // 256 MB: a long path's slot, version and step pages at hundreds of forks (spec/FORK-COST.md §2.3).
       // SQLite allocates it as pages are read, so small libraries don't pay it.
       yield* sql.unsafe("PRAGMA cache_size = -262144")

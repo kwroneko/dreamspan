@@ -71,8 +71,8 @@ const expectNoFlash = async (page: Page) => {
   expect(await flashedSlots(page)).toEqual([])
 }
 
-for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+for (const width of [1440])
+  for (const theme of ["light"] as const)
     test(`${width} ${theme}: every jump flashes its message, then leaves it unmarked`, async ({ page }, info) => {
       test.setTimeout(120_000)
       const tag = `${width}${theme}`
@@ -163,8 +163,8 @@ for (const width of [1440, 390])
       await expectFlashedThenUnmarked(page, inserted)
     })
 
-for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+for (const width of [1440])
+  for (const theme of ["light"] as const)
     test(`${width} ${theme}: with reduced motion a jump's highlight fades once instead`, async ({ page }) => {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 })
       await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" })

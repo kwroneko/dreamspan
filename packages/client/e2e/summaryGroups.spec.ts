@@ -96,10 +96,11 @@ for (const width of [1250, 2560]) {
       page.getByText("The messages above went into this level 1 summary. It is condensed into level 2, messages 1–20.")
     ).toBeVisible()
     expect(await article(11).boundingBox()).toEqual(before)
-    await page.screenshot({ path: info.outputPath(`summary-groups-${width}-dark-hover.png`) })
+    if (process.env.SCREENSHOT_DIR)
+      await page.screenshot({ path: info.outputPath(`summary-groups-${width}-dark-hover.png`) })
     await page.mouse.move(0, 0)
     await expectLayout(page, info, `summary groups ${width}`)
-    await page.screenshot({ path: info.outputPath(`summary-groups-${width}-dark.png`) })
+    if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: info.outputPath(`summary-groups-${width}-dark.png`) })
 
     // A click opens the summary in the Summaries tab, in view and flashing.
     await page.evaluate(() => {
@@ -120,7 +121,8 @@ for (const width of [1250, 2560]) {
       .toContain(a.id)
     await expect(page).toHaveURL(new RegExp(`summary=${a.id}`))
     await page.mouse.move(0, 0)
-    await page.screenshot({ path: info.outputPath(`summary-groups-${width}-dark-opened.png`) })
+    if (process.env.SCREENSHOT_DIR)
+      await page.screenshot({ path: info.outputPath(`summary-groups-${width}-dark-opened.png`) })
     // Clicking another line moves the panel to its summary.
     await line(page, "start", b.id).getByRole("button").click()
     await expect(page.locator(`li[data-summary="${b.id}"]`)).toBeInViewport()

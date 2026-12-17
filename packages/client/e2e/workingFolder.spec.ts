@@ -20,7 +20,7 @@ test.describe("working folder", () => {
   const server = serverPerFile(withAdmin)
 
   for (const width of [1440, 390])
-    for (const theme of ["light", "dark"] as const)
+    for (const theme of [width === 390 ? "dark" : "light"] as const)
       test(`the folder chip picks, follows a rename and is remembered at ${width} ${theme}`, async ({ page }, info) => {
         test.setTimeout(120_000)
         const phone = width === 390

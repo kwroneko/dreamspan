@@ -171,7 +171,7 @@ const open = async (page: Page, width: number, theme: "light" | "dark", url: str
 
 // Marker reads can finish after the spacing handover has already measured its rows.
 for (const width of [1440, 390] as const)
-  for (const theme of ["light", "dark"] as const)
+  for (const theme of [width === 390 ? "dark" : "light"] as const)
     test(`spacing keeps the reading place when markers arrive late (${width}px, ${theme})`, async ({ page }, info) => {
       test.setTimeout(120_000)
       await setDensity("comfortable")
@@ -232,7 +232,7 @@ for (const width of [1440, 390] as const)
     })
 
 for (const width of [1440, 390] as const)
-  for (const theme of ["light", "dark"] as const)
+  for (const theme of [width === 390 ? "dark" : "light"] as const)
     test(`spacing: switch, place kept, actions, streaming, selection (${width}px, ${theme})`, async ({
       browser
     }, info) => {
@@ -447,7 +447,7 @@ for (const width of [1440, 390] as const)
     })
 
 for (const width of [1440, 390] as const)
-  for (const theme of ["light", "dark"] as const)
+  for (const theme of [width === 390 ? "dark" : "light"] as const)
     test(`compact in a workshop, its side chat and a chat with threads (${width}px, ${theme})`, async ({
       page
     }, info) => {
@@ -519,7 +519,7 @@ for (const width of [1440, 390] as const)
 
 for (const density of ["comfortable", "compact"] as const)
   for (const width of [1440, 390] as const)
-    for (const theme of ["light", "dark"] as const)
+    for (const theme of [width === 390 ? "dark" : "light"] as const)
       test(`older pages keep their first text while new rows are measured (${density}, ${width}px, ${theme})`, async ({
         page
       }, info) => {

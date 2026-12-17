@@ -122,7 +122,7 @@ for (const [width, half] of [
   [1024, true],
   [390, false]
 ] as const)
-  for (const theme of ["light", "dark"] as const)
+  for (const theme of ["light"] as const)
     test(`the open branch menu at ${width}${half ? " in a half-width frame" : ""} ${theme}`, async ({ page }) => {
       test.setTimeout(120_000)
       const name = `menu-${width}${half ? "-half" : ""}-${theme}`

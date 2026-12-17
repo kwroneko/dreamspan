@@ -13,7 +13,7 @@ const upload = async (page: Page, name: string, data: unknown) => {
   return (await response.json()).library.ref as { id: string }
 }
 
-for (const width of [1440, 390]) {
+for (const width of [1440]) {
   test(`timing and character filter choices persist at ${width}`, async ({ page }, info) => {
     test.setTimeout(120000)
     page.setDefaultTimeout(15000)

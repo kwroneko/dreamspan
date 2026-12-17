@@ -14,7 +14,7 @@ test.beforeAll(async () => {
   cookie = await loginCookie(server(), ADMIN.handle, ADMIN.password)
 })
 for (const width of [1440, 1024, 390])
-  for (const theme of ["light", "dark"] as const)
+  for (const theme of ["light"] as const)
     test(`history preview, replace and undo at ${width} ${theme}`, async ({ page }) => {
       await page.setViewportSize({ width, height: 1000 })
       await page.emulateMedia({ colorScheme: theme })
@@ -87,7 +87,7 @@ for (const width of [1440, 1024, 390])
     })
 
 for (const width of [1440, 1024, 390])
-  for (const theme of ["light", "dark"] as const)
+  for (const theme of ["dark"] as const)
     test(`a summary item can be undone without undoing its message at ${width} ${theme}`, async ({ page }) => {
       await page.setViewportSize({ width, height: 1000 })
       await page.emulateMedia({ colorScheme: theme })

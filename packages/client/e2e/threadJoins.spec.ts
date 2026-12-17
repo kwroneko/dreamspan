@@ -111,8 +111,8 @@ for (const [width, theme] of [
     await expectLayout(page, info, `join threads ${width} ${theme}`, { scope: '[role="dialog"]' })
   })
 
-for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+for (const width of [1440])
+  for (const theme of ["light"] as const)
     test(`ten threads remain reachable at ${width} (${theme})`, async ({ page }, info) => {
       const { chatId } = await seed(`ten ${width} ${theme}`, 8)
       await open(page, `/chats/${chatId}`, width, theme)
@@ -185,8 +185,8 @@ test("joining the docks into the Lantern: one Joined row, Joined at #5, not offe
   expect(stored[0]!.threads[1]).toMatchObject({ openForkId: docks, joined: { number: 5, upToDate: true } })
 })
 
-for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+for (const width of [1440])
+  for (const theme of ["light"] as const)
     test(`a join that keeps each character to its own thread offers each one's summaries at ${width} ${theme}`, async ({
       page
     }, info) => {

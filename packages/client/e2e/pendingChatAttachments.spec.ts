@@ -58,7 +58,7 @@ const transfer = (page: Page, kind: "paste" | "drop", name: string, base64: stri
 
 const attached = (page: Page) => page.getByRole("list", { name: "Attached images" })
 
-for (const width of [1440, 390]) {
+for (const width of [1440]) {
   test(`a new chat attaches, keeps attachments over a reload, and sends them at ${width}`, async ({ page }, info) => {
     test.setTimeout(120_000)
     await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })

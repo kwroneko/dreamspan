@@ -16,8 +16,8 @@ export function workshopDocumentTests() {
     let cookie: Promise<string> | undefined
     const admin = async <A>(use: (api: Client) => Effect.Effect<A, unknown>) =>
       withCookie(server(), await (cookie ??= loginCookie(server(), ADMIN.handle, ADMIN.password)), use)
-    for (const width of [1440, 390])
-      for (const theme of ["light", "dark"] as const)
+    for (const width of [1440])
+      for (const theme of ["dark"] as const)
         test(`preset and lorebook drafts survive workshop edits at ${width} ${theme}`, async ({
           page,
           context

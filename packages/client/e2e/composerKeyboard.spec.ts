@@ -475,7 +475,7 @@ test("composer and Enter sends display at desktop and phone widths in both theme
     })
   )
   for (const width of [1440, 390])
-    for (const theme of ["light", "dark"]) {
+    for (const theme of [width === 390 ? "dark" : "light"]) {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
       await page.emulateMedia({ colorScheme: theme as "light" | "dark" })
       await page.goto(`${server().url}/chats/${chat.id}`)

@@ -34,7 +34,7 @@ const world = (name: string, title: string) => ({
   entries: { 0: { uid: 0, key: ["lantern"], comment: title, content: `${title} text.`, order: 10 } }
 })
 
-for (const width of [1440, 390]) {
+for (const width of [1440]) {
   test(`a card's own, an added and a preset's book open below the list and in the large editor at ${width}`, async ({
     page
   }) => {

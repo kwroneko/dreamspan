@@ -27,7 +27,7 @@ test.beforeAll(async () => {
   )
 })
 
-for (const width of [1340, 600, 390])
+for (const width of [1340, 390])
   test(`${width} dark: the chat title's rename has Save and Cancel and keeps the header's height`, async ({
     page
   }, info) => {

@@ -12,7 +12,7 @@ import { ADMIN, apiLogin, startServer, withAdmin } from "./support/server.ts"
 
 test.setTimeout(180_000)
 for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const) {
+  for (const theme of [width === 390 ? "dark" : "light"] as const) {
     test(`${width} ${theme}: a chat's own picture is set, changed, removed and undone`, async ({ page }, info) => {
       const server = await startServer(withAdmin)
       try {
@@ -49,7 +49,8 @@ for (const width of [1440, 390])
         ).toBeVisible()
         const plainBox = await section.boundingBox()
         await expectLayout(page, info, `this-chat-plain-${width}-${theme}`, { scope })
-        await tab.screenshot({ path: info.outputPath(`this-chat-plain-${width}-${theme}.png`) })
+        if (process.env.SCREENSHOT_DIR)
+          await tab.screenshot({ path: info.outputPath(`this-chat-plain-${width}-${theme}.png`) })
 
         const picker = section.locator("[data-chat-picture-picker]")
         const toast = (text: string) => page.locator("[data-toast]").filter({ hasText: text })
@@ -70,7 +71,8 @@ for (const width of [1440, 390])
         expect((await section.boundingBox())!.height).toBe(plainBox!.height)
         if (width === 1440) await expect(page.locator("[data-chat-picture] img")).toBeVisible()
         await expectLayout(page, info, `this-chat-picture-${width}-${theme}`, { scope })
-        await tab.screenshot({ path: info.outputPath(`this-chat-picture-${width}-${theme}.png`) })
+        if (process.env.SCREENSHOT_DIR)
+          await tab.screenshot({ path: info.outputPath(`this-chat-picture-${width}-${theme}.png`) })
 
         // Changed, then Undo puts the first one back.
         await picker.setInputFiles({ name: "harbor.png", mimeType: "image/png", buffer: portraitPng([], 5) })
@@ -121,7 +123,8 @@ for (const width of [1440, 390])
         expect(portrait!.width / portrait!.height).toBeCloseTo(2 / 3, 2)
         const pictured = (await row(seed.pictured).boundingBox())!.height
         await expectLayout(page, info, `chats-list-picture-${width}-${theme}`, { scope: "[data-shell-list]" })
-        await list.screenshot({ path: info.outputPath(`chats-list-picture-${width}-${theme}.png`) })
+        if (process.env.SCREENSHOT_DIR)
+          await list.screenshot({ path: info.outputPath(`chats-list-picture-${width}-${theme}.png`) })
         await hideAppNavigation(page)
 
         // Removed for good: the faces are back, in a row as tall as it was with the picture.
@@ -136,7 +139,8 @@ for (const width of [1440, 390])
         await expect(row(seed.pictured).locator("[data-row-portraits] [data-portrait]")).toHaveCount(2)
         expect((await row(seed.pictured).boundingBox())!.height).toBe(pictured)
         await expectLayout(page, info, `chats-list-faces-${width}-${theme}`, { scope: "[data-shell-list]" })
-        await list.screenshot({ path: info.outputPath(`chats-list-faces-${width}-${theme}.png`) })
+        if (process.env.SCREENSHOT_DIR)
+          await list.screenshot({ path: info.outputPath(`chats-list-faces-${width}-${theme}.png`) })
         await hideAppNavigation(page)
 
         // A chat with one character says so in the singular.

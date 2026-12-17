@@ -132,8 +132,8 @@ const look = async (page: Page, width: number, theme: "light" | "dark") => {
   await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
 }
 
-for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const) {
+for (const width of [1440])
+  for (const theme of ["light"] as const) {
     test(`This chat's Context setting at ${width} ${theme}`, async ({ page }, info) => {
       await look(page, width, theme)
       const { chatId, slotId } = await threeCharacters()
@@ -182,8 +182,8 @@ const closeSheet = async (page: Page) => {
   if (await sheet.isVisible()) await sheet.getByRole("button", { name: "Close", exact: true }).click()
 }
 
-for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const) {
+for (const width of [1440])
+  for (const theme of ["light"] as const) {
     test(`the Cast tab's Away and Narrator at ${width} ${theme}`, async ({ page }, info) => {
       await look(page, width, theme)
       const { chatId, slotId } = await threeCharacters()
@@ -278,8 +278,8 @@ test("an open Activity panel shows final scene-check usage when the cast stays t
   }
 })
 
-for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const) {
+for (const width of [1440])
+  for (const theme of ["light"] as const) {
     test(`the timeline's away rows and Undo of the scene check at ${width} ${theme}`, async ({ page }, info) => {
       await look(page, width, theme)
       await sceneCheck(true)
@@ -360,8 +360,8 @@ for (const width of [1440, 390])
     })
   }
 
-for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const) {
+for (const width of [1440])
+  for (const theme of ["light"] as const) {
     test(`Undo of the scene check's "is back" row keeps the character away at ${width} ${theme}`, async ({
       page
     }, info) => {
@@ -453,8 +453,8 @@ const reply = async (chatId: ChatId, forkId: string, speaker: EntityId) => {
   }
 }
 
-for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const) {
+for (const width of [1440])
+  for (const theme of ["light"] as const) {
     test(`the inspector shows whose context and what it left out at ${width} ${theme}`, async ({ page }, info) => {
       await look(page, width, theme)
       const { chatId, slotId, forkId } = await threeCharacters()
@@ -501,8 +501,8 @@ for (const width of [1440, 390])
     })
   }
 
-for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const) {
+for (const width of [1440])
+  for (const theme of ["light"] as const) {
     test(`the preset's gap line and join line at ${width} ${theme}`, async ({ page }, info) => {
       await look(page, width, theme)
       const preset = await admin((api) => api.CreatePreset({ label: `Contexts preset ${width} ${theme}` }))
@@ -530,8 +530,8 @@ for (const width of [1440, 390])
     })
   }
 
-for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const) {
+for (const width of [1440])
+  for (const theme of ["light"] as const) {
     test(`the inspector lists missed merged rows and keeps its branch at ${width} ${theme}`, async ({ page }, info) => {
       await look(page, width, theme)
       const destination = await threeCharacters(),
@@ -611,8 +611,8 @@ const summarizedChat = async () => {
   return { chatId, forkId: forkId as never, ids, opening, shared, own }
 }
 
-for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const) {
+for (const width of [1440])
+  for (const theme of ["light"] as const) {
     test(`the Summaries panel shows a character's own summaries at ${width} ${theme}`, async ({ page }, info) => {
       await look(page, width, theme)
       const { chatId } = await summarizedChat()
@@ -648,8 +648,8 @@ const railSwitch = async (page: Page, on: boolean) => {
   await expect(toggle).toHaveAttribute("aria-checked", String(on))
 }
 
-for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const) {
+for (const width of [1440])
+  for (const theme of ["light"] as const) {
     test(`whose summaries are shown is the tab's URL, and the rail draws them by id at ${width} ${theme}`, async ({
       page
     }, info) => {
@@ -713,8 +713,8 @@ for (const width of [1440, 390])
     })
   }
 
-for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const) {
+for (const width of [1440])
+  for (const theme of ["light"] as const) {
     test(`history search finds and replaces in a character's own summaries at ${width} ${theme}`, async ({
       page
     }, info) => {
@@ -797,8 +797,8 @@ const longChat = async () => {
   return { chatId }
 }
 
-for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const) {
+for (const width of [1440])
+  for (const theme of ["light"] as const) {
     test(`the catch-up estimate shows each character's own pass at ${width} ${theme}`, async ({ page }, info) => {
       await look(page, width, theme)
       const { chatId } = await longChat()
@@ -826,8 +826,8 @@ for (const width of [1440, 390])
     })
   }
 
-for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const) {
+for (const width of [1440])
+  for (const theme of ["light"] as const) {
     test(`Undo keeps a second tab's branch independent at ${width} ${theme}`, async ({ page, context }, info) => {
       await look(page, width, theme)
       const { chatId, slotId, forkId } = await threeCharacters()

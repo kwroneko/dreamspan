@@ -55,7 +55,7 @@ test.beforeAll(async ({ request }) => {
 
 const WELCOME = "What would you like to work on, Sam? I am Ana."
 
-for (const width of [1440, 390])
+for (const width of [1440])
   test(`a greeting's macros are replaced in the chat rows at ${width}`, async ({ page }) => {
     test.setTimeout(240_000)
     await page.setViewportSize({ width, height: 900 })

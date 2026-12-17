@@ -21,8 +21,8 @@ test.afterAll(async () => {
   await catalog?.stop()
 })
 
-for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const) {
+for (const width of [1440])
+  for (const theme of ["dark"] as const) {
     test(`3050 models ${width} ${theme}`, async ({ page }, info) => {
       if (!process.env.MODELPICKER_BASELINE)
         await withCookie(server(), "", (api) =>

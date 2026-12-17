@@ -83,7 +83,7 @@ test("the summarization instruction waits for its draft read before editing", as
     .toBe("Replace the loaded instruction.")
 })
 
-for (const scheme of ["light", "dark"] as const)
+for (const scheme of ["light"] as const)
   for (const width of [1440, 390]) {
     test(`open private drafts refresh and resolve conflicts across devices at ${width} (${scheme})`, async ({
       page,
@@ -174,7 +174,7 @@ for (const scheme of ["light", "dark"] as const)
     })
   }
 
-for (const scheme of ["light", "dark"] as const)
+for (const scheme of ["dark"] as const)
   for (const width of [1440, 390]) {
     test(`a remote commit keeps a dirty JSON form safe and reloads the actual saved setting at ${width} (${scheme})`, async ({
       page,

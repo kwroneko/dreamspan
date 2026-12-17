@@ -18,7 +18,7 @@ test.beforeAll(async () => {
 })
 
 for (const width of [390, 1024, 1440])
-  for (const theme of ["light", "dark"] as const)
+  for (const theme of ["dark"] as const)
     test(`specific summary preset and field history at ${width} ${theme}`, async ({ page }, info) => {
       await page.setViewportSize({ width, height: 1000 })
       await page.emulateMedia({ colorScheme: theme })

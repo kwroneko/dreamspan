@@ -34,7 +34,7 @@ test("the presented-frame pin assertion detects an actual painted jump", async (
 })
 
 for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+  for (const theme of [width === 390 ? "dark" : "light"] as const)
     test(`a cold deep link stays readable while the shell loads: ${width} ${theme}`, async ({ page }, info) => {
       const fixture = await admin((api) =>
         Effect.gen(function* () {

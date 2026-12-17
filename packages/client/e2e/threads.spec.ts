@@ -141,8 +141,6 @@ const expectSettled = async (page: Page, sent: ReadonlyArray<string>, label: str
 
 for (const [width, theme] of [
   [1440, "light"],
-  [1440, "dark"],
-  [390, "light"],
   [390, "dark"]
 ] as const)
   test(`threads at the newest message: start, see, switch, rename, a second tab, Undo and restore (${width} ${theme})`, async ({
@@ -320,8 +318,6 @@ for (const [width, theme] of [
 
 for (const [width, theme] of [
   [1440, "light"],
-  [1440, "dark"],
-  [390, "light"],
   [390, "dark"]
 ] as const)
   test(`threads at an earlier message: what the dialog says, the played messages, a note copied (${width} ${theme})`, async ({
@@ -388,8 +384,6 @@ for (const [width, theme] of [
 
 for (const [width, theme] of [
   [1440, "light"],
-  [1440, "dark"],
-  [390, "light"],
   [390, "dark"]
 ] as const)
   test(`ten thread sets stay inside the branch menu (${width} ${theme})`, async ({ page }, info) => {

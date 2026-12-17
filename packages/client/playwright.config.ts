@@ -27,7 +27,7 @@ export default defineConfig({
   retries: process.env.CI ? 1 : 0,
   workers,
   reporter: process.env.CI ? "github" : "list",
-  use: { trace: "retain-on-failure" },
+  use: { trace: process.env.PLAYWRIGHT_TRACE === "1" ? "retain-on-failure" : "on-first-retry" },
   projects: [
     { name: "chromium", use: { ...devices["Desktop Chrome"] } },
     { name: "firefox", use: { ...devices["Desktop Firefox"] } },

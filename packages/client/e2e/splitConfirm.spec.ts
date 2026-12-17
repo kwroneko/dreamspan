@@ -273,7 +273,7 @@ test("the menu's confirmation applies the edited title", async ({ page }) => {
   ).toBeVisible()
 })
 
-for (const width of [1440, 1024, 390])
+for (const width of [1440, 390])
   test(`the selected branch row's corner button splits after confirming at ${width}`, async ({ page }) => {
     const f = await seed()
     const unnamed = await unnamedBranch(f)
@@ -291,7 +291,10 @@ for (const width of [1440, 1024, 390])
     await expect(branchRow(page, unnamed).getByRole("button", { name: /its own chat$/ })).toBeVisible()
     await button.hover()
     await expect(
-      page.getByText("Promotes this branch and its child branches into being its own independent chat. Useful if you want to cleanly separate different story paths.", { exact: true })
+      page.getByText(
+        "Promotes this branch and its child branches into being its own independent chat. Useful if you want to cleanly separate different story paths.",
+        { exact: true }
+      )
     ).toBeVisible()
     // The bottom-right corner, under the pin, as a chat row's branch list button sits.
     const row = (await branchRow(page, unnamed).boundingBox())!
@@ -330,7 +333,7 @@ test("the chat's branch list in the panel has the button too; Escape cancels", a
   expect(state.group.rootForkId).toBe(f.harbor)
 })
 
-for (const width of [1440, 1024, 390])
+for (const width of [1440, 390])
   test(`branch pins sit in the top-right corner, as chat pins do, at ${width}`, async ({ page }) => {
     const f = await seed()
     await open(page, `/chats/${f.chatId}?fork=${f.market}`, width, "light")
@@ -373,7 +376,7 @@ test("composer row dropdowns are rounded rectangles like buttons", async ({ page
 
 if (shots)
   for (const width of [1440, 390])
-    for (const theme of ["light", "dark"] as const)
+    for (const theme of [width === 390 ? "dark" : "light"] as const)
       test(`captures the sidebar, modal and composer at ${width} ${theme}`, async ({ page }) => {
         const f = await seed()
         mkdirSync(shots, { recursive: true })

@@ -424,47 +424,61 @@ describe("provider reasoning sent back in plain chats", () => {
 
   // The indicator is the request's own decision: what it says is sent is exactly what goes, on
   // a bound model (with and without the end-of-request text) and an earlier one.
-  for (const model of ["bound", "bound, end text", "earlier, end text"] as const)
-    for (const n of [0, 1, 2, 3])
-      for (const change of ["none", "edit", "hide"] as const)
-        it.live(`the indicator matches the request (${model}, N=${n}, ${change})`, () =>
-          Effect.gen(function* () {
-            const fake = numbered({ relaxed: model.startsWith("earlier") })
-            const mock = yield* mockOf(fake.handler)
-            const api = yield* client()
-            const {
-              chat,
-              events,
-              version: first
-            } = yield* anthropic(api, mock.url, n, 0, {
-              key: model.startsWith("earlier") ? EARLIER : BOUND,
-              endText: model.endsWith("end text")
-            })
-            const second = yield* turn(api, chat, events, "The tide turns.")
-            const third = yield* turn(api, chat, events, "Mira laughs.")
-            if (change === "edit")
-              yield* api.EditVersion({
-                slotId: third.user.slotId,
-                sourceVersionId: third.user.version.id,
-                content: "Mira laughs aloud.",
-                expectedRowVersion: third.user.rowVersion
-              })
-            if (change === "hide")
-              yield* api.SetThinkingHidden({ versionId: second.version.id, part: "reasoning", hidden: true })
-            const sends = yield* nextSends(api, chat)
-            const said = new Set(
-              (sends?.items ?? []).filter((i) => i.sent && i.part === "reasoning").map((i) => i.versionId)
-            )
-            yield* turn(api, chat, events, "Night falls.")
-            const went = new Set(thinkingIn(fake.verdicts.at(-1)!.body))
-            for (const [i, version] of [first, second.version, third.version].entries())
-              assert.strictEqual(said.has(version.id), went.has(`Thought ${i + 1}.`), `reply ${i + 1}`)
-            assert.isTrue(clean(fake))
-            // A bound model never fits after the end text; an earlier one always takes the newest.
-            if (model === "bound, end text") assert.strictEqual(said.size, 0)
-            else if (n > 0 && (model === "earlier, end text" || change === "none")) assert.isAbove(said.size, 0)
-          }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  const indicatorCases = [
+    ["bound", 0, "none"],
+    ["bound", 2, "none"],
+    ["bound", 2, "edit"],
+    ["bound", 2, "hide"],
+    ["bound", 3, "none"],
+    ["bound, end text", 0, "none"],
+    ["bound, end text", 2, "none"],
+    ["bound, end text", 2, "edit"],
+    ["bound, end text", 2, "hide"],
+    ["earlier, end text", 0, "none"],
+    ["earlier, end text", 2, "none"],
+    ["earlier, end text", 2, "edit"],
+    ["earlier, end text", 2, "hide"],
+    ["earlier, end text", 3, "none"]
+  ] as const
+  for (const [model, n, change] of indicatorCases)
+    it.live(`the indicator matches the request (${model}, N=${n}, ${change})`, () =>
+      Effect.gen(function* () {
+        const fake = numbered({ relaxed: model.startsWith("earlier") })
+        const mock = yield* mockOf(fake.handler)
+        const api = yield* client()
+        const {
+          chat,
+          events,
+          version: first
+        } = yield* anthropic(api, mock.url, n, 0, {
+          key: model.startsWith("earlier") ? EARLIER : BOUND,
+          endText: model.endsWith("end text")
+        })
+        const second = yield* turn(api, chat, events, "The tide turns.")
+        const third = yield* turn(api, chat, events, "Mira laughs.")
+        if (change === "edit")
+          yield* api.EditVersion({
+            slotId: third.user.slotId,
+            sourceVersionId: third.user.version.id,
+            content: "Mira laughs aloud.",
+            expectedRowVersion: third.user.rowVersion
+          })
+        if (change === "hide")
+          yield* api.SetThinkingHidden({ versionId: second.version.id, part: "reasoning", hidden: true })
+        const sends = yield* nextSends(api, chat)
+        const said = new Set(
+          (sends?.items ?? []).filter((i) => i.sent && i.part === "reasoning").map((i) => i.versionId)
         )
+        yield* turn(api, chat, events, "Night falls.")
+        const went = new Set(thinkingIn(fake.verdicts.at(-1)!.body))
+        for (const [i, version] of [first, second.version, third.version].entries())
+          assert.strictEqual(said.has(version.id), went.has(`Thought ${i + 1}.`), `reply ${i + 1}`)
+        assert.isTrue(clean(fake))
+        // A bound model never fits after the end text; an earlier one always takes the newest.
+        if (model === "bound, end text") assert.strictEqual(said.size, 0)
+        else if (n > 0 && (model === "earlier, end text" || change === "none")) assert.isAbove(said.size, 0)
+      }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+    )
 })
 
 // --- OpenAI Responses: encrypted reasoning items

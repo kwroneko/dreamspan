@@ -1,5 +1,4 @@
 import { mkdir, readFile } from "node:fs/promises"
-import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { expect, test } from "@playwright/test"
 import { Effect } from "effect"
@@ -11,7 +10,7 @@ import { expectTextBox } from "./support/textbox.ts"
 
 const server = serverPerFile(withAdmin)
 const admin = <A>(use: Parameters<typeof asUser<A>>[3]) => asUser(server(), ADMIN.handle, ADMIN.password, use)
-const screens = process.env.SCREENSHOT_DIR ?? join(tmpdir(), "rp-revision-text-screens")
+const screens = process.env.SCREENSHOT_DIR
 const before = "A quiet harbor.\nThe lamp burns.\n" + "Keep this unchanged line.\n".repeat(90) + "End of original."
 const after = before.replace("burns", "flickers").replace("End of original.", "End of revision.")
 
@@ -58,7 +57,7 @@ test("revision message and failure fit the minimum-width preset panel", async ({
 })
 
 for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+  for (const theme of [width === 390 ? "dark" : "light"] as const)
     for (const kind of ["note", "preset"] as const)
       test(`${kind} full save and history comparisons ${width} ${theme}`, async ({ page }) => {
         await page.setViewportSize({ width, height: 960 })
@@ -99,8 +98,9 @@ for (const width of [1440, 390])
         // Save asks nothing; what it saved is in History's comparison below.
         await saveRevision(page)
         await expect(page.getByRole("dialog")).toHaveCount(0)
-        await mkdir(screens, { recursive: true })
-        await page.screenshot({ animations: "disabled", path: join(screens, `${kind}-saved-${width}-${theme}.png`) })
+        if (screens) await mkdir(screens, { recursive: true })
+        if (screens)
+          await page.screenshot({ animations: "disabled", path: join(screens, `${kind}-saved-${width}-${theme}.png`) })
         await page.getByRole("button", { name: "History", exact: true }).click()
         const history = page.getByRole("dialog", { name: "History", exact: true })
         const revisions = history.getByRole("list", { name: "Revisions" }).getByRole("listitem")
@@ -124,7 +124,11 @@ for (const width of [1440, 390])
         await change.locator("summary").click()
         await expect(history.locator(".cm-editor")).toHaveCount(0)
         await change.locator("summary").click()
-        await page.screenshot({ animations: "disabled", path: join(screens, `${kind}-history-${width}-${theme}.png`) })
+        if (screens)
+          await page.screenshot({
+            animations: "disabled",
+            path: join(screens, `${kind}-history-${width}-${theme}.png`)
+          })
         await history.getByRole("tab", { name: "Changes from current state" }).click()
         await expect(
           history

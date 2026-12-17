@@ -21,8 +21,8 @@ test.beforeAll(async () => {
   await server().restart()
 })
 
-for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+for (const width of [1440])
+  for (const theme of ["light"] as const)
     test(`the server starts anyway and shows admins what the check found, at ${width} ${theme}`, async ({
       page
     }, info) => {

@@ -198,7 +198,7 @@ const stripThenSplit = async (
   await expect(shows(below)).toBeVisible()
 }
 
-for (const theme of ["light", "dark"] as const) {
+for (const theme of ["dark"] as const) {
   test(`a character from Home opens its full-size editor where it's dropped (${theme})`, async ({ page }, info) => {
     await twoFrames(page, theme)
     await openKept(page, "Home")

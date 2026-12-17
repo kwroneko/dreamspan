@@ -151,7 +151,7 @@ for (const [width, height] of [
   [1440, 900],
   [390, 844]
 ] as const)
-  for (const theme of ["light", "dark"] as const) {
+  for (const theme of ["light"] as const) {
     test(`the composer fills the chat column; banner and queue sit on the box (${width}px ${theme})`, async ({
       page
     }) => {

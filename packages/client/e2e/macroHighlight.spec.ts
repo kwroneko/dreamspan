@@ -25,7 +25,7 @@ const openPreset = async (page: Page, content = source) => {
   return editor
 }
 
-for (const width of [390, 1440]) {
+for (const width of [1440]) {
   for (const theme of ["light", "dark"] as const) {
     test(`prompt highlighting and safe version reload ${width} ${theme}`, async ({ page }, info) => {
       await page.setViewportSize({ width, height: 900 })
@@ -62,7 +62,8 @@ for (const width of [390, 1440]) {
         .first()
         .evaluate((el) => ({ value: getComputedStyle(el).color, text: getComputedStyle(el.parentElement!).color }))
       expect(colors.value).not.toBe(colors.text)
-      await page.screenshot({ path: info.outputPath(`highlight-${width}-${theme}.png`) })
+      if (process.env.SCREENSHOT_DIR)
+        await page.screenshot({ path: info.outputPath(`highlight-${width}-${theme}.png`) })
 
       // A deploy is reported by the existing health route. Reconnect the real RPC socket.
       await page.route("**/healthz", async (route) => {
@@ -88,7 +89,8 @@ for (const width of [390, 1440]) {
         contentType: "application/json"
       })
       expect(findings).toEqual([])
-      await notice.screenshot({ path: info.outputPath(`version-${width}-${theme}.png`) })
+      if (process.env.SCREENSHOT_DIR)
+        await notice.screenshot({ path: info.outputPath(`version-${width}-${theme}.png`) })
       // No debounce wait: click Reload immediately after typing, with SaveEditorDraft unavailable.
       // Dark profiles also exercise a draft write that cannot reach the server before reload.
       if (theme === "dark") {

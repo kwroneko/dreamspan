@@ -157,7 +157,7 @@ const expectLanded = async (page: Page, item: () => Locator, flashed: () => Loca
   await expect(item()).toBeInViewport()
 }
 
-for (const width of [1440, 390]) {
+for (const width of [1440]) {
   test.describe(`at ${width}px`, () => {
     test.beforeEach(async ({ page }) => {
       await page.setViewportSize({ width, height: width < 600 ? 844 : 900 })

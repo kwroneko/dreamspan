@@ -36,7 +36,7 @@ const upload = async (page: Page, name: string, data: unknown) => {
 }
 
 for (const width of [1440, 390]) {
-  for (const scheme of ["light", "dark"] as const) {
+  for (const scheme of [width === 390 ? "dark" : "light"] as const) {
     test(`a card's own book replaced by a world file at ${width} ${scheme}`, async ({ page }) => {
       test.setTimeout(240_000)
       await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 })

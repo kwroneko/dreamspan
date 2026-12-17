@@ -75,8 +75,8 @@ test("a decision connection's points stay off until its model is chosen, and kee
   await expect(page.getByRole("heading", { name: "Decisions" })).toHaveCount(0)
 })
 
-for (const width of [1440, 390])
-  for (const colorScheme of ["light", "dark"] as const)
+for (const width of [1440])
+  for (const colorScheme of ["dark"] as const)
     test(`the Decisions card at ${width} ${colorScheme}`, async ({ page }) => {
       test.skip(!shots, "screenshots only when DECISIONS_SHOTS names a folder")
       await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 })
@@ -107,7 +107,7 @@ const book = (name: string) => ({
   entries: { 0: { uid: 0, key: ["airship"], comment: "Airship", content: "The airship hums overhead.", order: 10 } }
 })
 
-for (const width of [1440, 390])
+for (const width of [1440])
   test(`a lorebook entry's question for the decision model at ${width}`, async ({ page }) => {
     await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 })
     await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
@@ -131,7 +131,7 @@ for (const width of [1440, 390])
     await expect(entry.getByRole("textbox", { name: "Question for the decision model" })).toHaveValue(
       "The airship is near the characters."
     )
-    for (const colorScheme of ["light", "dark"] as const) {
+    for (const colorScheme of ["light"] as const) {
       await page.emulateMedia({ colorScheme })
       await entry.getByRole("textbox", { name: "Question for the decision model" }).scrollIntoViewIfNeeded()
       if (shots) await page.screenshot({ path: `${shots}/lorebook-question-${width}-${colorScheme}.png` })

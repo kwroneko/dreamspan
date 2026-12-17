@@ -1,15 +1,26 @@
-import { assert } from "@effect/vitest"
+import { afterAll, assert, beforeAll } from "@effect/vitest"
 import { Effect } from "effect"
 import { environment } from "./support/backfillReview.ts"
 import { lcmTest } from "./support/lcmHarness.ts"
 import { fixtureSql } from "./support/lcmFixtures.ts"
 import { sse } from "./support/mockProvider.ts"
 import { builtinCostFormulas } from "../src/providers/usage.ts"
-;(builtinCostFormulas as import("../src/providers/registry.ts").CostFormula[]).push({
+
+const flatFormula: import("../src/providers/registry.ts").CostFormula = {
   id: "review-flat-fee",
   appliesTo: (t) => t.kind === "openai-chat",
   cost: () => ({ amount: 1, currency: "EUR" }),
   upperBound: () => ({ amount: 1, currency: "EUR" })
+}
+
+beforeAll(() => {
+  ;(builtinCostFormulas as import("../src/providers/registry.ts").CostFormula[]).push(flatFormula)
+})
+
+afterAll(() => {
+  const formulas = builtinCostFormulas as import("../src/providers/registry.ts").CostFormula[]
+  const index = formulas.indexOf(flatFormula)
+  if (index >= 0) formulas.splice(index, 1)
 })
 lcmTest("backfill estimate sums the formula for each planned request", (server) =>
   Effect.gen(function* () {

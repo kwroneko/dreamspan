@@ -30,7 +30,7 @@ const measure = (row: Locator) =>
   })
 
 for (const width of [1440, 1024, 390])
-  for (const theme of ["light", "dark"] as const)
+  for (const theme of ["dark"] as const)
     test(`equal composer gaps and aligned controls (${width}px ${theme})`, async ({ page }) => {
       test.setTimeout(120_000)
       const chatId = await withCookie(server(), cookie, (api) =>

@@ -10,7 +10,7 @@ const box = async (locator: Locator) => {
   return value!
 }
 
-for (const theme of ["light", "dark"] as const)
+for (const theme of ["dark"] as const)
   test(`left search: ${theme}`, async ({ page }, info) => {
     const server = await startServer()
     const measurements = []
@@ -69,7 +69,8 @@ for (const theme of ["light", "dark"] as const)
           }
           await page.mouse.move(1400, 850)
           await input.blur()
-          await column.screenshot({ path: info.outputPath(`${size}-${view}-${theme}.png`) })
+          if (process.env.SCREENSHOT_DIR)
+            await column.screenshot({ path: info.outputPath(`${size}-${view}-${theme}.png`) })
           measurements.push({ size, view, ...before })
         }
       }

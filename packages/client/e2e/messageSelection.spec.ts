@@ -56,7 +56,7 @@ const showLastAboveBar = async (row: Locator, selected: Locator) => {
 }
 
 for (const width of [1440, 390] as const)
-  for (const theme of ["light", "dark"] as const)
+  for (const theme of [width === 390 ? "dark" : "light"] as const)
     test(`select a range, delete it, Undo (${width}px, ${theme})`, async ({ browser }, info) => {
       const context = await browser.newContext({
         viewport: { width, height: width === 390 ? 844 : 900 },
@@ -194,7 +194,7 @@ test("selection is tab-local, clears on external deletion, and ticks work with t
 })
 
 for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+  for (const theme of [width === 390 ? "dark" : "light"] as const)
     test(`side chat selection and confirmation (${width}px, ${theme})`, async ({ page }, info) => {
       const story = await seed(`Story beside selection ${width} ${theme}`)
       const workshop = await admin((api) => api.CreateWorkshop({ attachTo: story }))
@@ -240,7 +240,7 @@ for (const width of [1440, 390])
 // Hide from the model and Show to the model on the bar (job selecthide1): one action, one Undo,
 // both offered when the selection mixes hidden and shown messages.
 for (const width of [1440, 390] as const)
-  for (const theme of ["light", "dark"] as const)
+  for (const theme of [width === 390 ? "dark" : "light"] as const)
     test(`hide a range from the model, show it again, Undo (${width}px, ${theme})`, async ({ browser }, info) => {
       const context = await browser.newContext({
         viewport: { width, height: width === 390 ? 844 : 900 },

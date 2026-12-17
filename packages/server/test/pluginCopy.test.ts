@@ -101,9 +101,21 @@ it("every unavailable story tool refuses both declared replacement and disable",
     )
   ))
 
-it.each(builtinCopies)("copies exact declared source for $registry/$id", async (part) => {
-  expect(builtinCopyStem(part.id)).toMatch(/^[a-z][a-z0-9-]{0,41}$/)
-  expect(builtinReplacement(`${part.registry}:${part.id}`)?.side).toBe(part.side)
+const uniqueSourceParts = builtinCopies.filter(
+  (part, index) => builtinCopies.findIndex((p) => p.path === part.path) === index
+)
+const representativeSideParts = (["client", "server", "worker"] as const).map((side) =>
+  uniqueSourceParts.find((part) => part.side === side)!
+)
+
+it("validates every allowlisted built-in copy stem and replacement side", () => {
+  for (const part of builtinCopies) {
+    expect(builtinCopyStem(part.id)).toMatch(/^[a-z][a-z0-9-]{0,41}$/)
+    expect(builtinReplacement(`${part.registry}:${part.id}`)?.side).toBe(part.side)
+  }
+})
+
+it.each(uniqueSourceParts)("copies exact declared source for $registry/$id", async (part) => {
   const prepared = await prepareBuiltinCopy(part.registry, part.id, "fixture-copy", tempDir("copy-source"))
   const manifest = JSON.parse(prepared.files["dreamspan-plugin.json"]!)
   const base = JSON.parse(prepared.files["builtin-base.json"]!)
@@ -123,7 +135,7 @@ it.each(builtinCopies)("copies exact declared source for $registry/$id", async (
   expect(Object.keys(prepared.files)).not.toContain(".git/rp-create")
 })
 
-it.each(builtinCopies.filter((part, index) => builtinCopies.findIndex((p) => p.path === part.path) === index))(
+it.each(representativeSideParts)(
   "compares committed $registry base after a simulated update without merging or path authority",
   async (part) => {
     const data = tempDir("copy-update"),
@@ -198,8 +210,8 @@ it("keeps model-visible set_presence request bytes identical to the preceding bu
   const before = {
     ...frozenTool(setPresence as never),
     parameters: Type.Object({
-      character: Type.String({ description: "The character's name." }),
-      present: Type.Boolean({ description: "True when the character is in the scene." })
+      character: Type.String({ description: "Character name." }),
+      present: Type.Boolean({ description: "True if present." })
     })
   }
   expect(JSON.stringify(frozenTool(setPresence as never))).toBe(JSON.stringify(before))

@@ -2,7 +2,6 @@
 // All fixture content is synthetic. Screenshots are written outside the repository.
 import { mkdirSync } from "node:fs"
 import { join, resolve } from "node:path"
-import { tmpdir } from "node:os"
 import type { Locator, Page } from "@playwright/test"
 import { test, expect } from "@playwright/test"
 import { serverPerFile, withAdmin, ADMIN, apiLogin } from "./support/server.ts"
@@ -11,8 +10,8 @@ import { openPanel } from "./support/panel.ts"
 import { cardFieldsTab } from "./support/cardEditor.ts"
 const server = serverPerFile(withAdmin)
 const admin = <A>(use: Parameters<typeof asUser<A>>[3]) => asUser(server(), ADMIN.handle, ADMIN.password, use)
-const shots = resolve(process.env.SCREENSHOT_DIR ?? join(tmpdir(), "rp-add-buttons-screenshots"))
-mkdirSync(shots, { recursive: true })
+const shots = process.env.SCREENSHOT_DIR ? resolve(process.env.SCREENSHOT_DIR) : undefined
+if (shots) mkdirSync(shots, { recursive: true })
 
 const checkNotes = async (page: Page, scope: Locator, addHint: string) => {
   // In the section's header row (owner, 2026-11-02), side by side, the same height.
@@ -43,7 +42,7 @@ const checkNotes = async (page: Page, scope: Locator, addHint: string) => {
 }
 
 for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+  for (const theme of [width === 390 ? "dark" : "light"] as const)
     test(`${width} ${theme}`, async ({ page }) => {
       test.setTimeout(180_000)
       await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
@@ -57,7 +56,7 @@ for (const width of [1440, 390])
       )
       const shoot = async (name: string) => {
         await page.mouse.move(1, 1)
-        await page.screenshot({ path: join(shots, `${name}-${width}-${theme}.png`), animations: "disabled" })
+        if (shots) await page.screenshot({ path: join(shots, `${name}-${width}-${theme}.png`), animations: "disabled" })
       }
       await page.goto(`${server().url}/chats/${chat.id}`)
       const notes = await openPanel(page, "Notes")

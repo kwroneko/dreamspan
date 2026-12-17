@@ -483,7 +483,7 @@ test("on a phone, a tap on a long message out of the context shows the start of 
 })
 
 for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+  for (const theme of [width === 390 ? "dark" : "light"] as const)
     test(`a long message's editor footer stays in view at ${width} ${theme}`, async ({ page }, info) => {
       await page.setViewportSize({ width, height: 844 })
       await page.emulateMedia({ colorScheme: theme })

@@ -212,6 +212,11 @@ interface RetryPolicy {
 }
 const defaultRetryPolicy: RetryPolicy = { maxRetries: 3, baseDelayMs: 1_000, maxDelayMs: 60_000 }
 
+/** Default retry policy when `Providers.layer()` isn't given one explicitly; tests override delays to milliseconds. */
+export const ProviderRetryPolicy = Context.Reference<RetryPolicy>("rp/providers/RetryPolicy", {
+  defaultValue: () => defaultRetryPolicy
+})
+
 export interface StreamRequest {
   readonly userId: UserId
   readonly connectionId: ConnectionId
@@ -1112,7 +1117,8 @@ export const layer = (options: ProvidersOptions = {}) =>
       const secrets = yield* Secrets
       const network = yield* Network
       const registry = yield* ProviderRegistry
-      const policy = options.retry ?? defaultRetryPolicy
+      const fallbackRetry = yield* ProviderRetryPolicy
+      const policy = options.retry ?? fallbackRetry
       /**
        * A context-length error with the limit it states, for the user to save on the model. A
        * request refused for its size under another status (a proxy's 400) is the same error.

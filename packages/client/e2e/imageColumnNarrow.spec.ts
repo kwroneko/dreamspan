@@ -94,7 +94,7 @@ const audit = (headers: Locator) =>
     })
   )
 
-for (const theme of ["dark", "light"] as const)
+for (const theme of ["dark"] as const)
   test(`image column header fits from minimum to wide, ${theme}`, async ({ page }, info) => {
     test.setTimeout(180_000)
     await page.setViewportSize({ width: 2000, height: 900 })

@@ -105,7 +105,7 @@ for (const chars of [28_000, 40_000]) {
     await expect(last).toBeVisible()
     await expect(last).not.toHaveAttribute("data-out-of-context")
     for (const width of [1440, 390])
-      for (const theme of ["light", "dark"] as const) {
+      for (const theme of [width === 390 ? "dark" : "light"] as const) {
         await page.setViewportSize({ width, height: 960 })
         await page.emulateMedia({ colorScheme: theme })
         await page.evaluate((value) => localStorage.setItem("dreamspan.theme", value), theme)

@@ -6,7 +6,7 @@ import { expectLayout } from "./support/layoutAudit.ts"
 
 const referenceClient = process.env.BRANCHROWS_REFERENCE_CLIENT
 const server = serverPerFile({ ...withAdmin, ...(referenceClient ? { CLIENT_DIST: referenceClient } : {}) })
-for (const theme of ["light", "dark"] as const)
+for (const theme of ["dark"] as const)
   for (const size of ["minimum", "1440", "phone"] as const)
     test(`branch additions and compact selected rename ${size} ${theme}`, async ({ page }, info) => {
       const data = await asUser(server(), ADMIN.handle, ADMIN.password, (api) =>
@@ -73,7 +73,7 @@ for (const theme of ["light", "dark"] as const)
       const selected = row("Three companions")
       if (referenceClient) {
         await expect(panel.getByRole("button", { name: "Open branch Three companions", exact: true })).toBeVisible()
-        await panel.screenshot({ path: info.outputPath(`before-${size}-${theme}.png`) })
+        if (process.env.SCREENSHOT_DIR) await panel.screenshot({ path: info.outputPath(`before-${size}-${theme}.png`) })
         return
       }
       await expect(selected).toBeVisible()
@@ -89,7 +89,7 @@ for (const theme of ["light", "dark"] as const)
       await expect(row("One companion").locator("[data-portrait]")).toHaveCount(1)
       await expect(row("Quiet checkpoint").locator("[data-added-portraits]")).toHaveCount(0)
       await expect(row("Original").locator("[data-added-portraits]")).toHaveCount(0)
-      await panel.screenshot({ path: info.outputPath(`branches-${size}-${theme}.png`) })
+      if (process.env.SCREENSHOT_DIR) await panel.screenshot({ path: info.outputPath(`branches-${size}-${theme}.png`) })
       const height = (await selected.boundingBox())!.height
       const pencilHeights = await selected.evaluate((root) => {
         const pencil = root.querySelector<HTMLButtonElement>('button[aria-label^="Rename branch "]')!
@@ -109,7 +109,8 @@ for (const theme of ["light", "dark"] as const)
       const titleBox = (await selected.locator("[data-row-text]").boundingBox())!
       expect(inputBox.width).toBeGreaterThan(titleBox.width - 65)
       expect(await input.evaluate((el) => getComputedStyle(el).fontSize)).toBe("14px")
-      await panel.screenshot({ path: info.outputPath(`rename-open-${size}-${theme}.png`) })
+      if (process.env.SCREENSHOT_DIR)
+        await panel.screenshot({ path: info.outputPath(`rename-open-${size}-${theme}.png`) })
       await expectLayout(page, info, `rename-open-${size}-${theme}`, { scope: "[data-fork-row]" })
       const editingHeight = (await selected.boundingBox())!.height
       expect(editingHeight).toBe(height)
@@ -133,7 +134,7 @@ for (const theme of ["light", "dark"] as const)
       await row("New companions").getByRole("button", { name: "Save the name", exact: true }).click()
       await expect(row("Saved companions")).toBeVisible()
       await expectLayout(page, info, `branch-list-${size}-${theme}`, { scope: "[data-fork-row]" })
-      await panel.screenshot({ path: info.outputPath(`renamed-${size}-${theme}.png`) })
+      if (process.env.SCREENSHOT_DIR) await panel.screenshot({ path: info.outputPath(`renamed-${size}-${theme}.png`) })
       const blank = panel.locator(`[data-fork-row]`).filter({ has: page.locator(`[data-fork-id="${data.blank.id}"]`) })
       await expect(blank).toContainText("No messages yet")
       const previewHeight = await blank
@@ -150,7 +151,8 @@ for (const theme of ["light", "dark"] as const)
       )
       await expect(blank.getByRole("textbox")).toHaveValue("")
       await expect(blank.getByRole("textbox")).toHaveAttribute("placeholder", "Branch name")
-      await panel.screenshot({ path: info.outputPath(`rename-empty-${size}-${theme}.png`) })
+      if (process.env.SCREENSHOT_DIR)
+        await panel.screenshot({ path: info.outputPath(`rename-empty-${size}-${theme}.png`) })
       await expectLayout(page, info, `rename-empty-${size}-${theme}`, { scope: "[data-fork-row]" })
       const longName = "A very long branch name that keeps going beyond the available title space on every panel width"
       await blank.getByRole("textbox").fill(longName)
@@ -199,6 +201,7 @@ for (const theme of ["light", "dark"] as const)
       expect(metrics.boxes[0]!.right).toBeLessThanOrEqual(metrics.boxes[1]!.left)
       expect(metrics.boxes[1]!.right).toBeLessThanOrEqual(metrics.boxes[2]!.left)
       await info.attach("long title geometry", { body: JSON.stringify(metrics), contentType: "application/json" })
-      await panel.screenshot({ path: info.outputPath(`long-title-${size}-${theme}.png`) })
+      if (process.env.SCREENSHOT_DIR)
+        await panel.screenshot({ path: info.outputPath(`long-title-${size}-${theme}.png`) })
       await expectLayout(page, info, `long-title-${size}-${theme}`, { scope: "[data-fork-row]" })
     })

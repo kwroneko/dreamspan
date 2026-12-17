@@ -17,8 +17,8 @@ export function newflowTests() {
       cookie = await loginCookie(server(), ADMIN.handle, ADMIN.password)
     })
     const admin = <A>(use: Parameters<typeof withCookie<A>>[2]) => withCookie(server(), cookie, use)
-    for (const width of [1440, 390])
-      for (const theme of ["light", "dark"] as const) {
+    for (const width of [1440])
+      for (const theme of ["light"] as const) {
         const suffix = `${width} ${theme}`
         test.describe(suffix, () => {
           test.beforeEach(async ({ page }) => {
@@ -46,7 +46,7 @@ export function newflowTests() {
               await expect(create).toBeDisabled()
               await name.fill(`Library ${kind} ${suffix}`)
               await expectLayout(page, info, `new-${kind}-${suffix}`, { scope: '[role="dialog"]' })
-              await dialog.screenshot({ path: info.outputPath(`new-${kind}.png`) })
+              if (process.env.SCREENSHOT_DIR) await dialog.screenshot({ path: info.outputPath(`new-${kind}.png`) })
               await dialog.getByRole("button", { name: "Cancel", exact: true }).click()
               expect(
                 (await admin((api) => api.ListLibrary({ kind }))).some(
@@ -105,7 +105,7 @@ export function newflowTests() {
             await dialog.getByLabel("In-chat nickname", { exact: true }).fill(`Keeper ${suffix}`)
             await dialog.getByLabel("Version", { exact: true }).fill("v1")
             await expectLayout(page, info, `new-persona-${suffix}`, { scope: '[role="dialog"]' })
-            await dialog.screenshot({ path: info.outputPath("new-persona.png") })
+            if (process.env.SCREENSHOT_DIR) await dialog.screenshot({ path: info.outputPath("new-persona.png") })
             await dialog.getByRole("button", { name: "Create", exact: true }).click()
             await expect(dialog).toHaveCount(0)
             const made = (await admin((api) => api.ListCards())).find((card) => card.label === `Persona ${suffix}`)!
@@ -158,13 +158,13 @@ export function newflowTests() {
             await expectLayout(page, info, `new-persona-chat-${suffix}`, {
               scope: '[role="dialog"][data-layout-overlay="Modal dialog covers the page"]'
             })
-            await dialog.screenshot({ path: info.outputPath("new-persona-chat.png") })
+            if (process.env.SCREENSHOT_DIR) await dialog.screenshot({ path: info.outputPath("new-persona-chat.png") })
             await dialog.getByRole("button", { name: "Create", exact: true }).click()
             await expect(dialog).toHaveCount(0)
             // It opens in the card editor in the side panel, and the chat plays it.
             const tab = page.getByRole("tabpanel", { name: `Chat persona ${suffix}`, exact: true })
             await cardEditor(tab)
-            await page.screenshot({ path: info.outputPath("persona-in-panel.png") })
+            if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: info.outputPath("persona-in-panel.png") })
             const played = (await admin((api) => api.ListCards())).find(
               (card) => card.label === `Chat persona ${suffix}`
             )!

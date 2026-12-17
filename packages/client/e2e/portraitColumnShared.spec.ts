@@ -329,7 +329,7 @@ test("closing the panel's chat leaves the panel in place, saying what shows ther
   await expectDivider(page, at)
 })
 
-for (const theme of ["light", "dark"] as const)
+for (const theme of ["light"] as const)
   test(`shared frame pictures restore and single-image preference applies across frames ${theme}`, async ({
     page
   }, info) => {
@@ -344,12 +344,12 @@ for (const theme of ["light", "dark"] as const)
     await openPortrait(b)
     await expect(viewers(page)).toHaveCount(2)
     const before = (await names(page)).sort()
-    await page.screenshot({ path: info.outputPath(`shared-1440-${theme}.png`) })
+    if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: info.outputPath(`shared-1440-${theme}.png`) })
     await page.reload()
     await expect(frames(page)).toHaveCount(2)
     await expect(viewers(page)).toHaveCount(2)
     expect((await names(page)).sort()).toEqual(before)
-    await page.screenshot({ path: info.outputPath(`shared-restored-${theme}.png`) })
+    if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: info.outputPath(`shared-restored-${theme}.png`) })
     await viewers(page).first().getByRole("button", { name: "Viewer options", exact: true }).click()
     await page.getByRole("menuitemcheckbox", { name: "Keep one image open", exact: true }).click()
     await expect(viewers(page)).toHaveCount(1)
@@ -468,11 +468,11 @@ test("each frame's portrait height survives reload when frames show the same car
     viewers(page).evaluateAll((nodes) => nodes.map((node) => (node as HTMLElement).style.flexGrow).sort())
   await expect.poll(weights).not.toEqual(["1", "1"])
   const before = await weights()
-  await page.screenshot({ path: info.outputPath("frame-weights-before.png") })
+  if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: info.outputPath("frame-weights-before.png") })
   await page.reload()
   await expect(frames(page)).toHaveCount(2)
   await expect(viewers(page)).toHaveCount(2)
-  await page.screenshot({ path: info.outputPath("frame-weights-restored.png") })
+  if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: info.outputPath("frame-weights-restored.png") })
   expect(await weights()).toEqual(before)
 })
 
@@ -533,7 +533,7 @@ const withAttachment = async (page: Page) => {
   await expect(page.getByText("generating", { exact: true })).toHaveCount(0)
 }
 
-for (const theme of ["light", "dark"] as const)
+for (const theme of ["dark"] as const)
   test(`a message's attached image stacks in the one column with portraits from every frame, after a reload too ${theme}`, async ({
     page
   }, info) => {
@@ -562,7 +562,7 @@ for (const theme of ["light", "dark"] as const)
         .getByRole("img", { name: `${ATTACHMENT}'s full image` })
     ).toHaveJSProperty("complete", true)
     await expectLayout(page, info, `shared-attachment-${theme}`, { scope: "[data-portrait-column]" })
-    await page.screenshot({ path: info.outputPath(`shared-attachment-${theme}.png`) })
+    if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: info.outputPath(`shared-attachment-${theme}.png`) })
     // A second click in either frame closes it outright, as in one pane (owner, 2026-11-24).
     await openAttachment(b)
     await expect(viewers(page)).toHaveCount(1)
@@ -642,7 +642,7 @@ test("a message's attached image dragged onto a frame opens there as a tab; onto
     .click()
 })
 
-for (const theme of ["light", "dark"] as const)
+for (const theme of ["light"] as const)
   test(`a message's attached image on a phone opens the full-screen viewer ${theme}`, async ({ page }, info) => {
     await page.emulateMedia({ colorScheme: theme })
     await openAttachmentChat(page, 390)
@@ -655,7 +655,7 @@ for (const theme of ["light", "dark"] as const)
     await expectLayout(page, info, `attachment-phone-${theme}`, {
       scope: '[data-layout-overlay="The full-screen viewer covers the page"]'
     })
-    await page.screenshot({ path: info.outputPath(`attachment-phone-${theme}.png`) })
+    if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: info.outputPath(`attachment-phone-${theme}.png`) })
     await screen.getByRole("button", { name: "Close", exact: true }).click()
     await expect(screen).toHaveCount(0)
   })

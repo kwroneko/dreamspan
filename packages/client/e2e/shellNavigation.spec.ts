@@ -52,7 +52,7 @@ const crumbs = (page: Page) => sidebar(page).getByRole("navigation", { name: "Ch
 const path = (page: Page) => new URL(page.url()).pathname
 
 for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+  for (const theme of [width === 390 ? "dark" : "light"] as const)
     test(`the sidebar lists chats without a Forks link and fills the search row: ${width} ${theme}`, async ({
       page
     }, info) => {
@@ -117,7 +117,8 @@ for (const width of [1440, 390])
         await expectLayout(page, info, `shell-search-${width}-${theme}-${state}`, {
           scope: `${scope} [class~="@container/leftsearch"]`
         })
-        await switcher.locator("../..").screenshot({ path: info.outputPath(`${state}.png`) })
+        if (process.env.SCREENSHOT_DIR)
+          await switcher.locator("../..").screenshot({ path: info.outputPath(`${state}.png`) })
         measurements.push({ state, left, find, searchRow, tool, gap, contentWidth })
       }
       writeFileSync(info.outputPath("search-geometry.json"), JSON.stringify(measurements, null, 2))

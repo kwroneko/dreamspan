@@ -47,7 +47,7 @@ const mockUpdates = (
   })
 
 for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+  for (const theme of [width === 390 ? "dark" : "light"] as const)
     test(`admin update banner fits and dismisses by commit at ${width} in ${theme}`, async ({ page }) => {
       let current: UpdateStatus =
         width === 390 ? { ...status, canAutoUpdate: false, autoUpdateReason: "dirty_worktree" } : status

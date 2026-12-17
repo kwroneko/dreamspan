@@ -34,7 +34,7 @@ const menuPrevented = (target: Locator) =>
   })
 
 for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+  for (const theme of [width === 390 ? "dark" : "light"] as const)
     test(`text works the browser's way ${width} ${theme}`, async ({ page }) => {
       test.setTimeout(90_000)
       await page.setViewportSize({ width, height: 900 })

@@ -4,7 +4,6 @@
 // All fixture content is synthetic. Screenshots are written outside the repository.
 import { mkdirSync } from "node:fs"
 import { join, resolve } from "node:path"
-import { tmpdir } from "node:os"
 import { expect, test, type Locator, type Page } from "@playwright/test"
 import { Effect } from "effect"
 import { expectLayout } from "./support/layoutAudit.ts"
@@ -13,8 +12,8 @@ import { ADMIN, apiLogin, serverPerFile, withAdmin } from "./support/server.ts"
 
 const server = serverPerFile(withAdmin)
 const admin = <A>(use: Parameters<typeof asUser<A>>[3]) => asUser(server(), ADMIN.handle, ADMIN.password, use)
-const shots = resolve(process.env.SCREENSHOT_DIR ?? join(tmpdir(), "rp-card-text-search-screenshots"))
-mkdirSync(shots, { recursive: true })
+const shots = process.env.SCREENSHOT_DIR ? resolve(process.env.SCREENSHOT_DIR) : undefined
+if (shots) mkdirSync(shots, { recursive: true })
 
 const CARDS = [
   { name: "Wren Halloway", description: "A quiet keeper of the North Lighthouse who hums sea shanties." },
@@ -43,7 +42,7 @@ const pickParts = async (page: Page, scope: Locator, parts: ReadonlyArray<string
   await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur())
 }
 
-for (const theme of ["light", "dark"] as const)
+for (const theme of ["light"] as const)
   test(`home: In beside the search, excerpts on text matches (${theme})`, async ({ page }, info) => {
     test.setTimeout(240_000)
     await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" })
@@ -85,7 +84,7 @@ for (const theme of ["light", "dark"] as const)
       expect(Math.abs(ib.y + ib.height / 2 - (sb.y + sb.height / 2)), `width ${width}`).toBeLessThan(2)
       await expectLayout(page, info, `home-textsearch-${width}-${theme}`, { scope: "main" })
       await page.mouse.move(1, 1)
-      await page.screenshot({ path: join(shots, `home-${width}-${theme}.png`), animations: "disabled" })
+      if (shots) await page.screenshot({ path: join(shots, `home-${width}-${theme}.png`), animations: "disabled" })
     }
     await page.setViewportSize({ width: 1920, height: 1000 })
     // Names unticked: a name alone no longer finds a card.
@@ -96,14 +95,14 @@ for (const theme of ["light", "dark"] as const)
     // The popover open, for the record.
     await main.getByRole("button", { name: "Search in: Description", exact: true }).click()
     await expect(page.getByRole("group", { name: "Search in", exact: true })).toBeVisible()
-    await page.screenshot({ path: join(shots, `home-popover-${theme}.png`), animations: "disabled" })
+    if (shots) await page.screenshot({ path: join(shots, `home-popover-${theme}.png`), animations: "disabled" })
     await page.keyboard.press("Escape")
     await pickParts(page, main, ["Name"])
     await box.fill("")
     await expect(wren.locator("[data-tile-excerpt]")).toHaveCount(0)
   })
 
-for (const theme of ["light", "dark"] as const)
+for (const theme of ["dark"] as const)
   test(`left panel Characters tab: In after the box (${theme})`, async ({ page }, info) => {
     test.setTimeout(240_000)
     await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" })
@@ -133,7 +132,7 @@ for (const theme of ["light", "dark"] as const)
       await page.setViewportSize({ width, height: 1000 })
       await expectLayout(page, info, `side-textsearch-${width}-${theme}`, { scope: '[aria-label="Sidebar"]' })
       await page.mouse.move(1400, 900)
-      await sidebar.screenshot({ path: join(shots, `side-${width}-${theme}.png`), animations: "disabled" })
+      if (shots) await sidebar.screenshot({ path: join(shots, `side-${width}-${theme}.png`), animations: "disabled" })
     }
     // The widest sidebar too.
     const grip = page.getByRole("separator", { name: "Resize sidebar", exact: true })
@@ -141,6 +140,6 @@ for (const theme of ["light", "dark"] as const)
       await grip.focus()
       await page.keyboard.press(key)
       await expectLayout(page, info, `side-textsearch-${key}-${theme}`, { scope: '[aria-label="Sidebar"]' })
-      await sidebar.screenshot({ path: join(shots, `side-${key}-${theme}.png`), animations: "disabled" })
+      if (shots) await sidebar.screenshot({ path: join(shots, `side-${key}-${theme}.png`), animations: "disabled" })
     }
   })

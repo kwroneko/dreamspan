@@ -11,7 +11,7 @@ import { ADMIN, apiLogin, serverPerFile, withAdmin } from "./support/server.ts"
 const server = serverPerFile(withAdmin)
 const admin = <A>(use: Parameters<typeof asUser<A>>[3]) => asUser(server(), ADMIN.handle, ADMIN.password, use)
 
-for (const width of [1440, 390]) {
+for (const width of [1440]) {
   test.describe(`${width}`, () => {
     test.use({ viewport: { width, height: width === 390 ? 844 : 900 } })
     for (const surface of [

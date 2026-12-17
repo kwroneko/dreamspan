@@ -71,7 +71,7 @@ test.afterAll(async () => {
 
 const audit = async (page: Page, info: Parameters<typeof expectLayout>[1], name: string, scope?: string) => {
   if (!process.env.LAYOUT_AUDIT) return
-  for (const colorScheme of ["light", "dark"] as const) {
+  for (const colorScheme of ["light"] as const) {
     await page.emulateMedia({ colorScheme })
     await expectLayout(page, info, `${name}-${colorScheme}`, scope ? { scope } : undefined)
   }

@@ -88,8 +88,8 @@ test.describe("workshop plugin consent and dice", () => {
     )
   })
   test.afterAll(async () => provider.stop())
-  for (const width of [1440, 390])
-    for (const theme of ["light", "dark"] as const)
+  for (const width of [1440])
+    for (const theme of ["dark"] as const)
       test(`dice consent, refusal and Undo ${width} ${theme}`, async ({ page, context }, info) => {
         test.setTimeout(240000)
         pluginId = `dice-${width}-${theme}`

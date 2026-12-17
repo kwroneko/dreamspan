@@ -87,10 +87,12 @@ for (const theme of ["light", "dark"] as const)
             scope: `[data-fork-row]:has([data-chat-id="${chat.id}"])`
           })
         }
-        await row.screenshot({ path: info.outputPath(`${before ? "before" : "after"}-${chat.count}.png`) })
+        if (process.env.SCREENSHOT_DIR)
+          await row.screenshot({ path: info.outputPath(`${before ? "before" : "after"}-${chat.count}.png`) })
         if (!before) {
           await row.evaluate((node) => ((node as HTMLElement).style.width = "min(230px, 100%)"))
-          await row.screenshot({ path: info.outputPath(`after-stacked-${chat.count}.png`) })
+          if (process.env.SCREENSHOT_DIR)
+            await row.screenshot({ path: info.outputPath(`after-stacked-${chat.count}.png`) })
           await measure(portraits, info.outputPath(`geometry-stacked-${chat.count}.json`))
           await expectLayout(page, info, `stacked-cast-${chat.count}-${width}-${theme}`, {
             scope: `[data-fork-row]:has([data-chat-id="${chat.id}"])`
@@ -125,7 +127,8 @@ for (const theme of ["light", "dark"] as const)
                 `+${chat.count - 2}`
               )
             await measure(portraits, info.outputPath(`geometry-${mode}-${chat.count}.json`))
-            await row.screenshot({ path: info.outputPath(`after-${mode}-${chat.count}.png`) })
+            if (process.env.SCREENSHOT_DIR)
+              await row.screenshot({ path: info.outputPath(`after-${mode}-${chat.count}.png`) })
             await expectLayout(page, info, `${mode}-cast-${chat.count}-${width}-${theme}`, {
               scope: `[data-fork-row]:has([data-chat-id="${chat.id}"])`
             })
@@ -146,7 +149,8 @@ for (const theme of ["light", "dark"] as const)
             })
         )
         writeFileSync(info.outputPath(`geometry-header-${chat.count}.json`), JSON.stringify(geometry, null, 2))
-        await header.screenshot({ path: info.outputPath(`${before ? "before" : "after"}-header-${chat.count}.png`) })
+        if (process.env.SCREENSHOT_DIR)
+          await header.screenshot({ path: info.outputPath(`${before ? "before" : "after"}-header-${chat.count}.png`) })
       }
       if (!before) {
         await page.goto(`${server().url}/chats`)
@@ -158,7 +162,7 @@ for (const theme of ["light", "dark"] as const)
         expect(tile.width).toBe(face.width)
         expect(tile.height).toBe(face.height)
         expect(tile.x).toBeGreaterThanOrEqual(face.x + face.width)
-        await stack.screenshot({ path: info.outputPath("after-chat-list.png") })
+        if (process.env.SCREENSHOT_DIR) await stack.screenshot({ path: info.outputPath("after-chat-list.png") })
       }
       for (const control of controls) {
         expect(Math.abs(control.right - controls[0]!.right)).toBeLessThan(1)
@@ -236,7 +240,8 @@ for (const theme of ["light", "dark"] as const)
         const colors = await tileContrast(tile)
         measurements.push({ mode, state, ...colors })
         if (!before) expect(colors.edgeContrast).toBeGreaterThan(1.15)
-        await row.screenshot({ path: info.outputPath(`${before ? "before" : "after"}-${mode}-${state}.png`) })
+        if (process.env.SCREENSHOT_DIR)
+          await row.screenshot({ path: info.outputPath(`${before ? "before" : "after"}-${mode}-${state}.png`) })
         if (!before)
           await expectLayout(page, info, `${mode}-${state}`, {
             scope: `[data-fork-row]:has([data-chat-id="${chat.id}"])`
@@ -252,7 +257,8 @@ for (const theme of ["light", "dark"] as const)
     const colors = await tileContrast(tile)
     measurements.push({ mode: "header", state: "rest", ...colors })
     if (!before) expect(colors.edgeContrast).toBeGreaterThan(1.15)
-    await header.screenshot({ path: info.outputPath(`${before ? "before" : "after"}-header.png`) })
+    if (process.env.SCREENSHOT_DIR)
+      await header.screenshot({ path: info.outputPath(`${before ? "before" : "after"}-header.png`) })
     if (!before) await expectLayout(page, info, "header", { scope: "[data-chat-main] > header" })
     await page.goto(`${server().url}/chats`)
     const stack = page.getByRole("main").getByLabel(`Characters: ${chat.names.join(", ")}`, { exact: true })
@@ -260,7 +266,8 @@ for (const theme of ["light", "dark"] as const)
     const listColors = await tileContrast(stack.locator("[data-portrait-overflow]"))
     measurements.push({ mode: "chat-list", state: "rest", ...listColors })
     if (!before) expect(listColors.edgeContrast).toBeGreaterThan(1.15)
-    await stack.screenshot({ path: info.outputPath(`${before ? "before" : "after"}-chat-list.png`) })
+    if (process.env.SCREENSHOT_DIR)
+      await stack.screenshot({ path: info.outputPath(`${before ? "before" : "after"}-chat-list.png`) })
     writeFileSync(info.outputPath("contrast.json"), JSON.stringify(measurements, null, 2))
   })
 

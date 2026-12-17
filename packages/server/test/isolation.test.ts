@@ -4809,7 +4809,7 @@ const matrix: { readonly [Tag in Rpc.Tag<AppRpcs>]: Entry } = {
 }
 
 /** A generator so slow that the seeded replies are still generating when the probes run. */
-const config = testConfig()
+const config = testConfig({ dbReaders: 2 })
 const slowGenerator = FakeGenerator.layer({ tokensPerSecond: 5, tokens: 20_000 })
 
 /** A request to an HTTP route as `party`, from this site. */
@@ -6343,51 +6343,54 @@ describe("isolation matrix", () => {
 
 /** Everything the owner can see of their own data and the instance's, as text. */
 const snapshot = (owner: Party) =>
-  Effect.all([
-    outcome(owner.api.ListConnections(), JSON.stringify),
-    outcome(owner.api.ListCredentials(), JSON.stringify),
-    outcome(owner.api.GetSummary({ summaryId: owner.summary.id }), JSON.stringify),
-    outcome(owner.api.ListModels({ connectionId: owner.connectionId, includeHidden: true }), JSON.stringify),
-    outcome(owner.api.ListLlmRequests({ limit: 1000, before: null }), JSON.stringify),
-    outcome(owner.api.ListUsers(), JSON.stringify),
-    outcome(owner.api.ListLibrary({ kind: "preset" }), JSON.stringify),
-    outcome(owner.api.GetNetworkSettings(), JSON.stringify),
-    outcome(owner.api.ListChats({ limit: 500, before: null }), JSON.stringify),
-    // A generating version's saved text grows on its own, so only which one it is counts.
-    outcome(
-      owner.api.ReadPath({ chatId: owner.chat.chatId, leafSlotId: null, range: { _tag: "Bottom" }, limit: 100 }),
-      (window) =>
-        JSON.stringify(
-          window.entries.map((e) =>
-            e.version.status === "generating"
-              ? { slotId: e.slotId, rowVersion: e.rowVersion, versionCount: e.versionCount, version: e.version.id }
-              : e
+  Effect.all(
+    [
+      outcome(owner.api.ListConnections(), JSON.stringify),
+      outcome(owner.api.ListCredentials(), JSON.stringify),
+      outcome(owner.api.GetSummary({ summaryId: owner.summary.id }), JSON.stringify),
+      outcome(owner.api.ListModels({ connectionId: owner.connectionId, includeHidden: true }), JSON.stringify),
+      outcome(owner.api.ListLlmRequests({ limit: 1000, before: null }), JSON.stringify),
+      outcome(owner.api.ListUsers(), JSON.stringify),
+      outcome(owner.api.ListLibrary({ kind: "preset" }), JSON.stringify),
+      outcome(owner.api.GetNetworkSettings(), JSON.stringify),
+      outcome(owner.api.ListChats({ limit: 500, before: null }), JSON.stringify),
+      // A generating version's saved text grows on its own, so only which one it is counts.
+      outcome(
+        owner.api.ReadPath({ chatId: owner.chat.chatId, leafSlotId: null, range: { _tag: "Bottom" }, limit: 100 }),
+        (window) =>
+          JSON.stringify(
+            window.entries.map((e) =>
+              e.version.status === "generating"
+                ? { slotId: e.slotId, rowVersion: e.rowVersion, versionCount: e.versionCount, version: e.version.id }
+                : e
+            )
           )
-        )
-    ),
-    outcome(owner.api.ListVersions({ slotId: owner.chat.slotId }), JSON.stringify),
-    outcome(owner.api.ListQueued({ chatId: owner.chat.chatId }), JSON.stringify),
-    outcome(owner.api.GetCast({ chatId: owner.chat.chatId, slotId: null }), JSON.stringify),
-    outcome(owner.api.ListChatNotes({ chatId: owner.chat.chatId, slotId: null }), JSON.stringify),
-    outcome(owner.api.ListCards(), JSON.stringify),
-    outcome(owner.api.OpenEditor({ refId: owner.editor.cardRefId }), JSON.stringify),
-    outcome(owner.api.ListRevisions({ refId: owner.editor.cardRefId, limit: 100 }), JSON.stringify),
-    outcome(owner.api.ListCardNotes({ cardRefId: owner.editor.cardRefId }), JSON.stringify),
-    outcome(owner.api.ListSharedNotes({}), JSON.stringify),
-    outcome(owner.api.ListLibrary({ kind: "card" }), JSON.stringify),
-    outcome(owner.api.GetBinLimits(), JSON.stringify),
-    outcome(owner.api.ListBin({ limit: 500, before: null }), JSON.stringify),
-    outcome(owner.api.ListRecoveredTexts({ limit: 500, before: null }), JSON.stringify),
-    outcome(owner.api.OpenComposer({ chatId: owner.chat.chatId, forkId: owner.chat.forkId }), JSON.stringify),
-    // Without the tip's text, which the owner's reply is still streaming into.
-    outcome(
-      Effect.map(owner.api.ListForks({ chatId: owner.chat.chatId }), (forks) =>
-        forks.map(({ tipExcerpt: _, ...fork }) => fork)
       ),
-      JSON.stringify
-    ),
-    outcome(owner.api.GetComposerChoice({ chatId: owner.chat.chatId, draftId: owner.composerId }), JSON.stringify)
-  ])
+      outcome(owner.api.ListVersions({ slotId: owner.chat.slotId }), JSON.stringify),
+      outcome(owner.api.ListQueued({ chatId: owner.chat.chatId }), JSON.stringify),
+      outcome(owner.api.GetCast({ chatId: owner.chat.chatId, slotId: null }), JSON.stringify),
+      outcome(owner.api.ListChatNotes({ chatId: owner.chat.chatId, slotId: null }), JSON.stringify),
+      outcome(owner.api.ListCards(), JSON.stringify),
+      outcome(owner.api.OpenEditor({ refId: owner.editor.cardRefId }), JSON.stringify),
+      outcome(owner.api.ListRevisions({ refId: owner.editor.cardRefId, limit: 100 }), JSON.stringify),
+      outcome(owner.api.ListCardNotes({ cardRefId: owner.editor.cardRefId }), JSON.stringify),
+      outcome(owner.api.ListSharedNotes({}), JSON.stringify),
+      outcome(owner.api.ListLibrary({ kind: "card" }), JSON.stringify),
+      outcome(owner.api.GetBinLimits(), JSON.stringify),
+      outcome(owner.api.ListBin({ limit: 500, before: null }), JSON.stringify),
+      outcome(owner.api.ListRecoveredTexts({ limit: 500, before: null }), JSON.stringify),
+      outcome(owner.api.OpenComposer({ chatId: owner.chat.chatId, forkId: owner.chat.forkId }), JSON.stringify),
+      // Without the tip's text, which the owner's reply is still streaming into.
+      outcome(
+        Effect.map(owner.api.ListForks({ chatId: owner.chat.chatId }), (forks) =>
+          forks.map(({ tipExcerpt: _, ...fork }) => fork)
+        ),
+        JSON.stringify
+      ),
+      outcome(owner.api.GetComposerChoice({ chatId: owner.chat.chatId, draftId: owner.composerId }), JSON.stringify)
+    ],
+    { concurrency: "unbounded" }
+  )
 
 /** Runs a probe, then checks that it changed nothing of the owner's, whatever it returned. */
 const run = (probe: Probe, actor: (p: Parties["Service"]) => Party, owner: (p: Parties["Service"]) => Party) =>

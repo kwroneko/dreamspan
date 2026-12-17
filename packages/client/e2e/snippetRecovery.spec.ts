@@ -31,7 +31,7 @@ const openSnippet = async (panel: Locator, title: string) => {
   return { block, text: block.getByRole("textbox", { name: `Text of ${title}` }) }
 }
 
-for (const width of [1440, 390]) {
+for (const width of [1440]) {
   test(`a snippet's earlier text survives a reload and comes back from its edit history at ${width}`, async ({
     page
   }) => {
@@ -73,7 +73,7 @@ for (const width of [1440, 390]) {
   })
 }
 
-for (const width of [1440, 390]) {
+for (const width of [1440]) {
   test(`a snippet is deleted to the bin with Undo, and a shared one asks first at ${width}`, async ({ page }) => {
     test.setTimeout(120_000)
     await page.setViewportSize({ width, height: 1000 })

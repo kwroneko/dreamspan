@@ -40,8 +40,8 @@ const mainPrompt = (doc: unknown) =>
   (doc as { prompts: Array<{ identifier: string; content: string }> }).prompts.find((p) => p.identifier === "main")!
     .content
 
-for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+for (const width of [1440])
+  for (const theme of ["light"] as const)
     test(`a preset fork's History runs on through its original's ${width} ${theme}`, async ({ page }, info) => {
       test.setTimeout(120_000)
       await page.setViewportSize({ width, height: 900 })

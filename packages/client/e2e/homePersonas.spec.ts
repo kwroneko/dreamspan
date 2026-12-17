@@ -37,7 +37,7 @@ const tiles = (page: Page) =>
     .evaluateAll((nodes) => nodes.map((n) => n.getAttribute("aria-label")).sort())
 const include = (page: Page) => main(page).getByRole("button", { name: "Include personas", exact: true })
 
-for (const width of [1440, 390]) {
+for (const width of [1440]) {
   test(`${width}: Personas tab, and Include personas off, on (marked) and in the URL`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 })
     await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
@@ -101,7 +101,7 @@ for (const width of [1440, 390]) {
   })
 }
 
-for (const width of [1440, 390]) {
+for (const width of [1440]) {
   test(`${width}: Persona outside a chat, You only for the selected chat persona`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 })
     await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)

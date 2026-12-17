@@ -61,7 +61,7 @@ const audit = async (page: Page, info: TestInfo, scope: Locator, surface: string
     await page.screenshot({ path: finding.crop, clip: finding.box })
   }
   await info.attach(surface, { body: JSON.stringify(findings, null, 2), contentType: "application/json" })
-  await page.screenshot({ path: info.outputPath(`${surface}.png`) })
+  if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: info.outputPath(`${surface}.png`) })
   expect.soft(findings, `${surface} layout`).toEqual([])
 }
 

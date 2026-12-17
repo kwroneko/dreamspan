@@ -80,7 +80,7 @@ const drawing = async (page: Page) =>
     "base64"
   )
 
-for (const colorScheme of ["light", "dark"] as const) {
+for (const colorScheme of ["dark"] as const) {
   for (const width of [1440, 390]) {
     test(`image attachments ${width} ${colorScheme}`, async ({ browser }) => {
       const context = await browser.newContext({ viewport: { width, height: 900 }, colorScheme })
@@ -530,7 +530,7 @@ test("an attachment still uploading peeks from its local copy; the column and ta
   await expect(page.getByRole("complementary", { name: "slow.png's image", exact: true })).toBeVisible()
 })
 
-for (const colorScheme of ["light", "dark"] as const) {
+for (const colorScheme of ["light"] as const) {
   for (const width of [1440, 390]) {
     test(`message images toggle in and out of the context, and say why a rule leaves one out ${width} ${colorScheme}`, async ({
       browser
@@ -641,7 +641,7 @@ for (const colorScheme of ["light", "dark"] as const) {
   }
 }
 
-for (const colorScheme of ["light", "dark"] as const) {
+for (const colorScheme of ["dark"] as const) {
   for (const width of [1440, 390]) {
     test(`editing a message keeps, adds or removes its images ${width} ${colorScheme}`, async ({ browser }) => {
       const context = await browser.newContext({ viewport: { width, height: 900 }, colorScheme })

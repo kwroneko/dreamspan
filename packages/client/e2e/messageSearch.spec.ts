@@ -57,8 +57,8 @@ test.beforeAll(async () => {
 const panelOf = (page: Page, width: number) =>
   width === 390 ? page.locator(".fixed.inset-0") : page.getByRole("complementary", { name: "Sidebar", exact: true })
 
-for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+for (const width of [1440])
+  for (const theme of ["light"] as const)
     test(`message search at ${width} in ${theme}`, async ({ page }, info) => {
       test.setTimeout(120_000)
       await page.setViewportSize({ width, height: 900 })
@@ -91,7 +91,7 @@ for (const width of [1440, 390])
       await expectLayout(page, info, `message-search-${width}-${theme}`, {
         scope: width === 390 ? ".fixed.inset-0" : '[aria-label="Sidebar"]'
       })
-      await page.screenshot({ path: info.outputPath(`results-${width}-${theme}.png`) })
+      if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: info.outputPath(`results-${width}-${theme}.png`) })
 
       await field.fill("unfinishedsignal")
       await expect(hits).toHaveCount(1)

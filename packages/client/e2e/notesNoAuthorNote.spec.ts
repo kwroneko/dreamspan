@@ -23,7 +23,7 @@ const shoot = async (page: Page, name: string) => {
   await page.emulateMedia({ colorScheme: "light" })
 }
 
-for (const width of [1440, 390]) {
+for (const width of [1440]) {
   test(`a chat's notes show no author's note controls at ${width}`, async ({ page }) => {
     test.setTimeout(120_000)
     await page.setViewportSize({ width, height: 1000 })

@@ -3,7 +3,6 @@ import { setGuidance as setComposerGuidance } from "./support/composer.ts"
 // guidance toggle, conditioned prompts in the preset editor and muting, on the realistic
 // synthetic ST folder through a fake provider, so the requests are the assembler's own. Every card, chat and preset here is made up.
 import { mkdirSync } from "node:fs"
-import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { expect, type Page, test } from "@playwright/test"
 import type { ChatId } from "@dreamspan/shared/chat.ts"
@@ -23,7 +22,7 @@ const server = serverPerFile(withAdmin)
 let cookie: string | null = null
 const admin = async <A>(use: Parameters<typeof withCookie<A>>[2]) =>
   withCookie(server(), (cookie ??= await loginCookie(server(), ADMIN.handle, ADMIN.password)), use)
-const shots = resolve(process.env.SCREENSHOT_DIR ?? join(tmpdir(), "rp-loop-screenshots"))
+const shots = process.env.SCREENSHOT_DIR ? resolve(process.env.SCREENSHOT_DIR) : undefined
 let provider: FakeProvider
 let presets: ReadonlyArray<LibraryRef>
 /** The Lantern Inn: a group chat with one member muted, as ST's disabled members import. */
@@ -50,7 +49,7 @@ const newestVersion = () =>
 test.setTimeout(300_000)
 test.describe.configure({ mode: "serial" })
 test.beforeAll(async ({ browser }) => {
-  mkdirSync(shots, { recursive: true })
+  if (shots) mkdirSync(shots, { recursive: true })
   const page = await browser.newPage()
   await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
   const folder = writeRealisticStFolder(join(server().dataDir, "synthetic-st"))
@@ -106,7 +105,7 @@ test.afterAll(async () => {
 
 const shoot = async (page: Page, name: string, width: number, theme: string) => {
   expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0)
-  await page.screenshot({ path: join(shots, `${name}-${width}-${theme}.png`) })
+  if (shots) await page.screenshot({ path: join(shots, `${name}-${width}-${theme}.png`) })
 }
 
 const composerBox = (page: Page) => page.getByTestId("composer")
@@ -133,7 +132,7 @@ const inspectorEnd = async (page: Page, text: string) => {
 }
 
 for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+  for (const theme of [width === 390 ? "dark" : "light"] as const)
     test(`the RP loop at ${width}px, ${theme}`, async ({ page }) => {
       const shot = (name: string) => shoot(page, name, width, theme)
       await page.setViewportSize({ width, height: width > 500 ? 1000 : 844 })

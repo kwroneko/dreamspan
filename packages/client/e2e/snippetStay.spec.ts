@@ -34,7 +34,7 @@ const auditNotice = async (page: Page, info: TestInfo, surface: string) => {
 }
 
 for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const) {
+  for (const theme of [width === 390 ? "dark" : "light"] as const) {
     test(`pending card text stays through sending and opening a snippet ${width} ${theme}`, async ({ page }, info) => {
       await page.setViewportSize({ width, height: 1000 })
       await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" })

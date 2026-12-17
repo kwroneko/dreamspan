@@ -3,7 +3,6 @@
 // and only the one Enter triggers ends with "(Enter)". All fixture content is synthetic;
 // screenshots are written outside the repository.
 import { mkdirSync } from "node:fs"
-import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { expect, test, type Locator, type Page } from "@playwright/test"
 import type { EntityId } from "@dreamspan/shared/chat.ts"
@@ -14,8 +13,8 @@ import { textBoxValue } from "./support/textbox.ts"
 
 const server = serverPerFile(withAdmin)
 const admin = <A>(use: Parameters<typeof asUser<A>>[3]) => asUser(server(), ADMIN.handle, ADMIN.password, use)
-const shots = resolve(process.env.SCREENSHOT_DIR ?? join(tmpdir(), "rp-guidance-buttons-screenshots"))
-mkdirSync(shots, { recursive: true })
+const shots = process.env.SCREENSHOT_DIR ? resolve(process.env.SCREENSHOT_DIR) : undefined
+if (shots) mkdirSync(shots, { recursive: true })
 test.use({ reducedMotion: "reduce" })
 
 const toggleOf = (page: Page) =>
@@ -126,7 +125,7 @@ for (const width of [1440, 390]) {
     await page.getByRole("group", { name: "Speak as", exact: true }).getByRole("option", { name: "Sam" }).click()
     await expect(generate).toBeVisible()
     await composer.fill("")
-    for (const theme of ["light", "dark"] as const) {
+    for (const theme of ["light"] as const) {
       await page.emulateMedia({ colorScheme: theme })
       for (const guidance of [true, false]) {
         if ((await toggleOf(page).getAttribute("aria-checked")) !== String(guidance)) await toggleOf(page).click()
@@ -134,10 +133,11 @@ for (const width of [1440, 390]) {
           scope: '[data-testid="composer-box"]'
         })
         await page.mouse.move(0, 0)
-        await page.screenshot({
-          path: join(shots, `composer-${guidance ? "guidance" : "message"}-${width}-${theme}.png`),
-          animations: "disabled"
-        })
+        if (shots)
+          await page.screenshot({
+            path: join(shots, `composer-${guidance ? "guidance" : "message"}-${width}-${theme}.png`),
+            animations: "disabled"
+          })
       }
     }
     await page.emulateMedia({ colorScheme: "light" })
@@ -200,7 +200,7 @@ for (const width of [1440, 390]) {
     await toggleOf(page).click()
     await expect(actions.getByRole("button")).toHaveCount(1)
     await hover(page, generate, offText.replace(/\.$/, ", following your guidance. (Enter)"))
-    for (const theme of ["light", "dark"] as const) {
+    for (const theme of ["dark"] as const) {
       await page.emulateMedia({ colorScheme: theme })
       // The actions only: the new chat's Undo / history (UserDraftUndo) is a 32 px icon beside the
       // row's 36 px ones, which the audit reports on master too, apart from this change.
@@ -208,7 +208,8 @@ for (const width of [1440, 390]) {
         scope: '[data-testid="composer-controls"] > div:last-child'
       })
       await page.mouse.move(0, 0)
-      await page.screenshot({ path: join(shots, `new-chat-guidance-${width}-${theme}.png`), animations: "disabled" })
+      if (shots)
+        await page.screenshot({ path: join(shots, `new-chat-guidance-${width}-${theme}.png`), animations: "disabled" })
     }
     await page.emulateMedia({ colorScheme: "light" })
     // Enter is Generate: the chat starts with the model's turn, the guidance gone from the box.

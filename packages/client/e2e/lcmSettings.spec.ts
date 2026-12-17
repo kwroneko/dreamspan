@@ -252,7 +252,7 @@ test("Settings → Chats sets the defaults a new chat copies", async ({ page }) 
 })
 
 for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+  for (const theme of [width === 390 ? "dark" : "light"] as const)
     test(`Written as defaults survive reload and a new chat keeps its choice ${width} ${theme}`, async ({ page }) => {
       await open(page, width, theme)
       await page.goto(`${server().url}/settings/chats`)
@@ -351,7 +351,7 @@ for (const [width, colorScheme] of [
   })
 
 for (const width of [1440, 390])
-  for (const colorScheme of ["light", "dark"] as const)
+  for (const colorScheme of [width === 390 ? "dark" : "light"] as const)
     test(`walkthrough screenshots ${width} ${colorScheme}`, async ({ page }) => {
       test.skip(!process.env.SCREENSHOT_DIR, "screenshots only")
       await open(page, width, colorScheme)

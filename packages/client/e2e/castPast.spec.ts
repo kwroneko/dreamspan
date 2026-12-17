@@ -81,7 +81,7 @@ for (const { width, height, theme } of sizes)
     await expect(ada.locator("[data-card-version]")).toHaveText("Old road")
     await expect(ada.locator("[data-persona-badge]")).toHaveText("Persona")
     await expectLayout(page, info, `cast-past-${width}-${theme}`, { scope: '[role="tabpanel"]' })
-    await page.screenshot({ path: info.outputPath(`cast-past-${width}-${theme}.png`) })
+    if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: info.outputPath(`cast-past-${width}-${theme}.png`) })
 
     // The ⋯ has the card's own actions and the ways back, nothing about its place in the cast.
     await ada.getByRole("button", { name: "More for Ada", exact: true }).click()
@@ -94,7 +94,8 @@ for (const { width, height, theme } of sizes)
     await expect(menu.getByRole("menuitem", { name: /^Use another version/ })).toHaveCount(0)
     await expect(menu.getByRole("menuitem", { name: /^Remove from chat/ })).toHaveCount(0)
     await expectLayout(page, info, `cast-past-menu-${width}-${theme}`, { scope: '[role="menu"]' })
-    await page.screenshot({ path: info.outputPath(`cast-past-menu-${width}-${theme}.png`) })
+    if (process.env.SCREENSHOT_DIR)
+      await page.screenshot({ path: info.outputPath(`cast-past-menu-${width}-${theme}.png`) })
     await page.keyboard.press("Escape")
     await expect(menu).toBeHidden()
 
@@ -113,7 +114,8 @@ for (const { width, height, theme } of sizes)
     await expect(page.getByText("This character isn't in the chat on this branch.")).toHaveCount(0)
     await expect(page.locator('[role="tabpanel"]:visible [data-card-header-row]').first()).toContainText("Ada")
     await expectLayout(page, info, `cast-past-card-${width}-${theme}`, { scope: '[role="tabpanel"]' })
-    await page.screenshot({ path: info.outputPath(`cast-past-card-${width}-${theme}.png`) })
+    if (process.env.SCREENSHOT_DIR)
+      await page.screenshot({ path: info.outputPath(`cast-past-card-${width}-${theme}.png`) })
   })
 
 test("a chat whose cast never changed has no earlier section", async ({ page }) => {

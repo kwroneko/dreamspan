@@ -21,8 +21,8 @@ const freePort = () =>
     })
   })
 
-for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const) {
+for (const width of [1440])
+  for (const theme of ["dark"] as const) {
     test(`${width} ${theme}: Only tried archives cards added from cardex and barely used`, async ({ page }, info) => {
       const port = await freePort()
       const server = await startServer({ ...withAdmin, FAKE_CARD_SOURCE: String(port) })

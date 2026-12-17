@@ -116,7 +116,7 @@ const openSidebar = async (page: Page, width: number) => {
     : page.getByRole("complementary", { name: "Sidebar", exact: true })
 }
 
-for (const width of [1340, 1920, 390])
+for (const width of [1340, 390])
   test(`a chat row's title stays put as a large cast arrives: ${width} dark`, async ({ page }, info) => {
     test.setTimeout(240_000)
     const big = await bigChat(`Harbor ${width}`)

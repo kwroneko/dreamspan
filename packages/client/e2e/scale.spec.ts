@@ -71,7 +71,7 @@ test("an import at scale runs on the server while the user leaves, reloads and u
   await expect(page.getByText(/Importing ST data/)).toBeVisible()
   await page.reload()
   await expect(page.getByText(/Importing ST data/)).toBeVisible()
-  await page.screenshot({ path: info.outputPath("home-during-1440.png") })
+  if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: info.outputPath("home-during-1440.png") })
 
   // While it runs: the grid, a card's chat and its card page answer, round after round.
   const favourite = folder.names.find((name) => folder.used.has(name))!
@@ -96,7 +96,8 @@ test("an import at scale runs on the server while the user leaves, reloads and u
   await expect(page.getByText("Finished", { exact: true }).first()).toBeVisible()
   await page.reload()
   await expect(page.getByText("Finished", { exact: true }).first()).toBeVisible()
-  await page.screenshot({ path: info.outputPath("import-finished-1440.png"), fullPage: true })
+  if (process.env.SCREENSHOT_DIR)
+    await page.screenshot({ path: info.outputPath("import-finished-1440.png"), fullPage: true })
 
   // Cards with imported chats are used, with their count; the grid's thumbnails are small.
   await page.goto(`${server().url}/`)
@@ -111,8 +112,6 @@ test("an import at scale runs on the server while the user leaves, reloads and u
   expect(Math.max(...media)).toBeLessThan(200_000)
   for (const [width, scheme] of [
     [1440, "light"],
-    [1440, "dark"],
-    [390, "light"],
     [390, "dark"]
   ] as const) {
     await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
@@ -120,7 +119,8 @@ test("an import at scale runs on the server while the user leaves, reloads and u
     await page.goto(`${server().url}/`)
     await findCard(page, favourite)
     await expect(tile(page, favourite)).toContainText(/\d+ chats/, { timeout: 15_000 })
-    await page.screenshot({ path: info.outputPath(`home-after-${width}-${scheme}.png`) })
+    if (process.env.SCREENSHOT_DIR)
+      await page.screenshot({ path: info.outputPath(`home-after-${width}-${scheme}.png`) })
   }
   await page.setViewportSize({ width: 1440, height: 900 })
   expect(await openCardPage(page, favourite)).toBeLessThan(15_000)

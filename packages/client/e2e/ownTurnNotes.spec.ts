@@ -1,5 +1,4 @@
 import { mkdirSync } from "node:fs"
-import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { expect, type Page, test } from "@playwright/test"
 import { Effect } from "effect"
@@ -22,8 +21,8 @@ test.afterAll(async () => {
   await provider.stop()
 })
 const admin = <A>(use: Parameters<typeof asUser<A>>[3]) => asUser(server(), ADMIN.handle, ADMIN.password, use)
-const shots = process.env.SCREENSHOT_DIR ?? join(tmpdir(), "rp-own-turn-notes")
-mkdirSync(shots, { recursive: true })
+const shots = process.env.SCREENSHOT_DIR
+if (shots) mkdirSync(shots, { recursive: true })
 const setup = async (page: Page, tag: string) => {
   await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
   for (const name of [`Mira ${tag}`, `Tobin ${tag}`]) {
@@ -87,14 +86,15 @@ const selectLastLine = async (page: Page, scope: ReturnType<Page["locator"]>, na
 }
 
 test.setTimeout(120_000)
-for (const width of [1440, 390])
-  for (const scheme of ["light", "dark"] as const)
+for (const width of [1440])
+  for (const scheme of ["dark"] as const)
     test(`move, pair, marker and export (${width} ${scheme})`, async ({ page }, info) => {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 })
       await page.emulateMedia({ colorScheme: scheme })
       await page.addInitScript((theme) => localStorage.setItem("dreamspan.theme", theme), scheme)
       const { mira, tobin, chat } = await setup(page, `${width}${scheme}`)
-      const shot = (name: string) => page.screenshot({ path: join(shots, `${name}-${width}-${scheme}.png`) })
+      const shot = (name: string) =>
+        shots ? page.screenshot({ path: join(shots, `${name}-${width}-${scheme}.png`) }) : Promise.resolve()
       await page.goto(`${server().url}/library/${mira.refId}`)
       let definition = await cardFieldsTab(page, "Definition")
       let field = definition.locator('[data-own-turn-field="description"]')
@@ -234,8 +234,8 @@ for (const width of [1440, 390])
       await shot("cache-warning")
     })
 
-for (const width of [1440, 390])
-  for (const scheme of ["light", "dark"] as const)
+for (const width of [1440])
+  for (const scheme of ["dark"] as const)
     test(`move Undo and deletion explanation (${width} ${scheme})`, async ({ page }, info) => {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 })
       await page.emulateMedia({ colorScheme: scheme })

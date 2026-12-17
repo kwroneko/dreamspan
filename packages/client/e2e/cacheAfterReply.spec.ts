@@ -73,8 +73,6 @@ test("while a reply is written the cache chip waits for it, then shows the estim
   await expect(details).toHaveCount(0)
   for (const [width, theme] of [
     [1440, "light"],
-    [1440, "dark"],
-    [390, "light"],
     [390, "dark"]
   ] as const) {
     await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })

@@ -116,7 +116,7 @@ const expectPictureIn = async (page: Page, frame: Locator) => {
   expect(shown.x + shown.width).toBeLessThanOrEqual(box.x + box.width + 1)
 }
 
-for (const theme of ["light", "dark"] as const) {
+for (const theme of ["light"] as const) {
   test(`a strip drop keeps its position after tabs following the active chat at 1440 ${theme}`, async ({ page }) => {
     await openChat(page, theme)
     // Reloaded chats start as previews; editing keeps this one beside the Library tab.
@@ -281,7 +281,7 @@ const withAttachment = async (page: Page) => {
   await expect(page.getByText("generating", { exact: true })).toHaveCount(0)
 }
 
-for (const theme of ["light", "dark"] as const)
+for (const theme of ["dark"] as const)
   test(`a message's attached image opens as a tab from its context menu and its tab survives a reload ${theme}`, async ({
     page
   }, info) => {

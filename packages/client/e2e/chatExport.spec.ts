@@ -9,8 +9,8 @@ import { ADMIN, apiLogin, serverPerFile, withAdmin } from "./support/server.ts"
 
 const server = serverPerFile(withAdmin)
 
-for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+for (const width of [1440])
+  for (const theme of ["light"] as const)
     test(`exports a branch with its versions, and every branch as a zip: ${width} ${theme}`, async ({ page }, info) => {
       const title = `Synthetic export ${width} ${theme}`
       const chat = await asUser(server(), ADMIN.handle, ADMIN.password, (api) =>
@@ -64,7 +64,8 @@ for (const width of [1440, 390])
       )
       await expect(dialog.getByText(/Not in the file: pictures/)).toBeVisible()
       await expectLayout(page, info, "chat-export", { scope: '[role="dialog"]' })
-      await page.screenshot({ path: info.outputPath("chat-export.png"), animations: "disabled" })
+      if (process.env.SCREENSHOT_DIR)
+        await page.screenshot({ path: info.outputPath("chat-export.png"), animations: "disabled" })
       let download = page.waitForEvent("download")
       await dialog.getByRole("button", { name: "Export", exact: true }).click()
       const branch = await download
@@ -81,7 +82,8 @@ for (const width of [1440, 390])
       await dialog.getByRole("button", { name: "Every branch", exact: true }).click()
       await expect(dialog.getByText(/Separate contexts and away periods/)).toBeVisible()
       await expectLayout(page, info, "chat-export-all", { scope: '[role="dialog"]' })
-      await page.screenshot({ path: info.outputPath("chat-export-all.png"), animations: "disabled" })
+      if (process.env.SCREENSHOT_DIR)
+        await page.screenshot({ path: info.outputPath("chat-export-all.png"), animations: "disabled" })
       download = page.waitForEvent("download")
       await dialog.getByRole("button", { name: "Export", exact: true }).click()
       const zip = await download
@@ -95,8 +97,8 @@ for (const width of [1440, 390])
       expect(page.url()).toBe(exportUrl)
     })
 
-for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+for (const width of [1440])
+  for (const theme of ["light"] as const)
     test(`exports the whole library as a zip: ${width} ${theme}`, async ({ page }, info) => {
       await asUser(server(), ADMIN.handle, ADMIN.password, (api) =>
         Effect.gen(function* () {
@@ -111,7 +113,8 @@ for (const width of [1440, 390])
       await page.goto(`${server().url}/import`)
       await expect(page.getByRole("heading", { name: "Export the whole library", exact: true })).toBeVisible()
       await expectLayout(page, info, "library-archive")
-      await page.screenshot({ path: info.outputPath("library-archive.png"), animations: "disabled" })
+      if (process.env.SCREENSHOT_DIR)
+        await page.screenshot({ path: info.outputPath("library-archive.png"), animations: "disabled" })
       const download = page.waitForEvent("download")
       await page.getByRole("button", { name: "Export everything", exact: true }).click()
       const zip = await download

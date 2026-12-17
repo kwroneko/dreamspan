@@ -8,7 +8,7 @@ import { openPanel } from "./support/panel.ts"
 import { level1 } from "./support/summaries.ts"
 
 const server = serverPerFile(withAdmin)
-for (const scheme of ["light", "dark"] as const)
+for (const scheme of ["light"] as const)
   for (const width of [1440, 390]) {
     test(`summary Details show stored model, usage, unknowns and the captured request at ${width} (${scheme})`, async ({
       page

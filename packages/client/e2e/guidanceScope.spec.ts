@@ -11,8 +11,8 @@ let cookie: Promise<string> | undefined
 const rpc = <A>(use: (api: Client) => Effect.Effect<A, unknown>) =>
   (cookie ??= loginCookie(server(), ADMIN.handle, ADMIN.password)).then((value) => withCookie(server(), value, use))
 
-for (const width of [1440, 390])
-  for (const theme of ["light", "dark"]) {
+for (const width of [1440])
+  for (const theme of ["light"]) {
     test(`chat and fork switches, pending inheritance (${width} ${theme})`, async ({ page }, info) => {
       const setup = await rpc((api) =>
         Effect.gen(function* () {

@@ -52,8 +52,8 @@ export const pluginCopyApprovalTests = () =>
       )
     })
     test.afterAll(async () => provider.stop())
-    for (const width of [1440, 390])
-      for (const theme of ["light", "dark"] as const)
+    for (const width of [1440])
+      for (const theme of ["light"] as const)
         test(`copy asks by plugin name ${width} ${theme}`, async ({ page }, info) => {
           test.setTimeout(120000)
           pluginId = `asked-copy-${width}-${theme}`

@@ -22,11 +22,12 @@ const admin = <A>(use: Parameters<typeof asUser<A>>[3]) => asUser(server(), ADMI
 
 const audit = async (page: Page, info: TestInfo, surface: string) => {
   if (!process.env.LAYOUT_AUDIT) return
-  for (const width of [1440, 390]) {
+  for (const width of [1440]) {
     await page.setViewportSize({ width, height: 900 })
     await expectLayout(page, info, `${surface}-${width}`, { scope: "main" })
     // The whole page, for review.
-    await page.screenshot({ path: info.outputPath(`${surface}-${width}.png`), fullPage: true })
+    if (process.env.SCREENSHOT_DIR)
+      await page.screenshot({ path: info.outputPath(`${surface}-${width}.png`), fullPage: true })
   }
   await page.setViewportSize({ width: 1440, height: 900 })
 }

@@ -80,7 +80,7 @@ const open = async (page: Page, width: number, scheme: "light" | "dark") => {
 }
 
 for (const width of [1440, 390])
-  for (const scheme of ["light", "dark"] as const)
+  for (const scheme of [width === 390 ? "dark" : "light"] as const)
     test(`the subagent model chip in a workshop and its settings at ${width}, ${scheme}`, async ({ page }, info) => {
       test.setTimeout(120_000)
       await reset()

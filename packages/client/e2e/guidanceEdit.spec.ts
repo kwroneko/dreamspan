@@ -95,7 +95,7 @@ const settled = async (slotId: SlotId, count: number) =>
     .toBe(true)
 
 for (const width of [1440, 390]) {
-  for (const theme of ["light", "dark"] as const) {
+  for (const theme of [width === 390 ? "dark" : "light"] as const) {
     test(`edit → submit → edit → submit → ✕, the text and the bar surviving reloads (${width}px, ${theme})`, async ({
       page
     }, info) => {

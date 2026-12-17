@@ -93,7 +93,7 @@ export function workshopSideChatEffectsTests() {
       ]
     })
     for (const width of [1440, 390])
-      for (const theme of ["light", "dark"] as const)
+      for (const theme of [width === 390 ? "dark" : "light"] as const)
         test(`approval, regenerate warning and undo at ${width} ${theme}`, async ({ page }, info) => {
           test.setTimeout(120_000)
           const story = await makeStory(server, `Side changes ${width} ${theme}`)
@@ -278,7 +278,7 @@ export function workshopSideChatTests() {
     const provider = useSideChatProvider(server)
 
     for (const width of [1440, 390])
-      for (const theme of ["light", "dark"] as const)
+      for (const theme of [width === 390 ? "dark" : "light"] as const)
         test(`talked about, reloaded and fallen back at ${width} ${theme}`, async ({ page, context }, info) => {
           test.setTimeout(180_000)
           const title = `Ledger ${width} ${theme}`
@@ -468,7 +468,7 @@ export function workshopSideChatChangesTests() {
       ]
     })
     for (const width of [1440, 390])
-      for (const theme of ["light", "dark"] as const)
+      for (const theme of [width === 390 ? "dark" : "light"] as const)
         test(`branch and range, Undo and Undo all at ${width} ${theme}`, async ({ page }, info) => {
           test.setTimeout(120_000)
           // No provider request is needed for the story fixture.

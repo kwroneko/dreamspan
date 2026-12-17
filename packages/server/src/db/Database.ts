@@ -4,7 +4,7 @@ import { makeShellMaterialization } from "./shellMaterialization.ts"
 // Main-thread access to the database workers. ARCHITECTURE.md §3.1 and §3.6.
 import { StateModules, stateModuleClient } from "./stateModules.ts"
 import { AssemblyModules, moduleClient } from "../assembler/modules.ts"
-import { existsSync } from "node:fs"
+import { copyFileSync, existsSync } from "node:fs"
 import { join } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { type ResourceLimits, Worker } from "node:worker_threads"
@@ -19,6 +19,7 @@ import { ReadOps, WriteOps, type WriteOpsChat, type WriteOpsLibrary } from "./op
 import { asGroup, type OpsOf } from "./opsOf.ts"
 import * as ReaderPool from "./readerPool.ts"
 import { stampMatches } from "./workerStamp.ts"
+import { acquireWarmWorker } from "./warmPool.ts"
 import { ProviderDefinitions, providerDefinitionClient } from "../providers/definitions.ts"
 
 // Typed through `OpsOf`, never `RpcClient.FromGroup` (opsOf.ts). The writer's halves are only a
@@ -179,10 +180,22 @@ export const workerThreads = (
   bundleDir?: string,
   resourceLimits?: ResourceLimits,
   /** Told of each thread spawned, by worker id, e.g. to be able to stop it. */
-  onThread?: (id: number, thread: Worker) => void
+  onThread?: (id: number, thread: Worker) => void,
+  /** Opt-in to test warm worker reuse even when `resourceLimits`/`onThread` are provided. */
+  allowWarmPool = false
 ) =>
   NodeWorker.layer((id) => {
     if (bundleDir !== undefined && !stampMatches(bundleDir)) throw new WorkerBundleStale({ path: bundleDir })
+    if (
+      process.env.RP_TEST_WARM_DB_WORKERS === "1" &&
+      bundleDir !== undefined &&
+      bundleDir === process.env.RP_TEST_TRUSTED_BUNDLE_DIR &&
+      (allowWarmPool || (resourceLimits === undefined && onThread === undefined))
+    ) {
+      const proxy = acquireWarmWorker(entry, workerData, resourceLimits)
+      onThread?.(id, proxy)
+      return proxy
+    }
     const thread = new Worker(entry, {
       workerData,
       name: entry.pathname.split("/").pop(),
@@ -285,6 +298,16 @@ export const layer = (options: DatabaseOptions) => {
       yield* prepareDataDirectory(options.dataDir)
       yield* checkFilesystem(options.dataDir, options.allowNetworkFs)
       yield* acquireInstanceLock(options.dataDir)
+      const template = process.env.RP_TEST_TEMPLATE_DB
+      if (
+        process.env.RP_TEST_WARM_DB_WORKERS === "1" &&
+        options.workers === "bundle" &&
+        template !== undefined &&
+        !existsSync(dbPath) &&
+        existsSync(template)
+      ) {
+        copyFileSync(template, dbPath)
+      }
     })
   )
 

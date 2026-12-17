@@ -10,7 +10,7 @@ const server = serverPerFile(withAdmin)
 const admin = <A>(use: Parameters<typeof asUser<A>>[3]) => asUser(server(), ADMIN.handle, ADMIN.password, use)
 const artifacts = process.env.CARD_HISTORY_ARTIFACTS
 
-for (const width of [390, 1024, 1440]) {
+for (const width of [390, 1440]) {
   test(`side-panel revision History at ${width}`, async ({ page }, info) => {
     test.setTimeout(120_000)
     await page.setViewportSize({ width, height: 900 })

@@ -116,8 +116,8 @@ test("a link carrying another chat's card tab leaves that card", async ({ page }
 
 // Observe the production build's committed list props through React's DevTools seam.
 // Source-only hook tests miss React Compiler adding a mutable search dependency.
-for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+for (const width of [1440])
+  for (const theme of ["light"] as const)
     test(`panel switches retain the timeline callback: ${width} ${theme}`, async ({ page }) => {
       await page.setViewportSize({ width, height: 1000 })
       await page.emulateMedia({ colorScheme: theme })

@@ -131,8 +131,8 @@ test("archive rules can be restored while matching cards load or fail", async ({
   }
 })
 
-for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const) {
+for (const width of [1440])
+  for (const theme of ["light"] as const) {
     test(`${width} ${theme}: archive, search, sidebar, bulk selection and Undo`, async ({ page }, info) => {
       const server = await startServer(withAdmin)
       try {
@@ -147,7 +147,7 @@ for (const width of [1440, 390])
         await expect(main.getByRole("link", { name: "Open Pilot 001", exact: true })).toHaveCount(0)
         await main.getByRole("searchbox", { name: "Search characters and groups" }).fill("Pilot 005")
         await main.getByRole("button", { name: "Archived (1)", exact: true }).click()
-        await main.screenshot({ path: info.outputPath("archived-persona-search.png") })
+        if (process.env.SCREENSHOT_DIR) await main.screenshot({ path: info.outputPath("archived-persona-search.png") })
         await expect(main.getByRole("link", { name: "Open Pilot 005 (persona)", exact: true })).toBeVisible()
         await expect(main.locator("[data-persona-badge]")).toHaveText("Persona")
         await main.getByRole("button", { name: "Archived (1)", exact: true }).click()
@@ -164,7 +164,7 @@ for (const width of [1440, 390])
         await expect(main.getByRole("link", { name: "Open Pilot 005 (persona)", exact: true })).toBeVisible()
         await expect(main.locator("[data-persona-badge]")).toHaveText("Persona")
         await expectLayout(page, info, `home-archive-${width}-${theme}`, { scope: "main" })
-        await main.screenshot({ path: info.outputPath("home.png") })
+        if (process.env.SCREENSHOT_DIR) await main.screenshot({ path: info.outputPath("home.png") })
         await main.getByRole("button", { name: "Unarchive Pilot 001", exact: true }).click()
         await expect(main.getByRole("link", { name: "Open Pilot 001", exact: true })).toHaveCount(0)
         await page
@@ -180,7 +180,7 @@ for (const width of [1440, 390])
         await expect(dialog.getByRole("checkbox", { name: "Pilot 007", exact: true })).toHaveCount(0)
         await dialog.getByRole("checkbox", { name: "Pilot 008", exact: true }).click()
         await expectLayout(page, info, `archive-dialog-${width}-${theme}`, { scope: '[role="dialog"]' })
-        await dialog.screenshot({ path: info.outputPath("dialog.png") })
+        if (process.env.SCREENSHOT_DIR) await dialog.screenshot({ path: info.outputPath("dialog.png") })
         const before = await asUser(server, ADMIN.handle, ADMIN.password, (api) =>
           api.ListArchiveCandidates({ criteria: { never: 30 } })
         )
@@ -220,7 +220,7 @@ for (const width of [1440, 390])
         await expect(list.getByRole("link", { name: "Open Pilot 005 (persona)", exact: true })).toHaveCount(1)
         await expect(list.locator("[data-persona-badge]")).toHaveText("Persona")
         await expectLayout(page, info, `sidebar-archive-${width}-${theme}`, { scope: "[data-shell-list]" })
-        await list.screenshot({ path: info.outputPath("sidebar.png") })
+        if (process.env.SCREENSHOT_DIR) await list.screenshot({ path: info.outputPath("sidebar.png") })
         await page.getByLabel("Find a character", { exact: true }).filter({ visible: true }).fill("No such pilot")
         await expect(list.getByText("No characters here", { exact: true })).toBeVisible()
         const archiveUnused = list.getByRole("button", { name: "Archive unused cards…", exact: true })

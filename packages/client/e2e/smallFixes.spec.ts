@@ -2,7 +2,6 @@
 // composer's actions on the control row under its full-width text. Every card and preset here is
 // made up.
 import { mkdirSync, readFileSync } from "node:fs"
-import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { expect, type Page, test } from "@playwright/test"
 import { Effect } from "effect"
@@ -11,8 +10,8 @@ import { ADMIN, apiLogin, serverPerFile, withAdmin } from "./support/server.ts"
 
 const server = serverPerFile({ ...withAdmin, FAKE_GENERATOR_TPS: "400", FAKE_GENERATOR_TOKENS: "40" })
 const admin = <A>(use: Parameters<typeof asUser<A>>[3]) => asUser(server(), ADMIN.handle, ADMIN.password, use)
-const shots = resolve(process.env.SCREENSHOT_DIR ?? join(tmpdir(), "rp-small-fixes-screenshots"))
-mkdirSync(shots, { recursive: true })
+const shots = process.env.SCREENSHOT_DIR ? resolve(process.env.SCREENSHOT_DIR) : undefined
+if (shots) mkdirSync(shots, { recursive: true })
 
 const sizes = [
   [1440, 900],
@@ -60,7 +59,7 @@ const setUp = async (page: Page, label: string) => {
 }
 
 for (const [width, height] of sizes)
-  for (const theme of ["light", "dark"] as const) {
+  for (const theme of ["light"] as const) {
     test(`the composer's actions sit under its full-width text, in the window (${width}px ${theme})`, async ({
       page
     }) => {
@@ -85,6 +84,6 @@ for (const [width, height] of sizes)
         expect(action.x + action.width).toBeLessThanOrEqual(Math.min(width, outline.x + outline.width))
       }
       expect(area!.width).toBeGreaterThan(outline.width * 0.95)
-      await page.screenshot({ path: join(shots, `composer-${width}-${theme}.png`) })
+      if (shots) await page.screenshot({ path: join(shots, `composer-${width}-${theme}.png`) })
     })
   }

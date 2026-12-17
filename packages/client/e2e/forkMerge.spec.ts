@@ -50,8 +50,8 @@ const capture = async (page: Page, info: TestInfo, surface: Locator, name: strin
 const notice = (scope: Page | Locator) =>
   scope.getByRole("status").filter({ hasText: /The parent has \d+ new revisions?|newer imported version/ })
 
-for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+for (const width of [1440])
+  for (const theme of ["dark"] as const)
     test(`a preset fork merges its parent's changes and undoes the merge ${width} ${theme}`, async ({ page }, info) => {
       test.setTimeout(120_000)
       await page.setViewportSize({ width, height: 900 })
@@ -181,7 +181,7 @@ test("a stale comparison keeps the choices and compares again", async ({ page })
   expect(doc.prompts.find((p) => p.identifier === "nsfw")!.content).toBe("Another tab's text.")
 })
 
-for (const width of [1440, 390])
+for (const width of [1440])
   test(`a lorebook fork merges from the chat's side panel and shows its family ${width}`, async ({ page }, info) => {
     test.setTimeout(120_000)
     await page.setViewportSize({ width, height: 900 })

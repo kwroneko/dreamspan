@@ -115,7 +115,7 @@ export function centerHeaderTests() {
           if (width === 1440 && bottoms.panel !== null) expect(bottoms.center).toBe(bottoms.panel)
           measurements.push({ name, width, ...bottoms })
           await page.mouse.move(0, 899)
-          await page.screenshot({ path: info.outputPath(`${name}-${width}.png`) })
+          if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: info.outputPath(`${name}-${width}.png`) })
           if (process.env.LAYOUT_AUDIT) await expectLayout(page, info, name, { scope: "[data-center-header]" })
         }
         const go = async (path: string, name: string) => {

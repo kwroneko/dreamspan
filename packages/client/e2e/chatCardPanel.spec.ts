@@ -123,7 +123,7 @@ const textBox = (scope: Page | ReturnType<Page["getByRole"]>, name: string) =>
   scope.getByRole("textbox", { name, exact: true })
 
 for (const width of [1440, 390])
-  for (const scheme of ["light", "dark"] as const)
+  for (const scheme of [width === 390 ? "dark" : "light"] as const)
     test(`the panel's tools and cast, at ${width} ${scheme}`, async ({ page }) => {
       await page.setViewportSize({ width, height: 900 })
       await page.emulateMedia({ colorScheme: scheme })
@@ -277,7 +277,7 @@ for (const width of [1440, 390])
   })
 
 for (const width of [1440, 390])
-  for (const scheme of ["light", "dark"] as const)
+  for (const scheme of [width === 390 ? "dark" : "light"] as const)
     test(`the card editor page's header, at ${width} ${scheme}`, async ({ page }) => {
       await page.setViewportSize({ width, height: 900 })
       await page.emulateMedia({ colorScheme: scheme })

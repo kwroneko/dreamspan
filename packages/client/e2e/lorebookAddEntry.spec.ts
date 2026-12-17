@@ -97,7 +97,7 @@ const check = async (page: Page, scope: Locator, shot: string) => {
     await page.screenshot({ path: `${process.env.SCREENSHOT_DIR}/${shot}-duplicated.png` })
 }
 
-for (const theme of ["light", "dark"] as const)
+for (const theme of ["light"] as const)
   for (const width of [1440, 390]) {
     test(`the large editor's Add entry scrolls only when the new entry is hidden (${width}px, ${theme})`, async ({
       page

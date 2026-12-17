@@ -140,7 +140,7 @@ test("attach a lorebook, send a keyword, and detach it from the provider request
   expect((await cast()).lorebooks).toContain(book.id)
   if (process.env.SCREENSHOT_DIR) {
     mkdirSync(process.env.SCREENSHOT_DIR, { recursive: true })
-    for (const width of [1440, 390])
+    for (const width of [1440])
       for (const theme of ["light", "dark"] as const) {
         await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 })
         await page.emulateMedia({ colorScheme: theme })

@@ -166,7 +166,7 @@ const seeded = () =>
   )
 
 for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const) {
+  for (const theme of [width === 390 ? "dark" : "light"] as const) {
     test(`fork note choices ${width} ${theme}`, async ({ page }) => {
       test.setTimeout(180000)
       const h = await seeded()
@@ -258,7 +258,7 @@ for (const width of [1440, 390])
   }
 
 for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const) {
+  for (const theme of [width === 390 ? "dark" : "light"] as const) {
     test(`unsaved note text moves to a branch ${width} ${theme}`, async ({ page }) => {
       test.setTimeout(180000)
       const h = await admin((api) =>

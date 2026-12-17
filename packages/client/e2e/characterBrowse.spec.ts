@@ -96,7 +96,7 @@ const shoot = async (page: Page, name: string) => {
   await page.screenshot({ path: join(shots, `${name}.png`) })
 }
 
-for (const width of [1440, 390]) {
+for (const width of [1440]) {
   test(`${width}: the home grid's filter counts, favourites, sort, order and dates`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 })
     await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)

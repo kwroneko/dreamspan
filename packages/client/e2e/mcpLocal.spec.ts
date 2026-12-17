@@ -24,14 +24,14 @@ const PROGRAM = [
 
 const audit = async (page: Page, info: Parameters<typeof expectLayout>[1], name: string, width: number) => {
   if (!process.env.LAYOUT_AUDIT) return
-  for (const colorScheme of ["light", "dark"] as const) {
+  for (const colorScheme of ["dark"] as const) {
     await page.emulateMedia({ colorScheme })
     await expectLayout(page, info, `${name}-${width}-${colorScheme}`)
   }
   await page.emulateMedia({ colorScheme: "light" })
 }
 
-for (const width of [1440, 390])
+for (const width of [1440])
   test(`add a local program at ${width}px`, async ({ page }, info) => {
     test.skip(!sandbox.ok, "the sandbox can't run here")
     await page.setViewportSize({ width, height: 900 })

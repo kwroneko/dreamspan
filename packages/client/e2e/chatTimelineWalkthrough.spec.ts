@@ -97,7 +97,7 @@ const shoot = async (page: Page, name: string) => {
 }
 
 for (const width of [1440, 390])
-  for (const colorScheme of ["light", "dark"] as const) {
+  for (const colorScheme of [width === 390 ? "dark" : "light"] as const) {
     test(`realistic chat walkthrough ${width} ${colorScheme}`, async ({ page }) => {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 })
       await page.emulateMedia({ colorScheme })

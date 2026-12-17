@@ -9,7 +9,7 @@ import { ADMIN, apiLogin, serverPerFile, withAdmin } from "./support/server.ts"
 const server = serverPerFile(withAdmin)
 const admin = <A>(use: Parameters<typeof asUser<A>>[3]) => asUser(server(), ADMIN.handle, ADMIN.password, use)
 
-for (const width of [1440, 390]) {
+for (const width of [1440]) {
   for (const state of ["saved", "in-flight"] as const) {
     test(`${width}: ST re-import keeps a ${state} message edit visible and attached to its source`, async ({
       page

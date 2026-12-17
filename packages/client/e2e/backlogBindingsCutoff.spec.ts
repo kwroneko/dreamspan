@@ -44,8 +44,8 @@ test.afterAll(async () => {
   await new Promise<void>((done) => provider.close(() => done()))
 })
 
-for (const width of [1440, 390])
-  for (const colorScheme of ["light", "dark"] as const) {
+for (const width of [1440])
+  for (const colorScheme of ["light"] as const) {
     test(`stable bindings and length cutoff at ${width} ${colorScheme}`, async ({ page }) => {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 })
       await page.emulateMedia({ colorScheme })

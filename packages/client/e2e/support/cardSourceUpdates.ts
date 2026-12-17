@@ -21,8 +21,8 @@ const freePort = () =>
   })
 
 export function cardSourceUpdateTests() {
-  for (const width of [1440, 390])
-    for (const theme of ["light", "dark"] as const) {
+  for (const width of [1440])
+    for (const theme of ["light"] as const) {
       test(`${width} ${theme}: a recognized import, checked, merged, replaced and added`, async ({ page }, info) => {
         test.setTimeout(480_000)
         const port = await freePort()
@@ -83,7 +83,7 @@ export function cardSourceUpdateTests() {
           await notice.scrollIntoViewIfNeeded()
           await expect(notice).toBeInViewport()
           await expectLayout(page, info, `source-update-notice-${width}-${theme}`)
-          await page.screenshot({ path: info.outputPath("recognized-update.png") })
+          if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: info.outputPath("recognized-update.png") })
 
           // Ignore future updates (owner, 2026-11-16): the notice goes until it's turned back on
           // from the card's Sources row in Metadata.

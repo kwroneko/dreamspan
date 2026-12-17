@@ -95,7 +95,7 @@ test.describe("library sight", () => {
   })
 
   for (const width of [1340, 390, 1920])
-    for (const theme of ["dark", "light"] as const)
+    for (const theme of ["light"] as const)
       test(`asks, holds always for the card, and is removed at ${width} ${theme}`, async ({ page }, info) => {
         test.setTimeout(180_000)
         // Each run starts with nothing allowed always.

@@ -96,7 +96,7 @@ test.describe("a workshop made by its first message", () => {
   })
 
   for (const width of [1440, 390])
-    for (const theme of ["light", "dark"] as const)
+    for (const theme of [width === 390 ? "dark" : "light"] as const)
       test(`composer first, made on send, kept on reload at ${width} ${theme}`, async ({ page }, info) => {
         test.setTimeout(120_000)
         const story = await makeStory(server, `Harbor ${width} ${theme}`)

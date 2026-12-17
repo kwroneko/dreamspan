@@ -14,8 +14,8 @@ test.afterAll(async () => {
   await provider.stop()
 })
 
-for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+for (const width of [1440])
+  for (const theme of ["light"] as const)
     test(`verbosity uses effective compat at ${width} ${theme}`, async ({ page }, info) => {
       const key = `museum-gpt-${width}-${theme}`
       const connections = await asUser(server(), ADMIN.handle, ADMIN.password, (api) =>

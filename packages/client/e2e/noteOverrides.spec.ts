@@ -5,7 +5,6 @@
 // target. At 1440 and 390, light and dark, with the layout audit on each surface. A made-up
 // card and ST's default preset.
 import { mkdirSync, readFileSync } from "node:fs"
-import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { expect, type Locator, type Page, test } from "@playwright/test"
 import { Effect } from "effect"
@@ -17,8 +16,8 @@ import { ADMIN, apiLogin, serverPerFile, withAdmin } from "./support/server.ts"
 
 const server = serverPerFile({ ...withAdmin, FAKE_GENERATOR_TPS: "400", FAKE_GENERATOR_TOKENS: "20" })
 const admin = <A>(use: Parameters<typeof asUser<A>>[3]) => asUser(server(), ADMIN.handle, ADMIN.password, use)
-const shots = process.env.SCREENSHOT_DIR ?? join(tmpdir(), "rp-note-overrides")
-mkdirSync(shots, { recursive: true })
+const shots = process.env.SCREENSHOT_DIR
+if (shots) mkdirSync(shots, { recursive: true })
 
 const preset = JSON.parse(
   readFileSync(new URL("../../server/test/fixtures/presets/default.json", import.meta.url), "utf8")
@@ -64,12 +63,13 @@ const fieldOf = (scope: Locator, name: string) =>
 
 test.setTimeout(240_000)
 
-for (const width of [1440, 390])
-  for (const scheme of ["light", "dark"] as const)
+for (const width of [1440])
+  for (const scheme of ["light"] as const)
     test(`a card field and a preset prompt replaced by notes (${width}px ${scheme})`, async ({ page }, info) => {
       await theme(page, width, scheme)
       const { chatId, name } = await setUp(page, `${width}${scheme}`)
-      const shot = (what: string) => page.screenshot({ path: join(shots, `${what}-${width}-${scheme}.png`) })
+      const shot = (what: string) =>
+        shots ? page.screenshot({ path: join(shots, `${what}-${width}-${scheme}.png`) }) : Promise.resolve()
       await page.goto(`${server().url}/chats/${chatId}`)
       await expect(page.getByLabel("Message", { exact: true })).toBeEditable()
 

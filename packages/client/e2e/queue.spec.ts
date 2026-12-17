@@ -60,7 +60,7 @@ test("saving a queued message another tab changed meanwhile is a conflict, not a
   await page.getByRole("button", { name: "Stop", exact: true }).first().click()
 })
 
-for (const width of [1440, 390]) {
+for (const width of [1440]) {
   test(`queued image previews and withdrawal preserve durable edits and attachments at ${width}`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 })
     await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)

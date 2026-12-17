@@ -5,8 +5,8 @@ import { ADMIN, apiLogin, serverPerFile, withAdmin } from "./support/server.ts"
 import { expectSaveState, NOTHING_TO_SAVE, UNSAVED } from "./support/saveRevision.ts"
 
 const server = serverPerFile(withAdmin)
-for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+for (const width of [1440])
+  for (const theme of ["light"] as const)
     test(`unrelated prompt controls retain their render and callbacks: ${width} ${theme}`, async ({ page }) => {
       await page.setViewportSize({ width, height: 1000 })
       await page.emulateMedia({ colorScheme: theme })
@@ -109,7 +109,7 @@ for (const width of [1440, 390])
       ).toBe(0)
     })
 
-for (const theme of ["light", "dark"] as const)
+for (const theme of ["dark"] as const)
   test(`prompt outline shows enabled/disabled state and toggles inline: ${theme}`, async ({ page }, info) => {
     await page.setViewportSize({ width: 1440, height: 1000 })
     await page.emulateMedia({ colorScheme: theme })

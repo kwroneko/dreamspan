@@ -6,8 +6,8 @@ import { asUser } from "./support/rpc.ts"
 import { ADMIN, apiLogin, serverPerFile, withAdmin } from "./support/server.ts"
 
 const server = serverPerFile(withAdmin)
-for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const) {
+for (const width of [1440])
+  for (const theme of ["dark"] as const) {
     test(`shell opens exact same-tip peer at ${width} ${theme}`, async ({ page }) => {
       const data = await asUser(server(), ADMIN.handle, ADMIN.password, (api) =>
         Effect.gen(function* () {

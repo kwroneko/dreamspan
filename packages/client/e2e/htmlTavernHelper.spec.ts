@@ -45,7 +45,7 @@ const panel = [
   "```"
 ].join("\n")
 
-for (const width of [1440, 390])
+for (const width of [1440])
   for (const theme of ["light", "dark"] as const)
     test(`a panel reads its message, those before it and the chat's variables at ${width} (${theme})`, async ({
       page

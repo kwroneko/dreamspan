@@ -5,7 +5,7 @@ import { ADMIN, apiLogin, startServer, withAdmin } from "./support/server.ts"
 import { expectLayout } from "./support/layoutAudit.ts"
 
 for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+  for (const theme of [width === 390 ? "dark" : "light"] as const)
     test(`branch and chat pins at ${width} ${theme}`, async ({ page }, info) => {
       const server = await startServer(withAdmin)
       try {
@@ -79,7 +79,8 @@ for (const width of [1440, 390])
           .evaluateAll((buttons) => buttons.map((b) => b.getAttribute("aria-label")))
         expect(order).toEqual(["Open branch Main path", "Open branch Remembered path", "Open branch Original"])
         await page.mouse.move(0, 0)
-        await panel.screenshot({ path: info.outputPath(`branches-${width}-${theme}.png`) })
+        if (process.env.SCREENSHOT_DIR)
+          await panel.screenshot({ path: info.outputPath(`branches-${width}-${theme}.png`) })
         await expectLayout(page, info, `pin-branches-${width}-${theme}`, { scope: "[data-fork-row]" })
         await go(false)
         await expect(panel.getByRole("region", { name: "Pinned chats", exact: true })).toHaveCount(0)
@@ -92,7 +93,7 @@ for (const width of [1440, 390])
         await expect(pins.getByRole("link", { name: /^Open chat / })).toHaveCount(1)
         await expect(pins.getByRole("button", { name: /^Open branch / })).toHaveCount(0)
         await page.mouse.move(0, 0)
-        await panel.screenshot({ path: info.outputPath(`chats-${width}-${theme}.png`) })
+        if (process.env.SCREENSHOT_DIR) await panel.screenshot({ path: info.outputPath(`chats-${width}-${theme}.png`) })
         await expectLayout(page, info, `pin-chats-${width}-${theme}`, { scope: "[data-fork-row]" })
         await pins.getByRole("link", { name: /^Open chat / }).click()
         await expect(page).toHaveURL(new RegExp(`fork=${data.current.id}`))

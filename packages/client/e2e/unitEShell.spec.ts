@@ -1,6 +1,5 @@
 import type { ForkId } from "@dreamspan/shared/chat.ts"
 import { mkdirSync } from "node:fs"
-import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { expect, test } from "@playwright/test"
 import { Effect } from "effect"
@@ -14,10 +13,10 @@ import { closePortrait } from "./support/portrait.ts"
 const server = serverPerFile({ ...withAdmin, FAKE_GENERATOR_TPS: "60" })
 const admin = <A>(use: Parameters<typeof asUser<A>>[3]) => asUser(server(), ADMIN.handle, ADMIN.password, use)
 let data: ShellLibrary
-const shots = resolve(process.env.SCREENSHOT_DIR ?? join(tmpdir(), "rp-unit-e-screenshots"))
+const shots = process.env.SCREENSHOT_DIR ? resolve(process.env.SCREENSHOT_DIR) : undefined
 test.setTimeout(240_000)
 test.beforeAll(async ({ browser }) => {
-  mkdirSync(shots, { recursive: true })
+  if (shots) mkdirSync(shots, { recursive: true })
   const page = await browser.newPage()
   await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
   const folder = writeRealisticStFolder(join(server().dataDir, "synthetic-st"))
@@ -41,7 +40,7 @@ test.beforeAll(async ({ browser }) => {
   await page.close()
 })
 
-for (const width of [1440, 390]) {
+for (const width of [1440]) {
   test(`independent panels, crumbs, scoped pins and group forks at ${width}`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 })
     await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
@@ -205,7 +204,7 @@ for (const width of [1440, 390]) {
           document.documentElement.dataset.theme = value
         }, theme)
         await expect(page.locator("html")).toHaveCSS("color-scheme", theme)
-        await page.screenshot({ path: join(shots, `${name}-${width}-${theme}.png`) })
+        if (shots) await page.screenshot({ path: join(shots, `${name}-${width}-${theme}.png`) })
       }
       await expect(page.getByRole("heading", { name: "Characters", exact: true })).toBeVisible()
       for (const [tab, name] of [

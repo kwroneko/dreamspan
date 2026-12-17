@@ -10,7 +10,7 @@ import { ADMIN, apiLogin, startServer, withAdmin } from "./support/server.ts"
 
 test.setTimeout(180_000)
 for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const) {
+  for (const theme of [width === 390 ? "dark" : "light"] as const) {
     test(`${width} ${theme}: fork families group into one tile that expands`, async ({ page }, info) => {
       const server = await startServer(withAdmin)
       try {
@@ -45,7 +45,8 @@ for (const width of [1440, 390])
         const group = (within: Locator) => within.getByRole("button", { name: "Group forks", exact: true })
         const shot = async (within: Locator, name: string, scope: string) => {
           await expectLayout(page, info, `${name}-${width}-${theme}`, { scope })
-          await within.screenshot({ path: info.outputPath(`${name}-${width}-${theme}.png`) })
+          if (process.env.SCREENSHOT_DIR)
+            await within.screenshot({ path: info.outputPath(`${name}-${width}-${theme}.png`) })
         }
 
         // Off until chosen: every card its own tile, as before.
@@ -225,7 +226,7 @@ for (const width of [1440, 390])
 // This case also runs unchanged on master, to distinguish the inherited short-grid inset
 // from a family regression. It uses no grouping controls or fork-family API fields.
 for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+  for (const theme of [width === 390 ? "dark" : "light"] as const)
     test(`${width} ${theme}: short flat grid keeps first-row focus inside its scroller`, async ({ page }, info) => {
       const server = await startServer(withAdmin)
       try {
@@ -245,7 +246,8 @@ for (const width of [1440, 390])
         await expect(first).toBeVisible()
         await first.focus()
         expect(await list.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeLessThanOrEqual(1)
-        await list.screenshot({ path: info.outputPath(`short-flat-${width}-${theme}.png`) })
+        if (process.env.SCREENSHOT_DIR)
+          await list.screenshot({ path: info.outputPath(`short-flat-${width}-${theme}.png`) })
         const box = await first.boundingBox()
         const viewport = await list.boundingBox()
         expect(box!.y - viewport!.y, "space for the first focus ring and tile shadow").toBeGreaterThanOrEqual(4)

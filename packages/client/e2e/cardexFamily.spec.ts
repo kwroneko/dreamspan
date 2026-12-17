@@ -29,7 +29,7 @@ for (const [width, height] of [
 ] as const)
   test.describe(`${width}px`, () => {
     test.use({ hasTouch: width === 390, isMobile: width === 390, viewport: { width, height } })
-    for (const theme of ["light", "dark"] as const) {
+    for (const theme of ["light"] as const) {
       test(`cardex family: ${width} ${theme}`, async ({ page }, info) => {
         const port = await freePort()
         const fake = `http://127.0.0.1:${port}`

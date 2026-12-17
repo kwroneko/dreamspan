@@ -111,8 +111,8 @@ test("switching from expanded guidance to a short swipe removes the disclosure",
   await expect(guidance.getByRole("button", { name: /^Show (more|less)/ })).toHaveCount(0)
 })
 
-for (const width of [1440, 390]) {
-  for (const theme of ["light", "dark"] as const) {
+for (const width of [1440]) {
+  for (const theme of ["light"] as const) {
     test(`long guidance folds to three lines with Show more, short has none (${width}px, ${theme})`, async ({
       page
     }, info) => {

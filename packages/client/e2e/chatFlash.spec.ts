@@ -38,7 +38,7 @@ test.beforeAll(async () => {
 test.afterAll(async () => closeVite?.())
 
 for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const) {
+  for (const theme of [width === 390 ? "dark" : "light"] as const) {
     test(`${width} ${theme}: first and repeat switches keep both surfaces`, async ({ browser }, info) => {
       test.skip(info.project.name !== "chromium", "Frame capture uses Chromium CDP")
       test.setTimeout(process.env.CHATFLASH_SCALE ? 180_000 : 90_000)

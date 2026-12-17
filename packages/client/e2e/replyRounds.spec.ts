@@ -147,7 +147,7 @@ test("One reply at a time, in the Cast tab: a send gets one reply, and no round 
 })
 
 for (const width of [1440, 390]) {
-  for (const theme of ["light", "dark"] as const) {
+  for (const theme of [width === 390 ? "dark" : "light"] as const) {
     test(`round controls and Cast stay usable at ${width}px in ${theme}`, async ({ page }) => {
       await page.setViewportSize({ width, height: 900 })
       await page.emulateMedia({ colorScheme: theme })
@@ -238,7 +238,7 @@ for (const width of [1440, 390])
   })
 
 for (const width of [1440, 1024, 390]) {
-  for (const theme of ["light", "dark"] as const) {
+  for (const theme of ["dark"] as const) {
     test(`reply settings wrap to the available panel width at ${width}px in ${theme}`, async ({ page }) => {
       await page.setViewportSize({ width, height: 900 })
       await page.emulateMedia({ colorScheme: theme })

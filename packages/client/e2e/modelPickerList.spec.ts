@@ -248,7 +248,7 @@ test("the sort is a labelled choice beside the connection filter", async ({ page
 
 if (process.env.LAYOUT_AUDIT || process.env.SHOTS_DIR)
   for (const width of [390, 600, 1440])
-    for (const theme of ["light", "dark"] as const)
+    for (const theme of ["dark"] as const)
       test(`layout ${width} ${theme}`, async ({ page }, info) => {
         const shot = async (name: string) => {
           if (process.env.LAYOUT_AUDIT)

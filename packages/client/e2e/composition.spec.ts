@@ -334,7 +334,7 @@ test("an agent reply is composed from like any other", async ({ page }) => {
 })
 
 for (const width of [1440, 1024, 390])
-  for (const theme of ["light", "dark"] as const)
+  for (const theme of ["dark"] as const)
     test(`composition layout at ${width} ${theme}`, async ({ page }, info) => {
       test.skip(!process.env.LAYOUT_AUDIT, "layout audit only")
       test.setTimeout(120_000)

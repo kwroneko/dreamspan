@@ -73,8 +73,8 @@ test.afterAll(async () => {
   await new Promise<void>((done) => provider.close(() => done()))
 })
 
-for (const width of [1440, 390])
-  for (const colorScheme of ["light", "dark"] as const) {
+for (const width of [1440])
+  for (const colorScheme of ["dark"] as const) {
     test(`stripped text never shows while the reply streams: ${width}, ${colorScheme}`, async ({ browser }) => {
       test.setTimeout(120_000)
       const context = await browser.newContext({ viewport: { width, height: width === 390 ? 844 : 900 }, colorScheme })

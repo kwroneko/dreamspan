@@ -63,7 +63,7 @@ const screens = [
 const noSidewaysScroll = async (page: Page) =>
   expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0)
 
-for (const scheme of ["light", "dark"] as const) {
+for (const scheme of ["light"] as const) {
   for (const [width, height, device] of [
     [390, 844, "phone"],
     [1280, 800, "desktop"]

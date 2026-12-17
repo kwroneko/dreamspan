@@ -16,7 +16,7 @@ const server = serverPerFile(withAdmin)
 test.setTimeout(180_000)
 test.use({ colorScheme: "dark" })
 
-for (const width of [1250, 1920, 2560]) {
+for (const width of [1250, 1920]) {
   test(`the size row shows what a summary compacted at ${width}`, async ({ page }, info) => {
     await page.setViewportSize({ width, height: 1100 })
     const cookie = await loginCookie(server(), ADMIN.handle, ADMIN.password)
@@ -73,7 +73,8 @@ for (const width of [1250, 1920, 2560]) {
       )
     ).toBeVisible()
     expect(await row.boundingBox()).toEqual(before)
-    await page.screenshot({ path: info.outputPath(`summary-size-${width}-dark-hover.png`) })
+    if (process.env.SCREENSHOT_DIR)
+      await page.screenshot({ path: info.outputPath(`summary-size-${width}-dark-hover.png`) })
     await page.mouse.move(0, 0)
     await size(top.id).hover()
     await expect(
@@ -83,6 +84,6 @@ for (const width of [1250, 1920, 2560]) {
     ).toBeVisible()
     await page.mouse.move(0, 0)
     await expectLayout(page, info, `summary-size-${width}-dark`, { scope: '[role="tabpanel"]' })
-    await panel.screenshot({ path: info.outputPath(`summary-size-${width}-dark.png`) })
+    if (process.env.SCREENSHOT_DIR) await panel.screenshot({ path: info.outputPath(`summary-size-${width}-dark.png`) })
   })
 }

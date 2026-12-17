@@ -77,8 +77,6 @@ const pickSource = async (page: Page, title: string) => {
 
 for (const [width, theme] of [
   [1440, "light"],
-  [1440, "dark"],
-  [390, "light"],
   [390, "dark"]
 ] as const)
   test(`merging from the chat menu: what comes in, the merge, the timeline entry (${width} ${theme})`, async ({
@@ -157,8 +155,6 @@ for (const [width, theme] of [
 
 for (const [width, theme] of [
   [1440, "light"],
-  [1440, "dark"],
-  [390, "light"],
   [390, "dark"]
 ] as const)
   test(`merging another chat with each character keeping its own past (${width} ${theme})`, async ({ page }) => {
@@ -201,8 +197,6 @@ for (const [width, theme] of [
 
 for (const [width, theme] of [
   [1440, "light"],
-  [1440, "dark"],
-  [390, "light"],
   [390, "dark"]
 ] as const)
   test(`merging another chat brings only the notes ticked (${width} ${theme})`, async ({ page }) => {

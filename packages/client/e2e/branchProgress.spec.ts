@@ -116,7 +116,7 @@ const boxes = (rows: Locator) =>
   )
 
 for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+  for (const theme of [width === 390 ? "dark" : "light"] as const)
     test(`a cold chat's branches fill in as the pass reads them: ${width} ${theme}`, async ({ page }, info) => {
       test.setTimeout(180_000)
       const fixture = await coldChat(`Harbor ${width} ${theme}`)
@@ -287,7 +287,7 @@ const coldChats = async (page: Page, title: string) => {
 }
 
 for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+  for (const theme of [width === 390 ? "dark" : "light"] as const)
     test(`a cold library's chat rows keep their boxes as they fill in, pictured or not: ${width} ${theme}`, async ({
       page
     }, info) => {

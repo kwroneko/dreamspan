@@ -135,6 +135,8 @@ interface FormatsOptions {
   readonly entry?: URL
   /** How long a parse or an export may run before its worker is stopped; 30 s by default. */
   readonly jobDeadlineMs?: number
+  /** Spawn worker threads on first request instead of eagerly on startup. */
+  readonly lazy?: boolean
 }
 
 /**
@@ -192,6 +194,7 @@ export const layer = (options: FormatsOptions) =>
             Layer.provide(
               ReaderPool.layer(size, {
                 name,
+                ...(options.lazy !== undefined ? { lazy: options.lazy } : {}),
                 // No retryCrashed: a file that stopped one worker would stop the next, and its
                 // bytes went with the first.
                 jobDeadline: {
@@ -201,8 +204,13 @@ export const layer = (options: FormatsOptions) =>
               })
             ),
             Layer.provide(
-              workerThreads(entry, {}, bundleDir, { maxOldGenerationSizeMb: MAX_HEAP_MB }, (id, thread) =>
-                threads.set(id, thread)
+              workerThreads(
+                entry,
+                {},
+                bundleDir,
+                { maxOldGenerationSizeMb: MAX_HEAP_MB },
+                (id, thread) => threads.set(id, thread),
+                options.lazy === true && options.entry === undefined
               )
             )
           )

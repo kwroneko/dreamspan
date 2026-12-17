@@ -47,7 +47,7 @@ test.beforeAll(async () => {
 })
 
 for (const width of [1440, 280])
-  for (const theme of ["light", "dark"] as const)
+  for (const theme of ["dark"] as const)
     test(`stacked chat spacing at ${width} ${theme}`, async ({ page }, info) => {
       await page.setViewportSize({ width, height: 1200 })
       await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" })

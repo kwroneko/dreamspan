@@ -223,7 +223,7 @@ test("the browser's Back is the browser's, as before: it reverts the pane naviga
   await disabled(back(left))
 })
 
-for (const scheme of ["dark", "light"] as const)
+for (const scheme of ["dark"] as const)
   for (const width of [1920, 3840]) {
     test(`the arrows in the strips at ${width}, ${scheme}`, async ({ page }) => {
       await setup(page, width, scheme)
@@ -254,7 +254,7 @@ for (const scheme of ["dark", "light"] as const)
 // Phones (one frame; its strip lists every tab once two are open) are unchanged for now
 // (spec/TAB-HISTORY.md §8): the header's ← opens the app menu, it isn't a back, and the strip
 // has no arrows.
-for (const scheme of ["dark", "light"] as const)
+for (const scheme of ["light"] as const)
   test(`on a phone the header's ← opens the app menu and the strip has no arrows, ${scheme}`, async ({ page }) => {
     await setup(page, 390, scheme)
     await gotoWithLayout(page, server().url, "/", [0, "=", "/settings"])

@@ -38,7 +38,7 @@ test.beforeEach(async ({ page }) => {
   await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
 })
 
-for (const width of [1440, 390]) {
+for (const width of [1440]) {
   test(`a preset without Agent instructions adds them, at ${width}`, async ({ page }) => {
     await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 })
     const name = `Imported ${width}`

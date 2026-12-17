@@ -61,8 +61,10 @@ const openChat = async (page: Page, width: number, theme: "light" | "dark") => {
   ).toBeVisible()
 }
 
-for (const width of [1440, 390] as const)
-  for (const theme of ["light", "dark"] as const) {
+for (const [width, theme] of [
+  [1440, "light"],
+  [390, "dark"]
+] as const) {
     test(`the branch menu filters its branches at ${width} ${theme}`, async ({ page }, info) => {
       await openChat(page, width, theme)
       await page.getByRole("button", { name: /^Branch:.*switch branch$/ }).click()

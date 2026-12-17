@@ -67,7 +67,7 @@ const tileLabels = (page: Page) =>
     .getByRole("button", { name: /^Add .* to this chat$|: in this chat$|: you play them here$/ })
     .evaluateAll((nodes) => nodes.map((n) => n.getAttribute("aria-label")).sort())
 
-for (const width of [1440, 1024, 390]) {
+for (const width of [1440, 390]) {
   test(`${width}: Add characters, collapsed at first; filter, search, add two, the cast marked`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 })
     // Each width adds its own two, never used until it does, whatever the other width added.

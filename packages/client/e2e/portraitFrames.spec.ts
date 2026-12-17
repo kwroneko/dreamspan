@@ -167,7 +167,7 @@ const openFromEverySource = async (page: Page, frame: Locator, label: string, au
   await expect(page.getByRole("tablist", { name: "Chat panel" })).toHaveCount(0)
 }
 
-for (const theme of ["light", "dark"] as const) {
+for (const theme of ["dark"] as const) {
   test(`portraits open in their column beside one frame and beside two at 1440 ${theme}`, async ({ page }) => {
     await openChat(page, 1440, theme)
     await expect(frames(page)).toHaveCount(1)

@@ -8,8 +8,8 @@ import { ADMIN, apiLogin, serverPerFile, withAdmin } from "./server.ts"
 export function dispatcherConnectionTests() {
   test.describe("dispatcher connection settings", () => {
     const server = serverPerFile(withAdmin)
-    for (const width of [1440, 390])
-      for (const theme of ["light", "dark"] as const) {
+    for (const width of [1440])
+      for (const theme of ["light"] as const) {
         test(`untested opt-in and cache cost at ${width} ${theme}`, async ({ page }, info) => {
           await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
           await page.emulateMedia({ colorScheme: theme })

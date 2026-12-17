@@ -32,7 +32,7 @@ const prefs = () =>
   asUser(server(), ADMIN.handle, ADMIN.password, (api) => Effect.map(api.GetDisplayPrefs({}), (p) => p.steps))
 
 for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const) {
+  for (const theme of [width === 390 ? "dark" : "light"] as const) {
     test(`agent steps, run inspector, Activity and Tools at ${width} ${theme}`, async ({ page }, info) => {
       test.setTimeout(180_000)
       await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })

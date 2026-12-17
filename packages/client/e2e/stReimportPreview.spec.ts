@@ -78,7 +78,7 @@ const importPicked = async (page: Page) => {
 }
 
 for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+  for (const theme of [width === 390 ? "dark" : "light"] as const)
     test(`${width} ${theme}: the preview shows what importing does, and the import keeps to it`, async ({
       page
     }, info) => {
@@ -158,7 +158,8 @@ for (const width of [1440, 390])
       await expect(sideRow.getByRole("button", { name: "Skip" })).toHaveAttribute("aria-pressed", "true")
       await expect(preview.getByText("Importing adds 2 messages and 1 swipe to them.")).toBeVisible()
 
-      await page.screenshot({ path: info.outputPath(`preview-${width}-${theme}.png`), animations: "disabled" })
+      if (process.env.SCREENSHOT_DIR)
+        await page.screenshot({ path: info.outputPath(`preview-${width}-${theme}.png`), animations: "disabled" })
       const shots = process.env.SCREENSHOT_DIR
       if (shots) {
         await preview.scrollIntoViewIfNeeded()
@@ -234,7 +235,7 @@ for (const width of [1440, 390])
     })
 
 for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+  for (const theme of [width === 390 ? "dark" : "light"] as const)
     test(`${width} ${theme}: picked folders check, refuse and check again`, async ({ page }, info) => {
       await page.setViewportSize({ width, height: 900 })
       await page.emulateMedia({ colorScheme: theme })

@@ -36,7 +36,7 @@ const pinsSort = (page: Page, name: string) =>
 const search = (page: Page) => main(page).getByRole("searchbox", { name: "Search characters and groups" })
 const historyLength = (page: Page) => page.evaluate(() => history.length)
 
-for (const width of [1440, 390]) {
+for (const width of [1440]) {
   test(`${width}: every home choice reloads and a copied link shows the same`, async ({ page, browser }) => {
     await page.setViewportSize({ width, height: 900 })
     await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)

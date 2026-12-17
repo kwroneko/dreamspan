@@ -17,6 +17,8 @@ import { join } from "node:path"
 import type { TestProject } from "vitest/node"
 import { build } from "rolldown"
 import { buildWorkers } from "../../scripts/build-workers.ts"
+import { pluginAppStamp } from "../../src/plugins/check.ts"
+import { buildTemplateDb } from "./templateDb.ts"
 
 declare module "vitest" {
   export interface ProvidedContext {
@@ -114,6 +116,15 @@ const buildBundles = async (bundleDir: string) => {
     )
   // This helper is also used by Playwright, where Vitest's inject() is unavailable.
   process.env.RP_TEST_LCM_FIXTURE_WORKER = join(bundleDir, "lcmFixture.mjs")
+  // Bundles were just built from current sources in this run: skip redundant per-spawn SHA-256 re-hashing.
+  process.env.RP_TEST_TRUSTED_BUNDLE_DIR = bundleDir
+  process.env.RP_TEST_FAST_SQLITE = "1"
+  process.env.RP_TEST_WARM_DB_WORKERS ??= "1"
+  process.env.RP_TEST_APP_STAMP = await pluginAppStamp(bundleDir)
+  // Pre-migrate one empty template database once per run so test servers copy it instead of re-running 45 migrations.
+  const templateDb = join(bundleDir, "template.db")
+  await buildTemplateDb(templateDb)
+  process.env.RP_TEST_TEMPLATE_DB = templateDb
 }
 
 export default makeSetup(buildBundles)

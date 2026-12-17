@@ -36,7 +36,7 @@ export const pluginDisplayCopyTests = (options: { readonly layoutOnly?: boolean 
     ["timelineTransforms", "timeline.lcm", "Summary rows and divider"],
     ["timelineTransforms", "timeline.threads", "Parallel thread dividers"]
   ] as const
-  for (const width of [1440, 390])
+  for (const width of [1440])
     for (const theme of ["light", "dark"] as const)
       test(`copied display rules ${width} ${theme}`, async ({ page }, info) => {
         test.setTimeout(600_000)

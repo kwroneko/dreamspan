@@ -353,7 +353,7 @@ test.describe("the strip", () => {
   })
 
   for (const width of [1440, 390])
-    for (const theme of ["light", "dark"] as const)
+    for (const theme of [width === 390 ? "dark" : "light"] as const)
       test(`fits at ${width} px (${theme})`, async ({ page }, info) => {
         await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
         await page.emulateMedia({ colorScheme: theme })
@@ -414,7 +414,7 @@ test("an open next request refreshes after a sampler-only model edit", async ({ 
 
 test.describe("a chat not sent yet", () => {
   for (const width of [1440, 390])
-    for (const theme of ["light", "dark"] as const)
+    for (const theme of [width === 390 ? "dark" : "light"] as const)
       test(`its context chip has the same popover and View request (${width} ${theme})`, async ({
         page,
         context

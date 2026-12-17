@@ -196,7 +196,7 @@ test("a reply finishing in a chat not looked at is counted in the list, the titl
   expect(await page.evaluate(() => (window as unknown as { __asked: { count: number } }).__asked.count)).toBe(0)
 })
 
-for (const scheme of ["light", "dark"] as const)
+for (const scheme of ["dark"] as const)
   for (const width of [1440, 390])
     test(
       "system notifications are asked for only when turned on in settings at " + width + ` (${scheme})`,
@@ -233,7 +233,7 @@ for (const scheme of ["light", "dark"] as const)
 const noSidewaysScroll = async (page: Page) =>
   expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0)
 
-for (const scheme of ["light", "dark"] as const) {
+for (const scheme of ["light"] as const) {
   for (const [width, height, device] of [
     [390, 844, "phone"],
     [1280, 800, "desktop"]

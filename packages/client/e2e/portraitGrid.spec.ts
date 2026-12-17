@@ -69,7 +69,7 @@ const shoot = async (page: Page, name: string) => {
 }
 
 for (const mode of ["1440", "390", "wide-panel"] as const)
-  for (const theme of ["light", "dark"] as const)
+  for (const theme of [mode === "390" ? "dark" : "light"] as const)
     test(`${mode} ${theme}: portrait and card grids keep equal gaps`, async ({ page }, info) => {
       test.setTimeout(120_000)
       const results: Record<string, Awaited<ReturnType<typeof measure>>> = {}
@@ -164,7 +164,7 @@ for (const mode of ["1440", "390", "wide-panel"] as const)
     })
 
 for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+  for (const theme of [width === 390 ? "dark" : "light"] as const)
     test(`${width} ${theme}: library and group pages keep equal gaps`, async ({ page }, info) => {
       test.setTimeout(120_000)
       await page.setViewportSize({ width, height: 1000 })

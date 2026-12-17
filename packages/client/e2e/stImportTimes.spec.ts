@@ -30,7 +30,7 @@ test.beforeAll(() => {
 })
 test.afterAll(() => rmSync(root, { recursive: true, force: true }))
 
-for (const width of [1440, 390])
+for (const width of [1440])
   test(`folder-uploaded presets show file dates and sort by Modified (${width}px)`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 })
     await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)

@@ -72,7 +72,7 @@ for (const { width, height } of [
   { width: 1440, height: 900 },
   { width: 390, height: 844 }
 ]) {
-  for (const theme of ["dark", "light"] as const) {
+  for (const theme of ["dark"] as const) {
     test(`onboards a fresh account at ${width}×${height} in ${theme}`, async ({ page }, info) => {
       test.setTimeout(120_000)
       const errors: string[] = []

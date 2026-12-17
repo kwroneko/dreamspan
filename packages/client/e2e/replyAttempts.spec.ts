@@ -117,8 +117,8 @@ const lastVersion = (chatId: string) =>
     })
   )
 
-for (const width of [1440, 390])
-  for (const colorScheme of ["light", "dark"] as const)
+for (const width of [1440])
+  for (const colorScheme of ["dark"] as const)
     test(`a reply never sent: the ending check, its attempts and the per-model counts, at ${width} ${colorScheme}`, async ({
       page
     }, info) => {

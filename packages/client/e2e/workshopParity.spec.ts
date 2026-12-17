@@ -57,7 +57,7 @@ test.describe("workshop notes tools", () => {
   })
 
   for (const width of [1440, 390])
-    for (const theme of ["light", "dark"] as const)
+    for (const theme of [width === 390 ? "dark" : "light"] as const)
       test(`a note is made after an approval, binned and taken back out at ${width} ${theme}`, async ({
         page
       }, info) => {

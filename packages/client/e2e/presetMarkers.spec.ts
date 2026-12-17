@@ -3,7 +3,6 @@
 // inside the chat, one after it and a lore entry that's always on, a made-up 30-prompt preset
 // and a few posted messages, in the Prompt preset tab and the large editor.
 import { mkdirSync } from "node:fs"
-import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { expect, type Locator, type Page, test } from "@playwright/test"
 import { Effect } from "effect"
@@ -16,8 +15,8 @@ import { syntheticPreset } from "./support/syntheticPreset.ts"
 
 const server = serverPerFile({ ...withAdmin, FAKE_GENERATOR_TPS: "400", FAKE_GENERATOR_TOKENS: "40" })
 const admin = <A>(use: Parameters<typeof asUser<A>>[3]) => asUser(server(), ADMIN.handle, ADMIN.password, use)
-const shots = resolve(process.env.SCREENSHOT_DIR ?? join(tmpdir(), "rp-preset-marker-screenshots"))
-mkdirSync(shots, { recursive: true })
+const shots = process.env.SCREENSHOT_DIR ? resolve(process.env.SCREENSHOT_DIR) : undefined
+if (shots) mkdirSync(shots, { recursive: true })
 
 const upload = async (page: Page, name: string, data: unknown) => {
   const response = await page.request.post(`${server().url}/library/import?name=${encodeURIComponent(name)}.json`, {
@@ -164,9 +163,9 @@ const check = async (page: Page, root: Locator, name: string) => {
   const inside = root.locator('[data-note-slot="Notes in the chat history"]')
   const after = root.locator('[data-note-slot="Notes after the newest message"]')
   await inside.scrollIntoViewIfNeeded()
-  await inside.screenshot({ path: join(shots, `${name}-inside.png`) })
+  if (shots) await inside.screenshot({ path: join(shots, `${name}-inside.png`) })
   await after.scrollIntoViewIfNeeded()
-  await after.screenshot({ path: join(shots, `${name}-after.png`) })
+  if (shots) await after.screenshot({ path: join(shots, `${name}-after.png`) })
   await expect(after).toContainText("At depth zero (depth 0)")
   await expect(inside).not.toContainText("At depth zero")
   await expect(root.locator('[data-note-slot="Notes in the chat history"]')).toContainText("Character's Note (depth 2)")
@@ -256,7 +255,7 @@ const check = async (page: Page, root: Locator, name: string) => {
   ).toBeVisible()
   await page.mouse.move(0, 0)
   await points.first().scrollIntoViewIfNeeded()
-  await root.screenshot({ path: join(shots, `${name}-top.png`) })
+  if (shots) await root.screenshot({ path: join(shots, `${name}-top.png`) })
   await points.first().getByRole("button").click()
   const popup = page.getByRole("dialog", { name: "Cache breakpoint", exact: true })
   await expect(popup).toContainText(CACHE_EXPLANATION)
@@ -340,7 +339,7 @@ for (const [width, scheme] of [
     await page.keyboard.type("Typed straight away.")
     const bar = page.getByRole("region", { name: "Unsaved changes" })
     await expect(bar).toContainText("1 prompt added")
-    await page.screenshot({ path: join(shots, `tab-added-${width}-${scheme}.png`) })
+    if (shots) await page.screenshot({ path: join(shots, `tab-added-${width}-${scheme}.png`) })
 
     // The definitions block goes where the separate definitions start (Persona Description), once.
     const definitions = panel.getByRole("button", { name: "Add definitions block", exact: true })
@@ -397,7 +396,7 @@ for (const [width, scheme] of [
       expect(positions.preview).toBeGreaterThanOrEqual(positions.title)
       expect(positions.last).toBe(true)
     }
-    await page.screenshot({ path: join(shots, `large-rows-${width}-${scheme}.png`) })
+    if (shots) await page.screenshot({ path: join(shots, `large-rows-${width}-${scheme}.png`) })
     // Both add actions also reveal the entire new block below the large sticky toolbar.
     await observeFlash(order)
     await page.getByRole("button", { name: "Add prompt", exact: true }).click()
@@ -461,7 +460,8 @@ for (const width of [390, 1440, 1920])
       await expect.poll(() => search.evaluate((element) => getComputedStyle(element).boxShadow)).toBe(idleSearch)
       await root.getByRole("button", { name: "Collapse all", exact: true }).click()
       if (process.env.LAYOUT_AUDIT) await expectLayout(page, info, root === panel ? "preset-panel" : "preset-large")
-      await root.screenshot({ path: join(shots, `header-${root === panel ? "panel" : "large"}-${width}.png`) })
+      if (shots)
+        await root.screenshot({ path: join(shots, `header-${root === panel ? "panel" : "large"}-${width}.png`) })
     }
     await exercise(panel)
     await panel.getByRole("link", { name: "Open the preset in the large editor", exact: true }).click()

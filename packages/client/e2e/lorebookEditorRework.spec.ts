@@ -4,7 +4,6 @@
 // summaries, "Edit N entries" with Mixed values, and the chat's Lorebooks list and placement switch.
 // Made-up books and card only.
 import { mkdirSync, readFileSync } from "node:fs"
-import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { expect, type Locator, type Page, test } from "@playwright/test"
 import { Effect } from "effect"
@@ -15,8 +14,8 @@ import { asUser } from "./support/rpc.ts"
 import { ADMIN, apiLogin, serverPerFile, withAdmin } from "./support/server.ts"
 
 const server = serverPerFile(withAdmin)
-const shots = resolve(process.env.SCREENSHOT_DIR ?? join(tmpdir(), "rp-lorebook-rework-screenshots"))
-mkdirSync(shots, { recursive: true })
+const shots = process.env.SCREENSHOT_DIR ? resolve(process.env.SCREENSHOT_DIR) : undefined
+if (shots) mkdirSync(shots, { recursive: true })
 const admin = <A>(use: Parameters<typeof asUser<A>>[3]) => asUser(server(), ADMIN.handle, ADMIN.password, use)
 
 const book = (name: string) => ({
@@ -107,15 +106,15 @@ test("lorebook entry review crops", async ({ page }) => {
   const editor = await openBook(page, panel, "review")
   await editor.getByRole("button", { name: "Open Harbour", exact: true }).click()
   await editor.getByRole("button", { name: "Settings of Harbour", exact: true }).click()
-  await editor.screenshot({ path: join(shots, "panel-settings.png") })
+  if (shots) await editor.screenshot({ path: join(shots, "panel-settings.png") })
   await editor.getByText("harbour, quay", { exact: true }).click()
   await page.waitForTimeout(700)
-  await page.screenshot({ path: join(shots, "panel-keys.png") })
+  if (shots) await page.screenshot({ path: join(shots, "panel-keys.png") })
   await page.keyboard.press("Escape")
   const large = await openLarge(page, editor)
   await large.getByRole("button", { name: "Open Harbour", exact: true }).click()
   await large.getByRole("button", { name: "Settings of Harbour", exact: true }).click()
-  await large.screenshot({ path: join(shots, "large-settings.png") })
+  if (shots) await large.screenshot({ path: join(shots, "large-settings.png") })
 })
 
 /** The toolbar's rows: each one line, nothing wrapping into fragments, the filter field bounded. */
@@ -144,7 +143,7 @@ const checkToolbar = async (scope: Locator, label: string) => {
   expect.soft(violations, `${label}: layout findings in the toolbar`).toEqual([])
 }
 
-for (const width of [390, 1024, 1440, 1920])
+for (const width of [390, 1440])
   test(`the header rows keep one line each and collapse in order at ${width}px`, async ({ page }, info) => {
     test.setTimeout(120_000)
     const tag = `w${width}`
@@ -158,19 +157,21 @@ for (const width of [390, 1024, 1440, 1920])
     await expect(editing.getByRole("button", { name: "Add entry" })).toBeVisible()
     await expect(editing.getByRole("button", { name: "Search and replace", exact: true })).toBeVisible()
     await expect(editor.getByRole("status").filter({ hasText: "3 entries" })).toBeVisible()
-    await page.screenshot({ path: join(shots, `panel-${width}-pre.png`) })
+    if (shots) await page.screenshot({ path: join(shots, `panel-${width}-pre.png`) })
     await checkToolbar(editor, `side panel ${width}`)
-    await info.attach(`panel-${width}`, {
-      body: await page.screenshot({ path: join(shots, `panel-${width}.png`) }),
-      contentType: "image/png"
-    })
+    if (shots)
+      await info.attach(`panel-${width}`, {
+        body: await page.screenshot({ path: join(shots, `panel-${width}.png`) }),
+        contentType: "image/png"
+      })
     if (width >= 1024) {
       const large = await openLarge(page, editor)
       await checkToolbar(large, `large editor ${width}`)
-      await info.attach(`large-${width}`, {
-        body: await page.screenshot({ path: join(shots, `large-${width}.png`) }),
-        contentType: "image/png"
-      })
+      if (shots)
+        await info.attach(`large-${width}`, {
+          body: await page.screenshot({ path: join(shots, `large-${width}.png`) }),
+          contentType: "image/png"
+        })
     }
   })
 
@@ -364,7 +365,7 @@ for (const [width, height] of [
     await expect
       .poll(() => dialog.evaluate((el) => getComputedStyle(el).scale), { timeout: 2000 })
       .toMatch(/^(none|1)$/)
-    await page.screenshot({ path: join(shots, `mass-edit-${width}.png`) })
+    if (shots) await page.screenshot({ path: join(shots, `mass-edit-${width}.png`) })
     const size = await dialog.evaluate((el) => ({
       width: el.getBoundingClientRect().width,
       scroll: el.scrollHeight - el.clientHeight

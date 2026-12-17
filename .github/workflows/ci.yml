@@ -73,7 +73,7 @@ jobs:
           VITEST_MAX_WORKERS: "1"
         run: npx vitest run --project server-slow --shard=2/2
       - if: matrix.suite == 'slow-tags'
-        run: npx vitest run --project shared --project client --project server --tags-filter=slow
+        run: npx vitest run --project shared --project client --project server --project server-isolated --tags-filter=slow
 
   check:
     runs-on: ubuntu-latest

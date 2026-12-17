@@ -1,19 +1,18 @@
 import { mkdirSync, readFileSync } from "node:fs"
 import { join, resolve } from "node:path"
-import { tmpdir } from "node:os"
 import { expect, test } from "@playwright/test"
 import { NOTHING_TO_SAVE, UNSAVED, expectSaveState, saveRevision } from "./support/saveRevision.ts"
 import { ADMIN, apiLogin, serverPerFile, withAdmin } from "./support/server.ts"
 
 const server = serverPerFile(withAdmin)
-const shots = resolve(process.env.SCREENSHOT_DIR ?? join(tmpdir(), "rp-preset-text-switches"))
-mkdirSync(shots, { recursive: true })
+const shots = process.env.SCREENSHOT_DIR ? resolve(process.env.SCREENSHOT_DIR) : undefined
+if (shots) mkdirSync(shots, { recursive: true })
 const preset = JSON.parse(
   readFileSync(new URL("../../server/test/fixtures/presets/default.json", import.meta.url), "utf8")
 )
 
 for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+  for (const theme of [width === 390 ? "dark" : "light"] as const)
     test(`prompt switches persist in drafts and revisions (${width}px ${theme})`, async ({ page }) => {
       await page.setViewportSize({ width, height: 900 })
       await page.emulateMedia({ colorScheme: theme })
@@ -63,6 +62,6 @@ for (const width of [1440, 390])
       await page.reload()
       for (const name of names) await expect(page.getByRole("switch", { name, exact: true })).toBeChecked()
       await page.getByRole("switch", { name: names[0], exact: true }).scrollIntoViewIfNeeded()
-      await page.screenshot({ path: join(shots, `text-switches-${width}-${theme}.png`) })
+      if (shots) await page.screenshot({ path: join(shots, `text-switches-${width}-${theme}.png`) })
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
     })

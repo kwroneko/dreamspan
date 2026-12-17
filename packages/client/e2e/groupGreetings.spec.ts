@@ -46,7 +46,7 @@ const step = async (message: Locator, direction: "Next" | "Previous") => {
 const FELL_BACK = "selected group greeting is no longer available"
 
 for (const width of [1440, 390]) {
-  for (const theme of ["light", "dark"] as const)
+  for (const theme of [width === 390 ? "dark" : "light"] as const)
     test(`group greetings follow a new chat's cast at ${width} (${theme})`, async ({ page }, info) => {
       test.setTimeout(120_000)
       await page.setViewportSize({ width, height: 900 })

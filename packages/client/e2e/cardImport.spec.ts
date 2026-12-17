@@ -3,7 +3,6 @@
 // and what's kept, Replace, the editor showing the new text, and History with the revision.
 // Every card here is made up, built in the test.
 import { mkdir } from "node:fs/promises"
-import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { crc32, deflateSync } from "node:zlib"
 import { expect, type Page, test } from "@playwright/test"
@@ -12,7 +11,7 @@ import { expectTextBox } from "./support/textbox.ts"
 import { NOTHING_TO_SAVE, saveCluster } from "./support/saveRevision.ts"
 
 const server = serverPerFile(withAdmin)
-const screens = process.env.SCREENSHOT_DIR ?? join(tmpdir(), "rp-card-import-screens")
+const screens = process.env.SCREENSHOT_DIR
 
 const pngChunk = (type: string, data: Buffer) => {
   const out = Buffer.alloc(12 + data.byteLength)
@@ -85,7 +84,7 @@ test("a file stays selected while its merge upload is pending", async ({ page })
 })
 
 for (const width of [1440, 390])
-  for (const theme of ["light", "dark"] as const)
+  for (const theme of [width === 390 ? "dark" : "light"] as const)
     test(`a card takes a new version of its file wholesale ${width} ${theme}`, async ({ page }) => {
       await page.setViewportSize({ width, height: 960 })
       await page.emulateMedia({ colorScheme: theme })
@@ -125,8 +124,9 @@ for (const width of [1440, 390])
           .poll(() => dialog.getByRole("img", { name }).evaluate((img: HTMLImageElement) => img.naturalWidth))
           .toBeGreaterThan(0)
       expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0)
-      await mkdir(screens, { recursive: true })
-      await page.screenshot({ animations: "disabled", path: join(screens, `preview-${width}-${theme}.png`) })
+      if (screens) await mkdir(screens, { recursive: true })
+      if (screens)
+        await page.screenshot({ animations: "disabled", path: join(screens, `preview-${width}-${theme}.png`) })
 
       await dialog.getByRole("button", { name: "Replace", exact: true }).click()
       await expect(dialog).toHaveCount(0)

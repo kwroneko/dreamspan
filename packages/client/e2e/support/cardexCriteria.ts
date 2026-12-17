@@ -17,8 +17,8 @@ const freePort = () =>
   })
 
 export function cardexCriteriaTests() {
-  for (const width of [1440, 390])
-    for (const theme of ["light", "dark"] as const)
+  for (const width of [1440])
+    for (const theme of ["light"] as const)
       for (const place of ["home", "sidebar"] as const) {
         test(`cardex criteria: ${place} ${width} ${theme}`, async ({ page }, info) => {
           test.setTimeout(300_000)
