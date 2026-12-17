@@ -378,7 +378,8 @@ export function Editor({
               // Whether typing is still on its way to the server: for tests, never shown.
               data-keeping={state.saving ? "true" : "false"}
               data-layout-overlay="Sticky editor toolbar covers scrolled document content"
-              className="sticky top-[calc(var(--scroll-pad,0px)*-1)] z-10 flex flex-col gap-2 border-b border-border bg-canvas/95 py-2 backdrop-blur"
+              // The preset tabs already draw a divider. Only Prompts has view controls below it.
+              className={`sticky top-[calc(var(--scroll-pad,0px)*-1)] z-10 flex flex-col gap-2 border-border bg-canvas/95 py-2 backdrop-blur ${ref.kind === "preset" ? "has-[[data-preset-view-row]]:border-b" : "border-b"}`}
             >
               {ref.kind === "preset" ? (
                 <div ref={setPresetToolbar} />
