@@ -15,6 +15,7 @@ import { Type } from "@earendil-works/pi-ai"
 import { chatKinds } from "@dreamspan/shared/chatKinds.ts"
 import {
   MCP_DESCRIPTION_LIMIT,
+  MCP_INSTRUCTIONS_LIMIT,
   type McpConnection,
   mcpOfferedToolName,
   mcpToolAllowed,
@@ -137,11 +138,11 @@ export const mcpLoadingOverrides = (
   return overrides
 }
 
-/** The server's own instructions a skill returns, cut as tool descriptions are. */
+/** The server's own instructions a skill returns, bounded by MCP_INSTRUCTIONS_LIMIT. */
 const serverInstructions = (connection: McpConnection) => {
   const text = connection.useInstructions ? (connection.server?.instructions ?? "").trim() : ""
   if (!text) return ""
-  const cut = text.length > MCP_DESCRIPTION_LIMIT ? `${text.slice(0, MCP_DESCRIPTION_LIMIT)}…` : text
+  const cut = text.length > MCP_INSTRUCTIONS_LIMIT ? `${text.slice(0, MCP_INSTRUCTIONS_LIMIT)}…` : text
   return `\n\n${connection.name}'s own instructions for its tools:\n${cut}`
 }
 

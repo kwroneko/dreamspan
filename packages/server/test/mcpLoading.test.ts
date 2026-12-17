@@ -176,5 +176,12 @@ describe("MCP deferred loading", () => {
     assert.strictEqual(mcpSkillOf(on).description, "What a is for.")
     assert.notInclude(mcpSkillOf(on).tools, READ_RESULT)
     assert.include(mcpSkillOf(on, true).tools, READ_RESULT)
+    // Detailed server skill guides (e.g. ~7k chars) pass through whole up to MCP_INSTRUCTIONS_LIMIT (12k).
+    const detailed = `${"x".repeat(6995)}END6K`
+    assert.include(mcpSkillOf(connection("b", 1, "deferred", detailed)).instructions, "END6K")
+    const huge = `${"y".repeat(12050)}TAIL`
+    const hugeOut = mcpSkillOf(connection("c", 1, "deferred", huge)).instructions
+    assert.notInclude(hugeOut, "TAIL")
+    assert.isTrue(hugeOut.endsWith("…"))
   })
 })

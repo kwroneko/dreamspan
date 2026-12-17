@@ -27,6 +27,8 @@ export const MCP_TIMEOUT_DEFAULT_S = 60
 
 /** A tool's description is cut here for the model (the page says so). */
 export const MCP_DESCRIPTION_LIMIT = 4000
+/** A server's own instructions (returned when its skill loads) are cut here for the model. */
+export const MCP_INSTRUCTIONS_LIMIT = 12000
 /** A tool whose parameters' JSON is larger than this can't be used. */
 export const MCP_SCHEMA_LIMIT = 64 * 1024
 /** A listing stops here: the first this many tools, at most this many bytes. */
