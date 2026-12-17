@@ -1,3 +1,4 @@
+import { clearStImport } from "./st/import.mjs"
 import { ChildProcess } from "node:child_process"
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { createServer as testPort } from "node:net"
@@ -44,6 +45,7 @@ function mark(active) {
 }
 
 async function run() {
+  await clearStImport()
   mkdirSync(state, { recursive: true, mode: 0o700 })
   process.chdir(root)
   mark(false)

@@ -32,6 +32,7 @@ import { sessionAtom, useSession } from "../../session.ts"
 import { SlotOutlet } from "../../slots.tsx"
 import { Button, buttonClass } from "../../ui/Button.tsx"
 import { Field, Input } from "../../ui/Field.tsx"
+import { StBackupPicker } from "./StBackupPicker.tsx"
 import { FileDrop } from "../../ui/FileDrop.tsx"
 import { Select } from "../../ui/Select.tsx"
 import { ProgressBar } from "../../ui/Spinner.tsx"
@@ -67,6 +68,8 @@ import {
   type StSent,
   stRoots
 } from "./stUpload.ts"
+
+const android = import.meta.env.VITE_ANDROID === "1"
 
 /** Compact result stats, including kinds with nothing imported. */
 const KINDS = [
@@ -354,9 +357,11 @@ function ReportActions({
               className="self-start sm:self-auto"
               disabled={job.status === "running"}
               hint={
-                job.mode === "path"
-                  ? "Checks the folder again, so you can import what changed."
-                  : "Opens the import form: choose the folder again to check it."
+                android
+                  ? "Choose the backup ZIP again to check for changes."
+                  : job.mode === "path"
+                    ? "Checks the folder again, so you can import what changed."
+                    : "Opens the import form: choose the folder again to check it."
               }
               onClick={() => void navigate({ to: "/import/st", search: { job: job.id, again: job.id } })}
             >
@@ -484,9 +489,11 @@ function Result({ detail }: { detail: StImportJobDetail }) {
             />
             {job.currentFile && <span className="text-muted [overflow-wrap:anywhere]">{job.currentFile}</span>}
             <p className="text-muted">
-              {job.mode === "path"
-                ? "You can close this tab while the import runs."
-                : "Keep the tab that started this import open until it finishes."}
+              {android
+                ? "Keep Dreamspan open until the import finishes."
+                : job.mode === "path"
+                  ? "You can close this tab while the import runs."
+                  : "Keep the tab that started this import open until it finishes."}
             </p>
             <Button
               className="self-start"
@@ -682,7 +689,7 @@ function StartForm({ open, close, again }: StImportSectionProps & { close: (() =
   const registry = useContext(RegistryContext)
   const action = useAction()
   const user = useSession().user
-  const admin = user.role === "admin"
+  const admin = !android && user.role === "admin"
   const jobs = useAtomValue(stImportsAtom)
   const running = AsyncResult.isSuccess(jobs) && jobs.value.some((job) => job.status === "running")
   // The folder last looked in (on this device, else the newest path import's), so coming back
@@ -721,6 +728,11 @@ function StartForm({ open, close, again }: StImportSectionProps & { close: (() =
     setScanning(true)
     const scanned = await action.run((client) => client("ScanStFolder", { path })).finally(() => setScanning(false))
     if (!scanned.ok) return
+    if (android) {
+      invalidateKeys(registry, [ST_PREVIEW])
+      choose({ _tag: "Path", root: scanned.value.root, files: scanned.value.files })
+      return
+    }
     // Looked in, it's the last folder now: what was typed is done with.
     void typedFolder.commit(async () => true)
     try {
@@ -804,8 +816,12 @@ function StartForm({ open, close, again }: StImportSectionProps & { close: (() =
     <>
       <Card>
         <CardHeader
-          title="SillyTavern data folder"
-          about="Choose an ST installation, data folder or user folder."
+          title={android ? "SillyTavern backup" : "SillyTavern data folder"}
+          about={
+            android
+              ? "Bring your SillyTavern library and chats to this phone."
+              : "Choose an ST installation, data folder or user folder."
+          }
           inline
           actions={
             close ? (
@@ -869,12 +885,27 @@ function StartForm({ open, close, again }: StImportSectionProps & { close: (() =
             <p className="mt-4 mb-2 text-sm text-muted">For a folder on this device, choose it below.</p>
           </>
         )}
-        <FileDrop
-          label="Choose the folder"
-          description="Pick SillyTavern's data folder on this computer, or drop it here. Its files upload from this tab, so keep the tab open until the import is done."
-          directory
-          onFiles={(picked) => choose({ _tag: "Picked", files: pickedFiles(picked) })}
-        />
+        {android ? (
+          <>
+            <StBackupPicker
+              disabled={!AsyncResult.isSuccess(jobs) || running || scanning || starting}
+              onPick={() => choose(null)}
+              onReady={scan}
+            />
+            {scanning && (
+              <p role="status" className="mt-2 text-sm text-muted">
+                Checking the backup…
+              </p>
+            )}
+          </>
+        ) : (
+          <FileDrop
+            label="Choose the folder"
+            description="Pick SillyTavern's data folder on this computer, or drop it here. Its files upload from this tab, so keep the tab open until the import is done."
+            directory
+            onFiles={(picked) => choose({ _tag: "Picked", files: pickedFiles(picked) })}
+          />
+        )}
       </Card>
       {chosen !== null && roots.length === 0 && (
         <Alert tone="warning" title="No SillyTavern data here">
@@ -920,7 +951,9 @@ function StartForm({ open, close, again }: StImportSectionProps & { close: (() =
                 onChoice={setPlanChoice}
               />
             )}
-            {chosen?._tag === "Path" ? (
+            {android ? (
+              <p className="text-sm text-muted">Keep Dreamspan open until the import finishes.</p>
+            ) : chosen?._tag === "Path" ? (
               <p className="text-sm text-muted">You can close this tab after starting the import.</p>
             ) : (
               <p className="text-sm text-muted">Keep this tab open until the import finishes.</p>

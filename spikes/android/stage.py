@@ -36,3 +36,10 @@ for path in ["packages/client/dist", "packages/server/dist/workers"]:
     shutil.copytree(repo / path, stage / path, ignore=shutil.ignore_patterns("*.map"))
 for path in (here / "payload").glob("*.mjs"):
     shutil.copyfile(path, stage / path.name)
+# The ZIP reader belongs to the Android host only.
+archive = stage / "st"
+archive.mkdir()
+for name in ("package.json", "package-lock.json", "import.mjs"):
+    shutil.copyfile(here / "payload/st" / name, archive / name)
+subprocess.run(["npm", "ci", "--prefix", str(archive), "--ignore-scripts", "--no-audit", "--no-fund"],
+               cwd=archive, check=True)

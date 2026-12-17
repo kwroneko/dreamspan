@@ -6,6 +6,7 @@ import { Effect, Layer } from "effect"
 import { RpcClient, RpcSerialization } from "effect/rpc"
 import { Socket } from "effect/socket"
 import { AppApi } from "@dreamspan/shared/api.ts"
+import { writeZip } from "./packages/server/src/formats/zip.ts"
 import { once } from "node:events"
 import { model as endpoint, description, prompt, reply, sawStory } from "./model.mjs"
 
@@ -17,7 +18,7 @@ const baseUrl = "http://127.0.0.1:" + endpoint.address().port + "/v1"
 
 // Build a small CCv2 PNG without starting another copy of Sharp on the
 // main thread. Dreamspan's worker must decode it to serve the WebP thumbnail.
-function card() {
+function card(name = "Violet") {
   const chunk = (type, data) => {
     const bytes = Buffer.concat([Buffer.from(type), data])
     const length = Buffer.alloc(4),
@@ -27,7 +28,7 @@ function card() {
     return Buffer.concat([length, bytes, crc])
   }
   const data = {
-    name: "Violet",
+    name,
     description,
     first_mes: "Welcome.",
     personality: "",
@@ -88,6 +89,53 @@ export async function probe(base, state, step) {
     assert.equal((yield* api.Whoami()).handle, "local")
     let fixture = previous
     if (!fixture) {
+      step("SillyTavern ZIP guards, preview and import")
+      const root = yield* Effect.promise(async () => {
+        const upload = (body, auth = true) => fetch(base + "/_android/st-zip", {
+          method: "POST", headers: { ...(auth ? { cookie } : {}), "content-type": "application/zip" }, body
+        })
+        const entry = (name, data = "{}", deflate = true) => ({ name, data: Buffer.from(data), deflate })
+        const settings = entry("settings.json", '{"username":"Sam"}', false)
+        const broken = writeZip([settings])
+        broken[30 + settings.name.length] ^= 1
+        assert.equal((await upload(broken, false)).status, 403)
+        for (const bad of [broken, writeZip([entry("../settings.json")]), writeZip([settings, settings]),
+          writeZip([entry("secrets.json")]), Buffer.from("invalid")]) {
+          assert.equal((await upload(bad)).status, 400)
+          assert.ok(!existsSync("../st-import"))
+        }
+        const chat = [
+          { user_name: "Sam", character_name: "Iris", chat_metadata: {} },
+          { name: "Iris", is_user: false, mes: "Welcome." },
+          { name: "Sam", is_user: true, mes: "What color?" },
+          { name: "Iris", is_user: false, mes: "Blue.", swipe_id: 1, swipes: ["Red.", "Blue."] }
+        ].map((line, i) => JSON.stringify({ ...line, send_date: new Date(1700000000000 + i * 60000).toISOString() }))
+        const response = await upload(writeZip([settings, entry("characters/Iris.png", card("Iris"), false),
+          entry("chats/Iris/Colors.jsonl", chat.join("\n")), entry("secrets.json"), entry("extensions/sample/settings.json")]))
+        assert.equal(response.status, 200)
+        const { root } = await response.json()
+        assert.ok(!existsSync(join(root, "secrets.json")) && !existsSync(join(root, "extensions")))
+        assert.ok(!existsSync("../st-import/backup.zip"))
+        return root
+      })
+      const scan = yield* api.ScanStFolder({ path: root })
+      assert.equal(scan.files.length, 3)
+      const { plan: { planId } } = yield* api.StartStImportPlan({ folder: { root, prefix: "" } })
+      let plan
+      do {
+        yield* Effect.sleep(30)
+        plan = yield* api.GetStImportPlan({ planId })
+      } while (plan.status === "running")
+      assert.equal(plan.status, "done")
+      const { importId } = yield* api.StartStPathImport({ path: root, prefix: "", plan: { planId, skip: [] } })
+      let result
+      do {
+        yield* Effect.sleep(30)
+        result = yield* api.GetStImport({ importId })
+      } while (result.job.status === "running")
+      assert.equal(result.job.status, "complete", result.job.error)
+      assert.ok(result.latestChat, JSON.stringify(result.report))
+      const migrated = result.latestChat.chatId
       step("PNG import")
       const imported = yield* Effect.promise(async () =>
         (await request("/library/import?name=violet.png", card())).json()
@@ -116,8 +164,16 @@ export async function probe(base, state, step) {
       yield* api.ChangeCast({ chatId, slotId: null, change: { _tag: "Join", entityId } })
       const sent = yield* api.SendMessage({ chatId, parentSlotId: null, branch: false, content: prompt })
       const generated = yield* api.Generate({ chatId, parentSlotId: sent.entry.slotId, branch: false })
-      fixture = { chatId, entityId, refId: imported.library.ref.id, providerPort: endpoint.address().port, slotId: generated.entry.slotId, versionId: generated.entry.version.id }
+      fixture = { migrated, chatId, entityId, refId: imported.library.ref.id, providerPort: endpoint.address().port, slotId: generated.entry.slotId, versionId: generated.entry.version.id }
     }
+    step("linked character and both swipes")
+    if (previous) assert.ok(!existsSync("../st-import"))
+    const migratedChat = yield* api.GetChat({ chatId: fixture.migrated })
+    const leaf = migratedChat.activeLeafSlotId
+    const participants = yield* api.GetCast({ chatId: fixture.migrated, slotId: leaf })
+    assert.ok(participants.cards.some(c => c.name === "Iris" && participants.participants.includes(c.entityId)))
+    const swipes = yield* api.ListVersions({ slotId: leaf })
+    assert.deepEqual(swipes.map(v => v.content).sort(), ["Blue.", "Red."])
     const { chatId, entityId, slotId, versionId } = fixture
     step(previous ? "restore" : "reply")
     let version

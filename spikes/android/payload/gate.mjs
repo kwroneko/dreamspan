@@ -1,3 +1,4 @@
+import { receiveStBackup } from "./st/import.mjs"
 import { randomBytes } from "node:crypto"
 import { Server } from "node:http"
 
@@ -23,6 +24,10 @@ class PrivateServer extends Server {
       }
       delete req.headers.cookie
       req.headers["remote-user"] = "local"
+      if (event === "request" && req.url === "/_android/st-zip") {
+        void receiveStBackup(req, target)
+        return true
+      }
     }
     return super.emit(event, ...args)
   }

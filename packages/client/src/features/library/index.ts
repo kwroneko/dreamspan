@@ -29,7 +29,6 @@ export const register = () => {
     component: ImportPage,
     nav: { label: "Import", icon: "download", description: "Import characters, chats and library items.", order: 30 }
   })
-  if (import.meta.env.VITE_ANDROID === "1") return
   routes.register({
     id: "library.st-import",
     parent: "app",

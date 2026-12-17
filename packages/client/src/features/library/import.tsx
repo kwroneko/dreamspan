@@ -204,15 +204,17 @@ export function ImportPage() {
         </header>
       </CenterHeaderContent>
       <div className={into ? "flex flex-col" : "grid gap-6 md:grid-cols-2"}>
-        {!into && import.meta.env.VITE_ANDROID !== "1" && (
+        {!into && (
           <Card className="flex flex-col">
             <CardHeader
-              title="Import a SillyTavern folder"
+              title={
+                import.meta.env.VITE_ANDROID === "1" ? "Import a SillyTavern backup" : "Import a SillyTavern folder"
+              }
               about="Import characters, personas, chats, groups, lorebooks and chat-completion presets from SillyTavern. Re-import to add new and changed content."
             />
-            <Tooltip label="Opens the SillyTavern folder importer.">
+            <Tooltip label="Opens the SillyTavern importer.">
               <Link to="/import/st" className={`${buttonClass("primary")} mt-auto self-start`}>
-                Choose the folder
+                {import.meta.env.VITE_ANDROID === "1" ? "Import from ZIP" : "Choose the folder"}
               </Link>
             </Tooltip>
           </Card>

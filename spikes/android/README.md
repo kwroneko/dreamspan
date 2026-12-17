@@ -1,4 +1,4 @@
-# Dreamspan Android alpha 1
+# Dreamspan Android alpha 2
 
 This is a private test build for Android 10 or later on arm64 or x86-64. The app runs the Dreamspan server and client on the phone. No PC or Termux is required. Generation uses the provider you configure. There is no model built into the APK.
 
@@ -8,9 +8,18 @@ The earlier [offline spike](SPIKE.md) used a synthetic model and a generated cha
 
 1. Install `Dreamspan-Alpha.apk` and open **Dreamspan Alpha**. Pick **Get started**, or restore a previous alpha backup. Keep the system WebView up to date.
 2. Open **Settings → Connections**. Add the provider you want, check the connection, and choose a model. Use a test credential with a low spending limit for the trial. A real request can incur charges.
-3. Choose **Import → Import files**. Pick PNG, JSON or CHARX files in the Android file picker. Start a chat and send a message. The folder importer, server updates, local command execution, local MCP programs and plugins are outside this build.
+3. To migrate from SillyTavern, follow the steps below. For individual files choose **Import → Import files**. Pick PNG, JSON or CHARX files in the Android file picker. Start a chat and send a message. Server updates, local command execution, local MCP programs and plugins are outside this build.
 4. Switch to another app while a reply is streaming, then come back. Dreamspan asks Android to keep the stream alive briefly. Long replies, network changes, force-stops and memory pressure can still interrupt work. Check the reply before retrying.
 5. Export a card or chat, choose a destination and wait for **Export saved**. An ordinary library export is for interoperability. Use an encrypted backup for a full copy.
+
+## Move from SillyTavern on the same phone
+
+1. Open your existing SillyTavern in the phone browser. In [User Settings → Account](https://github.com/SillyTavern/SillyTavern-Docs/blob/main/Usage/User_Settings/index.md#account-management), choose **Download Backup**. Save the ZIP to Downloads. Keep it private and keep the original ST installation until you have checked the result.
+2. In Dreamspan choose **Import → Import from ZIP → Choose backup ZIP**. Pick the downloaded file as-is. You can also use an existing ZIP with the contents of an ST user folder at its root, a `default-user/` folder or a `data/<handle>/` tree.
+3. Review the preview, choose a user if prompted and tap **Import**. Keep the app open. The report lists any skipped items and chats needing a character. Resolve those before restarting or opening another ZIP. Pick the ZIP again to recheck after an interruption.
+4. Configure your provider in **Settings → Connections**. Provider keys and extensions are skipped. The importer supports characters, personas, lorebooks, chat-completion presets, groups, chats, swipes and branches. ST features without a Dreamspan equivalent may be skipped.
+
+The phone needs free space for the temporary ZIP, extracted files and imported library. The alpha accepts unencrypted ZIPs up to 8 GiB with at most 100,000 entries and up to 8 GiB of recognized files. Individual import limits still apply. The private working files are cleared on the next ZIP selection or cold start. A SillyTavern ZIP goes through Import. **Restore a backup** replaces a library from an encrypted Dreamspan backup.
 
 ## Back up and restore
 
@@ -36,11 +45,15 @@ python3 spikes/android/smoke.py
 
 The build sets `VITE_ANDROID=1` for the client and rebuilds the production workers. Run a normal `npm run build` before using this checkout as a web server again. The APK lands at `spikes/android/.build/Dreamspan-Alpha.apk`. Keep `alpha.p12` and `alpha.password` private and backed up. Replacing the signing key prevents an in-place update. Increment the manifest version code for the next release.
 
-The smoke test checks the APK's two native library sets, entry symbols and alignment. It extracts the signed payload into a fresh temporary directory and runs it with Linux Node. Test fixtures and the local HTTP model are added only to that directory. The test covers local authentication and origin checks, a generated PNG, model credentials, streaming, thumbnails, card and chat exports, force-stop recovery, encrypted backup and replacement, and another generation with the restored credential. Separate Java checks cover damaged archives, wrong passwords, interrupted replacement and a clean install.
+The smoke test checks the APK's two native library sets, entry symbols and alignment. It extracts the signed payload into a fresh temporary directory and runs it with Linux Node. Test fixtures and the local HTTP model are added only to that directory. The test covers local authentication and origin checks, synthetic SillyTavern ZIP import with a linked character and two swipes, damaged and unsafe ZIP rejection, a generated PNG, model credentials, streaming, thumbnails, card and chat exports, force-stop recovery, encrypted backup and replacement, and another generation with the restored credential. Separate Java checks cover damaged archives, wrong passwords, interrupted replacement and a clean install.
 
 ## Before wider testing
 
 Verify the alpha on physical phones, including 16 KiB page devices. Exercise provider DNS and TLS, keyboard and back behavior, the document pickers, a full backup and restore, and a long conversation under memory pressure. Check notification and background behavior while streaming and after network changes. Measure the app and separate WebView renderer together. Review signing, runtime provenance, third-party notices and redistribution terms before public distribution.
+
+## Alpha 2 verification, 2026-12-17
+
+The 169.24 MiB APK has the same signing certificate as alpha 1. On Linux the signed payload previewed and imported a synthetic ST backup. The linked character and both swipes survived a forced process stop and an encrypted backup round trip. The picker, WebView and large real libraries still need Android testing.
 
 ## Alpha 1 verification, 2026-12-15
 
