@@ -10,7 +10,17 @@ const server = serverPerFile(withAdmin)
 let provider: FakeProvider
 let other: FakeProvider
 test.beforeAll(async () => {
-  provider = await startProvider()
+  provider = await startProvider({
+    unoRouterGroups: {
+      "saved-model": {
+        model_name: "saved-model",
+        model_ratio: 1,
+        completion_ratio: 2,
+        enable_groups: ["supplier-a", "supplier-b"],
+        group_ratio: { "supplier-a": 0.5, "supplier-b": 1 }
+      }
+    }
+  })
   other = await startProvider()
 })
 test.afterAll(async () => {
@@ -331,6 +341,13 @@ test("UnoRouter keeps the access token form out of General and forgets cancelled
 test("UnoRouter supplier inspection has an aligned, separate tab that keeps its state", async ({ page }, info) => {
   await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
   const connection = await unoConnection("Supplier test")
+  await asUser(server(), ADMIN.handle, ADMIN.password, (api) =>
+    api.AddUserModel({
+      connectionId: connection.id,
+      key: "saved-model",
+      overrides: { settings: { unorouter: { only: ["missing-group"] } } }
+    })
+  )
   await page.goto(`${server().url}/settings/connections/${connection.id}`)
   const suppliers = page.getByRole("tab", { name: "Suppliers" })
   const heading = page.getByRole("heading", { name: "Supplier health and pricing" })
@@ -344,6 +361,13 @@ test("UnoRouter supplier inspection has an aligned, separate tab that keeps its 
   await page.reload()
   await expect(suppliers).toHaveAttribute("aria-selected", "true")
   await expect(input).toBeVisible()
+  const summary = page.getByRole("button", { name: /saved-model/ })
+  const issue = page.getByText(/No supplier group matches/)
+  const groups = page.getByRole("columnheader", { name: "Supplier group" })
+  await expect(issue).toBeVisible()
+  await expect(summary).toHaveAttribute("aria-expanded", "false")
+  await expect(summary).toContainText("Show groups")
+  await expect(groups).toHaveCount(0)
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 900 })
     const field = (await input.boundingBox())!
@@ -352,16 +376,32 @@ test("UnoRouter supplier inspection has an aligned, separate tab that keeps its 
     expect(button.height).toBe(field.height)
     expect(button.x).toBeGreaterThan(field.x + field.width)
     expect(button.x + button.width).toBeLessThanOrEqual(width)
+    const name = (await summary.getByText("saved-model").boundingBox())!
+    const toggle = (await summary.getByText("Show groups").boundingBox())!
+    const price = (await summary.getByText("$2 / $4").boundingBox())!
+    expect(toggle.x).toBeGreaterThan(name.x + name.width)
+    expect(toggle.x + toggle.width).toBeLessThanOrEqual(width)
+    expect(price.x).toBe(name.x)
+    expect(price.y).toBeGreaterThan(name.y)
     if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: info.outputPath(`suppliers-${width}.png`) })
   }
+  await summary.getByText("saved-model").click()
+  await expect(summary).toHaveAttribute("aria-expanded", "true")
+  await expect(summary).toContainText("Hide groups")
+  await expect(groups).toBeVisible()
+  await summary.press("Enter")
+  await expect(groups).toHaveCount(0)
+  await expect(issue).toBeVisible()
   await input.fill("synthetic-model")
   await inspect.click()
-  await expect(page.getByText("synthetic-model", { exact: true })).toBeVisible()
+  await expect(page.getByRole("button", { name: /synthetic-model/ })).toHaveAttribute("aria-expanded", "true")
+  await expect(summary).toHaveAttribute("aria-expanded", "false")
   const issues = page.getByRole("button", { name: "With issues" })
   await issues.click()
   await page.getByRole("tab", { name: "General" }).click()
   await expect(heading).toBeHidden()
   await suppliers.click()
   await expect(issues).toHaveAttribute("aria-pressed", "true")
-  await expect(page.getByText("synthetic-model", { exact: true })).toBeVisible()
+  await expect(page.getByRole("button", { name: /synthetic-model/ })).toHaveAttribute("aria-expanded", "true")
+  await expect(summary).toHaveAttribute("aria-expanded", "false")
 })

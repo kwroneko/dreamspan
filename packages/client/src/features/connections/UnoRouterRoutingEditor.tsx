@@ -27,6 +27,7 @@ import { Button } from "../../ui/Button.tsx"
 import { Switch } from "../../ui/Choice.tsx"
 import { Dialog, DialogActions } from "../../ui/Dialog.tsx"
 import { Field, Fieldset, formText, Input, SecretInput } from "../../ui/Field.tsx"
+import { Icon } from "../../ui/Icon.tsx"
 import { Segmented } from "../../ui/Segmented.tsx"
 import { Select } from "../../ui/Select.tsx"
 import { Alert, Badge, Card, CardHeader, Disclosure } from "../../ui/Surface.tsx"
@@ -966,13 +967,18 @@ export function UnoRouterHealthPanel({ connection }: ConnectionSectionProps) {
 
       <div className="flex flex-col gap-3">
         {visibleModels.map((model) => {
-          const isOpen = expanded[model.modelKey] ?? model.issues.length > 0
+          const isOpen = expanded[model.modelKey] === true
           return (
-            <div key={model.modelKey} className="rounded-md border border-border bg-surface-raised p-3">
-              <div className="flex flex-wrap items-start justify-between gap-2">
-                <div className="flex min-w-0 flex-col gap-1">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="font-medium text-text">{model.modelName ?? model.modelKey}</span>
+            <div key={model.modelKey} className="@container min-w-0 rounded-md border border-border bg-surface-raised">
+              <button
+                type="button"
+                aria-expanded={isOpen}
+                onClick={() => setExpanded((prev) => ({ ...prev, [model.modelKey]: !isOpen }))}
+                className="group grid w-full cursor-pointer grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1.5 rounded-md p-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              >
+                <span className="contents [overflow-wrap:anywhere] @md:flex @md:flex-wrap @md:items-center @md:gap-1.5">
+                  <span className="font-medium text-text">{model.modelName ?? model.modelKey}</span>
+                  <span className="col-span-2 flex flex-wrap items-center gap-1.5 @md:contents">
                     {model.modelName && model.modelName !== model.modelKey && (
                       <span className="font-mono text-xs text-muted">{model.modelKey}</span>
                     )}
@@ -980,41 +986,37 @@ export function UnoRouterHealthPanel({ connection }: ConnectionSectionProps) {
                       {model.online ? `${model.groups.length} groups` : "offline"}
                     </Badge>
                     {model.currentGroup && (
-                      <Badge tone="accent" size="sm">
+                      <Badge tone="accent" wrap>
                         {shortUnoRouterGroup(model.currentGroup)}
                       </Badge>
                     )}
                     <Badge size="sm">{model.routingMode}</Badge>
-                  </div>
-                  <div className="text-xs">
-                    {model.currentPrice ? (
-                      <PricePair
-                        input={model.currentPrice.input}
-                        output={model.currentPrice.output}
-                        listInput={model.listPrice?.input}
-                        listOutput={model.listPrice?.output}
-                        discountPct={model.discountPct}
-                        isFree={model.isFree}
-                      />
-                    ) : model.listPrice ? (
-                      <PricePair input={model.listPrice.input} output={model.listPrice.output} isFree={model.isFree} />
-                    ) : (
-                      <span className="text-muted">No active price</span>
-                    )}
-                  </div>
-                </div>
-                <Button
-                  size="chip"
-                  variant="ghost"
-                  hint={isOpen ? "Hide supplier groups table." : "Show supplier groups table."}
-                  onClick={() => setExpanded((prev) => ({ ...prev, [model.modelKey]: !isOpen }))}
-                >
-                  {isOpen ? "Hide groups" : `Groups (${model.groups.length})`}
-                </Button>
-              </div>
+                  </span>
+                </span>
+                <span className="col-span-2 text-xs @md:col-span-1">
+                  {model.currentPrice ? (
+                    <PricePair
+                      input={model.currentPrice.input}
+                      output={model.currentPrice.output}
+                      listInput={model.listPrice?.input}
+                      listOutput={model.listPrice?.output}
+                      discountPct={model.discountPct}
+                      isFree={model.isFree}
+                    />
+                  ) : model.listPrice ? (
+                    <PricePair input={model.listPrice.input} output={model.listPrice.output} isFree={model.isFree} />
+                  ) : (
+                    <span className="text-muted">No active price</span>
+                  )}
+                </span>
+                <span className="col-start-2 row-start-1 inline-flex items-center gap-1 rounded-md border border-border bg-surface px-2 py-1 text-xs font-medium whitespace-nowrap text-text group-hover:border-accent group-hover:text-accent group-focus-visible:border-accent @md:row-end-3">
+                  <Icon name={isOpen ? "down" : "right"} />
+                  {isOpen ? "Hide groups" : "Show groups"}
+                </span>
+              </button>
 
               {model.issues.length > 0 && (
-                <ul className="mt-2 flex flex-col gap-1">
+                <ul className="flex flex-col gap-1 px-3 pb-3 [overflow-wrap:anywhere]">
                   {model.issues.map((issue, idx) => (
                     <li
                       key={idx}
@@ -1033,7 +1035,7 @@ export function UnoRouterHealthPanel({ connection }: ConnectionSectionProps) {
               )}
 
               {isOpen && (
-                <div className="mt-3">
+                <div className="px-3 pb-3">
                   <SupplierGroupsTable health={model} connectionId={connection.id} onHealthUpdated={updateOne} />
                 </div>
               )}

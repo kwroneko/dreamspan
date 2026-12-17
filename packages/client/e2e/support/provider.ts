@@ -68,6 +68,7 @@ export const startProvider = async (
     }>
     /** Served at `/models/{author}/{slug}/endpoints`, by `author/slug`; any other model's list is a 404. */
     endpoints?: Readonly<Record<string, unknown>>
+    unoRouterGroups?: Readonly<Record<string, unknown>>
     /** Served at `/v1/prices` (spec/PRICES.md §4); any request there is counted. 404 when absent. */
     prices?: unknown
   } = {}
@@ -115,6 +116,13 @@ export const startProvider = async (
   const server = createServer((request, response) => {
     const auth = request.headers.authorization
     if (auth?.startsWith("Bearer ")) keys.push(auth.slice(7))
+    if (request.url?.startsWith("/api/pricing/catalog/model?model=")) {
+      const model = decodeURIComponent(request.url.split("=")[1]!)
+      const body = options.unoRouterGroups?.[model]
+      response.writeHead(body ? 200 : 404, { "content-type": "application/json" })
+      response.end(JSON.stringify(body ?? { error: { message: "no groups" } }))
+      return
+    }
     if (request.url === "/v1/models") {
       listings++
       response.writeHead(200, { "content-type": "application/json" })
