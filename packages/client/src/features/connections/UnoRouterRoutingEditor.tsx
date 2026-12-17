@@ -25,6 +25,7 @@ import { type FormEvent, useCallback, useEffect, useMemo, useState } from "react
 import { ErrorAlert, useAction } from "../../actions.tsx"
 import { Button } from "../../ui/Button.tsx"
 import { Switch } from "../../ui/Choice.tsx"
+import { Dialog, DialogActions } from "../../ui/Dialog.tsx"
 import { Field, Fieldset, formText, Input, SecretInput } from "../../ui/Field.tsx"
 import { Segmented } from "../../ui/Segmented.tsx"
 import { Select } from "../../ui/Select.tsx"
@@ -187,18 +188,100 @@ function CommaListInput({
 
 // --- 1. Visible Top-Level Account Access Token & Balance Card -----------------------
 
-export function UnoRouterAccessTokenSection({ connection, providers }: ConnectionSectionProps) {
-  const provider = providers.find((p) => p.id === connection.provider)
-  const isUno = isUnoRouterTarget({
-    provider: provider?.id ?? connection.provider,
-    kind: connection.kind,
-    baseUrl: connection.baseUrl
-  })
-  const tokenAction = useAction()
+function AccessTokenDialog({
+  connection,
+  close
+}: {
+  connection: ConnectionSectionProps["connection"]
+  close: () => void
+}) {
+  const action = useAction()
+  const [empty, setEmpty] = useState(true)
+  const update = async (accessToken: string | null, useApiKey = false) => {
+    const result = await action.run(
+      (client) =>
+        client("SetConnectionAccessToken", {
+          connectionId: connection.id,
+          expectedRowVersion: connection.rowVersion,
+          accessToken,
+          useApiKey
+        }),
+      ["connections"]
+    )
+    if (result.ok) close()
+  }
+  const submit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const value = formText(event.currentTarget, "accessToken").trim()
+    if (value) void update(value)
+  }
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) close()
+      }}
+      title="UnoRouter access token"
+    >
+      <form onSubmit={submit} className="flex flex-col gap-4">
+        <Field label={connection.hasAccessToken ? "New access token" : "Account access token"}>
+          <SecretInput name="accessToken" onEmptyChange={setEmpty} placeholder="UnoRouter System Access Token" />
+        </Field>
+        <Disclosure title="About access tokens" defaultOpen={!connection.hasAccessToken}>
+          <div className="flex flex-col gap-2 text-sm text-muted">
+            <p>
+              The optional token lets Dreamspan check billed costs and token counts, identify the serving group in Auto
+              mode and show groups pinned to your API key.
+            </p>
+            <p>
+              In UnoRouter, open <strong className="font-medium text-text">Settings → Security → API access</strong>.
+              Generating a new token invalidates the previous one for your account.
+            </p>
+            <p>For a transparent gateway, you can reuse your gateway API key. Dreamspan encrypts the saved token.</p>
+          </div>
+        </Disclosure>
+        <ErrorAlert error={action.error} title="Couldn’t update the access token" />
+        <DialogActions>
+          {connection.hasAccessToken && (
+            <Button
+              variant="ghost"
+              className="text-danger sm:mr-auto"
+              hint="Removes the saved token from this connection."
+              disabled={action.pending}
+              onClick={() => void update(null)}
+            >
+              Remove token
+            </Button>
+          )}
+          {connection.hasKey && (
+            <Button
+              hint="Copies your API key for use with a transparent gateway."
+              disabled={action.pending}
+              onClick={() => void update(null, true)}
+            >
+              Use same as API key
+            </Button>
+          )}
+          <Button
+            type="submit"
+            variant="primary"
+            hint="Encrypts and saves the access token."
+            disabled={empty}
+            pending={action.pending}
+          >
+            {connection.hasAccessToken ? "Replace token" : "Save token"}
+          </Button>
+        </DialogActions>
+      </form>
+    </Dialog>
+  )
+}
+
+export function UnoRouterAccessTokenSection({ connection }: ConnectionSectionProps) {
+  const isUno = isUnoRouterTarget(connection)
   const balanceAction = useAction()
   const [balance, setBalance] = useState<UnoRouterBalance | null>(null)
-  const [empty, setEmpty] = useState(true)
-  const [resetKey, setResetKey] = useState(0)
+  const [editing, setEditing] = useState(false)
 
   const loadBalance = useCallback(
     async (refresh = false) => {
@@ -227,78 +310,43 @@ export function UnoRouterAccessTokenSection({ connection, providers }: Connectio
 
   if (!isUno) return null
 
-  const saveToken = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    const value = formText(event.currentTarget, "accessToken").trim()
-    if (!value) return
-    const res = await tokenAction.run(
-      (client) =>
-        client("SetConnectionAccessToken", {
-          connectionId: connection.id,
-          accessToken: value,
-          expectedRowVersion: connection.rowVersion
-        }),
-      ["connections"]
-    )
-    if (res.ok) {
-      setEmpty(true)
-      setResetKey((k) => k + 1)
-    }
-  }
-
-  const copyApiKeyAsToken = async () => {
-    const res = await tokenAction.run(
-      (client) =>
-        client("SetConnectionAccessToken", {
-          connectionId: connection.id,
-          accessToken: null,
-          useApiKey: true,
-          expectedRowVersion: connection.rowVersion
-        }),
-      ["connections"]
-    )
-    if (res.ok) {
-      setEmpty(true)
-      setResetKey((k) => k + 1)
-    }
-  }
-
-  const clearToken = async () => {
-    await tokenAction.run(
-      (client) =>
-        client("SetConnectionAccessToken", {
-          connectionId: connection.id,
-          accessToken: null,
-          expectedRowVersion: connection.rowVersion
-        }),
-      ["connections"]
-    )
-  }
-
   return (
-    <Card>
+    <Card className="@container [&>div:last-child]:mb-0">
       <CardHeader
-        title="UnoRouter balance & Account Access Token"
+        title="UnoRouter balance"
         description={
           connection.hasAccessToken
-            ? `Account Access Token saved${connection.accessTokenHint ? ` (···${connection.accessTokenHint})` : ""}.`
-            : "Optional — routing, failover, and vetting already work with your API key alone."
+            ? `Access token saved${connection.accessTokenHint ? ` (···${connection.accessTokenHint})` : ""}`
+            : undefined
         }
         actions={
-          connection.hasKey ? (
+          <>
+            {connection.hasKey && (
+              <Button
+                hint="Fetches your current UnoRouter balance and probe spend."
+                pending={balanceAction.pending}
+                onClick={() => void loadBalance(true)}
+              >
+                Refresh balance
+              </Button>
+            )}
             <Button
-              hint="Fetches your current UnoRouter balance and probe spend."
-              pending={balanceAction.pending}
-              onClick={() => void loadBalance(true)}
+              variant="ghost"
+              hint={
+                connection.hasAccessToken
+                  ? "Replace or remove the saved access token."
+                  : "Add an optional token for billing details and supplier information."
+              }
+              onClick={() => setEditing(true)}
             >
-              Refresh balance
+              {connection.hasAccessToken ? "Manage token" : "Add access token"}
             </Button>
-          ) : undefined
+          </>
         }
       />
 
       {balance && (
-        <div className="mb-4 grid gap-3 rounded-md border border-border bg-surface-raised p-3 text-sm sm:grid-cols-4">
+        <div className="mb-4 grid grid-cols-2 gap-3 rounded-md border border-border bg-surface-raised p-3 text-sm [overflow-wrap:anywhere] @xl:grid-cols-4">
           <div>
             <div className="text-xs text-muted">Available balance</div>
             <div className="font-semibold tabular-nums">
@@ -312,7 +360,7 @@ export function UnoRouterAccessTokenSection({ connection, providers }: Connectio
             </div>
           </div>
           <div>
-            <div className="text-xs text-muted">This key spend</div>
+            <div className="text-xs text-muted">Key spend</div>
             <div className="tabular-nums">
               {balance.keyUsedUsd !== null ? formatCost({ amount: balance.keyUsedUsd, currency: "USD" }) : "—"}
               {balance.keyName ? <span className="ml-1 text-xs text-muted">({balance.keyName})</span> : null}
@@ -337,82 +385,7 @@ export function UnoRouterAccessTokenSection({ connection, providers }: Connectio
         </div>
       )}
 
-      <div className="mb-4 flex flex-col gap-2 text-sm text-muted">
-        <p>
-          Adding your <strong className="font-medium text-text">Account Access Token</strong> is completely optional,
-          and unlocks three extra capabilities:
-        </p>
-        <ul className="list-disc space-y-1 pl-5">
-          <li>
-            <strong className="font-medium text-text">Exact billed USD cost</strong> reconciled from{" "}
-            <code className="font-mono text-xs">/api/log/self</code> (matching UnoRouter’s actual ledger charge and
-            billed tokens).
-          </li>
-          <li>
-            <strong className="font-medium text-text">Serving group attribution</strong> even when using{" "}
-            <code className="font-mono text-xs">Auto</code> routing mode.
-          </li>
-          <li>
-            <strong className="font-medium text-text">Key pin visibility</strong> showing any{" "}
-            <code className="font-mono text-xs">group_mapping</code> pins configured on your API key in UnoRouter.
-          </li>
-        </ul>
-        <p className="text-xs">
-          How to get it: open{" "}
-          <strong className="font-medium text-text">unorouter.com → Settings → Security → API access</strong> (System
-          Access Token). Note that UnoRouter allows only <strong className="font-medium text-text">one</strong> active
-          Account Access Token per account — generating a new token invalidates any previous one. If you connect through
-          a transparent gateway proxy, enter the same gateway API key here. Your token is encrypted at rest.
-        </p>
-      </div>
-
-      <form onSubmit={saveToken} className="flex flex-col gap-3">
-        <Field
-          label="Account Access Token (optional)"
-          description={
-            connection.hasAccessToken
-              ? `Saved${connection.accessTokenHint ? ` (ending in ${connection.accessTokenHint})` : ""}. Paste a new token to replace it.`
-              : "Paste your UnoRouter System Access Token."
-          }
-        >
-          <SecretInput
-            key={resetKey}
-            name="accessToken"
-            onEmptyChange={setEmpty}
-            placeholder="UnoRouter System Access Token"
-          />
-        </Field>
-        <ErrorAlert error={tokenAction.error} title="Could not save Account Access Token" />
-        <div className="flex flex-wrap gap-2">
-          <Button
-            type="submit"
-            variant="primary"
-            hint="Encrypts and saves the UnoRouter Account Access Token."
-            pending={tokenAction.pending}
-            disabled={empty}
-          >
-            {connection.hasAccessToken ? "Replace token" : "Save token"}
-          </Button>
-          {connection.hasKey && (
-            <Button
-              hint="Copies this connection's API key into the Account Access Token slot (for transparent gateway proxies)."
-              pending={tokenAction.pending}
-              onClick={() => void copyApiKeyAsToken()}
-            >
-              Use same as API key
-            </Button>
-          )}
-          {connection.hasAccessToken && (
-            <Button
-              hint="Removes the stored Account Access Token."
-              pending={tokenAction.pending}
-              onClick={() => void clearToken()}
-            >
-              Remove token
-            </Button>
-          )}
-        </div>
-      </form>
+      {editing && <AccessTokenDialog connection={connection} close={() => setEditing(false)} />}
     </Card>
   )
 }
@@ -841,13 +814,7 @@ function SupplierGroupsTable({
 
 // --- 2. Dynamic UnoRouter Console on Connection Detail Page -------------------------
 
-export function UnoRouterHealthPanel({ connection, providers }: ConnectionSectionProps) {
-  const provider = providers.find((p) => p.id === connection.provider)
-  const isUno = isUnoRouterTarget({
-    provider: provider?.id ?? connection.provider,
-    kind: connection.kind,
-    baseUrl: connection.baseUrl
-  })
+export function UnoRouterHealthPanel({ connection }: ConnectionSectionProps) {
   const action = useAction()
   const modelsRes = useAtomValue(modelsAtom(connection.id, true))
   const listedModels: ReadonlyArray<Model> = AsyncResult.isSuccess(modelsRes) ? modelsRes.value : []
@@ -874,7 +841,7 @@ export function UnoRouterHealthPanel({ connection, providers }: ConnectionSectio
   )
 
   useEffect(() => {
-    if (!isUno || !connection.hasKey) return
+    if (!connection.hasKey) return
     let cancelled = false
     void action
       .run((client) =>
@@ -891,13 +858,14 @@ export function UnoRouterHealthPanel({ connection, providers }: ConnectionSectio
       cancelled = true
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isUno, connection.id, connection.hasKey])
+  }, [connection.id, connection.hasKey])
 
   const inspectModel = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     const key = inspectInput.trim()
     if (!key) return
     const nextExtras = extraModels.includes(key) ? extraModels : [key, ...extraModels]
+    setFilter("all")
     setExtraModels(nextExtras)
     setExpanded((prev) => ({ ...prev, [key]: true }))
     setInspectInput("")
@@ -921,12 +889,10 @@ export function UnoRouterHealthPanel({ connection, providers }: ConnectionSectio
     return list
   }, [overview, filter])
 
-  if (!isUno) return null
-
   return (
     <Card>
       <CardHeader
-        title="UnoRouter supplier health & pricing"
+        title="Supplier health and pricing"
         description={
           overview
             ? `${overview.models.length} model${overview.models.length === 1 ? "" : "s"} inspected · probes today: ${overview.spendToday.smallProbes}/${overview.maxSmallProbesPerDay} small, ${overview.spendToday.fullProbes}/${overview.maxFullProbesPerDay} full (${formatCost({ amount: overview.spendToday.spendUsdMicros / 1_000_000, currency: "USD" })} / ${formatCost({ amount: overview.maxProbeUsdPerDay, currency: "USD" })})`
@@ -936,7 +902,7 @@ export function UnoRouterHealthPanel({ connection, providers }: ConnectionSectio
           <div className="flex flex-wrap items-center gap-2">
             <Segmented<"all" | "issues">
               label="Filter models"
-              size="compact"
+              className="[&>button]:h-7.5!"
               value={filter}
               onValueChange={setFilter}
               options={[
@@ -955,27 +921,29 @@ export function UnoRouterHealthPanel({ connection, providers }: ConnectionSectio
         }
       />
 
-      <form onSubmit={inspectModel} className="mb-4 flex flex-wrap items-end gap-2">
-        <div className="min-w-56 flex-1">
-          <Field
-            label="Inspect any model"
-            description="Type or select any model key on UnoRouter to inspect its supplier groups."
-          >
-            <Input
-              value={inspectInput}
-              onValueChange={setInspectInput}
-              placeholder="e.g. claude-sonnet-4-6, glm-5.4, deepseek-r1"
-              list={`unorouter-models-${connection.id}`}
-              autoCapitalize="none"
-              spellCheck={false}
-            />
-            <datalist id={`unorouter-models-${connection.id}`}>
-              {listedModels.map((m) => (
+      <form onSubmit={inspectModel} className="mb-4 flex items-end gap-2">
+        <Field
+          className="flex-1"
+          label="Model ID"
+          about="Type or select a UnoRouter model ID to inspect its supplier groups."
+        >
+          <Input
+            fullWidth
+            value={inspectInput}
+            onValueChange={setInspectInput}
+            placeholder="Type or select a model"
+            list={`unorouter-models-${connection.id}`}
+            autoCapitalize="none"
+            spellCheck={false}
+          />
+          <datalist id={`unorouter-models-${connection.id}`}>
+            {listedModels
+              .filter((m) => m.missingSince === null)
+              .map((m) => (
                 <option key={m.id} value={m.key} />
               ))}
-            </datalist>
-          </Field>
-        </div>
+          </datalist>
+        </Field>
         <Button
           type="submit"
           hint="Inspects this model’s UnoRouter supplier groups and pricing."
@@ -992,7 +960,7 @@ export function UnoRouterHealthPanel({ connection, providers }: ConnectionSectio
         <p className="text-sm text-muted">
           {filter === "issues"
             ? "No issues detected on inspected models."
-            : "No recently used or inspected models yet. Use a UnoRouter model in chat or type any model key above to inspect its live supplier groups."}
+            : "Select a model above to see its supplier groups."}
         </p>
       )}
 

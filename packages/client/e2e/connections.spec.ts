@@ -54,6 +54,7 @@ test("create, check, edit, route and delete a connection", async ({ page }) => {
 
   await createConnection(page, "Local fake", provider.baseUrl, "sk-fake-key-123456")
   await expect(page.getByText("Key ending in 3456")).toBeVisible()
+  await expect(page.getByRole("tab", { name: "Suppliers" })).toHaveCount(0)
 
   await page.getByRole("button", { name: "Test", exact: true }).click()
   await expect(page.getByText("It works")).toBeVisible()
@@ -236,13 +237,13 @@ test("another user never sees someone's connections", async ({ browser }) => {
 
 dispatcherConnectionTests()
 
-test("UnoRouter aligns price limits and daily probes at the width of the form", async ({ page }, info) => {
-  await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
-  const connection = await asUser(server(), ADMIN.handle, ADMIN.password, (api) =>
+const unoConnection = (name: string) =>
+  asUser(server(), ADMIN.handle, ADMIN.password, (api) =>
     api.CreateConnection({
       kind: "unorouter",
+      apiKey: "synthetic-gateway-0123",
       settings: {
-        name: "Synthetic UnoRouter",
+        name,
         baseUrl: provider.baseUrl,
         compat: {},
         cacheTtlS: null,
@@ -251,6 +252,10 @@ test("UnoRouter aligns price limits and daily probes at the width of the form", 
       }
     })
   )
+
+test("UnoRouter aligns price limits and daily probes at the width of the form", async ({ page }, info) => {
+  await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
+  const connection = await unoConnection("Synthetic UnoRouter")
   await page.goto(`${server().url}/settings/connections/${connection.id}?section=routing`)
   await page.getByText("Daily probe limits and prompt checks", { exact: true }).click()
   const fields = page.getByRole("group", { name: /UnoRouter routing & RouteGuard/ })
@@ -276,4 +281,87 @@ test("UnoRouter aligns price limits and daily probes at the width of the form", 
     })
     if (process.env.SCREENSHOT_DIR) await fields.screenshot({ path: info.outputPath(`unorouter-${width}.png`) })
   }
+})
+
+test("UnoRouter keeps the access token form out of General and forgets cancelled edits", async ({ page }, info) => {
+  await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
+  const connection = await unoConnection("Token test")
+  await page.goto(`${server().url}/settings/connections/${connection.id}`)
+  const add = page.getByRole("button", { name: "Add access token" })
+  const manage = page.getByRole("button", { name: "Manage token" })
+  const dialog = page.getByRole("dialog", { name: "UnoRouter access token" })
+  const input = page.locator('input[name="accessToken"]')
+  const help = page.getByText(/Generating a new token invalidates/)
+  await expect(add).toBeVisible()
+  await expect(input).toHaveCount(0)
+  await expect(help).toHaveCount(0)
+  await add.click()
+  await expect(help).toBeVisible()
+  await input.fill("synthetic-original-4567")
+  await dialog.getByRole("button", { name: "Save token" }).click()
+  await expect(dialog).toBeHidden()
+  await expect(page.getByText("Access token saved (···4567)")).toBeVisible()
+  await page.reload()
+  await expect(manage).toBeVisible()
+  await expect(input).toHaveCount(0)
+  await expect(help).toHaveCount(0)
+  await expect(page.getByRole("button", { name: "Refresh balance" })).toBeVisible()
+  if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: info.outputPath("saved.png"), fullPage: true })
+  await manage.click()
+  await expect(help).toBeHidden()
+  await dialog.getByText("About access tokens").click()
+  await expect(help).toBeVisible()
+  await input.fill("synthetic-cancelled-6789")
+  await page.keyboard.press("Escape")
+  await expect(input).toHaveCount(0)
+  await manage.click()
+  await expect(input).toHaveValue("")
+  await input.fill("synthetic-replacement-7890")
+  await dialog.getByRole("button", { name: "Replace token" }).click()
+  await expect(page.getByText("Access token saved (···7890)")).toBeVisible()
+  await manage.click()
+  await dialog.getByRole("button", { name: "Use same as API key" }).click()
+  await expect(page.getByText("Access token saved (···0123)")).toBeVisible()
+  await manage.click()
+  await dialog.getByRole("button", { name: "Remove token" }).click()
+  await expect(add).toBeVisible()
+  await expect(input).toHaveCount(0)
+})
+
+test("UnoRouter supplier inspection has an aligned, separate tab that keeps its state", async ({ page }, info) => {
+  await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
+  const connection = await unoConnection("Supplier test")
+  await page.goto(`${server().url}/settings/connections/${connection.id}`)
+  const suppliers = page.getByRole("tab", { name: "Suppliers" })
+  const heading = page.getByRole("heading", { name: "Supplier health and pricing" })
+  const input = page.getByLabel("Model ID", { exact: true })
+  const inspect = page.getByRole("button", { name: "Inspect", exact: true })
+  await expect(suppliers).toBeVisible()
+  await expect(heading).toHaveCount(0)
+  await suppliers.click()
+  await expect(heading).toBeVisible()
+  await expect(page).toHaveURL(/section=suppliers/)
+  await page.reload()
+  await expect(suppliers).toHaveAttribute("aria-selected", "true")
+  await expect(input).toBeVisible()
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 900 })
+    const field = (await input.boundingBox())!
+    const button = (await inspect.boundingBox())!
+    expect(button.y).toBe(field.y)
+    expect(button.height).toBe(field.height)
+    expect(button.x).toBeGreaterThan(field.x + field.width)
+    expect(button.x + button.width).toBeLessThanOrEqual(width)
+    if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: info.outputPath(`suppliers-${width}.png`) })
+  }
+  await input.fill("synthetic-model")
+  await inspect.click()
+  await expect(page.getByText("synthetic-model", { exact: true })).toBeVisible()
+  const issues = page.getByRole("button", { name: "With issues" })
+  await issues.click()
+  await page.getByRole("tab", { name: "General" }).click()
+  await expect(heading).toBeHidden()
+  await suppliers.click()
+  await expect(issues).toHaveAttribute("aria-pressed", "true")
+  await expect(page.getByText("synthetic-model", { exact: true })).toBeVisible()
 })

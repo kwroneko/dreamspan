@@ -175,8 +175,24 @@ function ConnectionPanels(props: ConnectionSectionProps) {
           ? "models"
           : "general"
   })
-  const [place, setPlace] = usePlaceParam("section", "", ["", "general", "models", "requests", "routing", "network"])
-  const section = place === "routing" && !hasRouting ? "general" : place || legacySection
+  // Supplier diagnostics query the saved connection, even while the address draft changes.
+  const hasSuppliers = isUnoRouterTarget(connection)
+  const [place, setPlace] = usePlaceParam("section", "", [
+    "",
+    "general",
+    "models",
+    "requests",
+    "routing",
+    "suppliers",
+    "network"
+  ])
+  const section =
+    (place === "routing" && !hasRouting) || (place === "suppliers" && !hasSuppliers)
+      ? "general"
+      : place || legacySection
+  // Defer the live overview until first use, then keep the filter and expanded models across tab switches.
+  const [openedSuppliers, setOpenedSuppliers] = useState(false)
+  if (section === "suppliers" && !openedSuppliers) setOpenedSuppliers(true)
   const form = useRef<HTMLFormElement>(null)
   const focusAfterSwitch = useRef(false)
   useEffect(() => {
@@ -246,7 +262,7 @@ function ConnectionPanels(props: ConnectionSectionProps) {
     <>
       <TabRow
         label="Connection settings"
-        className="max-sm:[&_[role=tab]]:px-1.5! max-sm:[&_[role=tab]]:text-xs"
+        className="max-sm:[&_[role=tab]]:px-1! max-sm:[&_[role=tab]]:text-xs"
         value={section}
         onValueChange={(next) => setPlace(next)}
         tabs={[
@@ -259,6 +275,15 @@ function ConnectionPanels(props: ConnectionSectionProps) {
                   value: "routing" as const,
                   label: "Routing",
                   description: "Provider preferences for all models on this connection."
+                }
+              ]
+            : []),
+          ...(hasSuppliers
+            ? [
+                {
+                  value: "suppliers" as const,
+                  label: "Suppliers",
+                  description: "Inspect UnoRouter supplier health, pricing and issues."
                 }
               ]
             : []),
@@ -464,12 +489,13 @@ function ConnectionPanels(props: ConnectionSectionProps) {
           <SlotOutlet
             slot={connectionSections}
             props={props}
-            except={["default-model", "test", "models", "headers", "route", "token-counting"]}
+            except={["default-model", "test", "models", "headers", "route", "token-counting", "unorouter-health"]}
           />
         </div>
       </div>
       <div hidden={section !== "models"}>{slot("models")}</div>
       <div hidden={section !== "requests"}>{slot("token-counting")}</div>
+      {hasSuppliers && openedSuppliers && <div hidden={section !== "suppliers"}>{slot("unorouter-health")}</div>}
       <div hidden={section !== "network"}>
         <div className="flex flex-col gap-4">
           {slot("headers")}
