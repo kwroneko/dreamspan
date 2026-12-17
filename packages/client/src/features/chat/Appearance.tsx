@@ -11,7 +11,8 @@ import {
   customCssSuspended,
   customCssToApply
 } from "../../ui/appearance.ts"
-import { Button } from "../../ui/Button.tsx"
+import { Icon } from "../../ui/Icon.tsx"
+import { DisplaySection } from "./DisplaySection.tsx"
 import { CustomCssBackups } from "../../ui/customCssBackup.ts"
 import { useCustomCssCopies } from "../../ui/customCssCopies.ts"
 import { RadioGroup, Switch } from "../../ui/Choice.tsx"
@@ -113,15 +114,41 @@ export function CustomCssPreference() {
 export function ThemeSetting() {
   const viewer = useViewPrefs()
   return (
-    <Fieldset legend="Theme" about="Sets light or dark on all your devices.">
+    <Fieldset legend="Theme" about="System follows the light or dark setting on each device.">
       <RadioGroup
+        segmented
+        aria-label="Theme"
         value={viewer.prefs.theme}
         disabled={!viewer.ready}
         onValueChange={(theme) => void viewer.change({ theme })}
         options={[
-          { value: "system", label: "System", description: "Follows your device's light or dark setting." },
-          { value: "light", label: "Light", description: "Always light." },
-          { value: "dark", label: "Dark", description: "Always dark." }
+          {
+            value: "system",
+            label: (
+              <>
+                <Icon name="monitor" className="hidden @min-[16rem]/choices:block" />
+                System
+              </>
+            )
+          },
+          {
+            value: "light",
+            label: (
+              <>
+                <Icon name="sun" className="hidden @min-[16rem]/choices:block" />
+                Light
+              </>
+            )
+          },
+          {
+            value: "dark",
+            label: (
+              <>
+                <Icon name="moon" className="hidden @min-[16rem]/choices:block" />
+                Dark
+              </>
+            )
+          }
         ]}
       />
     </Fieldset>
@@ -133,39 +160,31 @@ export function FontScaleSetting() {
   const [dragged, setDragged] = useState<number | null>(null)
   const value = dragged ?? viewer.prefs.fontScale
   return (
-    <div className="flex flex-col gap-2">
-      <Slider
-        label="Font scale"
-        value={value}
-        min={FONT_SCALE.min}
-        max={FONT_SCALE.max}
-        step={FONT_SCALE.step}
-        largeStep={FONT_SCALE.step * 5}
-        disabled={!viewer.ready}
-        valueText={(scale) => `${scale}%`}
-        onValueChange={setDragged}
-        onValueCommitted={(scale) => {
-          // Applied on commit rather than mid-drag so resizing the root doesn't shift the slider under the pointer.
-          if (scale !== viewer.prefs.fontScale) void viewer.change({ fontScale: scale })
+    <Slider
+      reset={{
+        value: FONT_SCALE.default,
+        label: `Reset to ${FONT_SCALE.default}%`,
+        onClick: () => {
           setDragged(null)
-        }}
-        about={`Scales text and controls across the app on all your devices. Default: ${FONT_SCALE.default}%.`}
-      />
-      {value !== FONT_SCALE.default && (
-        <Button
-          hint="Resets the UI font scale to its default size."
-          variant="ghost"
-          disabled={!viewer.ready}
-          onClick={() => {
-            setDragged(null)
-            void viewer.change({ fontScale: FONT_SCALE.default })
-          }}
-          className="w-fit"
-        >
-          Reset to {FONT_SCALE.default}%
-        </Button>
-      )}
-    </div>
+          void viewer.change({ fontScale: FONT_SCALE.default })
+        }
+      }}
+      label="Font scale"
+      value={value}
+      min={FONT_SCALE.min}
+      max={FONT_SCALE.max}
+      step={FONT_SCALE.step}
+      largeStep={FONT_SCALE.step * 5}
+      disabled={!viewer.ready}
+      valueText={(scale) => `${scale}%`}
+      onValueChange={setDragged}
+      onValueCommitted={(scale) => {
+        // Applied on commit rather than mid-drag so resizing the root doesn't shift the slider under the pointer.
+        if (scale !== viewer.prefs.fontScale) void viewer.change({ fontScale: scale })
+        setDragged(null)
+      }}
+      about={`Scales text and controls across the app on all your devices. Default: ${FONT_SCALE.default}%.`}
+    />
   )
 }
 
@@ -247,8 +266,18 @@ export function CustomCssSetting() {
   const notCopied = copying ? [] : failuresFor(text, copies)
   const count = `${text.length.toLocaleString()} of ${CUSTOM_CSS_MAX.toLocaleString()} characters`
   return (
-    <Fieldset
-      legend="Custom CSS"
+    <DisplaySection
+      title="Custom CSS"
+      icon="code"
+      summary={
+        !text
+          ? "Add your own styles"
+          : suspended
+            ? "Paused in this tab"
+            : viewer.prefs.customCssEnabled
+              ? "Your styles are active"
+              : "Your styles are off"
+      }
       about={
         <>
           Your own CSS, applied after the app's, on all your devices. Set colours and fonts on :root, for example{" "}
@@ -264,6 +293,7 @@ export function CustomCssSetting() {
       }
     >
       <Switch
+        trailing
         checked={viewer.prefs.customCssEnabled}
         disabled={!viewer.ready}
         onCheckedChange={(customCssEnabled) => void viewer.change({ customCssEnabled })}
@@ -314,11 +344,6 @@ export function CustomCssSetting() {
           </div>
         )}
       </div>
-      {viewer.error && (
-        <p role="alert" className="text-sm text-danger">
-          {viewer.error.message}
-        </p>
-      )}
-    </Fieldset>
+    </DisplaySection>
   )
 }

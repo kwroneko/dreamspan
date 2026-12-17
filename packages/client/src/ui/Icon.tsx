@@ -2,6 +2,13 @@
 // accessible name (and a tooltip), so the icon itself is hidden from assistive technology.
 
 const paths = {
+  monitor: ["M3 4h18v13H3z", "M12 17v4", "M8 21h8"],
+  sun: [
+    "M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0",
+    "M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"
+  ],
+  moon: ["M20.5 14A9 9 0 0 1 10 3.5 9 9 0 1 0 20.5 14Z"],
+  code: ["m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"],
   lock: ["M5 11h14v10H5z", "M8 11V7a4 4 0 0 1 8 0v4"],
   home: ["M3 10 12 3l9 7v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z", "M9 21v-8h6v8"],
   person: ["M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2", "M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z"],

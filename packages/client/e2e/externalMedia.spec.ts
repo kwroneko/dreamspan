@@ -4,7 +4,7 @@ import { expect, test } from "@playwright/test"
 import type { EntityId } from "@dreamspan/shared/chat.ts"
 import { SYNTHETIC_TTF } from "./support/syntheticFont.ts"
 import { expectLayout } from "./support/layoutAudit.ts"
-import { openPanel } from "./support/panel.ts"
+import { openPanel, expandDisplaySection } from "./support/panel.ts"
 import { asUser } from "./support/rpc.ts"
 import { ADMIN, apiLogin, serverPerFile, withAdmin } from "./support/server.ts"
 
@@ -243,6 +243,7 @@ for (const width of [1440])
         (await openPanel(page, "This chat")).getByRole("combobox", { name: "Images from other sites in this chat" })
       ).toHaveText("Block")
       const iface = await openPanel(page, "Display")
+      await expandDisplaySection(page, "Formatting & media")
       const account = iface.getByRole("switch", { name: "Images from other sites", exact: true })
       await expect(account).not.toBeChecked()
       await account.click()

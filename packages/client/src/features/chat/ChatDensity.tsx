@@ -16,23 +16,19 @@ export const ChatDensityContext = createContext<ChatDensity>("comfortable")
 export function ChatDensitySetting() {
   const viewer = useViewPrefs()
   return (
-    <Fieldset legend="Message spacing" about="Sets how much room messages take in a chat, on all your devices.">
+    <Fieldset
+      legend="Message spacing"
+      about="Comfortable always shows swipe arrows. Compact shows them on the newest message and when you hover, focus or tap an older one."
+    >
       <RadioGroup
+        segmented
+        aria-label="Message spacing"
         value={viewer.prefs.chatDensity}
         disabled={!viewer.ready}
         onValueChange={(chatDensity) => void viewer.change({ chatDensity })}
         options={[
-          {
-            value: "comfortable",
-            label: "Comfortable",
-            description: "Roomy spacing, with swipe arrows always shown."
-          },
-          {
-            value: "compact",
-            label: "Compact",
-            description:
-              "Fits more of the story on screen. Swipe arrows show on hover, focus or a tap; the newest message always shows them."
-          }
+          { value: "comfortable", label: "Comfortable" },
+          { value: "compact", label: "Compact" }
         ]}
       />
     </Fieldset>

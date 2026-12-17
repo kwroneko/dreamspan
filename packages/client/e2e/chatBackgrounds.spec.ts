@@ -1,7 +1,7 @@
 import { expect, test, type Locator } from "@playwright/test"
 import { Effect } from "effect"
 import sharp from "sharp"
-import { closePanel, openPanel } from "./support/panel.ts"
+import { closePanel, openPanel, expandDisplaySection } from "./support/panel.ts"
 import { gotoWithLayout } from "./support/workbench.ts"
 import { asUser, type Client } from "./support/rpc.ts"
 import { ADMIN, apiLogin, serverPerFile, withAdmin } from "./support/server.ts"
@@ -114,11 +114,12 @@ for (const width of [1440, 390])
       expect(await contrast(surface, text)).toBeGreaterThanOrEqual(4.5)
 
       let panel = await openPanel(page, "Display")
+      await expandDisplaySection(page, "Backgrounds")
       const opacity = panel.getByRole("slider", { name: "Message box opacity" })
       await opacity.focus()
       await opacity.press("Home")
       await expect.poll(async () => (await prefs()).chatBackground.opacity).toBe(50)
-      await panel.getByRole("combobox", { name: "Fit" }).click()
+      await panel.getByRole("combobox", { name: "Image fit" }).click()
       await page.getByRole("option", { name: "Tile" }).click()
       await expect(layer).toHaveCSS("background-repeat", "repeat")
       await expect.poll(() => alphaOf(surface)).toBeCloseTo(0.5, 2)
@@ -134,6 +135,7 @@ for (const width of [1440, 390])
       await page.keyboard.press("Escape")
 
       panel = await openPanel(page, "Display")
+      await expandDisplaySection(page, "This chat’s background")
       const timeline = page.getByTestId("messages")
       const beforeSwitch = await timeline.boundingBox()
       await panel
@@ -156,6 +158,7 @@ for (const width of [1440, 390])
       await page.goto(`${server().url}/chats/${workshop.id}`)
       await verifyWallpaper(first)
       panel = await openPanel(page, "Display")
+      await expandDisplaySection(page, "This chat’s background")
       await panel
         .getByRole("group", { name: "Global gallery", exact: true })
         .getByRole("button", { name: secondName, exact: true })
@@ -188,10 +191,12 @@ for (const width of [1440, 390])
         )
         await page.goto(`${server().url}/chats/${workshop.id}`)
         panel = await openPanel(page, "Display")
+        await expandDisplaySection(page, "This chat’s background")
       }
       await panel.getByRole("button", { name: "Use default", exact: true }).click()
       await verifyWallpaper(first)
 
+      await expandDisplaySection(page, "Backgrounds")
       await panel.getByRole("button", { name: `Remove ${firstName}`, exact: true }).click()
       await expect(panel.getByRole("button", { name: firstName, exact: true })).toHaveCount(0)
       await expect(wallpaper).toHaveCount(0)

@@ -185,10 +185,12 @@ test("a message shows its model with its lab's mark, its date and time, and its 
   await expect(tip(page, /^Written /)).toBeVisible()
   await portrait(reply).getByText("#3").hover()
   await expect(tip(page, "Message 3")).toBeVisible()
-  await portrait(reply)
-    .getByRole("button", { name: /^Generation: 8\.0 s · 214 tokens/ })
-    .hover()
-  await expect(tip(page, "as imported: the text and its reasoning")).toBeVisible()
+  const generation = portrait(reply).getByRole("button", { name: /^Generation: 8\.0 s · 214 tokens/ })
+  await generation.hover()
+  await expect(tip(page, "Click for full details")).toBeVisible()
+  await generation.click()
+  await expect(page.getByText("as imported: the text and its reasoning")).toBeVisible()
+  await page.keyboard.press("Escape")
   await shoot(page, "01-imported-1440")
 
   // The other swipe: another lab, its own figures.

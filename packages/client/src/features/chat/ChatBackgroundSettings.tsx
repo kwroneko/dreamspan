@@ -17,11 +17,12 @@ import { AppClient } from "../../rpc.ts"
 import { useSession } from "../../session.ts"
 import { Button } from "../../ui/Button.tsx"
 import { ContentImage } from "../../ui/ContentImage.tsx"
-import { Fieldset } from "../../ui/Field.tsx"
+import { Field, Fieldset } from "../../ui/Field.tsx"
 import { Icon } from "../../ui/Icon.tsx"
 import { Select } from "../../ui/Select.tsx"
 import { Slider } from "../../ui/Slider.tsx"
 import { onDisplayPrefsChanged, useViewPrefs } from "../../ui/viewPrefs.ts"
+import { DisplaySection } from "./DisplaySection.tsx"
 import { backgroundUrl, previewBackground, useBackgroundPreview } from "./ChatBackdrop.tsx"
 
 const backgroundRequest = async (path: string, options?: RequestInit) => {
@@ -141,19 +142,25 @@ function Gallery({
 }
 
 function BackgroundChoice({
-  label,
+  inherit,
   pressed,
   disabled,
   choose
 }: {
-  label: string
+  inherit?: string
   pressed: boolean
   disabled: boolean
   choose: () => void
 }) {
   return (
-    <Button className={choiceStyle(pressed)} aria-pressed={pressed} disabled={disabled} onClick={choose}>
-      {label}
+    <Button
+      className="h-auto! min-h-9 max-w-full whitespace-normal! aria-pressed:border-accent aria-pressed:bg-accent/10 aria-pressed:text-accent"
+      aria-pressed={pressed}
+      disabled={disabled}
+      onClick={choose}
+    >
+      <Icon name={inherit ? "layers" : "ban"} size={14} />
+      {inherit ?? "None (solid)"}
     </Button>
   )
 }
@@ -164,8 +171,10 @@ function ManagedGallery({
   label,
   selected,
   disabled,
-  choose
+  choose,
+  choices
 }: {
+  choices: React.ReactNode
   gallery: ReturnType<typeof useGallery>
   chatId?: ChatId
   label: string
@@ -197,14 +206,6 @@ function ManagedGallery({
 
   return (
     <>
-      <Gallery
-        label={label}
-        items={gallery.items}
-        selected={selected}
-        choose={choose}
-        disabled={disabled || action.pending}
-        remove={(id) => void change(galleryPath(chatId, id), { method: "DELETE" })}
-      />
       <input
         ref={input}
         type="file"
@@ -224,9 +225,27 @@ function ManagedGallery({
             })
         }}
       />
-      <Button className="w-fit" onClick={() => input.current?.click()} disabled={disabled} pending={action.pending}>
-        {chatId === undefined ? "Upload" : "Upload for this chat"}
-      </Button>
+      <div className="flex flex-wrap gap-2">
+        {choices}
+        <Button
+          className="h-auto! min-h-9 max-w-full whitespace-normal!"
+          onClick={() => input.current?.click()}
+          disabled={disabled}
+          pending={action.pending}
+        >
+          <Icon name="upload" />
+          {chatId === undefined ? "Upload" : "Upload for this chat"}
+        </Button>
+      </div>
+      {chatId && gallery.items.length > 0 && <h3 className="pt-1 text-xs font-medium text-muted">{label}</h3>}
+      <Gallery
+        label={label}
+        items={gallery.items}
+        selected={selected}
+        choose={choose}
+        disabled={disabled || action.pending}
+        remove={(id) => void change(galleryPath(chatId, id), { method: "DELETE" })}
+      />
       {gallery.failed && (
         <Button className="w-fit" onClick={() => gallery.refresh()}>
           Reload backgrounds
@@ -258,41 +277,48 @@ export function ThisChatBackgroundSettings({ chatId, scene }: { chatId: ChatId; 
   }
   const followsScene = scene !== undefined && scene.mode !== "default"
   return (
-    <Fieldset legend="This chat’s background">
-      {selected === undefined && followsScene && (
-        <p className="text-sm text-muted">Active from scene: {sceneBackgroundName(scene)}</p>
-      )}
-      <div className="grid w-full max-w-sm grid-cols-2 gap-2">
-        <BackgroundChoice
-          label={followsScene ? "Follow scene" : "Use default"}
-          pressed={selected === undefined}
+    <DisplaySection
+      title="This chat’s background"
+      icon="image"
+      summary={
+        selected === undefined
+          ? followsScene
+            ? sceneBackgroundName(scene)
+            : "Using the default"
+          : selected === null
+            ? "Solid colour"
+            : (local.items.find((item) => item.mediaId === selected)?.name ??
+              global.items.find((item) => item.mediaId === selected)?.name ??
+              "Custom image")
+      }
+    >
+      <div className="flex min-w-0 flex-col gap-2">
+        {selected === undefined && followsScene && (
+          <p className="text-sm text-muted">Active from scene: {sceneBackgroundName(scene)}</p>
+        )}
+        <ManagedGallery
+          choices={
+            <>
+              <BackgroundChoice
+                inherit={followsScene ? "Follow scene" : "Use default"}
+                pressed={selected === undefined}
+                disabled={disabled}
+                choose={() => choose(undefined)}
+              />
+              <BackgroundChoice pressed={selected === null} disabled={disabled} choose={() => choose(null)} />
+            </>
+          }
+          gallery={local}
+          chatId={chatId}
+          label="This chat’s images"
+          selected={selected}
+          choose={choose}
           disabled={disabled}
-          choose={() => choose(undefined)}
         />
-        <BackgroundChoice
-          label="None (solid)"
-          pressed={selected === null}
-          disabled={disabled}
-          choose={() => choose(null)}
-        />
+        {global.items.length > 0 && <h3 className="pt-1 text-xs font-medium text-muted">Global gallery</h3>}
+        <Gallery label="Global gallery" items={global.items} selected={selected} choose={choose} disabled={disabled} />
       </div>
-      <h3 className="text-sm font-medium text-text">This chat’s images</h3>
-      <ManagedGallery
-        gallery={local}
-        chatId={chatId}
-        label="This chat’s images"
-        selected={selected}
-        choose={choose}
-        disabled={disabled}
-      />
-      <h3 className="text-sm font-medium text-text">Global gallery</h3>
-      <Gallery label="Global gallery" items={global.items} selected={selected} choose={choose} disabled={disabled} />
-      {viewer.error && (
-        <p role="alert" className="text-sm text-danger">
-          {viewer.error.message}
-        </p>
-      )}
-    </Fieldset>
+    </DisplaySection>
   )
 }
 
@@ -314,75 +340,24 @@ export function ChatBackgroundSettings() {
   return (
     <>
       <Fieldset legend="Chat background (default)" about="Main background for all your chats.">
-        <div className="grid w-full max-w-sm grid-cols-2 gap-2">
-          <BackgroundChoice
-            label="None (solid)"
-            pressed={main === null}
-            disabled={disabled}
-            choose={() => choose(null)}
-          />
-        </div>
         <ManagedGallery
+          choices={<BackgroundChoice pressed={main === null} disabled={disabled} choose={() => choose(null)} />}
           gallery={gallery}
           label="Background gallery"
           selected={main}
           choose={choose}
           disabled={disabled}
         />
-        <Slider
-          label="Message box opacity"
-          value={appearance.opacity}
-          min={BACKGROUND_OPACITY.min}
-          max={BACKGROUND_OPACITY.max}
-          step={1}
-          disabled={!enabled}
-          valueText={(value) => `${value}%`}
-          onValueChange={(opacity) => previewBackground({ opacity })}
-          onValueCommitted={(opacity) => {
-            if (opacity !== viewer.prefs.chatBackground.opacity) void setAppearance({ opacity })
-            previewBackground(null)
-          }}
-        />
-        <Button
-          className="w-fit"
-          variant="ghost"
-          disabled={!enabled || appearance.opacity === BACKGROUND_OPACITY.default}
-          onClick={() => void setAppearance({ opacity: BACKGROUND_OPACITY.default })}
-        >
-          Reset opacity to {BACKGROUND_OPACITY.default}%
-        </Button>
-        <Select
-          ariaLabel="Fit"
-          value={appearance.fit}
-          disabled={!enabled}
-          items={fits}
-          onValueChange={(fit) => void setAppearance({ fit })}
-        />
-        <Slider
-          label="Background blur"
-          value={appearance.blur}
-          min={BACKGROUND_BLUR.min}
-          max={BACKGROUND_BLUR.max}
-          step={1}
-          disabled={!enabled}
-          valueText={(value) => `${value} px`}
-          onValueChange={(blur) => previewBackground({ blur })}
-          onValueCommitted={(blur) => {
-            if (blur !== viewer.prefs.chatBackground.blur) void setAppearance({ blur })
-            previewBackground(null)
-          }}
-        />
       </Fieldset>
       <Fieldset legend="Workshop background" about="Applies to workshops across your account.">
-        <div className="grid w-full max-w-sm grid-cols-2 gap-2">
+        <div className="flex flex-wrap gap-2">
           <BackgroundChoice
-            label="Inherit main background"
+            inherit="Use chat default"
             pressed={workshop === "inherit"}
             disabled={disabled}
             choose={() => void viewer.change({ workshopBackground: "inherit" })}
           />
           <BackgroundChoice
-            label="None (solid)"
             pressed={workshop === null}
             disabled={disabled}
             choose={() => void viewer.change({ workshopBackground: null })}
@@ -395,12 +370,57 @@ export function ChatBackgroundSettings() {
           choose={(mediaId) => void viewer.change({ workshopBackground: mediaId })}
           disabled={disabled}
         />
-        {viewer.error && (
-          <p role="alert" className="text-sm text-danger">
-            {viewer.error.message}
-          </p>
-        )}
       </Fieldset>
+      <div className="flex flex-col gap-3 border-t border-border pt-4">
+        <Field label="Image fit">
+          <Select
+            value={appearance.fit}
+            disabled={!enabled}
+            items={fits}
+            onValueChange={(fit) => void setAppearance({ fit })}
+          />
+        </Field>
+        <div className="grid gap-4 @lg:grid-cols-2 @lg:gap-6">
+          <Slider
+            reset={{
+              value: BACKGROUND_BLUR.default,
+              label: "Reset blur to 0 px",
+              onClick: () => void setAppearance({ blur: BACKGROUND_BLUR.default })
+            }}
+            label="Background blur"
+            value={appearance.blur}
+            min={BACKGROUND_BLUR.min}
+            max={BACKGROUND_BLUR.max}
+            step={1}
+            disabled={!enabled}
+            valueText={(value) => `${value} px`}
+            onValueChange={(blur) => previewBackground({ blur })}
+            onValueCommitted={(blur) => {
+              if (blur !== viewer.prefs.chatBackground.blur) void setAppearance({ blur })
+              previewBackground(null)
+            }}
+          />
+          <Slider
+            reset={{
+              value: BACKGROUND_OPACITY.default,
+              label: `Reset opacity to ${BACKGROUND_OPACITY.default}%`,
+              onClick: () => void setAppearance({ opacity: BACKGROUND_OPACITY.default })
+            }}
+            label="Message box opacity"
+            value={appearance.opacity}
+            min={BACKGROUND_OPACITY.min}
+            max={BACKGROUND_OPACITY.max}
+            step={1}
+            disabled={!enabled}
+            valueText={(value) => `${value}%`}
+            onValueChange={(opacity) => previewBackground({ opacity })}
+            onValueCommitted={(opacity) => {
+              if (opacity !== viewer.prefs.chatBackground.opacity) void setAppearance({ opacity })
+              previewBackground(null)
+            }}
+          />
+        </div>
+      </div>
     </>
   )
 }

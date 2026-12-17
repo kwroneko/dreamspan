@@ -1,7 +1,7 @@
 // Adversarial reading-mode regressions. Only synthetic content and the fake generator.
 import { join } from "node:path"
 import { expectLayout } from "./support/layoutAudit.ts"
-import { openPanel } from "./support/panel.ts"
+import { openPanel, expandDisplaySection } from "./support/panel.ts"
 import { level1 } from "./support/summaries.ts"
 import { expect, test } from "@playwright/test"
 import { Effect } from "effect"
@@ -130,6 +130,7 @@ test("a second tab receives the account's spacing choice", async ({ context, pag
   await second.goto(`${server().url}/chats/${chatId}`)
   await expect(second.getByTestId("messages")).toHaveAttribute("data-chat-density", "comfortable")
   const panel = await openPanel(page, "Display")
+  await expandDisplaySection(page, "Layout & input")
   await panel.getByRole("radio", { name: /^Compact/ }).click()
   await expect(second.getByTestId("messages")).toHaveAttribute("data-chat-density", "compact")
   await panel.getByRole("radio", { name: /^Comfortable/ }).click()

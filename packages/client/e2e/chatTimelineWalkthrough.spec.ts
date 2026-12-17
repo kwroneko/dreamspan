@@ -8,7 +8,7 @@ import { writeRealisticStFolder } from "../../server/test/support/stRealistic.ts
 import { ADMIN, apiLogin, serverPerFile, withAdmin } from "./support/server.ts"
 import { type Client, loginCookie, withCookie } from "./support/rpc.ts"
 import { startProvider, type FakeProvider } from "./support/provider.ts"
-import { closePanel, openPanel } from "./support/panel.ts"
+import { closePanel, openPanel, expandDisplaySection } from "./support/panel.ts"
 import { closePortrait } from "./support/portrait.ts"
 import { expectTextBox } from "./support/textbox.ts"
 
@@ -157,6 +157,7 @@ for (const width of [1440, 390])
       await shoot(page, `portrait-${width}-${colorScheme}`)
       await closePortrait(page)
       const display = await openPanel(page, "Display")
+      await expandDisplaySection(page, "Layout & input")
       await display.getByLabel("Message portrait size", { exact: true }).click()
       await expect(page.getByRole("option", { name: "Large (84 × 126)" })).toBeVisible()
       await shoot(page, `portrait-size-${width}-${colorScheme}`)

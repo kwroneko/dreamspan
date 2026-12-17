@@ -1,3 +1,4 @@
+import { expandDisplaySection } from "./support/panel.ts"
 import { join } from "node:path"
 import { expect, test } from "@playwright/test"
 import { Effect } from "effect"
@@ -138,6 +139,7 @@ for (const width of [1440, 390])
         })
       )
       await page.goto(`${server().url}/chats/${fixture.chat.id}?panel=display`)
+      await expandDisplaySection(page, "Formatting & media")
       const reply = page.locator(`article[data-slot="${fixture.model.slotId}"]`)
       await expect(reply.locator(".markdown")).toHaveText("Hi {{user}}")
       await page.getByRole("switch", { name: /^Expand macros in model output/ }).click()

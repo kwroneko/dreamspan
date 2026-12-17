@@ -14,7 +14,7 @@ import type { ChatId, EntityId, SlotId } from "@dreamspan/shared/chat.ts"
 import { Effect } from "effect"
 import { expectLayout } from "./support/layoutAudit.ts"
 import { messageMenu } from "./support/message.ts"
-import { closePanel, openPanel } from "./support/panel.ts"
+import { closePanel, openPanel, expandDisplaySection } from "./support/panel.ts"
 import { loginCookie, withCookie } from "./support/rpc.ts"
 import { ADMIN, apiLogin, serverPerFile, withAdmin } from "./support/server.ts"
 
@@ -145,6 +145,7 @@ const stopWatching = (page: Page) =>
 /** Picks a spacing in the Interface panel, as a user does. */
 const choose = async (page: Page, density: Density, keepOpen = false) => {
   const tab = await openPanel(page, "Display")
+  await expandDisplaySection(page, "Layout & input")
   const radio = tab.getByRole("radio", { name: density === "compact" ? /^Compact/ : /^Comfortable/ })
   await radio.scrollIntoViewIfNeeded()
   await radio.click()
@@ -250,6 +251,7 @@ for (const width of [1440, 390] as const)
 
       // The control is with the other chat display choices, and explains itself.
       const tab = await openPanel(page, "Display")
+      await expandDisplaySection(page, "Layout & input")
       await expect(tab.getByRole("group", { name: "Message spacing" })).toBeVisible()
       await expect(tab.getByRole("radio", { name: /^Comfortable/ })).toBeChecked()
       await expectLayout(page, info, `interface panel ${width} ${theme}`)

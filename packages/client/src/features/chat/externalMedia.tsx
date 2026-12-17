@@ -104,6 +104,7 @@ export function ExternalMediaDefault() {
   return (
     <div className="flex flex-col gap-2">
       <Switch
+        trailing
         checked={media.prefs.default}
         disabled={!media.ready || media.pending}
         onCheckedChange={(on) => void media.change({ _tag: "Default" }, on)}

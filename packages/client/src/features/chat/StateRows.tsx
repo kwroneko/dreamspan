@@ -9,7 +9,7 @@ import { useParams } from "@tanstack/react-router"
 import { useState, useSyncExternalStore } from "react"
 import { Button } from "../../ui/Button.tsx"
 import { Switch } from "../../ui/Choice.tsx"
-import { Fieldset } from "../../ui/Field.tsx"
+import { DisplaySection } from "./DisplaySection.tsx"
 import { Icon } from "../../ui/Icon.tsx"
 import { Tooltip } from "../../ui/Tooltip.tsx"
 import { useViewPrefs } from "../../ui/viewPrefs.ts"
@@ -144,23 +144,35 @@ export function StateMarkerSettings() {
   const sorted = [...kinds].sort((a, b) => a.order - b.order)
   if (sorted.length === 0) return null
   return (
-    <Fieldset
-      legend="Changes shown in the chat"
-      about="A small line under the message after which something changed for the replies that follow. Only you see these lines: they're never sent to the model, exported or numbered."
+    <DisplaySection
+      title="Chat activity"
+      icon="activity"
+      summary="Changes to the cast, model, notes and scene"
+      about="Show these changes between messages. Only you see them. They stay out of prompts and exports."
     >
-      {sorted.map((kind) => (
-        <Switch
-          key={kind.id}
-          checked={choices[kind.id] !== false}
-          disabled={!viewer.ready}
-          onCheckedChange={(next) =>
-            void viewer.change({ stateMarkers: { ...choices, [kind.id]: next } }, { stateMarkers: { [kind.id]: next } })
-          }
-          about={kind.description}
-        >
-          {kind.label}
-        </Switch>
-      ))}
-    </Fieldset>
+      <div
+        role="group"
+        aria-label="Changes shown in the chat"
+        className="grid gap-x-6 divide-y divide-border @lg:grid-cols-2 @lg:divide-y-0"
+      >
+        {sorted.map((kind) => (
+          <Switch
+            trailing
+            key={kind.id}
+            checked={choices[kind.id] !== false}
+            disabled={!viewer.ready}
+            onCheckedChange={(next) =>
+              void viewer.change(
+                { stateMarkers: { ...choices, [kind.id]: next } },
+                { stateMarkers: { [kind.id]: next } }
+              )
+            }
+            about={kind.description}
+          >
+            {kind.label}
+          </Switch>
+        ))}
+      </div>
+    </DisplaySection>
   )
 }

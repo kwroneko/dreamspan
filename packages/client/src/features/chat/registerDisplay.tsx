@@ -85,10 +85,11 @@ export const registerDisplay = () => [
     icon: "type",
     component: ({ view }) => (
       <DisplaySettings
+        sidebar
         chatId={view.chat?.status === "pending" ? undefined : view.chat?.id}
         scene={view.cast?.background}
       />
     ),
-    pending: () => <DisplaySettings />
+    pending: () => <DisplaySettings sidebar />
   })
 ]

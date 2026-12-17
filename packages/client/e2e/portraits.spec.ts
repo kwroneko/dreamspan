@@ -1,5 +1,5 @@
 import { expect, type Page, test } from "@playwright/test"
-import { closePanel, openPanel } from "./support/panel.ts"
+import { closePanel, openPanel, expandDisplaySection } from "./support/panel.ts"
 import { pickPendingPersona } from "./support/cast.ts"
 import { hideAppNavigation, showAppNavigation } from "./support/appMenu.ts"
 import { closePortrait, portraitView, portraitPng } from "./support/portrait.ts"
@@ -52,10 +52,12 @@ const chat = async (page: Page) => {
 }
 const select = async (page: Page, field: string, option: string) => {
   const display = await openPanel(page, "Display")
+  await expandDisplaySection(page, "Layout & input")
   await display.getByLabel(field, { exact: true }).click()
   await page.getByRole("option", { name: option, exact: true }).click()
   if (option === "Large (84 × 126)") {
     await page.reload()
+    await expandDisplaySection(page, "Layout & input")
     await expect(page.getByLabel(field, { exact: true })).toHaveText(option)
   }
   await closePanel(page)

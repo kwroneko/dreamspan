@@ -5,7 +5,7 @@ import { Effect } from "effect"
 import { ADMIN, apiLogin, serverPerFile, withAdmin } from "./support/server.ts"
 import { type Client, loginCookie, withCookie } from "./support/rpc.ts"
 import { condensed, level1 } from "./support/summaries.ts"
-import { closePanel, openPanel } from "./support/panel.ts"
+import { closePanel, openPanel, expandDisplaySection } from "./support/panel.ts"
 import { expectTextBox } from "./support/textbox.ts"
 
 const server = serverPerFile(withAdmin)
@@ -157,6 +157,7 @@ test("viewer preferences belong to the account and patches preserve independent 
     const panel = await openPanel(page, "Summaries")
     await expect(panel.getByRole("switch", { name: "Coverage rail" })).not.toBeChecked()
     await openPanel(page, "Display")
+    await expandDisplaySection(page, "Layout & input")
     await expect(page.getByLabel("Message portrait size", { exact: true })).toHaveText("Small (60 × 90)")
   } finally {
     await context.close()

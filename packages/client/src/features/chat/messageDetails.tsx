@@ -10,7 +10,7 @@ import type { PathEntry } from "@dreamspan/shared/chat.ts"
 import { type ComponentProps, type ComponentType, useLayoutEffect, useRef, useSyncExternalStore } from "react"
 import { makeRegistry } from "../../registry.ts"
 import { Switch } from "../../ui/Choice.tsx"
-import { Fieldset } from "../../ui/Field.tsx"
+import { DisplaySection } from "./DisplaySection.tsx"
 import { Tooltip } from "../../ui/Tooltip.tsx"
 import { useViewPrefs } from "../../ui/viewPrefs.ts"
 import { GenericModelMark, markFor, providerLabel, useModelMarks } from "./modelMarks.tsx"
@@ -62,27 +62,43 @@ export function MessageDetailSettings() {
   const sorted = [...entries].sort((a, b) => (a.place === b.place ? a.order - b.order : a.place === "header" ? -1 : 1))
   if (sorted.length === 0) return null
   return (
-    <Fieldset legend="Message details">
-      {sorted.map((detail) => {
-        const on = choices[detail.id] !== false
-        return (
-          <Switch
-            key={detail.id}
-            checked={on}
-            disabled={!viewer.ready}
-            onCheckedChange={(next) =>
-              void viewer.change(
-                { messageDetails: { ...choices, [detail.id]: next } },
-                { messageDetails: { [detail.id]: next } }
-              )
-            }
-            about={detail.description}
-          >
-            {detail.label}
-          </Switch>
-        )
-      })}
-    </Fieldset>
+    <DisplaySection title="Message details" icon="info" summary="Time, cost, model and token counts">
+      <div className="grid gap-4 @lg:grid-cols-2">
+        {(["header", "portrait"] as const).map((place) => {
+          const items = sorted.filter((detail) => detail.place === place)
+          if (!items.length) return null
+          return (
+            <div key={place} className="min-w-0">
+              <h3 className="mb-1 text-xs font-medium text-muted">
+                {place === "header" ? "Beside the name" : "Below the portrait"}
+              </h3>
+              <div className="divide-y divide-border">
+                {items.map((detail) => {
+                  const on = choices[detail.id] !== false
+                  return (
+                    <Switch
+                      trailing
+                      key={detail.id}
+                      checked={on}
+                      disabled={!viewer.ready}
+                      onCheckedChange={(next) =>
+                        void viewer.change(
+                          { messageDetails: { ...choices, [detail.id]: next } },
+                          { messageDetails: { [detail.id]: next } }
+                        )
+                      }
+                      about={detail.description}
+                    >
+                      {detail.label}
+                    </Switch>
+                  )
+                })}
+              </div>
+            </div>
+          )
+        })}
+      </div>
+    </DisplaySection>
   )
 }
 

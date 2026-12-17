@@ -1,3 +1,4 @@
+import { expandDisplaySection } from "./panel.ts"
 import { test, expect } from "@playwright/test"
 import { readFile, mkdir } from "node:fs/promises"
 import { join } from "node:path"
@@ -130,6 +131,7 @@ export const pluginDisplayCopyTests = (options: { readonly layoutOnly?: boolean 
           await page.getByRole("dialog").getByRole("button", { name: "Turn on", exact: true }).click()
           await expect(page.getByRole("dialog")).toHaveCount(0, { timeout: 90000 })
           await page.goto(chatUrl + "?panel=interface")
+          await expandDisplaySection(page, "Formatting & media")
           await expect(page.locator(".markdown").filter({ hasText: marker }).first()).toBeVisible()
           await expect(page.getByRole("list", { name: "Replaced display rules" })).toContainText(label)
           await expect(page.getByRole("list", { name: "Replaced display rules" })).toContainText("Replaced by")

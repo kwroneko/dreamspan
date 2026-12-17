@@ -5,7 +5,7 @@
 import { expect, test } from "@playwright/test"
 import { Effect } from "effect"
 import { expectLayout } from "./support/layoutAudit.ts"
-import { closePanel } from "./support/panel.ts"
+import { closePanel, expandDisplaySection } from "./support/panel.ts"
 import { asUser } from "./support/rpc.ts"
 import { ADMIN, apiLogin, serverPerFile, withAdmin } from "./support/server.ts"
 
@@ -110,6 +110,7 @@ for (const width of [1440, 390])
 
       // Only the last message's panel runs; the older one waits for Run panel.
       await page.goto(`${server().url}/chats/${fixture.chat.id}?panel=interface`)
+      await expandDisplaySection(page, "Formatting & media")
       await page.getByRole("combobox", { name: /^Run panels in/ }).click()
       await page.getByRole("option", { name: "The last message", exact: true }).click()
       await expect(page.getByRole("combobox", { name: /^Run panels in/ })).toHaveText("The last message")

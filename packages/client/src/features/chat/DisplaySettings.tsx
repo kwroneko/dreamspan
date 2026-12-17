@@ -31,6 +31,7 @@ import { approvedScripts, CardScripts } from "./displayScripts.ts"
 import type { ChatSurfaceProps } from "./presentation.tsx"
 import type { ChatSession } from "./session.ts"
 
+import { DisplaySection, DisplaySidebar } from "./DisplaySection.tsx"
 import { CustomCssSetting, FontScaleSetting, ThemeSetting } from "./Appearance.tsx"
 import { ChatDensitySetting } from "./ChatDensity.tsx"
 import { ChatWidthSetting } from "./ChatWidth.tsx"
@@ -262,88 +263,128 @@ export function DisplayProvider({ session, view, children }: ChatSurfaceProps) {
 }
 export function DisplaySettings({
   chatId,
-  scene
+  scene,
+  sidebar = false
 }: {
   chatId?: ChatId | undefined
   scene?: SceneBackground | undefined
+  sidebar?: boolean
 }) {
   const viewer = useViewPrefs()
   return (
-    <div className="flex flex-col gap-6">
-      {chatId && <ThisChatBackgroundSettings chatId={chatId} scene={scene} />}
-      {chatId && <h2 className="text-base font-semibold text-text">Account-wide display settings</h2>}
-      <ThemeSetting />
-      <FontScaleSetting />
-      <ChatBackgroundSettings />
-      <ChatWidthSetting />
-      <ChatDensitySetting />
-      <Fieldset legend="Enter sends" about="Ctrl/Cmd+Enter always sends; Shift+Enter adds a line.">
-        <RadioGroup
-          value={viewer.prefs.enterSends}
-          disabled={!viewer.ready}
-          onValueChange={(enterSends) => void viewer.change({ enterSends })}
-          options={[
-            {
-              value: "automatic",
-              label: "Automatic",
-              description: "Enter sends on a desktop keyboard and inserts a line on touch devices."
-            },
-            { value: "always", label: "Always", description: "Enter sends on every device." },
-            { value: "never", label: "Never", description: "Enter inserts a line. Ctrl/Cmd+Enter sends." }
-          ]}
-        />
-      </Fieldset>
-      <Field
-        label="Message portrait size"
-        about="Sets message portrait size on all your devices."
-        error={viewer.error?.message}
-      >
-        <Select<typeof viewer.prefs.portraitSize>
-          value={viewer.prefs.portraitSize}
-          onValueChange={(portraitSize) => void viewer.change({ portraitSize })}
-          items={[
-            { value: "small", label: "Smallest (48 × 72)" },
-            { value: "default", label: "Small (60 × 90)" },
-            { value: "large", label: "Medium (72 × 108)" },
-            { value: "largest", label: "Large (84 × 126)" }
-          ]}
-        />
-      </Field>
-      <MessageColorSettings />
-      <MessageDetailSettings />
-      <StateMarkerSettings />
-      <Fieldset
-        legend="Display transformations"
-        about="Change only what you see: the text you edit, copy and send stays as written."
-      >
-        <Switch
-          checked={viewer.prefs.outputMacros}
-          disabled={!viewer.ready || viewer.pending}
-          onCheckedChange={(outputMacros) => void viewer.change({ outputMacros })}
-          about="Show names and other values in place of macros such as {{user}} in completed replies. Your messages stay as written."
-        >
-          Expand macros in model output
-        </Switch>
-        <Switch
-          checked={viewer.prefs.displayRegex}
-          disabled={!viewer.ready || viewer.pending}
-          onCheckedChange={(displayRegex) => void viewer.change({ displayRegex })}
-          about="Apply regex scripts to how messages look. Preset and card scripts need your approval first. Scripts that change prompts or saved messages have their own controls."
-        >
-          Use display regex scripts
-        </Switch>
-        <ReplacedDisplayRules />
-        <HtmlFormattingSwitch />
-        <ExternalMediaDefault />
-        <PanelDepthSelect />
+    <DisplaySidebar value={sidebar}>
+      <div className="min-w-0">
+        {chatId && <ThisChatBackgroundSettings chatId={chatId} scene={scene} />}
+        {sidebar && (
+          <div
+            className={`pb-2 text-xs font-medium tracking-wide text-muted uppercase ${chatId ? "border-t border-border pt-5" : ""}`}
+          >
+            Account-wide settings
+          </div>
+        )}
         {viewer.error && (
           <p role="alert" className="text-sm text-danger">
             {viewer.error.message}
           </p>
         )}
-      </Fieldset>
-      <CustomCssSetting />
-    </div>
+        <div
+          className={
+            sidebar
+              ? "divide-y divide-border"
+              : "flex flex-col gap-6 [&>section]:rounded-lg [&>section]:border [&>section]:border-border [&>section]:bg-surface [&>section]:p-4"
+          }
+        >
+          <DisplaySection title="Appearance" icon="type" summary="Theme, font scale and message colours" defaultOpen>
+            <div className="grid gap-4 @lg:grid-cols-2 @lg:gap-6">
+              <ThemeSetting />
+              <FontScaleSetting />
+            </div>
+            <MessageColorSettings />
+          </DisplaySection>
+          <DisplaySection title="Layout & input" icon="sliders" summary="Chat width, spacing, portraits and Enter key">
+            <div className="grid gap-4 @lg:grid-cols-2 @lg:gap-x-6">
+              <ChatWidthSetting />
+              <ChatDensitySetting />
+              <Field
+                className="gap-2!"
+                label="Message portrait size"
+                about="Sets message portrait size on all your devices."
+              >
+                <Select<typeof viewer.prefs.portraitSize>
+                  disabled={!viewer.ready}
+                  value={viewer.prefs.portraitSize}
+                  onValueChange={(portraitSize) => void viewer.change({ portraitSize })}
+                  items={[
+                    { value: "small", label: "Smallest (48 × 72)" },
+                    { value: "default", label: "Small (60 × 90)" },
+                    { value: "large", label: "Medium (72 × 108)" },
+                    { value: "largest", label: "Large (84 × 126)" }
+                  ]}
+                />
+              </Field>
+              <Fieldset legend="Enter sends" about="Ctrl/Cmd+Enter always sends. Shift+Enter adds a line.">
+                <RadioGroup
+                  segmented
+                  aria-label="Enter sends"
+                  value={viewer.prefs.enterSends}
+                  disabled={!viewer.ready}
+                  onValueChange={(enterSends) => void viewer.change({ enterSends })}
+                  options={[
+                    { value: "automatic", label: "Automatic" },
+                    { value: "always", label: "Always" },
+                    { value: "never", label: "Never" }
+                  ]}
+                />
+                <p className="text-xs text-muted">
+                  {viewer.prefs.enterSends === "automatic"
+                    ? "Enter sends on desktop and adds a line on touch devices."
+                    : viewer.prefs.enterSends === "always"
+                      ? "Enter sends on every device. Shift+Enter adds a line."
+                      : "Enter adds a line. Ctrl/Cmd+Enter sends."}
+                </p>
+              </Fieldset>
+            </div>
+          </DisplaySection>
+          <DisplaySection title="Backgrounds" icon="image" summary="Chat and workshop defaults, fit, blur and opacity">
+            <ChatBackgroundSettings />
+          </DisplaySection>
+          <MessageDetailSettings />
+          <StateMarkerSettings />
+          <DisplaySection
+            title="Formatting & media"
+            icon="layers"
+            summary="Macros, regex, HTML panels and external images"
+            about="These settings affect how messages appear. The text you edit, copy and send stays as written."
+          >
+            <div className="divide-y divide-border">
+              <Switch
+                trailing
+                checked={viewer.prefs.outputMacros}
+                disabled={!viewer.ready || viewer.pending}
+                onCheckedChange={(outputMacros) => void viewer.change({ outputMacros })}
+                about="Show names and other values in place of macros such as {{user}} in completed replies. Your messages stay as written."
+              >
+                Expand macros in model output
+              </Switch>
+              <Switch
+                trailing
+                checked={viewer.prefs.displayRegex}
+                disabled={!viewer.ready || viewer.pending}
+                onCheckedChange={(displayRegex) => void viewer.change({ displayRegex })}
+                about="Apply regex scripts to how messages look. Preset and card scripts need your approval first. Scripts that change prompts or saved messages have their own controls."
+              >
+                Use display regex scripts
+              </Switch>
+              <ReplacedDisplayRules />
+              <HtmlFormattingSwitch />
+              <ExternalMediaDefault />
+            </div>
+            <PanelDepthSelect />
+          </DisplaySection>
+          <CustomCssSetting />
+        </div>
+      </div>
+    </DisplaySidebar>
   )
 }
 

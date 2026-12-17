@@ -102,6 +102,7 @@ export function HtmlFormattingSwitch() {
   const viewer = useViewPrefs()
   return (
     <Switch
+      trailing
       checked={viewer.prefs.htmlFormatting}
       disabled={!viewer.ready || viewer.pending}
       onCheckedChange={(htmlFormatting) => void viewer.change({ htmlFormatting })}

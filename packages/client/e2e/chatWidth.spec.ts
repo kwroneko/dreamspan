@@ -10,7 +10,7 @@ import { expect, type Locator, type Page, test } from "@playwright/test"
 import { CHAT_WIDTH } from "@dreamspan/shared/chatApi.ts"
 import type { ChatId, EntityId, SlotId } from "@dreamspan/shared/chat.ts"
 import { Effect } from "effect"
-import { openPanel } from "./support/panel.ts"
+import { openPanel, expandDisplaySection } from "./support/panel.ts"
 import { startProvider, type FakeProvider } from "./support/provider.ts"
 import { type Client, loginCookie, withCookie } from "./support/rpc.ts"
 import { ADMIN, apiLogin, serverPerFile, withAdmin } from "./support/server.ts"
@@ -225,6 +225,7 @@ test("the chat width follows its slider live, saves on release, and follows the 
   const before = (await bounds(column(page))).width
   expect(Math.round(before)).toBe(CHAT_WIDTH.default)
   const panel = await openPanel(page, "Display")
+  await expandDisplaySection(page, "Layout & input")
   const slider = panel.getByRole("slider", { name: "Chat width" })
   await expect(slider).toHaveAttribute("aria-valuetext", `${CHAT_WIDTH.default} px`)
   // With the side panel open, the column still has the account's width where there's room.
@@ -262,6 +263,7 @@ test("the chat width follows its slider live, saves on release, and follows the 
 
   // Reload, and another browser signed in to the account: the same width.
   await page.reload()
+  await expandDisplaySection(page, "Layout & input")
   await expect(box(page)).toBeEditable()
   await expect.poll(async () => Math.round((await bounds(column(page))).width)).toBe(chosen - CHAT_WIDTH.step)
   const other = await browser.newContext({ viewport: { width: 3840, height: 2160 } })

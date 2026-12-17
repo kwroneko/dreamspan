@@ -4,6 +4,8 @@
 import { Slider as BaseSlider } from "@base-ui/react/slider"
 import { type KeyboardEvent, useId, type ReactNode, useState } from "react"
 import { AboutHint, LabelWithHelp } from "./AboutHint.tsx"
+import { Button } from "./Button.tsx"
+import { Icon } from "./Icon.tsx"
 import { LOG_POSITIONS, logScale } from "./logScale.ts"
 import { useRepeatsTitle } from "./titledContainer.tsx"
 import { Tooltip } from "./Tooltip.tsx"
@@ -92,6 +94,7 @@ function scaledProps({
 export function Slider({
   label,
   about,
+  reset,
   value,
   min,
   max,
@@ -105,6 +108,7 @@ export function Slider({
 }: {
   label: string
   about?: ReactNode
+  reset?: { value: number; label: string; onClick: () => void }
   value: number
   min: number
   max: number
@@ -134,17 +138,35 @@ export function Slider({
       {...scaled.root}
       disabled={disabled}
       thumbAlignment="edge"
-      className="flex w-full max-w-xl flex-col gap-2 data-disabled:opacity-50"
+      className={`flex w-full flex-col gap-2 data-disabled:opacity-50 ${reset ? "" : "max-w-xl"}`}
     >
-      <div className="flex items-baseline justify-between gap-3">
+      <div
+        className={
+          reset ? "flex min-h-5 items-center justify-between gap-2" : "flex items-baseline justify-between gap-3"
+        }
+      >
         <LabelWithHelp help={about && <AboutHint heading={label}>{about}</AboutHint>}>
           <BaseSlider.Label className={repeats ? "sr-only" : "inline text-sm font-medium text-text"}>
             {label}
           </BaseSlider.Label>
         </LabelWithHelp>
-        <span className="text-sm text-muted tabular-nums">{valueText(value)}</span>
+        <span className="inline-flex shrink-0 items-center gap-1 text-sm text-muted tabular-nums">
+          {reset && value !== reset.value && (
+            <Button
+              className="size-5! p-0!"
+              variant="ghost"
+              aria-label={reset.label}
+              hint={reset.label}
+              disabled={disabled}
+              onClick={reset.onClick}
+            >
+              <Icon name="undo" size={14} />
+            </Button>
+          )}
+          {valueText(value)}
+        </span>
       </div>
-      <BaseSlider.Control className="flex h-6 w-full touch-none items-center select-none">
+      <BaseSlider.Control className={`flex w-full touch-none items-center select-none ${reset ? "h-9" : "h-6"}`}>
         <BaseSlider.Track className="h-1.5 w-full rounded-full bg-surface-raised ring-1 ring-border">
           <BaseSlider.Indicator className="rounded-full bg-accent" />
           <BaseSlider.Thumb

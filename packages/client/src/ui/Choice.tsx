@@ -222,8 +222,11 @@ export function Switch({
   disabled = false,
   compact = false,
   size = "default",
-  mixed = false
+  mixed = false,
+  trailing = false
 }: {
+  /** Align settings switches in a column at the end of their rows. */
+  trailing?: boolean
   /** The values it stands for differ (several entries at once): the thumb sits in the middle. */
   mixed?: boolean
   checked: boolean
@@ -260,7 +263,9 @@ export function Switch({
   const mini = size === "mini"
   const Row = help ? "div" : "label"
   const row = (
-    <Row className={`relative flex min-w-0 ${compact || mini ? "items-center gap-2" : "items-start gap-3"}`}>
+    <Row
+      className={`relative flex min-w-0 ${trailing ? "min-h-9 flex-row-reverse items-center justify-between gap-3" : compact || mini ? "items-center gap-2" : "items-start gap-3"}`}
+    >
       <BaseSwitch.Root
         id={id}
         disabled={disabled}
@@ -274,7 +279,7 @@ export function Switch({
                 .join(" ")
             }
           : {})}
-        className={`${compact || mini ? "" : "mt-0.5"} ${mini ? "h-3.5 w-6 p-px" : "h-5 w-9 p-0.5"} flex shrink-0 rounded-full border border-border bg-surface-raised transition-colors data-checked:border-accent data-checked:bg-accent data-disabled:opacity-50 data-mixed:border-dashed ${focusRing}`}
+        className={`${trailing || compact || mini ? "" : "mt-0.5"} ${mini ? "h-3.5 w-6 p-px" : "h-5 w-9 p-0.5"} flex shrink-0 rounded-full border border-border bg-surface-raised transition-colors data-checked:border-accent data-checked:bg-accent data-disabled:opacity-50 data-mixed:border-dashed ${focusRing}`}
       >
         <BaseSwitch.Thumb
           className={`${mini ? "size-2.5 data-checked:translate-x-2.5" : "size-3.5 data-checked:translate-x-4"} rounded-full bg-muted shadow-xs transition-[translate,background-color] data-checked:bg-accent-contrast motion-reduce:transition-none ${mixed ? (mini ? "translate-x-1 opacity-60" : "translate-x-2 opacity-60") : ""}`}
@@ -305,10 +310,13 @@ export function RadioGroup<Value extends string>({
   value,
   onValueChange,
   options,
+  segmented = false,
   ...aria
 }: {
   value: Value
   onValueChange: (value: Value) => void
+  segmented?: boolean
+  "aria-label"?: string
   options: ReadonlyArray<{
     value: Value
     label: ReactNode
@@ -322,28 +330,44 @@ export function RadioGroup<Value extends string>({
 }) {
   return (
     <BaseRadioGroup
+      data-layout-audit-ignore={segmented ? "inset: Joined segments share a single outer border" : undefined}
       value={value}
       onValueChange={(next) => onValueChange(next as Value)}
-      className="flex flex-col gap-2.5"
+      className={
+        segmented
+          ? "@container/choices flex flex-wrap rounded-md border border-border bg-canvas"
+          : "flex flex-col gap-2.5"
+      }
       {...aria}
     >
-      {options.map((option) => (
-        <Fragment key={option.value}>
-          {withHint(
-            option.hint,
-            <label className={`relative flex items-start gap-2.5 ${option.disabled ? "opacity-60" : ""}`}>
-              <BaseRadio.Root
-                value={option.value}
-                {...(option.disabled ? { disabled: true } : {})}
-                className={`mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full border border-border bg-surface data-checked:border-accent data-disabled:opacity-50 ${focusRing}`}
-              >
-                <BaseRadio.Indicator className="size-2 rounded-full bg-accent data-unchecked:hidden" />
-              </BaseRadio.Root>
-              <ChoiceLabel description={option.description}>{option.label}</ChoiceLabel>
-            </label>
-          )}
-        </Fragment>
-      ))}
+      {options.map((option) =>
+        segmented ? (
+          <BaseRadio.Root
+            key={option.value}
+            value={option.value}
+            disabled={option.disabled ?? false}
+            className={`inline-flex min-h-8.5 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-[5px] px-1.5 text-sm whitespace-nowrap text-muted hover:text-text data-checked:bg-accent/10 data-checked:font-medium data-checked:text-text data-checked:ring-1 data-checked:ring-accent/60 data-disabled:opacity-50 ${focusRing}`}
+          >
+            {option.label}
+          </BaseRadio.Root>
+        ) : (
+          <Fragment key={option.value}>
+            {withHint(
+              option.hint,
+              <label className={`relative flex items-start gap-2.5 ${option.disabled ? "opacity-60" : ""}`}>
+                <BaseRadio.Root
+                  value={option.value}
+                  {...(option.disabled ? { disabled: true } : {})}
+                  className={`mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full border border-border bg-surface data-checked:border-accent data-disabled:opacity-50 ${focusRing}`}
+                >
+                  <BaseRadio.Indicator className="size-2 rounded-full bg-accent data-unchecked:hidden" />
+                </BaseRadio.Root>
+                <ChoiceLabel description={option.description}>{option.label}</ChoiceLabel>
+              </label>
+            )}
+          </Fragment>
+        )
+      )}
     </BaseRadioGroup>
   )
 }

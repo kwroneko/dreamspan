@@ -62,3 +62,12 @@ export const openPresetAt = async (page: Page, panel: Locator, prompt: string) =
   await panel.getByRole("button", { name: `Actions for ${prompt}`, exact: true }).click()
   await page.getByRole("menuitem", { name: "Open in the large editor", exact: true }).click()
 }
+
+/** Reveal a group in the Display panel, including after a reload or a panel switch. */
+export async function expandDisplaySection(page: Page, name: string) {
+  const panel = page.getByRole("tabpanel", { name: "Display" })
+  const toggle = panel.getByRole("button", { name, exact: true })
+  await expect(toggle).toBeVisible()
+  if ((await toggle.getAttribute("aria-expanded")) === "false") await toggle.click()
+  return panel
+}

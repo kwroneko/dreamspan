@@ -3,7 +3,7 @@ import { Effect } from "effect"
 import sharp from "sharp"
 import { filesOf } from "./support/files.ts"
 import { messageMenu } from "./support/message.ts"
-import { closePanel, openPanel } from "./support/panel.ts"
+import { closePanel, openPanel, expandDisplaySection } from "./support/panel.ts"
 import { asUser, type Client } from "./support/rpc.ts"
 import { ADMIN, apiLogin, serverPerFile, withAdmin } from "./support/server.ts"
 import { startWorkshopProvider, STORY_REPLY } from "./support/workshopProvider.ts"
@@ -70,6 +70,7 @@ test("workshops have their own default and a local upload is only in its chat", 
   await expect(page.getByTestId("composer")).toBeVisible()
   await expect(wallpaper(page)).toHaveCount(0)
   const panel = await openPanel(page, "Display")
+  await expandDisplaySection(page, "Backgrounds")
   await panel
     .getByRole("group", { name: "Workshop background choices" })
     .getByRole("button", { name: "Study.png" })
@@ -78,6 +79,7 @@ test("workshops have their own default and a local upload is only in its chat", 
 
   await page.goto(`${server().url}/chats/${story.id}`)
   const display = await openPanel(page, "Display")
+  await expandDisplaySection(page, "This chat’s background")
   const uploading = page.waitForResponse(
     (response) => response.request().method() === "POST" && response.url().includes("/api/chat-backgrounds?")
   )
@@ -162,6 +164,7 @@ test("an opted-in story tool changes the live scene, with swipe and branch histo
     await page.goBack()
     await expect(wallpaper(page)).toHaveAttribute("data-chat-wallpaper", local)
     const display = await openPanel(page, "Display")
+    await expandDisplaySection(page, "This chat’s background")
     await expect(display.getByText("Active from scene: Rainy Tavern.png")).toBeVisible()
     const localSettings = display.getByRole("group", { name: "This chat’s background" })
     await localSettings.getByRole("button", { name: "None (solid)" }).click()

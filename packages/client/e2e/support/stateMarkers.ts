@@ -11,7 +11,7 @@ import { expect, type Page, test } from "@playwright/test"
 import { Effect } from "effect"
 import type { ChatId, EntityId, ForkId, SlotId } from "@dreamspan/shared/chat.ts"
 import { expectLayout } from "./layoutAudit.ts"
-import { closePanel, openPanel } from "./panel.ts"
+import { closePanel, openPanel, expandDisplaySection } from "./panel.ts"
 import { type FakeProvider, startProvider } from "./provider.ts"
 import { loginCookie, withCookie } from "./rpc.ts"
 import { ADMIN, apiLogin, serverPerFile, withAdmin } from "./server.ts"
@@ -306,6 +306,7 @@ export function stateMarkerTests() {
         // The Interface switch hides a kind, here and after a reload.
         await expect(marker(page, slots[0]!)).toHaveText(/Tobin muted/)
         const settings = await openPanel(page, "Display")
+        await expandDisplaySection(page, "Chat activity")
         const shown = settings.getByRole("group", { name: "Changes shown in the chat" })
         await expect(shown.getByRole("switch")).toHaveCount(8)
         await shown.getByRole("switch", { name: "Who was muted", exact: true }).click()
@@ -317,6 +318,7 @@ export function stateMarkerTests() {
         await expect(marker(page, slots[1]!)).toBeVisible()
         await expect(marker(page, slots[0]!)).toHaveCount(0)
         const back = await openPanel(page, "Display")
+        await expandDisplaySection(page, "Chat activity")
         await back.getByRole("switch", { name: "Who was muted", exact: true }).click()
         if (width === 390) await closePanel(page)
         await expect(marker(page, slots[0]!)).toHaveText(/Tobin muted/)
@@ -438,6 +440,7 @@ export function stateMarkerTests() {
         // Opening panels and loading new cast batches while scrolling must not rescan events.
         const settledReads = reads
         const panel = await openPanel(page, "Display")
+        await expandDisplaySection(page, "Chat activity")
         await expect(panel.getByRole("group", { name: "Changes shown in the chat" })).toBeVisible()
         await closePanel(page)
         await page.waitForTimeout(250)
