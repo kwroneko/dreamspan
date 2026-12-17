@@ -8,13 +8,17 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import type { AddressInfo } from "node:net"
 import { crc32 } from "node:zlib"
 import type { ChatEvent } from "@dreamspan/shared/chatApi.ts"
-import type { McpConnectionId } from "@dreamspan/shared/mcp.ts"
+import type { McpConnection, McpConnectionId } from "@dreamspan/shared/mcp.ts"
 import { cleanPresetAgentDefaults, resolveAgentSettings } from "@dreamspan/shared/agentDefaults.ts"
 import { isImageGenModel, isImageOnlyModel } from "@dreamspan/shared/providers.ts"
 import { foldState, type FoldableEvent } from "@dreamspan/shared/state.ts"
 import { Effect } from "effect"
+import { makeRolloutMediaHost } from "../src/agent/mediaHost.ts"
 import { buildStoryAssetsManifest } from "../src/agent/visualAssetsManifest.ts"
-import { enabledSidecarServers } from "../src/agent/tools/mcp.ts"
+import { enabledSidecarServers, extractMcpImageGeneration, mcpOfferTools } from "../src/agent/tools/mcp.ts"
+import { inspectImageTool } from "../src/agent/tools/visualMedia.ts"
+import type { ToolContext } from "../src/agent/tools.ts"
+import type { McpConnectionsShape } from "../src/mcp/McpConnections.ts"
 import { Reader, Writer } from "../src/db/Database.ts"
 import { importStPreset } from "../src/formats/preset.ts"
 import {
@@ -737,6 +741,186 @@ describe("Unit 2: Story assets, state folding & manifest", () => {
     const allowed = enabledSidecarServers(fakeConns, {}, { "mcp-2": true })
     assert.strictEqual(allowed.length, 1)
     assert.strictEqual(allowed[0]!.connection.id, "mcp-2")
+  })
+
+  it("extractMcpImageGeneration captures structured prompt, seed, model, scrubbed args, and strips inline data URIs", () => {
+    const meta = extractMcpImageGeneration({
+      exposedTool: "mcp_imagen_image_anima",
+      toolName: "image_anima",
+      args: {
+        rating: "safe",
+        subject: "1girl, solo",
+        characters: ["wren (harbor)"],
+        artists: ["ask (askzy)"],
+        tags: ["rainy pier", "lantern", "SECRET_TOKEN"],
+        negative_prompt: "blurry, watermark",
+        aspect_ratio: "2:3",
+        quality: "hq",
+        images: ["data:image/png;base64,AAAA1234"]
+      },
+      text: [
+        "Generated with Anima (anima-aesthetic-v1.1).",
+        "- resolution: 1248x1824 | quality: hq | seed: 424242 | format: image/jpeg",
+        "- final prompt: `masterpiece, best quality, safe, 1girl, solo, wren \\(harbor\\), @ask \\(askzy\\), rainy pier, lantern, SECRET_TOKEN`"
+      ].join("\n"),
+      scrub: (t) => t.replaceAll("SECRET_TOKEN", "[REDACTED]")
+    })
+    assert.strictEqual(meta.mcpTool, "mcp_imagen_image_anima")
+    assert.strictEqual(meta.modelKey, "anima-aesthetic-v1.1")
+    assert.strictEqual(meta.seed, 424242)
+    assert.strictEqual(meta.aspectRatio, "2:3")
+    assert.strictEqual(meta.negativePrompt, "blurry, watermark")
+    assert.include(meta.prompt, "masterpiece, best quality, safe, 1girl, solo")
+    assert.notInclude(meta.prompt, "SECRET_TOKEN")
+    assert.include(meta.prompt, "[REDACTED]")
+    assert.isDefined(meta.mcpArgsJson)
+    assert.include(meta.mcpArgsJson!, "[omitted inline image]")
+    assert.notInclude(meta.mcpArgsJson!, "AAAA1234")
+    assert.notInclude(meta.mcpArgsJson!, "SECRET_TOKEN")
+  })
+
+  it.live("MCP tool returning an image persists media_generations and surfaces it in inspect_image", () => {
+    const config = testConfig()
+    return Effect.gen(function* () {
+      const llm = yield* Effect.acquireRelease(
+        Effect.promise(() =>
+          startMockProvider((_req, res) => {
+            sse(res, [{ choices: [{ delta: { content: "A lantern glows on the pier." } }] }, "[DONE]"])
+          })
+        ),
+        (mock) => Effect.promise(() => mock.close())
+      )
+      const api = yield* client()
+      const reader = yield* Reader
+      const writer = yield* Writer
+      const me = yield* api.Whoami()
+      const { chat, version } = yield* generateReply(api, {
+        connection: { kind: "openai-chat", baseUrl: `${llm.url}/v1`, apiKey: "test-key" },
+        modelKey: "writer-model",
+        model: { tools: true, vision: true },
+        content: "Draw Wren."
+      })
+      const { rolloutId } = yield* reader.RolloutMaterial({ userId: me.id, versionId: version.id })
+
+      const fakeConn = {
+        id: "mcp-imagen" as McpConnectionId,
+        name: "Imagen",
+        key: "imagen",
+        about: "Anima image generator",
+        url: "https://imagen.example/mcp",
+        transport: "streamable-http",
+        loading: "deferred",
+        useInstructions: true,
+        server: { instructions: "Use image_tags first." },
+        catalogRevision: 1,
+        listedAt: Date.now(),
+        use: { stories: true, workshops: false, tools: {}, reviewedRevision: 1, offeredKey: "imagen" },
+        tools: [
+          {
+            name: "image_anima",
+            exposed: "mcp_imagen_image_anima",
+            title: "Anima",
+            description: "Generate anime art.",
+            inputSchema: { type: "object", properties: {} },
+            outputSchema: null,
+            annotations: null,
+            firstRevision: 1,
+            problem: null
+          }
+        ]
+      } as unknown as McpConnection
+
+      const fakeMcp = {
+        call: () =>
+          Effect.succeed({
+            _tag: "Ok" as const,
+            result: {
+              content: [
+                {
+                  type: "text",
+                  text: [
+                    "Generated with Anima (anima-aesthetic-v1.1).",
+                    "- resolution: 1248x1824 | quality: hq | seed: 777123 | format: image/png",
+                    "- final prompt: `masterpiece, best quality, safe, 1girl, solo, rainy harbor pier`"
+                  ].join("\n")
+                },
+                {
+                  type: "image",
+                  data: ONE_PX_PNG.toString("base64"),
+                  mimeType: "image/png"
+                }
+              ]
+            },
+            scrub: (t: string) => t
+          })
+      } as unknown as McpConnectionsShape
+
+      const [tool] = mcpOfferTools(fakeMcp, [{ connection: fakeConn, grant: "allow" }])
+      assert.isDefined(tool)
+
+      const media = makeRolloutMediaHost({
+        dataDir: config.dataDir,
+        userId: me.id,
+        chatId: chat.id,
+        versionId: version.id,
+        rolloutId,
+        reader,
+        writer
+      })
+
+      const ctx: ToolContext = {
+        userId: me.id,
+        chatId: chat.id,
+        forkId: chat.currentForkId,
+        slotId: version.slotId,
+        leafSlotId: version.slotId,
+        versionId: version.id,
+        rolloutId,
+        toolCallId: "call-mcp-1",
+        viewers: [],
+        reader,
+        writer,
+        media,
+        vision: true,
+        cache: new Map(),
+        offer: { kind: "rp", tools: [], loaded: new Set(), cardSkills: [] }
+      }
+
+      const out = yield* (
+        tool as unknown as {
+          readonly execute: (
+            c: ToolContext,
+            a: Record<string, unknown>
+          ) => Effect.Effect<{ readonly text: string; readonly isError?: boolean }>
+        }
+      ).execute(ctx, {
+        rating: "safe",
+        subject: "1girl, solo",
+        tags: ["rainy harbor pier"],
+        aspect_ratio: "2:3",
+        quality: "hq"
+      })
+      assert.isNotTrue(out.isError)
+      const mediaMatch = /mediaId="([^"]+)"/.exec(out.text)
+      assert.isNotNull(mediaMatch)
+      const savedMediaId = mediaMatch![1]!
+
+      const stored = yield* reader.GetMediaGeneration({ userId: me.id, mediaId: savedMediaId })
+      assert.isNotNull(stored)
+      assert.strictEqual(stored!.prompt, "masterpiece, best quality, safe, 1girl, solo, rainy harbor pier")
+      assert.strictEqual(stored!.seed, 777123)
+      assert.strictEqual(stored!.aspectRatio, "2:3")
+      assert.strictEqual(stored!.modelKey, "anima-aesthetic-v1.1")
+      assert.strictEqual(stored!.mcpTool, "mcp_imagen_image_anima")
+      assert.include(stored!.mcpArgsJson ?? "", '"quality":"hq"')
+
+      const inspected = yield* inspectImageTool.execute(ctx, { media_id: savedMediaId })
+      assert.isNotTrue(inspected.isError)
+      assert.include(inspected.text, "Prompt: masterpiece, best quality, safe, 1girl, solo, rainy harbor pier")
+      assert.include(inspected.text, "seed=777123")
+      assert.include(inspected.text, "MCP tool: mcp_imagen_image_anima")
+      assert.include(inspected.text, '"aspect_ratio":"2:3"')
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
   })
 })
 

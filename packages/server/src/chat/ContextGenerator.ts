@@ -781,18 +781,19 @@ export const layer = Layer.effect(
                   return tool && !outsideEffect(tool.effect) ? [tool] : []
                 })
               : []
-          const sidecarMcpTools: ReadonlyArray<RolloutTool<never>> =
+          const sidecarMcpServers =
             sidecarModelChoice !== null && mcp && !profile.allowsOutside
               ? yield* reader.McpStoryConnections({ userId }).pipe(
-                  Effect.map((conns) => {
-                    const servers = enabledSidecarServers(conns, mcpChoices, resolvedAgent.mcpSidecarChoices).filter(
+                  Effect.map((conns) =>
+                    enabledSidecarServers(conns, mcpChoices, resolvedAgent.mcpSidecarChoices).filter(
                       (s) => s.connection.transport !== "stdio" || mcp.localPrograms
                     )
-                    return servers.length ? mcpOfferTools(mcp, servers) : []
-                  }),
-                  Effect.orElseSucceed(() => [] as Array<RolloutTool<never>>)
+                  ),
+                  Effect.orElseSucceed(() => [])
                 )
               : []
+          const sidecarMcpTools: ReadonlyArray<RolloutTool<never>> =
+            mcp && sidecarMcpServers.length > 0 ? mcpOfferTools(mcp, sidecarMcpServers) : []
           const sidecarRunTools: ReadonlyArray<RolloutTool<never>> = [
             ...sidecarBuiltinTools,
             ...sidecarMcpTools,
@@ -1501,6 +1502,7 @@ export const layer = Layer.effect(
                         defaultImageModel,
                         timing,
                         tools: sidecarRunTools,
+                        mcpServers: sidecarMcpServers,
                         mcpChoices,
                         assemblyNow,
                         ...(partialBatch ? { partialBatch } : {}),

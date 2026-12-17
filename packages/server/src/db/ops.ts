@@ -643,7 +643,9 @@ export const ImageGenerationMeta = Schema.Struct({
   scale: Schema.optionalKey(Schema.Number),
   referenceMediaIds: Schema.optionalKey(
     Schema.Array(Schema.String.check(Schema.isMaxLength(100))).check(Schema.isMaxLength(8))
-  )
+  ),
+  mcpTool: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(128))),
+  mcpArgsJson: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(4000)))
 })
 export type ImageGenerationMeta = typeof ImageGenerationMeta.Type
 

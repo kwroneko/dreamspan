@@ -22,6 +22,7 @@ import {
 } from "@dreamspan/shared/mcp.ts"
 import type { CapabilityMode } from "@dreamspan/shared/workshopApi.ts"
 import { Effect } from "effect"
+import type { ImageGenerationMeta } from "../../db/ops.ts"
 import type { McpConnectionsShape, McpProgress } from "../../mcp/McpConnections.ts"
 import { MCP_CAPABILITY } from "../capabilities.ts"
 import { escapeToolData, toolDataBody, toolDataPage } from "../toolData.ts"
@@ -264,6 +265,153 @@ const failureText = (
         ? `${outcome.message} It may still have happened.`
         : `The connection to ${name} dropped. It may still have happened. (${outcome.message})`
 
+const MCP_ARGS_MAX_JSON = 4000
+const MCP_ARG_STRING_MAX = 1000
+
+const sanitizeMcpArgValue = (value: unknown, scrub: (text: string) => string, depth = 0): unknown => {
+  if (depth > 4) return "[truncated]"
+  if (typeof value === "string") {
+    if (/^data:image\/[a-z0-9.+-]+;base64,/i.test(value)) return "[omitted inline image]"
+    const scrubbed = scrub(value)
+    return scrubbed.length > MCP_ARG_STRING_MAX ? `${scrubbed.slice(0, MCP_ARG_STRING_MAX - 1)}…` : scrubbed
+  }
+  if (typeof value === "number" || typeof value === "boolean" || value === null) return value
+  if (Array.isArray(value)) return value.slice(0, 40).map((item) => sanitizeMcpArgValue(item, scrub, depth + 1))
+  if (typeof value === "object") {
+    const out: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(value as Record<string, unknown>).slice(0, 40)) {
+      if (v !== undefined) out[k] = sanitizeMcpArgValue(v, scrub, depth + 1)
+    }
+    return out
+  }
+  return undefined
+}
+
+const cleanLineMatch = (text: string, pattern: RegExp, maxLen: number): string | undefined => {
+  const m = text.match(pattern)
+  const raw = m?.[1]?.trim()
+  if (!raw) return undefined
+  const unquoted = raw.startsWith("`") && raw.endsWith("`") && raw.length >= 2 ? raw.slice(1, -1).trim() : raw
+  return unquoted ? unquoted.slice(0, maxLen) : undefined
+}
+
+const stringArg = (args: Record<string, unknown>, keys: ReadonlyArray<string>, maxLen: number): string | undefined => {
+  for (const k of keys) {
+    const v = args[k]
+    if (typeof v === "string" && v.trim()) return v.trim().slice(0, maxLen)
+  }
+  return undefined
+}
+
+const intArg = (args: Record<string, unknown>, keys: ReadonlyArray<string>): number | undefined => {
+  for (const k of keys) {
+    const v = args[k]
+    if (typeof v === "number" && Number.isSafeInteger(v)) return v
+  }
+  return undefined
+}
+
+const numberArg = (args: Record<string, unknown>, keys: ReadonlyArray<string>): number | undefined => {
+  for (const k of keys) {
+    const v = args[k]
+    if (typeof v === "number" && Number.isFinite(v)) return v
+  }
+  return undefined
+}
+
+const summarizeStructuredArgsPrompt = (sanitized: Record<string, unknown>): string | undefined => {
+  const parts: Array<string> = []
+  const pushField = (label: string, val: unknown) => {
+    if (typeof val === "string" && val.trim()) parts.push(`${label}: ${val.trim()}`)
+    else if (Array.isArray(val)) {
+      const items = val.filter((x): x is string => typeof x === "string" && x.trim().length > 0).map((x) => x.trim())
+      if (items.length > 0) parts.push(`${label}: ${items.join(", ")}`)
+    }
+  }
+  pushField("rating", sanitized.rating)
+  pushField("subject", sanitized.subject)
+  pushField("characters", sanitized.characters)
+  pushField("series", sanitized.series)
+  pushField("artists", sanitized.artists)
+  pushField("tags", sanitized.tags)
+  pushField("description", sanitized.description)
+  pushField("prompt", sanitized.prompt)
+  return parts.length > 0 ? parts.join(" | ").slice(0, 8000) : undefined
+}
+
+/**
+ * Extracts per-user `ImageGenerationMeta` from an MCP tool call that returned image(s),
+ * so `list_assets`, `inspect_image`, `save_asset`, and `variation_of` can inspect and reuse
+ * its prompt, seed, settings, and exact tool arguments on later turns.
+ */
+export const extractMcpImageGeneration = (input: {
+  readonly exposedTool: string
+  readonly toolName: string
+  readonly args: Record<string, unknown>
+  readonly text: string
+  readonly scrub: (text: string) => string
+}): ImageGenerationMeta => {
+  const scrubbedText = input.scrub(input.text)
+  const sanitized = (sanitizeMcpArgValue(input.args, input.scrub) ?? {}) as Record<string, unknown>
+  let mcpArgsJson: string | undefined
+  try {
+    const raw = JSON.stringify(sanitized)
+    if (raw && raw !== "{}") {
+      mcpArgsJson = raw.length <= MCP_ARGS_MAX_JSON ? raw : `${raw.slice(0, MCP_ARGS_MAX_JSON - 1)}…`
+    }
+  } catch {
+    mcpArgsJson = undefined
+  }
+
+  const finalPromptFromText = cleanLineMatch(scrubbedText, /(?:^|\n)\s*[-*]?\s*final prompt:\s*(.+)/i, 8000)
+  const revisedPromptFromText = cleanLineMatch(scrubbedText, /(?:^|\n)\s*[-*]?\s*revised prompt:\s*(.+)/i, 8000)
+  const rawArgPrompt = stringArg(sanitized, ["prompt"], 8000)
+  const structuredPrompt = summarizeStructuredArgsPrompt(sanitized)
+  const prompt = (
+    finalPromptFromText ??
+    rawArgPrompt ??
+    structuredPrompt ??
+    mcpArgsJson ??
+    `Generated via ${input.exposedTool}`
+  ).slice(0, 8000)
+
+  const revisedPrompt =
+    revisedPromptFromText ??
+    (finalPromptFromText && rawArgPrompt && finalPromptFromText !== rawArgPrompt ? finalPromptFromText : undefined)
+
+  const negativePrompt = stringArg(sanitized, ["negative_prompt", "negativePrompt"], 2000)
+  const aspectRatio = stringArg(sanitized, ["aspect_ratio", "aspectRatio"], 16)
+
+  const seedFromTextMatch = scrubbedText.match(/\bseed:\s*(-?\d+)\b/i)
+  const parsedSeedFromText = seedFromTextMatch ? Number(seedFromTextMatch[1]) : undefined
+  const seed =
+    intArg(sanitized, ["seed"]) ??
+    (parsedSeedFromText !== undefined && Number.isSafeInteger(parsedSeedFromText) ? parsedSeedFromText : undefined)
+
+  const steps = intArg(sanitized, ["steps"])
+  const scale = numberArg(sanitized, ["scale", "cfg", "guidance_scale"])
+  const transparent = typeof sanitized.transparent === "boolean" ? sanitized.transparent : undefined
+
+  const modelFromText =
+    cleanLineMatch(scrubbedText, /Generated with\s+[^(\n`]*\(([^)\n]{1,120})\)/i, 256) ??
+    cleanLineMatch(scrubbedText, /Generated with\s+`([^`\n]{1,120})`/i, 256)
+  const modelKey = (stringArg(sanitized, ["model"], 256) ?? modelFromText ?? input.toolName).slice(0, 256)
+
+  return {
+    prompt,
+    ...(negativePrompt ? { negativePrompt } : {}),
+    ...(revisedPrompt && revisedPrompt !== prompt ? { revisedPrompt } : {}),
+    ...(modelKey ? { modelKey } : {}),
+    ...(aspectRatio ? { aspectRatio } : {}),
+    ...(seed !== undefined ? { seed } : {}),
+    ...(transparent !== undefined ? { transparent } : {}),
+    ...(steps !== undefined ? { steps } : {}),
+    ...(scale !== undefined ? { scale } : {}),
+    mcpTool: input.exposedTool.slice(0, 128),
+    ...(mcpArgsJson ? { mcpArgsJson } : {})
+  }
+}
+
 /** One server tool, as a run offers it and Resume rebuilds it from the frozen offer. */
 const toolFor = (
   mcp: McpConnectionsShape,
@@ -327,10 +475,19 @@ const toolFor = (
       const shown = resultOf(outcome.result, context.vision === true)
       const savedNotes: Array<string> = []
       if (!workshop && context.media && shown.rawImages.length > 0) {
+        const generation = shown.isError
+          ? undefined
+          : extractMcpImageGeneration({
+              exposedTool: definition.name,
+              toolName: ref.tool,
+              args,
+              text: shown.text,
+              scrub: outcome.scrub
+            })
         for (let i = 0; i < shown.rawImages.length; i++) {
           const img = shown.rawImages[i]!
           const saved = yield* context.media
-            .saveRolloutImage(Buffer.from(img.data, "base64"), img.mimeType)
+            .saveRolloutImage(Buffer.from(img.data, "base64"), img.mimeType, generation)
             .pipe(Effect.orElseSucceed(() => null))
           if (saved) {
             const dims = saved.width && saved.height ? `, ${saved.width}x${saved.height}` : ""

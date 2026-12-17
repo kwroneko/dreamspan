@@ -10,6 +10,8 @@ import type { ImageAspectRatio, ImageGenReference, ImageReferenceRole } from "..
 import { savedToolResult } from "../toolData.ts"
 import type { RolloutTool, ToolContext, ToolOutput } from "../tools.ts"
 
+const VALID_BUILTIN_ASPECT_RATIOS = new Set<ImageAspectRatio>(["1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3"])
+
 const formatGenerationMeta = (meta: ImageGenerationMeta): string => {
   const lines: Array<string> = [`Prompt: ${meta.prompt}`]
   if (meta.negativePrompt) lines.push(`Negative prompt: ${meta.negativePrompt}`)
@@ -23,6 +25,8 @@ const formatGenerationMeta = (meta: ImageGenerationMeta): string => {
   if (meta.transparent) settings.push("transparent=true")
   if (settings.length > 0) lines.push(`Settings: ${settings.join(", ")}`)
   if (meta.referenceMediaIds?.length) lines.push(`Reference mediaIds: ${meta.referenceMediaIds.join(", ")}`)
+  if (meta.mcpTool) lines.push(`MCP tool: ${meta.mcpTool}`)
+  if (meta.mcpArgsJson) lines.push(`MCP args: ${meta.mcpArgsJson}`)
   return lines.join("\n")
 }
 
@@ -323,7 +327,11 @@ export const generateImageTool: RolloutTool<Static<typeof generateImageParams>> 
         )
 
         const effectiveNegative = args.negative_prompt ?? baseGen?.negativePrompt
-        const effectiveAspect = (args.aspect_ratio ?? baseGen?.aspectRatio) as ImageAspectRatio | undefined
+        const inheritedAspect =
+          baseGen?.aspectRatio && VALID_BUILTIN_ASPECT_RATIOS.has(baseGen.aspectRatio as ImageAspectRatio)
+            ? (baseGen.aspectRatio as ImageAspectRatio)
+            : undefined
+        const effectiveAspect = args.aspect_ratio ?? inheritedAspect
         const effectiveTransparent = args.transparent ?? baseGen?.transparent
         const effectiveSteps = args.steps ?? baseGen?.steps
         const effectiveScale = args.scale ?? baseGen?.scale

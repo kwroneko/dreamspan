@@ -21,11 +21,20 @@ import { foldState, type FoldableEvent } from "@dreamspan/shared/state.ts"
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import { Cause, Context, Effect, Exit, Fiber, Layer, Option, Stream } from "effect"
 import { makePermit } from "../agent/approvals.ts"
-import type { skillMarkerInput } from "../agent/loadingPlan.ts"
+import { dispatcherDefinition } from "../agent/dispatcher.ts"
+import { loadingWireFor, planToolLoading, type skillMarkerInput } from "../agent/loadingPlan.ts"
 import { makeRolloutMediaHost } from "../agent/mediaHost.ts"
 import { DEFAULT_SIDECAR_TOOL_IDS, buildTurnPrep, extractSplitPrep } from "../agent/splitTurn.ts"
+import { frozenOffer } from "../agent/toolLoading.ts"
 import { type FrozenTool, type RolloutTool, finishSidecarDefinition, frozenTool } from "../agent/tools.ts"
-import { enabledSidecarServers, mcpOfferTools, readResultTool } from "../agent/tools/mcp.ts"
+import {
+  type McpWorkshopEntry,
+  enabledSidecarServers,
+  mcpLoadingOverrides,
+  mcpOfferTools,
+  mcpSkillOf,
+  readResultTool
+} from "../agent/tools/mcp.ts"
 import { VISUAL_MEDIA_TOOL_IDS } from "../agent/tools/visualMedia.ts"
 import { buildStoryAssetsManifest } from "../agent/visualAssetsManifest.ts"
 import type { Generation } from "../assembler/types.ts"
@@ -52,6 +61,7 @@ export interface SidecarLaunchInput {
   readonly defaultImageModel?: { readonly connection: ConnectionId; readonly model: ModelId } | null
   readonly timing: "during_write" | "after_write"
   readonly tools: ReadonlyArray<RolloutTool<never>>
+  readonly mcpServers?: ReadonlyArray<McpWorkshopEntry>
   readonly mcpChoices?: Readonly<Record<string, boolean>>
   readonly assemblyNow?: number
   readonly partialBatch?: boolean
@@ -214,7 +224,26 @@ export class SidecarRunner extends Context.Service<
             const sidecarModel = sidecarGen.model
             if (!sidecarModel) return
 
-            const sidecarFrozen: ReadonlyArray<FrozenTool> = [...input.tools.map(frozenTool), finishSidecarDefinition]
+            const sidecarMcpServers = input.mcpServers ?? []
+            const sidecarLoading = yield* planToolLoading(
+              { execution, reader, userId: input.userId },
+              {
+                kind: "rp",
+                tools: input.tools,
+                model: sidecarModel,
+                skills: sidecarMcpServers.map((entry) => mcpSkillOf(entry.connection, true)),
+                ...(sidecarMcpServers.length ? { loading: mcpLoadingOverrides(sidecarMcpServers, true) } : {}),
+                cards: []
+              }
+            )
+            const sidecarLoadingWire = loadingWireFor(execution, sidecarModel)
+            const sidecarFrozen: ReadonlyArray<FrozenTool> = [
+              ...frozenOffer(sidecarLoading.offer.tools, sidecarLoading.offer.deferred, frozenTool),
+              finishSidecarDefinition,
+              ...(sidecarLoading.offer.deferred.size && sidecarLoadingWire?.dispatcher
+                ? [{ ...dispatcherDefinition, label: "Called a loaded tool", effect: "read" as const }]
+                : [])
+            ]
             const sidecarRolloutId = uuidv7()
             const snapshot = JSON.stringify({
               ...JSON.parse(assembled.snapshot),
@@ -300,10 +329,11 @@ export class SidecarRunner extends Context.Service<
                 },
                 mode: "default",
                 allowsOutside: false,
-                tools: input.tools,
+                tools: sidecarLoading.offer.tools,
                 offered: sidecarFrozen,
                 kind: "rp",
-                cardSkills: [],
+                cardSkills: sidecarLoading.cardSkills,
+                ...(sidecarLoadingWire ? { loadingWire: sidecarLoadingWire } : {}),
                 reader,
                 writer,
                 media,
@@ -524,17 +554,18 @@ export class SidecarRunner extends Context.Service<
             const tool = toolForKind(execution, "rp", id)
             return tool ? [tool] : []
           })
-          const mcpTools: ReadonlyArray<RolloutTool<never>> = Option.isSome(mcpOpt)
+          const sidecarMcpServers: ReadonlyArray<McpWorkshopEntry> = Option.isSome(mcpOpt)
             ? yield* reader.McpStoryConnections({ userId }).pipe(
-                Effect.map((conns) => {
-                  const servers = enabledSidecarServers(conns, resolved.mcpChoices, resolved.mcpSidecarChoices).filter(
+                Effect.map((conns) =>
+                  enabledSidecarServers(conns, resolved.mcpChoices, resolved.mcpSidecarChoices).filter(
                     (s) => s.connection.transport !== "stdio" || mcpOpt.value.localPrograms
                   )
-                  return servers.length ? mcpOfferTools(mcpOpt.value, servers) : []
-                }),
-                Effect.orElseSucceed(() => [] as Array<RolloutTool<never>>)
+                ),
+                Effect.orElseSucceed(() => [] as Array<McpWorkshopEntry>)
               )
             : []
+          const mcpTools: ReadonlyArray<RolloutTool<never>> =
+            Option.isSome(mcpOpt) && sidecarMcpServers.length > 0 ? mcpOfferTools(mcpOpt.value, sidecarMcpServers) : []
 
           const allTools: ReadonlyArray<RolloutTool<never>> = [
             ...builtinTools,
@@ -569,6 +600,7 @@ export class SidecarRunner extends Context.Service<
             defaultImageModel,
             timing: "after_write",
             tools: allTools,
+            mcpServers: sidecarMcpServers,
             mcpChoices: resolved.mcpChoices,
             ...(turnPrep ? { turnPrep } : {}),
             writtenReply: version.content,
