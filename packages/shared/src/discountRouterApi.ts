@@ -3,6 +3,8 @@
 import { Schema } from "effect"
 import { Rpc, RpcGroup } from "effect/rpc"
 import { NotFound, ProviderError, ServerError, StaleWrite } from "./errors.ts"
+import { InferHubUpstreamStatus } from "./inferhubRouting.ts"
+import { NagaRoutingStrategy } from "./nagaRouting.ts"
 import { Connection, ConnectionId, ModelId } from "./providers.ts"
 import { RouteGuardEntry, RouteGuardSpend, RouteVerdict } from "./routeGuard.ts"
 import { UnoRouterGroupInfo, UnoRouterGroupPrice, UnoRouterIssue } from "./unorouterRouting.ts"
@@ -72,9 +74,66 @@ export const UnoRouterOverview = Schema.Struct({
 })
 export type UnoRouterOverview = typeof UnoRouterOverview.Type
 
+/** InferHub account balance & usage summary (`GET /v1/me/usage`, works with regular API key). */
+export const InferHubBalance = Schema.Struct({
+  availableUsd: Schema.NullOr(Schema.Number),
+  windowSpendUsd: Schema.NullOr(Schema.Number),
+  allTimeSpendUsd: Schema.NullOr(Schema.Number),
+  allTimeSavedUsd: Schema.NullOr(Schema.Number),
+  cacheHitRate: Schema.NullOr(Schema.Number),
+  fetchedAt: Schema.Number,
+  spendToday: RouteGuardSpend,
+  error: Schema.optionalKey(Schema.NullOr(Schema.String))
+})
+export type InferHubBalance = typeof InferHubBalance.Type
+
+/** Live upstream asks & RouteGuard telemetry for one InferHub model or alias. */
+export const InferHubModelHealth = Schema.Struct({
+  modelKey: Schema.String,
+  modelId: Schema.NullOr(ModelId),
+  modelName: Schema.NullOr(Schema.String),
+  isAlias: Schema.Boolean,
+  fetchedAt: Schema.Number,
+  upstreams: Schema.Array(InferHubUpstreamStatus),
+  issues: Schema.Array(UnoRouterIssue),
+  error: Schema.optionalKey(Schema.NullOr(Schema.String))
+})
+export type InferHubModelHealth = typeof InferHubModelHealth.Type
+
+/** NagaAI balance & 7-day spend summary (requires optional Provisioning Key). */
+export const NagaBalance = Schema.Struct({
+  availableUsd: Schema.NullOr(Schema.Number),
+  recentSpendUsd: Schema.NullOr(Schema.Number),
+  recentRequests: Schema.NullOr(Schema.Int),
+  hasProvisioningKey: Schema.Boolean,
+  fetchedAt: Schema.Number,
+  spendToday: RouteGuardSpend,
+  error: Schema.optionalKey(Schema.NullOr(Schema.String))
+})
+export type NagaBalance = typeof NagaBalance.Type
+
+/** Live pricing, availability, and RouteGuard passive telemetry for one NagaAI model. */
+export const NagaModelHealth = Schema.Struct({
+  modelKey: Schema.String,
+  modelId: Schema.NullOr(ModelId),
+  modelName: Schema.NullOr(Schema.String),
+  availability: Schema.NullOr(Schema.String),
+  strategy: NagaRoutingStrategy,
+  price: Schema.NullOr(UnoRouterGroupPrice),
+  maxPrice: Schema.NullOr(Schema.Struct({ input: Schema.Number, output: Schema.Number })),
+  guard: Schema.NullOr(RouteGuardEntry),
+  verdict: RouteVerdict,
+  obeysSystem: Schema.NullOr(Schema.Boolean),
+  elevatedRefusals: Schema.Boolean,
+  issues: Schema.Array(UnoRouterIssue),
+  fetchedAt: Schema.Number,
+  error: Schema.optionalKey(Schema.NullOr(Schema.String))
+})
+export type NagaModelHealth = typeof NagaModelHealth.Type
+
 /** Current blocklist status, resolved entries, and inline warnings for one served router route. */
 export const RouterBlockState = Schema.Struct({
-  router: Schema.Literals(["unorouter", "openrouter"]),
+  router: Schema.Literals(["unorouter", "openrouter", "inferhub"]),
   connectionId: ConnectionId,
   connectionName: Schema.String,
   modelId: Schema.NullOr(ModelId),
@@ -186,7 +245,7 @@ export class DiscountRouterApi extends RpcGroup.make(
     success: RouterBlockState,
     error: Schema.Union([NotFound, ServerError])
   }),
-  /** Blocks or unblocks a UnoRouter or OpenRouter provider at model or connection scope (powers dialog + Undo). */
+  /** Blocks or unblocks a UnoRouter, OpenRouter, or InferHub provider at model or connection scope (powers dialog + Undo). */
   Rpc.make("SetProviderRouteBlock", {
     payload: {
       connectionId: ConnectionId,
@@ -198,10 +257,63 @@ export class DiscountRouterApi extends RpcGroup.make(
       entry: Schema.optionalKey(Schema.String)
     },
     success: Schema.Struct({
-      router: Schema.Literals(["unorouter", "openrouter"]),
+      router: Schema.Literals(["unorouter", "openrouter", "inferhub"]),
       entry: Schema.String,
       changed: Schema.Boolean
     }),
     error: Schema.Union([NotFound, StaleWrite, ServerError])
+  }),
+  /** Reads InferHub USDC balance, spend, savings, and cache hit rate (`/v1/me/usage`, API key only). */
+  Rpc.make("GetInferHubBalance", {
+    payload: { connectionId: ConnectionId, refresh: Schema.optionalKey(Schema.Boolean) },
+    success: InferHubBalance,
+    error: Schema.Union([NotFound, ProviderError, ServerError])
+  }),
+  /** Live upstream asks, discounts, and RouteGuard verdicts for an InferHub model or alias. */
+  Rpc.make("GetInferHubModelHealth", {
+    payload: {
+      connectionId: ConnectionId,
+      modelKey: Schema.String,
+      refresh: Schema.optionalKey(Schema.Boolean)
+    },
+    success: InferHubModelHealth,
+    error: Schema.Union([NotFound, ProviderError, ServerError])
+  }),
+  /** Runs an on-demand obedience or full cache probe against one InferHub `prefix/model` route. */
+  Rpc.make("VerifyInferHubRoute", {
+    payload: {
+      connectionId: ConnectionId,
+      modelKey: Schema.String,
+      routeModelKey: Schema.String,
+      mode: Schema.Literals(["obedience", "full"])
+    },
+    success: InferHubModelHealth,
+    error: Schema.Union([NotFound, ProviderError, ServerError])
+  }),
+  /** Reads NagaAI balance & 7-day activity (uses optional Provisioning Key stored in access_token_enc). */
+  Rpc.make("GetNagaBalance", {
+    payload: { connectionId: ConnectionId, refresh: Schema.optionalKey(Schema.Boolean) },
+    success: NagaBalance,
+    error: Schema.Union([NotFound, ProviderError, ServerError])
+  }),
+  /** Live NagaAI model pricing, availability, and RouteGuard passive telemetry. */
+  Rpc.make("GetNagaModelHealth", {
+    payload: {
+      connectionId: ConnectionId,
+      modelKey: Schema.String,
+      refresh: Schema.optionalKey(Schema.Boolean)
+    },
+    success: NagaModelHealth,
+    error: Schema.Union([NotFound, ProviderError, ServerError])
+  }),
+  /** Runs an on-demand obedience or full cache probe against one NagaAI model. */
+  Rpc.make("VerifyNagaModel", {
+    payload: {
+      connectionId: ConnectionId,
+      modelKey: Schema.String,
+      mode: Schema.Literals(["obedience", "full"])
+    },
+    success: NagaModelHealth,
+    error: Schema.Union([NotFound, ProviderError, ServerError])
   })
 ) {}

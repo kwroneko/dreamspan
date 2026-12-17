@@ -4,6 +4,8 @@
 import { OpenRouterProviderCatalogEntry } from "@dreamspan/shared/openrouterRouting.ts"
 import type { ModelEndpoint, ModelUpstream, Price } from "@dreamspan/shared/providers.ts"
 import { Effect, Schema } from "effect"
+import { listInferHubModels } from "./inferhub.ts"
+import { listNagaModels } from "./naga.ts"
 import { listUnoRouterModels } from "./unorouter.ts"
 
 export class ModelListError extends Schema.TaggedError<ModelListError>()("ModelListError", {
@@ -435,10 +437,22 @@ const MAX_PAGES = 20
 
 /** The list formats the built-in kinds use; a plugin kind brings its own lister. */
 export const modelListers: Record<
-  "openai" | "anthropic" | "google" | "openrouterDecisions" | "unorouter",
+  | "openai"
+  | "anthropic"
+  | "google"
+  | "openrouterDecisions"
+  | "unorouter"
+  | "inferhub"
+  | "naga"
+  | "nagaMessages"
+  | "nagaResponses",
   (request: ListRequest) => Effect.Effect<Array<ListedModel>, ModelListError>
 > = {
   unorouter: (request) => listUnoRouterModels(request),
+  inferhub: (request) => listInferHubModels(request),
+  naga: (request) => listNagaModels(request, "chat.completions"),
+  nagaMessages: (request) => listNagaModels(request, "messages"),
+  nagaResponses: (request) => listNagaModels(request, "responses"),
 
   openai: (request) =>
     getJson(

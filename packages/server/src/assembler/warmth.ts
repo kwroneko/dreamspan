@@ -4,6 +4,8 @@
 // first piece of the first differing message whose text differs says why.
 import type { ContextSource } from "@dreamspan/shared/inspectorApi.ts"
 import { canonicalJson } from "@dreamspan/shared/editing.ts"
+import { isInferHubTarget } from "@dreamspan/shared/inferhubRouting.ts"
+import { isNagaTarget } from "@dreamspan/shared/nagaRouting.ts"
 import { isOpenRouterTarget } from "@dreamspan/shared/openrouterRouting.ts"
 import { isUnoRouterTarget } from "@dreamspan/shared/unorouterRouting.ts"
 import { tokensOf } from "./st.ts"
@@ -200,6 +202,20 @@ export const prefixChange = (
     canonicalJson(before?.settings?.unorouter ?? null) !== canonicalJson(after.settings?.unorouter ?? null)
   ) {
     return { reason: "The model's UnoRouter routing changed, and each supplier caches on its own.", tokens: suffix(0) }
+  }
+  if (
+    after &&
+    isInferHubTarget(after) &&
+    canonicalJson(before?.settings?.inferhub ?? null) !== canonicalJson(after.settings?.inferhub ?? null)
+  ) {
+    return { reason: "The model's InferHub routing changed, and each upstream caches on its own.", tokens: suffix(0) }
+  }
+  if (
+    after &&
+    isNagaTarget(after) &&
+    canonicalJson(before?.settings?.naga ?? null) !== canonicalJson(after.settings?.naga ?? null)
+  ) {
+    return { reason: "The model's NagaAI routing changed, and each provider caches on its own.", tokens: suffix(0) }
   }
   if ((last.wire?.mapping ?? before?.mapping)?.revision !== (next.wire?.mapping ?? after?.mapping)?.revision) {
     return { reason: "The model's request-conversion capabilities changed.", tokens: suffix(0) }

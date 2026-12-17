@@ -44,6 +44,8 @@ const claudeSource = "https://platform.claude.com/docs/en/build-with-claude/prom
 const openaiSource = "https://developers.openai.com/api/docs/guides/prompt-caching"
 const routerSource = "https://openrouter.ai/docs/guides/best-practices/prompt-caching"
 const unoRouterSource = "https://unorouter.com"
+const inferHubSource = "https://inferhub.dev/docs"
+const nagaSource = "https://docs.naga.ac"
 const bedrockSource = "https://docs.aws.amazon.com/bedrock/latest/userguide/prompt-caching.html"
 const azureSource = "https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/prompt-caching"
 
@@ -123,6 +125,22 @@ export const documentedCachePolicy = (target: Target, payload: Record<string, un
     if (knownOpenAI(key)) return openaiPolicy(key, payload, unoRouterSource)
     return null
   }
+  if (provider === "inferhub") {
+    const bare = model.includes("/") ? model.slice(model.lastIndexOf("/") + 1) : model
+    if (target.api === "anthropic-messages") return policy(hour ? 3600 : 300, inferHubSource)
+    if (/^claude/.test(bare)) return explicit ? policy(hour ? 3600 : 300, inferHubSource) : null
+    if (/^gemini/.test(bare)) return policy(explicit ? 300 : 180, inferHubSource)
+    if (knownOpenAI(bare)) return openaiPolicy(bare, payload, inferHubSource)
+    return null
+  }
+  if (provider === "naga") {
+    const bare = model.includes("/") ? model.slice(model.indexOf("/") + 1) : model
+    if (target.api === "anthropic-messages") return policy(hour ? 3600 : 300, nagaSource)
+    if (/^claude/.test(bare)) return explicit ? policy(hour ? 3600 : 300, nagaSource) : null
+    if (/^gemini/.test(bare)) return policy(explicit ? 300 : 180, nagaSource)
+    if (knownOpenAI(bare)) return openaiPolicy(bare, payload, nagaSource)
+    return null
+  }
   if (["moonshotai", "moonshotai-cn"].includes(provider) && /(?:kimi[-/]?)?k3(?:[-.]|$)/.test(model)) {
     const options = object(payload.prompt_cache_options)
     // K3 Messages ignores per-message markers: only its top-level control writes.
@@ -178,7 +196,16 @@ export const documentedCacheMinimum = (target: Target): number | null => {
   const claude = /claude-?((?:fable|mythos|opus|sonnet|haiku)[-.]?[\w.-]*)/.exec(model)?.[1]?.replace(/\./g, "-")
   if (
     claude &&
-    ["anthropic", "openrouter", "unorouter", "amazon-bedrock", "google-vertex", "vercel-ai-gateway"].includes(provider)
+    [
+      "anthropic",
+      "openrouter",
+      "unorouter",
+      "inferhub",
+      "naga",
+      "amazon-bedrock",
+      "google-vertex",
+      "vercel-ai-gateway"
+    ].includes(provider)
   ) {
     // claudeSource, "Cache limitations" (read 2026-11-07).
     if (/^(fable|mythos-5|opus-5|sonnet-5-5|haiku-5)/.test(claude)) return 512
@@ -205,6 +232,11 @@ export const documentedCacheMinimum = (target: Target): number | null => {
     if (/^(?:google\/)?gemini/.test(key)) return /pro/.test(key) ? 4096 : 1024
     if (knownOpenAI(key)) return 1024
   }
+  if (provider === "inferhub" || provider === "naga") {
+    const bare = model.includes("/") ? model.slice(model.lastIndexOf("/") + 1) : model
+    if (/^gemini/.test(bare)) return /pro/.test(bare) ? 4096 : 1024
+    if (knownOpenAI(bare)) return 1024
+  }
   return null
 }
 
@@ -222,5 +254,9 @@ export const bestEffortCache = (target: Target): boolean => {
   if (provider === "amazon-bedrock" && bedrockOpenAI(model, target.api))
     return target.api === "openai-completions" || !newerGPT(model)
   if (provider === "unorouter") return knownOpenAI(model.replace(/^uno\./, "").split(":", 1)[0]!)
+  if (provider === "inferhub" || provider === "naga") {
+    const bare = model.includes("/") ? model.slice(model.lastIndexOf("/") + 1) : model
+    return knownOpenAI(bare)
+  }
   return provider === "openrouter" && /^openai\//.test(model)
 }

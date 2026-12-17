@@ -1,5 +1,6 @@
-// Pure router blocklist inspection and mutation helpers for UnoRouter and OpenRouter.
+// Pure router blocklist inspection and mutation helpers for UnoRouter, OpenRouter, and InferHub.
 import type { RouterBlockState } from "@dreamspan/shared/discountRouterApi.ts"
+import { inferHubUpstreamPrefix, isInferHubTarget } from "@dreamspan/shared/inferhubRouting.ts"
 import {
   baseProviderSlug,
   evaluateEndpoints,
@@ -15,12 +16,18 @@ import {
   unoRouterSupplierKey
 } from "@dreamspan/shared/unorouterRouting.ts"
 
-export type MultiProviderRouter = "unorouter" | "openrouter"
+export type MultiProviderRouter = "unorouter" | "openrouter" | "inferhub"
 
 export const routerOfConnection = (
   connection: Pick<Connection, "provider" | "kind" | "baseUrl">
 ): MultiProviderRouter | null =>
-  isUnoRouterTarget(connection) ? "unorouter" : isOpenRouterTarget(connection) ? "openrouter" : null
+  isUnoRouterTarget(connection)
+    ? "unorouter"
+    : isInferHubTarget(connection)
+      ? "inferhub"
+      : isOpenRouterTarget(connection)
+        ? "openrouter"
+        : null
 
 const normalizeKey = (value: string) => value.trim().toLowerCase()
 
@@ -121,6 +128,56 @@ export const inspectRouterBlockState = (input: {
         c.list === "only"
           ? `Conflicts with your allowlist: "${c.entry}" is pinned.`
           : `Conflicts with your preferred order: "${c.entry}".`
+      )
+    }
+
+    return {
+      router,
+      connectionId: connection.id,
+      connectionName: connection.name,
+      modelId: model?.id ?? null,
+      modelKey,
+      route: rawRoute,
+      displayName,
+      modelEntry,
+      connectionEntry,
+      hasModel: model !== null,
+      blockedOnModel,
+      blockedOnConnection,
+      modelReplacesIgnore,
+      modelWarnings: dedupeMessages(modelWarnings),
+      connectionWarnings: dedupeMessages(connectionWarnings)
+    }
+  }
+
+  if (router === "inferhub") {
+    const prefix = inferHubUpstreamPrefix(rawRoute) ?? rawRoute.toLowerCase()
+    const modelEntry = prefix
+    const connectionEntry = prefix
+    const displayName = prefix
+    const connIh = connection.providerSettings.inferhub
+    const modIh = model?.overrides.settings?.inferhub
+    const connIgnore = connIh?.ignore ?? []
+    const modIgnore = modIh?.ignore ?? []
+    const modelReplacesIgnore = (modIh?.ignoreMode ?? "extend") === "replace"
+    const blockedOnModel = hasIgnoreEntry(modIgnore, modelEntry)
+    const blockedOnConnection = hasIgnoreEntry(connIgnore, connectionEntry)
+
+    const modelWarnings: Array<string> = []
+    const connectionWarnings: Array<string> = []
+
+    if (!model) {
+      modelWarnings.push(
+        `${modelKey} is no longer in ${connection.name}’s model list, so you can only exclude across the whole connection.`
+      )
+    } else if (inferHubUpstreamPrefix(modelKey) === prefix) {
+      modelWarnings.push(
+        `${modelKey} is pinned directly to upstream "${prefix}"; excluding it will cause requests to return 404 model_not_found.`
+      )
+    }
+    if (modelReplacesIgnore) {
+      connectionWarnings.push(
+        `${modelKey} uses Replace blocklist mode, so excluding on ${connection.name} won’t exclude it for this model.`
       )
     }
 

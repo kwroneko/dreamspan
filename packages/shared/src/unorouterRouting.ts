@@ -178,9 +178,11 @@ export const unoRouterApiOrigin = (baseUrl: string | null | undefined): string =
   return raw.replace(/\/v1(?:beta)?$/i, "")
 }
 
-/** Catalog lookup name: `[1m]` long-context aliases bill and look up under their base model. */
-export const unoRouterCatalogName = (modelKey: string): string =>
-  modelKey.endsWith("[1m]") ? modelKey.slice(0, -4) : modelKey
+/** Catalog lookup name: strips `uno.` prefix and `[1m]` long-context alias suffix. */
+export const unoRouterCatalogName = (modelKey: string): string => {
+  const noPrefix = modelKey.replace(/^uno\./i, "")
+  return noPrefix.endsWith("[1m]") ? noPrefix.slice(0, -4) : noPrefix
+}
 
 /**
  * Extract the supplier prefix from a UnoRouter group name:

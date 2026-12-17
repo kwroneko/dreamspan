@@ -15,6 +15,7 @@ import type {
   RefusalRetryCostSummary,
   VersionMetrics
 } from "@dreamspan/shared/inspectorApi.ts"
+import { isInferHubTarget } from "@dreamspan/shared/inferhubRouting.ts"
 import { isOpenRouterTarget } from "@dreamspan/shared/openrouterRouting.ts"
 import type { ConnectionId, ModelId } from "@dreamspan/shared/providers.ts"
 import { isUnoRouterTarget } from "@dreamspan/shared/unorouterRouting.ts"
@@ -355,15 +356,19 @@ const ownFigures = (m: VersionMetrics, reasoning: boolean): Figures => {
     last.router ??
     (isUnoRouterTarget({ kind: last.connectionKind })
       ? "unorouter"
-      : isOpenRouterTarget({ kind: last.connectionKind })
-        ? "openrouter"
-        : null)
+      : isInferHubTarget({ kind: last.connectionKind })
+        ? "inferhub"
+        : isOpenRouterTarget({ kind: last.connectionKind })
+          ? "openrouter"
+          : null)
   const routerTarget: BlockProviderTarget | null =
     router && last.upstream && last.connectionId && last.modelKey
       ? {
           router,
           connectionId: last.connectionId as ConnectionId,
-          connectionName: last.connectionName ?? (router === "unorouter" ? "UnoRouter" : "OpenRouter"),
+          connectionName:
+            last.connectionName ??
+            (router === "unorouter" ? "UnoRouter" : router === "inferhub" ? "InferHub" : "OpenRouter"),
           modelId: (last.modelId as ModelId | null) ?? null,
           modelKey: last.modelKey,
           route: last.upstream

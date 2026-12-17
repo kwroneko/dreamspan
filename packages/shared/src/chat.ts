@@ -245,7 +245,7 @@ export type ModelRef = typeof ModelRef.Type
  * reported an upstream so message actions never pop in late.
  */
 export const ServedRoute = Schema.Struct({
-  router: Schema.Literals(["unorouter", "openrouter"]),
+  router: Schema.Literals(["unorouter", "openrouter", "inferhub"]),
   connectionId: Schema.String,
   connectionName: Schema.String,
   modelId: Schema.NullOr(Schema.String),

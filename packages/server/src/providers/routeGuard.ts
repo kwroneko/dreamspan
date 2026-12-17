@@ -5,12 +5,29 @@
 import { randomUUID } from "node:crypto"
 import type { ChatId } from "@dreamspan/shared/chat.ts"
 import type {
+  InferHubBalance,
+  InferHubModelHealth,
+  NagaBalance,
+  NagaModelHealth,
   UnoRouterBalance,
   UnoRouterGroupStatus,
   UnoRouterModelHealth,
   UnoRouterOverview
 } from "@dreamspan/shared/discountRouterApi.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
+import {
+  evaluateInferHubUpstreams,
+  inferHubApiOrigin,
+  inferHubUpstreamPrefix,
+  mergeInferHubRouting,
+  type InferHubRouting
+} from "@dreamspan/shared/inferhubRouting.ts"
+import {
+  mergeNagaRouting,
+  nagaApiOrigin,
+  type EffectiveNagaRouting,
+  type NagaRouting
+} from "@dreamspan/shared/nagaRouting.ts"
 import type { ConnectionId, Model } from "@dreamspan/shared/providers.ts"
 import {
   buildFullCacheProbePrompt,
@@ -19,6 +36,7 @@ import {
   DEFAULT_OBEDIENCE_TTL_MS,
   effectiveVerdict,
   emptyPassiveStats,
+  hasElevatedRefusals,
   isHardBadVerdict,
   isPassivelyNoCache,
   judgeFullCacheProbe,
@@ -41,12 +59,20 @@ import {
   unoRouterSupplierKey,
   type EffectiveUnoRouterRouting,
   type EvaluatedUnoRouterGroup,
-  type UnoRouterGroupInfo
+  type UnoRouterGroupInfo,
+  type UnoRouterIssue
 } from "@dreamspan/shared/unorouterRouting.ts"
 import type { LlmRequestId } from "@dreamspan/shared/usage.ts"
 import { Cause, Deferred, Effect, Exit, Option } from "effect"
 import type { Reader, Writer } from "../db/Database.ts"
+import {
+  fetchInferHubCatalog,
+  fetchInferHubUsage,
+  inferHubUpstreamsForModel,
+  type InferHubCatalogModel
+} from "./inferhub.ts"
 import { type ListRequest, ModelListError } from "./modelLists.ts"
+import { fetchNagaBalance, fetchNagaCatalog, type NagaCatalogModel } from "./naga.ts"
 import {
   classifyUnoRouterHttp200Error,
   fetchUnoRouterBalance,
@@ -66,9 +92,23 @@ const COOLDOWN_CHANNEL_FAILED_MS = 10 * 60 * 1000
 const COOLDOWN_CONSENT_MS = 30 * 60 * 1000
 const RECONCILE_TTL_MS = 30 * 60 * 1000
 const RECONCILE_INTERVAL_MS = 10 * 1000
+const RECONCILE_AUTH_BACKOFF_MS = 15 * 60 * 1000
 const PROBE_TIMEOUT_MS = 90 * 1000
+const CATALOG_CACHE_TTL_MS = 5 * 60 * 1000
+const SESSION_WARM_TTL_MS = 270 * 1000
+const SESSION_SEEN_TTL_MS = 10 * 60 * 1000
 
 const utcDayOf = (ms: number): string => new Date(ms).toISOString().slice(0, 10)
+
+/** Whether a model family uses explicit `cache_control` markers for prompt caching. */
+const modelNeedsCacheControl = (modelKey: string): boolean => {
+  const bare = modelKey
+    .replace(/^uno\./i, "")
+    .split(":", 1)[0]!
+    .split("/")
+    .at(-1)!
+  return /^claude/i.test(bare) || /^gemini/i.test(bare)
+}
 
 export interface UnoRouterConnectionContext {
   readonly userId: UserId
@@ -90,6 +130,19 @@ interface PendingReconciliation {
   readonly modelKey: string
   readonly createdAt: number
   readonly ctx: UnoRouterConnectionContext
+  readonly routing?: EffectiveUnoRouterRouting | undefined
+  readonly sessionKey?: string | null | undefined
+  readonly firstPrefixHash?: string | null | undefined
+  readonly prefixWasWarm?: boolean | undefined
+  readonly textEstimate?: { readonly tokens: number; readonly exact: boolean } | null | undefined
+  readonly observedInline?: boolean | undefined
+}
+
+interface SessionTurnState {
+  readonly routeId: string
+  readonly inputTokens: number
+  readonly firstPrefixHash: string | null
+  readonly at: number
 }
 
 /** Parses SSE data lines from a streamed Chat Completions probe response. */
@@ -204,6 +257,15 @@ export interface RouteGuardService {
     readonly mode: "obedience" | "full"
     readonly isReasoning?: boolean | null | undefined
   }) => Effect.Effect<RouteGuardEntry>
+  /** Runs a JIT obedience check on a failover candidate if untested and within budget. Returns false if quarantined. */
+  readonly verifyFailoverCandidate: (input: {
+    readonly ctx: UnoRouterConnectionContext
+    readonly modelKey: string
+    readonly group: string
+    readonly groupPrice: UnoRouterGroupInfo["price"] | null
+    readonly routing: EffectiveUnoRouterRouting
+    readonly isReasoning: boolean | null
+  }) => Effect.Effect<boolean>
   readonly markCooldown: (
     connectionId: ConnectionId,
     modelKey: string,
@@ -234,6 +296,12 @@ export interface RouteGuardService {
     readonly sameGroupAsLastTurn: boolean
     readonly isReasoning: boolean | null
     readonly succeeded: boolean
+    readonly sessionKey?: string | null | undefined
+    readonly firstPrefixHash?: string | null | undefined
+    readonly prefixWasWarm?: boolean | undefined
+    readonly routerKind?: "unorouter" | "inferhub" | "naga" | undefined
+    readonly probeModelKey?: string | undefined
+    readonly probeHeaders?: Readonly<Record<string, string>> | undefined
   }) => Effect.Effect<void>
   readonly observeRefusal: (input: {
     readonly userId: UserId
@@ -254,6 +322,12 @@ export interface RouteGuardService {
     readonly requestId: LlmRequestId
     readonly upstreamRequestId: string
     readonly modelKey: string
+    readonly routing?: EffectiveUnoRouterRouting | undefined
+    readonly sessionKey?: string | null | undefined
+    readonly firstPrefixHash?: string | null | undefined
+    readonly prefixWasWarm?: boolean | undefined
+    readonly textEstimate?: { readonly tokens: number; readonly exact: boolean } | null | undefined
+    readonly observedInline?: boolean | undefined
   }) => void
   readonly resetModel: (
     userId: UserId,
@@ -265,6 +339,36 @@ export interface RouteGuardService {
     connectionId: ConnectionId,
     modelKey: string
   ) => { readonly group: string; readonly info: UnoRouterGroupInfo } | null
+  readonly getInferHubBalance: (ctx: UnoRouterConnectionContext, refresh?: boolean) => Effect.Effect<InferHubBalance>
+  readonly getInferHubModelHealth: (input: {
+    readonly ctx: UnoRouterConnectionContext
+    readonly modelKey: string
+    readonly model: Model | null
+    readonly connectionRawRouting: InferHubRouting | undefined
+    readonly refresh?: boolean | undefined
+  }) => Effect.Effect<InferHubModelHealth>
+  readonly verifyInferHubRoute: (input: {
+    readonly ctx: UnoRouterConnectionContext
+    readonly modelKey: string
+    readonly routeModelKey: string
+    readonly mode: "obedience" | "full"
+    readonly isReasoning?: boolean | null | undefined
+  }) => Effect.Effect<RouteGuardEntry>
+  readonly getNagaBalance: (ctx: UnoRouterConnectionContext, refresh?: boolean) => Effect.Effect<NagaBalance>
+  readonly getNagaModelHealth: (input: {
+    readonly ctx: UnoRouterConnectionContext
+    readonly modelKey: string
+    readonly model: Model | null
+    readonly connectionRawRouting: NagaRouting | undefined
+    readonly refresh?: boolean | undefined
+  }) => Effect.Effect<NagaModelHealth>
+  readonly verifyNagaModel: (input: {
+    readonly ctx: UnoRouterConnectionContext
+    readonly modelKey: string
+    readonly mode: "obedience" | "full"
+    readonly isReasoning?: boolean | null | undefined
+    readonly routing?: EffectiveNagaRouting | undefined
+  }) => Effect.Effect<RouteGuardEntry>
 }
 
 export const makeRouteGuardService = (deps: {
@@ -277,15 +381,27 @@ export const makeRouteGuardService = (deps: {
   const groupsCache = new Map<string, UnoRouterModelGroupsSnapshot>()
   const groupsInFlight = new Map<string, Deferred.Deferred<UnoRouterModelGroupsSnapshot, ModelListError>>()
   const balanceCache = new Map<string, { readonly fetchedAt: number; readonly data: UnoRouterBalance }>()
+  const inferHubBalanceCache = new Map<string, { readonly fetchedAt: number; readonly data: InferHubBalance }>()
+  const inferHubCatalogCache = new Map<
+    string,
+    { readonly fetchedAt: number; readonly models: ReadonlyArray<InferHubCatalogModel> }
+  >()
+  const nagaBalanceCache = new Map<string, { readonly fetchedAt: number; readonly data: NagaBalance }>()
+  const nagaCatalogCache = new Map<
+    string,
+    { readonly fetchedAt: number; readonly models: ReadonlyArray<NagaCatalogModel> }
+  >()
   const keyPinsCache = new Map<
     string,
     { readonly fetchedAt: number; readonly pins: Map<string, ReadonlyArray<string>> }
   >()
   const cooldowns = new Map<string, number>()
   const stickiness = new Map<string, { readonly group: string; readonly at: number }>()
+  const sessionTurns = new Map<string, SessionTurnState>()
   const lastServing = new Map<string, { readonly group: string; readonly info: UnoRouterGroupInfo }>()
   const inFlightProbes = new Map<string, Deferred.Deferred<RouteGuardEntry>>()
   const pendingReconcile = new Map<string, PendingReconciliation>()
+  const reconcileAuthBackoff = new Map<ConnectionId, number>()
   let reconcileTimer: ReturnType<typeof setTimeout> | null = null
 
   const listReqOf = (ctx: UnoRouterConnectionContext): ListRequest => ({
@@ -401,13 +517,17 @@ export const makeRouteGuardService = (deps: {
     return out
   }
 
-  /** Execute one streamed Chat Completions probe call pinned to `group` via `X-Group`. */
+  /** Execute one streamed probe call (UnoRouter X-Group, InferHub prefix/model, or NagaAI model). */
   const executeProbeCall = (
     ctx: UnoRouterConnectionContext,
     modelKey: string,
-    group: string,
+    group: string | null,
     groupPrice: UnoRouterGroupInfo["price"] | null,
-    body: Record<string, unknown>
+    body: Record<string, unknown>,
+    options?: {
+      readonly extraHeaders?: Readonly<Record<string, string>> | undefined
+      readonly useUnoRouterLog?: boolean | undefined
+    }
   ): Effect.Effect<{ readonly obs: ProbeCallObs; readonly consent: ConsentRequiredInfo | null }> =>
     Effect.gen(function* () {
       if (!ctx.apiKey) {
@@ -432,9 +552,17 @@ export const makeRouteGuardService = (deps: {
             const rawMessages = Array.isArray(body.messages)
               ? (body.messages as ReadonlyArray<Record<string, unknown>>)
               : []
-            const systemParts = rawMessages
-              .filter((m) => m.role === "system" && typeof m.content === "string")
-              .map((m) => m.content as string)
+            const systemBlocks: Array<Record<string, unknown>> = []
+            for (const m of rawMessages) {
+              if (m.role !== "system") continue
+              if (typeof m.content === "string") {
+                systemBlocks.push({ type: "text", text: m.content })
+              } else if (Array.isArray(m.content)) {
+                for (const block of m.content) {
+                  if (block && typeof block === "object") systemBlocks.push(block as Record<string, unknown>)
+                }
+              }
+            }
             const nonSystem = rawMessages
               .filter((m) => m.role !== "system")
               .map((m) => ({ role: m.role, content: m.content }))
@@ -442,7 +570,7 @@ export const makeRouteGuardService = (deps: {
               model: body.model,
               max_tokens: body.max_tokens ?? 512,
               ...(body.temperature !== undefined ? { temperature: body.temperature } : {}),
-              ...(systemParts.length > 0 ? { system: systemParts.join("\n\n") } : {}),
+              ...(systemBlocks.length > 0 ? { system: systemBlocks } : {}),
               messages: nonSystem,
               stream: true
             }
@@ -460,7 +588,8 @@ export const makeRouteGuardService = (deps: {
               authorization: `Bearer ${ctx.apiKey}`,
               ...(isAnthropic && ctx.apiKey ? { "x-api-key": ctx.apiKey } : {}),
               ...(isAnthropic ? { "anthropic-version": "2023-06-01" } : {}),
-              "x-group": group,
+              ...(group ? { "x-group": group } : {}),
+              ...(options?.extraHeaders ?? {}),
               ...ctx.headers
             },
             body: JSON.stringify(wireBody),
@@ -564,7 +693,7 @@ export const makeRouteGuardService = (deps: {
         costUsdMicros = Math.max(0, Math.round(usd * 1e6))
       }
 
-      if (ctx.accessToken && rid) {
+      if (options?.useUnoRouterLog !== false && ctx.accessToken && rid) {
         yield* Effect.sleep("2 seconds")
         const logEntries = yield* fetchUnoRouterLogEntries(listReqOf(ctx), ctx.accessToken, {
           requestId: rid,
@@ -621,7 +750,7 @@ export const makeRouteGuardService = (deps: {
         Effect.catch((e) => Effect.logWarning("routeGuard: spend record failed", e))
       )
 
-  /** Lightweight ~150-token obedience + stripped-prompt + Kiro-preamble check (with 2-strike confirm). */
+  /** Lightweight ~150-token obedience + stripped-prompt + injected-preamble check (with 2-strike confirm). */
   const runObedienceProbe = (input: {
     readonly ctx: UnoRouterConnectionContext
     readonly modelKey: string
@@ -630,10 +759,27 @@ export const makeRouteGuardService = (deps: {
     readonly existing: RouteGuardEntry | undefined
     readonly isReasoning: boolean | null
     readonly confirmOnFail: boolean
+    readonly wireModelKey?: string | undefined
+    readonly sendXGroup?: boolean | undefined
+    readonly supplierKeyOverride?: string | null | undefined
+    readonly extraHeaders?: Readonly<Record<string, string>> | undefined
   }): Effect.Effect<RouteGuardEntry> =>
     Effect.gen(function* () {
-      const { ctx, modelKey, group, groupPrice, existing, isReasoning, confirmOnFail } = input
-      const supplierKey = unoRouterSupplierKey(group, modelKey)
+      const {
+        ctx,
+        modelKey,
+        group,
+        groupPrice,
+        existing,
+        isReasoning,
+        confirmOnFail,
+        wireModelKey = modelKey,
+        sendXGroup = true,
+        supplierKeyOverride,
+        extraHeaders
+      } = input
+      const supplierKey =
+        supplierKeyOverride !== undefined ? supplierKeyOverride : unoRouterSupplierKey(group, modelKey)
       const base: RouteGuardEntry = existing ?? {
         modelKey,
         routeId: group,
@@ -651,7 +797,7 @@ export const makeRouteGuardService = (deps: {
           const nonce = randomUUID().replace(/-/g, "")
           const prompt = buildSmallObediencePrompt(nonce)
           const body = {
-            model: modelKey,
+            model: wireModelKey,
             max_tokens: isReasoning === false ? 48 : 512,
             stream: true,
             stream_options: { include_usage: true },
@@ -660,7 +806,14 @@ export const makeRouteGuardService = (deps: {
               { role: "user", content: "Reply with OK." }
             ]
           }
-          const { obs, consent } = yield* executeProbeCall(ctx, modelKey, group, groupPrice, body)
+          const { obs, consent } = yield* executeProbeCall(
+            ctx,
+            wireModelKey,
+            sendXGroup ? group : null,
+            groupPrice,
+            body,
+            { extraHeaders, useUnoRouterLog: sendXGroup }
+          )
           return { obs, consent, codeWord: prompt.codeWord }
         })
 
@@ -777,6 +930,11 @@ export const makeRouteGuardService = (deps: {
     readonly allModelEntries: ReadonlyArray<RouteGuardEntry>
     readonly facts?: number | undefined
     readonly stopIfFakeCache?: boolean | undefined
+    readonly isReasoning?: boolean | null | undefined
+    readonly wireModelKey?: string | undefined
+    readonly sendXGroup?: boolean | undefined
+    readonly supplierKeyOverride?: string | null | undefined
+    readonly extraHeaders?: Readonly<Record<string, string>> | undefined
   }): Effect.Effect<RouteGuardEntry> =>
     Effect.gen(function* () {
       const {
@@ -787,9 +945,15 @@ export const makeRouteGuardService = (deps: {
         existing,
         allModelEntries,
         facts = 450,
-        stopIfFakeCache = false
+        stopIfFakeCache = false,
+        isReasoning = null,
+        wireModelKey = modelKey,
+        sendXGroup = true,
+        supplierKeyOverride,
+        extraHeaders
       } = input
-      const supplierKey = unoRouterSupplierKey(group, modelKey)
+      const supplierKey =
+        supplierKeyOverride !== undefined ? supplierKeyOverride : unoRouterSupplierKey(group, modelKey)
       const base: RouteGuardEntry = existing ?? {
         modelKey,
         routeId: group,
@@ -804,17 +968,29 @@ export const makeRouteGuardService = (deps: {
 
       const nonce = randomUUID().replace(/-/g, "")
       const prompt = buildFullCacheProbePrompt(nonce, facts)
+      const needsMarker = ctx.wire === "anthropic" || modelNeedsCacheControl(wireModelKey)
+      const systemContent = needsMarker
+        ? [{ type: "text", text: prompt.system, cache_control: { type: "ephemeral" } }]
+        : prompt.system
+      const probeSessionId = `probe-${nonce}`
+      const probeHeaders: Record<string, string> = {
+        ...(extraHeaders ?? {}),
+        ...(!sendXGroup ? { "x-session-id": probeSessionId } : {})
+      }
       const body = {
-        model: modelKey,
-        max_tokens: 16,
+        model: wireModelKey,
+        max_tokens: isReasoning === false ? 48 : 512,
         stream: true,
         stream_options: { include_usage: true },
         messages: [
-          { role: "system", content: prompt.system },
+          { role: "system", content: systemContent },
           { role: "user", content: "Reply with OK." }
         ]
       }
-      const coldRes = yield* executeProbeCall(ctx, modelKey, group, groupPrice, body)
+      const coldRes = yield* executeProbeCall(ctx, wireModelKey, sendXGroup ? group : null, groupPrice, body, {
+        extraHeaders: probeHeaders,
+        useUnoRouterLog: sendXGroup
+      })
       let totalCost = coldRes.obs.costUsdMicros
 
       if (coldRes.consent) {
@@ -835,7 +1011,10 @@ export const makeRouteGuardService = (deps: {
       if (coldRes.obs.error === null && !(stopIfFakeCache && obviousFakeCache)) {
         for (let i = 0; i < 2; i++) {
           yield* Effect.sleep("2 seconds")
-          const rep = yield* executeProbeCall(ctx, modelKey, group, groupPrice, body)
+          const rep = yield* executeProbeCall(ctx, wireModelKey, sendXGroup ? group : null, groupPrice, body, {
+            extraHeaders: probeHeaders,
+            useUnoRouterLog: sendXGroup
+          })
           totalCost += rep.obs.costUsdMicros
           repeats.push(rep.obs)
           const enough =
@@ -869,7 +1048,7 @@ export const makeRouteGuardService = (deps: {
           : judgeFullCacheProbe({
               cold: coldRes.obs,
               repeats,
-              requestedGroup: group,
+              requestedGroup: sendXGroup ? group : (coldRes.obs.servedGroup ?? group),
               promptChars: prompt.chars,
               expectedCodeWord: prompt.codeWord,
               peerTotals
@@ -1215,7 +1394,8 @@ export const makeRouteGuardService = (deps: {
                 group: updatedTop.info.group,
                 groupPrice: updatedTop.info.price,
                 existing: updatedTop.guard ?? undefined,
-                allModelEntries: [...modelEntries.values()]
+                allModelEntries: [...modelEntries.values()],
+                isReasoning: reasoningHint
               })
             )
             modelEntries.set(updated.routeId, updated)
@@ -1278,9 +1458,44 @@ export const makeRouteGuardService = (deps: {
           group,
           groupPrice: info?.price ?? null,
           existing,
-          allModelEntries: allEntries
+          allModelEntries: allEntries,
+          isReasoning: isReasoning ?? snapshot?.isReasoning ?? null
         })
       )
+    })
+
+  const verifyFailoverCandidate: RouteGuardService["verifyFailoverCandidate"] = ({
+    ctx,
+    modelKey,
+    group,
+    groupPrice,
+    routing,
+    isReasoning
+  }) =>
+    Effect.gen(function* () {
+      if (routing.protection !== "passive_obedience" && routing.protection !== "strict_cache") return true
+      const [entries, spend] = yield* Effect.all([
+        readEntries(ctx.userId, ctx.connectionId, modelKey),
+        readSpendToday(ctx.userId, ctx.connectionId)
+      ])
+      const existing = entries.find((e) => e.routeId === group)
+      const obeys = routeFollowsSystem(existing, now(), DEFAULT_OBEDIENCE_TTL_MS)
+      if (obeys === false) return false
+      if (obeys === true) return true
+      if (!budgetAllows(spend, routing, "small")) return true
+      const updated = yield* runProbeSingleFlight(
+        `obedience|${ctx.connectionId}|${modelKey}|${group}`,
+        runObedienceProbe({
+          ctx,
+          modelKey,
+          group,
+          groupPrice,
+          existing,
+          isReasoning,
+          confirmOnFail: true
+        })
+      )
+      return !isHardBadVerdict(effectiveVerdict(updated, now())) && routeFollowsSystem(updated, now()) !== false
     })
 
   const markCooldown: RouteGuardService["markCooldown"] = (connectionId, modelKey, group, kind, consent, userId) =>
@@ -1337,14 +1552,26 @@ export const makeRouteGuardService = (deps: {
     warmExpectedTokens,
     seenPrefixTokens,
     sameGroupAsLastTurn,
-    succeeded
+    isReasoning,
+    succeeded,
+    sessionKey,
+    firstPrefixHash,
+    prefixWasWarm,
+    routerKind = "unorouter",
+    probeModelKey,
+    probeHeaders
   }) =>
     Effect.gen(function* () {
       if (routing.protection === "off") return
       const entries = yield* readEntries(ctx.userId, ctx.connectionId, modelKey)
       const existing = entries.find((e) => e.routeId === group)
       const t = now()
-      const supplierKey = unoRouterSupplierKey(group, modelKey)
+      const supplierKey =
+        routerKind === "unorouter"
+          ? unoRouterSupplierKey(group, modelKey)
+          : routerKind === "inferhub"
+            ? inferHubUpstreamPrefix(group)
+            : null
       const base: RouteGuardEntry = existing ?? {
         modelKey,
         routeId: group,
@@ -1370,6 +1597,49 @@ export const makeRouteGuardService = (deps: {
       const cacheWrite = counts.cacheWrite ?? 0
       const totalInput = uncached + cacheRead + cacheWrite
 
+      // Use per-session last-turn memory so growing multi-turn chats don't false-flag
+      // cold fake cache when the moving breakpoint advances, and so Turn 2+ warm hits
+      // trigger passive verification and free `good` promotion!
+      const turnKey = sessionKey ? `${ctx.connectionId}|${modelKey}|${sessionKey}` : null
+      const prevTurn = turnKey ? sessionTurns.get(turnKey) : undefined
+      let effectiveSeen = seenPrefixTokens
+      let effectiveWarm = warmExpectedTokens
+      let effectiveSameGroup = sameGroupAsLastTurn
+      if (prevTurn && totalInput > 0) {
+        const ageMs = t - prevTurn.at
+        if (ageMs >= 0 && ageMs < SESSION_SEEN_TTL_MS) {
+          effectiveSeen = Math.max(effectiveSeen, Math.min(totalInput, prevTurn.inputTokens))
+        }
+        const sameRoute = prevTurn.routeId === group
+        if (sameRoute && ageMs >= 0 && ageMs < SESSION_WARM_TTL_MS) {
+          effectiveSameGroup = true
+          const prefixContinuity =
+            prefixWasWarm === true ||
+            (prevTurn.firstPrefixHash !== null &&
+              firstPrefixHash != null &&
+              prevTurn.firstPrefixHash === firstPrefixHash &&
+              totalInput >= prevTurn.inputTokens)
+          if (prefixContinuity) {
+            effectiveWarm = Math.max(
+              effectiveWarm,
+              prefixWasWarm === true ? totalInput : Math.min(totalInput, prevTurn.inputTokens)
+            )
+          }
+        }
+      }
+      if (turnKey && totalInput > 0) {
+        sessionTurns.set(turnKey, {
+          routeId: group,
+          inputTokens: totalInput,
+          firstPrefixHash: firstPrefixHash ?? null,
+          at: t
+        })
+        if (sessionTurns.size > 4096) {
+          const cutoff = t - SESSION_SEEN_TTL_MS
+          for (const [k, v] of sessionTurns.entries()) if (v.at < cutoff) sessionTurns.delete(k)
+        }
+      }
+
       let suspectedFakeCache: string | null = null
       let nextVerdict = base.verdict
       let nextReason = base.reason
@@ -1380,7 +1650,7 @@ export const makeRouteGuardService = (deps: {
         const coldIssue = judgePassiveColdCache({
           totalInput,
           cacheRead,
-          seenPrefixTokens,
+          seenPrefixTokens: effectiveSeen,
           sharedPrefixAllowance: 1024
         })
         if (coldIssue) {
@@ -1393,13 +1663,13 @@ export const makeRouteGuardService = (deps: {
             nextVerdict = "fake_cache"
             nextReason = coldIssue
           }
-        } else if (seenPrefixTokens < 1024 && totalInput >= 1500 && cacheRead <= 1024) {
+        } else if (effectiveSeen < 1024 && totalInput >= 1500 && cacheRead <= 1024) {
           p.coldCleanCount += 1
         }
 
         // 2. Warm prefix hit/miss tracking on the same sticky group.
-        if (sameGroupAsLastTurn && warmExpectedTokens > 0) {
-          const warm = judgePassiveWarmCache({ warmPrefixTokens: warmExpectedTokens, cacheRead })
+        if (effectiveSameGroup && effectiveWarm > 0) {
+          const warm = judgePassiveWarmCache({ warmPrefixTokens: effectiveWarm, cacheRead })
           if (warm !== "skip") {
             p.warmExpected += 1
             p.lastWarmAt = t
@@ -1473,8 +1743,12 @@ export const makeRouteGuardService = (deps: {
       if (suspectedFakeCache && routing.confirmSuspectedFakeCache && routing.protection !== "passive_only") {
         const spend = yield* readSpendToday(ctx.userId, ctx.connectionId)
         if (budgetAllows(spend, routing, "full")) {
-          const snapshot = yield* getModelGroups(ctx, modelKey, false).pipe(Effect.orElseSucceed(() => null))
-          const groupPrice = snapshot?.groups.find((g) => g.group === group)?.price ?? null
+          const groupPrice =
+            routerKind === "unorouter"
+              ? ((yield* getModelGroups(ctx, modelKey, false).pipe(Effect.orElseSucceed(() => null)))?.groups.find(
+                  (g) => g.group === group
+                )?.price ?? null)
+              : null
           yield* Effect.forkDetach(
             runProbeSingleFlight(
               `fake-confirm|${ctx.connectionId}|${modelKey}|${group}`,
@@ -1486,7 +1760,12 @@ export const makeRouteGuardService = (deps: {
                 existing: updated,
                 allModelEntries: entries,
                 facts: 300, // ~8K tokens — cheaper contextual confirmation
-                stopIfFakeCache: true
+                stopIfFakeCache: true,
+                isReasoning,
+                wireModelKey: probeModelKey ?? modelKey,
+                sendXGroup: routerKind === "unorouter",
+                supplierKeyOverride: supplierKey,
+                extraHeaders: probeHeaders
               })
             ).pipe(Effect.catch(() => Effect.void))
           )
@@ -1572,11 +1851,24 @@ export const makeRouteGuardService = (deps: {
             for (const item of items) pendingReconcile.delete(item.upstreamRequestId)
             return
           }
-          const logs = yield* fetchUnoRouterLogEntries(listReqOf(sample.ctx), sample.ctx.accessToken, {
+          const backoffUntil = reconcileAuthBackoff.get(sample.connectionId)
+          if (backoffUntil && t < backoffUntil) {
+            for (const item of items) pendingReconcile.delete(item.upstreamRequestId)
+            return
+          }
+          const logRes = yield* fetchUnoRouterLogEntries(listReqOf(sample.ctx), sample.ctx.accessToken, {
             page: 1,
             pageSize: 100
-          }).pipe(Effect.orElseSucceed(() => []))
-          const byReqId = new Map(logs.map((e) => [e.requestId, e]))
+          }).pipe(Effect.result)
+          if (logRes._tag === "Failure") {
+            if (logRes.failure.reason === "auth") {
+              reconcileAuthBackoff.set(sample.connectionId, t + RECONCILE_AUTH_BACKOFF_MS)
+              for (const item of items) pendingReconcile.delete(item.upstreamRequestId)
+            }
+            return
+          }
+          reconcileAuthBackoff.delete(sample.connectionId)
+          const byReqId = new Map(logRes.success.map((e) => [e.requestId, e]))
           for (const item of items) {
             const matched = byReqId.get(item.upstreamRequestId)
             if (!matched) continue
@@ -1592,6 +1884,30 @@ export const makeRouteGuardService = (deps: {
                 cacheWrite: matched.totalInput > 0 ? matched.cacheWrite : null
               })
               .pipe(Effect.catch(() => Effect.succeed(false)))
+            // Feed reconciled group + exact counts back into RouteGuard when inline observation
+            // had no serving group (e.g. Auto mode).
+            if (!item.observedInline && matched.group && item.routing && matched.totalInput > 0) {
+              yield* observeCompletedRequest({
+                ctx: item.ctx,
+                modelKey: item.modelKey,
+                group: matched.group,
+                routing: item.routing,
+                counts: {
+                  inputUncached: uncached,
+                  cacheRead: matched.cached,
+                  cacheWrite: matched.cacheWrite
+                },
+                textEstimate: item.textEstimate ?? null,
+                warmExpectedTokens: 0,
+                seenPrefixTokens: 0,
+                sameGroupAsLastTurn: false,
+                isReasoning: null,
+                succeeded: true,
+                sessionKey: item.sessionKey,
+                firstPrefixHash: item.firstPrefixHash,
+                prefixWasWarm: item.prefixWasWarm
+              })
+            }
             pendingReconcile.delete(item.upstreamRequestId)
           }
         }),
@@ -1610,7 +1926,13 @@ export const makeRouteGuardService = (deps: {
     ctx,
     requestId,
     upstreamRequestId,
-    modelKey
+    modelKey,
+    routing,
+    sessionKey,
+    firstPrefixHash,
+    prefixWasWarm,
+    textEstimate,
+    observedInline
   }) => {
     if (!ctx.accessToken || !upstreamRequestId) return
     pendingReconcile.set(upstreamRequestId, {
@@ -1620,13 +1942,382 @@ export const makeRouteGuardService = (deps: {
       upstreamRequestId,
       modelKey,
       createdAt: now(),
-      ctx
+      ctx,
+      routing,
+      sessionKey,
+      firstPrefixHash,
+      prefixWasWarm,
+      textEstimate,
+      observedInline
     })
     if (reconcileTimer === null) {
       reconcileTimer = setTimeout(drainReconciliations, RECONCILE_INTERVAL_MS)
       reconcileTimer.unref?.()
     }
   }
+
+  // --- InferHub & NagaAI health, balance & verification --------------------------------
+
+  const loadInferHubCatalog = (
+    ctx: UnoRouterConnectionContext,
+    refresh = false
+  ): Effect.Effect<ReadonlyArray<InferHubCatalogModel>, ModelListError> =>
+    Effect.gen(function* () {
+      const origin = inferHubApiOrigin(ctx.baseUrl)
+      const cacheKey = `${ctx.connectionId}|${origin}`
+      const cached = inferHubCatalogCache.get(cacheKey)
+      if (!refresh && cached && now() - cached.fetchedAt < CATALOG_CACHE_TTL_MS) return cached.models
+      const models = yield* fetchInferHubCatalog(listReqOf(ctx))
+      inferHubCatalogCache.set(cacheKey, { fetchedAt: now(), models })
+      return models
+    })
+
+  const getInferHubBalance: RouteGuardService["getInferHubBalance"] = (ctx, refresh = false) =>
+    Effect.gen(function* () {
+      const spendToday = yield* readSpendToday(ctx.userId, ctx.connectionId)
+      const cached = inferHubBalanceCache.get(ctx.connectionId)
+      if (!refresh && cached && now() - cached.fetchedAt < BALANCE_TTL_MS) {
+        return { ...cached.data, spendToday }
+      }
+      const fetched = yield* fetchInferHubUsage(listReqOf(ctx)).pipe(Effect.result)
+      if (fetched._tag === "Failure") {
+        return {
+          availableUsd: null,
+          windowSpendUsd: null,
+          allTimeSpendUsd: null,
+          allTimeSavedUsd: null,
+          cacheHitRate: null,
+          fetchedAt: now(),
+          spendToday,
+          error: ctx.scrub(fetched.failure.message)
+        }
+      }
+      const result: InferHubBalance = {
+        ...fetched.success,
+        fetchedAt: now(),
+        spendToday,
+        error: null
+      }
+      inferHubBalanceCache.set(ctx.connectionId, { fetchedAt: result.fetchedAt, data: result })
+      return result
+    })
+
+  const getInferHubModelHealth: RouteGuardService["getInferHubModelHealth"] = ({
+    ctx,
+    modelKey,
+    model,
+    connectionRawRouting,
+    refresh = false
+  }) =>
+    Effect.gen(function* () {
+      const merged = mergeInferHubRouting(
+        connectionRawRouting,
+        { ...model?.upstream.settings, ...model?.overrides.settings }.inferhub
+      )
+      const [catalogRes, allEntries] = yield* Effect.all([
+        loadInferHubCatalog(ctx, refresh).pipe(Effect.result),
+        readEntries(ctx.userId, ctx.connectionId, null)
+      ])
+      if (catalogRes._tag === "Failure") {
+        return {
+          modelKey,
+          modelId: model?.id ?? null,
+          modelName: model?.overrides.name ?? model?.upstream.name ?? null,
+          isAlias: inferHubUpstreamPrefix(modelKey) === null,
+          fetchedAt: now(),
+          upstreams: [],
+          issues: [{ level: "error" as const, text: ctx.scrub(catalogRes.failure.message) }],
+          error: ctx.scrub(catalogRes.failure.message)
+        }
+      }
+      const { isAlias, upstreams } = inferHubUpstreamsForModel(catalogRes.success, modelKey)
+      const guards = new Map<string, RouteGuardEntry>()
+      for (const e of allEntries) {
+        if (e.modelKey === modelKey || e.modelKey === e.routeId) {
+          guards.set(e.routeId, e)
+        }
+      }
+      const evaluated = evaluateInferHubUpstreams({
+        upstreams,
+        routing: merged.effective,
+        guards,
+        now: now()
+      })
+      const issues: Array<UnoRouterIssue> = []
+      if (evaluated.length === 0) {
+        issues.push({ level: "info", text: "No live upstream asks found for this model in InferHub’s catalog." })
+      } else if (evaluated.every((u) => u.excluded)) {
+        issues.push({
+          level: "error",
+          text: "Every available upstream is excluded by your x-ignore-upstream or max-price bid rules."
+        })
+      }
+      for (const u of evaluated) {
+        if (!u.excluded && isHardBadVerdict(u.verdict)) {
+          issues.push({
+            level: "warning",
+            text: `Upstream ${u.info.prefix} has verdict ${u.verdict}: ${u.guard?.reason ?? "dishonest behavior"}`
+          })
+        }
+      }
+      return {
+        modelKey,
+        modelId: model?.id ?? null,
+        modelName: model?.overrides.name ?? model?.upstream.name ?? null,
+        isAlias,
+        fetchedAt: now(),
+        upstreams: [...evaluated],
+        issues,
+        error: null
+      }
+    })
+
+  const verifyInferHubRoute: RouteGuardService["verifyInferHubRoute"] = ({
+    ctx,
+    modelKey,
+    routeModelKey,
+    mode,
+    isReasoning = null
+  }) =>
+    Effect.gen(function* () {
+      const [catalogRes, entries] = yield* Effect.all([
+        loadInferHubCatalog(ctx, false).pipe(Effect.result),
+        readEntries(ctx.userId, ctx.connectionId, modelKey)
+      ])
+      const cat = catalogRes._tag === "Success" ? catalogRes.success.find((m) => m.id === routeModelKey) : undefined
+      const groupPrice =
+        cat && cat.minAskIn !== null && cat.minAskOut !== null
+          ? {
+              input: cat.minAskIn,
+              output: cat.minAskOut,
+              cacheRead: cat.minAskIn * 0.1,
+              cacheWrite: cat.minAskIn * 1.25,
+              cacheWriteLong: cat.minAskIn * 2.0
+            }
+          : null
+      const existing = entries.find((e) => e.routeId === routeModelKey)
+      const supplierKey = inferHubUpstreamPrefix(routeModelKey)
+      const extraHeaders = { "x-inferhub-strict-status": "1" }
+      const entry =
+        mode === "obedience"
+          ? yield* runProbeSingleFlight(
+              `ih-obedience|${ctx.connectionId}|${modelKey}|${routeModelKey}`,
+              runObedienceProbe({
+                ctx,
+                modelKey,
+                group: routeModelKey,
+                groupPrice,
+                existing,
+                isReasoning: isReasoning ?? (cat ? cat.reasoningLevels.length > 0 : null),
+                confirmOnFail: true,
+                wireModelKey: routeModelKey,
+                sendXGroup: false,
+                supplierKeyOverride: supplierKey,
+                extraHeaders
+              })
+            )
+          : yield* runProbeSingleFlight(
+              `ih-full|${ctx.connectionId}|${modelKey}|${routeModelKey}`,
+              runCacheProbe({
+                ctx,
+                modelKey,
+                group: routeModelKey,
+                groupPrice,
+                existing,
+                allModelEntries: entries,
+                isReasoning: isReasoning ?? (cat ? cat.reasoningLevels.length > 0 : null),
+                wireModelKey: routeModelKey,
+                sendXGroup: false,
+                supplierKeyOverride: supplierKey,
+                extraHeaders
+              })
+            )
+      if (modelKey !== routeModelKey) {
+        yield* upsertEntry(ctx.userId, ctx.connectionId, { ...entry, modelKey: routeModelKey })
+      }
+      return entry
+    })
+
+  const loadNagaCatalog = (
+    ctx: UnoRouterConnectionContext,
+    refresh = false
+  ): Effect.Effect<ReadonlyArray<NagaCatalogModel>, ModelListError> =>
+    Effect.gen(function* () {
+      const origin = nagaApiOrigin(ctx.baseUrl)
+      const cacheKey = `${ctx.connectionId}|${origin}`
+      const cached = nagaCatalogCache.get(cacheKey)
+      if (!refresh && cached && now() - cached.fetchedAt < CATALOG_CACHE_TTL_MS) return cached.models
+      const models = yield* fetchNagaCatalog(listReqOf(ctx))
+      nagaCatalogCache.set(cacheKey, { fetchedAt: now(), models })
+      return models
+    })
+
+  const getNagaBalance: RouteGuardService["getNagaBalance"] = (ctx, refresh = false) =>
+    Effect.gen(function* () {
+      const spendToday = yield* readSpendToday(ctx.userId, ctx.connectionId)
+      if (!ctx.accessToken) {
+        return {
+          availableUsd: null,
+          recentSpendUsd: null,
+          recentRequests: null,
+          hasProvisioningKey: false,
+          fetchedAt: now(),
+          spendToday,
+          error: null
+        }
+      }
+      const cached = nagaBalanceCache.get(ctx.connectionId)
+      if (!refresh && cached && now() - cached.fetchedAt < BALANCE_TTL_MS) {
+        return { ...cached.data, spendToday }
+      }
+      const fetched = yield* fetchNagaBalance(listReqOf(ctx), ctx.accessToken).pipe(Effect.result)
+      if (fetched._tag === "Failure") {
+        return {
+          availableUsd: null,
+          recentSpendUsd: null,
+          recentRequests: null,
+          hasProvisioningKey: true,
+          fetchedAt: now(),
+          spendToday,
+          error: ctx.scrub(fetched.failure.message)
+        }
+      }
+      const result: NagaBalance = {
+        ...fetched.success,
+        hasProvisioningKey: true,
+        fetchedAt: now(),
+        spendToday,
+        error: null
+      }
+      nagaBalanceCache.set(ctx.connectionId, { fetchedAt: result.fetchedAt, data: result })
+      return result
+    })
+
+  const getNagaModelHealth: RouteGuardService["getNagaModelHealth"] = ({
+    ctx,
+    modelKey,
+    model,
+    connectionRawRouting,
+    refresh = false
+  }) =>
+    Effect.gen(function* () {
+      const merged = mergeNagaRouting(
+        connectionRawRouting,
+        { ...model?.upstream.settings, ...model?.overrides.settings }.naga
+      )
+      const [catalogRes, entries] = yield* Effect.all([
+        loadNagaCatalog(ctx, refresh).pipe(Effect.result),
+        readEntries(ctx.userId, ctx.connectionId, modelKey)
+      ])
+      const cat = catalogRes._tag === "Success" ? catalogRes.success.find((m) => m.id === modelKey) : undefined
+      const guard = entries.find((e) => e.routeId === merged.effective.strategy) ?? entries[0] ?? null
+      const t = now()
+      const verdict = effectiveVerdict(guard ?? undefined, t)
+      const obeysSystem = routeFollowsSystem(guard ?? undefined, t)
+      const elevatedRefusals = guard ? hasElevatedRefusals(guard.passive) : false
+      const issues: Array<UnoRouterIssue> = []
+      if (catalogRes._tag === "Failure") {
+        issues.push({ level: "warning", text: ctx.scrub(catalogRes.failure.message) })
+      } else if (cat?.availability === "out_of_stock") {
+        issues.push({ level: "warning", text: "Currently marked out_of_stock in NagaAI’s catalog." })
+      }
+      if (isHardBadVerdict(verdict)) {
+        issues.push({ level: "error", text: `RouteGuard verdict ${verdict}: ${guard?.reason ?? "anomaly detected"}` })
+      } else if (verdict === "no_cache") {
+        issues.push({
+          level: "warning",
+          text: guard?.reason ?? "Model did not report prompt-cache hits on warm turns."
+        })
+      }
+      const price =
+        cat?.price != null
+          ? {
+              input: cat.price.input,
+              output: cat.price.output,
+              cacheRead: cat.price.cacheRead ?? cat.price.input * 0.1,
+              cacheWrite: cat.price.cacheWrite ?? cat.price.input * 1.25,
+              cacheWriteLong: cat.price.cacheWriteLong ?? cat.price.input * 2.0
+            }
+          : null
+      return {
+        modelKey,
+        modelId: model?.id ?? null,
+        modelName: model?.overrides.name ?? model?.upstream.name ?? cat?.displayName ?? null,
+        availability: cat?.availability ?? null,
+        strategy: merged.effective.strategy,
+        price,
+        maxPrice: cat?.maxPrice ?? null,
+        guard,
+        verdict,
+        obeysSystem,
+        elevatedRefusals,
+        issues,
+        fetchedAt: t,
+        error: catalogRes._tag === "Failure" ? ctx.scrub(catalogRes.failure.message) : null
+      }
+    })
+
+  const verifyNagaModel: RouteGuardService["verifyNagaModel"] = ({
+    ctx,
+    modelKey,
+    mode,
+    isReasoning = null,
+    routing
+  }) =>
+    Effect.gen(function* () {
+      const [catalogRes, entries] = yield* Effect.all([
+        loadNagaCatalog(ctx, false).pipe(Effect.result),
+        readEntries(ctx.userId, ctx.connectionId, modelKey)
+      ])
+      const cat = catalogRes._tag === "Success" ? catalogRes.success.find((m) => m.id === modelKey) : undefined
+      const routeId = routing?.strategy ?? "cache"
+      const groupPrice =
+        cat?.price != null
+          ? {
+              input: cat.price.input,
+              output: cat.price.output,
+              cacheRead: cat.price.cacheRead ?? cat.price.input * 0.1,
+              cacheWrite: cat.price.cacheWrite ?? cat.price.input * 1.25,
+              cacheWriteLong: cat.price.cacheWriteLong ?? cat.price.input * 2.0
+            }
+          : null
+      const existing = entries.find((e) => e.routeId === routeId)
+      const extraHeaders = { "x-naga-routing-strategy": routeId }
+      if (mode === "obedience") {
+        return yield* runProbeSingleFlight(
+          `naga-obedience|${ctx.connectionId}|${modelKey}|${routeId}`,
+          runObedienceProbe({
+            ctx,
+            modelKey,
+            group: routeId,
+            groupPrice,
+            existing,
+            isReasoning: isReasoning ?? cat?.reasoning ?? null,
+            confirmOnFail: true,
+            wireModelKey: modelKey,
+            sendXGroup: false,
+            supplierKeyOverride: null,
+            extraHeaders
+          })
+        )
+      }
+      return yield* runProbeSingleFlight(
+        `naga-full|${ctx.connectionId}|${modelKey}|${routeId}`,
+        runCacheProbe({
+          ctx,
+          modelKey,
+          group: routeId,
+          groupPrice,
+          existing,
+          allModelEntries: entries,
+          isReasoning: isReasoning ?? cat?.reasoning ?? null,
+          wireModelKey: modelKey,
+          sendXGroup: false,
+          supplierKeyOverride: null,
+          extraHeaders
+        })
+      )
+    })
 
   const resetModel: RouteGuardService["resetModel"] = (userId, connectionId, modelKey, routeId = null) =>
     Effect.gen(function* () {
@@ -1651,6 +2342,7 @@ export const makeRouteGuardService = (deps: {
     getOverview,
     selectCandidates,
     verifyGroup,
+    verifyFailoverCandidate,
     markCooldown,
     recordStickiness,
     observeCompletedRequest,
@@ -1658,6 +2350,12 @@ export const makeRouteGuardService = (deps: {
     observeDifferentialSuccess,
     enqueueExactCostReconcile,
     resetModel,
-    cachedServingInfo
+    cachedServingInfo,
+    getInferHubBalance,
+    getInferHubModelHealth,
+    verifyInferHubRoute,
+    getNagaBalance,
+    getNagaModelHealth,
+    verifyNagaModel
   }
 }

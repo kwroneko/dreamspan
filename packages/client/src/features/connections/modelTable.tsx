@@ -711,6 +711,20 @@ const ModelRow = memo(function ModelRow({
               </span>
             </Tooltip>
           )}
+          {model.overrides.settings?.inferhub && Object.keys(model.overrides.settings.inferhub).length > 0 && (
+            <Tooltip label="This model has custom InferHub bidding/upstream routing overrides.">
+              <span>
+                <Badge size="sm">routing</Badge>
+              </span>
+            </Tooltip>
+          )}
+          {model.overrides.settings?.naga && Object.keys(model.overrides.settings.naga).length > 0 && (
+            <Tooltip label="This model has custom NagaAI strategy/price/precision routing overrides.">
+              <span>
+                <Badge size="sm">routing</Badge>
+              </span>
+            </Tooltip>
+          )}
         </div>
         {name !== model.key && (
           <span className="font-mono text-xs text-muted [overflow-wrap:anywhere]">{model.key}</span>

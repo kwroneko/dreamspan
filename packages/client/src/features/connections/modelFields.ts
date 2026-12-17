@@ -127,6 +127,8 @@ export const MODEL_FIELDS = {
   summarySplit: { label: "Split summary tiers", paths: [["cacheLayout", "summarySplit"]] },
   routing: { label: "Routing", paths: [settingsPath("routing")] },
   unorouter: { label: "UnoRouter routing", paths: [settingsPath("unorouter")] },
+  inferhub: { label: "InferHub routing", paths: [settingsPath("inferhub")] },
+  naga: { label: "NagaAI routing", paths: [settingsPath("naga")] },
   logit_bias: { label: "Word bias", paths: [settingsPath("logit_bias")] },
   sampling: { label: "Extra request parameters", paths: [["sampling"]] },
   thinkingLevels: { label: "Thinking levels", paths: [["thinkingLevels"]] },

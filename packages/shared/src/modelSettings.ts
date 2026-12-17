@@ -2,6 +2,8 @@
 import { Schema } from "effect"
 import { ImportReport } from "./importReport.ts"
 import { LegacyPresetDoc, type PresetSamplers } from "./docs/preset.ts"
+import { ModelInferHubRouting } from "./inferhubRouting.ts"
+import { ModelNagaRouting } from "./nagaRouting.ts"
 import { ModelUnoRouterRouting } from "./unorouterRouting.ts"
 
 export const DEFAULT_SAMPLERS: PresetSamplers = {
@@ -42,7 +44,9 @@ export const ModelSettings = Schema.Struct({
   stream: Schema.optionalKey(Schema.Boolean),
   cacheRetention: Schema.optionalKey(Schema.Literals(["none", "short", "long"])),
   routing: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
-  unorouter: Schema.optionalKey(ModelUnoRouterRouting)
+  unorouter: Schema.optionalKey(ModelUnoRouterRouting),
+  inferhub: Schema.optionalKey(ModelInferHubRouting),
+  naga: Schema.optionalKey(ModelNagaRouting)
 })
 export type ModelSettings = typeof ModelSettings.Type
 

@@ -42,11 +42,26 @@ import {
   type OpenRouterProviderCatalogEntry
 } from "@dreamspan/shared/openrouterRouting.ts"
 import {
+  inferHubUpstreamPrefix,
+  isInferHubTarget,
+  mergeInferHubRouting,
+  type EffectiveInferHubRouting
+} from "@dreamspan/shared/inferhubRouting.ts"
+import { isNagaTarget, mergeNagaRouting, type EffectiveNagaRouting } from "@dreamspan/shared/nagaRouting.ts"
+import {
   isUnoRouterTarget,
   mergeUnoRouterRouting,
   type EvaluatedUnoRouterGroup
 } from "@dreamspan/shared/unorouterRouting.ts"
-import type { UnoRouterBalance, UnoRouterModelHealth, UnoRouterOverview } from "@dreamspan/shared/discountRouterApi.ts"
+import type {
+  InferHubBalance,
+  InferHubModelHealth,
+  NagaBalance,
+  NagaModelHealth,
+  UnoRouterBalance,
+  UnoRouterModelHealth,
+  UnoRouterOverview
+} from "@dreamspan/shared/discountRouterApi.ts"
 import type { NextCostEstimate } from "@dreamspan/shared/inspectorApi.ts"
 import type { ConsentRequiredInfo, RouteGuardEntry } from "@dreamspan/shared/routeGuard.ts"
 import {
@@ -157,6 +172,8 @@ import {
 import { firstPrice, priceSources } from "./priceSources.ts"
 import { feedsFor, fetchPriceList, nextPriceFetch, PRICE_RETRY_MS } from "./priceEndpoint.ts"
 import { makeRouteGuardService, type UnoRouterConnectionContext } from "./routeGuard.ts"
+import { isInferHubErrorEvent, wrapInferHubFetch, type InferHubClassifiedError } from "./inferhub.ts"
+import { applyNagaRoutingPayload, wrapNagaFetch } from "./naga.ts"
 import { isUnoRouterErrorEvent, wrapUnoRouterFetch } from "./unorouter.ts"
 
 /** A request's model prices by source, now, for its connection's kind and region (PRICES §5.1). */
@@ -759,6 +776,47 @@ export interface ProvidersShape {
     connectionId: ConnectionId,
     modelKey: string
   ) => { readonly group: string; readonly price: Price; readonly discountPct: number | null } | null
+  /** InferHub USDC balance, spend, savings, and cache hit rate (`/v1/me/usage`). */
+  readonly getInferHubBalance: (
+    userId: UserId,
+    connectionId: ConnectionId,
+    refresh?: boolean
+  ) => Effect.Effect<InferHubBalance, ProviderError | ServerError>
+  /** InferHub live upstream asks, discounts, and RouteGuard status for a model or alias. */
+  readonly getInferHubModelHealth: (
+    userId: UserId,
+    connectionId: ConnectionId,
+    modelKey: string,
+    refresh?: boolean
+  ) => Effect.Effect<InferHubModelHealth, ProviderError | ServerError>
+  /** Runs an on-demand obedience or full cache probe against one InferHub `prefix/model` route. */
+  readonly verifyInferHubRoute: (input: {
+    readonly userId: UserId
+    readonly connectionId: ConnectionId
+    readonly modelKey: string
+    readonly routeModelKey: string
+    readonly mode: "obedience" | "full"
+  }) => Effect.Effect<RouteGuardEntry, ProviderError | ServerError>
+  /** NagaAI balance & 7-day activity (requires optional Provisioning Key). */
+  readonly getNagaBalance: (
+    userId: UserId,
+    connectionId: ConnectionId,
+    refresh?: boolean
+  ) => Effect.Effect<NagaBalance, ProviderError | ServerError>
+  /** NagaAI model pricing, availability, and RouteGuard passive telemetry. */
+  readonly getNagaModelHealth: (
+    userId: UserId,
+    connectionId: ConnectionId,
+    modelKey: string,
+    refresh?: boolean
+  ) => Effect.Effect<NagaModelHealth, ProviderError | ServerError>
+  /** Runs an on-demand obedience or full cache probe against one NagaAI model. */
+  readonly verifyNagaModel: (input: {
+    readonly userId: UserId
+    readonly connectionId: ConnectionId
+    readonly modelKey: string
+    readonly mode: "obedience" | "full"
+  }) => Effect.Effect<RouteGuardEntry, ProviderError | ServerError>
   /** Applies updated concurrency and rate limits immediately, waking any queued requests that can now proceed. */
   readonly syncLimits: (connection: Connection) => Effect.Effect<void>
   /** Clears concurrency, rate-limit and pause state for a deleted connection. */
@@ -1473,6 +1531,12 @@ export const layer = (options: ProvidersOptions = {}) =>
       const isUnoRouterPrepared = (prepared: Prepared) =>
         isUnoRouterTarget({ provider: prepared.provider, kind: prepared.kind.id, baseUrl: prepared.baseUrl })
 
+      const isInferHubPrepared = (prepared: Prepared) =>
+        isInferHubTarget({ provider: prepared.provider, kind: prepared.kind.id, baseUrl: prepared.baseUrl })
+
+      const isNagaPrepared = (prepared: Prepared) =>
+        isNagaTarget({ provider: prepared.provider, kind: prepared.kind.id, baseUrl: prepared.baseUrl })
+
       const unoRouterCtx = (
         userId: UserId,
         prepared: Prepared,
@@ -1481,7 +1545,7 @@ export const layer = (options: ProvidersOptions = {}) =>
         userId,
         connectionId: prepared.connection.id,
         baseUrl: prepared.baseUrl,
-        wire: prepared.kind.id === "unorouter-anthropic" ? "anthropic" : "chat",
+        wire: prepared.api === "anthropic-messages" ? "anthropic" : "chat",
         apiKey: prepared.apiKey,
         accessToken: prepared.accessToken,
         headers: prepared.headers,
@@ -1631,6 +1695,136 @@ export const layer = (options: ProvidersOptions = {}) =>
         if (!cached) return null
         return { group: cached.group, price: cached.info.price, discountPct: cached.info.discountPct }
       }
+
+      const getInferHubBalance: ProvidersShape["getInferHubBalance"] = (userId, connectionId, refresh = false) =>
+        Effect.gen(function* () {
+          const prepared = yield* prepare(userId, connectionId)
+          if (!isInferHubPrepared(prepared))
+            return yield* providerError("bad_request", `${prepared.connection.name} is not an InferHub connection`)
+          return yield* withGatedFetch(
+            prepared,
+            () => {},
+            (fetchFn) => routeGuard.getInferHubBalance(unoRouterCtx(userId, prepared, fetchFn), refresh)
+          )
+        })
+
+      const getInferHubModelHealth: ProvidersShape["getInferHubModelHealth"] = (
+        userId,
+        connectionId,
+        modelKey,
+        refresh = false
+      ) =>
+        Effect.gen(function* () {
+          const prepared = yield* prepare(userId, connectionId)
+          if (!isInferHubPrepared(prepared))
+            return yield* providerError("bad_request", `${prepared.connection.name} is not an InferHub connection`)
+          const models = yield* fromStorage(reader.ListModels({ userId, connectionId, includeHidden: true }))
+          const model = models.find((m) => m.key === modelKey) ?? null
+          return yield* withGatedFetch(
+            prepared,
+            () => {},
+            (fetchFn) =>
+              routeGuard.getInferHubModelHealth({
+                ctx: unoRouterCtx(userId, prepared, fetchFn),
+                modelKey,
+                model,
+                connectionRawRouting: prepared.settings.inferhub,
+                refresh
+              })
+          )
+        })
+
+      const verifyInferHubRoute: ProvidersShape["verifyInferHubRoute"] = ({
+        userId,
+        connectionId,
+        modelKey,
+        routeModelKey,
+        mode
+      }) =>
+        Effect.gen(function* () {
+          const prepared = yield* prepare(userId, connectionId)
+          if (!isInferHubPrepared(prepared))
+            return yield* providerError("bad_request", `${prepared.connection.name} is not an InferHub connection`)
+          const models = yield* fromStorage(reader.ListModels({ userId, connectionId, includeHidden: true }))
+          const model = models.find((m) => m.key === modelKey) ?? null
+          const isReasoning = model ? (model.overrides.reasoning ?? model.upstream.reasoning ?? null) : null
+          return yield* withGatedFetch(
+            prepared,
+            () => {},
+            (fetchFn) =>
+              routeGuard.verifyInferHubRoute({
+                ctx: unoRouterCtx(userId, prepared, fetchFn),
+                modelKey,
+                routeModelKey,
+                mode,
+                isReasoning
+              })
+          )
+        })
+
+      const getNagaBalance: ProvidersShape["getNagaBalance"] = (userId, connectionId, refresh = false) =>
+        Effect.gen(function* () {
+          const prepared = yield* prepare(userId, connectionId)
+          if (!isNagaPrepared(prepared))
+            return yield* providerError("bad_request", `${prepared.connection.name} is not a NagaAI connection`)
+          return yield* withGatedFetch(
+            prepared,
+            () => {},
+            (fetchFn) => routeGuard.getNagaBalance(unoRouterCtx(userId, prepared, fetchFn), refresh)
+          )
+        })
+
+      const getNagaModelHealth: ProvidersShape["getNagaModelHealth"] = (
+        userId,
+        connectionId,
+        modelKey,
+        refresh = false
+      ) =>
+        Effect.gen(function* () {
+          const prepared = yield* prepare(userId, connectionId)
+          if (!isNagaPrepared(prepared))
+            return yield* providerError("bad_request", `${prepared.connection.name} is not a NagaAI connection`)
+          const models = yield* fromStorage(reader.ListModels({ userId, connectionId, includeHidden: true }))
+          const model = models.find((m) => m.key === modelKey) ?? null
+          return yield* withGatedFetch(
+            prepared,
+            () => {},
+            (fetchFn) =>
+              routeGuard.getNagaModelHealth({
+                ctx: unoRouterCtx(userId, prepared, fetchFn),
+                modelKey,
+                model,
+                connectionRawRouting: prepared.settings.naga,
+                refresh
+              })
+          )
+        })
+
+      const verifyNagaModel: ProvidersShape["verifyNagaModel"] = ({ userId, connectionId, modelKey, mode }) =>
+        Effect.gen(function* () {
+          const prepared = yield* prepare(userId, connectionId)
+          if (!isNagaPrepared(prepared))
+            return yield* providerError("bad_request", `${prepared.connection.name} is not a NagaAI connection`)
+          const models = yield* fromStorage(reader.ListModels({ userId, connectionId, includeHidden: true }))
+          const model = models.find((m) => m.key === modelKey) ?? null
+          const isReasoning = model ? (model.overrides.reasoning ?? model.upstream.reasoning ?? null) : null
+          const mergedNaga = mergeNagaRouting(
+            prepared.settings.naga,
+            { ...model?.upstream.settings, ...model?.overrides.settings }.naga
+          ).effective
+          return yield* withGatedFetch(
+            prepared,
+            () => {},
+            (fetchFn) =>
+              routeGuard.verifyNagaModel({
+                ctx: unoRouterCtx(userId, prepared, fetchFn),
+                modelKey,
+                mode,
+                isReasoning,
+                routing: mergedNaga
+              })
+          )
+        })
 
       const listModels = (prepared: Prepared, onRoute: (description: string) => void, gated = true) => {
         const run = (fetch: typeof globalThis.fetch) =>
@@ -2176,7 +2370,15 @@ export const layer = (options: ProvidersOptions = {}) =>
         /** Signed thinking: checked against what it was written after, all left out, or all sent. */
         bindingMode: "check" | "strip" | "keep" = "check",
         /** Discount-router per-attempt route pin & exact group price (e.g. UnoRouter X-Group). */
-        unoRouter?: { readonly group: string | null; readonly price: Price | null }
+        unoRouter?: { readonly group: string | null; readonly price: Price | null },
+        /** Effective InferHub routing headers for this request, if an InferHub connection. */
+        inferHub?: {
+          readonly routing: EffectiveInferHubRouting
+          readonly sessionId: string | null
+          readonly excludePrefixes: ReadonlyArray<string>
+        },
+        /** Effective NagaAI routing preferences for this request, if a NagaAI connection. */
+        naga?: { readonly routing: EffectiveNagaRouting }
       ) => {
         // A plain chat's earlier replies sending their reasoning back are this model's turns
         // (thinkingBinding.ts HISTORY_REPLAY); the binding below decides whether they may go.
@@ -2252,13 +2454,24 @@ export const layer = (options: ProvidersOptions = {}) =>
           /** UnoRouter 403 consent_required details captured on this attempt, if any. */
           consent: null as ConsentRequiredInfo | null,
           /** UnoRouter inline SSE error payload captured during streaming, if any. */
-          unoRouterSseError: null as { readonly message: string } | null,
+          unoRouterSseError: null as {
+            readonly message: string
+            readonly reason: "refused" | "auth" | "unusable" | "rate_limited" | "overloaded"
+          } | null,
+          /** Structured InferHub HTTP or SSE error details captured on this attempt. */
+          inferHubError: null as InferHubClassifiedError | null,
+          /** Hosted tools NagaAI reported it dropped (`x-naga-dropped-tools`). */
+          nagaDroppedTools: [] as ReadonlyArray<string>,
           /** Whether this request's cache prefix was already known warm before sending. */
           prefixWasWarm: false,
           /** Last computed local text token estimate (for RouteGuard passive billing checks). */
           textEstimateForGuard: null as { readonly tokens: number; readonly exact: boolean } | null
         }
         if (unoRouter?.group) state.capture.upstream = unoRouter.group
+        if (inferHub) {
+          const ihPrefix = inferHubUpstreamPrefix(model.key)
+          if (ihPrefix) state.capture.upstream = ihPrefix
+        }
         /** What the request produced so far, for a close after an interruption or a defect. */
         const partialMessage = (stopReason: "aborted" | "error", errorMessage?: string): AssistantMessage => ({
           ...(state.partial ?? {
@@ -2595,7 +2808,26 @@ export const layer = (options: ProvidersOptions = {}) =>
                   state.consent = consent
                 }
               })
-            : baseRouted
+            : inferHub
+              ? wrapInferHubFetch(baseRouted, {
+                  routing: inferHub.routing,
+                  sessionId: inferHub.sessionId,
+                  extraExcludePrefixes: inferHub.excludePrefixes,
+                  onError: (err) => {
+                    state.inferHubError = err
+                  }
+                })
+              : naga
+                ? wrapNagaFetch(baseRouted, {
+                    routing: naga.routing,
+                    onRequestId: (id) => {
+                      state.capture.upstreamRequestId = id
+                    },
+                    onDroppedTools: (tools) => {
+                      state.nagaDroppedTools = tools
+                    }
+                  })
+                : baseRouted
 
           const message = yield* Effect.tryPromise({
             try: async (signal) => {
@@ -2777,6 +3009,10 @@ export const layer = (options: ProvidersOptions = {}) =>
                     const sseErr = isUnoRouterErrorEvent(data)
                     if (sseErr) state.unoRouterSseError = sseErr
                   }
+                  if (inferHub) {
+                    const ihErr = isInferHubErrorEvent(data)
+                    if (ihErr) state.inferHubError = ihErr
+                  }
                   for (const observer of observers) observer.observe(data, state.capture)
                   if ((prepared.kind.cacheRelease ?? defaultCacheRelease).after === "first-chunk") {
                     state.gate?.release("first-chunk")
@@ -2807,8 +3043,9 @@ export const layer = (options: ProvidersOptions = {}) =>
                         )
                       })
                     : undefined
-                  const initial =
+                  const initialBase =
                     overrides === undefined ? (payload as Record<string, unknown>) : merged(payload, overrides)
+                  const initial = naga ? applyNagaRoutingPayload(initialBase, naga.routing) : initialBase
                   // One-off route exclusions (e.g. "Regenerate elsewhere" or refusal rotation) on OpenRouter.
                   const openRouterExcludes = excludeRoutesForTarget(
                     options.excludeRoutes,
@@ -2979,7 +3216,9 @@ export const layer = (options: ProvidersOptions = {}) =>
                         model.key,
                         prepared.api,
                         prepared.kind.id,
-                        sources.mapping?.revision
+                        sources.mapping?.revision,
+                        unoRouter?.group ?? null,
+                        naga?.routing.strategy ?? null
                       ]
                     })
                     state.pendingIdentity = identity.prefixes.length > 0 ? identity : undefined
@@ -3101,23 +3340,34 @@ export const layer = (options: ProvidersOptions = {}) =>
                 await recording
                 // For the request inspector only, as what the check above left out.
                 const rolloutId = request.attribution.rolloutId
-                if (state.providerDropped > 0 && rolloutId)
+                const postIssues: Array<{
+                  readonly kind: "reasoning_left_out" | "compatibility"
+                  readonly message: string
+                }> = []
+                if (state.providerDropped > 0) {
+                  postIssues.push({
+                    kind: "reasoning_left_out",
+                    message: history ? providerDropNote(state.providerDropped) : PROVIDER_RUN_DROP_NOTE
+                  })
+                }
+                if (state.nagaDroppedTools.length > 0) {
+                  postIssues.push({
+                    kind: "compatibility",
+                    message: `NagaAI dropped unsupported hosted tool(s): ${state.nagaDroppedTools.join(", ")}.`
+                  })
+                }
+                if (postIssues.length > 0 && rolloutId)
                   await runProviderEffect(
                     fromStorage(
                       writer.RecordSentContext({
                         userId: request.userId,
                         rolloutId,
                         ...(request.inspection?.phase ? { phase: request.inspection.phase } : {}),
-                        issues: [
-                          {
-                            kind: "reasoning_left_out",
-                            message: history ? providerDropNote(state.providerDropped) : PROVIDER_RUN_DROP_NOTE
-                          }
-                        ]
+                        issues: postIssues
                       })
                     )
                   ).catch((error: unknown) =>
-                    runProviderEffect(Effect.logWarning(`recording ${rolloutId}'s dropped reasoning failed`, error))
+                    runProviderEffect(Effect.logWarning(`recording ${rolloutId}'s post-stream notes failed`, error))
                   )
               }
             },
@@ -3129,6 +3379,44 @@ export const layer = (options: ProvidersOptions = {}) =>
               Effect.succeed(partialMessage("error", thrown instanceof Error ? thrown.message : String(thrown)))
             )
           )
+          const inferHubErrorToProvider = (err: InferHubClassifiedError): ProviderError => {
+            const capHint =
+              err.minInputPerMtok !== null || err.minOutputPerMtok !== null
+                ? ` (cheapest ask: ${err.minInputPerMtok !== null ? `$${err.minInputPerMtok}/1M in` : ""}${err.minInputPerMtok !== null && err.minOutputPerMtok !== null ? ", " : ""}${err.minOutputPerMtok !== null ? `$${err.minOutputPerMtok}/1M out` : ""})`
+                : ""
+            const srcPrefix = err.source && err.source !== "inferhub" ? `[${err.source}] ` : ""
+            const msg = `${srcPrefix}${err.message}${capHint}`
+            if (err.errorClass === "price_cap_unmet" || err.code === "no_provider_under_bid" || err.status === 422) {
+              return providerError("unusable", msg, { status: err.status, afterTokens: state.firstTokenAt !== null })
+            }
+            if (
+              err.errorClass === "insufficient_balance" ||
+              err.code === "insufficient_balance" ||
+              err.status === 402
+            ) {
+              return providerError("unusable", msg, { status: 402, afterTokens: state.firstTokenAt !== null })
+            }
+            if (err.errorClass === "content_refused") {
+              return providerError("refused", msg, { status: err.status, afterTokens: state.firstTokenAt !== null })
+            }
+            if (err.errorClass === "unauthorized" || err.status === 401) {
+              return providerError("auth", msg, { status: 401, afterTokens: state.firstTokenAt !== null })
+            }
+            if (err.errorClass === "rate_limit" || err.code === "capacity_saturated" || err.status === 429) {
+              return providerError("rate_limited", msg, {
+                status: 429,
+                retryAfterMs: state.retryAfterMs,
+                afterTokens: state.firstTokenAt !== null
+              })
+            }
+            if (err.errorClass === "upstream_timeout") {
+              return providerError("no_response", msg, { status: err.status, afterTokens: state.firstTokenAt !== null })
+            }
+            if (err.errorClass === "invalid_request") {
+              return providerError("bad_request", msg, { status: err.status, afterTokens: state.firstTokenAt !== null })
+            }
+            return providerError("overloaded", msg, { status: err.status, afterTokens: state.firstTokenAt !== null })
+          }
           const classified = state.held
             ? providerError("budget_held", "The backfill is held at its approved limit.")
             : state.silentFor !== null
@@ -3138,21 +3426,23 @@ export const layer = (options: ProvidersOptions = {}) =>
               : state.refused !== null
                 ? providerError("unusable", state.refused)
                 : state.unoRouterSseError !== null
-                  ? providerError("overloaded", state.unoRouterSseError.message, {
+                  ? providerError(state.unoRouterSseError.reason, state.unoRouterSseError.message, {
                       afterTokens: state.firstTokenAt !== null
                     })
-                  : classify(
-                      message,
-                      {
-                        status: state.status,
-                        retryAfterMs: state.retryAfterMs,
-                        category: state.capture.refusalCategory
-                      },
-                      knownContext,
-                      state.firstTokenAt !== null,
-                      attribution.purpose !== "generation",
-                      state.budgetCut ? "budget" : state.roomCut ? "room" : null
-                    )
+                  : state.inferHubError !== null
+                    ? inferHubErrorToProvider(state.inferHubError)
+                    : classify(
+                        message,
+                        {
+                          status: state.status,
+                          retryAfterMs: state.retryAfterMs,
+                          category: state.capture.refusalCategory
+                        },
+                        knownContext,
+                        state.firstTokenAt !== null,
+                        attribution.purpose !== "generation",
+                        state.budgetCut ? "budget" : state.roomCut ? "room" : null
+                      )
           const error = classified === null ? null : scrubbed(prepared, withStatedLimit(classified))
           return { message, error }
         })
@@ -3272,27 +3562,66 @@ export const layer = (options: ProvidersOptions = {}) =>
                 )
               )
 
-            // UnoRouter RouteGuard selection & JIT obedience vetting (spec/UNOROUTER.md §3).
+            // Discount-router setup (UnoRouter / InferHub / NagaAI).
             const unoActive = isUnoRouterPrepared(prepared)
+            const inferHubActive = !unoActive && isInferHubPrepared(prepared)
+            const nagaActive = !unoActive && !inferHubActive && isNagaPrepared(prepared)
+            const mergedModelSettings = { ...model.upstream.settings, ...model.overrides.settings }
             const unoRouting = unoActive
-              ? mergeUnoRouterRouting(
-                  prepared.settings.unorouter,
-                  { ...model.upstream.settings, ...model.overrides.settings }.unorouter
-                ).effective
+              ? mergeUnoRouterRouting(prepared.settings.unorouter, mergedModelSettings.unorouter).effective
               : null
-            const unoCtx = unoActive
-              ? unoRouterCtx(
-                  request.userId,
-                  prepared,
-                  fetchFor(prepared, () => {})
-                )
+            const inferHubRouting = inferHubActive
+              ? mergeInferHubRouting(prepared.settings.inferhub, mergedModelSettings.inferhub).effective
               : null
+            const nagaRouting = nagaActive
+              ? mergeNagaRouting(prepared.settings.naga, mergedModelSettings.naga).effective
+              : null
+            const discountCtx =
+              unoActive || inferHubActive || nagaActive
+                ? unoRouterCtx(
+                    request.userId,
+                    prepared,
+                    fetchFor(prepared, () => {})
+                  )
+                : null
+            // Stable lightweight fingerprint of the conversation's opening prefix (system + first 2 messages)
+            // so RouteGuard passive warm-cache judging handles growing multi-turn chats accurately.
+            const firstPrefixHash =
+              unoActive || inferHubActive || nagaActive
+                ? createHash("sha256")
+                    .update(
+                      JSON.stringify([
+                        request.context.systemPrompt ?? "",
+                        request.context.messages.slice(0, 2).map((m) => ({
+                          role: m.role,
+                          content: typeof m.content === "string" ? m.content : m.content
+                        }))
+                      ])
+                    )
+                    .digest("hex")
+                    .slice(0, 24)
+                : null
+            const inferHubArg =
+              inferHubActive && inferHubRouting
+                ? {
+                    routing: inferHubRouting,
+                    sessionId: request.options?.sessionId ?? request.attribution.chatId ?? null,
+                    excludePrefixes: excludeRoutesForTarget(
+                      request.options?.excludeRoutes,
+                      prepared.connection.id,
+                      model.key
+                    )
+                      .map((r) => inferHubUpstreamPrefix(r) ?? r.trim().toLowerCase())
+                      .filter(Boolean)
+                  }
+                : undefined
+            const nagaArg = nagaActive && nagaRouting ? { routing: nagaRouting } : undefined
             let unoCandidates: ReadonlyArray<EvaluatedUnoRouterGroup> = []
             let unoStickyGroup: string | null = null
-            if (unoActive && unoRouting && unoCtx) {
+            if (unoActive && unoRouting && discountCtx) {
               const approxPromptTokens = Math.ceil(JSON.stringify(request.context.messages).length / 4)
               const selection = yield* routeGuard.selectCandidates({
-                ctx: unoCtx,
+                ctx: discountCtx,
                 modelKey: model.key,
                 routing: unoRouting,
                 chatId: request.attribution.chatId ?? null,
@@ -3334,7 +3663,9 @@ export const layer = (options: ProvidersOptions = {}) =>
                       touch,
                       compatibilityError,
                       bindingMode,
-                      unoArg
+                      unoArg,
+                      inferHubArg,
+                      nagaArg
                     ),
                   {
                     kind: "inference",
@@ -3344,10 +3675,10 @@ export const layer = (options: ProvidersOptions = {}) =>
                 )
                 .pipe(Effect.mapError((error) => (error._tag === "ConnectionPausedError" ? pauseError(error) : error)))
               if (outcome.ok) {
-                if (unoActive && unoRouting && unoCtx) {
+                const sessionKey = request.options?.sessionId ?? request.attribution.chatId ?? null
+                if (unoActive && unoRouting && discountCtx) {
                   const servedGroup = unoCandidate?.info.group ?? outcome.event.upstream ?? null
                   if (servedGroup) {
-                    const sessionKey = request.options?.sessionId ?? request.attribution.chatId ?? null
                     routeGuard.recordStickiness(prepared.connection.id, model.key, sessionKey, servedGroup)
                     const totalInput =
                       (outcome.event.counts.inputUncached ?? 0) +
@@ -3357,7 +3688,7 @@ export const layer = (options: ProvidersOptions = {}) =>
                     const seenPrefixTokens = outcome.prefixWasWarm ? totalInput : 0
                     yield* Effect.forkDetach(
                       routeGuard.observeCompletedRequest({
-                        ctx: unoCtx,
+                        ctx: discountCtx,
                         modelKey: model.key,
                         group: servedGroup,
                         routing: unoRouting,
@@ -3367,18 +3698,95 @@ export const layer = (options: ProvidersOptions = {}) =>
                         seenPrefixTokens,
                         sameGroupAsLastTurn: unoStickyGroup === servedGroup,
                         isReasoning: effective.reasoning.value,
-                        succeeded: true
+                        succeeded: true,
+                        sessionKey,
+                        firstPrefixHash,
+                        prefixWasWarm: outcome.prefixWasWarm,
+                        routerKind: "unorouter"
                       })
                     )
                   }
                   if (prepared.accessToken && outcome.upstreamRequestId) {
                     routeGuard.enqueueExactCostReconcile({
-                      ctx: unoCtx,
+                      ctx: discountCtx,
                       requestId: outcome.event.requestId,
                       upstreamRequestId: outcome.upstreamRequestId,
-                      modelKey: model.key
+                      modelKey: model.key,
+                      routing: unoRouting,
+                      sessionKey,
+                      firstPrefixHash,
+                      prefixWasWarm: outcome.prefixWasWarm,
+                      textEstimate: outcome.textEstimate,
+                      observedInline: servedGroup !== null
                     })
                   }
+                } else if (inferHubActive && inferHubRouting && discountCtx && inferHubRouting.protection !== "off") {
+                  const routeId = inferHubUpstreamPrefix(model.key) ? model.key : (outcome.event.upstream ?? model.key)
+                  const totalInput =
+                    (outcome.event.counts.inputUncached ?? 0) +
+                    (outcome.event.counts.cacheRead ?? 0) +
+                    (outcome.event.counts.cacheWrite ?? 0)
+                  yield* Effect.forkDetach(
+                    routeGuard.observeCompletedRequest({
+                      ctx: discountCtx,
+                      modelKey: model.key,
+                      group: routeId,
+                      routing: {
+                        ...mergeUnoRouterRouting(undefined, undefined).effective,
+                        protection: inferHubRouting.protection,
+                        confirmSuspectedFakeCache: inferHubRouting.confirmSuspectedFakeCache,
+                        maxSmallProbesPerDay: inferHubRouting.maxSmallProbesPerDay,
+                        maxFullProbesPerDay: inferHubRouting.maxFullProbesPerDay,
+                        maxProbeUsdPerDay: inferHubRouting.maxProbeUsdPerDay
+                      },
+                      counts: outcome.event.counts,
+                      textEstimate: outcome.textEstimate,
+                      warmExpectedTokens: outcome.prefixWasWarm ? totalInput : 0,
+                      seenPrefixTokens: outcome.prefixWasWarm ? totalInput : 0,
+                      sameGroupAsLastTurn: false,
+                      isReasoning: effective.reasoning.value,
+                      succeeded: true,
+                      sessionKey,
+                      firstPrefixHash,
+                      prefixWasWarm: outcome.prefixWasWarm,
+                      routerKind: "inferhub",
+                      probeModelKey: inferHubUpstreamPrefix(routeId) ? routeId : model.key,
+                      probeHeaders: { "x-inferhub-strict-status": "1" }
+                    })
+                  )
+                } else if (nagaActive && nagaRouting && discountCtx && nagaRouting.protection !== "off") {
+                  const totalInput =
+                    (outcome.event.counts.inputUncached ?? 0) +
+                    (outcome.event.counts.cacheRead ?? 0) +
+                    (outcome.event.counts.cacheWrite ?? 0)
+                  yield* Effect.forkDetach(
+                    routeGuard.observeCompletedRequest({
+                      ctx: discountCtx,
+                      modelKey: model.key,
+                      group: nagaRouting.strategy,
+                      routing: {
+                        ...mergeUnoRouterRouting(undefined, undefined).effective,
+                        protection: nagaRouting.protection,
+                        confirmSuspectedFakeCache: nagaRouting.confirmSuspectedFakeCache,
+                        maxSmallProbesPerDay: nagaRouting.maxSmallProbesPerDay,
+                        maxFullProbesPerDay: nagaRouting.maxFullProbesPerDay,
+                        maxProbeUsdPerDay: nagaRouting.maxProbeUsdPerDay
+                      },
+                      counts: outcome.event.counts,
+                      textEstimate: outcome.textEstimate,
+                      warmExpectedTokens: outcome.prefixWasWarm ? totalInput : 0,
+                      seenPrefixTokens: outcome.prefixWasWarm ? totalInput : 0,
+                      sameGroupAsLastTurn: false,
+                      isReasoning: effective.reasoning.value,
+                      succeeded: true,
+                      sessionKey,
+                      firstPrefixHash,
+                      prefixWasWarm: outcome.prefixWasWarm,
+                      routerKind: "naga",
+                      probeModelKey: model.key,
+                      probeHeaders: { "x-naga-routing-strategy": nagaRouting.strategy }
+                    })
+                  )
                 }
                 if (request.options?.outputBudget) {
                   const budget = request.options.outputBudget
@@ -3396,39 +3804,71 @@ export const layer = (options: ProvidersOptions = {}) =>
               if (request.options?.outputBudget) return yield* error
               // UnoRouter managed-mode pre-first-token client-side failover across backup supplier groups.
               if (unoActive && unoCandidate && !error.afterTokens) {
-                const cooldownKind =
-                  outcome.consent != null
-                    ? "consent"
-                    : error.reason === "bad_request" || error.reason === "auth" || error.reason === "unknown"
-                      ? "channel_failed"
-                      : "transient"
-                yield* routeGuard.markCooldown(
-                  prepared.connection.id,
-                  model.key,
-                  unoCandidate.info.group,
-                  cooldownKind,
-                  outcome.consent ?? undefined,
-                  request.userId
-                )
+                const lowerMsg = error.message.toLowerCase()
+                const isChannelBadRequest =
+                  error.reason === "bad_request" &&
+                  (lowerMsg.includes("channel") ||
+                    lowerMsg.includes("upstream") ||
+                    lowerMsg.includes("not available") ||
+                    lowerMsg.includes("model_not_found") ||
+                    lowerMsg.includes("unsupported"))
                 const failoverEligible =
                   outcome.consent != null ||
                   RETRYABLE.has(error.reason) ||
                   error.reason === "unknown" ||
-                  error.reason === "bad_request" ||
+                  isChannelBadRequest ||
                   (error.status !== null && error.status >= 500)
+                if (failoverEligible) {
+                  const cooldownKind =
+                    outcome.consent != null
+                      ? "consent"
+                      : isChannelBadRequest || error.reason === "auth" || error.reason === "unknown"
+                        ? "channel_failed"
+                        : "transient"
+                  yield* routeGuard.markCooldown(
+                    prepared.connection.id,
+                    model.key,
+                    unoCandidate.info.group,
+                    cooldownKind,
+                    outcome.consent ?? undefined,
+                    request.userId
+                  )
+                }
                 if (failoverEligible && unoCandidateIdx + 1 < unoCandidates.length) {
                   const prevGroup = unoCandidate.info.group
-                  unoCandidateIdx++
-                  const nextGroup = unoCandidates[unoCandidateIdx]!.info.group
-                  offer({
-                    type: "retrying",
-                    attempt: n + 1,
-                    maxRetries: unoCandidates.length,
-                    delayMs: 0,
-                    error,
-                    notice: `Switched UnoRouter group from ${prevGroup} to ${nextGroup}.`
-                  })
-                  continue
+                  // Advance to the next backup candidate, running JIT obedience check if untested!
+                  let chosenIdx: number | null = null
+                  for (let nextIdx = unoCandidateIdx + 1; nextIdx < unoCandidates.length; nextIdx++) {
+                    const cand = unoCandidates[nextIdx]!
+                    const ok =
+                      unoRouting && discountCtx
+                        ? yield* routeGuard.verifyFailoverCandidate({
+                            ctx: discountCtx,
+                            modelKey: model.key,
+                            group: cand.info.group,
+                            groupPrice: cand.info.price,
+                            routing: unoRouting,
+                            isReasoning: effective.reasoning.value
+                          })
+                        : true
+                    if (ok) {
+                      chosenIdx = nextIdx
+                      break
+                    }
+                  }
+                  if (chosenIdx !== null) {
+                    unoCandidateIdx = chosenIdx
+                    const nextGroup = unoCandidates[unoCandidateIdx]!.info.group
+                    offer({
+                      type: "retrying",
+                      attempt: n + 1,
+                      maxRetries: unoCandidates.length,
+                      delayMs: 0,
+                      error,
+                      notice: `Switched UnoRouter group from ${prevGroup} to ${nextGroup}.`
+                    })
+                    continue
+                  }
                 }
               }
               // Once: a refusal of signed thinking is sent again without any (the provider's
@@ -4344,6 +4784,12 @@ export const layer = (options: ProvidersOptions = {}) =>
         observeRefusal,
         observeDifferentialSuccess,
         unoRouterServingPrice,
+        getInferHubBalance,
+        getInferHubModelHealth,
+        verifyInferHubRoute,
+        getNagaBalance,
+        getNagaModelHealth,
+        verifyNagaModel,
         syncLimits: (connection) => Effect.sync(() => limiter.configure(connection.id, limitsOfConnection(connection))),
         clearLimits: (connectionId) => Effect.sync(() => limiter.clear(connectionId)),
         refreshModels,

@@ -252,7 +252,7 @@ export const RequestFigures = Schema.Struct({
   connectionId: Schema.optionalKey(Schema.String),
   connectionName: Schema.optionalKey(Schema.NullOr(Schema.String)),
   connectionKind: Schema.optionalKey(Schema.String),
-  router: Schema.optionalKey(Schema.NullOr(Schema.Literals(["unorouter", "openrouter"]))),
+  router: Schema.optionalKey(Schema.NullOr(Schema.Literals(["unorouter", "openrouter", "inferhub"]))),
   modelId: Schema.optionalKey(Schema.NullOr(Schema.String)),
   modelKey: Schema.optionalKey(Schema.String)
 })

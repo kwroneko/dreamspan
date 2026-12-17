@@ -25,6 +25,7 @@ import {
 import { User, type UserId } from "@dreamspan/shared/domain.ts"
 import { isOpenRouterTarget } from "@dreamspan/shared/openrouterRouting.ts"
 import { recordedModelLabel } from "@dreamspan/shared/stApis.ts"
+import { isInferHubTarget } from "@dreamspan/shared/inferhubRouting.ts"
 import { isUnoRouterTarget } from "@dreamspan/shared/unorouterRouting.ts"
 import { Schema } from "effect"
 
@@ -381,7 +382,13 @@ const servedRouteOf = (
     const route = entry.route?.trim()
     if (!route) return
     const target = { provider: entry.provider, kind: entry.kind, baseUrl: entry.baseUrl }
-    const router = isUnoRouterTarget(target) ? "unorouter" : isOpenRouterTarget(target) ? "openrouter" : null
+    const router = isUnoRouterTarget(target)
+      ? "unorouter"
+      : isInferHubTarget(target)
+        ? "inferhub"
+        : isOpenRouterTarget(target)
+          ? "openrouter"
+          : null
     if (router === null) return
     const key = `${entry.connectionId}\0${entry.modelKey}`
     const item: Omit<ServedRoute, "role"> = {

@@ -78,7 +78,11 @@ import {
   parseTyped
 } from "./modelForm.ts"
 import { OpenRouterModelRouting } from "./OpenRouterRoutingEditor.tsx"
+import { InferHubModelRouting } from "./InferHubRoutingEditor.tsx"
+import { NagaModelRouting } from "./NagaRoutingEditor.tsx"
 import { UnoRouterModelRouting } from "./UnoRouterRoutingEditor.tsx"
+import { isInferHubTarget, type ModelInferHubRouting } from "@dreamspan/shared/inferhubRouting.ts"
+import { isNagaTarget, type ModelNagaRouting } from "@dreamspan/shared/nagaRouting.ts"
 import { isUnoRouterTarget, type ModelUnoRouterRouting } from "@dreamspan/shared/unorouterRouting.ts"
 import { breakpointItems } from "./providerFields.tsx"
 import { trackOpenModelEditor } from "./openModelEditors.ts"
@@ -688,6 +692,8 @@ export function ModelFields({
   const settings = values.settings
   const connectionRouting = wires[0]?.providerSettings.routing
   const connectionUnoRouting = wires[0]?.providerSettings.unorouter
+  const connectionInferHubRouting = wires[0]?.providerSettings.inferhub
+  const connectionNagaRouting = wires[0]?.providerSettings.naga
   const rawRouting = { ...one?.upstream.settings, ...(settings as ModelSettings) }.routing
   const routing = mergeOpenRouterRouting(connectionRouting, rawRouting).wire
   const routed = one ? routedUpstream(one.upstream, routing) : null
@@ -769,6 +775,8 @@ export function ModelFields({
   const biasProblem = biasRows.some(biasRowProblem)
   const routingRecord = (getAt(settings, ["routing"]) ?? {}) as Record<string, unknown>
   const unoRoutingValue = getAt(settings, ["unorouter"]) as ModelUnoRouterRouting | undefined
+  const inferHubRoutingValue = getAt(settings, ["inferhub"]) as ModelInferHubRouting | undefined
+  const nagaRoutingValue = getAt(settings, ["naga"]) as ModelNagaRouting | undefined
   const extraRows = rowsAt("overrides.sampling", () => rowsOf(values.overrides.sampling))
   const compatRows = rowsAt("overrides.compat", () => rowsOf(values.overrides.compat))
   const levelRows = rowsAt("overrides.thinkingLevels", () =>
@@ -837,6 +845,12 @@ export function ModelFields({
   const isUnoRouter =
     knownWires.some((wire) => isUnoRouterTarget(wire)) ||
     (unoRoutingValue !== undefined && Object.keys(unoRoutingValue).length > 0)
+  const isInferHub =
+    knownWires.some((wire) => isInferHubTarget(wire)) ||
+    (inferHubRoutingValue !== undefined && Object.keys(inferHubRoutingValue).length > 0)
+  const isNaga =
+    knownWires.some((wire) => isNagaTarget(wire)) ||
+    (nagaRoutingValue !== undefined && Object.keys(nagaRoutingValue).length > 0)
   const showBias =
     !known ||
     knownWires.some((wire) => wire.api === "openai-completions") ||
@@ -1276,6 +1290,52 @@ export function ModelFields({
                   value={unoRoutingValue}
                   many={many}
                   onChange={(next) => set("settings", ["unorouter"], next)}
+                />
+              )}
+            </Group>
+          )}
+
+          {isInferHub && (
+            <Group
+              title="InferHub bidding, upstreams & RouteGuard"
+              about={
+                many
+                  ? "Upstream exclusions, max-price bids, sticky wait, and RouteGuard overrides for these InferHub models."
+                  : "Live InferHub marketplace asks, upstream exclusions (x-ignore-upstream), vetting verdicts, and per-model bid overrides."
+              }
+            >
+              {wrap(
+                "inferhub",
+                <InferHubModelRouting
+                  model={one}
+                  connectionId={wires[0]?.connectionId}
+                  connectionRouting={connectionInferHubRouting}
+                  value={inferHubRoutingValue}
+                  many={many}
+                  onChange={(next) => set("settings", ["inferhub"], next)}
+                />
+              )}
+            </Group>
+          )}
+
+          {isNaga && (
+            <Group
+              title="NagaAI routing, precision & RouteGuard"
+              about={
+                many
+                  ? "Routing strategy, per-meter price caps, weight precision filters, and RouteGuard overrides for these NagaAI models."
+                  : "Live NagaAI pricing, availability, routing strategy, price caps, precision filters, and passive RouteGuard telemetry."
+              }
+            >
+              {wrap(
+                "naga",
+                <NagaModelRouting
+                  model={one}
+                  connectionId={wires[0]?.connectionId}
+                  connectionRouting={connectionNagaRouting}
+                  value={nagaRoutingValue}
+                  many={many}
+                  onChange={(next) => set("settings", ["naga"], next)}
                 />
               )}
             </Group>

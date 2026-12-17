@@ -2,6 +2,8 @@
 // fields a provider needs, and the advanced section with each setting it sets up, shown at the
 // provider's default until the user changes it, and how it counts tokens. A connection stores
 // only the changes.
+import type { InferHubRouting } from "@dreamspan/shared/inferhubRouting.ts"
+import type { NagaRouting } from "@dreamspan/shared/nagaRouting.ts"
 import type { OpenRouterRouting } from "@dreamspan/shared/openrouterRouting.ts"
 import type { UnoRouterRouting } from "@dreamspan/shared/unorouterRouting.ts"
 import { awsRegionOf, providerChanges } from "@dreamspan/shared/providerDefinitions.ts"
@@ -49,6 +51,8 @@ export interface ProviderDraft {
   readonly priceEndpoint?: boolean
   readonly routing?: OpenRouterRouting | undefined
   readonly unorouter?: UnoRouterRouting | undefined
+  readonly inferhub?: InferHubRouting | undefined
+  readonly naga?: NagaRouting | undefined
 }
 
 const rateLimitDraftOf = (
@@ -158,7 +162,9 @@ export const parseProviderDraft = (provider: ProviderInfo | undefined, draft: Pr
     ...(rateLimit !== undefined ? { rateLimit } : {}),
     ...(draft.priceEndpoint !== undefined ? { priceEndpoint: draft.priceEndpoint } : {}),
     ...(draft.routing !== undefined ? { routing: draft.routing } : {}),
-    ...(draft.unorouter !== undefined ? { unorouter: draft.unorouter } : {})
+    ...(draft.unorouter !== undefined ? { unorouter: draft.unorouter } : {}),
+    ...(draft.inferhub !== undefined ? { inferhub: draft.inferhub } : {}),
+    ...(draft.naga !== undefined ? { naga: draft.naga } : {})
   }
   return {
     settings,
@@ -418,6 +424,8 @@ export function ProviderAdvanced({
     "project",
     "routing",
     "unorouter",
+    "inferhub",
+    "naga",
     "maxConcurrentScope",
     "rateLimitRequests",
     "rateLimitWindow",

@@ -50,11 +50,29 @@ const decodeHeaderCount = Schema.decodeUnknownOption(
 export const captureUsageHeaders = (headers: Headers, capture: Capture) => {
   const hit = headers.get("fireworks-cached-prompt-tokens")
   if (hit !== null) capture.headerCacheRead = Option.getOrNull(decodeHeaderCount(hit))
-  const unoReqId = headers.get("x-oneapi-request-id")
+  const unoReqId = headers.get("x-oneapi-request-id") ?? headers.get("x-request-id")
   if (unoReqId !== null && unoReqId.trim().length > 0) capture.upstreamRequestId = unoReqId.trim()
 }
 
 const record = (value: unknown) => (Predicate.isObject(value) ? (value as Record<string, unknown>) : null)
+
+/** Parse inline reported USD cost from OpenRouter/InferHub (`usage.cost`) or NagaAI (`usage.charge.cost`). */
+const reportedUsageCost = (usage: Record<string, unknown>): number | null => {
+  if (Predicate.isNumber(usage.cost) && Number.isFinite(usage.cost) && usage.cost >= 0) return usage.cost
+  if (Predicate.isString(usage.cost)) {
+    const parsed = Number(usage.cost)
+    if (Number.isFinite(parsed) && parsed >= 0) return parsed
+  }
+  const charge = record(usage.charge)
+  if (charge) {
+    if (Predicate.isNumber(charge.cost) && Number.isFinite(charge.cost) && charge.cost >= 0) return charge.cost
+    if (Predicate.isString(charge.cost)) {
+      const parsed = Number(charge.cost)
+      if (Number.isFinite(parsed) && parsed >= 0) return parsed
+    }
+  }
+  return null
+}
 
 /**
  * Raw usage readers for the built-in wire APIs, registered as response observers
@@ -67,7 +85,8 @@ export const usageObservers: Record<string, (data: unknown, capture: Capture) =>
     const usage = record(event.usage)
     if (usage) {
       capture.rawUsage = usage
-      if (Predicate.isNumber(usage.cost)) capture.reportedCost = usage.cost
+      const cost = reportedUsageCost(usage)
+      if (cost !== null) capture.reportedCost = cost
     }
     // OpenRouter names the provider it routed to on every chunk.
     if (Predicate.isString(event.provider)) capture.upstream = event.provider
@@ -82,7 +101,8 @@ export const usageObservers: Record<string, (data: unknown, capture: Capture) =>
     const usage = record(response?.usage)
     if (usage) {
       capture.rawUsage = usage
-      if (Predicate.isNumber(usage.cost)) capture.reportedCost = usage.cost
+      const cost = reportedUsageCost(usage)
+      if (cost !== null) capture.reportedCost = cost
     }
     const provider = response?.provider ?? event?.provider
     if (Predicate.isString(provider) && provider.length > 0) capture.upstream = provider
@@ -92,7 +112,11 @@ export const usageObservers: Record<string, (data: unknown, capture: Capture) =>
     if (!event) return
     // message_start carries the input side; message_delta the final counts.
     const usage = record(event.type === "message_start" ? record(event.message)?.usage : event.usage)
-    if (usage) capture.rawUsage = { ...capture.rawUsage, ...usage }
+    if (usage) {
+      capture.rawUsage = { ...capture.rawUsage, ...usage }
+      const cost = reportedUsageCost(usage)
+      if (cost !== null) capture.reportedCost = cost
+    }
     const stop = record(record(event.delta)?.stop_details)
     if (stop && Predicate.isString(stop.category) && stop.category.length > 0) capture.refusalCategory = stop.category
   },
@@ -185,8 +209,21 @@ export const finalCounts = (
       record(raw.inputTokenDetails)?.cacheReadTokens,
       capture.headerCacheRead
     ].find((v) => Predicate.isNumber(v) && v >= 0)
+    const cacheCreation = record(raw.cache_creation)
+    const rawWrite1h =
+      cacheCreation && Predicate.isNumber(cacheCreation.ephemeral_1h_input_tokens)
+        ? cacheCreation.ephemeral_1h_input_tokens
+        : undefined
+    const rawWrite5m =
+      cacheCreation && Predicate.isNumber(cacheCreation.ephemeral_5m_input_tokens)
+        ? cacheCreation.ephemeral_5m_input_tokens
+        : undefined
+    if (Predicate.isNumber(rawWrite1h) && rawWrite1h > 0 && (counts.cacheWriteLong ?? 0) === 0) {
+      counts = { ...counts, cacheWriteLong: rawWrite1h }
+    }
     const rawWrite = [
       raw.cache_creation_input_tokens,
+      rawWrite5m,
       record(raw.prompt_tokens_details)?.cached_creation_tokens,
       record(raw.prompt_tokens_details)?.cache_write_tokens,
       record(raw.input_tokens_details)?.cache_write_tokens,
@@ -198,15 +235,21 @@ export const finalCounts = (
     if (Predicate.isNumber(hit)) {
       const totalInput = (counts.inputUncached ?? 0) + (counts.cacheRead ?? 0)
       const write = counts.cacheWrite ?? 0
-      const prompt = raw.prompt_tokens
+      const prompt = Predicate.isNumber(raw.prompt_tokens)
+        ? raw.prompt_tokens
+        : raw.input_tokens_details !== undefined && Predicate.isNumber(raw.input_tokens)
+          ? raw.input_tokens
+          : undefined
       const promptCoversWrite =
         Predicate.isNumber(prompt) &&
         Number.isSafeInteger(prompt) &&
         write > 0 &&
         prompt >= hit + write &&
-        // OpenAI-shaped usage includes cached + written tokens inside `prompt_tokens`
-        // (e.g. UnoRouter / new-api Chat Completions: prompt = uncached + cached + written).
-        (raw.prompt_tokens_details !== undefined || raw.claude_cache_creation_5_m_tokens !== undefined)
+        // OpenAI-shaped usage includes cached + written tokens inside `prompt_tokens` / `input_tokens`
+        // (e.g. UnoRouter / new-api Chat Completions, NagaAI Chat & Responses).
+        (raw.prompt_tokens_details !== undefined ||
+          raw.input_tokens_details !== undefined ||
+          raw.claude_cache_creation_5_m_tokens !== undefined)
       counts = {
         ...counts,
         cacheRead: hit,
@@ -228,15 +271,22 @@ export const finalCounts = (
         prompt < hit + write
       )
         counts = { ...counts, inputTotal: prompt, inputUncached: prompt - Math.max(hit, write) }
-    } else if (
-      Predicate.isNumber(rawWrite) &&
-      rawWrite > 0 &&
-      Predicate.isNumber(raw.prompt_tokens) &&
-      Number.isSafeInteger(raw.prompt_tokens) &&
-      raw.prompt_tokens >= rawWrite &&
-      (raw.prompt_tokens_details !== undefined || raw.claude_cache_creation_5_m_tokens !== undefined)
-    ) {
-      counts = { ...counts, inputUncached: raw.prompt_tokens - rawWrite }
+    } else if (Predicate.isNumber(rawWrite) && rawWrite > 0) {
+      const prompt = Predicate.isNumber(raw.prompt_tokens)
+        ? raw.prompt_tokens
+        : raw.input_tokens_details !== undefined && Predicate.isNumber(raw.input_tokens)
+          ? raw.input_tokens
+          : undefined
+      if (
+        Predicate.isNumber(prompt) &&
+        Number.isSafeInteger(prompt) &&
+        prompt >= rawWrite &&
+        (raw.prompt_tokens_details !== undefined ||
+          raw.input_tokens_details !== undefined ||
+          raw.claude_cache_creation_5_m_tokens !== undefined)
+      ) {
+        counts = { ...counts, inputUncached: prompt - rawWrite }
+      }
     }
     if (finished) return { counts, source: "reported" }
     // A stopped or failed request may have reported only its start (Anthropic sends

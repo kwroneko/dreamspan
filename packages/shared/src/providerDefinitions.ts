@@ -326,6 +326,85 @@ export const builtinProviders: ReadonlyArray<ProviderDefinition> = [
     defaultFor: ["unorouter", "unorouter-anthropic"]
   },
   {
+    id: "inferhub",
+    label: "InferHub",
+    about:
+      "Per-token marketplace pooling frontier subscriptions with live ask prices (capped ≤50% of official), session-sticky caching, upstream exclusions, and per-request price bids.",
+    apis: [
+      {
+        id: "inferhub",
+        label: "Chat Completions",
+        about:
+          "Recommended: supports every InferHub model/alias and reports exact consumer USD cost inline as usage.cost."
+      },
+      {
+        id: "inferhub-responses",
+        label: "Responses",
+        about: "OpenAI’s Responses API through InferHub (Codex & agentic models)."
+      },
+      {
+        id: "inferhub-anthropic",
+        label: "Messages (Anthropic)",
+        about: "Anthropic Messages wire through InferHub (native SSE event stream)."
+      },
+      {
+        id: "inferhub-google",
+        label: "Gemini API",
+        about: "Native Gemini generateContent wire through InferHub (works with any InferHub model or alias)."
+      }
+    ],
+    baseUrl: "https://api.inferhub.dev/v1",
+    keyOptional: false,
+    auth: [{ ...apiKey, about: "An API key (sk-airo-…) from InferHub Dashboard → API Keys." }],
+    defaults: { cacheBreakpoints: "auto" },
+    settings: ["inferhub", "cacheTtlS"],
+    cacheContract: "inferhub",
+    cacheLifetime: "Depends on the upstream (~5 minutes for Claude/Gemini/GPT; session-sticky up to ~10 minutes)",
+    accounting: [
+      "Exact consumer USD cost reported inline on Chat Completions (usage.cost).",
+      "Model picker shows live minimum ask prices vs. official list prices (% off)."
+    ],
+    defaultFor: ["inferhub", "inferhub-responses", "inferhub-anthropic", "inferhub-google"]
+  },
+  {
+    id: "naga",
+    label: "NagaAI",
+    about:
+      "Discount multi-provider gateway with cross-dialect OpenAI/Anthropic/Responses support, exact inline billing, routing strategies (cache, reliability, latency), price caps, and weight-precision filters.",
+    apis: [
+      {
+        id: "naga",
+        label: "Chat Completions",
+        about:
+          "Recommended: cross-supports all chat models with top-level cache_control, routing preferences, and exact inline usage.charge.cost."
+      },
+      {
+        id: "naga-responses",
+        label: "Responses",
+        about: "OpenAI’s Responses API through NagaAI with routing preferences and exact inline usage.charge.cost."
+      },
+      {
+        id: "naga-anthropic",
+        label: "Messages (Anthropic)",
+        about:
+          "Anthropic Messages wire through NagaAI with cache_control, routing preferences, and exact inline usage.charge.cost."
+      }
+    ],
+    baseUrl: "https://api.naga.ac/v1",
+    keyOptional: false,
+    auth: [{ ...apiKey, about: "An API key (ng-…) from your NagaAI dashboard." }],
+    defaults: { cacheBreakpoints: "auto", promptCacheKey: true },
+    settings: ["naga", "promptCacheKey", "cacheTtlS"],
+    cacheContract: "naga",
+    cacheLifetime:
+      "Depends on the model family (5 minutes or 1 hour for Claude; 3–5 minutes for Gemini; 5–30 minutes for GPT)",
+    accounting: [
+      "Exact USD cost reported inline on every response across all dialects (usage.charge.cost).",
+      "Add an optional Provisioning Key to display live account balance and 7-day activity."
+    ],
+    defaultFor: ["naga", "naga-responses", "naga-anthropic"]
+  },
+  {
     id: "deepseek",
     label: "DeepSeek",
     about: "DeepSeek’s own API.",

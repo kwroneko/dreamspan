@@ -15,6 +15,8 @@ import { ConnectionsPage, NewConnectionPage } from "./list.tsx"
 import { ModelsSection } from "./modelTable.tsx"
 import { flushOpenModelEditors } from "./openModelEditors.ts"
 import { TokenCountingSection } from "./tokenCounting.tsx"
+import { InferHubBalanceSection } from "./InferHubRoutingEditor.tsx"
+import { NagaBalanceSection } from "./NagaRoutingEditor.tsx"
 import { UnoRouterAccessTokenSection, UnoRouterHealthPanel } from "./UnoRouterRoutingEditor.tsx"
 
 export const register = () => {
@@ -53,6 +55,8 @@ export const register = () => {
   connectionSections.register({ id: "key", order: 20, component: KeySection })
   connectionSections.register({ id: "unorouter-access-token", order: 22, component: UnoRouterAccessTokenSection })
   connectionSections.register({ id: "unorouter-health", order: 25, component: UnoRouterHealthPanel })
+  connectionSections.register({ id: "inferhub-balance", order: 23, component: InferHubBalanceSection })
+  connectionSections.register({ id: "naga-balance", order: 24, component: NagaBalanceSection })
   connectionSections.register({ id: "models", order: 40, component: ModelsSection })
   connectionSections.register({ id: "headers", order: 50, component: HeadersSection })
   connectionSections.register({ id: "route", order: 60, component: RouteSection })

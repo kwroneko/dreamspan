@@ -151,9 +151,16 @@ export const cacheIdentity = (input: {
 
 /** SDK session IDs matter only through the routing fields actually sent to the transport. */
 export const routeCacheIdentity = (identity: Identity, headers: Headers): Identity => {
-  const routing = ["session_id", "x-session-id", "x-session-affinity", "x-client-request-id", "x-grok-conv-id"].map(
-    (name) => [name, headers.get(name)]
-  )
+  const routing = [
+    "session_id",
+    "x-session-id",
+    "x-session-affinity",
+    "x-client-request-id",
+    "x-grok-conv-id",
+    "x-group",
+    "x-ignore-upstream",
+    "x-naga-routing-strategy"
+  ].map((name) => [name, headers.get(name)])
   const routed = (prefix: string) =>
     createHash("sha256")
       .update(canonicalJson([prefix, routing]))

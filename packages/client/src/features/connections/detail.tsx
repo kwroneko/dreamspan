@@ -9,6 +9,8 @@ import { useEffect } from "react"
 // One connection's page. Its sections are entries in the `connection.sections` slot, so a
 // plugin's provider can add its own.
 import { isOpenRouterTarget } from "@dreamspan/shared/openrouterRouting.ts"
+import { isInferHubTarget } from "@dreamspan/shared/inferhubRouting.ts"
+import { isNagaTarget } from "@dreamspan/shared/nagaRouting.ts"
 import { isUnoRouterTarget } from "@dreamspan/shared/unorouterRouting.ts"
 import { providerBaseUrl } from "@dreamspan/shared/providerDefinitions.ts"
 import type {
@@ -42,6 +44,8 @@ import {
   providerSetupAtom
 } from "./data.ts"
 import { OpenRouterConnectionRouting } from "./OpenRouterRoutingEditor.tsx"
+import { InferHubConnectionRouting } from "./InferHubRoutingEditor.tsx"
+import { NagaConnectionRouting } from "./NagaRoutingEditor.tsx"
 import { UnoRouterConnectionRouting } from "./UnoRouterRoutingEditor.tsx"
 import { PriceFeedStatus } from "./priceFeedStatus.tsx"
 import { CheckResult, TEST_HINT } from "./check.tsx"
@@ -304,6 +308,26 @@ export function SettingsSection(props: ConnectionSectionProps) {
           <UnoRouterConnectionRouting
             value={providerDraft.unorouter}
             onChange={(unorouter) => editProvider({ ...providerDraft, unorouter })}
+          />
+        )}
+        {isInferHubTarget({
+          provider: provider?.id ?? connection.provider,
+          kind: connection.kind,
+          baseUrl: values.baseUrl.trim() || defaultUrl
+        }) && (
+          <InferHubConnectionRouting
+            value={providerDraft.inferhub}
+            onChange={(inferhub) => editProvider({ ...providerDraft, inferhub })}
+          />
+        )}
+        {isNagaTarget({
+          provider: provider?.id ?? connection.provider,
+          kind: connection.kind,
+          baseUrl: values.baseUrl.trim() || defaultUrl
+        }) && (
+          <NagaConnectionRouting
+            value={providerDraft.naga}
+            onChange={(naga) => editProvider({ ...providerDraft, naga })}
           />
         )}
         {provider ? (

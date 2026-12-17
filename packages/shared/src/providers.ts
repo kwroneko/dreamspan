@@ -2,6 +2,8 @@
 // same kinds, fields and merged model descriptions the server uses.
 import { ASSUMED_CONTEXT, ASSUMED_MAX_OUTPUT, ModelSettings } from "./modelSettings.ts"
 import { openAIStructuredTools } from "./modelFamilies.ts"
+import { InferHubRouting } from "./inferhubRouting.ts"
+import { NagaRouting } from "./nagaRouting.ts"
 import { mergeOpenRouterRouting, OpenRouterRouting } from "./openrouterRouting.ts"
 import { UnoRouterRouting } from "./unorouterRouting.ts"
 import { Schema } from "effect"
@@ -138,7 +140,11 @@ export const ProviderSettings = Schema.Struct({
   /** Default OpenRouter provider routing for all models on this connection (spec/OPENROUTER-ROUTING.md). */
   routing: Schema.optionalKey(OpenRouterRouting),
   /** Default UnoRouter routing & supplier protection for all models on this connection (spec/UNOROUTER.md). */
-  unorouter: Schema.optionalKey(UnoRouterRouting)
+  unorouter: Schema.optionalKey(UnoRouterRouting),
+  /** Default InferHub bidding, upstream exclusions, and session stickiness for this connection. */
+  inferhub: Schema.optionalKey(InferHubRouting),
+  /** Default NagaAI routing strategy, price caps, and precision filters for this connection. */
+  naga: Schema.optionalKey(NagaRouting)
 })
 export type ProviderSettings = typeof ProviderSettings.Type
 

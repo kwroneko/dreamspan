@@ -4,6 +4,8 @@ import { StSettingsImporter } from "./StSettingsImport.tsx"
 import { Dialog } from "../../ui/Dialog.tsx"
 // The connection list and the form for a new connection.
 import { isOpenRouterTarget } from "@dreamspan/shared/openrouterRouting.ts"
+import { isInferHubTarget } from "@dreamspan/shared/inferhubRouting.ts"
+import { isNagaTarget } from "@dreamspan/shared/nagaRouting.ts"
 import { isUnoRouterTarget } from "@dreamspan/shared/unorouterRouting.ts"
 import { isOpenRouterEndpoint, providerBaseUrl } from "@dreamspan/shared/providerDefinitions.ts"
 import type { ConnectionId, Credential, CredentialId, ProviderInfo } from "@dreamspan/shared/providers.ts"
@@ -35,6 +37,8 @@ import {
   providerSetupAtom
 } from "./data.ts"
 import { OpenRouterConnectionRouting } from "./OpenRouterRoutingEditor.tsx"
+import { InferHubConnectionRouting } from "./InferHubRoutingEditor.tsx"
+import { NagaConnectionRouting } from "./NagaRoutingEditor.tsx"
 import { UnoRouterConnectionRouting } from "./UnoRouterRoutingEditor.tsx"
 import {
   AwsKeyFields,
@@ -340,6 +344,20 @@ function NewConnectionForm({
       kind: api?.id,
       baseUrl: values.baseUrl.trim() || defaultUrl
     })
+  const isInferHub =
+    !isDecisions &&
+    isInferHubTarget({
+      provider: provider?.id,
+      kind: api?.id,
+      baseUrl: values.baseUrl.trim() || defaultUrl
+    })
+  const isNaga =
+    !isDecisions &&
+    isNagaTarget({
+      provider: provider?.id,
+      kind: api?.id,
+      baseUrl: values.baseUrl.trim() || defaultUrl
+    })
   const problems = {
     name: values.name.trim() === "" && defaultName === "" ? "Give the connection a name." : null,
     region: parsed.problems.region,
@@ -413,8 +431,10 @@ function NewConnectionForm({
     if (!provider || !api) return
     if (Object.values(problems).some((problem) => problem !== null)) return focusFirstInvalid(event.currentTarget)
     const created = draft(event.currentTarget)
-    const typedAccessToken = isUnoRouter && !useApiKeyAsAccessToken ? formText(event.currentTarget, "accessToken") : ""
-    const wantsAccessToken = isUnoRouter && (useApiKeyAsAccessToken || typedAccessToken !== "")
+    const hasOptionalToken = isUnoRouter || isNaga
+    const typedAccessToken =
+      hasOptionalToken && !useApiKeyAsAccessToken ? formText(event.currentTarget, "accessToken") : ""
+    const wantsAccessToken = hasOptionalToken && (useApiKeyAsAccessToken || typedAccessToken !== "")
     let createdId: ConnectionId | null = null
     let defaultError: { connectionId: ConnectionId; error: AppError } | null = null
     const committed = await durable.commit(durable.text, async () => {
@@ -672,6 +692,28 @@ function NewConnectionForm({
             )}
           </div>
         )}
+        {isNaga && (
+          <div className="flex flex-col gap-2 rounded-md border border-border bg-surface-raised p-3">
+            <div className="text-sm font-medium text-text">Provisioning Key (optional)</div>
+            <p className="text-xs text-muted">
+              Unlocks live balance (<code className="font-mono">/v1/account/balance</code>) and 7-day activity (
+              <code className="font-mono">/v1/account/activity</code>). Inference and exact inline billing (
+              <code className="font-mono">usage.charge.cost</code>) already work with your regular API key. Toggle below
+              if connecting through a transparent gateway proxy.
+            </p>
+            <Switch checked={useApiKeyAsAccessToken} onCheckedChange={setUseApiKeyAsAccessToken}>
+              Use same token as API key (for gateway proxies)
+            </Switch>
+            {!useApiKeyAsAccessToken && (
+              <Field
+                label="Provisioning Key"
+                description="Leave empty to skip — inference and billing work without it."
+              >
+                <SecretInput name="accessToken" placeholder="NagaAI Provisioning Key" />
+              </Field>
+            )}
+          </div>
+        )}
         <section aria-label="Test" className="flex flex-col gap-3">
           <div>
             <Button hint={TEST_HINT} onClick={() => void test(sendTo)} pending={testing.pending}>
@@ -773,17 +815,24 @@ function NewConnectionForm({
               onChange={(routing) => editProvider({ ...values.provider, routing })}
             />
           )}
-        {!isDecisions &&
-          isUnoRouterTarget({
-            provider: provider?.id,
-            kind: api?.id,
-            baseUrl: values.baseUrl.trim() || defaultUrl
-          }) && (
-            <UnoRouterConnectionRouting
-              value={values.provider.unorouter}
-              onChange={(unorouter) => editProvider({ ...values.provider, unorouter })}
-            />
-          )}
+        {isUnoRouter && (
+          <UnoRouterConnectionRouting
+            value={values.provider.unorouter}
+            onChange={(unorouter) => editProvider({ ...values.provider, unorouter })}
+          />
+        )}
+        {isInferHub && (
+          <InferHubConnectionRouting
+            value={values.provider.inferhub}
+            onChange={(inferhub) => editProvider({ ...values.provider, inferhub })}
+          />
+        )}
+        {isNaga && (
+          <NagaConnectionRouting
+            value={values.provider.naga}
+            onChange={(naga) => editProvider({ ...values.provider, naga })}
+          />
+        )}
         {provider && (
           <ProviderAdvanced
             provider={provider}

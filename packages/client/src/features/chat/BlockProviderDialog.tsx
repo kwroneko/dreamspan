@@ -18,7 +18,7 @@ import type { MessageActionProps } from "./messageActions.tsx"
 import type { ChatSession, Outcome } from "./session.ts"
 
 export interface BlockProviderTarget {
-  readonly router: "unorouter" | "openrouter"
+  readonly router: "unorouter" | "openrouter" | "inferhub"
   readonly connectionId: ConnectionId
   readonly connectionName: string
   readonly modelId: ModelId | null

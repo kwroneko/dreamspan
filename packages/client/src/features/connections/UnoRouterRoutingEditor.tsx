@@ -143,6 +143,48 @@ const cleanObject = <T extends Record<string, unknown>>(obj: T): T | undefined =
   return entries.length > 0 ? (Object.fromEntries(entries) as T) : undefined
 }
 
+/** Comma-separated text input that preserves trailing commas while typing. */
+function CommaListInput({
+  values,
+  onCommit,
+  placeholder,
+  uppercase = false
+}: {
+  values: ReadonlyArray<string>
+  onCommit: (next: Array<string>) => void
+  placeholder: string
+  uppercase?: boolean
+}) {
+  const serialized = values.join(", ")
+  const [draft, setDraft] = useState(serialized)
+  const [focused, setFocused] = useState(false)
+  const displayed = focused ? draft : serialized
+  const parse = (raw: string) => {
+    const list = parseCommaList(raw)
+    return uppercase ? list.map((s) => s.toUpperCase()) : list
+  }
+  return (
+    <Input
+      value={displayed}
+      onFocus={() => {
+        setDraft(serialized)
+        setFocused(true)
+      }}
+      onValueChange={(next) => {
+        setDraft(next)
+        onCommit(parse(next))
+      }}
+      onBlur={() => {
+        setFocused(false)
+        onCommit(parse(draft))
+      }}
+      placeholder={placeholder}
+      autoCapitalize={uppercase ? "characters" : "none"}
+      spellCheck={false}
+    />
+  )
+}
+
 // --- 1. Visible Top-Level Account Access Token & Balance Card -----------------------
 
 export function UnoRouterAccessTokenSection({ connection, providers }: ConnectionSectionProps) {
@@ -490,6 +532,42 @@ function SupplierGroupsTable({
     setBusyKey(null)
   }
 
+  const runUnblock = async (group: string, blockedEntry: string) => {
+    setBusyKey(`unblock:${group}`)
+    // Unblock from both model and connection blocklists if present.
+    await action.run(
+      (client) =>
+        client("SetProviderRouteBlock", {
+          connectionId,
+          modelId: health.modelId,
+          modelKey: health.modelKey,
+          route: group,
+          scope: "model",
+          action: "unblock",
+          entry: blockedEntry
+        }),
+      ["connections", "models"]
+    )
+    await action.run(
+      (client) =>
+        client("SetProviderRouteBlock", {
+          connectionId,
+          modelId: health.modelId,
+          modelKey: health.modelKey,
+          route: group,
+          scope: "connection",
+          action: "unblock",
+          entry: blockedEntry
+        }),
+      ["connections", "models"]
+    )
+    const fresh = await action.run((client) =>
+      client("GetUnoRouterModelHealth", { connectionId, modelKey: health.modelKey, refresh: false })
+    )
+    if (fresh.ok) onHealthUpdated(fresh.value)
+    setBusyKey(null)
+  }
+
   if (health.groups.length === 0) {
     return <p className="text-sm text-muted">No supplier groups currently listed for this model on UnoRouter.</p>
   }
@@ -518,6 +596,8 @@ function SupplierGroupsTable({
                 row.info.supplierKey ?? unoRouterSupplierKey(row.info.group, health.modelKey) ?? row.info.group
               const isPinned = modelActions?.pinnedGroup === row.info.group
               const isPreferred = modelActions?.preferredGroups.includes(row.info.group) ?? false
+              const blockedReason = row.reasons.find((r) => r.startsWith('Blocked by "'))
+              const blockedMatch = blockedReason ? (/^Blocked by "(.+)"$/.exec(blockedReason)?.[1] ?? null) : null
               return (
                 <tr key={row.info.group} className={row.eligible ? "" : "opacity-70"}>
                   <td className="px-2.5 py-2 align-top">
@@ -700,26 +780,41 @@ function SupplierGroupsTable({
                       >
                         Full probe
                       </Button>
-                      <Button
-                        size="chip"
-                        variant="ghost"
-                        hint={`Blocks ${row.info.group} for ${health.modelKey}.`}
-                        pending={busyKey === `block:group:${row.info.group}`}
-                        disabled={busyKey !== null}
-                        onClick={() => void runBlock(row.info.group, "group")}
-                      >
-                        Block
-                      </Button>
-                      <Button
-                        size="chip"
-                        variant="ghost"
-                        hint={`Blocks supplier "${supplier}" across all models on this connection.`}
-                        pending={busyKey === `block:supplier:${row.info.group}`}
-                        disabled={busyKey !== null}
-                        onClick={() => void runBlock(row.info.group, "supplier")}
-                      >
-                        Block {shortUnoRouterGroup(supplier)}
-                      </Button>
+                      {blockedMatch ? (
+                        <Button
+                          size="chip"
+                          variant="secondary"
+                          hint={`Removes "${blockedMatch}" from your blocklist.`}
+                          pending={busyKey === `unblock:${row.info.group}`}
+                          disabled={busyKey !== null}
+                          onClick={() => void runUnblock(row.info.group, blockedMatch)}
+                        >
+                          Unblock
+                        </Button>
+                      ) : (
+                        <>
+                          <Button
+                            size="chip"
+                            variant="ghost"
+                            hint={`Blocks ${row.info.group} for ${health.modelKey}.`}
+                            pending={busyKey === `block:group:${row.info.group}`}
+                            disabled={busyKey !== null}
+                            onClick={() => void runBlock(row.info.group, "group")}
+                          >
+                            Block
+                          </Button>
+                          <Button
+                            size="chip"
+                            variant="ghost"
+                            hint={`Blocks supplier "${supplier}" across all models on this connection.`}
+                            pending={busyKey === `block:supplier:${row.info.group}`}
+                            disabled={busyKey !== null}
+                            onClick={() => void runBlock(row.info.group, "supplier")}
+                          >
+                            Block {shortUnoRouterGroup(supplier)}
+                          </Button>
+                        </>
+                      )}
                       {guard && (
                         <Button
                           size="chip"
@@ -1087,24 +1182,21 @@ export function UnoRouterConnectionRouting({
             label="Blocked groups or suppliers"
             about="Comma-separated group names or supplier prefixes excluded across all models."
           >
-            <Input
-              value={(current.ignore ?? []).join(", ")}
-              onValueChange={(t) => update({ ignore: parseCommaList(t) })}
+            <CommaListInput
+              values={current.ignore ?? []}
+              onCommit={(ignore) => update({ ignore })}
               placeholder="e.g. a7-supplier-id-883-6915, bad-group"
-              autoCapitalize="none"
-              spellCheck={false}
             />
           </Field>
           <Field
             label="Excluded countries"
             about="Optional comma-separated ISO seat country codes to exclude (e.g. CN, ID)."
           >
-            <Input
-              value={(current.excludeCountries ?? []).join(", ")}
-              onValueChange={(t) => update({ excludeCountries: parseCommaList(t).map((c) => c.toUpperCase()) })}
+            <CommaListInput
+              values={current.excludeCountries ?? []}
+              onCommit={(excludeCountries) => update({ excludeCountries })}
               placeholder="e.g. CN, ID"
-              autoCapitalize="characters"
-              spellCheck={false}
+              uppercase
             />
           </Field>
         </div>
@@ -1124,8 +1216,11 @@ export function UnoRouterConnectionRouting({
           </Switch>
         </div>
 
-        <Disclosure title="Daily probe budgets" hint="Caps on on-demand verification probes (zero idle spend).">
-          <div className="grid gap-3 sm:grid-cols-3">
+        <Disclosure
+          title="Daily probe budgets & large-prompt pre-verify"
+          hint="Caps on on-demand verification probes (zero idle spend)."
+        >
+          <div className="grid gap-3 sm:grid-cols-4">
             <Field label="Max small checks / day" about="Default 40. ~150 tokens each (~$0.0002).">
               <Input
                 value={current.maxSmallProbesPerDay !== undefined ? String(current.maxSmallProbesPerDay) : ""}
@@ -1148,6 +1243,19 @@ export function UnoRouterConnectionRouting({
                 onValueChange={(t) => update({ maxProbeUsdPerDay: parseOptionalNonNeg(t) })}
                 placeholder={String(merged.maxProbeUsdPerDay)}
                 inputMode="decimal"
+              />
+            </Field>
+            <Field
+              label="Pre-verify prompt ≥ tokens"
+              about="Optional. Run a full cache probe on untested expensive models before sending prompts larger than this (0 = off)."
+            >
+              <Input
+                value={
+                  current.preVerifyLargePromptTokens !== undefined ? String(current.preVerifyLargePromptTokens) : ""
+                }
+                onValueChange={(t) => update({ preVerifyLargePromptTokens: parseOptionalInt(t, 0) })}
+                placeholder="Off"
+                inputMode="numeric"
               />
             </Field>
           </div>
@@ -1305,21 +1413,17 @@ export function UnoRouterModelRouting({
 
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="Allowed groups only (pin)" about="Comma-separated group names. Empty allows any eligible group.">
-          <Input
-            value={(current.only ?? []).join(", ")}
-            onValueChange={(t) => update({ only: parseCommaList(t) })}
+          <CommaListInput
+            values={current.only ?? []}
+            onCommit={(only) => update({ only })}
             placeholder="Any eligible group"
-            autoCapitalize="none"
-            spellCheck={false}
           />
         </Field>
         <Field label="Preferred group order" about="Comma-separated groups to prefer ahead of others when eligible.">
-          <Input
-            value={(current.order ?? []).join(", ")}
-            onValueChange={(t) => update({ order: parseCommaList(t) })}
+          <CommaListInput
+            values={current.order ?? []}
+            onCommit={(order) => update({ order })}
             placeholder="Cheapest vetted first"
-            autoCapitalize="none"
-            spellCheck={false}
           />
         </Field>
       </div>
@@ -1329,14 +1433,12 @@ export function UnoRouterModelRouting({
           label="Blocked groups / suppliers (model)"
           about="Excluded for this model. Choose Extend to add to the connection’s blocklist, or Replace to override it."
         >
-          <Input
-            value={(current.ignore ?? []).join(", ")}
-            onValueChange={(t) => update({ ignore: parseCommaList(t) })}
+          <CommaListInput
+            values={current.ignore ?? []}
+            onCommit={(ignore) => update({ ignore })}
             placeholder={
               connectionRouting?.ignore?.length ? `Connection blocks: ${connectionRouting.ignore.join(", ")}` : "None"
             }
-            autoCapitalize="none"
-            spellCheck={false}
           />
         </Field>
         <Field label="Blocklist mode">
@@ -1352,7 +1454,7 @@ export function UnoRouterModelRouting({
         </Field>
       </div>
 
-      <div className="grid gap-3 sm:grid-cols-3">
+      <div className="grid gap-3 sm:grid-cols-4">
         <Field label="Min discount % override" about="Overrides the connection’s minimum discount % for this model.">
           <Input
             value={
@@ -1393,6 +1495,66 @@ export function UnoRouterModelRouting({
                 : "No limit"
             }
             inputMode="decimal"
+          />
+        </Field>
+        <Field label="Max failover spread (×)">
+          <Input
+            value={
+              current.maxPriceFactor !== undefined && current.maxPriceFactor !== null
+                ? String(current.maxPriceFactor)
+                : ""
+            }
+            onValueChange={(t) => update({ maxPriceFactor: parseOptionalNonNeg(t) })}
+            placeholder={`Inherit (${merged.effective.maxPriceFactor}×)`}
+            inputMode="decimal"
+          />
+        </Field>
+      </div>
+
+      <div className="grid gap-3 sm:grid-cols-3">
+        <Field label="Excluded countries override" about="Overrides connection country exclusions (e.g. CN, ID).">
+          <CommaListInput
+            values={current.excludeCountries ?? []}
+            onCommit={(excludeCountries) => update({ excludeCountries })}
+            placeholder={
+              connectionRouting?.excludeCountries?.length
+                ? `Inherit (${connectionRouting.excludeCountries.join(", ")})`
+                : "None"
+            }
+            uppercase
+          />
+        </Field>
+        <Field label="No-cache fallback">
+          <Select
+            items={[
+              { value: "inherit", label: `Inherit (${merged.effective.allowNoCacheFallback ? "Allow" : "Disallow"})` },
+              { value: "allow", label: "Allow no-cache fallback" },
+              { value: "disallow", label: "Require caching" }
+            ]}
+            value={
+              current.allowNoCacheFallback === undefined || current.allowNoCacheFallback === null
+                ? "inherit"
+                : current.allowNoCacheFallback
+                  ? "allow"
+                  : "disallow"
+            }
+            onValueChange={(v) => update({ allowNoCacheFallback: v === "inherit" ? undefined : v === "allow" })}
+          />
+        </Field>
+        <Field label="Pre-verify prompt ≥ tokens">
+          <Input
+            value={
+              current.preVerifyLargePromptTokens !== undefined && current.preVerifyLargePromptTokens !== null
+                ? String(current.preVerifyLargePromptTokens)
+                : ""
+            }
+            onValueChange={(t) => update({ preVerifyLargePromptTokens: parseOptionalInt(t, 0) })}
+            placeholder={
+              merged.effective.preVerifyLargePromptTokens > 0
+                ? `Inherit (${merged.effective.preVerifyLargePromptTokens})`
+                : "Off"
+            }
+            inputMode="numeric"
           />
         </Field>
       </div>

@@ -550,21 +550,64 @@ export const classifyUnoRouterHttp200Error = (
 }
 
 /** Detect an SSE JSON event that signals an UnoRouter stream error (`error` object or `finish_reason: "error"`). */
-export const isUnoRouterErrorEvent = (raw: unknown): { readonly message: string } | null => {
+export const isUnoRouterErrorEvent = (
+  raw: unknown
+): {
+  readonly message: string
+  readonly reason: "refused" | "auth" | "unusable" | "rate_limited" | "overloaded"
+} | null => {
   const root = record(raw)
   if (!root) return null
+  const classifyReason = (
+    message: string,
+    code?: string
+  ): "refused" | "auth" | "unusable" | "rate_limited" | "overloaded" => {
+    const lower = `${code ?? ""} ${message}`.toLowerCase()
+    if (
+      lower.includes("content_filter") ||
+      lower.includes("content filter") ||
+      lower.includes("safety") ||
+      lower.includes("refusal") ||
+      lower.includes("moderation") ||
+      lower.includes("policy_violation")
+    ) {
+      return "refused"
+    }
+    if (lower.includes("invalid_api_key") || lower.includes("unauthorized") || lower.includes("status_code=401")) {
+      return "auth"
+    }
+    if (
+      lower.includes("insufficient_quota") ||
+      lower.includes("insufficient_balance") ||
+      lower.includes("status_code=402")
+    ) {
+      return "unusable"
+    }
+    if (lower.includes("rate_limit") || lower.includes("too many requests") || lower.includes("status_code=429")) {
+      return "rate_limited"
+    }
+    return "overloaded"
+  }
   const err = record(root.error)
   if (err) {
-    return { message: str(err.message) ?? str(err.code) ?? "UnoRouter stream error" }
+    const code = str(err.code) ?? str(err.type)
+    const message = str(err.message) ?? code ?? "UnoRouter stream error"
+    return { message, reason: classifyReason(message, code) }
   }
   if (root.type === "error") {
-    return { message: str(record(root.error)?.message) ?? str(root.message) ?? "UnoRouter stream error" }
+    const inner = record(root.error)
+    const code = str(inner?.code) ?? str(inner?.type)
+    const message = str(inner?.message) ?? str(root.message) ?? "UnoRouter stream error"
+    return { message, reason: classifyReason(message, code) }
   }
   if (Array.isArray(root.choices)) {
     for (const choice of root.choices) {
       const c = record(choice)
       if (c?.finish_reason === "error") {
-        return { message: str(record(c.error)?.message) ?? "UnoRouter stream ended with finish_reason: error" }
+        const inner = record(c.error)
+        const code = str(inner?.code) ?? str(inner?.type)
+        const message = str(inner?.message) ?? "UnoRouter stream ended with finish_reason: error"
+        return { message, reason: classifyReason(message, code) }
       }
     }
   }

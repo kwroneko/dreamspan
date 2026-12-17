@@ -345,6 +345,31 @@ export const makeDiscountRouterHandlers = Effect.gen(function* () {
                 }
               })
               .pipe(Effect.catchTag(["StorageError", "RpcClientError"], toServerError("SetProviderRouteBlock")))
+          } else if (router === "inferhub") {
+            const current = connection.providerSettings.inferhub ?? {}
+            const { next, changed } = applyIgnoreMutation(current.ignore, targetEntry, action)
+            if (!changed) return { router, entry: targetEntry, changed: false }
+            const { ignore: _dropped, ...restIh } = current
+            const nextIh = next.length > 0 ? { ...restIh, ignore: next } : restIh
+            yield* writer
+              .UpdateConnection({
+                userId: user.id,
+                connectionId,
+                expectedRowVersion: connection.rowVersion,
+                settings: {
+                  name: connection.name,
+                  baseUrl: connection.baseUrl,
+                  compat: connection.compat,
+                  cacheTtlS: connection.cacheTtlS,
+                  maxConcurrent: connection.maxConcurrent,
+                  presetOverrideRefId: connection.presetOverrideRefId,
+                  providerSettings: {
+                    ...connection.providerSettings,
+                    inferhub: nextIh
+                  }
+                }
+              })
+              .pipe(Effect.catchTag(["StorageError", "RpcClientError"], toServerError("SetProviderRouteBlock")))
           } else {
             const current = connection.providerSettings.routing ?? {}
             const { next, changed } = applyIgnoreMutation(current.ignore, targetEntry, action)
@@ -398,6 +423,26 @@ export const makeDiscountRouterHandlers = Effect.gen(function* () {
               }
             })
             .pipe(Effect.catchTag(["StorageError", "RpcClientError"], toServerError("SetProviderRouteBlock")))
+        } else if (router === "inferhub") {
+          const currentIh = currentSettings.inferhub ?? {}
+          const { next, changed } = applyIgnoreMutation(currentIh.ignore, targetEntry, action)
+          if (!changed) return { router, entry: targetEntry, changed: false }
+          const { ignore: _dropped, ...restIh } = currentIh
+          const nextIh = next.length > 0 || currentIh.ignoreMode === "replace" ? { ...restIh, ignore: next } : restIh
+          yield* writer
+            .EditModel({
+              userId: user.id,
+              modelId: model.id,
+              expectedRowVersion: model.rowVersion,
+              overrides: {
+                ...model.overrides,
+                settings: {
+                  ...currentSettings,
+                  inferhub: nextIh
+                }
+              }
+            })
+            .pipe(Effect.catchTag(["StorageError", "RpcClientError"], toServerError("SetProviderRouteBlock")))
         } else {
           const currentRouting = (currentSettings.routing ?? {}) as Readonly<Record<string, unknown>>
           const currentIgnore = Array.isArray(currentRouting.ignore)
@@ -425,6 +470,90 @@ export const makeDiscountRouterHandlers = Effect.gen(function* () {
         }
         yield* warmth.refreshUser(user.id, true)
         return { router, entry: targetEntry, changed: true }
+      }),
+    GetInferHubBalance: ({
+      connectionId,
+      refresh
+    }: {
+      readonly connectionId: ConnectionId
+      readonly refresh?: boolean | undefined
+    }) =>
+      Effect.gen(function* () {
+        const user = yield* CurrentUser
+        yield* requireConnection(user.id, connectionId)
+        return yield* providers.getInferHubBalance(user.id, connectionId, refresh === true)
+      }),
+    GetInferHubModelHealth: ({
+      connectionId,
+      modelKey,
+      refresh
+    }: {
+      readonly connectionId: ConnectionId
+      readonly modelKey: string
+      readonly refresh?: boolean | undefined
+    }) =>
+      Effect.gen(function* () {
+        const user = yield* CurrentUser
+        yield* requireConnection(user.id, connectionId)
+        return yield* providers.getInferHubModelHealth(user.id, connectionId, modelKey, refresh === true)
+      }),
+    VerifyInferHubRoute: ({
+      connectionId,
+      modelKey,
+      routeModelKey,
+      mode
+    }: {
+      readonly connectionId: ConnectionId
+      readonly modelKey: string
+      readonly routeModelKey: string
+      readonly mode: "obedience" | "full"
+    }) =>
+      Effect.gen(function* () {
+        const user = yield* CurrentUser
+        yield* requireConnection(user.id, connectionId)
+        yield* providers.verifyInferHubRoute({ userId: user.id, connectionId, modelKey, routeModelKey, mode })
+        return yield* providers.getInferHubModelHealth(user.id, connectionId, modelKey, false)
+      }),
+    GetNagaBalance: ({
+      connectionId,
+      refresh
+    }: {
+      readonly connectionId: ConnectionId
+      readonly refresh?: boolean | undefined
+    }) =>
+      Effect.gen(function* () {
+        const user = yield* CurrentUser
+        yield* requireConnection(user.id, connectionId)
+        return yield* providers.getNagaBalance(user.id, connectionId, refresh === true)
+      }),
+    GetNagaModelHealth: ({
+      connectionId,
+      modelKey,
+      refresh
+    }: {
+      readonly connectionId: ConnectionId
+      readonly modelKey: string
+      readonly refresh?: boolean | undefined
+    }) =>
+      Effect.gen(function* () {
+        const user = yield* CurrentUser
+        yield* requireConnection(user.id, connectionId)
+        return yield* providers.getNagaModelHealth(user.id, connectionId, modelKey, refresh === true)
+      }),
+    VerifyNagaModel: ({
+      connectionId,
+      modelKey,
+      mode
+    }: {
+      readonly connectionId: ConnectionId
+      readonly modelKey: string
+      readonly mode: "obedience" | "full"
+    }) =>
+      Effect.gen(function* () {
+        const user = yield* CurrentUser
+        yield* requireConnection(user.id, connectionId)
+        yield* providers.verifyNagaModel({ userId: user.id, connectionId, modelKey, mode })
+        return yield* providers.getNagaModelHealth(user.id, connectionId, modelKey, false)
       })
   }
 })

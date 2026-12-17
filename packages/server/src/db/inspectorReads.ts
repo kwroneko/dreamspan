@@ -33,6 +33,7 @@ import {
   type SplitPhaseSummary,
   versionMetricsOf
 } from "@dreamspan/shared/inspectorApi.ts"
+import { isInferHubTarget } from "@dreamspan/shared/inferhubRouting.ts"
 import { isOpenRouterTarget } from "@dreamspan/shared/openrouterRouting.ts"
 import { isUnoRouterTarget } from "@dreamspan/shared/unorouterRouting.ts"
 import { separateContextOf } from "./inspectorContexts.ts"
@@ -917,14 +918,16 @@ export const makeInspectorReadHandlers = Effect.gen(function* () {
             kind: row.connection_kind,
             baseUrl: row.connection_base_url
           }
-          const router: "unorouter" | "openrouter" | null =
+          const router: "unorouter" | "openrouter" | "inferhub" | null =
             row.connection_kind === null
               ? null
               : isUnoRouterTarget(target)
                 ? "unorouter"
-                : isOpenRouterTarget(target)
-                  ? "openrouter"
-                  : null
+                : isInferHubTarget(target)
+                  ? "inferhub"
+                  : isOpenRouterTarget(target)
+                    ? "openrouter"
+                    : null
           const list = byVersion.get(row.root) ?? []
           list.push({
             status: row.status,

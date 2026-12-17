@@ -1431,6 +1431,49 @@ const matrix: { readonly [Tag in Rpc.Tag<AppRpcs>]: Entry } = {
         "NotFound"
       )
   },
+  GetInferHubBalance: {
+    probe: (actor, owner) => refused(actor.api.GetInferHubBalance({ connectionId: owner.connectionId }), "NotFound")
+  },
+  GetInferHubModelHealth: {
+    probe: (actor, owner) =>
+      refused(
+        actor.api.GetInferHubModelHealth({ connectionId: owner.connectionId, modelKey: "claude-sonnet-5-5" }),
+        "NotFound"
+      )
+  },
+  VerifyInferHubRoute: {
+    probe: (actor, owner) =>
+      refused(
+        actor.api.VerifyInferHubRoute({
+          connectionId: owner.connectionId,
+          modelKey: "claude-sonnet-5-5",
+          routeModelKey: "cc/claude-sonnet-5-5",
+          mode: "obedience"
+        }),
+        "NotFound"
+      )
+  },
+  GetNagaBalance: {
+    probe: (actor, owner) => refused(actor.api.GetNagaBalance({ connectionId: owner.connectionId }), "NotFound")
+  },
+  GetNagaModelHealth: {
+    probe: (actor, owner) =>
+      refused(
+        actor.api.GetNagaModelHealth({ connectionId: owner.connectionId, modelKey: "anthropic/claude-sonnet-5.5" }),
+        "NotFound"
+      )
+  },
+  VerifyNagaModel: {
+    probe: (actor, owner) =>
+      refused(
+        actor.api.VerifyNagaModel({
+          connectionId: owner.connectionId,
+          modelKey: "anthropic/claude-sonnet-5.5",
+          mode: "obedience"
+        }),
+        "NotFound"
+      )
+  },
   // Re-pricing reads and writes the caller's own ledger only: the owner's rows never count.
   PreviewCostRecompute: {
     probe: (actor) =>
