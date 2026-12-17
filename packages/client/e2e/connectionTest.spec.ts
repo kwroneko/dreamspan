@@ -58,7 +58,7 @@ test("the new connection form tests the typed values without saving, and the use
   await audit(page, info, "new-connection-listed")
 
   // The listed models are the choices for the default; choosing one lets the test send to it.
-  await page.getByRole("combobox", { name: "Default model for new chats", exact: true }).click()
+  await page.getByRole("combobox", { name: "Account model", exact: true }).click()
   await page.getByRole("option", { name: "fake-large" }).click()
   await page.getByRole("button", { name: "Send test message" }).click()
   await expect(result).toContainText(`fake-large replied in`)
@@ -107,8 +107,8 @@ test("the new connection form tests the typed values without saving, and the use
 
   // Created: the chosen model is the default, and the page's own test is near its top.
   await page.getByRole("button", { name: "Create connection" }).click()
-  await expect(page.getByRole("status").filter({ hasText: "for new chats" })).toContainText(
-    "Using Fake Large for new chats"
+  await expect(page.getByRole("status").filter({ hasText: /account model/i })).toContainText(
+    "Account model set to Fake Large"
   )
   const defaults = await admin((api) => api.GetGenerationDefaults())
   expect(defaults.model).not.toBeNull()
@@ -162,13 +162,11 @@ test("a connection saved without its chosen default says so and leads to choosin
   await chooseCustomServer(page)
   await page.getByLabel("Base URL", { exact: true }).fill(provider.baseUrl)
   await page.getByLabel("API key", { exact: true }).fill("sk-typed-test-key-7782")
-  await page.getByLabel("Default model for new chats", { exact: true }).fill("fake-large")
+  await page.getByLabel("Account model", { exact: true }).fill("fake-large")
   await page.getByRole("button", { name: "Create connection" }).click()
 
   // It stays, says what happened, and offers no second Create.
-  const alert = page
-    .getByRole("alert")
-    .filter({ hasText: "The connection was saved, but its default model wasn't set" })
+  const alert = page.getByRole("alert").filter({ hasText: "Connection saved, but the account model couldn’t be set" })
   await expect(alert).toBeVisible()
   await expect(page).toHaveURL(/\/settings\/connections\/new$/)
   await expect(page.getByRole("button", { name: "Create connection" })).toHaveCount(0)
@@ -179,8 +177,8 @@ test("a connection saved without its chosen default says so and leads to choosin
   // The saved connection's page is where the model is chosen.
   await alert.getByRole("link", { name: "Choose the model" }).click()
   await expect(page).toHaveURL(/\/settings\/connections\/(?!new$)[^/]+$/)
-  await expect(page.getByRole("status").filter({ hasText: "for new chats" })).toContainText(
-    "No model is set for new chats"
+  await expect(page.getByRole("status").filter({ hasText: /account model/i })).toContainText(
+    "No account model selected"
   )
   expect((await admin((api) => api.ListConnections())).length).toBe(before + 1)
 })

@@ -29,6 +29,7 @@ export function dispatcherConnectionTests() {
             })
           )
           await page.goto(`${server().url}/settings/connections/${connection.id}`)
+          await page.getByRole("tab", { name: "Requests", exact: true }).click()
           await page.getByText("Advanced", { exact: true }).click()
           const select = page.getByRole("combobox", { name: "Tool loading" })
           await expect(select).toContainText("Automatic")

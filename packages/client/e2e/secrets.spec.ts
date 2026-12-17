@@ -70,6 +70,7 @@ test("keys, header values and passwords never reach an attribute, and closing a 
   await expect(page.getByRole("dialog").getByLabel("Key", { exact: true })).toHaveValue("")
   await page.keyboard.press("Escape")
 
+  await page.getByRole("tab", { name: "Network", exact: true }).click()
   await page.getByRole("button", { name: "Add headers" }).click()
   dialog = page.getByRole("dialog")
   await dialog.getByLabel("Header 1 name").fill("X-Token")

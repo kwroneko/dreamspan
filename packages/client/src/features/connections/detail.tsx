@@ -1,11 +1,11 @@
-import { Tooltip } from "../../ui/Tooltip.tsx"
+import { IconButton, Tooltip } from "../../ui/Tooltip.tsx"
 import { CenterHeaderContent } from "../../ui/CenterHeader.tsx"
 import { usePlaceParam } from "../../usePlaceParam.ts"
 import { useUserDraft, UserDraftNotices, UserDraftUndo } from "../editor/userDraft.tsx"
 import { selectablePresets } from "../pickers/presetList.ts"
 import type { LibraryRef } from "@dreamspan/shared/library.ts"
 import { Effect } from "effect"
-import { useEffect } from "react"
+import { useEffect, useRef } from "react"
 // One connection's page. Its sections are entries in the `connection.sections` slot, so a
 // plugin's provider can add its own.
 import { isOpenRouterTarget } from "@dreamspan/shared/openrouterRouting.ts"
@@ -22,10 +22,11 @@ import type {
   ProxyMode
 } from "@dreamspan/shared/providers.ts"
 import { originOf } from "@dreamspan/shared/providers.ts"
-import { Link, useNavigate, useParams } from "@tanstack/react-router"
+import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router"
 import { type FormEvent, useId, useState } from "react"
 import { AsyncView, ErrorAlert, useAction } from "../../actions.tsx"
 import { defineSlot, SlotOutlet } from "../../slots.tsx"
+import { TabRow } from "../../ui/Tabs.tsx"
 import { Button } from "../../ui/Button.tsx"
 import { RadioGroup } from "../../ui/Choice.tsx"
 import { ConfirmDialog, Dialog, DialogActions } from "../../ui/Dialog.tsx"
@@ -56,14 +57,13 @@ import { AsyncResult } from "effect/reactivity"
 import {
   AwsKeyFields,
   awsKey,
-  ConcurrencyScopeField,
+  RequestLimits,
   KeyTypeField,
   parseProviderDraft,
   ProviderAdvanced,
   type ProviderDraft,
   providerDraftOf,
   ProjectField,
-  RateLimitField,
   RegionField,
   ServiceAccountKeyField
 } from "./providerFields.tsx"
@@ -103,7 +103,7 @@ const draftOf = (connection: Connection): SettingsDraft => ({
   provider: providerDraftOf(connection.providerSettings)
 })
 
-export function SettingsSection(props: ConnectionSectionProps) {
+function ConnectionPanels(props: ConnectionSectionProps) {
   const { connection, kinds, providers } = props
   const action = useAction()
   const [presets, setPresets] = useState<{ live: ReadonlyArray<LibraryRef>; archived: ReadonlyArray<LibraryRef> }>({
@@ -158,10 +158,44 @@ export function SettingsSection(props: ConnectionSectionProps) {
   }
   const shown = (problem: string | null) => (submitted ? problem : null)
 
+  const target = {
+    provider: provider?.id ?? connection.provider,
+    kind: connection.kind,
+    baseUrl: values.baseUrl.trim() || defaultUrl
+  }
+  const hasRouting =
+    isOpenRouterTarget(target) || isUnoRouterTarget(target) || isInferHubTarget(target) || isNagaTarget(target)
+  // Older links to a model or the headers dialog predate the section parameter.
+  const legacySection = useSearch({
+    strict: false,
+    select: (search: Record<string, unknown>) =>
+      search.connectionDialog === "headers"
+        ? "network"
+        : search.model || search.models || search.q
+          ? "models"
+          : "general"
+  })
+  const [place, setPlace] = usePlaceParam("section", "", ["", "general", "models", "requests", "routing", "network"])
+  const section = place === "routing" && !hasRouting ? "general" : place || legacySection
+  const form = useRef<HTMLFormElement>(null)
+  const focusAfterSwitch = useRef(false)
+  useEffect(() => {
+    if (focusAfterSwitch.current && form.current) {
+      focusAfterSwitch.current = false
+      focusFirstInvalid(form.current)
+    }
+  }, [section])
+  const dirty = durable.text !== JSON.stringify(draftOf(connection))
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     setSubmitted(true)
-    if (Object.values(problems).some((problem) => problem !== null)) return focusFirstInvalid(event.currentTarget)
+    if (Object.values(problems).some((problem) => problem !== null)) {
+      const first = problems.name || problems.region || problems.project || problems.baseUrl ? "general" : "requests"
+      if (section === first) return focusFirstInvalid(event.currentTarget)
+      focusAfterSwitch.current = true
+      setPlace(first, true)
+      return
+    }
     void save()
   }
 
@@ -206,200 +240,243 @@ export function SettingsSection(props: ConnectionSectionProps) {
     action.clearError()
   }
 
+  const slot = (only: string) => <SlotOutlet slot={connectionSections} props={props} only={only} />
+  const settingsVisible = section === "general" || section === "requests" || section === "routing"
   return (
-    <Card>
-      <CardHeader inline title="Settings" actions={<UserDraftUndo draft={durable} />} />
-      <UserDraftNotices draft={durable} />
-      <form onSubmit={submit} className="flex flex-col gap-5" noValidate>
-        <Field label="Name" about="How this connection is listed and picked." error={shown(problems.name)}>
-          <Input value={values.name} onValueChange={(name) => edit({ name })} autoComplete="off" />
-        </Field>
-        {provider && (
-          <RegionField
-            provider={provider}
-            draft={providerDraft}
-            onChange={editProvider}
-            error={shown(problems.region)}
-          />
-        )}
-        {provider && (
-          <ProjectField
-            provider={provider}
-            draft={providerDraft}
-            onChange={editProvider}
-            error={shown(problems.project)}
-          />
-        )}
-        <Field
-          label="Base URL"
-          about="Connect to this address instead of the provider’s default. Empty uses the default."
-          error={shown(problems.baseUrl)}
-        >
-          <Input
-            value={values.baseUrl}
-            onValueChange={(baseUrl) => edit({ baseUrl })}
-            placeholder={defaultUrl ?? undefined}
-            inputMode="url"
-            autoCapitalize="none"
-            spellCheck={false}
-          />
-        </Field>
-        <Field
-          label="Select a prompt preset"
-          about="Switching to this connection selects this preset. You can still switch the preset afterward."
-        >
-          <Select
-            items={[
-              {
-                value: "none",
-                label: "Keep current preset",
-                description: "Switching to this connection leaves the preset as it is."
-              },
-              ...selectablePresets(presets.live, presets.archived, values.preset)
-            ]}
-            value={values.preset}
-            onValueChange={(preset) => edit({ preset })}
-          />
-        </Field>
-        {provider && (
-          <KeyTypeField
-            provider={provider}
-            draft={providerDraft}
-            onChange={editProvider}
-            about="The kind of key this connection uses. After changing it, enter a key of that kind."
-          />
-        )}
-        <div className="grid gap-4 sm:grid-cols-[max-content_minmax(0,12rem)]">
-          <Field
-            label="Concurrent requests"
-            about="Limit how many requests can run at once. Others wait. Empty means no limit."
-            error={shown(problems.maxConcurrent)}
-          >
-            <Input
-              value={values.maxConcurrent}
-              onValueChange={(maxConcurrent) => edit({ maxConcurrent })}
-              inputMode="numeric"
+    <>
+      <TabRow
+        label="Connection settings"
+        className="max-sm:[&_[role=tab]]:px-1.5! max-sm:[&_[role=tab]]:text-xs"
+        value={section}
+        onValueChange={(next) => setPlace(next)}
+        tabs={[
+          { value: "general", label: "General", description: "Address, prompt preset and API key." },
+          { value: "models", label: "Models", description: "Find, add and edit models." },
+          { value: "requests", label: "Requests", description: "Limits, caching, tools, prices and token counts." },
+          ...(hasRouting
+            ? [
+                {
+                  value: "routing" as const,
+                  label: "Routing",
+                  description: "Provider preferences for all models on this connection."
+                }
+              ]
+            : []),
+          { value: "network", label: "Network", description: "Custom headers and proxy settings." }
+        ]}
+      />
+      <div hidden={!settingsVisible}>
+        <Card>
+          <form ref={form} onSubmit={submit} className="@container flex flex-col gap-4" noValidate>
+            <UserDraftNotices draft={durable} />
+            <div hidden={section !== "general"}>
+              <div className="grid gap-4 @lg:grid-cols-2">
+                <Field label="Name" about="How this connection is listed and picked." error={shown(problems.name)}>
+                  <Input value={values.name} onValueChange={(name) => edit({ name })} autoComplete="off" />
+                </Field>
+                <Field
+                  label="Select a prompt preset"
+                  about="Switching to this connection selects this preset. You can still switch the preset afterward."
+                >
+                  <Select
+                    items={[
+                      {
+                        value: "none",
+                        label: "Keep current preset",
+                        description: "Switching to this connection leaves the preset as it is."
+                      },
+                      ...selectablePresets(presets.live, presets.archived, values.preset)
+                    ]}
+                    value={values.preset}
+                    onValueChange={(preset) => edit({ preset })}
+                  />
+                </Field>
+              </div>
+              <div className="mt-4 flex flex-col gap-4">
+                {provider && (
+                  <RegionField
+                    provider={provider}
+                    draft={providerDraft}
+                    onChange={editProvider}
+                    error={shown(problems.region)}
+                  />
+                )}
+                {provider && (
+                  <ProjectField
+                    provider={provider}
+                    draft={providerDraft}
+                    onChange={editProvider}
+                    error={shown(problems.project)}
+                  />
+                )}
+                <Field
+                  label="Base URL"
+                  about="Connect to this address instead of the provider’s default. Empty uses the default."
+                  error={shown(problems.baseUrl)}
+                >
+                  <Input
+                    fullWidth
+                    value={values.baseUrl}
+                    onValueChange={(baseUrl) => edit({ baseUrl })}
+                    placeholder={defaultUrl ?? undefined}
+                    inputMode="url"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                  />
+                </Field>
+                {provider && (
+                  <KeyTypeField
+                    provider={provider}
+                    draft={providerDraft}
+                    onChange={editProvider}
+                    about="The kind of key this connection uses. After changing it, enter a key of that kind."
+                  />
+                )}
+              </div>
+            </div>
+            <div hidden={section !== "requests"}>
+              <div className="flex flex-col gap-5">
+                <RequestLimits
+                  concurrent={values.maxConcurrent}
+                  onConcurrent={(maxConcurrent) => edit({ maxConcurrent })}
+                  draft={providerDraft}
+                  onChange={editProvider}
+                  problems={{
+                    maxConcurrent: shown(problems.maxConcurrent),
+                    rateLimitRequests: shown(problems.rateLimitRequests),
+                    rateLimitWindow: shown(problems.rateLimitWindow)
+                  }}
+                />
+                {provider ? (
+                  <ProviderAdvanced
+                    provider={provider}
+                    draft={providerDraft}
+                    onChange={editProvider}
+                    priceStatus={
+                      connection.providerSettings.priceEndpoint === true ? (
+                        <PriceFeedStatus connectionId={connection.id} />
+                      ) : null
+                    }
+                    problems={{
+                      maxMarkers: shown(problems.maxMarkers),
+                      minTokens: shown(problems.minTokens),
+                      idleTimeoutS: shown(problems.idleTimeoutS)
+                    }}
+                    cacheTtl={{
+                      value: values.cacheTtlS,
+                      onChange: (cacheTtlS) => edit({ cacheTtlS }),
+                      error: shown(problems.cacheTtlS)
+                    }}
+                  />
+                ) : (
+                  <Field
+                    label="Cache lifetime (seconds)"
+                    about="How long the provider keeps a request’s start ready for cheaper reuse. Empty uses each model’s default."
+                    error={shown(problems.cacheTtlS)}
+                  >
+                    <Input
+                      value={values.cacheTtlS}
+                      onValueChange={(cacheTtlS) => edit({ cacheTtlS })}
+                      inputMode="numeric"
+                      className="sm:max-w-32"
+                    />
+                  </Field>
+                )}
+              </div>
+            </div>
+            {hasRouting && (
+              <div hidden={section !== "routing"}>
+                {isOpenRouterTarget(target) && (
+                  <OpenRouterConnectionRouting
+                    connectionId={connection.id}
+                    value={providerDraft.routing}
+                    onChange={(routing) => editProvider({ ...providerDraft, routing })}
+                  />
+                )}
+                {isUnoRouterTarget(target) && (
+                  <UnoRouterConnectionRouting
+                    value={providerDraft.unorouter}
+                    onChange={(unorouter) => editProvider({ ...providerDraft, unorouter })}
+                  />
+                )}
+                {isInferHubTarget(target) && (
+                  <InferHubConnectionRouting
+                    value={providerDraft.inferhub}
+                    onChange={(inferhub) => editProvider({ ...providerDraft, inferhub })}
+                  />
+                )}
+                {isNagaTarget(target) && (
+                  <NagaConnectionRouting
+                    value={providerDraft.naga}
+                    onChange={(naga) => editProvider({ ...providerDraft, naga })}
+                  />
+                )}
+              </div>
+            )}
+            <ErrorAlert
+              error={action.error}
+              title="Not saved"
+              actions={
+                action.error?.tag === "StaleWrite" ? (
+                  <Button
+                    variant="ghost"
+                    hint="Drops your changes here and shows the settings saved meanwhile."
+                    onClick={discard}
+                  >
+                    Load the latest
+                  </Button>
+                ) : undefined
+              }
             />
-          </Field>
-          <ConcurrencyScopeField draft={providerDraft} onChange={editProvider} />
-        </div>
-        <RateLimitField
-          draft={providerDraft}
-          onChange={editProvider}
-          problems={{
-            rateLimitRequests: shown(problems.rateLimitRequests),
-            rateLimitWindow: shown(problems.rateLimitWindow)
-          }}
-        />
-        {isOpenRouterTarget({
-          provider: provider?.id ?? connection.provider,
-          kind: connection.kind,
-          baseUrl: values.baseUrl.trim() || defaultUrl
-        }) && (
-          <OpenRouterConnectionRouting
-            connectionId={connection.id}
-            value={providerDraft.routing}
-            onChange={(routing) => editProvider({ ...providerDraft, routing })}
-          />
-        )}
-        {isUnoRouterTarget({
-          provider: provider?.id ?? connection.provider,
-          kind: connection.kind,
-          baseUrl: values.baseUrl.trim() || defaultUrl
-        }) && (
-          <UnoRouterConnectionRouting
-            value={providerDraft.unorouter}
-            onChange={(unorouter) => editProvider({ ...providerDraft, unorouter })}
-          />
-        )}
-        {isInferHubTarget({
-          provider: provider?.id ?? connection.provider,
-          kind: connection.kind,
-          baseUrl: values.baseUrl.trim() || defaultUrl
-        }) && (
-          <InferHubConnectionRouting
-            value={providerDraft.inferhub}
-            onChange={(inferhub) => editProvider({ ...providerDraft, inferhub })}
-          />
-        )}
-        {isNagaTarget({
-          provider: provider?.id ?? connection.provider,
-          kind: connection.kind,
-          baseUrl: values.baseUrl.trim() || defaultUrl
-        }) && (
-          <NagaConnectionRouting
-            value={providerDraft.naga}
-            onChange={(naga) => editProvider({ ...providerDraft, naga })}
-          />
-        )}
-        {provider ? (
-          <ProviderAdvanced
-            provider={provider}
-            draft={providerDraft}
-            onChange={editProvider}
-            priceStatus={
-              connection.providerSettings.priceEndpoint === true ? (
-                <PriceFeedStatus connectionId={connection.id} />
-              ) : null
-            }
-            problems={{
-              maxMarkers: shown(problems.maxMarkers),
-              minTokens: shown(problems.minTokens),
-              idleTimeoutS: shown(problems.idleTimeoutS)
-            }}
-            cacheTtl={{
-              value: values.cacheTtlS,
-              onChange: (cacheTtlS) => edit({ cacheTtlS }),
-              error: shown(problems.cacheTtlS)
-            }}
-          />
-        ) : (
-          <Field
-            label="Cache lifetime (seconds)"
-            about="How long the provider keeps a request’s start ready for cheaper reuse. Empty uses each model’s default."
-            error={shown(problems.cacheTtlS)}
-          >
-            <Input
-              value={values.cacheTtlS}
-              onValueChange={(cacheTtlS) => edit({ cacheTtlS })}
-              inputMode="numeric"
-              className="sm:max-w-32"
-            />
-          </Field>
-        )}
-        <ErrorAlert
-          error={action.error}
-          title="Not saved"
-          actions={
-            action.error?.tag === "StaleWrite" ? (
+
+            <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border pt-3">
+              <UserDraftUndo draft={durable} />
+              {dirty && (
+                <Button hint="Discards all unsaved connection changes." variant="ghost" onClick={discard}>
+                  Discard changes
+                </Button>
+              )}
               <Button
-                variant="ghost"
-                hint="Drops your changes here and shows the settings saved meanwhile."
-                onClick={discard}
+                hint="Saves changes to all connection settings."
+                type="submit"
+                variant="primary"
+                pending={action.pending}
+                disabled={!dirty}
               >
-                Load the latest
+                Save
               </Button>
-            ) : undefined
+            </div>
+          </form>
+        </Card>
+      </div>
+      {dirty && !settingsVisible && (
+        <Alert
+          title="Unsaved connection settings"
+          actions={
+            <Button hint="Return to the connection settings to save your changes." onClick={() => setPlace("general")}>
+              Review changes
+            </Button>
           }
         />
-        <div className="flex flex-col gap-2 sm:flex-row">
-          <Button
-            hint="Saves the connection settings."
-            type="submit"
-            variant="primary"
-            pending={action.pending}
-            disabled={durable.text === JSON.stringify(draftOf(connection))}
-          >
-            Save
-          </Button>
-          {durable.text !== JSON.stringify(draftOf(connection)) && (
-            <Button hint="Discards unsaved connection changes." variant="ghost" onClick={discard}>
-              Discard changes
-            </Button>
-          )}
+      )}
+      <div hidden={section !== "general"}>
+        <div className="flex flex-col gap-4">
+          <SlotOutlet
+            slot={connectionSections}
+            props={props}
+            except={["default-model", "test", "models", "headers", "route", "token-counting"]}
+          />
         </div>
-      </form>
-    </Card>
+      </div>
+      <div hidden={section !== "models"}>{slot("models")}</div>
+      <div hidden={section !== "requests"}>{slot("token-counting")}</div>
+      <div hidden={section !== "network"}>
+        <div className="flex flex-col gap-4">
+          {slot("headers")}
+          {slot("route")}
+        </div>
+      </div>
+    </>
   )
 }
 
@@ -539,16 +616,35 @@ export function KeySection(props: ConnectionSectionProps) {
   const close = (open: boolean) => setDialog(open ? dialog : null)
 
   return (
-    <Card>
+    <Card className="[&>div:first-child]:mb-0">
       <CardHeader
         title="API key"
+        description={
+          connection.hasKey ? (
+            <span className="[overflow-wrap:anywhere]">
+              {connection.keyHint ? (
+                <>
+                  Key ending in <span className="font-mono">{connection.keyHint}</span>
+                </>
+              ) : (
+                "A short key (no hint shown)"
+              )}
+              {connection.credentialName && (
+                <span className="text-muted">, saved as “{connection.credentialName}”</span>
+              )}
+            </span>
+          ) : (
+            <span>No key. Requests go without one.</span>
+          )
+        }
         about="Once saved, a key is never shown again: only its last four characters."
         actions={
           <>
-            <Button hint="Gives it a key you type." onClick={() => setDialog("set")}>
+            <Button className="max-sm:px-2!" hint="Gives it a key you type." onClick={() => setDialog("set")}>
               Enter a new key
             </Button>
             <Button
+              className="max-sm:px-2!"
               disabled={credentials.length === 0}
               focusableWhenDisabled
               hint={
@@ -560,8 +656,9 @@ export function KeySection(props: ConnectionSectionProps) {
             >
               Use a saved key
             </Button>
-            <Button
-              variant="ghost"
+            <IconButton
+              label="Remove key"
+              icon="trash"
               disabled={!connection.hasKey}
               focusableWhenDisabled
               hint={
@@ -570,26 +667,10 @@ export function KeySection(props: ConnectionSectionProps) {
                   : "This connection has no key to remove."
               }
               onClick={() => setDialog("remove")}
-            >
-              Remove key
-            </Button>
+            />
           </>
         }
       />
-      {connection.hasKey ? (
-        <p className="text-sm">
-          {connection.keyHint ? (
-            <>
-              Key ending in <span className="font-mono">{connection.keyHint}</span>
-            </>
-          ) : (
-            "A short key (no hint shown)"
-          )}
-          {connection.credentialName && <span className="text-muted">, saved as “{connection.credentialName}”</span>}
-        </p>
-      ) : (
-        <p className="text-sm text-muted">No key. Requests go without one.</p>
-      )}
       {dialog === "set" && (
         <SetKeyDialog
           connection={connection}
@@ -847,7 +928,9 @@ export function RouteSection({ connection }: ConnectionSectionProps) {
   )
 }
 
-export function TestSection({ connection, credentials }: ConnectionSectionProps) {
+export function TestSection(props: ConnectionSectionProps) {
+  const { connection, credentials } = props
+  const toggleAction = useAction()
   const action = useAction()
   // What a test sends: the saved connection and its key. A result shows only while they're unchanged.
   const key = credentials.find((entry) => entry.id === connection.credentialId)
@@ -872,15 +955,53 @@ export function TestSection({ connection, credentials }: ConnectionSectionProps)
     setAnswer(outcome.ok ? { for: sent, result: outcome.value } : null)
   }
   return (
-    <Card>
-      <CardHeader
-        title="Test the connection"
-        actions={
-          <Button hint={TEST_HINT} pending={action.pending} onClick={() => void test(target)}>
-            Test
-          </Button>
-        }
-      />
+    <>
+      <div className="flex flex-col gap-1">
+        {/* On a phone the settings layout has the way back above the page. */}
+        <Tooltip label="Returns to Connections.">
+          <Link to="/settings/connections" className="hidden self-start text-sm text-muted hover:text-text md:block">
+            ← Connections
+          </Link>
+        </Tooltip>
+
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <CenterHeaderContent>
+            <h1 className="text-xl font-semibold [overflow-wrap:anywhere]">{connection.name}</h1>
+          </CenterHeaderContent>
+          <p className="min-w-0 flex-1 basis-60 text-sm text-muted [overflow-wrap:anywhere]">
+            {providerLabel(connection, props)} · {effectiveBaseUrl(connection, props)}
+          </p>
+          <div className="flex items-center gap-2">
+            <Button hint={TEST_HINT} pending={action.pending} onClick={() => void test(target)}>
+              Test
+            </Button>
+            <Button
+              variant={connection.disabled ? "primary" : "ghost"}
+              pending={toggleAction.pending}
+              hint={
+                connection.disabled
+                  ? "Re-enables this connection so its models appear in pickers again."
+                  : "Hides this connection’s models everywhere without deleting its settings."
+              }
+              onClick={async () => {
+                const result = await toggleAction.run(
+                  (client) =>
+                    client("SetConnectionDisabled", {
+                      connectionId: connection.id,
+                      disabled: !connection.disabled,
+                      expectedRowVersion: connection.rowVersion
+                    }),
+                  ["connections", "models", "decisions", "settings"]
+                )
+                if (result.ok) modelListsChanged()
+              }}
+            >
+              {connection.disabled ? "Enable" : "Disable"}
+            </Button>
+          </div>
+        </div>
+      </div>
+      <ErrorAlert error={toggleAction.error} title="Couldn’t update connection" />
       {result && (
         <CheckResult
           result={result}
@@ -903,7 +1024,7 @@ export function TestSection({ connection, credentials }: ConnectionSectionProps)
         />
       )}
       <ErrorAlert error={asked === inputs ? action.error : null} title="It doesn't work" />
-    </Card>
+    </>
   )
 }
 
@@ -912,16 +1033,16 @@ export function DeleteSection({ connection }: ConnectionSectionProps) {
   const navigate = useNavigate()
   const [open, setOpen] = useState(false)
   return (
-    <Card>
-      <CardHeader
-        title="Delete the connection"
-        about="Moves this connection to the bin, from which it can be restored later."
-        actions={
-          <Button hint="Moves this connection to the bin." variant="danger" onClick={() => setOpen(true)}>
-            Delete
-          </Button>
-        }
-      />
+    <div className="self-end">
+      <Button
+        hint="Moves this connection to the bin."
+        variant="ghost"
+        aria-label="Delete connection"
+        className="hover:text-danger"
+        onClick={() => setOpen(true)}
+      >
+        Delete connection
+      </Button>
       <ConfirmDialog
         open={open}
         onOpenChange={setOpen}
@@ -939,7 +1060,7 @@ export function DeleteSection({ connection }: ConnectionSectionProps) {
       >
         <ErrorAlert error={action.error} />
       </ConfirmDialog>
-    </Card>
+    </div>
   )
 }
 
@@ -950,7 +1071,13 @@ export function ConnectionPage() {
       {({ kinds, providers, connections, credentials }) => {
         const connection = connections.find((entry) => entry.id === connectionId)
         return connection ? (
-          <ConnectionView connection={connection} kinds={kinds} providers={providers} credentials={credentials} />
+          <ConnectionView
+            key={connection.id}
+            connection={connection}
+            kinds={kinds}
+            providers={providers}
+            credentials={credentials}
+          />
         ) : (
           <EmptyState title="This connection doesn't exist">
             <p>It may have been deleted.</p>
@@ -969,59 +1096,17 @@ export function ConnectionPage() {
 function ConnectionView(props: ConnectionSectionProps) {
   const { connection } = props
   useTitle(connection.name)
-  const toggleAction = useAction()
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex flex-col gap-1">
-        {/* On a phone the settings layout has the way back above the page. */}
-        <Tooltip label="Returns to Connections.">
-          <Link to="/settings/connections" className="hidden self-start text-sm text-muted hover:text-text md:block">
-            ← Connections
-          </Link>
-        </Tooltip>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <CenterHeaderContent>
-              <h1 className="text-xl font-semibold [overflow-wrap:anywhere]">{connection.name}</h1>
-            </CenterHeaderContent>
-            {connection.disabled && <Badge tone="warning">Disabled</Badge>}
-          </div>
-          <Button
-            variant={connection.disabled ? "primary" : "secondary"}
-            pending={toggleAction.pending}
-            hint={
-              connection.disabled
-                ? "Re-enables this connection so its models appear in pickers again."
-                : "Hides this connection’s models everywhere without deleting its settings."
-            }
-            onClick={async () => {
-              const result = await toggleAction.run(
-                (client) =>
-                  client("SetConnectionDisabled", {
-                    connectionId: connection.id,
-                    disabled: !connection.disabled,
-                    expectedRowVersion: connection.rowVersion
-                  }),
-                ["connections", "models", "decisions", "settings"]
-              )
-              if (result.ok) modelListsChanged()
-            }}
-          >
-            {connection.disabled ? "Enable" : "Disable"}
-          </Button>
-        </div>
-        <p className="text-sm text-muted [overflow-wrap:anywhere]">
-          {providerLabel(connection, props)} · {effectiveBaseUrl(connection, props)}
-        </p>
-      </div>
-      <ErrorAlert error={toggleAction.error} title="Couldn’t update connection" />
+      <SlotOutlet slot={connectionSections} props={props} only="test" />
       {connection.disabled && (
         <Alert tone="warning" title="Connection disabled">
           This connection is disabled. Its models are hidden from all pickers and won’t receive requests until you
           re-enable it.
         </Alert>
       )}
-      <SlotOutlet slot={connectionSections} props={props} />
+      <SlotOutlet slot={connectionSections} props={props} only="default-model" />
+      <ConnectionPanels {...props} />
     </div>
   )
 }

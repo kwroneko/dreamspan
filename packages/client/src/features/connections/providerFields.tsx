@@ -567,6 +567,9 @@ export function ProviderAdvanced({
               ...(draft.region ? { region: draft.region } : {}),
               ...(draft.project ? { project: draft.project } : {}),
               ...(draft.routing !== undefined ? { routing: draft.routing } : {}),
+              ...(draft.unorouter !== undefined ? { unorouter: draft.unorouter } : {}),
+              ...(draft.inferhub !== undefined ? { inferhub: draft.inferhub } : {}),
+              ...(draft.naga !== undefined ? { naga: draft.naga } : {}),
               ...(draft.maxConcurrentScope !== undefined ? { maxConcurrentScope: draft.maxConcurrentScope } : {}),
               ...(draft.rateLimitRequests !== undefined ? { rateLimitRequests: draft.rateLimitRequests } : {}),
               ...(draft.rateLimitWindow !== undefined ? { rateLimitWindow: draft.rateLimitWindow } : {}),
@@ -620,7 +623,7 @@ const limitScopeItems: ReadonlyArray<{
 ]
 
 /** Chooses whether the connection's concurrency cap applies to every endpoint or only inference. */
-export function ConcurrencyScopeField({
+function ConcurrencyScopeField({
   draft,
   onChange
 }: {
@@ -642,7 +645,7 @@ export function ConcurrencyScopeField({
 }
 
 /** Per-connection sliding-window rate limit, shown beside Concurrent requests. */
-export function RateLimitField({
+function RateLimitField({
   draft,
   onChange,
   problems
@@ -656,9 +659,10 @@ export function RateLimitField({
       legend="Rate limit"
       about="Limit how many requests can start within a rolling time window. Extra requests wait in a queue until a slot opens. Empty means no limit."
     >
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-[minmax(0,8rem)_minmax(0,7rem)_minmax(0,8rem)_minmax(0,11rem)]">
+      <div className="grid gap-4 @sm:grid-cols-2 @2xl:grid-cols-[1fr_1fr_1fr_1.5fr]">
         <Field label="Max requests" error={problems.rateLimitRequests}>
           <Input
+            placeholder="Unlimited"
             value={draft.rateLimitRequests ?? ""}
             onValueChange={(rateLimitRequests) => onChange({ ...draft, rateLimitRequests })}
             inputMode="numeric"
@@ -690,5 +694,35 @@ export function RateLimitField({
         </Field>
       </div>
     </Fieldset>
+  )
+}
+
+export function RequestLimits({
+  draft,
+  onChange,
+  concurrent,
+  onConcurrent,
+  problems
+}: {
+  draft: ProviderDraft
+  onChange: (draft: ProviderDraft) => void
+  concurrent: string
+  onConcurrent: (value: string) => void
+  problems: { maxConcurrent: string | null; rateLimitRequests: string | null; rateLimitWindow: string | null }
+}) {
+  return (
+    <div className="@container flex flex-col gap-5">
+      <div className="grid gap-4 @md:grid-cols-[max-content_minmax(0,12rem)]">
+        <Field
+          label="Concurrent requests"
+          about="Limit how many requests can run at once. Others wait. Empty means no limit."
+          error={problems.maxConcurrent}
+        >
+          <Input value={concurrent} placeholder="Unlimited" onValueChange={onConcurrent} inputMode="numeric" />
+        </Field>
+        <ConcurrencyScopeField draft={draft} onChange={onChange} />
+      </div>
+      <RateLimitField draft={draft} onChange={onChange} problems={problems} />
+    </div>
   )
 }

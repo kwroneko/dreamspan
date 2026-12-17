@@ -55,6 +55,7 @@ for (const width of [1440])
       await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
       const open = async (id: string, model: string) => {
         await page.goto(`${server().url}/settings/connections/${id}`)
+        await page.getByRole("tab", { name: "Models", exact: true }).click()
         await page.getByRole("button", { name: `Edit ${model}`, exact: true }).click()
         return page.getByRole("dialog", { name: `Edit ${model}`, exact: true })
       }

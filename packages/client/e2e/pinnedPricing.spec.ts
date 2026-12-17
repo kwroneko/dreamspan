@@ -101,6 +101,7 @@ for (const [width, height] of [
       await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
       await page.goto(`${server().url}/settings/connections/${connectionId}`)
 
+      await page.getByRole("tab", { name: "Models", exact: true }).click()
       // The row's price changes from the model's general one to Together's once its list is in.
       const row = page.getByRole("row").filter({ has: page.getByRole("button", { name: `Edit ${PINNED}` }) })
       await expect(row.locator('[data-price-source="pinned"]')).toHaveText("$0.2 / $0.6")
@@ -109,6 +110,7 @@ for (const [width, height] of [
       expect(provider.endpointRequests).toContain(PINNED)
 
       await page.getByRole("button", { name: `Edit ${PINNED}`, exact: true }).click()
+      await page.getByRole("tab", { name: "Advanced", exact: true }).click()
       const dialog = page.getByRole("dialog")
       const rules = dialog.getByRole("region", { name: "Provider rules", exact: true })
       await rules.scrollIntoViewIfNeeded()
@@ -126,6 +128,7 @@ for (const [width, height] of [
           .locator('[data-price-source="fallback"]')
       ).toHaveText("$50 / $150")
       await page.getByRole("button", { name: `Edit ${FAILING}`, exact: true }).click()
+      await page.getByRole("tab", { name: "Advanced", exact: true }).click()
       const failing = page.getByRole("dialog").getByRole("region", { name: "Provider rules", exact: true })
       await failing.scrollIntoViewIfNeeded()
       await expect(failing).toContainText("price couldn’t be fetched, so the model’s usual price applies")

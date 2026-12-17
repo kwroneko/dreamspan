@@ -308,9 +308,14 @@ export function PasswordInput({
  * rendered. Its description includes the error, so a screen reader reads it out.
  */
 export const focusFirstInvalid = (form: HTMLFormElement) => {
-  requestAnimationFrame(() =>
-    form.querySelector<HTMLElement>('[aria-invalid="true"], [data-invalid]:is(input, textarea)')?.focus()
-  )
+  requestAnimationFrame(() => {
+    const field = form.querySelector<HTMLElement>('[aria-invalid="true"], [data-invalid]:is(input, textarea)')
+    // Reveal invalid controls inside collapsed optional settings before moving focus.
+    for (let parent = field?.closest("details"); parent; parent = parent.parentElement?.closest("details")) {
+      parent.open = true
+    }
+    field?.focus()
+  })
 }
 
 /** A form field's text, from the form being submitted. */

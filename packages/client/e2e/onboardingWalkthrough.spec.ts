@@ -106,7 +106,7 @@ for (const { width, height } of [
         await page.getByLabel("Base URL", { exact: true }).fill(provider.baseUrl)
         await page.getByRole("button", { name: "Test", exact: true }).click()
         await expect(page.getByText("2 models listed")).toBeVisible()
-        await page.getByRole("combobox", { name: "Default model for new chats", exact: true }).click()
+        await page.getByRole("combobox", { name: "Account model", exact: true }).click()
         await page.getByRole("option", { name: "fake-small" }).click()
         await page.getByRole("button", { name: "Create connection" }).click()
         await expect(page.getByRole("heading", { name: "Mock connection", exact: true })).toBeVisible()

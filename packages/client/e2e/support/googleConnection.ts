@@ -79,10 +79,12 @@ export const googleConnectionTests = () => {
         // Later variants share the account, whose default model is then on an earlier connection,
         // so only the first sends a message; every one lists the models.
         await expect(page.getByRole("status").filter({ hasText: "It works" })).toBeVisible()
+        await page.getByRole("tab", { name: "Models", exact: true }).click()
         await page.getByRole("button", { name: "Refresh from provider", exact: true }).click()
         await expect(
           page.getByRole("table", { name: "Models", exact: true }).getByText("Synthetic Flash", { exact: true })
         ).toBeVisible()
+        await page.getByRole("tab", { name: "Requests", exact: true }).click()
         await page.getByText("Advanced", { exact: true }).click()
         await expectLayout(page, info, `google-detail-${width}-${theme}`, { scope: "main" })
         await page.reload()

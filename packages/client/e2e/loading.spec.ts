@@ -2,7 +2,7 @@
 // and recovers after a slow WAN WebSocket drop instead of sticking on "Still loading…".
 import { expect, test } from "@playwright/test"
 import { Effect } from "effect"
-import { chooseCustomServer } from "./support/provider.ts"
+import { chooseCustomServer, chooseDefaultModelIfNone } from "./support/provider.ts"
 import { asUser } from "./support/rpc.ts"
 import { ADMIN, apiLogin, serverPerFile, withAdmin } from "./support/server.ts"
 
@@ -179,7 +179,7 @@ test("creating a connection waits for a brief WebSocket reconnect instead of fai
   await chooseCustomServer(page)
   await page.getByLabel("Name", { exact: true }).fill("Reconnect Create")
   await page.getByLabel("Base URL", { exact: true }).fill("http://127.0.0.1:9/v1")
-  await page.getByLabel("Default model for new chats", { exact: true }).fill("test-model")
+  await chooseDefaultModelIfNone(page, "test-model")
 
   // Drop the WebSocket right before submitting, holding reconnect for ~1.2 s while /healthz stays up.
   outageUntil = Date.now() + 1_200
@@ -211,7 +211,7 @@ test("creating a connection during a server outage shows the WebSocket failure d
   await chooseCustomServer(page)
   await page.getByLabel("Name", { exact: true }).fill("Outage Create")
   await page.getByLabel("Base URL", { exact: true }).fill("http://127.0.0.1:9/v1")
-  await page.getByLabel("Default model for new chats", { exact: true }).fill("test-model")
+  await chooseDefaultModelIfNone(page, "test-model")
 
   outage = true
   currentSocket!.close({ code: 1006, reason: "server down" })
@@ -258,7 +258,7 @@ test("creating a connection succeeds on a high-latency link that stalls keepaliv
   await chooseCustomServer(page)
   await page.getByLabel("Name", { exact: true }).fill("Intercontinental")
   await page.getByLabel("Base URL", { exact: true }).fill("http://127.0.0.1:9/v1")
-  await page.getByLabel("Default model for new chats", { exact: true }).fill("test-model")
+  await chooseDefaultModelIfNone(page, "test-model")
 
   // Sit idle long enough to cross the old 5 s keepalive failure window before submitting.
   await page.waitForTimeout(6_500)

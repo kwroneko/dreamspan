@@ -70,6 +70,7 @@ test("the model list says where each window comes from, and marks an assumed one
   )
   await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
   await page.goto(`${server().url}/settings/connections/${connection.id}`)
+  await page.getByRole("tab", { name: "Models", exact: true }).click()
   const models = page.getByRole("table", { name: "Models" })
   const local = models.getByRole("row").filter({ hasText: "my-local-finetune" })
   const sonnet = models.getByRole("row").filter({ hasText: "claude-sonnet-4-20250514" })

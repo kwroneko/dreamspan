@@ -86,6 +86,7 @@ const TOOLTIP = '[data-layout-overlay="Tooltip floats above the page"]'
 const open = async (page: Page, key: string) => {
   await page.getByRole("button", { name: `Edit ${key}`, exact: true }).click()
   const dialog = page.getByRole("dialog", { name: `Edit ${key}`, exact: true })
+  await dialog.getByRole("tab", { name: "Generation", exact: true }).click()
   await expect(dialog.getByRole("textbox", { name: "Display name", exact: true })).toBeVisible()
   return dialog
 }
@@ -116,6 +117,7 @@ test("an inherited summary marker can be saved Off and restored to the provider 
     ).then((models) => models.find((model) => model.key === key)?.overrides.cacheLayout?.summarySplit)
   await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
   await page.goto(`${server().url}/settings/connections/${id}`)
+  await page.getByRole("tab", { name: "Models", exact: true }).click()
   let dialog = await open(page, key)
   await dialog.getByText("Advanced", { exact: true }).click()
   const marker = () => dialog.getByRole("combobox", { name: "Split summary tiers", exact: true })
@@ -125,8 +127,6 @@ test("an inherited summary marker can be saved Off and restored to the provider 
   await expect.poll(markerOverride).toBe(false)
   await page.reload()
   dialog = page.getByRole("dialog", { name: `Edit ${key}`, exact: true })
-  await expect(dialog.getByRole("textbox", { name: "Display name", exact: true })).toBeVisible()
-  if (!(await marker().isVisible())) await dialog.getByText("Advanced", { exact: true }).click()
   await expect(marker()).toHaveText("Off")
   await marker().click()
   await page.getByRole("option", { name: "Provider default (On)", exact: true }).click()
@@ -143,6 +143,7 @@ for (const [width, height] of [
     await page.emulateMedia({ reducedMotion: "reduce" })
     await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
     await page.goto(`${server().url}/settings/connections/${connectionId}`)
+    await page.getByRole("tab", { name: "Models", exact: true }).click()
     const key = `unknown-${width}`
     let dialog = await open(page, key)
 
@@ -154,9 +155,7 @@ for (const [width, height] of [
     const length = dialog.getByRole("group", { name: "Length", exact: true })
     const samplers = dialog.getByRole("group", { name: "Samplers", exact: true })
     expect(await top(effort)).toBeLessThan(await top(length))
-    // One column on a phone; on a wide screen the samplers have a column of their own.
-    if (width === 390) expect(await top(length)).toBeLessThan(await top(samplers))
-    else expect(await top(samplers)).toBeLessThan(await top(length))
+    await expect(samplers).toBeHidden()
     // Unknown deployments on an OpenAI wire get verbosity too; Auto sends no override.
     await expect(dialog.getByRole("group", { name: "Verbosity" })).toBeVisible()
     // No raw JSON anywhere.
@@ -215,13 +214,15 @@ for (const [width, height] of [
     await expect(reply).toHaveValue("12000")
 
     // A sampler: slid, then typed.
+    await dialog.getByRole("tab", { name: "Sampling", exact: true }).click()
+    await expect(samplers.getByRole("slider", { name: "Temperature slider" }).locator("..")).toBeVisible()
     const temperature = samplers.getByRole("textbox", { name: "Temperature", exact: true })
     await samplers.getByRole("slider", { name: "Temperature slider" }).focus()
     await page.keyboard.press("ArrowRight")
     await expect(temperature).toHaveValue("1.01")
     await temperature.fill("0.7")
 
-    // Advanced: collapsed, with the parameters as rows.
+    // Advanced shows request parameters as editable rows.
     await dialog.getByText("Advanced", { exact: true }).click()
     await dialog.getByRole("button", { name: "Add a parameter", exact: true }).click()
     await dialog.getByRole("textbox", { name: "Parameter name 1", exact: true }).fill("top_n_sigma")
@@ -250,8 +251,9 @@ for (const [width, height] of [
       "60000"
     )
     await expect(dialog.getByRole("textbox", { name: "Reply length", exact: true })).toHaveValue("12000")
+    await dialog.getByRole("tab", { name: "Sampling", exact: true }).click()
     await expect(dialog.getByRole("textbox", { name: "Temperature", exact: true })).toHaveValue("0.7")
-    // Advanced was open, and the URL keeps it open.
+    await dialog.getByRole("tab", { name: "Advanced", exact: true }).click()
     await expect(dialog.getByRole("textbox", { name: "Parameter value 1", exact: true })).toHaveValue("1.5")
     await page.keyboard.press("Escape")
     await expect(dialog).toBeHidden()
@@ -270,6 +272,7 @@ for (const [width, height] of [
 test("clearing bulk limit overrides clamps against inherited limits", async ({ page }) => {
   await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
   await page.goto(`${server().url}/settings/connections/${connectionId}`)
+  await page.getByRole("tab", { name: "Models", exact: true }).click()
   await page.getByRole("searchbox", { name: "Filter models", exact: true }).fill("reset-limits-")
   await page.getByRole("checkbox", { name: "Select all shown", exact: true }).click()
   await page.getByRole("button", { name: "Edit 2…", exact: true }).click()
@@ -296,6 +299,7 @@ test("clearing bulk limit overrides clamps against inherited limits", async ({ p
 test("reply length respects small and single-value slider ranges", async ({ page }) => {
   await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
   await page.goto(`${server().url}/settings/connections/${connectionId}`)
+  await page.getByRole("tab", { name: "Models", exact: true }).click()
   const dialog = await open(page, "short-output")
   const length = dialog.getByRole("group", { name: "Length", exact: true })
   const reply = length.getByRole("textbox", { name: "Reply length", exact: true })
@@ -319,6 +323,7 @@ test("context and reply length sliders are logarithmic, at 1340 dark", async ({ 
   await page.emulateMedia({ reducedMotion: "reduce", colorScheme: "dark" })
   await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
   await page.goto(`${server().url}/settings/connections/${connectionId}`)
+  await page.getByRole("tab", { name: "Models", exact: true }).click()
   const dialog = await open(page, "log-slider-1340")
   const length = dialog.getByRole("group", { name: "Length", exact: true })
   const context = length.getByRole("textbox", { name: "Context", exact: true })
@@ -381,25 +386,25 @@ test("context and reply length sliders are logarithmic, at 1340 dark", async ({ 
   await expectLayout(page, info, "model-settings-log-1340", { scope: "[role=dialog]" })
 })
 
-test("on a large screen the dialog is wide, in columns, and needs no scrolling", async ({ page }, info) => {
+test("on a large screen model tabs keep a stable dialog and pair the length controls", async ({ page }, info) => {
   await page.setViewportSize({ width: 2560, height: 1440 })
   await page.emulateMedia({ reducedMotion: "reduce" })
   await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
   await page.goto(`${server().url}/settings/connections/${connectionId}`)
+  await page.getByRole("tab", { name: "Models", exact: true }).click()
   const dialog = await open(page, "unknown-1440")
   const box = (await dialog.boundingBox())!
-  expect(box.width).toBeGreaterThan(1200)
-  expect(box.width).toBeLessThanOrEqual(1500)
+  expect(box.width).toBeGreaterThan(800)
+  expect(box.width).toBeLessThanOrEqual(1024)
   const fits = await dialog.evaluate((element) => element.scrollHeight <= element.clientHeight)
   expect(fits).toBe(true)
-  // Three columns: the main settings, the samplers, and what it can do with Advanced.
-  const left = async (name: string) => (await dialog.getByRole("group", { name, exact: true }).boundingBox())!.x
-  const [thinking, samplers, capabilities] = await Promise.all(["Thinking", "Samplers", "What it can do"].map(left))
-  expect(samplers).toBeGreaterThan(thinking! + 300)
-  expect(capabilities).toBeGreaterThan(samplers! + 300)
-  expect(await top(dialog.getByRole("group", { name: "Samplers", exact: true }))).toBeLessThan(
-    await top(dialog.getByRole("group", { name: "Length", exact: true }))
-  )
+  const context = dialog.getByRole("textbox", { name: "Context", exact: true })
+  const reply = dialog.getByRole("textbox", { name: "Reply length", exact: true })
+  expect(await top(context)).toBe(await top(reply))
+  await dialog.getByRole("tab", { name: "Sampling" }).click()
+  await expect(context).toBeHidden()
+  await expect(dialog.getByRole("textbox", { name: "Temperature" })).toBeVisible()
+  expect(await dialog.boundingBox()).toEqual(box)
   await expectLayout(page, info, "model-settings-2560", { scope: "[role=dialog]" })
 })
 
@@ -413,6 +418,7 @@ for (const [width, height] of [
     await page.emulateMedia({ reducedMotion: "reduce" })
     await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
     await page.goto(`${server().url}/settings/connections/${connectionId}`)
+    await page.getByRole("tab", { name: "Models", exact: true }).click()
     const key = `copy-target-${width}`
     let dialog = await open(page, key)
 
@@ -423,7 +429,6 @@ for (const [width, height] of [
     await page.getByRole("radio", { name: new RegExp(`copy-source-${width}`) }).click()
 
     const length = dialog.getByRole("group", { name: "Length", exact: true })
-    await expect(dialog.getByRole("textbox", { name: "Temperature", exact: true })).toHaveValue("0.4")
     await expect(dialog.getByRole("combobox", { name: "Reasoning", exact: true })).toHaveText(/^No/)
     await expect(dialog.getByRole("textbox", { name: "Stop string 1", exact: true })).toHaveValue("END")
     // Its own name and limits stay.
@@ -432,7 +437,9 @@ for (const [width, height] of [
     // Over this model's limits: brought down to them, and the field says why.
     await expect(length.getByRole("textbox", { name: "Context", exact: true })).toHaveValue("")
     await expect(length.getByRole("textbox", { name: "Reply length", exact: true })).toHaveValue("8000")
-    await length.locator('[data-range="openai_max_tokens"]').getByText("Limited", { exact: true }).hover()
+    await expect.poll(async () => (await saved(key)).overrides.settings?.samplers?.temperature).toBe(0.4)
+    const limitNote = length.locator('[data-range="openai_max_tokens"]').getByText("Limited", { exact: true })
+    await limitNote.hover()
     await expect(page.locator(TOOLTIP)).toContainText("has 50,000: limited to this model’s output limit, 8,000.")
     await expect(
       length.locator('[data-range="openai_max_context"]').getByText("Limited", { exact: true })
@@ -440,7 +447,6 @@ for (const [width, height] of [
     await expectLayout(page, info, `model-settings-copied-${width}`, { scope: "[role=dialog]" })
 
     // Copied settings save automatically; the name and limits stay this model's own.
-    await expect.poll(async () => (await saved(key)).overrides.settings?.samplers?.temperature).toBe(0.4)
     const stored = await saved(key)
     expect(stored.overrides).toMatchObject({ name: "The target", maxOutput: 8000, reasoning: false })
     expect(stored.overrides.context).toBeUndefined()
@@ -451,7 +457,9 @@ for (const [width, height] of [
     // Reloading shows the saved copied values.
     await page.reload()
     dialog = page.getByRole("dialog", { name: `Edit ${key}`, exact: true })
+    await dialog.getByRole("tab", { name: "Sampling", exact: true }).click()
     await expect(dialog.getByRole("textbox", { name: "Temperature", exact: true })).toHaveValue("0.4")
+    await dialog.getByRole("tab", { name: "Generation", exact: true }).click()
     await expect(dialog.getByRole("textbox", { name: "Reply length", exact: true })).toHaveValue("8000")
     await dialog.getByText("Advanced", { exact: true }).click()
     await expect(dialog.getByRole("textbox", { name: "Parameter value 1", exact: true })).toHaveValue("2")

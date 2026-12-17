@@ -64,6 +64,7 @@ test("create, check, edit, route and delete a connection", async ({ page }) => {
   await page.getByRole("button", { name: "Save", exact: true }).click()
   await expect(page.getByRole("heading", { name: "Local fake renamed", level: 1 })).toBeVisible()
 
+  await page.getByRole("tab", { name: "Network", exact: true }).click()
   await page.getByRole("button", { name: "Add headers" }).click()
   const dialog = page.getByRole("dialog")
   await dialog.getByLabel("Header 1 name").fill("X-Gateway-Token")
@@ -80,7 +81,7 @@ test("create, check, edit, route and delete a connection", async ({ page }) => {
   await expect(page.getByText("direct", { exact: true })).toBeVisible()
 
   await page.getByRole("link", { name: "Local fake renamed" }).click()
-  await page.getByRole("button", { name: "Delete", exact: true }).click()
+  await page.getByRole("button", { name: "Delete connection", exact: true }).click()
   await page.getByRole("alertdialog").getByRole("button", { name: "Delete" }).click()
   await expect(page).toHaveURL(`${server().url}/settings/connections`)
   await expect(page.getByText("No connections yet")).toBeVisible()
@@ -93,6 +94,7 @@ test("two tabs: a change made in the other is loaded, and the next try succeeds"
   await second.goto(page.url())
 
   // The other tab renames it while this one edits the concurrency.
+  await page.getByRole("tab", { name: "Requests", exact: true }).click()
   await page.getByLabel("Concurrent requests", { exact: true }).fill("3")
   await second.getByLabel("Name", { exact: true }).fill("Renamed in the other tab")
   await second.getByRole("button", { name: "Save", exact: true }).click()
@@ -101,12 +103,14 @@ test("two tabs: a change made in the other is loaded, and the next try succeeds"
   await page.getByRole("button", { name: "Save", exact: true }).click()
   await expect(page.getByRole("alert")).toContainText("changed since you opened it")
   await page.getByRole("button", { name: "Load the latest" }).click()
+  await page.getByRole("tab", { name: "General", exact: true }).click()
   await expect(page.getByLabel("Name", { exact: true })).toHaveValue("Renamed in the other tab")
   // The shared draft can already show that name before its asynchronous discard
   // finishes. Start the next edit only once the loaded form is clean.
   await expect(page.getByRole("button", { name: "Discard changes", exact: true })).toHaveCount(0)
   // The second tab may have opened the shared draft after concurrency was typed and
   // saved that visible value too. Make a fresh change after loading the latest version.
+  await page.getByRole("tab", { name: "Requests", exact: true }).click()
   await page.getByLabel("Concurrent requests", { exact: true }).fill("4")
   await page.getByRole("button", { name: "Save", exact: true }).click()
   await expect(page.getByLabel("Concurrent requests", { exact: true })).toHaveValue("4")
@@ -129,6 +133,7 @@ test("two tabs: a change made in the other is loaded, and the next try succeeds"
   await second.getByLabel("Name", { exact: true }).fill("Renamed again")
   await second.getByRole("button", { name: "Save", exact: true }).click()
   await expect(second.getByRole("heading", { name: "Renamed again", level: 1 })).toBeVisible()
+  await page.getByRole("tab", { name: "General", exact: true }).click()
   await page.getByRole("button", { name: "Enter a new key" }).click()
   const dialog = page.getByRole("dialog")
   await dialog.getByLabel("Key", { exact: true }).fill("sk-two-tabs-key-222333")
@@ -168,6 +173,7 @@ test("stale key and header dialogs refuse outdated row versions", async ({ page 
 
   await repoint("Re-pointed", provider.baseUrl)
   await page.reload()
+  await page.getByRole("tab", { name: "Network", exact: true }).click()
   await page.getByRole("button", { name: "Add headers" }).click()
   dialog = page.getByRole("dialog")
   await dialog.getByLabel("Header 1 name").fill("X-Token")

@@ -22,7 +22,7 @@ import { Button, buttonClass } from "../../ui/Button.tsx"
 import { Field, focusFirstInvalid, formText, Input, SecretInput } from "../../ui/Field.tsx"
 import { Switch } from "../../ui/Choice.tsx"
 import { Select } from "../../ui/Select.tsx"
-import { Badge, Card, CardHeader, EmptyState } from "../../ui/Surface.tsx"
+import { Badge, Card, CardHeader, Disclosure, EmptyState } from "../../ui/Surface.tsx"
 import { useTitle } from "../shell.tsx"
 import { modelListsChanged } from "../chat/modelChoices.ts"
 import { refreshHint, useRefreshModels } from "./refreshModels.ts"
@@ -43,13 +43,12 @@ import { UnoRouterConnectionRouting } from "./UnoRouterRoutingEditor.tsx"
 import {
   AwsKeyFields,
   awsKey,
-  ConcurrencyScopeField,
+  RequestLimits,
   KeyTypeField,
   parseProviderDraft,
   ProviderAdvanced,
   type ProviderDraft,
   ProjectField,
-  RateLimitField,
   RegionField,
   ServiceAccountKeyField
 } from "./providerFields.tsx"
@@ -235,7 +234,7 @@ interface NewConnectionDraft {
   readonly maxConcurrent: string
   readonly cacheTtlS: string
   readonly provider: ProviderDraft
-  /** The model new chats will use, by its id; empty keeps the current default. Absent in older drafts. */
+  /** First account model or initial decision model, by id. Absent in older drafts. */
   readonly model?: string
 }
 
@@ -281,7 +280,7 @@ function NewConnectionForm({
       values.providerId !== requestedProvider
     ) {
       appliedRequested.current = requestedProvider
-      durable.setText(JSON.stringify({ ...values, providerId: requestedProvider, apiId: "", provider: {} }))
+      durable.setText(JSON.stringify({ ...values, providerId: requestedProvider, apiId: "", provider: {}, model: "" }))
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [requestedProvider])
@@ -298,6 +297,7 @@ function NewConnectionForm({
   const stale = () => {
     tested.current += 1
     setCheck(null)
+    setTestModel(null)
     testing.clearError()
   }
   const edit = (change: Partial<NewConnectionDraft>) => {
@@ -307,7 +307,6 @@ function NewConnectionForm({
   const defaults = useAtomValue(generationDefaultsAtom)
   // Unknown until loaded: not required meanwhile, so a slow read never blocks creating.
   const hasDefault = !AsyncResult.isSuccess(defaults) || defaults.value.model !== null
-  const model = values.model?.trim() ?? ""
   const [keyMode, setKeyMode] = useState<KeyMode>("typed")
   const [keyEmpty, setKeyEmpty] = useState(noKeys)
   const [keyAccount, setKeyAccount] = useState<{ email: string; project: string | null } | null>(null)
@@ -340,7 +339,17 @@ function NewConnectionForm({
       ? keyAccount === null
       : keyEmpty.apiKey
   const isDecisions = provider?.decisions === true
+  // An old draft (or another tab finishing setup) must never change an existing account choice.
+  const firstModel = !isDecisions && !hasDefault
   const isOpenRouterDecision = isDecisions && isOpenRouterEndpoint(values.baseUrl.trim() || defaultUrl || "")
+  const model = firstModel || (isDecisions && !isOpenRouterDecision) ? (values.model?.trim() ?? "") : ""
+  const isOpenRouter =
+    !isDecisions &&
+    isOpenRouterTarget({
+      provider: provider?.id,
+      kind: api?.id,
+      baseUrl: values.baseUrl.trim() || defaultUrl
+    })
   const isUnoRouter =
     !isDecisions &&
     isUnoRouterTarget({
@@ -391,7 +400,7 @@ function NewConnectionForm({
     minTokens: parsed.problems.minTokens,
     idleTimeoutS: parsed.problems.idleTimeoutS,
     cacheTtlS: ttl.problem,
-    model: !isDecisions && !hasDefault && model === "" ? "Choose the model new chats use. Test lists the models." : null
+    model: firstModel && model === "" ? "Choose your first chat model. Test lists the available models." : null
   }
 
   /** The connection `CreateConnection` makes from the form: also what Test checks. */
@@ -498,7 +507,7 @@ function NewConnectionForm({
                 ["models", "settings"]
               )
         freshConnections.set(connectionId, refresh?.ok ? refresh.value : null)
-        // Saved, but without the default the form required: say so here and point to its page
+        // Saved, but without the first model the form required: say so here and point to its page
         // to choose one. The form is replaced, so it can't create a second copy.
         if (refresh && !refresh.ok && !isDecisions) defaultError = { connectionId, error: refresh.error }
         else createdId = connectionId
@@ -513,10 +522,7 @@ function NewConnectionForm({
   const shown = (problem: string | null) =>
     submitted || (testTried && testProblems.includes(problem)) ? problem : null
   const listed = check?.modelKeys ?? []
-  const modelItems = [
-    ...(hasDefault ? [{ value: "", label: "Keep the current default" }] : []),
-    ...listed.map((key) => ({ value: key, label: key }))
-  ]
+  const modelItems = listed.map((key) => ({ value: key, label: key }))
   const sentTo = "It's never shown again."
   const typed = (name: keyof typeof noKeys) => (empty: boolean) => {
     stale()
@@ -529,9 +535,9 @@ function NewConnectionForm({
         <CardHeader center inline title="New connection" />
         <ErrorAlert
           error={unsetDefault.error}
-          title="The connection was saved, but its default model wasn't set"
+          title="Connection saved, but the account model couldn’t be set"
           actions={
-            <Tooltip label="Opens the saved connection, where you choose the model new chats use.">
+            <Tooltip label="Opens the saved connection with a link to select your account model.">
               <Link
                 to="/settings/connections/$connectionId"
                 params={{ connectionId: unsetDefault.connectionId }}
@@ -547,181 +553,196 @@ function NewConnectionForm({
   return (
     <Card>
       <CardHeader center inline title="New connection" />
-      <form ref={formRef} onSubmit={submit} className="flex flex-col gap-5" noValidate>
+      <form
+        ref={formRef}
+        onSubmit={submit}
+        className="@container flex flex-col gap-5 [&_input:not([inputmode=numeric])]:max-w-none [&_[role=combobox]]:max-w-none"
+        noValidate
+      >
         <UserDraftNotices draft={durable} />
-        <Field
-          label="Provider"
-          about="Who serves the models. It sets up the address, the key and caching as that provider needs."
-        >
-          <Select
-            items={providers.map((entry) => ({ value: entry.id, label: entry.label, description: entry.about }))}
-            value={provider?.id ?? null}
-            // Another provider starts from its own defaults.
-            onValueChange={(providerId) => {
-              setKeyAccount(null)
-              edit({ providerId, apiId: "", provider: {} })
-            }}
-          />
-        </Field>
-        {provider && provider.apis.length > 1 && (
-          <Field label="API type" about="How requests are sent. Each choice is explained in the list.">
+        <div className="grid gap-4 @lg:grid-cols-2">
+          <Field
+            label="Provider"
+            about="Who serves the models. It sets up the address, the key and caching as that provider needs."
+          >
             <Select
-              items={provider.apis.map((entry) => ({ value: entry.id, label: entry.label, description: entry.about }))}
-              value={api?.id ?? null}
-              onValueChange={(apiId) => edit({ apiId })}
-            />
-          </Field>
-        )}
-        <Field label="Name" about="Empty uses the name shown in the box." error={shown(problems.name)}>
-          <Input
-            value={values.name}
-            onValueChange={(name) => edit({ name })}
-            placeholder={defaultName}
-            autoComplete="off"
-          />
-        </Field>
-        {provider && (
-          <RegionField
-            provider={provider}
-            draft={values.provider}
-            onChange={editProvider}
-            error={shown(problems.region)}
-          />
-        )}
-        {provider && (
-          <ProjectField
-            provider={provider}
-            draft={values.provider}
-            onChange={editProvider}
-            error={shown(problems.project)}
-            keyProject={keyAccount?.project ?? null}
-          />
-        )}
-        <Field
-          label="Base URL"
-          about={
-            defaultUrl === null
-              ? "The server’s address, up to where its API starts."
-              : "Connect to this address instead of the provider’s default. Empty uses the default."
-          }
-          error={shown(problems.baseUrl)}
-        >
-          <Input
-            value={values.baseUrl}
-            onValueChange={(baseUrl) => edit({ baseUrl })}
-            placeholder={defaultUrl ?? example}
-            inputMode="url"
-            autoCapitalize="none"
-            spellCheck={false}
-          />
-        </Field>
-        {provider && keyMode === "typed" && (
-          <KeyTypeField provider={provider} draft={values.provider} onChange={editProvider} />
-        )}
-        <div className="flex flex-col gap-2">
-          {keyMode === "saved" ? (
-            <Field label="API key" about="Choose a key saved in Settings → Keys.">
-              <Select
-                items={credentials.map((credential) => ({
-                  value: credential.id,
-                  label: credential.keyHint ? `${credential.name} (•••• ${credential.keyHint})` : credential.name
-                }))}
-                value={selectedCredentialId}
-                onValueChange={(chosen) => {
-                  stale()
-                  setCredentialId(chosen)
-                }}
-              />
-            </Field>
-          ) : aws ? (
-            <AwsKeyFields error={shown(problems.apiKey)} onEmptyChange={typed} />
-          ) : google ? (
-            <ServiceAccountKeyField
-              about={provider?.auth.find((choice) => choice.id === parsed.settings.auth)?.about}
-              error={shown(problems.apiKey)}
-              onLoad={(account) => {
-                stale()
-                setKeyAccount(account)
+              items={providers.map((entry) => ({ value: entry.id, label: entry.label, description: entry.about }))}
+              value={provider?.id ?? null}
+              // Another provider starts from its own defaults.
+              onValueChange={(providerId) => {
+                setKeyAccount(null)
+                edit({ providerId, apiId: "", provider: {}, model: "" })
               }}
             />
-          ) : (
-            <Field
-              label="API key"
-              about={
-                provider?.auth.find((choice) => choice.id === parsed.settings.auth)?.about ?? provider?.auth[0]?.about
-              }
-              description={
-                provider?.keyOptional ? `Optional: leave it empty for a server that takes none. ${sentTo}` : sentTo
-              }
-              error={shown(problems.apiKey)}
-            >
-              <SecretInput name="apiKey" onEmptyChange={(empty) => typed("apiKey")(empty)} />
+          </Field>
+          {provider && provider.apis.length > 1 && (
+            <Field label="API type" about="How requests are sent. Each choice is explained in the list.">
+              <Select
+                items={provider.apis.map((entry) => ({
+                  value: entry.id,
+                  label: entry.label,
+                  description: entry.about
+                }))}
+                value={api?.id ?? null}
+                onValueChange={(apiId) => edit({ apiId })}
+              />
             </Field>
           )}
-          {credentials.length > 0 && (
-            <Tooltip label={keyMode === "typed" ? "Click to choose a saved key." : "Click to enter a new key."}>
-              <button
-                type="button"
-                className="self-start text-sm text-accent underline-offset-4 hover:underline"
-                onClick={() => {
+          <Field label="Name" about="Empty uses the name shown in the box." error={shown(problems.name)}>
+            <Input
+              value={values.name}
+              onValueChange={(name) => edit({ name })}
+              placeholder={defaultName}
+              autoComplete="off"
+            />
+          </Field>
+          {provider && (
+            <RegionField
+              provider={provider}
+              draft={values.provider}
+              onChange={editProvider}
+              error={shown(problems.region)}
+            />
+          )}
+          {provider && (
+            <ProjectField
+              provider={provider}
+              draft={values.provider}
+              onChange={editProvider}
+              error={shown(problems.project)}
+              keyProject={keyAccount?.project ?? null}
+            />
+          )}
+          <Field
+            className={provider && provider.apis.length > 1 ? "" : "@lg:col-span-2"}
+            label="Base URL"
+            about={
+              defaultUrl === null
+                ? "The server’s address, up to where its API starts."
+                : "Connect to this address instead of the provider’s default. Empty uses the default."
+            }
+            error={shown(problems.baseUrl)}
+          >
+            <Input
+              fullWidth
+              value={values.baseUrl}
+              onValueChange={(baseUrl) => edit({ baseUrl })}
+              placeholder={defaultUrl ?? example}
+              inputMode="url"
+              autoCapitalize="none"
+              spellCheck={false}
+            />
+          </Field>
+        </div>
+        <div className="flex flex-col gap-4 border-t border-border pt-4">
+          {provider && keyMode === "typed" && (
+            <KeyTypeField provider={provider} draft={values.provider} onChange={editProvider} />
+          )}
+          <div className="flex flex-col gap-2">
+            {keyMode === "saved" ? (
+              <Field label="API key" about="Choose a key saved in Settings → Keys.">
+                <Select
+                  items={credentials.map((credential) => ({
+                    value: credential.id,
+                    label: credential.keyHint ? `${credential.name} (•••• ${credential.keyHint})` : credential.name
+                  }))}
+                  value={selectedCredentialId}
+                  onValueChange={(chosen) => {
+                    stale()
+                    setCredentialId(chosen)
+                  }}
+                />
+              </Field>
+            ) : aws ? (
+              <AwsKeyFields error={shown(problems.apiKey)} onEmptyChange={typed} />
+            ) : google ? (
+              <ServiceAccountKeyField
+                about={provider?.auth.find((choice) => choice.id === parsed.settings.auth)?.about}
+                error={shown(problems.apiKey)}
+                onLoad={(account) => {
                   stale()
-                  const nextMode = keyMode === "typed" ? "saved" : "typed"
-                  if (nextMode === "saved") setCredentialId(null)
-                  setKeyMode(nextMode)
-                  setKeyEmpty(noKeys)
+                  setKeyAccount(account)
                 }}
+              />
+            ) : (
+              <Field
+                label="API key"
+                about={
+                  provider?.auth.find((choice) => choice.id === parsed.settings.auth)?.about ?? provider?.auth[0]?.about
+                }
+                description={
+                  provider?.keyOptional ? `Optional: leave it empty for a server that takes none. ${sentTo}` : sentTo
+                }
+                error={shown(problems.apiKey)}
               >
-                {keyMode === "typed" ? "Use a saved key instead" : "Enter a new key instead"}
-              </button>
-            </Tooltip>
+                <SecretInput name="apiKey" onEmptyChange={(empty) => typed("apiKey")(empty)} />
+              </Field>
+            )}
+            {credentials.length > 0 && (
+              <Tooltip label={keyMode === "typed" ? "Click to choose a saved key." : "Click to enter a new key."}>
+                <button
+                  type="button"
+                  className="self-start text-sm text-accent underline-offset-4 hover:underline"
+                  onClick={() => {
+                    stale()
+                    const nextMode = keyMode === "typed" ? "saved" : "typed"
+                    if (nextMode === "saved") setCredentialId(null)
+                    setKeyMode(nextMode)
+                    setKeyEmpty(noKeys)
+                  }}
+                >
+                  {keyMode === "typed" ? "Use a saved key instead" : "Enter a new key instead"}
+                </button>
+              </Tooltip>
+            )}
+          </div>
+          {isUnoRouter && (
+            <Disclosure title="Account Access Token (optional)">
+              <p className="text-xs text-muted">
+                Unlocks exact billed USD reconciliation (<code className="font-mono">/api/log/self</code>),
+                serving-group attribution in Auto mode, and key <code className="font-mono">group_mapping</code> pin
+                visibility. Get it at{" "}
+                <strong className="font-medium text-text">unorouter.com → Settings → Security → API access</strong>{" "}
+                (single active token per account), or toggle below if connecting through a transparent gateway proxy.
+              </p>
+              <Switch checked={useApiKeyAsAccessToken} onCheckedChange={setUseApiKeyAsAccessToken}>
+                Use same token as API key (for gateway proxies)
+              </Switch>
+              {!useApiKeyAsAccessToken && (
+                <Field
+                  label="Account Access Token"
+                  description="Leave empty to skip — routing and vetting work without it."
+                >
+                  <SecretInput name="accessToken" placeholder="UnoRouter System Access Token" />
+                </Field>
+              )}
+            </Disclosure>
+          )}
+          {isNaga && (
+            <Disclosure title="Provisioning Key (optional)">
+              <p className="text-xs text-muted">
+                Unlocks live balance (<code className="font-mono">/v1/account/balance</code>) and 7-day activity (
+                <code className="font-mono">/v1/account/activity</code>). Inference and exact inline billing (
+                <code className="font-mono">usage.charge.cost</code>) already work with your regular API key. Toggle
+                below if connecting through a transparent gateway proxy.
+              </p>
+              <Switch checked={useApiKeyAsAccessToken} onCheckedChange={setUseApiKeyAsAccessToken}>
+                Use same token as API key (for gateway proxies)
+              </Switch>
+              {!useApiKeyAsAccessToken && (
+                <Field
+                  label="Provisioning Key"
+                  description="Leave empty to skip — inference and billing work without it."
+                >
+                  <SecretInput name="accessToken" placeholder="NagaAI Provisioning Key" />
+                </Field>
+              )}
+            </Disclosure>
           )}
         </div>
-        {isUnoRouter && (
-          <div className="flex flex-col gap-2 rounded-md border border-border bg-surface-raised p-3">
-            <div className="text-sm font-medium text-text">Account Access Token (optional)</div>
-            <p className="text-xs text-muted">
-              Unlocks exact billed USD reconciliation (<code className="font-mono">/api/log/self</code>), serving-group
-              attribution in Auto mode, and key <code className="font-mono">group_mapping</code> pin visibility. Get it
-              at <strong className="font-medium text-text">unorouter.com → Settings → Security → API access</strong>{" "}
-              (single active token per account), or toggle below if connecting through a transparent gateway proxy.
-            </p>
-            <Switch checked={useApiKeyAsAccessToken} onCheckedChange={setUseApiKeyAsAccessToken}>
-              Use same token as API key (for gateway proxies)
-            </Switch>
-            {!useApiKeyAsAccessToken && (
-              <Field
-                label="Account Access Token"
-                description="Leave empty to skip — routing and vetting work without it."
-              >
-                <SecretInput name="accessToken" placeholder="UnoRouter System Access Token" />
-              </Field>
-            )}
-          </div>
-        )}
-        {isNaga && (
-          <div className="flex flex-col gap-2 rounded-md border border-border bg-surface-raised p-3">
-            <div className="text-sm font-medium text-text">Provisioning Key (optional)</div>
-            <p className="text-xs text-muted">
-              Unlocks live balance (<code className="font-mono">/v1/account/balance</code>) and 7-day activity (
-              <code className="font-mono">/v1/account/activity</code>). Inference and exact inline billing (
-              <code className="font-mono">usage.charge.cost</code>) already work with your regular API key. Toggle below
-              if connecting through a transparent gateway proxy.
-            </p>
-            <Switch checked={useApiKeyAsAccessToken} onCheckedChange={setUseApiKeyAsAccessToken}>
-              Use same token as API key (for gateway proxies)
-            </Switch>
-            {!useApiKeyAsAccessToken && (
-              <Field
-                label="Provisioning Key"
-                description="Leave empty to skip — inference and billing work without it."
-              >
-                <SecretInput name="accessToken" placeholder="NagaAI Provisioning Key" />
-              </Field>
-            )}
-          </div>
-        )}
-        <section aria-label="Test" className="flex flex-col gap-3">
-          <div>
+        <section aria-label="Test" className="flex flex-col gap-3 border-t border-border pt-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-base font-semibold">{firstModel ? "First chat model" : "Test connection"}</h2>
             <Button hint={TEST_HINT} onClick={() => void test(sendTo)} pending={testing.pending}>
               Test
             </Button>
@@ -732,132 +753,135 @@ function NewConnectionForm({
               sending={testing.pending}
               onSend={sendTo ? () => void test(sendTo) : undefined}
               picker={
-                model === "" && listed.length > 0 ? (
+                !firstModel && model === "" ? (
                   <Field label="Model to test">
-                    <Select
-                      items={listed.map((key) => ({ value: key, label: key }))}
-                      value={testModel}
-                      onValueChange={setTestModel}
-                      placeholder="Choose a model"
-                    />
+                    {listed.length > 0 ? (
+                      <Select
+                        items={modelItems}
+                        value={testModel}
+                        onValueChange={setTestModel}
+                        placeholder="Choose a model"
+                      />
+                    ) : (
+                      <Input
+                        value={testModel ?? ""}
+                        placeholder="Enter a model ID"
+                        onValueChange={setTestModel}
+                        autoCapitalize="none"
+                        spellCheck={false}
+                      />
+                    )}
                   </Field>
                 ) : undefined
               }
             />
           )}
           <ErrorAlert error={testing.error} title="It doesn't work" />
-          {isDecisions ? (
-            !isOpenRouterDecision && (
-              <Field
-                label="Initial decision model ID (optional)"
-                about="Optional model ID to add immediately (for example typesafe/jev-1.13). You can add more models later on the connection page."
-              >
-                <Input
-                  value={values.model ?? ""}
-                  onValueChange={(typed) => save({ model: typed })}
-                  placeholder="typesafe/jev-1.13"
-                  autoCapitalize="none"
-                  spellCheck={false}
-                  autoComplete="off"
-                />
-              </Field>
-            )
-          ) : (
-            <Field
-              label="Default model for new chats"
-              about="The model new chats use. Test lists the models to choose from, or type a model’s id."
-              error={shown(problems.model)}
-            >
-              {listed.length > 0 ? (
-                <Select
-                  items={modelItems}
-                  value={model === "" && !hasDefault ? null : model}
-                  onValueChange={(chosen) => save({ model: chosen })}
-                  placeholder="Choose a model"
-                />
-              ) : (
-                <Input
-                  value={values.model ?? ""}
-                  onValueChange={(typed) => save({ model: typed })}
-                  placeholder={hasDefault ? "Empty keeps the current default" : "Test to list the models"}
-                  autoCapitalize="none"
-                  spellCheck={false}
-                  autoComplete="off"
+          {isDecisions
+            ? !isOpenRouterDecision && (
+                <Field
+                  label="Initial decision model ID (optional)"
+                  about="Optional model ID to add immediately (for example typesafe/jev-1.13). You can add more models later on the connection page."
+                >
+                  <Input
+                    value={values.model ?? ""}
+                    onValueChange={(typed) => save({ model: typed })}
+                    placeholder="typesafe/jev-1.13"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    autoComplete="off"
+                  />
+                </Field>
+              )
+            : firstModel && (
+                <Field
+                  label="Account model"
+                  description="Used in all unlocked chats. Choosing another model in an unlocked chat changes it for your account."
+                  about="Test to list models, or enter a model ID."
+                  error={shown(problems.model)}
+                >
+                  {listed.length > 0 ? (
+                    <Select
+                      items={modelItems}
+                      value={model || null}
+                      onValueChange={(chosen) => save({ model: chosen })}
+                      placeholder="Choose a model"
+                    />
+                  ) : (
+                    <Input
+                      value={values.model ?? ""}
+                      onValueChange={(typed) => save({ model: typed })}
+                      placeholder="Test to list models or enter an ID"
+                      autoCapitalize="none"
+                      spellCheck={false}
+                      autoComplete="off"
+                    />
+                  )}
+                </Field>
+              )}
+        </section>
+        <div className="divide-y divide-border border-y border-border [&>details]:py-2">
+          <Disclosure title="Request limits" hint="Set concurrency and rate limits.">
+            <RequestLimits
+              concurrent={values.maxConcurrent}
+              onConcurrent={(maxConcurrent) => edit({ maxConcurrent })}
+              draft={values.provider}
+              onChange={editProvider}
+              problems={{
+                maxConcurrent: shown(problems.maxConcurrent),
+                rateLimitRequests: shown(problems.rateLimitRequests),
+                rateLimitWindow: shown(problems.rateLimitWindow)
+              }}
+            />
+          </Disclosure>
+          {(isOpenRouter || isUnoRouter || isInferHub || isNaga) && (
+            <Disclosure title="Routing" hint="Set provider preferences for all models on this connection." lazy>
+              {isOpenRouter && (
+                <OpenRouterConnectionRouting
+                  value={values.provider.routing}
+                  onChange={(routing) => editProvider({ ...values.provider, routing })}
                 />
               )}
-            </Field>
+              {isUnoRouter && (
+                <UnoRouterConnectionRouting
+                  value={values.provider.unorouter}
+                  onChange={(unorouter) => editProvider({ ...values.provider, unorouter })}
+                />
+              )}
+              {isInferHub && (
+                <InferHubConnectionRouting
+                  value={values.provider.inferhub}
+                  onChange={(inferhub) => editProvider({ ...values.provider, inferhub })}
+                />
+              )}
+              {isNaga && (
+                <NagaConnectionRouting
+                  value={values.provider.naga}
+                  onChange={(naga) => editProvider({ ...values.provider, naga })}
+                />
+              )}
+            </Disclosure>
           )}
-        </section>
-        <div className="grid gap-4 sm:grid-cols-[max-content_minmax(0,12rem)]">
-          <Field
-            label="Concurrent requests"
-            about="Limit how many requests can run at once. Others wait. Empty means no limit."
-            error={shown(problems.maxConcurrent)}
-          >
-            <Input
-              value={values.maxConcurrent}
-              onValueChange={(maxConcurrent) => edit({ maxConcurrent })}
-              inputMode="numeric"
+          {provider && (
+            <ProviderAdvanced
+              provider={provider}
+              draft={values.provider}
+              onChange={editProvider}
+              problems={{
+                maxMarkers: shown(problems.maxMarkers),
+                minTokens: shown(problems.minTokens),
+                idleTimeoutS: shown(problems.idleTimeoutS)
+              }}
+              cacheTtl={{
+                value: values.cacheTtlS,
+                onChange: (cacheTtlS) => edit({ cacheTtlS }),
+                error: shown(problems.cacheTtlS)
+              }}
             />
-          </Field>
-          <ConcurrencyScopeField draft={values.provider} onChange={editProvider} />
+          )}
         </div>
-        <RateLimitField
-          draft={values.provider}
-          onChange={editProvider}
-          problems={{
-            rateLimitRequests: shown(problems.rateLimitRequests),
-            rateLimitWindow: shown(problems.rateLimitWindow)
-          }}
-        />
-        {!isDecisions &&
-          isOpenRouterTarget({
-            provider: provider?.id,
-            kind: api?.id,
-            baseUrl: values.baseUrl.trim() || defaultUrl
-          }) && (
-            <OpenRouterConnectionRouting
-              value={values.provider.routing}
-              onChange={(routing) => editProvider({ ...values.provider, routing })}
-            />
-          )}
-        {isUnoRouter && (
-          <UnoRouterConnectionRouting
-            value={values.provider.unorouter}
-            onChange={(unorouter) => editProvider({ ...values.provider, unorouter })}
-          />
-        )}
-        {isInferHub && (
-          <InferHubConnectionRouting
-            value={values.provider.inferhub}
-            onChange={(inferhub) => editProvider({ ...values.provider, inferhub })}
-          />
-        )}
-        {isNaga && (
-          <NagaConnectionRouting
-            value={values.provider.naga}
-            onChange={(naga) => editProvider({ ...values.provider, naga })}
-          />
-        )}
-        {provider && (
-          <ProviderAdvanced
-            provider={provider}
-            draft={values.provider}
-            onChange={editProvider}
-            problems={{
-              maxMarkers: shown(problems.maxMarkers),
-              minTokens: shown(problems.minTokens),
-              idleTimeoutS: shown(problems.idleTimeoutS)
-            }}
-            cacheTtl={{
-              value: values.cacheTtlS,
-              onChange: (cacheTtlS) => edit({ cacheTtlS }),
-              error: shown(problems.cacheTtlS)
-            }}
-          />
-        )}
         <ErrorAlert error={action.error} title="The connection wasn't created" />
-        <div className="flex flex-col gap-2 sm:flex-row">
+        <div className="flex flex-col gap-2 sm:flex-row-reverse">
           <Button hint="Creates the connection." type="submit" variant="primary" pending={action.pending}>
             Create connection
           </Button>

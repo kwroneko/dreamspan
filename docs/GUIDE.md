@@ -19,8 +19,12 @@ Home walks you through connecting a model, bringing in a character, and starting
 ## Connect a model
 
 1. In **Settings → Connections → New connection**, pick your provider. For a hosted model, create a key in the provider's dashboard. For example, use **API keys** in the OpenAI Platform, **API Keys** in the Anthropic Console, **API Keys** in Google AI Studio, or **Keys** in OpenRouter settings.
-2. Under **API key**, enter a new key or choose one you saved in **Settings → Keys**. For a local model server, enter its base URL and leave the key blank if the server runs without one. Saved keys are restricted to the addresses you approve.
-3. Run **Test**, choose a default model for new chats, then select **Create connection**. You can change the default under **Settings → Chats** or choose a model for one chat using its model picker.
+2. Under **API key**, enter a new key or choose one you saved in **Settings → Keys**. For a local model server, enter its base URL and leave the key blank if the server runs without one. Check the destination address before using a saved key.
+3. Run **Test** to list models. If you haven’t picked an **Account model** yet, choose one from the list or enter its ID. Select **Create connection**. Testing a model on another connection leaves your account choice unchanged.
+
+New and unlocked chats use your account model. Choosing a model in any unlocked chat updates that choice across your account. To use a different model in just one chat, lock that chat’s model first.
+
+To adjust a model, open its connection, select **Models**, then **Edit**. **Generation** holds reasoning and reply length. **Sampling** and **Routing** appear where supported. **Advanced** includes capabilities, message formatting and caching.
 
 Your model provider receives the context needed to answer, which may include messages, card details, lore and summaries. Your provider bills the account associated with the key.
 

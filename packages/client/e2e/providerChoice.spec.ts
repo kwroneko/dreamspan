@@ -18,6 +18,9 @@ const PROVIDERS = [
   "Anthropic (Google Vertex)",
   "OpenAI (AWS Bedrock)",
   "OpenRouter",
+  "UnoRouter",
+  "InferHub",
+  "NagaAI",
   "DeepSeek",
   "Google AI Studio",
   "OpenAI-compatible (custom)"
@@ -167,6 +170,7 @@ for (const [width, height] of [
       await expect(dialog.getByLabel("Access key ID", { exact: true })).toBeVisible()
       await expect(dialog.getByLabel("Secret access key", { exact: true })).toBeVisible()
       await dialog.getByRole("button", { name: "Cancel" }).click()
+      await page.getByRole("tab", { name: "Requests", exact: true }).click()
       await page.getByText("Advanced", { exact: true }).click()
       await expect(picker(page, "Cache markers")).toContainText("Each section")
       await expect(page.getByText("synthetic/secret")).toHaveCount(0)

@@ -24,7 +24,10 @@ test("refresh, hide, edit and add models", async ({ page }) => {
   // Creating it fetches the models, and the one typed on the form becomes the default for new chats.
   const models = page.getByRole("table", { name: "Models" })
   await expect(page.getByText("Found 2 models.")).toBeVisible()
-  await expect(page.getByRole("status").filter({ hasText: "for new chats" })).toContainText("Using Fake Large")
+  await expect(page.getByRole("status").filter({ hasText: /account model/i })).toContainText(
+    "Account model set to Fake Large"
+  )
+  await page.getByRole("tab", { name: "Models", exact: true }).click()
   await page.getByRole("button", { name: "Refresh from provider" }).click()
   await expect(page.getByText("0 added, 2 updated")).toBeVisible()
   await expect(models.getByText("Fake Large")).toBeVisible()
@@ -72,18 +75,22 @@ test("model settings take typed decimals and keep the reply length apart from th
 
   const models = page.getByRole("table", { name: "Models" })
   const dialog = page.getByRole("dialog")
+  await page.getByRole("tab", { name: "Models", exact: true }).click()
   await page.getByRole("button", { name: "Edit fake-large" }).click()
   const field = (name: string) => dialog.getByRole("textbox", { name, exact: true })
   // Typed key by key, as a person types: "0." on the way to "0.7" must survive.
+  await dialog.getByRole("tab", { name: "Sampling", exact: true }).click()
   await field("Temperature").pressSequentially("0.7")
   await expect(field("Temperature")).toHaveValue("0.7")
   await field("Top P").pressSequentially("0.95")
   await field("Top P").clear()
+  await dialog.getByRole("tab", { name: "Generation", exact: true }).click()
   await field("Reply length").pressSequentially("1200")
+  await dialog.getByRole("tab", { name: "Sampling", exact: true }).click()
   await field("Seed").pressSequentially("x")
-  await expect(dialog.getByText("Check the fields marked below.")).toBeVisible()
+  await expect(dialog.getByText("Check the marked fields in Sampling.")).toBeVisible()
   await field("Seed").clear()
-  await expect(dialog.getByText("Check the fields marked below.")).toHaveCount(0)
+  await expect(dialog.getByText("Check the marked fields in Sampling.")).toHaveCount(0)
   await expect(dialog.getByRole("status")).toContainText("Saved.")
   await page.keyboard.press("Escape")
   await expect(dialog).toBeHidden()
@@ -93,6 +100,7 @@ test("model settings take typed decimals and keep the reply length apart from th
   await page.getByRole("button", { name: "Edit fake-large" }).click()
   await expect(field("Temperature")).toHaveValue("0.7")
   await expect(field("Top P")).toHaveValue("")
+  await dialog.getByRole("tab", { name: "Generation", exact: true }).click()
   await expect(field("Reply length")).toHaveValue("1200")
   await expect(field("Your output limit (tokens)")).toHaveCount(0)
   // The limits are at the sliders' ends, with where each comes from.

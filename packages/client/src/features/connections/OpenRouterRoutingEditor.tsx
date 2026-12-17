@@ -1065,7 +1065,10 @@ export function OpenRouterModelRouting({
                   : "OpenRouter returned no active endpoints for this model ID."}
             </p>
           ) : (
-            <ul className="flex flex-col gap-2" data-openrouter-endpoints="">
+            <ul
+              className="flex max-h-72 flex-col gap-2 overflow-y-auto overscroll-contain pr-1"
+              data-openrouter-endpoints=""
+            >
               {endpoints.map((ep) => {
                 const ev = evaluation.byTag[ep.tag]
                 const base = baseProviderSlug(ep.tag)
@@ -1251,7 +1254,7 @@ export function OpenRouterModelRouting({
       )}
 
       {/* Primary model policy overrides */}
-      <div className="grid max-w-3xl gap-4 @md:grid-cols-2">
+      <div className="grid gap-4 @2xl:grid-cols-2">
         <Field
           label="Sort priority"
           about="How OpenRouter ranks eligible providers for this model. Overrides the connection’s default sort."

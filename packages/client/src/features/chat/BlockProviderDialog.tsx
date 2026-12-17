@@ -312,6 +312,7 @@ export function BlockProviderDialog({
         <Link
           to="/settings/connections/$connectionId"
           params={{ connectionId: target.connectionId }}
+          search={{ section: "routing" }}
           onClick={closeDialog}
           className="mr-auto self-center text-sm text-accent underline-offset-4 hover:underline"
         >

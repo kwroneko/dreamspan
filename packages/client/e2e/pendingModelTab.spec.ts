@@ -55,6 +55,7 @@ for (const [width, height] of [
     await page.goto(`${server().url}/cards/${cardId}/chat`)
     const tab = await openPanel(page, "Model")
     await expect(tab).not.toContainText("Available once the chat is saved")
+    await tab.getByRole("tab", { name: "Sampling", exact: true }).click()
     const temperature = tab.getByRole("textbox", { name: "Temperature", exact: true })
     await expect(temperature).toBeVisible({ timeout: 30_000 })
     const value = width === 1440 ? "0.3" : "0.6"

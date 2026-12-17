@@ -42,6 +42,7 @@ import { AboutHint, LabelWithHelp } from "../../ui/AboutHint.tsx"
 import { Button } from "../../ui/Button.tsx"
 import { Switch } from "../../ui/Choice.tsx"
 import { Field, Fieldset, Input } from "../../ui/Field.tsx"
+import { Tabs } from "../../ui/Tabs.tsx"
 import { Segmented } from "../../ui/Segmented.tsx"
 import { Select } from "../../ui/Select.tsx"
 import { Alert, Disclosure } from "../../ui/Surface.tsx"
@@ -250,7 +251,22 @@ const buildOverrides = (
   const problems = draftProblems(values)
   const biasProblem = (values.rows["settings.logit_bias"] ?? rowsOf(values.settings.logit_bias)).some(biasRowProblem)
   if (contextLimit.problem || outputLimit.problem || Object.keys(problems).length > 0 || biasProblem) {
-    return { ok: false, message: "Check the fields marked below." }
+    const sections = new Set<string>()
+    if (contextLimit.problem || outputLimit.problem) sections.add("Generation")
+    for (const key of Object.keys(problems)) {
+      if (SAMPLER_KEYS.some((name) => key === `settings.samplers.${name}`)) sections.add("Sampling")
+      else if (
+        [
+          "settings.samplers.openai_max_context",
+          "settings.samplers.openai_max_tokens",
+          "settings.context_target"
+        ].includes(key)
+      )
+        sections.add("Generation")
+      else sections.add("Advanced")
+    }
+    if (biasProblem) sections.add("Advanced")
+    return { ok: false, message: `Check the marked fields in ${[...sections].join(" and ")}.` }
   }
   try {
     const settingsValue = Schema.decodeUnknownSync(ModelSettings)(values.settings)
@@ -282,10 +298,12 @@ const buildOverrides = (
 export function ModelSettingsEditor({
   model,
   onSaved,
+  dialog = false,
   focus
 }: {
   model: Model
   onSaved?: () => void
+  dialog?: boolean
   /** A field to focus when it opens, as a link from the budget note asks. */
   focus?: ModelField | undefined
 }) {
@@ -473,11 +491,12 @@ export function ModelSettingsEditor({
     <form
       ref={form}
       onSubmit={submit}
-      className="@container flex min-w-0 flex-col gap-5 [overflow-wrap:anywhere]"
+      className={`@container flex min-w-0 flex-col gap-3 [overflow-wrap:anywhere] ${dialog ? "min-h-0 h-[42rem]" : ""}`}
       noValidate
     >
       <UserDraftNotices draft={durable} />
       <ModelFields
+        dialog={dialog}
         models={[displayModel]}
         endpointsLoading={endpointsLoading}
         values={displayValues}
@@ -486,9 +505,10 @@ export function ModelSettingsEditor({
         focus={focus}
         top={
           <div className="flex flex-wrap items-end gap-x-3 gap-y-2">
-            <div className="min-w-0 flex-1 basis-64 @2xl:max-w-xl">
+            <div className="min-w-0 flex-1 basis-64">
               <Field label="Display name" labelEnd={<UserDraftUndo draft={durable} />}>
                 <Input
+                  fullWidth
                   value={values.name}
                   onValueChange={(name) => update({ ...values, name })}
                   placeholder={model.upstream.name ?? model.key}
@@ -619,6 +639,7 @@ export function ModelSettingsEditor({
 export function ModelFields({
   models,
   many = false,
+  dialog = false,
   endpointsLoading = false,
   values,
   update,
@@ -631,6 +652,7 @@ export function ModelFields({
   /** The model edited, as saved; with `many`, every model selected. */
   models: ReadonlyArray<Model>
   many?: boolean
+  dialog?: boolean
   endpointsLoading?: boolean
   values: Draft
   update: (next: Draft) => void
@@ -644,7 +666,10 @@ export function ModelFields({
   wrap?: (field: FieldId, node: ReactNode) => ReactNode
 }) {
   const one = many ? null : (models[0] ?? null)
-  // The Advanced section's state is in the URL, so a reload opens it again.
+  // Keep the bulk disclosure and old links. Scope the single editor's tab to its model
+  // so opening a different model always starts with generation settings.
+  const [panel, setPanel] = usePlaceParam("modelPanel", "")
+  const [focusPanel, setFocusPanel] = useState("generation")
   const [advanced, setAdvanced] = usePlaceParam("modelAdvanced", "")
 
   // The connections' providers and APIs: which samplers and options they take. Unknown, all show.
@@ -877,803 +902,848 @@ export function ModelFields({
     ? { text: "each within its limit", hint: "A value over a model’s limit is brought down to that limit on it." }
     : undefined
 
-  return (
-    <div className="@container/model-columns">
-      {/* One column; two, then three (main | samplers | what it can do and Advanced) when wide. A column's first group starts level with the first, without its divider: the named container, as each column is a container of its own. */}
-      <div className="grid items-start gap-x-10 gap-y-5 @5xl:grid-cols-2 @min-[88rem]:grid-cols-3" data-model-columns>
-        <div className={`${COLUMN} @5xl:row-span-2 @min-[88rem]:row-span-1`}>
-          {top}
+  const generation = (
+    <>
+      {top}
 
-          <Group title="Thinking">
-            <div className="grid max-w-3xl gap-4 @md:grid-cols-2">
-              {wrap(
-                "reasoning",
-                <Field
-                  label="Reasoning"
-                  about="Whether the model thinks before it replies. Assumed yes when the provider doesn’t say; choose No for a model that refuses reasoning settings."
-                >
-                  <Select
-                    items={triItems(reported("reasoning"), "yes")}
-                    value={values.reasoning}
-                    onValueChange={(reasoning: Tri) => update({ ...values, reasoning })}
-                  />
-                </Field>
-              )}
-              {wrap(
-                "reasoning_effort",
-                <Field
-                  label="Reasoning effort"
-                  about="How much the model thinks: sent as the provider’s reasoning effort or thinking budget. Auto sends none, so the model’s default applies."
-                >
-                  <div data-model-field="reasoning_effort">
-                    <ReasoningEffortSelect
-                      value={typeof effort === "string" && effort !== "auto" ? effort : null}
-                      levels={supportedEfforts(edited)}
-                      defaultLabel="Auto"
-                      defaultDescription="Sends no effort: the model’s default."
-                      disabled={!edited.reasoning.value}
-                      onValueChange={(level) => set("settings", ["samplers", "reasoning_effort"], level ?? undefined)}
-                    />
-                  </div>
-                </Field>
-              )}
-            </div>
-          </Group>
+      <Group title="Thinking" className={many ? "" : "[&>:first-child]:sr-only"}>
+        <div className="grid gap-4 @md:grid-cols-2">
+          {wrap(
+            "reasoning",
+            <Field
+              label="Reasoning"
+              about="Whether the model thinks before it replies. Assumed yes when the provider doesn’t say; choose No for a model that refuses reasoning settings."
+            >
+              <Select
+                items={triItems(reported("reasoning"), "yes")}
+                value={values.reasoning}
+                onValueChange={(reasoning: Tri) => update({ ...values, reasoning })}
+              />
+            </Field>
+          )}
+          {wrap(
+            "reasoning_effort",
+            <Field
+              label="Reasoning effort"
+              about="How much the model thinks: sent as the provider’s reasoning effort or thinking budget. Auto sends none, so the model’s default applies."
+            >
+              <div data-model-field="reasoning_effort">
+                <ReasoningEffortSelect
+                  value={typeof effort === "string" && effort !== "auto" ? effort : null}
+                  levels={supportedEfforts(edited)}
+                  defaultLabel="Auto"
+                  defaultDescription="Sends no effort: the model’s default."
+                  disabled={!edited.reasoning.value}
+                  onValueChange={(level) => set("settings", ["samplers", "reasoning_effort"], level ?? undefined)}
+                />
+              </div>
+            </Field>
+          )}
+        </div>
+      </Group>
 
-          <Group title="Length">
-            <div className="grid gap-6 @4xl:grid-cols-2">
-              {wrap(
-                "openai_max_context",
-                <RangeField
-                  label="Context"
-                  about="The most tokens a request sends: older history is cut to fit. Up to the model’s context window; empty uses all of it."
-                  field="openai_max_context"
-                  text={textAt("settings.samplers.openai_max_context", "settings", ["samplers", "openai_max_context"])}
-                  value={typeof contextSetting === "number" ? contextSetting : null}
-                  fallback={window}
-                  placeholder="All"
-                  min={Math.min(1024, window)}
-                  max={window}
-                  step={1024}
-                  whole
-                  scale="log"
-                  {...(many ? {} : { limit: contextLimitControl })}
-                  note={clampNote("openai_max_context") ?? eachLimit}
-                  error={shownProblem("settings.samplers.openai_max_context")}
-                  onText={(text) => typeNumber("settings", ["samplers", "openai_max_context"], text)}
-                  onSlide={(value) =>
-                    set("settings", ["samplers", "openai_max_context"], value >= window ? undefined : value)
-                  }
-                />
-              )}
-              {wrap(
-                "openai_max_tokens",
-                <RangeField
-                  label="Reply length"
-                  about={`The most tokens a reply may have (max_tokens). Up to the model’s output limit; empty uses ${DEFAULT_RESPONSE.toLocaleString()}, within the limit and a quarter of the context.`}
-                  field="openai_max_tokens"
-                  text={textAt("settings.samplers.openai_max_tokens", "settings", ["samplers", "openai_max_tokens"])}
-                  value={
-                    typeof sampler("openai_max_tokens") === "number" ? (sampler("openai_max_tokens") as number) : null
-                  }
-                  fallback={replyDefault}
-                  min={Math.min(64, maxOutput)}
-                  max={maxOutput}
-                  step={64}
-                  whole
-                  scale="log"
-                  {...(many ? {} : { limit: outputLimitControl })}
-                  note={clampNote("openai_max_tokens") ?? eachLimit}
-                  error={shownProblem("settings.samplers.openai_max_tokens")}
-                  onText={(text) => typeNumber("settings", ["samplers", "openai_max_tokens"], text)}
-                  onSlide={(value) => set("settings", ["samplers", "openai_max_tokens"], value)}
-                />
-              )}
-              {/* For many models, their own limits are fields of their own: one model's sit at its sliders' ends. */}
-              {many &&
-                wrap(
-                  "context",
-                  <Field
-                    label="Context window (tokens)"
-                    about="Your own context window for each model, over what its provider reports. Empty uses what each reports."
-                    error={submitted ? contextLimit.problem : null}
-                  >
-                    <Input
-                      value={values.context}
-                      onValueChange={(context) => update({ ...values, context })}
-                      inputMode="numeric"
-                      placeholder="As reported"
-                      data-model-field="context"
-                    />
-                  </Field>
-                )}
-              {many &&
-                wrap(
-                  "maxOutput",
-                  <Field
-                    label="Output limit (tokens)"
-                    about="Your own output limit for each model, over what its provider reports. Empty uses what each reports."
-                    error={submitted ? outputLimit.problem : null}
-                  >
-                    <Input
-                      value={values.maxOutput}
-                      onValueChange={(maxOutput) => update({ ...values, maxOutput })}
-                      inputMode="numeric"
-                      placeholder="As reported"
-                      data-model-field="maxOutput"
-                    />
-                  </Field>
-                )}
-            </div>
-            {wrap(
-              "context_target",
+      <Group title="Length">
+        <div className="grid gap-6 @2xl:grid-cols-2">
+          {wrap(
+            "openai_max_context",
+            <RangeField
+              label="Context"
+              about="The most tokens a request sends: older history is cut to fit. Up to the model’s context window; empty uses all of it."
+              field="openai_max_context"
+              text={textAt("settings.samplers.openai_max_context", "settings", ["samplers", "openai_max_context"])}
+              value={typeof contextSetting === "number" ? contextSetting : null}
+              fallback={window}
+              placeholder="All"
+              min={Math.min(1024, window)}
+              max={window}
+              step={1024}
+              whole
+              scale="log"
+              {...(many ? {} : { limit: contextLimitControl })}
+              note={clampNote("openai_max_context") ?? eachLimit}
+              error={shownProblem("settings.samplers.openai_max_context")}
+              onText={(text) => typeNumber("settings", ["samplers", "openai_max_context"], text)}
+              onSlide={(value) =>
+                set("settings", ["samplers", "openai_max_context"], value >= window ? undefined : value)
+              }
+            />
+          )}
+          {wrap(
+            "openai_max_tokens",
+            <RangeField
+              label="Reply length"
+              about={`The most tokens a reply may have (max_tokens). Up to the model’s output limit; empty uses ${DEFAULT_RESPONSE.toLocaleString()}, within the limit and a quarter of the context.`}
+              field="openai_max_tokens"
+              text={textAt("settings.samplers.openai_max_tokens", "settings", ["samplers", "openai_max_tokens"])}
+              value={typeof sampler("openai_max_tokens") === "number" ? (sampler("openai_max_tokens") as number) : null}
+              fallback={replyDefault}
+              min={Math.min(64, maxOutput)}
+              max={maxOutput}
+              step={64}
+              whole
+              scale="log"
+              {...(many ? {} : { limit: outputLimitControl })}
+              note={clampNote("openai_max_tokens") ?? eachLimit}
+              error={shownProblem("settings.samplers.openai_max_tokens")}
+              onText={(text) => typeNumber("settings", ["samplers", "openai_max_tokens"], text)}
+              onSlide={(value) => set("settings", ["samplers", "openai_max_tokens"], value)}
+            />
+          )}
+          {/* For many models, their own limits are fields of their own: one model's sit at its sliders' ends. */}
+          {many &&
+            wrap(
+              "context",
               <Field
-                label="Trim history to (tokens)"
-                about="When history no longer fits, older messages are cut until the request is this size, so later requests reuse the cache. Empty: 80% of the context."
-                error={shownProblem("settings.context_target")}
+                label="Context window (tokens)"
+                about="Your own context window for each model, over what its provider reports. Empty uses what each reports."
+                error={submitted ? contextLimit.problem : null}
               >
                 <Input
-                  value={textAt("settings.context_target", "settings", ["context_target"])}
-                  onValueChange={(text) => typeNumber("settings", ["context_target"], text)}
+                  value={values.context}
+                  onValueChange={(context) => update({ ...values, context })}
                   inputMode="numeric"
-                  placeholder={Math.floor(size * 0.8).toLocaleString()}
-                  data-model-field="context_target"
+                  placeholder="As reported"
+                  data-model-field="context"
                 />
               </Field>
             )}
-            {learned}
-          </Group>
-
-          <Group title="Reply">
-            {showVerbosity &&
-              wrap(
-                "verbosity",
-                <div className="flex flex-col gap-2">
-                  <LabelWithHelp
-                    help={
-                      <AboutHint heading="Verbosity">
-                        OpenAI’s verbosity parameter (GPT-5 and later): how long and detailed the answer is. Separate
-                        from reasoning effort, which sets how much the model thinks.
-                      </AboutHint>
-                    }
-                  >
-                    <span className="text-sm font-medium text-text">Verbosity</span>
-                  </LabelWithHelp>
-                  <Segmented
-                    label="Verbosity"
-                    options={VERBOSITY_ITEMS}
-                    value={typeof verbosity === "string" ? verbosity : "auto"}
-                    onValueChange={(next) =>
-                      set("settings", ["samplers", "verbosity"], next === "auto" ? undefined : next)
-                    }
-                  />
-                </div>
-              )}
-            {wrap(
-              "stream",
-              <Switch
-                checked={settings.stream !== false}
-                onCheckedChange={(on) => set("settings", ["stream"], on ? undefined : false)}
-                about="Off: the reply shows once it’s finished."
+          {many &&
+            wrap(
+              "maxOutput",
+              <Field
+                label="Output limit (tokens)"
+                about="Your own output limit for each model, over what its provider reports. Empty uses what each reports."
+                error={submitted ? outputLimit.problem : null}
               >
-                Show the reply as it’s written
-              </Switch>
+                <Input
+                  value={values.maxOutput}
+                  onValueChange={(maxOutput) => update({ ...values, maxOutput })}
+                  inputMode="numeric"
+                  placeholder="As reported"
+                  data-model-field="maxOutput"
+                />
+              </Field>
             )}
-            {wrap(
-              "stop",
-              <RowsEditor
-                label="Stop strings"
-                about="The reply ends where one of these appears (stop sequences). Type \n for a line break."
-                field="stop"
-                rows={stopRows}
-                value={{ label: "Stop string" }}
-                add="Add a stop string"
-                onRows={(rows) =>
-                  setRows("settings.stop", rows, (draft) => {
-                    const stops = rows.map((row) => unescape(row.value)).filter((stop) => stop !== "")
-                    return { ...draft, settings: setAt(draft.settings, ["stop"], stops.length ? stops : undefined) }
-                  })
-                }
-              />
-            )}
-          </Group>
         </div>
-        <div
-          className={`${COLUMN} @5xl:col-start-2 @5xl/model-columns:[&>:first-child]:border-t-0 @5xl/model-columns:[&>:first-child]:pt-0`}
-        >
-          {shownSamplers.length > 0 && (
-            <Group
-              title="Samplers"
-              about={
-                many
-                  ? "The samplers the selected models’ providers take. Empty uses the default shown."
-                  : "The samplers this connection’s provider takes for the model. Empty uses the default shown."
-              }
-            >
-              <div className="grid gap-x-8 gap-y-5 @3xl:grid-cols-2">
-                {shownSamplers.map((key) => {
-                  const stored = sampler(key)
-                  const unsent = known && !sent.includes(key)
-                  const note = unsent
-                    ? {
-                        text: "not sent",
-                        hint: many
-                          ? "None of these models’ providers take it, so it isn’t sent."
-                          : "This provider doesn’t take it for this model, so it isn’t sent."
-                      }
-                    : undefined
-                  if (key === "seed")
-                    return (
-                      <Fragment key={key}>
-                        {wrap(
-                          key,
-                          <Field
-                            label="Seed"
-                            about="The same seed and settings give the same reply, where the provider supports it. Empty: random."
-                            error={shownProblem("settings.samplers.seed")}
-                            labelEnd={note && <span className="text-xs text-muted">{note.text}</span>}
-                          >
-                            <Input
-                              value={
-                                values.drafts["settings.samplers.seed"] ??
-                                (typeof stored === "number" && stored >= 0 ? String(stored) : "")
-                              }
-                              onValueChange={(text) =>
-                                typeNumber("settings", ["samplers", "seed"], text.trim() === "-1" ? "" : text)
-                              }
-                              inputMode="numeric"
-                              placeholder="Random"
-                              data-model-field="seed"
-                            />
-                          </Field>
-                        )}
-                      </Fragment>
-                    )
-                  const spec = SAMPLERS[key]
-                  return (
-                    <Fragment key={key}>
-                      {wrap(
-                        key,
-                        <RangeField
-                          label={spec.label}
-                          about={spec.about}
-                          field={key}
-                          text={textAt(`settings.samplers.${key}`, "settings", ["samplers", key])}
-                          value={typeof stored === "number" ? stored : null}
-                          fallback={spec.fallback}
-                          min={spec.min}
-                          max={spec.max}
-                          step={spec.step}
-                          {...(note ? { note } : {})}
-                          error={shownProblem(`settings.samplers.${key}`)}
-                          onText={(text) => typeNumber("settings", ["samplers", key], text)}
-                          onSlide={(value) => set("settings", ["samplers", key], value)}
-                        />
-                      )}
-                    </Fragment>
-                  )
-                })}
-              </div>
-            </Group>
-          )}
-        </div>
-        <div
-          className={`${COLUMN} @5xl:col-start-2 @min-[88rem]:col-start-3 @min-[88rem]:row-start-1 @min-[88rem]/model-columns:[&>:first-child]:border-t-0 @min-[88rem]/model-columns:[&>:first-child]:pt-0`}
-        >
-          <Group title="What it can do">
-            <div className="grid max-w-3xl gap-4 @md:grid-cols-2 @3xl:grid-cols-3">
-              {wrap(
-                "vision",
-                <Field label="Vision" about="Let the model see images. No leaves images out of its requests.">
-                  <Select
-                    items={triItems(
-                      one
-                        ? providerDefaults?.vision.source === "unknown"
-                          ? undefined
-                          : providerDefaults?.vision.value
-                        : "each"
-                    )}
-                    value={values.vision}
-                    onValueChange={(vision: Tri) => update({ ...values, vision })}
-                  />
-                </Field>
-              )}
-              {wrap(
-                "tools",
-                <Field
-                  label="Tools"
-                  about="Mark whether the model can call tools. Nothing reads this yet, so it has no effect."
-                >
-                  <Select
-                    items={triItems(reported("tools"))}
-                    value={values.tools}
-                    onValueChange={(tools: Tri) => update({ ...values, tools })}
-                  />
-                </Field>
-              )}
-              {wrap(
-                "prefill",
-                <Field
-                  label="Prefill"
-                  about={
-                    prefillFixed
-                      ? "This provider refuses a prefill for this model, so it stays off. Continue asks the model to go on from the reply so far."
-                      : "Let replies start with text you supply, for the preset’s prefill and Continue. Choose Yes only if the model supports it."
-                  }
-                >
-                  <Select
-                    items={prefillItems(
-                      one ? (prefillDefault?.source === "unknown" ? undefined : prefillDefault?.value) : "each"
-                    )}
-                    value={prefillFixed ? "auto" : values.prefill}
-                    onValueChange={(prefill: PrefillChoice) => update({ ...values, prefill })}
-                    disabled={prefillFixed}
-                  />
-                </Field>
-              )}
-            </div>
-            {(rules.length > 0 || unpinned.length > 0 || note !== null) && (
-              <section aria-label="Provider rules" data-provider-rules="" className="flex flex-col gap-1">
+        {wrap(
+          "context_target",
+          <Field
+            label="Trim history to (tokens)"
+            className={many ? "" : "@md:flex-row! @md:items-center @md:gap-3!"}
+            about="When history no longer fits, older messages are cut until the request is this size, so later requests reuse the cache. Empty: 80% of the context."
+            error={shownProblem("settings.context_target")}
+          >
+            <Input
+              value={textAt("settings.context_target", "settings", ["context_target"])}
+              onValueChange={(text) => typeNumber("settings", ["context_target"], text)}
+              inputMode="numeric"
+              placeholder={Math.floor(size * 0.8).toLocaleString()}
+              data-model-field="context_target"
+            />
+          </Field>
+        )}
+        {learned}
+      </Group>
+
+      <Group title="Reply">
+        <div className="flex flex-wrap items-end gap-x-8 gap-y-3 [&>label]:mb-2">
+          {showVerbosity &&
+            wrap(
+              "verbosity",
+              <div className="flex flex-col gap-2">
                 <LabelWithHelp
                   help={
-                    <AboutHint heading="Provider rules">
-                      What this provider refuses or needs for this model. Every request follows them. Some apply only
-                      when the model’s routing picks one provider.
+                    <AboutHint heading="Verbosity">
+                      OpenAI’s verbosity parameter (GPT-5 and later): how long and detailed the answer is. Separate from
+                      reasoning effort, which sets how much the model thinks.
                     </AboutHint>
                   }
                 >
-                  <span className="font-medium text-text">Provider rules</span>
+                  <span className="text-sm font-medium text-text">Verbosity</span>
                 </LabelWithHelp>
-                <ul className="list-disc pl-5 text-sm text-muted">
-                  {rules.map((rule) => (
-                    <li key={rule.id}>{rule.label}</li>
-                  ))}
-                  {unpinned.map((line) => (
-                    <li key={line} data-route-note="">
-                      {line}
-                    </li>
-                  ))}
-                  {note !== null && (
-                    <li data-price-note="">
-                      <Tooltip label={note.hint}>
-                        <span>{note.text}</span>
-                      </Tooltip>
-                    </li>
-                  )}
-                </ul>
-              </section>
+                <Segmented
+                  label="Verbosity"
+                  options={VERBOSITY_ITEMS}
+                  value={typeof verbosity === "string" ? verbosity : "auto"}
+                  onValueChange={(next) =>
+                    set("settings", ["samplers", "verbosity"], next === "auto" ? undefined : next)
+                  }
+                />
+              </div>
             )}
-          </Group>
-
-          {isRouter && (
-            <Group
-              title="Provider routing"
-              about={
-                many
-                  ? "Which OpenRouter providers may serve these models: all of it is set together."
-                  : "Which OpenRouter providers may serve this model, combining with or overriding the connection’s routing defaults."
-              }
+          {wrap(
+            "stream",
+            <Switch
+              checked={settings.stream !== false}
+              onCheckedChange={(on) => set("settings", ["stream"], on ? undefined : false)}
+              about="Off: the reply shows once it’s finished."
             >
-              {wrap(
-                "routing",
-                <OpenRouterModelRouting
-                  model={one}
-                  connectionId={wires[0]?.connectionId}
-                  connectionRouting={connectionRouting}
-                  routingRecord={routingRecord}
-                  many={many}
-                  endpointsLoading={endpointsLoading}
-                  onEndpointsRefreshed={(ep) => {
-                    if (one) recordModelEndpoints(one.id, ep)
-                  }}
-                  onChange={(next) => set("settings", ["routing"], next)}
-                />
-              )}
-            </Group>
+              Show the reply as it’s written
+            </Switch>
           )}
-
-          {isUnoRouter && (
-            <Group
-              title="UnoRouter routing & RouteGuard"
-              about={
-                many
-                  ? "Supplier group pins, blocklists, price caps, and RouteGuard overrides for these UnoRouter models."
-                  : "Live UnoRouter supplier groups, prices vs. list, vetting verdicts, and per-model routing overrides."
+        </div>
+        {wrap(
+          "stop",
+          <RowsEditor
+            label="Stop strings"
+            about="The reply ends where one of these appears (stop sequences). Type \n for a line break."
+            field="stop"
+            rows={stopRows}
+            value={{ label: "Stop string" }}
+            add="Add a stop string"
+            onRows={(rows) =>
+              setRows("settings.stop", rows, (draft) => {
+                const stops = rows.map((row) => unescape(row.value)).filter((stop) => stop !== "")
+                return { ...draft, settings: setAt(draft.settings, ["stop"], stops.length ? stops : undefined) }
+              })
+            }
+          />
+        )}
+      </Group>
+    </>
+  )
+  const sampling = shownSamplers.length > 0 && (
+    <Group
+      title="Samplers"
+      about={
+        many
+          ? "The samplers the selected models’ providers take. Empty uses the default shown."
+          : "The samplers this connection’s provider takes for the model. Empty uses the default shown."
+      }
+    >
+      <div className="grid gap-x-8 gap-y-5 @3xl:grid-cols-2">
+        {shownSamplers.map((key) => {
+          const stored = sampler(key)
+          const unsent = known && !sent.includes(key)
+          const note = unsent
+            ? {
+                text: "not sent",
+                hint: many
+                  ? "None of these models’ providers take it, so it isn’t sent."
+                  : "This provider doesn’t take it for this model, so it isn’t sent."
               }
-            >
-              {wrap(
-                "unorouter",
-                <UnoRouterModelRouting
-                  model={one}
-                  connectionId={wires[0]?.connectionId}
-                  connectionRouting={connectionUnoRouting}
-                  value={unoRoutingValue}
-                  many={many}
-                  onChange={(next) => set("settings", ["unorouter"], next)}
-                />
-              )}
-            </Group>
-          )}
-
-          {isInferHub && (
-            <Group
-              title="InferHub bidding, upstreams & RouteGuard"
-              about={
-                many
-                  ? "Upstream exclusions, max-price bids, sticky wait, and RouteGuard overrides for these InferHub models."
-                  : "Live InferHub marketplace asks, upstream exclusions (x-ignore-upstream), vetting verdicts, and per-model bid overrides."
-              }
-            >
-              {wrap(
-                "inferhub",
-                <InferHubModelRouting
-                  model={one}
-                  connectionId={wires[0]?.connectionId}
-                  connectionRouting={connectionInferHubRouting}
-                  value={inferHubRoutingValue}
-                  many={many}
-                  onChange={(next) => set("settings", ["inferhub"], next)}
-                />
-              )}
-            </Group>
-          )}
-
-          {isNaga && (
-            <Group
-              title="NagaAI routing, precision & RouteGuard"
-              about={
-                many
-                  ? "Routing strategy, per-meter price caps, weight precision filters, and RouteGuard overrides for these NagaAI models."
-                  : "Live NagaAI pricing, availability, routing strategy, price caps, precision filters, and passive RouteGuard telemetry."
-              }
-            >
-              {wrap(
-                "naga",
-                <NagaModelRouting
-                  model={one}
-                  connectionId={wires[0]?.connectionId}
-                  connectionRouting={connectionNagaRouting}
-                  value={nagaRoutingValue}
-                  many={many}
-                  onChange={(next) => set("settings", ["naga"], next)}
-                />
-              )}
-            </Group>
-          )}
-
-          <div className="border-t border-border pt-3">
-            <Disclosure
-              title="Advanced"
-              hint="Shows message formatting, caching, provider parameters, and importing settings from a preset file."
-              open={advanced === "open"}
-              onOpenChange={(open) => setAdvanced(open ? "open" : "", true)}
-            >
-              <AdvancedPart title="Messages">
-                <div className="grid max-w-3xl gap-4 @md:grid-cols-2">
-                  {wrap(
-                    "names_behavior",
-                    <Field label="Speaker names" about="How each message names its speaker.">
-                      <Select
-                        items={NAMES_ITEMS}
-                        value={(settings.names_behavior as string | undefined) ?? "default"}
-                        onValueChange={(next) =>
-                          set("settings", ["names_behavior"], next === "default" ? undefined : next)
-                        }
-                      />
-                    </Field>
-                  )}
-                  {wrap(
-                    "postprocess",
-                    <Field
-                      label="Prompt post-processing"
-                      about="Reshapes the messages for providers that need strict turns."
-                    >
-                      <Select
-                        items={POSTPROCESS_ITEMS}
-                        value={(settings.postprocess as string | undefined) ?? "none"}
-                        onValueChange={(next) => set("settings", ["postprocess"], next === "none" ? undefined : next)}
-                      />
-                    </Field>
-                  )}
-                  {wrap(
-                    "midChatSystem",
-                    <Field
-                      label="System messages mid-chat"
-                      about="Whether the model takes system messages after the chat has started. No sends them as user messages."
-                    >
-                      <Select
-                        items={triItems(reported("midChatSystem"))}
-                        value={
-                          values.overrides.midChatSystem === undefined
-                            ? "auto"
-                            : values.overrides.midChatSystem
-                              ? "yes"
-                              : "no"
-                        }
-                        onValueChange={(next: Tri) => set("overrides", ["midChatSystem"], flagOf(next))}
-                      />
-                    </Field>
-                  )}
-                </div>
+            : undefined
+          if (key === "seed")
+            return (
+              <Fragment key={key}>
                 {wrap(
-                  "use_sysprompt",
-                  <Switch
-                    checked={settings.use_sysprompt !== false}
-                    onCheckedChange={(on) => set("settings", ["use_sysprompt"], on ? undefined : false)}
-                    about="Sends the system prompt in the provider’s system parameter (Claude, Gemini). Off: as the first message."
-                  >
-                    System prompt as the system parameter
-                  </Switch>
-                )}
-                {wrap(
-                  "squash",
-                  <Switch
-                    checked={settings.squash === true}
-                    onCheckedChange={(on) => set("settings", ["squash"], on ? true : undefined)}
-                    about="Joins consecutive system messages into one."
-                  >
-                    Squash system messages
-                  </Switch>
-                )}
-                {wrap(
-                  "maxImages",
+                  key,
                   <Field
-                    label="Images per request"
-                    about="The most recent images a request carries; older ones are left out. Empty: 4."
-                    error={shownProblem("overrides.maxImages")}
+                    label="Seed"
+                    about="The same seed and settings give the same reply, where the provider supports it. Empty: random."
+                    error={shownProblem("settings.samplers.seed")}
+                    labelEnd={note && <span className="text-xs text-muted">{note.text}</span>}
                   >
                     <Input
-                      value={textAt("overrides.maxImages", "overrides", ["maxImages"])}
-                      onValueChange={(text) => typeNumber("overrides", ["maxImages"], text)}
-                      inputMode="numeric"
-                      placeholder="4"
-                    />
-                  </Field>
-                )}
-              </AdvancedPart>
-
-              <AdvancedPart title="Caching">
-                <div className="grid max-w-3xl gap-4 @md:grid-cols-2">
-                  {wrap(
-                    "cacheRetention",
-                    <Field
-                      label="Prompt cache lifetime"
-                      about="How long the provider keeps the cached prompt (cache retention)."
-                    >
-                      <Select
-                        items={RETENTION_ITEMS}
-                        value={(settings.cacheRetention as string | undefined) ?? "default"}
-                        onValueChange={(next) =>
-                          set("settings", ["cacheRetention"], next === "default" ? undefined : next)
-                        }
-                      />
-                    </Field>
-                  )}
-                  {wrap(
-                    "cacheBreakpoints",
-                    <Field
-                      label="Cache markers"
-                      about="Where requests mark the parts the provider should keep for reuse. Default: the connection’s."
-                    >
-                      <Select
-                        items={[{ value: "default", label: "Connection’s default" }, ...breakpointItems]}
-                        value={(values.overrides.cacheBreakpoints as string | undefined) ?? "default"}
-                        onValueChange={(next) =>
-                          set("overrides", ["cacheBreakpoints"], next === "default" ? undefined : next)
-                        }
-                      />
-                    </Field>
-                  )}
-                  {wrap(
-                    "cacheTtlS",
-                    <Field
-                      label="Cache lifetime (seconds)"
-                      about="How long a cached prompt lasts, for the cache estimate. Empty: the connection’s."
-                      error={shownProblem("overrides.cacheTtlS")}
-                    >
-                      <Input
-                        value={textAt("overrides.cacheTtlS", "overrides", ["cacheTtlS"])}
-                        onValueChange={(text) => typeNumber("overrides", ["cacheTtlS"], text)}
-                        inputMode="numeric"
-                      />
-                    </Field>
-                  )}
-                  {wrap(
-                    "lookback",
-                    <Field
-                      label="Finds earlier cached parts"
-                      about="Yes: the provider finds a cached part before the newest marker. No: only at a marker the last request also had."
-                    >
-                      <Select
-                        items={triItems(undefined).map((item) =>
-                          item.value === "auto"
-                            ? { ...item, label: "Connection’s default", description: undefined }
-                            : item
-                        )}
-                        value={cacheLayout.lookback === undefined ? "auto" : cacheLayout.lookback ? "yes" : "no"}
-                        onValueChange={(next: Tri) => set("overrides", ["cacheLayout", "lookback"], flagOf(next))}
-                      />
-                    </Field>
-                  )}
-                  {wrap(
-                    "maxMarkers",
-                    <Field
-                      label="Most cache markers"
-                      about="The most cache markers one request carries. Empty: the connection’s."
-                      error={shownProblem("overrides.cacheLayout.maxMarkers")}
-                    >
-                      <Input
-                        value={textAt("overrides.cacheLayout.maxMarkers", "overrides", ["cacheLayout", "maxMarkers"])}
-                        onValueChange={(text) => typeNumber("overrides", ["cacheLayout", "maxMarkers"], text)}
-                        inputMode="numeric"
-                      />
-                    </Field>
-                  )}
-                  {wrap(
-                    "minTokens",
-                    <Field
-                      label="Smallest cached size (tokens)"
-                      about="Shorter starts of a request aren’t cached. Empty: the connection’s."
-                      error={shownProblem("overrides.cacheLayout.minTokens")}
-                    >
-                      <Input
-                        value={textAt("overrides.cacheLayout.minTokens", "overrides", ["cacheLayout", "minTokens"])}
-                        onValueChange={(text) => typeNumber("overrides", ["cacheLayout", "minTokens"], text)}
-                        inputMode="numeric"
-                      />
-                    </Field>
-                  )}
-                </div>
-                {wrap(
-                  "marker",
-                  <Switch
-                    checked={cacheLayout.marker === "prompt_cache_breakpoint"}
-                    onCheckedChange={(on) =>
-                      set("overrides", ["cacheLayout", "marker"], on ? "prompt_cache_breakpoint" : undefined)
-                    }
-                    about="Marks cached parts with prompt_cache_breakpoint, as Bedrock’s OpenAI-compatible APIs take them."
-                  >
-                    Bedrock cache breakpoints
-                  </Switch>
-                )}
-                {wrap(
-                  "summarySplit",
-                  <Field
-                    label="Split summary tiers"
-                    about="Adds a cache marker after the older summary tier so it can be reused when newer summaries change."
-                  >
-                    <Select
-                      items={[
-                        { value: "auto", label: summaryDefaultLabel },
-                        { value: "yes", label: "On" },
-                        { value: "no", label: "Off" }
-                      ]}
-                      value={summarySplit === undefined ? "auto" : summarySplit ? "yes" : "no"}
-                      onValueChange={(next: Tri) => set("overrides", ["cacheLayout", "summarySplit"], flagOf(next))}
-                    />
-                  </Field>
-                )}
-              </AdvancedPart>
-
-              {showBias && (
-                <AdvancedPart
-                  title="Word bias"
-                  about="Makes tokens likelier or rarer, by token ID: from -100 (never) to 100 (always) (logit bias). Chat Completions only."
-                >
-                  {wrap(
-                    "logit_bias",
-                    <RowsEditor
-                      label="Token biases"
-                      about="A token ID and its bias, from -100 to 100."
-                      field="logit_bias"
-                      rows={biasRows}
-                      name={{ label: "Token ID", placeholder: "Token ID" }}
-                      value={{ label: "Bias", placeholder: "Bias", numeric: true }}
-                      add="Add a token"
-                      onRows={(rows) =>
-                        setRows("settings.logit_bias", rows, (draft) => {
-                          const valid = rows.filter((row) => row.name.trim() !== "" && !biasRowProblem(row))
-                          const bias = Object.fromEntries(valid.map((row) => [row.name.trim(), Number(row.value)]))
-                          return {
-                            ...draft,
-                            settings: setAt(draft.settings, ["logit_bias"], valid.length ? bias : undefined)
-                          }
-                        })
+                      value={
+                        values.drafts["settings.samplers.seed"] ??
+                        (typeof stored === "number" && stored >= 0 ? String(stored) : "")
                       }
+                      onValueChange={(text) =>
+                        typeNumber("settings", ["samplers", "seed"], text.trim() === "-1" ? "" : text)
+                      }
+                      inputMode="numeric"
+                      placeholder="Random"
+                      data-model-field="seed"
                     />
-                  )}
-                  {submitted && biasProblem && <p className="text-sm text-danger">Each bias takes a number.</p>}
-                </AdvancedPart>
-              )}
-
-              <AdvancedPart title="Request parameters">
-                {wrap(
-                  "sampling",
-                  <RowsEditor
-                    label="Extra request parameters"
-                    about='Sent in every request’s body as they are, for parameters with no control here. A value is a number, true or false, or text; quote text that reads as one ("1").'
-                    field="sampling"
-                    rows={extraRows}
-                    name={{ label: "Parameter name", placeholder: "Name" }}
-                    value={{ label: "Parameter value", placeholder: "Value" }}
-                    add="Add a parameter"
-                    tag={keptTag(values.overrides.sampling)}
-                    onRows={(rows) =>
-                      setRows("overrides.sampling", rows, (draft) => ({
-                        ...draft,
-                        overrides: setAt(draft.overrides, ["sampling"], recordOf(rows, values.overrides.sampling))
-                      }))
-                    }
-                  />
+                  </Field>
                 )}
-                {wrap(
-                  "thinkingLevels",
-                  <RowsEditor
-                    label="Thinking levels"
-                    about="What each reasoning effort is sent as, where the provider names its levels differently. An empty value marks a level the model doesn’t take."
-                    field="thinkingLevels"
-                    rows={levelRows}
-                    name={{ label: "Level", placeholder: THINKING_LEVELS.join(", ") }}
-                    value={{ label: "Sent as", placeholder: "Not taken" }}
-                    add="Add a level"
-                    onRows={(rows) =>
-                      setRows("overrides.thinkingLevels", rows, (draft) => ({
-                        ...draft,
-                        overrides: setAt(
-                          draft.overrides,
-                          ["thinkingLevels"],
-                          recordOf(rows, undefined, (text) => (text.trim() === "" ? null : text.trim()))
-                        )
-                      }))
-                    }
-                  />
-                )}
-                {wrap(
-                  "compat",
-                  <RowsEditor
-                    label="Compatibility flags"
-                    about="Flags for how requests are written for this model, by name (supportsDeveloperRole, maxTokensField…): a number, true or false, or text."
-                    field="compat"
-                    rows={compatRows}
-                    name={{ label: "Flag name", placeholder: "Name" }}
-                    value={{ label: "Flag value", placeholder: "Value" }}
-                    add="Add a flag"
-                    tag={keptTag(values.overrides.compat)}
-                    onRows={(rows) =>
-                      setRows("overrides.compat", rows, (draft) => ({
-                        ...draft,
-                        overrides: setAt(draft.overrides, ["compat"], recordOf(rows, values.overrides.compat))
-                      }))
-                    }
-                  />
-                )}
-              </AdvancedPart>
-
-              <AdvancedPart title="Import">
-                <StSettingsImporter
-                  surface="model"
-                  apply={async (preview) => {
-                    if (!preview.model) return
-                    const base = settings as ModelSettings
-                    const merged = {
-                      ...base,
-                      ...preview.model,
-                      samplers: { ...base.samplers, ...preview.model.samplers }
-                    }
-                    // What was typed for the imported settings gives way to them.
-                    const keep = <A,>(record: Readonly<Record<string, A>>) =>
-                      Object.fromEntries(Object.entries(record).filter(([key]) => !key.startsWith("settings.")))
-                    update({ ...values, settings: merged, drafts: keep(values.drafts), rows: keep(values.rows) })
-                  }}
+              </Fragment>
+            )
+          const spec = SAMPLERS[key]
+          return (
+            <Fragment key={key}>
+              {wrap(
+                key,
+                <RangeField
+                  label={spec.label}
+                  about={spec.about}
+                  field={key}
+                  text={textAt(`settings.samplers.${key}`, "settings", ["samplers", key])}
+                  value={typeof stored === "number" ? stored : null}
+                  fallback={spec.fallback}
+                  min={spec.min}
+                  max={spec.max}
+                  step={spec.step}
+                  {...(note ? { note } : {})}
+                  error={shownProblem(`settings.samplers.${key}`)}
+                  onText={(text) => typeNumber("settings", ["samplers", key], text)}
+                  onSlide={(value) => set("settings", ["samplers", key], value)}
                 />
-              </AdvancedPart>
-            </Disclosure>
+              )}
+            </Fragment>
+          )
+        })}
+      </div>
+    </Group>
+  )
+  const capabilities = (
+    <>
+      <Group title="Capabilities">
+        <div className="grid gap-4 @md:grid-cols-2 @3xl:grid-cols-3">
+          {wrap(
+            "vision",
+            <Field label="Vision" about="Let the model see images. No leaves images out of its requests.">
+              <Select
+                items={triItems(
+                  one
+                    ? providerDefaults?.vision.source === "unknown"
+                      ? undefined
+                      : providerDefaults?.vision.value
+                    : "each"
+                )}
+                value={values.vision}
+                onValueChange={(vision: Tri) => update({ ...values, vision })}
+              />
+            </Field>
+          )}
+          {wrap(
+            "tools",
+            <Field
+              label="Tools"
+              about="Mark whether the model can call tools. Nothing reads this yet, so it has no effect."
+            >
+              <Select
+                items={triItems(reported("tools"))}
+                value={values.tools}
+                onValueChange={(tools: Tri) => update({ ...values, tools })}
+              />
+            </Field>
+          )}
+          {wrap(
+            "prefill",
+            <Field
+              label="Prefill"
+              about={
+                prefillFixed
+                  ? "This provider refuses a prefill for this model, so it stays off. Continue asks the model to go on from the reply so far."
+                  : "Let replies start with text you supply, for the preset’s prefill and Continue. Choose Yes only if the model supports it."
+              }
+            >
+              <Select
+                items={prefillItems(
+                  one ? (prefillDefault?.source === "unknown" ? undefined : prefillDefault?.value) : "each"
+                )}
+                value={prefillFixed ? "auto" : values.prefill}
+                onValueChange={(prefill: PrefillChoice) => update({ ...values, prefill })}
+                disabled={prefillFixed}
+              />
+            </Field>
+          )}
+        </div>
+        {(rules.length > 0 || unpinned.length > 0 || note !== null) && (
+          <section aria-label="Provider rules" data-provider-rules="" className="flex flex-col gap-1">
+            <LabelWithHelp
+              help={
+                <AboutHint heading="Provider rules">
+                  What this provider refuses or needs for this model. Every request follows them. Some apply only when
+                  the model’s routing picks one provider.
+                </AboutHint>
+              }
+            >
+              <span className="font-medium text-text">Provider rules</span>
+            </LabelWithHelp>
+            <ul className="list-disc pl-5 text-sm text-muted">
+              {rules.map((rule) => (
+                <li key={rule.id}>{rule.label}</li>
+              ))}
+              {unpinned.map((line) => (
+                <li key={line} data-route-note="">
+                  {line}
+                </li>
+              ))}
+              {note !== null && (
+                <li data-price-note="">
+                  <Tooltip label={note.hint}>
+                    <span>{note.text}</span>
+                  </Tooltip>
+                </li>
+              )}
+            </ul>
+          </section>
+        )}
+      </Group>
+      {one !== null && knownWires[0]?.kind !== "system-one" && <ModelRefusalFallbackSection model={one} />}
+    </>
+  )
+  const routingFields = (
+    <>
+      {isRouter && (
+        <Group
+          title="Provider routing"
+          about={
+            many
+              ? "Which OpenRouter providers may serve these models: all of it is set together."
+              : "Which OpenRouter providers may serve this model, combining with or overriding the connection’s routing defaults."
+          }
+        >
+          {wrap(
+            "routing",
+            <OpenRouterModelRouting
+              model={one}
+              connectionId={wires[0]?.connectionId}
+              connectionRouting={connectionRouting}
+              routingRecord={routingRecord}
+              many={many}
+              endpointsLoading={endpointsLoading}
+              onEndpointsRefreshed={(ep) => {
+                if (one) recordModelEndpoints(one.id, ep)
+              }}
+              onChange={(next) => set("settings", ["routing"], next)}
+            />
+          )}
+        </Group>
+      )}
 
-            {one !== null && knownWires[0]?.kind !== "system-one" && <ModelRefusalFallbackSection model={one} />}
+      {isUnoRouter && (
+        <Group
+          title="UnoRouter routing & RouteGuard"
+          about={
+            many
+              ? "Supplier group pins, blocklists, price caps, and RouteGuard overrides for these UnoRouter models."
+              : "Live UnoRouter supplier groups, prices vs. list, vetting verdicts, and per-model routing overrides."
+          }
+        >
+          {wrap(
+            "unorouter",
+            <UnoRouterModelRouting
+              model={one}
+              connectionId={wires[0]?.connectionId}
+              connectionRouting={connectionUnoRouting}
+              value={unoRoutingValue}
+              many={many}
+              onChange={(next) => set("settings", ["unorouter"], next)}
+            />
+          )}
+        </Group>
+      )}
+
+      {isInferHub && (
+        <Group
+          title="InferHub bidding, upstreams & RouteGuard"
+          about={
+            many
+              ? "Upstream exclusions, max-price bids, sticky wait, and RouteGuard overrides for these InferHub models."
+              : "Live InferHub marketplace asks, upstream exclusions (x-ignore-upstream), vetting verdicts, and per-model bid overrides."
+          }
+        >
+          {wrap(
+            "inferhub",
+            <InferHubModelRouting
+              model={one}
+              connectionId={wires[0]?.connectionId}
+              connectionRouting={connectionInferHubRouting}
+              value={inferHubRoutingValue}
+              many={many}
+              onChange={(next) => set("settings", ["inferhub"], next)}
+            />
+          )}
+        </Group>
+      )}
+
+      {isNaga && (
+        <Group
+          title="NagaAI routing, precision & RouteGuard"
+          about={
+            many
+              ? "Routing strategy, per-meter price caps, weight precision filters, and RouteGuard overrides for these NagaAI models."
+              : "Live NagaAI pricing, availability, routing strategy, price caps, precision filters, and passive RouteGuard telemetry."
+          }
+        >
+          {wrap(
+            "naga",
+            <NagaModelRouting
+              model={one}
+              connectionId={wires[0]?.connectionId}
+              connectionRouting={connectionNagaRouting}
+              value={nagaRoutingValue}
+              many={many}
+              onChange={(next) => set("settings", ["naga"], next)}
+            />
+          )}
+        </Group>
+      )}
+    </>
+  )
+  const advancedFields = (
+    <>
+      <AdvancedPart title="Messages">
+        <div className="grid max-w-3xl gap-4 @md:grid-cols-2">
+          {wrap(
+            "names_behavior",
+            <Field label="Speaker names" about="How each message names its speaker.">
+              <Select
+                items={NAMES_ITEMS}
+                value={(settings.names_behavior as string | undefined) ?? "default"}
+                onValueChange={(next) => set("settings", ["names_behavior"], next === "default" ? undefined : next)}
+              />
+            </Field>
+          )}
+          {wrap(
+            "postprocess",
+            <Field label="Prompt post-processing" about="Reshapes the messages for providers that need strict turns.">
+              <Select
+                items={POSTPROCESS_ITEMS}
+                value={(settings.postprocess as string | undefined) ?? "none"}
+                onValueChange={(next) => set("settings", ["postprocess"], next === "none" ? undefined : next)}
+              />
+            </Field>
+          )}
+          {wrap(
+            "midChatSystem",
+            <Field
+              label="System messages mid-chat"
+              about="Whether the model takes system messages after the chat has started. No sends them as user messages."
+            >
+              <Select
+                items={triItems(reported("midChatSystem"))}
+                value={
+                  values.overrides.midChatSystem === undefined ? "auto" : values.overrides.midChatSystem ? "yes" : "no"
+                }
+                onValueChange={(next: Tri) => set("overrides", ["midChatSystem"], flagOf(next))}
+              />
+            </Field>
+          )}
+        </div>
+        {wrap(
+          "use_sysprompt",
+          <Switch
+            checked={settings.use_sysprompt !== false}
+            onCheckedChange={(on) => set("settings", ["use_sysprompt"], on ? undefined : false)}
+            about="Sends the system prompt in the provider’s system parameter (Claude, Gemini). Off: as the first message."
+          >
+            System prompt as the system parameter
+          </Switch>
+        )}
+        {wrap(
+          "squash",
+          <Switch
+            checked={settings.squash === true}
+            onCheckedChange={(on) => set("settings", ["squash"], on ? true : undefined)}
+            about="Joins consecutive system messages into one."
+          >
+            Squash system messages
+          </Switch>
+        )}
+        {wrap(
+          "maxImages",
+          <Field
+            label="Images per request"
+            about="The most recent images a request carries; older ones are left out. Empty: 4."
+            error={shownProblem("overrides.maxImages")}
+          >
+            <Input
+              value={textAt("overrides.maxImages", "overrides", ["maxImages"])}
+              onValueChange={(text) => typeNumber("overrides", ["maxImages"], text)}
+              inputMode="numeric"
+              placeholder="4"
+            />
+          </Field>
+        )}
+      </AdvancedPart>
+
+      <AdvancedPart title="Caching">
+        <div className="grid max-w-3xl gap-4 @md:grid-cols-2">
+          {wrap(
+            "cacheRetention",
+            <Field
+              label="Prompt cache lifetime"
+              about="How long the provider keeps the cached prompt (cache retention)."
+            >
+              <Select
+                items={RETENTION_ITEMS}
+                value={(settings.cacheRetention as string | undefined) ?? "default"}
+                onValueChange={(next) => set("settings", ["cacheRetention"], next === "default" ? undefined : next)}
+              />
+            </Field>
+          )}
+          {wrap(
+            "cacheBreakpoints",
+            <Field
+              label="Cache markers"
+              about="Where requests mark the parts the provider should keep for reuse. Default: the connection’s."
+            >
+              <Select
+                items={[{ value: "default", label: "Connection’s default" }, ...breakpointItems]}
+                value={(values.overrides.cacheBreakpoints as string | undefined) ?? "default"}
+                onValueChange={(next) => set("overrides", ["cacheBreakpoints"], next === "default" ? undefined : next)}
+              />
+            </Field>
+          )}
+          {wrap(
+            "cacheTtlS",
+            <Field
+              label="Cache lifetime (seconds)"
+              about="How long a cached prompt lasts, for the cache estimate. Empty: the connection’s."
+              error={shownProblem("overrides.cacheTtlS")}
+            >
+              <Input
+                value={textAt("overrides.cacheTtlS", "overrides", ["cacheTtlS"])}
+                onValueChange={(text) => typeNumber("overrides", ["cacheTtlS"], text)}
+                inputMode="numeric"
+              />
+            </Field>
+          )}
+          {wrap(
+            "lookback",
+            <Field
+              label="Finds earlier cached parts"
+              about="Yes: the provider finds a cached part before the newest marker. No: only at a marker the last request also had."
+            >
+              <Select
+                items={triItems(undefined).map((item) =>
+                  item.value === "auto" ? { ...item, label: "Connection’s default", description: undefined } : item
+                )}
+                value={cacheLayout.lookback === undefined ? "auto" : cacheLayout.lookback ? "yes" : "no"}
+                onValueChange={(next: Tri) => set("overrides", ["cacheLayout", "lookback"], flagOf(next))}
+              />
+            </Field>
+          )}
+          {wrap(
+            "maxMarkers",
+            <Field
+              label="Most cache markers"
+              about="The most cache markers one request carries. Empty: the connection’s."
+              error={shownProblem("overrides.cacheLayout.maxMarkers")}
+            >
+              <Input
+                value={textAt("overrides.cacheLayout.maxMarkers", "overrides", ["cacheLayout", "maxMarkers"])}
+                onValueChange={(text) => typeNumber("overrides", ["cacheLayout", "maxMarkers"], text)}
+                inputMode="numeric"
+              />
+            </Field>
+          )}
+          {wrap(
+            "minTokens",
+            <Field
+              label="Smallest cached size (tokens)"
+              about="Shorter starts of a request aren’t cached. Empty: the connection’s."
+              error={shownProblem("overrides.cacheLayout.minTokens")}
+            >
+              <Input
+                value={textAt("overrides.cacheLayout.minTokens", "overrides", ["cacheLayout", "minTokens"])}
+                onValueChange={(text) => typeNumber("overrides", ["cacheLayout", "minTokens"], text)}
+                inputMode="numeric"
+              />
+            </Field>
+          )}
+        </div>
+        {wrap(
+          "marker",
+          <Switch
+            checked={cacheLayout.marker === "prompt_cache_breakpoint"}
+            onCheckedChange={(on) =>
+              set("overrides", ["cacheLayout", "marker"], on ? "prompt_cache_breakpoint" : undefined)
+            }
+            about="Marks cached parts with prompt_cache_breakpoint, as Bedrock’s OpenAI-compatible APIs take them."
+          >
+            Bedrock cache breakpoints
+          </Switch>
+        )}
+        {wrap(
+          "summarySplit",
+          <Field
+            label="Split summary tiers"
+            about="Adds a cache marker after the older summary tier so it can be reused when newer summaries change."
+          >
+            <Select
+              items={[
+                { value: "auto", label: summaryDefaultLabel },
+                { value: "yes", label: "On" },
+                { value: "no", label: "Off" }
+              ]}
+              value={summarySplit === undefined ? "auto" : summarySplit ? "yes" : "no"}
+              onValueChange={(next: Tri) => set("overrides", ["cacheLayout", "summarySplit"], flagOf(next))}
+            />
+          </Field>
+        )}
+      </AdvancedPart>
+
+      {showBias && (
+        <AdvancedPart
+          title="Word bias"
+          about="Makes tokens likelier or rarer, by token ID: from -100 (never) to 100 (always) (logit bias). Chat Completions only."
+        >
+          {wrap(
+            "logit_bias",
+            <RowsEditor
+              label="Token biases"
+              about="A token ID and its bias, from -100 to 100."
+              field="logit_bias"
+              rows={biasRows}
+              name={{ label: "Token ID", placeholder: "Token ID" }}
+              value={{ label: "Bias", placeholder: "Bias", numeric: true }}
+              add="Add a token"
+              onRows={(rows) =>
+                setRows("settings.logit_bias", rows, (draft) => {
+                  const valid = rows.filter((row) => row.name.trim() !== "" && !biasRowProblem(row))
+                  const bias = Object.fromEntries(valid.map((row) => [row.name.trim(), Number(row.value)]))
+                  return {
+                    ...draft,
+                    settings: setAt(draft.settings, ["logit_bias"], valid.length ? bias : undefined)
+                  }
+                })
+              }
+            />
+          )}
+          {submitted && biasProblem && <p className="text-sm text-danger">Each bias takes a number.</p>}
+        </AdvancedPart>
+      )}
+
+      <AdvancedPart title="Request parameters">
+        {wrap(
+          "sampling",
+          <RowsEditor
+            label="Extra request parameters"
+            about='Sent in every request’s body as they are, for parameters with no control here. A value is a number, true or false, or text; quote text that reads as one ("1").'
+            field="sampling"
+            rows={extraRows}
+            name={{ label: "Parameter name", placeholder: "Name" }}
+            value={{ label: "Parameter value", placeholder: "Value" }}
+            add="Add a parameter"
+            tag={keptTag(values.overrides.sampling)}
+            onRows={(rows) =>
+              setRows("overrides.sampling", rows, (draft) => ({
+                ...draft,
+                overrides: setAt(draft.overrides, ["sampling"], recordOf(rows, values.overrides.sampling))
+              }))
+            }
+          />
+        )}
+        {wrap(
+          "thinkingLevels",
+          <RowsEditor
+            label="Thinking levels"
+            about="What each reasoning effort is sent as, where the provider names its levels differently. An empty value marks a level the model doesn’t take."
+            field="thinkingLevels"
+            rows={levelRows}
+            name={{ label: "Level", placeholder: THINKING_LEVELS.join(", ") }}
+            value={{ label: "Sent as", placeholder: "Not taken" }}
+            add="Add a level"
+            onRows={(rows) =>
+              setRows("overrides.thinkingLevels", rows, (draft) => ({
+                ...draft,
+                overrides: setAt(
+                  draft.overrides,
+                  ["thinkingLevels"],
+                  recordOf(rows, undefined, (text) => (text.trim() === "" ? null : text.trim()))
+                )
+              }))
+            }
+          />
+        )}
+        {wrap(
+          "compat",
+          <RowsEditor
+            label="Compatibility flags"
+            about="Flags for how requests are written for this model, by name (supportsDeveloperRole, maxTokensField…): a number, true or false, or text."
+            field="compat"
+            rows={compatRows}
+            name={{ label: "Flag name", placeholder: "Name" }}
+            value={{ label: "Flag value", placeholder: "Value" }}
+            add="Add a flag"
+            tag={keptTag(values.overrides.compat)}
+            onRows={(rows) =>
+              setRows("overrides.compat", rows, (draft) => ({
+                ...draft,
+                overrides: setAt(draft.overrides, ["compat"], recordOf(rows, values.overrides.compat))
+              }))
+            }
+          />
+        )}
+      </AdvancedPart>
+
+      <AdvancedPart title="Import">
+        <StSettingsImporter
+          surface="model"
+          apply={async (preview) => {
+            if (!preview.model) return
+            const base = settings as ModelSettings
+            const merged = {
+              ...base,
+              ...preview.model,
+              samplers: { ...base.samplers, ...preview.model.samplers }
+            }
+            // What was typed for the imported settings gives way to them.
+            const keep = <A,>(record: Readonly<Record<string, A>>) =>
+              Object.fromEntries(Object.entries(record).filter(([key]) => !key.startsWith("settings.")))
+            update({ ...values, settings: merged, drafts: keep(values.drafts), rows: keep(values.rows) })
+          }}
+        />
+      </AdvancedPart>
+    </>
+  )
+
+  // Bulk edits keep the ticked fields together for review before saving.
+  if (!one)
+    return (
+      <div className="@container/model-columns">
+        {/* One column; two, then three (main | samplers | what it can do and Advanced) when wide. A column's first group starts level with the first, without its divider: the named container, as each column is a container of its own. */}
+        <div className="grid items-start gap-x-10 gap-y-5 @5xl:grid-cols-2 @min-[88rem]:grid-cols-3" data-model-columns>
+          <div className={`${COLUMN} @5xl:row-span-2 @min-[88rem]:row-span-1`}>{generation}</div>
+          <div
+            className={`${COLUMN} @5xl:col-start-2 @5xl/model-columns:[&>:first-child]:border-t-0 @5xl/model-columns:[&>:first-child]:pt-0`}
+          >
+            {sampling}
+          </div>
+          <div
+            className={`${COLUMN} @5xl:col-start-2 @min-[88rem]:col-start-3 @min-[88rem]:row-start-1 @min-[88rem]/model-columns:[&>:first-child]:border-t-0 @min-[88rem]/model-columns:[&>:first-child]:pt-0`}
+          >
+            {capabilities}
+            {routingFields}
+            <div className="border-t border-border pt-3">
+              <Disclosure
+                title="Advanced"
+                hint="Shows message formatting, caching, provider parameters, and importing settings from a preset file."
+                open={advanced === "open"}
+                onOpenChange={(open) => setAdvanced(open ? "open" : "", true)}
+              >
+                {advancedFields}
+              </Disclosure>
+            </div>
           </div>
         </div>
       </div>
-    </div>
+    )
+
+  const tabs = [
+    { value: "generation", label: "Generation", panel: generation },
+    ...(sampling ? [{ value: "sampling", label: "Sampling", panel: sampling }] : []),
+    ...(isRouter || isUnoRouter || isInferHub || isNaga
+      ? [{ value: "routing", label: "Routing", panel: routingFields }]
+      : []),
+    {
+      value: "advanced",
+      label: "Advanced",
+      description: "Capabilities, refusal fallback, messages, caching, request parameters and import.",
+      panel: (
+        <>
+          {capabilities}
+          {advancedFields}
+        </>
+      )
+    }
+  ]
+  const prefix = `${one.id}.`
+  const requested = focus
+    ? focusPanel
+    : panel.startsWith(prefix)
+      ? panel.slice(prefix.length)
+      : !panel && advanced === "open"
+        ? "advanced"
+        : "generation"
+  return (
+    <Tabs
+      label="Model settings"
+      tabs={tabs}
+      value={tabs.some((tab) => tab.value === requested) ? requested : "generation"}
+      onValueChange={(next) => (focus ? setFocusPanel(next) : setPanel(prefix + next, true))}
+      keepMounted
+      rowClassName="shrink-0 max-sm:px-0! max-sm:[&_[role=tab]]:px-1! max-sm:[&_[role=tab]]:text-xs"
+      fill={dialog}
+      wrap
+      panelClassName="@container flex flex-col gap-4 pt-4 max-sm:px-2! [&[hidden]]:hidden [&>:first-child]:border-t-0 [&>:first-child]:pt-0"
+    />
   )
 }
 
@@ -1762,7 +1832,12 @@ function ModelRefusalFallbackSection({ model }: { model: Model }) {
 /** A part of the Advanced section, under its small heading. */
 function AdvancedPart({ title, about, children }: { title: string; about?: string; children: ReactNode }) {
   return (
-    <Fieldset legend={title} about={about} aboutLabel={title} className="gap-4">
+    <Fieldset
+      legend={<span className="text-base font-semibold">{title}</span>}
+      about={about}
+      aboutLabel={title}
+      className="gap-4 border-t border-border pt-4"
+    >
       {children}
     </Fieldset>
   )

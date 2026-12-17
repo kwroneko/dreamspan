@@ -75,12 +75,12 @@ export function EditModelDialog({
       open
       onOpenChange={onOpenChange}
       title={`Edit ${model.key}`}
-      size="wide"
+      wide
       initialFocus={
         focus ? () => document.querySelector<HTMLElement>(`[role="dialog"] [data-model-field="${focus}"]`) : undefined
       }
     >
-      <ModelSettingsEditor model={model} focus={focus} />
+      <ModelSettingsEditor dialog model={model} focus={focus} />
     </Dialog>
   )
 }
@@ -118,9 +118,9 @@ export function ModelSettingsDialog({
   }, [connectionId, modelId]) // eslint-disable-line react-hooks/exhaustive-deps
   // One dialog throughout: the form replaces the loading line, and focuses its field when it mounts.
   return (
-    <Dialog open onOpenChange={onOpenChange} title={model ? `Edit ${model.key}` : "Model settings"} size="wide">
+    <Dialog open onOpenChange={onOpenChange} title={model ? `Edit ${model.key}` : "Model settings"} wide>
       {model ? (
-        <ModelSettingsEditor model={model} focus={focus} />
+        <ModelSettingsEditor dialog model={model} focus={focus} />
       ) : load.error ? (
         <ErrorAlert error={load.error} />
       ) : missing ? (

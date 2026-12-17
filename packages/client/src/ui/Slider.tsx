@@ -254,6 +254,9 @@ export function FieldSlider({
   scale?: SliderScale
   onValueChange: (value: number) => void
 }) {
+  // As in ToolbarSlider, register the control before mounting the thumb. A field
+  // can start in a hidden tab and needs to measure again when the tab opens.
+  const [control, setControl] = useState<HTMLDivElement | null>(null)
   const scaled = scaledProps({
     scale,
     value: Math.min(max, Math.max(min, value)),
@@ -271,16 +274,18 @@ export function FieldSlider({
       thumbAlignment="edge"
       className="flex w-full data-disabled:opacity-50"
     >
-      <BaseSlider.Control className="flex h-6 w-full touch-none items-center select-none">
+      <BaseSlider.Control ref={setControl} className="flex h-6 w-full touch-none items-center select-none">
         <BaseSlider.Track className="h-1.5 w-full rounded-full bg-surface-raised ring-1 ring-border">
           <BaseSlider.Indicator className="rounded-full bg-accent" />
-          <BaseSlider.Thumb
-            data-layout-overlay="Slider thumb rides over its track and fill"
-            aria-label={label}
-            getAriaValueText={(_formatted, current) => valueText(scaled.toValue(current))}
-            onKeyDown={scaled.onKeyDown}
-            className="size-5 rounded-full border border-border bg-surface shadow-sm outline-none has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-focus"
-          />
+          {control && (
+            <BaseSlider.Thumb
+              data-layout-overlay="Slider thumb rides over its track and fill"
+              aria-label={label}
+              getAriaValueText={(_formatted, current) => valueText(scaled.toValue(current))}
+              onKeyDown={scaled.onKeyDown}
+              className="size-5 rounded-full border border-border bg-surface shadow-sm outline-none has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-focus"
+            />
+          )}
         </BaseSlider.Track>
       </BaseSlider.Control>
     </BaseSlider.Root>

@@ -1,8 +1,5 @@
-import { Tooltip } from "../../ui/Tooltip.tsx"
-// The top of a connection's page: which model new chats use. A connection just created here
-// shows what its model list held, fetching it first unless the form already did. Nothing is
-// ever chosen for the user (owner, 2026-11-20): with no default model, it says so and links to
-// the picker.
+// Only a newly created connection reports its model count and initial account choice.
+// Fetch the list once if the creation form hasn't already done so.
 import type { ModelRefresh } from "@dreamspan/shared/api.ts"
 import { type Model, resolveModel } from "@dreamspan/shared/providers.ts"
 import { useAtomValue } from "@effect/atom-react"
@@ -12,6 +9,7 @@ import { useEffect, useState } from "react"
 import { ErrorAlert, useAction } from "../../actions.tsx"
 import { Spinner } from "../../ui/Spinner.tsx"
 import { Alert } from "../../ui/Surface.tsx"
+import { Tooltip } from "../../ui/Tooltip.tsx"
 import { freshConnections, generationDefaultsAtom, modelsAtom } from "./data.ts"
 import type { ConnectionSectionProps } from "./detail.tsx"
 
@@ -30,6 +28,7 @@ const statusLine =
 
 export function DefaultModelSection({ connection }: ConnectionSectionProps) {
   const fetching = useAction()
+  const [fresh] = useState(() => freshConnections.has(connection.id))
   // What the form's fetch found, when it fetched the list itself.
   const [fetched, setFetched] = useState<ModelRefresh | null>(() => freshConnections.get(connection.id) ?? null)
   useEffect(() => {
@@ -44,6 +43,7 @@ export function DefaultModelSection({ connection }: ConnectionSectionProps) {
 
   const defaults = useAtomValue(generationDefaultsAtom)
   const models = useAtomValue(modelsAtom(connection.id, true))
+  if (!fresh) return null
   if (fetching.pending)
     return (
       <p role="status" className="flex items-center gap-2 text-sm text-muted">
@@ -69,7 +69,7 @@ export function DefaultModelSection({ connection }: ConnectionSectionProps) {
     return (
       <div role="status" className={statusLine}>
         {found}
-        <span>No model is set for new chats</span>
+        <span>No account model selected</span>
         <span aria-hidden="true" className="text-muted">
           ·
         </span>
@@ -81,7 +81,7 @@ export function DefaultModelSection({ connection }: ConnectionSectionProps) {
     <div role="status" className={statusLine}>
       {found}
       <span>
-        Using <strong className="font-medium [overflow-wrap:anywhere]">{modelName(model)}</strong> for new chats
+        Account model set to <strong className="font-medium [overflow-wrap:anywhere]">{modelName(model)}</strong>
       </span>
       <span aria-hidden="true" className="text-muted">
         ·

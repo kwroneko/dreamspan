@@ -140,6 +140,7 @@ for (const width of [1440])
         client.AddUserModel({ connectionId: connection.id, key: "synthetic", overrides: {} })
       )
       await page.reload()
+      await page.getByRole("tab", { name: "Models", exact: true }).click()
       await page.getByRole("button", { name: "Edit synthetic", exact: true }).click()
       await page.getByLabel("Display name", { exact: true }).fill("Uncommitted model name")
       await page.getByRole("button", { name: "Add a stop string", exact: true }).click()
@@ -199,6 +200,7 @@ for (const width of [1440])
       await expect(device.getByRole("textbox", { name: "Name", exact: true })).toHaveValue(
         `Uncommitted connection ${width}`
       )
+      await device.getByRole("tab", { name: "Models", exact: true }).click()
       await device.getByRole("button", { name: "Edit synthetic", exact: true }).click()
       await expect(device.getByLabel("Stop string 1", { exact: true })).toHaveValue("STILL WRITING")
       await fresh.close()
@@ -337,6 +339,7 @@ test("creation and rename forms keep non-secret text without copying a typed key
   await page.getByRole("button", { name: "Create connection", exact: true }).click()
   await expect(page.getByRole("heading", { name: "Unfinished connection", exact: true })).toBeVisible()
   const connectionId = new URL(page.url()).pathname.split("/").at(-1)!
+  await page.getByRole("tab", { name: "Models", exact: true }).click()
   await page.getByRole("button", { name: "Add a model", exact: true }).click()
   await page.getByLabel("Model id", { exact: true }).fill("unfinished-model")
   await expect.poll(() => draftText(`connection:${connectionId}`, "New model id")).toBe("unfinished-model")

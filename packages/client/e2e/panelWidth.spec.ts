@@ -612,7 +612,9 @@ for (const theme of ["dark"] as const)
       const connections = await admin((api) => api.ListConnections())
       await page.goto(`${server().url}/settings/connections/${connections[0]!.id}`)
       await capture("connection", page.getByRole("textbox", { name: "Name", exact: true }))
+      await page.getByRole("tab", { name: "Models", exact: true }).click()
       await expect(page.getByRole("searchbox", { name: "Filter models", exact: true })).toBeVisible()
+      await page.getByRole("tab", { name: "Requests", exact: true }).click()
       expect(await width(page.getByRole("textbox", { name: "Concurrent requests", exact: true }))).toBeLessThanOrEqual(
         128
       )

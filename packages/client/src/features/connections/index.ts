@@ -7,7 +7,6 @@ import {
   HeadersSection,
   KeySection,
   RouteSection,
-  SettingsSection,
   TestSection
 } from "./detail.tsx"
 import { DefaultModelSection } from "./defaultModel.tsx"
@@ -47,11 +46,10 @@ export const register = () => {
     path: "connections/$connectionId",
     component: ConnectionPage
   })
-  // Which model new chats use; a new connection fetches its models here at once.
+  // Fetch and report the model list once after creation.
   connectionSections.register({ id: "default-model", order: 5, component: DefaultModelSection })
   // Near the top, so the test is in reach without scrolling past the settings (owner, 2026-11-20).
   connectionSections.register({ id: "test", order: 7, component: TestSection })
-  connectionSections.register({ id: "settings", order: 10, component: SettingsSection })
   connectionSections.register({ id: "key", order: 20, component: KeySection })
   connectionSections.register({ id: "unorouter-access-token", order: 22, component: UnoRouterAccessTokenSection })
   connectionSections.register({ id: "unorouter-health", order: 25, component: UnoRouterHealthPanel })

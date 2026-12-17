@@ -76,7 +76,9 @@ for (const [width, height] of [
       await noInternals(page)
 
       // The model page: the rules listed with their help, and Prefill locked off with its reason.
+      await page.getByRole("tab", { name: "Models", exact: true }).click()
       await page.getByRole("button", { name: `Edit ${GEMINI}`, exact: true }).click()
+      await page.getByRole("tab", { name: "Advanced", exact: true }).click()
       const dialog = page.getByRole("dialog")
       const rules = dialog.getByRole("region", { name: "Provider rules", exact: true })
       await rules.scrollIntoViewIfNeeded()
@@ -89,7 +91,7 @@ for (const [width, height] of [
       await noInternals(page)
       await rules.scrollIntoViewIfNeeded()
       await expectLayout(page, info, `model-provider-rules-${width}-${theme}`, { scope: '[role="dialog"]' })
-      await dialog.getByRole("button", { name: "Save" }).last().scrollIntoViewIfNeeded()
+      await dialog.getByLabel("Import model settings from an ST preset", { exact: true }).scrollIntoViewIfNeeded()
       await expectLayout(page, info, `model-provider-rules-end-${width}-${theme}`, { scope: '[role="dialog"]' })
     })
 
@@ -104,7 +106,9 @@ for (const [width, height] of [
     await page.goto(`${server().url}/settings/connections/${connectionId}`)
 
     // Pinned to Together: its rule applies and Prefill is locked.
+    await page.getByRole("tab", { name: "Models", exact: true }).click()
     await page.getByRole("button", { name: `Edit ${PINNED}`, exact: true }).click()
+    await page.getByRole("tab", { name: "Advanced", exact: true }).click()
     let dialog = page.getByRole("dialog")
     let rules = dialog.getByRole("region", { name: "Provider rules", exact: true })
     await rules.scrollIntoViewIfNeeded()
@@ -117,6 +121,7 @@ for (const [width, height] of [
 
     // Not pinned: a note says where prefill fails, and Prefill stays editable.
     await page.getByRole("button", { name: `Edit ${UNPINNED}`, exact: true }).click()
+    await page.getByRole("tab", { name: "Advanced", exact: true }).click()
     dialog = page.getByRole("dialog")
     rules = dialog.getByRole("region", { name: "Provider rules", exact: true })
     await rules.scrollIntoViewIfNeeded()

@@ -182,8 +182,10 @@ export const settingsPlaces = [
       },
       open: async (page, { id, key }, ctx) => {
         await go(page, ctx, `/settings/connections/${id}`)
+        await page.getByRole("tab", { name: "Models", exact: true }).click()
         await page.getByRole("button", { name: `Edit ${key}`, exact: true }).click()
         const dialog = page.getByRole("dialog")
+        if (label === "Temperature") await dialog.getByRole("tab", { name: "Sampling", exact: true }).click()
         if (advanced && !(await box(dialog).isVisible())) await dialog.getByText("Advanced", { exact: true }).click()
         return box(dialog)
       },
@@ -201,6 +203,7 @@ export const settingsPlaces = [
     },
     open: async (page, saved, ctx) => {
       await go(page, ctx, `/settings/connections/${saved.id}`)
+      await page.getByRole("tab", { name: "Models", exact: true }).click()
       await page.getByRole("checkbox", { name: "Select all shown", exact: true }).click()
       await page.getByRole("button", { name: "Edit 2…", exact: true }).click()
       return page.getByRole("dialog").getByRole("textbox", { name: "Temperature", exact: true })
@@ -217,6 +220,7 @@ export const settingsPlaces = [
     },
     open: async (page, saved, ctx) => {
       await go(page, ctx, `/settings/connections/${saved.id}`)
+      await page.getByRole("tab", { name: "Models", exact: true }).click()
       return page.getByRole("searchbox", { name: "Filter models", exact: true })
     },
     shown: (page) => page.getByRole("searchbox", { name: "Filter models", exact: true })
@@ -227,6 +231,7 @@ export const settingsPlaces = [
     setup: connection,
     open: async (page, saved, ctx) => {
       await go(page, ctx, `/settings/connections/${saved.id}`)
+      await page.getByRole("tab", { name: "Models", exact: true }).click()
       await page.getByRole("button", { name: "Add a model", exact: true }).click()
       return page.getByRole("dialog").getByLabel("Model id", { exact: true })
     },

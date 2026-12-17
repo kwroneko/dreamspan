@@ -83,6 +83,7 @@ const hiddenKeys = (connectionId: string) =>
 const open = async (page: Page, connectionId: string, search = "") => {
   await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
   await page.goto(`${server().url}/settings/connections/${connectionId}${search}`)
+  await page.getByRole("tab", { name: "Models", exact: true }).click()
   await expect(page.getByRole("table", { name: "Models" })).toBeVisible()
 }
 

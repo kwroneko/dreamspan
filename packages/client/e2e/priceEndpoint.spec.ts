@@ -74,6 +74,7 @@ for (const [width, height] of [
 
       // Off by default: a refresh asks for models only.
       const before = provider.priceRequests
+      await page.getByRole("tab", { name: "Models", exact: true }).click()
       await page.getByRole("button", { name: "Refresh from provider" }).click()
       const row = page.getByRole("row").filter({ has: page.getByRole("button", { name: `Edit ${MODEL}` }) })
       // The price in its column; where it came from in its hover.
@@ -81,6 +82,7 @@ for (const [width, height] of [
       await hover(page, "$1 / $2", /from the provider’s model list/)
       expect(provider.priceRequests).toBe(before)
 
+      await page.getByRole("tab", { name: "Requests", exact: true }).click()
       await page.getByText("Advanced", { exact: true }).click()
       const toggle = page.getByRole("switch", { name: "Fetch prices from this server" })
       await toggle.scrollIntoViewIfNeeded()
@@ -95,6 +97,7 @@ for (const [width, height] of [
       await page.getByRole("button", { name: "Save", exact: true }).click()
       await expect(page.getByRole("button", { name: "Save", exact: true })).toBeDisabled()
 
+      await page.getByRole("tab", { name: "Models", exact: true }).click()
       await page.getByRole("button", { name: "Refresh from provider" }).click()
       await expect(row.locator('[data-price-source="endpoint"]')).toHaveText("$0.25 / $0.75")
       await hover(page, "$0.25 / $0.75", /from this server’s price list, fetched .*, 80 % of list price/)

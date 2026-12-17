@@ -2,7 +2,7 @@
 // lists its models for the user to choose the default from, and the note a composer shows without a model.
 import { expect, test } from "@playwright/test"
 import { Effect } from "effect"
-import { chooseCustomServer, type FakeProvider, startProvider, chooseDefaultModelIfNone } from "./support/provider.ts"
+import { chooseCustomServer, type FakeProvider, startProvider } from "./support/provider.ts"
 import { asUser } from "./support/rpc.ts"
 import { ADMIN, apiLogin, serverPerFile, withAdmin } from "./support/server.ts"
 
@@ -45,20 +45,21 @@ test("the empty home leads to a connection, and the user chooses its default mod
   // The kind takes no key: left empty, none is sent.
   // With no default model yet, the form asks for one; nothing is chosen for the user.
   await page.getByRole("button", { name: "Create connection" }).click()
-  await expect(page.getByText("Choose the model new chats use.")).toBeVisible()
+  await expect(page.getByText("Choose your first chat model.")).toBeVisible()
   expect((await admin((api) => api.ListConnections())).length).toBe(0)
   // Test lists the models to choose from.
   await page.getByRole("button", { name: "Test", exact: true }).click()
   await expect(page.getByText("2 models listed")).toBeVisible()
-  await page.getByRole("combobox", { name: "Default model for new chats", exact: true }).click()
+  await page.getByRole("combobox", { name: "Account model", exact: true }).click()
   await page.getByRole("option", { name: "fake-small" }).click()
   await page.getByRole("button", { name: "Create connection" }).click()
   await expect(page.getByText("Found 2 models.")).toBeVisible()
-  const using = page.getByRole("status").filter({ hasText: "for new chats" })
-  await expect(using).toContainText("Using Fake Small for new chats")
+  const using = page.getByRole("status").filter({ hasText: /account model/i })
+  await expect(using).toContainText("Account model set to Fake Small")
   const defaults = await admin((api) => api.GetGenerationDefaults())
   expect(defaults.model).not.toBeNull()
   // Each model's id shows only where it differs from its name.
+  await page.getByRole("tab", { name: "Models", exact: true }).click()
   const models = page.getByRole("table", { name: "Models" })
   await expect(models.getByText("fake-large", { exact: true })).toBeVisible()
 
@@ -78,11 +79,16 @@ test("the empty home leads to a connection, and the user chooses its default mod
   await page.getByLabel("Base URL", { exact: true }).fill(provider.baseUrl)
   const host = new URL(provider.baseUrl).host
   await expect(page.getByLabel("Name", { exact: true })).toHaveAttribute("placeholder", host)
-  await chooseDefaultModelIfNone(page)
+  await expect(page.getByLabel("Account model", { exact: true })).toHaveCount(0)
+  await page.getByRole("button", { name: "Test", exact: true }).click()
+  await page.getByRole("combobox", { name: "Model to test", exact: true }).click()
+  await page.getByRole("option", { name: "fake-large" }).click()
+  await page.getByRole("button", { name: "Send test message" }).click()
+  await expect(page.getByRole("status").filter({ hasText: "It works" })).toContainText("fake-large replied")
   await page.getByRole("button", { name: "Create connection" }).click()
   await expect(page.getByRole("heading", { name: host, exact: true })).toBeVisible()
   await expect(page.getByText("Found 2 models.")).toBeVisible()
-  await expect(page.getByRole("status").filter({ hasText: "for new chats" })).toHaveCount(0)
+  await expect(page.getByRole("status").filter({ hasText: /account model/i })).toHaveCount(0)
   expect((await admin((api) => api.GetGenerationDefaults())).model).toEqual(before.model)
 })
 

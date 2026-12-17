@@ -22,8 +22,8 @@ export const chooseCustomServer = async (page: Page) => {
  * then requires one); otherwise leaves the current default alone.
  */
 export const chooseDefaultModelIfNone = async (page: Page, id = "fake-large") => {
-  const field = page.getByLabel("Default model for new chats", { exact: true })
-  if ((await field.getAttribute("placeholder")) === "Test to list the models") await field.fill(id)
+  const field = page.getByLabel("Account model", { exact: true })
+  if (await field.isVisible()) await field.fill(id)
 }
 
 export interface FakeProvider {

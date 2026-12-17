@@ -94,6 +94,7 @@ const listed = (connectionId: string) =>
 const open = async (page: Page, connectionId: string) => {
   await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
   await page.goto(`${server().url}/settings/connections/${connectionId}`)
+  await page.getByRole("tab", { name: "Models", exact: true }).click()
   await expect(page.getByRole("table", { name: "Models" })).toBeVisible()
 }
 

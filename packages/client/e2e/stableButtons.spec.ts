@@ -116,6 +116,7 @@ for (const width of [1440, 390]) {
     await expect(remove).toBeEnabled()
     expect(await boxes(row)).toEqual(before)
     await audit(page, `connection-keys-${width}`)
+    await page.getByRole("tab", { name: "Models", exact: true }).click()
     await page.getByRole("button", { name: "Edit synthetic", exact: true }).click()
     const model = page.getByRole("dialog")
     const pencil = model.getByRole("button", { name: "Set the output limit yourself", exact: true })
