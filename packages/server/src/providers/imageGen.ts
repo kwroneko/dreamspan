@@ -722,24 +722,109 @@ export const openAiImagesAdapter: ImageGeneratorAdapter = {
 }
 
 /**
- * OpenRouter multimodal image generation (`POST /chat/completions` with `modalities: ["image", "text"]`).
+ * OpenRouter unified Image Generation API:
+ *   1) Primary: `POST /images` (`{ model, prompt, n, response_format, aspect_ratio, seed, background, output_format, input_references }`)
+ *      returning `{ data: [{ b64_json?, url?, media_type? }], usage: { cost? } }`.
+ *   2) Automatic fallback on 404/405/501: `POST /chat/completions` with `modalities: ["image", "text"]`
+ *      and `image_config: { aspect_ratio }` for multimodal chat-only models or older proxies.
  */
 export const openRouterImageAdapter: ImageGeneratorAdapter = {
   id: "openrouter",
   generate: ({ baseUrl, apiKey, headers, fetch: fetchFn, fetchRemoteImage: safeDownloader, scrub, request, signal }) =>
     Effect.gen(function* () {
-      const url = joinUrl(baseUrl, "chat/completions")
       const refs = request.references ?? []
-      const contentParts: Array<Record<string, unknown>> = refs.map((ref) => ({
+      const refParts: Array<Record<string, unknown>> = refs.map((ref) => ({
         type: "image_url",
         image_url: { url: `data:${ref.mime};base64,${Buffer.from(ref.bytes).toString("base64")}` }
       }))
       const prompt = request.negativePrompt?.trim()
         ? `${request.prompt}\n\nAvoid: ${request.negativePrompt.trim()}`
         : request.prompt
-      contentParts.push({ type: "text", text: prompt })
+      const reqHeaders: Record<string, string> = {
+        "content-type": "application/json",
+        accept: "application/json",
+        ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),
+        ...headers
+      }
 
-      const body: Record<string, unknown> = {
+      // 1) Primary: OpenRouter dedicated Image API (`POST /images`)
+      const imagesUrl = joinUrl(baseUrl, "images")
+      const buildImagesBody = (includeOptional: boolean): Record<string, unknown> => ({
+        model: request.modelKey,
+        prompt,
+        n: 1,
+        response_format: "b64_json",
+        ...(request.aspectRatio ? { aspect_ratio: request.aspectRatio } : {}),
+        ...(includeOptional && request.seed !== undefined ? { seed: request.seed } : {}),
+        ...(includeOptional && request.transparent === true ? { background: "transparent", output_format: "png" } : {}),
+        ...(refParts.length > 0 ? { input_references: refParts } : {})
+      })
+
+      const sendImages = (includeOptional: boolean) =>
+        Effect.tryPromise({
+          try: () =>
+            fetchFn(imagesUrl, {
+              method: "POST",
+              headers: reqHeaders,
+              body: JSON.stringify(buildImagesBody(includeOptional)),
+              signal
+            }),
+          catch: (error) => classifyNetworkError(error, scrub)
+        })
+
+      let imagesResponse = yield* sendImages(true)
+      const hasOptionalParams = request.seed !== undefined || request.transparent === true
+      if (imagesResponse.status === 400 && hasOptionalParams) {
+        const errText = yield* Effect.promise(() => imagesResponse.text().catch(() => ""))
+        if (/seed|background|output_format|unsupported|unknown/i.test(errText)) {
+          imagesResponse = yield* sendImages(false)
+        } else {
+          return yield* new ImageGenError({
+            reason: "bad_request",
+            status: 400,
+            message: `400 ${imagesResponse.statusText}${errText ? `: ${scrub(errText).slice(0, 400)}` : ""}`
+          })
+        }
+      }
+
+      if (imagesResponse.ok) {
+        const json = yield* readBoundedJson(imagesResponse, "OpenRouter")
+        const data = Array.isArray(json.data) ? (json.data as Array<Record<string, unknown>>) : []
+        const images: Array<ImageGenOutputImage> = []
+        for (const item of data) {
+          if (images.length >= MAX_IMAGES_PER_RESPONSE) break
+          const revised = typeof item.revised_prompt === "string" ? item.revised_prompt : undefined
+          if (typeof item.b64_json === "string" && item.b64_json.length > 0) {
+            const bytes = Buffer.from(item.b64_json, "base64")
+            images.push(yield* inspectBytes(bytes, revised))
+          } else if (typeof item.url === "string" && item.url.length > 0) {
+            images.push(yield* fetchRemoteImage(item.url, fetchFn, safeDownloader, signal, scrub, revised))
+          }
+        }
+        if (images.length === 0) {
+          return yield* new ImageGenError({
+            reason: "parse",
+            status: imagesResponse.status,
+            message: "OpenRouter returned no images in its response."
+          })
+        }
+        const usage = json.usage && typeof json.usage === "object" ? (json.usage as Record<string, unknown>) : null
+        const costUsd = typeof usage?.cost === "number" ? usage.cost : null
+        const responseModel = typeof json.model === "string" ? json.model : request.modelKey
+        const upstream = typeof json.provider === "string" ? json.provider : null
+        return { images, ...(costUsd !== null ? { costUsd } : {}), responseModel, upstream }
+      }
+
+      // Only fall back to `/chat/completions` if `/images` is not supported (404/405/501).
+      if (imagesResponse.status !== 404 && imagesResponse.status !== 405 && imagesResponse.status !== 501) {
+        return yield* failHttp(imagesResponse, scrub)
+      }
+      yield* Effect.promise(() => imagesResponse.body?.cancel().catch(() => {}) ?? Promise.resolve())
+
+      // 2) Fallback: OpenRouter multimodal `/chat/completions` (`modalities: ["image", "text"]`)
+      const chatUrl = joinUrl(baseUrl, "chat/completions")
+      const contentParts: Array<Record<string, unknown>> = [...refParts, { type: "text", text: prompt }]
+      const chatBody: Record<string, unknown> = {
         model: request.modelKey,
         modalities: ["image", "text"],
         messages: [{ role: "user", content: refs.length > 0 ? contentParts : prompt }],
@@ -748,15 +833,10 @@ export const openRouterImageAdapter: ImageGeneratorAdapter = {
 
       const response = yield* Effect.tryPromise({
         try: () =>
-          fetchFn(url, {
+          fetchFn(chatUrl, {
             method: "POST",
-            headers: {
-              "content-type": "application/json",
-              accept: "application/json",
-              ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),
-              ...headers
-            },
-            body: JSON.stringify(body),
+            headers: reqHeaders,
+            body: JSON.stringify(chatBody),
             signal
           }),
         catch: (error) => classifyNetworkError(error, scrub)

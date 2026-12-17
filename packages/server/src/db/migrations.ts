@@ -583,6 +583,20 @@ export const migrationDefinitions = {
           AND NOT EXISTS (SELECT 1 FROM rollout_media WHERE media_id = OLD.media_id);
       END`
     ]
+  },
+  // Per-user generation metadata (prompt, negative prompt, model, aspect ratio, seed, references)
+  // for generated images so agents can inspect and modify them to generate variations.
+  "0049_media_generations": {
+    statements: [
+      `CREATE TABLE media_generations (
+        owner_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        media_id TEXT NOT NULL REFERENCES media_assets(id) ON DELETE CASCADE,
+        generation_json TEXT NOT NULL CHECK (json_valid(generation_json)),
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (owner_user_id, media_id)
+      ) STRICT`,
+      `CREATE INDEX media_generations_media ON media_generations(media_id)`
+    ]
   }
 } satisfies Readonly<Record<string, MigrationDefinition>>
 

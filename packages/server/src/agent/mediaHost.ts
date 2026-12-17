@@ -49,7 +49,7 @@ export const makeRolloutMediaHost = (input: {
           })
       }
     : {}),
-  saveRolloutImage: (bytes) =>
+  saveRolloutImage: (bytes, _fallbackMime, generation) =>
     Effect.gen(function* () {
       if (bytes.byteLength === 0 || bytes.byteLength > MAX_SAVE_IMAGE_BYTES) {
         return yield* Effect.fail(new Error("Image bytes are empty or exceed the 32 MiB limit."))
@@ -71,7 +71,8 @@ export const makeRolloutMediaHost = (input: {
             mime: info.mime,
             byteSize: bytes.byteLength,
             width: info.width,
-            height: info.height
+            height: info.height,
+            ...(generation ? { generation } : {})
           })
           .pipe(
             Effect.tapError(() =>

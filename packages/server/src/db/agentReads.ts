@@ -26,7 +26,7 @@ import { SqlClient } from "effect/sql"
 import { placedSteps, stepsOf } from "../agent/steps.ts"
 import type { FrozenTool } from "../agent/tools.ts"
 import { loadPoints } from "../agent/toolLoading.ts"
-import { NotFound, type ReadOps } from "./ops.ts"
+import { type ImageGenerationMeta, NotFound, type ReadOps } from "./ops.ts"
 import { STRETCH_VIEW } from "@dreamspan/shared/knowledge.ts"
 import { pathPieces, positionOf, rearranges } from "./displayPath.ts"
 import { shownIn, slotDeletedIn } from "./forkState.ts"
@@ -1154,7 +1154,8 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
           name: a.name,
           kind: a.kind,
           description: a.description,
-          ...(a.characterIds?.length ? { characterIds: [...a.characterIds] } : {})
+          ...(a.characterIds?.length ? { characterIds: [...a.characterIds] } : {}),
+          ...(a.prompt ? { prompt: a.prompt } : {})
         }))
 
         const awaySet = new Set(state.away)
@@ -1264,7 +1265,7 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
           }
         }
 
-        const rolloutMedia = rolloutId
+        const rolloutMediaRaw = rolloutId
           ? (yield* sql<{ media_id: string; mime: string; width: number | null; height: number | null }>`
                 SELECT rm.media_id, m.mime, m.width, m.height
                 FROM rollout_media rm JOIN media_assets m ON m.id = rm.media_id
@@ -1282,15 +1283,60 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
             }))
           : []
 
-        return {
-          activeBackground,
-          chatBackgrounds,
-          globalBackgrounds,
-          storyAssets,
-          cardAssets,
-          recentAttachments,
-          rolloutMedia
+        // Batch-load stored generation prompts & settings for all returned mediaIds (scoped to owner).
+        const allMediaIds = [
+          ...new Set([
+            ...(activeBackground?.mode === "image" ? [activeBackground.mediaId] : []),
+            ...chatBackgrounds.map((b) => b.mediaId),
+            ...globalBackgrounds.map((b) => b.mediaId),
+            ...storyAssets.map((a) => a.mediaId),
+            ...recentAttachments.map((a) => a.mediaId),
+            ...rolloutMediaRaw.map((m) => m.mediaId)
+          ])
+        ]
+        const genByMedia = new Map<string, ImageGenerationMeta>()
+        if (allMediaIds.length > 0) {
+          const genRows = yield* sql<{ media_id: string; generation_json: string }>`
+            SELECT media_id, generation_json FROM media_generations
+            WHERE owner_user_id = ${userId} AND media_id IN ${sql.in(allMediaIds)}`
+          for (const g of genRows) {
+            try {
+              genByMedia.set(g.media_id, JSON.parse(g.generation_json) as ImageGenerationMeta)
+            } catch {
+              // ignore malformed JSON
+            }
+          }
         }
-      }).pipe(query("ListStoryVisualAssets"))
+        const withGen = <T extends { readonly mediaId: string }>(item: T) => {
+          const gen = genByMedia.get(item.mediaId)
+          return gen ? { ...item, generation: gen } : item
+        }
+
+        return {
+          activeBackground:
+            activeBackground?.mode === "image" && genByMedia.has(activeBackground.mediaId)
+              ? { ...activeBackground, generation: genByMedia.get(activeBackground.mediaId)! }
+              : activeBackground,
+          chatBackgrounds: chatBackgrounds.map(withGen),
+          globalBackgrounds: globalBackgrounds.map(withGen),
+          storyAssets: storyAssets.map(withGen),
+          cardAssets,
+          recentAttachments: recentAttachments.map(withGen),
+          rolloutMedia: rolloutMediaRaw.map(withGen)
+        }
+      }).pipe(query("ListStoryVisualAssets")),
+
+    GetMediaGeneration: ({ userId, mediaId }) =>
+      Effect.gen(function* () {
+        const [row] = yield* sql<{ generation_json: string }>`
+          SELECT generation_json FROM media_generations
+          WHERE owner_user_id = ${userId} AND media_id = ${mediaId}`
+        if (!row) return null
+        try {
+          return JSON.parse(row.generation_json) as ImageGenerationMeta
+        } catch {
+          return null
+        }
+      }).pipe(query("GetMediaGeneration"))
   } satisfies Partial<Parameters<typeof ReadOps.of>[0]>
 })

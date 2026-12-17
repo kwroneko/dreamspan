@@ -116,7 +116,7 @@ export const buildStoryAssetsManifest = (
         }
 
         if (sections.length === 0) return ""
-        return `<story_assets>\nExisting visual assets on this branch. Reuse matching backgrounds/assets instead of regenerating; call list_assets for full details or inspect_image(media_id) to view an image.\n\n${sections.join("\n\n")}\n</story_assets>`
+        return `<story_assets>\nExisting visual assets on this branch. Reuse matching backgrounds/assets instead of regenerating; call list_assets or inspect_image(media_id) to view an image and inspect its stored generation prompt & settings (model, aspect ratio, seed, references) for making variations.\n\n${sections.join("\n\n")}\n</story_assets>`
       }),
       Effect.orElseSucceed(() => "")
     )

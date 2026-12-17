@@ -205,7 +205,8 @@ describe("0002_files", () => {
           "connection_disabled",
           "credential_last_selected",
           "rollout_media",
-          "rollout_media_trigger"
+          "rollout_media_trigger",
+          "media_generations"
         ]
       )
       // The existing row is kept, an image by default.
@@ -617,7 +618,8 @@ it.effect("fresh defaults include composer guidance, branch additions and global
       "0045_connection_disabled",
       "0046_credential_last_selected",
       "0047_rollout_media",
-      "0048_rollout_media_trigger"
+      "0048_rollout_media_trigger",
+      "0049_media_generations"
     ])
   }).pipe(Effect.provide(layer()))
 )

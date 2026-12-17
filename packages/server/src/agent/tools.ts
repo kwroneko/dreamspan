@@ -69,7 +69,8 @@ export interface ToolContext {
     >
     readonly saveRolloutImage: (
       bytes: Uint8Array,
-      fallbackMime?: string
+      fallbackMime?: string,
+      generation?: import("../db/ops.ts").ImageGenerationMeta
     ) => Effect.Effect<
       {
         readonly mediaId: string

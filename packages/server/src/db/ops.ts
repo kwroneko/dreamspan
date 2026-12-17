@@ -628,6 +628,25 @@ export const ImportedMedia = Schema.Struct({
   height: Schema.NullOr(Schema.Int)
 })
 
+/** Stored generation prompt & parameters for a generated image, scoped to its owner. */
+export const ImageGenerationMeta = Schema.Struct({
+  prompt: Schema.String.check(Schema.isMaxLength(8000)),
+  negativePrompt: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(2000))),
+  revisedPrompt: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(8000))),
+  connectionId: Schema.optionalKey(ConnectionId),
+  modelId: Schema.optionalKey(ModelId),
+  modelKey: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(256))),
+  aspectRatio: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(16))),
+  seed: Schema.optionalKey(Schema.Int),
+  transparent: Schema.optionalKey(Schema.Boolean),
+  steps: Schema.optionalKey(Schema.Int),
+  scale: Schema.optionalKey(Schema.Number),
+  referenceMediaIds: Schema.optionalKey(
+    Schema.Array(Schema.String.check(Schema.isMaxLength(100))).check(Schema.isMaxLength(8))
+  )
+})
+export type ImageGenerationMeta = typeof ImageGenerationMeta.Type
+
 /** A card portrait an agent set from an image, already written to media storage. */
 const AgentPortrait = Schema.Struct({
   sha256: Sha256,
@@ -4839,7 +4858,8 @@ const WriteOpsLibraryOwn = RpcGroup.make(
       mime: Schema.String,
       byteSize: Schema.Int,
       width: Schema.NullOr(Schema.Int),
-      height: Schema.NullOr(Schema.Int)
+      height: Schema.NullOr(Schema.Int),
+      generation: Schema.optionalKey(ImageGenerationMeta)
     },
     success: Schema.Struct({ mediaId: Schema.String }),
     error: Schema.Union([NotFound, StorageError])
@@ -6568,6 +6588,12 @@ const ReadOpsOwn = RpcGroup.make(
     success: StoredFile,
     error: Schema.Union([NotFound, StorageError])
   }),
+  /** Stored generation prompt & parameters for a generated image owned by the user, or null. */
+  Rpc.make("GetMediaGeneration", {
+    payload: { userId: UserId, mediaId: Schema.String },
+    success: Schema.NullOr(ImageGenerationMeta),
+    error: StorageError
+  }),
   /** Reusable visual assets visible to story agents on a branch (spec/IMAGE-MODELS-AND-SIDECAR.md §3.2). */
   Rpc.make("ListStoryVisualAssets", {
     payload: {
@@ -6583,7 +6609,8 @@ const ReadOpsOwn = RpcGroup.make(
           mode: Schema.Literals(["image", "solid", "default"]),
           mediaId: Schema.optionalKey(Schema.String),
           name: Schema.optionalKey(Schema.String),
-          description: Schema.optionalKey(Schema.String)
+          description: Schema.optionalKey(Schema.String),
+          generation: Schema.optionalKey(ImageGenerationMeta)
         })
       ),
       chatBackgrounds: Schema.Array(
@@ -6591,7 +6618,8 @@ const ReadOpsOwn = RpcGroup.make(
           mediaId: Schema.String,
           name: Schema.String,
           description: Schema.optionalKey(Schema.String),
-          addedAt: Schema.Int
+          addedAt: Schema.Int,
+          generation: Schema.optionalKey(ImageGenerationMeta)
         })
       ),
       globalBackgrounds: Schema.Array(
@@ -6599,7 +6627,8 @@ const ReadOpsOwn = RpcGroup.make(
           mediaId: Schema.String,
           name: Schema.String,
           description: Schema.optionalKey(Schema.String),
-          addedAt: Schema.Int
+          addedAt: Schema.Int,
+          generation: Schema.optionalKey(ImageGenerationMeta)
         })
       ),
       storyAssets: Schema.Array(
@@ -6609,7 +6638,9 @@ const ReadOpsOwn = RpcGroup.make(
           name: Schema.String,
           kind: Schema.Literals(["background", "character_ref", "location", "other"]),
           description: Schema.String,
-          characterIds: Schema.optionalKey(Schema.Array(Schema.String))
+          characterIds: Schema.optionalKey(Schema.Array(Schema.String)),
+          prompt: Schema.optionalKey(Schema.String),
+          generation: Schema.optionalKey(ImageGenerationMeta)
         })
       ),
       cardAssets: Schema.Array(
@@ -6634,7 +6665,8 @@ const ReadOpsOwn = RpcGroup.make(
           versionId: Schema.String,
           speakerName: Schema.NullOr(Schema.String),
           altText: Schema.NullOr(Schema.String),
-          excluded: Schema.Boolean
+          excluded: Schema.Boolean,
+          generation: Schema.optionalKey(ImageGenerationMeta)
         })
       ),
       rolloutMedia: Schema.Array(
@@ -6642,7 +6674,8 @@ const ReadOpsOwn = RpcGroup.make(
           mediaId: Schema.String,
           mime: Schema.String,
           width: Schema.NullOr(Schema.Int),
-          height: Schema.NullOr(Schema.Int)
+          height: Schema.NullOr(Schema.Int),
+          generation: Schema.optionalKey(ImageGenerationMeta)
         })
       )
     }),

@@ -5,9 +5,26 @@ import type { ConnectionId, ModelId } from "@dreamspan/shared/providers.ts"
 import { isImageGenModel } from "@dreamspan/shared/providers.ts"
 import { Type, type Static } from "@earendil-works/pi-ai"
 import { Effect } from "effect"
+import type { ImageGenerationMeta } from "../../db/ops.ts"
 import type { ImageAspectRatio, ImageGenReference, ImageReferenceRole } from "../../providers/imageGen.ts"
 import { savedToolResult } from "../toolData.ts"
 import type { RolloutTool, ToolContext, ToolOutput } from "../tools.ts"
+
+const formatGenerationMeta = (meta: ImageGenerationMeta): string => {
+  const lines: Array<string> = [`Prompt: ${meta.prompt}`]
+  if (meta.negativePrompt) lines.push(`Negative prompt: ${meta.negativePrompt}`)
+  if (meta.revisedPrompt && meta.revisedPrompt !== meta.prompt) lines.push(`Revised prompt: ${meta.revisedPrompt}`)
+  const settings: Array<string> = []
+  if (meta.modelKey) settings.push(`model=${meta.modelKey}`)
+  if (meta.aspectRatio) settings.push(`aspect_ratio=${meta.aspectRatio}`)
+  if (meta.seed !== undefined) settings.push(`seed=${meta.seed}`)
+  if (meta.steps !== undefined) settings.push(`steps=${meta.steps}`)
+  if (meta.scale !== undefined) settings.push(`scale=${meta.scale}`)
+  if (meta.transparent) settings.push("transparent=true")
+  if (settings.length > 0) lines.push(`Settings: ${settings.join(", ")}`)
+  if (meta.referenceMediaIds?.length) lines.push(`Reference mediaIds: ${meta.referenceMediaIds.join(", ")}`)
+  return lines.join("\n")
+}
 
 const strict = { additionalProperties: false } as const
 const MAX_GENERATE_PER_ROLLOUT = 3
@@ -119,21 +136,26 @@ export const inspectImageTool: RolloutTool<Static<typeof inspectImageParams>> = 
   effect: "read",
   explanation: "Load a card portrait, background, or chat image by mediaId into vision context on demand.",
   description:
-    "View an image by its mediaId (from list_assets, <story_assets>, or an earlier tool call) so you can inspect visual details, character appearance, outfit, or scene continuity.",
+    "View an image by its mediaId (from list_assets, <story_assets>, or an earlier tool call) and inspect its stored generation prompt & settings (model, aspect ratio, seed, negative prompt, references) so you can verify visual details or create variations.",
   parameters: inspectImageParams,
   summarize: ({ media_id }) => media_id,
   execute: (ctx, { media_id }) =>
     safely(
       Effect.gen(function* () {
         if (!ctx.media) return { text: "Image inspection is unavailable in this run.", isError: true }
-        const file = yield* ctx.media.readOwnedMedia(media_id.trim(), { maxBytes: MAX_INSPECT_BYTES })
+        const id = media_id.trim()
+        const file = yield* ctx.media.readOwnedMedia(id, { maxBytes: MAX_INSPECT_BYTES })
+        const gen = yield* ctx.reader
+          .GetMediaGeneration({ userId: ctx.userId, mediaId: id })
+          .pipe(Effect.orElseSucceed(() => null))
+        const metaBlock = gen ? `\n\nGeneration details:\n${formatGenerationMeta(gen)}` : ""
         if (!ctx.vision) {
           return {
-            text: `Loaded image ${media_id.trim()} (${file.mime}, ${file.bytes.byteLength} bytes), but the current model does not support vision input.`
+            text: `Loaded image ${id} (${file.mime}, ${file.bytes.byteLength} bytes), but the current model does not support vision input.${metaBlock}`
           }
         }
         return {
-          text: `Inspecting image ${media_id.trim()} (${file.mime}, ${Math.round(file.bytes.byteLength / 1024)} KB).`,
+          text: `Inspecting image ${id} (${file.mime}, ${Math.round(file.bytes.byteLength / 1024)} KB).${metaBlock}`,
           images: [{ data: Buffer.from(file.bytes).toString("base64"), mimeType: file.mime }]
         }
       })
@@ -172,6 +194,14 @@ const generateImageParams = Type.Object(
       description: "Detailed visual prompt describing subject, composition, lighting, setting, mood, and style."
     }),
     negative_prompt: Type.Optional(Type.String({ maxLength: 2000 })),
+    variation_of: Type.Optional(
+      Type.String({
+        minLength: 1,
+        maxLength: 100,
+        description:
+          "Optional mediaId of an existing image to make a variation of: automatically inherits its stored generation settings (model, aspect_ratio, negative_prompt, steps, scale, transparent) unless overridden, and passes it as a visual reference."
+      })
+    ),
     aspect_ratio: Type.Optional(AspectRatioSchema),
     reference_media_ids: Type.Optional(
       Type.Array(Type.String({ minLength: 1, maxLength: 100 }), {
@@ -188,14 +218,18 @@ const generateImageParams = Type.Object(
       })
     ),
     transparent: Type.Optional(
-      Type.Boolean({ description: "Request transparent background where supported (e.g. NovelAI V5 / OpenAI Images)." })
+      Type.Boolean({
+        description: "Request transparent background where supported (e.g. NovelAI V5 / OpenAI Images / OpenRouter)."
+      })
     ),
     seed: Type.Optional(Type.Integer({ minimum: 0, maximum: 4294967295 })),
+    steps: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })),
+    scale: Type.Optional(Type.Number({ minimum: 0, maximum: 30 })),
     model: Type.Optional(
       Type.String({
         maxLength: 300,
         description:
-          "Optional model key or '<connectionId> <modelId>' override; omit to use the chat/account default image model."
+          "Optional model key or '<connectionId> <modelId>' override; omit to use the chat/account default image model (or the source image's model when variation_of is set)."
       })
     )
   },
@@ -248,7 +282,7 @@ export const generateImageTool: RolloutTool<Static<typeof generateImageParams>> 
   effect: "read",
   explanation: "Generate an image with the configured image model (supports character/scene references and vision QA).",
   description:
-    "Generate a draft image using the chat or account's image model. Returns a mediaId (and displays the image if you have vision so you can inspect quality before committing). Does NOT attach the image to the message or change the background automatically — call attach_image, set_chat_background, or save_asset with the returned mediaId once satisfied.",
+    "Generate a draft image using the chat or account's image model (or pass variation_of=<mediaId> to inherit an existing image's settings and use it as a reference while modifying the prompt). Returns a mediaId (and displays the image if you have vision so you can inspect quality before committing). Does NOT attach the image to the message or change the background automatically — call attach_image, set_chat_background, or save_asset with the returned mediaId once satisfied.",
   parameters: generateImageParams,
   summarize: ({ prompt, aspect_ratio }) =>
     `${aspect_ratio ? `[${aspect_ratio}] ` : ""}${prompt.replace(/\s+/g, " ").trim().slice(0, 80)}`,
@@ -271,25 +305,53 @@ export const generateImageTool: RolloutTool<Static<typeof generateImageParams>> 
             isError: true
           }
         }
-        const target = yield* resolveImageTarget(ctx, args.model)
-        const refSpecs: Array<{
+
+        const variationId = args.variation_of?.trim()
+        const baseGen = variationId
+          ? yield* ctx.reader
+              .GetMediaGeneration({ userId: ctx.userId, mediaId: variationId })
+              .pipe(Effect.orElseSucceed(() => null))
+          : null
+
+        const inheritedModelOverride =
+          args.model ??
+          (baseGen?.connectionId && baseGen.modelId ? `${baseGen.connectionId} ${baseGen.modelId}` : baseGen?.modelKey)
+        const target = yield* resolveImageTarget(ctx, inheritedModelOverride).pipe(
+          Effect.catch((err) =>
+            !args.model && inheritedModelOverride ? resolveImageTarget(ctx, undefined) : Effect.fail(err)
+          )
+        )
+
+        const effectiveNegative = args.negative_prompt ?? baseGen?.negativePrompt
+        const effectiveAspect = (args.aspect_ratio ?? baseGen?.aspectRatio) as ImageAspectRatio | undefined
+        const effectiveTransparent = args.transparent ?? baseGen?.transparent
+        const effectiveSteps = args.steps ?? baseGen?.steps
+        const effectiveScale = args.scale ?? baseGen?.scale
+
+        const explicitRefs: Array<{
           readonly mediaId: string
           readonly role?: ImageReferenceRole
           readonly caption?: string
           readonly strength?: number
         }> = [
           ...(args.references ?? []).map((r) => ({
-            mediaId: r.media_id,
+            mediaId: r.media_id.trim(),
             ...(r.role ? { role: r.role } : {}),
             ...(r.caption ? { caption: r.caption } : {}),
             ...(r.strength !== undefined ? { strength: r.strength } : {})
           })),
-          ...(args.reference_media_ids ?? []).map((id) => ({ mediaId: id }))
+          ...(args.reference_media_ids ?? []).map((id) => ({ mediaId: id.trim() }))
+        ]
+        const refSpecs = [
+          ...(variationId && !explicitRefs.some((r) => r.mediaId === variationId)
+            ? [{ mediaId: variationId, role: "scene" as const }]
+            : []),
+          ...explicitRefs
         ].slice(0, 4)
 
         const references: Array<ImageGenReference> = []
         for (const spec of refSpecs) {
-          const loaded = yield* ctx.media.readOwnedMedia(spec.mediaId.trim(), { maxBytes: MAX_REFERENCE_BYTES })
+          const loaded = yield* ctx.media.readOwnedMedia(spec.mediaId, { maxBytes: MAX_REFERENCE_BYTES })
           references.push({
             bytes: loaded.bytes,
             mime: loaded.mime,
@@ -307,11 +369,13 @@ export const generateImageTool: RolloutTool<Static<typeof generateImageParams>> 
             modelId: target.modelId,
             request: {
               prompt: args.prompt,
-              ...(args.negative_prompt ? { negativePrompt: args.negative_prompt } : {}),
-              ...(args.aspect_ratio ? { aspectRatio: args.aspect_ratio as ImageAspectRatio } : {}),
+              ...(effectiveNegative ? { negativePrompt: effectiveNegative } : {}),
+              ...(effectiveAspect ? { aspectRatio: effectiveAspect } : {}),
               ...(references.length > 0 ? { references } : {}),
-              ...(args.transparent !== undefined ? { transparent: args.transparent } : {}),
-              ...(args.seed !== undefined ? { seed: args.seed } : {})
+              ...(effectiveTransparent !== undefined ? { transparent: effectiveTransparent } : {}),
+              ...(args.seed !== undefined ? { seed: args.seed } : {}),
+              ...(effectiveSteps !== undefined ? { steps: effectiveSteps } : {}),
+              ...(effectiveScale !== undefined ? { scale: effectiveScale } : {})
             }
           })
           .pipe(
@@ -319,11 +383,26 @@ export const generateImageTool: RolloutTool<Static<typeof generateImageParams>> 
             Effect.mapError((e) => new Error(e.message))
           )
 
+        const refIds = refSpecs.map((r) => r.mediaId)
         const savedLines: Array<string> = []
         const visionImages: Array<{ readonly data: string; readonly mimeType: string }> = []
         for (let i = 0; i < generated.images.length; i++) {
           const img = generated.images[i]!
-          const saved = yield* ctx.media.saveRolloutImage(img.bytes, img.mime)
+          const genMeta: ImageGenerationMeta = {
+            prompt: args.prompt,
+            ...(effectiveNegative ? { negativePrompt: effectiveNegative } : {}),
+            ...(img.revisedPrompt ? { revisedPrompt: img.revisedPrompt } : {}),
+            connectionId: target.connectionId,
+            modelId: target.modelId,
+            ...(generated.responseModel ? { modelKey: generated.responseModel } : {}),
+            ...(effectiveAspect ? { aspectRatio: effectiveAspect } : {}),
+            ...(args.seed !== undefined ? { seed: args.seed } : {}),
+            ...(effectiveTransparent !== undefined ? { transparent: effectiveTransparent } : {}),
+            ...(effectiveSteps !== undefined ? { steps: effectiveSteps } : {}),
+            ...(effectiveScale !== undefined ? { scale: effectiveScale } : {}),
+            ...(refIds.length > 0 ? { referenceMediaIds: refIds } : {})
+          }
+          const saved = yield* ctx.media.saveRolloutImage(img.bytes, img.mime, genMeta)
           const dims = saved.width && saved.height ? `${saved.width}x${saved.height}` : "unknown size"
           savedLines.push(
             `Generated image ${i + 1}: mediaId="${saved.mediaId}" (${saved.mime}, ${dims})${img.revisedPrompt ? `\nRevised prompt: ${img.revisedPrompt}` : ""}`
@@ -432,6 +511,13 @@ const saveAssetParams = Type.Object(
         description: "Optional stable slug id; pass an existing asset id to update it in place."
       })
     ),
+    prompt: Type.Optional(
+      Type.String({
+        maxLength: 2000,
+        description:
+          "Optional generation prompt to store with this asset (auto-populated from the image's generation metadata if omitted)."
+      })
+    ),
     character_ids: Type.Optional(Type.Array(Type.String({ maxLength: 100 }), { maxItems: 16 }))
   },
   strict
@@ -455,9 +541,17 @@ export const saveAssetTool: RolloutTool<Static<typeof saveAssetParams>> = {
     "Save a mediaId into this branch's reusable visual asset catalog with a memorable name and description (e.g. a character reference sheet, outfit variant, or recurring location) so future turns can find and reuse it without regenerating.",
   parameters: saveAssetParams,
   summarize: ({ name, kind }) => `${name} (${kind})`,
-  execute: (ctx, { media_id, name, kind, description, id, character_ids }) =>
+  execute: (ctx, { media_id, name, kind, description, id, prompt, character_ids }) =>
     safely(
       Effect.gen(function* () {
+        const mediaId = media_id.trim()
+        const storedGen =
+          prompt === undefined
+            ? yield* ctx.reader
+                .GetMediaGeneration({ userId: ctx.userId, mediaId })
+                .pipe(Effect.orElseSucceed(() => null))
+            : null
+        const effectivePrompt = (prompt?.trim() || storedGen?.prompt)?.slice(0, 2000)
         const assetId = id?.trim() || `${kind}_${slugify(name)}`
         const saved = yield* ctx.writer.ApplyRolloutEffect({
           userId: ctx.userId,
@@ -468,18 +562,16 @@ export const saveAssetTool: RolloutTool<Static<typeof saveAssetParams>> = {
               key: "chat.asset",
               value: {
                 id: assetId,
-                mediaId: media_id.trim(),
+                mediaId,
                 name: name.trim(),
                 kind,
                 description: description.trim(),
-                ...(character_ids?.length ? { characterIds: character_ids } : {})
+                ...(character_ids?.length ? { characterIds: character_ids } : {}),
+                ...(effectivePrompt ? { prompt: effectivePrompt } : {})
               }
             }
           ],
-          result: savedToolResult(
-            ctx,
-            `Saved ${kind} asset "${name.trim()}" (id="${assetId}", mediaId="${media_id.trim()}").`
-          )
+          result: savedToolResult(ctx, `Saved ${kind} asset "${name.trim()}" (id="${assetId}", mediaId="${mediaId}").`)
         })
         return { text: saved.result }
       })

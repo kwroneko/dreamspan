@@ -38,6 +38,11 @@ const ONE_PX_PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC",
   "base64"
 )
+/** Distinct valid 1x1 blue PNG (67 bytes) for variation tests. */
+const ONE_PX_BLUE_PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgcPgPAAGDAUDj26nXAAAAAElFTkSuQmCC",
+  "base64"
+)
 
 /** Builds a minimal valid stored-entry ZIP archive containing the given files. */
 const makeStoredZip = (files: ReadonlyArray<{ readonly name: string; readonly bytes: Uint8Array }>): Uint8Array => {
@@ -158,15 +163,6 @@ describe("Unit 1: Image-model discovery & wire adapters", () => {
                     pricing: { prompt: "0.0000003", completion: "0.00003", image: "0.039" }
                   },
                   {
-                    id: "black-forest-labs/flux.2-pro",
-                    name: "Flux 2 Pro",
-                    architecture: {
-                      input_modalities: ["text"],
-                      output_modalities: ["image"]
-                    },
-                    pricing: { image: "0.05" }
-                  },
-                  {
                     id: "anthropic/claude-sonnet-4",
                     name: "Claude Sonnet 4",
                     context_length: 200000,
@@ -175,6 +171,41 @@ describe("Unit 1: Image-model discovery & wire adapters", () => {
                       output_modalities: ["text"]
                     },
                     pricing: { prompt: "0.000003", completion: "0.000015", image: "0.0048" }
+                  }
+                ]
+              })
+            )
+            return
+          }
+          if (req.url === "/or/models?output_modalities=image") {
+            res.end(
+              JSON.stringify({
+                data: [
+                  {
+                    id: "black-forest-labs/flux.2-pro",
+                    name: "Flux 2 Pro",
+                    architecture: {
+                      input_modalities: ["text"],
+                      output_modalities: ["image"]
+                    },
+                    pricing: { image: "0.05" }
+                  }
+                ]
+              })
+            )
+            return
+          }
+          if (req.url === "/or/images/models") {
+            res.end(
+              JSON.stringify({
+                data: [
+                  {
+                    id: "bytedance-seed/seedream-4.5",
+                    name: "Seedream 4.5",
+                    supported_parameters: {
+                      aspect_ratio: { type: "enum", values: ["1:1", "16:9"] },
+                      input_references: { type: "range", min: 0, max: 4 }
+                    }
                   }
                 ]
               })
@@ -222,17 +253,18 @@ describe("Unit 1: Image-model discovery & wire adapters", () => {
           res.end("{}")
         })
 
-        // OpenRouter custom-proxy URL still tags imageWire="openrouter" via openrouter lister
+        // OpenRouter lister merges /models, /models?output_modalities=image, and /images/models,
         // and NEVER stamps OpenRouter's `pricing.image` (input vision price) onto text models' perRequest.
         const orModels = yield* modelListers.openrouter({
-          baseUrl: "https://my-or-proxy.example/api/v1",
+          baseUrl: `${server.url}/or`,
           apiKey: "k",
           headers: {},
-          fetch: (_input, init) => fetch(`${server.url}/or/models`, init),
+          fetch,
           scrub: (s) => s
         })
         const orGemini = orModels.find((m) => m.key === "google/gemini-2.5-flash-image")
         const orFlux = orModels.find((m) => m.key === "black-forest-labs/flux.2-pro")
+        const orSeedream = orModels.find((m) => m.key === "bytedance-seed/seedream-4.5")
         const orClaude = orModels.find((m) => m.key === "anthropic/claude-sonnet-4")
         assert.isTrue(orGemini?.upstream.imageGen)
         assert.isUndefined(orGemini?.upstream.imageOnly)
@@ -240,7 +272,12 @@ describe("Unit 1: Image-model discovery & wire adapters", () => {
         assert.isUndefined(orGemini?.upstream.price?.perRequest)
         assert.isTrue(orFlux?.upstream.imageGen)
         assert.isTrue(orFlux?.upstream.imageOnly)
+        assert.strictEqual(orFlux?.upstream.imageWire, "openrouter")
         assert.strictEqual(orFlux?.upstream.price?.perRequest, 0.05)
+        assert.isTrue(orSeedream?.upstream.imageGen)
+        assert.isTrue(orSeedream?.upstream.imageOnly)
+        assert.strictEqual(orSeedream?.upstream.imageWire, "openrouter")
+        assert.strictEqual(orSeedream?.upstream.name, "Seedream 4.5")
         assert.isUndefined(orClaude?.upstream.imageGen)
         assert.isUndefined(orClaude?.upstream.price?.perRequest)
 
@@ -401,7 +438,8 @@ describe("Unit 1: Image-model discovery & wire adapters", () => {
   it.effect("fal.ai, OpenAI, OpenRouter, and Google image adapters decode image bytes cleanly", () =>
     Effect.scoped(
       Effect.gen(function* () {
-        const server = yield* withHttpServer((req, res) => {
+        let seenOrImagesBody: Record<string, unknown> | null = null
+        const server = yield* withHttpServer((req, res, body) => {
           if (req.url === "/img.png") {
             res.setHeader("content-type", "image/png")
             res.end(ONE_PX_PNG)
@@ -420,6 +458,17 @@ describe("Unit 1: Image-model discovery & wire adapters", () => {
           }
           if (req.url === "/oa/v1/images/generations" || req.url === "/oa/v1/images/edits") {
             res.end(JSON.stringify({ data: [{ b64_json: ONE_PX_PNG.toString("base64") }] }))
+            return
+          }
+          if (req.url === "/or-native/images") {
+            seenOrImagesBody = JSON.parse(body.toString("utf8")) as Record<string, unknown>
+            res.end(
+              JSON.stringify({
+                created: 1748372400,
+                data: [{ b64_json: ONE_PX_PNG.toString("base64"), media_type: "image/png" }],
+                usage: { prompt_tokens: 10, completion_tokens: 1000, total_tokens: 1010, cost: 0.04 }
+              })
+            )
             return
           }
           if (req.url === "/or/chat/completions") {
@@ -531,6 +580,33 @@ describe("Unit 1: Image-model discovery & wire adapters", () => {
         })
         assert.strictEqual(oaEditOut.images.length, 1)
 
+        // OpenRouter primary unified Image API (`POST /images`) with references & transparency
+        const orNativeOut = yield* openRouterImageAdapter.generate({
+          baseUrl: `${server.url}/or-native`,
+          apiKey: "or-k",
+          headers: {},
+          fetch,
+          scrub: (s) => s,
+          request: {
+            modelKey: "bytedance-seed/seedream-4.5",
+            prompt: "starlit tower",
+            aspectRatio: "16:9",
+            seed: 42,
+            transparent: true,
+            references: [{ bytes: ONE_PX_PNG, mime: "image/png" }]
+          },
+          signal
+        })
+        assert.strictEqual(orNativeOut.images.length, 1)
+        assert.strictEqual(orNativeOut.costUsd, 0.04)
+        assert.strictEqual(seenOrImagesBody?.["model"], "bytedance-seed/seedream-4.5")
+        assert.strictEqual(seenOrImagesBody?.["aspect_ratio"], "16:9")
+        assert.strictEqual(seenOrImagesBody?.["seed"], 42)
+        assert.strictEqual(seenOrImagesBody?.["background"], "transparent")
+        assert.strictEqual(seenOrImagesBody?.["output_format"], "png")
+        assert.isArray(seenOrImagesBody?.["input_references"])
+
+        // OpenRouter automatic fallback to `/chat/completions` when `/images` returns 404
         const orOut = yield* openRouterImageAdapter.generate({
           baseUrl: `${server.url}/or`,
           apiKey: "or-k",
@@ -815,6 +891,27 @@ describe("Unit 3: End-to-end Image Generation + Non-Blocking Sidecar Pass", () =
                                   description: "Establishing shot of the harbor pier at night"
                                 })
                               }
+                            },
+                            {
+                              index: 3,
+                              id: "call_sc_inspect",
+                              type: "function",
+                              function: {
+                                name: "inspect_image",
+                                arguments: JSON.stringify({ media_id: generatedMediaId })
+                              }
+                            },
+                            {
+                              index: 4,
+                              id: "call_sc_variation",
+                              type: "function",
+                              function: {
+                                name: "generate_image",
+                                arguments: JSON.stringify({
+                                  variation_of: generatedMediaId,
+                                  prompt: "stormy harbor pier at dawn, crashing waves"
+                                })
+                              }
                             }
                           ]
                         }
@@ -856,11 +953,24 @@ describe("Unit 3: End-to-end Image Generation + Non-Blocking Sidecar Pass", () =
 
         // Mock NovelAI V5 server
         let naiCalls = 0
+        const naiBodies: Array<{
+          readonly parameters?: {
+            readonly width?: number
+            readonly height?: number
+            readonly director_reference_images?: ReadonlyArray<string>
+          }
+        }> = []
         const zipBody = makeStoredZip([{ name: "image_0.png", bytes: ONE_PX_PNG }])
-        const nai = yield* withHttpServer((_req, res) => {
+        const zipBodyVariation = makeStoredZip([{ name: "image_0.png", bytes: ONE_PX_BLUE_PNG }])
+        const nai = yield* withHttpServer((_req, res, body) => {
           naiCalls++
+          try {
+            naiBodies.push(JSON.parse(body.toString("utf8")) as (typeof naiBodies)[number])
+          } catch {
+            // ignore
+          }
           res.setHeader("content-type", "application/x-zip-compressed")
-          res.end(zipBody)
+          res.end(naiCalls === 1 ? zipBody : zipBodyVariation)
         })
 
         const api = yield* client()
@@ -942,7 +1052,18 @@ describe("Unit 3: End-to-end Image Generation + Non-Blocking Sidecar Pass", () =
           events.some((e) => e._tag === "Sidecar" && e.versionId === version.id && e.status === "done")
         )
 
-        assert.strictEqual(naiCalls, 1, `Expected 1 NovelAI call; seenLlm[3]=${seenLlm[3]?.text ?? "none"}`)
+        assert.strictEqual(
+          naiCalls,
+          2,
+          `Expected 2 NovelAI calls (initial + variation); seenLlm[3]=${seenLlm[3]?.text ?? "none"}`
+        )
+        // Variation inherited 16:9 (1216x832) AND automatically passed the source image as a visual reference!
+        assert.strictEqual(naiBodies[1]?.parameters?.width, 1216)
+        assert.strictEqual(naiBodies[1]?.parameters?.height, 832)
+        assert.strictEqual(naiBodies[1]?.parameters?.director_reference_images?.length, 1)
+        // Sidecar turn after inspect_image saw the stored prompt & generation settings!
+        assert.include(seenLlm[4]!.text, "Prompt: foggy harbor pier at night, yellow gaslamp, anime illustration")
+        assert.include(seenLlm[4]!.text, "aspect_ratio=16:9")
         // Sidecar ran on prep-model, saw the written reply & <story_assets> manifest,
         // declared `finish_sidecar` EXACTLY ONCE, and did NOT receive uncallable Prep tools (`finish_prep`).
         assert.isAtLeast(seenLlm.length, 5)
@@ -979,6 +1100,27 @@ describe("Unit 3: End-to-end Image Generation + Non-Blocking Sidecar Pass", () =
         )
         assert.strictEqual(assets.storyAssets.length, 1)
         assert.strictEqual(assets.storyAssets[0]!.id, "harbor-pier-night")
+        assert.strictEqual(
+          assets.storyAssets[0]!.prompt,
+          "foggy harbor pier at night, yellow gaslamp, anime illustration"
+        )
+        assert.strictEqual(
+          assets.storyAssets[0]!.generation?.prompt,
+          "foggy harbor pier at night, yellow gaslamp, anime illustration"
+        )
+        assert.strictEqual(assets.storyAssets[0]!.generation?.aspectRatio, "16:9")
+        assert.strictEqual(assets.storyAssets[0]!.generation?.modelKey, "nai-diffusion-5-full")
+        assert.strictEqual(
+          assets.recentAttachments[0]!.generation?.prompt,
+          "foggy harbor pier at night, yellow gaslamp, anime illustration"
+        )
+        assert.strictEqual(assets.chatBackgrounds[0]!.generation?.aspectRatio, "16:9")
+        const storedGen = yield* reader.GetMediaGeneration({
+          userId: me.id,
+          mediaId: assets.recentAttachments[0]!.mediaId
+        })
+        assert.strictEqual(storedGen?.prompt, "foggy harbor pier at night, yellow gaslamp, anime illustration")
+        assert.strictEqual(storedGen?.aspectRatio, "16:9")
         assert.include(assets.cardAssets[0]!.sdPrompt?.positive ?? "", "short dark hair, waxed green cloak")
 
         // Verify <story_assets> manifest surfaces all persisted visual assets and escapes XML delimiters
@@ -1031,9 +1173,9 @@ describe("Unit 3: End-to-end Image Generation + Non-Blocking Sidecar Pass", () =
         const [metrics] = yield* api.GetVersionMetrics({ versionIds: [version.id] })
         assert.isAtLeast(metrics?.requests ?? 0, 5)
 
-        // Verify image_gen request was logged in chat cost under purpose "image_gen"
+        // Verify image_gen requests (initial + variation) were logged in chat cost under purpose "image_gen"
         const cost = yield* api.GetChatCost({ chatId: chat.id })
-        assert.isTrue(cost.byPurpose.some((b) => b.purpose === "image_gen" && b.requests === 1))
+        assert.isTrue(cost.byPurpose.some((b) => b.purpose === "image_gen" && b.requests === 2))
       }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
     }
   )

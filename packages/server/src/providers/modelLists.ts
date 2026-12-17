@@ -62,6 +62,11 @@ const OpenAiModel = Schema.Struct({
   output_modalities: Schema.optionalKey(Schema.NullOr(Schema.Array(Schema.String)))
 })
 const OpenAiList = Schema.Struct({ data: Schema.Array(OpenAiModel) })
+const OpenRouterImageModel = Schema.Struct({
+  id: Schema.String,
+  name: Schema.optionalKey(Schema.NullOr(Schema.String))
+})
+const OpenRouterImageModelList = Schema.Struct({ data: Schema.Array(OpenRouterImageModel) })
 
 // OpenRouter's `GET /models/{author}/{slug}/endpoints` (https://openrouter.ai/docs/api-reference):
 // `data.endpoints[]`, each with `tag` (the routing slug), `provider_name`, `context_length` and
@@ -502,14 +507,83 @@ export const modelListers: Record<
   nagaResponses: (request) => listNagaModels(request, "responses"),
 
   openrouter: (request) =>
-    getJson(
-      request,
-      joinUrl(request.baseUrl, "models"),
-      request.apiKey ? { authorization: `Bearer ${request.apiKey}` } : {}
-    ).pipe(
-      Effect.flatMap(decode(OpenAiList)),
-      Effect.map((list) => list.data.map((model) => ({ key: model.id, upstream: fromOpenAi(model, true) })))
-    ),
+    Effect.gen(function* () {
+      const auth = request.apiKey ? { authorization: `Bearer ${request.apiKey}` } : {}
+      const modelsUrl = joinUrl(request.baseUrl, "models")
+      const imageModalitiesUrl = `${modelsUrl}?output_modalities=image`
+      const imageCatalogUrl = joinUrl(request.baseUrl, "images/models")
+
+      // Fetch the standard catalog alongside OpenRouter's image-output & dedicated `/images/models` catalogs.
+      const [mainList, imageModalityList, dedicatedImageList] = yield* Effect.all([
+        getJson(request, modelsUrl, auth).pipe(Effect.flatMap(decode(OpenAiList))),
+        getJson(request, imageModalitiesUrl, auth).pipe(
+          Effect.flatMap(decode(OpenAiList)),
+          Effect.orElseSucceed(() => ({ data: [] as ReadonlyArray<typeof OpenAiModel.Type> }))
+        ),
+        getJson(request, imageCatalogUrl, auth).pipe(
+          Effect.flatMap(decode(OpenRouterImageModelList)),
+          Effect.orElseSucceed(() => ({ data: [] as ReadonlyArray<typeof OpenRouterImageModel.Type> }))
+        )
+      ])
+
+      const byKey = new Map<string, ListedModel>()
+      for (const model of mainList.data) {
+        byKey.set(model.id, { key: model.id, upstream: fromOpenAi(model, true) })
+      }
+      for (const model of imageModalityList.data) {
+        const parsed = fromOpenAi(model, true)
+        const outModalities = (model.architecture?.output_modalities ?? model.output_modalities ?? undefined)?.map(
+          (m) => m.toLowerCase()
+        )
+        const existing = byKey.get(model.id)
+        if (existing) {
+          byKey.set(model.id, {
+            key: model.id,
+            upstream: {
+              ...existing.upstream,
+              imageGen: true,
+              imageWire: "openrouter"
+            }
+          })
+        } else {
+          const outputsText = outModalities?.includes("text") === true
+          byKey.set(model.id, {
+            key: model.id,
+            upstream: {
+              ...parsed,
+              imageGen: true,
+              imageWire: "openrouter",
+              ...(!outputsText ? { imageOnly: true } : {})
+            }
+          })
+        }
+      }
+      for (const item of dedicatedImageList.data) {
+        const existing = byKey.get(item.id)
+        if (existing) {
+          byKey.set(item.id, {
+            key: item.id,
+            upstream: {
+              ...existing.upstream,
+              ...(existing.upstream.name === undefined && item.name ? { name: item.name } : {}),
+              imageGen: true,
+              imageWire: "openrouter"
+            }
+          })
+        } else {
+          byKey.set(item.id, {
+            key: item.id,
+            upstream: {
+              ...(item.name ? { name: item.name } : {}),
+              imageGen: true,
+              imageOnly: true,
+              imageWire: "openrouter"
+            }
+          })
+        }
+      }
+      return [...byKey.values()]
+    }),
 
   openai: (request) => {
     const isOpenRouter = URL.canParse(request.baseUrl) && new URL(request.baseUrl).hostname === "openrouter.ai"
