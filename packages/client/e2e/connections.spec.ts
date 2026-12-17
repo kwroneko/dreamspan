@@ -235,3 +235,45 @@ test("another user never sees someone's connections", async ({ browser }) => {
 })
 
 dispatcherConnectionTests()
+
+test("UnoRouter aligns price limits and daily probes at the width of the form", async ({ page }, info) => {
+  await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
+  const connection = await asUser(server(), ADMIN.handle, ADMIN.password, (api) =>
+    api.CreateConnection({
+      kind: "unorouter",
+      settings: {
+        name: "Synthetic UnoRouter",
+        baseUrl: provider.baseUrl,
+        compat: {},
+        cacheTtlS: null,
+        maxConcurrent: null,
+        presetOverrideRefId: null
+      }
+    })
+  )
+  await page.goto(`${server().url}/settings/connections/${connection.id}?section=routing`)
+  await page.getByText("Daily probe limits and prompt checks", { exact: true }).click()
+  const fields = page.getByRole("group", { name: /UnoRouter routing & RouteGuard/ })
+  const inputs = fields.locator('input:is([inputmode="decimal"], [inputmode="numeric"])')
+  await expect(inputs).toHaveCount(8)
+  for (const [width, columns] of [
+    [1440, 4],
+    [390, 2],
+    [350, 1]
+  ] as const) {
+    await page.setViewportSize({ width, height: 900 })
+    const boxes = await inputs.evaluateAll((elements) =>
+      elements.map((el) => {
+        const { x, y, right } = el.getBoundingClientRect()
+        return { x, y, right }
+      })
+    )
+    expect(new Set(boxes.map((box) => box.x)).size).toBe(columns)
+    boxes.forEach((box, i) => {
+      expect(box.y).toBe(boxes[i - (i % columns)]!.y)
+      expect(box.x).toBe(boxes[i % columns]!.x)
+      expect(box.right).toBeLessThanOrEqual(width)
+    })
+    if (process.env.SCREENSHOT_DIR) await fields.screenshot({ path: info.outputPath(`unorouter-${width}.png`) })
+  }
+})

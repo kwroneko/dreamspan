@@ -1079,6 +1079,9 @@ export function UnoRouterHealthPanel({ connection, providers }: ConnectionSectio
 
 // --- 3. Connection-Level UnoRouter Routing & RouteGuard Settings --------------------
 
+// A narrow editor can sit inside a wide window. Keep inputs aligned even when a label wraps.
+const limitGrid = "grid items-end gap-3 @min-[19rem]:grid-cols-2 @2xl:grid-cols-4"
+
 export function UnoRouterConnectionRouting({
   value,
   onChange
@@ -1098,14 +1101,15 @@ export function UnoRouterConnectionRouting({
       legend="UnoRouter routing & RouteGuard"
       about="Controls supplier-group pinning (X-Group), price caps, client-side failover, and zero-idle-spend quality protection."
     >
-      <div className="flex flex-col gap-4">
-        <div className="flex flex-wrap gap-4">
+      <div className="@container flex flex-col gap-4">
+        <div className="grid gap-3 @md:grid-cols-2">
           <Field
             label="Routing mode"
             about="Managed pins each request to the best eligible supplier group via X-Group with client-side failover. Auto lets UnoRouter pick."
           >
             <Segmented<UnoRouterRoutingMode>
               label="UnoRouter routing mode"
+              className="w-full! [&>button]:h-7.5! [&>button]:flex-auto [&>button]:justify-center"
               value={current.routingMode ?? "managed"}
               onValueChange={(routingMode) => update({ routingMode })}
               options={[
@@ -1132,12 +1136,13 @@ export function UnoRouterConnectionRouting({
           </Field>
         </div>
 
-        <div className="grid gap-3 sm:grid-cols-4">
+        <div className={limitGrid}>
           <Field
-            label="Min discount % off list"
+            label="Min discount (%)"
             about="Optional. Leave empty (Off) to allow all prices, or set e.g. 20 to refuse groups less than 20% below vendor list price."
           >
             <Input
+              fullWidth
               value={current.minDiscountPct !== undefined ? String(current.minDiscountPct) : ""}
               onValueChange={(t) => update({ minDiscountPct: parseOptionalNonNeg(t) })}
               placeholder="Off"
@@ -1146,6 +1151,7 @@ export function UnoRouterConnectionRouting({
           </Field>
           <Field label="Max input ($/1M)" about="Optional hard ceiling on input price per million tokens.">
             <Input
+              fullWidth
               value={current.maxPrice?.input !== undefined ? String(current.maxPrice.input) : ""}
               onValueChange={(t) =>
                 update({ maxPrice: cleanMaxPriceObj(current.maxPrice, { input: parseOptionalNonNeg(t) }) })
@@ -1156,6 +1162,7 @@ export function UnoRouterConnectionRouting({
           </Field>
           <Field label="Max output ($/1M)" about="Optional hard ceiling on output price per million tokens.">
             <Input
+              fullWidth
               value={current.maxPrice?.output !== undefined ? String(current.maxPrice.output) : ""}
               onValueChange={(t) =>
                 update({ maxPrice: cleanMaxPriceObj(current.maxPrice, { output: parseOptionalNonNeg(t) }) })
@@ -1165,10 +1172,11 @@ export function UnoRouterConnectionRouting({
             />
           </Field>
           <Field
-            label="Max failover spread (×)"
+            label="Max failover (×)"
             about="Maximum price multiple over the cheapest eligible group that failover may pick (default 1.5×)."
           >
             <Input
+              fullWidth
               value={current.maxPriceFactor !== undefined ? String(current.maxPriceFactor) : ""}
               onValueChange={(t) => update({ maxPriceFactor: parseOptionalNonNeg(t) })}
               placeholder={String(merged.maxPriceFactor)}
@@ -1177,7 +1185,7 @@ export function UnoRouterConnectionRouting({
           </Field>
         </div>
 
-        <div className="grid gap-3 sm:grid-cols-2">
+        <div className="grid items-end gap-3 @md:grid-cols-2">
           <Field
             label="Blocked groups or suppliers"
             about="Comma-separated group names or supplier prefixes excluded across all models."
@@ -1217,28 +1225,35 @@ export function UnoRouterConnectionRouting({
         </div>
 
         <Disclosure
-          title="Daily probe budgets & large-prompt pre-verify"
+          className="[&>div]:pl-0"
+          title="Daily probe limits and prompt checks"
           hint="Caps on on-demand verification probes (zero idle spend)."
         >
-          <div className="grid gap-3 sm:grid-cols-4">
-            <Field label="Max small checks / day" about="Default 40. ~150 tokens each (~$0.0002).">
+          <div className={limitGrid}>
+            <Field
+              label="Checks / day"
+              about="Maximum small checks per day. Default 40. About 150 tokens each (~$0.0002)."
+            >
               <Input
+                fullWidth
                 value={current.maxSmallProbesPerDay !== undefined ? String(current.maxSmallProbesPerDay) : ""}
                 onValueChange={(t) => update({ maxSmallProbesPerDay: parseOptionalInt(t, 0) })}
                 placeholder={String(merged.maxSmallProbesPerDay)}
                 inputMode="numeric"
               />
             </Field>
-            <Field label="Max full cache probes / day" about="Default 15. ~12k tokens each.">
+            <Field label="Full probes / day" about="Default 15. ~12k tokens each.">
               <Input
+                fullWidth
                 value={current.maxFullProbesPerDay !== undefined ? String(current.maxFullProbesPerDay) : ""}
                 onValueChange={(t) => update({ maxFullProbesPerDay: parseOptionalInt(t, 0) })}
                 placeholder={String(merged.maxFullProbesPerDay)}
                 inputMode="numeric"
               />
             </Field>
-            <Field label="Max probe USD / day" about="Default $0.25 hard daily cap on all probe spend.">
+            <Field label="Budget ($ / day)" about="Default $0.25 hard daily cap on all probe spend.">
               <Input
+                fullWidth
                 value={current.maxProbeUsdPerDay !== undefined ? String(current.maxProbeUsdPerDay) : ""}
                 onValueChange={(t) => update({ maxProbeUsdPerDay: parseOptionalNonNeg(t) })}
                 placeholder={String(merged.maxProbeUsdPerDay)}
@@ -1246,10 +1261,11 @@ export function UnoRouterConnectionRouting({
               />
             </Field>
             <Field
-              label="Pre-verify prompt ≥ tokens"
-              about="Optional. Run a full cache probe on untested expensive models before sending prompts larger than this (0 = off)."
+              label="Probe at (tokens)"
+              about="Run a full cache probe on untested expensive models for prompts at or above this token count. Zero turns it off."
             >
               <Input
+                fullWidth
                 value={
                   current.preVerifyLargePromptTokens !== undefined ? String(current.preVerifyLargePromptTokens) : ""
                 }
@@ -1320,7 +1336,7 @@ export function UnoRouterModelRouting({
   const pinnedGroup = current.only && current.only.length === 1 ? current.only[0]! : null
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="@container flex flex-col gap-4">
       {!many && model && connectionId && (
         <div className="flex flex-col gap-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1387,7 +1403,7 @@ export function UnoRouterModelRouting({
         </div>
       )}
 
-      <div className="grid gap-3 sm:grid-cols-2">
+      <div className="grid items-end gap-3 @md:grid-cols-2">
         <Field label="Routing mode override" about="Inherits the connection’s routing mode unless overridden here.">
           <Select
             items={[
@@ -1411,7 +1427,7 @@ export function UnoRouterModelRouting({
         </Field>
       </div>
 
-      <div className="grid gap-3 sm:grid-cols-2">
+      <div className="grid items-end gap-3 @md:grid-cols-2">
         <Field label="Allowed groups only (pin)" about="Comma-separated group names. Empty allows any eligible group.">
           <CommaListInput
             values={current.only ?? []}
@@ -1428,7 +1444,7 @@ export function UnoRouterModelRouting({
         </Field>
       </div>
 
-      <div className="grid gap-3 sm:grid-cols-[1fr_auto]">
+      <div className="grid items-end gap-3 @lg:grid-cols-[1fr_auto]">
         <Field
           label="Blocked groups / suppliers (model)"
           about="Excluded for this model. Choose Extend to add to the connection’s blocklist, or Replace to override it."
@@ -1454,9 +1470,10 @@ export function UnoRouterModelRouting({
         </Field>
       </div>
 
-      <div className="grid gap-3 sm:grid-cols-4">
-        <Field label="Min discount % override" about="Overrides the connection’s minimum discount % for this model.">
+      <div className={limitGrid}>
+        <Field label="Min discount (%)" about="Overrides the connection’s minimum discount % for this model.">
           <Input
+            fullWidth
             value={
               current.minDiscountPct !== undefined && current.minDiscountPct !== null
                 ? String(current.minDiscountPct)
@@ -1471,6 +1488,7 @@ export function UnoRouterModelRouting({
         </Field>
         <Field label="Max input ($/1M)">
           <Input
+            fullWidth
             value={current.maxPrice?.input !== undefined ? String(current.maxPrice.input) : ""}
             onValueChange={(t) =>
               update({ maxPrice: cleanMaxPriceObj(current.maxPrice, { input: parseOptionalNonNeg(t) }) })
@@ -1485,6 +1503,7 @@ export function UnoRouterModelRouting({
         </Field>
         <Field label="Max output ($/1M)">
           <Input
+            fullWidth
             value={current.maxPrice?.output !== undefined ? String(current.maxPrice.output) : ""}
             onValueChange={(t) =>
               update({ maxPrice: cleanMaxPriceObj(current.maxPrice, { output: parseOptionalNonNeg(t) }) })
@@ -1497,8 +1516,9 @@ export function UnoRouterModelRouting({
             inputMode="decimal"
           />
         </Field>
-        <Field label="Max failover spread (×)">
+        <Field label="Max failover (×)">
           <Input
+            fullWidth
             value={
               current.maxPriceFactor !== undefined && current.maxPriceFactor !== null
                 ? String(current.maxPriceFactor)
@@ -1511,7 +1531,7 @@ export function UnoRouterModelRouting({
         </Field>
       </div>
 
-      <div className="grid gap-3 sm:grid-cols-3">
+      <div className="grid items-end gap-3 @xl:grid-cols-3">
         <Field label="Excluded countries override" about="Overrides connection country exclusions (e.g. CN, ID).">
           <CommaListInput
             values={current.excludeCountries ?? []}
@@ -1541,8 +1561,12 @@ export function UnoRouterModelRouting({
             onValueChange={(v) => update({ allowNoCacheFallback: v === "inherit" ? undefined : v === "allow" })}
           />
         </Field>
-        <Field label="Pre-verify prompt ≥ tokens">
+        <Field
+          label="Probe at (tokens)"
+          about="Run a full cache probe for prompts at or above this token count. Zero turns it off."
+        >
           <Input
+            fullWidth
             value={
               current.preVerifyLargePromptTokens !== undefined && current.preVerifyLargePromptTokens !== null
                 ? String(current.preVerifyLargePromptTokens)

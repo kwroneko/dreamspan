@@ -46,15 +46,15 @@ test.afterAll(async () => {
 const admin = <A>(use: (client: Client) => Effect.Effect<A, unknown>) =>
   asUser(server(), ADMIN.handle, ADMIN.password, use)
 
-/** A connection with the 1,500 models fetched, `hideFamily`'s hidden. */
-const connectionWithModels = (hideFamily?: string) =>
+/** A connection with its models fetched, `hideFamily`'s hidden. */
+const connectionWithModels = (hideFamily?: string, baseUrl = provider.baseUrl) =>
   admin((api) =>
     Effect.gen(function* () {
       const connection = yield* api.CreateConnection({
         kind: "openai-chat",
         settings: {
           name: `Many models ${Math.random().toString(36).slice(2, 8)}`,
-          baseUrl: provider.baseUrl,
+          baseUrl,
           compat: {},
           cacheTtlS: null,
           maxConcurrent: null,
@@ -96,23 +96,23 @@ const rows = (page: Page) => page.getByRole("table", { name: "Models" }).locator
 test("the filter and the tabs count and narrow the list, case-insensitive, by name or id", async ({ page }) => {
   const id = await connectionWithModels("gemini-pro")
   await open(page, id)
-  await expect(tab(page, "All")).toHaveText("All 1,500")
+  await expect(tab(page, "Current")).toHaveText("Current 1,500")
   await expect(tab(page, "Visible")).toHaveText("Visible 1,250")
   await expect(tab(page, "Hidden")).toHaveText("Hidden 250")
-  await expect(tab(page, "All")).toHaveAttribute("aria-selected", "true")
+  await expect(tab(page, "Current")).toHaveAttribute("aria-selected", "true")
   // Only the rows in view are mounted.
   expect(await rows(page).count()).toBeLessThan(80)
 
   await filter(page).fill("GEMINI")
-  await expect(tab(page, "All")).toHaveText("All 500")
+  await expect(tab(page, "Current")).toHaveText("Current 500")
   await expect(tab(page, "Visible")).toHaveText("Visible 250")
   await expect(tab(page, "Hidden")).toHaveText("Hidden 250")
   // A substring of the display name only ("Flash" is in the id as "flash" too).
   await filter(page).fill("synth gemini flash 1")
-  await expect(tab(page, "All")).toHaveText("All 111")
+  await expect(tab(page, "Current")).toHaveText("Current 111")
   // A substring of the id only.
   await filter(page).fill("haiku-04")
-  await expect(tab(page, "All")).toHaveText("All 10")
+  await expect(tab(page, "Current")).toHaveText("Current 10")
   await expect(rows(page)).toHaveCount(10)
   await expect(rows(page).first()).toContainText("synthetic/claude-haiku-040")
 
@@ -136,11 +136,11 @@ test("ticks survive filter changes; Hide applies to the selected rows shown, wit
   await open(page, id)
   // The owner's example: gemini, select all; claude, select all; clear the filter; hide.
   await filter(page).fill("gemini")
-  await expect(tab(page, "All")).toHaveText("All 500")
+  await expect(tab(page, "Current")).toHaveText("Current 500")
   await headerTick(page).click()
   await expect(count(page)).toHaveText("500 selected")
   await filter(page).fill("claude")
-  await expect(tab(page, "All")).toHaveText("All 500")
+  await expect(tab(page, "Current")).toHaveText("Current 500")
   await expect(count(page)).toHaveText("500 selected (500 not shown)")
   await expect(headerTick(page)).not.toBeChecked()
   await headerTick(page).click()
@@ -327,3 +327,50 @@ for (const [width, height, theme] of [
     await expect(page.getByRole("dialog")).toBeVisible()
     await expect(page).toHaveURL(/model=/)
   })
+
+test("missing models stay separate until a refresh brings them back with their visibility intact", async ({ page }) => {
+  const active = { id: "synthetic/current", context_length: 4096 }
+  const returning = [
+    { id: "synthetic/old-visible", context_length: 4096 },
+    { id: "synthetic/old-hidden-001", context_length: 4096 }
+  ]
+  const models = [active, ...returning]
+  const catalog = await startProvider({ models })
+  try {
+    const id = await connectionWithModels("old-hidden", catalog.baseUrl)
+    await admin((api) => api.AddUserModel({ connectionId: id, key: "manual", overrides: {} }))
+    await open(page, id)
+    await expect(tab(page, "Current")).toHaveText("Current 4")
+    await expect(tab(page, "Unlisted")).toHaveCount(0)
+    models.splice(1)
+    const refresh = page.getByRole("button", { name: "Refresh from provider" })
+    await refresh.click()
+    await expect(tab(page, "Unlisted")).toHaveText("Unlisted 2")
+    await expect(tab(page, "Current")).toHaveText("Current 2")
+    await expect(tab(page, "Visible")).toHaveText("Visible 2")
+    await expect(tab(page, "Hidden")).toHaveText("Hidden 0")
+    await expect(rows(page)).toHaveCount(2)
+    await expect(rows(page).filter({ hasText: "manual" })).toHaveCount(1)
+    await tab(page, "Unlisted").click()
+    await expect(rows(page)).toHaveCount(2)
+    await expect(rows(page).getByRole("button", { name: /^(Hide|Show) / })).toHaveCount(0)
+    await expect(page.getByRole("button", { name: "Edit synthetic/old-visible" })).toBeVisible()
+    await filter(page).fill("old-hidden")
+    await expect(tab(page, "Current")).toHaveText("Current 0")
+    await expect(tab(page, "Unlisted")).toHaveText("Unlisted 1")
+    await page.reload()
+    await expect(tab(page, "Unlisted")).toHaveAttribute("aria-selected", "true")
+    await expect(rows(page)).toHaveCount(1)
+    await filter(page).fill("")
+    models.push(...returning)
+    await refresh.click()
+    await expect(tab(page, "Current")).toHaveText("Current 4")
+    await expect(tab(page, "Visible")).toHaveText("Visible 3")
+    await tab(page, "Hidden").click()
+    await expect(rows(page)).toHaveCount(1)
+    await expect(rows(page).first()).toContainText("synthetic/old-hidden")
+    await expect(tab(page, "Unlisted")).toHaveCount(0)
+  } finally {
+    await catalog.stop()
+  }
+})

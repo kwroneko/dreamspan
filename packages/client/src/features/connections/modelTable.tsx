@@ -1,5 +1,5 @@
 // A connection's models as a table (owner, 2026-11-23: lists run to hundreds): a filter by id or
-// name, tabs for all, visible and hidden models, and ticks to hide or show many at once. The
+// name, tabs for current and unlisted models, and ticks to hide or show many at once. The
 // filter and the tab live in the URL; the selection lives in memory, and survives filter and tab
 // changes, but Hide and Show only ever apply to selected rows that are shown.
 import type { ModelRefresh } from "@dreamspan/shared/api.ts"
@@ -24,6 +24,7 @@ import { TabRow } from "../../ui/Tabs.tsx"
 import { showToast } from "../../ui/Toast.tsx"
 import { IconButton, Tooltip } from "../../ui/Tooltip.tsx"
 import { usePlaceNotice, usePlaceParam } from "../../usePlaceParam.ts"
+import { modelListsChanged } from "../chat/modelChoices.ts"
 import { formatRate } from "../chat/versionMetrics.tsx"
 import { useOpenChoice, useOpenPlace } from "../editor/durable.tsx"
 import { modelsAtom } from "./data.ts"
@@ -40,11 +41,12 @@ import {
   Value
 } from "./models.tsx"
 
-type Tab = "all" | "visible" | "hidden"
+type Tab = "all" | "visible" | "hidden" | "unlisted"
 const TABS: ReadonlyArray<{ readonly value: Tab; readonly label: string; readonly description: string }> = [
-  { value: "all", label: "All", description: "Every model on this connection." },
+  { value: "all", label: "Current", description: "Visible and hidden models, including ones you added manually." },
   { value: "visible", label: "Visible", description: "The models offered where you choose a model." },
-  { value: "hidden", label: "Hidden", description: "The models left out of the lists where you choose a model." }
+  { value: "hidden", label: "Hidden", description: "Current models you’ve hidden from the picker." },
+  { value: "unlisted", label: "Unlisted", description: "Previously fetched models missing from the latest refresh." }
 ]
 
 interface Row {
@@ -83,7 +85,7 @@ const refreshSummary = (refresh: ModelRefresh) =>
 export function ModelsSection({ connection }: ConnectionSectionProps) {
   const refresh = useAction()
   const [selectedModel, setSelectedModel] = usePlaceParam("model", "")
-  // Every model, hidden ones too: the tabs count both.
+  // Include hidden and unlisted models so their settings remain accessible.
   const modelAtom = modelsAtom(connection.id, true)
   const modelList = useAtomValue(modelAtom)
   const editing = AsyncResult.isSuccess(modelList)
@@ -113,7 +115,10 @@ export function ModelsSection({ connection }: ConnectionSectionProps) {
                   (client) => client("RefreshModels", { connectionId: connection.id }),
                   ["models"]
                 )
-                if (result.ok) setRefreshed(result.value)
+                if (result.ok) {
+                  setRefreshed(result.value)
+                  modelListsChanged()
+                }
               }}
             >
               Refresh from provider
@@ -205,18 +210,22 @@ function ModelTable({
       }),
     [models, compat, connection]
   )
-  const matching = useMemo(
-    () => (needle === "" ? rows : rows.filter((row) => row.haystack.includes(needle))),
-    [rows, needle]
-  )
-  const counts = useMemo(() => {
-    const hidden = matching.filter((row) => row.model.hidden).length
-    return { all: matching.length, visible: matching.length - hidden, hidden }
-  }, [matching])
-  const shown = useMemo(
-    () => (tab === "all" ? matching : matching.filter((row) => row.model.hidden === (tab === "hidden"))),
-    [matching, tab]
-  )
+  // Missing models retain their visibility preference for when they return.
+  const groups = useMemo(() => {
+    const byTab: Record<Tab, Row[]> = { all: [], visible: [], hidden: [], unlisted: [] }
+    for (const row of rows) {
+      if (needle && !row.haystack.includes(needle)) continue
+      if (row.model.missingSince !== null) byTab.unlisted.push(row)
+      else {
+        byTab.all.push(row)
+        byTab[row.model.hidden ? "hidden" : "visible"].push(row)
+      }
+    }
+    return byTab
+  }, [rows, needle])
+  const shown = groups[tab]
+  const hasUnlisted = models.some((model) => model.missingSince !== null)
+  const category = tab === "all" ? "current" : tab
 
   // The selection: model ids, kept in memory across filter and tab changes.
   const [picked, setPicked] = useState<ReadonlySet<ModelId>>(new Set())
@@ -259,7 +268,7 @@ function ModelTable({
         return next
       })
     },
-    [shown]
+    [shown, setPicked]
   )
 
   // Edit N…: the dialog's place names the selection; the ids it edits stay in memory, and in its draft.
@@ -268,7 +277,7 @@ function ModelTable({
   const closeMassEdit = useCallback(() => {
     setMassEdit(null)
     setMassIds(null)
-  }, [setMassEdit])
+  }, [setMassEdit, setMassIds])
 
   const bulk = useAction()
   const apply = async (ids: ReadonlyArray<ModelId>, hidden: boolean) => {
@@ -332,14 +341,14 @@ function ModelTable({
         needle !== "" ? (
           <div className="flex flex-col items-start gap-2 p-3 text-sm">
             <p>
-              No {tab === "all" ? "" : `${tab} `}models match “{query.trim()}”.
+              No {category} models match “{query.trim()}”.
             </p>
-            <Button variant="ghost" hint="Clears the filter, so every model shows." onClick={() => setQuery("")}>
+            <Button variant="ghost" hint="Shows every model in this tab." onClick={() => setQuery("")}>
               Clear the filter
             </Button>
           </div>
         ) : (
-          <p className="p-3 text-sm text-muted">No {tab} models.</p>
+          <p className="p-3 text-sm text-muted">No {category} models.</p>
         )
       }
     />
@@ -361,13 +370,21 @@ function ModelTable({
         label="Which models"
         value={tab}
         onValueChange={(next) => setTab(next, true)}
-        tabs={TABS.map((entry) => ({
+        className="@max-lg:[&_[role=tab]]:px-1! @max-lg:[&_[role=tab]]:text-xs"
+        tabs={TABS.filter((entry) => entry.value !== "unlisted" || hasUnlisted || tab === "unlisted").map((entry) => ({
           value: entry.value,
-          label: `${entry.label} ${counts[entry.value].toLocaleString()}`,
+          label: `${entry.label} ${groups[entry.value].length.toLocaleString()}`,
           description: entry.description
         }))}
       />
+      {tab === "unlisted" && hasUnlisted && (
+        <p className="text-sm text-muted">
+          These models were missing from the last refresh. Dreamspan keeps their settings and restores them to Current
+          if they return.
+        </p>
+      )}
       <SelectionBar
+        unlisted={tab === "unlisted"}
         selected={selected.length}
         toEdit={selectedShown.length}
         notShown={notShown}
@@ -413,6 +430,7 @@ function ModelTable({
  * there at the same height (narrow, room for its buttons on two lines), so ticking the first row moves nothing.
  */
 function SelectionBar({
+  unlisted,
   selected,
   toEdit,
   notShown,
@@ -426,6 +444,7 @@ function SelectionBar({
   onClear,
   onEdit
 }: {
+  unlisted: boolean
   selected: number
   /** The selected rows shown, which Edit N… edits. */
   toEdit: number
@@ -485,36 +504,40 @@ function SelectionBar({
         >
           Edit {toEdit.toLocaleString()}…
         </Button>
-        <Button
-          disabled={toHide === 0 || tooManyToHide}
-          focusableWhenDisabled={tooManyToHide}
-          pending={pending && toHide > 0}
-          hint={
-            tooManyToHide
-              ? limitHint
-              : toHide === 0
-                ? "Tick visible models shown here to hide them."
-                : "Leaves the selected models shown here out of the lists where you choose a model."
-          }
-          onClick={onHide}
-        >
-          Hide {toHide.toLocaleString()}
-        </Button>
-        <Button
-          disabled={toShow === 0 || tooManyToShow}
-          focusableWhenDisabled={tooManyToShow}
-          pending={pending && toShow > 0}
-          hint={
-            tooManyToShow
-              ? limitHint
-              : toShow === 0
-                ? "Tick hidden models shown here to show them."
-                : "Lists the selected models shown here again where you choose a model."
-          }
-          onClick={onShow}
-        >
-          Show {toShow.toLocaleString()}
-        </Button>
+        {!unlisted && (
+          <>
+            <Button
+              disabled={toHide === 0 || tooManyToHide}
+              focusableWhenDisabled={tooManyToHide}
+              pending={pending && toHide > 0}
+              hint={
+                tooManyToHide
+                  ? limitHint
+                  : toHide === 0
+                    ? "Tick visible models shown here to hide them."
+                    : "Leaves the selected models shown here out of the lists where you choose a model."
+              }
+              onClick={onHide}
+            >
+              Hide {toHide.toLocaleString()}
+            </Button>
+            <Button
+              disabled={toShow === 0 || tooManyToShow}
+              focusableWhenDisabled={tooManyToShow}
+              pending={pending && toShow > 0}
+              hint={
+                tooManyToShow
+                  ? limitHint
+                  : toShow === 0
+                    ? "Tick hidden models shown here to show them."
+                    : "Lists the selected models shown here again where you choose a model."
+              }
+              onClick={onShow}
+            >
+              Show {toShow.toLocaleString()}
+            </Button>
+          </>
+        )}
         <Button
           variant="ghost"
           disabled={!anyShown}
@@ -652,7 +675,7 @@ const ModelRow = memo(function ModelRow({
 }) {
   const hide = useAction()
   const shown = shownPrice(model, resolved, priceEndpoint)
-  useEndpointsFetch(model, pinnedRoute(resolved.settings.routing) !== null)
+  useEndpointsFetch(model, model.missingSince === null && pinnedRoute(resolved.settings.routing) !== null)
   const name = resolved.name.value
   return (
     <div
@@ -665,9 +688,7 @@ const ModelRow = memo(function ModelRow({
       <div role="cell" className={`${TICK} flex self-start @xl:self-center`}>
         <RowTick
           label={`Select ${model.key}`}
-          hint={
-            checked ? `Unticks ${name}.` : `Ticks ${name}, to hide, show or edit it with others. Shift ticks a range.`
-          }
+          hint={checked ? `Unticks ${name}.` : `Selects ${name}. Shift selects a range.`}
           checked={checked}
           onToggle={(on, shift) => toggle(model.id, on, shift)}
         />
@@ -677,11 +698,6 @@ const ModelRow = memo(function ModelRow({
           <span className={`font-medium [overflow-wrap:anywhere] ${model.hidden ? "text-muted" : ""}`}>{name}</span>
           {model.hidden && <Badge size="sm">hidden</Badge>}
           {model.source === "user" && <Badge size="sm">added by you</Badge>}
-          {model.missingSince !== null && (
-            <Badge size="sm" tone="warning">
-              no longer listed
-            </Badge>
-          )}
           {priceEndpoint && model.upstream.priceFeed?.available === false && (
             <Badge size="sm" tone="warning">
               unavailable on this server
@@ -796,27 +812,29 @@ const ModelRow = memo(function ModelRow({
           hint="Opens this model’s settings."
           onClick={() => onEdit(model.id)}
         />
-        <IconButton
-          icon={model.hidden ? "eye" : "eyeOff"}
-          label={`${model.hidden ? "Show" : "Hide"} ${model.key}`}
-          hint={
-            model.hidden
-              ? "Lists it again where you choose a model."
-              : "Leaves it out of the lists where you choose a model."
-          }
-          disabled={hide.pending}
-          onClick={() =>
-            void hide
-              .run((client) => client("SetModelHidden", { modelId: model.id, hidden: !model.hidden }), ["models"])
-              .then((result) => {
-                if (!result.ok)
-                  showToast({
-                    title: model.hidden ? `Couldn’t show ${name}` : `Couldn’t hide ${name}`,
-                    description: result.error.message
-                  })
-              })
-          }
-        />
+        {model.missingSince === null && (
+          <IconButton
+            icon={model.hidden ? "eye" : "eyeOff"}
+            label={`${model.hidden ? "Show" : "Hide"} ${model.key}`}
+            hint={
+              model.hidden
+                ? "Lists it again where you choose a model."
+                : "Leaves it out of the lists where you choose a model."
+            }
+            disabled={hide.pending}
+            onClick={() =>
+              void hide
+                .run((client) => client("SetModelHidden", { modelId: model.id, hidden: !model.hidden }), ["models"])
+                .then((result) => {
+                  if (!result.ok)
+                    showToast({
+                      title: model.hidden ? `Couldn’t show ${name}` : `Couldn’t hide ${name}`,
+                      description: result.error.message
+                    })
+                })
+            }
+          />
+        )}
       </div>
     </div>
   )
