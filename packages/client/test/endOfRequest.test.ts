@@ -35,6 +35,8 @@ vi.mock("../src/features/editor/store.ts", async (original) => ({
   useEditorState: (store: EditorStore) => ({ snapshot: store.snapshot })
 }))
 
+vi.mock("../src/usePlaceParam.ts", () => ({ usePlaceValue: () => [undefined, vi.fn()] }))
+
 // Render the editor's actual warning host without mounting the unrelated prompt fields.
 vi.mock("../src/features/editor/PromptDocument.tsx", async (original) => ({
   ...(await original<typeof import("../src/features/editor/PromptDocument.tsx")>()),

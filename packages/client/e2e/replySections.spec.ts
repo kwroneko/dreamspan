@@ -2,6 +2,7 @@
 // reasoning, then a reply that opens a `<thinking>` section and closes it `</thinking>` (both
 // tags split across chunks). The reply shows two folded panels, the provider's Reasoning first, a
 // body without the section, and Show as reply text puts the section back as a new version.
+import { presetPage } from "./support/presetEditor.ts"
 import { mkdirSync } from "node:fs"
 import { resolve } from "node:path"
 import { expect, test, type Locator } from "@playwright/test"
@@ -130,6 +131,7 @@ for (const width of [1440, 390])
       await page.getByRole("tab", { name: /^Presets/ }).click()
       await page.getByRole("link", { name: `Edit ${label}`, exact: true }).click()
       const editor = page.getByRole("main")
+      await presetPage(editor, "Replies", "Thinking")
       const heading = editor.getByRole("heading", { name: "Thinking at the start of a reply" })
       await heading.scrollIntoViewIfNeeded()
       const section = editor.locator('[data-preset-section="reply-sections"]')
@@ -184,6 +186,7 @@ test("tag revert uses defaults only when the saved reply sections setting is abs
   )
   await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
   await page.goto(`${server().url}/library/${preset.id}`)
+  await presetPage(page, "Replies", "Thinking")
   const section = page.locator('[data-preset-section="reply-sections"]')
   const pairs = section.locator("[data-section-pair]")
   const opening = pairs.first().getByRole("textbox", { name: "Opening tag" })
@@ -226,6 +229,7 @@ for (const width of [390, 1024, 1440])
         api.CreatePreset({ label: `Thinking layout ${width} ${theme}` })
       )
       await page.goto(`${server().url}/library/${preset.id}`)
+      await presetPage(page, "Replies", "Thinking")
       const section = page.locator('[data-preset-section="reply-sections"]')
       await expect(section).toBeVisible()
       await section.scrollIntoViewIfNeeded()

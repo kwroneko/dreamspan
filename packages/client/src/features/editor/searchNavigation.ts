@@ -21,7 +21,9 @@ export function useSearchMatch(path: FieldPath) {
 export function scrollToSearchField(target: HTMLElement, top = target.getBoundingClientRect().top) {
   target.style.scrollMarginTop = "var(--preset-toolbar-height, 1rem)"
   const margin = Number.parseFloat(getComputedStyle(target).scrollMarginTop) || 0
-  const scroll = target.closest<HTMLElement>("[data-preset-scroll]")
+  const scroll =
+    target.closest<HTMLElement>("[data-preset-scroll]") ??
+    target.closest('[data-preset-editor="column"]')?.closest<HTMLElement>('[role="tabpanel"]')
   if (scroll) {
     scroll.scrollTop += top - scroll.getBoundingClientRect().top - margin
   } else {

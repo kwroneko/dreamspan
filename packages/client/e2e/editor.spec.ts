@@ -1,3 +1,4 @@
+import { presetPage } from "./support/presetEditor.ts"
 import { logoutFromSettings } from "./support/appMenu.ts"
 import { closeNoteBlock, noteBlock, noteSettings, noteText } from "./support/notes.ts"
 import { expectTextBox } from "./support/textbox.ts"
@@ -329,6 +330,7 @@ test("a preset's regex scripts run only once the user allows them", async ({ pag
   await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
   const refId = await importPreset(page, await presetFile("full"))
   await open(page, refId)
+  await presetPage(page, "Scripts")
   await expect(page.getByText("These scripts don't run until you allow them")).toBeVisible()
   await page.getByRole("button", { name: "Allow them" }).click()
   const confirm = page.getByRole("alertdialog")

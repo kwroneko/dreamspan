@@ -1,3 +1,4 @@
+import { presetPage } from "./support/presetEditor.ts"
 import { mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { expect, type Locator, type Page, test } from "@playwright/test"
@@ -114,6 +115,7 @@ for (const width of [390, 1440]) {
     await expect(toggle).toBeChecked()
     await page.keyboard.press("Escape")
     await page.goto(`${server().url}/library/${preset.id}`)
+    await presetPage(page, "Replies", "Thinking")
     const section = page.locator('[data-preset-section="reply-sections"]')
     await geometry(
       page,

@@ -1,3 +1,4 @@
+import { presetPage } from "./support/presetEditor.ts"
 import { mkdirSync, readFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { expect, test } from "@playwright/test"
@@ -25,6 +26,7 @@ for (const width of [1440, 390])
       expect(response.status()).toBe(200)
       const ref = ((await response.json()) as { library: { ref: { id: string } } }).library.ref.id
       await page.goto(`${server().url}/library/${ref}`)
+      await presetPage(page, "Context")
       const names = [
         "Pin example dialogues",
         "Strip example dialogues",

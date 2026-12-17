@@ -1,3 +1,4 @@
+import { presetPage } from "./support/presetEditor.ts"
 import { expandDisplaySection } from "./support/panel.ts"
 import { join } from "node:path"
 import { expect, test } from "@playwright/test"
@@ -168,6 +169,7 @@ for (const width of [1440, 390])
         // Approval changes in another editor tab must reach an already open chat.
         const editor = await context.newPage()
         await editor.goto(`${server().url}/library/${refId}`)
+        await presetPage(editor, "Scripts")
         await editor.getByRole("button", { name: "Stop them", exact: true }).click()
         await expect(editor.getByRole("button", { name: "Allow them", exact: true })).toBeVisible()
         await expect(reply.locator(".markdown")).toHaveText("Hi User")

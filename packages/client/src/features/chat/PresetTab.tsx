@@ -7,20 +7,17 @@ import { editorNotices } from "../editor/editorSlots.ts"
 // with its message cuts a revision; moving, deleting or adding a prompt and attaching or taking
 // off a lorebook wait behind the floating bar's Save and Revert (@dreamspan/shared/presetHeld.ts;
 // owner 2026-11-02), a prompt's on/off switch excepted.
-import { endOfRequestText } from "@dreamspan/shared/endOfRequest.ts"
 import type { RefId } from "@dreamspan/shared/library.ts"
 import { useEffect, useState } from "react"
 import { ErrorAlert } from "../../actions.tsx"
 import { SlotOutlet } from "../../slots.tsx"
-import { Badge, Disclosure } from "../../ui/Surface.tsx"
+import { Badge } from "../../ui/Surface.tsx"
 import { IconLink } from "../../ui/Tooltip.tsx"
 import { useCaller } from "../editor/caller.ts"
 import { RecoveredNotice, RestoredNotice } from "../editor/controls.tsx"
-import { PresetSettings } from "../editor/PresetEditor.tsx"
-import { presetEditorWarnings } from "../editor/presetSections.ts"
+import { PresetEditor } from "../editor/PresetEditor.tsx"
 import { PresetWorkspace, usePresetWorkspace } from "../editor/PresetWorkspace.tsx"
 import { SearchNavigation, type SearchMatch } from "../editor/searchNavigation.ts"
-import { PromptDocument } from "../editor/PromptDocument.tsx"
 import { RefName } from "../editor/RefDialogs.tsx"
 import { HeldChangesBar } from "../editor/SaveRevert.tsx"
 import { SaveRevision } from "../editor/SaveRevision.tsx"
@@ -33,16 +30,10 @@ function PresetColumn({ store }: { store: EditorStore }) {
   const call = useCaller()
   const state = useEditorState(store)
   const [searchMatch, setSearchMatch] = useState<SearchMatch | null>(null)
-  const [goTo, setGoTo] = useState<{ readonly identifier: string } | null>(null)
   useEffect(() => {
     void store.load()
   }, [store])
   useLeaveGuard(store)
-  const matchPrompt = searchMatch?.path[1]
-  const settingsMatch =
-    searchMatch !== null &&
-    (searchMatch.path[0] !== "prompts" ||
-      (typeof matchPrompt === "string" && Boolean(endOfRequestText(matchPrompt.replace(/^identifier=/, "")))))
   if (state.loadError) return <ErrorAlert error={state.loadError} />
   if (!state.snapshot) return <p role="status">Loading preset…</p>
   return (
@@ -84,20 +75,14 @@ function PresetColumn({ store }: { store: EditorStore }) {
         <RestoredNotice count={state.restored} />
         <RecoveredNotice store={store} />
         <SlotOutlet slot={editorNotices} props={{ store }} />
-        <SlotOutlet slot={presetEditorWarnings} props={{ store, onGoTo: (identifier) => setGoTo({ identifier }) }} />
-        <PromptDocument
+        <PresetEditor
           store={store}
+          call={call}
           context={workspace?.context}
           layout="column"
           toolbarEnd={<SlotOutlet slot={panelEditorActions} props={{ store }} />}
           onSearchReveal={setSearchMatch}
-          goTo={goTo}
-          onOpenLarge={(identifier) => workspace?.open(store.refId, identifier)}
-          onOpenLorebook={workspace ? (ref) => workspace.open(ref) : undefined}
         />
-        <Disclosure lazy defaultOpen={settingsMatch} title="End of request, prefill, utility prompts, regex scripts">
-          <PresetSettings store={store} call={call} />
-        </Disclosure>
         <HeldChangesBar store={store} floating />
       </div>
     </SearchNavigation>

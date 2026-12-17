@@ -454,8 +454,10 @@ export function SwitchField({
   label,
   about,
   hint,
-  checkbox = false
+  checkbox = false,
+  trailing = false
 }: {
+  trailing?: boolean
   store: EditorStore
   path: FieldPath
   label: string
@@ -468,6 +470,7 @@ export function SwitchField({
   const Control = checkbox ? Checkbox : Switch
   return (
     <Control
+      {...(!checkbox && trailing ? { trailing: true } : {})}
       checked={value}
       onCheckedChange={(checked) => store.setValue(path, checked)}
       about={about}

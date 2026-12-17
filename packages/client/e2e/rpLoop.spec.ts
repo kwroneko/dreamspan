@@ -1,3 +1,4 @@
+import { presetPage } from "./support/presetEditor.ts"
 import { setGuidance as setComposerGuidance } from "./support/composer.ts"
 // The RP loop (DESIGN §2.2, §3.5): the persona separate from the speaker, the composer's
 // guidance toggle, conditioned prompts in the preset editor and muting, on the realistic
@@ -296,10 +297,12 @@ for (const width of [1440, 390])
       await expect(editor.getByRole("heading", { name: "Night RP 3.1", level: 1 })).toBeVisible()
       // The end-of-request texts are outside the order: no prompt blocks, a fixed section.
       await expect(editor.locator('[data-prompt="groupNudge"]')).toHaveCount(0)
+      await presetPage(editor, "Replies")
       const end = editor.getByRole("heading", { name: "End of request" })
       await expect(end).toBeVisible()
       const direct = editor.locator('[data-end-of-request="directionPrompt"]')
       await expect(direct).toContainText("When you give guidance")
+      await presetPage(editor, "Prompts")
       const style = editor.locator('[data-prompt="night-impersonation-style"]')
       // ST's triggers stay a per-prompt option of their own beside the condition (owner 2026-10-28).
       await expect(style).toContainText("impersonate")
@@ -311,6 +314,7 @@ for (const width of [1440, 390])
       await expect(types.getByRole("checkbox", { name: "Normal" })).not.toBeChecked()
       await style.scrollIntoViewIfNeeded()
       await shot("11-editor-conditions")
+      await presetPage(editor, "Replies")
       await end.scrollIntoViewIfNeeded()
       await shot("11a-editor-end-of-request")
       const directionText = direct.getByRole("textbox", { name: /^When you give guidance/ })
@@ -320,6 +324,7 @@ for (const width of [1440, 390])
       await expect(warnings).toContainText("doesn't contain {{direction}}")
       await page.evaluate(() => scrollTo(0, 0))
       await shot("12-editor-warnings")
+      await presetPage(editor, "Prompts")
       await warnings.getByRole("button", { name: "Go to the text" }).click()
       await expect(direct).toBeInViewport()
       const toolbarBottom = await editor.getByRole("button", { name: "History", exact: true }).evaluate((element) => {
@@ -335,6 +340,7 @@ for (const width of [1440, 390])
       await directionText.fill(original ?? "")
       await expect(warnings).toHaveCount(0)
       // A condition its generation types never meet: never sent here, and named in the warnings (inv A2).
+      await presetPage(editor, "Prompts")
       const condition = style.getByRole("combobox", { name: "Condition" })
       await condition.click()
       await page.getByRole("option", { name: "When writing as a character" }).click()

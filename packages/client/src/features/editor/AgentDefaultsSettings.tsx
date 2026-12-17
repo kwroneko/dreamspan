@@ -143,7 +143,7 @@ function OptionalIntField({
 }
 
 /** Optional story tools & MCP server defaults carried by a prompt preset. */
-export function AgentDefaultsSettings({ store }: { store: EditorStore }) {
+export function AgentDefaultsSettings({ store, workflow = false }: { store: EditorStore; workflow?: boolean }) {
   const defaults = useValue<PresetAgentDefaults | undefined>(store, PATH)
   const replyToolsResult = useAtomValue(replyToolsAtom)
   const serversResult = useAtomValue(storyServersAtom)
@@ -197,31 +197,38 @@ export function AgentDefaultsSettings({ store }: { store: EditorStore }) {
   return (
     <Card>
       <CardHeader
-        title="Tools defaults"
+        title={workflow ? "Turn workflow and limits" : "Tool defaults"}
         about="Optional defaults for This chat → Tools whenever this preset is active. Any setting changed on a chat overrides this preset until reset. MCP server selections stay on this instance and are never exported."
         actions={
-          hasAny ? (
+          hasAny && !workflow ? (
             <Button
               variant="ghost"
               className="h-8 px-2 text-xs"
-              hint="Clears every tool default on this preset so chats follow app defaults."
+              hint="Clears tool and workflow defaults on this preset so chats follow app defaults."
               onClick={() => save(undefined)}
             >
-              Clear all
+              Clear tool and workflow defaults
             </Button>
           ) : undefined
         }
       />
       <div className="flex flex-col gap-4" data-preset-agent-defaults="">
-        <Field label="Story tools" about="Whether Tools starts on or off for chats using this preset.">
-          <Select<TriBool>
-            items={ENABLED_ITEMS}
-            value={toTriBool(defaults?.enabled)}
-            onValueChange={(next) => patch({ enabled: fromTriBool(next) })}
-          />
-        </Field>
+        {!workflow && (
+          <Field label="Story tools" about="Whether Tools starts on or off for chats using this preset.">
+            <Select<TriBool>
+              items={ENABLED_ITEMS}
+              value={toTriBool(defaults?.enabled)}
+              onValueChange={(next) => patch({ enabled: fromTriBool(next) })}
+            />
+          </Field>
+        )}
 
-        {defaults?.enabled !== false && (
+        {workflow && defaults?.enabled === false && (
+          <p className="text-sm text-muted">
+            Story tools are off. Enable them under Tool defaults to configure the workflow.
+          </p>
+        )}
+        {!workflow && defaults?.enabled !== false && (
           <>
             <Fieldset
               legend="Allowed built-in tools"
@@ -379,7 +386,10 @@ export function AgentDefaultsSettings({ store }: { store: EditorStore }) {
                 </p>
               </div>
             </Fieldset>
-
+          </>
+        )}
+        {workflow && defaults?.enabled !== false && (
+          <div className="grid min-w-0 grid-cols-1 gap-4 @min-[55rem]:grid-cols-2 @min-[55rem]:items-start">
             <Field
               label="Turn workflow"
               about="Portable default phase layout for chats using this preset (Single model, Agent + plain writer, Research + plain writer, or Research + agent writer)."
@@ -477,7 +487,7 @@ export function AgentDefaultsSettings({ store }: { store: EditorStore }) {
               fallback={DEFAULT_WORKING_BUDGET}
               onSave={(working_budget) => patch({ working_budget })}
             />
-          </>
+          </div>
         )}
       </div>
     </Card>

@@ -21,6 +21,7 @@ import { useTabRegion, useWorkbench, useWorkbenchTab } from "../workbench/tab.ts
 import { useCaller } from "./caller.ts"
 import { browserEnv } from "./backup.ts"
 import { openEditorStores } from "./openEditors.ts"
+import { presetSectionKey } from "./presetPages.ts"
 import { EditorStore } from "./store.ts"
 import { boundEditorSurroundings, NOTE_FOCUS, workspaceViews } from "./workspaceViews.ts"
 /** The chat the workspace is in, for what a card's save offers after it (a rename in the history). */
@@ -84,7 +85,8 @@ export function PresetWorkspace({
   const tab = useWorkbenchTab()
   const navigate = useNavigate()
   const search = useSearch({ strict: false }) as Record<string, unknown>
-  const href = (ref: RefId, focus?: string) => editorHref(ref, focus, chat, tab?.tabId)
+  const href = (ref: RefId, focus?: string) =>
+    editorHref(ref, focus, chat, tab?.tabId, search[presetSectionKey("column", ref)])
   const open = (ref: RefId, focus?: string) => {
     // The chat it's opened from stays open beside its editor.
     if (tab) workbench?.pin(tab.tabId)
@@ -226,9 +228,16 @@ export function BoundScroll({ children }: { children: ReactNode }) {
 }
 
 /** An entry's editor, as a tab of its own: bound to the chat it's opened from (live.ts). */
-const editorHref = (ref: RefId, focus: string | undefined, chat: WorkspaceChat | undefined, sourceId?: string) => {
+const editorHref = (
+  ref: RefId,
+  focus: string | undefined,
+  chat: WorkspaceChat | undefined,
+  sourceId: string | undefined,
+  section: unknown
+) => {
   const params = new URLSearchParams()
   if (focus) params.set("focus", focus)
+  else if (typeof section === "string") params.set(presetSectionKey("document", ref), section)
   if (chat) {
     params.set("chat", chat.chatId)
     if (chat.forkId) params.set("chatFork", chat.forkId)

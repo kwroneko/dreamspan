@@ -804,7 +804,7 @@ function holdWhileSettling(scroll: HTMLElement, target: HTMLElement, align: () =
 const USER_SCROLL = ["wheel", "touchstart", "pointerdown", "keydown"] as const
 
 /** The nearest ancestor that scrolls vertically (the library page's pane); null: none. */
-function scrollerOf(element: HTMLElement | null): HTMLElement | null {
+export function scrollerOf(element: HTMLElement | null): HTMLElement | null {
   for (let parent = element?.parentElement; parent; parent = parent.parentElement) {
     const { overflowY } = getComputedStyle(parent)
     if (overflowY === "auto" || overflowY === "scroll") return parent
@@ -820,12 +820,16 @@ export function PromptDocument({
   layout = "document",
   onOpenLarge,
   onOpenLorebook,
+  navigation,
+  showPrompts,
   toolbarTarget,
   toolbarEnd,
   onSearchReveal
 }: {
   store: EditorStore
   /** Portal target for the list's toolbar, below the editor's title row. */
+  navigation: ReactNode
+  showPrompts: boolean
   toolbarTarget?: HTMLElement | null | undefined
   toolbarEnd?: ReactNode
   onSearchReveal?: ((match: SearchMatch) => void) | undefined
@@ -1109,10 +1113,41 @@ export function PromptDocument({
   const firstBreakpoint = breakpointPositions.length ? Math.min(...breakpointPositions) : -1
   const newestAfterTail = order.findIndex((e) => e.identifier === "newestMessage") > history + 1
   const anyOpen = order.some((e) => isOpen(opened, e.identifier))
+  const viewControls = (
+    <div data-preset-view-row className="flex flex-wrap items-center gap-x-3 gap-y-1">
+      <Button
+        variant="ghost"
+        className="h-8! shrink-0 px-2!"
+        hint={anyOpen ? "Click to fold every prompt." : "Click to show every prompt’s text."}
+        onClick={() => {
+          setOpened({ all: !anyOpen, except: new Set() })
+          if (!anyOpen && autoOptions) setOptions({ all: true, except: new Set() })
+        }}
+      >
+        {anyOpen ? "Collapse all" : "Expand all"}
+      </Button>
+      <Tooltip label="Opening a prompt also opens its options.">
+        <label className="flex items-center gap-2 text-sm whitespace-nowrap">
+          <input
+            type="checkbox"
+            className="accent-accent"
+            checked={autoOptions}
+            onChange={(event) => {
+              const next = event.target.checked
+              keepOptionsOpen(userId, next)
+              setAutoOptions(next)
+              setOptions({ all: next, except: new Set() })
+            }}
+          />
+          Auto-expand options
+        </label>
+      </Tooltip>
+    </div>
+  )
   const controls = (
     <div data-preset-layout={layout} className="preset-toolbar @container flex min-w-0 flex-col gap-2">
-      <div data-preset-edit-row className="preset-edit-row flex items-center gap-1">
-        {addButtons}
+      <div data-preset-edit-row className="preset-edit-row flex flex-wrap items-center gap-1">
+        {showPrompts && addButtons}
         <SearchReplaceButton
           ref={searchButton}
           controls={searchId}
@@ -1138,35 +1173,8 @@ export function PromptDocument({
           }}
         />
       )}
-      <div data-preset-view-row className="flex items-center gap-3">
-        <Button
-          variant="ghost"
-          className="h-8! shrink-0 px-2!"
-          hint={anyOpen ? "Click to fold every prompt." : "Click to show every prompt’s text."}
-          onClick={() => {
-            setOpened({ all: !anyOpen, except: new Set() })
-            if (!anyOpen && autoOptions) setOptions({ all: true, except: new Set() })
-          }}
-        >
-          {anyOpen ? "Collapse all" : "Expand all"}
-        </Button>
-        <Tooltip label="Opening a prompt also opens its options.">
-          <label className="flex items-center gap-2 text-sm whitespace-nowrap">
-            <input
-              type="checkbox"
-              className="accent-accent"
-              checked={autoOptions}
-              onChange={(event) => {
-                const next = event.target.checked
-                keepOptionsOpen(userId, next)
-                setAutoOptions(next)
-                setOptions({ all: next, except: new Set() })
-              }}
-            />
-            Auto-expand options
-          </label>
-        </Tooltip>
-      </div>
+      {navigation}
+      {showPrompts && !column && viewControls}
     </div>
   )
   const list = (
@@ -1315,7 +1323,10 @@ export function PromptDocument({
       >
         {toolbarTarget ? createPortal(controls, toolbarTarget) : controls}
         {column ? (
-          list
+          <>
+            {viewControls}
+            {list}
+          </>
         ) : (
           <div className="@container flex min-w-0 gap-4">
             <Outline>
@@ -1388,10 +1399,6 @@ export function PresetWarnings({ store, onGoTo }: { store: EditorStore; onGoTo: 
     presetOrder(prompts, savedOrder)
   )
   if (!directionLost && neverSent.length === 0) return null
-  const jump = () =>
-    document
-      .querySelector<HTMLElement>(`[data-end-of-request="${DIRECTION_PROMPT}"]`)
-      ?.scrollIntoView({ block: "start" })
   const link = "text-accent underline-offset-4 hover:underline"
   return (
     <div className="flex flex-col gap-2" aria-label="Preset warnings" role="group">
@@ -1400,7 +1407,7 @@ export function PresetWarnings({ store, onGoTo }: { store: EditorStore; onGoTo: 
           The end-of-request text for a direction doesn&apos;t contain {"{{direction}}"}: a direction you give
           won&apos;t be sent.{" "}
           <Tooltip label="Scrolls to this prompt’s text.">
-            <button type="button" className={link} onClick={jump}>
+            <button type="button" className={link} onClick={() => onGoTo(DIRECTION_PROMPT)}>
               Go to the text
             </button>
           </Tooltip>

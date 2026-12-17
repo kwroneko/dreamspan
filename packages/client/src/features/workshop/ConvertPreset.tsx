@@ -32,7 +32,7 @@ export function ConvertPresetButton({ store, compact }: { store: EditorStore; co
         hint={HINT}
         onClick={() => setPlace(target)}
       >
-        <Icon name="tool" />
+        <Icon name="duplicate" />
         {/* The conversion label collapses before the rest of the preset toolbar. */}
         <span className="@max-[68rem]:hidden">Convert to workshop</span>
       </Button>

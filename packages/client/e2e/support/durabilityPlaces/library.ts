@@ -1,4 +1,5 @@
 // Text typed in the library: card, preset, lorebook, note, snippet and regex editors, and their dialogs.
+import { presetPage } from "../presetEditor.ts"
 import { readFile } from "node:fs/promises"
 import type { Locator, Page } from "@playwright/test"
 import type { ChatId } from "@dreamspan/shared/chat.ts"
@@ -265,6 +266,7 @@ export const libraryPlaces: ReadonlyArray<Place> = [
     setup: lazy,
     open: async (page, state, ctx) => {
       await goLibrary(page, ctx, await preset(page, ctx, state))
+      await presetPage(page, "Replies", "Prefill")
       return field(page, /^Start of the reply/)
     },
     shown: (page) => field(page, /^Start of the reply/)
@@ -276,6 +278,7 @@ export const libraryPlaces: ReadonlyArray<Place> = [
     numeric: true,
     open: async (page, state, ctx) => {
       await goLibrary(page, ctx, await preset(page, ctx, state))
+      await presetPage(page, "Replies", "Thinking")
       return page.getByRole("spinbutton", { name: "Send the provider's reasoning back for the last replies" })
     },
     shown: (page) => page.getByRole("spinbutton", { name: "Send the provider's reasoning back for the last replies" })

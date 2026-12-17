@@ -3,6 +3,7 @@
 // choice for that thinking only, and does nothing where the settings keep it out anyway. The
 // preset's two send-back counts change it without a reload. Nothing generates after the one
 // fake reply. At desktop and phone widths, light and dark, with a layout audit.
+import { presetPage } from "./presetEditor.ts"
 import { mkdirSync } from "node:fs"
 import { resolve } from "node:path"
 import { expect, type Locator, type Page, test } from "@playwright/test"
@@ -113,6 +114,7 @@ export const hideThinkingTests = () => {
         const editor = await page.context().newPage()
         await editor.setViewportSize({ width, height: width === 390 ? 844 : 900 })
         await editor.goto(`${server().url}/library/${preset.id}`)
+        await presetPage(editor, "Replies", "Thinking")
         const settings = editor.locator('[data-preset-section="reply-sections"]')
         const group = settings.locator("[data-thinking-send-back]")
         const tagged = group.getByRole("spinbutton", { name: "Send thinking back for the last replies" })

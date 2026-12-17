@@ -1,6 +1,7 @@
 // The preset editor's overlay (spec/PHASE1-DECISIONS.md §7, item 36): the Find list follows the
 // text, the sticky toolbar has nothing showing above it, and the document names each place a note
 // goes once, with its dividers. A made-up card with a note in each place, and made-up presets.
+import { presetPage } from "./support/presetEditor.ts"
 import { mkdirSync, readFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { expect, type Page, test } from "@playwright/test"
@@ -318,12 +319,14 @@ test("Find reveals closed utility prompts and regex script fields", async ({ pag
     )
     .toBe("new story")
 
+  await presetPage(overlay, "Scripts")
   await overlay.getByRole("button", { name: "Add a script", exact: true }).click()
   await overlay.getByRole("button", { name: "Edit New script", exact: true }).click()
   const pattern = overlay.getByRole("textbox", { name: /^Find \(a regular expression\)/ })
   await pattern.fill("harbour-pattern")
   await overlay.getByRole("button", { name: "Edit New script", exact: true }).click()
   await expect(pattern).toHaveCount(0)
+  await presetPage(overlay, "Prompts")
   await find.fill("pattern")
   await submit.click()
   await overlay.getByRole("button", { name: "Go to Regex script “New script”: Find regex", exact: true }).click()

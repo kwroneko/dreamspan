@@ -1,4 +1,3 @@
-import { Tooltip } from "../../ui/Tooltip.tsx"
 // The preset editor (DESIGN §1.2, §6): the prompt list in order, with enable switches and
 // drag to reorder; each prompt's role, position and depth; prefill text;
 // and the regex scripts, which run only once the user allows them (ARCHITECTURE.md §9).
@@ -6,15 +5,18 @@ import { CARD_JOIN_PREFIX, CARD_JOIN_SUFFIX } from "@dreamspan/shared/docs/prese
 import { MERGE_JOIN_DEFAULT, MERGE_SECTION_DEFAULT } from "@dreamspan/shared/mergeApi.ts"
 import { ABSENT_GAP_DEFAULT, ABSENT_JOIN_DEFAULT } from "@dreamspan/shared/knowledge.ts"
 import { DEFAULT_POST_SYNC_PROMPT, DEFAULT_PREP_PROMPT } from "@dreamspan/shared/agentInstructions.ts"
-import { type ReactNode, useState } from "react"
-import type { SearchMatch } from "./searchNavigation.ts"
-import { PromptDocument } from "./PromptDocument.tsx"
+import { type ReactNode, useContext, useLayoutEffect, useRef, useState } from "react"
+import { usePlaceValue } from "../../usePlaceParam.ts"
+import { TabRow } from "../../ui/Tabs.tsx"
+import { presetPages, presetSectionFor, presetSectionKey, type PresetSection } from "./presetPages.ts"
+import { SearchNavigation, type SearchMatch } from "./searchNavigation.ts"
+import { PromptDocument, scrollerOf } from "./PromptDocument.tsx"
 import { usePresetWorkspace } from "./PresetWorkspace.tsx"
 import { DocumentRegexScripts } from "./RegexScripts.tsx"
 import { presetEditorSections, presetEditorWarnings } from "./presetSections.ts"
 import { SlotOutlet } from "../../slots.tsx"
 import type { PresetContext } from "@dreamspan/shared/inspectorApi.ts"
-import { Card, CardHeader } from "../../ui/Surface.tsx"
+import { Card, CardHeader, Disclosure } from "../../ui/Surface.tsx"
 import type { Caller } from "./caller.ts"
 import { SelectField, SwitchField, TextField } from "./controls.tsx"
 import { type EditorStore, useValue } from "./store.ts"
@@ -102,28 +104,36 @@ function SplitPhaseTemplate({ store, which }: { store: EditorStore; which: "prep
   const isPrep = which === "prep_prompt"
   const fallback = isPrep ? DEFAULT_PREP_PROMPT : DEFAULT_POST_SYNC_PROMPT
   return (
-    <TextField
-      store={store}
-      path={["utility_prompts", which]}
-      label={isPrep ? "Split-model prep instructions" : "Split-model post-sync instructions"}
-      rows={3}
-      about={
-        isPrep
-          ? "Sent to the Prep model in split-model agentic RP instead of the built-in librarian instructions. Leave empty for the default. If omitted, the finish_prep handoff contract is appended automatically."
-          : "Sent to the Post-reply sync model in split-model agentic RP instead of the built-in state-sync instructions. Leave empty for the default. If omitted, the finish_post contract is appended automatically."
-      }
-      description={!stored?.trim() ? `Default: ${fallback}` : undefined}
-    />
+    <div className="flex min-w-0 flex-col gap-1">
+      <TextField
+        store={store}
+        path={["utility_prompts", which]}
+        label={isPrep ? "Split-model prep instructions" : "Split-model post-sync instructions"}
+        rows={3}
+        about={
+          isPrep
+            ? "Sent to the Prep model in split-model agentic RP instead of the built-in librarian instructions. Leave empty for the default. If omitted, the finish_prep handoff contract is appended automatically."
+            : "Sent to the Post-reply sync model in split-model agentic RP instead of the built-in state-sync instructions. Leave empty for the default. If omitted, the finish_post contract is appended automatically."
+        }
+      />
+      {!stored?.trim() && (
+        <Disclosure title={isPrep ? "View default prep instructions" : "View default post-sync instructions"}>
+          <span className="text-sm whitespace-pre-wrap text-muted [overflow-wrap:anywhere]">{fallback}</span>
+        </Disclosure>
+      )}
+    </div>
   )
 }
 
 // The group nudge, impersonation prompt, continue nudge and direction have their fixed End of
 // request section (DESIGN §2.2).
-const UTILITY: ReadonlyArray<readonly [key: string, label: string]> = [
+const STARTERS: ReadonlyArray<readonly [key: string, label: string]> = [
   ["new_chat_prompt", "New chat"],
   ["new_group_chat_prompt", "New group chat"],
   ["new_example_chat_prompt", "New example chat"],
-  ["send_if_empty", "Sent when you send nothing"],
+  ["send_if_empty", "Sent when you send nothing"]
+]
+const FORMATS: ReadonlyArray<readonly [key: string, label: string]> = [
   ["wi_format", "Lorebook format ({0} is the entries)"],
   ["scenario_format", "Scenario format"],
   ["personality_format", "Personality format"]
@@ -134,6 +144,7 @@ export function PresetEditor({
   call,
   context,
   focus,
+  layout = "document",
   toolbarTarget,
   toolbarEnd,
   onSearchReveal
@@ -142,128 +153,309 @@ export function PresetEditor({
   call: Caller
   context?: PresetContext | null | undefined
   focus?: string | undefined
+  layout?: "document" | "column"
   toolbarTarget?: HTMLElement | null | undefined
   toolbarEnd?: ReactNode
   onSearchReveal?: ((match: SearchMatch) => void) | undefined
 }) {
-  const [goTo, setGoTo] = useState<{ readonly identifier: string } | null>(null)
+  const column = layout === "column"
   const workspace = usePresetWorkspace()
+  const [columnToolbar, setColumnToolbar] = useState<HTMLDivElement | null>(null)
+  const [goTo, setGoTo] = useState<{ readonly identifier: string } | null>(null)
+  const [part, setPart] = usePlaceValue(presetSectionKey(layout, store.refId))
+  const page = presetPages.find((item) => item.sections.some((section) => section.id === part)) ?? presetPages[0]
+  const section = page.sections.find((item) => item.id === part)?.id ?? "prompts"
+  const prompts = section === "prompts"
+  const root = useRef<HTMLDivElement>(null)
+  const promptScroll = useRef(0)
+  const last = useRef(section)
+  const remembered = useRef(new Map<string, PresetSection>())
+  const select = (next: PresetSection) => {
+    if (next === section) return
+    remembered.current.set(page.value, section)
+    if (prompts) promptScroll.current = scrollerOf(root.current)?.scrollTop ?? 0
+    setPart(() => (next === "prompts" ? undefined : next))
+  }
+  useLayoutEffect(() => {
+    if (last.current === section) return
+    last.current = section
+    const scroll = scrollerOf(root.current)
+    if (scroll) scroll.scrollTop = prompts ? promptScroll.current : 0
+  }, [section, prompts])
+  const match = useContext(SearchNavigation)
+  useLayoutEffect(() => {
+    if (match) select(presetSectionFor(match.path))
+    // Only a new search or inspector visit chooses a section.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [match])
+  useLayoutEffect(() => {
+    if (focus) select("prompts")
+    // A link to a prompt takes priority once, not on subsequent tab changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focus])
+  const navigation = (
+    <TabRow
+      label="Preset sections"
+      tabs={presetPages}
+      value={page.value}
+      onValueChange={(next) =>
+        select(
+          remembered.current.get(next) ?? presetPages.find((item) => item.value === next)?.sections[0]?.id ?? "prompts"
+        )
+      }
+      className="@max-[30rem]:[&_[role=tab]]:px-1.5 @max-[22rem]:[&_[role=tab]]:text-xs @max-[30rem]:[&_[role=tablist]]:justify-between"
+    />
+  )
+  const document = (
+    <PromptDocument
+      store={store}
+      layout={layout}
+      navigation={column ? null : navigation}
+      showPrompts={prompts}
+      toolbarTarget={column ? columnToolbar : toolbarTarget}
+      toolbarEnd={toolbarEnd}
+      onSearchReveal={onSearchReveal}
+      context={context}
+      focus={focus}
+      goTo={goTo}
+      onOpenLarge={column ? (identifier) => workspace?.open(store.refId, identifier) : undefined}
+      onOpenLorebook={workspace ? (ref) => workspace.open(ref) : undefined}
+    />
+  )
   return (
-    <>
-      <SlotOutlet slot={presetEditorWarnings} props={{ store, onGoTo: (identifier) => setGoTo({ identifier }) }} />
-      <Card>
-        <CardHeader
-          title="Prompts"
-          about="Reorder what's sent by dragging a handle or an outline name, or with the arrow keys on a focused handle."
-        />
-        <PromptDocument
-          store={store}
-          toolbarTarget={toolbarTarget}
-          toolbarEnd={toolbarEnd}
-          onSearchReveal={onSearchReveal}
-          context={context}
-          focus={focus}
-          goTo={goTo}
-          onOpenLorebook={workspace ? (ref) => workspace.open(ref) : undefined}
-        />
-      </Card>
-      <PresetSettings store={store} call={call} />
-    </>
+    <div
+      ref={root}
+      data-preset-editor={layout}
+      className={`@container flex min-w-0 flex-col ${column ? "gap-3 [--preset-toolbar-height:4rem]" : "gap-5"}`}
+    >
+      {column && (
+        <>
+          <div ref={setColumnToolbar} />
+          <div
+            className="sticky -top-4 z-10 bg-surface pt-1"
+            data-layout-overlay="Preset navigation above the scrolling editor"
+          >
+            {navigation}
+          </div>
+        </>
+      )}
+      <SlotOutlet
+        slot={presetEditorWarnings}
+        props={{
+          store,
+          onGoTo: (identifier) => {
+            const path = ["prompts", `identifier=${identifier}`, "content"]
+            if (presetSectionFor(path) === "end") onSearchReveal?.({ path, at: 0, length: 0, landed: true })
+            else {
+              select("prompts")
+              setGoTo({ identifier })
+            }
+          }
+        }}
+      />
+      <div hidden={!prompts}>
+        {column ? (
+          document
+        ) : (
+          <Card>
+            <CardHeader
+              title="Prompts"
+              about="Reorder what's sent by dragging a handle or an outline name, or with the arrow keys on a focused handle."
+            />
+            {document}
+          </Card>
+        )}
+      </div>
+      {!prompts && (
+        <div className="grid min-w-0 grid-cols-1 items-start gap-4 @min-[46rem]:grid-cols-[13rem_minmax(0,1fr)] @min-[46rem]:gap-6">
+          <nav
+            aria-label={`${page.label} settings`}
+            className={`gap-1 @min-[46rem]:sticky @min-[46rem]:top-[var(--preset-toolbar-height)] @min-[46rem]:flex @min-[46rem]:flex-col ${page.sections.length === 4 ? "grid grid-cols-2 @min-[30rem]:flex" : "flex flex-wrap"}`}
+          >
+            {page.sections.map(({ id, label, detail }) => (
+              <button
+                type="button"
+                key={id}
+                aria-pressed={section === id}
+                onClick={() => select(id)}
+                className="flex min-h-8 min-w-0 flex-col justify-center gap-0.5 rounded-md px-2.5 py-1 text-left text-sm text-muted outline-none hover:bg-hover hover:text-text focus-visible:ring-2 focus-visible:ring-focus aria-pressed:bg-accent/10 aria-pressed:font-medium aria-pressed:text-accent @min-[46rem]:py-2.5"
+              >
+                {label}
+                <span aria-hidden className="hidden text-xs font-normal text-muted @min-[46rem]:block">
+                  {detail}
+                </span>
+              </button>
+            ))}
+          </nav>
+          <div
+            data-preset-settings={section}
+            className="flex min-w-0 flex-col gap-4 @max-[30rem]:[&>section]:border-0 @max-[30rem]:[&>section]:bg-transparent @max-[30rem]:[&>section]:p-0"
+          >
+            <PresetSettings key={section} section={section} store={store} call={call} />
+          </div>
+        </div>
+      )}
+    </div>
   )
 }
 
-/**
- * Everything of a preset after its prompt order: the registered sections (the end of request,
- * reply sections), text switches, prefill, utility prompts and regex scripts. The large editor
- * and the side panel's Prompt preset tab both show it.
- */
-export function PresetSettings({ store, call }: { store: EditorStore; call: Caller }) {
-  return (
-    <>
-      <SlotOutlet slot={presetEditorSections} props={{ store }} />
-      <Card>
-        <CardHeader title="Text and context" />
-        <div className="flex flex-col gap-3">
-          <SwitchField
-            store={store}
-            path={["pin_examples"]}
-            label="Pin example dialogues"
-            about="Give examples room before chat history. Off gives history priority. Examples must still fit the context limit."
+// Contributions not assigned a dedicated page stay reachable alongside panel and media permissions.
+const dedicated = ["preset.end-of-request", "preset.reply-sections", "preset.agent-defaults", "preset.send-nudge"]
+
+function PresetSettings({
+  store,
+  call,
+  section
+}: {
+  store: EditorStore
+  call: Caller
+  section: Exclude<PresetSection, "prompts">
+}) {
+  switch (section) {
+    case "end":
+      return <SlotOutlet slot={presetEditorSections} props={{ store }} only="preset.end-of-request" />
+    case "thinking":
+      return <SlotOutlet slot={presetEditorSections} props={{ store }} only="preset.reply-sections" />
+    case "nudge":
+      return <SlotOutlet slot={presetEditorSections} props={{ store }} only="preset.send-nudge" />
+    case "defaults":
+    case "workflow":
+      return (
+        <SlotOutlet
+          slot={presetEditorSections}
+          props={{ store, workflow: section === "workflow" }}
+          only="preset.agent-defaults"
+        />
+      )
+    case "panels":
+      return <SlotOutlet slot={presetEditorSections} props={{ store }} except={dedicated} />
+    case "examples":
+      return (
+        <Card>
+          <CardHeader title="Text and examples" />
+          <div className="flex max-w-controls flex-col gap-2">
+            <SwitchField
+              trailing
+              store={store}
+              path={["pin_examples"]}
+              label="Pin example dialogues"
+              about="Give examples room before chat history. Off gives history priority. Examples must still fit the context limit."
+            />
+            <SwitchField
+              trailing
+              store={store}
+              path={["strip_examples"]}
+              label="Strip example dialogues"
+              about="Leave out all example dialogues, including lorebook examples, even when pinned."
+            />
+            <SwitchField
+              trailing
+              store={store}
+              path={["collapse_newlines"]}
+              label="Collapse blank lines in character fields"
+              about="Remove extra blank lines from character descriptions sent to the model. Messages and preset prompts keep their blank lines."
+            />
+          </div>
+        </Card>
+      )
+    case "prefill":
+      return (
+        <Card>
+          <CardHeader
+            title="Prefill"
+            about="Starts the model’s reply with the text below when the provider supports prefill."
           />
-          <SwitchField
-            store={store}
-            path={["strip_examples"]}
-            label="Strip example dialogues"
-            about="Leave out all example dialogues, including lorebook examples, even when pinned."
-          />
-          <SwitchField
-            store={store}
-            path={["collapse_newlines"]}
-            label="Collapse blank lines in character fields"
-            about="Remove extra blank lines from character descriptions sent to the model. Messages and preset prompts keep their blank lines."
-          />
-        </div>
-      </Card>
-      <Card>
-        <CardHeader title="Prefill" about="Left out where the provider can't take it." />
-        <div className="flex flex-col gap-3">
-          <TextField store={store} path={["prefill", "assistant"]} label="Start of the reply" rows={3} />
-          <TextField
-            store={store}
-            path={["prefill", "impersonation"]}
-            label="Start of a reply written as you"
-            rows={3}
-          />
-          <SwitchField
-            store={store}
-            path={["prefill", "include_in_reply"]}
-            label="Include prefill in the saved reply"
-            about="Prepend the expanded prefill onto the start of the saved reply when the model took it (SillyTavern’s “Start reply with”)."
-          />
-          <SwitchField
-            store={store}
-            path={["prefill", "hide_in_chat"]}
-            label="Hide included prefill in chat"
-            about="When included in the saved reply, hide that leading prefix in chat display while keeping it in history (SillyTavern’s “Show reply prefix in chat” off)."
-          />
-          {/* No switch for ST's continue prefill (owner, 2026-11-02): nothing here reads it, and
+          <div className="flex flex-col gap-3">
+            <div className="grid gap-3 @min-[56rem]:grid-cols-2 @min-[56rem]:items-end">
+              <TextField store={store} path={["prefill", "assistant"]} label="Start of the reply" rows={3} />
+              <TextField
+                store={store}
+                path={["prefill", "impersonation"]}
+                label="Start of a reply written as you"
+                rows={3}
+              />
+            </div>
+            <div className="flex max-w-controls flex-col gap-1 border-y border-border py-2">
+              <SwitchField
+                trailing
+                store={store}
+                path={["prefill", "include_in_reply"]}
+                label="Include prefill in the saved reply"
+                about="Prepend the expanded prefill onto the start of the saved reply when the model took it (SillyTavern’s “Start reply with”)."
+              />
+              <SwitchField
+                trailing
+                store={store}
+                path={["prefill", "hide_in_chat"]}
+                label="Hide included prefill in chat"
+                about="When included in the saved reply, hide that leading prefix in chat display while keeping it in history (SillyTavern’s “Show reply prefix in chat” off)."
+              />
+            </div>
+            {/* No switch for ST's continue prefill (owner, 2026-11-02): nothing here reads it, and
               `prefill.continue` is kept as imported, for exports back to ST. */}
-          <SelectField
-            store={store}
-            path={["prefill", "continue_postfix"]}
-            label="After a continued message"
-            about="For a model that takes no prefill: what goes between the reply so far and what Continue writes, unless the reply already ends in a space or a line break."
-            items={POSTFIXES}
-          />
-        </div>
-      </Card>
-      <Card>
-        <CardHeader title="Utility prompts" />
-        <details>
-          <Tooltip label="Shows the preset’s utility prompts.">
-            <summary className="cursor-pointer text-sm text-muted">
-              Show the {UTILITY.length + 8} utility prompts
-            </summary>
-          </Tooltip>
-          <div className="mt-3 flex flex-col gap-3">
-            {UTILITY.map(([key, label]) => (
-              <TextField key={key} store={store} path={["utility_prompts", key]} label={label} rows={3} />
+            <SelectField
+              store={store}
+              path={["prefill", "continue_postfix"]}
+              label="After a continued message"
+              about="For a model that takes no prefill: what goes between the reply so far and what Continue writes, unless the reply already ends in a space or a line break."
+              items={POSTFIXES}
+            />
+          </div>
+        </Card>
+      )
+    case "starters":
+    case "format":
+      return (
+        <Card>
+          <CardHeader title={section === "starters" ? "Chat starters" : "Character and lorebook formatting"} />
+          <div className="flex flex-col gap-4">
+            {(section === "starters" ? STARTERS : FORMATS).map(([key, label]) => (
+              <TextField key={key} store={store} path={["utility_prompts", key]} label={label} rows={2} />
             ))}
-            <JoinWrapper store={store} which="card_join_prefix" />
-            <JoinWrapper store={store} which="card_join_suffix" />
-            <MergeTemplate store={store} which="merge_section_prompt" />
-            <MergeTemplate store={store} which="merge_join_prompt" />
-            <AbsentTemplate store={store} which="absent_gap_prompt" />
-            <AbsentTemplate store={store} which="absent_join_prompt" />
+            {section === "format" && (
+              <>
+                <JoinWrapper store={store} which="card_join_prefix" />
+                <JoinWrapper store={store} which="card_join_suffix" />
+              </>
+            )}
+          </div>
+        </Card>
+      )
+    case "history":
+      return (
+        <>
+          <Card>
+            <CardHeader title="Merged chats" />
+            <div className="flex flex-col gap-4">
+              <MergeTemplate store={store} which="merge_section_prompt" />
+              <MergeTemplate store={store} which="merge_join_prompt" />
+            </div>
+          </Card>
+          <Card>
+            <CardHeader title="Separate contexts" />
+            <div className="flex flex-col gap-4">
+              <AbsentTemplate store={store} which="absent_gap_prompt" />
+              <AbsentTemplate store={store} which="absent_join_prompt" />
+            </div>
+          </Card>
+        </>
+      )
+    case "split":
+      return (
+        <Card>
+          <CardHeader title="Split-model instructions" />
+          <div className="flex flex-col gap-4">
             <SplitPhaseTemplate store={store} which="prep_prompt" />
             <SplitPhaseTemplate store={store} which="post_sync_prompt" />
           </div>
-        </details>
-      </Card>
-      <Card>
-        <CardHeader title="Regex scripts" />
-        <DocumentRegexScripts store={store} call={call} holder="preset" />
-      </Card>
-    </>
-  )
+        </Card>
+      )
+    case "regex":
+      return (
+        <Card>
+          <CardHeader title="Regex scripts" />
+          <DocumentRegexScripts store={store} call={call} holder="preset" />
+        </Card>
+      )
+  }
 }

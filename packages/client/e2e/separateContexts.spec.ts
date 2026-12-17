@@ -1,6 +1,7 @@
 // Separate contexts per character in the app (spec/CHARACTER-CONTEXT.md §9.2 units CU1–CU5), on a
 // synthetic three-character chat (Mira, Tobin, Wren) with the fake provider: This chat's Context
 // setting. Each check at 1440 and 390, light and dark, with the layout audit of what it touched.
+import { presetPage } from "./support/presetEditor.ts"
 import { createServer, type Server } from "node:http"
 import type { AddressInfo } from "node:net"
 import { expect, type Page, test } from "@playwright/test"
@@ -507,7 +508,7 @@ for (const width of [1440])
       await look(page, width, theme)
       const preset = await admin((api) => api.CreatePreset({ label: `Contexts preset ${width} ${theme}` }))
       await page.goto(`${server().url}/library/${preset.id}`)
-      await page.getByText("Show the 13 utility prompts", { exact: true }).click()
+      await presetPage(page, "Context", "Chat history")
       const gap = page.getByRole("textbox", { name: /^Where a character wasn't present/ })
       const join = page.getByRole("textbox", { name: /^Where a merged storyline is new to a character/ })
       await expect(gap).toBeVisible()
@@ -517,7 +518,7 @@ for (const width of [1440])
         page.getByText(/^Default: "\[\{\{char\}\} wasn't present for \{\{absentCount\}\} messages/)
       ).toBeVisible()
       await expect(page.getByText("Default: nothing", { exact: true })).toBeVisible()
-      await expectLayout(page, info, `contexts-preset-${width}-${theme}`, { scope: "details[open]" })
+      await expectLayout(page, info, `contexts-preset-${width}-${theme}`, { scope: '[data-preset-settings="history"]' })
       await gap.fill("[{{char}} missed {{absentCount}} messages.]")
       await page.locator("body").click({ position: { x: 1, y: 1 } })
       await expect

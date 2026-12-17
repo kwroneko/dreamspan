@@ -8,6 +8,7 @@ import { join, resolve } from "node:path"
 import { expect, type Locator, type Page, test } from "@playwright/test"
 import { Effect } from "effect"
 import { closePanel, openPanel } from "./support/panel.ts"
+import { presetPage } from "./support/presetEditor.ts"
 import { asUser } from "./support/rpc.ts"
 import { NOTHING_TO_SAVE, UNSAVED, expectSaveState, saveButton, saveRevision } from "./support/saveRevision.ts"
 import { ADMIN, apiLogin, serverPerFile, withAdmin } from "./support/server.ts"
@@ -490,3 +491,62 @@ for (const width of [2560, 1440, 390])
       await saveRevision(overlay)
       await expect(overlay.getByRole("textbox", { name: "Prompt: 🔥 Pacing and rhythm", exact: true })).toBeVisible()
     })
+
+for (const width of [1440, 390])
+  test(`preset navigation keeps the prompt position and shares settings at ${width}`, async ({ page }) => {
+    await theme(page, width, "dark")
+    const { chatId, refId } = await setUp(page, `Sections ${width}`)
+    const panel = await open(page, chatId)
+    const capture = async (name: string, root: Locator) => {
+      expect(await root.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+      if (shots) await page.screenshot({ path: join(shots, `sections-${width}-${name}.png`) })
+    }
+    await capture("prompts", panel)
+    await panel.evaluate((el) => {
+      el.scrollTop = 700
+    })
+    const top = await panel.evaluate((el) => el.scrollTop)
+    expect(top).toBeGreaterThan(500)
+    await expect(panel.getByRole("tablist", { name: "Preset sections" })).toBeInViewport()
+    await presetPage(panel, "Replies", "Prefill")
+    const prefill = (root: Locator) => root.getByRole("textbox", { name: "Start of the reply", exact: true })
+    await prefill(panel).fill("An opening line.")
+    await capture("prefill", panel)
+    await presetPage(panel, "Prompts")
+    await expect.poll(() => panel.evaluate((el) => el.scrollTop)).toBeCloseTo(top, 0)
+    await presetPage(panel, "Replies")
+    await expectTextBox(prefill(panel), "An opening line.")
+    await presetPage(panel, "Context", "Formatting")
+    await expect(panel.getByRole("textbox", { name: "Scenario format" })).toBeVisible()
+    await capture("context", panel)
+    await presetPage(panel, "Tools", "Workflow")
+    await expect(panel.getByRole("combobox", { name: "Turn workflow" })).toBeVisible()
+    await capture("workflow", panel)
+    await presetPage(panel, "Tools", "Split models")
+    await expect(panel.getByText("View default prep instructions", { exact: true })).toBeVisible()
+    await presetPage(panel, "Tools", "Unsent replies")
+    await expect(panel.locator('[data-preset-settings="nudge"] h2')).toBeVisible()
+    await presetPage(panel, "Scripts", "Panels & media")
+    await expect(panel.getByRole("switch", { name: "Run panel scripts" })).toBeVisible()
+    await capture("scripts", panel)
+    await panel.getByRole("link", { name: "Open the preset in the large editor" }).click()
+    const editor = page.getByRole("region", { name: "Preset editor", exact: true })
+    await expect(editor.getByRole("switch", { name: "Run panel scripts" })).toBeVisible()
+    await presetPage(editor, "Replies", "Prefill")
+    await expectTextBox(prefill(editor), "An opening line.")
+    await capture("large", editor)
+    await presetPage(editor, "Context", "Chat starters")
+    await expect(editor.getByRole("textbox", { name: "New chat", exact: true })).toBeVisible()
+    await capture("starters", editor)
+    await presetPage(editor, "Replies", "End of request")
+    const direction = editor.getByRole("textbox", { name: "When you give guidance", exact: true })
+    await direction.fill("Missing the placeholder.")
+    await presetPage(editor, "Prompts")
+    await editor.getByRole("button", { name: "Go to the text", exact: true }).click()
+    await expect(direction).toBeFocused()
+    await expect(direction).toBeInViewport()
+    await page.goto(
+      `${server().url}/library/${refId}?at=${encodeURIComponent(JSON.stringify(["prefill", "assistant"]))}`
+    )
+    await expect(prefill(page.getByRole("main"))).toBeFocused()
+  })
