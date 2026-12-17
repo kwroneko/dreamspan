@@ -203,9 +203,9 @@ export const listInferHubModels = (request: ListRequest): Effect.Effect<Array<Li
     for (const item of catalog) {
       if (item.outputModality === "image" || item.outputModality === "video") continue
       const members = item.isAlias ? (byNorm.get(inferHubNormalizeModelName(item.id)) ?? []) : [item]
-      // Skip bare aliases that only map to image/video models (no text members).
-      if (item.isAlias && members.length === 0 && !item.isFree) {
-        // Still keep unknown/custom aliases without pricing rather than silently dropping combos/specials.
+      // Skip bare aliases with no backing text rail (image/video-only or currently unserved/retired aliases).
+      if (item.isAlias && members.length === 0 && !item.isFree && item.minAskIn === null && item.officialIn === null) {
+        continue
       }
       const isFree = item.isFree || (members.length > 0 && members.every((m) => m.isFree))
       const supportsCache = item.supportsCache || members.some((m) => m.supportsCache)

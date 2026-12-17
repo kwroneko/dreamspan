@@ -113,7 +113,7 @@ export function Checkbox({
     ) : null)
   const Row = help ? "div" : "label"
   const row = (
-    <Row className={`flex min-w-0 items-start ${labelHidden ? "" : "gap-2.5"}`}>
+    <Row className={`relative flex min-w-0 items-start ${labelHidden ? "" : "gap-2.5"}`}>
       <BaseCheckbox.Root
         id={id}
         checked={checked}
@@ -194,7 +194,7 @@ export function RowTick({
           if (!disabled) onToggle(next, shift.current)
           shift.current = false
         }}
-        className={`group/tick flex size-8 shrink-0 items-center justify-center rounded-md hover:bg-hover ${disabled ? "cursor-not-allowed opacity-50" : "cursor-pointer"} ${focusRing} ${className}`}
+        className={`group/tick relative flex size-8 shrink-0 items-center justify-center rounded-md hover:bg-hover ${disabled ? "cursor-not-allowed opacity-50" : "cursor-pointer"} ${focusRing} ${className}`}
       >
         <span className="flex size-4 items-center justify-center rounded-[4px] border border-border bg-surface text-accent-contrast group-data-checked/tick:border-accent group-data-checked/tick:bg-accent group-data-indeterminate/tick:border-accent group-data-indeterminate/tick:bg-accent">
           <BaseCheckbox.Indicator className="flex data-unchecked:hidden">
@@ -260,7 +260,7 @@ export function Switch({
   const mini = size === "mini"
   const Row = help ? "div" : "label"
   const row = (
-    <Row className={`flex min-w-0 ${compact || mini ? "items-center gap-2" : "items-start gap-3"}`}>
+    <Row className={`relative flex min-w-0 ${compact || mini ? "items-center gap-2" : "items-start gap-3"}`}>
       <BaseSwitch.Root
         id={id}
         disabled={disabled}
@@ -331,7 +331,7 @@ export function RadioGroup<Value extends string>({
         <Fragment key={option.value}>
           {withHint(
             option.hint,
-            <label className={`flex items-start gap-2.5 ${option.disabled ? "opacity-60" : ""}`}>
+            <label className={`relative flex items-start gap-2.5 ${option.disabled ? "opacity-60" : ""}`}>
               <BaseRadio.Root
                 value={option.value}
                 {...(option.disabled ? { disabled: true } : {})}

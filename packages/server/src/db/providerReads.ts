@@ -98,7 +98,8 @@ export const makeProviderReadHandlers = Effect.gen(function* () {
 
     ListCredentials: ({ userId }) =>
       sql<CredentialRow>`SELECT ${sql.literal(credentialColumns)} FROM credentials cr
-        WHERE cr.owner_user_id = ${userId} ORDER BY cr.name, cr.id`.pipe(
+        WHERE cr.owner_user_id = ${userId}
+        ORDER BY COALESCE(cr.last_selected_at, 0) DESC, cr.created_at DESC, cr.name, cr.id`.pipe(
         Effect.map((rows) => rows.map(toCredential)),
         query("ListCredentials")
       ),

@@ -94,6 +94,7 @@ export const makeProviderWriteHandlers = Effect.gen(function* () {
       key_enc: credential.key.enc,
       key_hint: credential.key.hint,
       connection_owned: connectionOwned ? 1 : 0,
+      last_selected_at: connectionOwned ? now : null,
       created_at: now,
       updated_at: now
     })}`
@@ -122,9 +123,13 @@ export const makeProviderWriteHandlers = Effect.gen(function* () {
         const definition = findProvider(definitions, provider ?? null, kind, settings.baseUrl)
         yield* checkPresetRef(userId, settings.presetOverrideRefId)
         const credentialId = "typed" in credential ? credential.typed.credentialId : credential.existing
-        if ("typed" in credential) yield* insertCredential(userId, credential.typed, true)
-        else yield* checkCredential(userId, credentialId)
         const now = Date.now()
+        if ("typed" in credential) yield* insertCredential(userId, credential.typed, true)
+        else {
+          yield* checkCredential(userId, credentialId)
+          if (credentialId !== null)
+            yield* sql`UPDATE credentials SET last_selected_at = ${now} WHERE id = ${credentialId}`
+        }
         yield* sql`INSERT INTO connections ${sql.insert({
           id: connectionId,
           owner_user_id: userId,
@@ -197,6 +202,8 @@ export const makeProviderWriteHandlers = Effect.gen(function* () {
     SetConnectionCredential: ({ userId, connectionId, credentialId }) =>
       Effect.gen(function* () {
         yield* checkCredential(userId, credentialId)
+        if (credentialId !== null)
+          yield* sql`UPDATE credentials SET last_selected_at = ${Date.now()} WHERE id = ${credentialId}`
         return yield* setSecrets(userId, connectionId, { credential_id: credentialId })
       }).pipe(transaction(sql, "SetConnectionCredential")),
 

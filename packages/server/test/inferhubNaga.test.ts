@@ -148,6 +148,13 @@ describe("InferHub protocol, listing, usage, and fetch wrapper", () => {
                 owned_by: "grok",
                 output_modality: "image",
                 supports_cache: false
+              },
+              {
+                id: "gemini-2.5-flash-image",
+                object: "model",
+                created: 1790000000,
+                owned_by: "alias",
+                supports_cache: false
               }
             ]
           }),
@@ -162,8 +169,9 @@ describe("InferHub protocol, listing, usage, and fetch wrapper", () => {
         scrub: (s) => s
       })
 
-      // Image-output model excluded from chat picker
+      // Image-output model and unbacked aliases excluded from chat picker
       assert.isUndefined(models.find((m) => m.key === "grok/grok-imagine-image"))
+      assert.isUndefined(models.find((m) => m.key === "gemini-2.5-flash-image"))
 
       const cc = models.find((m) => m.key === "cc/claude-sonnet-5-5")!
       assert.strictEqual(cc.upstream.price?.input, 0.27)

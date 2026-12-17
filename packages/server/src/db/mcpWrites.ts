@@ -99,6 +99,7 @@ export const makeMcpWriteHandlers = Effect.gen(function* () {
       key_enc: credential.key.enc,
       key_hint: credential.key.hint,
       connection_owned: 1,
+      last_selected_at: at,
       created_at: at,
       updated_at: at
     })}`
@@ -127,7 +128,11 @@ export const makeMcpWriteHandlers = Effect.gen(function* () {
       Effect.gen(function* () {
         const credentialId = "typed" in credential ? credential.typed.credentialId : credential.existing
         if ("typed" in credential) yield* insertCredential(userId, credential.typed, at)
-        else yield* checkCredential(userId, credentialId)
+        else {
+          yield* checkCredential(userId, credentialId)
+          if (credentialId !== null)
+            yield* sql`UPDATE credentials SET last_selected_at = ${at} WHERE id = ${credentialId}`
+        }
         // Keys of the user's other connections, binned ones included (they may come back), and
         // the keys their uses are offered under.
         const taken = yield* sql<{ key: string }>`
@@ -216,6 +221,8 @@ export const makeMcpWriteHandlers = Effect.gen(function* () {
       Effect.gen(function* () {
         const row = yield* mine(userId, connectionId)
         yield* checkCredential(userId, credentialId)
+        if (credentialId !== null)
+          yield* sql`UPDATE credentials SET last_selected_at = ${at} WHERE id = ${credentialId}`
         yield* changeSending(connectionId, { credential_id: credentialId }, at)
         if (row.credential_id !== credentialId) yield* dropOwnedKey(row.credential_id)
         return yield* reload(userId, connectionId)

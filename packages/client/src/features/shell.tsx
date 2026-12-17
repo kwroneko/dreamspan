@@ -394,9 +394,9 @@ function AppShell() {
           </a>
           <Toasts>
             <SlotOutlet slot={appTools} props={{}} />
-            <div className="flex h-dvh">
+            <div className="flex h-dvh overflow-hidden">
               <DesktopSidebarColumn key={result.value.user.id} />
-              <div className="flex min-w-0 flex-1 flex-col">
+              <div className="flex min-h-0 min-w-0 flex-1 flex-col">
                 <PhoneBar />
                 <SlotOutlet slot={appBanners} props={{}} />
                 <Main />
@@ -446,7 +446,9 @@ export function CenterPage() {
       ) : (
         // The scrollbar's gutter is kept whether or not the page scrolls: a page growing past the
         // window or shrinking under it (a tab switch) never moves the centred column sideways.
-        <div data-page-scroll className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
+        // `relative` keeps positioned screen-reader / Base UI hidden inputs clipped inside the
+        // page's scroller rather than escaping to the frame or viewport.
+        <div data-page-scroll className="relative min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
           <div className="mx-auto w-full max-w-5xl px-4 py-6">
             <Outlet />
           </div>

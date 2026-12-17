@@ -1410,6 +1410,70 @@ describe("secrets stay safe on the wire (audit regressions)", () => {
     }).pipe(Effect.scoped, Effect.provide(layer()))
   )
 
+  it.live("saved keys are ordered by last selected on a connection, not by creation or requests", () =>
+    Effect.gen(function* () {
+      const providers = yield* Providers.Providers
+      const writer = yield* Database.Writer
+      const reader = yield* Database.Reader
+      const userId = yield* user("ana")
+      const tick = () => Effect.sleep("5 millis")
+
+      const first = yield* providers.createCredential({ userId, name: "Alpha", apiKey: "sk-alpha-0001" })
+      yield* tick()
+      const second = yield* providers.createCredential({ userId, name: "Beta", apiKey: "sk-beta-0002" })
+      yield* tick()
+      const third = yield* providers.createCredential({ userId, name: "Gamma", apiKey: "sk-gamma-0003" })
+
+      // Before any selection, newest created comes first.
+      assert.deepStrictEqual(
+        (yield* reader.ListCredentials({ userId })).map((c) => c.id),
+        [third.id, second.id, first.id]
+      )
+
+      // Selecting Alpha on a new connection moves it ahead of never-selected keys.
+      yield* tick()
+      const connA = yield* providers.createConnection({
+        userId,
+        kind: "openai-chat",
+        settings: settings("http://127.0.0.1:1/v1"),
+        credentialId: first.id
+      })
+      assert.deepStrictEqual(
+        (yield* reader.ListCredentials({ userId })).map((c) => c.id),
+        [first.id, third.id, second.id]
+      )
+
+      // Creating another saved key without selecting it does NOT jump ahead of selected keys.
+      yield* tick()
+      const fourth = yield* providers.createCredential({ userId, name: "Delta", apiKey: "sk-delta-0004" })
+      assert.deepStrictEqual(
+        (yield* reader.ListCredentials({ userId })).map((c) => c.id),
+        [first.id, fourth.id, third.id, second.id]
+      )
+
+      // Selecting Beta on an existing connection moves Beta to the top.
+      yield* tick()
+      const connB = yield* providers.createConnection({
+        userId,
+        kind: "openai-chat",
+        settings: settings("http://127.0.0.1:1/v1")
+      })
+      yield* writer.SetConnectionCredential({ userId, connectionId: connB.id, credentialId: second.id })
+      assert.deepStrictEqual(
+        (yield* reader.ListCredentials({ userId })).map((c) => c.id),
+        [second.id, first.id, fourth.id, third.id]
+      )
+
+      // Resolving connA (as inference requests do) does NOT reorder credentials.
+      yield* tick()
+      yield* reader.ResolveConnection({ userId, connectionId: connA.id })
+      assert.deepStrictEqual(
+        (yield* reader.ListCredentials({ userId })).map((c) => c.id),
+        [second.id, first.id, fourth.id, third.id]
+      )
+    }).pipe(Effect.scoped, Effect.provide(layer()))
+  )
+
   it.live("a failed create keeps no key, and short keys get no hint", () =>
     Effect.gen(function* () {
       const providers = yield* Providers.Providers

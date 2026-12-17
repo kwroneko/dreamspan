@@ -533,6 +533,21 @@ export const migrationDefinitions = {
   // Disable/enable connections without deleting them: hides models everywhere and blocks inference.
   "0045_connection_disabled": {
     statements: [`ALTER TABLE connections ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0`]
+  },
+  // Order saved keys by most recently selected on a connection (never bumped by inference requests).
+  "0046_credential_last_selected": {
+    statements: [
+      `ALTER TABLE credentials ADD COLUMN last_selected_at INTEGER`,
+      `UPDATE credentials SET last_selected_at = (
+        SELECT max(t) FROM (
+          SELECT updated_at AS t FROM connections
+            WHERE credential_id = credentials.id AND deleted_at IS NULL AND purged_at IS NULL
+          UNION ALL
+          SELECT updated_at AS t FROM mcp_connections
+            WHERE credential_id = credentials.id AND deleted_at IS NULL AND purged_at IS NULL
+        )
+      )`
+    ]
   }
 } satisfies Readonly<Record<string, MigrationDefinition>>
 

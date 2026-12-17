@@ -311,7 +311,11 @@ function NewConnectionForm({
   const [keyMode, setKeyMode] = useState<KeyMode>("typed")
   const [keyEmpty, setKeyEmpty] = useState(noKeys)
   const [keyAccount, setKeyAccount] = useState<{ email: string; project: string | null } | null>(null)
-  const [credentialId, setCredentialId] = useState<CredentialId | null>(credentials[0]?.id ?? null)
+  const [credentialId, setCredentialId] = useState<CredentialId | null>(null)
+  const selectedCredentialId =
+    credentialId !== null && credentials.some((credential) => credential.id === credentialId)
+      ? credentialId
+      : (credentials[0]?.id ?? null)
   const [useApiKeyAsAccessToken, setUseApiKeyAsAccessToken] = useState(false)
   const [submitted, setSubmitted] = useState(false)
   /** A connection created here whose chosen default model then failed to be set. */
@@ -405,7 +409,7 @@ function NewConnectionForm({
         presetOverrideRefId: null,
         providerSettings: parsed.changes
       },
-      ...(keyMode === "saved" ? { credentialId } : apiKey !== "" ? { apiKey } : {})
+      ...(keyMode === "saved" ? { credentialId: selectedCredentialId } : apiKey !== "" ? { apiKey } : {})
     }
   }
   // What the address, region, project and key need before a test can be sent.
@@ -622,7 +626,7 @@ function NewConnectionForm({
                   value: credential.id,
                   label: credential.keyHint ? `${credential.name} (•••• ${credential.keyHint})` : credential.name
                 }))}
-                value={credentialId}
+                value={selectedCredentialId}
                 onValueChange={(chosen) => {
                   stale()
                   setCredentialId(chosen)
@@ -661,7 +665,9 @@ function NewConnectionForm({
                 className="self-start text-sm text-accent underline-offset-4 hover:underline"
                 onClick={() => {
                   stale()
-                  setKeyMode(keyMode === "typed" ? "saved" : "typed")
+                  const nextMode = keyMode === "typed" ? "saved" : "typed"
+                  if (nextMode === "saved") setCredentialId(null)
+                  setKeyMode(nextMode)
                   setKeyEmpty(noKeys)
                 }}
               >

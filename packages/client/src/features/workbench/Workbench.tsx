@@ -762,7 +762,7 @@ function FrameView({
       className="flex min-h-0 min-w-0 flex-1 flex-col"
     >
       {strip && <TabStrip frame={frame} layout={layout} store={store} tabs={frame.tabs} />}
-      <div ref={setBody} data-frame-body className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+      <div ref={setBody} data-frame-body className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         {frame.tabs.length === 0 && <EmptyFrame frame={frame} store={store} layout={layout} />}
         {over && !over.blocked && (
           <div
@@ -824,7 +824,7 @@ function PhoneFrame({
   return (
     <section aria-label="Open tabs" data-frame={frame.id} className="flex min-h-0 min-w-0 flex-1 flex-col">
       {tabs.length >= 2 && <TabStrip frame={frame} layout={layout} store={store} tabs={tabs} phone />}
-      <div ref={setBody} className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+      <div ref={setBody} className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         {frame.tabs.length === 0 && <EmptyFrame frame={frame} store={store} layout={layout} />}
       </div>
     </section>
