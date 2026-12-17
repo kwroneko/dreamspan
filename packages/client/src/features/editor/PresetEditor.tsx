@@ -203,7 +203,7 @@ export function PresetEditor({
           remembered.current.get(next) ?? presetPages.find((item) => item.value === next)?.sections[0]?.id ?? "prompts"
         )
       }
-      className="@max-[30rem]:[&_[role=tab]]:px-1.5 @max-[22rem]:[&_[role=tab]]:text-xs @max-[30rem]:[&_[role=tablist]]:justify-between"
+      className="@max-[24rem]:[&_[role=tab]]:px-1.5 @max-[20rem]:[&_[role=tab]]:text-xs"
     />
   )
   const document = (
@@ -270,7 +270,7 @@ export function PresetEditor({
         <div className="grid min-w-0 grid-cols-1 items-start gap-4 @min-[46rem]:grid-cols-[13rem_minmax(0,1fr)] @min-[46rem]:gap-6">
           <nav
             aria-label={`${page.label} settings`}
-            className={`gap-1 @min-[46rem]:sticky @min-[46rem]:top-[var(--preset-toolbar-height)] @min-[46rem]:flex @min-[46rem]:flex-col ${page.sections.length === 4 ? "grid grid-cols-2 @min-[30rem]:flex" : "flex flex-wrap"}`}
+            className={`gap-1 @min-[46rem]:sticky @min-[46rem]:top-[var(--preset-toolbar-height)] @min-[46rem]:flex @min-[46rem]:flex-col ${page.sections.length === 4 ? "grid grid-cols-[repeat(2,minmax(0,max-content))] justify-items-start @min-[30rem]:flex" : "flex flex-wrap"}`}
           >
             {page.sections.map(({ id, label, detail }) => (
               <button

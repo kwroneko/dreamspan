@@ -550,3 +550,41 @@ for (const width of [1440, 390])
     )
     await expect(prefill(page.getByRole("main"))).toBeFocused()
   })
+
+test("preset actions fit the current section and tabs keep their natural spacing", async ({ page }) => {
+  await theme(page, 1920, "dark")
+  const { chatId } = await setUp(page, "Toolbar fit")
+  const panel = await open(page, chatId + "?cpw=980")
+  const column = panel.locator('[data-preset-editor="column"]')
+  const row = column.locator("[data-preset-edit-row]")
+  const labels = () => row.locator("button > span:visible").allTextContents()
+  const resize = async (rem: number) => {
+    await column.evaluate((element, width) => {
+      element.style.width = width + "rem"
+    }, rem)
+    await page.evaluate(
+      () => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done())))
+    )
+    const boxes = await row
+      .locator("button")
+      .evaluateAll((buttons) => buttons.map((el) => el.getBoundingClientRect().toJSON()))
+    expect(new Set(boxes.map((box) => box.y)).size).toBe(1)
+    const area = (await row.boundingBox())!
+    expect(boxes.at(-1).right).toBeLessThanOrEqual(area.x + area.width + 1)
+    if (shots) await page.screenshot({ path: join(shots, `fit-${rem}.png`), clip: { ...area, height: 220 } })
+  }
+  await presetPage(panel, "Scripts")
+  await resize(33)
+  await expect.poll(labels).toEqual(["Search and replace", "History", "Family"])
+  await resize(48)
+  await expect
+    .poll(labels)
+    .toEqual(["Search and replace", "History", "Family", "Convert to workshop", "Work on in a workshop"])
+  await resize(27)
+  const tabs = column.getByRole("tablist", { name: "Preset sections" })
+  expect(await tabs.evaluate((list) => getComputedStyle(list).justifyContent)).not.toBe("space-between")
+  await resize(22)
+  await expect.poll(labels).toEqual(["Search and replace"])
+  await presetPage(panel, "Prompts")
+  await expect.poll(labels).toEqual(["Add prompt"])
+})

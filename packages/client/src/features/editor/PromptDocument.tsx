@@ -124,6 +124,41 @@ const DEFINITIONS_LABEL = "Card definitions block"
 const DEFINITIONS_BUTTON = "Add definitions block"
 const DEFINITIONS_HINT = "Adds a definitions block: it places every cast card's definitions there."
 
+/**
+ * Reserve a square for every icon, then show whole labels from the left. The two
+ * Add buttons only exist on Prompts, and the large editor has an extra variant
+ * action. Measure the actual row in one pass so all these cases use the same rule.
+ */
+function fitPresetActions(row: HTMLDivElement | null) {
+  if (!row) return
+  const fit = () => {
+    const buttons = Array.from(row.querySelectorAll("button"))
+    for (const button of buttons) button.removeAttribute("data-icon-only")
+    const bounds = buttons.map((button) => button.getBoundingClientRect())
+    const gap = Number.parseFloat(getComputedStyle(row).columnGap)
+    let room = row.getBoundingClientRect().width - (buttons.length - 1) * gap
+    for (const { height } of bounds) room -= height
+    // A temporary wrap during measurement would move the scroll anchor by one row.
+    row.toggleAttribute("data-wrap", room < 0)
+    for (const [index, { width, height }] of bounds.entries()) {
+      room -= width - height
+      if (room < 0) buttons[index]!.setAttribute("data-icon-only", "")
+    }
+  }
+  const resize = new ResizeObserver(fit)
+  resize.observe(row)
+  // Switching sections or loading a contributed action can change the buttons
+  // without changing the container's width.
+  const actions = new MutationObserver(fit)
+  actions.observe(row, { childList: true, subtree: true })
+  document.fonts.addEventListener("loadingdone", fit)
+  return () => {
+    resize.disconnect()
+    actions.disconnect()
+    document.fonts.removeEventListener("loadingdone", fit)
+  }
+}
+
 /** A prompt's first line of text, for a closed row. */
 const firstLine = (content: string) =>
   content
@@ -1007,20 +1042,15 @@ export function PromptDocument({
     ? "The preset already has its definitions block; drag the block to move it."
     : `Adds a definitions block ${definitionsPlace && perFieldMarkers.includes(definitionsPlace) ? "before the first definition marker" : definitionsPlace === "chatHistory" ? "just above the chat history" : "at the end of the list"}: it places every cast card's definitions there.`
   const addButtons = (
-    <div className="flex shrink-0 items-center gap-1">
-      <Button
-        className="preset-add-prompt h-8! px-2!"
-        aria-label="Add prompt"
-        hint={NEW_PROMPT_HINT}
-        onClick={() => add(order.length)}
-      >
+    <>
+      <Button className="h-8! px-2!" aria-label="Add prompt" hint={NEW_PROMPT_HINT} onClick={() => add(order.length)}>
         <Icon name="plus" />
         <span>Add prompt</span>
       </Button>
       <Tooltip label={definitionsHint}>
         <span tabIndex={hasDefinitions ? 0 : undefined}>
           <Button
-            className="preset-add-definitions h-8! px-2!"
+            className="h-8! px-2!"
             aria-label={DEFINITIONS_BUTTON}
             disabled={hasDefinitions}
             onClick={() => addDefinitions(definitionsAt())}
@@ -1030,7 +1060,7 @@ export function PromptDocument({
           </Button>
         </span>
       </Tooltip>
-    </div>
+    </>
   )
   const workspace = usePresetWorkspace()
   const chat = workspace?.chat
@@ -1145,17 +1175,16 @@ export function PromptDocument({
     </div>
   )
   const controls = (
-    <div data-preset-layout={layout} className="preset-toolbar @container flex min-w-0 flex-col gap-2">
-      <div data-preset-edit-row className="preset-edit-row flex flex-wrap items-center gap-1">
+    <div data-preset-layout={layout} className="@container flex min-w-0 flex-col gap-2">
+      <div ref={fitPresetActions} data-preset-edit-row className="flex items-center gap-1 data-wrap:flex-wrap">
         {showPrompts && addButtons}
         <SearchReplaceButton
           ref={searchButton}
           controls={searchId}
           open={searching}
-          className="preset-search"
           onClick={() => setSearching(!searching)}
         />
-        {toolbarEnd && <div className="preset-toolbar-end flex shrink-0 items-center gap-1">{toolbarEnd}</div>}
+        {toolbarEnd}
       </div>
       {searching && (
         <SearchDialog

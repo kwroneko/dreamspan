@@ -872,89 +872,14 @@ main:has(> [data-fill]) {
   background: color-mix(in oklch, var(--prompt-chatHistory) 20%, var(--surface));
   border-color: var(--prompt-chatHistory);
 }
-/* Collapse whole action labels in a defined order; never wrap fragments. */
-.preset-toolbar button {
-  white-space: nowrap;
-}
-@container (width < 52rem) {
-  [data-preset-layout="document"] .preset-search > span {
-    display: none;
-  }
-}
-@container (width < 44rem) {
-  [data-preset-layout="document"] .preset-add-definitions > span {
-    display: none;
-  }
-}
-@container (width < 25rem) {
-  [data-preset-layout="document"] .preset-add-prompt > span {
-    display: none;
-  }
-}
-@container (width < 38rem) {
-  [data-preset-layout="column"] .preset-search > span {
-    display: none;
-  }
-}
-@container (width < 30rem) {
-  [data-preset-layout="column"] .preset-add-definitions > span {
-    display: none;
-  }
-}
-@container (width < 20rem) {
-  [data-preset-layout="column"] .preset-add-prompt > span {
-    display: none;
-  }
-}
-@container (width < 35rem) {
-  .preset-toolbar-end button > span {
-    display: none;
-  }
-}
-/* A button showing its icon alone takes the square of the toolbar's icon buttons (2rem): no
-   padding. In the utilities layer, so it outranks the buttons' own important padding. */
+/* fitPresetActions leaves a square button with its icon and accessible name. */
 @layer utilities {
-  @container (width < 52rem) {
-    [data-preset-layout="document"] .preset-search {
-      width: 2rem;
-      padding-inline: 0 !important;
-    }
+  [data-preset-edit-row] button[data-icon-only] {
+    width: 2rem;
+    padding-inline: 0 !important;
   }
-  @container (width < 44rem) {
-    [data-preset-layout="document"] .preset-add-definitions {
-      width: 2rem;
-      padding-inline: 0 !important;
-    }
-  }
-  @container (width < 25rem) {
-    [data-preset-layout="document"] .preset-add-prompt {
-      width: 2rem;
-      padding-inline: 0 !important;
-    }
-  }
-  @container (width < 38rem) {
-    [data-preset-layout="column"] .preset-search {
-      width: 2rem;
-      padding-inline: 0 !important;
-    }
-  }
-  @container (width < 30rem) {
-    [data-preset-layout="column"] .preset-add-definitions {
-      width: 2rem;
-      padding-inline: 0 !important;
-    }
-  }
-  @container (width < 20rem) {
-    [data-preset-layout="column"] .preset-add-prompt {
-      width: 2rem;
-      padding-inline: 0 !important;
-    }
-  }
-  @container (width < 35rem) {
-    .preset-toolbar-end button:has(> span) {
-      width: 2rem;
-      padding-inline: 0 !important;
-    }
+  [data-preset-edit-row] button[data-icon-only] > span {
+    display: none;
   }
 }
 @container (width < 36rem) {

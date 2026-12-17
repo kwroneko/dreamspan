@@ -12,19 +12,20 @@ export function FamilyButton({ store, compact }: { store: EditorStore; compact: 
   const ref = useEditorState(store).snapshot?.ref
   const [open, setOpen] = useState(false)
   if (!ref || (ref.kind !== "preset" && ref.kind !== "lorebook")) return null
+  const collapse = compact && ref.kind === "lorebook"
   return (
     <>
       <Button
         // The size of the buttons beside it: the panels' and the preset toolbar's are small, and
         // with only its icon showing it is their 32 px square.
-        className={`${compact || ref.kind === "preset" ? "h-8! px-2!" : ""} ${compact ? "@max-[30rem]:w-8 @max-[30rem]:px-0!" : ""}`}
+        className={`${compact || ref.kind === "preset" ? "h-8! px-2!" : ""} ${collapse ? "@max-[30rem]:w-8 @max-[30rem]:px-0!" : ""}`}
         aria-label="Family"
         aria-pressed={open}
         hint={`Shows where this ${ref.kind} was forked from and the forks made from it.`}
         onClick={() => setOpen(true)}
       >
         <Icon name="family" />
-        <span className={compact ? "@max-[30rem]:hidden" : ""}>Family</span>
+        <span className={collapse ? "@max-[30rem]:hidden" : ""}>Family</span>
       </Button>
       {open && (
         <Suspense fallback={null}>

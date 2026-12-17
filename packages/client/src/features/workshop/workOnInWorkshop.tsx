@@ -80,17 +80,7 @@ function WorkshopChoices({ refId }: { refId: string }) {
   )
 }
 
-/**
- * The toolbar widths under which the button shows only its icon, so its toolbar keeps one row:
- * the frame's, not the window's (each toolbar is a container). A preset's row needs 59rem with
- * Convert to workshop's label, about 71rem with this one's too; a lorebook's about 42rem.
- */
-const NARROW = {
-  preset: { button: "@max-[72rem]:w-8 @max-[72rem]:px-0!", label: "@max-[72rem]:hidden" },
-  lorebook: { button: "@max-[44rem]:w-8 @max-[44rem]:px-0!", label: "@max-[44rem]:hidden" }
-} as const
-
-/** Nested in a menu; elsewhere a button opening the same choices (`compact`: its icon only). */
+/** Preset toolbars fit their own labels. The lorebook toolbar uses a container query. */
 function WorkOnIn({
   refId,
   compact = false,
@@ -98,7 +88,7 @@ function WorkOnIn({
 }: {
   refId: string
   compact?: boolean
-  toolbar?: keyof typeof NARROW
+  toolbar?: "preset" | "lorebook"
 }) {
   const inMenu = useMenuActions()
   if (inMenu)
@@ -107,19 +97,22 @@ function WorkOnIn({
         <WorkshopChoices refId={refId} />
       </MenuSubmenu>
     )
-  const narrow = toolbar ? NARROW[toolbar] : null
+  const iconOnly = compact && toolbar === "lorebook"
+  const collapse = toolbar === "lorebook"
   return (
     <Menu
       label={LABEL}
       hint={HINT}
       trigger={
         <Button
-          className={compact ? "h-8! w-8 px-0!" : `h-8! px-2! ${narrow?.button ?? ""}`}
+          className={
+            iconOnly ? "h-8! w-8 px-0!" : `h-8! px-2! ${collapse ? "@max-[44rem]:w-8 @max-[44rem]:px-0!" : ""}`
+          }
           aria-label={LABEL}
           hint={HINT}
         >
           <Icon name="tool" />
-          {!compact && <span className={narrow?.label}>{LABEL}</span>}
+          {!iconOnly && <span className={collapse ? "@max-[44rem]:hidden" : ""}>{LABEL}</span>}
         </Button>
       }
     >

@@ -25,16 +25,9 @@ export function ConvertPresetButton({ store, compact }: { store: EditorStore; co
   const target = `${compact ? "panel" : "editor"}:${snapshot.ref.id}`
   return (
     <>
-      <Button
-        // With only its icon showing, the 32 px square of the toolbar's icon buttons.
-        className="h-8! px-2! @max-[68rem]:w-8 @max-[68rem]:px-0!"
-        aria-label="Convert to workshop"
-        hint={HINT}
-        onClick={() => setPlace(target)}
-      >
+      <Button className="h-8! px-2!" aria-label="Convert to workshop" hint={HINT} onClick={() => setPlace(target)}>
         <Icon name="duplicate" />
-        {/* The conversion label collapses before the rest of the preset toolbar. */}
-        <span className="@max-[68rem]:hidden">Convert to workshop</span>
+        <span>Convert to workshop</span>
       </Button>
       {place === target && (
         <ConvertDialog
