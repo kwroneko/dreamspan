@@ -21,7 +21,6 @@ import {
   parseImageModelPick,
   parsePostSyncModelPick,
   parsePrepModelPick,
-  parseSidecarModelPick,
   resolveAgentSettings
 } from "@dreamspan/shared/agentDefaults.ts"
 import {
@@ -476,7 +475,7 @@ export const layer = Layer.effect(
           const mcpChoices = resolvedAgent.mcpChoices
           const parsedPrep = parsePrepModelPick(resolvedAgent.prepModel)
           const parsedPost = parsePostSyncModelPick(resolvedAgent.postSyncModel)
-          const parsedSidecar = parseSidecarModelPick(resolvedAgent.sidecarModel)
+          const parsedSidecar = parsePostSyncModelPick(resolvedAgent.sidecarModel)
           const parsedImg = parseImageModelPick(resolvedAgent.imageModel)
           const defaultImageModel: { readonly connection: ConnectionId; readonly model: ModelId } | null = parsedImg
             ? { connection: parsedImg.connection as ConnectionId, model: parsedImg.model as ModelId }

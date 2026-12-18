@@ -13,17 +13,13 @@ import { isInferHubTarget } from "@dreamspan/shared/inferhubRouting.ts"
 import { isNagaTarget } from "@dreamspan/shared/nagaRouting.ts"
 import { isUnoRouterTarget } from "@dreamspan/shared/unorouterRouting.ts"
 import { providerBaseUrl } from "@dreamspan/shared/providerDefinitions.ts"
-import type {
-  Connection,
-  Credential,
-  ProviderInfo,
-  ProviderKindInfo
-} from "@dreamspan/shared/providers.ts"
+import type { Connection } from "@dreamspan/shared/providers.ts"
 import { originOf } from "@dreamspan/shared/providers.ts"
 import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router"
 import { type FormEvent, useState } from "react"
 import { AsyncView, ErrorAlert, useAction } from "../../actions.tsx"
-import { defineSlot, SlotOutlet } from "../../slots.tsx"
+import { SlotOutlet } from "../../slots.tsx"
+import { connectionSections, type ConnectionSectionProps } from "./connectionSections.ts"
 import { TabRow } from "../../ui/Tabs.tsx"
 import { Button } from "../../ui/Button.tsx"
 import { ConfirmDialog, Dialog, DialogActions } from "../../ui/Dialog.tsx"
@@ -70,16 +66,6 @@ import {
   RegionField,
   ServiceAccountKeyField
 } from "./providerFields.tsx"
-
-export interface ConnectionSectionProps {
-  readonly connection: Connection
-  readonly kinds: ReadonlyArray<ProviderKindInfo>
-  /** The providers offered: a connection's own is `providerOf(connection, providers)`. */
-  readonly providers: ReadonlyArray<ProviderInfo>
-  readonly credentials: ReadonlyArray<Credential>
-}
-
-export const connectionSections = defineSlot<ConnectionSectionProps>("connection.sections")
 
 const modelName = (model: Model) => resolveModel(model.key, model.upstream, model.overrides).name.value
 

@@ -4,7 +4,6 @@
 import {
   parsePostSyncModelPick,
   parsePrepModelPick,
-  parseSidecarModelPick,
   resolveAgentSettings,
   SPLIT_WORKFLOW_OPTIONS
 } from "@dreamspan/shared/agentDefaults.ts"
@@ -355,7 +354,7 @@ const toAccountPostSyncModel = (pick: string): PostSyncModelDefault => {
 }
 
 const toAccountSidecarModel = (pick: string): PostSyncModelDefault => {
-  const parsed = parseSidecarModelPick(pick)
+  const parsed = parsePostSyncModelPick(pick)
   if (parsed.kind === "off" || parsed.kind === "prep" || parsed.kind === "write" || parsed.kind === "summary")
     return parsed.kind
   return { connection: parsed.connection as ConnectionId, model: parsed.model as ModelId }

@@ -19,7 +19,7 @@ import { modelValue, parseModelValue, type ModelChoice } from "../chat/modelChoi
 import { Slider } from "../../ui/Slider.tsx"
 import { Card, CardHeader } from "../../ui/Surface.tsx"
 import { modelsAtom } from "../connections/data.ts"
-import { connectionSections, type ConnectionSectionProps } from "../connections/detail.tsx"
+import { connectionSections, type ConnectionSectionProps } from "../connections/connectionSections.ts"
 import { TextField } from "../editor/controls.tsx"
 import { lorebookEntrySettings } from "../editor/lorebookSettings.ts"
 import { useCast } from "../chat/cast.ts"

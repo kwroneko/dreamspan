@@ -6,8 +6,8 @@
 import type { RolloutStep } from "@dreamspan/shared/agent.ts"
 import {
   parseImageModelPick,
+  parsePostSyncModelPick,
   parsePrepModelPick,
-  parseSidecarModelPick,
   resolveAgentSettings
 } from "@dreamspan/shared/agentDefaults.ts"
 import { sidecarContract, sidecarInstructions } from "@dreamspan/shared/agentInstructions.ts"
@@ -532,7 +532,7 @@ export class SidecarRunner extends Context.Service<
                 ? summaryModelChoice
                 : writeModel
 
-          const parsedSidecar = parseSidecarModelPick(resolved.sidecarModel)
+          const parsedSidecar = parsePostSyncModelPick(resolved.sidecarModel)
           const sidecarModel: { readonly connection: ConnectionId; readonly model: ModelId } =
             parsedSidecar.kind === "model"
               ? { connection: parsedSidecar.connection as ConnectionId, model: parsedSidecar.model as ModelId }

@@ -119,9 +119,6 @@ const accountSidecarModelPick = (sidecarModel: AccountPrepDefaults["sidecarModel
   return `${sidecarModel.connection} ${sidecarModel.model}`
 }
 
-/** Parses a Sidecar model pick string into its structured form. */
-export const parseSidecarModelPick = parsePostSyncModelPick
-
 /** Parses an image model pick (`"<connection> <model>"`) into its structured form or null. */
 export const parseImageModelPick = (
   pick: string | null | undefined
