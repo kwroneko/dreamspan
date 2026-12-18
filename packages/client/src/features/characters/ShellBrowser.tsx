@@ -832,87 +832,25 @@ export function OpenChatBranches() {
   const { scope, setScope, grid } = useShellNavigation()
   const split = useSplitChats((params.chatId ?? null) as ChatId | null, shown)
   const chatId = split?.group.id ?? ((params.chatId ?? null) as ChatId | null)
-  const { height, min, max, change, reset, collapsed, expanded, toggle } = useBranchHeight("branch")
-  const open = expanded && !collapsed
-  const active = params.chatId !== undefined && !grid && chatId !== null && scope.chat !== chatId
-  // Do not subscribe to WatchShellForks while collapsed, on non-chat screens, or when the panel already lists this chat.
-  if (!active) return null
-  if (!open) {
-    if (split === null || split.forkIds.length === 0) return null
-    const chatLabel = split.group.title || "this chat"
-    return (
-      <section
-        aria-label="Branches of the open chat"
-        data-foot-section="branch"
-        data-foot-list="true"
-        data-foot-wanted={expanded}
-        className="relative flex min-h-0 shrink-0 flex-col border-t border-border pt-2"
-      >
-        <div data-foot-header className="flex max-w-controls min-w-0 shrink-0 items-center gap-1 px-2">
-          <Tooltip label="Click to show the open chat's branches here.">
-            <button
-              type="button"
-              aria-expanded={false}
-              onClick={toggle}
-              className="flex min-w-0 flex-1 items-center gap-1 rounded-md px-1 py-1 text-left text-xs font-semibold text-muted outline-none hover:text-text focus-visible:ring-2 focus-visible:ring-focus"
-            >
-              <Icon name="right" size={14} className="shrink-0" />
-              <span className="truncate">
-                Branches of {chatLabel} ({split.forkIds.length.toLocaleString()})
-              </span>
-            </button>
-          </Tooltip>
-          <IconButton
-            label="List these branches in the panel"
-            hint="Show these branches in the sidebar"
-            icon="expand"
-            onClick={() => setScope({ entity: null, chat: chatId })}
-          />
-        </div>
-        <div data-foot-body inert aria-hidden style={{ height: 0, maxHeight: 0, visibility: "hidden" }} />
-      </section>
-    )
-  }
+  // Do not subscribe to WatchShellForks on non-chat screens, in character-grid mode, or when the panel already lists this chat.
+  // Never gate this mount on `useBranchHeight().collapsed`, which depends on this section's DOM presence via MutationObserver.
+  if (params.chatId === undefined || grid || chatId === null || scope.chat === chatId) return null
   return (
-    <OpenChatBranchesExpanded
-      chatId={chatId}
-      shown={shown}
-      split={split}
-      height={height}
-      min={min}
-      max={max}
-      change={change}
-      reset={reset}
-      expanded={expanded}
-      toggle={toggle}
-      setScope={setScope}
-    />
+    <OpenChatBranchesActive chatId={chatId} shown={shown} split={split} scopeChat={scope.chat} setScope={setScope} />
   )
 }
 
-function OpenChatBranchesExpanded({
+function OpenChatBranchesActive({
   chatId,
   shown,
   split,
-  height,
-  min,
-  max,
-  change,
-  reset,
-  expanded,
-  toggle,
+  scopeChat,
   setScope
 }: {
   chatId: ChatId
   shown: string | undefined
   split: ReturnType<typeof useSplitChats>
-  height: number
-  min: number
-  max: number
-  change: (next: number) => void
-  reset: () => void
-  expanded: boolean
-  toggle: () => void
+  scopeChat: string | null
   setScope: ReturnType<typeof useShellNavigation>["setScope"]
 }) {
   const scrollOffset = useRef(0)
@@ -949,6 +887,9 @@ function OpenChatBranchesExpanded({
   const displayedChat = ready ? chatId : last?.chatId
   const displayedFork = ready ? shown : last?.shown
   const waiting = !ready
+  const visible = scopeChat !== displayedChat && rows.length > 0
+  const { height, min, max, change, reset, collapsed, expanded, toggle } = useBranchHeight("branch")
+  const open = expanded && !collapsed
   // Every branch is read already (limit 5000 a section), so the filter asks the server nothing.
   // Kept for one chat: another chat's branches start unfiltered.
   const [typed, setTyped] = useState<{ chatId: ChatId | null | undefined; text: string }>({ chatId: null, text: "" })
@@ -959,7 +900,7 @@ function OpenChatBranchesExpanded({
     () => (filterable && query.trim() !== "" ? rows.filter((f) => branchMatches(query, shellBranchTexts(f))) : rows),
     [rows, filterable, query]
   )
-  if (rows.length === 0) return null
+  if (!visible) return null
   // Empty while its name waits for a fork's cast the first pass hasn't read (shellReads.ts).
   const chatLabel = rows[0]!.chatName || "this chat"
   return (
@@ -970,32 +911,36 @@ function OpenChatBranchesExpanded({
       data-foot-section="branch"
       data-foot-list="true"
       data-foot-wanted={expanded}
-      style={{ height }}
-      className="relative flex min-h-0 shrink-0 flex-col gap-1 border-t border-border pt-2"
+      style={open ? { height } : undefined}
+      className={`relative flex min-h-0 shrink-0 flex-col border-t border-border pt-2 ${open ? "gap-1" : ""}`}
     >
-      <div className="absolute inset-x-0 top-0">
-        <ResizeHandle
-          label="Resize chats and branches"
-          axis="y"
-          direction={-1}
-          width={height}
-          min={min}
-          max={max}
-          onChange={change}
-          onReset={reset}
-          hint="Drag to resize the chat list and branch viewer, or use the up and down arrow keys (Shift for bigger steps), Home and End. Double-click resets."
-        />
-      </div>
+      {open && (
+        <div className="absolute inset-x-0 top-0">
+          <ResizeHandle
+            label="Resize chats and branches"
+            axis="y"
+            direction={-1}
+            width={height}
+            min={min}
+            max={max}
+            onChange={change}
+            onReset={reset}
+            hint="Drag to resize the chat list and branch viewer, or use the up and down arrow keys (Shift for bigger steps), Home and End. Double-click resets."
+          />
+        </div>
+      )}
       {/* The same 8 px gutters as the list above (layoutlint), so these rows line up with its rows. */}
       <div data-foot-header className="flex max-w-controls min-w-0 shrink-0 items-center gap-1 px-2">
-        <Tooltip label="Click to hide the open chat's branches.">
+        <Tooltip
+          label={open ? "Click to hide the open chat's branches." : "Click to show the open chat's branches here."}
+        >
           <button
             type="button"
-            aria-expanded={true}
+            aria-expanded={open}
             onClick={toggle}
             className="flex min-w-0 flex-1 items-center gap-1 rounded-md px-1 py-1 text-left text-xs font-semibold text-muted outline-none hover:text-text focus-visible:ring-2 focus-visible:ring-focus"
           >
-            <Icon name="down" size={14} className="shrink-0" />
+            <Icon name={open ? "down" : "right"} size={14} className="shrink-0" />
             <span className="truncate">
               {rows[0]!.thread ? "Threads and branches" : "Branches"} of {chatLabel} ({rows.length.toLocaleString()})
             </span>
@@ -1017,7 +962,7 @@ function OpenChatBranchesExpanded({
           onClick={() => setScope({ entity: null, chat: displayedChat ?? null })}
         />
       </div>
-      {filterable && (
+      {open && filterable && (
         <div className="max-w-controls shrink-0 px-2">
           <Tooltip label="Shows the branches whose name or last message has these words.">
             <Input
@@ -1031,43 +976,47 @@ function OpenChatBranchesExpanded({
           </Tooltip>
         </div>
       )}
-      {shownRows.length === 0 && <p className="px-3 py-1 text-xs text-muted">No branch has those words.</p>}
-      <WindowedList
-        data-foot-body
-        items={shownRows}
-        itemKey={shellForkKey}
-        initialOffset={() => scrollOffset.current}
-        onScroll={(event) => {
-          scrollOffset.current = event.currentTarget.scrollTop
-        }}
-        className="min-h-0 flex-1 overflow-y-auto px-2 [scrollbar-gutter:stable]"
-        renderItem={(f, i) => {
-          // With threads listed, each group has its heading.
-          const grouped = shownRows[0]?.thread !== undefined
-          const heading =
-            grouped && (i === 0 || (shownRows[i - 1]!.thread !== undefined) !== (f.thread !== undefined))
-              ? f.thread
-                ? "Threads"
-                : "Branches"
-              : null
-          return (
-            <>
-              {heading && (
-                <h3 className={`mb-1 truncate px-1 text-xs font-semibold text-muted ${i === 0 ? "" : "pt-2"}`}>
-                  {heading}
-                </h3>
-              )}
-              <ForkRow
-                key={f.forkId}
-                fork={f}
-                perFork
-                branchOnly
-                here={displayedFork ? f.forkId === displayedFork : f.current}
-              />
-            </>
-          )
-        }}
-      />
+      {open && shownRows.length === 0 && <p className="px-3 py-1 text-xs text-muted">No branch has those words.</p>}
+      {open ? (
+        <WindowedList
+          data-foot-body
+          items={shownRows}
+          itemKey={shellForkKey}
+          initialOffset={() => scrollOffset.current}
+          onScroll={(event) => {
+            scrollOffset.current = event.currentTarget.scrollTop
+          }}
+          className="min-h-0 flex-1 overflow-y-auto px-2 [scrollbar-gutter:stable]"
+          renderItem={(f, i) => {
+            // With threads listed, each group has its heading.
+            const grouped = shownRows[0]?.thread !== undefined
+            const heading =
+              grouped && (i === 0 || (shownRows[i - 1]!.thread !== undefined) !== (f.thread !== undefined))
+                ? f.thread
+                  ? "Threads"
+                  : "Branches"
+                : null
+            return (
+              <>
+                {heading && (
+                  <h3 className={`mb-1 truncate px-1 text-xs font-semibold text-muted ${i === 0 ? "" : "pt-2"}`}>
+                    {heading}
+                  </h3>
+                )}
+                <ForkRow
+                  key={f.forkId}
+                  fork={f}
+                  perFork
+                  branchOnly
+                  here={displayedFork ? f.forkId === displayedFork : f.current}
+                />
+              </>
+            )
+          }}
+        />
+      ) : (
+        <div data-foot-body inert aria-hidden style={{ height: 0, maxHeight: 0, visibility: "hidden" }} />
+      )}
     </section>
   )
 }

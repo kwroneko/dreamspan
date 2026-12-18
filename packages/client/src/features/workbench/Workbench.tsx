@@ -325,11 +325,11 @@ const scrolled = (root: HTMLElement) => {
 const notedScroll = new WeakMap<Element, Array<[Element, number, number]>>()
 
 function TabHost({ tab, store, target }: { tab: Tab; store: WorkbenchStore; target: HTMLElement | null }) {
-  const [{ container, stopTrackScrolls }] = useState(() => {
+  const [container] = useState(() => {
     const element = document.createElement("div")
     element.className = "flex min-h-0 min-w-0 flex-1 flex-col"
     element.dataset["workbenchTab"] = tab.id
-    return { container: element, stopTrackScrolls: trackScrolls(element) }
+    return element
   })
   // The tab's own back and forward (history.ts); an entry left takes the tab's scroll with it.
   const [history] = useState(() => store.createHistory(tab.id, () => scrollMarks(container)))
@@ -360,7 +360,7 @@ function TabHost({ tab, store, target }: { tab: Tab; store: WorkbenchStore; targ
       }),
     [store, tab.id, history]
   )
-  useEffect(() => stopTrackScrolls, [stopTrackScrolls])
+  useLayoutEffect(() => trackScrolls(container), [container])
   const kept = useRef<Array<[Element, number, number]>>([])
   useLayoutEffect(() => {
     if (!target) return
