@@ -70,13 +70,16 @@ export interface ToolContext {
     readonly saveRolloutImage: (
       bytes: Uint8Array,
       fallbackMime?: string,
-      generation?: import("../db/ops.ts").ImageGenerationMeta
+      generation?: import("../db/ops.ts").ImageGenerationMeta,
+      opts?: { readonly hint?: string; readonly toolCallId?: string; readonly workspaceRoot?: string }
     ) => Effect.Effect<
       {
         readonly mediaId: string
         readonly mime: string
         readonly width: number | null
         readonly height: number | null
+        readonly filePath?: string
+        readonly fileEffects?: ReadonlyArray<RolloutEffectRecord>
       },
       Error
     >

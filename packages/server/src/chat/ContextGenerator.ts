@@ -31,7 +31,7 @@ import {
 } from "@dreamspan/shared/agentInstructions.ts"
 import { type ReplySections, sectionsDisplay } from "@dreamspan/shared/replySections.ts"
 import type { RolloutStep } from "@dreamspan/shared/agent.ts"
-import { foldState } from "@dreamspan/shared/state.ts"
+import { foldState, type FoldableEvent } from "@dreamspan/shared/state.ts"
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import type { RefId, RevisionId } from "@dreamspan/shared/library.ts"
 import { planTurn } from "../agent/modes.ts"
@@ -237,24 +237,49 @@ export const layer = Layer.effect(
             (t.name === readResultTool.id ? (readResultTool as unknown as RolloutTool<never>) : undefined)
           return tool && admitsEffect(profile, tool.effect) ? [tool] : []
         })
-        const resumeDefaults = !profile.allowsOutside
-          ? yield* reader.GetGenerationDefaults({ userId: request.userId }).pipe(Effect.orElseSucceed(() => null))
-          : null
-        const resumeMedia = !profile.allowsOutside
-          ? makeRolloutMediaHost({
-              dataDir: config.dataDir,
-              userId: request.userId,
-              chatId: request.chatId,
-              versionId: request.versionId,
-              rolloutId,
-              reader,
-              writer,
-              providers,
-              ...(mediaHolds ? { holds: mediaHolds } : {}),
-              ...(request.autoGuard !== undefined ? { auto: request.autoGuard } : {}),
-              defaultImageModel: resumeDefaults?.imageModel ?? null
-            })
-          : undefined
+        const resumeDefaults = yield* reader
+          .GetGenerationDefaults({ userId: request.userId })
+          .pipe(Effect.orElseSucceed(() => null))
+        const resumeAttached =
+          profile.allowsOutside &&
+          foldState(
+            (yield* reader
+              .StateEventsAt({
+                userId: request.userId,
+                chatId: request.chatId,
+                slotId: request.slotId,
+                forkId: request.forkId ?? null
+              })
+              .pipe(Effect.orElseSucceed(() => []))) as unknown as ReadonlyArray<FoldableEvent>
+          ).workshopAttached !== undefined
+        const resumeMedia = makeRolloutMediaHost({
+          dataDir: config.dataDir,
+          userId: request.userId,
+          chatId: request.chatId,
+          versionId: request.versionId,
+          rolloutId,
+          reader,
+          writer,
+          providers,
+          ...(mediaHolds ? { holds: mediaHolds } : {}),
+          ...(request.autoGuard !== undefined ? { auto: request.autoGuard } : {}),
+          defaultImageModel: resumeDefaults?.imageModel ?? null,
+          ...(profile.allowsOutside && !resumeAttached && workshopFiles
+            ? {
+                saveWorkshopFile: (fileInput) =>
+                  workshopFiles.saveGeneratedImage(
+                    {
+                      userId: request.userId,
+                      chatId: request.chatId,
+                      rolloutId,
+                      ...(fileInput.toolCallId ? { toolCallId: fileInput.toolCallId } : {}),
+                      ...(fileInput.workspaceRoot ? { workspaceRoot: fileInput.workspaceRoot } : {})
+                    },
+                    fileInput
+                  )
+              }
+            : {})
+        })
         const reply = strategy.run({
           purpose: profile.purpose,
           request,
@@ -467,7 +492,7 @@ export const layer = Layer.effect(
           // from storage: planning never reaches a server. A story's own choices are the branch's
           // at the reply's parent, frozen with the run.
           const accountDefaults =
-            agentic && !plainTurn && !profile.allowsOutside
+            agentic && !plainTurn
               ? yield* reader.GetGenerationDefaults({ userId }).pipe(Effect.orElseSucceed(() => null))
               : null
           const resolvedAgent = resolveAgentSettings(state, presetDefaults, accountDefaults)
@@ -480,6 +505,28 @@ export const layer = Layer.effect(
           const defaultImageModel: { readonly connection: ConnectionId; readonly model: ModelId } | null = parsedImg
             ? { connection: parsedImg.connection as ConnectionId, model: parsedImg.model as ModelId }
             : (accountDefaults?.imageModel ?? null)
+          const saveWorkshopFileFor =
+            profile.allowsOutside && state.workshopAttached === undefined && workshopFiles
+              ? (targetRolloutId: string) =>
+                  (fileInput: {
+                    readonly bytes: Uint8Array
+                    readonly mime: string
+                    readonly mediaId: string
+                    readonly hint?: string
+                    readonly toolCallId?: string
+                    readonly workspaceRoot?: string
+                  }) =>
+                    workshopFiles.saveGeneratedImage(
+                      {
+                        userId,
+                        chatId,
+                        rolloutId: targetRolloutId,
+                        ...(fileInput.toolCallId ? { toolCallId: fileInput.toolCallId } : {}),
+                        ...(fileInput.workspaceRoot ? { workspaceRoot: fileInput.workspaceRoot } : {})
+                      },
+                      fileInput
+                    )
+              : null
           const makeMediaFor = (targetRolloutId: string) =>
             makeRolloutMediaHost({
               dataDir: config.dataDir,
@@ -492,7 +539,8 @@ export const layer = Layer.effect(
               providers,
               ...(mediaHolds ? { holds: mediaHolds } : {}),
               ...(request.autoGuard !== undefined ? { auto: request.autoGuard } : {}),
-              defaultImageModel
+              defaultImageModel,
+              ...(saveWorkshopFileFor ? { saveWorkshopFile: saveWorkshopFileFor(targetRolloutId) } : {})
             })
           const mcpListed =
             agentic && mcp && !profile.allowsOutside
@@ -1755,7 +1803,7 @@ export const layer = Layer.effect(
                     ...(loadingWireFor(execution, model) ? { loadingWire: loadingWireFor(execution, model)! } : {}),
                     reader,
                     writer,
-                    ...(!profile.allowsOutside ? { media: makeMediaFor(rolloutId) } : {}),
+                    media: makeMediaFor(rolloutId),
                     ...(refusalJudge ? { refusalJudge } : {}),
                     ...(profile.allowsOutside
                       ? {

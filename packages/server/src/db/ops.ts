@@ -656,7 +656,8 @@ const AgentPortrait = Schema.Struct({
   byteSize: Schema.Int,
   width: Schema.NullOr(Schema.Int),
   height: Schema.NullOr(Schema.Int),
-  maxAddedBytes: Schema.Natural
+  maxAddedBytes: Schema.Natural,
+  fromMedia: Schema.optionalKey(Schema.Boolean)
 })
 
 /** A stored file, at `path` under the data directory. */
@@ -3226,7 +3227,8 @@ const WriteOpsLibraryOwn = RpcGroup.make(
             mime: Schema.String,
             byteSize: Schema.Int,
             width: Schema.NullOr(Schema.Int),
-            height: Schema.NullOr(Schema.Int)
+            height: Schema.NullOr(Schema.Int),
+            fromMedia: Schema.optionalKey(Schema.Boolean)
           })
         })
       ),

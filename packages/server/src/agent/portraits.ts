@@ -13,6 +13,8 @@ export interface PortraitMedia {
   readonly width: number | null
   readonly height: number | null
   readonly maxAddedBytes: number
+  /** True when loaded from owned/rollout media (`media:<id>`), not from `/files`. */
+  readonly fromMedia?: boolean
 }
 
 export interface PortraitSource {

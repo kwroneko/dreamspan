@@ -44,6 +44,10 @@ export const workshopMode: OrchestrationMode = {
       "revert_change",
       "start_chat",
       "set_background",
+      // Image generation, inspection, and inline attachment for card portraits, backgrounds, and drafts.
+      "generate_image",
+      "inspect_image",
+      "attach_image",
       // A subagent inside the reply (spec/SUBAGENTS.md §2.1), under the `subagents` capability.
       "agent",
       // Messages to its subagents, running or finished (§4).

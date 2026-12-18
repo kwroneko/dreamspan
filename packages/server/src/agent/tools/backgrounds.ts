@@ -177,10 +177,10 @@ export const setBackground: RolloutTool<Static<typeof setupParameters>> = {
   storyRead: "account",
   parameters: setupParameters,
   description:
-    "Change a background with Undo. Scope is default (main account background), workshop (workshop account background), or chat (the current chat, or a chat name/id). Use background with an image name/mediaId, solid, inherit (workshop or chat), or list. Or provide a PNG, JPEG, GIF or WebP file under /files or /attachments, and an optional gallery name. For default or workshop you can also change account-wide opacity (50–100), fit or blur (0–16).",
+    "Change a background with Undo. Scope is default (main account background), workshop (workshop account background), or chat (the current chat, or a chat name/id). Use background with an image name/mediaId, solid, inherit (workshop or chat), or list. Or provide a PNG, JPEG, GIF or WebP file under /files, /attachments, or media:<mediaId>, and an optional gallery name. For default or workshop you can also change account-wide opacity (50–100), fit or blur (0–16).",
   summarize: ({ scope, background, file }) => [scope ?? "default", background ?? file].filter(Boolean).join(" · "),
   mustAsk: (ctx, { file }) =>
-    file === undefined
+    file === undefined || file.trim().startsWith("media:")
       ? Effect.succeed(false)
       : ctx.reader
           .WorkshopGrants({
@@ -237,7 +237,11 @@ export const setBackground: RolloutTool<Static<typeof setupParameters>> = {
               ? null
               : (yield* findImage(selection, yield* readGalleries(ctx, chatId))).mediaId
         const path = file?.trim()
-        const label = path === undefined ? undefined : name?.trim() || posix.basename(path).slice(0, 255)
+        const isMediaRef = path !== undefined && path.startsWith("media:")
+        const label =
+          path === undefined
+            ? undefined
+            : name?.trim() || (isMediaRef ? "Generated background" : posix.basename(path).slice(0, 255))
         const save = (
           media?: NonNullable<Parameters<ToolContext["writer"]["AgentSetBackground"]>[0]["imported"]>["media"]
         ) =>
@@ -259,9 +263,11 @@ export const setBackground: RolloutTool<Static<typeof setupParameters>> = {
         let text: string
         if (path === undefined) text = yield* save()
         else {
-          if (!/^\/(files|attachments)\/.+/.test(path) || path.split("/").includes(".."))
+          if (!isMediaRef && (!/^\/(files|attachments)\/.+/.test(path) || path.split("/").includes("..")))
             return yield* Effect.fail(
-              new Error("Use a file under /files or /attachments without parent-directory segments.")
+              new Error(
+                "Use a file under /files or /attachments, or media:<mediaId>, without parent-directory segments."
+              )
             )
           if (!ctx.portraits) return yield* Effect.fail(new Error("Background files are unavailable in this workshop."))
           text = yield* ctx.portraits.background(ctx, path, save)

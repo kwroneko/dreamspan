@@ -1,4 +1,4 @@
-import type { VersionId } from "@dreamspan/shared/chat.ts"
+import type { ChatId, VersionId } from "@dreamspan/shared/chat.ts"
 import type { SwipeFile } from "../../db/ops.ts"
 // The workshop's file tools and commands (spec/FILES-AND-ENVIRONMENT.md §5.1, §5.2): registered
 // by the files host (files/WorkshopFiles.ts), offered in standalone workshops. The file tools run
@@ -17,7 +17,7 @@ import { join, posix } from "node:path"
 import { Type } from "@earendil-works/pi-ai"
 import { Effect, Exit, Scope, Semaphore } from "effect"
 import { lockFileTrees, withFileTree } from "../../files/treeLocks.ts"
-import type { User } from "@dreamspan/shared/domain.ts"
+import type { User, UserId } from "@dreamspan/shared/domain.ts"
 import { ATTACHMENT_COPY_ROOT } from "@dreamspan/shared/files.ts"
 import type { RolloutEffect, RolloutEffectRecord } from "@dreamspan/shared/workshopApi.ts"
 import { foldState, type ChatState } from "@dreamspan/shared/state.ts"
@@ -1203,25 +1203,151 @@ export const makeFileTools = (deps: FileToolDeps) => {
   // Pictures use the same no-follow file reader and the format worker as other image uploads.
   const readToolImage = Effect.fnUntraced(function* (ctx: ToolContext, path: string, use: "portrait" | "background") {
     const capability = use === "portrait" ? "library.write" : "chats.setup"
-    const { env } = yield* proof(ctx, capability, use)
-    const place = yield* readPlace(ctx, env, path)
-    const read = yield* attempt(() => readRegularFile(place.hostRoot, place.segments, PORTRAIT_MAX_BYTES))
-    if (read.truncated)
-      return yield* Effect.fail(
-        new FilePathRefused(`${place.full} is larger than ${PORTRAIT_MAX_BYTES / 2 ** 20} MiB, too big for a ${use}.`)
-      )
-    const bytes = read.bytes
+    const trimmed = path.trim()
+    let bytes: Buffer
+    let label: string
+    if (trimmed.startsWith("media:")) {
+      yield* authorize(ctx, capability)
+      const mediaId = trimmed.slice("media:".length).trim()
+      if (!mediaId) return yield* Effect.fail(new FilePathRefused("Give a valid media:<id> reference."))
+      if (!ctx.media) return yield* Effect.fail(new FilePathRefused("Generated media isn't available here."))
+      const loaded = yield* ctx.media
+        .readOwnedMedia(mediaId, { maxBytes: PORTRAIT_MAX_BYTES })
+        .pipe(Effect.mapError((err) => new FilePathRefused(err.message)))
+      bytes = Buffer.from(loaded.bytes)
+      label = trimmed
+    } else {
+      const { env } = yield* proof(ctx, capability, use)
+      const place = yield* readPlace(ctx, env, path)
+      const read = yield* attempt(() => readRegularFile(place.hostRoot, place.segments, PORTRAIT_MAX_BYTES))
+      if (read.truncated)
+        return yield* Effect.fail(
+          new FilePathRefused(`${place.full} is larger than ${PORTRAIT_MAX_BYTES / 2 ** 20} MiB, too big for a ${use}.`)
+        )
+      bytes = read.bytes
+      label = place.full
+    }
     const image = describeImage(bytes)
     if (!PORTRAIT_TYPES.has(image.mime))
       return yield* Effect.fail(
-        new FilePathRefused(`${place.full} isn't a PNG, JPEG, GIF or WebP image, so it can't be a ${use}.`)
+        new FilePathRefused(`${label} isn't a PNG, JPEG, GIF or WebP image, so it can't be a ${use}.`)
       )
     if (!deps.formats || !(yield* deps.formats.validateImage(bytes)))
       return yield* Effect.fail(
-        new FilePathRefused(`${place.full} couldn't be decoded as an image (it may be damaged or too large).`)
+        new FilePathRefused(`${label} couldn't be decoded as an image (it may be damaged or too large).`)
       )
-    return { bytes, media: { sha256: sha256(bytes), byteSize: bytes.byteLength, ...image } }
+    return {
+      bytes,
+      media: {
+        sha256: sha256(bytes),
+        byteSize: bytes.byteLength,
+        ...image,
+        ...(trimmed.startsWith("media:") ? { fromMedia: true } : {})
+      }
+    }
   })
+
+  const mimeExt = (mime: string): string =>
+    mime === "image/jpeg" ? ".jpg" : mime === "image/webp" ? ".webp" : mime === "image/gif" ? ".gif" : ".png"
+
+  const slugForGenerated = (hint: string | undefined): string => {
+    const slug = (hint ?? "")
+      .normalize("NFKD")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 32)
+      .replace(/-+$/, "")
+    return slug || "image"
+  }
+
+  /**
+   * Saves a workshop-generated image into `/files/generated/<slug>-<shortId>.<ext>` when the
+   * workshop's `files` capability is `allow` (and the account is active). Returns `null` without
+   * writing when `files` is `off` or `ask`, so drafts are never written behind the user's back.
+   */
+  const saveGeneratedImage = (
+    ctx: {
+      readonly userId: UserId
+      readonly chatId: ChatId
+      readonly rolloutId: string
+      readonly toolCallId?: string
+      readonly workspaceRoot?: string
+    },
+    input: {
+      readonly bytes: Uint8Array
+      readonly mime: string
+      readonly mediaId: string
+      readonly hint?: string
+    }
+  ): Effect.Effect<{ readonly path: string; readonly effects: ReadonlyArray<RolloutEffectRecord> } | null> =>
+    Effect.gen(function* () {
+      const grants = yield* deps.reader
+        .WorkshopGrants({ userId: ctx.userId, chatId: ctx.chatId, now: Date.now() })
+        .pipe(Effect.orElseSucceed(() => []))
+      const mode = resolveMode(deps.registries, new Map(grants.map((g) => [g.capability, g.mode])), "files", "files")
+      if (mode !== "allow") return null
+      const info = yield* deps.reader
+        .WorkshopOperationInfo({ userId: ctx.userId })
+        .pipe(Effect.orElseSucceed(() => null))
+      if (!info) return null
+
+      const env = accountEnv(deps, info.user.id)
+      yield* attempt(() => prepareAccount(env))
+      const content = Buffer.from(input.bytes)
+      const contentHash = sha256(content)
+      const ext = mimeExt(input.mime)
+      const stem = `${slugForGenerated(input.hint)}-${input.mediaId.slice(-8)}`
+      const baseMount =
+        ctx.workspaceRoot && ctx.workspaceRoot.startsWith(`${FILES_MOUNT}/`) ? ctx.workspaceRoot : FILES_MOUNT
+      const basePrefix = `${baseMount}/generated`
+
+      return yield* withFileTree(
+        env.userId,
+        Effect.gen(function* () {
+          let chosenPath = `${basePrefix}/${stem}${ext}`
+          let chosenResolved = resolveFilesPath(chosenPath, FILES_MOUNT)
+          for (let n = 2; n <= 50; n++) {
+            const existing = yield* attempt(() => statPath(env.filesRoot, chosenResolved.segments))
+            if (!existing) break
+            if (existing.isFile()) {
+              const cur = yield* attempt(() =>
+                readRegularFile(env.filesRoot, chosenResolved.segments, PORTRAIT_MAX_BYTES)
+              ).pipe(Effect.orElseSucceed(() => null))
+              if (cur && !cur.truncated && sha256(cur.bytes) === contentHash) {
+                return { path: chosenResolved.full, effects: [] as ReadonlyArray<RolloutEffectRecord> }
+              }
+            }
+            chosenPath = `${basePrefix}/${stem}-${n}${ext}`
+            chosenResolved = resolveFilesPath(chosenPath, FILES_MOUNT)
+          }
+          const finalExisting = yield* attempt(() => statPath(env.filesRoot, chosenResolved.segments))
+          if (finalExisting) return null
+
+          const { written, versionId } = yield* writeWithVersion(
+            env.userId,
+            chosenResolved.full,
+            env.filesRoot,
+            chosenResolved.segments,
+            false,
+            null,
+            content,
+            "agent",
+            ctx.toolCallId ? { rolloutId: ctx.rolloutId, toolCallId: ctx.toolCallId } : null
+          )
+          const effects: ReadonlyArray<RolloutEffectRecord> = [
+            {
+              kind: "file.create",
+              targetKind: "file",
+              targetId: chosenResolved.full,
+              title: `Created ${chosenResolved.full}`,
+              undo: { path: chosenResolved.full, before: versionId, after: contentHash, inode: written.ino }
+            }
+          ]
+          return { path: chosenResolved.full, effects }
+        })
+      )
+    }).pipe(Effect.catch(() => Effect.succeed(null)))
 
   const imageFailure = <A, E>(effect: Effect.Effect<A, E>) =>
     effect.pipe(
@@ -2970,6 +3096,7 @@ export const makeFileTools = (deps: FileToolDeps) => {
       stopTool
     ] as unknown as ReadonlyArray<RolloutTool<never>>,
     portraits,
+    saveGeneratedImage,
     undoEffect,
     inspectSwipeFiles,
     revertSwipeFiles,

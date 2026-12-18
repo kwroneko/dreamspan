@@ -149,11 +149,11 @@ const portrait = Type.Optional(
     minLength: 1,
     maxLength: 4096,
     description:
-      "A picture for the card's portrait (avatar): a path you can read with read_file, such as a message attachment's /attachments/<id> or a /files path. PNG, JPEG, GIF or WebP. Replaces the portrait, with the default cutout."
+      "A picture for the card's portrait (avatar): a /files path (such as /files/generated/...), a message attachment (/attachments/<id>), or a generated image reference (media:<mediaId>). PNG, JPEG, GIF or WebP. Replaces the portrait, with the default cutout."
   })
 )
 const mustAskForPortrait = (ctx: ToolContext, args: { readonly portrait?: string }) =>
-  args.portrait === undefined
+  args.portrait === undefined || args.portrait.trim().startsWith("media:")
     ? Effect.succeed(false)
     : ctx.reader
         .WorkshopGrants({ userId: ctx.userId, chatId: ctx.chatId, now: Date.now() })
@@ -206,7 +206,7 @@ const createCard: RolloutTool<CreateArgs> = {
   effect: "library",
   capability: "library.write",
   description:
-    "Creates a card in the library, with one agent revision. Use first_message for her greeting. portrait sets the card's picture from an image you can read (an attachment's /attachments/<id> or a /files path; PNG, JPEG, GIF or WebP). Returns its library and entity ids. Undo moves it to the bin if untouched.",
+    "Creates a card in the library, with one agent revision. Use first_message for her greeting. portrait sets the card's picture from a /files path, an attachment (/attachments/<id>), or a generated image (media:<mediaId>); PNG, JPEG, GIF or WebP. Returns its library and entity ids. Undo moves it to the bin if untouched.",
   parameters: Type.Object({ name, ...cardFields, portrait, message }, strict),
   summarize: ({ name }) => name,
   mustAsk: mustAskForPortrait,
@@ -382,7 +382,7 @@ const editCard: RolloutTool<{
   effect: "library",
   capability: "library.write",
   description:
-    'Edits a library card by name or id. Set a field with text, replace one exact find with replace, or set alternate_greetings with items. One alternate greeting, numbered from 1 as read_card numbers them: greeting with text sets it, greeting with find/replace edits it, add inserts one (before a number, or last), remove deletes one; changes apply in order, each to the list the previous left. Any card can be edited whatever its size, so change only what should change. For field "skills", add takes skill, edit takes name and replacement skill, and remove takes name. A skill is {name, description, instructions, tools?} or {use} for an installed skill reference. portrait replaces the picture of the card from an image you can read (an attachment path /attachments/<id> or a /files path; PNG, JPEG, GIF or WebP), with the default cutout. Saves all changes together on the head read. Card-authored skill loads require approval for their exact content.',
+    'Edits a library card by name or id. Set a field with text, replace one exact find with replace, or set alternate_greetings with items. One alternate greeting, numbered from 1 as read_card numbers them: greeting with text sets it, greeting with find/replace edits it, add inserts one (before a number, or last), remove deletes one; changes apply in order, each to the list the previous left. Any card can be edited whatever its size, so change only what should change. For field "skills", add takes skill, edit takes name and replacement skill, and remove takes name. A skill is {name, description, instructions, tools?} or {use} for an installed skill reference. portrait replaces the picture of the card from a /files path, an attachment (/attachments/<id>), or a generated image (media:<mediaId>); PNG, JPEG, GIF or WebP, with the default cutout. Saves all changes together on the head read. Card-authored skill loads require approval for their exact content.',
   parameters: Type.Object(
     {
       card: name,

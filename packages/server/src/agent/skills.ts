@@ -22,7 +22,7 @@ export const builtinSkills: ReadonlyArray<Skill> = [
     kinds: workshop,
     description: "Read, create, edit and copy character cards, and mark favourites; read and edit card files.",
     instructions:
-      'Find a card with list_library first and use its id when names repeat. Read a card before editing it, and change only the fields asked for. To keep the original, copy it with clone_card and edit the copy. Write a card skill with edit_card: use field "skills" and action "add" with its name, description, instructions and optional tools inside skill. Use "edit" with the existing name and a complete replacement skill, or "remove" with the existing name. For an installed skill reference, the skill object has only use, the installed id. Use the name from the user or the available skills list when editing or removing a skill. Loading a card-authored skill requires the user\'s approval for its exact content. To give a card a picture, pass portrait to create_card or edit_card: a path you can read with read_file, such as a message attachment (/attachments/<id>) or a /files path (PNG, JPEG, GIF or WebP). It replaces the portrait in the same undoable change; do not ask the user to set the picture by hand.',
+      'Find a card with list_library first and use its id when names repeat. Read a card before editing it, and change only the fields asked for. To keep the original, copy it with clone_card and edit the copy. Write a card skill with edit_card: use field "skills" and action "add" with its name, description, instructions and optional tools inside skill. Use "edit" with the existing name and a complete replacement skill, or "remove" with the existing name. For an installed skill reference, the skill object has only use, the installed id. Use the name from the user or the available skills list when editing or removing a skill. Loading a card-authored skill requires the user\'s approval for its exact content. To give a card a picture, pass portrait to create_card or edit_card: a /files path (including /files/generated/... from generated images), a message attachment (/attachments/<id>), or media:<mediaId> (PNG, JPEG, GIF or WebP). It replaces the portrait in the same undoable change; do not ask the user to set the picture by hand.',
     tools: [
       "read_card",
       "create_card",
@@ -103,6 +103,15 @@ export const builtinSkills: ReadonlyArray<Skill> = [
       "set_background",
       "generate_reply"
     ]
+  },
+  {
+    id: "images",
+    label: "Images",
+    kinds: workshop,
+    description: "Generate, inspect, iterate on, and attach images for card portraits, backgrounds, or drafts.",
+    instructions:
+      "Use generate_image with your configured image models (or any enabled image MCP server) to create art, inspect_image(media_id) to view an image and inspect its stored prompt/settings for variations, and attach_image(media_id) to show a draft inline in chat. When Files is allowed, generated images are also saved under /files/generated/ so you can crop, resize, or edit them with bash before passing that /files path (or media:<mediaId>) as portrait to create_card/edit_card or file to set_background.",
+    tools: ["generate_image", "inspect_image", "attach_image"]
   },
   {
     id: "stories",

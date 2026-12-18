@@ -12,6 +12,7 @@ import { discardMedia, readMedia, storeMedia } from "../importer/mediaFiles.ts"
 import type { MediaHolds } from "../importer/MediaHolds.ts"
 import { SUPPORTED_IMAGE_MIMES } from "../providers/imageGen.ts"
 import type { Providers } from "../providers/Providers.ts"
+import type { RolloutEffectRecord } from "@dreamspan/shared/workshopApi.ts"
 import type { ToolContext } from "./tools.ts"
 
 const MAX_SAVE_IMAGE_BYTES = 32 * 1024 * 1024
@@ -29,6 +30,15 @@ export const makeRolloutMediaHost = (input: {
   readonly holds?: MediaHolds["Service"]
   readonly auto?: string | null
   readonly defaultImageModel?: { readonly connection: ConnectionId; readonly model: ModelId } | null
+  /** Optional workshop file-save hook: mirrors generated images to `/files/generated/...` when Files is allowed. */
+  readonly saveWorkshopFile?: (input: {
+    readonly bytes: Uint8Array
+    readonly mime: string
+    readonly mediaId: string
+    readonly hint?: string
+    readonly toolCallId?: string
+    readonly workspaceRoot?: string
+  }) => Effect.Effect<{ readonly path: string; readonly effects: ReadonlyArray<RolloutEffectRecord> } | null>
 }): NonNullable<ToolContext["media"]> => ({
   dataDir: input.dataDir,
   defaultImageModel: input.defaultImageModel ?? null,
@@ -49,7 +59,7 @@ export const makeRolloutMediaHost = (input: {
           })
       }
     : {}),
-  saveRolloutImage: (bytes, _fallbackMime, generation) =>
+  saveRolloutImage: (bytes, _fallbackMime, generation, opts) =>
     Effect.gen(function* () {
       if (bytes.byteLength === 0 || bytes.byteLength > MAX_SAVE_IMAGE_BYTES) {
         return yield* Effect.fail(new Error("Image bytes are empty or exceed the 32 MiB limit."))
@@ -88,11 +98,24 @@ export const makeRolloutMediaHost = (input: {
           )
       })
       const recorded = input.holds ? yield* input.holds.holding([sha256], persist) : yield* persist
+      const fileSaved = input.saveWorkshopFile
+        ? yield* input
+            .saveWorkshopFile({
+              bytes,
+              mime: info.mime,
+              mediaId: recorded.mediaId,
+              ...(opts?.hint ? { hint: opts.hint } : {}),
+              ...(opts?.toolCallId ? { toolCallId: opts.toolCallId } : {}),
+              ...(opts?.workspaceRoot ? { workspaceRoot: opts.workspaceRoot } : {})
+            })
+            .pipe(Effect.orElseSucceed(() => null))
+        : null
       return {
         mediaId: recorded.mediaId,
         mime: info.mime,
         width: info.width,
-        height: info.height
+        height: info.height,
+        ...(fileSaved ? { filePath: fileSaved.path, fileEffects: fileSaved.effects } : {})
       }
     }),
   readOwnedMedia: (mediaId, opts) =>

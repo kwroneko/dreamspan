@@ -43,6 +43,7 @@ export class WorkshopFiles extends Context.Service<
     readonly revertSwipeFiles: ReturnType<typeof makeFileTools>["revertSwipeFiles"]
     readonly restoreSwipeFile: ReturnType<typeof makeFileTools>["restoreSwipeFile"]
     readonly reverseCardFile: ReturnType<typeof makeFileTools>["reverseCardFile"]
+    readonly saveGeneratedImage: ReturnType<typeof makeFileTools>["saveGeneratedImage"]
     /** Why commands can't run on this server, for the capability row; null: they can. */
     readonly commandsUnavailable: () => Effect.Effect<string | null>
     /** What the row adds where commands run with weaker limits; null: nothing. */
@@ -328,6 +329,7 @@ export class WorkshopFiles extends Context.Service<
         revertSwipeFiles: files.revertSwipeFiles,
         restoreSwipeFile: files.restoreSwipeFile,
         reverseCardFile: files.reverseCardFile,
+        saveGeneratedImage: files.saveGeneratedImage,
         commandsUnavailable: files.commandsUnavailable,
         commandsNote: files.commandsNote,
         quota,

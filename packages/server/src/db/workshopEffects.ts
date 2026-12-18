@@ -93,8 +93,9 @@ type Key = {
   readonly refId?: RefId
   readonly librarySight?: LibraryWriteSight
   readonly backgroundFile?: true
+  readonly backgroundMedia?: true
   readonly cardFileImport?: { readonly maxAddedBytes: number }
-  readonly portrait?: { readonly maxAddedBytes: number }
+  readonly portrait?: { readonly maxAddedBytes: number; readonly fromMedia?: boolean }
   readonly expectedRefs?: ReadonlyArray<{
     readonly refId: RefId
     readonly rowVersion: number
@@ -724,13 +725,16 @@ export const makeWorkshopEffectHandlers = (ops: Operations, bin: Bin) =>
           return yield* new EffectUndoRefused({ message: "This workshop run is no longer running." })
         // Check the current permission in the same transaction as the change. An Off choice
         // or a new Ask-first choice in another tab cannot race the main-thread permit.
-        if (key.portrait || key.cardFileImport || key.backgroundFile) {
+        const needsFiles = Boolean(
+          (key.portrait && !key.portrait.fromMedia) || key.cardFileImport || key.backgroundFile
+        )
+        if (key.portrait || key.cardFileImport || key.backgroundFile || key.backgroundMedia) {
           yield* authorizePluginTool(sql, {
             userId: key.userId,
             rolloutId: key.rolloutId,
             toolCallId: key.toolCallId,
             capability,
-            requireFiles: true,
+            ...(needsFiles ? { requireFiles: true as const } : {}),
             requireApproval: key.cardFileImport !== undefined,
             ...(key.approvalDigest === undefined ? {} : { digest: key.approvalDigest })
           }).pipe(
@@ -877,7 +881,14 @@ export const makeWorkshopEffectHandlers = (ops: Operations, bin: Bin) =>
     const handlers = {
       AgentSetBackground: (input) =>
         receipted(
-          { ...input, ...(input.imported ? { backgroundFile: true as const } : {}) },
+          {
+            ...input,
+            ...(input.imported
+              ? input.imported.media.fromMedia
+                ? { backgroundMedia: true as const }
+                : { backgroundFile: true as const }
+              : {})
+          },
           "chats.setup",
           backgroundSetup(sql, input)
         ),

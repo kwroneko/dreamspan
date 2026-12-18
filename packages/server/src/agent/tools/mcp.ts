@@ -21,7 +21,7 @@ import {
   mcpToolAllowed,
   type McpTool
 } from "@dreamspan/shared/mcp.ts"
-import type { CapabilityMode } from "@dreamspan/shared/workshopApi.ts"
+import type { CapabilityMode, RolloutEffectRecord } from "@dreamspan/shared/workshopApi.ts"
 import { Effect } from "effect"
 import type { ImageGenerationMeta } from "../../db/ops.ts"
 import type { McpConnectionsShape, McpProgress } from "../../mcp/McpConnections.ts"
@@ -475,7 +475,8 @@ const toolFor = (
         } satisfies ToolOutput
       const shown = resultOf(outcome.result, context.vision === true)
       const savedNotes: Array<string> = []
-      if (!workshop && context.media && shown.rawImages.length > 0) {
+      const fileEffects: Array<RolloutEffectRecord> = []
+      if (context.media && shown.rawImages.length > 0) {
         const generation = shown.isError
           ? undefined
           : extractMcpImageGeneration({
@@ -488,11 +489,17 @@ const toolFor = (
         for (let i = 0; i < shown.rawImages.length; i++) {
           const img = shown.rawImages[i]!
           const saved = yield* context.media
-            .saveRolloutImage(Buffer.from(img.data, "base64"), img.mimeType, generation)
+            .saveRolloutImage(Buffer.from(img.data, "base64"), img.mimeType, generation, {
+              hint: generation?.prompt ?? ref.tool,
+              toolCallId: context.toolCallId,
+              ...(context.workspace?.root ? { workspaceRoot: context.workspace.root } : {})
+            })
             .pipe(Effect.orElseSucceed(() => null))
           if (saved) {
             const dims = saved.width && saved.height ? `, ${saved.width}x${saved.height}` : ""
-            savedNotes.push(`[Saved image ${i + 1}: mediaId="${saved.mediaId}" (${saved.mime}${dims})]`)
+            const filePart = saved.filePath ? `, file="${saved.filePath}"` : ""
+            savedNotes.push(`[Saved image ${i + 1}: mediaId="${saved.mediaId}"${filePart} (${saved.mime}${dims})]`)
+            if (saved.fileEffects?.length) fileEffects.push(...saved.fileEffects)
           }
         }
       }
@@ -503,7 +510,7 @@ const toolFor = (
         frame: frameOf(ref, Buffer.byteLength(text)),
         ...(shown.isError ? { isError: true } : {}),
         ...(shown.images.length ? { images: shown.images } : {}),
-        effects: effects(true)
+        effects: [...effects(true), ...fileEffects]
       } satisfies ToolOutput
     }).pipe(
       Effect.catch(() =>

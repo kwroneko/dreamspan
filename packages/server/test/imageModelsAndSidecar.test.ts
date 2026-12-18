@@ -7,12 +7,13 @@ import { assert, describe, it } from "@effect/vitest"
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
 import type { AddressInfo } from "node:net"
 import { crc32 } from "node:zlib"
+import type { VersionId } from "@dreamspan/shared/chat.ts"
 import type { ChatEvent } from "@dreamspan/shared/chatApi.ts"
 import type { McpConnection, McpConnectionId } from "@dreamspan/shared/mcp.ts"
 import { cleanPresetAgentDefaults, resolveAgentSettings } from "@dreamspan/shared/agentDefaults.ts"
 import { isImageGenModel, isImageOnlyModel } from "@dreamspan/shared/providers.ts"
 import { foldState, type FoldableEvent } from "@dreamspan/shared/state.ts"
-import { Effect } from "effect"
+import { Effect, Stream } from "effect"
 import { makeRolloutMediaHost } from "../src/agent/mediaHost.ts"
 import { buildStoryAssetsManifest } from "../src/agent/visualAssetsManifest.ts"
 import { enabledSidecarServers, extractMcpImageGeneration, mcpOfferTools } from "../src/agent/tools/mcp.ts"
@@ -33,8 +34,10 @@ import {
   openRouterImageAdapter
 } from "../src/providers/imageGen.ts"
 import { modelListers } from "../src/providers/modelLists.ts"
-import { client, serverLayer, testConfig } from "./support/config.ts"
-import { eventually, generateReply } from "./support/generation.ts"
+import { client, posted, serverLayer, testConfig } from "./support/config.ts"
+import { fakeTool, startFakeMcpServer } from "./support/fakeMcpServer.ts"
+import { eventually, finished, generateReply } from "./support/generation.ts"
+import { OPEN_LIBRARY } from "./support/libraryGrants.ts"
 import { sse, startMockProvider } from "./support/mockProvider.ts"
 
 /** Valid 1x1 red PNG (67 bytes). */
@@ -1360,6 +1363,378 @@ describe("Unit 3: End-to-end Image Generation + Non-Blocking Sidecar Pass", () =
         // Verify image_gen requests (initial + variation) were logged in chat cost under purpose "image_gen"
         const cost = yield* api.GetChatCost({ chatId: chat.id })
         assert.isTrue(cost.byPurpose.some((b) => b.purpose === "image_gen" && b.requests === 2))
+      }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
+    }
+  )
+})
+
+describe("Unit 4: Workshop Image Generation, /files/generated Auto-Save & Card Portraits", () => {
+  it.live(
+    "auto-saves native & MCP images to /files/generated when files is allowed, and supports media:<id> portrait when files is off",
+    () => {
+      const config = testConfig()
+      return Effect.gen(function* () {
+        const zipBody = makeStoredZip([{ name: "image_0.png", bytes: ONE_PX_PNG }])
+        const nai = yield* withHttpServer((_req, res) => {
+          res.setHeader("content-type", "application/x-zip-compressed")
+          res.end(zipBody)
+        })
+        const mcpServer = yield* Effect.acquireRelease(
+          Effect.promise(() =>
+            startFakeMcpServer({
+              tools: [fakeTool("image_anima", { description: "Generate anime art" })]
+            })
+          ),
+          (s) => Effect.promise(() => s.close())
+        )
+        mcpServer.state.call = async () => ({
+          content: [
+            {
+              type: "text",
+              text: [
+                "Generated with Anima (anima-aesthetic-v1.1).",
+                "- resolution: 1248x1824 | quality: hq | seed: 919191 | format: image/png",
+                "- final prompt: `masterpiece, best quality, safe, 1girl, solo, silver hair`"
+              ].join("\n")
+            },
+            {
+              type: "image",
+              data: ONE_PX_BLUE_PNG.toString("base64"),
+              mimeType: "image/png"
+            }
+          ]
+        })
+
+        let workshopStep = 0
+        const seenToolResults: Array<string> = []
+        const llm = yield* Effect.acquireRelease(
+          Effect.promise(() =>
+            startMockProvider((mockReq, res) => {
+              const req = mockReq.body as {
+                readonly messages?: ReadonlyArray<{ readonly role?: string; readonly content?: unknown }>
+              }
+              const msgs = req.messages ?? []
+              const joined = JSON.stringify(msgs)
+              if (!joined.includes("WS_IMG_TASK")) {
+                sse(res, [
+                  { choices: [{ delta: { content: "Ready." } }] },
+                  { choices: [{ delta: {}, finish_reason: "stop" }] },
+                  "[DONE]"
+                ])
+                return
+              }
+              const toolTextOf = (content: unknown): string => {
+                const raw =
+                  typeof content === "string"
+                    ? content
+                    : Array.isArray(content)
+                      ? content
+                          .map((p) =>
+                            typeof p === "object" && p !== null && "text" in p
+                              ? String((p as { text: unknown }).text)
+                              : ""
+                          )
+                          .join("\n")
+                      : ""
+                return raw.replaceAll("&quot;", '"')
+              }
+              const toolMsgs = msgs.filter((m) => m.role === "tool").map((m) => toolTextOf(m.content))
+              for (const t of toolMsgs) {
+                if (!seenToolResults.includes(t)) seenToolResults.push(t)
+              }
+              if (joined.includes("WS_IMG_TASK_NOFILES")) {
+                const done = toolMsgs.length
+                if (done === 0) {
+                  sse(res, [
+                    {
+                      choices: [
+                        {
+                          delta: {
+                            tool_calls: [
+                              {
+                                index: 0,
+                                id: "ws_nf_gen",
+                                type: "function",
+                                function: {
+                                  name: "generate_image",
+                                  arguments: JSON.stringify({ prompt: "aurora borealis knight portrait" })
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      ]
+                    },
+                    { choices: [{ delta: {}, finish_reason: "tool_calls" }] },
+                    "[DONE]"
+                  ])
+                  return
+                }
+                if (done === 1) {
+                  const idMatch = /mediaId="([^"]+)"/.exec(toolMsgs[0]!)
+                  const mediaId = idMatch?.[1] ?? "missing"
+                  sse(res, [
+                    {
+                      choices: [
+                        {
+                          delta: {
+                            tool_calls: [
+                              {
+                                index: 0,
+                                id: "ws_nf_card",
+                                type: "function",
+                                function: {
+                                  name: "create_card",
+                                  arguments: JSON.stringify({
+                                    name: "Borealis",
+                                    description: "Northern knight.",
+                                    portrait: `media:${mediaId}`
+                                  })
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      ]
+                    },
+                    { choices: [{ delta: {}, finish_reason: "tool_calls" }] },
+                    "[DONE]"
+                  ])
+                  return
+                }
+                sse(res, [
+                  { choices: [{ delta: { content: "Created Borealis." } }] },
+                  { choices: [{ delta: {}, finish_reason: "stop" }] },
+                  "[DONE]"
+                ])
+                return
+              }
+
+              const step = workshopStep++
+              if (step === 0) {
+                sse(res, [
+                  {
+                    choices: [
+                      {
+                        delta: {
+                          tool_calls: [
+                            {
+                              index: 0,
+                              id: "ws_gen_native",
+                              type: "function",
+                              function: {
+                                name: "generate_image",
+                                arguments: JSON.stringify({ prompt: "starlight mage cover", aspect_ratio: "2:3" })
+                              }
+                            },
+                            {
+                              index: 1,
+                              id: "ws_gen_mcp",
+                              type: "function",
+                              function: {
+                                name: "mcp_imagen_image_anima",
+                                arguments: JSON.stringify({ text: "silver hair mage" })
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    ]
+                  },
+                  { choices: [{ delta: {}, finish_reason: "tool_calls" }] },
+                  "[DONE]"
+                ])
+                return
+              }
+              if (step === 1) {
+                const nativeOut = toolMsgs[0] ?? ""
+                const mcpOut = toolMsgs[1] ?? ""
+                const fileMatch = /file="([^"]+)"/.exec(nativeOut)
+                const mcpIdMatch = /mediaId="([^"]+)"/.exec(mcpOut)
+                const generatedFilePath = fileMatch?.[1] ?? "/files/generated/missing.png"
+                const mcpMediaId = mcpIdMatch?.[1] ?? "missing"
+                sse(res, [
+                  {
+                    choices: [
+                      {
+                        delta: {
+                          tool_calls: [
+                            {
+                              index: 0,
+                              id: "ws_read_file",
+                              type: "function",
+                              function: {
+                                name: "read_file",
+                                arguments: JSON.stringify({ path: generatedFilePath })
+                              }
+                            },
+                            {
+                              index: 1,
+                              id: "ws_create_card",
+                              type: "function",
+                              function: {
+                                name: "create_card",
+                                arguments: JSON.stringify({
+                                  name: "Astra",
+                                  description: "Starlight archmage.",
+                                  portrait: generatedFilePath
+                                })
+                              }
+                            },
+                            {
+                              index: 2,
+                              id: "ws_attach",
+                              type: "function",
+                              function: {
+                                name: "attach_image",
+                                arguments: JSON.stringify({ media_id: mcpMediaId, alt_text: "Anima draft" })
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    ]
+                  },
+                  { choices: [{ delta: {}, finish_reason: "tool_calls" }] },
+                  "[DONE]"
+                ])
+                return
+              }
+              sse(res, [
+                { choices: [{ delta: { content: "Created Astra with her cover art." } }] },
+                { choices: [{ delta: {}, finish_reason: "stop" }] },
+                "[DONE]"
+              ])
+            })
+          ),
+          (mock) => Effect.promise(() => mock.close())
+        )
+
+        const api = yield* client()
+        const reader = yield* Reader
+
+        // 1. Set up default chat model + default image model (NovelAI) + MCP image server for Workshops
+        yield* generateReply(api, {
+          connection: { kind: "openai-chat", baseUrl: `${llm.url}/v1`, providerSettings: { toolLoading: "every" } },
+          model: { tools: true, vision: true, context: 128_000 }
+        })
+        const naiConn = yield* api.CreateConnection({
+          kind: "novelai",
+          settings: {
+            name: "NovelAI",
+            baseUrl: nai.url,
+            compat: {},
+            cacheTtlS: null,
+            maxConcurrent: null,
+            presetOverrideRefId: null
+          },
+          apiKey: "nai-test-key"
+        })
+        yield* api.RefreshModels({ connectionId: naiConn.id })
+        const naiModels = yield* api.ListModels({ connectionId: naiConn.id, includeHidden: true })
+        const v5Model = naiModels.find((m) => m.key === "nai-diffusion-5-full")!
+        const currentDefaults = yield* api.GetGenerationDefaults()
+        yield* api.SetGenerationDefaults({
+          defaults: { ...currentDefaults, imageModel: { connection: naiConn.id, model: v5Model.id } }
+        })
+
+        const createdMcp = yield* api.CreateMcpConnection({
+          settings: {
+            name: "Imagen",
+            about: "Anima",
+            transport: "streamable-http",
+            url: mcpServer.streamableUrl,
+            timeoutS: 30
+          }
+        })
+        assert.isTrue(createdMcp.check.ok, createdMcp.check.detail)
+        yield* api.SetMcpUse({ connectionId: createdMcp.connection.id, workshops: true })
+
+        // 2. Workshop with Files allowed (default)
+        const ws1 = yield* api.CreateWorkshop({ grants: OPEN_LIBRARY })
+        const events1: Array<ChatEvent> = []
+        yield* api.SubscribeChat({ chatId: ws1.id }).pipe(
+          Stream.runForEach((batch) => Effect.sync(() => events1.push(...batch))),
+          Effect.forkScoped
+        )
+        yield* eventually(() => events1.length > 0)
+        const ws1Current = yield* api.GetChat({ chatId: ws1.id })
+        const sent1 = yield* posted(
+          api.SendMessage({
+            chatId: ws1.id,
+            parentSlotId: ws1Current.activeLeafSlotId,
+            branch: false,
+            content: "WS_IMG_TASK Generate cover art and make Astra."
+          })
+        )
+        const gen1 = yield* posted(api.Generate({ chatId: ws1.id, parentSlotId: sent1.entry.slotId, branch: false }))
+        yield* eventually(() => finished(events1, gen1.entry.version.id as VersionId) !== undefined)
+        const done1 = finished(events1, gen1.entry.version.id as VersionId)!
+        assert.strictEqual(done1.status, "complete", JSON.stringify(done1.error))
+
+        // Verify both native and MCP results got mediaIds AND /files/generated/... paths
+        const nativeResult = seenToolResults.find((t) => t.includes("Generated image 1:"))
+        const mcpResult = seenToolResults.find((t) => t.includes("Generated with Anima"))
+        assert.isDefined(nativeResult, `seenToolResults=${JSON.stringify(seenToolResults)}`)
+        assert.isDefined(mcpResult, `seenToolResults=${JSON.stringify(seenToolResults)}`)
+        assert.include(nativeResult!, 'file="/files/generated/')
+        assert.include(mcpResult!, 'file="/files/generated/')
+
+        const me = yield* api.Whoami()
+        const nativeMediaId = /mediaId="([^"]+)"/.exec(nativeResult!)![1]!
+        const mcpMediaId = /mediaId="([^"]+)"/.exec(mcpResult!)![1]!
+        const nativeGen = yield* reader.GetMediaGeneration({ userId: me.id, mediaId: nativeMediaId })
+        const mcpGen = yield* reader.GetMediaGeneration({ userId: me.id, mediaId: mcpMediaId })
+        assert.strictEqual(nativeGen?.prompt, "starlight mage cover")
+        assert.strictEqual(mcpGen?.seed, 919191)
+        assert.strictEqual(mcpGen?.mcpTool, "mcp_imagen_image_anima")
+
+        // Verify undoable file.create effects were recorded for the generated files
+        const effects1 = yield* api.ListRolloutEffects({ chatId: ws1.id })
+        assert.isAtLeast(
+          effects1.filter((e) => e.kind === "file.create" && e.targetId.startsWith("/files/generated/")).length,
+          2,
+          `effects1=${JSON.stringify(effects1.map((e) => ({ kind: e.kind, targetId: e.targetId, toolCallId: e.toolCallId })))}`
+        )
+
+        // Verify Astra card was created with its generated portrait
+        const cards1 = yield* api.ListCards()
+        const astra = cards1.find((c) => c.name === "Astra")
+        assert.isDefined(astra)
+        assert.isNotNull(astra!.avatarMediaId)
+
+        // 3. Workshop with Files turned OFF -> no /files/generated write, media:<id> portrait still works
+        const ws2 = yield* api.CreateWorkshop({ grants: [...OPEN_LIBRARY, { capability: "files", mode: "off" }] })
+        const events2: Array<ChatEvent> = []
+        yield* api.SubscribeChat({ chatId: ws2.id }).pipe(
+          Stream.runForEach((batch) => Effect.sync(() => events2.push(...batch))),
+          Effect.forkScoped
+        )
+        yield* eventually(() => events2.length > 0)
+        const ws2Current = yield* api.GetChat({ chatId: ws2.id })
+        const sent2 = yield* posted(
+          api.SendMessage({
+            chatId: ws2.id,
+            parentSlotId: ws2Current.activeLeafSlotId,
+            branch: false,
+            content: "WS_IMG_TASK_NOFILES Generate art and make Borealis."
+          })
+        )
+        const gen2 = yield* posted(api.Generate({ chatId: ws2.id, parentSlotId: sent2.entry.slotId, branch: false }))
+        yield* eventually(() => finished(events2, gen2.entry.version.id as VersionId) !== undefined)
+        const done2 = finished(events2, gen2.entry.version.id as VersionId)!
+        assert.strictEqual(done2.status, "complete", JSON.stringify(done2.error))
+
+        const effects2 = yield* api.ListRolloutEffects({ chatId: ws2.id })
+        assert.strictEqual(
+          effects2.filter((e) => e.kind === "file.create").length,
+          0,
+          "must not write /files/generated when files capability is off"
+        )
+        const cards2 = yield* api.ListCards()
+        const borealis = cards2.find((c) => c.name === "Borealis")
+        assert.isDefined(borealis)
+        assert.isNotNull(borealis!.avatarMediaId)
       }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
     }
   )

@@ -1,8 +1,10 @@
 // General-purpose story media & visual asset tools (spec/IMAGE-MODELS-AND-SIDECAR.md §3):
 // usable in any story phase (single-model, Prep, Sidecar, Post-sync) with native image providers
 // or MCP image servers alike.
+import { chatKinds } from "@dreamspan/shared/chatKinds.ts"
 import type { ConnectionId, ModelId } from "@dreamspan/shared/providers.ts"
 import { isImageGenModel } from "@dreamspan/shared/providers.ts"
+import type { RolloutEffectRecord } from "@dreamspan/shared/workshopApi.ts"
 import { Type, type Static } from "@earendil-works/pi-ai"
 import { Effect } from "effect"
 import type { ImageGenerationMeta } from "../../db/ops.ts"
@@ -32,6 +34,7 @@ const formatGenerationMeta = (meta: ImageGenerationMeta): string => {
 
 const strict = { additionalProperties: false } as const
 const MAX_GENERATE_PER_ROLLOUT = 3
+const MAX_GENERATE_PER_WORKSHOP_ROLLOUT = 8
 const MAX_INSPECT_BYTES = 5 * 1024 * 1024
 const MAX_REFERENCE_BYTES = 10 * 1024 * 1024
 const GEN_COUNT_KEY = "visualMedia:generateCount"
@@ -302,10 +305,12 @@ const generateImageTool: RolloutTool<Static<typeof generateImageParams>> = {
           .pipe(Effect.orElseSucceed(() => null))
         if (prior !== null) return prior
 
+        const workshop = chatKinds.get(ctx.offer?.kind ?? "")?.purpose === "workshop"
+        const maxGenerations = workshop ? MAX_GENERATE_PER_WORKSHOP_ROLLOUT : MAX_GENERATE_PER_ROLLOUT
         const used = (ctx.cache.get(GEN_COUNT_KEY) as number | undefined) ?? 0
-        if (used >= MAX_GENERATE_PER_ROLLOUT) {
+        if (used >= maxGenerations) {
           return {
-            text: `Reached the per-turn image generation limit (${MAX_GENERATE_PER_ROLLOUT}). Commit one of the generated mediaIds or skip.`,
+            text: `Reached the per-turn image generation limit (${maxGenerations}). Commit one of the generated mediaIds or skip.`,
             isError: true
           }
         }
@@ -394,6 +399,7 @@ const generateImageTool: RolloutTool<Static<typeof generateImageParams>> = {
         const refIds = refSpecs.map((r) => r.mediaId)
         const savedLines: Array<string> = []
         const visionImages: Array<{ readonly data: string; readonly mimeType: string }> = []
+        const fileEffects: Array<RolloutEffectRecord> = []
         for (let i = 0; i < generated.images.length; i++) {
           const img = generated.images[i]!
           const genMeta: ImageGenerationMeta = {
@@ -410,28 +416,39 @@ const generateImageTool: RolloutTool<Static<typeof generateImageParams>> = {
             ...(effectiveScale !== undefined ? { scale: effectiveScale } : {}),
             ...(refIds.length > 0 ? { referenceMediaIds: refIds } : {})
           }
-          const saved = yield* ctx.media.saveRolloutImage(img.bytes, img.mime, genMeta)
+          const saved = yield* ctx.media.saveRolloutImage(img.bytes, img.mime, genMeta, {
+            hint: args.prompt,
+            toolCallId: ctx.toolCallId,
+            ...(ctx.workspace?.root ? { workspaceRoot: ctx.workspace.root } : {})
+          })
           const dims = saved.width && saved.height ? `${saved.width}x${saved.height}` : "unknown size"
+          const filePart = saved.filePath ? `, file="${saved.filePath}"` : ""
           savedLines.push(
-            `Generated image ${i + 1}: mediaId="${saved.mediaId}" (${saved.mime}, ${dims})${img.revisedPrompt ? `\nRevised prompt: ${img.revisedPrompt}` : ""}`
+            `Generated image ${i + 1}: mediaId="${saved.mediaId}"${filePart} (${saved.mime}, ${dims})${img.revisedPrompt ? `\nRevised prompt: ${img.revisedPrompt}` : ""}`
           )
+          if (saved.fileEffects?.length) fileEffects.push(...saved.fileEffects)
           if (ctx.vision && img.bytes.byteLength <= MAX_INSPECT_BYTES) {
             visionImages.push({ data: Buffer.from(img.bytes).toString("base64"), mimeType: saved.mime })
           }
         }
-        const text = `${savedLines.join("\n")}\n\nNext: call attach_image, set_chat_background, or save_asset with the mediaId if this looks good (attempt ${used + 1}/${MAX_GENERATE_PER_ROLLOUT}).`
+        const nextHint = workshop
+          ? `Next: pass portrait="media:<mediaId>" (or the /files/generated/... path, after any sandbox edits) to create_card/edit_card, file=... to set_background, or attach_image to show it in chat (attempt ${used + 1}/${maxGenerations}).`
+          : `Next: call attach_image, set_chat_background, or save_asset with the mediaId if this looks good (attempt ${used + 1}/${maxGenerations}).`
+        const text = `${savedLines.join("\n")}\n\n${nextHint}`
+        const resultToStore = workshop ? savedToolResult(ctx, text) : text
         const recordedText = yield* ctx.writer
           .RecordRolloutEffects({
             userId: ctx.userId,
             rolloutId: ctx.rolloutId,
             toolCallId: ctx.toolCallId,
-            result: text,
+            result: resultToStore,
             isError: false,
-            effects: []
+            effects: workshop ? fileEffects : []
           })
-          .pipe(Effect.orElseSucceed(() => text))
+          .pipe(Effect.orElseSucceed(() => resultToStore))
         return {
           text: recordedText,
+          ...(workshop ? { dataOnly: true as const } : {}),
           ...(visionImages.length > 0 ? { images: visionImages } : {})
         }
       })
