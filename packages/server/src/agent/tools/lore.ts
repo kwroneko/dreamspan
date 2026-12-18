@@ -9,7 +9,7 @@ import { safely } from "./history.ts"
 /** Query results exceeding this char cap switch to compact title + excerpt lines so rollouts stay lean. */
 export const LORE_QUERY_CAP_CHARS = 8_000
 /** Total cap for explicit full-entry reads (`entry` / `entries`). */
-export const LORE_ENTRY_CAP_CHARS = 16_000
+const LORE_ENTRY_CAP_CHARS = 16_000
 
 const approxTokens = (text: string) => Math.max(1, Math.ceil(text.length / 4))
 

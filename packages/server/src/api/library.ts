@@ -6,6 +6,7 @@ import { Effect } from "effect"
 import { OperationCall } from "../agent/operations.ts"
 import { Formats } from "../importer/Formats.ts"
 import { Reader } from "../db/Database.ts"
+import { internal } from "./internal.ts"
 
 export const makeLibraryHandlers = Effect.gen(function* () {
   const reader = yield* Reader
@@ -25,12 +26,6 @@ export const makeLibraryHandlers = Effect.gen(function* () {
           ...(withFilterData ? { withFilterData } : {}),
           ...(call && kind === "note" ? { globalSharedOnly: true } : {})
         })
-      }).pipe(
-        Effect.catchTag(["StorageError", "RpcClientError"], (error) =>
-          Effect.logError("ListLibrary failed", error).pipe(
-            Effect.andThen(Effect.fail(new ServerError({ message: "ListLibrary failed" })))
-          )
-        )
-      )
+      }).pipe(internal("ListLibrary"))
   } satisfies Partial<Parameters<typeof AppApi.of>[0]>
 })

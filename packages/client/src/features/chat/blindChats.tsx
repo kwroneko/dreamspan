@@ -18,7 +18,7 @@ export const BLIND_CHAT_TITLE = "Blind chat"
 const BLIND_KEYS = ["blind", "chats", "library"]
 
 /** Unrevealed blind chats for this account, kept live so reloads & sidebar rows never flash spoilers. */
-export const blindChatsAtom = Atom.keepAlive(
+const blindChatsAtom = Atom.keepAlive(
   AppClient.query("GetBlindChats", undefined, { reactivityKeys: BLIND_KEYS })
 )
 
@@ -47,13 +47,13 @@ export function seedBlindChat(chatId: ChatId, record: BlindChatRecord) {
   notifyOverlay()
 }
 
-export function unseedBlindChat(chatId: ChatId) {
+function unseedBlindChat(chatId: ChatId) {
   seeded.delete(chatId)
   revealedLocally.add(chatId)
   notifyOverlay()
 }
 
-export function useBlindChats(): BlindChatsMap {
+function useBlindChats(): BlindChatsMap {
   const result = useAtomValue(blindChatsAtom)
   useSyncExternalStore(
     subscribeOverlay,

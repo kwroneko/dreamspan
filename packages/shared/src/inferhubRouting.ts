@@ -2,10 +2,16 @@
 // Pure logic shared across server, database workers, and client.
 import { Schema } from "effect"
 import {
+  cleanPriceCaps,
+  dedupeStrings,
   effectiveVerdict,
   hasElevatedRefusals,
   hasUnconfirmedObedienceFailure,
+  IgnoreMode,
   isHardBadVerdict,
+  NonNegFinite,
+  NonNegInt,
+  pickOverride,
   routeFollowsSystem,
   RouteGuardEntry,
   RouteProtectionMode,
@@ -13,17 +19,14 @@ import {
 } from "./routeGuard.ts"
 import { parseUrl } from "./url.ts"
 
-export const InferHubIgnoreMode = Schema.Literals(["extend", "replace"])
-export type InferHubIgnoreMode = typeof InferHubIgnoreMode.Type
-
 export const InferHubReasoningMode = Schema.Literals(["map", "passthrough", "strict"])
 export type InferHubReasoningMode = typeof InferHubReasoningMode.Type
 
-export const InferHubMaxPrice = Schema.Struct({
-  input: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))),
-  output: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)))
+const InferHubMaxPrice = Schema.Struct({
+  input: Schema.optionalKey(NonNegFinite),
+  output: Schema.optionalKey(NonNegFinite)
 })
-export type InferHubMaxPrice = typeof InferHubMaxPrice.Type
+type InferHubMaxPrice = typeof InferHubMaxPrice.Type
 
 /** Connection-level InferHub defaults (stored in `ProviderSettings.inferhub`). */
 export const InferHubRouting = Schema.Struct({
@@ -46,9 +49,9 @@ export const InferHubRouting = Schema.Struct({
   /** Confirm passive fake-cache suspicions with a single cold-nonce probe (default true). */
   confirmSuspectedFakeCache: Schema.optionalKey(Schema.Boolean),
   /** Daily active probe spend guards. */
-  maxSmallProbesPerDay: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
-  maxFullProbesPerDay: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
-  maxProbeUsdPerDay: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)))
+  maxSmallProbesPerDay: Schema.optionalKey(NonNegInt),
+  maxFullProbesPerDay: Schema.optionalKey(NonNegInt),
+  maxProbeUsdPerDay: Schema.optionalKey(NonNegFinite)
 })
 export type InferHubRouting = typeof InferHubRouting.Type
 
@@ -56,7 +59,7 @@ export type InferHubRouting = typeof InferHubRouting.Type
 export const ModelInferHubRouting = Schema.Struct({
   protection: Schema.optionalKey(Schema.NullOr(RouteProtectionMode)),
   ignore: Schema.optionalKey(Schema.Array(Schema.String)),
-  ignoreMode: Schema.optionalKey(InferHubIgnoreMode),
+  ignoreMode: Schema.optionalKey(IgnoreMode),
   maxPrice: Schema.optionalKey(Schema.NullOr(InferHubMaxPrice)),
   stickyWaitSeconds: Schema.optionalKey(
     Schema.NullOr(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(60)))
@@ -85,7 +88,7 @@ const DEFAULT_INFERHUB_ROUTING = {
 export interface EffectiveInferHubRouting {
   readonly protection: RouteProtectionMode
   readonly ignore: ReadonlyArray<string>
-  readonly ignoreMode: InferHubIgnoreMode
+  readonly ignoreMode: IgnoreMode
   readonly maxPrice: InferHubMaxPrice | null
   readonly stickyWaitSeconds: number | null
   readonly noQueue: boolean
@@ -152,63 +155,40 @@ export const inferHubNormalizeModelName = (name: string): string =>
     .toLowerCase()
     .replace(/[-._]+/g, "-")
 
-const dedupeLower = (items: ReadonlyArray<string> | undefined): Array<string> => {
-  if (!items) return []
-  const seen = new Set<string>()
-  const out: Array<string> = []
-  for (const raw of items) {
-    const cleaned = raw.trim().toLowerCase()
-    if (!cleaned || seen.has(cleaned)) continue
-    seen.add(cleaned)
-    out.push(cleaned)
-  }
-  return out
-}
-
-const cleanMaxPrice = (value: InferHubMaxPrice | null | undefined): InferHubMaxPrice | null => {
-  if (!value) return null
-  const out: { input?: number; output?: number } = {}
-  if (typeof value.input === "number" && Number.isFinite(value.input)) out.input = value.input
-  if (typeof value.output === "number" && Number.isFinite(value.output)) out.output = value.output
-  return Object.keys(out).length > 0 ? out : null
-}
-
 /** Merge connection-level InferHub defaults with per-model overrides. */
 export const mergeInferHubRouting = (
   connection: InferHubRouting | undefined,
   model: ModelInferHubRouting | undefined
 ): { readonly effective: EffectiveInferHubRouting } => {
-  const pick = <T>(connVal: T | undefined, modelVal: T | null | undefined, fallback: T): T => {
-    if (modelVal === null) return fallback
-    if (modelVal !== undefined) return modelVal
-    if (connVal !== undefined) return connVal
-    return fallback
-  }
-
-  const connIgnore = dedupeLower(connection?.ignore)
-  const modelIgnore = dedupeLower(model?.ignore)
-  const ignoreMode: InferHubIgnoreMode = model?.ignoreMode ?? "extend"
-  const effectiveIgnore = ignoreMode === "replace" ? modelIgnore : dedupeLower([...connIgnore, ...modelIgnore])
+  const connIgnore = dedupeStrings(connection?.ignore, { lowercase: true })
+  const modelIgnore = dedupeStrings(model?.ignore, { lowercase: true })
+  const ignoreMode: IgnoreMode = model?.ignoreMode ?? "extend"
+  const effectiveIgnore =
+    ignoreMode === "replace" ? modelIgnore : dedupeStrings([...connIgnore, ...modelIgnore], { lowercase: true })
 
   return {
     effective: {
-      protection: pick(connection?.protection, model?.protection, DEFAULT_INFERHUB_ROUTING.protection),
+      protection: pickOverride(connection?.protection, model?.protection, DEFAULT_INFERHUB_ROUTING.protection),
       ignore: effectiveIgnore,
       ignoreMode,
-      maxPrice: pick(
-        cleanMaxPrice(connection?.maxPrice) ?? undefined,
-        model?.maxPrice === null ? null : model?.maxPrice !== undefined ? cleanMaxPrice(model.maxPrice) : undefined,
+      maxPrice: pickOverride(
+        cleanPriceCaps(connection?.maxPrice) ?? undefined,
+        model?.maxPrice === null ? null : model?.maxPrice !== undefined ? cleanPriceCaps(model.maxPrice) : undefined,
         DEFAULT_INFERHUB_ROUTING.maxPrice
       ),
-      stickyWaitSeconds: pick(
+      stickyWaitSeconds: pickOverride(
         connection?.stickyWaitSeconds,
         model?.stickyWaitSeconds,
         DEFAULT_INFERHUB_ROUTING.stickyWaitSeconds
       ),
-      noQueue: pick(connection?.noQueue, model?.noQueue, DEFAULT_INFERHUB_ROUTING.noQueue),
-      strictStatus: pick(connection?.strictStatus, model?.strictStatus, DEFAULT_INFERHUB_ROUTING.strictStatus),
-      reasoningMode: pick(connection?.reasoningMode, model?.reasoningMode, DEFAULT_INFERHUB_ROUTING.reasoningMode),
-      confirmSuspectedFakeCache: pick(
+      noQueue: pickOverride(connection?.noQueue, model?.noQueue, DEFAULT_INFERHUB_ROUTING.noQueue),
+      strictStatus: pickOverride(connection?.strictStatus, model?.strictStatus, DEFAULT_INFERHUB_ROUTING.strictStatus),
+      reasoningMode: pickOverride(
+        connection?.reasoningMode,
+        model?.reasoningMode,
+        DEFAULT_INFERHUB_ROUTING.reasoningMode
+      ),
+      confirmSuspectedFakeCache: pickOverride(
         connection?.confirmSuspectedFakeCache,
         model?.confirmSuspectedFakeCache,
         DEFAULT_INFERHUB_ROUTING.confirmSuspectedFakeCache

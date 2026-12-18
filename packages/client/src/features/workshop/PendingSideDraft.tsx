@@ -4,15 +4,14 @@
 // URL keeps its id (`side.draft`), so a reload reopens the same one; leaving the tab leaves it,
 // and the server sweeps it (its typing to recovered texts).
 import type { Chat, ChatId, ForkId } from "@dreamspan/shared/chat.ts"
-import { type ComponentType, type ReactNode, useEffect, useMemo, useRef, useState } from "react"
-import { type ActionResult, ErrorAlert, useAction } from "../../actions.tsx"
+import { type ComponentType, type ReactNode, useMemo } from "react"
+import { ErrorAlert } from "../../actions.tsx"
 import { Button } from "../../ui/Button.tsx"
 import { usePlaceParam } from "../../usePlaceParam.ts"
-import { useCaller } from "../editor/caller.ts"
 import { chatPlaceKey } from "../chat/chatPlace.ts"
-import { forgetSideDraft, rememberDraftFor, reopenSweptDraft } from "../chat/chatStarted.ts"
-import { carryLeftover, fileLeftover } from "../chat/composerDraft.ts"
+import { forgetSideDraft, reopenSweptDraft } from "../chat/chatStarted.ts"
 import { SkeletonMessages } from "../chat/SkeletonMessages.tsx"
+import { usePendingDraftChat } from "../chat/usePendingDraftChat.ts"
 import { sideDraftFor, SIDE_CHAT_SCOPE } from "./sideChat.ts"
 
 /** What the side chat's surface tells its pending chat's host. */
@@ -22,9 +21,6 @@ export interface SideDraftHost {
   /** Swept while shown: another opens in its place. */
   readonly onDeleted: () => void
 }
-
-/** One open per tab and attempt, even when React runs the effect twice. */
-const opening = new Map<string, Promise<ActionResult<Chat>>>()
 
 export function PendingSideDraft({
   story,
@@ -52,75 +48,27 @@ export function PendingSideDraft({
 }) {
   const draftFor = sideDraftFor(story, storyFork)
   const [named, setNamed] = usePlaceParam(chatPlaceKey(SIDE_CHAT_SCOPE, "draft"), "")
-  const action = useAction()
-  const call = useCaller()
-  const [chat, setChat] = useState<Chat | null>(null)
-  const [attempt, setAttempt] = useState(0)
-  const [reopen, setReopen] = useState(() => reopenSweptDraft(draftFor, named === "" ? null : (named as ChatId)))
-  const started = useRef(false)
-  const replacing = useRef(false)
-  const shownId = useRef<ChatId | null>(null)
-  useEffect(() => {
-    shownId.current = chat?.id ?? null
-  }, [chat])
-  useEffect(() => {
-    let live = true
-    const key = `${draftFor}:${reopen ?? ""}:${attempt}`
-    const run =
-      opening.get(key) ??
-      action.run((client) => client("OpenDraftChat", { draftFor, ...(reopen === null ? {} : { reopen }) }))
-    opening.set(key, run)
-    void run.then((opened) => {
-      opening.delete(key)
-      if (!live) return
-      if (!opened.ok) {
-        if (replacing.current) setChat(null)
-        return
-      }
-      const value = opened.value
-      if (replacing.current && shownId.current !== null) carryLeftover(shownId.current, value.id)
-      replacing.current = false
-      // Started meanwhile (in another browser tab): the tab shows it as any other.
-      if (value.status !== "pending") {
-        started.current = true
-        if (reopen !== null) forgetSideDraft(draftFor, reopen)
-        onCreated(value)
-        return
-      }
-      rememberDraftFor(value.id, draftFor)
-      setChat(value)
+  const { chat, error, markStarted, onDeleted, retry, retryQuiet } = usePendingDraftChat({
+    draftFor,
+    initialReopen: reopenSweptDraft(draftFor, named === "" ? null : (named as ChatId)),
+    onAlreadyStarted: (value, reopen) => {
+      if (reopen !== null) forgetSideDraft(draftFor, reopen)
+      onCreated(value)
+    },
+    onPendingOpened: (value) => {
       if (value.id !== named) setNamed(value.id, true)
-    })
-    return () => {
-      live = false
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per entry and attempt
-  }, [draftFor, reopen, attempt])
-  // Leaving the tab leaves its chat: the server sweeps it unless another tab has it open.
-  const chatId = chat?.id ?? null
-  useEffect(() => {
-    if (chatId === null) return
-    return () => {
-      if (!started.current) void call((client) => client("LeaveDraftChat", { chatId }))
-      fileLeftover(chatId, (save) => call((client) => client("SaveComposer", save)))
-    }
-  }, [chatId, call])
+  })
   const host = useMemo<SideDraftHost>(
     () => ({
       onStarted: (made) => {
-        if (started.current) return
-        started.current = true
+        if (!markStarted()) return
         forgetSideDraft(draftFor, made.id)
         onCreated(made)
       },
-      onDeleted: () => {
-        if (started.current) return
-        replacing.current = true
-        setReopen(reopenSweptDraft(draftFor, shownId.current))
-        setAttempt((n) => n + 1)
-      }
+      onDeleted
     }),
-    [draftFor, onCreated]
+    [draftFor, onCreated, markStarted, onDeleted]
   )
   if (chat !== null)
     return (
@@ -129,26 +77,19 @@ export function PendingSideDraft({
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       {header(null)}
-      {action.error ? (
+      {error ? (
         <div className="px-3 pt-2">
           <ErrorAlert
-            error={action.error}
+            error={error}
             actions={
-              <Button
-                hint="Retries opening the new workshop."
-                variant="ghost"
-                onClick={() => {
-                  action.clearError()
-                  setAttempt((n) => n + 1)
-                }}
-              >
+              <Button hint="Retries opening the new workshop." variant="ghost" onClick={retry}>
                 Try again
               </Button>
             }
           />
         </div>
       ) : (
-        <SkeletonMessages onRetry={() => setAttempt((n) => n + 1)} />
+        <SkeletonMessages onRetry={retryQuiet} />
       )}
     </div>
   )

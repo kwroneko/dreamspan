@@ -66,7 +66,7 @@ const ownSettings = (pluginId: string) =>
  * `…/` key whose prefix isn't its own plugin id), so an instance and a private plugin of one
  * name, other plugins and core settings never share a row.
  */
-export const declaredSettingKey = (scope: "instance" | "user", pluginId: string, name: string) =>
+const declaredSettingKey = (scope: "instance" | "user", pluginId: string, name: string) =>
   `plugin:${scope}:${pluginId}/${name}`
 /** The stored-key prefix of a plugin's declared settings, by the plugin data owner ("" = instance). */
 const declaredPrefix = (owner: string, pluginId: string) =>

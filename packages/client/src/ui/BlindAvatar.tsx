@@ -22,7 +22,7 @@ const QUESTION_SIZE: Record<AvatarSize, string> = {
   fill: "text-5xl"
 }
 
-export const BLIND_PORTRAIT_EXPLANATION =
+const BLIND_PORTRAIT_EXPLANATION =
   "Blind mode: this character’s portrait, name, and definitions are hidden so you can chat without spoilers. Click Reveal whenever you want to see who they are."
 
 export function BlindAvatar({

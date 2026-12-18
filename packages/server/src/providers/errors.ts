@@ -50,7 +50,7 @@ export type OutputCut = "budget" | "room" | null
  * continue, only thinking, or nothing; and whose limit it hit (`OutputCut`): an Auto run's token
  * limit, the room an agent run's context left (Providers `replyRoom`), or the reply's own.
  */
-export const lengthCutoffText = (message: AssistantMessage, cut: OutputCut): string => {
+const lengthCutoffText = (message: AssistantMessage, cut: OutputCut): string => {
   const wrote = message.content.some(
     (block) => (block.type === "text" && block.text.trim() !== "") || block.type === "toolCall"
   )

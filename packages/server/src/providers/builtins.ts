@@ -325,45 +325,39 @@ export const layer = Layer.effectDiscard(
         return payload
       }
     })
-    yield* registry.transforms.register({
-      id: "unorouter-cache-control",
-      appliesTo: (target) =>
-        (target.kind === "unorouter" || target.provider === "unorouter") && target.api === "openai-completions",
-      transform: (payload, request) => {
-        const key = (request.target.model ?? "").replace(/^uno\./i, "").split(":", 1)[0]!
-        const family = /^(?:anthropic\/)?claude/i.test(key)
-          ? "anthropic"
-          : /^(?:google\/)?gemini/i.test(key)
-            ? "gemini"
-            : null
-        if (family) applyRouterCacheControl(payload, family, request)
-        return payload
+    for (const spec of [
+      {
+        name: "unorouter",
+        strip: (raw: string) => raw.replace(/^uno\./i, "").split(":", 1)[0]!,
+        allowVendorPrefix: true
+      },
+      {
+        name: "inferhub",
+        strip: (raw: string) => (raw.includes("/") ? raw.slice(raw.lastIndexOf("/") + 1) : raw),
+        allowVendorPrefix: false
+      },
+      {
+        name: "naga",
+        strip: (raw: string) => (raw.includes("/") ? raw.slice(raw.indexOf("/") + 1) : raw),
+        allowVendorPrefix: false
       }
-    })
-    yield* registry.transforms.register({
-      id: "inferhub-cache-control",
-      appliesTo: (target) =>
-        (target.kind === "inferhub" || target.provider === "inferhub") && target.api === "openai-completions",
-      transform: (payload, request) => {
-        const raw = request.target.model ?? ""
-        const bare = raw.includes("/") ? raw.slice(raw.lastIndexOf("/") + 1) : raw
-        const family = /^claude/i.test(bare) ? "anthropic" : /^gemini/i.test(bare) ? "gemini" : null
-        if (family) applyRouterCacheControl(payload, family, request)
-        return payload
-      }
-    })
-    yield* registry.transforms.register({
-      id: "naga-cache-control",
-      appliesTo: (target) =>
-        (target.kind === "naga" || target.provider === "naga") && target.api === "openai-completions",
-      transform: (payload, request) => {
-        const raw = request.target.model ?? ""
-        const bare = raw.includes("/") ? raw.slice(raw.indexOf("/") + 1) : raw
-        const family = /^claude/i.test(bare) ? "anthropic" : /^gemini/i.test(bare) ? "gemini" : null
-        if (family) applyRouterCacheControl(payload, family, request)
-        return payload
-      }
-    })
+    ] as const) {
+      yield* registry.transforms.register({
+        id: `${spec.name}-cache-control`,
+        appliesTo: (target) =>
+          (target.kind === spec.name || target.provider === spec.name) && target.api === "openai-completions",
+        transform: (payload, request) => {
+          const key = spec.strip(request.target.model ?? "")
+          const family = (spec.allowVendorPrefix ? /^(?:anthropic\/)?claude/i : /^claude/i).test(key)
+            ? "anthropic"
+            : (spec.allowVendorPrefix ? /^(?:google\/)?gemini/i : /^gemini/i).test(key)
+              ? "gemini"
+              : null
+          if (family) applyRouterCacheControl(payload, family, request)
+          return payload
+        }
+      })
+    }
     // OpenAI routes caches by this key; pi-ai sets it only for api.openai.com (liveapi F8). The
     // provider's setting can turn it off, including for an OpenAI-compatible server.
     yield* registry.transforms.register({

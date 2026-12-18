@@ -15,7 +15,7 @@ import type { PositionedEvent } from "../assembler/pipeline.ts"
 import { originalSql } from "./forkState.ts"
 import { lcmPath, type LcmSlot } from "./lcmPath.ts"
 
-export interface RangeCast {
+interface RangeCast {
   /** In the chat's join order at the range's end, then in order of first appearance. */
   readonly characters: ReadonlyArray<string>
   readonly personas: ReadonlyArray<string>

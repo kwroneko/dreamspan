@@ -1,7 +1,7 @@
 // First-class NagaAI (naga.ac) routing preferences, precision filters, and price-cap helpers.
 // Pure logic shared across server, database workers, and client.
 import { Schema } from "effect"
-import { RouteProtectionMode } from "./routeGuard.ts"
+import { cleanPriceCaps, NonNegFinite, NonNegInt, pickOverride, RouteProtectionMode } from "./routeGuard.ts"
 import { parseUrl } from "./url.ts"
 
 const NAGA_ROUTING_STRATEGIES = ["cache", "reliability", "balanced", "latency", "throughput"] as const
@@ -25,14 +25,14 @@ export const NagaPrecision = Schema.Literals(NAGA_PRECISIONS)
 export type NagaPrecision = typeof NagaPrecision.Type
 
 /** Per-million USD ceilings (converted to per-token credits in `routing.max_price`). */
-export const NagaMaxPrice = Schema.Struct({
-  input: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))),
-  output: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))),
-  cacheRead: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))),
-  cacheWrite: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))),
-  cacheWriteLong: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)))
+const NagaMaxPrice = Schema.Struct({
+  input: Schema.optionalKey(NonNegFinite),
+  output: Schema.optionalKey(NonNegFinite),
+  cacheRead: Schema.optionalKey(NonNegFinite),
+  cacheWrite: Schema.optionalKey(NonNegFinite),
+  cacheWriteLong: Schema.optionalKey(NonNegFinite)
 })
-export type NagaMaxPrice = typeof NagaMaxPrice.Type
+type NagaMaxPrice = typeof NagaMaxPrice.Type
 
 /** Connection-level NagaAI defaults (stored in `ProviderSettings.naga`). */
 export const NagaRouting = Schema.Struct({
@@ -46,9 +46,9 @@ export const NagaRouting = Schema.Struct({
   protection: Schema.optionalKey(RouteProtectionMode),
   /** Confirm passive fake-cache suspicions with a single cold-nonce probe (default true). */
   confirmSuspectedFakeCache: Schema.optionalKey(Schema.Boolean),
-  maxSmallProbesPerDay: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
-  maxFullProbesPerDay: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
-  maxProbeUsdPerDay: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)))
+  maxSmallProbesPerDay: Schema.optionalKey(NonNegInt),
+  maxFullProbesPerDay: Schema.optionalKey(NonNegInt),
+  maxProbeUsdPerDay: Schema.optionalKey(NonNegFinite)
 })
 export type NagaRouting = typeof NagaRouting.Type
 
@@ -109,77 +109,38 @@ export const nagaApiOrigin = (baseUrl: string | null | undefined): string => {
   return raw.replace(/\/v1$/i, "")
 }
 
-const cleanMaxPrice = (value: NagaMaxPrice | null | undefined): NagaMaxPrice | null => {
-  if (!value) return null
-  const out: {
-    input?: number
-    output?: number
-    cacheRead?: number
-    cacheWrite?: number
-    cacheWriteLong?: number
-  } = {}
-  if (typeof value.input === "number" && Number.isFinite(value.input)) out.input = value.input
-  if (typeof value.output === "number" && Number.isFinite(value.output)) out.output = value.output
-  if (typeof value.cacheRead === "number" && Number.isFinite(value.cacheRead)) out.cacheRead = value.cacheRead
-  if (typeof value.cacheWrite === "number" && Number.isFinite(value.cacheWrite)) out.cacheWrite = value.cacheWrite
-  if (typeof value.cacheWriteLong === "number" && Number.isFinite(value.cacheWriteLong))
-    out.cacheWriteLong = value.cacheWriteLong
-  return Object.keys(out).length > 0 ? out : null
-}
-
-const dedupePrecisions = (items: ReadonlyArray<NagaPrecision> | undefined): Array<NagaPrecision> => {
-  if (!items) return []
-  const seen = new Set<NagaPrecision>()
-  const out: Array<NagaPrecision> = []
-  for (const item of items) {
-    if (seen.has(item)) continue
-    seen.add(item)
-    out.push(item)
-  }
-  return out
-}
-
 /** Merge connection-level NagaAI defaults with per-model overrides. */
 export const mergeNagaRouting = (
   connection: NagaRouting | undefined,
   model: ModelNagaRouting | undefined
-): { readonly effective: EffectiveNagaRouting } => {
-  const pick = <T>(connVal: T | undefined, modelVal: T | null | undefined, fallback: T): T => {
-    if (modelVal === null) return fallback
-    if (modelVal !== undefined) return modelVal
-    if (connVal !== undefined) return connVal
-    return fallback
+): { readonly effective: EffectiveNagaRouting } => ({
+  effective: {
+    strategy: pickOverride(connection?.strategy, model?.strategy, DEFAULT_NAGA_ROUTING.strategy),
+    maxPrice: pickOverride(
+      cleanPriceCaps(connection?.maxPrice) ?? undefined,
+      model?.maxPrice === null ? null : model?.maxPrice !== undefined ? cleanPriceCaps(model.maxPrice) : undefined,
+      DEFAULT_NAGA_ROUTING.maxPrice
+    ),
+    precision: pickOverride(
+      connection?.precision !== undefined ? [...new Set(connection.precision)] : undefined,
+      model?.precision === null
+        ? null
+        : model?.precision !== undefined
+          ? [...new Set(model.precision)]
+          : undefined,
+      DEFAULT_NAGA_ROUTING.precision
+    ),
+    protection: pickOverride(connection?.protection, model?.protection, DEFAULT_NAGA_ROUTING.protection),
+    confirmSuspectedFakeCache: pickOverride(
+      connection?.confirmSuspectedFakeCache,
+      model?.confirmSuspectedFakeCache,
+      DEFAULT_NAGA_ROUTING.confirmSuspectedFakeCache
+    ),
+    maxSmallProbesPerDay: connection?.maxSmallProbesPerDay ?? DEFAULT_NAGA_ROUTING.maxSmallProbesPerDay,
+    maxFullProbesPerDay: connection?.maxFullProbesPerDay ?? DEFAULT_NAGA_ROUTING.maxFullProbesPerDay,
+    maxProbeUsdPerDay: connection?.maxProbeUsdPerDay ?? DEFAULT_NAGA_ROUTING.maxProbeUsdPerDay
   }
-
-  return {
-    effective: {
-      strategy: pick(connection?.strategy, model?.strategy, DEFAULT_NAGA_ROUTING.strategy),
-      maxPrice: pick(
-        cleanMaxPrice(connection?.maxPrice) ?? undefined,
-        model?.maxPrice === null ? null : model?.maxPrice !== undefined ? cleanMaxPrice(model.maxPrice) : undefined,
-        DEFAULT_NAGA_ROUTING.maxPrice
-      ),
-      precision: pick(
-        connection?.precision !== undefined ? dedupePrecisions(connection.precision) : undefined,
-        model?.precision === null
-          ? null
-          : model?.precision !== undefined
-            ? dedupePrecisions(model.precision)
-            : undefined,
-        DEFAULT_NAGA_ROUTING.precision
-      ),
-      protection: pick(connection?.protection, model?.protection, DEFAULT_NAGA_ROUTING.protection),
-      confirmSuspectedFakeCache: pick(
-        connection?.confirmSuspectedFakeCache,
-        model?.confirmSuspectedFakeCache,
-        DEFAULT_NAGA_ROUTING.confirmSuspectedFakeCache
-      ),
-      maxSmallProbesPerDay: connection?.maxSmallProbesPerDay ?? DEFAULT_NAGA_ROUTING.maxSmallProbesPerDay,
-      maxFullProbesPerDay: connection?.maxFullProbesPerDay ?? DEFAULT_NAGA_ROUTING.maxFullProbesPerDay,
-      maxProbeUsdPerDay: connection?.maxProbeUsdPerDay ?? DEFAULT_NAGA_ROUTING.maxProbeUsdPerDay
-    }
-  }
-}
+})
 
 const perMillionToPerTokenString = (perMillion: number): string => {
   const perToken = perMillion / 1_000_000

@@ -1,48 +1,43 @@
 // InferHub (inferhub.dev) balance & usage card, connection-level routing defaults,
 // and per-model live upstream asks & RouteGuard editor.
-import type { InferHubBalance, InferHubModelHealth } from "@dreamspan/shared/discountRouterApi.ts"
 import {
   isInferHubTarget,
   mergeInferHubRouting,
-  type InferHubIgnoreMode,
-  type InferHubMaxPrice,
   type InferHubReasoningMode,
   type InferHubRouting,
   type InferHubUpstreamStatus,
   type ModelInferHubRouting
 } from "@dreamspan/shared/inferhubRouting.ts"
 import type { ConnectionId, Model } from "@dreamspan/shared/providers.ts"
-import type { RouteProtectionMode, RouteVerdict } from "@dreamspan/shared/routeGuard.ts"
-import { useCallback, useEffect, useState } from "react"
-import { ErrorAlert, useAction } from "../../actions.tsx"
+import type { RouteProtectionMode } from "@dreamspan/shared/routeGuard.ts"
+import { useState } from "react"
+import { ErrorAlert } from "../../actions.tsx"
 import { Button } from "../../ui/Button.tsx"
 import { Switch } from "../../ui/Choice.tsx"
 import { Field, Fieldset, Input } from "../../ui/Field.tsx"
-import { Segmented } from "../../ui/Segmented.tsx"
 import { Select } from "../../ui/Select.tsx"
-import { Alert, Badge, Card, CardHeader, Disclosure } from "../../ui/Surface.tsx"
+import { Alert, Badge, Card, CardHeader } from "../../ui/Surface.tsx"
 import { formatCost, formatRate } from "../chat/versionMetrics.tsx"
 import type { ConnectionSectionProps } from "./detail.tsx"
+import {
+  BalanceMetricsGrid,
+  BooleanOverrideSelect,
+  cleanObject,
+  CommaListInput,
+  formatUsdOrDash,
+  IgnoreModeSegmented,
+  MaxPriceGrid,
+  parseOptionalInt,
+  ProbeActionButtons,
+  ProbeBudgetDisclosure,
+  ProbesTodayMetric,
+  type ProtectionOption,
+  RoutingIssuesAlert,
+  useRouterHealth,
+  VerdictBadges
+} from "./routingShared.tsx"
 
-const VERDICT_META: Record<
-  RouteVerdict,
-  { readonly label: string; readonly tone: "success" | "neutral" | "warning" | "danger" }
-> = {
-  good: { label: "Verified", tone: "success" },
-  unknown: { label: "Untested", tone: "neutral" },
-  extra_tokens: { label: "Extra tokens", tone: "warning" },
-  no_cache: { label: "No cache", tone: "warning" },
-  ignores_system: { label: "Ignores system", tone: "danger" },
-  fake_cache: { label: "Fake cache", tone: "danger" },
-  billing: { label: "Overbilling", tone: "danger" },
-  error: { label: "Error", tone: "danger" }
-}
-
-const PROTECTION_OPTIONS: ReadonlyArray<{
-  readonly value: RouteProtectionMode
-  readonly label: string
-  readonly description: string
-}> = [
+const PROTECTION_OPTIONS: ReadonlyArray<ProtectionOption> = [
   {
     value: "passive_obedience",
     label: "Passive + obedience",
@@ -65,89 +60,6 @@ const PROTECTION_OPTIONS: ReadonlyArray<{
   }
 ]
 
-const parseOptionalNonNeg = (text: string): number | undefined => {
-  const trimmed = text.trim()
-  if (trimmed === "") return undefined
-  const n = Number(trimmed)
-  return Number.isFinite(n) && n >= 0 ? n : undefined
-}
-
-const parseOptionalInt = (text: string, min = 0, max = Number.MAX_SAFE_INTEGER): number | undefined => {
-  const trimmed = text.trim()
-  if (trimmed === "") return undefined
-  const n = Number(trimmed)
-  return Number.isInteger(n) && n >= min && n <= max ? n : undefined
-}
-
-const parseCommaList = (text: string): Array<string> => [
-  ...new Set(
-    text
-      .split(/[,\n]+/)
-      .map((s) => s.trim().toLowerCase())
-      .filter(Boolean)
-  )
-]
-
-const cleanMaxPriceObj = (
-  current: InferHubMaxPrice | null | undefined,
-  patch: { readonly input?: number | undefined; readonly output?: number | undefined }
-): InferHubMaxPrice | undefined => {
-  const merged = { ...(current ?? {}), ...patch }
-  const out: { input?: number; output?: number } = {}
-  if (merged.input !== undefined) out.input = merged.input
-  if (merged.output !== undefined) out.output = merged.output
-  return Object.keys(out).length > 0 ? out : undefined
-}
-
-const cleanObject = <T extends Record<string, unknown>>(obj: T): T | undefined => {
-  const entries = Object.entries(obj).filter(([, value]) => {
-    if (value === undefined) return false
-    if (Array.isArray(value) && value.length === 0) return false
-    if (typeof value === "object" && value !== null && !Array.isArray(value) && Object.keys(value).length === 0) {
-      return false
-    }
-    return true
-  })
-  return entries.length > 0 ? (Object.fromEntries(entries) as T) : undefined
-}
-
-/** Comma-separated input that keeps raw typing until blur so commas aren't stripped mid-keystroke. */
-function CommaListInput({
-  values,
-  onCommit,
-  placeholder
-}: {
-  values: ReadonlyArray<string>
-  onCommit: (next: Array<string>) => void
-  placeholder: string
-}) {
-  const serialized = values.join(", ")
-  const [draft, setDraft] = useState(serialized)
-  const [focused, setFocused] = useState(false)
-  const displayed = focused ? draft : serialized
-
-  return (
-    <Input
-      value={displayed}
-      onFocus={() => {
-        setDraft(serialized)
-        setFocused(true)
-      }}
-      onValueChange={(next) => {
-        setDraft(next)
-        onCommit(parseCommaList(next))
-      }}
-      onBlur={() => {
-        setFocused(false)
-        onCommit(parseCommaList(draft))
-      }}
-      placeholder={placeholder}
-      autoCapitalize="none"
-      spellCheck={false}
-    />
-  )
-}
-
 // --- 1. Balance & Usage Section on Connection Detail Page ---------------------------
 
 export function InferHubBalanceSection({ connection, providers }: ConnectionSectionProps) {
@@ -157,33 +69,13 @@ export function InferHubBalanceSection({ connection, providers }: ConnectionSect
     kind: connection.kind,
     baseUrl: connection.baseUrl
   })
-  const balanceAction = useAction()
-  const [balance, setBalance] = useState<InferHubBalance | null>(null)
-
-  const loadBalance = useCallback(
-    async (refresh = false) => {
-      const res = await balanceAction.run((client) =>
-        client("GetInferHubBalance", { connectionId: connection.id, refresh })
-      )
-      if (res.ok) setBalance(res.value)
-    },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [connection.id]
+  const {
+    data: balance,
+    load: loadBalance,
+    action: balanceAction
+  } = useRouterHealth(isIh && connection.hasKey ? connection.id : null, (client, refresh) =>
+    client("GetInferHubBalance", { connectionId: connection.id, refresh })
   )
-
-  useEffect(() => {
-    if (!isIh || !connection.hasKey) return
-    let cancelled = false
-    void balanceAction
-      .run((client) => client("GetInferHubBalance", { connectionId: connection.id, refresh: false }))
-      .then((res) => {
-        if (!cancelled && res.ok) setBalance(res.value)
-      })
-    return () => {
-      cancelled = true
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isIh, connection.id, connection.hasKey])
 
   if (!isIh) return null
 
@@ -206,48 +98,31 @@ export function InferHubBalanceSection({ connection, providers }: ConnectionSect
       />
 
       {balance && (
-        <div className="grid gap-3 rounded-md border border-border bg-surface-raised p-3 text-sm sm:grid-cols-5">
-          <div>
-            <div className="text-xs text-muted">Available USDC</div>
-            <div className="font-semibold tabular-nums">
-              {balance.availableUsd !== null ? formatCost({ amount: balance.availableUsd, currency: "USD" }) : "—"}
-            </div>
-          </div>
-          <div>
-            <div className="text-xs text-muted">Last 24h spend</div>
-            <div className="tabular-nums">
-              {balance.windowSpendUsd !== null ? formatCost({ amount: balance.windowSpendUsd, currency: "USD" }) : "—"}
-            </div>
-          </div>
-          <div>
-            <div className="text-xs text-muted">All-time spend</div>
-            <div className="tabular-nums">
-              {balance.allTimeSpendUsd !== null
-                ? formatCost({ amount: balance.allTimeSpendUsd, currency: "USD" })
-                : "—"}
-              {balance.allTimeSavedUsd !== null && balance.allTimeSavedUsd > 0 && (
-                <span className="ml-1 text-xs text-success">
-                  (saved {formatCost({ amount: balance.allTimeSavedUsd, currency: "USD" })})
-                </span>
-              )}
-            </div>
-          </div>
-          <div>
-            <div className="text-xs text-muted">Cache hit rate</div>
-            <div className="tabular-nums">
-              {balance.cacheHitRate !== null ? `${Math.round(balance.cacheHitRate * 100)}%` : "—"}
-            </div>
-          </div>
-          <div>
-            <div className="text-xs text-muted">Probes today</div>
-            <div className="tabular-nums">
-              {formatCost({ amount: balance.spendToday.spendUsdMicros / 1_000_000, currency: "USD" })}{" "}
-              <span className="text-xs text-muted">
-                ({balance.spendToday.smallProbes}s · {balance.spendToday.fullProbes}f)
-              </span>
-            </div>
-          </div>
-        </div>
+        <BalanceMetricsGrid
+          className="grid gap-3 rounded-md border border-border bg-surface-raised p-3 text-sm sm:grid-cols-5"
+          items={[
+            { label: "Available USDC", value: formatUsdOrDash(balance.availableUsd), strong: true },
+            { label: "Last 24h spend", value: formatUsdOrDash(balance.windowSpendUsd) },
+            {
+              label: "All-time spend",
+              value: (
+                <>
+                  {formatUsdOrDash(balance.allTimeSpendUsd)}
+                  {balance.allTimeSavedUsd !== null && balance.allTimeSavedUsd > 0 && (
+                    <span className="ml-1 text-xs text-success">
+                      (saved {formatCost({ amount: balance.allTimeSavedUsd, currency: "USD" })})
+                    </span>
+                  )}
+                </>
+              )
+            },
+            {
+              label: "Cache hit rate",
+              value: balance.cacheHitRate !== null ? `${Math.round(balance.cacheHitRate * 100)}%` : "—"
+            },
+            { label: "Probes today", value: <ProbesTodayMetric spendToday={balance.spendToday} shortUnits /> }
+          ]}
+        />
       )}
 
       {balance?.error && (
@@ -284,26 +159,24 @@ export function InferHubConnectionRouting({
     >
       <div className="flex flex-col gap-4">
         <div className="grid gap-3 sm:grid-cols-4">
-          <Field label="Max input bid ($/1M)" about="Sent via x-max-input-price. Empty allows any marketplace ask.">
-            <Input
-              value={current.maxPrice?.input !== undefined ? String(current.maxPrice.input) : ""}
-              onValueChange={(t) =>
-                update({ maxPrice: cleanMaxPriceObj(current.maxPrice, { input: parseOptionalNonNeg(t) }) })
+          <MaxPriceGrid
+            value={current.maxPrice}
+            onChange={(maxPrice) => update({ maxPrice })}
+            fields={[
+              {
+                key: "input",
+                label: "Max input bid ($/1M)",
+                about: "Sent via x-max-input-price. Empty allows any marketplace ask.",
+                placeholder: "No bid cap"
+              },
+              {
+                key: "output",
+                label: "Max output bid ($/1M)",
+                about: "Sent via x-max-output-price. Empty allows any marketplace ask.",
+                placeholder: "No bid cap"
               }
-              placeholder="No bid cap"
-              inputMode="decimal"
-            />
-          </Field>
-          <Field label="Max output bid ($/1M)" about="Sent via x-max-output-price. Empty allows any marketplace ask.">
-            <Input
-              value={current.maxPrice?.output !== undefined ? String(current.maxPrice.output) : ""}
-              onValueChange={(t) =>
-                update({ maxPrice: cleanMaxPriceObj(current.maxPrice, { output: parseOptionalNonNeg(t) }) })
-              }
-              placeholder="No bid cap"
-              inputMode="decimal"
-            />
-          </Field>
+            ]}
+          />
           <Field
             label="Sticky cache wait (s)"
             about="0–60s via X-InferHub-Sticky-Wait. Waits for the warm provider instead of cold-rerouting after ~2s."
@@ -340,6 +213,7 @@ export function InferHubConnectionRouting({
               values={current.ignore ?? []}
               onCommit={(ignore) => update({ ignore })}
               placeholder="e.g. kiro, cmc, cx"
+              lowercase
             />
           </Field>
           <Field label="Protection level" about="How RouteGuard passively monitors cache, billing, and refusals.">
@@ -372,34 +246,14 @@ export function InferHubConnectionRouting({
           </Switch>
         </div>
 
-        <Disclosure title="Daily probe budgets" hint="Caps on on-demand verification probes (zero idle spend).">
-          <div className="grid gap-3 sm:grid-cols-3">
-            <Field label="Max small checks / day" about="Default 40.">
-              <Input
-                value={current.maxSmallProbesPerDay !== undefined ? String(current.maxSmallProbesPerDay) : ""}
-                onValueChange={(t) => update({ maxSmallProbesPerDay: parseOptionalInt(t, 0) })}
-                placeholder={String(merged.maxSmallProbesPerDay)}
-                inputMode="numeric"
-              />
-            </Field>
-            <Field label="Max full cache probes / day" about="Default 15.">
-              <Input
-                value={current.maxFullProbesPerDay !== undefined ? String(current.maxFullProbesPerDay) : ""}
-                onValueChange={(t) => update({ maxFullProbesPerDay: parseOptionalInt(t, 0) })}
-                placeholder={String(merged.maxFullProbesPerDay)}
-                inputMode="numeric"
-              />
-            </Field>
-            <Field label="Max probe USD / day" about="Default $0.25 hard daily cap.">
-              <Input
-                value={current.maxProbeUsdPerDay !== undefined ? String(current.maxProbeUsdPerDay) : ""}
-                onValueChange={(t) => update({ maxProbeUsdPerDay: parseOptionalNonNeg(t) })}
-                placeholder={String(merged.maxProbeUsdPerDay)}
-                inputMode="decimal"
-              />
-            </Field>
-          </div>
-        </Disclosure>
+        <ProbeBudgetDisclosure
+          smallAbout="Default 40."
+          fullAbout="Default 15."
+          usdAbout="Default $0.25 hard daily cap."
+          current={current}
+          defaults={merged}
+          onPatch={update}
+        />
       </div>
     </Fieldset>
   )
@@ -422,37 +276,18 @@ export function InferHubModelRouting({
   many?: boolean
   onChange: (next: ModelInferHubRouting | undefined) => void
 }) {
-  const action = useAction()
-  const [health, setHealth] = useState<InferHubModelHealth | null>(null)
   const [busyKey, setBusyKey] = useState<string | null>(null)
   const current = value ?? {}
   const merged = mergeInferHubRouting(connectionRouting, value).effective
 
-  const loadHealth = useCallback(
-    async (refresh = false) => {
-      if (!connectionId || !model || many) return
-      const res = await action.run((client) =>
-        client("GetInferHubModelHealth", { connectionId, modelKey: model.key, refresh })
-      )
-      if (res.ok) setHealth(res.value)
-    },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [connectionId, model?.key, many]
+  const {
+    data: health,
+    setData: setHealth,
+    load: loadHealth,
+    action
+  } = useRouterHealth(!many && model && connectionId ? `${connectionId}:${model.key}` : null, (client, refresh) =>
+    client("GetInferHubModelHealth", { connectionId: connectionId!, modelKey: model!.key, refresh })
   )
-
-  useEffect(() => {
-    if (!connectionId || !model || many) return
-    let cancelled = false
-    void action
-      .run((client) => client("GetInferHubModelHealth", { connectionId, modelKey: model.key, refresh: false }))
-      .then((res) => {
-        if (!cancelled && res.ok) setHealth(res.value)
-      })
-    return () => {
-      cancelled = true
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [connectionId, model?.key, many])
 
   const update = (patch: Partial<Record<keyof ModelInferHubRouting, unknown>>) => {
     onChange(cleanObject({ ...current, ...patch }) as ModelInferHubRouting | undefined)
@@ -506,15 +341,7 @@ export function InferHubModelRouting({
 
           <ErrorAlert error={action.error} title="Could not load InferHub upstreams" />
 
-          {health && health.issues.length > 0 && (
-            <Alert tone={health.issues.some((i) => i.level === "error") ? "danger" : "warning"} title="Routing notices">
-              <ul className="flex flex-col gap-0.5 text-xs">
-                {health.issues.map((issue, idx) => (
-                  <li key={idx}>• {issue.text}</li>
-                ))}
-              </ul>
-            </Alert>
-          )}
+          {health && <RoutingIssuesAlert issues={health.issues} />}
 
           {health && health.upstreams.length > 0 && (
             <div className="overflow-x-auto rounded-md border border-border">
@@ -529,7 +356,6 @@ export function InferHubModelRouting({
                 </thead>
                 <tbody className="divide-y divide-border">
                   {health.upstreams.map((row: InferHubUpstreamStatus) => {
-                    const v = VERDICT_META[row.verdict]
                     const isIgnoredHere = (current.ignore ?? []).some(
                       (s) => s.toLowerCase() === row.info.prefix.toLowerCase()
                     )
@@ -579,19 +405,7 @@ export function InferHubModelRouting({
                         </td>
                         <td className="px-2.5 py-2 align-top">
                           <div className="flex flex-wrap items-center gap-1">
-                            <Badge tone={v.tone} size="sm">
-                              {v.label}
-                            </Badge>
-                            {row.obeysSystem === true && (
-                              <Badge tone="success" size="sm">
-                                obeys system
-                              </Badge>
-                            )}
-                            {row.obeysSystem === false && (
-                              <Badge tone="danger" size="sm">
-                                ignores system
-                              </Badge>
-                            )}
+                            <VerdictBadges verdict={row.verdict} obeysSystem={row.obeysSystem} />
                           </div>
                           {row.guard?.reason && <p className="mt-1 text-[11px] text-muted">{row.guard.reason}</p>}
                           {row.reasons.length > 0 && (
@@ -600,52 +414,35 @@ export function InferHubModelRouting({
                         </td>
                         <td className="px-2.5 py-2 align-top text-right">
                           <div className="flex flex-wrap justify-end gap-1">
-                            <Button
-                              size="chip"
-                              variant="ghost"
-                              hint="Runs a tiny ~150t system-prompt obedience check against this upstream."
-                              pending={busyKey === `verify:${row.info.modelId}:obedience`}
+                            <ProbeActionButtons
+                              checkHint="Runs a tiny ~150t system-prompt obedience check against this upstream."
+                              fullProbeHint="Runs a full cold + repeat cache verification probe against this upstream."
+                              resetHint="Clears stored RouteGuard verdict and telemetry for this upstream."
+                              checkPending={busyKey === `verify:${row.info.modelId}:obedience`}
+                              fullProbePending={busyKey === `verify:${row.info.modelId}:full`}
+                              resetPending={busyKey === `reset:${row.info.modelId}`}
                               disabled={busyKey !== null}
-                              onClick={() => void runVerify(row.info.modelId, "obedience")}
-                            >
-                              Check
-                            </Button>
-                            <Button
-                              size="chip"
-                              variant="ghost"
-                              hint="Runs a full cold + repeat cache verification probe against this upstream."
-                              pending={busyKey === `verify:${row.info.modelId}:full`}
-                              disabled={busyKey !== null}
-                              onClick={() => void runVerify(row.info.modelId, "full")}
-                            >
-                              Full probe
-                            </Button>
-                            {health.isAlias && (
-                              <Button
-                                size="chip"
-                                variant={isIgnoredHere ? "secondary" : "ghost"}
-                                hint={
-                                  isIgnoredHere
-                                    ? `Re-allow upstream prefix "${row.info.prefix}" for this model.`
-                                    : `Exclude upstream prefix "${row.info.prefix}" via x-ignore-upstream.`
-                                }
-                                onClick={() => togglePrefixIgnore(row.info.prefix)}
-                              >
-                                {isIgnoredHere ? "Unblock" : `Exclude ${row.info.prefix}`}
-                              </Button>
-                            )}
-                            {row.guard && (
-                              <Button
-                                size="chip"
-                                variant="ghost"
-                                hint="Clears stored RouteGuard verdict and telemetry for this upstream."
-                                pending={busyKey === `reset:${row.info.modelId}`}
-                                disabled={busyKey !== null}
-                                onClick={() => void runReset(row.info.modelId)}
-                              >
-                                Reset
-                              </Button>
-                            )}
+                              showReset={Boolean(row.guard)}
+                              onCheck={() => void runVerify(row.info.modelId, "obedience")}
+                              onFullProbe={() => void runVerify(row.info.modelId, "full")}
+                              onReset={() => void runReset(row.info.modelId)}
+                              beforeReset={
+                                health.isAlias ? (
+                                  <Button
+                                    size="chip"
+                                    variant={isIgnoredHere ? "secondary" : "ghost"}
+                                    hint={
+                                      isIgnoredHere
+                                        ? `Re-allow upstream prefix "${row.info.prefix}" for this model.`
+                                        : `Exclude upstream prefix "${row.info.prefix}" via x-ignore-upstream.`
+                                    }
+                                    onClick={() => togglePrefixIgnore(row.info.prefix)}
+                                  >
+                                    {isIgnoredHere ? "Unblock" : `Exclude ${row.info.prefix}`}
+                                  </Button>
+                                ) : undefined
+                              }
+                            />
                           </div>
                         </td>
                       </tr>
@@ -669,50 +466,42 @@ export function InferHubModelRouting({
             placeholder={
               connectionRouting?.ignore?.length ? `Connection excludes: ${connectionRouting.ignore.join(", ")}` : "None"
             }
+            lowercase
           />
         </Field>
-        <Field label="Exclusion mode">
-          <Segmented<InferHubIgnoreMode>
-            label="Model exclusion mode"
-            value={current.ignoreMode ?? "extend"}
-            onValueChange={(ignoreMode) => update({ ignoreMode: ignoreMode === "extend" ? undefined : ignoreMode })}
-            options={[
-              { value: "extend", label: "Extend", description: "Combines with connection exclusions." },
-              { value: "replace", label: "Replace", description: "Replaces connection exclusions for this model." }
-            ]}
-          />
-        </Field>
+        <IgnoreModeSegmented
+          fieldLabel="Exclusion mode"
+          segmentedLabel="Model exclusion mode"
+          extendDescription="Combines with connection exclusions."
+          replaceDescription="Replaces connection exclusions for this model."
+          value={current.ignoreMode}
+          onChange={(ignoreMode) => update({ ignoreMode })}
+        />
       </div>
 
       <div className="grid gap-3 sm:grid-cols-4">
-        <Field label="Max input bid ($/1M)">
-          <Input
-            value={current.maxPrice?.input !== undefined ? String(current.maxPrice.input) : ""}
-            onValueChange={(t) =>
-              update({ maxPrice: cleanMaxPriceObj(current.maxPrice, { input: parseOptionalNonNeg(t) }) })
+        <MaxPriceGrid
+          value={current.maxPrice}
+          onChange={(maxPrice) => update({ maxPrice })}
+          fields={[
+            {
+              key: "input",
+              label: "Max input bid ($/1M)",
+              placeholder:
+                connectionRouting?.maxPrice?.input !== undefined
+                  ? `Inherit ($${connectionRouting.maxPrice.input})`
+                  : "No cap"
+            },
+            {
+              key: "output",
+              label: "Max output bid ($/1M)",
+              placeholder:
+                connectionRouting?.maxPrice?.output !== undefined
+                  ? `Inherit ($${connectionRouting.maxPrice.output})`
+                  : "No cap"
             }
-            placeholder={
-              connectionRouting?.maxPrice?.input !== undefined
-                ? `Inherit ($${connectionRouting.maxPrice.input})`
-                : "No cap"
-            }
-            inputMode="decimal"
-          />
-        </Field>
-        <Field label="Max output bid ($/1M)">
-          <Input
-            value={current.maxPrice?.output !== undefined ? String(current.maxPrice.output) : ""}
-            onValueChange={(t) =>
-              update({ maxPrice: cleanMaxPriceObj(current.maxPrice, { output: parseOptionalNonNeg(t) }) })
-            }
-            placeholder={
-              connectionRouting?.maxPrice?.output !== undefined
-                ? `Inherit ($${connectionRouting.maxPrice.output})`
-                : "No cap"
-            }
-            inputMode="decimal"
-          />
-        </Field>
+          ]}
+        />
         <Field label="Sticky cache wait (s)">
           <Input
             value={
@@ -754,36 +543,22 @@ export function InferHubModelRouting({
             onValueChange={(v) => update({ protection: v === "inherit" ? undefined : (v as RouteProtectionMode) })}
           />
         </Field>
-        <Field label="Fail fast (No-Queue)">
-          <Select
-            items={[
-              { value: "inherit", label: `Inherit (${merged.noQueue ? "On" : "Off"})` },
-              { value: "on", label: "Fail fast (429)" },
-              { value: "off", label: "Allow queue wait" }
-            ]}
-            value={
-              current.noQueue === undefined || current.noQueue === null ? "inherit" : current.noQueue ? "on" : "off"
-            }
-            onValueChange={(v) => update({ noQueue: v === "inherit" ? undefined : v === "on" })}
-          />
-        </Field>
-        <Field label="Strict HTTP status">
-          <Select
-            items={[
-              { value: "inherit", label: `Inherit (${merged.strictStatus ? "On" : "Off"})` },
-              { value: "on", label: "Strict status" },
-              { value: "off", label: "Stream heartbeats" }
-            ]}
-            value={
-              current.strictStatus === undefined || current.strictStatus === null
-                ? "inherit"
-                : current.strictStatus
-                  ? "on"
-                  : "off"
-            }
-            onValueChange={(v) => update({ strictStatus: v === "inherit" ? undefined : v === "on" })}
-          />
-        </Field>
+        <BooleanOverrideSelect
+          label="Fail fast (No-Queue)"
+          inheritLabel={`Inherit (${merged.noQueue ? "On" : "Off"})`}
+          trueLabel="Fail fast (429)"
+          falseLabel="Allow queue wait"
+          value={current.noQueue}
+          onChange={(noQueue) => update({ noQueue })}
+        />
+        <BooleanOverrideSelect
+          label="Strict HTTP status"
+          inheritLabel={`Inherit (${merged.strictStatus ? "On" : "Off"})`}
+          trueLabel="Strict status"
+          falseLabel="Stream heartbeats"
+          value={current.strictStatus}
+          onChange={(strictStatus) => update({ strictStatus })}
+        />
       </div>
     </div>
   )

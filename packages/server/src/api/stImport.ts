@@ -16,6 +16,7 @@ import { StFolderUnreadable } from "@dreamspan/shared/stImportApi.ts"
 import { StImports } from "../importer/StImports.ts"
 import { visibleReport } from "../importer/stReport.ts"
 import { listFolder, previewStFiles, scanStFolder } from "../importer/stFolderDisk.ts"
+import { internal } from "./internal.ts"
 
 /** Reading a folder by its path is for admins: anyone else could read any user's files. */
 const adminOnly = Effect.flatMap(CurrentUser, (user) =>
@@ -87,13 +88,7 @@ export const makeStImportHandlers = Effect.gen(function* () {
           hashes
         )
         return { known: [...found, ...read.same], skipped: read.skipped }
-      }).pipe(
-        Effect.catchTag(["StorageError", "RpcClientError"], (error) =>
-          Effect.logError("StImportPreview failed", error).pipe(
-            Effect.andThen(Effect.fail(new ServerError({ message: "The folder's preview couldn't be read." })))
-          )
-        )
-      ),
+      }).pipe(internal("StImportPreview", "The folder's preview couldn't be read.")),
     GetStImportReport: ({ importId }) =>
       Effect.flatMap(CurrentUser, (user) =>
         Effect.map(imports.report(user, importId), (report) => visibleReport(report, jobs.running(user, importId)))
@@ -107,13 +102,7 @@ export const makeStImportHandlers = Effect.gen(function* () {
         // Open tabs read the chat again.
         hub.publish(chatId, { _tag: "Reload" })
         return done
-      }).pipe(
-        Effect.catchTag(["StorageError", "RpcClientError"], (error) =>
-          Effect.logError("UnhideImportedRun failed", error).pipe(
-            Effect.andThen(Effect.fail(new ServerError({ message: "UnhideImportedRun failed" })))
-          )
-        )
-      )
+      }).pipe(internal("UnhideImportedRun"))
   } satisfies Partial<Parameters<typeof AppApi.of>[0]>
 })
 

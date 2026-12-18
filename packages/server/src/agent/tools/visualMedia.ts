@@ -68,7 +68,7 @@ const listAssetsParams = Type.Object(
   strict
 )
 
-export const listAssetsTool: RolloutTool<Static<typeof listAssetsParams>> = {
+const listAssetsTool: RolloutTool<Static<typeof listAssetsParams>> = {
   source: import.meta.url,
   id: "list_assets",
   label: "Listed visual assets",
@@ -279,7 +279,7 @@ const resolveImageTarget = (
     )
   })
 
-export const generateImageTool: RolloutTool<Static<typeof generateImageParams>> = {
+const generateImageTool: RolloutTool<Static<typeof generateImageParams>> = {
   source: import.meta.url,
   id: "generate_image",
   label: "Generated an image",
@@ -459,7 +459,7 @@ const attachImageParams = Type.Object(
   strict
 )
 
-export const attachImageTool: RolloutTool<Static<typeof attachImageParams>> = {
+const attachImageTool: RolloutTool<Static<typeof attachImageParams>> = {
   source: import.meta.url,
   id: "attach_image",
   label: "Attached an image",
@@ -538,7 +538,7 @@ const slugify = (text: string) =>
     .replace(/^_+|_+$/g, "")
     .slice(0, 48) || "asset"
 
-export const saveAssetTool: RolloutTool<Static<typeof saveAssetParams>> = {
+const saveAssetTool: RolloutTool<Static<typeof saveAssetParams>> = {
   source: import.meta.url,
   id: "save_asset",
   label: "Saved a reusable asset",

@@ -1,21 +1,18 @@
 // UnoRouter connection console, Account Access Token card, connection-level routing defaults,
 // and per-model supplier group inspector & override editor (spec/UNOROUTER.md §5).
 import type {
-  UnoRouterBalance,
   UnoRouterGroupStatus,
   UnoRouterModelHealth,
   UnoRouterOverview
 } from "@dreamspan/shared/discountRouterApi.ts"
 import type { ConnectionId, Model } from "@dreamspan/shared/providers.ts"
-import type { RouteProtectionMode, RouteVerdict } from "@dreamspan/shared/routeGuard.ts"
+import type { RouteProtectionMode } from "@dreamspan/shared/routeGuard.ts"
 import {
   isUnoRouterTarget,
   mergeUnoRouterRouting,
   shortUnoRouterGroup,
   unoRouterSupplierKey,
   type ModelUnoRouterRouting,
-  type UnoRouterIgnoreMode,
-  type UnoRouterMaxPrice,
   type UnoRouterRouting,
   type UnoRouterRoutingMode
 } from "@dreamspan/shared/unorouterRouting.ts"
@@ -35,26 +32,27 @@ import { Tooltip } from "../../ui/Tooltip.tsx"
 import { formatCost, formatRate } from "../chat/versionMetrics.tsx"
 import { modelsAtom } from "./data.ts"
 import type { ConnectionSectionProps } from "./detail.tsx"
+import {
+  BalanceMetricsGrid,
+  BooleanOverrideSelect,
+  cleanObject,
+  CommaListInput,
+  formatUsdOrDash,
+  IgnoreModeSegmented,
+  MaxPriceGrid,
+  parseOptionalInt,
+  parseOptionalNonNeg,
+  ProbeActionButtons,
+  ProbeBudgetDisclosure,
+  ProbesTodayMetric,
+  type ProtectionOption,
+  RoutingIssuesAlert,
+  useAccessTokenUpdate,
+  useRouterHealth,
+  VerdictBadges
+} from "./routingShared.tsx"
 
-const VERDICT_META: Record<
-  RouteVerdict,
-  { readonly label: string; readonly tone: "success" | "neutral" | "warning" | "danger" }
-> = {
-  good: { label: "Verified", tone: "success" },
-  unknown: { label: "Untested", tone: "neutral" },
-  extra_tokens: { label: "Extra tokens", tone: "warning" },
-  no_cache: { label: "No cache", tone: "warning" },
-  ignores_system: { label: "Ignores system", tone: "danger" },
-  fake_cache: { label: "Fake cache", tone: "danger" },
-  billing: { label: "Overbilling", tone: "danger" },
-  error: { label: "Error", tone: "danger" }
-}
-
-const PROTECTION_OPTIONS: ReadonlyArray<{
-  readonly value: RouteProtectionMode
-  readonly label: string
-  readonly description: string
-}> = [
+const PROTECTION_OPTIONS: ReadonlyArray<ProtectionOption> = [
   {
     value: "passive_obedience",
     label: "Passive + obedience",
@@ -78,29 +76,6 @@ const PROTECTION_OPTIONS: ReadonlyArray<{
   }
 ]
 
-const parseOptionalNonNeg = (text: string): number | undefined => {
-  const trimmed = text.trim()
-  if (trimmed === "") return undefined
-  const n = Number(trimmed)
-  return Number.isFinite(n) && n >= 0 ? n : undefined
-}
-
-const parseOptionalInt = (text: string, min = 0): number | undefined => {
-  const trimmed = text.trim()
-  if (trimmed === "") return undefined
-  const n = Number(trimmed)
-  return Number.isInteger(n) && n >= min ? n : undefined
-}
-
-const parseCommaList = (text: string): Array<string> => [
-  ...new Set(
-    text
-      .split(/[,\n]+/)
-      .map((s) => s.trim())
-      .filter(Boolean)
-  )
-]
-
 const formatRelative = (ms: number | null | undefined): string => {
   if (!ms) return ""
   const diffS = Math.max(0, Math.round((Date.now() - ms) / 1000))
@@ -122,71 +97,6 @@ const safeConsentUrl = (url: string | null | undefined): string | null => {
   }
 }
 
-const cleanMaxPriceObj = (
-  current: UnoRouterMaxPrice | null | undefined,
-  patch: { readonly input?: number | undefined; readonly output?: number | undefined }
-): UnoRouterMaxPrice | undefined => {
-  const merged = { ...(current ?? {}), ...patch }
-  const out: { input?: number; output?: number } = {}
-  if (merged.input !== undefined) out.input = merged.input
-  if (merged.output !== undefined) out.output = merged.output
-  return Object.keys(out).length > 0 ? out : undefined
-}
-
-const cleanObject = <T extends Record<string, unknown>>(obj: T): T | undefined => {
-  const entries = Object.entries(obj).filter(([, value]) => {
-    if (value === undefined) return false
-    if (Array.isArray(value) && value.length === 0) return false
-    if (typeof value === "object" && value !== null && !Array.isArray(value) && Object.keys(value).length === 0) {
-      return false
-    }
-    return true
-  })
-  return entries.length > 0 ? (Object.fromEntries(entries) as T) : undefined
-}
-
-/** Comma-separated text input that preserves trailing commas while typing. */
-function CommaListInput({
-  values,
-  onCommit,
-  placeholder,
-  uppercase = false
-}: {
-  values: ReadonlyArray<string>
-  onCommit: (next: Array<string>) => void
-  placeholder: string
-  uppercase?: boolean
-}) {
-  const serialized = values.join(", ")
-  const [draft, setDraft] = useState(serialized)
-  const [focused, setFocused] = useState(false)
-  const displayed = focused ? draft : serialized
-  const parse = (raw: string) => {
-    const list = parseCommaList(raw)
-    return uppercase ? list.map((s) => s.toUpperCase()) : list
-  }
-  return (
-    <Input
-      value={displayed}
-      onFocus={() => {
-        setDraft(serialized)
-        setFocused(true)
-      }}
-      onValueChange={(next) => {
-        setDraft(next)
-        onCommit(parse(next))
-      }}
-      onBlur={() => {
-        setFocused(false)
-        onCommit(parse(draft))
-      }}
-      placeholder={placeholder}
-      autoCapitalize={uppercase ? "characters" : "none"}
-      spellCheck={false}
-    />
-  )
-}
-
 // --- 1. Visible Top-Level Account Access Token & Balance Card -----------------------
 
 function AccessTokenDialog({
@@ -196,19 +106,10 @@ function AccessTokenDialog({
   connection: ConnectionSectionProps["connection"]
   close: () => void
 }) {
-  const action = useAction()
+  const { action, updateToken } = useAccessTokenUpdate(connection)
   const [empty, setEmpty] = useState(true)
   const update = async (accessToken: string | null, useApiKey = false) => {
-    const result = await action.run(
-      (client) =>
-        client("SetConnectionAccessToken", {
-          connectionId: connection.id,
-          expectedRowVersion: connection.rowVersion,
-          accessToken,
-          useApiKey
-        }),
-      ["connections"]
-    )
+    const result = await updateToken(accessToken, useApiKey)
     if (result.ok) close()
   }
   const submit = (event: FormEvent<HTMLFormElement>) => {
@@ -280,34 +181,14 @@ function AccessTokenDialog({
 
 export function UnoRouterAccessTokenSection({ connection }: ConnectionSectionProps) {
   const isUno = isUnoRouterTarget(connection)
-  const balanceAction = useAction()
-  const [balance, setBalance] = useState<UnoRouterBalance | null>(null)
   const [editing, setEditing] = useState(false)
-
-  const loadBalance = useCallback(
-    async (refresh = false) => {
-      const res = await balanceAction.run((client) =>
-        client("GetUnoRouterBalance", { connectionId: connection.id, refresh })
-      )
-      if (res.ok) setBalance(res.value)
-    },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [connection.id]
+  const {
+    data: balance,
+    load: loadBalance,
+    action: balanceAction
+  } = useRouterHealth(isUno && connection.hasKey ? connection.id : null, (client, refresh) =>
+    client("GetUnoRouterBalance", { connectionId: connection.id, refresh })
   )
-
-  useEffect(() => {
-    if (!isUno || !connection.hasKey) return
-    let cancelled = false
-    void balanceAction
-      .run((client) => client("GetUnoRouterBalance", { connectionId: connection.id, refresh: false }))
-      .then((res) => {
-        if (!cancelled && res.ok) setBalance(res.value)
-      })
-    return () => {
-      cancelled = true
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isUno, connection.id, connection.hasKey])
 
   if (!isUno) return null
 
@@ -347,36 +228,23 @@ export function UnoRouterAccessTokenSection({ connection }: ConnectionSectionPro
       />
 
       {balance && (
-        <div className="mb-4 grid grid-cols-2 gap-3 rounded-md border border-border bg-surface-raised p-3 text-sm [overflow-wrap:anywhere] @xl:grid-cols-4">
-          <div>
-            <div className="text-xs text-muted">Available balance</div>
-            <div className="font-semibold tabular-nums">
-              {balance.availableUsd !== null ? formatCost({ amount: balance.availableUsd, currency: "USD" }) : "—"}
-            </div>
-          </div>
-          <div>
-            <div className="text-xs text-muted">Account spend</div>
-            <div className="tabular-nums">
-              {balance.accountUsedUsd !== null ? formatCost({ amount: balance.accountUsedUsd, currency: "USD" }) : "—"}
-            </div>
-          </div>
-          <div>
-            <div className="text-xs text-muted">Key spend</div>
-            <div className="tabular-nums">
-              {balance.keyUsedUsd !== null ? formatCost({ amount: balance.keyUsedUsd, currency: "USD" }) : "—"}
-              {balance.keyName ? <span className="ml-1 text-xs text-muted">({balance.keyName})</span> : null}
-            </div>
-          </div>
-          <div>
-            <div className="text-xs text-muted">Probes today</div>
-            <div className="tabular-nums">
-              {formatCost({ amount: balance.spendToday.spendUsdMicros / 1_000_000, currency: "USD" })}{" "}
-              <span className="text-xs text-muted">
-                ({balance.spendToday.smallProbes} small · {balance.spendToday.fullProbes} full)
-              </span>
-            </div>
-          </div>
-        </div>
+        <BalanceMetricsGrid
+          className="mb-4 grid grid-cols-2 gap-3 rounded-md border border-border bg-surface-raised p-3 text-sm [overflow-wrap:anywhere] @xl:grid-cols-4"
+          items={[
+            { label: "Available balance", value: formatUsdOrDash(balance.availableUsd), strong: true },
+            { label: "Account spend", value: formatUsdOrDash(balance.accountUsedUsd) },
+            {
+              label: "Key spend",
+              value: (
+                <>
+                  {formatUsdOrDash(balance.keyUsedUsd)}
+                  {balance.keyName ? <span className="ml-1 text-xs text-muted">({balance.keyName})</span> : null}
+                </>
+              )
+            },
+            { label: "Probes today", value: <ProbesTodayMetric spendToday={balance.spendToday} /> }
+          ]}
+        />
       )}
       {balance?.error && (
         <div className="mb-4">
@@ -561,7 +429,6 @@ function SupplierGroupsTable({
           </thead>
           <tbody className="divide-y divide-border">
             {health.groups.map((row: UnoRouterGroupStatus) => {
-              const v = VERDICT_META[row.verdict]
               const guard = row.guard
               const passive = guard?.passive
               const meta = row.info.providerMeta
@@ -649,38 +516,27 @@ function SupplierGroupsTable({
 
                   <td className="px-2.5 py-2 align-top">
                     <div className="flex flex-wrap items-center gap-1">
-                      <Badge tone={v.tone} size="sm">
-                        {v.label}
-                      </Badge>
-                      {row.obeysSystem === true && (
-                        <Badge tone="success" size="sm">
-                          obeys system
-                        </Badge>
-                      )}
-                      {row.obeysSystem === false && (
-                        <Badge tone="danger" size="sm">
-                          ignores system
-                        </Badge>
-                      )}
-                      {row.unconfirmedObedienceFailure && (
-                        <Badge tone="warning" size="sm">
-                          1st check failed
-                        </Badge>
-                      )}
-                      {row.elevatedRefusals && (
-                        <Badge tone="warning" size="sm">
-                          elevated refusals
-                        </Badge>
-                      )}
-                      {row.supplierWarned && (
-                        <Tooltip label={row.supplierWarned}>
-                          <span>
-                            <Badge tone="warning" size="sm">
-                              supplier warned
-                            </Badge>
-                          </span>
-                        </Tooltip>
-                      )}
+                      <VerdictBadges verdict={row.verdict} obeysSystem={row.obeysSystem}>
+                        {row.unconfirmedObedienceFailure && (
+                          <Badge tone="warning" size="sm">
+                            1st check failed
+                          </Badge>
+                        )}
+                        {row.elevatedRefusals && (
+                          <Badge tone="warning" size="sm">
+                            elevated refusals
+                          </Badge>
+                        )}
+                        {row.supplierWarned && (
+                          <Tooltip label={row.supplierWarned}>
+                            <span>
+                              <Badge tone="warning" size="sm">
+                                supplier warned
+                              </Badge>
+                            </span>
+                          </Tooltip>
+                        )}
+                      </VerdictBadges>
                     </div>
                     {guard?.reason && <p className="mt-1 text-[11px] text-muted">{guard.reason}</p>}
                     {row.reasons.length > 0 && (
@@ -734,73 +590,56 @@ function SupplierGroupsTable({
                           )}
                         </>
                       )}
-                      <Button
-                        size="chip"
-                        variant="ghost"
-                        hint="Runs a tiny ~150t system-prompt obedience check (~$0.0002)."
-                        pending={busyKey === `verify:${row.info.group}:obedience`}
+                      <ProbeActionButtons
+                        checkHint="Runs a tiny ~150t system-prompt obedience check (~$0.0002)."
+                        fullProbeHint="Runs a full cold + repeat cache verification probe (~12k tokens)."
+                        resetHint="Clears stored verdict, cooldown, and telemetry for this group."
+                        checkPending={busyKey === `verify:${row.info.group}:obedience`}
+                        fullProbePending={busyKey === `verify:${row.info.group}:full`}
+                        resetPending={busyKey === `reset:${row.info.group}`}
                         disabled={busyKey !== null}
-                        onClick={() => void runVerify(row.info.group, "obedience")}
-                      >
-                        Check
-                      </Button>
-                      <Button
-                        size="chip"
-                        variant="ghost"
-                        hint="Runs a full cold + repeat cache verification probe (~12k tokens)."
-                        pending={busyKey === `verify:${row.info.group}:full`}
-                        disabled={busyKey !== null}
-                        onClick={() => void runVerify(row.info.group, "full")}
-                      >
-                        Full probe
-                      </Button>
-                      {blockedMatch ? (
-                        <Button
-                          size="chip"
-                          variant="secondary"
-                          hint={`Removes "${blockedMatch}" from your blocklist.`}
-                          pending={busyKey === `unblock:${row.info.group}`}
-                          disabled={busyKey !== null}
-                          onClick={() => void runUnblock(row.info.group, blockedMatch)}
-                        >
-                          Unblock
-                        </Button>
-                      ) : (
-                        <>
-                          <Button
-                            size="chip"
-                            variant="ghost"
-                            hint={`Blocks ${row.info.group} for ${health.modelKey}.`}
-                            pending={busyKey === `block:group:${row.info.group}`}
-                            disabled={busyKey !== null}
-                            onClick={() => void runBlock(row.info.group, "group")}
-                          >
-                            Block
-                          </Button>
-                          <Button
-                            size="chip"
-                            variant="ghost"
-                            hint={`Blocks supplier "${supplier}" across all models on this connection.`}
-                            pending={busyKey === `block:supplier:${row.info.group}`}
-                            disabled={busyKey !== null}
-                            onClick={() => void runBlock(row.info.group, "supplier")}
-                          >
-                            Block {shortUnoRouterGroup(supplier)}
-                          </Button>
-                        </>
-                      )}
-                      {guard && (
-                        <Button
-                          size="chip"
-                          variant="ghost"
-                          hint="Clears stored verdict, cooldown, and telemetry for this group."
-                          pending={busyKey === `reset:${row.info.group}`}
-                          disabled={busyKey !== null}
-                          onClick={() => void runReset(row.info.group)}
-                        >
-                          Reset
-                        </Button>
-                      )}
+                        showReset={Boolean(guard)}
+                        onCheck={() => void runVerify(row.info.group, "obedience")}
+                        onFullProbe={() => void runVerify(row.info.group, "full")}
+                        onReset={() => void runReset(row.info.group)}
+                        beforeReset={
+                          blockedMatch ? (
+                            <Button
+                              size="chip"
+                              variant="secondary"
+                              hint={`Removes "${blockedMatch}" from your blocklist.`}
+                              pending={busyKey === `unblock:${row.info.group}`}
+                              disabled={busyKey !== null}
+                              onClick={() => void runUnblock(row.info.group, blockedMatch)}
+                            >
+                              Unblock
+                            </Button>
+                          ) : (
+                            <>
+                              <Button
+                                size="chip"
+                                variant="ghost"
+                                hint={`Blocks ${row.info.group} for ${health.modelKey}.`}
+                                pending={busyKey === `block:group:${row.info.group}`}
+                                disabled={busyKey !== null}
+                                onClick={() => void runBlock(row.info.group, "group")}
+                              >
+                                Block
+                              </Button>
+                              <Button
+                                size="chip"
+                                variant="ghost"
+                                hint={`Blocks supplier "${supplier}" across all models on this connection.`}
+                                pending={busyKey === `block:supplier:${row.info.group}`}
+                                disabled={busyKey !== null}
+                                onClick={() => void runBlock(row.info.group, "supplier")}
+                              >
+                                Block {shortUnoRouterGroup(supplier)}
+                              </Button>
+                            </>
+                          )
+                        }
+                      />
                     </div>
                   </td>
                 </tr>
@@ -1119,28 +958,25 @@ export function UnoRouterConnectionRouting({
               inputMode="decimal"
             />
           </Field>
-          <Field label="Max input ($/1M)" about="Optional hard ceiling on input price per million tokens.">
-            <Input
-              fullWidth
-              value={current.maxPrice?.input !== undefined ? String(current.maxPrice.input) : ""}
-              onValueChange={(t) =>
-                update({ maxPrice: cleanMaxPriceObj(current.maxPrice, { input: parseOptionalNonNeg(t) }) })
+          <MaxPriceGrid
+            fullWidth
+            value={current.maxPrice}
+            onChange={(maxPrice) => update({ maxPrice })}
+            fields={[
+              {
+                key: "input",
+                label: "Max input ($/1M)",
+                about: "Optional hard ceiling on input price per million tokens.",
+                placeholder: "No limit"
+              },
+              {
+                key: "output",
+                label: "Max output ($/1M)",
+                about: "Optional hard ceiling on output price per million tokens.",
+                placeholder: "No limit"
               }
-              placeholder="No limit"
-              inputMode="decimal"
-            />
-          </Field>
-          <Field label="Max output ($/1M)" about="Optional hard ceiling on output price per million tokens.">
-            <Input
-              fullWidth
-              value={current.maxPrice?.output !== undefined ? String(current.maxPrice.output) : ""}
-              onValueChange={(t) =>
-                update({ maxPrice: cleanMaxPriceObj(current.maxPrice, { output: parseOptionalNonNeg(t) }) })
-              }
-              placeholder="No limit"
-              inputMode="decimal"
-            />
-          </Field>
+            ]}
+          />
           <Field
             label="Max failover (×)"
             about="Maximum price multiple over the cheapest eligible group that failover may pick (default 1.5×)."
@@ -1194,42 +1030,21 @@ export function UnoRouterConnectionRouting({
           </Switch>
         </div>
 
-        <Disclosure
+        <ProbeBudgetDisclosure
           className="[&>div]:pl-0"
           title="Daily probe limits and prompt checks"
-          hint="Caps on on-demand verification probes (zero idle spend)."
-        >
-          <div className={limitGrid}>
-            <Field
-              label="Checks / day"
-              about="Maximum small checks per day. Default 40. About 150 tokens each (~$0.0002)."
-            >
-              <Input
-                fullWidth
-                value={current.maxSmallProbesPerDay !== undefined ? String(current.maxSmallProbesPerDay) : ""}
-                onValueChange={(t) => update({ maxSmallProbesPerDay: parseOptionalInt(t, 0) })}
-                placeholder={String(merged.maxSmallProbesPerDay)}
-                inputMode="numeric"
-              />
-            </Field>
-            <Field label="Full probes / day" about="Default 15. ~12k tokens each.">
-              <Input
-                fullWidth
-                value={current.maxFullProbesPerDay !== undefined ? String(current.maxFullProbesPerDay) : ""}
-                onValueChange={(t) => update({ maxFullProbesPerDay: parseOptionalInt(t, 0) })}
-                placeholder={String(merged.maxFullProbesPerDay)}
-                inputMode="numeric"
-              />
-            </Field>
-            <Field label="Budget ($ / day)" about="Default $0.25 hard daily cap on all probe spend.">
-              <Input
-                fullWidth
-                value={current.maxProbeUsdPerDay !== undefined ? String(current.maxProbeUsdPerDay) : ""}
-                onValueChange={(t) => update({ maxProbeUsdPerDay: parseOptionalNonNeg(t) })}
-                placeholder={String(merged.maxProbeUsdPerDay)}
-                inputMode="decimal"
-              />
-            </Field>
+          gridClassName={limitGrid}
+          fullWidth
+          smallLabel="Checks / day"
+          smallAbout="Maximum small checks per day. Default 40. About 150 tokens each (~$0.0002)."
+          fullLabel="Full probes / day"
+          fullAbout="Default 15. ~12k tokens each."
+          usdLabel="Budget ($ / day)"
+          usdAbout="Default $0.25 hard daily cap on all probe spend."
+          current={current}
+          defaults={merged}
+          onPatch={update}
+          extraField={
             <Field
               label="Probe at (tokens)"
               about="Run a full cache probe on untested expensive models for prompts at or above this token count. Zero turns it off."
@@ -1244,8 +1059,8 @@ export function UnoRouterConnectionRouting({
                 inputMode="numeric"
               />
             </Field>
-          </div>
-        </Disclosure>
+          }
+        />
       </div>
     </Fieldset>
   )
@@ -1268,36 +1083,16 @@ export function UnoRouterModelRouting({
   many?: boolean
   onChange: (next: ModelUnoRouterRouting | undefined) => void
 }) {
-  const action = useAction()
-  const [health, setHealth] = useState<UnoRouterModelHealth | null>(null)
   const current = value ?? {}
   const merged = mergeUnoRouterRouting(connectionRouting, value)
-
-  const loadHealth = useCallback(
-    async (refresh = false) => {
-      if (!connectionId || !model || many) return
-      const res = await action.run((client) =>
-        client("GetUnoRouterModelHealth", { connectionId, modelKey: model.key, refresh })
-      )
-      if (res.ok) setHealth(res.value)
-    },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [connectionId, model?.key, many]
+  const {
+    data: health,
+    setData: setHealth,
+    load: loadHealth,
+    action
+  } = useRouterHealth(!many && model && connectionId ? `${connectionId}:${model.key}` : null, (client, refresh) =>
+    client("GetUnoRouterModelHealth", { connectionId: connectionId!, modelKey: model!.key, refresh })
   )
-
-  useEffect(() => {
-    if (!connectionId || !model || many) return
-    let cancelled = false
-    void action
-      .run((client) => client("GetUnoRouterModelHealth", { connectionId, modelKey: model.key, refresh: false }))
-      .then((res) => {
-        if (!cancelled && res.ok) setHealth(res.value)
-      })
-    return () => {
-      cancelled = true
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [connectionId, model?.key, many])
 
   const update = (patch: Partial<Record<keyof ModelUnoRouterRouting, unknown>>) => {
     onChange(cleanObject({ ...current, ...patch }) as ModelUnoRouterRouting | undefined)
@@ -1344,15 +1139,7 @@ export function UnoRouterModelRouting({
 
           <ErrorAlert error={action.error} title="Could not load UnoRouter supplier groups" />
 
-          {health && health.issues.length > 0 && (
-            <Alert tone={health.issues.some((i) => i.level === "error") ? "danger" : "warning"} title="Routing notices">
-              <ul className="flex flex-col gap-0.5 text-xs">
-                {health.issues.map((issue, idx) => (
-                  <li key={idx}>• {issue.text}</li>
-                ))}
-              </ul>
-            </Alert>
-          )}
+          {health && <RoutingIssuesAlert issues={health.issues} />}
 
           {health && (
             <SupplierGroupsTable
@@ -1427,17 +1214,14 @@ export function UnoRouterModelRouting({
             }
           />
         </Field>
-        <Field label="Blocklist mode">
-          <Segmented<UnoRouterIgnoreMode>
-            label="Model blocklist mode"
-            value={current.ignoreMode ?? "extend"}
-            onValueChange={(ignoreMode) => update({ ignoreMode: ignoreMode === "extend" ? undefined : ignoreMode })}
-            options={[
-              { value: "extend", label: "Extend", description: "Combines with connection blocklist." },
-              { value: "replace", label: "Replace", description: "Replaces connection blocklist for this model." }
-            ]}
-          />
-        </Field>
+        <IgnoreModeSegmented
+          fieldLabel="Blocklist mode"
+          segmentedLabel="Model blocklist mode"
+          extendDescription="Combines with connection blocklist."
+          replaceDescription="Replaces connection blocklist for this model."
+          value={current.ignoreMode}
+          onChange={(ignoreMode) => update({ ignoreMode })}
+        />
       </div>
 
       <div className={limitGrid}>
@@ -1456,36 +1240,29 @@ export function UnoRouterModelRouting({
             inputMode="decimal"
           />
         </Field>
-        <Field label="Max input ($/1M)">
-          <Input
-            fullWidth
-            value={current.maxPrice?.input !== undefined ? String(current.maxPrice.input) : ""}
-            onValueChange={(t) =>
-              update({ maxPrice: cleanMaxPriceObj(current.maxPrice, { input: parseOptionalNonNeg(t) }) })
+        <MaxPriceGrid
+          fullWidth
+          value={current.maxPrice}
+          onChange={(maxPrice) => update({ maxPrice })}
+          fields={[
+            {
+              key: "input",
+              label: "Max input ($/1M)",
+              placeholder:
+                connectionRouting?.maxPrice?.input !== undefined
+                  ? `Inherit ($${connectionRouting.maxPrice.input})`
+                  : "No limit"
+            },
+            {
+              key: "output",
+              label: "Max output ($/1M)",
+              placeholder:
+                connectionRouting?.maxPrice?.output !== undefined
+                  ? `Inherit ($${connectionRouting.maxPrice.output})`
+                  : "No limit"
             }
-            placeholder={
-              connectionRouting?.maxPrice?.input !== undefined
-                ? `Inherit ($${connectionRouting.maxPrice.input})`
-                : "No limit"
-            }
-            inputMode="decimal"
-          />
-        </Field>
-        <Field label="Max output ($/1M)">
-          <Input
-            fullWidth
-            value={current.maxPrice?.output !== undefined ? String(current.maxPrice.output) : ""}
-            onValueChange={(t) =>
-              update({ maxPrice: cleanMaxPriceObj(current.maxPrice, { output: parseOptionalNonNeg(t) }) })
-            }
-            placeholder={
-              connectionRouting?.maxPrice?.output !== undefined
-                ? `Inherit ($${connectionRouting.maxPrice.output})`
-                : "No limit"
-            }
-            inputMode="decimal"
-          />
-        </Field>
+          ]}
+        />
         <Field label="Max failover (×)">
           <Input
             fullWidth
@@ -1514,23 +1291,14 @@ export function UnoRouterModelRouting({
             uppercase
           />
         </Field>
-        <Field label="No-cache fallback">
-          <Select
-            items={[
-              { value: "inherit", label: `Inherit (${merged.effective.allowNoCacheFallback ? "Allow" : "Disallow"})` },
-              { value: "allow", label: "Allow no-cache fallback" },
-              { value: "disallow", label: "Require caching" }
-            ]}
-            value={
-              current.allowNoCacheFallback === undefined || current.allowNoCacheFallback === null
-                ? "inherit"
-                : current.allowNoCacheFallback
-                  ? "allow"
-                  : "disallow"
-            }
-            onValueChange={(v) => update({ allowNoCacheFallback: v === "inherit" ? undefined : v === "allow" })}
-          />
-        </Field>
+        <BooleanOverrideSelect
+          label="No-cache fallback"
+          inheritLabel={`Inherit (${merged.effective.allowNoCacheFallback ? "Allow" : "Disallow"})`}
+          trueLabel="Allow no-cache fallback"
+          falseLabel="Require caching"
+          value={current.allowNoCacheFallback}
+          onChange={(allowNoCacheFallback) => update({ allowNoCacheFallback })}
+        />
         <Field
           label="Probe at (tokens)"
           about="Run a full cache probe for prompts at or above this token count. Zero turns it off."

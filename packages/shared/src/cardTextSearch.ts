@@ -15,7 +15,7 @@ export type CardTextPart = typeof CardTextPart.Type
 export const CARD_SEARCH_PARTS = ["name", ...CARD_TEXT_PARTS] as const
 export type CardSearchPart = (typeof CARD_SEARCH_PARTS)[number]
 /** What a search looks in when nothing was chosen: the names, as before "In:" existed. */
-export const DEFAULT_CARD_SEARCH_PARTS: ReadonlyArray<CardSearchPart> = ["name"]
+const DEFAULT_CARD_SEARCH_PARTS: ReadonlyArray<CardSearchPart> = ["name"]
 
 export const CARD_SEARCH_PART_LABELS: Record<CardSearchPart, string> = {
   name: "Name",

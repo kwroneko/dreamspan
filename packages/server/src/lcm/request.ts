@@ -260,7 +260,7 @@ export const thinkingAllowance = (model: ContextSnapshot["inputs"]["model"]): nu
  * share of its room: an eighth of each level's tokens (256 at low, 2,048 at high, 8,192 at max).
  * A summary takes far less thinking than its room allows; the room is the worst case.
  */
-export const EXPECTED_THINKING_SHARE = 1 / 8
+const EXPECTED_THINKING_SHARE = 1 / 8
 
 /**
  * The thinking tokens a summary request with this model is expected to return, for the backfill

@@ -28,7 +28,7 @@ interface BackupStore {
 export const customCssBackupKey = (userId: string) => `dreamspan.customCssDraft:${userId}`
 
 /** A short fingerprint of a text (FNV-1a and its length), to recognise values without keeping them. */
-export const fingerprint = (text: string) => {
+const fingerprint = (text: string) => {
   let hash = 0x811c9dc5
   for (let i = 0; i < text.length; i++) {
     hash ^= text.charCodeAt(i)

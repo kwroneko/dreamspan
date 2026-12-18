@@ -219,6 +219,79 @@ export const layer = Layer.unwrap(
           })
       )
 
+    const readUploadBody = <E, R>(
+      request: HttpServerRequest.HttpServerRequest,
+      userId: string,
+      maxBytes: number,
+      onBody: (body: Uint8Array) => Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>,
+      tooLargeMessage?: string
+    ): Effect.Effect<HttpServerResponse.HttpServerResponse, E, R> => {
+      const message = NodeHttpServerRequest.toIncomingMessage(request)
+      const limits = {
+        maxBytes,
+        idleMs: BODY_IDLE_MS,
+        deadline: Date.now() + BODY_DEADLINE_MS,
+        minBytesPerSecond: BODY_MIN_BYTES_PER_SECOND,
+        rateWindowMs: BODY_RATE_WINDOW_MS
+      }
+      return oneAtATime(
+        userId,
+        Effect.gen(function* () {
+          yield* firstBytes(message, limits)
+          const taken = yield* withPermitWithin(
+            uploads,
+            limits.deadline - Date.now(),
+            Effect.flatMap(readBody(message, limits), onBody)
+          )
+          return Option.getOrElse(taken, () => jsonError(503, "the server is busy with other files; try again"))
+        }).pipe(
+          Effect.catchIf(
+            (error): error is BodyRefused => error instanceof BodyRefused,
+            ({ reason }) => {
+              const [status, text] =
+                reason === "too_large" && tooLargeMessage !== undefined
+                  ? ([413, tooLargeMessage] as const)
+                  : BODY_REFUSALS[reason]
+              return Effect.succeed(jsonError(status, text).pipe(HttpServerResponse.setHeader("connection", "close")))
+            }
+          )
+        )
+      )
+    }
+
+    const storeValidatedImage = <A, E, R>(
+      body: Uint8Array,
+      options: {
+        readonly validate?: boolean
+        readonly record: (
+          media: ReturnType<typeof describeImage> & { readonly sha256: string; readonly byteSize: number }
+        ) => Effect.Effect<A, E, R>
+        readonly onRecordError?: (sha256: string) => Effect.Effect<void>
+      }
+    ) =>
+      Effect.gen(function* () {
+        const image = describeImage(body)
+        if (!INLINE_IMAGES.has(image.mime)) {
+          return { ok: false as const, response: jsonError(415, "an image must be a PNG, JPEG, GIF or WebP image") }
+        }
+        if (options.validate && !(yield* formats.validateImage(body))) {
+          return {
+            ok: false as const,
+            response: jsonError(
+              415,
+              "The image couldn’t be read. Choose a complete PNG, JPEG, GIF or WebP up to 40 million pixels."
+            )
+          }
+        }
+        const sha256 = createHash("sha256").update(body).digest("hex")
+        const media = { sha256, byteSize: body.byteLength, ...image }
+        const stored = holding([sha256], Effect.andThen(storeMedia(config.dataDir, sha256, body), options.record(media)))
+        const value = yield* options.onRecordError
+          ? stored.pipe(Effect.tapError(() => options.onRecordError!(sha256)))
+          : stored
+        return { ok: true as const, sha256, value }
+      })
+
     const importFile = Effect.gen(function* () {
       const request = yield* HttpServerRequest.HttpServerRequest
       const user = yield* CurrentUser
@@ -254,133 +327,110 @@ export const layer = Layer.unwrap(
       if (mode !== null && target?.kind !== "card" && !(mode === "merge" && target?.kind === "lorebook"))
         return jsonError(409, "only a card takes a new version in place")
 
-      const message = NodeHttpServerRequest.toIncomingMessage(request)
-      const limits = {
-        maxBytes: MAX_UPLOAD_BYTES,
-        idleMs: BODY_IDLE_MS,
-        deadline: Date.now() + BODY_DEADLINE_MS,
-        minBytesPerSecond: BODY_MIN_BYTES_PER_SECOND,
-        rateWindowMs: BODY_RATE_WINDOW_MS
-      }
-      return yield* oneAtATime(
-        user.id,
+      // The cap applies as the body arrives: past it, after a pause or past the deadline,
+      // reading stops, and the answer closes the connection.
+      return yield* readUploadBody(request, user.id, MAX_UPLOAD_BYTES, (body) =>
         Effect.gen(function* () {
-          yield* firstBytes(message, limits)
-          const taken = yield* withPermitWithin(
-            uploads,
-            limits.deadline - Date.now(),
-            Effect.gen(function* () {
-              // The cap applies as the body arrives: past it, after a pause or past the deadline,
-              // reading stops, and the answer closes the connection.
-              const body = yield* readBody(message, limits)
-              const read = yield* formats.parse(body, fileName)
-              const parsed =
-                link !== null && read.library?.kind === "card"
-                  ? { ...read, library: withSourceLink(read.library, link) }
-                  : read
-              if (mode === "preview") {
-                if (parsed.library === null)
-                  return yield* HttpServerResponse.schemaJson(CardReplacePreview)(
-                    new CardReplacePreview({
-                      report: parsed.report,
-                      docJson: null,
-                      noteDocJson: null,
-                      otherNotes: 0,
-                      avatar: null,
-                      assets: 0,
-                      card: null
-                    })
-                  )
-                if (parsed.library.kind !== "card")
-                  return jsonError(409, `This file is a ${parsed.library.kind}, not a card.`)
-                // Nothing is stored and no file written: the document goes back as the format
-                // worker encoded it, and the picture as a data URL, so the dialog can show it.
-                const avatar = parsed.media.find((file) => file.role === "avatar")
-                return yield* HttpServerResponse.schemaJson(CardReplacePreview)(
-                  new CardReplacePreview({
-                    report: parsed.report,
-                    docJson: parsed.library.docJson,
-                    noteDocJson: parsed.library.noteDocJson,
-                    otherNotes: parsed.library.notesDocJson?.length ?? 0,
-                    avatar: avatar
-                      ? {
-                          sha256: avatar.sha256,
-                          mime: avatar.mime,
-                          base64:
-                            INLINE_IMAGES.has(avatar.mime) && avatar.bytes.byteLength <= MAX_AVATAR_BYTES
-                              ? Buffer.from(avatar.bytes).toString("base64")
-                              : null
-                        }
-                      : null,
-                    assets: parsed.media.filter((file) => file.role !== "avatar").length,
-                    card: yield* reader.CardReplaceSource({ userId: user.id, refId: into! })
-                  })
-                )
-              }
-              if (parsed.library === null) {
-                return yield* HttpServerResponse.schemaJson(ImportResult)(
-                  new ImportResult({ report: parsed.report, library: null })
-                )
-              }
-              if (target !== null && target.kind !== parsed.library.kind) {
-                return jsonError(409, `This file is a ${parsed.library.kind}, not a ${target.kind}.`)
-              }
-              const library = yield* holding(
-                parsed.media.map((file) => file.sha256),
-                Effect.gen(function* () {
-                  yield* Effect.forEach(parsed.media, (file) => storeMedia(config.dataDir, file.sha256, file.bytes), {
-                    discard: true
-                  })
-                  const { links, ...library } = parsed.library!
-                  const recognized = links ? sources.recognize(links) : []
-                  return yield* writer.ImportFile({
-                    userId: user.id,
-                    intoRefId: into,
-                    ...library,
-                    ...(recognized.length ? { recognized } : {}),
-                    sourceName: fileName,
-                    sourceHash: parsed.sha256,
-                    media: parsed.media.map(({ bytes: _, ...file }) => file),
-                    ...(mode === "merge" ? { stageMerge: true } : {}),
-                    ...(mode === "replace" ? { replace: { expectedHeadRevisionId: head! } } : {})
-                  })
+          const read = yield* formats.parse(body, fileName)
+          const parsed =
+            link !== null && read.library?.kind === "card"
+              ? { ...read, library: withSourceLink(read.library, link) }
+              : read
+          if (mode === "preview") {
+            if (parsed.library === null)
+              return yield* HttpServerResponse.schemaJson(CardReplacePreview)(
+                new CardReplacePreview({
+                  report: parsed.report,
+                  docJson: null,
+                  noteDocJson: null,
+                  otherNotes: 0,
+                  avatar: null,
+                  assets: 0,
+                  card: null
                 })
               )
-              yield* prepareAvatarThumbnails(formats, config.dataDir, parsed.media)
-              const kept = [
-                ...(library.keptAvatar
-                  ? [
-                      new ImportIssue({
-                        level: "info",
-                        code: "card.avatar_kept",
-                        message: "This file has no avatar, so the card keeps the one it had."
-                      })
-                    ]
-                  : []),
-                ...(library.keptAssets > 0
-                  ? [
-                      new ImportIssue({
-                        level: "info",
-                        code: "card.assets_kept",
-                        message: `This file doesn't hold ${library.keptAssets === 1 ? "one of the card's embedded files" : `${library.keptAssets} of the card's embedded files`} that it still names, so the card keeps the ones it had.`
-                      })
-                    ]
-                  : [])
-              ]
-              const report = new ImportReport({
-                format: parsed.report.format,
-                issues: [...parsed.report.issues, ...kept]
+            if (parsed.library.kind !== "card")
+              return jsonError(409, `This file is a ${parsed.library.kind}, not a card.`)
+            // Nothing is stored and no file written: the document goes back as the format
+            // worker encoded it, and the picture as a data URL, so the dialog can show it.
+            const avatar = parsed.media.find((file) => file.role === "avatar")
+            return yield* HttpServerResponse.schemaJson(CardReplacePreview)(
+              new CardReplacePreview({
+                report: parsed.report,
+                docJson: parsed.library.docJson,
+                noteDocJson: parsed.library.noteDocJson,
+                otherNotes: parsed.library.notesDocJson?.length ?? 0,
+                avatar: avatar
+                  ? {
+                      sha256: avatar.sha256,
+                      mime: avatar.mime,
+                      base64:
+                        INLINE_IMAGES.has(avatar.mime) && avatar.bytes.byteLength <= MAX_AVATAR_BYTES
+                          ? Buffer.from(avatar.bytes).toString("base64")
+                          : null
+                    }
+                  : null,
+                assets: parsed.media.filter((file) => file.role !== "avatar").length,
+                card: yield* reader.CardReplaceSource({ userId: user.id, refId: into! })
               })
-              return yield* HttpServerResponse.schemaJson(ImportResult)(new ImportResult({ report, library }))
+            )
+          }
+          if (parsed.library === null) {
+            return yield* HttpServerResponse.schemaJson(ImportResult)(
+              new ImportResult({ report: parsed.report, library: null })
+            )
+          }
+          if (target !== null && target.kind !== parsed.library.kind) {
+            return jsonError(409, `This file is a ${parsed.library.kind}, not a ${target.kind}.`)
+          }
+          const library = yield* holding(
+            parsed.media.map((file) => file.sha256),
+            Effect.gen(function* () {
+              yield* Effect.forEach(parsed.media, (file) => storeMedia(config.dataDir, file.sha256, file.bytes), {
+                discard: true
+              })
+              const { links, ...library } = parsed.library!
+              const recognized = links ? sources.recognize(links) : []
+              return yield* writer.ImportFile({
+                userId: user.id,
+                intoRefId: into,
+                ...library,
+                ...(recognized.length ? { recognized } : {}),
+                sourceName: fileName,
+                sourceHash: parsed.sha256,
+                media: parsed.media.map(({ bytes: _, ...file }) => file),
+                ...(mode === "merge" ? { stageMerge: true } : {}),
+                ...(mode === "replace" ? { replace: { expectedHeadRevisionId: head! } } : {})
+              })
             })
           )
-          return Option.getOrElse(taken, () => jsonError(503, "the server is busy with other files; try again"))
-        }).pipe(
-          Effect.catchTag("BodyRefused", ({ reason }) => {
-            const [status, text] = BODY_REFUSALS[reason]
-            return Effect.succeed(jsonError(status, text).pipe(HttpServerResponse.setHeader("connection", "close")))
+          yield* prepareAvatarThumbnails(formats, config.dataDir, parsed.media)
+          const kept = [
+            ...(library.keptAvatar
+              ? [
+                  new ImportIssue({
+                    level: "info",
+                    code: "card.avatar_kept",
+                    message: "This file has no avatar, so the card keeps the one it had."
+                  })
+                ]
+              : []),
+            ...(library.keptAssets > 0
+              ? [
+                  new ImportIssue({
+                    level: "info",
+                    code: "card.assets_kept",
+                    message: `This file doesn't hold ${library.keptAssets === 1 ? "one of the card's embedded files" : `${library.keptAssets} of the card's embedded files`} that it still names, so the card keeps the ones it had.`
+                  })
+                ]
+              : [])
+          ]
+          const report = new ImportReport({
+            format: parsed.report.format,
+            issues: [...parsed.report.issues, ...kept]
           })
-        )
+          return yield* HttpServerResponse.schemaJson(ImportResult)(new ImportResult({ report, library }))
+        })
       )
     }).pipe(
       Effect.catchTags({
@@ -756,47 +806,24 @@ export const layer = Layer.unwrap(
       // Before the body is read: another user's import, or none, reads nothing.
       if (!stImports.exists(user, importId)) return jsonError(404, "there's no such import")
 
-      const message = NodeHttpServerRequest.toIncomingMessage(request)
-      const limits = {
-        maxBytes,
-        idleMs: BODY_IDLE_MS,
-        deadline: Date.now() + BODY_DEADLINE_MS,
-        minBytesPerSecond: BODY_MIN_BYTES_PER_SECOND,
-        rateWindowMs: BODY_RATE_WINDOW_MS
-      }
-      return yield* oneAtATime(
-        user.id,
+      return yield* readUploadBody(request, user.id, maxBytes, (body) =>
         Effect.gen(function* () {
-          yield* firstBytes(message, limits)
-          const taken = yield* withPermitWithin(
-            uploads,
-            limits.deadline - Date.now(),
-            Effect.gen(function* () {
-              const body = yield* readBody(message, limits)
-              const answer = yield* stImports.file(
-                user,
-                importId,
-                path,
-                body,
-                {
-                  part,
-                  ...(modifiedAt === undefined ? {} : { modifiedAt }),
-                  last: query.get("last") !== "0",
-                  card: card as EntityId | "none" | null,
-                  orphan: query.get("orphan") === "1"
-                },
-                (outcome) => stImportJobs.arrived(user, importId, path, body.byteLength, outcome)
-              )
-              return yield* HttpServerResponse.schemaJson(StFileResult)(answer)
-            })
+          const answer = yield* stImports.file(
+            user,
+            importId,
+            path,
+            body,
+            {
+              part,
+              ...(modifiedAt === undefined ? {} : { modifiedAt }),
+              last: query.get("last") !== "0",
+              card: card as EntityId | "none" | null,
+              orphan: query.get("orphan") === "1"
+            },
+            (outcome) => stImportJobs.arrived(user, importId, path, body.byteLength, outcome)
           )
-          return Option.getOrElse(taken, () => jsonError(503, "the server is busy with other files; try again"))
-        }).pipe(
-          Effect.catchTag("BodyRefused", ({ reason }) => {
-            const [status, text] = BODY_REFUSALS[reason]
-            return Effect.succeed(jsonError(status, text).pipe(HttpServerResponse.setHeader("connection", "close")))
-          })
-        )
+          return yield* HttpServerResponse.schemaJson(StFileResult)(answer)
+        })
       )
     }).pipe(
       Effect.catchTags({
@@ -830,34 +857,11 @@ export const layer = Layer.unwrap(
         return jsonError(413, `at most ${formatByteSize(ST_CHAT_PART_BYTES)}`)
       // Before the body is read: another user's preview, or none, reads nothing.
       if (!stImportPlans.exists(user, planId)) return jsonError(404, "there's no such check")
-      const message = NodeHttpServerRequest.toIncomingMessage(request)
-      const limits = {
-        maxBytes: ST_CHAT_PART_BYTES,
-        idleMs: BODY_IDLE_MS,
-        deadline: Date.now() + BODY_DEADLINE_MS,
-        minBytesPerSecond: BODY_MIN_BYTES_PER_SECOND,
-        rateWindowMs: BODY_RATE_WINDOW_MS
-      }
-      return yield* oneAtATime(
-        user.id,
+      return yield* readUploadBody(request, user.id, ST_CHAT_PART_BYTES, (body) =>
         Effect.gen(function* () {
-          yield* firstBytes(message, limits)
-          const taken = yield* withPermitWithin(
-            uploads,
-            limits.deadline - Date.now(),
-            Effect.gen(function* () {
-              const body = yield* readBody(message, limits)
-              const outcome = yield* stImportPlans.file(user, planId, path, body, part, query.get("last") !== "0")
-              return yield* HttpServerResponse.json({ outcome })
-            })
-          )
-          return Option.getOrElse(taken, () => jsonError(503, "the server is busy with other files; try again"))
-        }).pipe(
-          Effect.catchTag("BodyRefused", ({ reason }) => {
-            const [status, text] = BODY_REFUSALS[reason]
-            return Effect.succeed(jsonError(status, text).pipe(HttpServerResponse.setHeader("connection", "close")))
-          })
-        )
+          const outcome = yield* stImportPlans.file(user, planId, path, body, part, query.get("last") !== "0")
+          return yield* HttpServerResponse.json({ outcome })
+        })
       )
     }).pipe(
       Effect.catchTags({ NotFound: () => Effect.succeed(jsonError(404, "there's no such check")) }),
@@ -896,67 +900,38 @@ export const layer = Layer.unwrap(
         // Before the body is read: a refused upload reads and stores nothing.
         const target = yield* reader.GetLibraryRef({ userId: user.id, refId })
         if (target.kind !== "card") return jsonError(409, "only cards have avatars")
-        const message = NodeHttpServerRequest.toIncomingMessage(request)
-        const limits = {
-          maxBytes: MAX_AVATAR_BYTES,
-          idleMs: BODY_IDLE_MS,
-          deadline: Date.now() + BODY_DEADLINE_MS,
-          minBytesPerSecond: BODY_MIN_BYTES_PER_SECOND,
-          rateWindowMs: BODY_RATE_WINDOW_MS
-        }
-        return yield* oneAtATime(
-          user.id,
+        return yield* readUploadBody(request, user.id, MAX_AVATAR_BYTES, (body) =>
           Effect.gen(function* () {
-            yield* firstBytes(message, limits)
-            const taken = yield* withPermitWithin(
-              uploads,
-              limits.deadline - Date.now(),
-              Effect.gen(function* () {
-                const body = yield* readBody(message, limits)
-                const image = describeImage(body)
-                if (!INLINE_IMAGES.has(image.mime)) {
-                  return jsonError(415, "an image must be a PNG, JPEG, GIF or WebP image")
-                }
-                const sha256 = createHash("sha256").update(body).digest("hex")
-                const change = yield* holding(
-                  [sha256],
-                  Effect.andThen(
-                    storeMedia(config.dataDir, sha256, body),
-                    gallery
-                      ? writer.AddCardAsset({
-                          userId: user.id,
-                          refId,
-                          expectedRowVersion: rowVersion,
-                          name: assetName,
-                          media: { role: "asset", uri: "", sha256, byteSize: body.byteLength, ...image }
-                        })
-                      : writer.SetCardAvatar({
-                          userId: user.id,
-                          refId,
-                          expectedRowVersion: rowVersion,
-                          media: { role: "avatar", uri: "", sha256, byteSize: body.byteLength, ...image },
-                          ...(crop === null ? {} : { crop })
-                        })
-                  )
-                )
-                yield* prepareAvatarThumbnails(formats, config.dataDir, [{ role: "avatar", sha256 }], crop)
-                return yield* HttpServerResponse.schemaJson(SavedRef)(
-                  new SavedRef({
-                    ref: change.ref,
-                    followers: change.followers.map(({ refId, outcome }) => ({ refId, outcome })),
-                    setAside: [],
-                    recovered: 0
-                  })
-                )
+            const stored = yield* storeValidatedImage(body, {
+              record: (media) =>
+                gallery
+                  ? writer.AddCardAsset({
+                      userId: user.id,
+                      refId,
+                      expectedRowVersion: rowVersion,
+                      name: assetName,
+                      media: { role: "asset", uri: "", ...media }
+                    })
+                  : writer.SetCardAvatar({
+                      userId: user.id,
+                      refId,
+                      expectedRowVersion: rowVersion,
+                      media: { role: "avatar", uri: "", ...media },
+                      ...(crop === null ? {} : { crop })
+                    })
+            })
+            if (!stored.ok) return stored.response
+            const change = stored.value
+            yield* prepareAvatarThumbnails(formats, config.dataDir, [{ role: "avatar", sha256: stored.sha256 }], crop)
+            return yield* HttpServerResponse.schemaJson(SavedRef)(
+              new SavedRef({
+                ref: change.ref,
+                followers: change.followers.map(({ refId, outcome }) => ({ refId, outcome })),
+                setAside: [],
+                recovered: 0
               })
             )
-            return Option.getOrElse(taken, () => jsonError(503, "the server is busy with other files; try again"))
-          }).pipe(
-            Effect.catchTag("BodyRefused", ({ reason }) => {
-              const [status, text] = BODY_REFUSALS[reason]
-              return Effect.succeed(jsonError(status, text).pipe(HttpServerResponse.setHeader("connection", "close")))
-            })
-          )
+          })
         )
       }).pipe(
         Effect.catchTags({
@@ -993,62 +968,30 @@ export const layer = Layer.unwrap(
         }
         const params = new URL(request.url, "http://upload").searchParams
         const name = fileNameFrom(params.get("name")) || "Background"
-        const message = NodeHttpServerRequest.toIncomingMessage(request)
-        const limits = {
-          maxBytes: MAX_AVATAR_BYTES,
-          idleMs: BODY_IDLE_MS,
-          deadline: Date.now() + BODY_DEADLINE_MS,
-          minBytesPerSecond: BODY_MIN_BYTES_PER_SECOND,
-          rateWindowMs: BODY_RATE_WINDOW_MS
-        }
-        const transfer = oneAtATime(
+        const transfer = readUploadBody(
+          request,
           user.id,
-          Effect.gen(function* () {
-            yield* firstBytes(message, limits)
-            const taken = yield* withPermitWithin(
-              uploads,
-              limits.deadline - Date.now(),
-              Effect.gen(function* () {
-                const body = yield* readBody(message, limits)
-                const image = describeImage(body)
-                if (!INLINE_IMAGES.has(image.mime)) {
-                  return jsonError(415, "an image must be a PNG, JPEG, GIF or WebP image")
-                }
-                if (!(yield* formats.validateImage(body))) {
-                  return jsonError(
-                    415,
-                    "The image couldn’t be read. Choose a complete PNG, JPEG, GIF or WebP up to 40 million pixels."
-                  )
-                }
-                const sha256 = createHash("sha256").update(body).digest("hex")
-                const media = { sha256, byteSize: body.byteLength, ...image }
-                const mediaId = yield* holding(
-                  [sha256],
-                  Effect.andThen(
-                    storeMedia(config.dataDir, sha256, body),
-                    background
-                      ? writer.RecordChatBackground({ userId: user.id, name, media, ...backgroundScope(params) })
-                      : writer.RecordMessageImage({ userId: user.id, media })
-                  )
-                ).pipe(Effect.tapError(() => discardBackgroundBytes(sha256)))
-                if (mediaId === null) {
-                  yield* discardBackgroundBytes(sha256)
-                  return jsonError(409, "Your background gallery is full.")
-                }
-                if (background) notices.publish(user.id, { _tag: "DisplayPrefsChanged" })
-                return HttpServerResponse.jsonUnsafe({ mediaId })
+          MAX_AVATAR_BYTES,
+          (body) =>
+            Effect.gen(function* () {
+              const stored = yield* storeValidatedImage(body, {
+                validate: true,
+                record: (media) =>
+                  background
+                    ? writer.RecordChatBackground({ userId: user.id, name, media, ...backgroundScope(params) })
+                    : writer.RecordMessageImage({ userId: user.id, media }),
+                onRecordError: discardBackgroundBytes
               })
-            )
-            return Option.getOrElse(taken, () => jsonError(503, "the server is busy with other files; try again"))
-          }).pipe(
-            Effect.catchTag("BodyRefused", ({ reason }) => {
-              const [status, text] =
-                reason === "too_large"
-                  ? ([413, `an image can be at most ${formatByteSize(MAX_AVATAR_BYTES)}`] as const)
-                  : BODY_REFUSALS[reason]
-              return Effect.succeed(jsonError(status, text).pipe(HttpServerResponse.setHeader("connection", "close")))
-            })
-          )
+              if (!stored.ok) return stored.response
+              const mediaId = stored.value
+              if (mediaId === null) {
+                yield* discardBackgroundBytes(stored.sha256)
+                return jsonError(409, "Your background gallery is full.")
+              }
+              if (background) notices.publish(user.id, { _tag: "DisplayPrefsChanged" })
+              return HttpServerResponse.jsonUnsafe({ mediaId })
+            }),
+          `an image can be at most ${formatByteSize(MAX_AVATAR_BYTES)}`
         )
         if (!background) return yield* transfer
         const release = backgroundLimits.acquire(user.id)

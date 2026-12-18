@@ -20,6 +20,60 @@ const ROUTE_PROTECTION_MODES = ["passive_obedience", "strict_cache", "passive_on
 export const RouteProtectionMode = Schema.Literals(ROUTE_PROTECTION_MODES)
 export type RouteProtectionMode = typeof RouteProtectionMode.Type
 
+export const IgnoreMode = Schema.Literals(["extend", "replace"])
+export type IgnoreMode = typeof IgnoreMode.Type
+
+export const NonNegFinite = Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))
+export const NonNegInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+
+export type RoutingFieldSource = "model" | "connection" | "default"
+
+/** Resolve a 3-layer setting (`model` override/null-clear > `connection` default > `fallback`). */
+export const pickOverrideWithSource = <T>(
+  connVal: T | undefined,
+  modelVal: T | null | undefined,
+  fallback: T
+): { readonly value: T; readonly source: RoutingFieldSource } => {
+  if (modelVal === null) return { value: fallback, source: "model" }
+  if (modelVal !== undefined) return { value: modelVal, source: "model" }
+  if (connVal !== undefined) return { value: connVal, source: "connection" }
+  return { value: fallback, source: "default" }
+}
+
+export const pickOverride = <T>(connVal: T | undefined, modelVal: T | null | undefined, fallback: T): T =>
+  pickOverrideWithSource(connVal, modelVal, fallback).value
+
+/** Trim and case-insensitively deduplicate a list of routing entries, optionally normalizing to lowercase. */
+export const dedupeStrings = (
+  items: ReadonlyArray<string> | undefined,
+  options?: { readonly lowercase?: boolean }
+): Array<string> => {
+  if (!items) return []
+  const seen = new Set<string>()
+  const out: Array<string> = []
+  for (const raw of items) {
+    const trimmed = raw.trim()
+    if (!trimmed) continue
+    const key = trimmed.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(options?.lowercase ? key : trimmed)
+  }
+  return out
+}
+
+/** Retain only finite numeric fields from a price-cap object, returning null when empty. */
+export const cleanPriceCaps = <T extends Record<string, number | undefined>>(
+  value: T | null | undefined
+): T | null => {
+  if (!value) return null
+  const out: Record<string, number> = {}
+  for (const [k, v] of Object.entries(value)) {
+    if (typeof v === "number" && Number.isFinite(v)) out[k] = v
+  }
+  return Object.keys(out).length > 0 ? (out as T) : null
+}
+
 /** Result of the lightweight (~150-token) system-prompt obedience check. */
 export const ObedienceRecord = Schema.Struct({
   obeys: Schema.Boolean,

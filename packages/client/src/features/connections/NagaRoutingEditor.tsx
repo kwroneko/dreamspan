@@ -1,41 +1,38 @@
 // NagaAI (naga.ac) balance & optional Provisioning Key card, connection-level routing defaults,
 // and per-model pricing, precision, strategy & RouteGuard editor.
-import type { NagaBalance, NagaModelHealth } from "@dreamspan/shared/discountRouterApi.ts"
 import {
   isNagaTarget,
   mergeNagaRouting,
   NAGA_PRECISIONS,
   type ModelNagaRouting,
-  type NagaMaxPrice,
   type NagaPrecision,
   type NagaRouting,
   type NagaRoutingStrategy
 } from "@dreamspan/shared/nagaRouting.ts"
 import type { ConnectionId, Model } from "@dreamspan/shared/providers.ts"
-import type { RouteProtectionMode, RouteVerdict } from "@dreamspan/shared/routeGuard.ts"
-import { type FormEvent, useCallback, useEffect, useState } from "react"
-import { ErrorAlert, useAction } from "../../actions.tsx"
+import type { RouteProtectionMode } from "@dreamspan/shared/routeGuard.ts"
+import { type FormEvent, useState } from "react"
+import { ErrorAlert } from "../../actions.tsx"
 import { Button } from "../../ui/Button.tsx"
 import { Switch } from "../../ui/Choice.tsx"
-import { Field, Fieldset, formText, Input, SecretInput } from "../../ui/Field.tsx"
+import { Field, Fieldset, formText, SecretInput } from "../../ui/Field.tsx"
 import { Select } from "../../ui/Select.tsx"
-import { Alert, Badge, Card, CardHeader, Disclosure } from "../../ui/Surface.tsx"
-import { formatCost, formatRate } from "../chat/versionMetrics.tsx"
+import { Alert, Badge, Card, CardHeader } from "../../ui/Surface.tsx"
+import { formatRate } from "../chat/versionMetrics.tsx"
 import type { ConnectionSectionProps } from "./detail.tsx"
-
-const VERDICT_META: Record<
-  RouteVerdict,
-  { readonly label: string; readonly tone: "success" | "neutral" | "warning" | "danger" }
-> = {
-  good: { label: "Verified", tone: "success" },
-  unknown: { label: "Untested", tone: "neutral" },
-  extra_tokens: { label: "Extra tokens", tone: "warning" },
-  no_cache: { label: "No cache", tone: "warning" },
-  ignores_system: { label: "Ignores system", tone: "danger" },
-  fake_cache: { label: "Fake cache", tone: "danger" },
-  billing: { label: "Overbilling", tone: "danger" },
-  error: { label: "Error", tone: "danger" }
-}
+import {
+  BalanceMetricsGrid,
+  cleanObject,
+  formatUsdOrDash,
+  MaxPriceGrid,
+  ProbeActionButtons,
+  ProbeBudgetDisclosure,
+  ProbesTodayMetric,
+  type ProtectionOption,
+  useAccessTokenUpdate,
+  useRouterHealth,
+  VerdictBadges
+} from "./routingShared.tsx"
 
 const STRATEGY_OPTIONS: ReadonlyArray<{
   readonly value: NagaRoutingStrategy
@@ -69,11 +66,7 @@ const STRATEGY_OPTIONS: ReadonlyArray<{
   }
 ]
 
-const PROTECTION_OPTIONS: ReadonlyArray<{
-  readonly value: RouteProtectionMode
-  readonly label: string
-  readonly description: string
-}> = [
+const PROTECTION_OPTIONS: ReadonlyArray<ProtectionOption> = [
   {
     value: "passive_only",
     label: "Passive only (recommended)",
@@ -91,44 +84,6 @@ const PROTECTION_OPTIONS: ReadonlyArray<{
   }
 ]
 
-const parseOptionalNonNeg = (text: string): number | undefined => {
-  const trimmed = text.trim()
-  if (trimmed === "") return undefined
-  const n = Number(trimmed)
-  return Number.isFinite(n) && n >= 0 ? n : undefined
-}
-
-const parseOptionalInt = (text: string, min = 0): number | undefined => {
-  const trimmed = text.trim()
-  if (trimmed === "") return undefined
-  const n = Number(trimmed)
-  return Number.isInteger(n) && n >= min ? n : undefined
-}
-
-const cleanMaxPriceObj = (
-  current: NagaMaxPrice | null | undefined,
-  patch: Partial<Record<keyof NagaMaxPrice, number | undefined>>
-): NagaMaxPrice | undefined => {
-  const merged = { ...(current ?? {}), ...patch }
-  const out: Partial<Record<keyof NagaMaxPrice, number>> = {}
-  for (const key of ["input", "output", "cacheRead", "cacheWrite", "cacheWriteLong"] as const) {
-    if (merged[key] !== undefined) out[key] = merged[key]
-  }
-  return Object.keys(out).length > 0 ? out : undefined
-}
-
-const cleanObject = <T extends Record<string, unknown>>(obj: T): T | undefined => {
-  const entries = Object.entries(obj).filter(([, value]) => {
-    if (value === undefined) return false
-    if (Array.isArray(value) && value.length === 0) return false
-    if (typeof value === "object" && value !== null && !Array.isArray(value) && Object.keys(value).length === 0) {
-      return false
-    }
-    return true
-  })
-  return entries.length > 0 ? (Object.fromEntries(entries) as T) : undefined
-}
-
 // --- 1. Balance & Optional Provisioning Key Card ------------------------------------
 
 export function NagaBalanceSection({ connection, providers }: ConnectionSectionProps) {
@@ -138,36 +93,18 @@ export function NagaBalanceSection({ connection, providers }: ConnectionSectionP
     kind: connection.kind,
     baseUrl: connection.baseUrl
   })
-  const tokenAction = useAction()
-  const balanceAction = useAction()
-  const [balance, setBalance] = useState<NagaBalance | null>(null)
+  const { action: tokenAction, updateToken } = useAccessTokenUpdate(connection)
   const [empty, setEmpty] = useState(true)
   const [resetKey, setResetKey] = useState(0)
 
-  const loadBalance = useCallback(
-    async (refresh = false) => {
-      const res = await balanceAction.run((client) =>
-        client("GetNagaBalance", { connectionId: connection.id, refresh })
-      )
-      if (res.ok) setBalance(res.value)
-    },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [connection.id]
+  const {
+    data: balance,
+    setData: setBalance,
+    load: loadBalance,
+    action: balanceAction
+  } = useRouterHealth(isNaga && connection.hasAccessToken ? connection.id : null, (client, refresh) =>
+    client("GetNagaBalance", { connectionId: connection.id, refresh })
   )
-
-  useEffect(() => {
-    if (!isNaga || !connection.hasAccessToken) return
-    let cancelled = false
-    void balanceAction
-      .run((client) => client("GetNagaBalance", { connectionId: connection.id, refresh: false }))
-      .then((res) => {
-        if (!cancelled && res.ok) setBalance(res.value)
-      })
-    return () => {
-      cancelled = true
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isNaga, connection.id, connection.hasAccessToken])
 
   if (!isNaga) return null
 
@@ -175,15 +112,7 @@ export function NagaBalanceSection({ connection, providers }: ConnectionSectionP
     event.preventDefault()
     const value = formText(event.currentTarget, "accessToken").trim()
     if (!value) return
-    const res = await tokenAction.run(
-      (client) =>
-        client("SetConnectionAccessToken", {
-          connectionId: connection.id,
-          accessToken: value,
-          expectedRowVersion: connection.rowVersion
-        }),
-      ["connections"]
-    )
+    const res = await updateToken(value)
     if (res.ok) {
       setEmpty(true)
       setResetKey((k) => k + 1)
@@ -191,16 +120,7 @@ export function NagaBalanceSection({ connection, providers }: ConnectionSectionP
   }
 
   const copyApiKeyAsToken = async () => {
-    const res = await tokenAction.run(
-      (client) =>
-        client("SetConnectionAccessToken", {
-          connectionId: connection.id,
-          accessToken: null,
-          useApiKey: true,
-          expectedRowVersion: connection.rowVersion
-        }),
-      ["connections"]
-    )
+    const res = await updateToken(null, true)
     if (res.ok) {
       setEmpty(true)
       setResetKey((k) => k + 1)
@@ -208,15 +128,7 @@ export function NagaBalanceSection({ connection, providers }: ConnectionSectionP
   }
 
   const clearToken = async () => {
-    const res = await tokenAction.run(
-      (client) =>
-        client("SetConnectionAccessToken", {
-          connectionId: connection.id,
-          accessToken: null,
-          expectedRowVersion: connection.rowVersion
-        }),
-      ["connections"]
-    )
+    const res = await updateToken(null)
     if (res.ok) setBalance(null)
   }
 
@@ -243,35 +155,18 @@ export function NagaBalanceSection({ connection, providers }: ConnectionSectionP
       />
 
       {connection.hasAccessToken && balance && balance.hasProvisioningKey && (
-        <div className="mb-4 grid gap-3 rounded-md border border-border bg-surface-raised p-3 text-sm sm:grid-cols-4">
-          <div>
-            <div className="text-xs text-muted">Available credits</div>
-            <div className="font-semibold tabular-nums">
-              {balance.availableUsd !== null ? formatCost({ amount: balance.availableUsd, currency: "USD" }) : "—"}
-            </div>
-          </div>
-          <div>
-            <div className="text-xs text-muted">7-day spend</div>
-            <div className="tabular-nums">
-              {balance.recentSpendUsd !== null ? formatCost({ amount: balance.recentSpendUsd, currency: "USD" }) : "—"}
-            </div>
-          </div>
-          <div>
-            <div className="text-xs text-muted">7-day requests</div>
-            <div className="tabular-nums">
-              {balance.recentRequests !== null ? balance.recentRequests.toLocaleString() : "—"}
-            </div>
-          </div>
-          <div>
-            <div className="text-xs text-muted">Probes today</div>
-            <div className="tabular-nums">
-              {formatCost({ amount: balance.spendToday.spendUsdMicros / 1_000_000, currency: "USD" })}{" "}
-              <span className="text-xs text-muted">
-                ({balance.spendToday.smallProbes}s · {balance.spendToday.fullProbes}f)
-              </span>
-            </div>
-          </div>
-        </div>
+        <BalanceMetricsGrid
+          className="mb-4 grid gap-3 rounded-md border border-border bg-surface-raised p-3 text-sm sm:grid-cols-4"
+          items={[
+            { label: "Available credits", value: formatUsdOrDash(balance.availableUsd), strong: true },
+            { label: "7-day spend", value: formatUsdOrDash(balance.recentSpendUsd) },
+            {
+              label: "7-day requests",
+              value: balance.recentRequests !== null ? balance.recentRequests.toLocaleString() : "—"
+            },
+            { label: "Probes today", value: <ProbesTodayMetric spendToday={balance.spendToday} shortUnits /> }
+          ]}
+        />
       )}
 
       {balance?.error && (
@@ -420,46 +315,36 @@ export function NagaConnectionRouting({
         </div>
 
         <div className="grid gap-3 sm:grid-cols-4">
-          <Field label="Max input ($/1M)" about="Sent in routing.max_price.input_token.">
-            <Input
-              value={current.maxPrice?.input !== undefined ? String(current.maxPrice.input) : ""}
-              onValueChange={(t) =>
-                update({ maxPrice: cleanMaxPriceObj(current.maxPrice, { input: parseOptionalNonNeg(t) }) })
+          <MaxPriceGrid
+            value={current.maxPrice}
+            onChange={(maxPrice) => update({ maxPrice })}
+            fields={[
+              {
+                key: "input",
+                label: "Max input ($/1M)",
+                about: "Sent in routing.max_price.input_token.",
+                placeholder: "No cap"
+              },
+              {
+                key: "output",
+                label: "Max output ($/1M)",
+                about: "Sent in routing.max_price.output_token.",
+                placeholder: "No cap"
+              },
+              {
+                key: "cacheRead",
+                label: "Max cached in ($/1M)",
+                about: "Sent in routing.max_price.cached_input_token.",
+                placeholder: "No cap"
+              },
+              {
+                key: "cacheWrite",
+                label: "Max cache write ($/1M)",
+                about: "Sent in routing.max_price.cache_write_input_token.",
+                placeholder: "No cap"
               }
-              placeholder="No cap"
-              inputMode="decimal"
-            />
-          </Field>
-          <Field label="Max output ($/1M)" about="Sent in routing.max_price.output_token.">
-            <Input
-              value={current.maxPrice?.output !== undefined ? String(current.maxPrice.output) : ""}
-              onValueChange={(t) =>
-                update({ maxPrice: cleanMaxPriceObj(current.maxPrice, { output: parseOptionalNonNeg(t) }) })
-              }
-              placeholder="No cap"
-              inputMode="decimal"
-            />
-          </Field>
-          <Field label="Max cached in ($/1M)" about="Sent in routing.max_price.cached_input_token.">
-            <Input
-              value={current.maxPrice?.cacheRead !== undefined ? String(current.maxPrice.cacheRead) : ""}
-              onValueChange={(t) =>
-                update({ maxPrice: cleanMaxPriceObj(current.maxPrice, { cacheRead: parseOptionalNonNeg(t) }) })
-              }
-              placeholder="No cap"
-              inputMode="decimal"
-            />
-          </Field>
-          <Field label="Max cache write ($/1M)" about="Sent in routing.max_price.cache_write_input_token.">
-            <Input
-              value={current.maxPrice?.cacheWrite !== undefined ? String(current.maxPrice.cacheWrite) : ""}
-              onValueChange={(t) =>
-                update({ maxPrice: cleanMaxPriceObj(current.maxPrice, { cacheWrite: parseOptionalNonNeg(t) }) })
-              }
-              placeholder="No cap"
-              inputMode="decimal"
-            />
-          </Field>
+            ]}
+          />
         </div>
 
         <Field
@@ -478,34 +363,7 @@ export function NagaConnectionRouting({
           </Switch>
         </div>
 
-        <Disclosure title="Daily probe budgets" hint="Caps on on-demand verification probes (zero idle spend).">
-          <div className="grid gap-3 sm:grid-cols-3">
-            <Field label="Max small checks / day">
-              <Input
-                value={current.maxSmallProbesPerDay !== undefined ? String(current.maxSmallProbesPerDay) : ""}
-                onValueChange={(t) => update({ maxSmallProbesPerDay: parseOptionalInt(t, 0) })}
-                placeholder={String(merged.maxSmallProbesPerDay)}
-                inputMode="numeric"
-              />
-            </Field>
-            <Field label="Max full cache probes / day">
-              <Input
-                value={current.maxFullProbesPerDay !== undefined ? String(current.maxFullProbesPerDay) : ""}
-                onValueChange={(t) => update({ maxFullProbesPerDay: parseOptionalInt(t, 0) })}
-                placeholder={String(merged.maxFullProbesPerDay)}
-                inputMode="numeric"
-              />
-            </Field>
-            <Field label="Max probe USD / day">
-              <Input
-                value={current.maxProbeUsdPerDay !== undefined ? String(current.maxProbeUsdPerDay) : ""}
-                onValueChange={(t) => update({ maxProbeUsdPerDay: parseOptionalNonNeg(t) })}
-                placeholder={String(merged.maxProbeUsdPerDay)}
-                inputMode="decimal"
-              />
-            </Field>
-          </div>
-        </Disclosure>
+        <ProbeBudgetDisclosure current={current} defaults={merged} onPatch={update} />
       </div>
     </Fieldset>
   )
@@ -528,37 +386,18 @@ export function NagaModelRouting({
   many?: boolean
   onChange: (next: ModelNagaRouting | undefined) => void
 }) {
-  const action = useAction()
-  const [health, setHealth] = useState<NagaModelHealth | null>(null)
   const [busyKey, setBusyKey] = useState<string | null>(null)
   const current = value ?? {}
   const merged = mergeNagaRouting(connectionRouting, value).effective
 
-  const loadHealth = useCallback(
-    async (refresh = false) => {
-      if (!connectionId || !model || many) return
-      const res = await action.run((client) =>
-        client("GetNagaModelHealth", { connectionId, modelKey: model.key, refresh })
-      )
-      if (res.ok) setHealth(res.value)
-    },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [connectionId, model?.key, many]
+  const {
+    data: health,
+    setData: setHealth,
+    load: loadHealth,
+    action
+  } = useRouterHealth(!many && model && connectionId ? `${connectionId}:${model.key}` : null, (client, refresh) =>
+    client("GetNagaModelHealth", { connectionId: connectionId!, modelKey: model!.key, refresh })
   )
-
-  useEffect(() => {
-    if (!connectionId || !model || many) return
-    let cancelled = false
-    void action
-      .run((client) => client("GetNagaModelHealth", { connectionId, modelKey: model.key, refresh: false }))
-      .then((res) => {
-        if (!cancelled && res.ok) setHealth(res.value)
-      })
-    return () => {
-      cancelled = true
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [connectionId, model?.key, many])
 
   const update = (patch: Partial<Record<keyof ModelNagaRouting, unknown>>) => {
     onChange(cleanObject({ ...current, ...patch }) as ModelNagaRouting | undefined)
@@ -582,8 +421,6 @@ export function NagaModelRouting({
     setBusyKey(null)
   }
 
-  const v = health ? VERDICT_META[health.verdict] : null
-
   return (
     <div className="flex flex-col gap-4">
       {!many && model && connectionId && (
@@ -595,21 +432,7 @@ export function NagaModelRouting({
                   {health.availability}
                 </Badge>
               )}
-              {v && (
-                <Badge tone={v.tone} size="sm">
-                  {v.label}
-                </Badge>
-              )}
-              {health?.obeysSystem === true && (
-                <Badge tone="success" size="sm">
-                  obeys system
-                </Badge>
-              )}
-              {health?.obeysSystem === false && (
-                <Badge tone="danger" size="sm">
-                  ignores system
-                </Badge>
-              )}
+              <VerdictBadges verdict={health?.verdict} obeysSystem={health?.obeysSystem} />
               {health?.price && (
                 <span className="tabular-nums text-text">
                   {formatRate({ amount: health.price.input, currency: "USD" })} in ·{" "}
@@ -625,38 +448,19 @@ export function NagaModelRouting({
               )}
             </div>
             <div className="flex flex-wrap items-center gap-1">
-              <Button
-                size="chip"
-                variant="ghost"
-                hint="Runs a tiny ~150t system-prompt obedience check."
-                pending={busyKey === "verify:obedience"}
+              <ProbeActionButtons
+                checkHint="Runs a tiny ~150t system-prompt obedience check."
+                fullProbeHint="Runs a full cold + repeat prompt-cache verification probe."
+                resetHint="Clears stored RouteGuard verdict and telemetry for this model."
+                checkPending={busyKey === "verify:obedience"}
+                fullProbePending={busyKey === "verify:full"}
+                resetPending={busyKey === "reset"}
                 disabled={busyKey !== null}
-                onClick={() => void runVerify("obedience")}
-              >
-                Check
-              </Button>
-              <Button
-                size="chip"
-                variant="ghost"
-                hint="Runs a full cold + repeat prompt-cache verification probe."
-                pending={busyKey === "verify:full"}
-                disabled={busyKey !== null}
-                onClick={() => void runVerify("full")}
-              >
-                Full probe
-              </Button>
-              {health?.guard && (
-                <Button
-                  size="chip"
-                  variant="ghost"
-                  hint="Clears stored RouteGuard verdict and telemetry for this model."
-                  pending={busyKey === "reset"}
-                  disabled={busyKey !== null}
-                  onClick={() => void runReset()}
-                >
-                  Reset
-                </Button>
-              )}
+                showReset={Boolean(health?.guard)}
+                onCheck={() => void runVerify("obedience")}
+                onFullProbe={() => void runVerify("full")}
+                onReset={() => void runReset()}
+              />
               <Button
                 size="chip"
                 hint="Refreshes live NagaAI catalog pricing and status."
@@ -712,62 +516,44 @@ export function NagaModelRouting({
       </div>
 
       <div className="grid gap-3 sm:grid-cols-4">
-        <Field label="Max input ($/1M)">
-          <Input
-            value={current.maxPrice?.input !== undefined ? String(current.maxPrice.input) : ""}
-            onValueChange={(t) =>
-              update({ maxPrice: cleanMaxPriceObj(current.maxPrice, { input: parseOptionalNonNeg(t) }) })
+        <MaxPriceGrid
+          value={current.maxPrice}
+          onChange={(maxPrice) => update({ maxPrice })}
+          fields={[
+            {
+              key: "input",
+              label: "Max input ($/1M)",
+              placeholder:
+                connectionRouting?.maxPrice?.input !== undefined
+                  ? `Inherit ($${connectionRouting.maxPrice.input})`
+                  : "No cap"
+            },
+            {
+              key: "output",
+              label: "Max output ($/1M)",
+              placeholder:
+                connectionRouting?.maxPrice?.output !== undefined
+                  ? `Inherit ($${connectionRouting.maxPrice.output})`
+                  : "No cap"
+            },
+            {
+              key: "cacheRead",
+              label: "Max cached in ($/1M)",
+              placeholder:
+                connectionRouting?.maxPrice?.cacheRead !== undefined
+                  ? `Inherit ($${connectionRouting.maxPrice.cacheRead})`
+                  : "No cap"
+            },
+            {
+              key: "cacheWrite",
+              label: "Max cache write ($/1M)",
+              placeholder:
+                connectionRouting?.maxPrice?.cacheWrite !== undefined
+                  ? `Inherit ($${connectionRouting.maxPrice.cacheWrite})`
+                  : "No cap"
             }
-            placeholder={
-              connectionRouting?.maxPrice?.input !== undefined
-                ? `Inherit ($${connectionRouting.maxPrice.input})`
-                : "No cap"
-            }
-            inputMode="decimal"
-          />
-        </Field>
-        <Field label="Max output ($/1M)">
-          <Input
-            value={current.maxPrice?.output !== undefined ? String(current.maxPrice.output) : ""}
-            onValueChange={(t) =>
-              update({ maxPrice: cleanMaxPriceObj(current.maxPrice, { output: parseOptionalNonNeg(t) }) })
-            }
-            placeholder={
-              connectionRouting?.maxPrice?.output !== undefined
-                ? `Inherit ($${connectionRouting.maxPrice.output})`
-                : "No cap"
-            }
-            inputMode="decimal"
-          />
-        </Field>
-        <Field label="Max cached in ($/1M)">
-          <Input
-            value={current.maxPrice?.cacheRead !== undefined ? String(current.maxPrice.cacheRead) : ""}
-            onValueChange={(t) =>
-              update({ maxPrice: cleanMaxPriceObj(current.maxPrice, { cacheRead: parseOptionalNonNeg(t) }) })
-            }
-            placeholder={
-              connectionRouting?.maxPrice?.cacheRead !== undefined
-                ? `Inherit ($${connectionRouting.maxPrice.cacheRead})`
-                : "No cap"
-            }
-            inputMode="decimal"
-          />
-        </Field>
-        <Field label="Max cache write ($/1M)">
-          <Input
-            value={current.maxPrice?.cacheWrite !== undefined ? String(current.maxPrice.cacheWrite) : ""}
-            onValueChange={(t) =>
-              update({ maxPrice: cleanMaxPriceObj(current.maxPrice, { cacheWrite: parseOptionalNonNeg(t) }) })
-            }
-            placeholder={
-              connectionRouting?.maxPrice?.cacheWrite !== undefined
-                ? `Inherit ($${connectionRouting.maxPrice.cacheWrite})`
-                : "No cap"
-            }
-            inputMode="decimal"
-          />
-        </Field>
+          ]}
+        />
       </div>
 
       <Field

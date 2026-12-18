@@ -11,7 +11,7 @@ import {
 } from "@dreamspan/shared/api.ts"
 import type { RecomputeTarget } from "@dreamspan/shared/costFormulas.ts"
 import { Forbidden, NotFound, ServerError } from "@dreamspan/shared/errors.ts"
-import type { ConnectionId, ModelId } from "@dreamspan/shared/providers.ts"
+import type { Connection, ConnectionId, Model, ModelId } from "@dreamspan/shared/providers.ts"
 import { unoRouterSupplierKey } from "@dreamspan/shared/unorouterRouting.ts"
 import { Effect } from "effect"
 import { CacheWarmth } from "../chat/CacheWarmth.ts"
@@ -20,13 +20,8 @@ import { Network } from "../net/Network.ts"
 import { Providers, type ProvidersShape, type TestResult } from "../providers/Providers.ts"
 import { recomputeCosts } from "../providers/recompute.ts"
 import { ProviderRegistry } from "../providers/registry.ts"
+import { internal, toServerError } from "./internal.ts"
 import { applyIgnoreMutation, inspectRouterBlockState, routerOfConnection } from "./routerBlocks.ts"
-
-/** Failures the client can't act on are logged here and reported without internals. */
-const toServerError = (operation: string) => (error: unknown) =>
-  Effect.logError(`${operation} failed`, error).pipe(
-    Effect.andThen(Effect.fail(new ServerError({ message: `${operation} failed` })))
-  )
 
 type TestDraftPayload = Omit<Parameters<ProvidersShape["testDraft"]>[0], "userId" | "role">
 
@@ -86,7 +81,7 @@ export const makeModelEditHandlers = Effect.gen(function* () {
     EditModels: ({ patches }: { readonly patches: Parameters<typeof writer.EditModels>[0]["patches"] }) =>
       Effect.flatMap(CurrentUser, (user) =>
         writer.EditModels({ userId: user.id, patches }).pipe(Effect.tap(() => warmth.refreshUser(user.id, true)))
-      ).pipe(Effect.catchTag(["StorageError", "RpcClientError"], toServerError("EditModels")))
+      ).pipe(internal("EditModels"))
   }
 })
 
@@ -100,10 +95,45 @@ export const makeDiscountRouterHandlers = Effect.gen(function* () {
   const requireConnection = (
     userId: Parameters<typeof reader.GetConnection>[0]["userId"],
     connectionId: ConnectionId
+  ) => reader.GetConnection({ userId, connectionId }).pipe(internal("GetConnection"))
+
+  const updateConnectionProviderSettings = (
+    userId: Parameters<typeof writer.UpdateConnection>[0]["userId"],
+    connection: Connection,
+    providerSettings: Connection["providerSettings"],
+    operation: string
   ) =>
-    reader
-      .GetConnection({ userId, connectionId })
-      .pipe(Effect.catchTag(["StorageError", "RpcClientError"], toServerError("GetConnection")))
+    writer
+      .UpdateConnection({
+        userId,
+        connectionId: connection.id,
+        expectedRowVersion: connection.rowVersion,
+        settings: {
+          name: connection.name,
+          baseUrl: connection.baseUrl,
+          compat: connection.compat,
+          cacheTtlS: connection.cacheTtlS,
+          maxConcurrent: connection.maxConcurrent,
+          presetOverrideRefId: connection.presetOverrideRefId,
+          providerSettings
+        }
+      })
+      .pipe(internal(operation))
+
+  const updateModelSettings = (
+    userId: Parameters<typeof writer.EditModel>[0]["userId"],
+    model: Model,
+    settings: NonNullable<Model["overrides"]["settings"]>,
+    operation: string
+  ) =>
+    writer
+      .EditModel({
+        userId,
+        modelId: model.id,
+        expectedRowVersion: model.rowVersion,
+        overrides: { ...model.overrides, settings }
+      })
+      .pipe(internal(operation))
 
   return {
     SetConnectionAccessToken: ({
@@ -218,51 +248,30 @@ export const makeDiscountRouterHandlers = Effect.gen(function* () {
           const entry = unoRouterSupplierKey(group, modelKey) ?? group
           const current = connection.providerSettings.unorouter ?? {}
           const ignore = [...new Set([...(current.ignore ?? []), entry])]
-          yield* writer
-            .UpdateConnection({
-              userId: user.id,
-              connectionId,
-              expectedRowVersion: connection.rowVersion,
-              settings: {
-                name: connection.name,
-                baseUrl: connection.baseUrl,
-                compat: connection.compat,
-                cacheTtlS: connection.cacheTtlS,
-                maxConcurrent: connection.maxConcurrent,
-                presetOverrideRefId: connection.presetOverrideRefId,
-                providerSettings: {
-                  ...connection.providerSettings,
-                  unorouter: { ...current, ignore }
-                }
-              }
-            })
-            .pipe(Effect.catchTag(["StorageError", "RpcClientError"], toServerError("BlockUnoRouterRoute")))
+          yield* updateConnectionProviderSettings(
+            user.id,
+            connection,
+            { ...connection.providerSettings, unorouter: { ...current, ignore } },
+            "BlockUnoRouterRoute"
+          )
           yield* warmth.refreshUser(user.id, true)
           return { blockedEntry: entry }
         }
         const models = yield* reader
           .ListModels({ userId: user.id, connectionId, includeHidden: true })
-          .pipe(Effect.catchTag(["StorageError", "RpcClientError"], toServerError("BlockUnoRouterRoute")))
+          .pipe(internal("BlockUnoRouterRoute"))
         const target =
           (modelId ? models.find((m) => m.id === modelId) : undefined) ?? models.find((m) => m.key === modelKey)
         if (!target) return yield* new NotFound({ entity: "model", id: modelKey })
         const currentSettings = target.overrides.settings ?? {}
         const currentUno = currentSettings.unorouter ?? {}
         const ignore = [...new Set([...(currentUno.ignore ?? []), group])]
-        yield* writer
-          .EditModel({
-            userId: user.id,
-            modelId: target.id,
-            expectedRowVersion: target.rowVersion,
-            overrides: {
-              ...target.overrides,
-              settings: {
-                ...currentSettings,
-                unorouter: { ...currentUno, ignore }
-              }
-            }
-          })
-          .pipe(Effect.catchTag(["StorageError", "RpcClientError"], toServerError("BlockUnoRouterRoute")))
+        yield* updateModelSettings(
+          user.id,
+          target,
+          { ...currentSettings, unorouter: { ...currentUno, ignore } },
+          "BlockUnoRouterRoute"
+        )
         yield* warmth.refreshUser(user.id, true)
         return { blockedEntry: group }
       }),
@@ -284,7 +293,7 @@ export const makeDiscountRouterHandlers = Effect.gen(function* () {
         if (router === null) return yield* new NotFound({ entity: "router", id: connectionId })
         const models = yield* reader
           .ListModels({ userId: user.id, connectionId, includeHidden: true })
-          .pipe(Effect.catchTag(["StorageError", "RpcClientError"], toServerError("GetProviderRouteBlockState")))
+          .pipe(internal("GetProviderRouteBlockState"))
         const model =
           (modelId ? models.find((m) => m.id === modelId) : undefined) ?? models.find((m) => m.key === modelKey) ?? null
         return inspectRouterBlockState({ router, connection, model, modelKey, route })
@@ -313,161 +322,45 @@ export const makeDiscountRouterHandlers = Effect.gen(function* () {
         if (router === null) return yield* new NotFound({ entity: "router", id: connectionId })
         const models = yield* reader
           .ListModels({ userId: user.id, connectionId, includeHidden: true })
-          .pipe(Effect.catchTag(["StorageError", "RpcClientError"], toServerError("SetProviderRouteBlock")))
+          .pipe(internal("SetProviderRouteBlock"))
         const model =
           (modelId ? models.find((m) => m.id === modelId) : undefined) ?? models.find((m) => m.key === modelKey) ?? null
         const state = inspectRouterBlockState({ router, connection, model, modelKey, route })
         const targetEntry = explicitEntry?.trim() || (scope === "connection" ? state.connectionEntry : state.modelEntry)
+        const settingsKey = router === "openrouter" ? "routing" : router
+
+        const readIgnore = (section: Readonly<Record<string, unknown>>): ReadonlyArray<string> | undefined =>
+          Array.isArray(section.ignore) ? section.ignore.filter((v): v is string => typeof v === "string") : undefined
 
         if (scope === "connection") {
-          if (router === "unorouter") {
-            const current = connection.providerSettings.unorouter ?? {}
-            const { next, changed } = applyIgnoreMutation(current.ignore, targetEntry, action)
-            if (!changed) return { router, entry: targetEntry, changed: false }
-            const { ignore: _dropped, ...restUno } = current
-            const nextUno = next.length > 0 ? { ...restUno, ignore: next } : restUno
-            yield* writer
-              .UpdateConnection({
-                userId: user.id,
-                connectionId,
-                expectedRowVersion: connection.rowVersion,
-                settings: {
-                  name: connection.name,
-                  baseUrl: connection.baseUrl,
-                  compat: connection.compat,
-                  cacheTtlS: connection.cacheTtlS,
-                  maxConcurrent: connection.maxConcurrent,
-                  presetOverrideRefId: connection.presetOverrideRefId,
-                  providerSettings: {
-                    ...connection.providerSettings,
-                    unorouter: nextUno
-                  }
-                }
-              })
-              .pipe(Effect.catchTag(["StorageError", "RpcClientError"], toServerError("SetProviderRouteBlock")))
-          } else if (router === "inferhub") {
-            const current = connection.providerSettings.inferhub ?? {}
-            const { next, changed } = applyIgnoreMutation(current.ignore, targetEntry, action)
-            if (!changed) return { router, entry: targetEntry, changed: false }
-            const { ignore: _dropped, ...restIh } = current
-            const nextIh = next.length > 0 ? { ...restIh, ignore: next } : restIh
-            yield* writer
-              .UpdateConnection({
-                userId: user.id,
-                connectionId,
-                expectedRowVersion: connection.rowVersion,
-                settings: {
-                  name: connection.name,
-                  baseUrl: connection.baseUrl,
-                  compat: connection.compat,
-                  cacheTtlS: connection.cacheTtlS,
-                  maxConcurrent: connection.maxConcurrent,
-                  presetOverrideRefId: connection.presetOverrideRefId,
-                  providerSettings: {
-                    ...connection.providerSettings,
-                    inferhub: nextIh
-                  }
-                }
-              })
-              .pipe(Effect.catchTag(["StorageError", "RpcClientError"], toServerError("SetProviderRouteBlock")))
-          } else {
-            const current = connection.providerSettings.routing ?? {}
-            const { next, changed } = applyIgnoreMutation(current.ignore, targetEntry, action)
-            if (!changed) return { router, entry: targetEntry, changed: false }
-            const { ignore: _dropped, ...restRouting } = current
-            const nextRouting = next.length > 0 ? { ...restRouting, ignore: next } : restRouting
-            yield* writer
-              .UpdateConnection({
-                userId: user.id,
-                connectionId,
-                expectedRowVersion: connection.rowVersion,
-                settings: {
-                  name: connection.name,
-                  baseUrl: connection.baseUrl,
-                  compat: connection.compat,
-                  cacheTtlS: connection.cacheTtlS,
-                  maxConcurrent: connection.maxConcurrent,
-                  presetOverrideRefId: connection.presetOverrideRefId,
-                  providerSettings: {
-                    ...connection.providerSettings,
-                    routing: nextRouting
-                  }
-                }
-              })
-              .pipe(Effect.catchTag(["StorageError", "RpcClientError"], toServerError("SetProviderRouteBlock")))
-          }
+          const current = (connection.providerSettings[settingsKey] ?? {}) as Readonly<Record<string, unknown>>
+          const { next, changed } = applyIgnoreMutation(readIgnore(current), targetEntry, action)
+          if (!changed) return { router, entry: targetEntry, changed: false }
+          const { ignore: _dropped, ...rest } = current
+          const nextSection = next.length > 0 ? { ...rest, ignore: next } : rest
+          yield* updateConnectionProviderSettings(
+            user.id,
+            connection,
+            { ...connection.providerSettings, [settingsKey]: nextSection } as typeof connection.providerSettings,
+            "SetProviderRouteBlock"
+          )
           yield* warmth.refreshUser(user.id, true)
           return { router, entry: targetEntry, changed: true }
         }
 
         if (!model) return yield* new NotFound({ entity: "model", id: modelKey })
         const currentSettings = model.overrides.settings ?? {}
-        if (router === "unorouter") {
-          const currentUno = currentSettings.unorouter ?? {}
-          const { next, changed } = applyIgnoreMutation(currentUno.ignore, targetEntry, action)
-          if (!changed) return { router, entry: targetEntry, changed: false }
-          const { ignore: _dropped, ...restUno } = currentUno
-          const nextUno =
-            next.length > 0 || currentUno.ignoreMode === "replace" ? { ...restUno, ignore: next } : restUno
-          yield* writer
-            .EditModel({
-              userId: user.id,
-              modelId: model.id,
-              expectedRowVersion: model.rowVersion,
-              overrides: {
-                ...model.overrides,
-                settings: {
-                  ...currentSettings,
-                  unorouter: nextUno
-                }
-              }
-            })
-            .pipe(Effect.catchTag(["StorageError", "RpcClientError"], toServerError("SetProviderRouteBlock")))
-        } else if (router === "inferhub") {
-          const currentIh = currentSettings.inferhub ?? {}
-          const { next, changed } = applyIgnoreMutation(currentIh.ignore, targetEntry, action)
-          if (!changed) return { router, entry: targetEntry, changed: false }
-          const { ignore: _dropped, ...restIh } = currentIh
-          const nextIh = next.length > 0 || currentIh.ignoreMode === "replace" ? { ...restIh, ignore: next } : restIh
-          yield* writer
-            .EditModel({
-              userId: user.id,
-              modelId: model.id,
-              expectedRowVersion: model.rowVersion,
-              overrides: {
-                ...model.overrides,
-                settings: {
-                  ...currentSettings,
-                  inferhub: nextIh
-                }
-              }
-            })
-            .pipe(Effect.catchTag(["StorageError", "RpcClientError"], toServerError("SetProviderRouteBlock")))
-        } else {
-          const currentRouting = (currentSettings.routing ?? {}) as Readonly<Record<string, unknown>>
-          const currentIgnore = Array.isArray(currentRouting.ignore)
-            ? currentRouting.ignore.filter((v): v is string => typeof v === "string")
-            : undefined
-          const { next, changed } = applyIgnoreMutation(currentIgnore, targetEntry, action)
-          if (!changed) return { router, entry: targetEntry, changed: false }
-          const { ignore: _dropped, ...restRouting } = currentRouting
-          const nextRouting =
-            next.length > 0 || currentRouting.ignoreMode === "replace" ? { ...restRouting, ignore: next } : restRouting
-          yield* writer
-            .EditModel({
-              userId: user.id,
-              modelId: model.id,
-              expectedRowVersion: model.rowVersion,
-              overrides: {
-                ...model.overrides,
-                settings: {
-                  ...currentSettings,
-                  routing: nextRouting
-                }
-              }
-            })
-            .pipe(Effect.catchTag(["StorageError", "RpcClientError"], toServerError("SetProviderRouteBlock")))
-        }
+        const current = (currentSettings[settingsKey] ?? {}) as Readonly<Record<string, unknown>>
+        const { next, changed } = applyIgnoreMutation(readIgnore(current), targetEntry, action)
+        if (!changed) return { router, entry: targetEntry, changed: false }
+        const { ignore: _dropped, ...rest } = current
+        const nextSection = next.length > 0 || current.ignoreMode === "replace" ? { ...rest, ignore: next } : rest
+        yield* updateModelSettings(
+          user.id,
+          model,
+          { ...currentSettings, [settingsKey]: nextSection } as typeof currentSettings,
+          "SetProviderRouteBlock"
+        )
         yield* warmth.refreshUser(user.id, true)
         return { router, entry: targetEntry, changed: true }
       }),
@@ -569,18 +462,14 @@ export const makeProviderHandlers = Effect.gen(function* () {
 
   const handlers = {
     GetCostSettings: () =>
-      Effect.flatMap(userId, (id) => reader.GetCostSettings({ userId: id })).pipe(
-        Effect.catchTag(["StorageError", "RpcClientError"], toServerError("GetCostSettings"))
-      ),
+      Effect.flatMap(userId, (id) => reader.GetCostSettings({ userId: id })).pipe(internal("GetCostSettings")),
     SetCostSettings: (input) =>
       Effect.flatMap(userId, (id) => writer.SetCostSettings({ userId: id, ...input })).pipe(
-        Effect.catchTag(["StorageError", "RpcClientError"], toServerError("SetCostSettings"))
+        internal("SetCostSettings")
       ),
     ListProviderKinds: () => Effect.sync(() => providers.kinds()),
     ListConnections: () =>
-      Effect.flatMap(userId, (id) => reader.ListConnections({ userId: id })).pipe(
-        Effect.catchTag(["StorageError", "RpcClientError"], toServerError("ListConnections"))
-      ),
+      Effect.flatMap(userId, (id) => reader.ListConnections({ userId: id })).pipe(internal("ListConnections")),
     CreateConnection: ({ provider, kind, settings, apiKey, credentialId }) =>
       Effect.flatMap(userId, (id) =>
         providers.createConnection({
@@ -597,16 +486,14 @@ export const makeProviderHandlers = Effect.gen(function* () {
         writer
           .SetConnectionCredential({ userId: id, connectionId, credentialId })
           .pipe(Effect.tap(() => warmth.refreshUser(id, true)))
-      ).pipe(Effect.catchTag(["StorageError", "RpcClientError"], toServerError("SetConnectionCredential"))),
+      ).pipe(internal("SetConnectionCredential")),
     ListCredentials: () =>
-      Effect.flatMap(userId, (id) => reader.ListCredentials({ userId: id })).pipe(
-        Effect.catchTag(["StorageError", "RpcClientError"], toServerError("ListCredentials"))
-      ),
+      Effect.flatMap(userId, (id) => reader.ListCredentials({ userId: id })).pipe(internal("ListCredentials")),
     CreateCredential: ({ name, apiKey }) =>
       Effect.flatMap(userId, (id) => providers.createCredential({ userId: id, name, apiKey })),
     RenameCredential: ({ credentialId, name }) =>
       Effect.flatMap(userId, (id) => writer.RenameCredential({ userId: id, credentialId, name })).pipe(
-        Effect.catchTag(["StorageError", "RpcClientError"], toServerError("RenameCredential"))
+        internal("RenameCredential")
       ),
     ReplaceCredentialKey: ({ credentialId, apiKey }) =>
       Effect.flatMap(userId, (id) =>
@@ -615,20 +502,20 @@ export const makeProviderHandlers = Effect.gen(function* () {
     DeleteCredential: ({ credentialId }) =>
       Effect.flatMap(userId, (id) =>
         writer.DeleteCredential({ userId: id, credentialId }).pipe(Effect.tap(() => warmth.refreshUser(id, true)))
-      ).pipe(Effect.catchTag(["StorageError", "RpcClientError"], toServerError("DeleteCredential"))),
+      ).pipe(internal("DeleteCredential")),
     UpdateConnection: ({ connectionId, settings, expectedRowVersion }) =>
       Effect.flatMap(userId, (id) =>
         writer.UpdateConnection({ userId: id, connectionId, settings, expectedRowVersion }).pipe(
           Effect.tap((connection) => providers.syncLimits(connection)),
           Effect.tap(() => warmth.refreshUser(id, true))
         )
-      ).pipe(Effect.catchTag(["StorageError", "RpcClientError"], toServerError("UpdateConnection"))),
+      ).pipe(internal("UpdateConnection")),
     SetConnectionDisabled: ({ connectionId, disabled, expectedRowVersion }) =>
       Effect.flatMap(userId, (id) =>
         writer
           .SetConnectionDisabled({ userId: id, connectionId, disabled, expectedRowVersion })
           .pipe(Effect.tap(() => warmth.refreshUser(id, true)))
-      ).pipe(Effect.catchTag(["StorageError", "RpcClientError"], toServerError("SetConnectionDisabled"))),
+      ).pipe(internal("SetConnectionDisabled")),
     SetConnectionKey: ({ connectionId, apiKey, expectedRowVersion }) =>
       Effect.flatMap(userId, (id) =>
         providers
@@ -651,7 +538,7 @@ export const makeProviderHandlers = Effect.gen(function* () {
           Effect.tap(() => providers.clearLimits(connectionId)),
           Effect.tap(() => warmth.refreshUser(id, true))
         )
-      ).pipe(Effect.catchTag(["StorageError", "RpcClientError"], toServerError("DeleteConnection"))),
+      ).pipe(internal("DeleteConnection")),
     TestConnection: ({ connectionId, modelId }) =>
       Effect.flatMap(userId, (id) => providers.testConnection(id, connectionId, modelId ?? null)).pipe(
         Effect.map(toConnectionTest)
@@ -662,31 +549,29 @@ export const makeProviderHandlers = Effect.gen(function* () {
       ).pipe(Effect.map((result) => new ModelRefresh(result))),
     ListModels: ({ connectionId, includeHidden }) =>
       Effect.flatMap(userId, (id) => reader.ListModels({ userId: id, connectionId, includeHidden })).pipe(
-        Effect.catchTag(["StorageError", "RpcClientError"], toServerError("ListModels"))
+        internal("ListModels")
       ),
     ListModelUse: () =>
-      Effect.flatMap(userId, (id) => reader.ListModelUse({ userId: id })).pipe(
-        Effect.catchTag(["StorageError", "RpcClientError"], toServerError("ListModelUse"))
-      ),
+      Effect.flatMap(userId, (id) => reader.ListModelUse({ userId: id })).pipe(internal("ListModelUse")),
     AddUserModel: ({ connectionId, key, overrides }) =>
       Effect.flatMap(userId, (id) =>
         providers.catalogUpstream(id, connectionId, key).pipe(
           Effect.flatMap((upstream) => writer.AddUserModel({ userId: id, connectionId, key, overrides, upstream })),
           Effect.tap(() => warmth.refreshUser(id, true))
         )
-      ).pipe(Effect.catchTag(["StorageError", "RpcClientError"], toServerError("AddUserModel"))),
+      ).pipe(internal("AddUserModel")),
     SaveLearnedContext: ({ modelId, context }) =>
       Effect.flatMap(userId, (id) =>
         writer
           .SetLearnedContext({ userId: id, modelId, context, at: Date.now() })
           .pipe(Effect.tap(() => warmth.refreshUser(id, true)))
-      ).pipe(Effect.catchTag(["StorageError", "RpcClientError"], toServerError("SaveLearnedContext"))),
+      ).pipe(internal("SaveLearnedContext")),
     SaveLearnedOutput: ({ modelId, maxOutput }) =>
       Effect.flatMap(userId, (id) =>
         writer
           .SetLearnedOutput({ userId: id, modelId, maxOutput, at: Date.now() })
           .pipe(Effect.tap(() => warmth.refreshUser(id, true)))
-      ).pipe(Effect.catchTag(["StorageError", "RpcClientError"], toServerError("SaveLearnedOutput"))),
+      ).pipe(internal("SaveLearnedOutput")),
     EditModel: ({ modelId, overrides, expectedRowVersion }) =>
       Effect.flatMap(userId, (id) =>
         writer.EditModel({ userId: id, modelId, overrides, expectedRowVersion }).pipe(
@@ -694,14 +579,14 @@ export const makeProviderHandlers = Effect.gen(function* () {
           // A pin saved: its provider's prices are fetched now, off the save's path.
           Effect.tap((model) => Effect.forkDetach(providers.ensureEndpoints(id, model)))
         )
-      ).pipe(Effect.catchTag(["StorageError", "RpcClientError"], toServerError("EditModel"))),
+      ).pipe(internal("EditModel")),
     SetModelHidden: ({ modelId, hidden }) =>
       Effect.flatMap(userId, (id) => writer.SetModelHidden({ userId: id, modelId, hidden })).pipe(
-        Effect.catchTag(["StorageError", "RpcClientError"], toServerError("SetModelHidden"))
+        internal("SetModelHidden")
       ),
     SetModelsHidden: ({ modelIds, hidden }) =>
       Effect.flatMap(userId, (id) => writer.SetModelsHidden({ userId: id, modelIds, hidden })).pipe(
-        Effect.catchTag(["StorageError", "RpcClientError"], toServerError("SetModelsHidden"))
+        internal("SetModelsHidden")
       ),
     GetNetworkSettings: () =>
       admin.pipe(
@@ -716,7 +601,7 @@ export const makeProviderHandlers = Effect.gen(function* () {
       ),
     ListLlmRequests: ({ limit, before }) =>
       Effect.flatMap(userId, (id) => reader.ListLlmRequests({ userId: id, limit, before })).pipe(
-        Effect.catchTag(["StorageError", "RpcClientError"], toServerError("ListLlmRequests"))
+        internal("ListLlmRequests")
       )
   } satisfies Partial<Parameters<typeof AppApi.of>[0]>
   return handlers

@@ -50,7 +50,7 @@ export const cardTextSearchSql = (userId: string, needle: string, parts: Readonl
  * the first match. A row the index matched that the excerpt can't place (case folding beyond
  * what both agree on) is left out, so every hit shown has its match marked.
  */
-export const searchCardText = (
+const searchCardText = (
   sql: SqlClient.SqlClient,
   userId: UserId,
   text: string,

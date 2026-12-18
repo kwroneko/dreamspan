@@ -1,4 +1,3 @@
-import { deletedSince, observeDeletion, type ObservedDeletion } from "@dreamspan/shared/drafts.ts"
 // The text of a summary being edited (ARCHITECTURE §3.10, §16): typed into a server draft
 // that keeps its undo history, and saved as a revision only when the user says so. The
 // rules are the other fields': the draft a save names is the one this tab last saw
@@ -8,10 +7,11 @@ import { deletedSince, observeDeletion, type ObservedDeletion } from "@dreamspan
 // As in the library's fields, text typed is copied into this browser (`editor/backup.ts`)
 // until the server has it: a save that fails, a closed tab or panel, or a reload leaves the
 // copy, which opening the edit again replays, with the base it was typed on.
-import { type Draft, DraftHistoryPolicy } from "@dreamspan/shared/drafts.ts"
+import { type Draft, DraftHistoryPolicy, observeDeletion } from "@dreamspan/shared/drafts.ts"
 import type { LcmSummary } from "@dreamspan/shared/lcm.ts"
 import type { AppError } from "../../errors.ts"
-import { type Copy, copiesOf, dropCopy, keepCopy, makeCopy, pendingOf } from "../editor/backup.ts"
+import { copiesOf } from "../editor/backup.ts"
+import { type DraftBase, draftBaseOf, notSavedError, ProtectedDraftCore } from "../editor/protectedDraftCore.ts"
 import { useEffect, useState } from "react"
 import type { ChatSession, Outcome } from "./session.ts"
 
@@ -44,54 +44,19 @@ export interface SummaryDraftView {
   readonly recovered: number
 }
 
-/** What the text a save sends was typed on (§3.10, "a field's base"): the draft and revision as the tab had them. */
-interface Base {
-  readonly draftId: string | null
-  readonly rowVersion: number | null
-  readonly session: number | null
+interface SummaryBaseExtra {
   /** The revision the text started from; null: the one being edited now. */
   readonly revisionId: LcmSummary["revisionId"] | null
 }
-const baseOf = (draft: Draft | null): Base => ({
-  draftId: draft?.id ?? null,
-  rowVersion: draft?.rowVersion ?? null,
-  session: draft?.session ?? null,
+
+const baseOf = (draft: Draft | null): DraftBase & SummaryBaseExtra => ({
+  ...draftBaseOf(draft),
   // A resting draft (saved, or cancelled) is typed on afresh from the revision shown.
   revisionId: draft?.status === "active" && draft.baseRevision ? (draft.baseRevision as LcmSummary["revisionId"]) : null
 })
 
 export class SummaryDraft {
-  private view: SummaryDraftView = {
-    loading: true,
-    text: "",
-    changed: false,
-    unsaved: false,
-    restored: 0,
-    error: null,
-    displaced: null,
-    outdated: false,
-    recovered: 0
-  }
-  private readonly listeners = new Set<() => void>()
-  /** The draft as the server last answered with it. */
-  private draft: Draft | null = null
-  /**
-   * What the text shown was typed on, which its saves name. It changes only with the text
-   * shown, or when the server answers with exactly the text sent: text restored from a copy
-   * keeps the copy's base until the server has it, whatever the server holds now.
-   */
-  private observedDeletion: ObservedDeletion | null = null
-  private base: Base = baseOf(null)
-  /** Typed here and not saved yet. */
-  private local: string | null = null
-  private edits = 0
-  /** The browser copy of `local`. */
-  private pending: Copy | null = null
-  /** Copies on their way to the server, which a newer one mustn't replace. */
-  private readonly sending = new Set<Copy>()
-  private timer: ReturnType<typeof setTimeout> | null = null
-  /** Replays and saves run one at a time, in order. */
-  private queue: Promise<unknown> = Promise.resolve()
+  private readonly core: ProtectedDraftCore<SummaryDraftView, SummaryBaseExtra>
   private summary: SummaryDraftSubject
   private disposed = false
   private readonly session: SummaryDraftHost
@@ -99,60 +64,56 @@ export class SummaryDraft {
   private readonly backupId: string
   private readonly userId: string
 
+  readonly subscribe: (listener: () => void) => () => void
+  readonly snapshot: () => SummaryDraftView
+
   constructor(session: SummaryDraftHost, userId: string, summary: SummaryDraftSubject) {
     this.forkId = session.snapshot().forkId
     this.backupId = `${summary.id}:${this.forkId ?? ""}`
     this.session = session
     this.userId = userId
     this.summary = summary
+    this.core = new ProtectedDraftCore<SummaryDraftView, SummaryBaseExtra>(
+      {
+        loading: true,
+        text: "",
+        changed: false,
+        unsaved: false,
+        restored: 0,
+        error: null,
+        displaced: null,
+        outdated: false,
+        recovered: 0
+      },
+      null,
+      baseOf(null)
+    )
+    this.subscribe = this.core.subscribe
+    this.snapshot = this.core.snapshot
   }
-
-  readonly subscribe = (listener: () => void) => {
-    this.listeners.add(listener)
-    return () => {
-      this.listeners.delete(listener)
-    }
-  }
-  readonly snapshot = () => this.view
 
   /** Revision named by the text shown, including a recovered or stale draft. */
   get comparisonRevisionId() {
-    return this.base.revisionId ?? this.summary.revisionId
+    return this.core.base.revisionId ?? this.summary.revisionId
   }
 
   get saved() {
     return this.summary
   }
 
-  private set(change: Partial<SummaryDraftView>) {
-    this.view = { ...this.view, ...change }
-    for (const listener of this.listeners) listener()
-  }
-
-  private serial<A>(task: () => Promise<A>): Promise<A> {
-    const run = this.queue.then(task, task)
-    this.queue = run.catch(() => undefined)
-    return run
-  }
-
-  private cancelTimer() {
-    if (this.timer !== null) clearTimeout(this.timer)
-    this.timer = null
-  }
-
   /** The text shown: what's typed, else the draft, else the revision. */
   private shown() {
-    return this.local ?? (this.draft?.status === "active" ? this.draft.content : (this.summary.content ?? ""))
+    return this.core.local ?? (this.core.draft?.status === "active" ? this.core.draft.content : (this.summary.content ?? ""))
   }
 
   private refresh(extra: Partial<SummaryDraftView> = {}) {
     const text = this.shown()
-    this.set({
+    this.core.set({
       text,
       changed: text !== (this.summary.content ?? ""),
-      unsaved: this.local !== null,
+      unsaved: this.core.local !== null,
       outdated:
-        (this.local !== null || this.draft?.status === "active") &&
+        (this.core.local !== null || this.core.draft?.status === "active") &&
         this.comparisonRevisionId !== this.summary.revisionId,
       ...extra
     })
@@ -166,70 +127,53 @@ export class SummaryDraft {
   }
 
   async open() {
-    const edits = this.edits
-    const hadLocal = this.local !== null
+    const edits = this.core.edits
+    const hadLocal = this.core.local !== null
     const result = await this.session.call((client) =>
       client("GetSummaryDraft", { forkId: this.forkId, summaryId: this.summary.id })
     )
     if (this.disposed) return
     if (result.ok) {
-      this.draft = result.value
-      if (this.local === null) this.base = baseOf(result.value)
+      this.core.draft = result.value
+      if (this.core.local === null) this.core.base = baseOf(result.value)
     }
     // Text that never reached the server, oldest first: each goes on top of the draft as it
     // was typed, and a newer one from another tab stays one step back in its history.
-    const copies = [...(await copiesOf(this.userId, this.backupId))].sort((a, b) => a.at - b.at)
-    await this.serial(async () => {
-      let error = result.ok ? null : result.error
-      let restored = 0
-      let displaced = this.view.displaced
-      for (const copy of copies) {
-        const save = pendingOf(copy)
-        if (save?.kind !== "summary" || deletedSince(this.draft, save.payload)) continue
-        this.sending.add(copy)
-        const replayed = await this.session.call((client) => client("SaveSummaryDraft", save.payload))
-        this.sending.delete(copy)
-        restored++
-        if (replayed.ok) {
-          this.draft = replayed.value
-          if (this.local === null) {
-            this.base = baseOf(replayed.value)
-            this.observedDeletion = null
-          }
-          displaced = replayed.value.displaced?.content ?? displaced
-          void dropCopy(copy)
-        } else {
-          // Still not on the server: the box shows it, on the base it was typed on, and the
-          // copy stays until the server has it.
-          if (this.edits === edits && !hadLocal) {
-            if (this.pending !== null && this.pending.at < copy.at) this.pending = null
-          }
-          if (this.pending === null && this.edits === edits && !hadLocal) {
-            this.local = copy.content
-            this.pending = copy
-            this.observedDeletion = save.payload.observedDeletion ?? null
-            this.base = {
-              draftId: save.payload.draftId,
-              rowVersion: save.payload.expectedRowVersion,
-              session: save.payload.expectedSession,
-              revisionId: save.payload.baseRevisionId
-            }
-          }
-          error = replayed.error
-        }
-      }
+    const copies = await copiesOf(this.userId, this.backupId)
+    await this.core.serial(async () => {
+      const replayed = await this.core.replayCopies({
+        copies,
+        kind: "summary",
+        editsAtStart: edits,
+        hadLocal,
+        preferNewerFailure: true,
+        initialError: result.ok ? null : result.error,
+        baseFromDraft: baseOf,
+        baseFromPayload: (p) => ({
+          draftId: p.draftId,
+          rowVersion: p.expectedRowVersion,
+          session: p.expectedSession,
+          revisionId: p.baseRevisionId
+        }),
+        send: (payload) => this.session.call((client) => client("SaveSummaryDraft", payload))
+      })
       if (this.disposed) return
-      this.refresh({ loading: false, error, restored, displaced })
+      this.refresh({
+        loading: false,
+        error: replayed.error,
+        restored: replayed.restored,
+        displaced: replayed.displaced ?? this.core.view.displaced
+      })
     })
   }
 
   /** The save of `content` as typed on the base of the text shown. */
   private payload(content: string) {
-    const base = this.base
+    const base = this.core.base
     return {
       forkId: this.forkId,
       summaryId: this.summary.id,
-      ...(this.observedDeletion === null ? {} : { observedDeletion: this.observedDeletion }),
+      ...(this.core.observedDeletion === null ? {} : { observedDeletion: this.core.observedDeletion }),
       draftId: base.draftId,
       content,
       expectedRowVersion: base.rowVersion,
@@ -238,99 +182,57 @@ export class SummaryDraft {
     }
   }
 
-  /** Copies `content` into this browser, in place of the last copy unless that one is being sent. */
   private keep(content: string) {
-    const previous = this.pending
-    const replaces = previous !== null && !this.sending.has(previous)
-    const copy = makeCopy(
-      this.userId,
-      this.backupId,
-      "summary",
-      { kind: "summary", payload: this.payload(content) },
-      Date.now(),
-      previous === null ? [] : [previous]
-    )
-    this.pending = copy
-    void keepCopy(copy, replaces ? previous : null)
-  }
-
-  /** The copy, once the text it holds is on the server or thrown away on purpose. */
-  private forget() {
-    if (this.pending !== null) void dropCopy(this.pending)
-    this.pending = null
+    void this.core.keep(this.userId, this.backupId, "summary", { kind: "summary", payload: this.payload(content) })
   }
 
   setText(text: string) {
-    this.edits++
+    this.core.edits++
     // The first keystroke fixes the revision, before autosave or another tab's update.
-    if (this.base.revisionId === null) this.base = { ...this.base, revisionId: this.summary.revisionId }
-    this.local = text
+    if (this.core.base.revisionId === null) this.core.base = { ...this.core.base, revisionId: this.summary.revisionId }
+    this.core.local = text
     this.keep(text)
     this.refresh()
-    this.cancelTimer()
-    this.timer = setTimeout(() => void this.save(), SAVE_DELAY_MS)
+    this.core.scheduleSave(SAVE_DELAY_MS, () => void this.save())
   }
 
   /** Saves what was typed now. Saves run one at a time, after a replay. */
   save(): Promise<void> {
-    this.cancelTimer()
-    return this.serial(async () => {
-      const sent = this.local
-      if (sent === null) return
-      const payload = this.payload(sent)
-      const copy = this.pending
-      if (copy !== null) this.sending.add(copy)
-      const result = await this.session.call((client) => client("SaveSummaryDraft", payload))
-      if (copy !== null) this.sending.delete(copy)
-      // The copies are settled even once the edit is closed: that's when they matter most.
-      if (!result.ok) {
-        // A newer copy, typed from this one, has everything this one has.
-        if (copy !== null && this.pending !== copy && this.pending?.ancestors.includes(copy.key)) void dropCopy(copy)
-        if (!this.disposed) this.refresh({ error: result.error })
-        return
-      }
-      // The server has exactly the text sent: what's typed from it is on the draft as it is now.
-      this.draft = result.value
-      const exact = result.value.status === "active" && result.value.content === sent
-      if (exact || this.local === sent) {
-        this.base = baseOf(result.value)
-        this.observedDeletion = null
-      }
-      if (copy !== null) void dropCopy(copy)
-      if (this.local === sent) {
-        this.local = null
-        if (this.pending === copy) this.pending = null
-      } else if (exact && this.local !== null && this.pending !== null && !this.sending.has(this.pending)) {
-        // More typed since: its copy now names the draft as the server has it.
-        this.keep(this.local)
-      }
-      if (this.disposed) return
-      this.refresh({
-        error: exact ? null : deletedElsewhere,
-        recovered: this.view.recovered + result.value.recovered,
-        displaced: result.value.displaced?.content ?? this.view.displaced
-      })
+    return this.core.saveStandard({
+      isDisposed: () => this.disposed,
+      baseFromDraft: baseOf,
+      send: (sent) => this.session.call((client) => client("SaveSummaryDraft", this.payload(sent))),
+      keepLocal: (text) => this.keep(text),
+      onFailure: (error) => this.refresh({ error }),
+      onSettled: (value, exact) =>
+        this.refresh({
+          error: exact ? null : deletedElsewhere,
+          recovered: this.core.view.recovered + value.recovered,
+          displaced: value.displaced?.content ?? this.core.view.displaced
+        })
     })
   }
 
   /** Everything typed, on the server. */
-  async flush() {
-    await this.save()
-    while (this.local !== null && this.view.error === null) await this.save()
+  flush() {
+    return this.core.flush(
+      () => this.save(),
+      () => this.core.view.error
+    )
   }
 
   /** A page of the edit's states, newest first; `before` pages on past a seq. */
   async history(before?: number, limit = DraftHistoryPolicy.maxEntries + 1) {
     await this.flush()
-    if (this.local !== null) return { ok: false as const, error: this.view.error ?? notSaved }
-    if (this.draft === null) {
+    if (this.core.local !== null) return { ok: false as const, error: this.core.view.error ?? notSaved }
+    if (this.core.draft === null) {
       // The edit's draft rests between saves: its states from before them are listed too.
       const read = await this.session.call((client) =>
         client("GetSummaryDraft", { forkId: this.forkId, summaryId: this.summary.id })
       )
       if (!read.ok) return read
-      this.draft ??= read.value
-      if (this.draft === null) return { ok: true as const, value: [] }
+      this.core.draft ??= read.value
+      if (this.core.draft === null) return { ok: true as const, value: [] }
     }
     return this.session.call((client) =>
       client("SummaryDraftHistory", {
@@ -350,26 +252,26 @@ export class SummaryDraft {
   }
 
   async restoreState(seq: number): Promise<boolean> {
-    const picked = this.view.text
+    const picked = this.core.view.text
     await this.flush()
-    return this.serial(async () => {
-      if (this.local !== null || this.draft === null || this.view.text !== picked) return false
+    return this.core.serial(async () => {
+      if (this.core.local !== null || this.core.draft === null || this.core.view.text !== picked) return false
       const result = await this.session.call((client) =>
         client("RestoreSummaryDraft", {
           forkId: this.forkId,
           summaryId: this.summary.id,
-          draftId: this.draft!.id,
+          draftId: this.core.draft!.id,
           seq,
-          expectedRowVersion: this.draft!.rowVersion
+          expectedRowVersion: this.core.draft!.rowVersion
         })
       )
       if (!result.ok) {
         this.refresh({ error: result.error })
         return false
       }
-      this.draft = result.value
-      this.base = baseOf(result.value)
-      if (this.local !== null) this.keep(this.local)
+      this.core.draft = result.value
+      this.core.base = baseOf(result.value)
+      if (this.core.local !== null) this.keep(this.core.local)
       this.refresh({ error: null })
       return true
     })
@@ -382,8 +284,8 @@ export class SummaryDraft {
    */
   async commit(): Promise<Outcome<{ readonly done: boolean }>> {
     await this.flush()
-    if (this.local !== null) return { ok: false, error: this.view.error ?? notSaved }
-    const draft = this.draft
+    if (this.core.local !== null) return { ok: false, error: this.core.view.error ?? notSaved }
+    const draft = this.core.draft
     const content = this.shown()
     const result = await this.session.call((client) =>
       client("EditSummary", {
@@ -398,25 +300,25 @@ export class SummaryDraft {
       this.refresh({ error: result.error })
       return result
     }
-    const recovered = this.view.recovered + result.value.recovered
+    const recovered = this.core.view.recovered + result.value.recovered
     const now = this.shown()
     if (result.value.summary.rowVersion >= this.summary.rowVersion) this.summary = result.value.summary
     // The draft holding the text committed is ended; one holding text typed since isn't.
-    if (this.draft?.content === content) this.draft = null
+    if (this.core.draft?.content === content) this.core.draft = null
     if (now !== content) {
-      if (this.local !== null) {
+      if (this.core.local !== null) {
         // Typed from the text the server now has as a revision: its copy names that revision.
-        this.base = { ...this.base, revisionId: result.value.summary.revisionId }
-        if (this.pending !== null && !this.sending.has(this.pending)) this.keep(this.local)
+        this.core.base = { ...this.core.base, revisionId: result.value.summary.revisionId }
+        if (this.core.pending !== null && !this.core.sending.has(this.core.pending)) this.keep(this.core.local)
       }
       this.refresh({ error: null, recovered })
       return { ok: true, value: { done: false } }
     }
-    this.draft = null
-    this.cancelTimer()
-    this.local = null
-    this.forget()
-    this.base = baseOf(null)
+    this.core.draft = null
+    this.core.cancelTimer()
+    this.core.local = null
+    this.core.forget()
+    this.core.base = baseOf(null)
     this.refresh({ error: null, recovered })
     void this.rebase()
     return { ok: true, value: { done: true } }
@@ -430,15 +332,17 @@ export class SummaryDraft {
    * the save queue, so a save typed meanwhile waits for it and goes on the draft read.
    */
   private rebase() {
-    return this.serial(async () => {
+    return this.core.serial(async () => {
       const read = await this.session.call((client) =>
         client("GetSummaryDraft", { forkId: this.forkId, summaryId: this.summary.id })
       )
-      if (this.disposed || !read.ok || this.draft !== null) return
-      this.draft = read.value
+      if (this.disposed || !read.ok || this.core.draft !== null) return
+      this.core.draft = read.value
       // Text typed since keeps the revision it was typed on; its copy now names the draft.
-      this.base = { ...baseOf(read.value), revisionId: this.local === null ? null : this.base.revisionId }
-      if (this.local !== null && this.pending !== null && !this.sending.has(this.pending)) this.keep(this.local)
+      this.core.base = { ...baseOf(read.value), revisionId: this.core.local === null ? null : this.core.base.revisionId }
+      if (this.core.local !== null && this.core.pending !== null && !this.core.sending.has(this.core.pending)) {
+        this.keep(this.core.local)
+      }
     })
   }
 
@@ -448,10 +352,10 @@ export class SummaryDraft {
    */
   async discard(): Promise<Outcome<unknown>> {
     await this.flush()
-    if (this.local !== null) return { ok: false, error: this.view.error ?? notSaved }
-    const draft = this.draft
+    if (this.core.local !== null) return { ok: false, error: this.core.view.error ?? notSaved }
+    const draft = this.core.draft
     if (draft === null || draft.status !== "active") {
-      this.forget()
+      this.core.forget()
       this.refresh({ error: null })
       return { ok: true, value: null }
     }
@@ -464,52 +368,37 @@ export class SummaryDraft {
       })
     )
     if (result.ok) {
-      this.draft = result.value
+      this.core.draft = result.value
       // Our own acknowledged Cancel precedes this later typing. Keep its comparison
       // revision and refile its copy on the acknowledged deletion before saving anew.
-      if (this.local !== null) {
-        this.observedDeletion = observeDeletion(result.value)
-        this.keep(this.local)
-        this.refresh({ error: typedDuringCancel, recovered: this.view.recovered + result.value.recovered })
+      if (this.core.local !== null) {
+        this.core.observedDeletion = observeDeletion(result.value)
+        this.keep(this.core.local)
+        this.refresh({ error: typedDuringCancel, recovered: this.core.view.recovered + result.value.recovered })
         return { ok: false, error: typedDuringCancel }
       }
-      this.base = baseOf(result.value)
-      this.observedDeletion = null
-      this.forget()
-      this.refresh({ error: null, recovered: this.view.recovered + result.value.recovered })
+      this.core.base = baseOf(result.value)
+      this.core.observedDeletion = null
+      this.core.forget()
+      this.refresh({ error: null, recovered: this.core.view.recovered + result.value.recovered })
     } else this.refresh({ error: result.error })
     return result
   }
 
   /** Sends a change not on the server yet on the way out; settled once that save has. */
   dispose(): Promise<void> {
-    this.cancelTimer()
+    this.core.cancelTimer()
     const saved = this.save()
     this.disposed = true
     return saved
   }
 }
 
-const typedDuringCancel: AppError = {
-  tag: "NotSaved",
-  message: "You typed more while the edit was being cancelled, so it stays open with that text.",
-  problems: [],
-  reason: null
-}
-
-const notSaved: AppError = {
-  tag: "NotSaved",
-  message: "A change isn't on the server yet. Wait for it to be kept, then try again.",
-  problems: [],
-  reason: null
-}
-
-const deletedElsewhere: AppError = {
-  tag: "NotSaved",
-  message: "This text was deleted elsewhere. Find your copy in recovered texts.",
-  problems: [],
-  reason: null
-}
+const typedDuringCancel = notSavedError(
+  "You typed more while the edit was being cancelled, so it stays open with that text."
+)
+const notSaved = notSavedError("A change isn't on the server yet. Wait for it to be kept, then try again.")
+const deletedElsewhere = notSavedError("This text was deleted elsewhere. Find your copy in recovered texts.")
 
 /**
  * One draft per summary and branch on the page (owner, 2026-11-23: a summary's text opened in its

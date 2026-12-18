@@ -48,16 +48,16 @@ import { internal } from "./internal.ts"
 const KiB = 1024
 const MiB = 1024 * KiB
 /** How long the text must stay the same before its addresses are copied. */
-export const SETTLE_MS = 1_500
+const SETTLE_MS = 1_500
 /** A failed address is asked again on a later change, but not sooner than this. */
 export const RETRY_FAILED_MS = 30_000
 /** Addresses an account's CSS may have copied: stylesheets, fonts and images together. */
 export const MAX_FILES = 64
 /** What an account's copies may take together. */
-export const MAX_TOTAL_BYTES = 32 * MiB
-export const MAX_STYLESHEET_BYTES = 512 * KiB
-export const MAX_FONT_BYTES = 4 * MiB
-export const MAX_IMAGE_BYTES = 8 * MiB
+const MAX_TOTAL_BYTES = 32 * MiB
+const MAX_STYLESHEET_BYTES = 512 * KiB
+const MAX_FONT_BYTES = 4 * MiB
+const MAX_IMAGE_BYTES = 8 * MiB
 /** The imported stylesheets' text, copied, at most. */
 const MAX_IMPORTED_TEXT = 512 * KiB
 /** Distinct stylesheets one stylesheet (or the account's CSS) may import. */
@@ -115,7 +115,7 @@ const IMAGE_TYPES: ReadonlySet<string> = new Set([
   "image/svg+xml"
 ])
 /** What `/media/css/` serves: fonts and images, never a stylesheet or a page. */
-export const CUSTOM_CSS_SERVED: ReadonlySet<string> = new Set([...FONT_TYPES, ...IMAGE_TYPES])
+const CUSTOM_CSS_SERVED: ReadonlySet<string> = new Set([...FONT_TYPES, ...IMAGE_TYPES])
 
 /**
  * A current browser's User-Agent: web font services pick the format by it (Google Fonts sends
@@ -124,7 +124,7 @@ export const CUSTOM_CSS_SERVED: ReadonlySet<string> = new Set([...FONT_TYPES, ..
 const BROWSER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
-export type CopyKind = "stylesheet" | "file"
+type CopyKind = "stylesheet" | "file"
 
 const head = async (path: string, size: number, bytes: number) => {
   const file = await open(path, "r")
@@ -206,7 +206,7 @@ export const makeCustomCssFetcher = (
 class Budget extends Error {}
 
 /** Why an address wasn't copied, briefly, for the user. */
-export const failureReason = (error: unknown, kind: CopyKind): string => {
+const failureReason = (error: unknown, kind: CopyKind): string => {
   if (error instanceof Budget) return error.message
   if (error instanceof RedirectRefused) return "It moved to an address that can't be copied."
   if (error instanceof ExternalMediaRefused) {

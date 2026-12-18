@@ -70,14 +70,14 @@ export type ParsedPostSyncModel =
   | { readonly kind: "model"; readonly connection: string; readonly model: string }
 
 /** Converts an account-level `prepModel` setting into the canonical string pick (`"same"`, `"summary"`, or `"<conn> <model>"`). */
-export const accountPrepModelPick = (prepModel: AccountPrepDefaults["prepModel"]): string => {
+const accountPrepModelPick = (prepModel: AccountPrepDefaults["prepModel"]): string => {
   if (!prepModel) return "same"
   if (prepModel === "summary") return "summary"
   return `${prepModel.connection} ${prepModel.model}`
 }
 
 /** Converts an account-level `postSyncModel` setting into its canonical string pick. */
-export const accountPostSyncModelPick = (
+const accountPostSyncModelPick = (
   postSyncModel: AccountPrepDefaults["postSyncModel"],
   legacyPostSync?: boolean
 ): string => {
@@ -109,11 +109,11 @@ export const parsePostSyncModelPick = (pick: string | null | undefined): ParsedP
 }
 
 /** Converts an account-level `imageModel` setting into its canonical `"<conn> <model>"` pick or null. */
-export const accountImageModelPick = (imageModel: AccountPrepDefaults["imageModel"]): string | null =>
+const accountImageModelPick = (imageModel: AccountPrepDefaults["imageModel"]): string | null =>
   imageModel ? `${imageModel.connection} ${imageModel.model}` : null
 
 /** Converts an account-level `sidecarModel` setting into its canonical string pick. */
-export const accountSidecarModelPick = (sidecarModel: AccountPrepDefaults["sidecarModel"]): string => {
+const accountSidecarModelPick = (sidecarModel: AccountPrepDefaults["sidecarModel"]): string => {
   if (!sidecarModel) return "off"
   if (typeof sidecarModel === "string") return sidecarModel
   return `${sidecarModel.connection} ${sidecarModel.model}`

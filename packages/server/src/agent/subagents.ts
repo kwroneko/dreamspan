@@ -1278,12 +1278,7 @@ const carryOn = (
       return yield* answer("done", body, notes.filter((n) => n !== "").join(" "), false)
     }
     // Started by this very run (it can't be carried on into itself): never run twice.
-    let snapshot: ChildSnapshot | null = null
-    try {
-      snapshot = prior.snapshot === null ? null : (JSON.parse(prior.snapshot) as ChildSnapshot)
-    } catch {
-      snapshot = null
-    }
+    const snapshot = parseChildSnapshot(prior.snapshot)
     const model = snapshot?.inputs?.model ?? null
     if (prior.spawnedBy === ctx.rolloutId || !snapshot?.request || !model)
       return yield* answer("not_resumed", (prior.partial ?? "").slice(0, REPORT_CHARS), NOT_RESUMED, true)
@@ -1355,29 +1350,14 @@ const carryOn = (
       } else plan = { ...plan, transcript: kept }
     }
     const unread = undelivered(ctx.transcript?.() ?? [], prior.handle, plan.transcript)
-    const fork = forkOf(snapshot)
-    // Where it worked (§3.3): its copy, made again if it was removed meanwhile.
-    const workspace = yield* placeAgain(ctx, host, snapshot.subagent?.workspace)
-    if (typeof workspace === "string")
+    const prepared = yield* preparePriorSubagent(ctx, host, snapshot, model, at)
+    if (!prepared.ok)
       return yield* answer(
         "not_resumed",
         (prior.partial ?? "").slice(0, REPORT_CHARS),
-        `${NOT_RESUMED} ${workspace}`,
+        `${NOT_RESUMED} ${prepared.error}`,
         true
       )
-    // Its copy, if made again, goes again unless the run carrying it on takes it over (§3.3).
-    let dropOnExit = workspace?.copy !== undefined
-    if (workspace?.copy) {
-      const copy = workspace.copy
-      yield* Effect.addFinalizer(() => (dropOnExit ? dropCopy(userId, copy) : Effect.void))
-    }
-    // Its tools now: what it was given, among the resumed reply's and the grants now (§6.1).
-    const given = new Set((snapshot.agent?.tools ?? []).map((t) => t.name))
-    const { tools, frozen } = yield* childTools(ctx, host, (t) => given.has(t.id), !fork)
-    // Its limits as they applied (§6.2), and the reply's places and spend now (§6.3).
-    const now = at.limits
-    const kind = yield* registeredType(snapshot.subagent?.type)
-    const caps = snapshot.subagent?.caps ?? capsFor(kind, now, undefined)
     const rolloutId = uuidv7()
     carry?.saving(rolloutId)
     const resumed = yield* writer
@@ -1397,23 +1377,18 @@ const carryOn = (
     if (Option.isNone(resumed) || "refused" in resumed.value || resumed.value.existing) {
       // A copy made again for it goes again unchanged; one a child of it uses stays.
       if (Option.isSome(resumed) && !("refused" in resumed.value && resumed.value.refused !== "running"))
-        dropOnExit = false
+        prepared.keepCopy()
       return refuse("The subagent couldn't be carried on. Call agent again if you still need the task done.")
     }
-    dropOnExit = false
+    prepared.keepCopy()
     return yield* runChild(ctx, host, {
       rolloutId: resumed.value.rolloutId,
       handle: prior.handle,
       row: { ...prior.row, rolloutId: resumed.value.rolloutId, status: "running", ms: null, cost: null, resumed: true },
-      generation: childGeneration(host, snapshot.request, model, snapshot.inputs?.leafSlotId ?? null),
-      tools,
-      frozen,
-      limits: {
-        caps,
-        runCost: runCostFor(kind, now),
-        runConcurrent: now.runConcurrent,
-        accountConcurrent: now.accountConcurrent
-      },
+      generation: prepared.generation,
+      tools: prepared.tools,
+      frozen: prepared.frozen,
+      limits: prepared.limits,
       resume: {
         transcript: plan.transcript,
         ...(plan.continuation === undefined ? {} : { continuation: plan.continuation }),
@@ -1424,9 +1399,65 @@ const carryOn = (
       ...(unread.length > 0 ? { inbox: unread.map(fromParent) } : {}),
       ...(carry ? { onRunning: carry.onRunning } : {}),
       ...(carry?.ready ? { ready: carry.ready } : {}),
-      ...(fork ? { fork } : {}),
-      ...(workspace ? { workspace } : {})
+      ...(prepared.fork ? { fork: prepared.fork } : {}),
+      ...(prepared.workspace ? { workspace: prepared.workspace } : {})
     })
+  })
+
+const parseChildSnapshot = (raw: string | null): ChildSnapshot | null => {
+  try {
+    return raw === null ? null : (JSON.parse(raw) as ChildSnapshot)
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Shared workspace, tool-subset, limit, and finalizer preparation for resuming or continuing
+ * a prior subagent run. Registers the copy-drop finalizer on the caller's Scope; call
+ * `keepCopy()` once the new run or an existing running child owns the workspace.
+ */
+const preparePriorSubagent = (
+  ctx: ToolContext,
+  host: Host,
+  snapshot: ChildSnapshot,
+  model: NonNullable<NonNullable<ChildSnapshot["inputs"]>["model"]>,
+  at: NonNullable<Effect.Success<ReturnType<typeof modelsAt>>>
+) =>
+  Effect.gen(function* () {
+    const fork = forkOf(snapshot)
+    const workspace = yield* placeAgain(ctx, host, snapshot.subagent?.workspace)
+    if (typeof workspace === "string") return { ok: false as const, error: workspace }
+    // Its copy, if made again, goes again unless the run carrying it on takes it over (§3.3).
+    let dropOnExit = workspace?.copy !== undefined
+    if (workspace?.copy) {
+      const copy = workspace.copy
+      yield* Effect.addFinalizer(() => (dropOnExit ? dropCopy(ctx.userId, copy) : Effect.void))
+    }
+    const given = new Set((snapshot.agent?.tools ?? []).map((t) => t.name))
+    const { tools, frozen } = yield* childTools(ctx, host, (t) => given.has(t.id), !fork)
+    const now = at.limits
+    const kind = yield* registeredType(snapshot.subagent?.type)
+    const caps = snapshot.subagent?.caps ?? capsFor(kind, now, undefined)
+    return {
+      ok: true as const,
+      fork,
+      workspace,
+      tools,
+      frozen,
+      kind,
+      now,
+      limits: {
+        caps,
+        runCost: runCostFor(kind, now),
+        runConcurrent: now.runConcurrent,
+        accountConcurrent: now.accountConcurrent
+      },
+      generation: childGeneration(host, snapshot.request!, model, snapshot.inputs?.leafSlotId ?? null),
+      keepCopy: () => {
+        dropOnExit = false
+      }
+    }
   })
 
 const NOT_RESUMED = "This subagent couldn't be resumed, and wasn't started again, so nothing it did repeats."
@@ -2231,12 +2262,7 @@ const continueChild = (
 ): Effect.Effect<ToolOutput, never, Scope.Scope> =>
   Effect.gen(function* () {
     const { userId, writer } = ctx
-    let snapshot: ChildSnapshot | null = null
-    try {
-      snapshot = prior.snapshot === null ? null : (JSON.parse(prior.snapshot) as ChildSnapshot)
-    } catch {
-      snapshot = null
-    }
+    const snapshot = parseChildSnapshot(prior.snapshot)
     const model = snapshot?.inputs?.model ?? null
     if (!snapshot?.request || !model)
       return refuse(`${prior.handle} can't be carried on. Start a new subagent with agent if you still need it.`)
@@ -2273,22 +2299,8 @@ const continueChild = (
     }
     if (!transcript.some((m) => m.role === "rpRequest"))
       return refuse(`${prior.handle} can't be carried on. Start a new subagent with agent if you still need it.`)
-    // Its tools as it was given them, among the reply's and the grants now (§6.1); its limits as
-    // they applied, counted from this run on, and the reply's places and spend now (§6.2, §6.3).
-    const fork = forkOf(snapshot)
-    const workspace = yield* placeAgain(ctx, host, snapshot.subagent?.workspace)
-    if (typeof workspace === "string") return refuse(`${prior.handle} can't be carried on. ${workspace}`)
-    // Its copy, if made again, goes again unless the run carrying it on takes it over (§3.3).
-    let dropOnExit = workspace?.copy !== undefined
-    if (workspace?.copy) {
-      const copy = workspace.copy
-      yield* Effect.addFinalizer(() => (dropOnExit ? dropCopy(userId, copy) : Effect.void))
-    }
-    const given = new Set((snapshot.agent?.tools ?? []).map((t) => t.name))
-    const { tools, frozen } = yield* childTools(ctx, host, (t) => given.has(t.id), !fork)
-    const now = at.limits
-    const kind = yield* registeredType(snapshot.subagent?.type)
-    const caps = snapshot.subagent?.caps ?? capsFor(kind, now, undefined)
+    const prepared = yield* preparePriorSubagent(ctx, host, snapshot, model, at)
+    if (!prepared.ok) return refuse(`${prior.handle} can't be carried on. ${prepared.error}`)
     const rolloutId = uuidv7()
     const continued = yield* writer
       .ContinueSubagent({
@@ -2301,14 +2313,14 @@ const continueChild = (
         steps: countSteps(transcript),
         keptCalls,
         background,
-        perRun: now.perRun,
-        runCost: runCostFor(kind, now),
+        perRun: prepared.now.perRun,
+        runCost: prepared.limits.runCost,
         versionId: ctx.versionId
       })
       .pipe(Effect.option)
     // Not carried on: a copy made again for it goes again unchanged; one a running child uses stays.
     if (Option.isSome(continued) && !("refused" in continued.value && continued.value.refused !== "running"))
-      dropOnExit = false
+      prepared.keepCopy()
     if (Option.isNone(continued)) return refuse(`${prior.handle} couldn't be carried on. Try again.`)
     if ("refused" in continued.value)
       return refuse(
@@ -2337,23 +2349,18 @@ const continueChild = (
         continued: true,
         ...(background ? { background: true } : {})
       },
-      generation: childGeneration(host, snapshot.request, model, snapshot.inputs?.leafSlotId ?? null),
-      tools,
-      frozen,
-      limits: {
-        caps,
-        runCost: runCostFor(kind, now),
-        runConcurrent: now.runConcurrent,
-        accountConcurrent: now.accountConcurrent
-      },
+      generation: prepared.generation,
+      tools: prepared.tools,
+      frozen: prepared.frozen,
+      limits: prepared.limits,
       // Its run so far is the start of this one: its limits count from here.
       resume: { transcript, historical: transcript.length },
       inbox: [fromParent(message)],
       ...(background ? { background: true } : {}),
-      ...(fork ? { fork } : {}),
-      ...(workspace ? { workspace } : {})
+      ...(prepared.fork ? { fork: prepared.fork } : {}),
+      ...(prepared.workspace ? { workspace: prepared.workspace } : {})
     }
-    dropOnExit = false
+    prepared.keepCopy()
     if (!background) return yield* runChild(ctx, host, start)
     host.background!(
       ctx.toolCallId,

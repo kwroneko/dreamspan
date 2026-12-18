@@ -72,11 +72,11 @@ export const FINISH_POST = "finish_post"
 export const FINISH_SIDECAR = "finish_sidecar"
 
 /** Default base instructions for `agent_writer` Phase 1 (DM / referee Prep) when `utility_prompts.prep_prompt` is empty. */
-export const DEFAULT_AGENT_PREP_PROMPT =
+const DEFAULT_AGENT_PREP_PROMPT =
   "You are the behind-the-scenes DM and rules referee preparing this turn before another model writes the prose reply. Look up any needed lore or rules, roll dice for uncertain actions or NPC checks, update your DM and HUD notes, and decide the turn's concrete outcomes and hooks. Do NOT write story prose or dictate exact dialogue or wording—keep your handoff to concise decisions, mechanics, and facts so the writer has creative freedom."
 
 /** Default base instructions for `research_writer` / `research_agent` Phase 1 (Research Prep) when `utility_prompts.prep_prompt` is empty. */
-export const DEFAULT_RESEARCH_PREP_PROMPT =
+const DEFAULT_RESEARCH_PREP_PROMPT =
   "You are a behind-the-scenes research librarian preparing context before another model writes the reply. Only look up lore, past events, notes, or rules when the turn genuinely needs information not already in context. Do NOT write story prose, decide how the scene unfolds, or script NPC dialogue or reactions. If this is routine dialogue or everything needed is already in context, call finish_prep immediately with an empty brief—doing nothing is the right default."
 
 /** Default base instructions shown in the Preset Editor when `utility_prompts.prep_prompt` is empty. */

@@ -1632,17 +1632,58 @@ export const layer = (options: ProvidersOptions = {}) =>
           return updated
         })
 
-      const getUnoRouterBalance: ProvidersShape["getUnoRouterBalance"] = (userId, connectionId, refresh = false) =>
+      const withRouterPrepared = <A, E>(
+        userId: UserId,
+        connectionId: ConnectionId,
+        check: (prepared: Prepared) => boolean,
+        label: string,
+        fn: (prepared: Prepared, ctx: UnoRouterConnectionContext) => Effect.Effect<A, E>
+      ) =>
         Effect.gen(function* () {
           const prepared = yield* prepare(userId, connectionId)
-          if (!isUnoRouterPrepared(prepared))
-            return yield* providerError("bad_request", `${prepared.connection.name} is not a UnoRouter connection`)
+          if (!check(prepared))
+            return yield* providerError("bad_request", `${prepared.connection.name} is not ${label} connection`)
           return yield* withGatedFetch(
             prepared,
             () => {},
-            (fetchFn) => routeGuard.getBalance(unoRouterCtx(userId, prepared, fetchFn), refresh)
+            (fetchFn) => fn(prepared, unoRouterCtx(userId, prepared, fetchFn))
           )
         })
+
+      const withRouterModel = <A, E>(
+        userId: UserId,
+        connectionId: ConnectionId,
+        modelKey: string,
+        check: (prepared: Prepared) => boolean,
+        label: string,
+        rejectImageOnly: boolean,
+        fn: (args: {
+          readonly prepared: Prepared
+          readonly ctx: UnoRouterConnectionContext
+          readonly model: Model | null
+          readonly isReasoning: boolean | null
+        }) => Effect.Effect<A, E>
+      ) =>
+        Effect.gen(function* () {
+          const prepared = yield* prepare(userId, connectionId)
+          if (!check(prepared))
+            return yield* providerError("bad_request", `${prepared.connection.name} is not ${label} connection`)
+          const models = yield* fromStorage(reader.ListModels({ userId, connectionId, includeHidden: true }))
+          const model = models.find((m) => m.key === modelKey) ?? null
+          if (rejectImageOnly && model && isImageOnlyModel(model))
+            return yield* providerError("unusable", `${modelKey} generates images only; chat route probes don't apply`)
+          const isReasoning = model ? (model.overrides.reasoning ?? model.upstream.reasoning ?? null) : null
+          return yield* withGatedFetch(
+            prepared,
+            () => {},
+            (fetchFn) => fn({ prepared, ctx: unoRouterCtx(userId, prepared, fetchFn), model, isReasoning })
+          )
+        })
+
+      const getUnoRouterBalance: ProvidersShape["getUnoRouterBalance"] = (userId, connectionId, refresh = false) =>
+        withRouterPrepared(userId, connectionId, isUnoRouterPrepared, "a UnoRouter", (_prepared, ctx) =>
+          routeGuard.getBalance(ctx, refresh)
+        )
 
       const getUnoRouterModelHealth: ProvidersShape["getUnoRouterModelHealth"] = (
         userId,
@@ -1650,26 +1691,23 @@ export const layer = (options: ProvidersOptions = {}) =>
         modelKey,
         refresh = false
       ) =>
-        Effect.gen(function* () {
-          const prepared = yield* prepare(userId, connectionId)
-          if (!isUnoRouterPrepared(prepared))
-            return yield* providerError("bad_request", `${prepared.connection.name} is not a UnoRouter connection`)
-          const models = yield* fromStorage(reader.ListModels({ userId, connectionId, includeHidden: true }))
-          const model = models.find((m) => m.key === modelKey) ?? null
-          return yield* withGatedFetch(
-            prepared,
-            () => {},
-            (fetchFn) =>
-              routeGuard.getModelHealth({
-                ctx: unoRouterCtx(userId, prepared, fetchFn),
-                modelKey,
-                model,
-                connectionRouting: undefined,
-                connectionRawRouting: prepared.settings.unorouter,
-                refresh
-              })
-          )
-        })
+        withRouterModel(
+          userId,
+          connectionId,
+          modelKey,
+          isUnoRouterPrepared,
+          "a UnoRouter",
+          false,
+          ({ prepared, ctx, model }) =>
+            routeGuard.getModelHealth({
+              ctx,
+              modelKey,
+              model,
+              connectionRouting: undefined,
+              connectionRawRouting: prepared.settings.unorouter,
+              refresh
+            })
+        )
 
       const getUnoRouterOverview: ProvidersShape["getUnoRouterOverview"] = (
         userId,
@@ -1703,28 +1741,15 @@ export const layer = (options: ProvidersOptions = {}) =>
         group,
         mode
       }) =>
-        Effect.gen(function* () {
-          const prepared = yield* prepare(userId, connectionId)
-          if (!isUnoRouterPrepared(prepared))
-            return yield* providerError("bad_request", `${prepared.connection.name} is not a UnoRouter connection`)
-          const models = yield* fromStorage(reader.ListModels({ userId, connectionId, includeHidden: true }))
-          const model = models.find((m) => m.key === modelKey) ?? null
-          if (model && isImageOnlyModel(model))
-            return yield* providerError("unusable", `${modelKey} generates images only; chat route probes don't apply`)
-          const isReasoning = model ? (model.overrides.reasoning ?? model.upstream.reasoning ?? null) : null
-          return yield* withGatedFetch(
-            prepared,
-            () => {},
-            (fetchFn) =>
-              routeGuard.verifyGroup({
-                ctx: unoRouterCtx(userId, prepared, fetchFn),
-                modelKey,
-                group,
-                mode,
-                isReasoning
-              })
-          )
-        })
+        withRouterModel(
+          userId,
+          connectionId,
+          modelKey,
+          isUnoRouterPrepared,
+          "a UnoRouter",
+          true,
+          ({ ctx, isReasoning }) => routeGuard.verifyGroup({ ctx, modelKey, group, mode, isReasoning })
+        )
 
       const resetRouteGuard: ProvidersShape["resetRouteGuard"] = (userId, connectionId, modelKey, routeId) =>
         Effect.gen(function* () {
@@ -1744,16 +1769,9 @@ export const layer = (options: ProvidersOptions = {}) =>
       }
 
       const getInferHubBalance: ProvidersShape["getInferHubBalance"] = (userId, connectionId, refresh = false) =>
-        Effect.gen(function* () {
-          const prepared = yield* prepare(userId, connectionId)
-          if (!isInferHubPrepared(prepared))
-            return yield* providerError("bad_request", `${prepared.connection.name} is not an InferHub connection`)
-          return yield* withGatedFetch(
-            prepared,
-            () => {},
-            (fetchFn) => routeGuard.getInferHubBalance(unoRouterCtx(userId, prepared, fetchFn), refresh)
-          )
-        })
+        withRouterPrepared(userId, connectionId, isInferHubPrepared, "an InferHub", (_prepared, ctx) =>
+          routeGuard.getInferHubBalance(ctx, refresh)
+        )
 
       const getInferHubModelHealth: ProvidersShape["getInferHubModelHealth"] = (
         userId,
@@ -1761,25 +1779,22 @@ export const layer = (options: ProvidersOptions = {}) =>
         modelKey,
         refresh = false
       ) =>
-        Effect.gen(function* () {
-          const prepared = yield* prepare(userId, connectionId)
-          if (!isInferHubPrepared(prepared))
-            return yield* providerError("bad_request", `${prepared.connection.name} is not an InferHub connection`)
-          const models = yield* fromStorage(reader.ListModels({ userId, connectionId, includeHidden: true }))
-          const model = models.find((m) => m.key === modelKey) ?? null
-          return yield* withGatedFetch(
-            prepared,
-            () => {},
-            (fetchFn) =>
-              routeGuard.getInferHubModelHealth({
-                ctx: unoRouterCtx(userId, prepared, fetchFn),
-                modelKey,
-                model,
-                connectionRawRouting: prepared.settings.inferhub,
-                refresh
-              })
-          )
-        })
+        withRouterModel(
+          userId,
+          connectionId,
+          modelKey,
+          isInferHubPrepared,
+          "an InferHub",
+          false,
+          ({ prepared, ctx, model }) =>
+            routeGuard.getInferHubModelHealth({
+              ctx,
+              modelKey,
+              model,
+              connectionRawRouting: prepared.settings.inferhub,
+              refresh
+            })
+        )
 
       const verifyInferHubRoute: ProvidersShape["verifyInferHubRoute"] = ({
         userId,
@@ -1788,40 +1803,21 @@ export const layer = (options: ProvidersOptions = {}) =>
         routeModelKey,
         mode
       }) =>
-        Effect.gen(function* () {
-          const prepared = yield* prepare(userId, connectionId)
-          if (!isInferHubPrepared(prepared))
-            return yield* providerError("bad_request", `${prepared.connection.name} is not an InferHub connection`)
-          const models = yield* fromStorage(reader.ListModels({ userId, connectionId, includeHidden: true }))
-          const model = models.find((m) => m.key === modelKey) ?? null
-          if (model && isImageOnlyModel(model))
-            return yield* providerError("unusable", `${modelKey} generates images only; chat route probes don't apply`)
-          const isReasoning = model ? (model.overrides.reasoning ?? model.upstream.reasoning ?? null) : null
-          return yield* withGatedFetch(
-            prepared,
-            () => {},
-            (fetchFn) =>
-              routeGuard.verifyInferHubRoute({
-                ctx: unoRouterCtx(userId, prepared, fetchFn),
-                modelKey,
-                routeModelKey,
-                mode,
-                isReasoning
-              })
-          )
-        })
+        withRouterModel(
+          userId,
+          connectionId,
+          modelKey,
+          isInferHubPrepared,
+          "an InferHub",
+          true,
+          ({ ctx, isReasoning }) =>
+            routeGuard.verifyInferHubRoute({ ctx, modelKey, routeModelKey, mode, isReasoning })
+        )
 
       const getNagaBalance: ProvidersShape["getNagaBalance"] = (userId, connectionId, refresh = false) =>
-        Effect.gen(function* () {
-          const prepared = yield* prepare(userId, connectionId)
-          if (!isNagaPrepared(prepared))
-            return yield* providerError("bad_request", `${prepared.connection.name} is not a NagaAI connection`)
-          return yield* withGatedFetch(
-            prepared,
-            () => {},
-            (fetchFn) => routeGuard.getNagaBalance(unoRouterCtx(userId, prepared, fetchFn), refresh)
-          )
-        })
+        withRouterPrepared(userId, connectionId, isNagaPrepared, "a NagaAI", (_prepared, ctx) =>
+          routeGuard.getNagaBalance(ctx, refresh)
+        )
 
       const getNagaModelHealth: ProvidersShape["getNagaModelHealth"] = (
         userId,
@@ -1829,53 +1825,39 @@ export const layer = (options: ProvidersOptions = {}) =>
         modelKey,
         refresh = false
       ) =>
-        Effect.gen(function* () {
-          const prepared = yield* prepare(userId, connectionId)
-          if (!isNagaPrepared(prepared))
-            return yield* providerError("bad_request", `${prepared.connection.name} is not a NagaAI connection`)
-          const models = yield* fromStorage(reader.ListModels({ userId, connectionId, includeHidden: true }))
-          const model = models.find((m) => m.key === modelKey) ?? null
-          return yield* withGatedFetch(
-            prepared,
-            () => {},
-            (fetchFn) =>
-              routeGuard.getNagaModelHealth({
-                ctx: unoRouterCtx(userId, prepared, fetchFn),
-                modelKey,
-                model,
-                connectionRawRouting: prepared.settings.naga,
-                refresh
-              })
-          )
-        })
+        withRouterModel(
+          userId,
+          connectionId,
+          modelKey,
+          isNagaPrepared,
+          "a NagaAI",
+          false,
+          ({ prepared, ctx, model }) =>
+            routeGuard.getNagaModelHealth({
+              ctx,
+              modelKey,
+              model,
+              connectionRawRouting: prepared.settings.naga,
+              refresh
+            })
+        )
 
       const verifyNagaModel: ProvidersShape["verifyNagaModel"] = ({ userId, connectionId, modelKey, mode }) =>
-        Effect.gen(function* () {
-          const prepared = yield* prepare(userId, connectionId)
-          if (!isNagaPrepared(prepared))
-            return yield* providerError("bad_request", `${prepared.connection.name} is not a NagaAI connection`)
-          const models = yield* fromStorage(reader.ListModels({ userId, connectionId, includeHidden: true }))
-          const model = models.find((m) => m.key === modelKey) ?? null
-          if (model && isImageOnlyModel(model))
-            return yield* providerError("unusable", `${modelKey} generates images only; chat route probes don't apply`)
-          const isReasoning = model ? (model.overrides.reasoning ?? model.upstream.reasoning ?? null) : null
-          const mergedNaga = mergeNagaRouting(
-            prepared.settings.naga,
-            { ...model?.upstream.settings, ...model?.overrides.settings }.naga
-          ).effective
-          return yield* withGatedFetch(
-            prepared,
-            () => {},
-            (fetchFn) =>
-              routeGuard.verifyNagaModel({
-                ctx: unoRouterCtx(userId, prepared, fetchFn),
-                modelKey,
-                mode,
-                isReasoning,
-                routing: mergedNaga
-              })
-          )
-        })
+        withRouterModel(
+          userId,
+          connectionId,
+          modelKey,
+          isNagaPrepared,
+          "a NagaAI",
+          true,
+          ({ prepared, ctx, model, isReasoning }) => {
+            const mergedNaga = mergeNagaRouting(
+              prepared.settings.naga,
+              { ...model?.upstream.settings, ...model?.overrides.settings }.naga
+            ).effective
+            return routeGuard.verifyNagaModel({ ctx, modelKey, mode, isReasoning, routing: mergedNaga })
+          }
+        )
 
       const listModels = (prepared: Prepared, onRoute: (description: string) => void, gated = true) => {
         const run = (fetch: typeof globalThis.fetch) =>

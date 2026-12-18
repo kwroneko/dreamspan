@@ -2,25 +2,9 @@
 // request routing payload/header helpers, and dropped-tool header capture.
 import type { ModelUpstream, Price } from "@dreamspan/shared/providers.ts"
 import { buildNagaRoutingPayload, nagaApiOrigin, type EffectiveNagaRouting } from "@dreamspan/shared/nagaRouting.ts"
-import { Effect, Predicate } from "effect"
+import { Effect } from "effect"
+import { getJson, num, record, roundPrice, str } from "./jsonFetch.ts"
 import { type ListedModel, ModelListError, type ListRequest } from "./modelLists.ts"
-
-const record = (value: unknown): Record<string, unknown> | null =>
-  Predicate.isObject(value) ? (value as Record<string, unknown>) : null
-
-const num = (value: unknown): number | undefined => {
-  if (typeof value === "number" && Number.isFinite(value)) return value
-  if (typeof value === "string" && value.trim().length > 0) {
-    const parsed = Number(value)
-    if (Number.isFinite(parsed)) return parsed
-  }
-  return undefined
-}
-
-const str = (value: unknown): string | undefined =>
-  typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined
-
-const roundPrice = (n: number): number => (Number.isFinite(n) ? Number(n.toPrecision(12)) : 0)
 
 export interface NagaCatalogModel {
   readonly id: string
@@ -41,32 +25,6 @@ export interface NagaAccountBalanceSnapshot {
   readonly recentSpendUsd: number | null
   readonly recentRequests: number | null
 }
-
-const getJson = (
-  request: Pick<ListRequest, "fetch" | "headers" | "scrub">,
-  url: string,
-  auth: Record<string, string> = {}
-) =>
-  Effect.gen(function* () {
-    const response = yield* Effect.tryPromise({
-      try: (signal) =>
-        request.fetch(url, { headers: { accept: "application/json", ...auth, ...request.headers }, signal }),
-      catch: (error) => new ModelListError({ reason: "network", status: null, message: String(error) })
-    })
-    if (!response.ok) {
-      const body = yield* Effect.promise(() => response.text().catch(() => ""))
-      return yield* new ModelListError({
-        reason:
-          response.status === 401 || response.status === 403 ? "auth" : response.status === 404 ? "not_found" : "http",
-        status: response.status,
-        message: `${response.status} ${response.statusText}${body ? `: ${request.scrub(body).slice(0, 300)}` : ""}`
-      })
-    }
-    return yield* Effect.tryPromise({
-      try: () => response.json() as Promise<unknown>,
-      catch: () => new ModelListError({ reason: "parse", status: response.status, message: "response is not JSON" })
-    })
-  })
 
 /** Parse NagaAI's `pricing[]` array (USD per token decimal strings) into Dreamspan's per-1M `Price`. */
 export const parseNagaModelPricing = (

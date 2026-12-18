@@ -30,6 +30,60 @@ type AddSelectedVersion = (
 export const makeRolloutWriteHandlers = (addSelectedVersion: AddSelectedVersion) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
+    const copyStateEvents = (input: {
+      readonly sourceRolloutId: string
+      readonly sourceVersionId: string
+      readonly targetRolloutId: string
+      readonly targetVersionId: string
+      readonly chatId: ChatId
+      readonly slotId: string
+      readonly forkId: ForkId
+      readonly now: number
+      readonly keep: (originRef: string | null) => boolean
+    }) =>
+      Effect.gen(function* () {
+        const prefix = `${input.sourceRolloutId}:`
+        const events = yield* sql<{
+          readonly key: string
+          readonly scope: string | null
+          readonly value_json: string
+          readonly origin: string
+          readonly origin_ref: string | null
+          readonly slot_chain_id: string | null
+          readonly slot_depth: number | null
+        }>`
+          SELECT key, scope, value_json, origin, origin_ref, slot_chain_id, slot_depth
+          FROM state_events e WHERE e.version_id = ${input.sourceVersionId} AND ${eventApplies(sql, input.forkId, "e")} ORDER BY e.seq`
+        const copied = events.filter((e) => input.keep(e.origin_ref))
+        if (copied.length === 0) return
+        const [next] = yield* sql<{ n: number }>`
+          SELECT coalesce(max(seq), -1) + 1 AS n FROM state_events
+          WHERE chat_id = ${input.chatId} AND slot_id = ${input.slotId}`
+        for (const [i, e] of copied.entries()) {
+          yield* sql`INSERT INTO state_events ${sql.insert({
+            id: uuidv7(),
+            chat_id: input.chatId,
+            slot_id: input.slotId,
+            version_id: input.targetVersionId,
+            seq: next!.n + i,
+            fork_id: input.forkId,
+            fork_seq: yield* nextSeq(sql, input.chatId),
+            key: e.key,
+            scope: e.scope,
+            value_json: e.value_json,
+            origin: e.origin,
+            origin_ref: e.origin_ref?.startsWith(prefix)
+              ? `${input.targetRolloutId}:${e.origin_ref.slice(prefix.length)}`
+              : e.origin_ref === input.sourceRolloutId
+                ? input.targetRolloutId
+                : e.origin_ref,
+            slot_chain_id: e.slot_chain_id,
+            slot_depth: e.slot_depth,
+            created_at: input.now
+          })}`
+        }
+      })
+
     return {
       StartResumedVersion: ({
         userId,
@@ -137,17 +191,6 @@ export const makeRolloutWriteHandlers = (addSelectedVersion: AddSelectedVersion)
           // kept, so they apply while the new version is shown; the cut calls' stay behind.
           const prefix = `${source.rollout_id}:`
           const kept = new Set(keptCalls.map((id) => effectRef(source.rollout_id, id)))
-          const events = yield* sql<{
-            readonly key: string
-            readonly scope: string | null
-            readonly value_json: string
-            readonly origin: string
-            readonly origin_ref: string | null
-            readonly slot_chain_id: string | null
-            readonly slot_depth: number | null
-          }>`
-            SELECT key, scope, value_json, origin, origin_ref, slot_chain_id, slot_depth
-            FROM state_events e WHERE e.version_id = ${versionId} AND ${eventApplies(sql, added.forkId, "e")} ORDER BY e.seq`
           // A subagent's events (`<child>:<call>`, spec/SUBAGENTS.md §8) go with its `agent` call.
           const spawned = new Map(
             (yield* sql<{ id: string; call: string }>`SELECT r.id, r.spawned_by_call_id AS call FROM rollouts r
@@ -164,39 +207,21 @@ export const makeRolloutWriteHandlers = (addSelectedVersion: AddSelectedVersion)
             const at = ref.indexOf(":")
             return at < 0 ? undefined : spawned.get(ref.slice(0, at + 1))
           }
-          const copied = events.filter((e) => {
-            const call = childCall(e.origin_ref)
-            if (call !== undefined) return keptIds.has(call)
-            return !e.origin_ref?.startsWith(prefix) || kept.has(e.origin_ref)
-          })
-          if (copied.length > 0) {
-            const [next] = yield* sql<{ n: number }>`
-              SELECT coalesce(max(seq), -1) + 1 AS n FROM state_events
-              WHERE chat_id = ${added.chatId} AND slot_id = ${source.slot_id}`
-            for (const [i, e] of copied.entries()) {
-              yield* sql`INSERT INTO state_events ${sql.insert({
-                id: uuidv7(),
-                chat_id: added.chatId,
-                slot_id: source.slot_id,
-                version_id: added.version.id,
-                seq: next!.n + i,
-                fork_id: added.forkId,
-                fork_seq: yield* nextSeq(sql, added.chatId),
-                key: e.key,
-                scope: e.scope,
-                value_json: e.value_json,
-                origin: e.origin,
-                origin_ref: e.origin_ref?.startsWith(prefix)
-                  ? `${rolloutId}:${e.origin_ref.slice(prefix.length)}`
-                  : e.origin_ref === source.rollout_id
-                    ? rolloutId
-                    : e.origin_ref,
-                slot_chain_id: e.slot_chain_id,
-                slot_depth: e.slot_depth,
-                created_at: now
-              })}`
+          yield* copyStateEvents({
+            sourceRolloutId: source.rollout_id,
+            sourceVersionId: versionId,
+            targetRolloutId: rolloutId,
+            targetVersionId: added.version.id,
+            chatId: added.chatId,
+            slotId: source.slot_id,
+            forkId: added.forkId,
+            now,
+            keep: (originRef) => {
+              const call = childCall(originRef)
+              if (call !== undefined) return keptIds.has(call)
+              return !originRef?.startsWith(prefix) || kept.has(originRef)
             }
-          }
+          })
           for (const id of keptCalls)
             yield* sql`INSERT INTO rollout_receipts (rollout_id, tool_call_id, result_json, is_error, created_at)
               SELECT ${rolloutId}, tool_call_id, result_json, is_error, ${now} FROM rollout_receipts
@@ -284,48 +309,18 @@ export const makeRolloutWriteHandlers = (addSelectedVersion: AddSelectedVersion)
             WHERE id = ${added.version.id}`
           // Copy active causal state events attached to the source version EXCEPT those produced by
           // dropped Phase 3 Post-sync tool calls. Never copy llm_requests rows!
-          const prefix = `${source.rollout_id}:`
           const dropped = new Set(dropCallIds.map((id) => effectRef(source.rollout_id, id)))
-          const events = yield* sql<{
-            readonly key: string
-            readonly scope: string | null
-            readonly value_json: string
-            readonly origin: string
-            readonly origin_ref: string | null
-            readonly slot_chain_id: string | null
-            readonly slot_depth: number | null
-          }>`
-            SELECT key, scope, value_json, origin, origin_ref, slot_chain_id, slot_depth
-            FROM state_events e WHERE e.version_id = ${sourceVersionId} AND ${eventApplies(sql, added.forkId, "e")} ORDER BY e.seq`
-          const copied = events.filter((e) => !e.origin_ref || !dropped.has(e.origin_ref))
-          if (copied.length > 0) {
-            const [next] = yield* sql<{ n: number }>`
-              SELECT coalesce(max(seq), -1) + 1 AS n FROM state_events
-              WHERE chat_id = ${added.chatId} AND slot_id = ${source.slot_id}`
-            for (const [i, e] of copied.entries()) {
-              yield* sql`INSERT INTO state_events ${sql.insert({
-                id: uuidv7(),
-                chat_id: added.chatId,
-                slot_id: source.slot_id,
-                version_id: added.version.id,
-                seq: next!.n + i,
-                fork_id: added.forkId,
-                fork_seq: yield* nextSeq(sql, added.chatId),
-                key: e.key,
-                scope: e.scope,
-                value_json: e.value_json,
-                origin: e.origin,
-                origin_ref: e.origin_ref?.startsWith(prefix)
-                  ? `${rolloutId}:${e.origin_ref.slice(prefix.length)}`
-                  : e.origin_ref === source.rollout_id
-                    ? rolloutId
-                    : e.origin_ref,
-                slot_chain_id: e.slot_chain_id,
-                slot_depth: e.slot_depth,
-                created_at: now
-              })}`
-            }
-          }
+          yield* copyStateEvents({
+            sourceRolloutId: source.rollout_id,
+            sourceVersionId,
+            targetRolloutId: rolloutId,
+            targetVersionId: added.version.id,
+            chatId: added.chatId,
+            slotId: source.slot_id,
+            forkId: added.forkId,
+            now,
+            keep: (originRef) => !originRef || !dropped.has(originRef)
+          })
           return added
         }).pipe(transaction(sql, "PrepareSplitSwipe"))
     } satisfies Partial<Handlers>

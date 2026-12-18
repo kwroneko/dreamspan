@@ -38,6 +38,13 @@ import { formatRate } from "../chat/versionMetrics.tsx"
 import { openRouterProvidersAtom } from "./data.ts"
 import { RowsEditor } from "./modelControls.tsx"
 import { isScalar, parseTyped, recordOf, type Row, rowsOf, typeOf } from "./modelForm.ts"
+import {
+  BooleanOverrideSelect,
+  cleanDefined,
+  type InheritMode,
+  InheritModeHeader,
+  parseOptionalNonNeg
+} from "./routingShared.tsx"
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value)
@@ -88,18 +95,6 @@ function useOpenRouterProviderCatalog(connectionId: ConnectionId | null | undefi
     return [...bySlug.values()].sort((a, b) => a.name.localeCompare(b.name))
   }, [live])
   return { providers }
-}
-
-const cleanObject = <T extends Record<string, unknown>>(obj: T): T | undefined => {
-  const entries = Object.entries(obj).filter(([, value]) => value !== undefined)
-  return entries.length > 0 ? (Object.fromEntries(entries) as T) : undefined
-}
-
-const parseOptionalNonNeg = (text: string): number | undefined => {
-  const trimmed = text.trim()
-  if (trimmed === "") return undefined
-  const n = Number(trimmed)
-  return Number.isFinite(n) && n >= 0 ? n : undefined
 }
 
 const thresholdParts = (
@@ -393,7 +388,7 @@ function MaxPriceInputs({
     setDrafts((prev) => ({ ...prev, [key]: text }))
     const parsed = parseOptionalNonNeg(text)
     const next: Record<string, number | undefined> = { ...value, [key]: parsed }
-    onChange(cleanObject(next) as OpenRouterMaxPrice | undefined)
+    onChange(cleanDefined(next) as OpenRouterMaxPrice | undefined)
   }
   return (
     <div className="grid gap-3 sm:grid-cols-2">
@@ -556,7 +551,7 @@ export function OpenRouterConnectionRouting({
   const routing = value ?? {}
   const [extraRows, setExtraRows] = useState<ReadonlyArray<Row>>(() => extraRowsOf(routing))
   const patch = (changes: Partial<Record<keyof OpenRouterRouting, unknown>>) => {
-    const next = cleanObject({ ...routing, ...changes }) as OpenRouterRouting | undefined
+    const next = cleanDefined({ ...routing, ...changes }) as OpenRouterRouting | undefined
     onChange(next)
   }
   const secondaryCount = countSecondary(routing)
@@ -818,8 +813,6 @@ const formatEndpointTooltip = (endpoint: ModelEndpoint): string => {
 const formatTokensShort = (n: number) => (n >= 1000 ? `${Math.round(n / 100) / 10}k` : String(n))
 
 const fetchedTimeFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "short", timeStyle: "short" })
-
-type InheritMode = "inherit" | "custom" | "clear"
 
 const listModeOf = (
   modelRecord: Readonly<Record<string, unknown>>,
@@ -1279,30 +1272,21 @@ export function OpenRouterModelRouting({
             }
           />
         </Field>
-        <Field
+        <BooleanOverrideSelect
           label="Zero Data Retention (ZDR)"
           about="Restrict this model to ZDR endpoints, or opt out of the connection’s ZDR default. Note: cannot override ZDR enforced in your OpenRouter website privacy settings."
-        >
-          <Select
-            items={[
-              { value: "inherit", label: `Connection default (${connZdrLabel})` },
-              { value: "yes", label: "ZDR only", description: "Require Zero Data Retention endpoints." },
-              {
-                value: "no",
-                label: "Allow non-ZDR",
-                description: "Overrides the connection’s ZDR setting for this model."
-              }
-            ]}
-            value={
-              !Object.hasOwn(routingRecord, "zdr") || routingRecord.zdr === undefined
-                ? "inherit"
-                : routingRecord.zdr === true
-                  ? "yes"
-                  : "no"
-            }
-            onValueChange={(next) => updateRouting({ zdr: next === "inherit" ? undefined : next === "yes" })}
-          />
-        </Field>
+          inheritLabel={`Connection default (${connZdrLabel})`}
+          trueLabel="ZDR only"
+          trueDescription="Require Zero Data Retention endpoints."
+          falseLabel="Allow non-ZDR"
+          falseDescription="Overrides the connection’s ZDR setting for this model."
+          value={
+            !Object.hasOwn(routingRecord, "zdr") || routingRecord.zdr === undefined
+              ? undefined
+              : routingRecord.zdr === true
+          }
+          onChange={(zdr) => updateRouting({ zdr })}
+        />
         <Field label="Data collection" about="Whether providers that store or train on prompts may serve this model.">
           <Select
             items={[
@@ -1318,53 +1302,39 @@ export function OpenRouterModelRouting({
             onValueChange={(next) => updateRouting({ data_collection: next === "inherit" ? undefined : next })}
           />
         </Field>
-        <Field
+        <BooleanOverrideSelect
           label="Allow fallback providers"
           about="Whether OpenRouter may use backup providers when primary or ordered providers fail."
-        >
-          <Select
-            items={[
-              { value: "inherit", label: `Connection default (${connFbLabel})` },
-              { value: "yes", label: "Allow" },
-              { value: "no", label: "Forbid" }
-            ]}
-            value={
-              !Object.hasOwn(routingRecord, "allow_fallbacks") || routingRecord.allow_fallbacks === undefined
-                ? "inherit"
-                : routingRecord.allow_fallbacks === true
-                  ? "yes"
-                  : "no"
-            }
-            onValueChange={(next) =>
-              updateRouting({ allow_fallbacks: next === "inherit" ? undefined : next === "yes" })
-            }
-          />
-        </Field>
+          inheritLabel={`Connection default (${connFbLabel})`}
+          trueLabel="Allow"
+          falseLabel="Forbid"
+          value={
+            !Object.hasOwn(routingRecord, "allow_fallbacks") || routingRecord.allow_fallbacks === undefined
+              ? undefined
+              : routingRecord.allow_fallbacks === true
+          }
+          onChange={(allow_fallbacks) => updateRouting({ allow_fallbacks })}
+        />
       </div>
 
       {/* Provider allowlist (only) */}
       <div className="flex flex-col gap-2">
         {connHasOnly && (
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs text-muted">
-              Connection allowlist: <span className="font-mono">{conn.only!.join(", ")}</span>
-            </span>
-            <Segmented
-              label="Allowlist inheritance"
-              size="compact"
-              value={onlyMode}
-              onValueChange={(mode) => {
-                if (mode === "inherit") updateRouting({ only: undefined })
-                else if (mode === "clear") updateRouting({ only: null })
-                else updateRouting({ only: modelOnly.length > 0 ? modelOnly : [...(conn.only ?? [])] })
-              }}
-              options={[
-                { value: "inherit", label: "Use connection" },
-                { value: "custom", label: "Custom" },
-                { value: "clear", label: "Allow any" }
-              ]}
-            />
-          </div>
+          <InheritModeHeader
+            summary={
+              <>
+                Connection allowlist: <span className="font-mono">{conn.only!.join(", ")}</span>
+              </>
+            }
+            segmentedLabel="Allowlist inheritance"
+            mode={onlyMode}
+            clearLabel="Allow any"
+            onChange={(mode) => {
+              if (mode === "inherit") updateRouting({ only: undefined })
+              else if (mode === "clear") updateRouting({ only: null })
+              else updateRouting({ only: modelOnly.length > 0 ? modelOnly : [...(conn.only ?? [])] })
+            }}
+          />
         )}
         {(!connHasOnly || onlyMode === "custom") && (
           <ProviderSlugPicker
@@ -1437,26 +1407,21 @@ export function OpenRouterModelRouting({
       {/* Preferred order */}
       <div className="flex flex-col gap-2">
         {connHasOrder && (
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs text-muted">
-              Connection order: <span className="font-mono">{conn.order!.join(" → ")}</span>
-            </span>
-            <Segmented
-              label="Preferred order inheritance"
-              size="compact"
-              value={orderMode}
-              onValueChange={(mode) => {
-                if (mode === "inherit") updateRouting({ order: undefined })
-                else if (mode === "clear") updateRouting({ order: null })
-                else updateRouting({ order: modelOrder.length > 0 ? modelOrder : [...(conn.order ?? [])] })
-              }}
-              options={[
-                { value: "inherit", label: "Use connection" },
-                { value: "custom", label: "Custom" },
-                { value: "clear", label: "No order" }
-              ]}
-            />
-          </div>
+          <InheritModeHeader
+            summary={
+              <>
+                Connection order: <span className="font-mono">{conn.order!.join(" → ")}</span>
+              </>
+            }
+            segmentedLabel="Preferred order inheritance"
+            mode={orderMode}
+            clearLabel="No order"
+            onChange={(mode) => {
+              if (mode === "inherit") updateRouting({ order: undefined })
+              else if (mode === "clear") updateRouting({ order: null })
+              else updateRouting({ order: modelOrder.length > 0 ? modelOrder : [...(conn.order ?? [])] })
+            }}
+          />
         )}
         {(!connHasOrder || orderMode === "custom") && (
           <ProviderSlugPicker
@@ -1482,26 +1447,21 @@ export function OpenRouterModelRouting({
           {/* Quantizations */}
           <div className="flex flex-col gap-2">
             {conn.quantizations && conn.quantizations.length > 0 && (
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs text-muted">
-                  Connection quantizations: <span className="font-mono">{conn.quantizations.join(", ")}</span>
-                </span>
-                <Segmented
-                  label="Quantizations inheritance"
-                  size="compact"
-                  value={quantMode}
-                  onValueChange={(mode) => {
-                    if (mode === "inherit") updateRouting({ quantizations: undefined })
-                    else if (mode === "clear") updateRouting({ quantizations: null })
-                    else updateRouting({ quantizations: [...(conn.quantizations ?? [])] })
-                  }}
-                  options={[
-                    { value: "inherit", label: "Use connection" },
-                    { value: "custom", label: "Custom" },
-                    { value: "clear", label: "Any" }
-                  ]}
-                />
-              </div>
+              <InheritModeHeader
+                summary={
+                  <>
+                    Connection quantizations: <span className="font-mono">{conn.quantizations.join(", ")}</span>
+                  </>
+                }
+                segmentedLabel="Quantizations inheritance"
+                mode={quantMode}
+                clearLabel="Any"
+                onChange={(mode) => {
+                  if (mode === "inherit") updateRouting({ quantizations: undefined })
+                  else if (mode === "clear") updateRouting({ quantizations: null })
+                  else updateRouting({ quantizations: [...(conn.quantizations ?? [])] })
+                }}
+              />
             )}
             {(!conn.quantizations?.length || quantMode === "custom") && (
               <Field
@@ -1527,24 +1487,17 @@ export function OpenRouterModelRouting({
           {/* Max price */}
           <div className="flex flex-col gap-2">
             {conn.max_price && (
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs text-muted">Connection sets a max price cap.</span>
-                <Segmented
-                  label="Max price inheritance"
-                  size="compact"
-                  value={priceMode}
-                  onValueChange={(mode) => {
-                    if (mode === "inherit") updateRouting({ max_price: undefined })
-                    else if (mode === "clear") updateRouting({ max_price: null })
-                    else updateRouting({ max_price: { ...conn.max_price } })
-                  }}
-                  options={[
-                    { value: "inherit", label: "Use connection" },
-                    { value: "custom", label: "Custom" },
-                    { value: "clear", label: "No cap" }
-                  ]}
-                />
-              </div>
+              <InheritModeHeader
+                summary="Connection sets a max price cap."
+                segmentedLabel="Max price inheritance"
+                mode={priceMode}
+                clearLabel="No cap"
+                onChange={(mode) => {
+                  if (mode === "inherit") updateRouting({ max_price: undefined })
+                  else if (mode === "clear") updateRouting({ max_price: null })
+                  else updateRouting({ max_price: { ...conn.max_price } })
+                }}
+              />
             )}
             {(!conn.max_price || priceMode === "custom") && (
               <MaxPriceInputs
@@ -1558,20 +1511,16 @@ export function OpenRouterModelRouting({
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="flex flex-col gap-2">
               {conn.preferred_min_throughput !== undefined && (
-                <Segmented
-                  label="Min throughput inheritance"
-                  size="compact"
-                  value={throughputMode}
-                  onValueChange={(mode) => {
+                <InheritModeHeader
+                  segmentedLabel="Min throughput inheritance"
+                  mode={throughputMode}
+                  inheritLabel="Connection"
+                  clearLabel="None"
+                  onChange={(mode) => {
                     if (mode === "inherit") updateRouting({ preferred_min_throughput: undefined })
                     else if (mode === "clear") updateRouting({ preferred_min_throughput: null })
                     else updateRouting({ preferred_min_throughput: conn.preferred_min_throughput })
                   }}
-                  options={[
-                    { value: "inherit", label: "Connection" },
-                    { value: "custom", label: "Custom" },
-                    { value: "clear", label: "None" }
-                  ]}
                 />
               )}
               {(conn.preferred_min_throughput === undefined || throughputMode === "custom") && (
@@ -1586,20 +1535,16 @@ export function OpenRouterModelRouting({
             </div>
             <div className="flex flex-col gap-2">
               {conn.preferred_max_latency !== undefined && (
-                <Segmented
-                  label="Max latency inheritance"
-                  size="compact"
-                  value={latencyMode}
-                  onValueChange={(mode) => {
+                <InheritModeHeader
+                  segmentedLabel="Max latency inheritance"
+                  mode={latencyMode}
+                  inheritLabel="Connection"
+                  clearLabel="None"
+                  onChange={(mode) => {
                     if (mode === "inherit") updateRouting({ preferred_max_latency: undefined })
                     else if (mode === "clear") updateRouting({ preferred_max_latency: null })
                     else updateRouting({ preferred_max_latency: conn.preferred_max_latency })
                   }}
-                  options={[
-                    { value: "inherit", label: "Connection" },
-                    { value: "custom", label: "Custom" },
-                    { value: "clear", label: "None" }
-                  ]}
                 />
               )}
               {(conn.preferred_max_latency === undefined || latencyMode === "custom") && (
@@ -1616,51 +1561,33 @@ export function OpenRouterModelRouting({
 
           {/* Require parameters & Distillable text */}
           <div className="grid gap-4 sm:grid-cols-2">
-            <Field
+            <BooleanOverrideSelect
               label="Require all parameters"
               about="Only route to providers that support every parameter sent in the request."
-            >
-              <Select
-                items={[
-                  { value: "inherit", label: `Connection default (${conn.require_parameters ? "Yes" : "No"})` },
-                  { value: "yes", label: "Yes" },
-                  { value: "no", label: "No" }
-                ]}
-                value={
-                  !Object.hasOwn(routingRecord, "require_parameters") || routingRecord.require_parameters === undefined
-                    ? "inherit"
-                    : routingRecord.require_parameters === true
-                      ? "yes"
-                      : "no"
-                }
-                onValueChange={(next) =>
-                  updateRouting({ require_parameters: next === "inherit" ? undefined : next === "yes" })
-                }
-              />
-            </Field>
-            <Field
+              inheritLabel={`Connection default (${conn.require_parameters ? "Yes" : "No"})`}
+              trueLabel="Yes"
+              falseLabel="No"
+              value={
+                !Object.hasOwn(routingRecord, "require_parameters") || routingRecord.require_parameters === undefined
+                  ? undefined
+                  : routingRecord.require_parameters === true
+              }
+              onChange={(require_parameters) => updateRouting({ require_parameters })}
+            />
+            <BooleanOverrideSelect
               label="Distillable text only"
               about="Only route to endpoints where the author allows text distillation."
-            >
-              <Select
-                items={[
-                  { value: "inherit", label: `Connection default (${conn.enforce_distillable_text ? "Yes" : "No"})` },
-                  { value: "yes", label: "Yes" },
-                  { value: "no", label: "No" }
-                ]}
-                value={
-                  !Object.hasOwn(routingRecord, "enforce_distillable_text") ||
-                  routingRecord.enforce_distillable_text === undefined
-                    ? "inherit"
-                    : routingRecord.enforce_distillable_text === true
-                      ? "yes"
-                      : "no"
-                }
-                onValueChange={(next) =>
-                  updateRouting({ enforce_distillable_text: next === "inherit" ? undefined : next === "yes" })
-                }
-              />
-            </Field>
+              inheritLabel={`Connection default (${conn.enforce_distillable_text ? "Yes" : "No"})`}
+              trueLabel="Yes"
+              falseLabel="No"
+              value={
+                !Object.hasOwn(routingRecord, "enforce_distillable_text") ||
+                routingRecord.enforce_distillable_text === undefined
+                  ? undefined
+                  : routingRecord.enforce_distillable_text === true
+              }
+              onChange={(enforce_distillable_text) => updateRouting({ enforce_distillable_text })}
+            />
           </div>
 
           <RowsEditor

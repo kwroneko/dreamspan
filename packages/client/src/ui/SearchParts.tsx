@@ -13,7 +13,7 @@ export interface SearchPart {
 }
 
 /** The usual summary: "All text" with every part, the parts' names for one or two, else a count. */
-export const searchPartsSummary = (options: ReadonlyArray<SearchPart>, chosen: ReadonlyArray<string>) =>
+const searchPartsSummary = (options: ReadonlyArray<SearchPart>, chosen: ReadonlyArray<string>) =>
   chosen.length === 0 || chosen.length === options.length
     ? "All text"
     : chosen.length <= 2

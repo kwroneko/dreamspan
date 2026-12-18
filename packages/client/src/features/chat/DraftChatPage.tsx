@@ -10,11 +10,9 @@
 import type { Chat, ChatId, EntityId, ForkId, SlotId } from "@dreamspan/shared/chat.ts"
 import type { DraftFor } from "@dreamspan/shared/draftChatApi.ts"
 import { useNavigate, useParams, useSearch } from "@tanstack/react-router"
-import { Effect } from "effect"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { type ActionResult, ErrorAlert, useAction } from "../../actions.tsx"
+import { ErrorAlert } from "../../actions.tsx"
 import { Button } from "../../ui/Button.tsx"
-import { useCaller } from "../editor/caller.ts"
 import { beforeReply } from "./replyHooks.ts"
 import { EMPTY_CHAT_TITLE } from "./ChatsPage.tsx"
 import { useTitle } from "../shell.tsx"
@@ -23,17 +21,14 @@ import { preloadChatPage } from "./chatPageLoader.ts"
 import { useIsPanelTab } from "./panels.tsx"
 import { carryPanelFocus } from "./ChatPanels.tsx"
 import { seedChat } from "./session.ts"
-import { carryLeftover, fileLeftover } from "./composerDraft.ts"
-import { rememberDraftFor, rememberReplaced, reopenSweptDraft } from "./chatStarted.ts"
+import { rememberReplaced } from "./chatStarted.ts"
 import { ChatSkeleton } from "./SkeletonMessages.tsx"
 import { FinishMeantTitle, meantTitle } from "./meantTitle.tsx"
 import { ROLL_PARAM } from "./RollBar.tsx"
+import { usePendingDraftChat } from "./usePendingDraftChat.ts"
 
 /** The search param naming the page's pending chat, so a reload reopens it. */
 export const DRAFT_PARAM = "draft"
-
-/** One open per page and attempt, even when React runs the effect twice. */
-const opening = new Map<string, Promise<ActionResult<Chat>>>()
 
 type DraftSearch = (search: Record<string, unknown>, chatId: ChatId) => Record<string, unknown>
 
@@ -51,64 +46,25 @@ function DraftChat({
   const named =
     typeof search[DRAFT_PARAM] === "string" && search[DRAFT_PARAM] !== "" ? (search[DRAFT_PARAM] as ChatId) : null
   const navigate = useNavigate()
-  const action = useAction()
-  const call = useCaller()
-  const [chat, setChat] = useState<Chat | null>(null)
-  const [attempt, setAttempt] = useState(0)
-  // The chat the URL named when the page opened: a later catch-up of the URL opens nothing.
-  // After a sweep, a workshop names its predecessor so the writer can recover attachments.
-  const [reopen, setReopen] = useState(named)
-  const started = useRef(false)
-  // Opening another after the shown one was deleted.
-  const replacing = useRef(false)
-  // The chat shown, for what its composer has left when another replaces it.
-  const shownId = useRef<ChatId | null>(null)
-  useEffect(() => {
-    shownId.current = chat?.id ?? null
-  }, [chat])
   useEffect(preloadChatPage, [])
-  useEffect(() => {
-    let live = true
-    const key = `${draftFor}:${reopen ?? ""}:${attempt}`
-    const run =
-      opening.get(key) ??
-      action.run((client) =>
-        Effect.promise(beforeReply).pipe(
-          Effect.andThen(client("OpenDraftChat", { draftFor, ...(reopen === null ? {} : { reopen }) }))
-        )
-      )
-    opening.set(key, run)
-    void run.then((opened) => {
-      opening.delete(key)
-      if (!live) return
-      // The old chat is gone. If opening its replacement fails, show the error and Try again.
-      if (!opened.ok) {
-        if (replacing.current) setChat(null)
-        return
-      }
-      const value = opened.value
-      // What was typed in the swept chat after its saving stopped goes on in this one.
-      if (replacing.current && shownId.current !== null) carryLeftover(shownId.current, value.id)
-      // The chat this one takes the place of: swept while shown, or before a reload.
-      const replaced = replacing.current ? shownId.current : reopen !== null && value.id !== reopen ? reopen : null
-      replacing.current = false
-      // The chat the URL names was started meanwhile (in another tab, say): it's that chat now.
-      if (value.status !== "pending") {
-        started.current = true
-        void navigate({
-          to: "/chats/$chatId",
-          params: { chatId: value.id },
-          search: ({ [DRAFT_PARAM]: _draft, [ROLL_PARAM]: _roll, ...prev }: Record<string, unknown>) => prev,
-          replace: true
-        })
-        return
-      }
-      rememberDraftFor(value.id, draftFor)
+
+  const { chat, error, markStarted, onDeleted, switchTo, retry, retryQuiet } = usePendingDraftChat({
+    draftFor,
+    initialReopen: named,
+    beforeOpen: beforeReply,
+    onAlreadyStarted: (value) => {
+      void navigate({
+        to: "/chats/$chatId",
+        params: { chatId: value.id },
+        search: ({ [DRAFT_PARAM]: _draft, [ROLL_PARAM]: _roll, ...prev }: Record<string, unknown>) => prev,
+        replace: true
+      })
+    },
+    onPendingOpened: (value, { reopened, replaced }) => {
       if (replaced !== null) rememberReplaced(value.id, replaced)
-      setChat(value)
       // A reopened one too: a reload before the rename this tab meant for it still names it.
-      onOpened?.(value, value.id === reopen)
-      if (value.id !== reopen)
+      onOpened?.(value, reopened)
+      if (!reopened)
         void navigate({
           to: ".",
           search: (prev: Record<string, unknown>) => ({
@@ -118,41 +74,25 @@ function DraftChat({
           replace: true,
           resetScroll: false
         })
-    })
-    return () => {
-      live = false
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per entry and attempt
-  }, [draftFor, reopen, attempt])
+  })
+
   // The tab was sent to another of this entry's new chats (a workbench tab keeps its page, by
   // path): that one opens here, rather than the composer staying on the first.
   const [followed, setFollowed] = useState(named)
   if (named !== followed) {
     setFollowed(named)
     if (named !== null && chat !== null && named !== chat.id) {
-      setChat(null)
-      setReopen(named)
+      switchTo(named)
     }
   }
-  // Leaving the page leaves its chat: the server sweeps it unless another tab has it open.
-  const chatId = chat?.id ?? null
-  useEffect(() => {
-    if (chatId === null) return
-    return () => {
-      if (!started.current) void call((client) => client("LeaveDraftChat", { chatId }))
-      // Typed after the chat was swept and not carried into another: filed to the recovered
-      // texts once, as the sweep filed the rest.
-      fileLeftover(chatId, (save) => call((client) => client("SaveComposer", save)))
-    }
-  }, [chatId, call])
   // A new chat asked for with Guidance on (New chat with this cast) starts with it on, once.
   const [guidance] = useState(search.guidance === "on" && named === null)
   const host = useMemo<DraftHost>(
     () => ({
       guidance,
       onStarted: (view) => {
-        if (started.current || view.chat === null) return
-        started.current = true
+        if (view.chat === null || !markStarted()) return
         // The chat's own page opens on what this one shows, with no loading state in between.
         seedChat(view.chat.id, {
           chat: view.chat,
@@ -173,35 +113,21 @@ function DraftChat({
           resetScroll: false
         })
       },
-      onDeleted: () => {
-        if (started.current) return
-        // Swept while open (no tab had it for a while; a reconnect after a long sleep, say): a
-        // fresh one for the same entry, with no notice. The chat shown stays until it's here.
-        replacing.current = true
-        setReopen(reopenSweptDraft(draftFor, shownId.current))
-        setAttempt((n) => n + 1)
-      }
+      onDeleted
     }),
-    [navigate, guidance, draftFor]
+    [navigate, guidance, markStarted, onDeleted]
   )
   const fork = typeof search.fork === "string" && search.fork !== "" ? (search.fork as ForkId) : null
   const slot = typeof search.slot === "string" ? (search.slot as SlotId) : null
   const validPanel = useIsPanelTab(search.panel)
   const panel = validPanel ? (search.panel as string) : null
   if (chat !== null) return <OpenChat chatId={chat.id} fork={fork} slot={slot} panel={panel} draft={host} />
-  return action.error ? (
+  return error ? (
     <div className="chat-column pt-4">
       <ErrorAlert
-        error={action.error}
+        error={error}
         actions={
-          <Button
-            hint="Retries opening the new chat."
-            variant="ghost"
-            onClick={() => {
-              action.clearError()
-              setAttempt((n) => n + 1)
-            }}
-          >
+          <Button hint="Retries opening the new chat." variant="ghost" onClick={retry}>
             Try again
           </Button>
         }
@@ -209,7 +135,7 @@ function DraftChat({
     </div>
   ) : (
     // The chat page's own loading state, so nothing moves as the chat comes.
-    <ChatSkeleton onRetry={() => setAttempt((n) => n + 1)} />
+    <ChatSkeleton onRetry={retryQuiet} />
   )
 }
 

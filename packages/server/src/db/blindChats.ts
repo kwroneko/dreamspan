@@ -1,7 +1,7 @@
 // Blind roleplay ("Russian roulette") state in user `settings` (`blind.chats`): tracks chats
 // started blindly whose card identity and definitions stay hidden until explicitly revealed.
 // Stored as a single user setting row so existing databases need no schema migration.
-import { BLIND_CHATS_KEY, type BlindChatRecord, BlindChatsMap, type BlindStartInput } from "@dreamspan/shared/blind.ts"
+import { BLIND_CHATS_KEY, type BlindChatRecord, BlindChatsMap } from "@dreamspan/shared/blind.ts"
 import type { ChatId, EntityId } from "@dreamspan/shared/chat.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import { Effect, Schema } from "effect"
@@ -50,7 +50,7 @@ export const markBlindChat = (sql: SqlClient.SqlClient, userId: string, chatId: 
   })
 
 /** Removes a chat from blind mode inside a writer transaction and bumps its shell stamp. */
-export const revealBlindChat = (sql: SqlClient.SqlClient, userId: UserId, chatId: ChatId) =>
+const revealBlindChat = (sql: SqlClient.SqlClient, userId: UserId, chatId: ChatId) =>
   Effect.gen(function* () {
     const [chat] = yield* sql<{ id: string; title: string; created_at: number }>`
       SELECT id, title, created_at FROM chats WHERE id = ${chatId} AND owner_user_id = ${userId} AND deleted_at IS NULL`
@@ -86,5 +86,3 @@ export const makeBlindChatWriteHandlers = Effect.gen(function* () {
       revealBlindChat(sql, userId, chatId).pipe(transaction(sql, "RevealBlindChat"))
   } satisfies Partial<Parameters<typeof WriteOps.of>[0]>
 })
-
-export type { BlindStartInput }

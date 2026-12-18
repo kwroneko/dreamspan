@@ -175,7 +175,7 @@ export const ST_STOCK_SUMMARY_PROMPTS: ReadonlyArray<string> = [
 ]
 
 /** Every exact text an ST stock prompt was stored as: each one with and without its brackets. */
-export const ST_STOCK_SUMMARY_TEXTS: ReadonlyArray<string> = ST_STOCK_SUMMARY_PROMPTS.flatMap((p) => [p, `[${p}]`])
+const ST_STOCK_SUMMARY_TEXTS: ReadonlyArray<string> = ST_STOCK_SUMMARY_PROMPTS.flatMap((p) => [p, `[${p}]`])
 
 /** Whether `text` is one of ST's stock Summarize prompts (surrounding whitespace aside). */
 export const isStStockSummaryPrompt = (text: string): boolean => ST_STOCK_SUMMARY_TEXTS.includes(text.trim())
@@ -301,7 +301,7 @@ export const chunkSize = (leafInput: number | null, recent: { readonly target: n
   leafInput ?? Math.max(0, Math.floor(recent.maximum - recent.target))
 
 /** Summary length grows with a chunk of older history past this many tokens (`backlogLength`). */
-export const LENGTH_PER_TOKENS = 8000
+const LENGTH_PER_TOKENS = 8000
 
 /**
  * The summary length asked for a chunk of older history (DESIGN §8 [P]): the summary length for

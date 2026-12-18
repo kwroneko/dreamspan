@@ -45,7 +45,7 @@ export const PluginSettingDeclaration = Schema.Union([
   })
 ])
 export type PluginSettingDeclaration = typeof PluginSettingDeclaration.Type
-export const MAX_DECLARED_SETTINGS = 32
+const MAX_DECLARED_SETTINGS = 32
 /** The schema every saved value of a declared setting must pass. */
 export const declaredSettingSchema = (declaration: PluginSettingDeclaration): Schema.Schema<unknown> => {
   switch (declaration.type) {

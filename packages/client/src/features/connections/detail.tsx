@@ -16,23 +16,26 @@ import { providerBaseUrl } from "@dreamspan/shared/providerDefinitions.ts"
 import type {
   Connection,
   Credential,
-  CredentialId,
   ProviderInfo,
-  ProviderKindInfo,
-  ProxyMode
+  ProviderKindInfo
 } from "@dreamspan/shared/providers.ts"
 import { originOf } from "@dreamspan/shared/providers.ts"
 import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router"
-import { type FormEvent, useId, useState } from "react"
+import { type FormEvent, useState } from "react"
 import { AsyncView, ErrorAlert, useAction } from "../../actions.tsx"
 import { defineSlot, SlotOutlet } from "../../slots.tsx"
 import { TabRow } from "../../ui/Tabs.tsx"
 import { Button } from "../../ui/Button.tsx"
-import { RadioGroup } from "../../ui/Choice.tsx"
 import { ConfirmDialog, Dialog, DialogActions } from "../../ui/Dialog.tsx"
-import { Field, Fieldset, focusFirstInvalid, formText, Input, SecretInput } from "../../ui/Field.tsx"
+import { Field, focusFirstInvalid, formText, Input, SecretInput } from "../../ui/Field.tsx"
 import { Select } from "../../ui/Select.tsx"
 import { Alert, Badge, Card, CardHeader, EmptyState } from "../../ui/Surface.tsx"
+import {
+  BinDeleteCard,
+  NetworkRouteCard,
+  SavedCredentialDialog,
+  WriteOnlyPairsDialog
+} from "../settings/endpointControls.tsx"
 import { useTitle } from "../shell.tsx"
 import { modelListsChanged } from "../chat/modelChoices.ts"
 import {
@@ -576,62 +579,6 @@ function SetKeyDialog({
   )
 }
 
-function UseSavedKeyDialog({
-  connection,
-  credentials,
-  open,
-  onOpenChange
-}: ConnectionSectionProps & { open: boolean; onOpenChange: (open: boolean) => void }) {
-  const action = useAction()
-  const [credentialId, setCredentialId] = useState<CredentialId | null>(
-    connection.credentialId ?? credentials[0]?.id ?? null
-  )
-  const submit = async (event: FormEvent) => {
-    event.preventDefault()
-    const result = await action.run(
-      (client) => client("SetConnectionCredential", { connectionId: connection.id, credentialId }),
-      ["connections", "credentials"]
-    )
-    if (result.ok) onOpenChange(false)
-  }
-  return (
-    <Dialog
-      open={open}
-      onOpenChange={onOpenChange}
-      title="Use a saved key"
-      description="Choose a key saved in Settings → Keys."
-    >
-      <form onSubmit={submit} className="flex flex-col gap-4">
-        <Field label="Saved key">
-          <Select
-            items={credentials.map((credential) => ({
-              value: credential.id,
-              label: credential.keyHint ? `${credential.name} (•••• ${credential.keyHint})` : credential.name
-            }))}
-            value={credentialId}
-            onValueChange={setCredentialId}
-          />
-        </Field>
-        <ErrorAlert error={action.error} />
-        <DialogActions>
-          <Button hint="Closes this dialog without applying changes." onClick={() => onOpenChange(false)}>
-            Cancel
-          </Button>
-          <Button
-            hint="Uses the selected API key for this connection."
-            type="submit"
-            variant="primary"
-            pending={action.pending}
-            disabled={credentialId === null}
-          >
-            Use this key
-          </Button>
-        </DialogActions>
-      </form>
-    </Dialog>
-  )
-}
-
 export function KeySection(props: ConnectionSectionProps) {
   const { connection, credentials } = props
   const remove = useAction()
@@ -706,7 +653,21 @@ export function KeySection(props: ConnectionSectionProps) {
           onOpenChange={close}
         />
       )}
-      {dialog === "saved" && <UseSavedKeyDialog {...props} open onOpenChange={close} />}
+      {dialog === "saved" && (
+        <SavedCredentialDialog
+          credentials={credentials}
+          initialCredentialId={connection.credentialId}
+          open
+          onOpenChange={close}
+          confirmHint="Uses the selected API key for this connection."
+          onSave={(run, credentialId) =>
+            run(
+              (client) => client("SetConnectionCredential", { connectionId: connection.id, credentialId }),
+              ["connections", "credentials"]
+            )
+          }
+        />
+      )}
       <ConfirmDialog
         open={dialog === "remove"}
         onOpenChange={close}
@@ -730,118 +691,6 @@ export function KeySection(props: ConnectionSectionProps) {
         <ErrorAlert error={remove.error} />
       </ConfirmDialog>
     </Card>
-  )
-}
-
-/** A header being typed. Its value stays in the input, read from the form on submit. */
-interface HeaderRow {
-  readonly id: number
-  readonly name: string
-  readonly filled: boolean
-}
-
-function HeadersDialog({
-  connection,
-  open,
-  onOpenChange
-}: {
-  connection: Connection
-  open: boolean
-  onOpenChange: (open: boolean) => void
-}) {
-  const action = useAction()
-  const [rows, setRows] = useState<ReadonlyArray<HeaderRow>>(() =>
-    connection.headerNames.length > 0
-      ? connection.headerNames.map((name, id) => ({ id, name, filled: false }))
-      : [{ id: 0, name: "", filled: false }]
-  )
-  const update = (id: number, change: Partial<HeaderRow>) =>
-    setRows(rows.map((row) => (row.id === id ? { ...row, ...change } : row)))
-  const filled = rows.filter((row) => row.name.trim() !== "")
-  const missingValue = filled.some((row) => !row.filled)
-
-  const submit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    const form = event.currentTarget
-    const headers =
-      filled.length === 0
-        ? null
-        : Object.fromEntries(filled.map((row) => [row.name.trim(), formText(form, `value-${row.id}`)]))
-    const result = await action.run(
-      (client) =>
-        client("SetConnectionHeaders", {
-          connectionId: connection.id,
-          headers,
-          expectedRowVersion: connection.rowVersion
-        }),
-      ["connections"]
-    )
-    if (result.ok) onOpenChange(false)
-  }
-
-  return (
-    <Dialog
-      open={open}
-      onOpenChange={onOpenChange}
-      title="Custom headers"
-      description="These replace all current headers. Values often hold secrets, so they're never shown again."
-    >
-      <form onSubmit={submit} className="flex flex-col gap-4">
-        <div aria-hidden="true" className="grid grid-cols-[1fr_1fr_2.25rem] gap-2 text-sm font-medium">
-          <span>Name</span>
-          <span>Value</span>
-        </div>
-        {rows.map((row, index) => (
-          <div key={row.id} className="-mt-2 grid grid-cols-[1fr_1fr_2.25rem] items-end gap-2">
-            <Field label={<span className="sr-only">Header {index + 1} name</span>}>
-              <Input
-                value={row.name}
-                onValueChange={(name) => update(row.id, { name })}
-                autoCapitalize="none"
-                spellCheck={false}
-              />
-            </Field>
-            <Field label={<span className="sr-only">Header {index + 1} value</span>}>
-              <SecretInput name={`value-${row.id}`} onEmptyChange={(empty) => update(row.id, { filled: !empty })} />
-            </Field>
-            <Button
-              hint="Removes this request header."
-              variant="ghost"
-              aria-label={`Remove header ${index + 1}`}
-              onClick={() => setRows(rows.filter((other) => other.id !== row.id))}
-            >
-              ✕
-            </Button>
-          </div>
-        ))}
-        <div>
-          <Button
-            hint="Adds an empty request header."
-            variant="ghost"
-            onClick={() =>
-              setRows([...rows, { id: Math.max(-1, ...rows.map((row) => row.id)) + 1, name: "", filled: false }])
-            }
-          >
-            Add a header
-          </Button>
-        </div>
-        <ErrorAlert error={action.error} />
-        <DialogActions>
-          <Button hint="Closes this dialog without applying changes." onClick={() => onOpenChange(false)}>
-            Cancel
-          </Button>
-          <Button
-            hint="Saves the request headers."
-            type="submit"
-            variant="primary"
-            pending={action.pending}
-            disabled={missingValue}
-          >
-            {filled.length === 0 ? "Remove all headers" : "Save headers"}
-          </Button>
-        </DialogActions>
-      </form>
-    </Dialog>
   )
 }
 
@@ -872,85 +721,44 @@ export function HeadersSection(props: ConnectionSectionProps) {
       ) : (
         <p className="text-sm text-muted">None.</p>
       )}
-      {open && <HeadersDialog connection={connection} open onOpenChange={setOpen} />}
+      {open && (
+        <WriteOnlyPairsDialog
+          open
+          onOpenChange={setOpen}
+          title="Custom headers"
+          description="These replace all current headers. Values often hold secrets, so they're never shown again."
+          existingNames={connection.headerNames}
+          itemWord="header"
+          itemLabel="Header"
+          removeHint="Removes this request header."
+          addHint="Adds an empty request header."
+          saveHint="Saves the request headers."
+          onSave={(run, headers) =>
+            run(
+              (client) =>
+                client("SetConnectionHeaders", {
+                  connectionId: connection.id,
+                  headers,
+                  expectedRowVersion: connection.rowVersion
+                }),
+              ["connections"]
+            )
+          }
+        />
+      )}
     </Card>
   )
 }
 
 export function RouteSection({ connection }: ConnectionSectionProps) {
-  const action = useAction()
-  const legend = useId()
-  const [mode, setMode] = useState<ProxyMode | null>(null)
-  const [urlEmpty, setUrlEmpty] = useState(true)
-  const current = mode ?? connection.proxyMode
-  const needsUrl = current === "custom" && urlEmpty
-
-  const submit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    const url = formText(event.currentTarget, "proxyUrl")
-    const result = await action.run(
-      (client) =>
-        client("SetConnectionProxy", {
-          connectionId: connection.id,
-          mode: current,
-          url: current === "custom" ? url.trim() : null
-        }),
-      ["connections"]
-    )
-    if (result.ok) {
-      setMode(null)
-      setUrlEmpty(true)
-    }
-  }
-
   return (
-    <Card>
-      <CardHeader title="Network route" />
-      <form onSubmit={submit} className="flex flex-col gap-4">
-        <Fieldset
-          legend={
-            <span id={legend} className="sr-only">
-              Route
-            </span>
-          }
-        >
-          <RadioGroup<ProxyMode>
-            aria-labelledby={legend}
-            value={current}
-            onValueChange={setMode}
-            options={[
-              { value: "inherit", label: "Instance settings", description: "The admin's proxy and bypass list." },
-              { value: "direct", label: "Direct", description: "Never through a proxy." },
-              { value: "custom", label: "Own proxy", description: "HTTP, HTTPS or SOCKS5." }
-            ]}
-          />
-        </Fieldset>
-        {current === "custom" && (
-          <Field
-            label="Proxy URL"
-            description={
-              connection.proxyMode === "custom"
-                ? "A proxy is set. Enter its URL again to change it; any password stays hidden."
-                : "For example socks5://user:password@host:1080."
-            }
-          >
-            <SecretInput name="proxyUrl" masked={false} onEmptyChange={setUrlEmpty} />
-          </Field>
-        )}
-        <ErrorAlert error={action.error} title="The route wasn't changed" />
-        <div>
-          <Button
-            hint="Saves this connection’s route."
-            type="submit"
-            variant="primary"
-            pending={action.pending}
-            disabled={mode === null || needsUrl}
-          >
-            Save route
-          </Button>
-        </div>
-      </form>
-    </Card>
+    <NetworkRouteCard
+      proxyMode={connection.proxyMode}
+      saveHint="Saves this connection’s route."
+      onSave={(run, mode, url) =>
+        run((client) => client("SetConnectionProxy", { connectionId: connection.id, mode, url }), ["connections"])
+      }
+    />
   )
 }
 
@@ -1058,38 +866,19 @@ export function TestSection(props: ConnectionSectionProps) {
 }
 
 export function DeleteSection({ connection }: ConnectionSectionProps) {
-  const action = useAction()
   const navigate = useNavigate()
-  const [open, setOpen] = useState(false)
   return (
-    <div className="self-end">
-      <Button
-        hint="Moves this connection to the bin."
-        variant="ghost"
-        aria-label="Delete connection"
-        className="hover:text-danger"
-        onClick={() => setOpen(true)}
-      >
-        Delete connection
-      </Button>
-      <ConfirmDialog
-        open={open}
-        onOpenChange={setOpen}
-        title={`Delete “${connection.name}”?`}
-        description="Moves this connection to the bin, from which it can be restored later."
-        confirmLabel="Delete"
-        pending={action.pending}
-        onConfirm={async () => {
-          const result = await action.run(
-            (client) => client("DeleteConnection", { connectionId: connection.id }),
-            ["connections", "credentials"]
-          )
-          if (result.ok) void navigate({ to: "/settings/connections" })
-        }}
-      >
-        <ErrorAlert error={action.error} />
-      </ConfirmDialog>
-    </div>
+    <BinDeleteCard
+      name={connection.name}
+      buttonLabel="Delete connection"
+      buttonHint="Moves this connection to the bin."
+      buttonAriaLabel="Delete connection"
+      confirmDescription="Moves this connection to the bin, from which it can be restored later."
+      onDelete={(run) =>
+        run((client) => client("DeleteConnection", { connectionId: connection.id }), ["connections", "credentials"])
+      }
+      onDeleted={() => void navigate({ to: "/settings/connections" })}
+    />
   )
 }
 

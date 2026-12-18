@@ -975,27 +975,25 @@ export type DraftChatPreview = typeof DraftChatPreview.Type
 export const MAX_METRICS_VERSIONS = 200
 
 /** Timeframe choices for the chat header running-cost display (`GetChatCost`). */
-export const CHAT_COST_WINDOWS = ["total", "24h", "12h", "6h", "2h", "1h"] as const
+const CHAT_COST_WINDOWS = ["total", "24h", "12h", "6h", "2h", "1h"] as const
 export const ChatCostWindowId = Schema.Literals(CHAT_COST_WINDOWS)
 export type ChatCostWindowId = typeof ChatCostWindowId.Type
 
 /** Rolling time-window spend within a chat (`GetChatCost`). */
-export const ChatCostWindow = Schema.Struct({
+const ChatCostWindow = Schema.Struct({
   window: Schema.Literals(["24h", "12h", "6h", "2h", "1h"]),
   requests: Schema.Int,
   amounts: Schema.Array(CostAmount),
   unpriced: Schema.Int
 })
-export type ChatCostWindow = typeof ChatCostWindow.Type
 
 /** Running spend of a single purpose bucket within a chat (`GetChatCost`). */
-export const ChatCostByPurpose = Schema.Struct({
+const ChatCostByPurpose = Schema.Struct({
   purpose: Schema.String,
   requests: Schema.Int,
   amounts: Schema.Array(CostAmount),
   unpriced: Schema.Int
 })
-export type ChatCostByPurpose = typeof ChatCostByPurpose.Type
 
 /**
  * Total recorded spend across all `llm_requests` attributed to a chat (all swipes, retries,

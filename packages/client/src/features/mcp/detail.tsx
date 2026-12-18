@@ -1,6 +1,6 @@
 // One MCP server's page (spec/MCP.md §13.1). Its sections are entries in the `mcp.sections` slot,
 // so a plugin can add its own, as for provider connections.
-import type { Credential, CredentialId, ProxyMode } from "@dreamspan/shared/providers.ts"
+import type { Credential } from "@dreamspan/shared/providers.ts"
 import {
   MCP_DESCRIPTION_LIMIT,
   type McpCall,
@@ -23,12 +23,18 @@ import { Button } from "../../ui/Button.tsx"
 import { CenterHeaderContent } from "../../ui/CenterHeader.tsx"
 import { Checkbox, RadioGroup, Switch } from "../../ui/Choice.tsx"
 import { ConfirmDialog, Dialog, DialogActions } from "../../ui/Dialog.tsx"
-import { Field, Fieldset, focusFirstInvalid, formText, Input, SecretInput, Textarea } from "../../ui/Field.tsx"
+import { Field, focusFirstInvalid, formText, Input, SecretInput, Textarea } from "../../ui/Field.tsx"
 import { Select } from "../../ui/Select.tsx"
 import { Alert, Badge, Card, CardHeader, EmptyState } from "../../ui/Surface.tsx"
 import { Tooltip } from "../../ui/Tooltip.tsx"
 import { formatWhen } from "../chat/chatTitle.ts"
 import { useDurableForm } from "../editor/durable.tsx"
+import {
+  BinDeleteCard,
+  NetworkRouteCard,
+  SavedCredentialDialog,
+  WriteOnlyPairsDialog
+} from "../settings/endpointControls.tsx"
 import { useTitle } from "../shell.tsx"
 import {
   bytesLabel,
@@ -346,67 +352,6 @@ function SetKeyDialog({
   )
 }
 
-function SavedKeyDialog({
-  connection,
-  credentials,
-  onOpenChange
-}: McpSectionProps & { onOpenChange: (open: boolean) => void }) {
-  const action = useAction()
-  const [credentialId, setCredentialId] = useState<CredentialId | null>(
-    connection.credentialId ?? credentials[0]?.id ?? null
-  )
-  const submit = async (event: FormEvent) => {
-    event.preventDefault()
-    const result = await action.run(
-      (client) => client("SetMcpCredential", { connectionId: connection.id, credentialId }),
-      ["mcp", "credentials"]
-    )
-    if (result.ok) onOpenChange(false)
-  }
-  return (
-    <Dialog
-      open
-      onOpenChange={onOpenChange}
-      title="Use a saved key"
-      description="Choose a key saved in Settings → Keys."
-    >
-      <form onSubmit={submit} className="flex flex-col gap-4">
-        <Field label="Saved key">
-          <Select
-            items={credentials.map((credential) => ({
-              value: credential.id,
-              label: credential.keyHint ? `${credential.name} (•••• ${credential.keyHint})` : credential.name
-            }))}
-            value={credentialId}
-            onValueChange={setCredentialId}
-          />
-        </Field>
-        <ErrorAlert error={action.error} />
-        <DialogActions>
-          <Button hint="Closes this dialog without applying changes." onClick={() => onOpenChange(false)}>
-            Cancel
-          </Button>
-          <Button
-            hint="Sends the chosen saved key to this server."
-            type="submit"
-            variant="primary"
-            pending={action.pending}
-            disabled={credentialId === null}
-          >
-            Use this key
-          </Button>
-        </DialogActions>
-      </form>
-    </Dialog>
-  )
-}
-
-interface HeaderRow {
-  readonly id: number
-  readonly name: string
-  readonly filled: boolean
-}
-
 /** Names shown, values write-only: a remote server's request headers, or a local program's environment. */
 function HeadersDialog({
   connection,
@@ -417,41 +362,8 @@ function HeadersDialog({
   env?: boolean
   onOpenChange: (open: boolean) => void
 }) {
-  const names = env ? connection.envNames : connection.headerNames
-  const word = env ? "variable" : "header"
-  const action = useAction()
-  const [rows, setRows] = useState<ReadonlyArray<HeaderRow>>(() =>
-    names.length > 0 ? names.map((name, id) => ({ id, name, filled: false })) : [{ id: 0, name: "", filled: false }]
-  )
-  const update = (id: number, change: Partial<HeaderRow>) =>
-    setRows(rows.map((row) => (row.id === id ? { ...row, ...change } : row)))
-  const named = rows.filter((row) => row.name.trim() !== "")
-  const submit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    const form = event.currentTarget
-    const headers =
-      named.length === 0
-        ? null
-        : Object.fromEntries(named.map((row) => [row.name.trim(), formText(form, `value-${row.id}`)]))
-    const result = await action.run(
-      (client) =>
-        env
-          ? client("SetMcpEnvironment", {
-              connectionId: connection.id,
-              env: headers,
-              expectedRowVersion: connection.rowVersion
-            })
-          : client("SetMcpHeaders", {
-              connectionId: connection.id,
-              headers,
-              expectedRowVersion: connection.rowVersion
-            }),
-      ["mcp"]
-    )
-    if (result.ok) onOpenChange(false)
-  }
   return (
-    <Dialog
+    <WriteOnlyPairsDialog
       open
       onOpenChange={onOpenChange}
       title={env ? "Environment variables" : "Request headers"}
@@ -460,75 +372,30 @@ function HeadersDialog({
           ? "These replace all current variables. Values often hold secrets, so they're never shown again. Only this program gets them."
           : "These replace all current headers. Values often hold secrets, so they're never shown again."
       }
-    >
-      <form onSubmit={submit} className="flex flex-col gap-4">
-        <div aria-hidden="true" className="grid grid-cols-[1fr_1fr_2.25rem] gap-2 text-sm font-medium">
-          <span>Name</span>
-          <span>Value</span>
-        </div>
-        {rows.map((row, index) => (
-          <div key={row.id} className="-mt-2 grid grid-cols-[1fr_1fr_2.25rem] items-end gap-2">
-            <Field
-              label={
-                <span className="sr-only">
-                  {env ? "Variable" : "Header"} {index + 1} name
-                </span>
-              }
-            >
-              <Input
-                value={row.name}
-                onValueChange={(name) => update(row.id, { name })}
-                autoCapitalize="none"
-                spellCheck={false}
-              />
-            </Field>
-            <Field
-              label={
-                <span className="sr-only">
-                  {env ? "Variable" : "Header"} {index + 1} value
-                </span>
-              }
-            >
-              <SecretInput name={`value-${row.id}`} onEmptyChange={(empty) => update(row.id, { filled: !empty })} />
-            </Field>
-            <Button
-              hint={env ? "Removes this variable." : "Removes this request header."}
-              variant="ghost"
-              aria-label={`Remove ${word} ${index + 1}`}
-              onClick={() => setRows(rows.filter((other) => other.id !== row.id))}
-            >
-              ✕
-            </Button>
-          </div>
-        ))}
-        <div>
-          <Button
-            hint={env ? "Adds an empty variable." : "Adds an empty request header."}
-            variant="ghost"
-            onClick={() =>
-              setRows([...rows, { id: Math.max(-1, ...rows.map((row) => row.id)) + 1, name: "", filled: false }])
-            }
-          >
-            Add a {word}
-          </Button>
-        </div>
-        <ErrorAlert error={action.error} />
-        <DialogActions>
-          <Button hint="Closes this dialog without applying changes." onClick={() => onOpenChange(false)}>
-            Cancel
-          </Button>
-          <Button
-            hint={env ? "Saves the program's environment variables." : "Saves the request headers."}
-            type="submit"
-            variant="primary"
-            pending={action.pending}
-            disabled={named.some((row) => !row.filled)}
-          >
-            {named.length === 0 ? `Remove all ${word}s` : `Save ${word}s`}
-          </Button>
-        </DialogActions>
-      </form>
-    </Dialog>
+      existingNames={env ? connection.envNames : connection.headerNames}
+      itemWord={env ? "variable" : "header"}
+      itemLabel={env ? "Variable" : "Header"}
+      removeHint={env ? "Removes this variable." : "Removes this request header."}
+      addHint={env ? "Adds an empty variable." : "Adds an empty request header."}
+      saveHint={env ? "Saves the program's environment variables." : "Saves the request headers."}
+      onSave={(run, pairs) =>
+        run(
+          (client) =>
+            env
+              ? client("SetMcpEnvironment", {
+                  connectionId: connection.id,
+                  env: pairs,
+                  expectedRowVersion: connection.rowVersion
+                })
+              : client("SetMcpHeaders", {
+                  connectionId: connection.id,
+                  headers: pairs,
+                  expectedRowVersion: connection.rowVersion
+                }),
+          ["mcp"]
+        )
+      }
+    />
   )
 }
 
@@ -692,7 +559,20 @@ function OwnSignIn(props: McpSectionProps) {
         </div>
       </div>
       {dialog === "key" && <SetKeyDialog connection={connection} onOpenChange={close} />}
-      {dialog === "saved" && <SavedKeyDialog {...props} onOpenChange={close} />}
+      {dialog === "saved" && (
+        <SavedCredentialDialog
+          credentials={credentials}
+          initialCredentialId={connection.credentialId}
+          onOpenChange={close}
+          confirmHint="Sends the chosen saved key to this server."
+          onSave={(run, credentialId) =>
+            run(
+              (client) => client("SetMcpCredential", { connectionId: connection.id, credentialId }),
+              ["mcp", "credentials"]
+            )
+          }
+        />
+      )}
       {dialog === "headers" && <HeadersDialog connection={connection} onOpenChange={close} />}
       <ConfirmDialog
         open={dialog === "remove"}
@@ -979,79 +859,15 @@ export function RouteSection(props: McpSectionProps) {
 }
 
 function OwnRoute({ connection }: McpSectionProps) {
-  const action = useAction()
-  const legend = useId()
-  const [mode, setMode] = useState<ProxyMode | null>(null)
-  const [urlEmpty, setUrlEmpty] = useState(true)
-  const current = mode ?? connection.proxyMode
-  const submit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    const url = formText(event.currentTarget, "proxyUrl")
-    const result = await action.run(
-      (client) =>
-        client("SetMcpProxy", {
-          connectionId: connection.id,
-          mode: current,
-          url: current === "custom" ? url.trim() : null
-        }),
-      ["mcp"]
-    )
-    if (result.ok) {
-      setMode(null)
-      setUrlEmpty(true)
-    }
-  }
   return (
-    <Card>
-      <CardHeader
-        title="Network route"
-        about="How requests to this server leave the app: as the instance sends them, direct, or through a proxy of its own."
-      />
-      <form onSubmit={submit} className="flex flex-col gap-4">
-        <Fieldset
-          legend={
-            <span id={legend} className="sr-only">
-              Route
-            </span>
-          }
-        >
-          <RadioGroup<ProxyMode>
-            aria-labelledby={legend}
-            value={current}
-            onValueChange={setMode}
-            options={[
-              { value: "inherit", label: "Instance settings", description: "The admin's proxy and bypass list." },
-              { value: "direct", label: "Direct", description: "Never through a proxy." },
-              { value: "custom", label: "Own proxy", description: "HTTP, HTTPS or SOCKS5." }
-            ]}
-          />
-        </Fieldset>
-        {current === "custom" && (
-          <Field
-            label="Proxy URL"
-            description={
-              connection.proxyMode === "custom"
-                ? "A proxy is set. Enter its URL again to change it; any password stays hidden."
-                : "For example socks5://user:password@host:1080."
-            }
-          >
-            <SecretInput name="proxyUrl" masked={false} onEmptyChange={setUrlEmpty} />
-          </Field>
-        )}
-        <ErrorAlert error={action.error} title="The route wasn't changed" />
-        <div>
-          <Button
-            hint="Saves this server’s route."
-            type="submit"
-            variant="primary"
-            pending={action.pending}
-            disabled={mode === null || (current === "custom" && urlEmpty)}
-          >
-            Save route
-          </Button>
-        </div>
-      </form>
-    </Card>
+    <NetworkRouteCard
+      proxyMode={connection.proxyMode}
+      about="How requests to this server leave the app: as the instance sends them, direct, or through a proxy of its own."
+      saveHint="Saves this server’s route."
+      onSave={(run, mode, url) =>
+        run((client) => client("SetMcpProxy", { connectionId: connection.id, mode, url }), ["mcp"])
+      }
+    />
   )
 }
 
@@ -1138,38 +954,22 @@ export function DeleteSection(props: McpSectionProps) {
 }
 
 function OwnDelete({ connection }: McpSectionProps) {
-  const action = useAction()
   const navigate = useNavigate()
-  const [open, setOpen] = useState(false)
   return (
-    <Card>
-      <CardHeader
-        title="Delete the server"
-        about="Moves this server to the bin, from which it can be restored later. Its record of calls stays."
-        actions={
-          <Button hint="Moves this server to the bin." variant="danger" onClick={() => setOpen(true)}>
-            Delete
-          </Button>
-        }
-      />
-      <ConfirmDialog
-        open={open}
-        onOpenChange={setOpen}
-        title={`Delete “${connection.name}”?`}
-        description="Moves this server to the bin, from which it can be restored later."
-        confirmLabel="Delete"
-        pending={action.pending}
-        onConfirm={async () => {
-          const result = await action.run(
-            (client) => client("DeleteMcpConnection", { connectionId: connection.id }),
-            ["mcp", "credentials", "bin"]
-          )
-          if (result.ok) void navigate({ to: "/settings/mcp" })
-        }}
-      >
-        <ErrorAlert error={action.error} />
-      </ConfirmDialog>
-    </Card>
+    <BinDeleteCard
+      name={connection.name}
+      buttonLabel="Delete"
+      buttonHint="Moves this server to the bin."
+      card={{
+        title: "Delete the server",
+        about: "Moves this server to the bin, from which it can be restored later. Its record of calls stays."
+      }}
+      confirmDescription="Moves this server to the bin, from which it can be restored later."
+      onDelete={(run) =>
+        run((client) => client("DeleteMcpConnection", { connectionId: connection.id }), ["mcp", "credentials", "bin"])
+      }
+      onDeleted={() => void navigate({ to: "/settings/mcp" })}
+    />
   )
 }
 

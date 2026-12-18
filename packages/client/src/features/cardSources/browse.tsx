@@ -15,7 +15,7 @@ import {
 } from "@dreamspan/shared/cardSources.ts"
 import { Link, useNavigate, useRouter } from "@tanstack/react-router"
 import { AsyncResult } from "effect/reactivity"
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { type ReactElement, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useAction } from "../../actions.tsx"
 import { Avatar } from "../../ui/Avatar.tsx"
 import { Button } from "../../ui/Button.tsx"
@@ -561,15 +561,147 @@ const defaultLine = (card: RemoteSummary, caps: SourceCapabilities | undefined) 
   return parts.length ? parts.join(" · ") : card.tags.slice(0, 3).join(", ")
 }
 
+/** Shared visual tile wrapper and portrait overlay for remote cards and standalone lorebooks. */
+function RemoteTileFrame({
+  card,
+  browse,
+  held,
+  flash,
+  menu,
+  onMenuChange,
+  kind,
+  portraitExtra,
+  trigger,
+  menuItems
+}: {
+  card: RemoteSummary
+  browse: SourceBrowse
+  held: { readonly archived: boolean } | null
+  flash: boolean
+  menu: boolean
+  onMenuChange: (open: boolean) => void
+  kind: "card" | "lorebook"
+  portraitExtra?: ReactNode
+  trigger: (face: ReactNode) => ReactElement
+  menuItems: ReactNode
+}) {
+  const info = browse.info!
+  const view = cardSourceViews.get(info.id)
+  const noun = kind === "lorebook" ? "lorebook" : "card"
+  const surfaceNoun = kind === "lorebook" ? "picture" : "portrait"
+  const face = (
+    <TileFace
+      name={card.name}
+      title={card.name}
+      portrait={
+        <>
+          <Avatar
+            id={`${info.id}:${card.remoteId}`}
+            name={card.name}
+            size="fill"
+            {...(card.thumb ? { src: remoteImageUrl(info.id, card.thumb) } : {})}
+          />
+          {kind === "lorebook" && portraitExtra}
+          {held !== null && (
+            <Tooltip label={held.archived ? `You have this ${noun}, archived.` : `You have this ${noun}.`}>
+              <span
+                data-held-badge
+                data-layout-overlay={`The held badge sits over the ${surfaceNoun}`}
+                tabIndex={0}
+                aria-label={held.archived ? `You have this ${noun}, archived` : `You have this ${noun}`}
+                className="absolute top-2 left-2 inline-flex size-5 items-center justify-center rounded-sm bg-accent text-accent-contrast shadow-sm outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              >
+                <Icon name="check" size={14} />
+              </span>
+            </Tooltip>
+          )}
+          {card.held?.update && held !== null && (
+            <span
+              data-held-update
+              data-layout-overlay={`The update badge sits over the ${surfaceNoun}`}
+              className={`absolute left-2 ${kind === "lorebook" ? "bottom-8" : "bottom-2"}`}
+            >
+              <Badge tone="warning">update available</Badge>
+            </span>
+          )}
+          {kind === "card" && portraitExtra}
+        </>
+      }
+    >
+      <span data-remote-creator data-layout-name className="truncate text-xs text-muted">
+        {card.creator ? `by ${card.creator}` : " "}
+      </span>
+      <span className="mt-auto truncate text-xs text-muted">
+        {view?.tileLine?.(card) ?? defaultLine(card, browse.caps)}
+      </span>
+    </TileFace>
+  )
+  return (
+    <div
+      data-remote-card={card.remoteId}
+      {...(kind === "lorebook" ? { "data-remote-lorebook": true } : {})}
+      {...(held !== null ? { "data-held": true } : {})}
+      className={`${TILE_SURFACE_CLASS} [content-visibility:auto] [contain-intrinsic-size:auto_18rem] ${flash ? "ring-2 ring-accent" : ""}`}
+    >
+      <ContextMenu label={`Actions for ${card.name}`} open={menu} onOpenChange={onMenuChange} trigger={trigger(face)}>
+        {menuItems}
+      </ContextMenu>
+    </div>
+  )
+}
+
+/** Shared source-link and creator-filter context menu items for remote cards and lorebooks. */
+function RemoteSourceMenuItems({
+  card,
+  browse,
+  kind
+}: {
+  card: RemoteSummary
+  browse: SourceBrowse
+  kind: "card" | "lorebook"
+}) {
+  const info = browse.info!
+  const isLorebook = kind === "lorebook"
+  return (
+    <>
+      {card.url !== undefined && (
+        <MenuItem
+          icon="external"
+          description={`Opens this ${isLorebook ? "lorebook" : "card"}'s page on ${info.name}, in a new tab.`}
+          onClick={() => window.open(card.url, "_blank", "noopener,noreferrer")}
+        >
+          Open on {info.name}
+        </MenuItem>
+      )}
+      {card.creator !== undefined && shownCreator(browse) !== (card.creatorQuery ?? card.creator) && (
+        <MenuItem
+          icon="person"
+          description={`Shows ${isLorebook ? "everything" : "every card"} by ${card.creator} on ${info.name}, with their profile.`}
+          onClick={() => showCreator(browse, card.creatorQuery ?? card.creator!)}
+        >
+          {isLorebook ? `More by ${card.creator}` : `Cards by ${card.creator}`}
+        </MenuItem>
+      )}
+      {card.creatorQuery !== undefined && canHideCreator(browse) && (
+        <MenuItem
+          icon="ban"
+          description={`Leaves ${card.creator ?? card.creatorQuery}'s ${isLorebook ? "work" : "cards"} out of these results.`}
+          onClick={() => hideCreator(browse, card.creatorQuery!)}
+        >
+          Not by {card.creator ?? card.creatorQuery}
+        </MenuItem>
+      )}
+    </>
+  )
+}
+
 /** A result: the tile of the user's own cards, with the source's lines (§3.3). No favourite star. */
 function RemoteTile({ card, browse }: { card: RemoteSummary; browse: SourceBrowse }) {
   const [menu, setMenu] = useState(false)
   const info = browse.info!
-  const view = cardSourceViews.get(info.id)
   const chat = chatLink(info.id, card.remoteId)
   const canBeside = useCanOpenBeside()
   const navigate = useNavigate()
-  const ratingShown = card.rating !== undefined
   const adopt = useAdoptRemote()
   const [adding, setAdding] = useState(false)
   const character = useCharacterNavigation()
@@ -587,59 +719,6 @@ function RemoteTile({ card, browse }: { card: RemoteSummary; browse: SourceBrows
   const openMine = () => {
     if (entity !== undefined) character.open(entity)
   }
-  const face = (
-    <TileFace
-      name={card.name}
-      title={card.name}
-      portrait={
-        <>
-          <Avatar
-            id={`${info.id}:${card.remoteId}`}
-            name={card.name}
-            size="fill"
-            {...(card.thumb ? { src: remoteImageUrl(info.id, card.thumb) } : {})}
-          />
-          {mine !== null && (
-            <Tooltip label={mine.archived ? "You have this card, archived." : "You have this card."}>
-              <span
-                data-held-badge
-                data-layout-overlay="The held badge sits over the portrait"
-                tabIndex={0}
-                aria-label={mine.archived ? "You have this card, archived" : "You have this card"}
-                className="absolute top-2 left-2 inline-flex size-5 items-center justify-center rounded-sm bg-accent text-accent-contrast shadow-sm outline-none focus-visible:ring-2 focus-visible:ring-focus"
-              >
-                <Icon name="check" size={14} />
-              </span>
-            </Tooltip>
-          )}
-          {card.held?.update && mine !== null && (
-            <span
-              data-held-update
-              data-layout-overlay="The update badge sits over the portrait"
-              className="absolute bottom-2 left-2"
-            >
-              <Badge tone="warning">update available</Badge>
-            </span>
-          )}
-          {ratingShown && (
-            <span
-              data-layout-overlay="The content rating sits over the portrait"
-              className="absolute top-2 right-2 rounded-sm border border-border bg-surface/90 px-1.5 text-[0.6875rem] font-medium"
-            >
-              {card.rating}
-            </span>
-          )}
-        </>
-      }
-    >
-      <span data-remote-creator data-layout-name className="truncate text-xs text-muted">
-        {card.creator ? `by ${card.creator}` : " "}
-      </span>
-      <span className="mt-auto truncate text-xs text-muted">
-        {view?.tileLine?.(card) ?? defaultLine(card, browse.caps)}
-      </span>
-    </TileFace>
-  )
   const addToMine = () => {
     if (adding) return
     if (info.id === "cardex") setAdding(true)
@@ -654,113 +733,98 @@ function RemoteTile({ card, browse }: { card: RemoteSummary; browse: SourceBrows
       })
   }
   return (
-    <div
-      data-remote-card={card.remoteId}
-      {...(mine !== null ? { "data-held": true } : {})}
-      className={`${TILE_SURFACE_CLASS} [content-visibility:auto] [contain-intrinsic-size:auto_18rem] ${flash ? "ring-2 ring-accent" : ""}`}
-    >
-      <ContextMenu
-        label={`Actions for ${card.name}`}
-        open={menu}
-        onOpenChange={setMenu}
-        trigger={
-          heldChat !== null ? (
-            <Tooltip label={`Opens your ${card.name}.`}>
-              <Link
-                {...heldChat}
-                onClick={openOnPlainClick(openMine)}
-                aria-label={`Open ${card.name}`}
-                className={`${TILE_CLASS} hover:border-focus`}
-              >
-                {face}
-              </Link>
-            </Tooltip>
-          ) : (
-            <Tooltip label={`Opens a new chat with ${card.name}. It joins your cards when you send.`}>
-              <Link {...chat} aria-label={`Open ${card.name}`} className={`${TILE_CLASS} hover:border-focus`}>
-                {face}
-              </Link>
-            </Tooltip>
-          )
-        }
-      >
-        {mine !== null ? (
-          <MenuItem icon="person" description="Opens your copy, as a click does." onClick={openMine}>
-            Open your card
-          </MenuItem>
-        ) : null}
-        {mine === null && (
-          <MenuItem
-            icon="chat"
-            description="Opens a new chat with it, as a click does."
-            onClick={() => void navigate(chat)}
+    <RemoteTileFrame
+      card={card}
+      browse={browse}
+      held={mine}
+      flash={flash}
+      menu={menu}
+      onMenuChange={setMenu}
+      kind="card"
+      portraitExtra={
+        card.rating !== undefined && (
+          <span
+            data-layout-overlay="The content rating sits over the portrait"
+            className="absolute top-2 right-2 rounded-sm border border-border bg-surface/90 px-1.5 text-[0.6875rem] font-medium"
           >
-            Open
-          </MenuItem>
-        )}
-        {canBeside && (
-          <MenuItem icon="split-right" description={OPEN_BESIDE_HINT} onClick={() => openBeside(clickHref)}>
-            Open beside
-          </MenuItem>
-        )}
-        <MenuItem
-          icon="external"
-          description={OPEN_NEW_TAB_HINT}
-          onClick={() => window.open(clickHref, "_blank", "noopener")}
-        >
-          Open in a new browser tab
-        </MenuItem>
-        <MenuItem
-          icon="edit"
-          description={mine ? `Opens your copy of ${card.name} in the card editor.` : REMOTE_EDITOR_HINT}
-          onClick={() => void navigate({ href: editorHref })}
-        >
-          Open in the editor
-        </MenuItem>
-        {canBeside && (
-          <MenuItem icon="edit" description={EDITOR_BESIDE_HINT} onClick={() => openPageBeside(editorHref)}>
-            Edit beside
-          </MenuItem>
-        )}
-        {mine === null && (
-          <MenuItem
-            icon="plus"
-            description={`Adds ${card.name} to your cards without starting a chat.`}
-            disabled={adding}
-            onClick={addToMine}
-          >
-            {adding ? "Adding…" : "Add to my cards"}
-          </MenuItem>
-        )}
-        {card.url !== undefined && (
+            {card.rating}
+          </span>
+        )
+      }
+      trigger={(face) =>
+        heldChat !== null ? (
+          <Tooltip label={`Opens your ${card.name}.`}>
+            <Link
+              {...heldChat}
+              onClick={openOnPlainClick(openMine)}
+              aria-label={`Open ${card.name}`}
+              className={`${TILE_CLASS} hover:border-focus`}
+            >
+              {face}
+            </Link>
+          </Tooltip>
+        ) : (
+          <Tooltip label={`Opens a new chat with ${card.name}. It joins your cards when you send.`}>
+            <Link {...chat} aria-label={`Open ${card.name}`} className={`${TILE_CLASS} hover:border-focus`}>
+              {face}
+            </Link>
+          </Tooltip>
+        )
+      }
+      menuItems={
+        <>
+          {mine !== null ? (
+            <MenuItem icon="person" description="Opens your copy, as a click does." onClick={openMine}>
+              Open your card
+            </MenuItem>
+          ) : null}
+          {mine === null && (
+            <MenuItem
+              icon="chat"
+              description="Opens a new chat with it, as a click does."
+              onClick={() => void navigate(chat)}
+            >
+              Open
+            </MenuItem>
+          )}
+          {canBeside && (
+            <MenuItem icon="split-right" description={OPEN_BESIDE_HINT} onClick={() => openBeside(clickHref)}>
+              Open beside
+            </MenuItem>
+          )}
           <MenuItem
             icon="external"
-            description={`Opens this card's page on ${info.name}, in a new tab.`}
-            onClick={() => window.open(card.url, "_blank", "noopener,noreferrer")}
+            description={OPEN_NEW_TAB_HINT}
+            onClick={() => window.open(clickHref, "_blank", "noopener")}
           >
-            Open on {info.name}
+            Open in a new browser tab
           </MenuItem>
-        )}
-        {card.creator !== undefined && shownCreator(browse) !== (card.creatorQuery ?? card.creator) && (
           <MenuItem
-            icon="person"
-            description={`Shows every card by ${card.creator} on ${info.name}, with their profile.`}
-            onClick={() => showCreator(browse, card.creatorQuery ?? card.creator!)}
+            icon="edit"
+            description={mine ? `Opens your copy of ${card.name} in the card editor.` : REMOTE_EDITOR_HINT}
+            onClick={() => void navigate({ href: editorHref })}
           >
-            Cards by {card.creator}
+            Open in the editor
           </MenuItem>
-        )}
-        {card.creatorQuery !== undefined && canHideCreator(browse) && (
-          <MenuItem
-            icon="ban"
-            description={`Leaves ${card.creator ?? card.creatorQuery}'s cards out of these results.`}
-            onClick={() => hideCreator(browse, card.creatorQuery!)}
-          >
-            Not by {card.creator ?? card.creatorQuery}
-          </MenuItem>
-        )}
-      </ContextMenu>
-    </div>
+          {canBeside && (
+            <MenuItem icon="edit" description={EDITOR_BESIDE_HINT} onClick={() => openPageBeside(editorHref)}>
+              Edit beside
+            </MenuItem>
+          )}
+          {mine === null && (
+            <MenuItem
+              icon="plus"
+              description={`Adds ${card.name} to your cards without starting a chat.`}
+              disabled={adding}
+              onClick={addToMine}
+            >
+              {adding ? "Adding…" : "Add to my cards"}
+            </MenuItem>
+          )}
+          <RemoteSourceMenuItems card={card} browse={browse} kind="card" />
+        </>
+      }
+    />
   )
 }
 
@@ -772,7 +836,6 @@ function RemoteTile({ card, browse }: { card: RemoteSummary; browse: SourceBrows
 function RemoteLorebookTile({ card, browse }: { card: RemoteSummary; browse: SourceBrowse }) {
   const [menu, setMenu] = useState(false)
   const info = browse.info!
-  const view = cardSourceViews.get(info.id)
   const href = lorebookPath(info.id, card.remoteId)
   const link = {
     to: "/sources/$sourceId/lorebooks/$remoteId",
@@ -783,63 +846,6 @@ function RemoteLorebookTile({ card, browse }: { card: RemoteSummary; browse: Sou
   const [added, setAdded] = useState<{ refId: string; archived: boolean } | null>(null)
   const [flash, setFlash] = useState(false)
   const mine = added ?? (card.held ? { refId: card.held.refId, archived: card.held.archived } : null)
-  const face = (
-    <TileFace
-      name={card.name}
-      title={card.name}
-      portrait={
-        <>
-          <Avatar
-            id={`${info.id}:${card.remoteId}`}
-            name={card.name}
-            size="fill"
-            {...(card.thumb ? { src: remoteImageUrl(info.id, card.thumb) } : {})}
-          />
-          <Tooltip label="A lorebook, not a character. Opening it adds it to your lorebooks.">
-            <span
-              data-lorebook-badge
-              data-layout-overlay="The lorebook badge sits over the picture"
-              tabIndex={0}
-              aria-label="Lorebook"
-              className="absolute right-2 bottom-2 inline-flex items-center gap-1 rounded-sm border border-border bg-surface/90 px-1.5 text-[0.6875rem] font-medium outline-none focus-visible:ring-2 focus-visible:ring-focus"
-            >
-              <Icon name="book" size={12} />
-              Lorebook
-            </span>
-          </Tooltip>
-          {mine !== null && (
-            <Tooltip label={mine.archived ? "You have this lorebook, archived." : "You have this lorebook."}>
-              <span
-                data-held-badge
-                data-layout-overlay="The held badge sits over the picture"
-                tabIndex={0}
-                aria-label={mine.archived ? "You have this lorebook, archived" : "You have this lorebook"}
-                className="absolute top-2 left-2 inline-flex size-5 items-center justify-center rounded-sm bg-accent text-accent-contrast shadow-sm outline-none focus-visible:ring-2 focus-visible:ring-focus"
-              >
-                <Icon name="check" size={14} />
-              </span>
-            </Tooltip>
-          )}
-          {card.held?.update && mine !== null && (
-            <span
-              data-held-update
-              data-layout-overlay="The update badge sits over the picture"
-              className="absolute bottom-8 left-2"
-            >
-              <Badge tone="warning">update available</Badge>
-            </span>
-          )}
-        </>
-      }
-    >
-      <span data-remote-creator data-layout-name className="truncate text-xs text-muted">
-        {card.creator ? `by ${card.creator}` : " "}
-      </span>
-      <span className="mt-auto truncate text-xs text-muted">
-        {view?.tileLine?.(card) ?? defaultLine(card, browse.caps)}
-      </span>
-    </TileFace>
-  )
   const addToMine = () =>
     void adopt(info.id, info.name, card.remoteId).then((out) => {
       if (!out?.ok) return
@@ -849,101 +855,89 @@ function RemoteLorebookTile({ card, browse }: { card: RemoteSummary; browse: Sou
     })
   const openMine = (refId: string) => void navigate({ to: "/library/$refId", params: { refId } })
   return (
-    <div
-      data-remote-card={card.remoteId}
-      data-remote-lorebook
-      {...(mine !== null ? { "data-held": true } : {})}
-      className={`${TILE_SURFACE_CLASS} [content-visibility:auto] [contain-intrinsic-size:auto_18rem] ${flash ? "ring-2 ring-accent" : ""}`}
-    >
-      <ContextMenu
-        label={`Actions for ${card.name}`}
-        open={menu}
-        onOpenChange={setMenu}
-        trigger={
-          mine !== null ? (
-            <Tooltip label={`Opens your ${card.name} in the lorebook editor.`}>
-              <Link
-                to="/library/$refId"
-                params={{ refId: mine.refId }}
-                aria-label={`Open ${card.name}`}
-                className={`${TILE_CLASS} hover:border-focus`}
-              >
-                {face}
-              </Link>
-            </Tooltip>
-          ) : (
-            <Tooltip label={`Adds ${card.name} to your lorebooks and opens it.`}>
-              <Link {...link} aria-label={`Open ${card.name}`} className={`${TILE_CLASS} hover:border-focus`}>
-                {face}
-              </Link>
-            </Tooltip>
-          )
-        }
-      >
-        {mine !== null ? (
-          <MenuItem icon="book" description="Opens your copy, as a click does." onClick={() => openMine(mine.refId)}>
-            Open your lorebook
-          </MenuItem>
+    <RemoteTileFrame
+      card={card}
+      browse={browse}
+      held={mine}
+      flash={flash}
+      menu={menu}
+      onMenuChange={setMenu}
+      kind="lorebook"
+      portraitExtra={
+        <Tooltip label="A lorebook, not a character. Opening it adds it to your lorebooks.">
+          <span
+            data-lorebook-badge
+            data-layout-overlay="The lorebook badge sits over the picture"
+            tabIndex={0}
+            aria-label="Lorebook"
+            className="absolute right-2 bottom-2 inline-flex items-center gap-1 rounded-sm border border-border bg-surface/90 px-1.5 text-[0.6875rem] font-medium outline-none focus-visible:ring-2 focus-visible:ring-focus"
+          >
+            <Icon name="book" size={12} />
+            Lorebook
+          </span>
+        </Tooltip>
+      }
+      trigger={(face) =>
+        mine !== null ? (
+          <Tooltip label={`Opens your ${card.name} in the lorebook editor.`}>
+            <Link
+              to="/library/$refId"
+              params={{ refId: mine.refId }}
+              aria-label={`Open ${card.name}`}
+              className={`${TILE_CLASS} hover:border-focus`}
+            >
+              {face}
+            </Link>
+          </Tooltip>
         ) : (
-          <MenuItem
-            icon="book"
-            description="Adds it to your lorebooks and opens it, as a click does."
-            onClick={() => void navigate(link)}
-          >
-            Open
-          </MenuItem>
-        )}
-        {mine === null && (
-          <MenuItem
-            icon="plus"
-            description={`Adds ${card.name} to your lorebooks without opening it.`}
-            onClick={addToMine}
-          >
-            Add to my lorebooks
-          </MenuItem>
-        )}
-        <MenuItem
-          icon="external"
-          description={
-            mine === null
-              ? "Adds it and opens it in a new tab of the browser."
-              : "Opens it in a new tab of the browser."
-          }
-          onClick={() =>
-            window.open(mine === null ? href : `/library/${encodeURIComponent(mine.refId)}`, "_blank", "noopener")
-          }
-        >
-          Open in a new browser tab
-        </MenuItem>
-        {card.url !== undefined && (
+          <Tooltip label={`Adds ${card.name} to your lorebooks and opens it.`}>
+            <Link {...link} aria-label={`Open ${card.name}`} className={`${TILE_CLASS} hover:border-focus`}>
+              {face}
+            </Link>
+          </Tooltip>
+        )
+      }
+      menuItems={
+        <>
+          {mine !== null ? (
+            <MenuItem icon="book" description="Opens your copy, as a click does." onClick={() => openMine(mine.refId)}>
+              Open your lorebook
+            </MenuItem>
+          ) : (
+            <MenuItem
+              icon="book"
+              description="Adds it to your lorebooks and opens it, as a click does."
+              onClick={() => void navigate(link)}
+            >
+              Open
+            </MenuItem>
+          )}
+          {mine === null && (
+            <MenuItem
+              icon="plus"
+              description={`Adds ${card.name} to your lorebooks without opening it.`}
+              onClick={addToMine}
+            >
+              Add to my lorebooks
+            </MenuItem>
+          )}
           <MenuItem
             icon="external"
-            description={`Opens this lorebook's page on ${info.name}, in a new tab.`}
-            onClick={() => window.open(card.url, "_blank", "noopener,noreferrer")}
+            description={
+              mine === null
+                ? "Adds it and opens it in a new tab of the browser."
+                : "Opens it in a new tab of the browser."
+            }
+            onClick={() =>
+              window.open(mine === null ? href : `/library/${encodeURIComponent(mine.refId)}`, "_blank", "noopener")
+            }
           >
-            Open on {info.name}
+            Open in a new browser tab
           </MenuItem>
-        )}
-        {card.creator !== undefined && shownCreator(browse) !== (card.creatorQuery ?? card.creator) && (
-          <MenuItem
-            icon="person"
-            description={`Shows everything by ${card.creator} on ${info.name}, with their profile.`}
-            onClick={() => showCreator(browse, card.creatorQuery ?? card.creator!)}
-          >
-            More by {card.creator}
-          </MenuItem>
-        )}
-        {card.creatorQuery !== undefined && canHideCreator(browse) && (
-          <MenuItem
-            icon="ban"
-            description={`Leaves ${card.creator ?? card.creatorQuery}'s work out of these results.`}
-            onClick={() => hideCreator(browse, card.creatorQuery!)}
-          >
-            Not by {card.creator ?? card.creatorQuery}
-          </MenuItem>
-        )}
-      </ContextMenu>
-    </div>
+          <RemoteSourceMenuItems card={card} browse={browse} kind="lorebook" />
+        </>
+      }
+    />
   )
 }
 

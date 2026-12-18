@@ -2,12 +2,19 @@
 // Pure logic shared across server, database workers, and client.
 import { Schema } from "effect"
 import {
+  cleanPriceCaps,
+  dedupeStrings,
   effectiveVerdict,
   hasElevatedRefusals,
   hasUnconfirmedObedienceFailure,
+  IgnoreMode,
   isHardBadVerdict,
+  NonNegFinite,
+  NonNegInt,
+  pickOverrideWithSource,
   routeFollowsSystem,
   RouteProtectionMode,
+  type RoutingFieldSource,
   SUSPICION_TTL_MS,
   type RouteGuardEntry,
   type RouteVerdict
@@ -18,14 +25,11 @@ const UNOROUTER_ROUTING_MODES = ["managed", "auto"] as const
 export const UnoRouterRoutingMode = Schema.Literals(UNOROUTER_ROUTING_MODES)
 export type UnoRouterRoutingMode = typeof UnoRouterRoutingMode.Type
 
-export const UnoRouterIgnoreMode = Schema.Literals(["extend", "replace"])
-export type UnoRouterIgnoreMode = typeof UnoRouterIgnoreMode.Type
-
-export const UnoRouterMaxPrice = Schema.Struct({
-  input: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))),
-  output: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)))
+const UnoRouterMaxPrice = Schema.Struct({
+  input: Schema.optionalKey(NonNegFinite),
+  output: Schema.optionalKey(NonNegFinite)
 })
-export type UnoRouterMaxPrice = typeof UnoRouterMaxPrice.Type
+type UnoRouterMaxPrice = typeof UnoRouterMaxPrice.Type
 
 /** Connection-level UnoRouter routing & protection defaults (stored in `ProviderSettings.unorouter`). */
 export const UnoRouterRouting = Schema.Struct({
@@ -54,11 +58,11 @@ export const UnoRouterRouting = Schema.Struct({
   /** Confirm passive fake-cache suspicions with a single contextual cold-nonce probe (default true). */
   confirmSuspectedFakeCache: Schema.optionalKey(Schema.Boolean),
   /** Optional prompt token threshold above which strict pre-verify runs on expensive models (0 = off). */
-  preVerifyLargePromptTokens: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  preVerifyLargePromptTokens: Schema.optionalKey(NonNegInt),
   /** Daily active probe spend guards. */
-  maxSmallProbesPerDay: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
-  maxFullProbesPerDay: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
-  maxProbeUsdPerDay: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)))
+  maxSmallProbesPerDay: Schema.optionalKey(NonNegInt),
+  maxFullProbesPerDay: Schema.optionalKey(NonNegInt),
+  maxProbeUsdPerDay: Schema.optionalKey(NonNegFinite)
 })
 export type UnoRouterRouting = typeof UnoRouterRouting.Type
 
@@ -69,7 +73,7 @@ export const ModelUnoRouterRouting = Schema.Struct({
   only: Schema.optionalKey(Schema.NullOr(Schema.Array(Schema.String))),
   order: Schema.optionalKey(Schema.NullOr(Schema.Array(Schema.String))),
   ignore: Schema.optionalKey(Schema.Array(Schema.String)),
-  ignoreMode: Schema.optionalKey(UnoRouterIgnoreMode),
+  ignoreMode: Schema.optionalKey(IgnoreMode),
   excludeCountries: Schema.optionalKey(Schema.NullOr(Schema.Array(Schema.String))),
   minDiscountPct: Schema.optionalKey(
     Schema.NullOr(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(99)))
@@ -78,7 +82,7 @@ export const ModelUnoRouterRouting = Schema.Struct({
   maxPriceFactor: Schema.optionalKey(Schema.NullOr(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(1)))),
   allowNoCacheFallback: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),
   confirmSuspectedFakeCache: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),
-  preVerifyLargePromptTokens: Schema.optionalKey(Schema.NullOr(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))))
+  preVerifyLargePromptTokens: Schema.optionalKey(Schema.NullOr(NonNegInt))
 })
 export type ModelUnoRouterRouting = typeof ModelUnoRouterRouting.Type
 
@@ -106,7 +110,7 @@ export interface EffectiveUnoRouterRouting {
   readonly only: ReadonlyArray<string>
   readonly order: ReadonlyArray<string>
   readonly ignore: ReadonlyArray<string>
-  readonly ignoreMode: UnoRouterIgnoreMode
+  readonly ignoreMode: IgnoreMode
   readonly excludeCountries: ReadonlyArray<string>
   readonly minDiscountPct: number
   readonly maxPrice: UnoRouterMaxPrice | null
@@ -119,8 +123,6 @@ export interface EffectiveUnoRouterRouting {
   readonly maxProbeUsdPerDay: number
 }
 
-type UnoRouterFieldSource = "model" | "connection" | "default"
-
 interface UnoRouterConflict {
   readonly list: "only" | "order"
   readonly entry: string
@@ -131,18 +133,18 @@ interface UnoRouterConflict {
 export interface MergedUnoRouterRouting {
   readonly effective: EffectiveUnoRouterRouting
   readonly provenance: {
-    readonly routingMode: UnoRouterFieldSource
-    readonly protection: UnoRouterFieldSource
-    readonly only: UnoRouterFieldSource
-    readonly order: UnoRouterFieldSource
-    readonly ignore: UnoRouterFieldSource
-    readonly excludeCountries: UnoRouterFieldSource
-    readonly minDiscountPct: UnoRouterFieldSource
-    readonly maxPrice: UnoRouterFieldSource
-    readonly maxPriceFactor: UnoRouterFieldSource
-    readonly allowNoCacheFallback: UnoRouterFieldSource
-    readonly confirmSuspectedFakeCache: UnoRouterFieldSource
-    readonly preVerifyLargePromptTokens: UnoRouterFieldSource
+    readonly routingMode: RoutingFieldSource
+    readonly protection: RoutingFieldSource
+    readonly only: RoutingFieldSource
+    readonly order: RoutingFieldSource
+    readonly ignore: RoutingFieldSource
+    readonly excludeCountries: RoutingFieldSource
+    readonly minDiscountPct: RoutingFieldSource
+    readonly maxPrice: RoutingFieldSource
+    readonly maxPriceFactor: RoutingFieldSource
+    readonly allowNoCacheFallback: RoutingFieldSource
+    readonly confirmSuspectedFakeCache: RoutingFieldSource
+    readonly preVerifyLargePromptTokens: RoutingFieldSource
   }
   readonly conflicts: ReadonlyArray<UnoRouterConflict>
 }
@@ -224,44 +226,12 @@ const matchesUnoRouterEntry = (entry: string, group: string, supplierKey: string
   return false
 }
 
-const dedupeStrings = (items: ReadonlyArray<string> | undefined): Array<string> => {
-  if (!items) return []
-  const seen = new Set<string>()
-  const out: Array<string> = []
-  for (const raw of items) {
-    const trimmed = raw.trim()
-    if (!trimmed) continue
-    const key = trimmed.toLowerCase()
-    if (seen.has(key)) continue
-    seen.add(key)
-    out.push(trimmed)
-  }
-  return out
-}
-
-const cleanMaxPrice = (value: UnoRouterMaxPrice | null | undefined): UnoRouterMaxPrice | null => {
-  if (!value) return null
-  const out: { input?: number; output?: number } = {}
-  if (typeof value.input === "number" && Number.isFinite(value.input)) out.input = value.input
-  if (typeof value.output === "number" && Number.isFinite(value.output)) out.output = value.output
-  return Object.keys(out).length > 0 ? out : null
-}
-
 /** Merge connection-level UnoRouter defaults with per-model overrides. */
 export const mergeUnoRouterRouting = (
   connection: UnoRouterRouting | undefined,
   model: ModelUnoRouterRouting | undefined
 ): MergedUnoRouterRouting => {
-  const pick = <T>(
-    connVal: T | undefined,
-    modelVal: T | null | undefined,
-    fallback: T
-  ): { value: T; source: UnoRouterFieldSource } => {
-    if (modelVal === null) return { value: fallback, source: "model" }
-    if (modelVal !== undefined) return { value: modelVal, source: "model" }
-    if (connVal !== undefined) return { value: connVal, source: "connection" }
-    return { value: fallback, source: "default" }
-  }
+  const pick = pickOverrideWithSource
 
   const routingMode = pick(connection?.routingMode, model?.routingMode, DEFAULT_UNOROUTER_ROUTING.routingMode)
   const protection = pick(connection?.protection, model?.protection, DEFAULT_UNOROUTER_ROUTING.protection)
@@ -292,8 +262,8 @@ export const mergeUnoRouterRouting = (
     DEFAULT_UNOROUTER_ROUTING.minDiscountPct
   )
   const maxPrice = pick(
-    cleanMaxPrice(connection?.maxPrice) ?? undefined,
-    model?.maxPrice === null ? null : model?.maxPrice !== undefined ? cleanMaxPrice(model.maxPrice) : undefined,
+    cleanPriceCaps(connection?.maxPrice) ?? undefined,
+    model?.maxPrice === null ? null : model?.maxPrice !== undefined ? cleanPriceCaps(model.maxPrice) : undefined,
     DEFAULT_UNOROUTER_ROUTING.maxPrice
   )
   const maxPriceFactor = pick(
@@ -319,9 +289,9 @@ export const mergeUnoRouterRouting = (
 
   const connIgnore = dedupeStrings(connection?.ignore)
   const modelIgnore = dedupeStrings(model?.ignore)
-  const ignoreMode: UnoRouterIgnoreMode = model?.ignoreMode ?? "extend"
+  const ignoreMode: IgnoreMode = model?.ignoreMode ?? "extend"
   const effectiveIgnore = ignoreMode === "replace" ? modelIgnore : dedupeStrings([...connIgnore, ...modelIgnore])
-  const ignoreSource: UnoRouterFieldSource =
+  const ignoreSource: RoutingFieldSource =
     ignoreMode === "replace" || modelIgnore.length > 0 ? "model" : connIgnore.length > 0 ? "connection" : "default"
 
   const conflicts: Array<UnoRouterConflict> = []

@@ -13,7 +13,7 @@ export interface PrepHandoff {
 }
 
 /** Durable chat-state mutation tools (notes/HUD, presence, cards). */
-export const DURABLE_MUTATION_TOOL_IDS: ReadonlySet<string> = new Set([
+const DURABLE_MUTATION_TOOL_IDS: ReadonlySet<string> = new Set([
   "write_note",
   "edit_note",
   "switch_note",

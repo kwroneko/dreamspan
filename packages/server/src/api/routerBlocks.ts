@@ -71,6 +71,22 @@ export const resolveOpenRouterRoute = (
 
 const dedupeMessages = (messages: ReadonlyArray<string>): Array<string> => [...new Set(messages)]
 
+const pushConflictWarnings = (
+  out: Array<string>,
+  conflicts: ReadonlyArray<{ readonly list: "only" | "order"; readonly label: string }>,
+  forModel: boolean
+) => {
+  for (const c of conflicts) {
+    out.push(
+      c.list === "only"
+        ? forModel
+          ? `Conflicts with your allowlist: "${c.label}" is pinned for this model.`
+          : `Conflicts with your allowlist: "${c.label}" is pinned.`
+        : `Conflicts with your preferred order: "${c.label}".`
+    )
+  }
+}
+
 export const inspectRouterBlockState = (input: {
   readonly router: MultiProviderRouter
   readonly connection: Connection
@@ -80,193 +96,125 @@ export const inspectRouterBlockState = (input: {
 }): RouterBlockState => {
   const { router, connection, model, modelKey, route } = input
   const rawRoute = route.trim()
+  const modelWarnings: Array<string> = []
+  const connectionWarnings: Array<string> = []
+
+  let modelEntry: string
+  let connectionEntry: string
+  let displayName: string
+  let connIgnore: ReadonlyArray<string>
+  let modIgnore: ReadonlyArray<string>
+  let modelReplacesIgnore: boolean
+
+  const verb = router === "inferhub" ? "exclude" : "block"
+  const verbing = router === "inferhub" ? "excluding" : "blocking"
+
   if (router === "unorouter") {
-    const modelEntry = rawRoute
-    const supplier = unoRouterSupplierKey(modelEntry, modelKey)
-    const connectionEntry = supplier ?? modelEntry
-    const displayName = shortUnoRouterGroup(modelEntry, modelKey) || modelEntry
+    modelEntry = rawRoute
+    connectionEntry = unoRouterSupplierKey(modelEntry, modelKey) ?? modelEntry
+    displayName = shortUnoRouterGroup(modelEntry, modelKey) || modelEntry
     const connUno = connection.providerSettings.unorouter
     const modUno = model?.overrides.settings?.unorouter
-    const connIgnore = connUno?.ignore ?? []
-    const modIgnore = modUno?.ignore ?? []
-    const modelReplacesIgnore = (modUno?.ignoreMode ?? "extend") === "replace"
-    const blockedOnModel = hasIgnoreEntry(modIgnore, modelEntry)
-    const blockedOnConnection = hasIgnoreEntry(connIgnore, connectionEntry)
+    connIgnore = connUno?.ignore ?? []
+    modIgnore = modUno?.ignore ?? []
+    modelReplacesIgnore = (modUno?.ignoreMode ?? "extend") === "replace"
 
-    const modelWarnings: Array<string> = []
-    const connectionWarnings: Array<string> = []
-
-    if (!model) {
-      modelWarnings.push(
-        `${modelKey} is no longer in ${connection.name}’s model list, so you can only block across the whole connection.`
-      )
-    } else {
+    if (model) {
       const simModel = mergeUnoRouterRouting(connUno, {
         ...modUno,
         ignore: applyIgnoreMutation(modIgnore, modelEntry, "block").next
       })
-      for (const c of simModel.conflicts) {
-        modelWarnings.push(
-          c.list === "only"
-            ? `Conflicts with your allowlist: "${c.entry}" is pinned for this model.`
-            : `Conflicts with your preferred order: "${c.entry}".`
-        )
-      }
-    }
-
-    if (modelReplacesIgnore) {
-      connectionWarnings.push(
-        `${modelKey} uses Replace blocklist mode, so blocking on ${connection.name} won’t exclude it for this model.`
+      pushConflictWarnings(
+        modelWarnings,
+        simModel.conflicts.map((c) => ({ list: c.list, label: c.entry })),
+        true
       )
     }
     const simConn = mergeUnoRouterRouting(
       { ...connUno, ignore: applyIgnoreMutation(connIgnore, connectionEntry, "block").next },
       modUno
     )
-    for (const c of simConn.conflicts) {
-      connectionWarnings.push(
-        c.list === "only"
-          ? `Conflicts with your allowlist: "${c.entry}" is pinned.`
-          : `Conflicts with your preferred order: "${c.entry}".`
-      )
-    }
-
-    return {
-      router,
-      connectionId: connection.id,
-      connectionName: connection.name,
-      modelId: model?.id ?? null,
-      modelKey,
-      route: rawRoute,
-      displayName,
-      modelEntry,
-      connectionEntry,
-      hasModel: model !== null,
-      blockedOnModel,
-      blockedOnConnection,
-      modelReplacesIgnore,
-      modelWarnings: dedupeMessages(modelWarnings),
-      connectionWarnings: dedupeMessages(connectionWarnings)
-    }
-  }
-
-  if (router === "inferhub") {
+    pushConflictWarnings(
+      connectionWarnings,
+      simConn.conflicts.map((c) => ({ list: c.list, label: c.entry })),
+      false
+    )
+  } else if (router === "inferhub") {
     const prefix = inferHubUpstreamPrefix(rawRoute) ?? rawRoute.toLowerCase()
-    const modelEntry = prefix
-    const connectionEntry = prefix
-    const displayName = prefix
+    modelEntry = prefix
+    connectionEntry = prefix
+    displayName = prefix
     const connIh = connection.providerSettings.inferhub
     const modIh = model?.overrides.settings?.inferhub
-    const connIgnore = connIh?.ignore ?? []
-    const modIgnore = modIh?.ignore ?? []
-    const modelReplacesIgnore = (modIh?.ignoreMode ?? "extend") === "replace"
-    const blockedOnModel = hasIgnoreEntry(modIgnore, modelEntry)
-    const blockedOnConnection = hasIgnoreEntry(connIgnore, connectionEntry)
+    connIgnore = connIh?.ignore ?? []
+    modIgnore = modIh?.ignore ?? []
+    modelReplacesIgnore = (modIh?.ignoreMode ?? "extend") === "replace"
 
-    const modelWarnings: Array<string> = []
-    const connectionWarnings: Array<string> = []
-
-    if (!model) {
-      modelWarnings.push(
-        `${modelKey} is no longer in ${connection.name}’s model list, so you can only exclude across the whole connection.`
-      )
-    } else if (inferHubUpstreamPrefix(modelKey) === prefix) {
+    if (model && inferHubUpstreamPrefix(modelKey) === prefix) {
       modelWarnings.push(
         `${modelKey} is pinned directly to upstream "${prefix}"; excluding it will cause requests to return 404 model_not_found.`
       )
     }
-    if (modelReplacesIgnore) {
-      connectionWarnings.push(
-        `${modelKey} uses Replace blocklist mode, so excluding on ${connection.name} won’t exclude it for this model.`
-      )
-    }
-
-    return {
-      router,
-      connectionId: connection.id,
-      connectionName: connection.name,
-      modelId: model?.id ?? null,
-      modelKey,
-      route: rawRoute,
-      displayName,
-      modelEntry,
-      connectionEntry,
-      hasModel: model !== null,
-      blockedOnModel,
-      blockedOnConnection,
-      modelReplacesIgnore,
-      modelWarnings: dedupeMessages(modelWarnings),
-      connectionWarnings: dedupeMessages(connectionWarnings)
-    }
-  }
-
-  // OpenRouter
-  const endpoints = model?.upstream.endpoints?.list
-  const { slug, displayName } = resolveOpenRouterRoute(rawRoute, endpoints)
-  const modelEntry = slug
-  const connectionEntry = baseProviderSlug(slug)
-  const connRouting = connection.providerSettings.routing
-  const modRouting = (model?.overrides.settings?.routing ?? {}) as Readonly<Record<string, unknown>>
-  const connIgnore = connRouting?.ignore ?? []
-  const modIgnore = Array.isArray(modRouting.ignore)
-    ? modRouting.ignore.filter((v): v is string => typeof v === "string")
-    : []
-  const modelReplacesIgnore = modRouting.ignoreMode === "replace"
-  const blockedOnModel = hasIgnoreEntry(modIgnore, modelEntry)
-  const blockedOnConnection = hasIgnoreEntry(connIgnore, connectionEntry)
-
-  const modelWarnings: Array<string> = []
-  const connectionWarnings: Array<string> = []
-
-  if (!model) {
-    modelWarnings.push(
-      `${modelKey} is no longer in ${connection.name}’s model list, so you can only block across the whole connection.`
-    )
   } else {
-    const simModel = mergeOpenRouterRouting(connRouting, {
-      ...modRouting,
-      ignore: applyIgnoreMutation(modIgnore, modelEntry, "block").next
-    })
-    for (const c of simModel.conflicts) {
-      modelWarnings.push(
-        c.list === "only"
-          ? `Conflicts with your allowlist: "${c.slug}" is pinned for this model.`
-          : `Conflicts with your preferred order: "${c.slug}".`
+    const endpoints = model?.upstream.endpoints?.list
+    const resolved = resolveOpenRouterRoute(rawRoute, endpoints)
+    modelEntry = resolved.slug
+    connectionEntry = baseProviderSlug(resolved.slug)
+    displayName = resolved.displayName
+    const connRouting = connection.providerSettings.routing
+    const modRouting = (model?.overrides.settings?.routing ?? {}) as Readonly<Record<string, unknown>>
+    connIgnore = connRouting?.ignore ?? []
+    modIgnore = Array.isArray(modRouting.ignore)
+      ? modRouting.ignore.filter((v): v is string => typeof v === "string")
+      : []
+    modelReplacesIgnore = modRouting.ignoreMode === "replace"
+
+    if (model) {
+      const simModel = mergeOpenRouterRouting(connRouting, {
+        ...modRouting,
+        ignore: applyIgnoreMutation(modIgnore, modelEntry, "block").next
+      })
+      pushConflictWarnings(
+        modelWarnings,
+        simModel.conflicts.map((c) => ({ list: c.list, label: c.slug })),
+        true
       )
-    }
-    if (endpoints && endpoints.length > 0) {
-      const evaluation = evaluateEndpoints(endpoints, simModel)
-      if (evaluation.eligibleCount === 0) {
+      if (endpoints && endpoints.length > 0 && evaluateEndpoints(endpoints, simModel).eligibleCount === 0) {
         modelWarnings.push(
           `Blocking ${displayName} leaves no eligible providers for ${modelKey} under your current routing rules.`
         )
       }
     }
-  }
-
-  if (modelReplacesIgnore) {
-    connectionWarnings.push(
-      `${modelKey} uses Replace blocklist mode, so blocking on ${connection.name} won’t exclude it for this model.`
+    const simConn = mergeOpenRouterRouting(
+      { ...connRouting, ignore: applyIgnoreMutation(connIgnore, connectionEntry, "block").next },
+      modRouting
     )
-  }
-  const simConn = mergeOpenRouterRouting(
-    { ...connRouting, ignore: applyIgnoreMutation(connIgnore, connectionEntry, "block").next },
-    modRouting
-  )
-  for (const c of simConn.conflicts) {
-    connectionWarnings.push(
-      c.list === "only"
-        ? `Conflicts with your allowlist: "${c.slug}" is pinned.`
-        : `Conflicts with your preferred order: "${c.slug}".`
+    pushConflictWarnings(
+      connectionWarnings,
+      simConn.conflicts.map((c) => ({ list: c.list, label: c.slug })),
+      false
     )
-  }
-  if (endpoints && endpoints.length > 0 && !modelReplacesIgnore) {
-    const evaluation = evaluateEndpoints(endpoints, simConn)
-    if (evaluation.eligibleCount === 0) {
+    if (
+      endpoints &&
+      endpoints.length > 0 &&
+      !modelReplacesIgnore &&
+      evaluateEndpoints(endpoints, simConn).eligibleCount === 0
+    ) {
       connectionWarnings.push(
         `Blocking ${displayName} leaves no eligible providers for ${modelKey} under your current routing rules.`
       )
     }
+  }
+
+  if (!model) {
+    modelWarnings.unshift(
+      `${modelKey} is no longer in ${connection.name}’s model list, so you can only ${verb} across the whole connection.`
+    )
+  }
+  if (modelReplacesIgnore) {
+    connectionWarnings.unshift(
+      `${modelKey} uses Replace blocklist mode, so ${verbing} on ${connection.name} won’t exclude it for this model.`
+    )
   }
 
   return {
@@ -280,8 +228,8 @@ export const inspectRouterBlockState = (input: {
     modelEntry,
     connectionEntry,
     hasModel: model !== null,
-    blockedOnModel,
-    blockedOnConnection,
+    blockedOnModel: hasIgnoreEntry(modIgnore, modelEntry),
+    blockedOnConnection: hasIgnoreEntry(connIgnore, connectionEntry),
     modelReplacesIgnore,
     modelWarnings: dedupeMessages(modelWarnings),
     connectionWarnings: dedupeMessages(connectionWarnings)

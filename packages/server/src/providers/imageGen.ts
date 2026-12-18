@@ -38,7 +38,7 @@ export interface ImageGenRequest {
   readonly scale?: number
 }
 
-export interface ImageGenOutputImage {
+interface ImageGenOutputImage {
   readonly bytes: Uint8Array
   readonly mime: string
   readonly width: number | null
@@ -54,7 +54,7 @@ export interface ImageGenResult {
   readonly upstream?: string | null
 }
 
-export class ImageGenError extends Schema.TaggedError<ImageGenError>()("ImageGenError", {
+class ImageGenError extends Schema.TaggedError<ImageGenError>()("ImageGenError", {
   reason: Schema.Literals([
     "auth",
     "bad_request",
@@ -69,7 +69,7 @@ export class ImageGenError extends Schema.TaggedError<ImageGenError>()("ImageGen
   message: Schema.String
 }) {}
 
-export interface ImageWireCall {
+interface ImageWireCall {
   readonly baseUrl: string
   readonly apiKey: string | null
   readonly headers: Readonly<Record<string, string>>
@@ -90,7 +90,7 @@ export interface ImageGeneratorAdapter {
 }
 
 export const MAX_IMAGE_RESPONSE_BYTES = 32 * 1024 * 1024
-export const MAX_IMAGES_PER_RESPONSE = 4
+const MAX_IMAGES_PER_RESPONSE = 4
 export const SUPPORTED_IMAGE_MIMES: ReadonlySet<string> = new Set([
   "image/png",
   "image/jpeg",
@@ -291,8 +291,38 @@ const fetchRemoteImage = (
     return yield* inspectBytes(bytes, revisedPrompt)
   })
 
+const NOVELAI_DIMENSIONS: Record<ImageAspectRatio, { readonly width: number; readonly height: number }> = {
+  "16:9": { width: 1216, height: 832 },
+  "9:16": { width: 832, height: 1216 },
+  "4:3": { width: 1152, height: 896 },
+  "3:4": { width: 896, height: 1152 },
+  "3:2": { width: 1216, height: 832 },
+  "2:3": { width: 832, height: 1216 },
+  "1:1": { width: 1024, height: 1024 }
+}
+
+const FAL_IMAGE_SIZES: Record<ImageAspectRatio, string> = {
+  "16:9": "landscape_16_9",
+  "3:2": "landscape_16_9",
+  "9:16": "portrait_16_9",
+  "2:3": "portrait_16_9",
+  "4:3": "landscape_4_3",
+  "3:4": "portrait_4_3",
+  "1:1": "square_hd"
+}
+
+const OPENAI_ASPECT_ORIENTATION: Record<ImageAspectRatio, "landscape" | "portrait" | "square"> = {
+  "16:9": "landscape",
+  "3:2": "landscape",
+  "4:3": "landscape",
+  "9:16": "portrait",
+  "2:3": "portrait",
+  "3:4": "portrait",
+  "1:1": "square"
+}
+
 /** Maps a normalized aspect ratio to NovelAI 1-MP bucket dimensions (multiples of 64). */
-export const novelAiDimensions = (
+const novelAiDimensions = (
   aspectRatio?: ImageAspectRatio,
   width?: number,
   height?: number
@@ -303,23 +333,7 @@ export const novelAiDimensions = (
       height: Math.max(64, Math.min(2048, Math.round(height / 64) * 64))
     }
   }
-  switch (aspectRatio) {
-    case "16:9":
-      return { width: 1216, height: 832 }
-    case "9:16":
-      return { width: 832, height: 1216 }
-    case "4:3":
-      return { width: 1152, height: 896 }
-    case "3:4":
-      return { width: 896, height: 1152 }
-    case "3:2":
-      return { width: 1216, height: 832 }
-    case "2:3":
-      return { width: 832, height: 1216 }
-    case "1:1":
-    default:
-      return { width: 1024, height: 1024 }
-  }
+  return (aspectRatio ? NOVELAI_DIMENSIONS[aspectRatio] : undefined) ?? NOVELAI_DIMENSIONS["1:1"]
 }
 
 /** Maps a normalized aspect ratio to OpenAI-compatible image sizes (`WxH`). */
@@ -331,39 +345,70 @@ export const openAiImageSize = (
 ): string => {
   if (width && height && width >= 256 && height >= 256) return `${Math.round(width)}x${Math.round(height)}`
   const isDalle3 = modelKey !== undefined && /dall-e-3/i.test(modelKey)
-  switch (aspectRatio) {
-    case "16:9":
-    case "3:2":
-    case "4:3":
-      return isDalle3 ? "1792x1024" : "1536x1024"
-    case "9:16":
-    case "2:3":
-    case "3:4":
-      return isDalle3 ? "1024x1792" : "1024x1536"
-    case "1:1":
-    default:
-      return "1024x1024"
-  }
+  const orientation = (aspectRatio ? OPENAI_ASPECT_ORIENTATION[aspectRatio] : undefined) ?? "square"
+  if (orientation === "landscape") return isDalle3 ? "1792x1024" : "1536x1024"
+  if (orientation === "portrait") return isDalle3 ? "1024x1792" : "1024x1536"
+  return "1024x1024"
 }
 
 /** Maps a normalized aspect ratio to fal.ai `image_size` presets. */
-const falImageSize = (aspectRatio?: ImageAspectRatio): string => {
-  switch (aspectRatio) {
-    case "16:9":
-    case "3:2":
-      return "landscape_16_9"
-    case "9:16":
-    case "2:3":
-      return "portrait_16_9"
-    case "4:3":
-      return "landscape_4_3"
-    case "3:4":
-      return "portrait_4_3"
-    case "1:1":
-    default:
-      return "square_hd"
-  }
-}
+const falImageSize = (aspectRatio?: ImageAspectRatio): string =>
+  (aspectRatio ? FAL_IMAGE_SIZES[aspectRatio] : undefined) ?? "square_hd"
+
+const promptWithNegative = (prompt: string, negativePrompt: string | undefined): string =>
+  negativePrompt?.trim() ? `${prompt}\n\nAvoid: ${negativePrompt.trim()}` : prompt
+
+const postJson = (input: {
+  readonly fetch: typeof globalThis.fetch
+  readonly url: string
+  readonly headers: Readonly<Record<string, string>>
+  readonly body: unknown
+  readonly signal: AbortSignal
+  readonly scrub: (text: string) => string
+}): Effect.Effect<Response, ImageGenError> =>
+  Effect.tryPromise({
+    try: () =>
+      input.fetch(input.url, {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "application/json", ...input.headers },
+        body: JSON.stringify(input.body),
+        signal: input.signal
+      }),
+    catch: (error) => classifyNetworkError(error, input.scrub)
+  })
+
+const decodeOpenAiImageData = (input: {
+  readonly json: Record<string, unknown>
+  readonly status: number
+  readonly emptyMessage: string
+  readonly fetch: typeof globalThis.fetch
+  readonly fetchRemoteImage: ImageWireCall["fetchRemoteImage"]
+  readonly signal: AbortSignal
+  readonly scrub: (text: string) => string
+}): Effect.Effect<Array<ImageGenOutputImage>, ImageGenError> =>
+  Effect.gen(function* () {
+    const data = Array.isArray(input.json.data) ? (input.json.data as Array<Record<string, unknown>>) : []
+    const images: Array<ImageGenOutputImage> = []
+    for (const item of data) {
+      if (images.length >= MAX_IMAGES_PER_RESPONSE) break
+      const revised = typeof item.revised_prompt === "string" ? item.revised_prompt : undefined
+      if (typeof item.b64_json === "string" && item.b64_json.length > 0) {
+        images.push(yield* inspectBytes(Buffer.from(item.b64_json, "base64"), revised))
+      } else if (typeof item.url === "string" && item.url.length > 0) {
+        images.push(
+          yield* fetchRemoteImage(item.url, input.fetch, input.fetchRemoteImage, input.signal, input.scrub, revised)
+        )
+      }
+    }
+    if (images.length === 0) {
+      return yield* new ImageGenError({
+        reason: "parse",
+        status: input.status,
+        message: input.emptyMessage
+      })
+    }
+    return images
+  })
 
 const randomSeed = () => Math.floor(Math.random() * 4_294_967_295)
 
@@ -554,20 +599,13 @@ export const falAdapter: ImageGeneratorAdapter = {
         if (dataUris.length > 1) payload.image_urls = dataUris
       }
 
-      const response = yield* Effect.tryPromise({
-        try: () =>
-          fetchFn(url, {
-            method: "POST",
-            headers: {
-              "content-type": "application/json",
-              accept: "application/json",
-              ...(apiKey ? { authorization: `Key ${apiKey}` } : {}),
-              ...headers
-            },
-            body: JSON.stringify(payload),
-            signal
-          }),
-        catch: (error) => classifyNetworkError(error, scrub)
+      const response = yield* postJson({
+        fetch: fetchFn,
+        url,
+        headers: { ...(apiKey ? { authorization: `Key ${apiKey}` } : {}), ...headers },
+        body: payload,
+        signal,
+        scrub
       })
       if (!response.ok) return yield* failHttp(response, scrub)
 
@@ -620,9 +658,7 @@ export const openAiImagesAdapter: ImageGeneratorAdapter = {
           : `${normalizedBase}/v1`
       const size = openAiImageSize(request.aspectRatio, request.width, request.height, request.modelKey)
       const refs = request.references ?? []
-      const prompt = request.negativePrompt?.trim()
-        ? `${request.prompt}\n\nAvoid: ${request.negativePrompt.trim()}`
-        : request.prompt
+      const prompt = promptWithNegative(request.prompt, request.negativePrompt)
 
       const sendRequest = (withResponseFormat: boolean) => {
         if (refs.length > 0) {
@@ -692,26 +728,15 @@ export const openAiImagesAdapter: ImageGeneratorAdapter = {
       if (!response.ok) return yield* failHttp(response, scrub)
 
       const json = yield* readBoundedJson(response, "Image")
-
-      const data = Array.isArray(json.data) ? (json.data as Array<Record<string, unknown>>) : []
-      const images: Array<ImageGenOutputImage> = []
-      for (const item of data) {
-        if (images.length >= MAX_IMAGES_PER_RESPONSE) break
-        const revised = typeof item.revised_prompt === "string" ? item.revised_prompt : undefined
-        if (typeof item.b64_json === "string" && item.b64_json.length > 0) {
-          const bytes = Buffer.from(item.b64_json, "base64")
-          images.push(yield* inspectBytes(bytes, revised))
-        } else if (typeof item.url === "string" && item.url.length > 0) {
-          images.push(yield* fetchRemoteImage(item.url, fetchFn, safeDownloader, signal, scrub, revised))
-        }
-      }
-      if (images.length === 0) {
-        return yield* new ImageGenError({
-          reason: "parse",
-          status: response.status,
-          message: "Image endpoint returned no image data."
-        })
-      }
+      const images = yield* decodeOpenAiImageData({
+        json,
+        status: response.status,
+        emptyMessage: "Image endpoint returned no image data.",
+        fetch: fetchFn,
+        fetchRemoteImage: safeDownloader,
+        signal,
+        scrub
+      })
       const usage = json.usage && typeof json.usage === "object" ? (json.usage as Record<string, unknown>) : null
       const charge =
         usage?.charge && typeof usage.charge === "object" ? (usage.charge as Record<string, unknown>) : null
@@ -737,12 +762,8 @@ export const openRouterImageAdapter: ImageGeneratorAdapter = {
         type: "image_url",
         image_url: { url: `data:${ref.mime};base64,${Buffer.from(ref.bytes).toString("base64")}` }
       }))
-      const prompt = request.negativePrompt?.trim()
-        ? `${request.prompt}\n\nAvoid: ${request.negativePrompt.trim()}`
-        : request.prompt
-      const reqHeaders: Record<string, string> = {
-        "content-type": "application/json",
-        accept: "application/json",
+      const prompt = promptWithNegative(request.prompt, request.negativePrompt)
+      const authHeaders: Record<string, string> = {
         ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),
         ...headers
       }
@@ -761,15 +782,13 @@ export const openRouterImageAdapter: ImageGeneratorAdapter = {
       })
 
       const sendImages = (includeOptional: boolean) =>
-        Effect.tryPromise({
-          try: () =>
-            fetchFn(imagesUrl, {
-              method: "POST",
-              headers: reqHeaders,
-              body: JSON.stringify(buildImagesBody(includeOptional)),
-              signal
-            }),
-          catch: (error) => classifyNetworkError(error, scrub)
+        postJson({
+          fetch: fetchFn,
+          url: imagesUrl,
+          headers: authHeaders,
+          body: buildImagesBody(includeOptional),
+          signal,
+          scrub
         })
 
       let imagesResponse = yield* sendImages(true)
@@ -789,25 +808,15 @@ export const openRouterImageAdapter: ImageGeneratorAdapter = {
 
       if (imagesResponse.ok) {
         const json = yield* readBoundedJson(imagesResponse, "OpenRouter")
-        const data = Array.isArray(json.data) ? (json.data as Array<Record<string, unknown>>) : []
-        const images: Array<ImageGenOutputImage> = []
-        for (const item of data) {
-          if (images.length >= MAX_IMAGES_PER_RESPONSE) break
-          const revised = typeof item.revised_prompt === "string" ? item.revised_prompt : undefined
-          if (typeof item.b64_json === "string" && item.b64_json.length > 0) {
-            const bytes = Buffer.from(item.b64_json, "base64")
-            images.push(yield* inspectBytes(bytes, revised))
-          } else if (typeof item.url === "string" && item.url.length > 0) {
-            images.push(yield* fetchRemoteImage(item.url, fetchFn, safeDownloader, signal, scrub, revised))
-          }
-        }
-        if (images.length === 0) {
-          return yield* new ImageGenError({
-            reason: "parse",
-            status: imagesResponse.status,
-            message: "OpenRouter returned no images in its response."
-          })
-        }
+        const images = yield* decodeOpenAiImageData({
+          json,
+          status: imagesResponse.status,
+          emptyMessage: "OpenRouter returned no images in its response.",
+          fetch: fetchFn,
+          fetchRemoteImage: safeDownloader,
+          signal,
+          scrub
+        })
         const usage = json.usage && typeof json.usage === "object" ? (json.usage as Record<string, unknown>) : null
         const costUsd = typeof usage?.cost === "number" ? usage.cost : null
         const responseModel = typeof json.model === "string" ? json.model : request.modelKey
@@ -831,15 +840,13 @@ export const openRouterImageAdapter: ImageGeneratorAdapter = {
         ...(request.aspectRatio ? { image_config: { aspect_ratio: request.aspectRatio } } : {})
       }
 
-      const response = yield* Effect.tryPromise({
-        try: () =>
-          fetchFn(chatUrl, {
-            method: "POST",
-            headers: reqHeaders,
-            body: JSON.stringify(chatBody),
-            signal
-          }),
-        catch: (error) => classifyNetworkError(error, scrub)
+      const response = yield* postJson({
+        fetch: fetchFn,
+        url: chatUrl,
+        headers: authHeaders,
+        body: chatBody,
+        signal,
+        scrub
       })
       if (!response.ok) return yield* failHttp(response, scrub)
 
@@ -897,9 +904,7 @@ export const googleGeminiImageAdapter: ImageGeneratorAdapter = {
       const parts: Array<Record<string, unknown>> = (request.references ?? []).map((ref) => ({
         inlineData: { mimeType: ref.mime, data: Buffer.from(ref.bytes).toString("base64") }
       }))
-      const prompt = request.negativePrompt?.trim()
-        ? `${request.prompt}\n\nAvoid: ${request.negativePrompt.trim()}`
-        : request.prompt
+      const prompt = promptWithNegative(request.prompt, request.negativePrompt)
       parts.push({ text: prompt })
 
       const body: Record<string, unknown> = {
@@ -910,20 +915,13 @@ export const googleGeminiImageAdapter: ImageGeneratorAdapter = {
         }
       }
 
-      const response = yield* Effect.tryPromise({
-        try: () =>
-          fetchFn(url, {
-            method: "POST",
-            headers: {
-              "content-type": "application/json",
-              accept: "application/json",
-              ...(apiKey ? { "x-goog-api-key": apiKey } : {}),
-              ...headers
-            },
-            body: JSON.stringify(body),
-            signal
-          }),
-        catch: (error) => classifyNetworkError(error, scrub)
+      const response = yield* postJson({
+        fetch: fetchFn,
+        url,
+        headers: { ...(apiKey ? { "x-goog-api-key": apiKey } : {}), ...headers },
+        body,
+        signal,
+        scrub
       })
       if (!response.ok) return yield* failHttp(response, scrub)
 
@@ -971,20 +969,13 @@ export const googleImagenAdapter: ImageGeneratorAdapter = {
         }
       }
 
-      const response = yield* Effect.tryPromise({
-        try: () =>
-          fetchFn(url, {
-            method: "POST",
-            headers: {
-              "content-type": "application/json",
-              accept: "application/json",
-              ...(apiKey ? { "x-goog-api-key": apiKey } : {}),
-              ...headers
-            },
-            body: JSON.stringify(body),
-            signal
-          }),
-        catch: (error) => classifyNetworkError(error, scrub)
+      const response = yield* postJson({
+        fetch: fetchFn,
+        url,
+        headers: { ...(apiKey ? { "x-goog-api-key": apiKey } : {}), ...headers },
+        body,
+        signal,
+        scrub
       })
       if (!response.ok) return yield* failHttp(response, scrub)
 

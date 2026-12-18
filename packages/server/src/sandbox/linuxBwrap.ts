@@ -120,14 +120,8 @@ const shellQuote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`
 const CLOSE_INHERITED_FDS =
   'if cd /proc/self/fd 2>/dev/null; then for __rp_fd in *; do case "$__rp_fd" in 0|1|2|*[!0-9]*|"") ;; *) eval "exec $__rp_fd>&-" 2>/dev/null ;; esac; done; unset __rp_fd; cd /; fi'
 
-/**
- * The sandbox's first shell: limits that can't be raised again, then the bridge to the proxy,
- * then the command, with the directory it ended in after a random marker. The marker comes in
- * the environment (`RP_END`, set through bubblewrap's argument descriptor), not on a command
- * line, so /proc/1/cmdline doesn't show it. The command shares this shell and could still read
- * it (`trap -p`), which only lets it choose its own next directory, inside the sandbox.
- */
-const prelude = (spec: RunSpec) => {
+/** Shared limit-setting lines at the top of both command and program sandbox preludes. */
+const limitPreludeLines = (limits: Pick<RunSpec["limits"], "processes" | "memoryBytes" | "fileBytes" | "openFiles">) => {
   const kib = (bytes: number) => Math.max(1, Math.floor(bytes / 1024))
   const limit = (flag: string, value: number) =>
     `ulimit ${flag} ${value} || { echo "The sandbox couldn't set its limits." >&2; exit 125; }`
@@ -136,10 +130,23 @@ const prelude = (spec: RunSpec) => {
     // Out of memory, the kernel picks a command before the server (a command can lower it back
     // to the server's own value, never below).
     "echo 1000 > /proc/self/oom_score_adj 2>/dev/null",
-    limit("-u", spec.limits.processes),
-    limit("-d", kib(spec.limits.memoryBytes)),
-    limit("-f", kib(spec.limits.fileBytes)),
-    limit("-n", spec.limits.openFiles),
+    limit("-u", limits.processes),
+    limit("-d", kib(limits.memoryBytes)),
+    limit("-f", kib(limits.fileBytes)),
+    limit("-n", limits.openFiles)
+  ]
+}
+
+/**
+ * The sandbox's first shell: limits that can't be raised again, then the bridge to the proxy,
+ * then the command, with the directory it ended in after a random marker. The marker comes in
+ * the environment (`RP_END`, set through bubblewrap's argument descriptor), not on a command
+ * line, so /proc/1/cmdline doesn't show it. The command shares this shell and could still read
+ * it (`trap -p`), which only lets it choose its own next directory, inside the sandbox.
+ */
+const prelude = (spec: RunSpec) =>
+  [
+    ...limitPreludeLines(spec.limits),
     "exec 2>&1 </dev/null",
     spec.network === "public"
       ? `exec 3< <(${shellQuote(process.execPath)} ${RUNTIME}/bridge.mjs ${RUNTIME}/proxy.sock ${PROXY_PORT} 2>/dev/null); read -r -t 10 __rp_ready <&3; exec 3<&-; unset __rp_ready`
@@ -149,7 +156,6 @@ const prelude = (spec: RunSpec) => {
     `cd -- ${shellQuote(spec.cwd)} || exit 1`,
     'eval "$1"'
   ].join("\n")
-}
 
 const proxyEnv = (network: RunSpec["network"]): Record<string, string> => {
   if (network !== "public") return {}
@@ -521,17 +527,9 @@ const programEnvFile = (spec: SpawnSpec) => {
  * arguments passed as they are (`"$@"`), never read by the shell. Its stdin, stdout and stderr
  * are the app's pipes.
  */
-const spawnPrelude = (spec: SpawnSpec) => {
-  const kib = (bytes: number) => Math.max(1, Math.floor(bytes / 1024))
-  const limit = (flag: string, value: number) =>
-    `ulimit ${flag} ${value} || { echo "The sandbox couldn't set its limits." >&2; exit 125; }`
-  return [
-    CLOSE_INHERITED_FDS,
-    "echo 1000 > /proc/self/oom_score_adj 2>/dev/null",
-    limit("-u", spec.limits.processes),
-    limit("-d", kib(spec.limits.memoryBytes)),
-    limit("-f", kib(spec.limits.fileBytes)),
-    limit("-n", spec.limits.openFiles),
+const spawnPrelude = (spec: SpawnSpec) =>
+  [
+    ...limitPreludeLines(spec.limits),
     spec.network === "public"
       ? `exec 3< <(${shellQuote(process.execPath)} ${RUNTIME}/bridge.mjs ${RUNTIME}/proxy.sock ${PROXY_PORT} </dev/null 2>/dev/null); read -r -t 10 __rp_ready <&3; exec 3<&-; unset __rp_ready`
       : ":",
@@ -546,19 +544,60 @@ const spawnPrelude = (spec: SpawnSpec) => {
     "unset PWD OLDPWD",
     'exec /usr/bin/env -u SHLVL -- "$@"'
   ].join("\n")
+
+/** Sends SIGKILL to the whole process group (bubblewrap's init + its PID namespace). */
+const killProcessGroup = (child: ReturnType<typeof spawn>) => {
+  if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return
+  try {
+    process.kill(-child.pid, "SIGKILL")
+  } catch {
+    child.kill("SIGKILL")
+  }
+}
+
+/** Periodically checks writable mounts against the disk reserve and triggers `onLow` once. */
+const watchDiskReserve = (
+  spec: Pick<RunSpec, "mounts"> & { readonly limits: Pick<RunSpec["limits"], "reserve"> },
+  onLow: () => void
+) => {
+  let diskLow = false
+  let checking = false
+  const timer = spec.limits.reserve
+    ? setInterval(() => {
+        if (checking) return
+        checking = true
+        void anyBelowReserve(spec).then((low) => {
+          checking = false
+          if (low && !diskLow) {
+            diskLow = true
+            onLow()
+          }
+        })
+      }, RESERVE_CHECK_MS)
+    : null
+  timer?.unref()
+  return {
+    isDiskLow: () => diskLow,
+    stop: () => {
+      if (timer) clearInterval(timer)
+    }
+  }
 }
 
 /**
- * Starts a long-running program in the sandbox with pipes (spec/MCP.md §2.2): the same
- * namespaces, mounts, seccomp filter, limits and cgroup as a command, with no time limit.
- * Stopped by its PID's group, as a command is at its timeout.
+ * Sets up the shared runtime folder, proxy socket, seccomp BPF fd (fd 3 when present),
+ * `--args` fd (fd 4 or 3), optional mount fds (starting at argsFd + 1), and optional cgroup.
  */
-const spawnOnce = async (spec: SpawnSpec): Promise<SandboxProcess> => {
-  const bwrap = findOnPath("bwrap")
-  if (!bwrap) throw new Error("bubblewrap isn't installed")
-  if (spec.argv.length === 0 || spec.argv[0] === "") throw new Error("No program to start.")
-  if (await anyBelowReserve(spec))
-    throw new Error("The disk the app keeps its data on is nearly full, so the program wasn't started.")
+const openSandboxEnv = async (
+  bwrap: string,
+  spec: RunSpec | SpawnSpec,
+  options: {
+    readonly passMountFds?: boolean
+    readonly extraBwrapArgs?: ReadonlyArray<string>
+    readonly beforeArgs?: (runDir: string) => Promise<void>
+    readonly argv: (argsFd: number) => ReadonlyArray<string>
+  }
+) => {
   const runDir = await mkdtemp(join(runtimeRoot(), `${RUN_PREFIX}${process.pid}-`))
   let proxy: SandboxProxy | null = null
   let group: CommandCgroup | null = null
@@ -573,23 +612,42 @@ const spawnOnce = async (spec: SpawnSpec): Promise<SandboxProcess> => {
   }
   try {
     proxy = await fillRunDir(runDir, spec.network)
-    await writeFile(join(runDir, "rp", PROGRAM_ENV_FILE), programEnvFile(spec), { mode: 0o600 })
+    if (options.beforeArgs) await options.beforeArgs(runDir)
+    // The filter goes to bubblewrap as descriptor 3 and its arguments as the next one; it reads
+    // and closes both before the command.
     const filter = seccompFilter()
     if (filter) {
       await writeFile(join(runDir, "seccomp.bpf"), filter)
       filterFile = await open(join(runDir, "seccomp.bpf"), "r")
     }
     const argsFd = filterFile ? 4 : 3
-    args = await argsFile(runDir, [...(filterFile ? ["--seccomp", "3"] : []), ...bwrapArgs(spec, runDir)])
-    const argv = ["--args", String(argsFd), "/bin/bash", "-c", spawnPrelude(spec), "dreamspan-program", ...spec.argv]
+    // Folders bound by descriptor follow the arguments' descriptor, in mount order.
+    const mountFds = new Map<number, number>()
+    const passed: Array<number> = []
+    if (options.passMountFds) {
+      for (const [index, mount] of spec.mounts.entries()) {
+        if (mount.fd !== undefined && !mount.empty) {
+          mountFds.set(index, argsFd + 1 + passed.length)
+          passed.push(mount.fd)
+        }
+      }
+    }
+    args = await argsFile(runDir, [
+      ...(filterFile ? ["--seccomp", "3"] : []),
+      ...bwrapArgs(spec, runDir, mountFds),
+      ...(options.extraBwrapArgs ?? [])
+    ])
+    const argv = [...options.argv(argsFd)]
+    // The command's own cgroup, where one can be made: a real memory cap for all its processes.
     const limiter = await selectLimiter(bwrapLimiters)
-    if (!("none" in limiter))
+    if (!("none" in limiter)) {
       group = await limiter.open({ memoryBytes: spec.limits.memoryBytes, processes: spec.limits.processes })
+    }
     const start = group ? group.wrap(bwrap, argv) : { file: bwrap, args: argv }
-    const child = (() => {
+    const spawnChild = (stdin: "pipe" | "ignore") => {
       try {
         return spawn(start.file, start.args, {
-          stdio: ["pipe", "pipe", "pipe", ...(filterFile ? [filterFile.fd] : []), args!.fd],
+          stdio: [stdin, "pipe", "pipe", ...(filterFile ? [filterFile.fd] : []), args!.fd, ...passed],
           detached: true,
           env: { ...group?.env }
         })
@@ -597,53 +655,60 @@ const spawnOnce = async (spec: SpawnSpec): Promise<SandboxProcess> => {
         void closeSetupFiles()
         filterFile = args = null
       }
-    })()
+    }
+    const finishGroup = async () => {
+      const ended = group ? await group.finish().catch(() => ({ memoryCapped: false })) : { memoryCapped: false }
+      group = null
+      return ended
+    }
+    return { proxy, spawnChild, finishGroup, cleanUp }
+  } catch (error) {
+    await cleanUp()
+    throw error
+  }
+}
+
+/**
+ * Starts a long-running program in the sandbox with pipes (spec/MCP.md §2.2): the same
+ * namespaces, mounts, seccomp filter, limits and cgroup as a command, with no time limit.
+ * Stopped by its PID's group, as a command is at its timeout.
+ */
+const spawnOnce = async (spec: SpawnSpec): Promise<SandboxProcess> => {
+  const bwrap = findOnPath("bwrap")
+  if (!bwrap) throw new Error("bubblewrap isn't installed")
+  if (spec.argv.length === 0 || spec.argv[0] === "") throw new Error("No program to start.")
+  if (await anyBelowReserve(spec))
+    throw new Error("The disk the app keeps its data on is nearly full, so the program wasn't started.")
+  const env = await openSandboxEnv(bwrap, spec, {
+    beforeArgs: (runDir) => writeFile(join(runDir, "rp", PROGRAM_ENV_FILE), programEnvFile(spec), { mode: 0o600 }),
+    argv: (argsFd) => ["--args", String(argsFd), "/bin/bash", "-c", spawnPrelude(spec), "dreamspan-program", ...spec.argv]
+  })
+  try {
+    const child = env.spawnChild("pipe")
     const pid = child.pid
     if (pid === undefined) {
       await new Promise((resolve) => child.once("error", resolve))
       throw new Error("The program couldn't be started.")
     }
-    const kill = () => {
-      if (child.exitCode !== null || child.signalCode !== null) return
-      // The whole group: bubblewrap's init dies with it, and every process the program started.
-      try {
-        process.kill(-pid, "SIGKILL")
-      } catch {
-        child.kill("SIGKILL")
-      }
-    }
+    const kill = () => killProcessGroup(child)
     // The reserve, watched as a command's is: below it, the program is stopped.
-    let diskLow = false
-    let checking = false
-    const watch = spec.limits.reserve
-      ? setInterval(() => {
-          if (checking) return
-          checking = true
-          void anyBelowReserve(spec).then((low) => {
-            checking = false
-            if (low && !diskLow) {
-              diskLow = true
-              kill()
-            }
-          })
-        }, RESERVE_CHECK_MS)
-      : null
-    watch?.unref()
+    const watch = watchDiskReserve(spec, kill)
     const exited = new Promise<{ exitCode: number | null; memoryCapped: boolean }>((done) => {
       child.once("error", () => done({ exitCode: null, memoryCapped: false }))
       child.once("close", (code) => done({ exitCode: code, memoryCapped: false }))
     }).then(async (end) => {
-      if (watch) clearInterval(watch)
-      const capped = group ? await group.finish().catch(() => ({ memoryCapped: false })) : { memoryCapped: false }
-      group = null
-      await cleanUp()
-      return diskLow ? { exitCode: null, memoryCapped: false, diskLow } : { ...end, memoryCapped: capped.memoryCapped }
+      watch.stop()
+      const capped = await env.finishGroup()
+      await env.cleanUp()
+      return watch.isDiskLow()
+        ? { exitCode: null, memoryCapped: false, diskLow: true }
+        : { ...end, memoryCapped: capped.memoryCapped }
     })
     // A pipe closing under a write is the program ending, which `exited` reports.
     child.stdin!.on("error", () => undefined)
     return { pid, stdin: child.stdin!, stdout: child.stdout!, stderr: child.stderr!, exited, kill }
   } catch (error) {
-    await cleanUp()
+    await env.cleanUp()
     throw error
   }
 }
@@ -664,58 +729,14 @@ const runOnce = async (spec: RunSpec, signal: AbortSignal): Promise<RunResult> =
       cwd: null,
       durationMs: 0
     }
-  const runDir = await mkdtemp(join(runtimeRoot(), `${RUN_PREFIX}${process.pid}-`))
-  let proxy: SandboxProxy | null = null
-  let group: CommandCgroup | null = null
-  let filterFile: FileHandle | null = null
-  let args: FileHandle | null = null
-  const closeSetupFiles = () => Promise.allSettled([filterFile?.close(), args?.close()])
+  const marker = `__rp_cwd_${randomBytes(12).toString("hex")}__`
+  const env = await openSandboxEnv(bwrap, spec, {
+    passMountFds: true,
+    extraBwrapArgs: ["--setenv", "RP_END", marker],
+    argv: (argsFd) => ["--args", String(argsFd), "/bin/bash", "-c", prelude(spec), "dreamspan-sandbox", spec.command]
+  })
   try {
-    proxy = await fillRunDir(runDir, spec.network)
-    const marker = `__rp_cwd_${randomBytes(12).toString("hex")}__`
-    // The filter goes to bubblewrap as descriptor 3 and its arguments as the next one; it reads
-    // and closes both before the command.
-    const filter = seccompFilter()
-    if (filter) {
-      await writeFile(join(runDir, "seccomp.bpf"), filter)
-      filterFile = await open(join(runDir, "seccomp.bpf"), "r")
-    }
-    const argsFd = filterFile ? 4 : 3
-    // Folders bound by descriptor follow the arguments' descriptor, in mount order.
-    const mountFds = new Map<number, number>()
-    const passed: Array<number> = []
-    for (const [index, mount] of spec.mounts.entries())
-      if (mount.fd !== undefined && !mount.empty) {
-        mountFds.set(index, argsFd + 1 + passed.length)
-        passed.push(mount.fd)
-      }
-    // Options only: bubblewrap takes the command itself from its command line.
-    args = await argsFile(runDir, [
-      ...(filterFile ? ["--seccomp", "3"] : []),
-      ...bwrapArgs(spec, runDir, mountFds),
-      "--setenv",
-      "RP_END",
-      marker
-    ])
-    const argv = ["--args", String(argsFd), "/bin/bash", "-c", prelude(spec), "dreamspan-sandbox", spec.command]
-    // The command's own cgroup, where one can be made: a real memory cap for all its processes.
-    const limiter = await selectLimiter(bwrapLimiters)
-    if (!("none" in limiter))
-      group = await limiter.open({ memoryBytes: spec.limits.memoryBytes, processes: spec.limits.processes })
-    const start = group ? group.wrap(bwrap, argv) : { file: bwrap, args: argv }
-    const child = (() => {
-      try {
-        if (signal.aborted) return null
-        return spawn(start.file, start.args, {
-          stdio: ["ignore", "pipe", "pipe", ...(filterFile ? [filterFile.fd] : []), args!.fd, ...passed],
-          detached: true,
-          env: { ...group?.env }
-        })
-      } finally {
-        void closeSetupFiles()
-        filterFile = args = null
-      }
-    })()
+    const child = signal.aborted ? null : env.spawnChild("ignore")
     if (child === null)
       return {
         exitCode: null,
@@ -759,35 +780,12 @@ const runOnce = async (spec: RunSpec, signal: AbortSignal): Promise<RunResult> =
     child.stdout!.on("data", take)
     child.stderr!.on("data", take)
     let timedOut = false
-    const kill = () => {
-      if (child.pid === undefined || child.exitCode !== null) return
-      // The whole group: bubblewrap's init dies with it, and with the init its PID namespace,
-      // which takes every process the command started, daemons included.
-      try {
-        process.kill(-child.pid, "SIGKILL")
-      } catch {
-        child.kill("SIGKILL")
-      }
-    }
+    const kill = () => killProcessGroup(child)
     const timer = setTimeout(() => {
       timedOut = true
       kill()
     }, spec.limits.timeoutMs)
-    let diskLow = false
-    let checking = false
-    const watch = spec.limits.reserve
-      ? setInterval(() => {
-          if (checking) return
-          checking = true
-          void anyBelowReserve(spec).then((low) => {
-            checking = false
-            if (low && !diskLow) {
-              diskLow = true
-              kill()
-            }
-          })
-        }, RESERVE_CHECK_MS)
-      : null
+    const watch = watchDiskReserve(spec, kill)
     const onAbort = () => kill()
     signal.addEventListener("abort", onAbort, { once: true })
     if (signal.aborted) kill()
@@ -796,7 +794,7 @@ const runOnce = async (spec: RunSpec, signal: AbortSignal): Promise<RunResult> =
       child.once("close", (code) => done(code))
     })
     clearTimeout(timer)
-    if (watch) clearInterval(watch)
+    watch.stop()
     signal.removeEventListener("abort", onAbort)
     const head = Buffer.concat(headChunks)
     const joined = Buffer.concat(tailChunks)
@@ -812,10 +810,10 @@ const runOnce = async (spec: RunSpec, signal: AbortSignal): Promise<RunResult> =
       total -= Buffer.byteLength(`\n${marker} ${cwd}\n`)
     }
     const fromHead = tail.length === 0
-    const ended = group ? await group.finish().catch(() => ({ memoryCapped: false })) : { memoryCapped: false }
-    group = null
+    const ended = await env.finishGroup()
+    const diskLow = watch.isDiskLow()
     const memoryCapped = ended.memoryCapped && !timedOut && !outputCapped && !diskLow && !signal.aborted
-    const networkBytes = proxy?.bytes?.()
+    const networkBytes = env.proxy?.bytes?.()
     return {
       ...(networkBytes ? { networkBytes } : {}),
       exitCode: timedOut || outputCapped || diskLow || memoryCapped || signal.aborted ? null : exitCode,
@@ -830,10 +828,7 @@ const runOnce = async (spec: RunSpec, signal: AbortSignal): Promise<RunResult> =
       durationMs: Date.now() - started
     }
   } finally {
-    await closeSetupFiles()
-    await group?.finish().catch(() => undefined)
-    await proxy?.close().catch(() => undefined)
-    await rm(runDir, { recursive: true, force: true }).catch(() => undefined)
+    await env.cleanUp()
   }
 }
 

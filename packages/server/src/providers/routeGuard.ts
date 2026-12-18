@@ -397,23 +397,62 @@ export const makeRouteGuardService = (deps: {
 }): RouteGuardService => {
   const now = deps.now ?? Date.now
 
+  const makeTtlCache = <V>(ttlMs: number) => {
+    const entries = new Map<string, { readonly fetchedAt: number; readonly value: V }>()
+    return {
+      get: (key: string, refresh = false): V | undefined => {
+        if (refresh) return undefined
+        const hit = entries.get(key)
+        return hit && now() - hit.fetchedAt < ttlMs ? hit.value : undefined
+      },
+      set: (key: string, value: V, fetchedAt = now()): void => {
+        entries.set(key, { fetchedAt, value })
+      },
+      delete: (key: string): void => {
+        entries.delete(key)
+      }
+    }
+  }
+
+  const defaultRouteGuardEntry = (
+    modelKey: string,
+    routeId: string,
+    supplierKey: string | null,
+    updatedAt = now()
+  ): RouteGuardEntry => ({
+    modelKey,
+    routeId,
+    supplierKey,
+    verdict: "unknown",
+    reason: null,
+    obedience: null,
+    cacheProbe: null,
+    passive: emptyPassiveStats(),
+    updatedAt
+  })
+
+  const withDefaultCacheRatios = (price: {
+    readonly input: number
+    readonly output: number
+    readonly cacheRead?: number | undefined
+    readonly cacheWrite?: number | undefined
+    readonly cacheWriteLong?: number | undefined
+  }): UnoRouterGroupInfo["price"] => ({
+    input: price.input,
+    output: price.output,
+    cacheRead: price.cacheRead ?? price.input * 0.1,
+    cacheWrite: price.cacheWrite ?? price.input * 1.25,
+    cacheWriteLong: price.cacheWriteLong ?? price.input * 2.0
+  })
+
   const groupsCache = new Map<string, UnoRouterModelGroupsSnapshot>()
   const groupsInFlight = new Map<string, Deferred.Deferred<UnoRouterModelGroupsSnapshot, ModelListError>>()
-  const balanceCache = new Map<string, { readonly fetchedAt: number; readonly data: UnoRouterBalance }>()
-  const inferHubBalanceCache = new Map<string, { readonly fetchedAt: number; readonly data: InferHubBalance }>()
-  const inferHubCatalogCache = new Map<
-    string,
-    { readonly fetchedAt: number; readonly models: ReadonlyArray<InferHubCatalogModel> }
-  >()
-  const nagaBalanceCache = new Map<string, { readonly fetchedAt: number; readonly data: NagaBalance }>()
-  const nagaCatalogCache = new Map<
-    string,
-    { readonly fetchedAt: number; readonly models: ReadonlyArray<NagaCatalogModel> }
-  >()
-  const keyPinsCache = new Map<
-    string,
-    { readonly fetchedAt: number; readonly pins: Map<string, ReadonlyArray<string>> }
-  >()
+  const balanceCache = makeTtlCache<UnoRouterBalance>(BALANCE_TTL_MS)
+  const inferHubBalanceCache = makeTtlCache<InferHubBalance>(BALANCE_TTL_MS)
+  const inferHubCatalogCache = makeTtlCache<ReadonlyArray<InferHubCatalogModel>>(CATALOG_CACHE_TTL_MS)
+  const nagaBalanceCache = makeTtlCache<NagaBalance>(BALANCE_TTL_MS)
+  const nagaCatalogCache = makeTtlCache<ReadonlyArray<NagaCatalogModel>>(CATALOG_CACHE_TTL_MS)
+  const keyPinsCache = makeTtlCache<Map<string, ReadonlyArray<string>>>(KEY_PINS_TTL_MS)
   const cooldowns = new Map<string, number>()
   const stickiness = new Map<string, { readonly group: string; readonly at: number }>()
   const sessionTurns = new Map<string, SessionTurnState>()
@@ -487,12 +526,12 @@ export const makeRouteGuardService = (deps: {
   ): Effect.Effect<Map<string, ReadonlyArray<string>>> =>
     Effect.gen(function* () {
       if (!ctx.accessToken) return new Map<string, ReadonlyArray<string>>()
-      const cached = keyPinsCache.get(ctx.connectionId)
-      if (!refresh && cached && now() - cached.fetchedAt < KEY_PINS_TTL_MS) return cached.pins
+      const cached = keyPinsCache.get(ctx.connectionId, refresh)
+      if (cached) return cached
       const pins = yield* fetchUnoRouterKeyPins(listReqOf(ctx), ctx.accessToken).pipe(
         Effect.orElseSucceed(() => new Map<string, ReadonlyArray<string>>())
       )
-      keyPinsCache.set(ctx.connectionId, { fetchedAt: now(), pins })
+      keyPinsCache.set(ctx.connectionId, pins)
       return pins
     })
 
@@ -802,17 +841,7 @@ export const makeRouteGuardService = (deps: {
       } = input
       const supplierKey =
         supplierKeyOverride !== undefined ? supplierKeyOverride : unoRouterSupplierKey(group, modelKey)
-      const base: RouteGuardEntry = existing ?? {
-        modelKey,
-        routeId: group,
-        supplierKey,
-        verdict: "unknown",
-        reason: null,
-        obedience: null,
-        cacheProbe: null,
-        passive: emptyPassiveStats(),
-        updatedAt: now()
-      }
+      const base: RouteGuardEntry = existing ?? defaultRouteGuardEntry(modelKey, group, supplierKey)
 
       const runOnce = () =>
         Effect.gen(function* () {
@@ -979,17 +1008,7 @@ export const makeRouteGuardService = (deps: {
       } = input
       const supplierKey =
         supplierKeyOverride !== undefined ? supplierKeyOverride : unoRouterSupplierKey(group, modelKey)
-      const base: RouteGuardEntry = existing ?? {
-        modelKey,
-        routeId: group,
-        supplierKey,
-        verdict: "unknown",
-        reason: null,
-        obedience: null,
-        cacheProbe: null,
-        passive: emptyPassiveStats(),
-        updatedAt: now()
-      }
+      const base: RouteGuardEntry = existing ?? defaultRouteGuardEntry(modelKey, group, supplierKey)
 
       const nonce = randomUUID().replace(/-/g, "")
       const prompt = buildFullCacheProbePrompt(nonce, facts)
@@ -1128,10 +1147,8 @@ export const makeRouteGuardService = (deps: {
   const getBalance: RouteGuardService["getBalance"] = (ctx, refresh = false) =>
     Effect.gen(function* () {
       const spendToday = yield* readSpendToday(ctx.userId, ctx.connectionId)
-      const cached = balanceCache.get(ctx.connectionId)
-      if (!refresh && cached && now() - cached.fetchedAt < BALANCE_TTL_MS) {
-        return { ...cached.data, spendToday }
-      }
+      const cached = balanceCache.get(ctx.connectionId, refresh)
+      if (cached) return { ...cached, spendToday }
       const fetched = yield* fetchUnoRouterBalance(listReqOf(ctx)).pipe(Effect.result)
       if (fetched._tag === "Failure") {
         return {
@@ -1151,7 +1168,7 @@ export const makeRouteGuardService = (deps: {
         spendToday,
         error: null
       }
-      balanceCache.set(ctx.connectionId, { fetchedAt: result.fetchedAt, data: result })
+      balanceCache.set(ctx.connectionId, result, result.fetchedAt)
       return result
     })
 
@@ -1454,6 +1471,41 @@ export const makeRouteGuardService = (deps: {
       return { snapshot, candidates: evaluated.orderedCandidates, serving: best, error: null }
     })
 
+  const runVerification = (input: {
+    readonly keyPrefix: string
+    readonly ctx: UnoRouterConnectionContext
+    readonly modelKey: string
+    readonly group: string
+    readonly mode: "obedience" | "full"
+    readonly groupPrice: UnoRouterGroupInfo["price"] | null
+    readonly existing: RouteGuardEntry | undefined
+    readonly allModelEntries: ReadonlyArray<RouteGuardEntry>
+    readonly isReasoning: boolean | null
+    readonly wireModelKey?: string | undefined
+    readonly sendXGroup?: boolean | undefined
+    readonly supplierKeyOverride?: string | null | undefined
+    readonly extraHeaders?: Readonly<Record<string, string>> | undefined
+    readonly nagaRouting?: EffectiveNagaRouting | undefined
+  }): Effect.Effect<RouteGuardEntry> => {
+    const shared = {
+      ctx: input.ctx,
+      modelKey: input.modelKey,
+      group: input.group,
+      groupPrice: input.groupPrice,
+      existing: input.existing,
+      isReasoning: input.isReasoning,
+      wireModelKey: input.wireModelKey,
+      sendXGroup: input.sendXGroup,
+      supplierKeyOverride: input.supplierKeyOverride,
+      extraHeaders: input.extraHeaders,
+      nagaRouting: input.nagaRouting
+    }
+    const flightKey = `${input.keyPrefix}${input.mode}|${input.ctx.connectionId}|${input.modelKey}|${input.group}`
+    return input.mode === "obedience"
+      ? runProbeSingleFlight(flightKey, runObedienceProbe({ ...shared, confirmOnFail: true }))
+      : runProbeSingleFlight(flightKey, runCacheProbe({ ...shared, allModelEntries: input.allModelEntries }))
+  }
+
   const verifyGroup: RouteGuardService["verifyGroup"] = ({ ctx, modelKey, group, mode, isReasoning = null }) =>
     Effect.gen(function* () {
       const [snapshotRes, allEntries] = yield* Effect.all([
@@ -1462,33 +1514,17 @@ export const makeRouteGuardService = (deps: {
       ])
       const snapshot = snapshotRes._tag === "Success" ? snapshotRes.success : null
       const info = snapshot?.groups.find((g) => g.group === group)
-      const existing = allEntries.find((e) => e.routeId === group)
-      if (mode === "obedience") {
-        return yield* runProbeSingleFlight(
-          `obedience|${ctx.connectionId}|${modelKey}|${group}`,
-          runObedienceProbe({
-            ctx,
-            modelKey,
-            group,
-            groupPrice: info?.price ?? null,
-            existing,
-            isReasoning: isReasoning ?? snapshot?.isReasoning ?? null,
-            confirmOnFail: true
-          })
-        )
-      }
-      return yield* runProbeSingleFlight(
-        `full|${ctx.connectionId}|${modelKey}|${group}`,
-        runCacheProbe({
-          ctx,
-          modelKey,
-          group,
-          groupPrice: info?.price ?? null,
-          existing,
-          allModelEntries: allEntries,
-          isReasoning: isReasoning ?? snapshot?.isReasoning ?? null
-        })
-      )
+      return yield* runVerification({
+        keyPrefix: "",
+        ctx,
+        modelKey,
+        group,
+        mode,
+        groupPrice: info?.price ?? null,
+        existing: allEntries.find((e) => e.routeId === group),
+        allModelEntries: allEntries,
+        isReasoning: isReasoning ?? snapshot?.isReasoning ?? null
+      })
     })
 
   const verifyFailoverCandidate: RouteGuardService["verifyFailoverCandidate"] = ({
@@ -1540,20 +1576,11 @@ export const makeRouteGuardService = (deps: {
       if (consent && userId) {
         const entries = yield* readEntries(userId, connectionId, modelKey)
         const existing = entries.find((e) => e.routeId === group)
+        const base = existing ?? defaultRouteGuardEntry(modelKey, group, unoRouterSupplierKey(group, modelKey))
         const updated: RouteGuardEntry = {
-          ...(existing ?? {
-            modelKey,
-            routeId: group,
-            supplierKey: unoRouterSupplierKey(group, modelKey),
-            verdict: "unknown",
-            reason: null,
-            obedience: null,
-            cacheProbe: null,
-            passive: emptyPassiveStats(),
-            updatedAt: now()
-          }),
+          ...base,
           passive: {
-            ...(existing?.passive ?? emptyPassiveStats()),
+            ...base.passive,
             consentRequired: consent
           },
           updatedAt: now()
@@ -1602,17 +1629,7 @@ export const makeRouteGuardService = (deps: {
           : routerKind === "inferhub"
             ? inferHubUpstreamPrefix(group)
             : null
-      const base: RouteGuardEntry = existing ?? {
-        modelKey,
-        routeId: group,
-        supplierKey,
-        verdict: "unknown",
-        reason: null,
-        obedience: null,
-        cacheProbe: null,
-        passive: emptyPassiveStats(),
-        updatedAt: t
-      }
+      const base: RouteGuardEntry = existing ?? defaultRouteGuardEntry(modelKey, group, supplierKey, t)
       const p = { ...base.passive, totalRequests: base.passive.totalRequests + 1, lastUsedAt: t }
       if (!succeeded) {
         p.recentErrors += 1
@@ -2006,22 +2023,19 @@ export const makeRouteGuardService = (deps: {
     refresh = false
   ): Effect.Effect<ReadonlyArray<InferHubCatalogModel>, ModelListError> =>
     Effect.gen(function* () {
-      const origin = inferHubApiOrigin(ctx.baseUrl)
-      const cacheKey = `${ctx.connectionId}|${origin}`
-      const cached = inferHubCatalogCache.get(cacheKey)
-      if (!refresh && cached && now() - cached.fetchedAt < CATALOG_CACHE_TTL_MS) return cached.models
+      const cacheKey = `${ctx.connectionId}|${inferHubApiOrigin(ctx.baseUrl)}`
+      const cached = inferHubCatalogCache.get(cacheKey, refresh)
+      if (cached) return cached
       const models = yield* fetchInferHubCatalog(listReqOf(ctx))
-      inferHubCatalogCache.set(cacheKey, { fetchedAt: now(), models })
+      inferHubCatalogCache.set(cacheKey, models)
       return models
     })
 
   const getInferHubBalance: RouteGuardService["getInferHubBalance"] = (ctx, refresh = false) =>
     Effect.gen(function* () {
       const spendToday = yield* readSpendToday(ctx.userId, ctx.connectionId)
-      const cached = inferHubBalanceCache.get(ctx.connectionId)
-      if (!refresh && cached && now() - cached.fetchedAt < BALANCE_TTL_MS) {
-        return { ...cached.data, spendToday }
-      }
+      const cached = inferHubBalanceCache.get(ctx.connectionId, refresh)
+      if (cached) return { ...cached, spendToday }
       const fetched = yield* fetchInferHubUsage(listReqOf(ctx)).pipe(Effect.result)
       if (fetched._tag === "Failure") {
         return {
@@ -2041,7 +2055,7 @@ export const makeRouteGuardService = (deps: {
         spendToday,
         error: null
       }
-      inferHubBalanceCache.set(ctx.connectionId, { fetchedAt: result.fetchedAt, data: result })
+      inferHubBalanceCache.set(ctx.connectionId, result, result.fetchedAt)
       return result
     })
 
@@ -2142,51 +2156,23 @@ export const makeRouteGuardService = (deps: {
       const cat = catalogRes._tag === "Success" ? catalogRes.success.find((m) => m.id === routeModelKey) : undefined
       const groupPrice =
         cat && cat.minAskIn !== null && cat.minAskOut !== null
-          ? {
-              input: cat.minAskIn,
-              output: cat.minAskOut,
-              cacheRead: cat.minAskIn * 0.1,
-              cacheWrite: cat.minAskIn * 1.25,
-              cacheWriteLong: cat.minAskIn * 2.0
-            }
+          ? withDefaultCacheRatios({ input: cat.minAskIn, output: cat.minAskOut })
           : null
-      const existing = entries.find((e) => e.routeId === routeModelKey)
-      const supplierKey = inferHubUpstreamPrefix(routeModelKey)
-      const extraHeaders = { "x-inferhub-strict-status": "1" }
-      const entry =
-        mode === "obedience"
-          ? yield* runProbeSingleFlight(
-              `ih-obedience|${ctx.connectionId}|${modelKey}|${routeModelKey}`,
-              runObedienceProbe({
-                ctx,
-                modelKey,
-                group: routeModelKey,
-                groupPrice,
-                existing,
-                isReasoning: isReasoning ?? (cat ? cat.reasoningLevels.length > 0 : null),
-                confirmOnFail: true,
-                wireModelKey: routeModelKey,
-                sendXGroup: false,
-                supplierKeyOverride: supplierKey,
-                extraHeaders
-              })
-            )
-          : yield* runProbeSingleFlight(
-              `ih-full|${ctx.connectionId}|${modelKey}|${routeModelKey}`,
-              runCacheProbe({
-                ctx,
-                modelKey,
-                group: routeModelKey,
-                groupPrice,
-                existing,
-                allModelEntries: entries,
-                isReasoning: isReasoning ?? (cat ? cat.reasoningLevels.length > 0 : null),
-                wireModelKey: routeModelKey,
-                sendXGroup: false,
-                supplierKeyOverride: supplierKey,
-                extraHeaders
-              })
-            )
+      const entry = yield* runVerification({
+        keyPrefix: "ih-",
+        ctx,
+        modelKey,
+        group: routeModelKey,
+        mode,
+        groupPrice,
+        existing: entries.find((e) => e.routeId === routeModelKey),
+        allModelEntries: entries,
+        isReasoning: isReasoning ?? (cat ? cat.reasoningLevels.length > 0 : null),
+        wireModelKey: routeModelKey,
+        sendXGroup: false,
+        supplierKeyOverride: inferHubUpstreamPrefix(routeModelKey),
+        extraHeaders: { "x-inferhub-strict-status": "1" }
+      })
       if (modelKey !== routeModelKey) {
         yield* upsertEntry(ctx.userId, ctx.connectionId, { ...entry, modelKey: routeModelKey })
       }
@@ -2198,12 +2184,11 @@ export const makeRouteGuardService = (deps: {
     refresh = false
   ): Effect.Effect<ReadonlyArray<NagaCatalogModel>, ModelListError> =>
     Effect.gen(function* () {
-      const origin = nagaApiOrigin(ctx.baseUrl)
-      const cacheKey = `${ctx.connectionId}|${origin}`
-      const cached = nagaCatalogCache.get(cacheKey)
-      if (!refresh && cached && now() - cached.fetchedAt < CATALOG_CACHE_TTL_MS) return cached.models
+      const cacheKey = `${ctx.connectionId}|${nagaApiOrigin(ctx.baseUrl)}`
+      const cached = nagaCatalogCache.get(cacheKey, refresh)
+      if (cached) return cached
       const models = yield* fetchNagaCatalog(listReqOf(ctx))
-      nagaCatalogCache.set(cacheKey, { fetchedAt: now(), models })
+      nagaCatalogCache.set(cacheKey, models)
       return models
     })
 
@@ -2221,10 +2206,8 @@ export const makeRouteGuardService = (deps: {
           error: null
         }
       }
-      const cached = nagaBalanceCache.get(ctx.connectionId)
-      if (!refresh && cached && now() - cached.fetchedAt < BALANCE_TTL_MS) {
-        return { ...cached.data, spendToday }
-      }
+      const cached = nagaBalanceCache.get(ctx.connectionId, refresh)
+      if (cached) return { ...cached, spendToday }
       const fetched = yield* fetchNagaBalance(listReqOf(ctx), ctx.accessToken).pipe(Effect.result)
       if (fetched._tag === "Failure") {
         return {
@@ -2244,7 +2227,7 @@ export const makeRouteGuardService = (deps: {
         spendToday,
         error: null
       }
-      nagaBalanceCache.set(ctx.connectionId, { fetchedAt: result.fetchedAt, data: result })
+      nagaBalanceCache.set(ctx.connectionId, result, result.fetchedAt)
       return result
     })
 
@@ -2284,16 +2267,7 @@ export const makeRouteGuardService = (deps: {
           text: guard?.reason ?? "Model did not report prompt-cache hits on warm turns."
         })
       }
-      const price =
-        cat?.price != null
-          ? {
-              input: cat.price.input,
-              output: cat.price.output,
-              cacheRead: cat.price.cacheRead ?? cat.price.input * 0.1,
-              cacheWrite: cat.price.cacheWrite ?? cat.price.input * 1.25,
-              cacheWriteLong: cat.price.cacheWriteLong ?? cat.price.input * 2.0
-            }
-          : null
+      const price = cat?.price != null ? withDefaultCacheRatios(cat.price) : null
       return {
         modelKey,
         modelId: model?.id ?? null,
@@ -2326,54 +2300,22 @@ export const makeRouteGuardService = (deps: {
       ])
       const cat = catalogRes._tag === "Success" ? catalogRes.success.find((m) => m.id === modelKey) : undefined
       const routeId = routing?.strategy ?? "cache"
-      const groupPrice =
-        cat?.price != null
-          ? {
-              input: cat.price.input,
-              output: cat.price.output,
-              cacheRead: cat.price.cacheRead ?? cat.price.input * 0.1,
-              cacheWrite: cat.price.cacheWrite ?? cat.price.input * 1.25,
-              cacheWriteLong: cat.price.cacheWriteLong ?? cat.price.input * 2.0
-            }
-          : null
-      const existing = entries.find((e) => e.routeId === routeId)
-      const extraHeaders = { "x-naga-routing-strategy": routeId }
-      if (mode === "obedience") {
-        return yield* runProbeSingleFlight(
-          `naga-obedience|${ctx.connectionId}|${modelKey}|${routeId}`,
-          runObedienceProbe({
-            ctx,
-            modelKey,
-            group: routeId,
-            groupPrice,
-            existing,
-            isReasoning: isReasoning ?? cat?.reasoning ?? null,
-            confirmOnFail: true,
-            wireModelKey: modelKey,
-            sendXGroup: false,
-            supplierKeyOverride: null,
-            extraHeaders,
-            nagaRouting: routing
-          })
-        )
-      }
-      return yield* runProbeSingleFlight(
-        `naga-full|${ctx.connectionId}|${modelKey}|${routeId}`,
-        runCacheProbe({
-          ctx,
-          modelKey,
-          group: routeId,
-          groupPrice,
-          existing,
-          allModelEntries: entries,
-          isReasoning: isReasoning ?? cat?.reasoning ?? null,
-          wireModelKey: modelKey,
-          sendXGroup: false,
-          supplierKeyOverride: null,
-          extraHeaders,
-          nagaRouting: routing
-        })
-      )
+      return yield* runVerification({
+        keyPrefix: "naga-",
+        ctx,
+        modelKey,
+        group: routeId,
+        mode,
+        groupPrice: cat?.price != null ? withDefaultCacheRatios(cat.price) : null,
+        existing: entries.find((e) => e.routeId === routeId),
+        allModelEntries: entries,
+        isReasoning: isReasoning ?? cat?.reasoning ?? null,
+        wireModelKey: modelKey,
+        sendXGroup: false,
+        supplierKeyOverride: null,
+        extraHeaders: { "x-naga-routing-strategy": routeId },
+        nagaRouting: routing
+      })
     })
 
   const resetModel: RouteGuardService["resetModel"] = (userId, connectionId, modelKey, routeId = null) =>

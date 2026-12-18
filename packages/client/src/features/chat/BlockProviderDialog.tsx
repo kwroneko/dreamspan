@@ -34,7 +34,7 @@ const routeRoleLabel = (role?: ServedRoute["role"]) =>
 export const servedRouteLabel = (target: Pick<ServedRoute, "router" | "route" | "modelKey">): string =>
   target.router === "unorouter" ? shortUnoRouterGroup(target.route, target.modelKey) || target.route : target.route
 
-export const targetFromServedRoute = (served: ServedRoute): BlockProviderTarget => ({
+const targetFromServedRoute = (served: ServedRoute): BlockProviderTarget => ({
   router: served.router,
   connectionId: served.connectionId as ConnectionId,
   connectionName: served.connectionName,
