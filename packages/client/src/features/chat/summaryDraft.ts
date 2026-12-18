@@ -103,7 +103,9 @@ export class SummaryDraft {
 
   /** The text shown: what's typed, else the draft, else the revision. */
   private shown() {
-    return this.core.local ?? (this.core.draft?.status === "active" ? this.core.draft.content : (this.summary.content ?? ""))
+    return (
+      this.core.local ?? (this.core.draft?.status === "active" ? this.core.draft.content : (this.summary.content ?? ""))
+    )
   }
 
   private refresh(extra: Partial<SummaryDraftView> = {}) {
@@ -201,7 +203,10 @@ export class SummaryDraft {
     return this.core.saveStandard({
       isDisposed: () => this.disposed,
       baseFromDraft: baseOf,
-      send: (sent) => this.session.call((client) => client("SaveSummaryDraft", this.payload(sent))),
+      send: (sent) => {
+        const payload = this.payload(sent)
+        return this.session.call((client) => client("SaveSummaryDraft", payload))
+      },
       keepLocal: (text) => this.keep(text),
       onFailure: (error) => this.refresh({ error }),
       onSettled: (value, exact) =>
@@ -339,7 +344,10 @@ export class SummaryDraft {
       if (this.disposed || !read.ok || this.core.draft !== null) return
       this.core.draft = read.value
       // Text typed since keeps the revision it was typed on; its copy now names the draft.
-      this.core.base = { ...baseOf(read.value), revisionId: this.core.local === null ? null : this.core.base.revisionId }
+      this.core.base = {
+        ...baseOf(read.value),
+        revisionId: this.core.local === null ? null : this.core.base.revisionId
+      }
       if (this.core.local !== null && this.core.pending !== null && !this.core.sending.has(this.core.pending)) {
         this.keep(this.core.local)
       }

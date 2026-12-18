@@ -35,17 +35,7 @@ import {
 import { SAMPLER_KEYS, samplersSent, takesVerbosity } from "@dreamspan/shared/samplerRules.ts"
 import { AsyncResult } from "effect/reactivity"
 import { Schema } from "effect"
-import {
-  type FormEvent,
-  Fragment,
-  lazy,
-  type ReactNode,
-  Suspense,
-  useEffect,
-  useEffectEvent,
-  useRef,
-  useState
-} from "react"
+import { type FormEvent, Fragment, type ReactNode, useEffect, useEffectEvent, useRef, useState } from "react"
 import { ErrorAlert, useAction } from "../../actions.tsx"
 import { usePlaceParam } from "../../usePlaceParam.ts"
 import { AboutHint, LabelWithHelp } from "../../ui/AboutHint.tsx"
@@ -89,16 +79,10 @@ import {
   typeOf,
   parseTyped
 } from "./modelForm.ts"
-const OpenRouterModelRouting = lazy(() =>
-  import("./OpenRouterRoutingEditor.tsx").then((m) => ({ default: m.OpenRouterModelRouting }))
-)
-const InferHubModelRouting = lazy(() =>
-  import("./InferHubRoutingEditor.tsx").then((m) => ({ default: m.InferHubModelRouting }))
-)
-const NagaModelRouting = lazy(() => import("./NagaRoutingEditor.tsx").then((m) => ({ default: m.NagaModelRouting })))
-const UnoRouterModelRouting = lazy(() =>
-  import("./UnoRouterRoutingEditor.tsx").then((m) => ({ default: m.UnoRouterModelRouting }))
-)
+import { OpenRouterModelRouting } from "./OpenRouterRoutingEditor.tsx"
+import { InferHubModelRouting } from "./InferHubRoutingEditor.tsx"
+import { NagaModelRouting } from "./NagaRoutingEditor.tsx"
+import { UnoRouterModelRouting } from "./UnoRouterRoutingEditor.tsx"
 import { isInferHubTarget, type ModelInferHubRouting } from "@dreamspan/shared/inferhubRouting.ts"
 import { isNagaTarget, type ModelNagaRouting } from "@dreamspan/shared/nagaRouting.ts"
 import { isUnoRouterTarget, type ModelUnoRouterRouting } from "@dreamspan/shared/unorouterRouting.ts"
@@ -1288,7 +1272,7 @@ export function ModelFields({
     </>
   )
   const routingFields = (
-    <Suspense fallback={null}>
+    <>
       {isRouter && (
         <Group
           title="Provider routing"
@@ -1384,7 +1368,7 @@ export function ModelFields({
           )}
         </Group>
       )}
-    </Suspense>
+    </>
   )
   const advancedFields = (
     <>

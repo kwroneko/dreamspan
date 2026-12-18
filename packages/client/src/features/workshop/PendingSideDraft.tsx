@@ -4,7 +4,7 @@
 // URL keeps its id (`side.draft`), so a reload reopens the same one; leaving the tab leaves it,
 // and the server sweeps it (its typing to recovered texts).
 import type { Chat, ChatId, ForkId } from "@dreamspan/shared/chat.ts"
-import { type ComponentType, type ReactNode, useMemo } from "react"
+import { type ComponentType, type ReactNode, useMemo, useState } from "react"
 import { ErrorAlert } from "../../actions.tsx"
 import { Button } from "../../ui/Button.tsx"
 import { usePlaceParam } from "../../usePlaceParam.ts"
@@ -48,9 +48,10 @@ export function PendingSideDraft({
 }) {
   const draftFor = sideDraftFor(story, storyFork)
   const [named, setNamed] = usePlaceParam(chatPlaceKey(SIDE_CHAT_SCOPE, "draft"), "")
+  const [initialReopen] = useState(() => reopenSweptDraft(draftFor, named === "" ? null : (named as ChatId)))
   const { chat, error, markStarted, onDeleted, retry, retryQuiet } = usePendingDraftChat({
     draftFor,
-    initialReopen: reopenSweptDraft(draftFor, named === "" ? null : (named as ChatId)),
+    initialReopen,
     onAlreadyStarted: (value, reopen) => {
       if (reopen !== null) forgetSideDraft(draftFor, reopen)
       onCreated(value)

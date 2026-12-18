@@ -333,7 +333,7 @@ export const withSwipeState = Effect.fnUntraced(function* (
           WHERE newer.entity_id=h.entity_id AND newer.seq > earlier.seq AND newer.seq <= h.seq
             AND newer.origin='user'
             AND NOT EXISTS(SELECT 1 FROM change_reversals c WHERE c.head_after=newer.id AND c.head_before IS NOT c.head_after)
-            AND NOT EXISTS(SELECT 1 FROM rollout_effects e WHERE json_extract(e.undo_result_json,'$.restoredHead')=newer.id)
+            AND NOT EXISTS(SELECT 1 FROM rollout_effects e WHERE e.undo_result_json IS NOT NULL AND json_extract(e.undo_result_json,'$.restoredHead')=newer.id)
         ) AS manual
       FROM entity_revisions h LEFT JOIN rollouts r ON r.id=CASE WHEN json_valid(h.origin_ref)
         THEN json_extract(h.origin_ref,'$.rollout') ELSE substr(h.origin_ref, 1, instr(h.origin_ref || ':', ':') - 1) END

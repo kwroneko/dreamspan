@@ -108,15 +108,25 @@ const findIndexByIdentity = (arr: readonly unknown[], segment: string, id: { key
     return -1
   }
   let entry = identityIndexCache.get(arr)
-  if (entry === undefined || entry.length !== arr.length) {
+  const fresh = entry === undefined || entry.length !== arr.length
+  if (fresh) {
     entry = buildIdentityIndex(arr)
   }
-  const idx = entry.map.get(segment)
+  const idx = entry!.map.get(segment)
   if (idx !== undefined) {
     if (matches(arr[idx], id)) return idx
     // Cache entry went stale due to in-place mutation; rebuild once.
     entry = buildIdentityIndex(arr)
     return entry.map.get(segment) ?? -1
+  }
+  if (!fresh) {
+    // Guard against in-place replacement at the same length turning a prior miss stale.
+    for (let i = 0; i < arr.length; i++) {
+      if (matches(arr[i], id)) {
+        buildIdentityIndex(arr)
+        return i
+      }
+    }
   }
   return -1
 }

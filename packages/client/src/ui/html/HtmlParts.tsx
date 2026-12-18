@@ -5,7 +5,7 @@ import { Button } from "../Button.tsx"
 // themselves, not as Streamdown's Markdown components; form controls stay the user's to change
 // (CSS-only games toggle checkboxes); a document block goes to the registered frame renderer;
 // and blocked media becomes one note under the message.
-import { createContext, createElement, useContext, useEffect, type ComponentType, type ReactNode } from "react"
+import { createContext, createElement, useContext, useEffect, useMemo, type ComponentType, type ReactNode } from "react"
 import { defaultComponents } from "streamdown"
 import { Icon } from "../Icon.tsx"
 import { effectiveDocumentRenderer, effectiveSchema } from "./parts.ts"
@@ -18,8 +18,10 @@ export const BlockIndexContext = createContext<number>(0)
 
 export function useRebasedSourceMap(raw: unknown): string | undefined {
   const offsets = useContext(BlockOffsetsContext)
-  if (typeof raw !== "string") return undefined
-  return offsets === null ? raw : rebaseSourceMap(raw, offsets)
+  return useMemo(() => {
+    if (typeof raw !== "string") return undefined
+    return offsets === null ? raw : rebaseSourceMap(raw, offsets)
+  }, [raw, offsets])
 }
 
 interface HastNode {

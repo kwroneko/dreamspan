@@ -1096,31 +1096,61 @@ export interface ScopedCss {
 }
 
 const SCOPE_STYLES_CACHE_MAX = 128
+const SCOPE_STYLES_MAX_CHARS = 4_000_000
 const CLEAN_STYLE_CACHE_MAX = 256
+const CLEAN_STYLE_MAX_CHARS = 2_000_000
 const EMPTY_SCOPED_CSS: ScopedCss = { css: "", media: [], blocked: false }
 const EMPTY_CLEAN_STYLE: { readonly style: Readonly<Record<string, string>> | null; readonly blocked: boolean } = {
   style: null,
   blocked: false
 }
-const scopeStylesCache = new Map<string, ScopedCss>()
-const cleanStyleCache = new Map<
-  string,
-  { readonly style: Readonly<Record<string, string>> | null; readonly blocked: boolean }
->()
-
-const cacheGet = <V>(map: Map<string, V>, key: string): V | undefined => {
-  const value = map.get(key)
-  if (value !== undefined) {
-    map.delete(key)
-    map.set(key, value)
-  }
-  return value
+interface SizedCache<V> {
+  readonly map: Map<string, { readonly value: V; readonly chars: number }>
+  chars: number
+  readonly maxEntries: number
+  readonly maxChars: number
+}
+const scopeStylesCache: SizedCache<ScopedCss> = {
+  map: new Map(),
+  chars: 0,
+  maxEntries: SCOPE_STYLES_CACHE_MAX,
+  maxChars: SCOPE_STYLES_MAX_CHARS
+}
+const cleanStyleCache: SizedCache<{
+  readonly style: Readonly<Record<string, string>> | null
+  readonly blocked: boolean
+}> = {
+  map: new Map(),
+  chars: 0,
+  maxEntries: CLEAN_STYLE_CACHE_MAX,
+  maxChars: CLEAN_STYLE_MAX_CHARS
 }
 
-const cacheSet = <V>(map: Map<string, V>, key: string, value: V, max: number) => {
-  map.delete(key)
-  map.set(key, value)
-  if (map.size > max) map.delete(map.keys().next().value!)
+const cacheGet = <V>(cache: SizedCache<V>, key: string): V | undefined => {
+  const entry = cache.map.get(key)
+  if (entry !== undefined) {
+    cache.map.delete(key)
+    cache.map.set(key, entry)
+    return entry.value
+  }
+  return undefined
+}
+
+const cacheSet = <V>(cache: SizedCache<V>, key: string, value: V, chars: number) => {
+  const existing = cache.map.get(key)
+  if (existing !== undefined) {
+    cache.chars -= existing.chars
+    cache.map.delete(key)
+  }
+  if (chars > cache.maxChars) return
+  cache.map.set(key, { value, chars })
+  cache.chars += chars
+  while (cache.map.size > cache.maxEntries || cache.chars > cache.maxChars) {
+    const oldest = cache.map.entries().next()
+    if (oldest.done) break
+    cache.map.delete(oldest.value[0])
+    cache.chars -= oldest.value[1].chars
+  }
 }
 
 const optionalKey = (value: string | null | undefined) =>
@@ -1170,7 +1200,7 @@ export function scopeStyles(
     media: scoped.flatMap((one) => one.media ?? []),
     blocked: scoped.some((one) => one.blocked)
   }
-  if (cacheKey !== null) cacheSet(scopeStylesCache, cacheKey, result, SCOPE_STYLES_CACHE_MAX)
+  if (cacheKey !== null) cacheSet(scopeStylesCache, cacheKey, result, cacheKey.length + result.css.length)
   return result
 }
 
@@ -1246,7 +1276,7 @@ export function cleanStyle(
   }
   const values = parse(style)
   if (values === null) {
-    if (cacheKey !== null) cacheSet(cleanStyleCache, cacheKey, EMPTY_CLEAN_STYLE, CLEAN_STYLE_CACHE_MAX)
+    if (cacheKey !== null) cacheSet(cleanStyleCache, cacheKey, EMPTY_CLEAN_STYLE, cacheKey.length)
     return EMPTY_CLEAN_STYLE
   }
   const policy: Policy = {
@@ -1267,7 +1297,7 @@ export function cleanStyle(
     else kept[styleName(name)] = text
   }
   const result = { style: Object.keys(kept).length ? kept : null, blocked: policy.remote }
-  if (cacheKey !== null) cacheSet(cleanStyleCache, cacheKey, result, CLEAN_STYLE_CACHE_MAX)
+  if (cacheKey !== null) cacheSet(cleanStyleCache, cacheKey, result, cacheKey.length * 2)
   return result
 }
 

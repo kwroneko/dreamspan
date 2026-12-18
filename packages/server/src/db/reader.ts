@@ -57,16 +57,12 @@ interface ReaderWorkerData {
   readonly warmPool?: boolean
   readonly dbPath: string
   readonly binLimits?: BinLimits
-  readonly profile?: "ordinary" | "maintenance"
 }
 
 // A handler's defect answers its own request, so the pool (readerPool.ts) takes a Defect
 // message for the protocol failing. Typed through `OpsOf` and `serveOps`, never inferred against
 // the group (opsOf.ts).
-const serveReader = (
-  { dbPath, binLimits, profile }: ReaderWorkerData,
-  runner: Layer.Layer<WorkerRunner.WorkerRunnerPlatform>
-) =>
+const serveReader = ({ dbPath, binLimits }: ReaderWorkerData, runner: Layer.Layer<WorkerRunner.WorkerRunnerPlatform>) =>
   RpcServer.layer<OpsOf<typeof ReadOps>>(ReadOps, { concurrency: 1, disableFatalDefects: true }).pipe(
     Layer.provide(
       serveOps(
@@ -198,7 +194,7 @@ const serveReader = (
         )
       )
     ),
-    Layer.provide(readerConnection(dbPath, profile)),
+    Layer.provide(readerConnection(dbPath)),
     Layer.provide(RpcServer.layerProtocolWorkerRunner),
     Layer.provide(runner),
     Layer.launch,

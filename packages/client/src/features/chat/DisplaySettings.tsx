@@ -160,20 +160,21 @@ function ScriptDisplay({
       refreshGlobal()
       store?.refresh()
     }
-    let lastPathRevision = session.snapshot().pathRevision
+    let lastLeaf = session.snapshot().leafSlotId
+    let lastFork = session.snapshot().forkId
     let lastPresetRef = session.snapshot().history?.preset?.ref ?? refId
     const stopContext = session.subscribeContext((initialSnapshot) => {
       const current = session.snapshot()
-      const pathMoved = current.pathRevision !== lastPathRevision
+      const leafOrForkMoved = current.leafSlotId !== lastLeaf || current.forkId !== lastFork
       const presetRef = current.history?.preset?.ref ?? null
       const presetChanged = presetRef !== lastPresetRef
-      lastPathRevision = current.pathRevision
+      lastLeaf = current.leafSlotId
+      lastFork = current.forkId
       lastPresetRef = presetRef
       if (initialSnapshot) return
-      // Normal turn advances (Slot/Version) move pathRevision without editing preset/cards;
-      // remote edits from other devices or State changes push Cache without moving pathRevision.
-      if (pathMoved && !presetChanged) return
-      if (refId) refresh()
+      // Normal turn advances move leaf/fork without editing the preset; skip the heavy
+      // OpenEditor(preset) refetch then, while keeping card script refreshes live.
+      if (refId && (!leafOrForkMoved || presetChanged)) refresh()
       store?.refresh()
     })
     const stopLibrary = onLibraryChange(all)

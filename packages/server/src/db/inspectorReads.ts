@@ -176,7 +176,7 @@ export const describer = (
         source.kind === "lorebook"
           ? `l:${source.book}:${source.revision}:${source.uid}:${JSON.stringify(source.activation)}`
           : source.kind === "note"
-            ? `n:${source.entity}:${source.revision}:${JSON.stringify(source.activation ?? null)}`
+            ? `n:${source.entity}:${source.revision}:${source.ownTurn === true ? 1 : 0}:${JSON.stringify(source.activation ?? null)}`
             : JSON.stringify(source)
       const keyHit = byKey.get(key)
       if (keyHit !== undefined) {

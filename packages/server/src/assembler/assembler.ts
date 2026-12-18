@@ -122,7 +122,7 @@ export interface PreparedRewrite {
 }
 
 /** Stages skipped by `prepareRewrite`: none of their outputs are read by `macros` or `scripts`. */
-const REWRITE_SKIP_STAGES: ReadonlySet<string> = new Set(["model", "notes", "lorebooks", "knowledge", "lcm"])
+const REWRITE_SKIP_STAGES: ReadonlySet<string> = new Set(["lorebooks", "knowledge", "lcm"])
 
 export class WorkerAssembler extends Context.Service<WorkerAssembler, Assembler>()("rp/assembler/WorkerAssembler") {}
 

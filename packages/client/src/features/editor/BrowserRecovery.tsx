@@ -70,13 +70,16 @@ export function BrowserRecovery({
           }
         })
     }
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === null || event.key.startsWith("dreamspan.pendingTyped:")) adoptAndRefresh()
+    }
     const unsubscribe = subscribeCopies(refreshCopies)
-    window.addEventListener("storage", adoptAndRefresh)
+    window.addEventListener("storage", onStorage)
     adoptAndRefresh()
     return () => {
       active = false
       unsubscribe()
-      window.removeEventListener("storage", adoptAndRefresh)
+      window.removeEventListener("storage", onStorage)
     }
   }, [userId])
   // The warning counts only stuck copies, re-checking when the youngest one comes of age.

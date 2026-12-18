@@ -166,12 +166,13 @@ export const makeSourceCache = (options: SourceCacheOptions) => {
   const readValue = async (
     k: string,
     meta: CacheMeta
-  ): Promise<{ readonly ok: true; readonly value: unknown } | { readonly ok: false }> => {
+  ): Promise<{ readonly ok: true; readonly value: unknown } | { readonly ok: false; readonly stale?: boolean }> => {
     const cached = hotGet(k, meta.generation)
     if (cached.hit) return { ok: true, value: cached.value }
     try {
       const text = await readFile(entryFile(k), "utf8")
       const parsed = JSON.parse(text) as CacheEntry
+      if (parsed.created !== meta.created || parsed.blob !== meta.blob) return { ok: false, stale: true }
       if (index.get(k) === meta) hotSet(k, parsed.value, text.length, meta.generation)
       return { ok: true, value: parsed.value }
     } catch {
@@ -281,36 +282,46 @@ export const makeSourceCache = (options: SourceCacheOptions) => {
   const get = (key: CacheKey) =>
     Effect.promise(async () => {
       const k = keyString(key)
-      const meta = index.get(k)
-      if (!meta) return null
-      if (expired(meta) && !pinned(k)) {
-        await drop(k, meta)
-        return null
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const meta = index.get(k)
+        if (!meta) return null
+        if (expired(meta) && !pinned(k)) {
+          await drop(k, meta)
+          return null
+        }
+        const loaded = await readValue(k, meta)
+        if (!loaded.ok) {
+          if (loaded.stale && attempt === 0) continue
+          if (!loaded.stale) await drop(k, meta)
+          return null
+        }
+        const t = now()
+        meta.used = t
+        // A day's resolution is enough for "7 days after last used" across a restart.
+        if (t - (touched.get(k) ?? 0) > MINUTE) {
+          touched.set(k, t)
+          const seconds = t / 1000
+          await utimes(entryFile(k), seconds, seconds).catch(() => undefined)
+        }
+        return materialize(meta, loaded.value)
       }
-      const loaded = await readValue(k, meta)
-      if (!loaded.ok) {
-        await drop(k, meta)
-        return null
-      }
-      const t = now()
-      meta.used = t
-      // A day's resolution is enough for "7 days after last used" across a restart.
-      if (t - (touched.get(k) ?? 0) > MINUTE) {
-        touched.set(k, t)
-        const seconds = t / 1000
-        await utimes(entryFile(k), seconds, seconds).catch(() => undefined)
-      }
-      return materialize(meta, loaded.value)
+      return null
     })
 
   const peek = (key: CacheKey) =>
     Effect.promise(async () => {
       const k = keyString(key)
-      const meta = index.get(k)
-      if (!meta) return null
-      const loaded = await readValue(k, meta)
-      if (!loaded.ok) return null
-      return materialize(meta, loaded.value)
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const meta = index.get(k)
+        if (!meta) return null
+        const loaded = await readValue(k, meta)
+        if (!loaded.ok) {
+          if (loaded.stale && attempt === 0) continue
+          return null
+        }
+        return materialize(meta, loaded.value)
+      }
+      return null
     })
 
   const put = (key: CacheKey, content: { readonly value?: unknown; readonly bytes?: Uint8Array }) =>

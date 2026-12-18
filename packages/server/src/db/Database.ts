@@ -493,11 +493,10 @@ export const layer = (options: DatabaseOptions) => {
             Layer.provide(
               workerThreads(
                 entries.reader,
-                (id) => ({
+                {
                   dbPath,
-                  binLimits: options.binLimits ?? defaultBinLimits,
-                  ...(id === options.readers ? { profile: "maintenance" as const } : {})
-                }),
+                  binLimits: options.binLimits ?? defaultBinLimits
+                },
                 entries.bundleDir
               )
             )

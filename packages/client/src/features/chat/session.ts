@@ -1220,13 +1220,13 @@ export class ChatSession {
   }
 
   /** Shows another fork (null: the chat's current one), at a message or at its bottom. */
-  showFork(fork: ForkId | null, anchor: SlotId | null) {
+  showFork(fork: ForkId | null, anchor: SlotId | null, chatWide = false) {
     this.forkGeneration++
     this.requestedFork = fork
     this.update({ forkId: fork, leafSlotId: null, entries: [], loading: true })
     // Position subscribers can read synchronously when notified: they must see the new fork.
     this.forgetPositions()
-    void this.open(anchor, PAGE, true, false, false)
+    void this.open(anchor, PAGE, true, false, chatWide)
   }
 
   // --- Events
@@ -2494,7 +2494,7 @@ export class ChatSession {
     const result = await this.call((client) => client("DeleteFork", { forkId }))
     // The fork shown may have gone with it. Follow the chat's current fork, fencing every
     // earlier window read.
-    if (result.ok) this.showFork(null, null)
+    if (result.ok) this.showFork(null, null, true)
     return result
   }
 

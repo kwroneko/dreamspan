@@ -18,7 +18,7 @@ import { Field, Fieldset, Input } from "../../ui/Field.tsx"
 import { Select } from "../../ui/Select.tsx"
 import { Alert, Badge, Card, CardHeader } from "../../ui/Surface.tsx"
 import { formatCost, formatRate } from "../chat/versionMetrics.tsx"
-import type { ConnectionSectionProps } from "./detail.tsx"
+import type { ConnectionSectionProps } from "./connectionSections.ts"
 import {
   BalanceMetricsGrid,
   BooleanOverrideSelect,

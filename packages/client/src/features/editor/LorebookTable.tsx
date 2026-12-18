@@ -741,19 +741,21 @@ export function LorebookTable(props: {
       sort,
       pinned,
       facts: (entry, index) => {
+        const comment = typeof entry.comment === "string" ? entry.comment : ""
+        const content = typeof entry.content === "string" ? entry.content : ""
         if (!hasDrafts) {
           return {
             index,
-            title: entry.comment,
-            content: entry.content,
+            title: comment,
+            content,
             changed: changed.has(entry.uid)
           }
         }
         const path = entryPath(root, entry.uid)
         return {
           index,
-          title: store.textDraft([...path, "comment"]) ?? entry.comment,
-          content: store.textDraft([...path, "content"]) ?? entry.content,
+          title: store.textDraft([...path, "comment"]) ?? comment,
+          content: store.textDraft([...path, "content"]) ?? content,
           changed: changed.has(entry.uid)
         }
       }

@@ -19,7 +19,7 @@ import { Field, Fieldset, formText, SecretInput } from "../../ui/Field.tsx"
 import { Select } from "../../ui/Select.tsx"
 import { Alert, Badge, Card, CardHeader } from "../../ui/Surface.tsx"
 import { formatRate } from "../chat/versionMetrics.tsx"
-import type { ConnectionSectionProps } from "./detail.tsx"
+import type { ConnectionSectionProps } from "./connectionSections.ts"
 import {
   BalanceMetricsGrid,
   cleanObject,

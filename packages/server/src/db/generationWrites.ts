@@ -128,8 +128,40 @@ export const makeGenerationWriteHandlers = Effect.gen(function* () {
       frozenMessages,
       parentRolloutId,
       transcript
-    }) =>
-      Effect.gen(function* () {
+    }) => {
+      const parsed = JSON.parse(snapshot) as {
+        readonly loreTiming?: unknown
+        readonly inputs?: {
+          readonly type?: unknown
+          readonly cards?: ReadonlyArray<{ readonly entity?: unknown }>
+          readonly presence?: unknown
+          readonly preset?: { readonly ref?: unknown }
+        }
+        readonly historyStart?: unknown
+      }
+      const loreTiming =
+        parsed?.loreTiming !== undefined && parsed.loreTiming !== null ? JSON.stringify(parsed.loreTiming) : "[]"
+      const messageOffset = parsed?.inputs?.type === "continue" ? 1 : 0
+      const castEntities = Array.isArray(parsed?.inputs?.cards)
+        ? JSON.stringify(
+            parsed.inputs.cards.map((card) =>
+              card !== null && typeof card === "object" && "entity" in card ? (card.entity ?? null) : null
+            )
+          )
+        : "[]"
+      const presence =
+        parsed?.inputs?.presence !== undefined && parsed.inputs.presence !== null
+          ? JSON.stringify(parsed.inputs.presence)
+          : null
+      const presetRef = typeof parsed?.inputs?.preset?.ref === "string" ? parsed.inputs.preset.ref : null
+      const historyStart =
+        parsed?.historyStart !== null && typeof parsed?.historyStart === "object" && !Array.isArray(parsed.historyStart)
+          ? (parsed.historyStart as { readonly slotId?: unknown; readonly depth?: unknown })
+          : null
+      const historyStartSlotId = typeof historyStart?.slotId === "string" ? historyStart.slotId : null
+      const historyStartDepth = typeof historyStart?.depth === "number" ? historyStart.depth : null
+      const hasHistoryStart = historyStart !== null ? 1 : 0
+      return Effect.gen(function* () {
         const [version] = yield* sql<{ status: string; writer: string }>`
           SELECT v.status, v.writer FROM versions v JOIN slots s ON s.id = v.slot_id JOIN chats c ON c.id = s.chat_id
           WHERE v.id = ${versionId} AND s.id = ${slotId} AND c.id = ${chatId} AND c.owner_user_id = ${userId}`
@@ -181,41 +213,6 @@ export const makeGenerationWriteHandlers = Effect.gen(function* () {
           started_at: now,
           updated_at: now
         })}`
-        const parsed = JSON.parse(snapshot) as {
-          readonly loreTiming?: unknown
-          readonly inputs?: {
-            readonly type?: unknown
-            readonly cards?: ReadonlyArray<{ readonly entity?: unknown }>
-            readonly presence?: unknown
-            readonly preset?: { readonly ref?: unknown }
-          }
-          readonly historyStart?: unknown
-        }
-        const loreTiming =
-          parsed?.loreTiming !== undefined && parsed.loreTiming !== null ? JSON.stringify(parsed.loreTiming) : "[]"
-        const messageOffset = parsed?.inputs?.type === "continue" ? 1 : 0
-        const castEntities = Array.isArray(parsed?.inputs?.cards)
-          ? JSON.stringify(
-              parsed.inputs.cards.map((card) =>
-                card !== null && typeof card === "object" && "entity" in card ? (card.entity ?? null) : null
-              )
-            )
-          : "[]"
-        const presence =
-          parsed?.inputs?.presence !== undefined && parsed.inputs.presence !== null
-            ? JSON.stringify(parsed.inputs.presence)
-            : null
-        const presetRef = typeof parsed?.inputs?.preset?.ref === "string" ? parsed.inputs.preset.ref : null
-        const historyStart =
-          parsed?.historyStart !== null &&
-          typeof parsed?.historyStart === "object" &&
-          !Array.isArray(parsed.historyStart)
-            ? (parsed.historyStart as { readonly slotId?: unknown; readonly depth?: unknown })
-            : null
-        const historyStartSlotId = typeof historyStart?.slotId === "string" ? historyStart.slotId : null
-        const historyStartDepth = typeof historyStart?.depth === "number" ? historyStart.depth : null
-        const hasHistoryStart = historyStart !== null ? 1 : 0
-
         yield* sql`INSERT INTO rollout_payloads ${sql.insert({ rollout_id: rolloutId, context_snapshot_json: snapshot, ...(transcript ? { transcript_json: transcript } : {}) })}`
         yield* sql`INSERT INTO lore_activations (rollout_id, entries_json, message_offset)
           VALUES (${rolloutId}, ${loreTiming}, ${messageOffset})`
@@ -260,7 +257,8 @@ export const makeGenerationWriteHandlers = Effect.gen(function* () {
             }),
           { discard: true }
         )
-      }).pipe(transaction(sql, "StartRollout")),
+      }).pipe(transaction(sql, "StartRollout"))
+    },
 
     RecordSentContext: ({ userId, rolloutId, wire, issues, phase, requestId }) =>
       Effect.gen(function* () {

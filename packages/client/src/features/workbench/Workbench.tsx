@@ -260,20 +260,35 @@ function useLinkGestures(store: WorkbenchStore) {
 
 // --- A tab: its own router, in its own element.
 
-/** Descendants that actually scrolled inside each tab container, tracked passively in O(1). */
-const trackedScrolls = new WeakMap<Element, Set<Element>>()
+/** Descendants that actually scrolled inside each tab container, tracked passively via WeakRef so detached DOM is never retained. */
+const trackedScrolls = new WeakMap<Element, Set<WeakRef<Element>>>()
 
 const trackScrolls = (root: HTMLElement): (() => void) => {
   let set = trackedScrolls.get(root)
   if (!set) {
-    set = new Set<Element>()
+    set = new Set<WeakRef<Element>>()
     trackedScrolls.set(root, set)
   }
+  const refs = new WeakMap<Element, WeakRef<Element>>()
   const onScroll = (event: Event) => {
     const target = event.target
     if (!(target instanceof Element)) return
-    if (target.scrollTop !== 0 || target.scrollLeft !== 0) set.add(target)
-    else set.delete(target)
+    let ref = refs.get(target)
+    if (target.scrollTop !== 0 || target.scrollLeft !== 0) {
+      if (!ref) {
+        ref = new WeakRef(target)
+        refs.set(target, ref)
+      }
+      set.add(ref)
+      if (set.size > 32) {
+        for (const entry of set) {
+          const el = entry.deref()
+          if (!el || !el.isConnected) set.delete(entry)
+        }
+      }
+    } else if (ref) {
+      set.delete(ref)
+    }
   }
   root.addEventListener("scroll", onScroll, { capture: true, passive: true })
   return () => root.removeEventListener("scroll", onScroll, { capture: true })
@@ -285,9 +300,15 @@ const scrolled = (root: HTMLElement) => {
   if (root.scrollTop !== 0 || root.scrollLeft !== 0) kept.push([root, root.scrollTop, root.scrollLeft])
   const set = trackedScrolls.get(root)
   if (set) {
-    for (const element of set) {
-      if (!element.isConnected || !root.contains(element) || (element.scrollTop === 0 && element.scrollLeft === 0)) {
-        set.delete(element)
+    for (const ref of set) {
+      const element = ref.deref()
+      if (
+        !element ||
+        !element.isConnected ||
+        !root.contains(element) ||
+        (element.scrollTop === 0 && element.scrollLeft === 0)
+      ) {
+        set.delete(ref)
         continue
       }
       if (element !== root) kept.push([element, element.scrollTop, element.scrollLeft])
@@ -304,11 +325,11 @@ const scrolled = (root: HTMLElement) => {
 const notedScroll = new WeakMap<Element, Array<[Element, number, number]>>()
 
 function TabHost({ tab, store, target }: { tab: Tab; store: WorkbenchStore; target: HTMLElement | null }) {
-  const [container] = useState(() => {
+  const [{ container, stopTrackScrolls }] = useState(() => {
     const element = document.createElement("div")
     element.className = "flex min-h-0 min-w-0 flex-1 flex-col"
     element.dataset["workbenchTab"] = tab.id
-    return element
+    return { container: element, stopTrackScrolls: trackScrolls(element) }
   })
   // The tab's own back and forward (history.ts); an entry left takes the tab's scroll with it.
   const [history] = useState(() => store.createHistory(tab.id, () => scrollMarks(container)))
@@ -339,7 +360,7 @@ function TabHost({ tab, store, target }: { tab: Tab; store: WorkbenchStore; targ
       }),
     [store, tab.id, history]
   )
-  useEffect(() => trackScrolls(container), [container])
+  useEffect(() => stopTrackScrolls, [stopTrackScrolls])
   const kept = useRef<Array<[Element, number, number]>>([])
   useLayoutEffect(() => {
     if (!target) return
@@ -348,7 +369,7 @@ function TabHost({ tab, store, target }: { tab: Tab; store: WorkbenchStore; targ
     for (const [element, top, left] of kept.current) {
       element.scrollTop = top
       element.scrollLeft = left
-      if (set && (top !== 0 || left !== 0)) set.add(element)
+      if (set && (top !== 0 || left !== 0)) set.add(new WeakRef(element))
     }
     kept.current = []
     return () => {

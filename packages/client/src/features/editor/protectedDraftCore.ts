@@ -136,8 +136,8 @@ export class ProtectedDraftCore<TView extends object, TExtra extends object = ob
       if (save?.kind !== options.kind) continue
       const payload = save.payload as PayloadByKind[K]
       if (deletedSince(this.draft, payload)) continue
-      const unchanged = this.edits === options.editsAtStart && !options.hadLocal
-      options.beforeSend?.(copy, payload, unchanged)
+      const unchangedBefore = this.edits === options.editsAtStart && !options.hadLocal
+      options.beforeSend?.(copy, payload, unchangedBefore)
       this.sending.add(copy)
       const replayed = await options.send(payload)
       this.sending.delete(copy)
@@ -153,7 +153,9 @@ export class ProtectedDraftCore<TView extends object, TExtra extends object = ob
         void dropCopy(copy)
       } else {
         // Still not on the server: the box shows it, on the base it was typed on, and the
-        // copy stays until the server has it.
+        // copy stays until the server has it. Re-check `this.edits` after await so edits
+        // typed while replay was in flight are never rolled back.
+        const unchanged = this.edits === options.editsAtStart && !options.hadLocal
         if (options.preferNewerFailure && unchanged && this.pending !== null && this.pending.at < copy.at) {
           this.pending = null
         }

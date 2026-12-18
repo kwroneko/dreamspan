@@ -13,7 +13,7 @@ import { Field } from "../../ui/Field.tsx"
 import { Select, type SelectItem } from "../../ui/Select.tsx"
 import { Card, CardHeader } from "../../ui/Surface.tsx"
 import { connectionsAtom, effectiveOrigin, type ProviderSetup, providerLabel } from "./data.ts"
-import type { ConnectionSectionProps } from "./detail.tsx"
+import type { ConnectionSectionProps } from "./connectionSections.ts"
 
 const countingAtom = AppClient.query("GetTokenCounting", undefined, { reactivityKeys: ["settings"] })
 

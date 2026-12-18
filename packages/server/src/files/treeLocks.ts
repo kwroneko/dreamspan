@@ -30,11 +30,14 @@ const acquireTreeLock = (userId: string) =>
       })
     ),
     (entry) =>
-      Effect.sync(() => {
-        entry.lock.release(1)
-        entry.refs--
-        if (entry.refs === 0 && locks.get(userId) === entry) locks.delete(userId)
-      })
+      Effect.andThen(
+        entry.lock.release(1),
+        Effect.sync(() => {
+          entry.refs--
+          if (entry.refs === 0 && locks.get(userId) === entry) locks.delete(userId)
+        })
+      ),
+    { interruptible: true }
   )
 
 /** A command may write into other accounts' shared folders. Acquire all owners in one order. */

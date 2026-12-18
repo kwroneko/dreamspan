@@ -191,7 +191,10 @@ export class FileDraft {
     return this.core.saveStandard({
       isDisposed: () => this.disposed,
       baseFromDraft: baseOf,
-      send: (sent) => this.run((client) => client("SaveFileDraft", this.payload(sent))),
+      send: (sent) => {
+        const payload = this.payload(sent)
+        return this.run((client) => client("SaveFileDraft", payload))
+      },
       keepLocal: (text) => this.keep(text),
       onFailure: (error) => this.refresh({ error }),
       onSettled: (value, exact) =>

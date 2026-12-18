@@ -11,7 +11,7 @@ import { Spinner } from "../../ui/Spinner.tsx"
 import { Alert } from "../../ui/Surface.tsx"
 import { Tooltip } from "../../ui/Tooltip.tsx"
 import { freshConnections, generationDefaultsAtom, modelsAtom } from "./data.ts"
-import type { ConnectionSectionProps } from "./detail.tsx"
+import type { ConnectionSectionProps } from "./connectionSections.ts"
 
 const modelName = (model: Model) => resolveModel(model.key, model.upstream, model.overrides).name.value
 

@@ -29,7 +29,7 @@ import { formatRate } from "../chat/versionMetrics.tsx"
 import { useOpenChoice, useOpenPlace } from "../editor/durable.tsx"
 import { modelsAtom } from "./data.ts"
 import { ModelMassEditDialog, selectionDigest } from "./ModelMassEdit.tsx"
-import type { ConnectionSectionProps } from "./detail.tsx"
+import type { ConnectionSectionProps } from "./connectionSections.ts"
 import {
   AddModelDialog,
   capabilityBadges,

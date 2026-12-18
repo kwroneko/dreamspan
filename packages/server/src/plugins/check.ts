@@ -130,8 +130,7 @@ export const checkPlugin = async (
     await rename(staging, build)
     staging = undefined
     if (authoring?.admin !== false)
-      setBounded(
-        checkedReports,
+      checkedReports.set(
         build,
         createHash("sha256")
           .update(await readFile(join(build, "check.json")))

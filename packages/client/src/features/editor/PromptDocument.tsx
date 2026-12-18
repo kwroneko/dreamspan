@@ -1141,7 +1141,14 @@ export function PromptDocument({
   )
   const reuseLine = (place: string) =>
     reuse.get(place)?.map((kind, i) => <CacheBreakpointLine key={`${place}:${i}`} kind={kind} />)
-  const orderIndex = useMemo(() => new Map(order.map((e, i) => [e.identifier, i])), [order])
+  const orderIndex = useMemo(() => {
+    const map = new Map<string, number>()
+    for (let i = 0; i < order.length; i++) {
+      const id = order[i]!.identifier
+      if (!map.has(id)) map.set(id, i)
+    }
+    return map
+  }, [order])
   const breakpointPositions = [...reuse.keys()].map((id) =>
     id === AT_START ? -1 : id === BEFORE_CHAT || id === "summaries" ? history - 0.5 : (orderIndex.get(id) ?? -1)
   )

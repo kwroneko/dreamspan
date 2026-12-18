@@ -31,7 +31,7 @@ import { Alert, Badge, Card, CardHeader, Disclosure } from "../../ui/Surface.tsx
 import { Tooltip } from "../../ui/Tooltip.tsx"
 import { formatCost, formatRate } from "../chat/versionMetrics.tsx"
 import { modelsAtom } from "./data.ts"
-import type { ConnectionSectionProps } from "./detail.tsx"
+import type { ConnectionSectionProps } from "./connectionSections.ts"
 import {
   BalanceMetricsGrid,
   BooleanOverrideSelect,
