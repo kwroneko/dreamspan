@@ -41,8 +41,33 @@ export interface StepsView {
  */
 export const postedSteps = Atom.family((_id: VersionId) => Atom.make<ReadonlyArray<RolloutStep> | null>(null))
 
+const MAX_STORED_STEP_READS = 64
+
+class BoundedStepReadsMap extends Map<string, Promise<unknown>> {
+  override get(key: string): Promise<unknown> | undefined {
+    const value = super.get(key)
+    if (value !== undefined) {
+      super.delete(key)
+      super.set(key, value)
+    }
+    return value
+  }
+
+  override set(key: string, value: Promise<unknown>): this {
+    super.delete(key)
+    super.set(key, value)
+    while (this.size > MAX_STORED_STEP_READS) {
+      super.delete(this.keys().next().value!)
+    }
+    void value.catch(() => {
+      if (super.get(key) === value) super.delete(key)
+    })
+    return this
+  }
+}
+
 /** Finished replies' steps by version, read once a page; dropped when their run changes them (`postedSteps`). */
-export const storedStepReads = new Map<string, Promise<unknown>>()
+export const storedStepReads: Map<string, Promise<unknown>> = new BoundedStepReadsMap()
 
 /** "Waiting for 2 subagents". */
 export const subagentsWaitText = (n: number) => `Waiting for ${n === 1 ? "1 subagent" : `${n} subagents`}`

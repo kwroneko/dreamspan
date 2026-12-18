@@ -132,14 +132,119 @@ export function packSourceOffsets(offsets: ReadonlyArray<SourceChar>): string {
   return JSON.stringify(offsets)
 }
 
+/** Rebase a block-local `data-source-map` string onto a block's document `SourceOffsets`. */
+export function rebaseSourceMap(raw: string, offsets: SourceOffsets): string {
+  const local = JSON.parse(raw) as SourceMap
+  if ("start" in offsets) {
+    const offsetStart = offsets.start
+    const offsetLen = offsets.length
+    const hasChars = typeof local.chars === "number" || local.chars.some((c) => c !== null)
+    const emptyRange = local.start === 0 && local.end === 0 && !hasChars
+    if (offsetStart === 0 && !emptyRange && local.start >= 0 && local.end <= offsetLen) {
+      if (typeof local.chars === "number" && local.chars >= 0 && local.chars + local.length <= offsetLen) {
+        return raw
+      }
+      if (Array.isArray(local.chars) && local.chars.every((c) => c === null || (c[0] >= 0 && c[1] <= offsetLen))) {
+        return raw
+      }
+    }
+    const shiftRange = (a: number, b: number): readonly [number, number] | null => {
+      const first = Math.max(a, 0)
+      const last = Math.min(b - 1, offsetLen - 1)
+      return first <= last ? [offsetStart + first, offsetStart + last + 1] : null
+    }
+    let chars: number | ReadonlyArray<SourceChar>
+    if (typeof local.chars === "number") {
+      if (local.chars >= 0 && local.chars + local.length <= offsetLen) {
+        chars = local.chars + offsetStart
+      } else {
+        const mapped: SourceChar[] = []
+        for (let i = 0; i < local.length; i++) mapped.push(shiftRange(local.chars + i, local.chars + i + 1))
+        const first = mapped[0]
+        const linear =
+          first !== undefined &&
+          first !== null &&
+          mapped.every((char, i) => char?.[0] === first[0] + i && char[1] === first[0] + i + 1)
+        chars = linear ? first[0] : mapped
+      }
+    } else {
+      const mapped = local.chars.map((c): SourceChar => (c ? shiftRange(c[0], c[1]) : null))
+      const first = mapped[0]
+      const linear =
+        first !== undefined &&
+        first !== null &&
+        mapped.every((char, i) => char?.[0] === first[0] + i && char[1] === first[0] + i + 1)
+      chars = linear ? first[0] : mapped
+    }
+    let start = 0
+    let end = 0
+    if (!emptyRange) {
+      const range = shiftRange(local.start, local.end)
+      if (range) {
+        start = range[0]
+        end = range[1]
+      }
+    }
+    const map: SourceMap = { chars, length: local.length, start, end }
+    if (local.code) map.code = true
+    if (local.br) map.br = true
+    return JSON.stringify(map)
+  }
+
+  const sourceRange = (start: number, end: number): readonly [number, number] | null => {
+    let first = start
+    let last = end - 1
+    while (first <= last && !offsets[first]) first++
+    while (last >= first && !offsets[last]) last--
+    return first <= last ? [offsets[first]![0], offsets[last]![1]] : null
+  }
+  const mapped: SourceChar[] = []
+  if (typeof local.chars === "number") {
+    for (let i = 0; i < local.length; i++) mapped.push(sourceRange(local.chars + i, local.chars + i + 1))
+  } else {
+    for (const c of local.chars) mapped.push(c ? sourceRange(c[0], c[1]) : null)
+  }
+  const valid = mapped.filter((c): c is readonly [number, number] => c !== null)
+  const first = mapped[0]
+  const linear =
+    first !== undefined &&
+    first !== null &&
+    mapped.every((char, i) => char?.[0] === first[0] + i && char[1] === first[0] + i + 1)
+  let start = valid[0]?.[0] ?? 0
+  let end = valid.at(-1)?.[1] ?? 0
+  const hasLocalRange =
+    local.start !== 0 || local.end !== 0 || typeof local.chars === "number" || local.chars.some((c) => c !== null)
+  if (hasLocalRange) {
+    const enclosing = sourceRange(local.start, local.end)
+    if (enclosing) {
+      start = Math.min(start, enclosing[0])
+      end = Math.max(end, enclosing[1])
+    }
+  }
+  const map: SourceMap = {
+    chars: linear ? first[0] : mapped,
+    length: local.length,
+    start,
+    end
+  }
+  if (local.code) map.code = true
+  if (local.br) map.br = true
+  return JSON.stringify(map)
+}
+
 /** Trusted metadata is attached after sanitizing; source HTML never supplies it. */
-export function sourcePositions({ offsets }: { offsets: SourceOffsets }) {
+export function sourcePositions(options?: { offsets?: SourceOffsets }) {
+  const offsets = options?.offsets
   const at = (index: number): SourceChar =>
-    "start" in offsets
-      ? index >= 0 && index < offsets.length
-        ? [offsets.start + index, offsets.start + index + 1]
+    offsets === undefined
+      ? index >= 0
+        ? [index, index + 1]
         : null
-      : (offsets[index] ?? null)
+      : "start" in offsets
+        ? index >= 0 && index < offsets.length
+          ? [offsets.start + index, offsets.start + index + 1]
+          : null
+        : (offsets[index] ?? null)
   return (tree: PositionedNode, file: { value: unknown }) => {
     const source = String(file.value)
     interface Leaf {

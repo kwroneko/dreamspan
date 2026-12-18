@@ -692,10 +692,9 @@ export function LorebookTable(props: {
   const [entryKey, setEntryKey] = usePlaceParam(`${entryScope}:entry`, "")
   const entry = entryKey === "" ? null : Number(entryKey)
   const enteredHere = useRef<number | null>(null)
-  usePlaceNotice(
-    entry !== null && !book.entries.some((e) => e.uid === entry) ? "This entry is no longer in the lorebook." : null
-  )
   const bookUids = useMemo(() => book.entries.map((e) => e.uid), [book.entries])
+  const liveUidSet = useMemo(() => new Set(bookUids), [bookUids])
+  usePlaceNotice(entry !== null && !liveUidSet.has(entry) ? "This entry is no longer in the lorebook." : null)
   const [opened, setOpened] = useOpenEntries(entryScope, added, bookUids)
   // Opened entries whose settings are open too: closed again with the page.
   const [settings, setSettings] = useState<ReadonlySet<number>>(EMPTY)
@@ -727,25 +726,34 @@ export function LorebookTable(props: {
               .filter(Number.isInteger)
           )
         ]
-  const massUids = massSelection.filter((uid) => book.entries.some((entry) => entry.uid === uid))
+  const massUids = massSelection.filter((uid) => liveUidSet.has(uid))
   const sort = sorts.find((s) => s.id === sortId) ?? sorts[0]
 
   // The order is worked out when what decides it changes, not on every edit.
-  const signature = book.entries.map((entry) => entry.uid).join(",")
+  const signature = bookUids.join(",")
   const orderKey = JSON.stringify([signature, query, enabled, sort?.id, pinned])
   const arrange = () => {
     const changed = changedUids(store, root)
+    const hasDrafts = store.hasTextDrafts()
     return arrangeEntries(book.entries, {
       query,
       enabled,
       sort,
       pinned,
       facts: (entry, index) => {
+        if (!hasDrafts) {
+          return {
+            index,
+            title: entry.comment,
+            content: entry.content,
+            changed: changed.has(entry.uid)
+          }
+        }
         const path = entryPath(root, entry.uid)
         return {
           index,
-          title: store.text([...path, "comment"]),
-          content: store.text([...path, "content"]),
+          title: store.textDraft([...path, "comment"]) ?? entry.comment,
+          content: store.textDraft([...path, "content"]) ?? entry.content,
           changed: changed.has(entry.uid)
         }
       }
@@ -784,7 +792,7 @@ export function LorebookTable(props: {
   const restoreEntry = useEffectEvent(() => {
     const local = enteredHere.current
     enteredHere.current = null
-    if (entry === local || entry === null || !book.entries.some((e) => e.uid === entry)) return
+    if (entry === local || entry === null || !liveUidSet.has(entry)) return
     const frame = requestAnimationFrame(() => {
       setOpened((set) => new Set(set).add(entry))
       // The URL's entry, from a link or a reload: shown where it is, flashed.
@@ -868,7 +876,7 @@ export function LorebookTable(props: {
   const savedUids = ((getAt(store.head, [...root, "entries"]) ?? []) as ReadonlyArray<LorebookEntry>).map(
     (entry) => entry.uid
   )
-  const removed = savedUids.filter((uid) => !book.entries.some((entry) => entry.uid === uid))
+  const removed = savedUids.filter((uid) => !liveUidSet.has(uid))
   const dialogEntry = dialog ? book.entries.find((entry) => entry.uid === dialog.uid) : undefined
   const filtered = query.trim() !== "" || enabled !== "all"
   const live = book.entries.filter((entry) => selected.has(entry.uid)).map((entry) => entry.uid)
@@ -888,9 +896,11 @@ export function LorebookTable(props: {
           indeterminate={shownSelected > 0 && !allShown}
           disabled={uids.length === 0}
           onCheckedChange={() =>
-            setSelected((set) =>
-              allShown ? new Set([...set].filter((uid) => !uids.includes(uid))) : new Set([...set, ...uids])
-            )
+            setSelected((set) => {
+              if (!allShown) return new Set([...set, ...uids])
+              const shownSet = new Set(uids)
+              return new Set([...set].filter((uid) => !shownSet.has(uid)))
+            })
           }
         >
           Select all entries shown

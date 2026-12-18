@@ -60,6 +60,30 @@ const shareSnapshot = (previous: unknown, next: unknown): unknown => {
     (array ? prototype !== Array.prototype : prototype !== Object.prototype && prototype !== null)
   )
     return next
+  if (array) {
+    const prevArr = previous as ReadonlyArray<unknown>
+    const nextArr = next as ReadonlyArray<unknown>
+    const len = nextArr.length
+    let equal = prevArr.length === len
+    let out: Array<unknown> | null = null
+    for (let i = 0; i < len; i++) {
+      const nv = nextArr[i]
+      if (i < prevArr.length && Object.is(prevArr[i], nv)) {
+        if (out !== null) out[i] = nv
+        continue
+      }
+      const shared = i < prevArr.length ? shareSnapshot(prevArr[i], nv) : nv
+      if (equal && (i >= prevArr.length || !Object.is(shared, prevArr[i]))) equal = false
+      if (!Object.is(shared, nv)) {
+        out ??= nextArr.slice()
+        out[i] = shared
+      } else if (out !== null) {
+        out[i] = shared
+      }
+    }
+    if (equal) return previous
+    return out ?? next
+  }
   const keys = Reflect.ownKeys(next)
   const oldKeys = Reflect.ownKeys(previous)
   let equal = keys.length === oldKeys.length && keys.every((key, index) => key === oldKeys[index])
@@ -178,8 +202,30 @@ export class EditorStore {
   private valueDoc: Doc = {}
   /** The same without the held changes: what the next reply uses. */
   private liveDoc: Doc = {}
+  private static readonly MAX_REVISION_DOCS = 4
   private readonly revisionDocs = new Map<RevisionId, Doc>()
   private readonly revisionReads = new Map<RevisionId, Promise<Doc>>()
+
+  private cacheRevisionDoc(id: RevisionId, doc: Doc) {
+    this.revisionDocs.delete(id)
+    this.revisionDocs.set(id, doc)
+    if (this.revisionDocs.size <= EditorStore.MAX_REVISION_DOCS) return
+    const headId = this.snapshot?.ref.headRevisionId
+    for (const oldest of this.revisionDocs.keys()) {
+      if (this.revisionDocs.size <= EditorStore.MAX_REVISION_DOCS) break
+      if (oldest === headId) continue
+      this.revisionDocs.delete(oldest)
+    }
+  }
+
+  private getCachedRevisionDoc(id: RevisionId): Doc | undefined {
+    const doc = this.revisionDocs.get(id)
+    if (doc !== undefined) {
+      this.revisionDocs.delete(id)
+      this.revisionDocs.set(id, doc)
+    }
+    return doc
+  }
 
   readonly refId: RefId
   /** The signed-in user, whose copies in this browser (backup.ts) are the only ones read. */
@@ -215,13 +261,30 @@ export class EditorStore {
     const name = channels.join("\n")
     let subscribe = this.subscribers.get(name)
     if (subscribe === undefined) {
+      let active = 0
       subscribe = (listener) => {
+        if (active++ === 0) this.subscribers.set(name, subscribe!)
         for (const channel of channels) {
-          const set = this.listeners.get(channel) ?? new Set()
+          let set = this.listeners.get(channel)
+          if (set === undefined) {
+            set = new Set()
+            this.listeners.set(channel, set)
+          }
           set.add(listener)
-          this.listeners.set(channel, set)
         }
-        return () => channels.forEach((channel) => this.listeners.get(channel)?.delete(listener))
+        let removed = false
+        return () => {
+          if (removed) return
+          removed = true
+          for (const channel of channels) {
+            const set = this.listeners.get(channel)
+            if (set !== undefined) {
+              set.delete(listener)
+              if (set.size === 0) this.listeners.delete(channel)
+            }
+          }
+          if (--active === 0 && this.subscribers.get(name) === subscribe) this.subscribers.delete(name)
+        }
       }
       this.subscribers.set(name, subscribe)
     }
@@ -473,7 +536,7 @@ export class EditorStore {
    */
   private apply(snapshot: EditorSnapshot) {
     this.snapshot = snapshot
-    this.revisionDocs.set(snapshot.ref.headRevisionId, snapshot.doc)
+    this.cacheRevisionDoc(snapshot.ref.headRevisionId, snapshot.doc)
     this.loadError = null
     for (const field of this.fields.values()) {
       if (field.local !== null) continue
@@ -492,14 +555,22 @@ export class EditorStore {
 
   private rebuild() {
     const kind = this.snapshot?.ref.kind ?? "card"
-    const values = [...this.fields.keys()]
-      .filter((key) => key.startsWith("="))
-      .flatMap((key) => {
-        const content = this.current(key)
-        return content === null ? [] : [{ field: key, content }]
-      })
-    this.liveDoc = shareSnapshot(this.liveDoc, applyDrafts(kind, this.head, values).doc) as Doc
-    this.valueDoc = shareSnapshot(this.valueDoc, withHeld(this.liveDoc, this.held())) as Doc
+    const values: Array<{ readonly field: string; readonly content: string }> = []
+    for (const [key, field] of this.fields) {
+      if (!key.startsWith("=")) continue
+      const content = field.local ?? field.saved
+      if (content !== null) values.push({ field: key, content })
+    }
+    const prevLive = this.liveDoc
+    const prevValue = this.valueDoc
+    const applied = values.length === 0 ? this.head : applyDrafts(kind, this.head, values).doc
+    this.liveDoc = shareSnapshot(prevLive, applied) as Doc
+    const held = this.held()
+    if (held === null && prevValue === prevLive) {
+      this.valueDoc = this.liveDoc
+    } else {
+      this.valueDoc = shareSnapshot(prevValue, withHeld(this.liveDoc, held)) as Doc
+    }
   }
 
   /** A preset's structural changes waiting for the unsaved bar's Save; null when there are none. */
@@ -688,6 +759,19 @@ export class EditorStore {
     return typeof value === "string" ? value : ""
   }
 
+  /** Active text draft override at `path` if present, else null (skips document lookup). */
+  textDraft(path: FieldPath): string | null {
+    return this.current(textField(path))
+  }
+
+  /** Whether any text field currently holds a local or saved draft. */
+  hasTextDrafts(): boolean {
+    for (const [key, field] of this.fields) {
+      if (!key.startsWith("=") && !isHeldField(key) && (field.local !== null || field.saved !== null)) return true
+    }
+    return false
+  }
+
   value(path: FieldPath, includeHeld = true): unknown {
     return getAt(includeHeld ? this.valueDoc : this.liveDoc, path)
   }
@@ -699,7 +783,7 @@ export class EditorStore {
   }
 
   async revisionDoc(id: RevisionId): Promise<Doc> {
-    const cached = this.revisionDocs.get(id)
+    const cached = this.getCachedRevisionDoc(id)
     if (cached) return cached
     const pending = this.revisionReads.get(id)
     if (pending) return pending
@@ -707,8 +791,12 @@ export class EditorStore {
       (result) => {
         this.revisionReads.delete(id)
         if (!result.ok) throw result.error
-        this.revisionDocs.set(id, result.value)
+        this.cacheRevisionDoc(id, result.value)
         return result.value
+      },
+      (error) => {
+        this.revisionReads.delete(id)
+        throw error
       }
     )
     this.revisionReads.set(id, reading)
@@ -1160,12 +1248,12 @@ export class EditorStore {
       const revision = this.comparisonRevision(key)
       let doc = this.head
       if (revision !== null) {
-        const cached = this.revisionDocs.get(revision)
+        const cached = this.getCachedRevisionDoc(revision)
         if (cached) doc = cached
         else {
           const result = await this.call((client) => client("GetRevision", { refId: this.refId, revisionId: revision }))
           if (!result.ok) return result
-          this.revisionDocs.set(revision, result.value)
+          this.cacheRevisionDoc(revision, result.value)
           doc = result.value
         }
       }

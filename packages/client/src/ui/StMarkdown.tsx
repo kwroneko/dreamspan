@@ -6,15 +6,23 @@ import {
   useCallback,
   useState,
   useSyncExternalStore,
-  type ComponentProps
+  type ComponentProps,
+  type ComponentType
 } from "react"
 import { diff } from "@codemirror/merge"
 import rehypeRaw from "rehype-raw"
-import { Block, type BlockProps, defaultRehypePlugins, Streamdown } from "streamdown"
+import { Block, type BlockProps, defaultComponents, defaultRehypePlugins, Streamdown } from "streamdown"
 import { fixMarkdownMapped, fixMarkdownRuns } from "./stFormatting.ts"
 import { stBlocks, stHtmlRemarkPlugins, stRemarkPlugins } from "./stPipeline.ts"
-import { MESSAGE_SCOPE, messageFontClass, scopeStyles } from "./html/css.ts"
-import { BlockedMediaNote, htmlComponents, MediaBlocked } from "./html/HtmlParts.tsx"
+import { MESSAGE_SCOPE, messageFontClass, scopeStyles, type ScopedCss } from "./html/css.ts"
+import {
+  BlockedMediaNote,
+  BlockIndexContext,
+  BlockOffsetsContext,
+  htmlComponents,
+  MediaBlocked,
+  useRebasedSourceMap
+} from "./html/HtmlParts.tsx"
 import {
   extractStyles,
   hasImageSyntax,
@@ -89,12 +97,14 @@ const hardening = (allowDataImages: boolean, media = false) => [
 ]
 /** "Show HTML as formatting" off: raw HTML stays text (Streamdown makes it text without rehype-raw). */
 const rehypePlugins = [defaultRehypePlugins.sanitize!, hardening(false)] as Plugins
+/** Constant plain pipeline with block-local source positions so Streamdown caches the unified processor. */
+const plainPositionedPlugins = [...rehypePlugins, sourcePositions] as Plugins
 /**
  * On (ui/html/rehypeHtml.ts): parsed, sanitized by the registered schema and finished. `parts`
- * re-keys Streamdown's processor cache when a part is replaced; `block` keeps the document
- * blocks of different blocks apart. `data:` images load: they make no request.
+ * re-keys Streamdown's processor cache when a part is replaced; block index and source offsets
+ * flow through React context so every block reuses the same cached processor.
  */
-const htmlPlugins = (parts: number, block: number, mediaScope: string | null, saved: number) =>
+const htmlPlugins = (parts: number, mediaScope: string | null, saved: number) =>
   [
     htmlMark,
     // Streamdown keeps raw HTML as HTML only when rehype-raw is in the list (it compares the
@@ -103,9 +113,12 @@ const htmlPlugins = (parts: number, block: number, mediaScope: string | null, sa
     htmlRaw,
     [htmlPrepare, { parts }],
     [htmlSanitize, { parts }],
-    [htmlFinish, { parts, block, mediaScope, saved }],
-    hardening(true, mediaScope !== null)
+    [htmlFinish, { parts, mediaScope, saved }],
+    hardening(true, mediaScope !== null),
+    sourcePositions
   ] as Plugins
+
+const EMPTY_SCOPED_CSS: ScopedCss = { css: "", media: [], blocked: false }
 
 function Link({ node: _node, ...props }: ComponentProps<"a"> & { node?: unknown; xlinkHref?: unknown }) {
   // An SVG link may have only `xlink:href`: the browser follows that one then.
@@ -124,9 +137,36 @@ function Underline({ node: _node, ...props }: ComponentProps<"ins"> & { node?: u
 function Strong({ node: _node, ...props }: ComponentProps<"strong"> & { node?: unknown }) {
   return <strong {...props} />
 }
+type SourceMapAttr = { node?: unknown; "data-source-map"?: string }
+function MappedSpan({ node: _node, "data-source-map": raw, ...props }: ComponentProps<"span"> & SourceMapAttr) {
+  const sourceMap = useRebasedSourceMap(raw)
+  return <span {...props} {...(sourceMap === undefined ? {} : { "data-source-map": sourceMap })} />
+}
+function MappedBr({ node: _node, "data-source-map": raw, ...props }: ComponentProps<"br"> & SourceMapAttr) {
+  const sourceMap = useRebasedSourceMap(raw)
+  return <br {...props} {...(sourceMap === undefined ? {} : { "data-source-map": sourceMap })} />
+}
+const DefaultCode = defaultComponents.code as ComponentType<ComponentProps<"code"> & SourceMapAttr>
+function MappedCode({ "data-source-map": raw, ...props }: ComponentProps<"code"> & SourceMapAttr) {
+  const sourceMap = useRebasedSourceMap(raw)
+  return <DefaultCode {...props} {...(sourceMap === undefined ? {} : { "data-source-map": sourceMap })} />
+}
+const DefaultImg = defaultComponents.img as ComponentType<ComponentProps<"img"> & SourceMapAttr>
+function MappedImg({ "data-source-map": raw, ...props }: ComponentProps<"img"> & SourceMapAttr) {
+  const sourceMap = useRebasedSourceMap(raw)
+  return <DefaultImg {...props} {...(sourceMap === undefined ? {} : { "data-source-map": sourceMap })} />
+}
 // ins survives the unchanged sanitizer. Only our Markdown AST emits it; raw HTML
 // is still text. The React component then supplies the underline presentation.
-const components = { a: Link, ins: Underline, strong: Strong }
+const components = {
+  a: Link,
+  ins: Underline,
+  strong: Strong,
+  span: MappedSpan,
+  br: MappedBr,
+  code: MappedCode,
+  img: MappedImg
+}
 const remarkPlugins = stRemarkPlugins
 const htmlRemarkPlugins = stHtmlRemarkPlugins
 const SourceBlocks = createContext<ReadonlyArray<string>>([])
@@ -135,34 +175,32 @@ const BlockHtml = createContext<{
   readonly parts: number
   readonly mediaScope: string | null
   readonly saved: number
+  readonly plugins: Plugins
 } | null>(null)
 
 function PositionedBlock(props: BlockProps) {
   const key = useContext(SourceBlocks)[props.index] ?? "[]"
+  const offsets = useMemo(() => JSON.parse(key) as SourceOffsets, [key])
   const html = useContext(BlockHtml)
   // A block without a tag has no HTML to parse: the plain pipeline renders it the same, cheaper.
   const parse = html !== null && (props.content.includes("<") || hasImageSyntax(props.content))
-  // Streamdown caches processors by plugin name + serialized options, not function identity.
-  const plugins = useMemo(
-    () =>
-      [
-        ...(parse ? htmlPlugins(html.parts, props.index, html.mediaScope, html.saved) : rehypePlugins),
-        [sourcePositions, { offsets: JSON.parse(key) as SourceOffsets }]
-      ] as Plugins,
-    [key, parse, html, props.index]
-  )
+  const plugins = parse ? html.plugins : plainPositionedPlugins
   const markdown = props.components
   const withHtml = useMemo(
     () => (parse ? (htmlComponents(markdown) as BlockProps["components"]) : markdown),
     [parse, markdown]
   )
   return (
-    <Block
-      {...props}
-      rehypePlugins={plugins}
-      {...(parse ? { remarkPlugins: htmlRemarkPlugins } : {})}
-      {...(withHtml ? { components: withHtml } : {})}
-    />
+    <BlockIndexContext value={props.index}>
+      <BlockOffsetsContext value={offsets}>
+        <Block
+          {...props}
+          rehypePlugins={plugins}
+          {...(parse ? { remarkPlugins: htmlRemarkPlugins } : {})}
+          {...(withHtml ? { components: withHtml } : {})}
+        />
+      </BlockOffsetsContext>
+    </BlockIndexContext>
   )
 }
 
@@ -202,18 +240,30 @@ export function StMarkdown({ text, sourceText = text }: MessageTextProps) {
   // Disabling the registered schema (`html.inline`) shows HTML as text, as the switch does.
   const mediaScope = message?.media?.scope ?? null
   const html = useMemo(
-    () => (settings.html && effectiveSchema() ? { parts, mediaScope, saved } : null),
+    () =>
+      settings.html && effectiveSchema()
+        ? { parts, mediaScope, saved, plugins: htmlPlugins(parts, mediaScope, saved) }
+        : null,
     [settings.html, parts, mediaScope, saved]
   )
   // A message body's `<style>`s join the chat's stylesheet (ui/html/messageHtml.ts).
   const fontKey = message ? (chat?.styles.fontKey(message.key) ?? message.key) : undefined
   const bodyClass = chat?.styles.bodyClass
+  // Extract raw `<style>` contents separately so streaming prose tokens after `<style>` never re-scope CSS.
+  const rawStylesKey = useMemo(() => {
+    if (!html) return null
+    if (!text.includes("<style") && !text.includes("<STYLE") && !(text.includes("<") && /<style/i.test(text))) return ""
+    const extracted = extractStyles(text)
+    return extracted.length === 0 ? "" : JSON.stringify(extracted)
+  }, [html, text])
   const styles = useMemo(
     () =>
-      html && fontKey !== undefined
-        ? scopeStyles(extractStyles(text), mediaScope, undefined, fontKey, bodyClass)
+      html && rawStylesKey !== null && fontKey !== undefined
+        ? rawStylesKey === ""
+          ? EMPTY_SCOPED_CSS
+          : scopeStyles(JSON.parse(rawStylesKey) as ReadonlyArray<string>, mediaScope, undefined, fontKey, bodyClass)
         : null,
-    [html, fontKey, text, mediaScope, bodyClass]
+    [html, rawStylesKey, fontKey, mediaScope, bodyClass]
   )
   useEffect(() => {
     if (styles && message && chat) chat.styles.report(message.key, styles.css, styles.media)

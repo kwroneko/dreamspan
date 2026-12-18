@@ -160,8 +160,19 @@ function ScriptDisplay({
       refreshGlobal()
       store?.refresh()
     }
+    let lastPathRevision = session.snapshot().pathRevision
+    let lastPresetRef = session.snapshot().history?.preset?.ref ?? refId
     const stopContext = session.subscribeContext((initialSnapshot) => {
+      const current = session.snapshot()
+      const pathMoved = current.pathRevision !== lastPathRevision
+      const presetRef = current.history?.preset?.ref ?? null
+      const presetChanged = presetRef !== lastPresetRef
+      lastPathRevision = current.pathRevision
+      lastPresetRef = presetRef
       if (initialSnapshot) return
+      // Normal turn advances (Slot/Version) move pathRevision without editing preset/cards;
+      // remote edits from other devices or State changes push Cache without moving pathRevision.
+      if (pathMoved && !presetChanged) return
       if (refId) refresh()
       store?.refresh()
     })
@@ -225,6 +236,8 @@ function ScriptDisplay({
 }
 export function DisplayProvider({ session, view, children }: ChatSurfaceProps) {
   const viewer = useViewPrefs()
+  const stages = useSyncExternalStore(displayTransforms.subscribe, displayTransforms.snapshot)
+  const needsContextStage = stages.entries.some((stage) => stage.needsContext)
   const on = viewer.prefs.displayRegex && view.history !== null
   const panels = viewer.prefs.htmlFormatting && view.history !== null
   const refId = view.history?.preset?.ref ?? null
@@ -254,7 +267,10 @@ export function DisplayProvider({ session, view, children }: ChatSurfaceProps) {
       active = false
     }
   }, [session, chatId, on, loadedDepth, view.forkId, view.leafSlotId, key])
-  const leafDepth = loadedDepth ?? (tip?.key === key ? tip.depth : view.leafSlotId === null ? 0 : null)
+  const trackDepth = on || needsContextStage
+  const leafDepth = trackDepth
+    ? (loadedDepth ?? (tip?.key === key ? tip.depth : view.leafSlotId === null ? 0 : null))
+    : null
   return (
     <ScriptDisplay session={session} refId={refId} on={on} panels={panels} cast={view.cast} leafDepth={leafDepth}>
       {children}

@@ -50,7 +50,16 @@ export function BrowserRecovery({
   useEffect(() => {
     let active = true
     let version = 0
-    const refresh = () => {
+    const refreshCopies = () => {
+      const current = ++version
+      void copiesOfUser(userId).then((next) => {
+        if (active && current === version) {
+          setNow(Date.now())
+          setCopies(next)
+        }
+      })
+    }
+    const adoptAndRefresh = () => {
       const current = ++version
       void adoptTypedBackups(userId)
         .then(() => copiesOfUser(userId))
@@ -61,11 +70,13 @@ export function BrowserRecovery({
           }
         })
     }
-    const unsubscribe = subscribeCopies(refresh)
-    refresh()
+    const unsubscribe = subscribeCopies(refreshCopies)
+    window.addEventListener("storage", adoptAndRefresh)
+    adoptAndRefresh()
     return () => {
       active = false
       unsubscribe()
+      window.removeEventListener("storage", adoptAndRefresh)
     }
   }, [userId])
   // The warning counts only stuck copies, re-checking when the youngest one comes of age.
@@ -109,68 +120,77 @@ export function BrowserRecovery({
         title="Text kept in this browser"
         description="These copies stay until saved or until you explicitly delete them. You can copy the text out here, or retry saving it."
       >
-        {recovered > 0 && <RecoveryNotice />}
-        {copies.length === 0 ? (
-          <p>No unsaved browser copies.</p>
-        ) : (
-          copies.map((copy) => {
-            const save = pendingOf(copy)
-            const first = save?.kind === "pendingChat" ? save.payload : null
-            return (
-              <div key={copy.key} className="flex flex-col gap-2">
-                {first !== null ? (
-                  <p className="text-sm text-muted">
-                    {first.chatId === undefined ? "First message to" : "Next message in"} {first.name}, not sent yet:{" "}
-                    <a
-                      href={
-                        first.chatId !== undefined
-                          ? `/chats/${encodeURIComponent(first.chatId)}`
-                          : first.groupChatId === undefined
-                            ? `/cards/${encodeURIComponent(first.entityId)}/chat`
-                            : `/groups/${encodeURIComponent(first.groupChatId)}/new`
-                      }
-                      className="underline"
+        {open && (
+          <>
+            {recovered > 0 && <RecoveryNotice />}
+            {copies.length === 0 ? (
+              <p>No unsaved browser copies.</p>
+            ) : (
+              copies.map((copy) => {
+                const save = pendingOf(copy)
+                const first = save?.kind === "pendingChat" ? save.payload : null
+                return (
+                  <div key={copy.key} className="flex flex-col gap-2">
+                    {first !== null ? (
+                      <p className="text-sm text-muted">
+                        {first.chatId === undefined ? "First message to" : "Next message in"} {first.name}, not sent
+                        yet:{" "}
+                        <a
+                          href={
+                            first.chatId !== undefined
+                              ? `/chats/${encodeURIComponent(first.chatId)}`
+                              : first.groupChatId === undefined
+                                ? `/cards/${encodeURIComponent(first.entityId)}/chat`
+                                : `/groups/${encodeURIComponent(first.groupChatId)}/new`
+                          }
+                          className="underline"
+                        >
+                          open the new chat
+                        </a>
+                      </p>
+                    ) : (
+                      <p className="text-sm text-muted">
+                        {copy.refId} · {copy.field}
+                      </p>
+                    )}
+                    <textarea
+                      aria-label="Recovery text"
+                      readOnly
+                      value={copy.content}
+                      {...textareaResize}
+                      className="max-h-64 min-h-24 resize-y rounded-md border border-border bg-surface p-2"
+                    />
+                    <Button
+                      hint="Deletes this browser’s saved copy."
+                      variant="danger"
+                      onClick={() => setDeleting(copy)}
                     >
-                      open the new chat
-                    </a>
-                  </p>
-                ) : (
-                  <p className="text-sm text-muted">
-                    {copy.refId} · {copy.field}
-                  </p>
-                )}
-                <textarea
-                  aria-label="Recovery text"
-                  readOnly
-                  value={copy.content}
-                  {...textareaResize}
-                  className="max-h-64 min-h-24 resize-y rounded-md border border-border bg-surface p-2"
-                />
-                <Button hint="Deletes this browser’s saved copy." variant="danger" onClick={() => setDeleting(copy)}>
-                  Delete this copy
-                </Button>
-              </div>
-            )
-          })
+                      Delete this copy
+                    </Button>
+                  </div>
+                )
+              })
+            )}
+            <DialogActions>
+              <Button hint="Closes this dialog and keeps the saved copies." onClick={() => setOpen(false)}>
+                Keep copies
+              </Button>
+              <Button
+                pending={pending}
+                hint="Sends each copy to the server again. Those that arrive leave this list."
+                onClick={async () => {
+                  setPending(true)
+                  const result = await flushCopies(userId)
+                  setCopies(result.copies)
+                  setRecovered((count) => count + result.recovered)
+                  setPending(false)
+                }}
+              >
+                Retry saving
+              </Button>
+            </DialogActions>
+          </>
         )}
-        <DialogActions>
-          <Button hint="Closes this dialog and keeps the saved copies." onClick={() => setOpen(false)}>
-            Keep copies
-          </Button>
-          <Button
-            pending={pending}
-            hint="Sends each copy to the server again. Those that arrive leave this list."
-            onClick={async () => {
-              setPending(true)
-              const result = await flushCopies(userId)
-              setCopies(result.copies)
-              setRecovered((count) => count + result.recovered)
-              setPending(false)
-            }}
-          >
-            Retry saving
-          </Button>
-        </DialogActions>
       </Dialog>
       <ConfirmDialog
         open={deleting !== null}

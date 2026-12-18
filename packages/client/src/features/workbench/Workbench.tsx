@@ -260,11 +260,39 @@ function useLinkGestures(store: WorkbenchStore) {
 
 // --- A tab: its own router, in its own element.
 
+/** Descendants that actually scrolled inside each tab container, tracked passively in O(1). */
+const trackedScrolls = new WeakMap<Element, Set<Element>>()
+
+const trackScrolls = (root: HTMLElement): (() => void) => {
+  let set = trackedScrolls.get(root)
+  if (!set) {
+    set = new Set<Element>()
+    trackedScrolls.set(root, set)
+  }
+  const onScroll = (event: Event) => {
+    const target = event.target
+    if (!(target instanceof Element)) return
+    if (target.scrollTop !== 0 || target.scrollLeft !== 0) set.add(target)
+    else set.delete(target)
+  }
+  root.addEventListener("scroll", onScroll, { capture: true, passive: true })
+  return () => root.removeEventListener("scroll", onScroll, { capture: true })
+}
+
 /** Scroll positions inside an element, to put back when it's shown again. */
 const scrolled = (root: HTMLElement) => {
   const kept: Array<[Element, number, number]> = []
-  for (const element of root.querySelectorAll("*"))
-    if (element.scrollTop !== 0 || element.scrollLeft !== 0) kept.push([element, element.scrollTop, element.scrollLeft])
+  if (root.scrollTop !== 0 || root.scrollLeft !== 0) kept.push([root, root.scrollTop, root.scrollLeft])
+  const set = trackedScrolls.get(root)
+  if (set) {
+    for (const element of set) {
+      if (!element.isConnected || !root.contains(element) || (element.scrollTop === 0 && element.scrollLeft === 0)) {
+        set.delete(element)
+        continue
+      }
+      if (element !== root) kept.push([element, element.scrollTop, element.scrollLeft])
+    }
+  }
   return kept
 }
 
@@ -311,13 +339,16 @@ function TabHost({ tab, store, target }: { tab: Tab; store: WorkbenchStore; targ
       }),
     [store, tab.id, history]
   )
+  useEffect(() => trackScrolls(container), [container])
   const kept = useRef<Array<[Element, number, number]>>([])
   useLayoutEffect(() => {
     if (!target) return
     target.append(container)
+    const set = trackedScrolls.get(container)
     for (const [element, top, left] of kept.current) {
       element.scrollTop = top
       element.scrollLeft = left
+      if (set && (top !== 0 || left !== 0)) set.add(element)
     }
     kept.current = []
     return () => {

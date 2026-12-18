@@ -45,6 +45,7 @@ import {
   type SimpleBlockNode
 } from "@csstools/css-parser-algorithms"
 import { proxyMediaUrl } from "./media.ts"
+import { savedMediaRevision } from "./savedMedia.ts"
 
 /** The class every message body carries, which the card's styles are scoped to. */
 export const MESSAGE_SCOPE = "message-html"
@@ -1094,6 +1095,37 @@ export interface ScopedCss {
   readonly blocked: boolean
 }
 
+const SCOPE_STYLES_CACHE_MAX = 128
+const CLEAN_STYLE_CACHE_MAX = 256
+const EMPTY_SCOPED_CSS: ScopedCss = { css: "", media: [], blocked: false }
+const EMPTY_CLEAN_STYLE: { readonly style: Readonly<Record<string, string>> | null; readonly blocked: boolean } = {
+  style: null,
+  blocked: false
+}
+const scopeStylesCache = new Map<string, ScopedCss>()
+const cleanStyleCache = new Map<
+  string,
+  { readonly style: Readonly<Record<string, string>> | null; readonly blocked: boolean }
+>()
+
+const cacheGet = <V>(map: Map<string, V>, key: string): V | undefined => {
+  const value = map.get(key)
+  if (value !== undefined) {
+    map.delete(key)
+    map.set(key, value)
+  }
+  return value
+}
+
+const cacheSet = <V>(map: Map<string, V>, key: string, value: V, max: number) => {
+  map.delete(key)
+  map.set(key, value)
+  if (map.size > max) map.delete(map.keys().next().value!)
+}
+
+const optionalKey = (value: string | null | undefined) =>
+  value === undefined ? "\u0002u" : value === null ? "\u0002n" : value
+
 /** Each of a message's `<style>`s scoped on its own, so one that doesn't parse leaves the others. */
 export function scopeStyles(
   styles: ReadonlyArray<string>,
@@ -1102,6 +1134,17 @@ export function scopeStyles(
   messageKey?: string,
   bodyClass = MESSAGE_SCOPE
 ): ScopedCss {
+  if (styles.length === 0) return EMPTY_SCOPED_CSS
+  let totalChars = 0
+  for (const css of styles) totalChars += css.length
+  const cacheable = totalChars <= MAX_MESSAGE_CSS
+  const cacheKey = cacheable
+    ? `${savedMediaRevision()}\u0000${mode}\u0000${optionalKey(mediaScope)}\u0000${optionalKey(messageKey)}\u0000${bodyClass}\u0000${styles.length}\u0000${styles.join("\u0001")}`
+    : null
+  if (cacheKey !== null) {
+    const cached = cacheGet(scopeStylesCache, cacheKey)
+    if (cached !== undefined) return cached
+  }
   const parsed = styles.map((css) => {
     const values = parse(css)
     return values ? ruleItems(values) : null
@@ -1119,7 +1162,7 @@ export function scopeStyles(
       ? { css: "", blocked: styles[index]!.length > MAX_MESSAGE_CSS }
       : scopeItems(items, policy, mode, bodyClass)
   )
-  return {
+  const result: ScopedCss = {
     css: scoped
       .map((one) => one.css)
       .filter((css) => css !== "")
@@ -1127,6 +1170,8 @@ export function scopeStyles(
     media: scoped.flatMap((one) => one.media ?? []),
     blocked: scoped.some((one) => one.blocked)
   }
+  if (cacheKey !== null) cacheSet(scopeStylesCache, cacheKey, result, SCOPE_STYLES_CACHE_MAX)
+  return result
 }
 
 /** A message's CSS inside message bodies; CSS that doesn't parse is left out whole. */
@@ -1192,8 +1237,18 @@ export function cleanStyle(
   style: string,
   mediaScope?: string | null
 ): { readonly style: Readonly<Record<string, string>> | null; readonly blocked: boolean } {
+  if (style.trim() === "") return EMPTY_CLEAN_STYLE
+  const cacheable = style.length <= MAX_MESSAGE_CSS
+  const cacheKey = cacheable ? `${savedMediaRevision()}\u0000${optionalKey(mediaScope)}\u0000${style}` : null
+  if (cacheKey !== null) {
+    const cached = cacheGet(cleanStyleCache, cacheKey)
+    if (cached !== undefined) return cached
+  }
   const values = parse(style)
-  if (values === null) return { style: null, blocked: false }
+  if (values === null) {
+    if (cacheKey !== null) cacheSet(cleanStyleCache, cacheKey, EMPTY_CLEAN_STYLE, CLEAN_STYLE_CACHE_MAX)
+    return EMPTY_CLEAN_STYLE
+  }
   const policy: Policy = {
     mediaScope,
     remote: false,
@@ -1211,7 +1266,9 @@ export function cleanStyle(
     if (text === null) policy.remote ||= mentionsRemote(item.value)
     else kept[styleName(name)] = text
   }
-  return { style: Object.keys(kept).length ? kept : null, blocked: policy.remote }
+  const result = { style: Object.keys(kept).length ? kept : null, blocked: policy.remote }
+  if (cacheKey !== null) cacheSet(cleanStyleCache, cacheKey, result, CLEAN_STYLE_CACHE_MAX)
+  return result
 }
 
 /**

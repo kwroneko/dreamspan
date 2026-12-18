@@ -13,11 +13,33 @@ interface Live {
   readonly unload: () => void
 }
 
+const MAX_HEIGHTS = 1_000
+
+class BoundedHeightMap extends Map<string, number> {
+  override get(key: string): number | undefined {
+    const value = super.get(key)
+    if (value !== undefined) {
+      super.delete(key)
+      super.set(key, value)
+    }
+    return value
+  }
+
+  override set(key: string, value: number): this {
+    super.delete(key)
+    super.set(key, value)
+    while (this.size > MAX_HEIGHTS) {
+      super.delete(this.keys().next().value!)
+    }
+    return this
+  }
+}
+
 export class FrameSlots {
   private readonly live = new Map<string, Live>()
   private readonly waiting = new Map<string, () => void>()
   /** Each frame's last reported height, kept for its placeholder while it's unloaded. */
-  readonly heights = new Map<string, number>()
+  readonly heights: Map<string, number> = new BoundedHeightMap()
   private clock = 0
 
   private readonly limit: number

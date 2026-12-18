@@ -86,10 +86,21 @@ const channel = () => {
   }
   return copiesChannel
 }
+const COALESCE_NOTIFY_MS = 500
+let notifyTimer: ReturnType<typeof setTimeout> | null = null
 const notifyCopies = () => {
+  if (notifyTimer !== null) {
+    clearTimeout(notifyTimer)
+    notifyTimer = null
+  }
   if (typeof window === "undefined") return
   window.dispatchEvent(new Event(copiesChanged))
   channel()?.postMessage(null)
+}
+const notifyCopiesCoalesced = () => {
+  if (typeof window === "undefined") return
+  if (notifyTimer !== null) return
+  notifyTimer = setTimeout(notifyCopies, COALESCE_NOTIFY_MS)
 }
 export const subscribeCopies = (listener: () => void) => {
   channel()
@@ -101,14 +112,21 @@ export const subscribeCopies = (listener: () => void) => {
   }
 }
 
-const run = async (mode: IDBTransactionMode, apply: (store: IDBObjectStore) => void) => {
+const run = async (
+  mode: IDBTransactionMode,
+  apply: (store: IDBObjectStore) => void,
+  notify: "immediate" | "coalesced" = "immediate"
+) => {
   const db = await database()
   if (db === null) return
   await new Promise<void>((resolve) => {
     try {
       const transaction = db.transaction(STORE, mode)
       transaction.oncomplete = () => {
-        if (mode === "readwrite") notifyCopies()
+        if (mode === "readwrite") {
+          if (notify === "coalesced") notifyCopiesCoalesced()
+          else notifyCopies()
+        }
         resolve()
       }
       transaction.onerror = () => resolve()
@@ -193,18 +211,28 @@ export const makeCopy = (
   }
 }
 
+const sameSlot = (a: Copy, b: Copy) => a.userId === b.userId && a.refId === b.refId && a.field === b.field
+
 export const keepCopy = (copy: Copy, replaced: Copy | null = null) =>
-  run("readwrite", (store) => {
-    store.put(copy)
-    if (replaced !== null) store.delete(replaced.key)
-  })
+  run(
+    "readwrite",
+    (store) => {
+      store.put(copy)
+      if (replaced !== null) store.delete(replaced.key)
+    },
+    replaced !== null && sameSlot(copy, replaced) ? "coalesced" : "immediate"
+  )
 
 /** Puts `copy` and deletes every one of `replaced`, in one transaction: all of it, or none. */
 export const replaceCopies = (copy: Copy, replaced: ReadonlyArray<Copy>) =>
-  run("readwrite", (store) => {
-    store.put(copy)
-    for (const old of replaced) if (old.key !== copy.key) store.delete(old.key)
-  })
+  run(
+    "readwrite",
+    (store) => {
+      store.put(copy)
+      for (const old of replaced) if (old.key !== copy.key) store.delete(old.key)
+    },
+    replaced.length === 1 && sameSlot(copy, replaced[0]!) ? "coalesced" : "immediate"
+  )
 
 /** Acknowledgement names the copy, never reconstructed text or version metadata. */
 export const dropCopy = (copy: Copy) => run("readwrite", (store) => store.delete(copy.key))

@@ -68,8 +68,39 @@ const cancelledReply = {
 const PAGE = 60
 /** At most this many slots stay loaded; the far end is dropped, and read again when needed. */
 const MAX_LOADED = 500
+/** At most this many branch name entries retained per session. */
+const MAX_BRANCH_NAMES = 500
 /** How long after a change to the chat the lists of chats read again: one read for a burst of changes. */
 const CHATS_REREAD_MS = 1000
+
+/** Zero-allocation structural equality for plain JSON snapshots (replaces JSON.stringify comparisons). */
+const deepEqual = (a: unknown, b: unknown): boolean => {
+  if (Object.is(a, b)) return true
+  if (a === null || b === null || typeof a !== "object" || typeof b !== "object") return false
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false
+    for (let i = 0; i < a.length; i++) if (!deepEqual(a[i], b[i])) return false
+    return true
+  }
+  if (Array.isArray(b)) return false
+  const ao = a as Record<string, unknown>
+  const bo = b as Record<string, unknown>
+  const aKeys = Object.keys(ao)
+  const bKeys = Object.keys(bo)
+  let aDefined = 0
+  for (let i = 0; i < aKeys.length; i++) {
+    const key = aKeys[i]!
+    const av = ao[key]
+    if (av === undefined) continue
+    aDefined++
+    if (!Object.hasOwn(bo, key) || !deepEqual(av, bo[key])) return false
+  }
+  let bDefined = 0
+  for (let i = 0; i < bKeys.length; i++) {
+    if (bo[bKeys[i]!] !== undefined) bDefined++
+  }
+  return aDefined === bDefined
+}
 
 /** Whether this version is held behind a cold-prefix writer. */
 /**
@@ -234,6 +265,8 @@ export class ChatSession {
     for (const listener of this.activityListeners) listener(event)
   }
   private readonly versionListeners = new Set<(version: Version) => void>()
+  private readonly trimListeners = new Set<(dropped: ReadonlyArray<VersionId>) => void>()
+  private readonly disposeListeners = new Set<() => void>()
 
   /** Picker lists also hear changes to versions that aren't currently selected. */
   subscribeVersions = (listener: (version: Version) => void) => {
@@ -241,6 +274,28 @@ export class ChatSession {
     return () => {
       this.versionListeners.delete(listener)
     }
+  }
+
+  /** Notified when off-window entries are trimmed past MAX_LOADED so auxiliary caches can prune. */
+  readonly onWindowTrim = (listener: (dropped: ReadonlyArray<VersionId>) => void) => {
+    this.trimListeners.add(listener)
+    return () => {
+      this.trimListeners.delete(listener)
+    }
+  }
+
+  /** Notified when this session is disposed so auxiliary loaders can cancel timers and release state. */
+  readonly onDispose = (listener: () => void) => {
+    this.disposeListeners.add(listener)
+    return () => {
+      this.disposeListeners.delete(listener)
+    }
+  }
+
+  private notifyTrimmed(dropped: ReadonlyArray<PathEntry>) {
+    if (dropped.length === 0 || this.trimListeners.size === 0) return
+    const ids = dropped.map((entry) => entry.version.id)
+    for (const listener of this.trimListeners) listener(ids)
   }
   /** Unmounts for the live atoms kept alive while their version generates, shown or not. */
   private readonly live = new Map<VersionId, () => void>()
@@ -397,7 +452,7 @@ export class ChatSession {
     for (const listener of this.lcmListeners) listener()
     // The same layer again (the leaf moved on, a reply streamed) changes nothing on screen.
     this.update({
-      lcm: JSON.stringify(result.value) === JSON.stringify(this.view.lcm) ? this.view.lcm : result.value,
+      lcm: deepEqual(result.value, this.view.lcm) ? this.view.lcm : result.value,
       lcmVersion: this.view.lcmVersion + 1
     })
   }
@@ -494,7 +549,7 @@ export class ChatSession {
     )
       return
     // Unchanged, it stays the same object: every message row reads it.
-    if (JSON.stringify(result.value) !== JSON.stringify(this.view.cast)) this.update({ cast: result.value })
+    if (!deepEqual(result.value, this.view.cast)) this.update({ cast: result.value })
   }
 
   // --- The cast at a message's position, for text whose macros follow the chat's state
@@ -778,7 +833,11 @@ export class ChatSession {
   dispose() {
     this.disposed = true
     this.forkGeneration++
-    viewsOf.get(this.chatId)?.delete(this)
+    const peers = viewsOf.get(this.chatId)
+    if (peers) {
+      peers.delete(this)
+      if (peers.size === 0) viewsOf.delete(this.chatId)
+    }
     this.positionGeneration++
     this.castBatch = null
     // Text typed in a message editor and not saved yet goes to the server on the way out.
@@ -786,14 +845,31 @@ export class ChatSession {
     for (const unsubscribe of this.editorSubscriptions.values()) unsubscribe()
     this.editorSubscriptions.clear()
     if (typeof window !== "undefined") window.removeEventListener("pagehide", this.saveEditors)
-    if (this.lcmTimer !== null) clearTimeout(this.lcmTimer)
-    if (this.highlightTimer !== null) clearTimeout(this.highlightTimer)
-    if (this.frame !== null) cancelAnimationFrame(this.frame)
+    if (this.chatsTimer !== null) {
+      clearTimeout(this.chatsTimer)
+      this.chatsTimer = null
+      this.chatsInvalidate = null
+    }
+    if (this.lcmTimer !== null) {
+      clearTimeout(this.lcmTimer)
+      this.lcmTimer = null
+    }
+    if (this.highlightTimer !== null) {
+      clearTimeout(this.highlightTimer)
+      this.highlightTimer = null
+    }
+    if (this.frame !== null) {
+      cancelAnimationFrame(this.frame)
+      this.frame = null
+    }
     if (this.subscription) Effect.runFork(Fiber.interrupt(this.subscription))
     for (const unmount of this.live.values()) unmount()
     this.live.clear()
     for (const id of this.liveSidecars) this.registry.set(liveSidecar(id), null)
     this.liveSidecars.clear()
+    for (const listener of this.disposeListeners) listener()
+    this.disposeListeners.clear()
+    this.trimListeners.clear()
   }
 
   // --- Reading windows
@@ -871,8 +947,9 @@ export class ChatSession {
   /**
    * Replaces the window: at the bottom, or around a slot; `reposition` scrolls to it.
    * `followCurrent` reads the chat's current fork rather than the one shown.
+   * `chatWide` is false when switching forks within the same chat (chat, queue and editors stay live via events).
    */
-  open(anchor: SlotId | null, limit = PAGE, reposition = true, followCurrent = false) {
+  open(anchor: SlotId | null, limit = PAGE, reposition = true, followCurrent = false, chatWide = true) {
     const generation = ++this.generation
     this.update({ loading: this.view.entries.length === 0 })
     return this.reading(async () => {
@@ -883,12 +960,14 @@ export class ChatSession {
           followCurrent ? null : undefined,
           { generation, fallback: true }
         ),
-        this.call((client) => client("GetChat", { chatId: this.chatId }))
+        chatWide || this.view.chat === null
+          ? this.call((client) => client("GetChat", { chatId: this.chatId }))
+          : Promise.resolve(null)
       ])
       if (window === null || this.disposed || generation !== this.generation) return
       const previousLeaf = this.view.leafSlotId
       this.update({
-        chat: chat.ok ? chat.value : this.view.chat,
+        chat: chat?.ok ? chat.value : this.view.chat,
         forkId: window.forkId,
         leafSlotId: window.leafSlotId,
         entries: window.entries,
@@ -903,8 +982,10 @@ export class ChatSession {
       if (previousLeaf === window.leafSlotId) void this.refreshCast()
       // A leaf read starts the context read (update); a chat with no messages has none to change.
       if (window.leafSlotId === null) void this.refreshContext()
-      void this.refreshQueue()
-      void this.refreshEditors()
+      if (chatWide) {
+        void this.refreshQueue()
+        void this.refreshEditors()
+      }
     })
   }
 
@@ -1100,11 +1181,14 @@ export class ChatSession {
       if (window === null || this.disposed || generation !== this.generation || this.view.older !== from) return
       let entries = [...window.entries, ...this.view.entries]
       let newer = this.view.newer
+      let dropped: ReadonlyArray<PathEntry> = []
       if (entries.length > MAX_LOADED) {
+        dropped = entries.slice(MAX_LOADED)
         entries = entries.slice(0, MAX_LOADED)
         newer = entries.at(-1)!.slotId
       }
       this.update({ entries, older: window.older, newer })
+      this.notifyTrimmed(dropped)
       for (const entry of window.entries) this.track(entry.version)
     })
   }
@@ -1122,12 +1206,15 @@ export class ChatSession {
       if (window === null || this.disposed || generation !== this.generation || this.view.newer !== after) return
       let entries = [...this.view.entries, ...window.entries]
       let older = this.view.older
+      let dropped: ReadonlyArray<PathEntry> = []
       if (entries.length > MAX_LOADED) {
+        dropped = entries.slice(0, entries.length - MAX_LOADED)
         entries = entries.slice(entries.length - MAX_LOADED)
         older = entries[0]!.parentSlotId
       }
       // A page read on the way down never scrolls to the end by itself.
       this.update({ entries, older, newer: window.newer })
+      this.notifyTrimmed(dropped)
       for (const entry of window.entries) this.track(entry.version)
     })
   }
@@ -1139,7 +1226,7 @@ export class ChatSession {
     this.update({ forkId: fork, leafSlotId: null, entries: [], loading: true })
     // Position subscribers can read synchronously when notified: they must see the new fork.
     this.forgetPositions()
-    void this.open(anchor)
+    void this.open(anchor, PAGE, true, false, false)
   }
 
   // --- Events
@@ -1408,8 +1495,8 @@ export class ChatSession {
           ...(event.nextCost === undefined ? {} : { nextCost: event.nextCost })
         }
         return this.update({
-          cache: JSON.stringify(event.warmth) === JSON.stringify(this.view.cache) ? this.view.cache : event.warmth,
-          history: JSON.stringify(history) === JSON.stringify(this.view.history) ? this.view.history : history,
+          cache: deepEqual(event.warmth, this.view.cache) ? this.view.cache : event.warmth,
+          history: deepEqual(history, this.view.history) ? this.view.history : history,
           contextRevision: this.view.contextRevision + 1
         })
       }
@@ -1481,12 +1568,16 @@ export class ChatSession {
       (known === undefined || known.rowVersion < entry.rowVersion)
     ) {
       forksChanged(this.chatId)
-      this.update({
-        branchNames: new Map(this.view.branchNames).set(entry.slotId, {
-          name: entry.branchName,
-          rowVersion: entry.rowVersion
-        })
+      const branchNames = new Map(this.view.branchNames)
+      branchNames.delete(entry.slotId)
+      branchNames.set(entry.slotId, {
+        name: entry.branchName,
+        rowVersion: entry.rowVersion
       })
+      while (branchNames.size > MAX_BRANCH_NAMES) {
+        branchNames.delete(branchNames.keys().next().value!)
+      }
+      this.update({ branchNames })
     }
     if (index >= 0) {
       const current = entries[index]!
@@ -1554,11 +1645,14 @@ export class ChatSession {
     const appended = last?.position === undefined ? entry : withPosition(entry, positionOf(last) + 1)
     let next = [...entries, appended]
     let older = this.view.older
+    let dropped: ReadonlyArray<PathEntry> = []
     if (next.length > MAX_LOADED) {
+      dropped = next.slice(0, next.length - MAX_LOADED)
       next = next.slice(next.length - MAX_LOADED)
       older = next[0]!.parentSlotId
     }
     this.update({ entries: next, older, leafSlotId: entry.slotId })
+    this.notifyTrimmed(dropped)
     this.track(entry.version)
     return true
   }

@@ -31,30 +31,43 @@ function bars(parts: ReadonlyArray<Part>): string | null {
   return out.length > 0 ? out.join(", ") : null
 }
 
+const MAX_DECORATIONS = 128
 const lineDecorations = new Map<string, Decoration>()
 const markDecorations = new Map<string, Decoration>()
+
+function cacheDecoration(map: Map<string, Decoration>, key: string, decoration: Decoration) {
+  map.delete(key)
+  map.set(key, decoration)
+  if (map.size > MAX_DECORATIONS) map.delete(map.keys().next().value!)
+}
 
 function lineDecoration(parts: ReadonlyArray<Part>, hanging: boolean): Decoration {
   const key = `${parts.join("|")}${hanging ? "h" : "c"}`
   let decoration = lineDecorations.get(key)
-  if (!decoration) {
-    const bar = bars(parts)
-    decoration = Decoration.line({
-      class: hanging ? "rp-block rp-block-hanging" : "rp-block",
-      attributes: { style: `--rp-inset: ${length(parts)};${bar ? ` background: ${bar};` : ""}` }
-    })
+  if (decoration) {
+    lineDecorations.delete(key)
     lineDecorations.set(key, decoration)
+    return decoration
   }
+  const bar = bars(parts)
+  decoration = Decoration.line({
+    class: hanging ? "rp-block rp-block-hanging" : "rp-block",
+    attributes: { style: `--rp-inset: ${length(parts)};${bar ? ` background: ${bar};` : ""}` }
+  })
+  cacheDecoration(lineDecorations, key, decoration)
   return decoration
 }
 
 function markDecoration(parts: ReadonlyArray<Part>): Decoration {
   const key = parts.join("|")
   let decoration = markDecorations.get(key)
-  if (!decoration) {
-    decoration = Decoration.mark({ class: "rp-block-marks", attributes: { style: `min-width: ${length(parts)}` } })
+  if (decoration) {
+    markDecorations.delete(key)
     markDecorations.set(key, decoration)
+    return decoration
   }
+  decoration = Decoration.mark({ class: "rp-block-marks", attributes: { style: `min-width: ${length(parts)}` } })
+  cacheDecoration(markDecorations, key, decoration)
   return decoration
 }
 

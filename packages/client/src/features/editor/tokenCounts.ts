@@ -44,7 +44,41 @@ const listeners = new Set<() => void>()
 /** Each counter's last complete counts, by its `useId`, shown while newer ones are counted. */
 const lastShown = new Map<string, ReadonlyArray<number | null>>()
 
-const key = (model: string, text: string) => `${model}\n${text}`
+/** Fast synchronous 128-bit hash so cached keys do not retain full document strings in heap. */
+const hash128 = (text: string): string => {
+  let h1 = 1779033703
+  let h2 = 3144134277
+  let h3 = 1013904242
+  let h4 = 2773480762
+  for (let i = 0; i < text.length; i++) {
+    const k = text.charCodeAt(i)
+    h1 = h2 ^ Math.imul(h1 ^ k, 597399067)
+    h2 = h3 ^ Math.imul(h2 ^ k, 2869860233)
+    h3 = h4 ^ Math.imul(h3 ^ k, 951274213)
+    h4 = h1 ^ Math.imul(h4 ^ k, 2716044179)
+  }
+  h1 = Math.imul(h3 ^ (h1 >>> 18), 597399067)
+  h2 = Math.imul(h4 ^ (h2 >>> 22), 2869860233)
+  h3 = Math.imul(h1 ^ (h3 >>> 17), 951274213)
+  h4 = Math.imul(h2 ^ (h4 >>> 19), 2716044179)
+  h1 ^= h2 ^ h3 ^ h4
+  h2 ^= h1
+  h3 ^= h1
+  h4 ^= h1
+  return `${(h1 >>> 0).toString(36)}-${(h2 >>> 0).toString(36)}-${(h3 >>> 0).toString(36)}-${(h4 >>> 0).toString(36)}`
+}
+
+const key = (model: string, text: string) => `${model}:${text.length}:${hash128(text)}`
+
+const readCache = (k: string): number | undefined => {
+  const count = cache.get(k)
+  if (count !== undefined) {
+    // True LRU: refresh recency on read.
+    cache.delete(k)
+    cache.set(k, count)
+  }
+  return count
+}
 
 const remember = (k: string, count: number) => {
   cache.delete(k)
@@ -105,18 +139,14 @@ export function requestCounts(
 ) {
   let added = false
   for (const text of texts) {
+    if (text === "" || text.length > COUNT_TOKENS_CHARS) continue
     const k = key(model, text)
-    if (text === "" || cache.has(k) || inFlight.has(k)) continue
-    if (text.length > COUNT_TOKENS_CHARS) {
-      remember(k, estimate(text))
-      continue
-    }
+    if (readCache(k) !== undefined || inFlight.has(k)) continue
     inFlight.add(k)
     wanted.push({ model, text, choice, localOnly })
     added = true
   }
   if (added && timer === null) timer = setTimeout(() => void send(call), GATHER_MS)
-  else if (!added && texts.some((text) => text.length > COUNT_TOKENS_CHARS)) changed()
 }
 
 const subscribe = (listener: () => void) => {
@@ -173,7 +203,9 @@ export function useTokenCounts(texts: ReadonlyArray<string>, chatModel?: CountMo
     requestCounts(call, model, rested, chatModel, localOnly)
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the rested texts, by value
   }, [call, model, restedJoined, calibrationVersion])
-  const counted = rested.map((text) => (text === "" ? 0 : (cache.get(key(model, text)) ?? null)))
+  const counted = rested.map((text) =>
+    text === "" ? 0 : text.length > COUNT_TOKENS_CHARS ? estimate(text) : (readCache(key(model, text)) ?? null)
+  )
   // Keep the last counts on screen while new ones are on their way.
   const counts = counted.map((count, i) => count ?? lastShown.get(id)?.[i] ?? null)
   const settled = counted.every((count) => count !== null)

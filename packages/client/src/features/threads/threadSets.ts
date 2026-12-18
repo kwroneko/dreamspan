@@ -14,11 +14,29 @@ import { timelineInputsChanged } from "../chat/timelineContributions.tsx"
 
 type Sets = ReadonlyArray<ThreadSet>
 
+const MAX_CACHED_FORKS = 256
+
 /** Reads by `${chatId}/${forkId}/${version}`; null while one is on its way. */
 const reads = new Map<string, Sets | null>()
 /** The last answer for each `${chatId}/${forkId}`, shown while a newer read is on its way. */
 const requested = new Map<string, string>()
 const latest = new Map<string, { readonly key: string; readonly sets: Sets }>()
+
+const pruneBounded = () => {
+  while (latest.size > MAX_CACHED_FORKS) {
+    const oldestFork = latest.keys().next().value!
+    const evicted = latest.get(oldestFork)
+    latest.delete(oldestFork)
+    if (evicted) reads.delete(evicted.key)
+    if (requested.get(oldestFork) === evicted?.key) requested.delete(oldestFork)
+  }
+  while (requested.size > MAX_CACHED_FORKS) {
+    requested.delete(requested.keys().next().value!)
+  }
+  while (reads.size > MAX_CACHED_FORKS * 2) {
+    reads.delete(reads.keys().next().value!)
+  }
+}
 const listeners = new Set<() => void>()
 let revision = 0
 export const subscribeThreadSets = (listener: () => void) => {
@@ -40,7 +58,9 @@ export const loadThreadSets = (session: ChatSession, chatId: ChatId, forkId: For
   if (reads.has(key)) return
   reads.set(key, null)
   const fork = `${chatId}/${forkId}`
+  requested.delete(fork)
   requested.set(fork, key)
+  pruneBounded()
   void session
     .call((client) => client("ThreadsOf", { chatId, forkId }))
     .then((result) => {
@@ -51,10 +71,13 @@ export const loadThreadSets = (session: ChatSession, chatId: ChatId, forkId: For
       }
       // A fork that's gone (an Undo) is in no set.
       const sets = result.ok ? result.value : []
+      reads.delete(key)
       reads.set(key, sets)
       const previous = latest.get(fork)
       if (previous && previous.key !== key) reads.delete(previous.key)
+      latest.delete(fork)
       latest.set(fork, { key, sets })
+      pruneBounded()
       changed()
     })
 }

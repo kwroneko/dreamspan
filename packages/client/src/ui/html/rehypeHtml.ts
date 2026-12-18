@@ -212,7 +212,7 @@ const MEDIA = new Set(["audio", "video", "source", "track"])
  * and links to them, DOMPurify's value checks, and lose whatever would load from elsewhere.
  */
 /** `saved` is the saved-media revision (savedMedia.ts): it re-keys the processor cache when a lookup answers. */
-export function htmlFinish(options: { parts: number; block: number; mediaScope?: string | null; saved?: number }) {
+export function htmlFinish(options: { parts: number; block?: number; mediaScope?: string | null; saved?: number }) {
   return (tree: Node) => {
     const classifier = effectiveClassifier()
     const frames = classifier && effectiveDocumentRenderer() ? classifier : undefined
@@ -238,7 +238,11 @@ export function htmlFinish(options: { parts: number; block: number; mediaScope?:
               children.push({
                 type: "element",
                 tagName: FRAME_ELEMENT,
-                properties: { source: text, index: documents++, block: options.block },
+                properties: {
+                  source: text,
+                  index: documents++,
+                  ...(options.block === undefined ? {} : { block: options.block })
+                },
                 children: [],
                 ...(child.position ? { position: child.position } : {})
               })

@@ -136,6 +136,17 @@ export function useDisplayed(
     const expanded = expandForDisplay(raw, "template", names, fields ?? {})
     return expanded.issue || !expanded.text ? undefined : expanded.text
   }, [display.hiddenReplyPrefix, version.writer, placement, names, fields])
+  const hasDepthBoundedScripts = useMemo(
+    () =>
+      stages.entries.some((stage) => stage.needsContext) ||
+      scripts.some((s) => !s.disabled && (s.min_depth !== null || s.max_depth !== null)),
+    [stages, scripts]
+  )
+  const effectiveDepth = hasDepthBoundedScripts
+    ? display.leafDepth === null
+      ? null
+      : Math.max(0, display.leafDepth - depth)
+    : null
   const input = useMemo(
     (): DisplayInput => ({
       text,
@@ -146,22 +157,10 @@ export function useDisplayed(
       scripts,
       placement,
       streaming,
-      depth: display.leafDepth === null ? null : Math.max(0, display.leafDepth - depth),
+      depth: effectiveDepth,
       ...(hiddenReplyPrefix ? { hiddenReplyPrefix } : {})
     }),
-    [
-      text,
-      version,
-      names,
-      fields,
-      viewer.prefs,
-      scripts,
-      display.leafDepth,
-      depth,
-      placement,
-      streaming,
-      hiddenReplyPrefix
-    ]
+    [text, version, names, fields, viewer.prefs, scripts, effectiveDepth, placement, streaming, hiddenReplyPrefix]
   )
   const [result, setResult] = useState<{
     input: DisplayInput

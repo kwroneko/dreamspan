@@ -10,6 +10,17 @@ import { defaultComponents } from "streamdown"
 import { Icon } from "../Icon.tsx"
 import { effectiveDocumentRenderer, effectiveSchema } from "./parts.ts"
 import { FRAME_ELEMENT, MEDIA_MARKER } from "./rehypeHtml.ts"
+import { rebaseSourceMap, type SourceOffsets } from "../sourcePositions.ts"
+
+/** Current block's source offsets and index, supplied by `StMarkdown` so unified plugins stay cacheable. */
+export const BlockOffsetsContext = createContext<SourceOffsets | null>(null)
+export const BlockIndexContext = createContext<number>(0)
+
+export function useRebasedSourceMap(raw: unknown): string | undefined {
+  const offsets = useContext(BlockOffsetsContext)
+  if (typeof raw !== "string") return undefined
+  return offsets === null ? raw : rebaseSourceMap(raw, offsets)
+}
 
 interface HastNode {
   readonly tagName?: string
@@ -27,8 +38,12 @@ const textOf = (node: HastNode): string =>
   node.type === "text" ? (node.value ?? "") : (node.children ?? []).map(textOf).join("")
 
 /** An element from the message's HTML, as written: no Markdown component's wrappers or controls. */
-function Plain({ node, ...props }: Props) {
-  return createElement(node!.tagName!, props)
+function Plain({ node, "data-source-map": raw, ...props }: Props) {
+  const sourceMap = useRebasedSourceMap(raw)
+  return createElement(node!.tagName!, {
+    ...props,
+    ...(sourceMap === undefined ? {} : { "data-source-map": sourceMap })
+  })
 }
 
 /** Each Markdown component, or the plain element when the HTML wrote it (a card's own `<table>`). */
@@ -161,14 +176,16 @@ function Video(props: Props) {
 
 /** A document block, through the registered frame renderer (parts.ts, `html.frame`). */
 function DocumentBlock(props: Props) {
+  const blockIndex = useContext(BlockIndexContext)
+  const sourceMap = useRebasedSourceMap(props["data-source-map"])
   const renderer = effectiveDocumentRenderer()
   if (!renderer) return null
   const Component = renderer.component
   return (
     <Component
       source={String(props.source ?? "")}
-      index={Number(props.block ?? 0) * 1000 + Number(props.index ?? 0)}
-      {...(typeof props["data-source-map"] === "string" ? { sourceMap: props["data-source-map"] } : {})}
+      index={Number(props.block ?? blockIndex) * 1000 + Number(props.index ?? 0)}
+      {...(sourceMap === undefined ? {} : { sourceMap })}
     />
   )
 }

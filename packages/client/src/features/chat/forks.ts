@@ -38,6 +38,7 @@ export const OPENS_HERE_HINT =
 
 // Writes made here bump a chat's count, so every list of its branches reads again at once. A
 // branch made here is listed from the write's answer until a read made after it has it.
+const MAX_TRACKED_CHATS = 256
 const bumps = new Map<ChatId, number>()
 const made = new Map<ChatId, Array<{ readonly fork: Fork; readonly bump: number }>>()
 const listeners = new Set<() => void>()
@@ -45,10 +46,15 @@ const subscribe = (listener: () => void) => {
   listeners.add(listener)
   return () => listeners.delete(listener)
 }
+const setBounded = <K, V>(map: Map<K, V>, key: K, value: V) => {
+  map.delete(key)
+  map.set(key, value)
+  while (map.size > MAX_TRACKED_CHATS) map.delete(map.keys().next().value!)
+}
 export const forksChanged = (chatId: ChatId, created?: Fork) => {
   const bump = (bumps.get(chatId) ?? 0) + 1
-  bumps.set(chatId, bump)
-  if (created) made.set(chatId, [...(made.get(chatId) ?? []), { fork: created, bump }])
+  setBounded(bumps, chatId, bump)
+  if (created) setBounded(made, chatId, [...(made.get(chatId) ?? []).slice(-31), { fork: created, bump }])
   for (const listener of listeners) listener()
 }
 

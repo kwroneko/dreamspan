@@ -73,11 +73,61 @@ const identityOf = (segment: string) => {
 const matches = (element: unknown, id: { key: string; value: string }) =>
   isObject(element) && Object.hasOwn(element, id.key) && String(element[id.key]) === id.value
 
+const IDENTITY_KEYS = ["id", "identifier", "uid"] as const
+
+interface IdentityIndex {
+  readonly length: number
+  readonly map: Map<string, number>
+}
+
+const identityIndexCache = new WeakMap<readonly unknown[], IdentityIndex>()
+
+const buildIdentityIndex = (arr: readonly unknown[]): IdentityIndex => {
+  const map = new Map<string, number>()
+  for (let i = 0; i < arr.length; i++) {
+    const element = arr[i]
+    if (!isObject(element)) continue
+    for (const key of IDENTITY_KEYS) {
+      if (Object.hasOwn(element, key)) {
+        const segment = `${key}=${String(element[key])}`
+        if (!map.has(segment)) map.set(segment, i)
+      }
+    }
+  }
+  const entry: IdentityIndex = { length: arr.length, map }
+  identityIndexCache.set(arr, entry)
+  return entry
+}
+
+const findIndexByIdentity = (arr: readonly unknown[], segment: string, id: { key: string; value: string }): number => {
+  if (arr.length === 0) return -1
+  if (arr.length <= 8) {
+    for (let i = 0; i < arr.length; i++) {
+      if (matches(arr[i], id)) return i
+    }
+    return -1
+  }
+  let entry = identityIndexCache.get(arr)
+  if (entry === undefined || entry.length !== arr.length) {
+    entry = buildIdentityIndex(arr)
+  }
+  const idx = entry.map.get(segment)
+  if (idx !== undefined) {
+    if (matches(arr[idx], id)) return idx
+    // Cache entry went stale due to in-place mutation; rebuild once.
+    entry = buildIdentityIndex(arr)
+    return entry.map.get(segment) ?? -1
+  }
+  return -1
+}
+
 const step = (container: unknown, segment: string | number): unknown => {
   if (Array.isArray(container)) {
     if (typeof segment === "number") return container[segment]
     const id = identityOf(segment)
-    return id ? container.find((element) => matches(element, id)) : undefined
+    if (!id) return undefined
+    const index = findIndexByIdentity(container, segment, id)
+    return index >= 0 ? container[index] : undefined
   }
   if (isObject(container) && typeof segment === "string") {
     return Object.hasOwn(container, segment) ? container[segment] : undefined
@@ -100,41 +150,160 @@ interface Refusal {
   readonly orphan: boolean
 }
 
+const shallowCopyObject = (obj: Record<string, unknown>): Record<string, unknown> => {
+  const proto = Object.getPrototypeOf(obj)
+  if (proto !== Object.prototype && proto !== null) {
+    return Object.create(proto, Object.getOwnPropertyDescriptors(obj)) as Record<string, unknown>
+  }
+  const out: Record<string, unknown> = proto === null ? (Object.create(null) as Record<string, unknown>) : {}
+  for (const key of Object.keys(obj)) {
+    if (key === "__proto__") {
+      Object.defineProperty(out, key, { value: obj[key], enumerable: true, configurable: true, writable: true })
+    } else {
+      out[key] = obj[key]
+    }
+  }
+  return out
+}
+
+const cloneContainer = (node: Record<string, unknown> | unknown[]): Record<string, unknown> | unknown[] =>
+  Array.isArray(node) ? node.slice() : shallowCopyObject(node)
+
+const IDENTITY_KEY_SET = new Set<string>(IDENTITY_KEYS)
+
 /**
- * Puts `value` at `path` in `root`, in place. Undefined removes what's there; in a list, so
- * does null, and an identity no element has adds one at the end. Returns why it can't, or null.
+ * Copy-on-write put of `value` at `path` in `root`, cloning only the containers along the path
+ * not already in `owned`. Undefined removes what's there; in a list, so does null, and an
+ * identity no element has adds one at the end. Returns the (possibly new) root and any refusal.
  */
-const setAt = (root: unknown, path: FieldPath, value: unknown): Refusal | null => {
-  const parent = getAt(root, path.slice(0, -1))
+const setAtCow = (
+  root: Doc,
+  path: FieldPath,
+  value: unknown,
+  owned: WeakSet<object>
+): { readonly doc: Doc; readonly refusal: Refusal | null } => {
+  type Link = { readonly container: Record<string, unknown> | unknown[]; readonly key: string | number }
+  const chain: Array<Link> = []
+  let current: unknown = root
+  for (let i = 0; i < path.length - 1; i++) {
+    const segment = path[i]!
+    if (Array.isArray(current)) {
+      let idx: number
+      if (typeof segment === "number") idx = segment
+      else {
+        const id = identityOf(segment)
+        idx = id ? findIndexByIdentity(current, segment, id) : -1
+      }
+      if (idx < 0 || idx >= current.length) {
+        current = undefined
+        break
+      }
+      chain.push({ container: current, key: idx })
+      current = current[idx]
+    } else if (isObject(current) && typeof segment === "string" && Object.hasOwn(current, segment)) {
+      chain.push({ container: current, key: segment })
+      current = current[segment]
+    } else {
+      current = undefined
+      break
+    }
+  }
+
+  const parent = current
   const last = path.at(-1)!
   const remove = value === undefined || (value === null && Array.isArray(parent))
+
+  // Validate before cloning anything along the path.
+  let arrayAction:
+    | { readonly kind: "number"; readonly index: number; readonly remove: boolean }
+    | { readonly kind: "identity"; readonly index: number; readonly remove: boolean }
+    | null = null
   if (Array.isArray(parent)) {
     if (typeof last === "number") {
       if (last > parent.length || (last === parent.length && remove)) {
-        return { reason: "there's no such element", orphan: false }
+        return { doc: root, refusal: { reason: "there's no such element", orphan: false } }
       }
-      if (remove) parent.splice(last, 1)
-      else parent[last] = value
-      return null
+      arrayAction = { kind: "number", index: last, remove }
+    } else {
+      const id = identityOf(last)
+      if (id === null) {
+        return { doc: root, refusal: { reason: "a list's elements are named by their id", orphan: false } }
+      }
+      const index = findIndexByIdentity(parent, last, id)
+      if (!remove && !matches(value, id)) {
+        return { doc: root, refusal: { reason: "the element doesn't have the id its path names", orphan: false } }
+      }
+      arrayAction = { kind: "identity", index, remove }
     }
-    const id = identityOf(last)
-    if (id === null) return { reason: "a list's elements are named by their id", orphan: false }
-    const index = parent.findIndex((element) => matches(element, id))
-    if (remove) {
-      if (index >= 0) parent.splice(index, 1)
-      return null
+  } else if (!(isObject(parent) && typeof last === "string")) {
+    return { doc: root, refusal: { reason: "the document has no place for it", orphan: parent === undefined } }
+  }
+
+  // Clone unowned containers along the chain from root down to `parent`.
+  let nextRoot: Doc = root
+  let parentContainer: Record<string, unknown> | unknown[] | null = null
+  let prevKey: string | number | null = null
+  const attach = (cloned: Record<string, unknown> | unknown[]) => {
+    if (parentContainer === null) {
+      nextRoot = cloned as Doc
+    } else if (Array.isArray(parentContainer)) {
+      parentContainer[prevKey as number] = cloned
+    } else if (prevKey === "__proto__") {
+      Object.defineProperty(parentContainer, "__proto__", {
+        value: cloned,
+        enumerable: true,
+        configurable: true,
+        writable: true
+      })
+    } else {
+      parentContainer[prevKey as string] = cloned
     }
-    if (!matches(value, id)) return { reason: "the element doesn't have the id its path names", orphan: false }
-    if (index >= 0) parent[index] = value
-    else parent.push(value)
-    return null
   }
-  if (isObject(parent) && typeof last === "string") {
-    if (remove) delete parent[last]
-    else parent[last] = value
-    return null
+
+  for (const link of chain) {
+    let node = link.container
+    if (!owned.has(node)) {
+      node = cloneContainer(node)
+      owned.add(node)
+      attach(node)
+    }
+    parentContainer = node
+    prevKey = link.key
   }
-  return { reason: "the document has no place for it", orphan: parent === undefined }
+
+  let target = parent as Record<string, unknown> | unknown[]
+  if (!owned.has(target)) {
+    target = cloneContainer(target)
+    owned.add(target)
+    attach(target)
+  }
+
+  if (arrayAction !== null) {
+    const arr = target as unknown[]
+    identityIndexCache.delete(arr)
+    if (arrayAction.kind === "number") {
+      if (arrayAction.remove) arr.splice(arrayAction.index, 1)
+      else arr[arrayAction.index] = value
+    } else {
+      if (arrayAction.remove) {
+        if (arrayAction.index >= 0) arr.splice(arrayAction.index, 1)
+      } else if (arrayAction.index >= 0) {
+        arr[arrayAction.index] = value
+      } else {
+        arr.push(value)
+      }
+    }
+    return { doc: nextRoot, refusal: null }
+  }
+
+  const obj = target as Record<string, unknown>
+  const key = last as string
+  if (remove) delete obj[key]
+  else obj[key] = value
+  if (IDENTITY_KEY_SET.has(key) && Array.isArray(parentContainer)) {
+    identityIndexCache.delete(parentContainer)
+  }
+  return { doc: nextRoot, refusal: null }
 }
 
 /** Lists whose elements have ids, by kind: a path names their elements by id, never by index. */
@@ -142,8 +311,6 @@ const IDENTIFIED: Partial<Record<EntityKind, ReadonlyArray<string>>> = {
   card: ["modules", "character_book/entries", "regex"],
   preset: ["prompts", "order", "regex", "lorebooks"]
 }
-
-const IDENTITY_KEYS = ["id", "identifier", "uid"] as const
 
 /** Whether a path goes into a list with ids by an index, where a reorder would move it to another element. */
 const indexIntoIdentified = (kind: EntityKind, doc: unknown, path: FieldPath) =>
@@ -216,7 +383,8 @@ interface FieldProblem {
  * in a prompt that a value draft added lands in it. The head isn't changed.
  */
 export const applyDrafts = (kind: EntityKind, head: Doc, drafts: ReadonlyArray<DraftContent>) => {
-  const doc = structuredClone(head)
+  let doc: Doc = head
+  const owned = new WeakSet<object>()
   const problems: Array<FieldProblem> = []
   const parsed = drafts.flatMap((draft) => {
     if (isHeldField(draft.field)) return []
@@ -259,8 +427,9 @@ export const applyDrafts = (kind: EntityKind, head: Doc, drafts: ReadonlyArray<D
         continue
       }
     }
-    const refused = setAt(doc, path, value)
-    if (refused !== null) problem(`This field can't be changed: ${refused.reason}.`, refused.orphan)
+    const { doc: nextDoc, refusal } = setAtCow(doc, path, value, owned)
+    doc = nextDoc
+    if (refusal !== null) problem(`This field can't be changed: ${refusal.reason}.`, refusal.orphan)
   }
   return { doc, problems }
 }
@@ -270,8 +439,14 @@ export const applyDrafts = (kind: EntityKind, head: Doc, drafts: ReadonlyArray<D
  * by hand, which the server validates whole. Undefined removes. Returns null if a path has no place.
  */
 export const withValues = (doc: Doc, values: ReadonlyArray<{ readonly path: FieldPath; readonly value: unknown }>) => {
-  const copy = structuredClone(doc)
-  return values.every(({ path, value }) => setAt(copy, path, value) === null) ? copy : null
+  let copy: Doc = doc
+  const owned = new WeakSet<object>()
+  for (const { path, value } of values) {
+    const result = setAtCow(copy, path, value, owned)
+    if (result.refusal !== null) return null
+    copy = result.doc
+  }
+  return copy
 }
 
 const SCHEMAS = { card: CardDoc, preset: PresetDoc, note: NoteDoc, lorebook: LorebookDoc } as const

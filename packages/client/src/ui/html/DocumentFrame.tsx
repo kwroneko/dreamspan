@@ -161,6 +161,13 @@ function watchFocus() {
     document.removeEventListener("pointerover", onGuardPointerOver, true)
     window.removeEventListener("blur", onGuardBlur)
     window.removeEventListener("focus", onGuardFocus)
+    focusGuard.granted = null
+    focusGuard.previous = null
+    focusGuard.hovered = null
+    if (focusGuard.waiting !== null) {
+      clearTimeout(focusGuard.waiting)
+      focusGuard.waiting = null
+    }
   }
 }
 
@@ -263,6 +270,7 @@ export function DocumentFrame({ index, source, sourceMap }: DocumentBlockProps) 
   // only the bridge's. A frame window gets the block once (`delivered`).
   useEffect(() => {
     if (!live) return
+    const mountedFrame = frame.current
     const post = (data: unknown, transfer: Array<Transferable> = []) =>
       frame.current?.contentWindow?.postMessage(data, "*", transfer)
     // Tier B: a panel whose scripts run may read its message and those before it. Its updates
@@ -370,6 +378,10 @@ export function DocumentFrame({ index, source, sourceMap }: DocumentBlockProps) 
       stopSource()
       if (timer !== null) clearTimeout(timer)
       port?.close()
+      if (mountedFrame !== null) {
+        if (focusGuard.granted === mountedFrame) focusGuard.granted = null
+        if (focusGuard.hovered === mountedFrame) focusGuard.hovered = null
+      }
       releaseFocus()
       window.removeEventListener("message", onMessage)
       scheme.removeEventListener("change", themeChanged)

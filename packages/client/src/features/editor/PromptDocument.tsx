@@ -161,11 +161,18 @@ function fitPresetActions(row: HTMLDivElement | null) {
 }
 
 /** A prompt's first line of text, for a closed row. */
-const firstLine = (content: string) =>
-  content
-    .split("\n")
-    .map((line) => line.trim())
-    .find((line) => line !== "") ?? ""
+const firstLine = (content: string) => {
+  let start = 0
+  while (start < content.length) {
+    const nl = content.indexOf("\n", start)
+    const end = nl === -1 ? content.length : nl
+    const line = content.slice(start, end).trim()
+    if (line !== "") return line
+    if (nl === -1) break
+    start = nl + 1
+  }
+  return ""
+}
 
 /** Whether every prompt's options show, by default: this browser's choice. */
 const OPTIONS_KEY = "dreamspan.presetOptionsOpen:"
@@ -1134,15 +1141,12 @@ export function PromptDocument({
   )
   const reuseLine = (place: string) =>
     reuse.get(place)?.map((kind, i) => <CacheBreakpointLine key={`${place}:${i}`} kind={kind} />)
+  const orderIndex = useMemo(() => new Map(order.map((e, i) => [e.identifier, i])), [order])
   const breakpointPositions = [...reuse.keys()].map((id) =>
-    id === AT_START
-      ? -1
-      : id === BEFORE_CHAT || id === "summaries"
-        ? history - 0.5
-        : order.findIndex((e) => e.identifier === id)
+    id === AT_START ? -1 : id === BEFORE_CHAT || id === "summaries" ? history - 0.5 : (orderIndex.get(id) ?? -1)
   )
   const firstBreakpoint = breakpointPositions.length ? Math.min(...breakpointPositions) : -1
-  const newestAfterTail = order.findIndex((e) => e.identifier === "newestMessage") > history + 1
+  const newestAfterTail = (orderIndex.get("newestMessage") ?? -1) > history + 1
   const anyOpen = order.some((e) => isOpen(opened, e.identifier))
   const viewControls = (
     <div data-preset-view-row className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -1219,7 +1223,7 @@ export function PromptDocument({
         onMove={move}
       >
         {(entry, handle) => {
-          const index = order.indexOf(entry)
+          const index = orderIndex.get(entry.identifier) ?? -1
           return (
             <>
               {entry.identifier === "ownTurnNotes" && (

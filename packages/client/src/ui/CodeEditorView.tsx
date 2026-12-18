@@ -245,6 +245,56 @@ function enableAdoptedDocumentStyles() {
   }
 }
 
+interface DocumentPointerHandler {
+  readonly onPointerDown: (event: PointerEvent) => void
+  readonly onPointerEnd: (event: PointerEvent) => void
+  readonly onKeyDown: () => void
+}
+
+interface DocumentPointerRegistry {
+  readonly handlers: Set<DocumentPointerHandler>
+  readonly onPointerDown: (event: PointerEvent) => void
+  readonly onPointerEnd: (event: PointerEvent) => void
+  readonly onKeyDown: () => void
+}
+
+const documentPointerRegistries = new WeakMap<Document, DocumentPointerRegistry>()
+
+/** Share one set of 4 capture listeners per Document across all mounted editors. */
+function registerDocumentPointerHandler(doc: Document, handler: DocumentPointerHandler): () => void {
+  let registry = documentPointerRegistries.get(doc)
+  if (!registry) {
+    const handlers = new Set<DocumentPointerHandler>()
+    const onPointerDown = (event: PointerEvent) => {
+      for (const h of handlers) h.onPointerDown(event)
+    }
+    const onPointerEnd = (event: PointerEvent) => {
+      for (const h of handlers) h.onPointerEnd(event)
+    }
+    const onKeyDown = () => {
+      for (const h of handlers) h.onKeyDown()
+    }
+    registry = { handlers, onPointerDown, onPointerEnd, onKeyDown }
+    documentPointerRegistries.set(doc, registry)
+  }
+  if (registry.handlers.size === 0) {
+    doc.addEventListener("pointerdown", registry.onPointerDown, true)
+    doc.addEventListener("pointerup", registry.onPointerEnd, true)
+    doc.addEventListener("pointercancel", registry.onPointerEnd, true)
+    doc.addEventListener("keydown", registry.onKeyDown, true)
+  }
+  registry.handlers.add(handler)
+  return () => {
+    registry.handlers.delete(handler)
+    if (registry.handlers.size === 0) {
+      doc.removeEventListener("pointerdown", registry.onPointerDown, true)
+      doc.removeEventListener("pointerup", registry.onPointerEnd, true)
+      doc.removeEventListener("pointercancel", registry.onPointerEnd, true)
+      doc.removeEventListener("keydown", registry.onKeyDown, true)
+    }
+  }
+}
+
 function mountEditor(host: HTMLElement, initial: CodeEditorProps, onSelected: (text: string) => void) {
   enableAdoptedDocumentStyles()
   const root = host.ownerDocument
@@ -254,6 +304,7 @@ function mountEditor(host: HTMLElement, initial: CodeEditorProps, onSelected: (t
   const own = new Compartment()
   let props = initial
   let applying = false
+  let lastEmitted: string | null = null
   let deferred: string | null = null
   /** The active press in the text: its focus places its own caret. */
   let pressed: number | null = null
@@ -275,11 +326,11 @@ function mountEditor(host: HTMLElement, initial: CodeEditorProps, onSelected: (t
   const clearOnKey = () => {
     touchFocus = false
   }
-  const pointerOptions = { capture: true, signal: pointerEvents.signal }
-  root.addEventListener("pointerdown", clearTouchFocus, pointerOptions)
-  root.addEventListener("pointerup", releasePress, pointerOptions)
-  root.addEventListener("pointercancel", releasePress, pointerOptions)
-  root.addEventListener("keydown", clearOnKey, pointerOptions)
+  const unregisterDocumentPointers = registerDocumentPointerHandler(root, {
+    onPointerDown: clearTouchFocus,
+    onPointerEnd: releasePress,
+    onKeyDown: clearOnKey
+  })
   const attributes = () => {
     const prose = !props.mono
     return [
@@ -309,9 +360,8 @@ function mountEditor(host: HTMLElement, initial: CodeEditorProps, onSelected: (t
         EditorView.lineWrapping,
         history(),
         keymap.of([...defaultKeymap, ...historyKeymap]),
-        lineChanges,
-        // In place of rendered text, a gutter would move the text off its place.
-        initial.bare ? bareText : [changeGutter, initial.quietMarkers ? quietMarkers : []],
+        // In place of rendered text, a gutter would move the text off its place; omit diff state too.
+        initial.bare ? bareText : [lineChanges, changeGutter, initial.quietMarkers ? quietMarkers : []],
         flashField,
         searchHighlights,
         options.of(attributes()),
@@ -322,9 +372,15 @@ function mountEditor(host: HTMLElement, initial: CodeEditorProps, onSelected: (t
             onSelected(text)
             props.onSelectionRangeChange?.({ at: range.from, length: range.to - range.from })
           }
-          if (update.docChanged && !applying) {
-            deferred = null // A composition edit is now the latest user text.
-            props.onChange(update.state.doc.toString())
+          if (update.docChanged) {
+            if (!applying) {
+              deferred = null // A composition edit is now the latest user text.
+              const text = update.state.doc.toString()
+              lastEmitted = text
+              props.onChange(text)
+            } else {
+              lastEmitted = null
+            }
           }
         }),
         EditorView.domEventHandlers({
@@ -382,27 +438,31 @@ function mountEditor(host: HTMLElement, initial: CodeEditorProps, onSelected: (t
   const unsubscribe = editorExtensions.subscribe(refreshExtensions)
   refreshExtensions()
   const replace = (value: string) => {
-    value = view.state.toText(value).toString()
-    if (value === view.state.doc.toString()) return
-    // Replace only the differing span; CodeMirror maps the cursor through this change.
+    const normalized = view.state.toText(value).toString()
     const old = view.state.doc.toString()
+    if (normalized === old) {
+      lastEmitted = value
+      return
+    }
+    // Replace only the differing span; CodeMirror maps the cursor through this change.
     let from = 0,
       end = old.length,
-      to = value.length
-    while (from < end && from < to && old[from] === value[from]) from++
-    while (end > from && to > from && old[end - 1] === value[to - 1]) {
+      to = normalized.length
+    while (from < end && from < to && old[from] === normalized[from]) from++
+    while (end > from && to > from && old[end - 1] === normalized[to - 1]) {
       end--
       to--
     }
     applying = true
     try {
       view.dispatch({
-        changes: { from, to: end, insert: value.slice(from, to) },
+        changes: { from, to: end, insert: normalized.slice(from, to) },
         annotations: Transaction.addToHistory.of(false)
       })
     } finally {
       applying = false
     }
+    lastEmitted = value
   }
   view.dispatch({ effects: setHighlights.of(initial.highlights) })
   let selection: CodeEditorProps["selection"]
@@ -436,8 +496,12 @@ function mountEditor(host: HTMLElement, initial: CodeEditorProps, onSelected: (t
     props = next
     host.style.setProperty("--editor-font", next.mono ? "var(--font-mono)" : "var(--font-sans)")
     size()
-    if (view.composing && next.value !== view.state.doc.toString()) deferred = next.value
-    else {
+    if (view.composing) {
+      if (next.value !== lastEmitted && next.value !== view.state.doc.toString()) deferred = next.value
+      else deferred = null
+    } else if (next.value === lastEmitted) {
+      deferred = null
+    } else {
       // An equal-text echo also supersedes any earlier queued external value.
       deferred = null
       replace(next.value)
@@ -476,7 +540,7 @@ function mountEditor(host: HTMLElement, initial: CodeEditorProps, onSelected: (t
         if (language === wanted) view.dispatch({ effects: syntax.reconfigure(extension) })
       })
     }
-    if (base !== next.base) {
+    if (!initial.bare && base !== next.base) {
       base = next.base
       view.dispatch({ effects: comparisonBase.of(base) })
     }
@@ -539,7 +603,9 @@ function mountEditor(host: HTMLElement, initial: CodeEditorProps, onSelected: (t
       }
     },
     destroy: () => {
+      unregisterDocumentPointers()
       pointerEvents.abort()
+      lastEmitted = null
       releaseCaret()
       extensionVersion++
       language = "\0gone" // A mode still loading isn't applied to a destroyed view.

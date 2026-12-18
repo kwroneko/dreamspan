@@ -14,6 +14,13 @@ export const isPendingChat = (chat: Pick<Chat, "status"> | null | undefined) => 
 /** `NOT_STARTED` on a pending chat, else null: a control's disabled reason. */
 export const notStarted = (chat: Pick<Chat, "status"> | null | undefined) => (isPendingChat(chat) ? NOT_STARTED : null)
 
+const MAX_DRAFT_ENTRIES = 256
+const setBounded = <K, V>(map: Map<K, V>, key: K, value: V) => {
+  map.delete(key)
+  map.set(key, value)
+  while (map.size > MAX_DRAFT_ENTRIES) map.delete(map.keys().next().value!)
+}
+
 /** The entry each pending chat opened in this tab is for (DraftChatPage.tsx): a group's or not. */
 const draftEntries = new Map<string, DraftFor>()
 // A story branch switch can drop the URL's side.draft. Keep the last pending draft for each
@@ -22,9 +29,9 @@ const sideDrafts = new Map<DraftFor, ChatId>()
 const sideDraftKey = (draftFor: DraftFor) => `dreamspan.pending.${draftFor}`
 
 export const rememberDraftFor = (chatId: ChatId, draftFor: DraftFor) => {
-  draftEntries.set(chatId, draftFor)
+  setBounded(draftEntries, chatId, draftFor)
   if (!draftFor.startsWith("side:")) return
-  sideDrafts.set(draftFor, chatId)
+  setBounded(sideDrafts, draftFor, chatId)
   try {
     sessionStorage.setItem(sideDraftKey(draftFor), chatId)
   } catch {
@@ -65,6 +72,6 @@ export const forgetSideDraft = (draftFor: DraftFor, chatId: ChatId) => {
  * shown, swept meanwhile, or the one its URL named, swept before a reload.
  */
 const replaced = new Map<string, string>()
-export const rememberReplaced = (chatId: string, replacedId: string) => void replaced.set(chatId, replacedId)
+export const rememberReplaced = (chatId: string, replacedId: string) => setBounded(replaced, chatId, replacedId)
 /** The pending chat `chatId` took the place of in this tab, if any. */
 export const replacedDraftOf = (chatId: string) => replaced.get(chatId) ?? null
