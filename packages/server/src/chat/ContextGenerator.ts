@@ -621,7 +621,8 @@ export const layer = Layer.effect(
                 Effect.catchTag(["StorageError", "RpcClientError"], serverFailure("AssembleContext"))
               )
           const assemble = assembleWith()
-          let assembled = yield* assemble
+          let assembled: Effect.Success<typeof assemble> | undefined = yield* assemble
+          let generation = JSON.parse(assembled.generation) as Generation
           // Live text is what's sent (owner, 2026-11-01): what the assembly read and has changed
           // since its last revision gets a revision labelled with this reply, and the reply is
           // assembled again from it. A new revision can bring in another entry (a note's link),
@@ -634,7 +635,7 @@ export const layer = Layer.effect(
                 forkId,
                 slotId,
                 versionId,
-                leafSlotId: (JSON.parse(assembled.generation) as Generation).leafSlotId as SlotId | null,
+                leafSlotId: generation.leafSlotId as SlotId | null,
                 message: assembled.message,
                 used: assembled.used
               })
@@ -644,6 +645,7 @@ export const layer = Layer.effect(
             if (cut === 0) break
             hub.publish(chatId, { _tag: "State" })
             assembled = yield* assemble
+            generation = JSON.parse(assembled.generation) as Generation
           }
           // Lorebook entries the keys left out but that ask a decision model (spec/AGENTIC.md §7):
           // only when the user turned the point on for a connection. A yes is assembled in, and
@@ -663,6 +665,7 @@ export const layer = Layer.effect(
             if (outcome.source === "model" && outcome.value.length > 0) {
               admittedLore = { stamp: assembled.loreDecision.stamp, lore: outcome.value }
               assembled = yield* assembleWith(admittedLore)
+              generation = JSON.parse(assembled.generation) as Generation
             }
           }
           // Points a connection has on that this chat turned off (`decision.points`): nothing was
@@ -671,8 +674,9 @@ export const layer = Layer.effect(
             !request.replyOnly && Option.isSome(decisions) && state.decisionsOff?.length
               ? yield* decisions.value.skippedIn(userId, { state, loreAsked: assembled.loreDecision !== undefined })
               : []
-          let generation = JSON.parse(assembled.generation) as Generation
-          let snapshot = JSON.parse(assembled.snapshot) as ContinuousSnapshot
+          let rawSnapshot: string | undefined = assembled.snapshot
+          let snapshot: ContinuousSnapshot | undefined = JSON.parse(rawSnapshot) as ContinuousSnapshot
+          assembled = undefined
           if (request.storyAt)
             snapshot = {
               ...snapshot,
@@ -800,6 +804,171 @@ export const layer = Layer.effect(
             ...(sidecarMcpTools.length > 0 ? [readResultTool as unknown as RolloutTool<never>] : [])
           ]
 
+          const agentCallbacks = {
+            onChanged: (target: typeof chatId) => {
+              hub.publish(target, { _tag: "Reload" })
+              hub.publish(target, { _tag: "Lcm" })
+            },
+            onState: () => hub.publish(chatId, { _tag: "State" }),
+            onDisplayChanged: () => notices.publish(userId, { _tag: "DisplayPrefsChanged" }),
+            onLibraryChanged: () => notices.publish(userId, { _tag: "LibraryChanged" })
+          }
+          const resolveImagesFor =
+            (targetModel: NonNullable<Generation["model"]>) => (input: Parameters<typeof hydrateMessageImages>[0]) =>
+              hydrateMessageImages(
+                input,
+                targetModel,
+                (id) => reader.GetMediaFile({ userId, mediaId: id }),
+                config.dataDir
+              )
+          const createWriteTracker = (initial?: {
+            readonly text?: string
+            readonly reasoning?: string
+            readonly sections?: ReplySections
+          }) => {
+            let text = initial?.text ?? ""
+            let reasoning = initial?.reasoning ?? ""
+            let sections: ReplySections | undefined = initial?.sections
+            return {
+              text: () => text,
+              onChunk: (chunk: import("./Generator.ts").GenerationChunk) => {
+                if (typeof chunk === "string") {
+                  text += chunk
+                } else if (typeof chunk === "object" && chunk !== null) {
+                  if ("reasoning" in chunk && typeof chunk.reasoning === "string") {
+                    reasoning += chunk.reasoning
+                  } else if ("sections" in chunk && chunk.sections) {
+                    sections = chunk.sections
+                  }
+                }
+              },
+              writtenReasoning: () => {
+                const reasoningParts: Array<string> = []
+                const nativeReasoning = reasoning.trim()
+                if (nativeReasoning) reasoningParts.push(nativeReasoning)
+                const sectionReasoning = sectionsDisplay(sections).trim()
+                if (sectionReasoning && sectionReasoning !== nativeReasoning) reasoningParts.push(sectionReasoning)
+                const combinedReasoning = reasoningParts.join("\n\n")
+                const maxReasoningChars = 24_000
+                return combinedReasoning.length <= maxReasoningChars
+                  ? combinedReasoning
+                  : `${combinedReasoning.slice(0, maxReasoningChars)}\n[Truncated at ${maxReasoningChars} characters.]`
+              }
+            }
+          }
+          const buildPostSyncStream = (opts: {
+            readonly rolloutId: string
+            readonly outputStrategy: NonNullable<ReturnType<typeof execution.replies.get>>
+            readonly agentStrategy: NonNullable<ReturnType<typeof execution.replyStrategies.get>>
+            readonly postModelChoice: { readonly connection: ConnectionId; readonly model: ModelId }
+            readonly postTools: ReadonlyArray<RolloutTool<never>>
+            readonly turnPrep: string
+            readonly writtenReply: string
+            readonly writtenReasoning: string
+            readonly priorSteps: ReadonlyArray<RolloutStep>
+            readonly priorMessages: ReadonlyArray<AgentMessage>
+            readonly includeAssetsManifest?: boolean
+          }): Effect.Effect<Stream.Stream<import("./Generator.ts").GenerationChunk, GenerationFailed>> =>
+            Effect.gen(function* () {
+              const postAssembled = yield* reader
+                .AssembleContext({
+                  userId,
+                  chatId,
+                  slotId,
+                  versionId,
+                  forkId,
+                  now: assemblyNow,
+                  timeZone: "UTC",
+                  frozen: null,
+                  partialBatch,
+                  includeVersionState: true,
+                  model: opts.postModelChoice,
+                  ...(admittedLore ? { decisions: admittedLore } : {}),
+                  agent: {
+                    instructions: postSyncInstructions(opts.postTools.map((t) => t.id)),
+                    splitContract: postSyncContract(),
+                    speakerCardOnly: plan.assembly?.speakerCardOnly ?? false,
+                    splitPhase: "post",
+                    ...(opts.includeAssetsManifest &&
+                    opts.postTools.some((t) => VISUAL_MEDIA_TOOL_IDS.has(t.id)) &&
+                    assetsManifest
+                      ? { assetsManifest }
+                      : {}),
+                    ...(opts.turnPrep ? { turnPrep: opts.turnPrep } : {}),
+                    writtenReply: opts.writtenReply,
+                    ...(opts.writtenReasoning ? { writtenReasoning: opts.writtenReasoning } : {})
+                  }
+                })
+                .pipe(
+                  Effect.map((value) => ({ ok: true as const, value })),
+                  Effect.catch((error) =>
+                    Effect.logWarning("Post-reply sync assembly failed", error).pipe(Effect.as({ ok: false as const }))
+                  )
+                )
+              if (!postAssembled.ok) {
+                request.onNotice?.("Post-reply note sync failed; your reply was kept.")
+                return Stream.empty
+              }
+              const postGen = JSON.parse(postAssembled.value.generation) as Generation
+              const postModel = postGen.model
+              if (postModel === null) return Stream.empty
+              const postFrozenTools: ReadonlyArray<FrozenTool> = [
+                ...opts.postTools.map(frozenTool),
+                finishPostDefinition
+              ]
+              const postOutput = opts.outputStrategy.create({
+                prefix: null,
+                request,
+                generation: postGen,
+                rolloutId: opts.rolloutId
+              })
+              return opts.agentStrategy
+                .run({
+                  purpose: profile.purpose,
+                  request,
+                  generation: postGen,
+                  rolloutId: opts.rolloutId,
+                  output: postOutput,
+                  providers,
+                  agent: {
+                    plan: {
+                      ...plan,
+                      tools: opts.postTools.map((t) => t.id),
+                      turnCap: Math.min(4, plan.turnCap ?? 4)
+                    },
+                    mode: planned.mode,
+                    allowsOutside: false,
+                    tools: opts.postTools,
+                    offered: postFrozenTools,
+                    kind: chat.kind,
+                    cardSkills: [],
+                    reader,
+                    writer,
+                    media: makeMediaFor(opts.rolloutId),
+                    ...(refusalJudge ? { refusalJudge } : {}),
+                    ...agentCallbacks,
+                    splitPhase: {
+                      kind: "post",
+                      priorSteps: opts.priorSteps,
+                      priorMessages: opts.priorMessages
+                    }
+                  },
+                  resolveImages: resolveImagesFor(postModel)
+                })
+                .pipe(
+                  Stream.catch((error) =>
+                    Stream.unwrap(
+                      Effect.logWarning("Post-reply sync failed", error).pipe(
+                        Effect.tap(() =>
+                          Effect.sync(() => request.onNotice?.("Post-reply note sync failed; your reply was kept."))
+                        ),
+                        Effect.as(Stream.empty)
+                      )
+                    )
+                  )
+                )
+            })
+
           const buildWriteStream = (opts: {
             readonly rolloutId: string
             readonly outputStrategy: NonNullable<ReturnType<typeof execution.replies.get>>
@@ -873,6 +1042,8 @@ export const layer = Layer.effect(
                   )
                 const writerGen = JSON.parse(writerAssembled.generation) as Generation
                 const writerSnapshot = JSON.parse(writerAssembled.snapshot) as ContinuousSnapshot
+                const writerSendNudge = writerSnapshot.sendNudge
+                const writerRecentPrefix = writerSnapshot.lcm?.measure?.recentNow
                 const writerModel = writerGen.model
                 if (writerModel === null) {
                   return yield* new GenerationFailed({
@@ -895,13 +1066,7 @@ export const layer = Layer.effect(
                     output: writerOutput,
                     providers,
                     splitPhase: "write",
-                    resolveImages: (input) =>
-                      hydrateMessageImages(
-                        input,
-                        writerModel,
-                        (id) => reader.GetMediaFile({ userId, mediaId: id }),
-                        config.dataDir
-                      )
+                    resolveImages: resolveImagesFor(writerModel)
                   })
                   return parsed(request, writerGen, emptyAfterPrefill(request, writerGen, false, rawReply)).pipe(
                     Stream.tap((chunk) => Effect.sync(() => opts.onChunk(chunk)))
@@ -943,9 +1108,9 @@ export const layer = Layer.effect(
                       ...plan,
                       tools: opts.writeRunTools.map((t) => t.id)
                     },
-                    ...(writerSnapshot.sendNudge === undefined ? {} : { sendNudge: writerSnapshot.sendNudge }),
+                    ...(writerSendNudge === undefined ? {} : { sendNudge: writerSendNudge }),
                     mode: planned.mode,
-                    recentPrefix: writerSnapshot.lcm?.measure?.recentNow,
+                    recentPrefix: writerRecentPrefix,
                     allowsOutside: false,
                     tools: writeLoading.offer.tools,
                     offered: writeFrozenTools,
@@ -967,13 +1132,7 @@ export const layer = Layer.effect(
                       rolloutId: opts.rolloutId,
                       story: { mcpChoices, choicesNow: branchMcpNow(request) }
                     }),
-                    onChanged: (target) => {
-                      hub.publish(target, { _tag: "Reload" })
-                      hub.publish(target, { _tag: "Lcm" })
-                    },
-                    onState: () => hub.publish(chatId, { _tag: "State" }),
-                    onDisplayChanged: () => notices.publish(userId, { _tag: "DisplayPrefsChanged" }),
-                    onLibraryChanged: () => notices.publish(userId, { _tag: "LibraryChanged" }),
+                    ...agentCallbacks,
                     splitPhase: {
                       kind: "write",
                       priorSteps: opts.priorSteps,
@@ -981,13 +1140,7 @@ export const layer = Layer.effect(
                       onDone: opts.onDone
                     }
                   },
-                  resolveImages: (input) =>
-                    hydrateMessageImages(
-                      input,
-                      writerModel,
-                      (id) => reader.GetMediaFile({ userId, mediaId: id }),
-                      config.dataDir
-                    )
+                  resolveImages: resolveImagesFor(writerModel)
                 })
                 return parsed(request, writerGen, emptyAfterPrefill(request, writerGen, true, rawReply)).pipe(
                   Stream.tap((chunk) => Effect.sync(() => opts.onChunk(chunk)))
@@ -998,6 +1151,8 @@ export const layer = Layer.effect(
           // Partial split-model swipe (`rewrite_keep_prep` or `post_sync`): reuse the kept Prep
           // phase & rollout created by `PrepareSplitSwipe` without re-running Phase 1.
           if (request.splitSwipe) {
+            rawSnapshot = undefined
+            snapshot = undefined
             const sw = request.splitSwipe
             const rolloutId = sw.rolloutId
             const outputStrategy = execution.replies.get("reply")
@@ -1014,9 +1169,7 @@ export const layer = Layer.effect(
             const prepMessages = sw.prepMessages as ReadonlyArray<AgentMessage>
             const prepTools = sw.prepTools as ReadonlyArray<FrozenTool>
             const turnPrep = buildTurnPrep(prepMessages, prepTools, sw.prepHandoff)
-            let writtenText = request.initial?.text ?? ""
-            let writtenReasoningText = request.initial?.reasoning ?? ""
-            let writtenSections: ReplySections | undefined = request.initial?.sections
+            const tracker = createWriteTracker(request.initial)
             let writeDone:
               { readonly messages: ReadonlyArray<AgentMessage>; readonly steps: ReadonlyArray<RolloutStep> } | undefined
 
@@ -1038,17 +1191,7 @@ export const layer = Layer.effect(
                     turnPrep,
                     priorSteps: sw.prepSteps,
                     priorMessages: prepMessages,
-                    onChunk: (chunk) => {
-                      if (typeof chunk === "string") {
-                        writtenText += chunk
-                      } else if (typeof chunk === "object" && chunk !== null) {
-                        if ("reasoning" in chunk && typeof chunk.reasoning === "string") {
-                          writtenReasoningText += chunk.reasoning
-                        } else if ("sections" in chunk && chunk.sections) {
-                          writtenSections = chunk.sections
-                        }
-                      }
-                    },
+                    onChunk: tracker.onChunk,
                     onDone: (res) => {
                       writeDone = res
                     }
@@ -1058,7 +1201,7 @@ export const layer = Layer.effect(
             const postStream = Stream.unwrap(
               Effect.gen(function* () {
                 const shouldPost = sw.mode === "post_sync" || postSyncModelChoice !== null
-                if (!shouldPost || writtenText.trim() === "") return Stream.empty
+                if (!shouldPost || tracker.text().trim() === "") return Stream.empty
                 const postTools = runTools.filter((t) => POST_SYNC_TOOL_IDS.has(t.id))
                 if (postTools.length === 0) {
                   if (sw.mode === "post_sync") {
@@ -1066,121 +1209,18 @@ export const layer = Layer.effect(
                   }
                   return Stream.empty
                 }
-                const postModelChoice = postSyncModelChoice ?? prepModelChoice
-                const reasoningParts: Array<string> = []
-                const nativeReasoning = writtenReasoningText.trim()
-                if (nativeReasoning) reasoningParts.push(nativeReasoning)
-                const sectionReasoning = sectionsDisplay(writtenSections).trim()
-                if (sectionReasoning && sectionReasoning !== nativeReasoning) reasoningParts.push(sectionReasoning)
-                const combinedReasoning = reasoningParts.join("\n\n")
-                const maxReasoningChars = 24_000
-                const writtenReasoning =
-                  combinedReasoning.length <= maxReasoningChars
-                    ? combinedReasoning
-                    : `${combinedReasoning.slice(0, maxReasoningChars)}\n[Truncated at ${maxReasoningChars} characters.]`
-                const postAssembled = yield* reader
-                  .AssembleContext({
-                    userId,
-                    chatId,
-                    slotId,
-                    versionId,
-                    forkId,
-                    now: assemblyNow,
-                    timeZone: "UTC",
-                    frozen: null,
-                    partialBatch,
-                    includeVersionState: true,
-                    model: postModelChoice,
-                    ...(admittedLore ? { decisions: admittedLore } : {}),
-                    agent: {
-                      instructions: postSyncInstructions(postTools.map((t) => t.id)),
-                      splitContract: postSyncContract(),
-                      speakerCardOnly: plan.assembly?.speakerCardOnly ?? false,
-                      splitPhase: "post",
-                      ...(turnPrep ? { turnPrep } : {}),
-                      writtenReply: writtenText,
-                      ...(writtenReasoning ? { writtenReasoning } : {})
-                    }
-                  })
-                  .pipe(
-                    Effect.map((value) => ({ ok: true as const, value })),
-                    Effect.catch((error) =>
-                      Effect.logWarning("Post-reply sync assembly failed", error).pipe(
-                        Effect.as({ ok: false as const })
-                      )
-                    )
-                  )
-                if (!postAssembled.ok) {
-                  request.onNotice?.("Post-reply note sync failed; your reply was kept.")
-                  return Stream.empty
-                }
-                const postGen = JSON.parse(postAssembled.value.generation) as Generation
-                const postModel = postGen.model
-                if (postModel === null) return Stream.empty
-                const postFrozenTools: ReadonlyArray<FrozenTool> = [...postTools.map(frozenTool), finishPostDefinition]
-                const postOutput = outputStrategy.create({
-                  prefix: null,
-                  request,
-                  generation: postGen,
-                  rolloutId
+                return yield* buildPostSyncStream({
+                  rolloutId,
+                  outputStrategy,
+                  agentStrategy,
+                  postModelChoice: postSyncModelChoice ?? prepModelChoice,
+                  postTools,
+                  turnPrep,
+                  writtenReply: tracker.text(),
+                  writtenReasoning: tracker.writtenReasoning(),
+                  priorSteps: writeDone?.steps ?? sw.prepSteps,
+                  priorMessages: writeDone?.messages ?? prepMessages
                 })
-                return agentStrategy
-                  .run({
-                    purpose: profile.purpose,
-                    request,
-                    generation: postGen,
-                    rolloutId,
-                    output: postOutput,
-                    providers,
-                    agent: {
-                      plan: {
-                        ...plan,
-                        tools: postTools.map((t) => t.id),
-                        turnCap: Math.min(4, plan.turnCap ?? 4)
-                      },
-                      mode: planned.mode,
-                      allowsOutside: false,
-                      tools: postTools,
-                      offered: postFrozenTools,
-                      kind: chat.kind,
-                      cardSkills: [],
-                      reader,
-                      writer,
-                      media: makeMediaFor(rolloutId),
-                      ...(refusalJudge ? { refusalJudge } : {}),
-                      onChanged: (target) => {
-                        hub.publish(target, { _tag: "Reload" })
-                        hub.publish(target, { _tag: "Lcm" })
-                      },
-                      onState: () => hub.publish(chatId, { _tag: "State" }),
-                      onDisplayChanged: () => notices.publish(userId, { _tag: "DisplayPrefsChanged" }),
-                      onLibraryChanged: () => notices.publish(userId, { _tag: "LibraryChanged" }),
-                      splitPhase: {
-                        kind: "post",
-                        priorSteps: writeDone?.steps ?? sw.prepSteps,
-                        priorMessages: writeDone?.messages ?? prepMessages
-                      }
-                    },
-                    resolveImages: (input) =>
-                      hydrateMessageImages(
-                        input,
-                        postModel,
-                        (id) => reader.GetMediaFile({ userId, mediaId: id }),
-                        config.dataDir
-                      )
-                  })
-                  .pipe(
-                    Stream.catch((error) =>
-                      Stream.unwrap(
-                        Effect.logWarning("Post-reply sync failed", error).pipe(
-                          Effect.tap(() =>
-                            Effect.sync(() => request.onNotice?.("Post-reply note sync failed; your reply was kept."))
-                          ),
-                          Effect.as(Stream.empty)
-                        )
-                      )
-                    )
-                  )
               })
             )
 
@@ -1275,9 +1315,10 @@ export const layer = Layer.effect(
               if (hasPrepPhase && prepModel === null) {
                 request.onNotice?.("Prep model is unavailable; using the reply model instead.")
               } else {
-                const prepSnapshot = prepAssembled.value
-                  ? (JSON.parse(prepAssembled.value.snapshot) as ContinuousSnapshot)
-                  : null
+                const prepRecentPrefix = prepAssembled.value
+                  ? (JSON.parse(prepAssembled.value.snapshot) as ContinuousSnapshot).lcm?.measure?.recentNow
+                  : undefined
+                const hasPrepSnapshot = prepAssembled.value !== null
                 const prepLoading =
                   hasPrepPhase && prepModel
                     ? yield* planToolLoading(
@@ -1337,11 +1378,27 @@ export const layer = Layer.effect(
                   reader,
                   writer: toolWriter(writer)
                 }).pipe(Effect.catchCause((cause) => serverFailure("PrepareToolSnapshots")(cause)))
-                if (Object.keys(prepared.frozen).length > 0) snapshot = { ...snapshot, agentToolState: prepared.frozen }
+                if (Object.keys(prepared.frozen).length > 0)
+                  snapshot = { ...snapshot!, agentToolState: prepared.frozen }
                 if (Object.keys(prepared.state).length > 0 && prepGeneration)
                   prepGeneration = { ...prepGeneration, agentToolState: prepared.state }
 
                 const finish = finishing(request, rolloutId)
+                const multiSnapshotJson = `${JSON.stringify({
+                  ...snapshot!,
+                  ...(request.storyAt ? { storyAt: request.storyAt } : {}),
+                  ...(decisionsOff.length ? { decisionsOff } : {})
+                }).slice(0, -1)},"agent":${JSON.stringify({
+                  mode: planned.mode,
+                  contract: plan.contract,
+                  turnCap: plan.turnCap,
+                  inspection: generation.inspection,
+                  tools: snapshotFrozenTools,
+                  ...(prepLoading?.cardSkills.length ? { cardSkills: prepLoading.cardSkills } : {}),
+                  ...(storyMcp && Object.keys(mcpChoices).length ? { mcpChoices } : {})
+                })}}`
+                rawSnapshot = undefined
+                snapshot = undefined
                 yield* Effect.acquireRelease(
                   writer.StartRollout({
                     userId,
@@ -1353,19 +1410,7 @@ export const layer = Layer.effect(
                     forkId,
                     connectionId: model.connectionId as ConnectionId,
                     modelId: model.modelId as ModelId,
-                    snapshot: `${JSON.stringify({
-                      ...snapshot,
-                      ...(request.storyAt ? { storyAt: request.storyAt } : {}),
-                      ...(decisionsOff.length ? { decisionsOff } : {})
-                    }).slice(0, -1)},"agent":${JSON.stringify({
-                      mode: planned.mode,
-                      contract: plan.contract,
-                      turnCap: plan.turnCap,
-                      inspection: generation.inspection,
-                      tools: snapshotFrozenTools,
-                      ...(prepLoading?.cardSkills.length ? { cardSkills: prepLoading.cardSkills } : {}),
-                      ...(storyMcp && Object.keys(mcpChoices).length ? { mcpChoices } : {})
-                    })}}`,
+                    snapshot: multiSnapshotJson,
                     mode: planned.mode,
                     issues: generation.issues,
                     variables: generation.variables,
@@ -1419,13 +1464,11 @@ export const layer = Layer.effect(
                       readonly wireTools: ReadonlyArray<Tool>
                     }
                   | undefined
-                let writtenText = ""
-                let writtenReasoningText = ""
-                let writtenSections: ReplySections | undefined
+                const tracker = createWriteTracker()
                 let phase2TurnPrep = ""
 
                 const phase1Stream =
-                  hasPrepPhase && prepGeneration && prepModel && prepLoading && prepSnapshot
+                  hasPrepPhase && prepGeneration && prepModel && prepLoading && hasPrepSnapshot
                     ? agentStrategy.run({
                         purpose: profile.purpose,
                         request,
@@ -1441,7 +1484,7 @@ export const layer = Layer.effect(
                         agent: {
                           plan,
                           mode: planned.mode,
-                          recentPrefix: prepSnapshot.lcm?.measure?.recentNow,
+                          recentPrefix: prepRecentPrefix,
                           allowsOutside: false,
                           tools: prepLoading.offer.tools,
                           offered: prepFrozenTools,
@@ -1463,13 +1506,7 @@ export const layer = Layer.effect(
                             rolloutId,
                             story: { mcpChoices, choicesNow: branchMcpNow(request) }
                           }),
-                          onChanged: (target) => {
-                            hub.publish(target, { _tag: "Reload" })
-                            hub.publish(target, { _tag: "Lcm" })
-                          },
-                          onState: () => hub.publish(chatId, { _tag: "State" }),
-                          onDisplayChanged: () => notices.publish(userId, { _tag: "DisplayPrefsChanged" }),
-                          onLibraryChanged: () => notices.publish(userId, { _tag: "LibraryChanged" }),
+                          ...agentCallbacks,
                           splitPhase: {
                             kind: "prep",
                             noReply: plan.noReply === true,
@@ -1478,13 +1515,7 @@ export const layer = Layer.effect(
                             }
                           }
                         },
-                        resolveImages: (input) =>
-                          hydrateMessageImages(
-                            input,
-                            prepModel,
-                            (id) => reader.GetMediaFile({ userId, mediaId: id }),
-                            config.dataDir
-                          )
+                        resolveImages: resolveImagesFor(prepModel)
                       })
                     : Stream.empty
 
@@ -1510,7 +1541,7 @@ export const layer = Layer.effect(
                         ...(referenceManifest ? { referenceManifest } : {}),
                         ...(markerSkills ? { markerSkills } : {}),
                         ...(phase2TurnPrep ? { turnPrep: phase2TurnPrep } : {}),
-                        ...(timing === "after_write" ? { writtenReply: writtenText } : {}),
+                        ...(timing === "after_write" ? { writtenReply: tracker.text() } : {}),
                         ...(timing === "after_write" && writtenReasoningTextArg
                           ? { writtenReasoning: writtenReasoningTextArg }
                           : {}),
@@ -1541,17 +1572,7 @@ export const layer = Layer.effect(
                       turnPrep,
                       priorSteps: phase1.steps,
                       priorMessages: phase1.messages,
-                      onChunk: (chunk) => {
-                        if (typeof chunk === "string") {
-                          writtenText += chunk
-                        } else if (typeof chunk === "object" && chunk !== null) {
-                          if ("reasoning" in chunk && typeof chunk.reasoning === "string") {
-                            writtenReasoningText += chunk.reasoning
-                          } else if ("sections" in chunk && chunk.sections) {
-                            writtenSections = chunk.sections
-                          }
-                        }
-                      },
+                      onChunk: tracker.onChunk,
                       onDone: (res) => {
                         writeDone = res
                       }
@@ -1568,17 +1589,8 @@ export const layer = Layer.effect(
 
                 const phase3Stream = Stream.unwrap(
                   Effect.gen(function* () {
-                    const reasoningParts: Array<string> = []
-                    const nativeReasoning = writtenReasoningText.trim()
-                    if (nativeReasoning) reasoningParts.push(nativeReasoning)
-                    const sectionReasoning = sectionsDisplay(writtenSections).trim()
-                    if (sectionReasoning && sectionReasoning !== nativeReasoning) reasoningParts.push(sectionReasoning)
-                    const combinedReasoning = reasoningParts.join("\n\n")
-                    const maxReasoningChars = 24_000
-                    const writtenReasoning =
-                      combinedReasoning.length <= maxReasoningChars
-                        ? combinedReasoning
-                        : `${combinedReasoning.slice(0, maxReasoningChars)}\n[Truncated at ${maxReasoningChars} characters.]`
+                    const writtenReasoning = tracker.writtenReasoning()
+                    const writtenText = tracker.text()
 
                     // Non-blocking after_write Sidecar fires right when Write finishes (concurrently with Post-sync & reading).
                     if (
@@ -1599,117 +1611,19 @@ export const layer = Layer.effect(
                       writtenText.trim() === ""
                     )
                       return Stream.empty
-                    const postAssembled = yield* reader
-                      .AssembleContext({
-                        userId,
-                        chatId,
-                        slotId,
-                        versionId,
-                        forkId,
-                        now: assemblyNow,
-                        timeZone: "UTC",
-                        frozen: null,
-                        partialBatch,
-                        includeVersionState: true,
-                        model: postSyncModelChoice,
-                        ...(admittedLore ? { decisions: admittedLore } : {}),
-                        agent: {
-                          instructions: postSyncInstructions(postRunTools.map((t) => t.id)),
-                          splitContract: postSyncContract(),
-                          speakerCardOnly: plan.assembly?.speakerCardOnly ?? false,
-                          splitPhase: "post",
-                          ...(postRunTools.some((t) => VISUAL_MEDIA_TOOL_IDS.has(t.id)) && assetsManifest
-                            ? { assetsManifest }
-                            : {}),
-                          ...(phase2TurnPrep ? { turnPrep: phase2TurnPrep } : {}),
-                          writtenReply: writtenText,
-                          ...(writtenReasoning ? { writtenReasoning } : {})
-                        }
-                      })
-                      .pipe(
-                        Effect.map((value) => ({ ok: true as const, value })),
-                        Effect.catch((error) =>
-                          Effect.logWarning("Post-reply sync assembly failed", error).pipe(
-                            Effect.as({ ok: false as const })
-                          )
-                        )
-                      )
-                    if (!postAssembled.ok) {
-                      request.onNotice?.("Post-reply note sync failed; your reply was kept.")
-                      return Stream.empty
-                    }
-                    const postGen = JSON.parse(postAssembled.value.generation) as Generation
-                    const postModel = postGen.model
-                    if (postModel === null) return Stream.empty
-                    const postFrozenTools: ReadonlyArray<FrozenTool> = [
-                      ...postRunTools.map(frozenTool),
-                      finishPostDefinition
-                    ]
-                    const postOutput = outputStrategy.create({
-                      prefix: null,
-                      request,
-                      generation: postGen,
-                      rolloutId
+                    return yield* buildPostSyncStream({
+                      rolloutId,
+                      outputStrategy,
+                      agentStrategy,
+                      postModelChoice: postSyncModelChoice,
+                      postTools: postRunTools,
+                      turnPrep: phase2TurnPrep,
+                      writtenReply: writtenText,
+                      writtenReasoning,
+                      priorSteps: writeDone?.steps ?? phase1.steps,
+                      priorMessages: writeDone?.messages ?? phase1.messages,
+                      includeAssetsManifest: true
                     })
-                    return agentStrategy
-                      .run({
-                        purpose: profile.purpose,
-                        request,
-                        generation: postGen,
-                        rolloutId,
-                        output: postOutput,
-                        providers,
-                        agent: {
-                          plan: {
-                            ...plan,
-                            tools: postRunTools.map((t) => t.id),
-                            turnCap: Math.min(4, plan.turnCap ?? 4)
-                          },
-                          mode: planned.mode,
-                          allowsOutside: false,
-                          tools: postRunTools,
-                          offered: postFrozenTools,
-                          kind: chat.kind,
-                          cardSkills: [],
-                          reader,
-                          writer,
-                          media: makeMediaFor(rolloutId),
-                          ...(refusalJudge ? { refusalJudge } : {}),
-                          onChanged: (target) => {
-                            hub.publish(target, { _tag: "Reload" })
-                            hub.publish(target, { _tag: "Lcm" })
-                          },
-                          onState: () => hub.publish(chatId, { _tag: "State" }),
-                          onDisplayChanged: () => notices.publish(userId, { _tag: "DisplayPrefsChanged" }),
-                          onLibraryChanged: () => notices.publish(userId, { _tag: "LibraryChanged" }),
-                          splitPhase: {
-                            kind: "post",
-                            priorSteps: writeDone?.steps ?? phase1.steps,
-                            priorMessages: writeDone?.messages ?? phase1.messages
-                          }
-                        },
-                        resolveImages: (input) =>
-                          hydrateMessageImages(
-                            input,
-                            postModel,
-                            (id) => reader.GetMediaFile({ userId, mediaId: id }),
-                            config.dataDir
-                          )
-                      })
-                      .pipe(
-                        Stream.catch((error) =>
-                          Stream.unwrap(
-                            Effect.logWarning("Post-reply sync failed", error).pipe(
-                              Effect.tap(() =>
-                                Effect.sync(() =>
-                                  request.onNotice?.("Post-reply note sync failed; your reply was kept.")
-                                )
-                              ),
-                              Effect.as(Stream.empty)
-                            )
-                          )
-                        )
-                      )
                   })
                 )
 
@@ -1720,11 +1634,11 @@ export const layer = Layer.effect(
           if (agentic && plan.assembly?.workshop) {
             // Even an empty list tracks dispatch.
             const turnEvents = notes.flatMap((note, i) =>
-              snapshot.pieces.some((piece) => piece.id === `workshop:turn-note:${i}` && piece.messages.length)
+              snapshot!.pieces.some((piece) => piece.id === `workshop:turn-note:${i}` && piece.messages.length)
                 ? note.events
                 : []
             )
-            snapshot = { ...snapshot, turnEvents }
+            snapshot = { ...snapshot!, turnEvents }
           }
           const rolloutId = uuidv7()
           if (agentic) {
@@ -1743,9 +1657,28 @@ export const layer = Layer.effect(
               writer: toolWriter(writer)
             }).pipe(Effect.catchCause((cause) => serverFailure("PrepareToolSnapshots")(cause)))
             // The snapshot keeps the frozen form; this run reads the prepared state itself.
-            if (Object.keys(prepared.frozen).length > 0) snapshot = { ...snapshot, agentToolState: prepared.frozen }
+            if (Object.keys(prepared.frozen).length > 0) snapshot = { ...snapshot!, agentToolState: prepared.frozen }
             if (Object.keys(prepared.state).length > 0) generation = { ...generation, agentToolState: prepared.state }
           }
+          const snapshotSendNudge = snapshot!.sendNudge
+          const snapshotRecentPrefix = snapshot!.lcm?.measure?.recentNow
+          const startSnapshotJson = agentic
+            ? `${JSON.stringify({ ...snapshot!, ...(request.storyAt ? { storyAt: request.storyAt } : {}), ...(decisionsOff.length ? { decisionsOff } : {}) }).slice(0, -1)},"agent":${JSON.stringify(
+                {
+                  mode: planned.mode,
+                  contract: plan.contract,
+                  turnCap: plan.turnCap,
+                  inspection: generation.inspection,
+                  tools: frozenTools,
+                  ...(cardSkills.length ? { cardSkills } : {}),
+                  ...(storyMcp && Object.keys(mcpChoices).length ? { mcpChoices } : {})
+                }
+              )}}`
+            : decisionsOff.length
+              ? `${rawSnapshot!.slice(0, -1)},"decisionsOff":${JSON.stringify(decisionsOff)}}`
+              : rawSnapshot!
+          rawSnapshot = undefined
+          snapshot = undefined
           const finish = finishing(request, rolloutId)
           // Opened and closed as a resource of the stream's scope: once it's open, it's closed
           // whenever and however the generation ends, a stop before the first token included.
@@ -1761,21 +1694,7 @@ export const layer = Layer.effect(
               connectionId: model.connectionId as ConnectionId,
               modelId: model.modelId as ModelId,
               // An agent turn's tools and contract are frozen with its context (spec/AGENTIC.md §3.3).
-              snapshot: agentic
-                ? `${JSON.stringify({ ...snapshot, ...(request.storyAt ? { storyAt: request.storyAt } : {}), ...(decisionsOff.length ? { decisionsOff } : {}) }).slice(0, -1)},"agent":${JSON.stringify(
-                    {
-                      mode: planned.mode,
-                      contract: plan.contract,
-                      turnCap: plan.turnCap,
-                      inspection: generation.inspection,
-                      tools: frozenTools,
-                      ...(cardSkills.length ? { cardSkills } : {}),
-                      ...(storyMcp && Object.keys(mcpChoices).length ? { mcpChoices } : {})
-                    }
-                  )}}`
-                : decisionsOff.length
-                  ? `${assembled.snapshot.slice(0, -1)},"decisionsOff":${JSON.stringify(decisionsOff)}}`
-                  : assembled.snapshot,
+              snapshot: startSnapshotJson,
               ...(agentic ? { mode: planned.mode } : {}),
               issues: generation.issues,
               variables: generation.variables,
@@ -1826,9 +1745,9 @@ export const layer = Layer.effect(
               ? {
                   agent: {
                     plan,
-                    ...(snapshot.sendNudge === undefined ? {} : { sendNudge: snapshot.sendNudge }),
+                    ...(snapshotSendNudge === undefined ? {} : { sendNudge: snapshotSendNudge }),
                     mode: planned.mode,
-                    recentPrefix: snapshot.lcm?.measure?.recentNow,
+                    recentPrefix: snapshotRecentPrefix,
                     allowsOutside: profile.allowsOutside,
                     tools: offer.tools,
                     offered: frozenTools,
@@ -1853,18 +1772,11 @@ export const layer = Layer.effect(
                       rolloutId,
                       ...(profile.allowsOutside ? {} : { story: { mcpChoices, choicesNow: branchMcpNow(request) } })
                     }),
-                    onChanged: (target) => {
-                      hub.publish(target, { _tag: "Reload" })
-                      hub.publish(target, { _tag: "Lcm" })
-                    },
-                    onState: () => hub.publish(chatId, { _tag: "State" }),
-                    onDisplayChanged: () => notices.publish(userId, { _tag: "DisplayPrefsChanged" }),
-                    onLibraryChanged: () => notices.publish(userId, { _tag: "LibraryChanged" })
+                    ...agentCallbacks
                   }
                 }
               : {}),
-            resolveImages: (input) =>
-              hydrateMessageImages(input, model, (id) => reader.GetMediaFile({ userId, mediaId: id }), config.dataDir)
+            resolveImages: resolveImagesFor(model)
           })
           return parsed(request, generation, emptyAfterPrefill(request, generation, agentic, reply))
         })

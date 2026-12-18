@@ -76,15 +76,29 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
         prepareTextTokens(assembler.textCounters.list(), usable),
         usable.context
       )
-      const path = slots.map((slot) => ({
-        ...slot,
-        content: workshopText(slot.content, slot.versionId ? transcripts.get(slot.versionId) : undefined),
-        images:
-          slot.images?.map((image) => ({
-            ...image,
-            estimate: estimateImage(image, imageTarget, assembler.imageTokens.list(), facts)
-          })) ?? []
-      }))
+      const path = slots.map((slot) => {
+        const material = slot.versionId ? transcripts.get(slot.versionId) : undefined
+        const content = workshopText(slot.content, material)
+        let contentLength = slot.contentLength ?? slot.content.length
+        if (slot.content === "" && contentLength > 0) {
+          if (material) {
+            const extra = workshopText("", material)
+            if (extra.length > 0) contentLength += 1 + extra.length
+          }
+        } else {
+          contentLength = content.length
+        }
+        return {
+          ...slot,
+          content: slot.content === "" && (slot.contentLength ?? 0) > 0 ? "" : content,
+          contentLength,
+          images:
+            slot.images?.map((image) => ({
+              ...image,
+              estimate: estimateImage(image, imageTarget, assembler.imageTokens.list(), facts)
+            })) ?? []
+        }
+      })
       return path
     })
   return {
@@ -94,7 +108,7 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
         const audience = key ?? null
         const identities = audience === null ? undefined : audienceIds(audience)
         const view = identities === undefined ? undefined : { identities }
-        yield* lcmPath(sql, userId, chatId, leafSlotId, leafSlotId)
+        yield* lcmPath(sql, userId, chatId, leafSlotId, leafSlotId, Number.MAX_SAFE_INTEGER, undefined, false)
         const sources = sqlSources(sql, { userId, chatId, next: true, cut: leafSlotId })
         const events = yield* Effect.flatMap(AssemblySources, (s) => s.events(leafSlotId)).pipe(
           Effect.provide(sources.layer)
@@ -159,7 +173,8 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
           leafSlotId,
           layer.cursor ?? undefined,
           Number.MAX_SAFE_INTEGER,
-          identities
+          identities,
+          false
         )
         const path = yield* costed(userId, chatId, readPath, usable)
         const onPath = new Set(path.map((s) => s.id))
@@ -307,7 +322,8 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
           job.lastSlotId,
           job.firstSlotId,
           Number.MAX_SAFE_INTEGER,
-          identities
+          identities,
+          job.level === 1
         )
         if (chain[0]?.id !== job.firstSlotId || chain.some((s) => s.generating))
           return yield* new AssemblyFailed({

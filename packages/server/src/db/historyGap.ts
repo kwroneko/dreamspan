@@ -9,6 +9,7 @@ import type { SqlClient } from "effect/sql"
 import type { ContextSnapshot, SourcePins } from "../assembler/types.ts"
 import { shownIn, slotDeletedIn } from "./forkState.ts"
 import { contextExcludedIn } from "./lcmVisibility.ts"
+import { pathSegments } from "./pathSegments.ts"
 
 interface HistoryGap {
   /** The position of the last message the budget left out; null: the budget left none out. */
@@ -67,22 +68,34 @@ export const historyGap = (
         null
       )
       if (oldest !== null) {
-        const [above] = yield* sql<{ sendable: number; hidden: number }>`WITH RECURSIVE up(id, depth) AS (
-            SELECT parent_slot_id, depth - 1 FROM slots WHERE id = ${oldest[0]} AND chat_id = ${chatId}
-              AND parent_slot_id IS NOT NULL
-            UNION ALL
-            SELECT s.parent_slot_id, u.depth - 1 FROM slots s JOIN up u ON s.id = u.id
-            WHERE s.parent_slot_id IS NOT NULL AND u.depth - 1 > ${through}
-          )
-          SELECT coalesce(sum(CASE WHEN ${contextExcludedIn(sql, fork)} = 0 AND v.status <> 'failed'
+        const [sendable] = yield* sql<{ found: number }>`${pathSegments(sql, chatId, oldest[0], null)}
+          SELECT 1 AS found FROM segments g
+          WHERE g.hi >= ${through} + 1 AND EXISTS (
+            SELECT 1 FROM slots s
+            JOIN versions v ON v.id = ${shownIn(sql, fork, "s")}
+            WHERE s.chain_id = g.chain_id AND s.depth BETWEEN max(g.lo, ${through} + 1) AND g.hi
+              AND s.id <> ${oldest[0]} AND NOT ${slotDeletedIn(sql, fork, "s")}
+              AND ${contextExcludedIn(sql, fork)} = 0 AND v.status <> 'failed'
               AND (v.content_length > 0 OR EXISTS (SELECT 1 FROM version_attachments a WHERE a.version_id = v.id))
-              THEN 1 ELSE 0 END), 0) AS sendable,
-            coalesce(sum(${contextExcludedIn(sql, fork)} = 1), 0) AS hidden
-          FROM up JOIN slots s ON s.id = up.id JOIN versions v ON v.id = ${shownIn(sql, fork, "s")}
-          WHERE up.depth > ${through} AND NOT ${slotDeletedIn(sql, fork, "s")}`
+            ORDER BY s.depth DESC LIMIT 1
+          )
+          LIMIT 1`
         // Something above would be sent too: the first message isn't known from here.
-        if ((above?.sendable ?? 0) > 0) return { cutThrough, hiddenBefore: null } satisfies HistoryGap
-        hidden ||= (above?.hidden ?? 0) > 0
+        if (sendable) return { cutThrough, hiddenBefore: null } satisfies HistoryGap
+        if (!hidden) {
+          const [hasHidden] = yield* sql<{ found: number }>`${pathSegments(sql, chatId, oldest[0], null)}
+            SELECT 1 AS found FROM segments g
+            WHERE g.hi >= ${through} + 1 AND EXISTS (
+              SELECT 1 FROM slots s
+              JOIN versions v ON v.id = ${shownIn(sql, fork, "s")}
+              WHERE s.chain_id = g.chain_id AND s.depth BETWEEN max(g.lo, ${through} + 1) AND g.hi
+                AND s.id <> ${oldest[0]} AND NOT ${slotDeletedIn(sql, fork, "s")}
+                AND ${contextExcludedIn(sql, fork)} = 1
+              ORDER BY s.depth DESC LIMIT 1
+            )
+            LIMIT 1`
+          hidden = hasHidden !== undefined
+        }
       }
     }
     return { cutThrough, hiddenBefore: hidden ? firstSendable : null } satisfies HistoryGap

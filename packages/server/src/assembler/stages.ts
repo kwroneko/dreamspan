@@ -703,7 +703,7 @@ const historyStage: AssemblerStage = {
       )
       const budget = contextBudget(assembly)
       const scripted = new Map<string, Scripted>()
-      let entries: ReadonlyArray<HistoryEntry> = []
+      const windows: Array<ReadonlyArray<HistoryEntry>> = []
       let leaf = historyLeafOf(target)
       let tokens = 0
       let depth = 0
@@ -715,11 +715,12 @@ const historyStage: AssemblerStage = {
         const read = yield* sources.history(leaf, HISTORY_WINDOW, assembly.lcm?.cursor ?? undefined)
         // In a separate context, what the speaker missed is left out before the budget counts it.
         const window = { ...read, entries: yield* withoutUnknown(assembly, read.entries) }
-        entries = [...window.entries, ...entries]
+        windows.push(window.entries)
         // A template's stored text isn't what it expands to, which may be nothing: it counts as
         // nothing here, so it never ends the read early.
         const verbatim: Array<{ readonly entry: HistoryEntry; readonly depth: number }> = []
-        for (const entry of [...window.entries].reverse()) {
+        for (let i = window.entries.length - 1; i >= 0; i--) {
+          const entry = window.entries[i]!
           if (!entry.inContext) continue
           if (entry.macroMode === "verbatim") verbatim.push({ entry, depth })
           depth++
@@ -738,6 +739,11 @@ const historyStage: AssemblerStage = {
           tokens += tokensOf({ content: result.text }, assembly.countText)
         })
         leaf = window.older
+      }
+      const entries: Array<HistoryEntry> = []
+      for (let i = windows.length - 1; i >= 0; i--) {
+        const chunk = windows[i]!
+        for (let j = 0; j < chunk.length; j++) entries.push(chunk[j]!)
       }
       assembly.history = entries
       assembly.historyOmitted =
@@ -2696,16 +2702,24 @@ const composeStage = sync("compose", (assembly) => {
     )
     return cost(candidate(projected.length, Number.POSITIVE_INFINITY, false, true, false))
   }
-  let lowReserve = 0,
-    highReserve = allowance * 4
-  while (lowReserve < highReserve) {
-    const mid = Math.ceil((lowReserve + highReserve) / 2)
-    if (reserveNotes(mid) <= fixedCost + allowance) lowReserve = mid
-    else highReserve = mid - 1
+  let totalExtra = 0
+  for (const note of notes) {
+    totalExtra += Math.max(0, (sizes[note.id] ?? note.text.text.length) - note.text.text.length)
   }
-  reserveNotes(lowReserve)
+  let lowReserve = 0
+  if (totalExtra > 0 && allowance > 0) {
+    let highReserve = Math.min(allowance * 4, totalExtra)
+    while (lowReserve < highReserve) {
+      const mid = Math.ceil((lowReserve + highReserve) / 2)
+      if (reserveNotes(mid) <= fixedCost + allowance) lowReserve = mid
+      else highReserve = mid - 1
+    }
+    if (lowReserve > 0) reserveNotes(lowReserve)
+    else reservedPlacement = actualPlacement
+  }
   const budgetCost = (start: number, withExamples = true, includeFailures = true) => {
     const actual = cost(candidate(start, Number.POSITIVE_INFINITY, withExamples, false, includeFailures))
+    if (lowReserve === 0) return actual
     const reserved = cost(candidate(start, Number.POSITIVE_INFINITY, withExamples, true, includeFailures))
     return Math.max(actual, Math.min(reserved, actual + allowance))
   }

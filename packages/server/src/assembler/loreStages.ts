@@ -17,15 +17,77 @@ import { applyScripts, PLACEMENT } from "./regex.ts"
 import type { LorebookEntry } from "@dreamspan/shared/docs/lorebook.ts"
 
 /** A separate stream: probability never consumes the macros' random draws. */
-const randomFor = (input: string) => {
+const randomFromSeed = (seed: number) => () => {
+  seed = (seed + 0x6d2b79f5) | 0
+  let n = Math.imul(seed ^ (seed >>> 15), seed | 1)
+  n ^= n + Math.imul(n ^ (n >>> 7), n | 61)
+  return ((n ^ (n >>> 14)) >>> 0) / 4294967296
+}
+
+const HEX = "0123456789abcdef"
+
+/** Streaming FNV-1a (UTF-16 code units), bit-exact with `randomFor(JSON.stringify(...))`. */
+const makeFnv1a = () => {
   let seed = 2166136261
-  for (let i = 0; i < input.length; i++) seed = Math.imul(seed ^ input.charCodeAt(i), 16777619)
-  return () => {
-    seed = (seed + 0x6d2b79f5) | 0
-    let n = Math.imul(seed ^ (seed >>> 15), seed | 1)
-    n ^= n + Math.imul(n ^ (n >>> 7), n | 61)
-    return ((n ^ (n >>> 14)) >>> 0) / 4294967296
+  const code = (c: number) => {
+    seed = Math.imul(seed ^ c, 16777619)
   }
+  const str = (s: string) => {
+    for (let i = 0; i < s.length; i++) seed = Math.imul(seed ^ s.charCodeAt(i), 16777619)
+  }
+  const hexEscape = (c: number) => {
+    code(0x5c)
+    code(0x75)
+    code(HEX.charCodeAt((c >>> 12) & 0xf))
+    code(HEX.charCodeAt((c >>> 8) & 0xf))
+    code(HEX.charCodeAt((c >>> 4) & 0xf))
+    code(HEX.charCodeAt(c & 0xf))
+  }
+  /** Feeds ECMA-262 `QuoteJSONString(s)` directly into FNV-1a with zero allocation. */
+  const jsonString = (s: string) => {
+    code(0x22)
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charCodeAt(i)
+      if (c === 0x22 || c === 0x5c) {
+        code(0x5c)
+        code(c)
+      } else if (c < 0x20) {
+        if (c === 0x08) {
+          code(0x5c)
+          code(0x62)
+        } else if (c === 0x09) {
+          code(0x5c)
+          code(0x74)
+        } else if (c === 0x0a) {
+          code(0x5c)
+          code(0x6e)
+        } else if (c === 0x0c) {
+          code(0x5c)
+          code(0x66)
+        } else if (c === 0x0d) {
+          code(0x5c)
+          code(0x72)
+        } else hexEscape(c)
+      } else if (c >= 0xd800 && c <= 0xdbff) {
+        if (i + 1 < s.length) {
+          const next = s.charCodeAt(i + 1)
+          if (next >= 0xdc00 && next <= 0xdfff) {
+            code(c)
+            code(next)
+            i++
+            continue
+          }
+        }
+        hexEscape(c)
+      } else if (c >= 0xdc00 && c <= 0xdfff) {
+        hexEscape(c)
+      } else {
+        code(c)
+      }
+    }
+    code(0x22)
+  }
+  return { code, str, jsonString, random: () => randomFromSeed(seed) }
 }
 
 export const lorebooksStage: AssemblerStage = {
@@ -127,8 +189,34 @@ export const loreActivationStage: AssemblerStage = {
             }
           : {})
       })
+      const inputById = new Map<string, LorebookInput>()
+      const optionsByBook = new Map<string, ReturnType<typeof optionsFor>>()
+      for (const book of inputs) {
+        if (!inputById.has(book.id)) {
+          inputById.set(book.id, book)
+          optionsByBook.set(book.id, optionsFor(book))
+        }
+      }
+      const previewKey = (id: string, key: string, options: ReturnType<typeof optionsFor>) => {
+        if (
+          sharedWork.remaining > 0 &&
+          key.length <= 262_144 &&
+          !key.includes("{{") &&
+          !key.includes("<") &&
+          !key.includes("\\") &&
+          !key.includes("\u0000")
+        ) {
+          if (key.length === 0) return ""
+          const cost = key.length * 2 + 1
+          if (cost <= sharedWork.remaining) {
+            sharedWork.remaining -= cost
+            return key
+          }
+        }
+        return env.preview(id, key, options)
+      }
       const books = inputs.map((book) => {
-        const options = optionsFor(book)
+        const options = optionsByBook.get(book.id) ?? optionsFor(book)
         return {
           id: book.id,
           document: {
@@ -143,8 +231,8 @@ export const loreActivationStage: AssemblerStage = {
               const id = `lore:${book.id}:${entry.uid}`
               return {
                 ...entry,
-                keys: entry.keys.map((key, i) => env.preview(`${id}:key:${i}`, key, options)),
-                secondary_keys: entry.secondary_keys.map((key, i) => env.preview(`${id}:secondary:${i}`, key, options))
+                keys: entry.keys.map((key, i) => previewKey(`${id}:key:${i}`, key, options)),
+                secondary_keys: entry.secondary_keys.map((key, i) => previewKey(`${id}:secondary:${i}`, key, options))
               }
             })
           }
@@ -227,6 +315,29 @@ export const loreActivationStage: AssemblerStage = {
         Object.assign(assembly.frozen, fallback.previewEffects.frozen)
         assembly.issues.push(...fallback.previewEffects.issues)
       }
+      const random = () => {
+        const hash = makeFnv1a()
+        const prefix = JSON.stringify([
+          need(assembly, "target"),
+          assembly.request.now,
+          inputs.map((b) => [b.id, b.revision]),
+          [...cast.characters, ...cast.personas].map((c) => c.revision)
+        ])
+        hash.str(prefix.slice(0, -1))
+        hash.str(",[")
+        const history = need(assembly, "history")
+        for (let i = 0; i < history.length; i++) {
+          if (i > 0) hash.code(0x2c)
+          const entry = history[i]!
+          hash.code(0x5b)
+          hash.jsonString(entry.versionId)
+          hash.code(0x2c)
+          hash.jsonString(entry.content)
+          hash.code(0x5d)
+        }
+        hash.str("]]")
+        return hash.random()
+      }
       const result =
         assembly.request.loreFallback ??
         matchLorebooks(
@@ -240,23 +351,11 @@ export const loreActivationStage: AssemblerStage = {
             recursive: true,
             estimateByLength: true
           },
-          randomFor(
-            JSON.stringify([
-              need(assembly, "target"),
-              assembly.request.now,
-              inputs.map((b) => [b.id, b.revision]),
-              [...cast.characters, ...cast.personas].map((c) => c.revision),
-              need(assembly, "history").map((e) => [e.versionId, e.content])
-            ])
-          ),
+          random(),
           estimateTokens,
           ({ book, entry }) => {
             if (!sharedWork.remaining) return undefined
-            const text = env.preview(
-              `lore:${book}:${entry.uid}:content`,
-              entry.content,
-              optionsFor(inputs.find((b) => b.id === book)!)
-            )
+            const text = env.preview(`lore:${book}:${entry.uid}:content`, entry.content, optionsByBook.get(book)!)
             return sharedWork.remaining ? text : undefined
           }
         )
@@ -276,7 +375,7 @@ export const loreActivationStage: AssemblerStage = {
           }
         }
       const record = (book: string, uid: number, activation: LoreRecord, text: string) => {
-        const input = inputs.find((b) => b.id === book)!
+        const input = inputById.get(book)!
         return env.verbatim(
           `lore:${book}:${uid}`,
           { kind: "lorebook", book, revision: input.revision, uid, activation },
@@ -307,7 +406,7 @@ export const loreActivationStage: AssemblerStage = {
           record(a.book, a.entry.uid, { status: "activated", step: a.step, why: a.why }, a.entry.content)
         ),
         book: a.book,
-        revision: inputs.find((b) => b.id === a.book)!.revision
+        revision: inputById.get(a.book)!.revision
       }))
       // Entries pinned above the history stay while its start holds (DESIGN §1.3), matched or
       // not; composition lets them go if the start moves this turn. A changed configuration
@@ -317,12 +416,29 @@ export const loreActivationStage: AssemblerStage = {
         !need(assembly, "mode").loreBelowHistory && prior?.configuration === configurationOf(assembly)
           ? (prior.pinnedLore ?? [])
           : []
+      const activatedKeys = new Set(lore.map((e) => `${e.book}:${e.entry.uid}`))
+      const pinnedOnlyKeys = new Set<string>()
+      const entriesByBook =
+        pins.length > 0
+          ? new Map(
+              inputs.map((b) => [
+                `${b.id}:${b.revision}`,
+                new Map(b.doc.entries.filter((e) => e.enabled).map((e) => [e.uid, e]))
+              ])
+            )
+          : undefined
       for (const pin of pins) {
-        if (lore.some((e) => e.book === pin.book && e.entry.uid === pin.uid)) continue
-        const book = inputs.find((b) => b.id === pin.book && b.revision === pin.revision)
-        const entry = book?.doc.entries.find((e) => e.uid === pin.uid && e.enabled)
-        if (!book || !entry || !characterFilterPasses(entry.character_filter, speaker)) continue
-        const content = env.preview(`lore:${book.id}:${entry.uid}:content`, entry.content, optionsFor(book))
+        const pinKey = `${pin.book}:${pin.uid}`
+        if (activatedKeys.has(pinKey)) continue
+        const book = inputById.get(pin.book)
+        if (!book || book.revision !== pin.revision) continue
+        const entry = entriesByBook?.get(`${pin.book}:${pin.revision}`)?.get(pin.uid)
+        if (!entry || !characterFilterPasses(entry.character_filter, speaker)) continue
+        const content = env.preview(
+          `lore:${book.id}:${entry.uid}:content`,
+          entry.content,
+          optionsByBook.get(book.id) ?? optionsFor(book)
+        )
         lore.push({
           entry: { ...entry, content },
           piece: scripted(
@@ -334,6 +450,8 @@ export const loreActivationStage: AssemblerStage = {
           revision: book.revision,
           pinnedOnly: true
         })
+        activatedKeys.add(pinKey)
+        pinnedOnlyKeys.add(pinKey)
       }
       // What the `lore` decision point would ask: enabled entries with a question that nothing
       // included. Only for a reply's first assembly; the caller asks, then assembles again.
@@ -368,10 +486,10 @@ export const loreActivationStage: AssemblerStage = {
           .map(({ key }, i) => [key, i])
       )
       const rankOf = (e: (typeof lore)[number]) => rank.get(`${e.book}:${e.entry.uid}`) ?? rank.size
-      if (lore.some((e) => e.pinnedOnly)) lore.sort((a, b) => rankOf(a) - rankOf(b))
+      if (pinnedOnlyKeys.size > 0) lore.sort((a, b) => rankOf(a) - rankOf(b))
       assembly.lore = lore
       for (const s of result.skipped)
-        if (!lore.some((e) => e.pinnedOnly && e.book === s.book && e.entry.uid === s.entry.uid))
+        if (!pinnedOnlyKeys.has(`${s.book}:${s.entry.uid}`))
           record(s.book, s.entry.uid, { status: "skipped", step: s.step, reason: s.reason }, "")
       for (const issue of result.issues)
         assembly.issues.push({

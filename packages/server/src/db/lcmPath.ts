@@ -25,6 +25,8 @@ export interface LcmSlot {
   /** 1 for an inserted message. */
   inserted: number
   content: string
+  /** Character length of `content` (populated even when `includeContent` is false). */
+  contentLength?: number | undefined
   /** Owner-scoped attachment metadata; the planning reader adds estimates for its model. */
   images?: ReadonlyArray<RequestImage>
   versionId: Summary["inputs"][number]["versionId"]
@@ -54,6 +56,7 @@ const choiceColumns = (sql: SqlClient.SqlClient, includeContent = true) => {
           ? sql`CASE WHEN ${live} AND v.status NOT IN ('generating','failed') THEN CASE WHEN v.content_length > 0 THEN t.content WHEN EXISTS(SELECT 1 FROM version_attachments a WHERE a.version_id = v.id AND a.kind <> 'file') THEN '[Image]' WHEN EXISTS(SELECT 1 FROM version_attachments a WHERE a.version_id = v.id) THEN '[File]' ELSE '' END ELSE '' END AS content,`
           : sql`'' AS content,`
       }
+      CASE WHEN ${live} AND v.status NOT IN ('generating','failed') THEN CASE WHEN v.content_length > 0 THEN v.content_length WHEN EXISTS(SELECT 1 FROM version_attachments a WHERE a.version_id = v.id AND a.kind <> 'file') THEN 7 WHEN EXISTS(SELECT 1 FROM version_attachments a WHERE a.version_id = v.id) THEN 6 ELSE 0 END ELSE 0 END AS contentLength,
       (SELECT json_group_array(json_object('mediaId',m.id,'sha256',m.sha256,'width',m.width,'height',m.height))
         FROM version_attachments a JOIN media_assets m ON m.id=a.media_id WHERE a.version_id=v.id AND a.kind <> 'file' AND coalesce((SELECT ie.flag FROM choices ie
           WHERE ie.kind='image_exclude' AND ie.target_id=(${sql.literal(originalSql("v"))}) || ':' || a.media_id),0) <> 1 ORDER BY a.ordinal) AS images_json,
@@ -92,6 +95,8 @@ export const lcmPathColumns = (
         AND NOT ${base ? sql`(v.deleted_at IS NOT NULL OR v.purged_at IS NOT NULL)` : shownVersionDeletedIn(sql, fork, "v")} AND v.status NOT IN ('generating','failed') THEN CASE WHEN v.content_length > 0 THEN t.content WHEN EXISTS(SELECT 1 FROM version_attachments a WHERE a.version_id = v.id AND a.kind <> 'file') THEN '[Image]' WHEN EXISTS(SELECT 1 FROM version_attachments a WHERE a.version_id = v.id) THEN '[File]' ELSE '' END ELSE '' END AS content,`
           : sql`'' AS content,`
       }
+      CASE WHEN NOT ${base ? sql`(s.deleted_at IS NOT NULL OR s.purged_at IS NOT NULL)` : slotDeletedIn(sql, fork, "s")} AND ${base ? sql`s.context_excluded` : contextExcludedIn(sql, fork)} = 0
+        AND NOT ${base ? sql`(v.deleted_at IS NOT NULL OR v.purged_at IS NOT NULL)` : shownVersionDeletedIn(sql, fork, "v")} AND v.status NOT IN ('generating','failed') THEN CASE WHEN v.content_length > 0 THEN v.content_length WHEN EXISTS(SELECT 1 FROM version_attachments a WHERE a.version_id = v.id AND a.kind <> 'file') THEN 7 WHEN EXISTS(SELECT 1 FROM version_attachments a WHERE a.version_id = v.id) THEN 6 ELSE 0 END ELSE 0 END AS contentLength,
       (SELECT json_group_array(json_object('mediaId',m.id,'sha256',m.sha256,'width',m.width,'height',m.height))
         FROM version_attachments a JOIN media_assets m ON m.id=a.media_id WHERE a.version_id=v.id AND a.kind <> 'file' AND NOT ${base ? sql`0` : imageExcludedIn(sql, fork, `(${originalSql("v")})`, "a.media_id")} ORDER BY a.ordinal) AS images_json,
       (SELECT count(*) FROM version_history h WHERE h.version_id = v.id) AS amendCount,
@@ -151,13 +156,21 @@ export const lcmPath = (
         )
         for (const version of projected.values()) if (!version.readable) known.delete(version.versionId)
 
-        return path.map((slot) =>
-          slot.versionId === null || known.has(slot.versionId)
-            ? projected.has(slot.versionId ?? "")
-              ? { ...slot, content: projected.get(slot.versionId!)!.content ?? slot.content }
-              : slot
-            : { ...slot, versionId: null, content: "", images: [], amendCount: 0 }
-        )
+        return path.map((slot) => {
+          if (slot.versionId === null || known.has(slot.versionId)) {
+            const proj = projected.get(slot.versionId ?? "")
+            if (proj) {
+              const content = proj.content ?? slot.content
+              return {
+                ...slot,
+                content,
+                contentLength: proj.content !== undefined ? proj.content.length : (slot.contentLength ?? 0)
+              }
+            }
+            return slot
+          }
+          return { ...slot, versionId: null, content: "", contentLength: 0, images: [], amendCount: 0 }
+        })
       })
 
 const wholePath = (

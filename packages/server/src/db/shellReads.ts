@@ -802,12 +802,29 @@ export const makeShellReadHandlers = Effect.gen(function* () {
   // `fork_shell_stamps` move past that stamp): the others are walked from the kept tree and
   // stored as computed at that stamp, so a reply streaming into a long chat doesn't make every
   // part read its tree again. The forks it reached wait for a new read of the tree.
+  const PARTS_IDLE_MS = 30_000
   let parts: {
     readonly userId: string
     readonly userStamp: number
     readonly stamps: Map<string, number>
     readonly resolver: PathResolver
   } | null = null
+  let partsTimer: ReturnType<typeof setTimeout> | undefined
+  const clearParts = () => {
+    parts = null
+    if (partsTimer !== undefined) {
+      clearTimeout(partsTimer)
+      partsTimer = undefined
+    }
+  }
+  const touchParts = () => {
+    if (partsTimer !== undefined) clearTimeout(partsTimer)
+    partsTimer = setTimeout(() => {
+      parts = null
+      partsTimer = undefined
+    }, PARTS_IDLE_MS)
+    partsTimer.unref()
+  }
   const materialize = (userId: string, partial: boolean) =>
     Effect.gen(function* () {
       const state = yield* shellState(userId, false, undefined, partial)
@@ -900,7 +917,7 @@ export const makeShellReadHandlers = Effect.gen(function* () {
         )
         const total = [...byStaleChat.values()].reduce((n, forks) => n + forks.length, 0)
         if (total === 0) {
-          parts = null
+          clearParts()
           return { chats: [], remaining: 0 }
         }
         // A fork a write reached after its chat's tree was read: walked once the tree is read again.
@@ -913,6 +930,7 @@ export const makeShellReadHandlers = Effect.gen(function* () {
           [...byStaleChat.values()].every((forks) => !forks.some((fork) => kept(parts!, fork)))
         )
           parts = { userId, userStamp, stamps: new Map(), resolver: makePathResolver(sql, true) }
+        touchParts()
         const current = parts
         // A chat not read yet is read in this part, at its stamp now (read before its tree, so its
         // summaries never claim a later stamp than what they were computed from).
@@ -949,7 +967,8 @@ export const makeShellReadHandlers = Effect.gen(function* () {
               )
           }
         // Nothing to keep the trees for once the last part is done.
-        if (done.length === total) parts = null
+        if (done.length === total) clearParts()
+        else touchParts()
         const byChat = new Map<string, Array<ForkSummary>>()
         for (const summary of done) byChat.set(summary.chatId, [...(byChat.get(summary.chatId) ?? []), summary])
         return {

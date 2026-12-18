@@ -28,6 +28,17 @@ const LIFETIMES: Record<CacheKind, { readonly ms: number; readonly from: "create
   response: { ms: 30 * DAY, from: "used" }
 }
 export const DEFAULT_CAP_BYTES = 1024 ** 3
+/** Bounded hot in-memory LRU for parsed entry values; misses read back from disk. */
+const HOT_LRU_MAX_BYTES = 32 * 1024 * 1024
+
+interface CacheMeta {
+  readonly key: CacheKey
+  readonly blob: string | null
+  readonly blobSize: number
+  readonly created: number
+  used: number
+  readonly generation: number
+}
 
 export interface CacheKey {
   readonly user: string
@@ -90,7 +101,11 @@ export const makeSourceCache = (options: SourceCacheOptions) => {
   const root = join(options.dataDir, "cache", "sources")
   const entriesDir = join(root, "entries")
   const blobsDir = join(root, "blobs")
-  const index = new Map<string, CacheEntry>()
+  const index = new Map<string, CacheMeta>()
+  const entryMeta = new WeakMap<CacheEntry, CacheMeta>()
+  const hotValues = new Map<string, { readonly value: unknown; readonly bytes: number; readonly generation: number }>()
+  let hotBytes = 0
+  let nextGeneration = 0
   /** How many entries name each blob, and the bytes of the blob with its derivatives. */
   const blobRefs = new Map<string, number>()
   const blobBytes = new Map<string, number>()
@@ -105,7 +120,66 @@ export const makeSourceCache = (options: SourceCacheOptions) => {
 
   const entryFile = (k: string) => join(entriesDir, `${sha256(k)}.json`)
 
-  const expired = (entry: CacheEntry, t = now()) => {
+  const hotDelete = (k: string) => {
+    const existing = hotValues.get(k)
+    if (!existing) return
+    hotBytes -= existing.bytes
+    hotValues.delete(k)
+  }
+
+  const hotGet = (
+    k: string,
+    generation: number
+  ): { readonly hit: true; readonly value: unknown } | { readonly hit: false } => {
+    const existing = hotValues.get(k)
+    if (!existing || existing.generation !== generation) return { hit: false }
+    hotValues.delete(k)
+    hotValues.set(k, existing)
+    return { hit: true, value: existing.value }
+  }
+
+  const hotSet = (k: string, value: unknown, bytes: number, generation: number) => {
+    hotDelete(k)
+    if (bytes > HOT_LRU_MAX_BYTES) return
+    while (hotBytes + bytes > HOT_LRU_MAX_BYTES) {
+      const oldest = hotValues.keys().next()
+      if (oldest.done) break
+      hotDelete(oldest.value)
+    }
+    hotValues.set(k, { value, bytes, generation })
+    hotBytes += bytes
+  }
+
+  const materialize = (meta: CacheMeta, value: unknown): CacheEntry => {
+    const entry: CacheEntry = {
+      key: meta.key,
+      value,
+      blob: meta.blob,
+      blobSize: meta.blobSize,
+      created: meta.created,
+      used: meta.used
+    }
+    entryMeta.set(entry, meta)
+    return entry
+  }
+
+  const readValue = async (
+    k: string,
+    meta: CacheMeta
+  ): Promise<{ readonly ok: true; readonly value: unknown } | { readonly ok: false }> => {
+    const cached = hotGet(k, meta.generation)
+    if (cached.hit) return { ok: true, value: cached.value }
+    try {
+      const text = await readFile(entryFile(k), "utf8")
+      const parsed = JSON.parse(text) as CacheEntry
+      if (index.get(k) === meta) hotSet(k, parsed.value, text.length, meta.generation)
+      return { ok: true, value: parsed.value }
+    } catch {
+      return { ok: false }
+    }
+  }
+
+  const expired = (entry: CacheMeta, t = now()) => {
     const life = LIFETIMES[entry.key.kind]
     return t - (life.from === "created" ? entry.created : entry.used) > life.ms
   }
@@ -138,12 +212,13 @@ export const makeSourceCache = (options: SourceCacheOptions) => {
     })
   }
 
-  const drop = (k: string, expected?: CacheEntry) =>
+  const drop = (k: string, expected?: CacheMeta) =>
     withEntry(k, async () => {
       const entry = index.get(k)
       if (!entry || (expected && entry !== expected)) return
       await rm(entryFile(k), { force: true })
       index.delete(k)
+      hotDelete(k)
       entryBytes.delete(k)
       touched.delete(k)
       await release(entry.blob)
@@ -206,21 +281,36 @@ export const makeSourceCache = (options: SourceCacheOptions) => {
   const get = (key: CacheKey) =>
     Effect.promise(async () => {
       const k = keyString(key)
-      const entry = index.get(k)
-      if (!entry) return null
-      if (expired(entry) && !pinned(k)) {
-        await drop(k, entry)
+      const meta = index.get(k)
+      if (!meta) return null
+      if (expired(meta) && !pinned(k)) {
+        await drop(k, meta)
+        return null
+      }
+      const loaded = await readValue(k, meta)
+      if (!loaded.ok) {
+        await drop(k, meta)
         return null
       }
       const t = now()
-      entry.used = t
+      meta.used = t
       // A day's resolution is enough for "7 days after last used" across a restart.
       if (t - (touched.get(k) ?? 0) > MINUTE) {
         touched.set(k, t)
         const seconds = t / 1000
         await utimes(entryFile(k), seconds, seconds).catch(() => undefined)
       }
-      return entry
+      return materialize(meta, loaded.value)
+    })
+
+  const peek = (key: CacheKey) =>
+    Effect.promise(async () => {
+      const k = keyString(key)
+      const meta = index.get(k)
+      if (!meta) return null
+      const loaded = await readValue(k, meta)
+      if (!loaded.ok) return null
+      return materialize(meta, loaded.value)
     })
 
   const put = (key: CacheKey, content: { readonly value?: unknown; readonly bytes?: Uint8Array }) =>
@@ -229,25 +319,31 @@ export const makeSourceCache = (options: SourceCacheOptions) => {
       const entry = await withEntry(k, async () => {
         const t = now()
         const blob = content.bytes === undefined ? null : await retainBlob(content.bytes)
-        const entry: CacheEntry = {
+        const value = content.value ?? null
+        const generation = ++nextGeneration
+        const meta: CacheMeta = {
           key,
-          value: content.value ?? null,
           blob,
           blobSize: content.bytes?.byteLength ?? 0,
           created: t,
-          used: t
+          used: t,
+          generation
         }
+        const entry = materialize(meta, value)
+        let bytes = 0
         try {
           const json = JSON.stringify(entry)
+          bytes = json.length
           await mkdir(entriesDir, { recursive: true })
           await writeAtomically(entryFile(k), json)
-          entryBytes.set(k, json.length)
+          entryBytes.set(k, bytes)
         } catch (error) {
           await release(blob)
           throw error
         }
         const previous = index.get(k)
-        index.set(k, entry)
+        index.set(k, meta)
+        hotSet(k, value, bytes, generation)
         touched.set(k, t)
         if (previous) await release(previous.blob)
         return entry
@@ -287,7 +383,7 @@ export const makeSourceCache = (options: SourceCacheOptions) => {
       if (!entry?.blob) return null
       const bytes = yield* readBlob(entry.blob)
       if (bytes !== null) return { entry, bytes }
-      yield* Effect.promise(() => drop(keyString(key), entry))
+      yield* Effect.promise(() => drop(keyString(key), entryMeta.get(entry)))
       return null
     })
 
@@ -368,7 +464,15 @@ export const makeSourceCache = (options: SourceCacheOptions) => {
         const k = keyString(entry.key)
         if (`${sha256(k)}.json` !== name || (entry.blob !== null && !BLOB.test(entry.blob))) throw new Error()
         entry.used = Math.max(entry.used, info.mtimeMs)
-        index.set(k, entry)
+        index.set(k, {
+          key: entry.key,
+          blob: entry.blob,
+          blobSize: entry.blobSize,
+          created: entry.created,
+          used: entry.used,
+          generation: ++nextGeneration
+        })
+        hotDelete(k)
         entryBytes.set(k, text.length)
         if (entry.blob !== null) {
           blobRefs.set(entry.blob, (blobRefs.get(entry.blob) ?? 0) + 1)
@@ -411,11 +515,15 @@ export const makeSourceCache = (options: SourceCacheOptions) => {
     get,
     getBlob,
     // Preview reads must not refresh timestamps, evict, or write anything, even on a miss.
-    peek: (key: CacheKey) => Effect.sync(() => index.get(keyString(key)) ?? null),
+    peek,
     put,
     readBlob,
     withBlobFile,
-    remove: (key: CacheKey, expected: CacheEntry) => Effect.promise(() => drop(keyString(key), expected)),
+    remove: (key: CacheKey, expected: CacheEntry) =>
+      Effect.promise(() => {
+        const meta = entryMeta.get(expected)
+        return meta ? drop(keyString(key), meta) : Promise.resolve()
+      }),
     noteDerivative,
     pin,
     withDraftBases,

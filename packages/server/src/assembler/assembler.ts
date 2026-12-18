@@ -121,6 +121,9 @@ export interface PreparedRewrite {
   readonly run: (items: ReadonlyArray<RewriteItem>) => Array<TextRewrite>
 }
 
+/** Stages skipped by `prepareRewrite`: none of their outputs are read by `macros` or `scripts`. */
+const REWRITE_SKIP_STAGES: ReadonlySet<string> = new Set(["model", "notes", "lorebooks", "knowledge", "lcm"])
+
 export class WorkerAssembler extends Context.Service<WorkerAssembler, Assembler>()("rp/assembler/WorkerAssembler") {}
 
 /** An assembler whose built-in stages and macros stay registered for the scope. */
@@ -225,7 +228,8 @@ export const makeAssembler: Effect.Effect<Assembler, never, Scope.Scope> = Effec
               scriptSources,
               rewrite: options
             },
-            "scripts"
+            "scripts",
+            REWRITE_SKIP_STAGES
           )
           const side = rewriteSide(assembly, options)
           const compiled = assembly.scripts

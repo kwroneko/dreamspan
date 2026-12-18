@@ -167,7 +167,22 @@ export const describer = (
       return ref === undefined ? {} : { ref }
     }
 
+    const byRef = new WeakMap<Source, ContextSource>()
+    const byKey = new Map<string, ContextSource>()
     return (source: Source): ContextSource => {
+      const refHit = byRef.get(source)
+      if (refHit !== undefined) return refHit
+      const key =
+        source.kind === "lorebook"
+          ? `l:${source.book}:${source.revision}:${source.uid}:${JSON.stringify(source.activation)}`
+          : source.kind === "note"
+            ? `n:${source.entity}:${source.revision}:${JSON.stringify(source.activation ?? null)}`
+            : JSON.stringify(source)
+      const keyHit = byKey.get(key)
+      if (keyHit !== undefined) {
+        byRef.set(source, keyHit)
+        return keyHit
+      }
       const common = {
         id: sourceId(source),
         activation:
@@ -177,13 +192,16 @@ export const describer = (
               ? (source.activation ?? null)
               : null
       }
-      return {
+      const described: ContextSource = {
         ...common,
         kind: source.kind,
         ...(descriptors
           .get(source.kind)
           ?.describe(source, { names, titles, promptNames, depthOf, ordinalOf, linkOf }) ?? fallbackDescription(source))
       }
+      byRef.set(source, described)
+      byKey.set(key, described)
+      return described
     }
   })
 
@@ -262,6 +280,7 @@ export const inspectionInputs = (
       WHERE r.id = ${preset.ref} AND e.owner_user_id = ${userId}`
       : []
     const sources = snapshot.request.messages.map((): Array<ContextSource> => [])
+    const sourceIds = snapshot.request.messages.map(() => new Set<string>())
     const texts = snapshot.request.messages.map((): Array<InspectionNode> => [])
     // What `{{description}}`, `{{personality}}` and `{{scenario}}` read: the joined, wrapped fields,
     // recorded though not sent as pieces of their own. A prompt holding one holds its parts.
@@ -284,7 +303,10 @@ export const inspectionInputs = (
     const nodeOf = (index: number, i: number, inBlock: boolean): InspectionNode => {
       const piece = snapshot.pieces[index]!
       const source = describePiece(piece)
-      if (!sources[i]!.some((s) => s.id === source.id)) sources[i]!.push(source)
+      if (!sourceIds[i]!.has(source.id)) {
+        sourceIds[i]!.add(source.id)
+        sources[i]!.push(source)
+      }
       const parts = childrenOf(index, inBlock).map((part) => nodeOf(part, i, true))
       const frame =
         inBlock &&
@@ -295,10 +317,15 @@ export const inspectionInputs = (
     // Each message's outermost pieces, in recording order: those not held by another piece in it.
     const placed = snapshot.request.messages.map((): Array<number> => [])
     for (const [index, piece] of snapshot.pieces.entries()) {
+      if (piece.messages.length === 0) continue
       const source = describePiece(piece)
       for (const i of piece.messages) {
         placed[i]?.push(index)
-        if (!sources[i]!.some((s) => s.id === source.id)) sources[i]!.push(source)
+        const ids = sourceIds[i]
+        if (ids && !ids.has(source.id)) {
+          ids.add(source.id)
+          sources[i]!.push(source)
+        }
       }
     }
     for (const [i, indices] of placed.entries()) {
@@ -307,6 +334,7 @@ export const inspectionInputs = (
     }
     // What this turn left out: notes and prompts by their condition, lorebook entries skipped.
     const notSent: Array<ContextSource> = []
+    const notSentIds = new Set<string>()
     for (const source of [
       ...snapshot.pieces
         .map((piece) => piece.source)
@@ -318,7 +346,10 @@ export const inspectionInputs = (
       ...(snapshot.skippedPrompts ?? [])
     ]) {
       const described = describe(source)
-      if (!notSent.some((s) => s.id === described.id)) notSent.push(described)
+      if (!notSentIds.has(described.id)) {
+        notSentIds.add(described.id)
+        notSent.push(described)
+      }
     }
     // The path's images it left out, each with its rule: "taken out by you", the last-N limit…
     for (const image of snapshot.imagesLeftOut?.images ?? [])

@@ -181,34 +181,64 @@ export const makeGenerationWriteHandlers = Effect.gen(function* () {
           started_at: now,
           updated_at: now
         })}`
+        const parsed = JSON.parse(snapshot) as {
+          readonly loreTiming?: unknown
+          readonly inputs?: {
+            readonly type?: unknown
+            readonly cards?: ReadonlyArray<{ readonly entity?: unknown }>
+            readonly presence?: unknown
+            readonly preset?: { readonly ref?: unknown }
+          }
+          readonly historyStart?: unknown
+        }
+        const loreTiming =
+          parsed?.loreTiming !== undefined && parsed.loreTiming !== null ? JSON.stringify(parsed.loreTiming) : "[]"
+        const messageOffset = parsed?.inputs?.type === "continue" ? 1 : 0
+        const castEntities = Array.isArray(parsed?.inputs?.cards)
+          ? JSON.stringify(
+              parsed.inputs.cards.map((card) =>
+                card !== null && typeof card === "object" && "entity" in card ? (card.entity ?? null) : null
+              )
+            )
+          : "[]"
+        const presence =
+          parsed?.inputs?.presence !== undefined && parsed.inputs.presence !== null
+            ? JSON.stringify(parsed.inputs.presence)
+            : null
+        const presetRef = typeof parsed?.inputs?.preset?.ref === "string" ? parsed.inputs.preset.ref : null
+        const historyStart =
+          parsed?.historyStart !== null &&
+          typeof parsed?.historyStart === "object" &&
+          !Array.isArray(parsed.historyStart)
+            ? (parsed.historyStart as { readonly slotId?: unknown; readonly depth?: unknown })
+            : null
+        const historyStartSlotId = typeof historyStart?.slotId === "string" ? historyStart.slotId : null
+        const historyStartDepth = typeof historyStart?.depth === "number" ? historyStart.depth : null
+        const hasHistoryStart = historyStart !== null ? 1 : 0
+
         yield* sql`INSERT INTO rollout_payloads ${sql.insert({ rollout_id: rolloutId, context_snapshot_json: snapshot, ...(transcript ? { transcript_json: transcript } : {}) })}`
         yield* sql`INSERT INTO lore_activations (rollout_id, entries_json, message_offset)
-          SELECT ${rolloutId}, coalesce(json_extract(${snapshot}, '$.loreTiming'), '[]'),
-            CASE WHEN json_extract(${snapshot}, '$.inputs.type') = 'continue' THEN 1 ELSE 0 END`
+          VALUES (${rolloutId}, ${loreTiming}, ${messageOffset})`
         // Pin the cast actually assembled, including an earlier-message swipe and a cast
         // change racing the placeholder's creation. Later undo cannot rewrite this evidence.
         // Who of it was away or narrated, as assembled (spec/CHARACTER-CONTEXT.md §9.1).
-        yield* sql`UPDATE version_records SET cast_json = (
-          SELECT json_group_array(value ->> '$.entity') FROM json_each(${snapshot}, '$.inputs.cards')
-        ), presence_json = json_extract(${snapshot}, '$.inputs.presence') WHERE id = ${versionId}`
+        yield* sql`UPDATE version_records SET cast_json = ${castEntities}, presence_json = ${presence}
+          WHERE id = ${versionId}`
         // The preset it's written with was last used now (the preset picker's Last used): the ref
         // the snapshot names.
-        const [used] = yield* sql<{ ref: string | null }>`
-          SELECT json_extract(context_snapshot_json, '$.inputs.preset.ref') AS ref
-          FROM rollout_payloads WHERE rollout_id = ${rolloutId}`
-        if (used?.ref)
+        if (presetRef)
           yield* sql`UPDATE entity_refs SET last_used_at = ${now}
-            WHERE id = ${used.ref} AND entity_id IN (SELECT id FROM entities WHERE owner_user_id = ${userId})`
-        yield* sql`UPDATE rollouts SET
-          history_start_slot_id = json_extract(${snapshot}, '$.historyStart.slotId'),
-          -- Structural, as the candidate walk reads it (historyStart.ts): in a fork with
-          -- insertions the snapshot's depth is the start's display position.
-          history_start_depth = coalesce((SELECT depth FROM slots
-            WHERE id = json_extract(${snapshot}, '$.historyStart.slotId') AND chat_id = ${chatId}),
-            json_extract(${snapshot}, '$.historyStart.depth')),
-          history_depth = CASE WHEN json_type(${snapshot}, '$.historyStart') = 'object'
-            THEN (SELECT depth FROM slots WHERE id = ${slotId}) ELSE NULL END
-          WHERE id = ${rolloutId}`
+            WHERE id = ${presetRef} AND entity_id IN (SELECT id FROM entities WHERE owner_user_id = ${userId})`
+        if (hasHistoryStart)
+          yield* sql`UPDATE rollouts SET
+            history_start_slot_id = ${historyStartSlotId},
+            -- Structural, as the candidate walk reads it (historyStart.ts): in a fork with
+            -- insertions the snapshot's depth is the start's display position.
+            history_start_depth = coalesce((SELECT depth FROM slots
+              WHERE id = ${historyStartSlotId} AND chat_id = ${chatId}),
+              ${historyStartDepth}),
+            history_depth = (SELECT depth FROM slots WHERE id = ${slotId})
+            WHERE id = ${rolloutId}`
         yield* sql`UPDATE versions SET rollout_id = ${rolloutId}, connection_id = ${connectionId},
           model_id = ${modelId}, updated_at = ${now} WHERE id = ${versionId}`
         yield* setVariables(chatId, slotId, versionId, variables, rolloutId, now)

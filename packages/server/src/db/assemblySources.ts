@@ -9,7 +9,7 @@ import { originalReply, type ReplySections } from "@dreamspan/shared/replySectio
 import { eventApplies, eventOrder } from "./forkState.ts"
 import { withModelSettings } from "@dreamspan/shared/modelSettings.ts"
 import { contextExcludedIn } from "./lcmVisibility.ts"
-import { pathEvents } from "./pathSegments.ts"
+import { pathEvents, pathSegments } from "./pathSegments.ts"
 import {
   attachedApplies,
   imageExcludedIn,
@@ -231,6 +231,59 @@ const unpinned = (what: string) =>
     message: `The context can't be built again: ${what} it was built from is gone.`
   })
 
+const REVISION_CACHE_MAX_ENTRIES = 64
+const REVISION_CACHE_MAX_CHARS = 32_000_000
+
+type CachedDocKind = "card" | "lorebook" | "note" | "preset"
+type CachedDocValue = CardDoc | LorebookDoc | NoteDoc | PresetDoc
+
+interface CachedDocEntry {
+  readonly doc: CachedDocValue
+  readonly chars: number
+}
+
+interface RevisionCache {
+  readonly map: Map<string, CachedDocEntry>
+  chars: number
+}
+
+const revisionCaches = new WeakMap<SqlClient.SqlClient, RevisionCache>()
+
+const revisionCacheFor = (sql: SqlClient.SqlClient): RevisionCache => {
+  let cache = revisionCaches.get(sql)
+  if (!cache) {
+    cache = { map: new Map(), chars: 0 }
+    revisionCaches.set(sql, cache)
+  }
+  return cache
+}
+
+const revisionCacheGet = <A extends CachedDocValue>(cache: RevisionCache, key: string): A | undefined => {
+  const hit = cache.map.get(key)
+  if (!hit) return undefined
+  cache.map.delete(key)
+  cache.map.set(key, hit)
+  return hit.doc as A
+}
+
+const revisionCacheSet = (cache: RevisionCache, key: string, doc: CachedDocValue, chars: number) => {
+  if (chars > REVISION_CACHE_MAX_CHARS) return
+  const existing = cache.map.get(key)
+  if (existing) {
+    cache.chars -= existing.chars
+    cache.map.delete(key)
+  }
+  while (cache.map.size >= REVISION_CACHE_MAX_ENTRIES || cache.chars + chars > REVISION_CACHE_MAX_CHARS) {
+    const oldest = cache.map.keys().next()
+    if (oldest.done) break
+    const evicted = cache.map.get(oldest.value)!
+    cache.chars -= evicted.chars
+    cache.map.delete(oldest.value)
+  }
+  cache.map.set(key, { doc, chars })
+  cache.chars += chars
+}
+
 const keyOf = (...args: ReadonlyArray<unknown>) => JSON.stringify(args)
 
 /**
@@ -314,30 +367,60 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
         ...(before === target.parentSlotId ? {} : { historyLeaf: before })
       } satisfies Target
     })
-  /** A revision of an entity of this kind the user owns and hasn't deleted. */
-  const revisionDoc = (revisionId: string, kind: string, entity?: string, binned = false) =>
-    sql<{ entity_id: string; doc_json: string }>`
-      SELECT v.entity_id, v.doc_json FROM entity_revisions v JOIN entities e ON e.id = v.entity_id
+  const revCache = revisionCacheFor(sql)
+  const decodeDoc = <A extends CachedDocValue>(kind: CachedDocKind, json: string, what: string) => {
+    const raw = JSON.parse(json)
+    if (kind === "card") return decoded<A>(decodeCard(raw), what)
+    if (kind === "lorebook") return decoded<A>(decodeLorebook(raw), what)
+    if (kind === "note") return decoded<A>(decodeNote(raw), what)
+    return Effect.map(
+      decoded<PresetDoc>(decodePreset({ ...builtinPreset, ...raw }), what),
+      (doc) => withEndOfRequest(doc).doc as A
+    )
+  }
+  const loadRevisionDoc = <A extends CachedDocValue>(
+    revisionId: string,
+    kind: CachedDocKind,
+    what: string,
+    knownJson?: string
+  ): Effect.Effect<A, SqlError.SqlError | AssemblyFailed> =>
+    Effect.gen(function* () {
+      const key = `${revisionId}:${kind}`
+      const hit = revisionCacheGet<A>(revCache, key)
+      if (hit !== undefined) return hit
+      let json = knownJson
+      if (json === undefined) {
+        const [row] = yield* sql<{ doc_json: string }>`SELECT doc_json FROM entity_revisions WHERE id = ${revisionId}`
+        json = row!.doc_json
+      }
+      const doc = yield* decodeDoc<A>(kind, json, what)
+      revisionCacheSet(revCache, key, doc, json.length)
+      return doc
+    })
+
+  /** A revision of an entity of this kind the user owns and hasn't deleted (metadata only; doc cached by revision). */
+  const revisionMeta = (revisionId: string, kind: string, entity?: string, binned = false) =>
+    sql<{ entity_id: string }>`
+      SELECT v.entity_id FROM entity_revisions v JOIN entities e ON e.id = v.entity_id
       WHERE v.id = ${revisionId} AND e.owner_user_id = ${userId} AND e.kind = ${kind}
         AND (${binned ? 1 : 0} OR e.deleted_at IS NULL)
         AND (${entity ?? null} IS NULL OR e.id = ${entity ?? null})`.pipe(Effect.map(([row]) => row))
 
   /**
-   * A ref the user owns, with its head's document, and the file it or its nearest ancestor was
+   * A ref the user owns, with its head revision id and the file it or its nearest ancestor was
    * imported from: a fork answers to its original's ST name (a card's linked lorebook).
    */
-  const refHead = (refId: string, kind: string, entity?: string) =>
+  const refHeadMeta = (refId: string, kind: string, entity?: string) =>
     sql
       .unsafe<{
         id: string
         entity_id: string
         head_revision_id: string
-        doc_json: string
         source_path: string | null
       }>(
-        `SELECT r.id, r.entity_id, r.head_revision_id, h.doc_json, ${refSourcePathSql} AS source_path
+        `SELECT r.id, r.entity_id, r.head_revision_id, ${refSourcePathSql} AS source_path
       FROM entity_refs r
-      JOIN entities e ON e.id = r.entity_id JOIN entity_revisions h ON h.id = r.head_revision_id
+      JOIN entities e ON e.id = r.entity_id
       WHERE r.id = ? AND e.owner_user_id = ? AND e.kind = ? AND e.deleted_at IS NULL
         AND (? IS NULL OR e.id = ?)`,
         [refId, userId, kind, entity ?? null, entity ?? null]
@@ -354,16 +437,16 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
   const card = (entity: string, binding: { ref?: string | undefined; revision?: string | undefined } | undefined) =>
     Effect.gen(function* () {
       if (binding?.revision) {
-        const row = yield* revisionDoc(binding.revision, "card", entity)
+        const row = yield* revisionMeta(binding.revision, "card", entity)
         if (!row) return null
-        const doc = yield* decoded<CardDoc>(decodeCard(JSON.parse(row.doc_json)), "A card")
+        const doc = yield* loadRevisionDoc<CardDoc>(binding.revision, "card", "A card")
         return { entity, ref: binding.ref ?? null, revision: binding.revision, doc } satisfies CardInput
       }
       const refId = binding?.ref ?? (yield* defaultRef(entity))
       if (refId === null) return null
-      const row = yield* refHead(refId, "card", entity)
+      const row = yield* refHeadMeta(refId, "card", entity)
       if (!row) return null
-      const doc = yield* decoded<CardDoc>(decodeCard(JSON.parse(row.doc_json)), "A card")
+      const doc = yield* loadRevisionDoc<CardDoc>(row.head_revision_id, "card", "A card")
       return { entity, ref: row.id, revision: row.head_revision_id, doc } satisfies CardInput
     })
 
@@ -374,22 +457,13 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
     Effect.gen(function* () {
       const { ref, revision } = typeof binding === "string" ? { ref: binding, revision: undefined } : binding
       const row = revision
-        ? yield* Effect.map(
-            revisionDoc(revision, "preset"),
-            (r) => r && { ref: ref ?? null, revision, doc_json: r.doc_json }
-          )
+        ? yield* Effect.map(revisionMeta(revision, "preset"), (r) => r && { ref: ref ?? null, revision })
         : ref
-          ? yield* Effect.map(
-              refHead(ref, "preset"),
-              (r) => r && { ref: r.id, revision: r.head_revision_id, doc_json: r.doc_json }
-            )
+          ? yield* Effect.map(refHeadMeta(ref, "preset"), (r) => r && { ref: r.id, revision: r.head_revision_id })
           : undefined
       if (!row) return null
-      const doc = yield* decoded<PresetDoc>(
-        decodePreset({ ...builtinPreset, ...JSON.parse(row.doc_json) }),
-        "The preset"
-      )
-      return { ref: row.ref, revision: row.revision, scope, doc: withEndOfRequest(doc).doc } satisfies PresetInput
+      const doc = yield* loadRevisionDoc<PresetDoc>(row.revision, "preset", "The preset")
+      return { ref: row.ref, revision: row.revision, scope, doc } satisfies PresetInput
     })
 
   let stretchPins: SourcePins["stretches"]
@@ -405,8 +479,7 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
       const shared = yield* sharedNote(sql, userId, entity)
       if (!shared || shared.deleted === 1 || (shared.scope !== "global" && shared.scope !== chatId))
         return { entity, revision: null, doc: null }
-      const [row] = yield* sql<{ doc_json: string }>`SELECT doc_json FROM entity_revisions WHERE id = ${shared.head}`
-      const doc = yield* decoded<NoteDoc>(decodeNote(JSON.parse(row!.doc_json)), "A shared note")
+      const doc = yield* loadRevisionDoc<NoteDoc>(shared.head, "note", "A shared note")
       return { entity, revision: shared.head, doc }
     })
 
@@ -744,7 +817,14 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
           JOIN versions f ON f.id = (SELECT id FROM versions x WHERE x.slot_id = s.id ORDER BY x.ordinal LIMIT 1)`
         const rows =
           window === null
-            ? yield* sql<HistoryRow>`
+            ? after == null && limit > 0
+              ? yield* sql<HistoryRow>`
+          ${pathSegments(sql, chatId, leaf, limit)}
+          SELECT ${columns}
+          FROM segments g CROSS JOIN slots s ON s.chain_id = g.chain_id AND s.depth BETWEEN max(g.lo, g.floor) AND g.hi ${joins}
+          WHERE ${owned}
+          ORDER BY s.depth`
+              : yield* sql<HistoryRow>`
           WITH RECURSIVE path(id, n) AS (
             SELECT id, 1 FROM slots WHERE id = ${leaf} AND id IS NOT ${after ?? null} AND chat_id = ${chatId} AND ${owned}
             UNION ALL
@@ -752,14 +832,14 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
             WHERE s.parent_slot_id IS NOT NULL AND s.parent_slot_id IS NOT ${after ?? null} AND p.n < ${limit}
           )
           SELECT ${columns}
-          FROM path JOIN slots s ON s.id = path.id ${joins}
+          FROM path CROSS JOIN slots s ON s.id = path.id ${joins}
           ORDER BY s.depth`
             : window.first > onDisplay!.end
               ? []
               : yield* sql<HistoryRow>`
           ${displaySlots(sql, onDisplay!.pieces, window.first, onDisplay!.end)}
           SELECT ${columns}
-          FROM display_slots path JOIN slots s ON s.id = path.id ${joins}
+          FROM display_slots path CROSS JOIN slots s ON s.id = path.id ${joins}
           WHERE ${owned}
           ORDER BY path.position`
         const read = rows
@@ -845,9 +925,9 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
       Effect.gen(function* () {
         const read = yield* Effect.forEach(refs, (id) =>
           Effect.gen(function* () {
-            const row = yield* refHead(id, "lorebook")
+            const row = yield* refHeadMeta(id, "lorebook")
             if (!row) return []
-            const doc = yield* decoded<LorebookDoc>(decodeLorebook(JSON.parse(row.doc_json)), "A lorebook")
+            const doc = yield* loadRevisionDoc<LorebookDoc>(row.head_revision_id, "lorebook", "A lorebook")
             const sourceName = bookSourceName(row.source_path)
             return [
               { id, entity: row.entity_id, revision: row.head_revision_id, doc, sourceName } satisfies LorebookInput
@@ -877,9 +957,13 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
         return yield* Effect.forEach(rows, (row) =>
           Effect.gen(function* () {
             const pinned = bound[row.entity]
-            const json = pinned ? (yield* revisionDoc(pinned, "note", row.entity))?.doc_json : row.doc_json
-            if (json === undefined) return []
-            const doc = yield* decoded<NoteDoc>(decodeNote(JSON.parse(json)), "A note")
+            if (pinned && !(yield* revisionMeta(pinned, "note", row.entity))) return []
+            const doc = yield* loadRevisionDoc<NoteDoc>(
+              pinned ?? row.revision,
+              "note",
+              "A note",
+              pinned ? undefined : row.doc_json
+            )
             const card = noteCard(doc)
             if (card === null ? "chat" in doc.owner && doc.owner.chat !== chatId : !cards.includes(card)) return []
             const linked = doc.link === undefined ? null : yield* sharedHead(doc.link)
@@ -924,33 +1008,38 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
         const selected = yield* shown(leaf, "s")
         const fork = yield* viewAt(sql, chatId, leaf)
         const onDisplay = yield* display(leaf)
-        const path =
-          onDisplay === null
-            ? sql`WITH RECURSIVE path(id, position) AS (
-              SELECT id, depth FROM slots WHERE id = ${leaf} AND chat_id = ${chatId} AND ${owned}
-              UNION ALL
-              SELECT s.parent_slot_id, p.position - 1 FROM slots s JOIN path p ON s.id = p.id
-              WHERE s.parent_slot_id IS NOT NULL
-            )`
-            : sql`${displaySlots(sql, onDisplay.pieces, 0, onDisplay.end)}, path AS (SELECT id, position FROM display_slots)`
         // Continue and edits retain the admissions of their source versions. Swipes have no source.
-        const receipts = (version: Fragment) => sql`(
-          WITH RECURSIVE lineage(id, source, n) AS (
-            SELECT id, source_version_id, 0 FROM versions WHERE id = ${version}
-            UNION ALL
-            SELECT v.id, v.source_version_id, l.n + 1 FROM versions v JOIN lineage l ON v.id = l.source
+        const receipts = (version: Fragment) => sql`CASE
+          WHEN v.rollout_id IS NULL AND v.source_version_id IS NULL THEN '[]'
+          WHEN v.source_version_id IS NULL THEN (
+            SELECT json_group_array(json_object('id', v.id, 'offset', a.message_offset, 'entries', json(a.entries_json)))
+            FROM lore_activations a WHERE a.rollout_id = v.rollout_id
           )
-          SELECT json_group_array(json_object('id', v.id, 'offset', a.message_offset, 'entries', json(a.entries_json)))
-          FROM (SELECT id FROM lineage ORDER BY n DESC) l JOIN versions v ON v.id = l.id
-          JOIN lore_activations a ON a.rollout_id = v.rollout_id
-        )`
+          ELSE (
+            WITH RECURSIVE lineage(id, source, n) AS (
+              SELECT id, source_version_id, 0 FROM versions WHERE id = ${version}
+              UNION ALL
+              SELECT v2.id, v2.source_version_id, l.n + 1 FROM versions v2 JOIN lineage l ON v2.id = l.source
+            )
+            SELECT json_group_array(json_object('id', v2.id, 'offset', a.message_offset, 'entries', json(a.entries_json)))
+            FROM (SELECT id FROM lineage ORDER BY n DESC) l JOIN versions v2 ON v2.id = l.id
+            JOIN lore_activations a ON a.rollout_id = v2.rollout_id
+          ) END`
         // One path scan for every timed entry. Compact receipts avoid reading context payloads.
         const rows = [
-          ...(yield* sql<{ eligible: number; receipts: string }>`
-          ${path}
+          ...(onDisplay === null
+            ? yield* sql<{ eligible: number; receipts: string }>`
+          ${pathSegments(sql, chatId, leaf, null)}
           SELECT CASE WHEN ${contextExcludedIn(sql, fork)} = 0 AND v.status <> 'failed'
             AND ${hasVersionPayload(sql)} THEN 1 ELSE 0 END AS eligible, ${receipts(sql`v.id`)} AS receipts
-          FROM path JOIN slots s ON s.id = path.id JOIN versions v ON v.id = ${selected}
+          FROM segments g CROSS JOIN slots s ON s.chain_id = g.chain_id AND s.depth BETWEEN g.lo AND g.hi
+          JOIN versions v ON v.id = ${selected}
+          WHERE NOT ${slotDeletedIn(sql, fork, "s")} AND ${owned} ORDER BY s.depth`
+            : yield* sql<{ eligible: number; receipts: string }>`
+          ${displaySlots(sql, onDisplay.pieces, 0, onDisplay.end)}
+          SELECT CASE WHEN ${contextExcludedIn(sql, fork)} = 0 AND v.status <> 'failed'
+            AND ${hasVersionPayload(sql)} THEN 1 ELSE 0 END AS eligible, ${receipts(sql`v.id`)} AS receipts
+          FROM display_slots path CROSS JOIN slots s ON s.id = path.id JOIN versions v ON v.id = ${selected}
           WHERE NOT ${slotDeletedIn(sql, fork, "s")} AND ${owned} ORDER BY path.position`)
         ]
         if (continuing) {
@@ -991,22 +1080,18 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
         const selected = yield* shown(leaf, "s")
         const fork = yield* viewAt(sql, chatId, leaf)
         const onDisplay = yield* display(leaf)
-        const counted = sql`count(*) AS n FROM path JOIN slots s ON s.id = path.id
-        JOIN versions v ON v.id = ${selected}
-        WHERE NOT ${slotDeletedIn(sql, fork, "s")} AND ${contextExcludedIn(sql, fork)} = 0 AND v.status <> 'failed' AND ${hasVersionPayload(sql)}`
+        const filter = sql`JOIN versions v ON v.id = ${selected}
+        WHERE NOT ${slotDeletedIn(sql, fork, "s")} AND ${contextExcludedIn(sql, fork)} = 0 AND v.status <> 'failed' AND ${hasVersionPayload(sql)} AND ${owned}`
         const [row] =
           onDisplay === null
             ? yield* sql<{ n: number }>`
-        WITH RECURSIVE path(id) AS (
-          SELECT id FROM slots WHERE id = ${leaf} AND chat_id = ${chatId} AND ${owned}
-          UNION ALL
-          SELECT s.parent_slot_id FROM slots s JOIN path p ON s.id = p.id WHERE s.parent_slot_id IS NOT NULL
-        )
-        SELECT ${counted}`
+        ${pathSegments(sql, chatId, leaf, null)}
+        SELECT count(*) AS n FROM segments g CROSS JOIN slots s ON s.chain_id = g.chain_id AND s.depth BETWEEN g.lo AND g.hi
+        ${filter}`
             : yield* sql<{ n: number }>`
         ${displaySlots(sql, onDisplay.pieces, 0, onDisplay.end)}
-        , path AS (SELECT id FROM display_slots)
-        SELECT ${counted} AND ${owned}`
+        SELECT count(*) AS n FROM display_slots path CROSS JOIN slots s ON s.id = path.id
+        ${filter}`
         const count = row?.n ?? 0
         pins.messageCount.push({ key: keyOf(leaf), count })
         return count
@@ -1058,23 +1143,20 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
         const onDisplay = yield* display(leaf)
         // A message the viewer doesn't know: its version's cast less those away, and its speaker;
         // a merge's join, its source's cast; nothing recorded, everyone.
-        const unknown = sql`EXISTS (SELECT 1 FROM path JOIN slots s ON s.id = path.id
-          JOIN version_records v ON v.id = ${selected}
+        const unknownFilter = sql`JOIN version_records v ON v.id = ${selected}
           WHERE NOT ${slotDeletedIn(sql, fork, "s")} AND ${contextExcludedIn(sql, fork)} = 0 AND v.status <> 'failed'
-            AND NOT ${yield* knowsSql(sql, aliases ?? [viewer], fork)}) AS unknown`
+            AND NOT ${yield* knowsSql(sql, aliases ?? [viewer], fork)}`
         const [row] =
           onDisplay === null
             ? yield* sql<{ unknown: number }>`
-        WITH RECURSIVE walk(id, depth) AS (
-          SELECT id, depth FROM slots WHERE id = ${leaf} AND chat_id = ${chatId} AND ${owned}
-          UNION ALL
-          SELECT s.parent_slot_id, w.depth - 1 FROM slots s JOIN walk w ON s.id = w.id WHERE s.parent_slot_id IS NOT NULL
-        ), path AS (SELECT id FROM walk WHERE depth <= ${through})
-        SELECT ${unknown}`
+        ${pathSegments(sql, chatId, leaf, null)}
+        SELECT EXISTS (SELECT 1 FROM segments g CROSS JOIN slots s ON s.chain_id = g.chain_id
+          AND s.depth BETWEEN g.lo AND min(g.hi, ${through})
+          ${unknownFilter} AND ${owned}) AS unknown`
             : yield* sql<{ unknown: number }>`
         ${displaySlots(sql, onDisplay.pieces, 0, Math.min(through, onDisplay.end))}
-        , path AS (SELECT id FROM display_slots)
-        SELECT ${unknown} WHERE ${owned}`
+        SELECT EXISTS (SELECT 1 FROM display_slots path CROSS JOIN slots s ON s.id = path.id
+          ${unknownFilter}) AS unknown WHERE ${owned}`
         const knew = (row?.unknown ?? 0) === 0
         knewPins.push({ key: keyOf(leaf, viewer, through, ...(aliases ? [aliases] : [])), knew })
         return knew
@@ -1225,7 +1307,8 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
         replay,
         (revision, kind, entity) =>
           // A revision never changes: one of an entity in the bin still reads as it was.
-          revisionDoc(revision, kind, entity, true),
+          revisionMeta(revision, kind, entity, true),
+        loadRevisionDoc,
         live
       )
     : live
@@ -1262,11 +1345,16 @@ const replaySources = (
   sql: SqlClient.SqlClient,
   { userId, chatId }: { readonly userId: UserId; readonly chatId: ChatId },
   { pins, inputs }: Replay,
-  revisionDoc: (
+  revisionMeta: (
     revisionId: string,
     kind: string,
     entity?: string
-  ) => Effect.Effect<{ entity_id: string; doc_json: string } | undefined, SqlError.SqlError>,
+  ) => Effect.Effect<{ entity_id: string } | undefined, SqlError.SqlError>,
+  loadRevisionDoc: <A extends CachedDocValue>(
+    revisionId: string,
+    kind: CachedDocKind,
+    what: string
+  ) => Effect.Effect<A, SqlError.SqlError | AssemblyFailed>,
   live: AssemblySources["Service"]
 ): AssemblySources["Service"] => {
   const owned = sql`EXISTS (SELECT 1 FROM chats o WHERE o.id = ${chatId} AND o.owner_user_id = ${userId})`
@@ -1380,9 +1468,9 @@ const replaySources = (
         const { found } = yield* pinned(pins.cards, keyOf(entities, bindings), "a card")
         return yield* Effect.forEach(found, ({ entity, ref, revision }) =>
           Effect.gen(function* () {
-            const row = yield* revisionDoc(revision, "card", entity)
+            const row = yield* revisionMeta(revision, "card", entity)
             if (!row) return yield* unpinned("a card")
-            const doc = yield* decoded<CardDoc>(decodeCard(JSON.parse(row.doc_json)), "A card")
+            const doc = yield* loadRevisionDoc<CardDoc>(revision, "card", "A card")
             return { entity, ref, revision, doc } satisfies CardInput
           })
         )
@@ -1395,9 +1483,9 @@ const replaySources = (
         const { found } = yield* pinned(pins.lorebooks ?? [], keyOf(refs), "a lorebook")
         return yield* Effect.forEach(found, ({ id, entity, revision, sourceName }) =>
           Effect.gen(function* () {
-            const row = yield* revisionDoc(revision, "lorebook", entity)
+            const row = yield* revisionMeta(revision, "lorebook", entity)
             if (!row) return yield* unpinned("a lorebook")
-            const doc = yield* decoded<LorebookDoc>(decodeLorebook(JSON.parse(row.doc_json)), "A lorebook")
+            const doc = yield* loadRevisionDoc<LorebookDoc>(revision, "lorebook", "A lorebook")
             return { id, entity, revision, doc, sourceName: sourceName ?? null } satisfies LorebookInput
           })
         )
@@ -1408,14 +1496,14 @@ const replaySources = (
         const { found } = yield* pinned(pins.notes, keyOf(cards, bound), "a note")
         return yield* Effect.forEach(found, ({ entity, revision, link }) =>
           Effect.gen(function* () {
-            const row = yield* revisionDoc(revision, "note", entity)
+            const row = yield* revisionMeta(revision, "note", entity)
             if (!row) return yield* unpinned("a note")
-            const doc = yield* decoded<NoteDoc>(decodeNote(JSON.parse(row.doc_json)), "A note")
+            const doc = yield* loadRevisionDoc<NoteDoc>(revision, "note", "A note")
             if (!link) return { entity, revision, doc } satisfies NoteInput
             if (link.revision === null) return { entity, revision, doc, link } satisfies NoteInput
-            const shared = yield* revisionDoc(link.revision, "note", link.entity)
+            const shared = yield* revisionMeta(link.revision, "note", link.entity)
             if (!shared) return yield* unpinned("a shared note")
-            const content = (yield* decoded<NoteDoc>(decodeNote(JSON.parse(shared.doc_json)), "A shared note")).content
+            const content = (yield* loadRevisionDoc<NoteDoc>(link.revision, "note", "A shared note")).content
             return { entity, revision, doc: { ...doc, content }, link } satisfies NoteInput
           })
         )
@@ -1461,22 +1549,14 @@ const replaySources = (
               inputs.model?.maxOutput
             )
           } satisfies PresetInput
-        const row = yield* revisionDoc(revision, "preset")
+        const row = yield* revisionMeta(revision, "preset")
         if (!row) return yield* unpinned("the preset")
-        const doc = yield* decoded<PresetDoc>(
-          decodePreset({ ...builtinPreset, ...JSON.parse(row.doc_json) }),
-          "The preset"
-        )
+        const doc = yield* loadRevisionDoc<PresetDoc>(revision, "preset", "The preset")
         return {
           ref,
           revision,
           scope,
-          doc: withModelSettings(
-            withEndOfRequest(doc).doc,
-            inputs.model?.settings ?? {},
-            inputs.model?.context,
-            inputs.model?.maxOutput
-          )
+          doc: withModelSettings(doc, inputs.model?.settings ?? {}, inputs.model?.context, inputs.model?.maxOutput)
         } satisfies PresetInput
       })
   }

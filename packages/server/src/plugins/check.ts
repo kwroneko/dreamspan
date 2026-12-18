@@ -14,6 +14,16 @@ import { boundedPluginEntries, confined, limits, pluginFolder, safeGit } from ".
  * mtime and ctime in nanoseconds) of every entry under the plugin's `.git` and build folders.
  * Any write, rename, link or rebuild changes ctime or inode, so the next read verifies again.
  */
+const MAX_CACHED_BUILDS = 256
+const setBounded = (map: Map<string, string>, key: string, value: string) => {
+  map.delete(key)
+  while (map.size >= MAX_CACHED_BUILDS) {
+    const oldest = map.keys().next()
+    if (oldest.done) break
+    map.delete(oldest.value)
+  }
+  map.set(key, value)
+}
 const verifiedBuilds = new Map<string, string>()
 const buildStamp = async (dataDir: string, owner: string, id: string, folder: string, report: string) => {
   const hash = createHash("sha256").update(report).update("\0")
@@ -120,7 +130,8 @@ export const checkPlugin = async (
     await rename(staging, build)
     staging = undefined
     if (authoring?.admin !== false)
-      checkedReports.set(
+      setBounded(
+        checkedReports,
         build,
         createHash("sha256")
           .update(await readFile(join(build, "check.json")))
@@ -180,7 +191,7 @@ const readApprovedBuild = async (dataDir: string, owner: string, id: string, com
     verifiedBuilds.delete(folder)
     const { repoTask } = await import("./repoTask.ts")
     await repoTask(dataDir, { op: "verify", owner, id, commit, approved: true })
-    verifiedBuilds.set(folder, stamp)
+    setBounded(verifiedBuilds, folder, stamp)
   }
   const artifacts = new Map<string, Buffer>()
   for (const name of Object.keys(report.artifacts)) {

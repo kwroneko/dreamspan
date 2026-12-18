@@ -25,15 +25,31 @@ export const cacheExpiry = (
     if ((last.cache_read ?? 0) > 0 && (last.cache_write ?? 0) === 0) {
       // Fixed-lived caches (Cerebras, OpenRouter explicit Gemini) do not slide
       // on a hit. Find the matching prefix's write/miss, never a newer unrelated one.
-      const candidates = yield* sql<{ started_at: number; snapshot: string; sent: string | null }>`
-            SELECT q.started_at, p.context_snapshot_json AS snapshot, p.sent_context_json AS sent
-            FROM llm_requests q JOIN rollout_payloads p ON p.rollout_id = q.rollout_id
-            WHERE q.chat_id = ${chatId} AND q.owner_user_id = ${userId} AND q.model_id = ${last.model_id}
-              AND q.started_at <= ${last.started_at} AND q.status = 'complete' AND p.context_snapshot_json IS NOT NULL
-              AND (q.cache_read = 0 OR q.cache_write > 0)
-            ORDER BY q.started_at DESC, q.id DESC LIMIT 100`
+      // Read one candidate at a time via keyset cursor so multi-MB snapshots never pile up in memory.
+      let cursorStartedAt: number | undefined
+      let cursorId: string | undefined
       let write: { startedAt: number; snapshot: ContextSnapshot } | undefined
-      for (const row of candidates) {
+      for (let step = 0; step < 100; step++) {
+        const [row] =
+          cursorStartedAt === undefined
+            ? yield* sql<{ id: string; started_at: number; snapshot: string; sent: string | null }>`
+                SELECT q.id, q.started_at, p.context_snapshot_json AS snapshot, p.sent_context_json AS sent
+                FROM llm_requests q JOIN rollout_payloads p ON p.rollout_id = q.rollout_id
+                WHERE q.chat_id = ${chatId} AND q.owner_user_id = ${userId} AND q.model_id = ${last.model_id}
+                  AND q.started_at <= ${last.started_at} AND q.status = 'complete' AND p.context_snapshot_json IS NOT NULL
+                  AND (q.cache_read = 0 OR q.cache_write > 0)
+                ORDER BY q.started_at DESC, q.id DESC LIMIT 1`
+            : yield* sql<{ id: string; started_at: number; snapshot: string; sent: string | null }>`
+                SELECT q.id, q.started_at, p.context_snapshot_json AS snapshot, p.sent_context_json AS sent
+                FROM llm_requests q JOIN rollout_payloads p ON p.rollout_id = q.rollout_id
+                WHERE q.chat_id = ${chatId} AND q.owner_user_id = ${userId} AND q.model_id = ${last.model_id}
+                  AND (q.started_at < ${cursorStartedAt} OR (q.started_at = ${cursorStartedAt} AND q.id < ${cursorId!}))
+                  AND q.status = 'complete' AND p.context_snapshot_json IS NOT NULL
+                  AND (q.cache_read = 0 OR q.cache_write > 0)
+                ORDER BY q.started_at DESC, q.id DESC LIMIT 1`
+        if (!row) break
+        cursorStartedAt = row.started_at
+        cursorId = row.id
         const snapshot = {
           ...(JSON.parse(row.snapshot) as ContextSnapshot),
           ...(row.sent ? { wire: JSON.parse(row.sent) as WireContext } : {})

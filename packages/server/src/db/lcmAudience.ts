@@ -12,6 +12,7 @@ import type { SqlClient } from "effect/sql"
 import { contextExcludedIn } from "./lcmVisibility.ts"
 import { type ForkRef, shownIn, shownVersionDeletedIn, slotDeletedIn, viewAt } from "./forkState.ts"
 import { displaySlots } from "./displayPath.ts"
+import { pathSegments } from "./pathSegments.ts"
 import { pathView } from "./lcmDisplay.ts"
 import { isStretchView, knowsSql } from "./knowers.ts"
 import { STRETCH_VIEW } from "@dreamspan/shared/knowledge.ts"
@@ -139,19 +140,19 @@ export const firstUnknownPosition = (
     if (isStretchView(identities) && !(yield* stretchOnPath(sql, chatId, leaf))) return null
     const fork = yield* viewAt(sql, chatId, leaf)
     const shown = yield* pathView(sql, chatId, leaf)
-    const path = shown
-      ? sql`${displaySlots(sql, shown.pieces, 0, shown.end)}, path(id, position) AS (SELECT id, position FROM display_slots)`
-      : sql`WITH RECURSIVE path(id, position) AS (
-        SELECT id, depth FROM slots WHERE id = ${leaf} AND chat_id = ${chatId}
-        UNION ALL SELECT s.id, s.depth FROM slots s JOIN path p ON s.id = (SELECT parent_slot_id FROM slots WHERE id = p.id)
-      )`
-    const [row] = yield* sql<{ position: number | null }>`${path}
-      SELECT min(path.position) AS position FROM path JOIN slots s ON s.id = path.id
-        JOIN version_records v ON v.id = ${shownIn(sql, fork, "s")}
+    const filter = sql`JOIN version_records v ON v.id = ${shownIn(sql, fork, "s")}
         WHERE NOT ${slotDeletedIn(sql, fork, "s")} AND ${contextExcludedIn(sql, fork)} = 0
           AND NOT ${shownVersionDeletedIn(sql, fork, "v")} AND v.status NOT IN ('generating', 'failed')
           AND (v.content_length > 0 OR EXISTS (SELECT 1 FROM version_attachments a WHERE a.version_id=v.id))
           AND NOT ${yield* knowsSql(sql, identities, fork)}`
+    const [row] = shown
+      ? yield* sql<{ position: number | null }>`${displaySlots(sql, shown.pieces, 0, shown.end)}
+          SELECT min(path.position) AS position FROM display_slots path CROSS JOIN slots s ON s.id = path.id
+          ${filter}`
+      : yield* sql<{ position: number | null }>`${pathSegments(sql, chatId, leaf, null)}
+          SELECT min(s.depth) AS position FROM segments g
+          CROSS JOIN slots s ON s.chain_id = g.chain_id AND s.depth BETWEEN g.lo AND g.hi
+          ${filter}`
     return row?.position ?? null
   })
 

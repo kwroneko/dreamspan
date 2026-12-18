@@ -176,6 +176,8 @@ export const estimateTokens = (text: string) => Math.ceil(text.length / 4)
 export const tokensOf = (
   message: {
     readonly content: string
+    /** Character length when prose was omitted (`lcmPath(..., includeContent = false)`). */
+    readonly contentLength?: number | undefined
     readonly workshopHistory?: NonNullable<StMessage["workshopHistory"]>
     readonly name?: string | undefined
     /** Images count what their estimate says (`image-tokens` stage); unsent ones count nothing. */
@@ -186,7 +188,9 @@ export const tokensOf = (
   (message.workshopHistory?.length
     ? message.workshopHistory.reduce((n, m) => n + workshopMessageCost(m, countText), 0)
     : message.content.length === 0
-      ? 0
+      ? message.contentLength && message.contentLength > 0 && countText === estimateTokens
+        ? Math.ceil((message.contentLength + (message.name?.length ?? 0)) / 4) + 3
+        : 0
       : countText(message.content + (message.name ?? "")) + 3) +
   (message.images ?? []).reduce((n, image) => n + budgetTokens(image.estimate), 0)
 
@@ -393,17 +397,19 @@ export const compose = (input: {
         pieces: [input.sendIfEmpty.piece],
         kind: "volatile"
       }
-      if (budget - countMessage(message) >= 0) {
+      const cost = countMessage(message)
+      if (budget - cost >= 0) {
         history.push(message)
-        spend(countMessage(message))
+        spend(cost)
       }
     }
     for (let i = input.chat.length - 1; i >= 0; i--) {
       const line = input.chat[i]!
       const message: StMessage = { ...line }
-      if (budget - countMessage(message) < 0) break
+      const cost = countMessage(message)
+      if (budget - cost < 0) break
       if (message.content || message.workshopHistory?.length || message.kind === "volatile") history.unshift(message)
-      spend(countMessage(message))
+      spend(cost)
       if (message.kind === "history") historySent++
     }
     spend(-reserved)

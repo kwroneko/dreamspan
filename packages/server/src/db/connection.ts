@@ -24,7 +24,7 @@ export const writerConnection = (filename: string) =>
       )
       yield* sql.unsafe("PRAGMA temp_store = MEMORY")
       yield* sql.unsafe(
-        process.env.RP_TEST_FAST_SQLITE === "1" ? "PRAGMA cache_size = -4096" : "PRAGMA cache_size = -65536"
+        process.env.RP_TEST_FAST_SQLITE === "1" ? "PRAGMA cache_size = -4096" : "PRAGMA cache_size = -32768"
       )
       // Bounds the WAL file after checkpoints. Auto-checkpoints stay PASSIVE (the default),
       // which never waits for or blocks readers.
@@ -33,23 +33,25 @@ export const writerConnection = (filename: string) =>
   ).pipe(Layer.provideMerge(SqliteClient.layer({ filename })))
 
 /** A reader's connection: opened read-only, and query_only as a second guard. */
-export const readerConnection = (filename: string) =>
+export const readerConnection = (filename: string, profile: "ordinary" | "maintenance" = "ordinary") =>
   Layer.effectDiscard(
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient
       yield* sql.unsafe("PRAGMA query_only = ON")
       yield* sql.unsafe("PRAGMA temp_store = MEMORY")
       if (process.env.RP_TEST_FAST_SQLITE === "1") {
-        // Disposable test databases are tiny; keep per-reader page cache small and skip 2 GB mmap.
+        // Disposable test databases are tiny; keep per-reader page cache small and skip mmap.
         yield* sql.unsafe("PRAGMA cache_size = -4096")
         return
       }
-      // 256 MB: a long path's slot, version and step pages at hundreds of forks (spec/FORK-COST.md §2.3).
-      // SQLite allocates it as pages are read, so small libraries don't pay it.
-      yield* sql.unsafe("PRAGMA cache_size = -262144")
-      // Eligible main-database pages can be read without copying them into SQLite's page cache.
-      // WAL pages still use the ordinary read path (ARCHITECTURE.md §3.5).
-      yield* sql.unsafe("PRAGMA mmap_size = 2147418112")
+      if (profile === "maintenance") {
+        yield* sql.unsafe("PRAGMA cache_size = -16384")
+        yield* sql.unsafe("PRAGMA mmap_size = 0")
+        return
+      }
+      // 64 MB page cache and 256 MB mmap per ordinary reader keeps hot pages fast while capping resident RSS.
+      yield* sql.unsafe("PRAGMA cache_size = -65536")
+      yield* sql.unsafe("PRAGMA mmap_size = 268435456")
     })
   ).pipe(Layer.provideMerge(SqliteClient.layer({ filename, readonly: true })))
 

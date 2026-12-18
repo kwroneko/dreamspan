@@ -23,7 +23,48 @@ export type LocalEncoding = (typeof LOCAL_ENCODINGS)[number]
 // At most 4M UTF-16 code units and 20,000 entries across local encodings.
 const memoized = makeTokenMemo()
 
-const encoders = new Map<LocalEncoding, Promise<Tiktoken>>()
+const IDLE_TTL_MS = 10 * 60 * 1000
+
+interface CachedEntry<T> {
+  readonly promise: Promise<T>
+  lastUsed: number
+}
+
+const encoders = new Map<LocalEncoding, CachedEntry<Tiktoken>>()
+// Vendored, revision-pinned files; no download or provider request at runtime.
+const hfEncoders = new Map<string, CachedEntry<import("@huggingface/tokenizers").Tokenizer>>()
+let evictionTimer: ReturnType<typeof setInterval> | undefined
+
+const ensureEvictionTimer = () => {
+  if (evictionTimer !== undefined) return
+  evictionTimer = setInterval(() => {
+    const now = Date.now()
+    for (const [key, entry] of encoders) {
+      if (now - entry.lastUsed >= IDLE_TTL_MS) {
+        encoders.delete(key)
+        void entry.promise
+          .then((enc) => {
+            try {
+              enc.free()
+            } catch {
+              // Already freed.
+            }
+          })
+          .catch(() => {})
+      }
+    }
+    for (const [key, entry] of hfEncoders) {
+      if (now - entry.lastUsed >= IDLE_TTL_MS) {
+        hfEncoders.delete(key)
+      }
+    }
+    if (encoders.size === 0 && hfEncoders.size === 0 && evictionTimer !== undefined) {
+      clearInterval(evictionTimer)
+      evictionTimer = undefined
+    }
+  }, 60_000)
+  evictionTimer.unref()
+}
 
 const load = async (encoding: LocalEncoding): Promise<Tiktoken> => {
   const { get_encoding } = await import("tiktoken")
@@ -31,14 +72,21 @@ const load = async (encoding: LocalEncoding): Promise<Tiktoken> => {
 }
 
 const encoder = (encoding: LocalEncoding) => {
-  let found = encoders.get(encoding)
-  if (!found) {
-    found = load(encoding)
+  let entry = encoders.get(encoding)
+  if (!entry) {
+    const promise = load(encoding)
+    entry = { promise, lastUsed: Date.now() }
+    const created = entry
     // A failed load is tried again next time.
-    found.catch(() => encoders.delete(encoding))
-    encoders.set(encoding, found)
+    promise.catch(() => {
+      if (encoders.get(encoding) === created) encoders.delete(encoding)
+    })
+    encoders.set(encoding, entry)
+    ensureEvictionTimer()
+  } else {
+    entry.lastUsed = Date.now()
   }
-  return found
+  return entry
 }
 
 /** Bound individual BPE runs, including words and combining marks, as well as whitespace.
@@ -57,6 +105,7 @@ export const segmentedTokenCount = (texts: ReadonlyArray<string>) =>
 const runsInPieces =
   (count: (text: string) => number) =>
   (text: string): number => {
+    if (text.length < RUN_PIECE) return count(text)
     let total = 0
     let start = 0
     // A bounded per-call memo also keeps multi-megabyte repeated text cheap.
@@ -94,16 +143,24 @@ export const prepareTokenizer = async (encoding: LocalEncoding): Promise<(text: 
     )
   }
   if (encoding !== "o200k_base" && encoding !== "cl100k_base") {
-    const tokenizer = await hfEncoder(encoding)
+    const entry = hfEncoder(encoding)
+    const tokenizer = await entry.promise
     return memoized(
       encoding,
-      runsInPieces((text) => (text === "" ? 0 : tokenizer.encode(text, { add_special_tokens: false }).ids.length))
+      runsInPieces((text) => {
+        entry.lastUsed = Date.now()
+        return text === "" ? 0 : tokenizer.encode(text, { add_special_tokens: false }).ids.length
+      })
     )
   }
-  const tiktoken = await encoder(encoding)
+  const entry = encoder(encoding)
+  const tiktoken = await entry.promise
   return memoized(
     encoding,
-    runsInPieces((text) => (text === "" ? 0 : tiktoken.encode(text, [], []).length))
+    runsInPieces((text) => {
+      entry.lastUsed = Date.now()
+      return text === "" ? 0 : tiktoken.encode(text, [], []).length
+    })
   )
 }
 
@@ -111,20 +168,25 @@ export const prepareTokenizer = async (encoding: LocalEncoding): Promise<(text: 
 export const countTokens = async (encoding: LocalEncoding, texts: ReadonlyArray<string>) =>
   texts.map(await prepareTokenizer(encoding))
 
-// Vendored, revision-pinned files; no download or provider request at runtime.
-const hfEncoders = new Map<string, Promise<import("@huggingface/tokenizers").Tokenizer>>()
 const hfEncoder = (encoding: string) => {
-  let found = hfEncoders.get(encoding)
-  if (!found) {
-    found = (async () => {
+  let entry = hfEncoders.get(encoding)
+  if (!entry) {
+    const promise = (async () => {
       const [{ readFile }, { gunzipSync }] = await Promise.all([import("node:fs/promises"), import("node:zlib")])
       const bytes = await readFile(new URL(`./tokenizers/${encoding}.json.gz`, import.meta.url))
       return new Tokenizer(JSON.parse(gunzipSync(bytes).toString("utf8")), {})
     })()
-    found.catch(() => hfEncoders.delete(encoding))
+    entry = { promise, lastUsed: Date.now() }
+    const created = entry
+    promise.catch(() => {
+      if (hfEncoders.get(encoding) === created) hfEncoders.delete(encoding)
+    })
     // One large HF vocabulary per worker; changing families releases the old instance.
     hfEncoders.clear()
-    hfEncoders.set(encoding, found)
+    hfEncoders.set(encoding, entry)
+    ensureEvictionTimer()
+  } else {
+    entry.lastUsed = Date.now()
   }
-  return found
+  return entry
 }

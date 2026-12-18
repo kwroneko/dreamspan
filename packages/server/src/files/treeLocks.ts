@@ -1,25 +1,45 @@
 import { Effect, Semaphore } from "effect"
 
-const locks = new Map<string, Semaphore.Semaphore>()
-
-const treeLock = (userId: string) => {
-  const existing = locks.get(userId)
-  if (existing) return existing
-  const lock = Semaphore.makeUnsafe(1)
-  locks.set(userId, lock)
-  return lock
+interface LockEntry {
+  readonly lock: Semaphore.Semaphore
+  refs: number
 }
+
+const locks = new Map<string, LockEntry>()
+
+const acquireTreeLock = (userId: string) =>
+  Effect.acquireRelease(
+    Effect.uninterruptibleMask((restore) =>
+      Effect.suspend(() => {
+        let entry = locks.get(userId)
+        if (!entry) {
+          entry = { lock: Semaphore.makeUnsafe(1), refs: 0 }
+          locks.set(userId, entry)
+        }
+        entry.refs++
+        const current = entry
+        return restore(current.lock.take(1)).pipe(
+          Effect.onInterrupt(() =>
+            Effect.sync(() => {
+              current.refs--
+              if (current.refs === 0 && locks.get(userId) === current) locks.delete(userId)
+            })
+          ),
+          Effect.as(current)
+        )
+      })
+    ),
+    (entry) =>
+      Effect.sync(() => {
+        entry.lock.release(1)
+        entry.refs--
+        if (entry.refs === 0 && locks.get(userId) === entry) locks.delete(userId)
+      })
+  )
 
 /** A command may write into other accounts' shared folders. Acquire all owners in one order. */
 export const lockFileTrees = (userIds: ReadonlyArray<string>) =>
-  Effect.forEach(
-    [...new Set(userIds)].sort(),
-    (userId) => {
-      const lock = treeLock(userId)
-      return Effect.acquireRelease(lock.take(1), () => lock.release(1), { interruptible: true })
-    },
-    { discard: true }
-  )
+  Effect.forEach([...new Set(userIds)].sort(), acquireTreeLock, { discard: true })
 
 export const withFileTree = <A, E, R>(userId: string, effect: Effect.Effect<A, E, R>) =>
-  Effect.suspend(() => treeLock(userId).withPermit(effect))
+  Effect.scoped(Effect.andThen(acquireTreeLock(userId), effect))

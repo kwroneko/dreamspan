@@ -62,20 +62,24 @@ interface BinRow {
   readonly deleted_at: number
 }
 
-export const toBinItem = (row: BinRow) =>
-  new BinItem({
+export const toBinItem = (row: BinRow) => {
+  const cardDoc = row.card_doc_json
+    ? (JSON.parse(row.card_doc_json) as { readonly name?: unknown; readonly character_version?: unknown })
+    : null
+  return new BinItem({
     id: row.id,
     kind: row.kind,
     targetId: row.target_id,
-    title: row.card_doc_json ? String(JSON.parse(row.card_doc_json).name ?? "") : row.title,
+    title: cardDoc !== null ? String(cardDoc.name ?? "") : row.title,
     excerpt: row.excerpt,
     origin: {
       ...(JSON.parse(row.origin_json) as Record<string, unknown>),
-      ...(row.card_doc_json ? { subtitle: JSON.parse(row.card_doc_json).character_version ?? "" } : {})
+      ...(cardDoc !== null ? { subtitle: cardDoc.character_version ?? "" } : {})
     },
     byteSize: row.byte_size,
     deletedAt: row.deleted_at
   })
+}
 
 interface RecoveredRow {
   readonly id: string

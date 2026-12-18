@@ -10,8 +10,8 @@ import type { SqlClient } from "effect/sql"
 import { lcmStampTriggers } from "./baseline.ts"
 
 /** At most this many forks' facts per connection, and this many characters across them. */
-const MAX_KEPT_FORKS = 8
-const MAX_KEPT_CHARACTERS = 64_000_000
+const MAX_KEPT_FORKS = 4
+const MAX_KEPT_CHARACTERS = 16_000_000
 
 interface Kept {
   readonly stamp: number

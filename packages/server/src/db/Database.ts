@@ -128,7 +128,9 @@ const SHORT_READS: ReadonlySet<string> = new Set([
   "ListCredentials",
   "ShellEpoch",
   "GetSplitChatsFast",
-  "ThreadsOfFast"
+  "ThreadsOfFast",
+  "RewriteText",
+  "GetChat"
 ])
 
 /** A maintenance plan (a `reason`): it runs on the separate reader, never on an ordinary one. */
@@ -176,7 +178,7 @@ const workerEntries = (options: DatabaseOptions) =>
  */
 export const workerThreads = (
   entry: URL,
-  workerData: Record<string, unknown>,
+  workerData: Record<string, unknown> | ((id: number) => Record<string, unknown>),
   bundleDir?: string,
   resourceLimits?: ResourceLimits,
   /** Told of each thread spawned, by worker id, e.g. to be able to stop it. */
@@ -186,18 +188,19 @@ export const workerThreads = (
 ) =>
   NodeWorker.layer((id) => {
     if (bundleDir !== undefined && !stampMatches(bundleDir)) throw new WorkerBundleStale({ path: bundleDir })
+    const data = typeof workerData === "function" ? workerData(id) : workerData
     if (
       process.env.RP_TEST_WARM_DB_WORKERS === "1" &&
       bundleDir !== undefined &&
       bundleDir === process.env.RP_TEST_TRUSTED_BUNDLE_DIR &&
       (allowWarmPool || (resourceLimits === undefined && onThread === undefined))
     ) {
-      const proxy = acquireWarmWorker(entry, workerData, resourceLimits)
+      const proxy = acquireWarmWorker(entry, data, resourceLimits)
       onThread?.(id, proxy)
       return proxy
     }
     const thread = new Worker(entry, {
-      workerData,
+      workerData: data,
       name: entry.pathname.split("/").pop(),
       ...(resourceLimits ? { resourceLimits } : {})
     })
@@ -490,7 +493,11 @@ export const layer = (options: DatabaseOptions) => {
             Layer.provide(
               workerThreads(
                 entries.reader,
-                { dbPath, binLimits: options.binLimits ?? defaultBinLimits },
+                (id) => ({
+                  dbPath,
+                  binLimits: options.binLimits ?? defaultBinLimits,
+                  ...(id === options.readers ? { profile: "maintenance" as const } : {})
+                }),
                 entries.bundleDir
               )
             )

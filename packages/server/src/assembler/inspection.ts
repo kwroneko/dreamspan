@@ -63,7 +63,9 @@ export const locate = (
   const walk = (nodes: ReadonlyArray<PartNode>, from: number, to: number) => {
     const siblings: Array<Span> = []
     const free = (start: number, end: number) =>
-      end <= to && [...parts, ...siblings].every((p) => end <= p.start || start >= p.end)
+      end <= to &&
+      parts.every((p) => end <= p.start || start >= p.end) &&
+      siblings.every((p) => end <= p.start || start >= p.end)
     // The pieces that could hold text, with where each was found (null: not verbatim).
     const found: Array<{ node: PartNode; span: Span | null }> = []
     const unlocated: Array<PartNode> = []
@@ -180,14 +182,19 @@ export const inspectWire = (
       ...(input.notSent ? { notSent: input.notSent.map((source) => sourceOf(source, scrub)) } : {})
     },
     messages: wire.messages.map((message) => {
-      const sources = message.inputs
-        .flatMap((i) => input.sources[i] ?? [prefill])
-        .filter((source, i, all) => all.findIndex((s) => s.id === source.id) === i)
-        .map((source) => sourceOf(source, scrub))
+      const sources: Array<ContextSource> = []
+      const sourceIndex = new Map<string, number>()
+      for (const i of message.inputs) {
+        for (const source of input.sources[i] ?? [prefill]) {
+          if (sourceIndex.has(source.id)) continue
+          sourceIndex.set(source.id, sources.length)
+          sources.push(sourceOf(source, scrub))
+        }
+      }
       // A node whose source isn't among the message's sources stands aside for its parts.
       const nodesOf = (nodes: ReadonlyArray<InspectionNode>): Array<PartNode> =>
         nodes.flatMap((node) => {
-          const source = sources.findIndex((s) => s.id === node.source)
+          const source = sourceIndex.get(node.source) ?? -1
           const parts = node.parts ? nodesOf(node.parts) : undefined
           if (source === -1) return parts ?? []
           return [

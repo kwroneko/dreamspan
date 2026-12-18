@@ -71,6 +71,7 @@ interface Token {
 }
 
 /** Access tokens by key, in memory only; one exchange at a time per key. */
+const MAX_CACHED_TOKENS = 256
 const tokens = new Map<string, Promise<Token>>()
 
 const tokenKey = (account: ServiceAccount) =>
@@ -88,7 +89,13 @@ export const accessToken = async (
   const cached = tokens.get(key)
   if (cached) {
     const token = await cached.catch(() => null)
-    if (token && token.expiresAt - 60_000 > now()) return token.value
+    if (token && token.expiresAt - 60_000 > now()) {
+      if (tokens.get(key) === cached) {
+        tokens.delete(key)
+        tokens.set(key, cached)
+      }
+      return token.value
+    }
     if (tokens.get(key) === cached) tokens.delete(key)
   }
   const pending = (async (): Promise<Token> => {
@@ -114,6 +121,12 @@ export const accessToken = async (
     const seconds = typeof body.expires_in === "number" ? body.expires_in : 3600
     return { value: body.access_token, expiresAt: now() + seconds * 1000 }
   })()
+  tokens.delete(key)
+  while (tokens.size >= MAX_CACHED_TOKENS) {
+    const oldest = tokens.keys().next()
+    if (oldest.done) break
+    tokens.delete(oldest.value)
+  }
   tokens.set(key, pending)
   pending.catch(() => {
     if (tokens.get(key) === pending) tokens.delete(key)

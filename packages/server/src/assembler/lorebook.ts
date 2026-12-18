@@ -282,27 +282,68 @@ export const matchLorebooks = (
     tokenCounts.set(text, count)
     return count
   }
-  const patterns = new Map<string, RegExp | "literal" | "invalid" | "unsafe" | "limit">()
+  interface LiteralMeta {
+    readonly kind: "literal" | "invalid"
+    readonly key: string
+    readonly lower: string
+    readonly singleWord: boolean
+    readonly lowerSingleWord: boolean
+    readonly hasSpace: boolean
+    readonly lowerHasSpace: boolean
+    /** Whole `\w+` tokens guaranteed to appear in `buffer.words` whenever this key matches with `wholeWords`. */
+    readonly tokens: ReadonlyArray<string> | undefined
+    readonly lowerTokens: ReadonlyArray<string> | undefined
+  }
+  const extractBoundedTokens = (s: string, requireOuterBounds: boolean): ReadonlyArray<string> | undefined => {
+    const found: Array<string> = []
+    for (const m of s.matchAll(/\w+/g)) {
+      const start = m.index
+      const end = start + m[0].length
+      if (!requireOuterBounds || (start > 0 && end < s.length)) found.push(m[0])
+    }
+    if (found.length === 0) return undefined
+    if (found.length > 1) found.sort((a, b) => b.length - a.length)
+    return found
+  }
+  const makeLiteral = (key: string, kind: "literal" | "invalid"): LiteralMeta => {
+    const lower = key.toLowerCase()
+    const same = key === lower
+    const singleWord = /^\w+$/.test(key)
+    const lowerSingleWord = same ? singleWord : /^\w+$/.test(lower)
+    const hasSpace = /\s/.test(key)
+    const lowerHasSpace = same ? hasSpace : /\s/.test(lower)
+    // When `hasSpace` is true, wholeWords falls back to substring `includes` (no outer word boundaries),
+    // so only tokens strictly interior to `key` (bounded on both sides by non-word chars) are safe to prefilter.
+    // When `hasSpace` is false, wholeWords checks outer boundaries, so every maximal `\w+` token is bounded.
+    const tokens = singleWord ? undefined : extractBoundedTokens(key, hasSpace)
+    const lowerTokens = same ? tokens : lowerSingleWord ? undefined : extractBoundedTokens(lower, lowerHasSpace)
+    return { kind, key, lower, singleWord, lowerSingleWord, hasSpace, lowerHasSpace, tokens, lowerTokens }
+  }
+  const patterns = new Map<string, RegExp | LiteralMeta | "unsafe" | "limit">()
   interface Buffer {
     text: string
     lower?: string
     words?: Set<string>
     lowerWords?: Set<string>
     regexMatches?: Map<RegExp, boolean>
+    recursionCount?: number
+  }
+  const indexWords = (source: Source, words: Set<string>, text: string) => {
+    charge(source, "scannedCharacters", text.length)
+    for (const match of text.matchAll(/\w+/g)) {
+      if (!words.has(match[0])) {
+        charge(source, "indexedWords", 1)
+        charge(source, "bufferCharacters", match[0].length)
+        words.add(match[0])
+      }
+    }
   }
   const wordMatch = (source: Source, buffer: Buffer, text: string, sensitive: boolean, needle: string) => {
     const field = sensitive ? "words" : "lowerWords"
     let words = buffer[field]
     if (words === undefined) {
-      charge(source, "scannedCharacters", text.length)
       words = new Set()
-      for (const match of text.matchAll(/\w+/g)) {
-        if (!words.has(match[0])) {
-          charge(source, "indexedWords", 1)
-          charge(source, "bufferCharacters", match[0].length)
-          words.add(match[0])
-        }
-      }
+      indexWords(source, words, text)
       buffer[field] = words
     }
     return words.has(needle)
@@ -314,8 +355,8 @@ export const matchLorebooks = (
     const key = trim ? original.trim() : original
     let pattern = patterns.get(key)
     if (pattern === undefined) {
-      const parsed = /^\/([\w\W]+?)\/([gimsuy]*)$/.exec(key)
-      pattern = "literal"
+      const parsed = key.startsWith("/") ? /^\/([\w\W]+?)\/([gimsuy]*)$/.exec(key) : null
+      let resolved: RegExp | LiteralMeta | "unsafe" | "limit" | undefined
       if (key.startsWith("/") && key !== "//") {
         charge(source, "patterns", 1)
         const body = parsed?.[1] ?? ""
@@ -325,7 +366,7 @@ export const matchLorebooks = (
         charge(source, "patternCharacters", key.length + sourceCharacters)
       }
       if (parsed && !/(^|[^\\])\//.test(parsed[1]!)) {
-        if (parsed[1]!.length > 2000) pattern = "limit"
+        if (parsed[1]!.length > 2000) resolved = "limit"
         else {
           const sourcePattern = parsed[1]!.replace(/\\\//, "/")
           charge(
@@ -334,13 +375,16 @@ export const matchLorebooks = (
             compiledUnits(sourcePattern, sourcePattern.length * (parsed[2]!.includes("i") ? 4 : 1))
           )
           const compiled = compileLinear(sourcePattern, parsed[2]!)
-          if (compiled === null) pattern = "invalid"
-          else pattern = compiled instanceof RegExp && compiled.source.length > 2000 ? "limit" : compiled
+          if (compiled === null) resolved = makeLiteral(key, "invalid")
+          else resolved = compiled instanceof RegExp && compiled.source.length > 2000 ? "limit" : compiled
         }
       } else if (key.startsWith("/") && key !== "//") {
-        pattern = "invalid"
+        resolved = makeLiteral(key, "invalid")
+      } else {
+        resolved = makeLiteral(key, "literal")
       }
-      if (pattern !== "literal") patterns.set(key, pattern)
+      pattern = resolved
+      patterns.set(key, pattern)
     }
     if (pattern instanceof RegExp) {
       const cached = buffer.regexMatches?.get(pattern)
@@ -373,7 +417,6 @@ export const matchLorebooks = (
       buffer.regexMatches.set(pattern, matched)
       return matched
     }
-    if (pattern === "invalid") issue(source, "invalid_regex", "Invalid /regex/ key; matched as literal text.", key)
     if (pattern === "unsafe" || pattern === "limit") {
       issue(
         source,
@@ -383,17 +426,27 @@ export const matchLorebooks = (
       )
       return undefined
     }
+    if (pattern.kind === "invalid") issue(source, "invalid_regex", "Invalid /regex/ key; matched as literal text.", key)
     const sensitive = source.entry.case_sensitive ?? settings.caseSensitive ?? false
     if (!sensitive && buffer.lower === undefined) {
       charge(source, "bufferCharacters", buffer.text.length * 3)
       buffer.lower = buffer.text.toLowerCase()
     }
     const text = sensitive ? buffer.text : buffer.lower!
-    const needle = sensitive ? key : key.toLowerCase()
+    const needle = sensitive ? pattern.key : pattern.lower
     const wholeWords = source.entry.match_whole_words ?? settings.wholeWords ?? true
-    if (wholeWords && /^\w+$/.test(needle)) return wordMatch(source, buffer, text, sensitive, needle)
+    if (wholeWords && (sensitive ? pattern.singleWord : pattern.lowerSingleWord))
+      return wordMatch(source, buffer, text, sensitive, needle)
+    if (wholeWords) {
+      const prefilter = sensitive ? pattern.tokens : pattern.lowerTokens
+      if (prefilter !== undefined) {
+        for (let i = 0; i < prefilter.length; i++) {
+          if (!wordMatch(source, buffer, text, sensitive, prefilter[i]!)) return false
+        }
+      }
+    }
     charge(source, "scannedCharacters", text.length)
-    if (!wholeWords || /\s/.test(needle)) return text.includes(needle)
+    if (!wholeWords || (sensitive ? pattern.hasSpace : pattern.lowerHasSpace)) return text.includes(needle)
     let index = text.indexOf(needle)
     while (index !== -1) {
       charge(source, "scannedCharacters", needle.length)
@@ -431,7 +484,25 @@ export const matchLorebooks = (
     const names = descriptions.filter((name) => source.entry[`match_${name}`])
     const id = `${depth}:${names.join(",")}`
     const cached = buffers.get(id)
-    if (cached) return cached
+    if (cached) {
+      const synced = cached.recursionCount ?? 0
+      if (synced < recursion.length) {
+        const added = "\n\x01" + recursion.slice(synced).join("\n\x01")
+        charge(source, "scannedCharacters", added.length)
+        charge(source, "bufferCharacters", added.length)
+        cached.text += added
+        if (cached.lower !== undefined) {
+          charge(source, "bufferCharacters", added.length * 3)
+          const addedLower = added.toLowerCase()
+          cached.lower += addedLower
+          if (cached.lowerWords !== undefined) indexWords(source, cached.lowerWords, addedLower)
+        }
+        if (cached.words !== undefined) indexWords(source, cached.words, added)
+        delete cached.regexMatches
+        cached.recursionCount = recursion.length
+      }
+      return cached
+    }
     charge(source, "buffers", 1)
     let chat = chats.get(depth)
     if (chat === undefined) {
@@ -449,7 +520,10 @@ export const matchLorebooks = (
       charge(source, "scannedCharacters", length)
       charge(source, "bufferCharacters", length)
     }
-    const result = { text: chat + (extra.length ? "\n\x01" + extra.join("\n\x01") : "") }
+    const result: Buffer = {
+      text: chat + (extra.length ? "\n\x01" + extra.join("\n\x01") : ""),
+      recursionCount: recursion.length
+    }
     buffers.set(id, result)
     return result
   }
@@ -493,7 +567,6 @@ export const matchLorebooks = (
       if (unsupported.length) issue(source, "unsupported", unsupported.join("; "))
     }
     for (; step < maxSteps; step++) {
-      buffers.clear()
       const candidates: Array<{ source: (typeof sources)[number]; why: Why; score: number }> = []
       for (const source of sources) {
         currentSource = source

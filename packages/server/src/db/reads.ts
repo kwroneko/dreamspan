@@ -120,7 +120,10 @@ const branchLabel = (s: string) => `nullif((SELECT f.name FROM forks f
  * another fork's does. The count of versions is the message's own: a fork's copies stand in
  * for them.
  */
-const pathColumns = (fork: string) => `${shownVersionColumns}, s.parent_slot_id, s.depth, s.inserted,
+const pathColumns = (
+  fork: string,
+  deleteVersionOverrides = true
+) => `${shownVersionColumns}, s.parent_slot_id, s.depth, s.inserted,
   s.row_version + max(coalesce(so.seq, 0), coalesce(ro.seq, 0), coalesce(dso.seq, 0), coalesce(hso.seq, 0))
     AS row_version,
   coalesce(hso.flag, ${contextExcluded()}) AS context_excluded, coalesce(hso.flag, s.hidden_by_user) AS hidden_by_user,
@@ -130,7 +133,8 @@ const pathColumns = (fork: string) => `${shownVersionColumns}, s.parent_slot_id,
   ${thinkingHiddenSql(fork, "o.id")} AS hidden_thinking,
   ${branchLabel("s")} AS branch_name, s.fork_id AS slot_fork_id, ${startsFork("s")} AS starts_fork_id,
   (s.deleted_at IS NOT NULL OR s.purged_at IS NOT NULL OR coalesce(dso.flag, 0) = 1) AS slot_deleted,
-  (SELECT count(*) FROM versions c WHERE c.slot_id = s.id AND c.fork_id IS NULL AND NOT ${versionDeletedInSql(fork, "c")})
+  (SELECT count(*) FROM versions c WHERE c.slot_id = s.id AND c.fork_id IS NULL
+    AND ${deleteVersionOverrides ? `NOT ${versionDeletedInSql(fork, "c")}` : "c.deleted_at IS NULL AND c.purged_at IS NULL"})
     AS version_count,
   ${siblingCount()} AS branch_count, ${siblingCount("AND x.id < s.id")} AS branch_index,
   (SELECT f.writer = 'human' AND f.origin <> 'greeting' FROM versions f WHERE f.slot_id = s.id AND f.fork_id IS NULL
@@ -138,6 +142,12 @@ const pathColumns = (fork: string) => `${shownVersionColumns}, s.parent_slot_id,
   (SELECT f.speaker_entity_id FROM versions f WHERE f.slot_id = s.id AND f.fork_id IS NULL ORDER BY f.ordinal LIMIT 1)
     AS first_speaker,
   ${sendCopies("s")} AS send_copies`
+
+const hasDeleteVersionOverrides = (sql: SqlClient.SqlClient, chatId: ChatId) =>
+  sql<{ has: number }>`
+    SELECT EXISTS (SELECT 1 FROM fork_overrides WHERE chat_id = ${chatId} AND kind = 'delete_version') AS has`.pipe(
+    Effect.map(([row]) => (row?.has ?? 0) === 1)
+  )
 
 /**
  * Slot `s`'s copies in other threads (spec/THREADS.md §6.3), as a JSON array of [slot, fork]:
@@ -170,14 +180,26 @@ export const pathWindow = (
   chatId: ChatId,
   leaf: SlotId,
   limit: number,
-  fork: string | null = null
+  fork: string | null = null,
+  deleteVersionOverrides = true
 ) =>
   sql<PathRow>`
     ${pathSegments(sql, chatId, leaf, limit)}
-    SELECT ${withFork(sql, fork, pathColumns)}, ${fork} AS shown_fork_id
+    SELECT ${withFork(sql, fork, (f) => pathColumns(f, deleteVersionOverrides))}, ${fork} AS shown_fork_id
     FROM segments g CROSS JOIN slots s ON s.chain_id = g.chain_id AND s.depth BETWEEN max(g.lo, g.floor) AND g.hi
     ${viewJoin(sql, fork)}
     ORDER BY s.depth`
+
+const readPathWindow = (
+  sql: SqlClient.SqlClient,
+  chatId: ChatId,
+  leaf: SlotId,
+  limit: number,
+  fork: string | null = null
+) =>
+  Effect.flatMap(hasDeleteVersionOverrides(sql, chatId), (hasDelVer) =>
+    pathWindow(sql, chatId, leaf, limit, fork, hasDelVer)
+  )
 
 /**
  * Positions `first` to `last` of a display path (spec/MESSAGE-INSERT.md §2.3), as fork `fork`
@@ -217,7 +239,7 @@ export const readPathTail = (sql: SqlClient.SqlClient, chatId: ChatId, fork: str
       ? yield* displayWindow(sql, shown.pieces, Math.max(0, shown.end - limit + 1), shown.end, fork)
       : (yield* rearranges(sql, chatId, fork))
         ? []
-        : yield* pathWindow(sql, chatId, leaf, limit, fork)
+        : yield* readPathWindow(sql, chatId, leaf, limit, fork)
     return rows.filter((row) => row.slot_deleted === 0).map(toPathEntry)
   })
 
@@ -318,7 +340,7 @@ export const makeReadHandlers = Effect.gen(function* () {
     )
 
   const windowEndingAt = (chatId: ChatId, leaf: SlotId, limit: number, fork: string | null) =>
-    Effect.map(pathWindow(sql, chatId, leaf, limit, fork), byDepth)
+    Effect.map(readPathWindow(sql, chatId, leaf, limit, fork), byDepth)
 
   /**
    * The display path read in fork `fork` up to `leaf` (spec/MESSAGE-INSERT.md §2.3): the fork's
@@ -493,7 +515,7 @@ export const makeReadHandlers = Effect.gen(function* () {
       if (!(yield* rearranges(sql, chatId, fork.id))) {
         // No insertions: the display path is the structural one, read as before.
         if (leaf === null) return { entries: [], olderLeafSlotId: null, tipSlotId: fork.tip_slot_id as SlotId | null }
-        const rows = byDepth(yield* pathWindow(sql, chatId, leaf, limit, fork.id))
+        const rows = byDepth(yield* readPathWindow(sql, chatId, leaf, limit, fork.id))
         if (rows.length === 0) return yield* new NotFound({ entity: "slot", id: leaf })
         // Deleted messages are walked through but not shown; their replies stay in place.
         return {
@@ -713,14 +735,14 @@ export const makeReadHandlers = Effect.gen(function* () {
           // A note an agent reply wrote (its first revision the reply's, as `agentWrittenNotes`
           // reads it) belongs to that reply, shown only where it is: never in the library's list.
           `e.owner_user_id = ? AND e.kind = ? AND e.deleted_at IS NULL
-           AND (e.archived_at IS NOT NULL) = ?
+           AND ${archived ? "e.archived_at IS NOT NULL" : "e.archived_at IS NULL"}
            AND (? IS NULL OR EXISTS (SELECT 1 FROM entity_tags t WHERE t.entity_id = e.id AND t.tag = ?))
            AND (e.kind <> 'note' OR (SELECT f.origin FROM entity_revisions f WHERE f.entity_id = e.id
              ORDER BY f.seq LIMIT 1) IS NOT 'generation')
            AND (? = 0 OR e.kind <> 'note' OR coalesce(
              (SELECT json_extract(h.doc_json, '$.owner.shared') FROM entity_revisions h WHERE h.id = r.head_revision_id),
              'global') = 'global')`,
-          [userId, kind, archived ? 1 : 0, tag, tag, globalSharedOnly ? 1 : 0]
+          [userId, kind, tag, tag, globalSharedOnly ? 1 : 0]
         )
         .pipe(
           Effect.flatMap((allRows) =>

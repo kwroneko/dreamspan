@@ -597,6 +597,16 @@ export const migrationDefinitions = {
       ) STRICT`,
       `CREATE INDEX media_generations_media ON media_generations(media_id)`
     ]
+  },
+  // Hot-path query indexes for library listing, fork summaries, recycle bin ordering, job polling and undo checks.
+  "0050_performance_indexes": {
+    statements: [
+      `CREATE INDEX IF NOT EXISTS entities_owner_kind_active ON entities(owner_user_id, kind, deleted_at, archived_at)`,
+      `CREATE INDEX IF NOT EXISTS fork_summaries_chat ON fork_summaries(chat_id)`,
+      `CREATE INDEX IF NOT EXISTS bin_items_user_order ON bin_items(user_id, deleted_at DESC, id DESC)`,
+      `CREATE INDEX IF NOT EXISTS jobs_owner_kind_status_updated ON jobs(owner_user_id, kind, status, updated_at DESC)`,
+      `CREATE INDEX IF NOT EXISTS rollout_effects_restored_head ON rollout_effects(json_extract(undo_result_json, '$.restoredHead')) WHERE undo_result_json IS NOT NULL`
+    ]
   }
 } satisfies Readonly<Record<string, MigrationDefinition>>
 

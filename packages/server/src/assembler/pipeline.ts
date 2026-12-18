@@ -490,10 +490,16 @@ export const makeStageRegistry = (): StageRegistry => makeRegistry<AssemblerStag
  * The stages in effect, in order, through the one named `last` (all of them when nothing has
  * that id): what a rewrite needs of a context, without composing one.
  */
-export const assembleThrough = (stages: StageRegistry, request: AssemblyRequest, last: string) =>
+export const assembleThrough = (
+  stages: StageRegistry,
+  request: AssemblyRequest,
+  last: string,
+  skip?: ReadonlySet<string>
+) =>
   Effect.gen(function* () {
     let assembly: Assembly = { request, pieces: [], frozen: {}, effects: [], templateWrites: [], issues: [] }
     for (const stage of stages.list()) {
+      if (skip?.has(stage.id)) continue
       assembly = yield* stage.run(assembly)
       if (stage.id === last) break
     }
