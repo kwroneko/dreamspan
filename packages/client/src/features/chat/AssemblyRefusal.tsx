@@ -30,15 +30,16 @@ export function AssemblyRefusal({ history }: { history: Omit<NextContext, "warmt
       >
         {fixedOverflows ? (
           <p>
-            The card, prompts and other fixed content take {fixed} and the reply reserves {reserve}: more than the
-            context size of {context}.
+            The card, prompts and other fixed content take {fixed}
+            {budget.responseReserve > 0 ? ` and the reply reserves ${reserve}` : ""}: more than the context size of{" "}
+            {context}.
           </p>
         ) : (
           <>
             <p>{history.assemblyError}</p>
             <p className="mt-1 text-muted">
-              The context size is {context}; the card, prompts and other fixed content take {fixed} and the reply
-              reserves {reserve}.
+              The context size is {context}; the card, prompts and other fixed content take {fixed}
+              {budget.responseReserve > 0 ? ` and the reply reserves ${reserve}` : ""}.
             </p>
           </>
         )}

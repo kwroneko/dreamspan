@@ -10,7 +10,13 @@ import {
   providerBaseUrl,
   resolveProviderSettings
 } from "../src/providerDefinitions.ts"
-import { ASSUMED_CONTEXT, ASSUMED_MAX_OUTPUT, DEFAULT_RESPONSE, withModelSettings } from "../src/modelSettings.ts"
+import {
+  ASSUMED_CONTEXT,
+  ASSUMED_MAX_OUTPUT,
+  DEFAULT_RESPONSE,
+  effectiveContextBudget,
+  withModelSettings
+} from "../src/modelSettings.ts"
 import type { LegacyPresetDoc } from "../src/docs/preset.ts"
 import { ProviderSettings, resolveModel } from "../src/providers.ts"
 import { Schema } from "effect"
@@ -163,5 +169,125 @@ describe("provider capability defaults", () => {
       withModelSettings(basePreset, { samplers: { openai_max_tokens: 32_768 } }, 1_048_576, null).samplers
         .openai_max_tokens
     ).toBe(32_768)
+  })
+
+  it("separates explicit Context caps from hard model windows and computes positive input targets", () => {
+    // 1M model with 80k Context and 65,536 Reply length: 80k + 65,536 fits the 1M window, so Context
+    // gives the full 80,000 input tokens and trims to 64,000 (not 80k - 65,536 = 14,464 / target -1,536).
+    expect(
+      effectiveContextBudget({
+        contextSetting: 80_000,
+        modelWindow: 1_048_576,
+        replyTokens: 65_536
+      })
+    ).toEqual({
+      maxInput: 80_000,
+      targetInput: 64_000,
+      responseReserve: 0,
+      maximum: 80_000,
+      limitedBySetting: true
+    })
+
+    // Same model at 150k Context: full 150k input, 120k target.
+    expect(
+      effectiveContextBudget({
+        contextSetting: 150_000,
+        modelWindow: 1_048_576,
+        replyTokens: 65_536
+      })
+    ).toEqual({
+      maxInput: 150_000,
+      targetInput: 120_000,
+      responseReserve: 0,
+      maximum: 150_000,
+      limitedBySetting: true
+    })
+
+    // 200k shared-window model with 64k reply: 80k Context fits beside 64k reply, 150k is capped by 200k - 64k.
+    expect(
+      effectiveContextBudget({
+        contextSetting: 80_000,
+        modelWindow: 200_000,
+        replyTokens: 64_000
+      })
+    ).toEqual({
+      maxInput: 80_000,
+      targetInput: 64_000,
+      responseReserve: 0,
+      maximum: 80_000,
+      limitedBySetting: true
+    })
+    expect(
+      effectiveContextBudget({
+        contextSetting: 150_000,
+        modelWindow: 200_000,
+        replyTokens: 64_000
+      })
+    ).toEqual({
+      maxInput: 136_000,
+      targetInput: 108_800,
+      responseReserve: 64_000,
+      maximum: 200_000,
+      limitedBySetting: false
+    })
+
+    // Small 80k window with 65,536 reply: window binds, and target is 80% of the remaining 14,464 (never negative).
+    expect(
+      effectiveContextBudget({
+        contextSetting: undefined,
+        modelWindow: 80_000,
+        replyTokens: 65_536
+      })
+    ).toEqual({
+      maxInput: 14_464,
+      targetInput: 11_571,
+      responseReserve: 65_536,
+      maximum: 80_000,
+      limitedBySetting: false
+    })
+
+    // Explicit Trim history to is always an input token count, never reduced by reply length.
+    expect(
+      effectiveContextBudget({
+        contextSetting: undefined,
+        modelWindow: 200_000,
+        replyTokens: 64_000,
+        contextTarget: 50_000
+      })
+    ).toEqual({
+      maxInput: 136_000,
+      targetInput: 50_000,
+      responseReserve: 64_000,
+      maximum: 200_000,
+      limitedBySetting: false
+    })
+
+    // Unknown window with no Context setting uses ASSUMED_CONTEXT minus reply; explicit Context caps input directly.
+    expect(
+      effectiveContextBudget({
+        contextSetting: undefined,
+        modelWindow: null,
+        replyTokens: 32_000
+      })
+    ).toEqual({
+      maxInput: 96_000,
+      targetInput: 76_800,
+      responseReserve: 32_000,
+      maximum: ASSUMED_CONTEXT,
+      limitedBySetting: false
+    })
+    expect(
+      effectiveContextBudget({
+        contextSetting: 80_000,
+        modelWindow: null,
+        replyTokens: 65_536
+      })
+    ).toEqual({
+      maxInput: 80_000,
+      targetInput: 64_000,
+      responseReserve: 0,
+      maximum: 80_000,
+      limitedBySetting: true
+    })
   })
 })

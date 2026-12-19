@@ -83,9 +83,14 @@ export const droppedReason = (history: ChatView["history"], summariesOff: boolea
   if (recent)
     return `Not sent to the model yet: it's waiting to be summarized. The history sent starts at #${start.depth + 1}, to fit the limit on recent messages kept as written (at most ${recent.maximum.toLocaleString()} tokens; when it's full, older messages leave until it's down to ${recent.target.toLocaleString()}).`
   const budget = history?.budget
+  const inputMax = budget ? Math.max(0, budget.maximum - budget.responseReserve) : 0
   return `Not sent to the model: the history sent starts at #${start.depth + 1}${
     budget
-      ? `, to fit the model’s context budget (at most ${budget.maximum.toLocaleString()} tokens; when it's full, older messages leave until it's down to ${budget.target.toLocaleString()})`
+      ? `, to fit the model’s context budget (at most ${inputMax.toLocaleString()} tokens${
+          budget.responseReserve > 0
+            ? ` of the ${budget.maximum.toLocaleString()} window, after ${budget.responseReserve.toLocaleString()} reserved for the reply`
+            : ""
+        }; when it's full, older messages leave until it's down to ${budget.target.toLocaleString()})`
       : ""
   }.${summariesOff ? " Summaries are off, so nothing stands in for it." : ""}`
 }

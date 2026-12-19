@@ -80,6 +80,37 @@ it("the history note names each other source", () => {
   expect(note(origins({ model: null }))).not.toContain("context size</button>")
 })
 
+it("the history note shows remaining request room when reply reserves from the window, and omits reserve when 0", () => {
+  const windowLimited = note(origins({ context: "upstream", reserve: "setting" }))
+  expect(windowLimited).toContain(
+    "reserves 4,096 (the model&#x27;s response length) for the reply (leaving 123,904 for the request)"
+  )
+  const entries = [0, 1].map((depth) => ({ depth, slotId: `slot-${depth}` })) as unknown as ChatView["entries"]
+  const view = {
+    entries,
+    history: {
+      budget: {
+        ...budget(origins({ context: "setting", reserve: "setting" })),
+        maximum: 80_000,
+        target: 64_000,
+        responseReserve: 0,
+        nonHistoryTokens: 5_163
+      }
+    }
+  } as unknown as ChatView
+  const rows = timelineTransforms
+    .list()
+    .reduce(
+      (rows, entry) => entry.transform(rows, { view, lcm: null, summaries: false, divider: -1, historyDivider: 1 }),
+      messageRows(entries)
+    )
+  const html = renderToStaticMarkup(
+    createElement(() => rows.find((r) => r.key === "history-boundary")!.render({} as never))
+  )
+  expect(html).toContain("allows 80,000 tokens (the model&#x27;s context size setting), targets 64,000 (default, 80%)")
+  expect(html).not.toContain("reserves")
+})
+
 it("a budget refusal sits in the composer's column, names its sources and offers the action", () => {
   const view = {
     history: {

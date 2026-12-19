@@ -67,7 +67,7 @@ for (const chars of [28_000, 40_000]) {
             name: i % 2 ? "Sam" : "Mira",
             user: i % 2 === 1,
             minute: i,
-            mes: `Turn ${i}: ${"a".repeat(chars === 28_000 && i === 49 ? 3_000 : 100)}`
+            mes: `Turn ${i}: ${"a".repeat(chars === 28_000 && i === 49 ? 5_000 : 100)}`
           })
         )
       ])
@@ -93,7 +93,7 @@ for (const chars of [28_000, 40_000]) {
     const refusal = page.getByRole("status").filter({ hasText: "The next reply doesn't fit the context size" })
     if (chars === 40_000) {
       await expect(refusal).toContainText(
-        `take ~${next.budget!.nonHistoryTokens.toLocaleString()} tokens and the reply reserves 300 (the model's response length): more than the context size of 4,095 tokens (the model's context size setting)`
+        `take ~${next.budget!.nonHistoryTokens.toLocaleString()} tokens: more than the context size of 4,095 tokens (the model's context size setting)`
       )
     } else {
       await expect(refusal).toContainText(next.assemblyError!)

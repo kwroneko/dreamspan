@@ -38,7 +38,7 @@ import { lcmStage, summaryBlock } from "./lcm.ts"
 import { knowledgeStage, withoutUnknown } from "./knowledge.ts"
 import { imageTokensStage, limitImageEstimates } from "./imageTokens.ts"
 import { configurationOf, previousStart } from "./cutState.ts"
-import { contextBudget, contextLimit, targetBudget, loreAllowance, loreBudget } from "./budget.ts"
+import { assemblyBudget, contextBudget, contextLimit, loreAllowance, loreBudget } from "./budget.ts"
 // The built-in assembler stages, in registration order (ARCHITECTURE §15 lists them).
 import type { ChatMessage } from "@dreamspan/shared/macros/context.ts"
 import type { CardFields } from "@dreamspan/shared/macros/context.ts"
@@ -2575,14 +2575,12 @@ const composeStage = sync("compose", (assembly) => {
             : FALLBACK_TEXT.replace("{{speaker}}", cast.speaker ? modelName(cast.speaker.doc) : names.char)
         })
       : 0
+  const budgetInfo = assemblyBudget(assembly, prefixOutput)
   const reserve =
-    endOfRequest +
-    prefillInput +
-    prefixOutput +
-    (belowHistory && assembly.lorebooks?.length ? loreAllowance(assembly) - loreCost : 0)
-  const contextMaximum = contextBudget(assembly) - reserve
+    endOfRequest + prefillInput + (belowHistory && assembly.lorebooks?.length ? loreAllowance(assembly) - loreCost : 0)
+  const contextMaximum = budgetInfo.maxInput - reserve
   let maximum = contextMaximum
-  let desiredTarget = targetBudget(assembly) - reserve
+  let desiredTarget = budgetInfo.targetInput - reserve
   let admittedExamples = examples
   // A cut inside a failed range replaces the whole range, never just an unexplained prefix.
   const normalizedStart = (start: number) => {
@@ -2671,9 +2669,9 @@ const composeStage = sync("compose", (assembly) => {
     }
   }
   const contextBudgetInfo = (nonHistoryTokens: number) => ({
-    maximum: contextBudget(assembly) + doc.samplers.openai_max_tokens,
-    target: targetBudget(assembly) + doc.samplers.openai_max_tokens,
-    responseReserve: doc.samplers.openai_max_tokens + prefixOutput,
+    maximum: budgetInfo.maximum,
+    target: budgetInfo.targetInput,
+    responseReserve: budgetInfo.responseReserve,
     nonHistoryTokens: nonHistoryTokens + prefillInput
   })
   if (fixedCost > maximum)
@@ -2686,10 +2684,10 @@ const composeStage = sync("compose", (assembly) => {
   // The pairs (DESIGN §8). When both maxima don't fit beside the fixed part and the reply, both
   // pairs are scaled down by one factor, keeping their proportions; the total limit always wins.
   const settings = assembly.lcm ? (assembly.lcmSettings ?? resolveLcm(need(assembly, "state").lcm, null)) : null
-  const room = Math.max(0, contextBudget(assembly) - (fixedCost - actualPlacement.layerCost))
+  const room = Math.max(0, budgetInfo.maxInput - (fixedCost - actualPlacement.layerCost))
   const scale = settings ? Math.min(1, room / Math.max(1, settings.recentMax + settings.layerMax)) : 1
   const layerPair = settings
-    ? fitPair(Math.floor(settings.layerTarget * scale), Math.floor(settings.layerMax * scale), contextBudget(assembly))
+    ? fitPair(Math.floor(settings.layerTarget * scale), Math.floor(settings.layerMax * scale), budgetInfo.maxInput)
     : null
   const layerReserve = layerPair
     ? Math.max(0, Math.min(maximum - fixedCost, layerPair.target - actualPlacement.layerCost))
@@ -2827,8 +2825,8 @@ const composeStage = sync("compose", (assembly) => {
   const mayRestore =
     !assembly.lcm &&
     prior &&
-    (contextBudget(assembly) > prior.maximum ||
-      targetBudget(assembly) > prior.target ||
+    (budgetInfo.maxInput > prior.maximum ||
+      budgetInfo.targetInput > prior.target ||
       identity !== prior.identity ||
       assembly.historyRevision !== prior.revision)
   const exceeded =
@@ -2951,8 +2949,8 @@ const composeStage = sync("compose", (assembly) => {
     state: {
       configuration,
       identity,
-      maximum: contextBudget(assembly),
-      target: targetBudget(assembly),
+      maximum: budgetInfo.maxInput,
+      target: budgetInfo.targetInput,
       examples: admittedExamples.length,
       noteBudget: { sizes, allowance },
       revision: assembly.historyRevision ?? 0,
@@ -2986,9 +2984,9 @@ const composeStage = sync("compose", (assembly) => {
   assembly.composition = composition
   if (recentPair && layerPair)
     assembly.lcmMeasure = {
-      context: contextBudget(assembly) + doc.samplers.openai_max_tokens,
+      context: budgetInfo.maximum,
       fixed: Math.max(0, minimum - actualPlacement.layerCost),
-      reply: doc.samplers.openai_max_tokens + prefixOutput,
+      reply: budgetInfo.responseReserve,
       recentNow: Math.max(0, budgetCost(start) - minimum),
       layerNow: actualPlacement.layerCost,
       recentClamped: scale < 1 || recentPair.clamped,
@@ -3111,7 +3109,7 @@ const attachmentsStage = sync("attachments", (assembly) => {
       entry.attachments,
       assembly.model?.vision,
       assembly.countText ?? estimateTokens,
-      inlineLimit(contextBudget(assembly) + need(assembly, "preset").doc.samplers.openai_max_tokens)
+      inlineLimit(assemblyBudget(assembly).maximum)
     ).join("\n")
     const previous = scripted.get(entry.versionId)
     if (previous)
@@ -3141,7 +3139,7 @@ const libraryAttachmentsStage = sync("library-attachments", (assembly) => {
   const projected = need(assembly, "projected")
   if (!projected.some(({ entry }) => entry.library?.length)) return
   const count = assembly.countText ?? estimateTokens
-  const limit = inlineLimit(contextBudget(assembly) + need(assembly, "preset").doc.samplers.openai_max_tokens)
+  const limit = inlineLimit(assemblyBudget(assembly).maximum)
   assembly.projected = projected.map((message) =>
     message.entry.library?.length
       ? { ...message, libraryText: attachedElements(message.entry.library, count, limit).join("\n") }

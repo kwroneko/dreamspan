@@ -356,7 +356,7 @@ export const lcmMisfits = (
     if (r.recentMax + r.layerMax > left)
       out.push({
         field: r.layerMax > r.recentMax ? "layerMax" : "recentMax",
-        message: `Recent messages (${n(r.recentMax)}) and summaries (${n(r.layerMax)}) need ${n(r.recentMax + r.layerMax)} tokens; this model's context leaves ${n(Math.max(0, left))} after the preset and reply.`
+        message: `Recent messages (${n(r.recentMax)}) and summaries (${n(r.layerMax)}) need ${n(r.recentMax + r.layerMax)} tokens; this model's context leaves ${n(Math.max(0, left))} after the preset${room.reply > 0 ? " and reply" : ""}.`
       })
   }
   const chunk = chunkSize(r.leafInput, recent)

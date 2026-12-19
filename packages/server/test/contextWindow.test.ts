@@ -376,11 +376,27 @@ describe("where the budget's numbers come from", () => {
       })
     )
     assert.deepInclude(own, { context: "setting", reserve: "setting", target: "setting" })
-    // A setting above the window is capped by it: the window's source is the one in effect.
+    // A setting above the window (or above the window less reply) is capped by the window.
     const capped = budgetOrigins(
       input({ context: 32_000, contextSource: "upstream", settings: { samplers: { openai_max_context: 50_000 } } })
     )
     assert.strictEqual(capped.context, "upstream")
+    const windowBoundByReply = budgetOrigins(
+      input({
+        context: 200_000,
+        contextSource: "upstream",
+        settings: { samplers: { openai_max_context: 150_000, openai_max_tokens: 64_000 } }
+      })
+    )
+    assert.strictEqual(windowBoundByReply.context, "upstream")
+    const settingFitsBesideReply = budgetOrigins(
+      input({
+        context: 1_048_576,
+        contextSource: "upstream",
+        settings: { samplers: { openai_max_context: 80_000, openai_max_tokens: 65_536 } }
+      })
+    )
+    assert.strictEqual(settingFitsBesideReply.context, "setting")
     assert.deepStrictEqual(own.model, { connectionId: "c", modelId: "m" })
   })
 })

@@ -71,12 +71,80 @@ export const defaultReplyLength = (size: number, maxOutput: number | null | unde
   Math.max(1, Math.min(maxOutput ?? DEFAULT_RESPONSE, DEFAULT_RESPONSE, Math.floor(size / 4)))
 
 /**
- * The context size a request is fitted to (the assembler's budget, `contextBudget`, and an agent
- * run's later requests): the model's own "Context to send", within its reported window; without
- * a setting, the window, or `ASSUMED_CONTEXT` when nothing reports one.
+ * The context size a request is fitted to for default reply sizing: the model's own "Context"
+ * setting, within its reported window; without a setting, the window, or `ASSUMED_CONTEXT` when
+ * nothing reports one.
  */
 export const contextSize = (settings: ModelSettings | undefined, context: number | null | undefined): number =>
   Math.min(settings?.samplers?.openai_max_context ?? context ?? ASSUMED_CONTEXT, context ?? Number.POSITIVE_INFINITY)
+
+export interface EffectiveContextBudget {
+  /** Maximum input tokens the assembled request may use. */
+  readonly maxInput: number
+  /** Stepped-history target input tokens when cutting history. */
+  readonly targetInput: number
+  /**
+   * Reply tokens reserved out of `maximum`: `0` when an explicit Context setting fits beside the
+   * reply inside the model's window, or `replyTokens` when the model's window bounds input.
+   */
+  readonly responseReserve: number
+  /** The budget ceiling matching `origins.context`: `maxInput + responseReserve`. */
+  readonly maximum: number
+  /** True when the user's explicit Context setting (not the model window) is the active limit. */
+  readonly limitedBySetting: boolean
+}
+
+/**
+ * Effective request budget from the model's window, explicit Context cap, reply length and
+ * trim target.
+ *
+ * - An explicit Context setting (`openai_max_context`) caps request input tokens directly, so
+ *   setting e.g. 80,000 Context with 65,536 Reply length on a 1M-window model gives the full
+ *   80,000 input tokens instead of subtracting 65,536 from 80,000.
+ * - The model's actual window (`modelWindow`, or `ASSUMED_CONTEXT` when Context is unset) still
+ *   reserves `replyTokens` so `input + reply <= window` on shared-window APIs.
+ * - `targetInput` (default 80% of available input, or explicit `contextTarget`) is always an
+ *   input token count bounded by `maxInput`, never subtracting `replyTokens` from the target.
+ */
+export const effectiveContextBudget = (input: {
+  readonly contextSetting?: number | undefined
+  readonly modelWindow?: number | null | undefined
+  readonly replyTokens: number
+  readonly contextTarget?: number | undefined
+}): EffectiveContextBudget => {
+  const { contextSetting, modelWindow, replyTokens, contextTarget } = input
+  const hasKnownWindow = typeof modelWindow === "number" && Number.isFinite(modelWindow)
+  const windowInput = hasKnownWindow
+    ? modelWindow - replyTokens
+    : contextSetting === undefined
+      ? ASSUMED_CONTEXT - replyTokens
+      : Number.POSITIVE_INFINITY
+
+  if (contextSetting !== undefined && contextSetting <= windowInput) {
+    const maxInput = contextSetting
+    const positiveMax = Math.max(0, maxInput)
+    const targetInput = Math.min(positiveMax, contextTarget ?? Math.floor(positiveMax * 0.8))
+    return {
+      maxInput,
+      targetInput,
+      responseReserve: 0,
+      maximum: maxInput,
+      limitedBySetting: true
+    }
+  }
+
+  const window = hasKnownWindow ? modelWindow : ASSUMED_CONTEXT
+  const maxInput = window - replyTokens
+  const positiveMax = Math.max(0, maxInput)
+  const targetInput = Math.min(positiveMax, contextTarget ?? Math.floor(positiveMax * 0.8))
+  return {
+    maxInput,
+    targetInput,
+    responseReserve: replyTokens,
+    maximum: window,
+    limitedBySetting: false
+  }
+}
 
 /**
  * Compatibility view for the ST composer; never persisted as a prompt document. `context` and

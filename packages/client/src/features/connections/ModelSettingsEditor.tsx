@@ -7,6 +7,7 @@ import { canonicalJson } from "@dreamspan/shared/editing.ts"
 import {
   DEFAULT_RESPONSE,
   defaultReplyLength,
+  effectiveContextBudget,
   ModelSettings,
   supportedEfforts
 } from "@dreamspan/shared/modelSettings.ts"
@@ -819,6 +820,14 @@ export function ModelFields({
   const contextSetting = sampler("openai_max_context")
   const size = Math.min(typeof contextSetting === "number" ? contextSetting : window, window)
   const replyDefault = defaultReplyLength(size, maxOutput)
+  const replySetting = sampler("openai_max_tokens")
+  const replyLength = typeof replySetting === "number" ? replySetting : replyDefault
+  const knownWindow = contextLimit.value ?? (effective.context.source === "unknown" ? null : effective.context.value)
+  const effectiveBudget = effectiveContextBudget({
+    contextSetting: typeof contextSetting === "number" ? contextSetting : undefined,
+    modelWindow: knownWindow,
+    replyTokens: replyLength
+  })
   const limitSource = (resolved: typeof effective.context, what: string) =>
     resolved.source === "unknown"
       ? `Assumed: nothing reports this model’s ${what}. Set it with the pencil, or Refresh from provider to match it in a catalog.`
@@ -949,7 +958,7 @@ export function ModelFields({
             "openai_max_context",
             <RangeField
               label="Context"
-              about="The most tokens a request sends: older history is cut to fit. Up to the model’s context window; empty uses all of it."
+              about="The most tokens a request sends: older history is cut to fit. Up to the model’s context window less the reply length; empty uses all of it."
               field="openai_max_context"
               text={textAt("settings.samplers.openai_max_context", "settings", ["samplers", "openai_max_context"])}
               value={typeof contextSetting === "number" ? contextSetting : null}
@@ -1031,18 +1040,33 @@ export function ModelFields({
           <Field
             label="Trim history to (tokens)"
             className={many ? "" : "@md:flex-row! @md:items-center @md:gap-3!"}
-            about="When history no longer fits, older messages are cut until the request is this size, so later requests reuse the cache. Empty: 80% of the context."
+            about="When history no longer fits, older messages are cut until the request is this size, so later requests reuse the cache. Empty: 80% of the available request budget."
             error={shownProblem("settings.context_target")}
           >
             <Input
               value={textAt("settings.context_target", "settings", ["context_target"])}
               onValueChange={(text) => typeNumber("settings", ["context_target"], text)}
               inputMode="numeric"
-              placeholder={Math.floor(size * 0.8).toLocaleString()}
+              placeholder={effectiveBudget.targetInput.toLocaleString()}
               data-model-field="context_target"
             />
           </Field>
         )}
+        {!many && effectiveBudget.maxInput <= 0 && (
+          <p className="text-xs text-warning">
+            Reply length ({replyLength.toLocaleString()}) leaves no room in the {window.toLocaleString()}-token context
+            window.
+          </p>
+        )}
+        {!many &&
+          effectiveBudget.maxInput > 0 &&
+          typeof contextSetting === "number" &&
+          !effectiveBudget.limitedBySetting && (
+            <p className="text-xs text-muted">
+              With a {replyLength.toLocaleString()}-token reply, the {window.toLocaleString()}-token window leaves up to{" "}
+              {effectiveBudget.maxInput.toLocaleString()} tokens for each request.
+            </p>
+          )}
         {learned}
       </Group>
 

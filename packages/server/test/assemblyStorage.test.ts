@@ -733,7 +733,7 @@ describe("context assembly from the database", () => {
           const next = yield* generate(user.slotId)
           if (next.snapshot.historyMove === "maximum") {
             jumps.push(next.snapshot)
-            assert.isAtMost(43 + next.snapshot.request.messages.reduce((n, m) => n + tokensOf(m, countText), 0), 400)
+            assert.isAtMost(3 + next.snapshot.request.messages.reduce((n, m) => n + tokensOf(m, countText), 0), 368)
             assert.match(
               prefixChange(last.snapshot, next.snapshot, () => ({ label: "Message" }))!.reason,
               /reached its maximum/

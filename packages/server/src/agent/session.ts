@@ -44,7 +44,7 @@ import {
   projectDiscardedSteps
 } from "./refusalFallback.ts"
 import { declaredTools, replyRoomFor, type ReplyRoom } from "./replyRoom.ts"
-import { contextSize } from "@dreamspan/shared/modelSettings.ts"
+import { effectiveContextBudget } from "@dreamspan/shared/modelSettings.ts"
 import type { AgentPlan } from "./modes.ts"
 import { countSteps, NO_REPLY, SEND_MESSAGE, stepsOf } from "./steps.ts"
 import {
@@ -925,7 +925,12 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
       /** The typed failure behind an `error` turn, for the version's failure class. */
       let failure: GenerationFailed | undefined
       const seed = run.resume?.transcript as ReadonlyArray<AgentMessage> | undefined
-      const room = contextSize(model.settings, model.context) - generation.request.samplers.max_tokens
+      const room = effectiveContextBudget({
+        contextSetting: model.settings?.samplers?.openai_max_context,
+        modelWindow: model.context,
+        replyTokens: generation.request.samplers.max_tokens,
+        contextTarget: model.settings?.context_target
+      }).maxInput
       let resultTurn = -1
       let resultTokens = 0
       const textTokens = (text: string) =>

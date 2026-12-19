@@ -282,18 +282,19 @@ describe("an agent run's later requests", () => {
 
   it.live("fit the context size the user set, also on a model whose window nothing reports", () =>
     Effect.gen(function* () {
-      // No window (128,000 assumed) and a context size of 20,000: the assembler fits 20,000, so
-      // the run does too. A 400,000 context size on the same unknown window is the user's to set.
+      // No window (128,000 assumed) and an explicit 20,000 input cap: the first request (~17,500
+      // tokens) fits, and the second (~20,500 with the tool result) trims the reply length.
+      // A 400,000 context size on the same unknown window is the user's to set.
       const { version, bodies } = yield* toolRun({
         model: { maxOutput: 8_000, settings: { samplers: { openai_max_tokens: 4_000, openai_max_context: 20_000 } } },
-        repeats: 1_100
+        repeats: 1_550
       })
       assert.strictEqual(version.status, "complete", JSON.stringify(version.error))
       assert.strictEqual(bodies[0]!["max_tokens"], 4_000)
       assert.isBelow(bodies[1]!["max_tokens"] as number, 4_000)
       const large = yield* toolRun({
         model: { maxOutput: 8_000, settings: { samplers: { openai_max_tokens: 4_000, openai_max_context: 400_000 } } },
-        repeats: 1_100
+        repeats: 1_550
       })
       assert.strictEqual(large.version.status, "complete", JSON.stringify(large.version.error))
       assert.deepStrictEqual(
@@ -382,13 +383,27 @@ describe("the room an agent run's later request leaves", () => {
     }
   }
 
-  it.effect("is the window the assembler fits: the context size set, within a reported window", () =>
+  it.effect("uses the model's window when known, without letting a smaller Context cap crush Reply length", () =>
     Effect.gen(function* () {
-      // 40,000-token window, 20,000 set: 13,000 + 3 × 1,000 + 4,000 fits 40,000, not 20,000.
-      const { result } = room({ model: roomModel(40_000, 20_000), sizes: { alone: 13_000, perMessage: 1_000 } })
-      const set = yield* result
-      assert.isDefined(set)
-      assert.isBelow(set!.tokens, 4_000)
+      // 40,000-token window, 20,000 input cap: 16,000 + 4,000 fits 40,000 cleanly without shortening.
+      assert.isUndefined(
+        yield* room({ model: roomModel(40_000, 20_000), sizes: { alone: 13_000, perMessage: 1_000 } }).result
+      )
+      // Growing past the 40,000 model window still shortens the reply to leave room.
+      const nearWindow = yield* room({
+        model: roomModel(40_000, 20_000),
+        sizes: { alone: 18_000, perMessage: 5_000 }
+      }).result
+      assert.isDefined(nearWindow)
+      assert.isBelow(nearWindow!.tokens, 4_000)
+      // 1M window, 80k Context cap, 65,536 Reply length: tool growth never triggers a false overflow.
+      assert.isUndefined(
+        yield* room({
+          model: roomModel(1_048_576, 80_000),
+          request: roomRequest(65_536),
+          sizes: { alone: 70_000, perMessage: 3_000 }
+        }).result
+      )
       // No window reported: 400,000 set is the size (the old 128,000 left a room of 1).
       const unknown = yield* room({
         model: roomModel(null, 400_000),

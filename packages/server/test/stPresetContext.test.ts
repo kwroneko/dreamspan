@@ -73,7 +73,7 @@ layer(serverLayer(testConfig()), { excludeTestServices: true, timeout: "90 secon
         assert.strictEqual(next.historyStart?.slotId, path.entries[0]!.slotId)
         assert.deepInclude(next.budget, {
           maximum: 32000,
-          target: 25600,
+          target: 25360,
           responseReserve: 300,
           presetName: "Roomy",
           builtinPreset: false
@@ -91,7 +91,7 @@ layer(serverLayer(testConfig()), { excludeTestServices: true, timeout: "90 secon
   it.effect("returns a newest-message refusal before Send and clears it when the model budget is repaired", () =>
     Effect.gen(function* () {
       const api = yield* client()
-      yield* importStFolder(folder(28_000, 3_000))
+      yield* importStFolder(folder(28_000, 5_000))
       const connection = yield* api.CreateConnection({
         kind: "openai-chat",
         settings: {
@@ -178,7 +178,7 @@ layer(serverLayer(testConfig()), { excludeTestServices: true, timeout: "90 secon
       // No model: the window is assumed at a modern size, and said to be (owner report 2026-10-31).
       assert.deepInclude(next.budget, {
         maximum: 128_000,
-        target: 102_400,
+        target: 76_800,
         responseReserve: 32_000,
         presetName: "Default (built-in)",
         builtinPreset: true

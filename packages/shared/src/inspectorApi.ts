@@ -711,9 +711,11 @@ export type CacheWarmth = typeof CacheWarmth.Type
 export const ContextBudget = Schema.Struct({
   countedInput: Schema.optionalKey(Schema.Int),
   tokenizer: Schema.optionalKey(TokenizerInfo),
-  /** Effective context window and stepped target, both including the response reserve. */
+  /** Effective context ceiling (`maxInput + responseReserve`). */
   maximum: Schema.Int,
+  /** Stepped-history target input tokens when trimming history. */
   target: Schema.Int,
+  /** Reply tokens reserved out of `maximum` (`0` when an explicit Context setting fits inside the window). */
   responseReserve: Schema.Int,
   /** Estimated tokens for fixed content, examples, summaries and framing, excluding raw history. */
   nonHistoryTokens: Schema.Int

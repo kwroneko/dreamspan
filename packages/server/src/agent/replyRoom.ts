@@ -1,6 +1,6 @@
 // The output an agent run's later request has room for (ARCHITECTURE §6 "The output limit sent").
 import type { AgentMessage, AgentTool } from "@earendil-works/pi-agent-core"
-import { contextSize } from "@dreamspan/shared/modelSettings.ts"
+import { ASSUMED_CONTEXT, effectiveContextBudget } from "@dreamspan/shared/modelSettings.ts"
 import { Effect } from "effect"
 import type { AssembledRequest, ModelInput } from "../assembler/types.ts"
 import { GenerationFailed } from "../chat/Generator.ts"
@@ -50,7 +50,14 @@ export const replyRoomFor = (input: {
   return Effect.gen(function* () {
     if (continuation === undefined && !liveSuffix(messages).some((m) => m.role === "toolResult")) return undefined
     const reply = request.samplers.max_tokens
-    const window = contextSize(model.settings, model.context)
+    const contextSetting = model.settings?.samplers?.openai_max_context
+    const budget = effectiveContextBudget({
+      contextSetting,
+      modelWindow: model.context,
+      replyTokens: reply,
+      contextTarget: model.settings?.context_target
+    })
+    const window = model.context ?? (contextSetting === undefined ? ASSUMED_CONTEXT : contextSetting + reply)
     const count = (transcript: ReadonlyArray<AgentMessage>, carried?: string) =>
       reader.CountRolloutContext({
         model: JSON.stringify(model),
@@ -62,7 +69,7 @@ export const replyRoomFor = (input: {
     const alone = yield* count([])
     const grown = yield* count(messages, continuation)
     const growth = Math.max(0, grown - alone)
-    const context = Math.min(grown, window - reply + growth)
+    const context = Math.min(grown, budget.maxInput + growth)
     const margin = contextMargin(window, growth, localTextEncoding(model.key) !== null)
     if (context + reply + margin <= window) return undefined
     return { tokens: window - context - margin, replyLength: reply }

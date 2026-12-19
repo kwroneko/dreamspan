@@ -160,6 +160,16 @@ it("with summaries on, the reason and the size line name the recent-messages lim
 it("with summaries off, the reason keeps the context budget's wording", () => {
   const v = view(800, 0, { depth: 857, cutThrough: 856, hiddenBefore: null })
   expect(droppedReason(v.history, true)).toBe(
-    "Not sent to the model: the history sent starts at #858, to fit the model’s context budget (at most 1,000,000 tokens; when it's full, older messages leave until it's down to 800,000). Summaries are off, so nothing stands in for it."
+    "Not sent to the model: the history sent starts at #858, to fit the model’s context budget (at most 995,904 tokens of the 1,000,000 window, after 4,096 reserved for the reply; when it's full, older messages leave until it's down to 800,000). Summaries are off, so nothing stands in for it."
+  )
+  const settingCapped = {
+    ...v,
+    history: {
+      ...v.history,
+      budget: { ...budget, maximum: 80_000, target: 64_000, responseReserve: 0 }
+    }
+  } as unknown as ChatView
+  expect(droppedReason(settingCapped.history, true)).toBe(
+    "Not sent to the model: the history sent starts at #858, to fit the model’s context budget (at most 80,000 tokens; when it's full, older messages leave until it's down to 64,000). Summaries are off, so nothing stands in for it."
   )
 })

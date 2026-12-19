@@ -234,6 +234,7 @@ const builtinTimelineBodies: ReadonlyArray<Parameters<typeof timelineBodies.regi
       // With summaries on, the recent-messages limit cut them, not the budget (DESIGN §8).
       const recent = context.view.history?.recentLimit
       if (recent) return { ...fields, render: () => <Alert tone="neutral">{recentLineText(recent)}</Alert> }
+      const inputBudget = Math.max(0, budget.maximum - budget.responseReserve)
       return {
         ...fields,
         render: () => (
@@ -242,10 +243,17 @@ const builtinTimelineBodies: ReadonlyArray<Parameters<typeof timelineBodies.regi
             actions={<ChangeContextSize origins={budget.origins} />}
           >
             Messages above this aren&rsquo;t sent to the model: the model’s context budget allows{" "}
-            {withOrigin(budget.maximum, contextOrigin(budget.origins), " tokens")}, targets{" "}
-            {withOrigin(budget.target, targetOrigin(budget.origins))}, reserves{" "}
-            {withOrigin(budget.responseReserve, reserveOrigin(budget.origins))} for the reply, and the card, prompts and
-            other fixed content take ~{budget.nonHistoryTokens.toLocaleString()}.
+            {withOrigin(budget.maximum, contextOrigin(budget.origins), " tokens")}
+            {budget.responseReserve > 0 ? (
+              <>
+                , reserves {withOrigin(budget.responseReserve, reserveOrigin(budget.origins))} for the reply (leaving{" "}
+                {inputBudget.toLocaleString()} for the request), targets{" "}
+                {withOrigin(budget.target, targetOrigin(budget.origins))}
+              </>
+            ) : (
+              <>, targets {withOrigin(budget.target, targetOrigin(budget.origins))}</>
+            )}
+            , and the card, prompts and other fixed content take ~{budget.nonHistoryTokens.toLocaleString()}.
             {budget.countedInput !== undefined && (
               <>
                 {" "}

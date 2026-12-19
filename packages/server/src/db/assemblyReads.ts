@@ -167,7 +167,10 @@ const estimateOf = (
                   : {}),
               presetName,
               builtinPreset: preset.scope === "builtin",
-              origins: budgetOrigins(resolved ?? null)
+              origins: budgetOrigins(
+                resolved ?? null,
+                next instanceof AssemblyFailed ? undefined : next.request.samplers.max_tokens
+              )
             }
           : null
     }

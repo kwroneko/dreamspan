@@ -62,7 +62,7 @@ const oren = (present: boolean) => ({
 })
 const countText = await prepareTokenizer("o200k_base")
 const cost = (snapshot: Effect.Success<ReturnType<typeof assembleFixture>>) =>
-  3 + 40 + snapshot.request.messages.reduce((sum, m) => sum + tokensOf(m, countText), 0)
+  3 + snapshot.request.messages.reduce((sum, m) => sum + tokensOf(m, countText), 0)
 
 describe("stepped history", () => {
   for (const layout of ["st", "concat", "swap_tail"] as const) {
@@ -355,7 +355,7 @@ describe("stepped history", () => {
   )
   it.effect("caps admitted examples by their full cost, including the new-chat marker", () =>
     Effect.gen(function* () {
-      const card = { ...cardDoc("Mira"), description: "", mes_example: `<START>\nUser: ${"x".repeat(2466)}\nMira: y` }
+      const card = { ...cardDoc("Mira"), description: "", mes_example: `<START>\nUser: ${"x".repeat(2800)}\nMira: y` }
       const built = yield* assembleFixture({ ...base, cards: [{ entity: "mira", doc: card }] })
       assert.isAtMost(cost(built), 400)
       assert.ok(built.issues.some((issue) => issue.kind === "examples_truncated"))
@@ -631,7 +631,7 @@ describe("stepped history", () => {
           ]
         })
         const allowance = built.historyStart!.state!.noteBudget!.allowance
-        assert.isAtMost(allowance, 90)
+        assert.isAtMost(allowance, 100)
         assert.isFalse(built.request.messages.some((message) => message.content.includes("padding")))
         const worstAllowed = yield* assembleFixture({
           ...base,
@@ -1051,5 +1051,98 @@ describe("stepped history with inserted messages", () => {
         assert.strictEqual(reduced.snapshot.historyStart!.state!.revision, start.state!.revision + 1)
         assert.notInclude(texts(reduced.snapshot), "Inserted before the start.")
       }).pipe(Effect.provide(database()))
+  )
+
+  it.effect(
+    "does not subtract Reply length from an explicit Context cap that fits the model window, and restores prior over-cut chats",
+    () =>
+      Effect.gen(function* () {
+        // Reproduces a 1M-window model with Reply length 65,536 and Context lowered from 150k to 80k
+        // on a ~100k-token conversation.
+        const bigMessages: AssemblyFixture["messages"] = Array.from({ length: 50 }, (_, i) => ({
+          side: i % 2 ? "assistant" : "user",
+          // ~2,000 tokens per message -> ~100,000 tokens total across 50 messages.
+          content: `Turn ${i}: ${"amber lantern harbor ledger ".repeat(500)}`
+        }))
+        const modelWith = (openai_max_context?: number, context = 1_048_576, context_target?: number) => ({
+          ...base.model!,
+          context,
+          maxOutput: 65_536,
+          settings: {
+            samplers: {
+              ...(openai_max_context === undefined ? {} : { openai_max_context }),
+              openai_max_tokens: 65_536
+            },
+            ...(context_target === undefined ? {} : { context_target })
+          }
+        })
+
+        // 1. 150k Context on 1M window with 65,536 Reply length: entire ~100k convo fits intact.
+        const at150k = yield* assembleFixture({
+          ...base,
+          messages: bigMessages,
+          model: modelWith(150_000)
+        })
+        assert.strictEqual(at150k.historyStart!.depth, 0)
+        assert.deepInclude(at150k.contextBudget, { maximum: 150_000, target: 120_000, responseReserve: 0 })
+
+        // 2. Dropping Context to 80k trims to ~64,000 input tokens (retaining ~25 messages, NOT just the last 1).
+        const at80k = yield* assembleFixture({
+          ...base,
+          messages: bigMessages,
+          model: modelWith(80_000),
+          historyStart: at150k.historyStart!
+        })
+        assert.strictEqual(at80k.historyMove, "maximum")
+        assert.deepInclude(at80k.contextBudget, { maximum: 80_000, target: 64_000, responseReserve: 0 })
+        assert.isAbove(bigMessages.length - at80k.historyStart!.depth, 20)
+        assert.isAtMost(cost(at80k), 64_000)
+        assert.isAbove(cost(at80k), 50_000)
+
+        // 3. Self-healing restore: a chat previously cut down to the last message under the old broken
+        //    budget (maximum: 14,464, target: -1,536) restores history up to 64,000 tokens immediately.
+        const brokenPrior = {
+          ...at80k.historyStart!,
+          slotId: `slot-${bigMessages.length - 1}`,
+          depth: bigMessages.length - 1,
+          state: {
+            ...at80k.historyStart!.state!,
+            maximum: 80_000 - 65_536,
+            target: Math.floor(80_000 * 0.8) - 65_536
+          }
+        }
+        const healed = yield* assembleFixture({
+          ...base,
+          messages: bigMessages,
+          model: modelWith(80_000),
+          historyStart: brokenPrior
+        })
+        assert.strictEqual(healed.historyMove, "restore")
+        assert.isBelow(healed.historyStart!.depth, brokenPrior.depth - 15)
+        assert.isAtMost(cost(healed), 64_000)
+
+        // 4. Small 80k model window with 65,536 Reply length: window binds (14,464 input), target is
+        //    80% of remaining input (11,571, NEVER negative), keeping multiple messages instead of 1.
+        const smallWindow = yield* assembleFixture({
+          ...base,
+          messages: bigMessages,
+          model: modelWith(undefined, 80_000)
+        })
+        assert.deepInclude(smallWindow.contextBudget, { maximum: 80_000, target: 11_571, responseReserve: 65_536 })
+        assert.isAtLeast(bigMessages.length - smallWindow.historyStart!.depth, 3)
+        assert.isAtMost(cost(smallWindow), 11_571)
+
+        // 5. Explicit Trim history to (50,000) below Reply length (65,536) on a 140k window (where
+        //    140k - 65,536 = 74,464 < 100k convo triggers a cut) still trims to 50,000 input tokens
+        //    instead of going negative (50,000 - 65,536 = -15,536).
+        const explicitTarget = yield* assembleFixture({
+          ...base,
+          messages: bigMessages,
+          model: modelWith(180_000, 140_000, 50_000)
+        })
+        assert.deepInclude(explicitTarget.contextBudget, { maximum: 140_000, target: 50_000, responseReserve: 65_536 })
+        assert.isAtLeast(bigMessages.length - explicitTarget.historyStart!.depth, 15)
+        assert.isAtMost(cost(explicitTarget), 50_000)
+      })
   )
 })

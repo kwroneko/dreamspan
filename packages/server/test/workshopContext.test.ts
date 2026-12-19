@@ -157,7 +157,9 @@ describe("workshop context", () => {
       })
       assert.lengthOf(mock.requests(), 3, "editing the model must not send")
       const third = yield* turn(api, chat, events, "Third request.")
-      assert.deepInclude(yield* budgetOf(api, third.id), { maximum: 16_384, responseReserve: 4_096 })
+      assert.deepInclude(yield* budgetOf(api, third.id), { maximum: 16_384, responseReserve: 0 })
+      const thirdBody = mock.requests()[3]!.body!
+      assert.strictEqual(thirdBody.max_tokens ?? thirdBody.max_completion_tokens, 4_096)
       const rebuilt = yield* api.GetRunContext({ versionId: third.id })
       assert.isUndefined(rebuilt.continuity)
     }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
