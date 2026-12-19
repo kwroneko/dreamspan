@@ -147,8 +147,13 @@ export function LibraryPicker({
         label: entry.label,
         ...(workflow && !items.length ? { section: "Built-in" } : {}),
         detail: workflow ? entry.description : "Built in",
-        badge: workflow ? <Badge>Read-only</Badge> : null,
-        tooltip: lines([entry.description, "Duplicate to customize this built-in " + noun + "."])
+        badge: workflow ? <Badge>Built-in</Badge> : null,
+        tooltip: lines([
+          entry.description,
+          workflow
+            ? "Built-in workflows are read-only, but can be duplicated to customize them."
+            : "Duplicate to customize this built-in " + noun + "."
+        ])
       })
     }
   }
@@ -183,6 +188,11 @@ export function LibraryPicker({
           label: option.value === "archived" && archivedCount > 0 ? `${option.label} · ${archivedCount}` : option.label
         }))}
       />
+      {workflow && view !== "archived" && (
+        <p className="shrink-0 px-2 text-xs text-muted">
+          Built-in workflows are read-only, but can be duplicated to customize them.
+        </p>
+      )}
       <PickerList
         ref={navigation}
         id={listId}

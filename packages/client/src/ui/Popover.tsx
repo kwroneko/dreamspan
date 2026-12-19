@@ -126,7 +126,7 @@ export function Popover({
           <BasePopover.Popup
             ref={content}
             initialFocus={initialFocus ?? focusOnOpen}
-            className={`flex ${tall ? "max-h-[calc(var(--available-height)-0.5rem)]" : wide ? "max-h-[min(36rem,var(--available-height))]" : "max-h-[min(28rem,var(--available-height))]"} ${fit ? "w-max max-w-[calc(100vw-2rem)]" : wide ? "w-[min(30rem,calc(100vw-2rem))]" : "w-[min(22rem,calc(100vw-2rem))]"} origin-[var(--transform-origin)] flex-col gap-2 overflow-hidden rounded-lg border border-border bg-surface p-3 text-text shadow-lg outline-none transition-[scale,opacity] duration-100 data-ending-style:scale-95 data-ending-style:opacity-0 data-starting-style:scale-95 data-starting-style:opacity-0 motion-reduce:transition-none`}
+            className={`flex ${tall ? "max-h-[calc(var(--available-height)-0.5rem)]" : wide ? "max-h-[min(52rem,max(36rem,70dvh),var(--available-height))]" : "max-h-[min(28rem,var(--available-height))]"} ${fit ? "w-max max-w-[calc(100vw-2rem)]" : wide ? "w-[min(30rem,calc(100vw-2rem))]" : "w-[min(22rem,calc(100vw-2rem))]"} origin-[var(--transform-origin)] flex-col gap-2 overflow-hidden rounded-lg border border-border bg-surface p-3 text-text shadow-lg outline-none transition-[scale,opacity] duration-100 data-ending-style:scale-95 data-ending-style:opacity-0 data-starting-style:scale-95 data-starting-style:opacity-0 motion-reduce:transition-none`}
           >
             <div className={`flex shrink-0 gap-1.5 ${closeButton ? "items-start" : "items-center"}`}>
               <BasePopover.Title
