@@ -33,7 +33,7 @@ Check the startup logs for migrations or refusals. Check that `/healthz` succeed
 
 Before migrating an initialized database, Dreamspan writes a standalone SQLite snapshot to `<dataDir>/backups/` (`./data/backups/` in this setup). The filename records the last applied migration, the target migration, and the UTC time, for example `pre-migration-0031-to-0033-20261126T120000.123Z-<uuid>.db`. The logs identify the saved file. Dreamspan stops before applying any migration if it cannot create and verify the backup. Check free disk space and write permissions before restarting. Fresh and up-to-date databases skip the backup.
 
-Dreamspan keeps every completed snapshot, including one taken before a migration that failed. To reclaim disk space, manually remove older snapshots once you have protected copies. Keep the most recent snapshots and any snapshot you need for a supported rollback. If a process was killed during backup, you can remove leftover hidden `.pre-migration-*` staging directories while Dreamspan is stopped.
+Dreamspan automatically removes leftover hidden `.pre-migration-*` staging directories on startup and bounds completed `pre-migration-*.db` snapshots to the 2 newest (or the newest 1 when free disk space falls below one database copy plus headroom), including snapshots taken before a migration that failed. Before taking a new backup, it checks available disk space and prunes older snapshots down to keeping at least the newest existing one if space is tight; unrelated files in `<dataDir>/backups/` are never modified or deleted. Copy snapshots off-host if you need longer-term rollback history.
 
 ## Roll back if no new migration ran
 

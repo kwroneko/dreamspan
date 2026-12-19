@@ -20,7 +20,7 @@ import { summaryReplaceClearedMigration, summarySwipesMigration } from "./migrat
 import { cardTextsMigration } from "./migrationCardTexts.ts"
 import { discountRouterMigration } from "./migrationDiscountRouter.ts"
 import { rebuildTable, type OutsideStep } from "./tableRebuild.ts"
-import { preMigrationBackup } from "./preMigrationBackup.ts"
+import { maintainPreMigrationBackups, preMigrationBackup } from "./preMigrationBackup.ts"
 import { DatabaseStartupError, safeSystemCode } from "./startupError.ts"
 
 /**
@@ -836,8 +836,10 @@ export const migrate = (
       .filter((key) => idOf(key) > (ledger.latest ?? 0))
       .sort((a, b) => idOf(a) - idOf(b))
     const target = pending.at(-1)
-    if (startupClient !== undefined && ledger.latest !== null && target !== undefined)
-      yield* preMigrationBackup(startupClient, pad(ledger.latest), pad(idOf(target)))
+    if (startupClient !== undefined && ledger.latest !== null) {
+      if (target !== undefined) yield* preMigrationBackup(startupClient, pad(ledger.latest), pad(idOf(target)))
+      else yield* maintainPreMigrationBackups(startupClient)
+    }
 
     let broken = yield* brokenReferences
     if (broken.length > 0)
