@@ -99,6 +99,7 @@ interface ActiveSidecar {
   readonly versionId: VersionId
   readonly stageId: string
   readonly stageName: string
+  readonly after: ReadonlyArray<string>
   label: string
   steps: ReadonlyArray<RolloutStep>
   fiber: Fiber.Fiber<void, never> | undefined
@@ -126,6 +127,7 @@ export class SidecarRunner extends Context.Service<
       readonly versionId: VersionId
       readonly stageId: string
       readonly stageName: string
+      readonly after?: ReadonlyArray<string>
       readonly label?: string
       readonly steps?: ReadonlyArray<RolloutStep>
     }>
@@ -203,6 +205,13 @@ export class SidecarRunner extends Context.Service<
           yield* cancelInternal(input.versionId, input.stageId)
 
           const key = activeKey(input.versionId, input.stageId)
+          const after = [...input.plannedStage.effectiveAfter]
+          const stageTag = {
+            id: input.stageId,
+            name: input.stageName,
+            kind: "stage" as const,
+            position: "background" as const
+          }
           const entry: ActiveSidecar = {
             key,
             userId: input.userId,
@@ -210,6 +219,7 @@ export class SidecarRunner extends Context.Service<
             versionId: input.versionId,
             stageId: input.stageId,
             stageName: input.stageName,
+            after,
             label: "Starting…",
             steps: [],
             fiber: undefined
@@ -220,6 +230,7 @@ export class SidecarRunner extends Context.Service<
             versionId: input.versionId,
             stageId: input.stageId,
             stageName: input.stageName,
+            ...(after.length > 0 ? { after } : {}),
             status: "running",
             label: entry.label
           })
@@ -332,7 +343,12 @@ export class SidecarRunner extends Context.Service<
             const effectiveTurnCap = input.plannedStage.stage.requestCap ?? input.turnCap ?? 12
             const snapshot = JSON.stringify({
               ...JSON.parse(assembled.snapshot),
-              sidecar: { versionId: input.versionId, stageId: input.stageId, stageName: input.stageName },
+              sidecar: {
+                versionId: input.versionId,
+                stageId: input.stageId,
+                stageName: input.stageName,
+                after
+              },
               agent: {
                 mode: "default",
                 contract: "final_text",
@@ -463,22 +479,25 @@ export class SidecarRunner extends Context.Service<
                     stageId: input.stageId,
                     stageName: input.stageName,
                     stageKind: "stage",
-                    phase: "sidecar"
+                    phase: "sidecar",
+                    after
                   },
                   plannedStage: input.plannedStage,
                   allowPass: false,
                   background: true,
                   onSteps: (steps) => {
-                    entry.steps = steps
-                    entry.label = currentLabelOf(steps)
+                    const tagged = steps.map((s) => ({ ...s, stage: stageTag }))
+                    entry.steps = tagged
+                    entry.label = currentLabelOf(tagged)
                     hub.publish(input.chatId, {
                       _tag: "Sidecar",
                       versionId: input.versionId,
                       stageId: input.stageId,
                       stageName: input.stageName,
+                      ...(after.length > 0 ? { after } : {}),
                       status: "running",
                       label: entry.label,
-                      steps: [...steps]
+                      steps: [...tagged]
                     })
                   },
                   onDone: (res) => {
@@ -560,6 +579,7 @@ export class SidecarRunner extends Context.Service<
                   versionId: input.versionId,
                   stageId: input.stageId,
                   stageName: input.stageName,
+                  ...(after.length > 0 ? { after } : {}),
                   status,
                   ...(errLabel ? { label: errLabel } : {}),
                   ...(entry.steps.length > 0 ? { steps: [...entry.steps] } : {})
@@ -601,6 +621,7 @@ export class SidecarRunner extends Context.Service<
           readonly versionId: VersionId
           readonly stageId: string
           readonly stageName: string
+          readonly after?: ReadonlyArray<string>
           readonly label?: string
           readonly steps?: ReadonlyArray<RolloutStep>
         }> = []
@@ -610,6 +631,7 @@ export class SidecarRunner extends Context.Service<
             versionId: entry.versionId,
             stageId: entry.stageId,
             stageName: entry.stageName,
+            ...(entry.after.length > 0 ? { after: entry.after } : {}),
             label: entry.label,
             ...(entry.steps.length > 0 ? { steps: [...entry.steps] } : {})
           })

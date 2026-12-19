@@ -1,5 +1,7 @@
 import { isBuiltinRef } from "@dreamspan/shared/builtins/slots.ts"
+import { DEFAULT_WORKFLOW_REF } from "@dreamspan/shared/builtins/workflows.ts"
 import { SLOT_SAME } from "@dreamspan/shared/workflowResolution.ts"
+import { Button } from "../../ui/Button.tsx"
 import type { EditedWorkflowSelection, WorkflowSelection } from "./workflowSelection.ts"
 import { ChatLock } from "./PickerParts.tsx"
 // The prompt preset picker (the owner, 2026-11-01): the composer's preset chip and the Prompt
@@ -105,14 +107,33 @@ export function LibraryPicker({
     if (!saved) setHolding(null)
     if (saved) setLast({ ref: saved, archived: next })
   }
+  const defaultWorkflow = workflow && "defaultWorkflow" in selection ? selection.defaultWorkflow : null
   const row = (ref: LibraryRef): PickerItem => {
     const inUse = ref.id === value
     const archivedRow = isArchived(ref)
+    const isDefaultForNew = defaultWorkflow === ref.id
+    const badges: ReactNode[] = []
+    if (archivedRow && view !== "archived")
+      badges.push(
+        <Badge key="archived" tone="warning">
+          Archived
+        </Badge>
+      )
+    if (isDefaultForNew)
+      badges.push(
+        <Badge key="default" tone="accent">
+          Default
+        </Badge>
+      )
     return {
       value: ref.id,
       label: ref.label,
       detail: presetDetail(ref, view),
-      ...(archivedRow && view !== "archived" ? { badge: <Badge tone="warning">Archived</Badge> } : {}),
+      ...(badges.length === 1
+        ? { badge: badges[0] }
+        : badges.length > 1
+          ? { badge: <span className="inline-flex items-center gap-1">{badges}</span> }
+          : {}),
       tooltip: lines([
         usage === "edit"
           ? inUse
@@ -122,11 +143,16 @@ export function LibraryPicker({
             ? inUse
               ? "In use for summaries"
               : "Use this preset for summaries"
-            : "overrideNotice" in selection && selection.overrideNotice
-              ? selection.overrideNotice
-              : inUse
-                ? `In use for the next reply in ${selection.lock?.locked ? "this chat only" : "every chat"}`
-                : `Use this ${noun} for the next reply in ${selection.lock?.locked ? "this chat only" : "every chat"}`,
+            : workflow
+              ? inUse
+                ? "In use in this chat"
+                : "Use this workflow in this chat (other chats keep theirs)"
+              : "overrideNotice" in selection && selection.overrideNotice
+                ? selection.overrideNotice
+                : inUse
+                  ? `In use for the next reply in ${selection.lock?.locked ? "this chat only" : "every chat"}`
+                  : `Use this ${noun} for the next reply in ${selection.lock?.locked ? "this chat only" : "every chat"}`,
+        ...(isDefaultForNew ? ["New story chats start with this workflow."] : []),
         ...presetTimes(ref)
       ]),
       action: archivedRow
@@ -160,20 +186,34 @@ export function LibraryPicker({
     let firstBuiltin = true
     for (const entry of builtins.filter((b) => matches(b.label, workflow ? b.description : ""))) {
       const inUse = entry.ref === value
+      const isDefaultForNew = defaultWorkflow === entry.ref
       items.push({
         value: entry.ref,
         label: entry.label,
         ...(workflow && firstBuiltin ? { section: "Built-in" } : {}),
         detail: workflow ? entry.description : "Built in",
-        badge: workflow ? <Badge>Built-in</Badge> : null,
+        badge: workflow ? (
+          isDefaultForNew ? (
+            <span className="inline-flex items-center gap-1">
+              <Badge>Built-in</Badge>
+              <Badge tone="accent">Default</Badge>
+            </span>
+          ) : (
+            <Badge>Built-in</Badge>
+          )
+        ) : null,
         tooltip: lines(
           usage === "edit"
             ? [inUse ? "Shown in this editor" : `Opens this built-in ${noun} in this editor`, entry.description]
             : [
                 entry.description,
-                workflow
-                  ? "Built-in workflows are read-only, but can be duplicated to customize them."
-                  : "Duplicate to customize this built-in " + noun + "."
+                ...(workflow
+                  ? [
+                      inUse ? "In use in this chat." : "Use this workflow in this chat (other chats keep theirs).",
+                      ...(isDefaultForNew ? ["New story chats start with this workflow."] : []),
+                      "Built-in workflows are read-only, but can be duplicated to customize them."
+                    ]
+                  : ["Duplicate to customize this built-in " + noun + "."])
               ]
         )
       })
@@ -186,6 +226,34 @@ export function LibraryPicker({
   return (
     <>
       <ChatLock lock={selection.lock} kind={noun} />
+      {workflow && usage === undefined && "setDefaultForNewChats" in selection && (
+        <div className="mx-2 flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-surface-raised/60 px-2.5 py-1.5 text-xs">
+          <span className="min-w-0 truncate text-muted">
+            New chats: <span className="font-medium text-text">{selection.defaultWorkflowLabel}</span>
+          </span>
+          {value !== selection.defaultWorkflow ? (
+            <Button
+              size="chip"
+              variant="ghost"
+              disabled={selection.pending}
+              hint={`New story chats will start with “${selection.label ?? "this workflow"}”. Existing chats keep theirs.`}
+              onClick={() => void selection.setDefaultForNewChats(value)}
+            >
+              Set as default for new chats
+            </Button>
+          ) : value !== DEFAULT_WORKFLOW_REF ? (
+            <Button
+              size="chip"
+              variant="ghost"
+              disabled={selection.pending}
+              hint="New story chats will start with Plain chat again. Existing chats keep theirs."
+              onClick={() => void selection.setDefaultForNewChats(DEFAULT_WORKFLOW_REF)}
+            >
+              Reset to Plain
+            </Button>
+          ) : null}
+        </div>
+      )}
       {"overrideNotice" in selection && selection.overrideNotice && (
         <p className="px-2 text-xs text-muted">{selection.overrideNotice}</p>
       )}

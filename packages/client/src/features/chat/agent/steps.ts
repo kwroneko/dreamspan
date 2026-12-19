@@ -111,6 +111,12 @@ export const stepsChoice = Atom.family((_id: VersionId) =>
   Atom.make<{ readonly open: boolean; readonly streaming: boolean } | null>(null)
 )
 
+/** Open/closed state for a version's below-message Post-write stages panel. */
+export const postWriteChoice = Atom.family((_id: VersionId) => Atom.make(false))
+
+/** Open/closed state for a version's below-message Background (async) stages panel. */
+export const backgroundChoice = Atom.family((_id: VersionId) => Atom.make(false))
+
 /** The first line of a step's text, cut for its row. */
 export const excerpt = (text: string, max = 120) => {
   const line = text.trim().split("\n")[0] ?? ""

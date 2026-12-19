@@ -388,13 +388,13 @@ const workflowKind = folded({
       })
     }
     const ref = after.workflowBinding?.ref
-    record(
-      "workflow",
-      "Workflow",
-      before.workflowBinding,
-      after.workflowBinding,
-      ref ? (getBuiltinWorkflow(ref)?.label ?? name(ref) ?? "Library workflow") : undefined
-    )
+    if (JSON.stringify(before.workflowBinding) !== JSON.stringify(after.workflowBinding)) {
+      changes.push({
+        id: "workflow",
+        text: `Workflow: ${ref ? (getBuiltinWorkflow(ref)?.label ?? name(ref) ?? "Library workflow") : "Plain chat"}`,
+        explanation: "This branch uses this workflow from here on."
+      })
+    }
     for (const key of ["slotModelBindings", "slotPresetBindings", "slotToolBindings"] as const) {
       for (const id of new Set([...Object.keys(before[key] ?? {}), ...Object.keys(after[key] ?? {})])) {
         const slot = parseSlotScopeKey(id)

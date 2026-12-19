@@ -187,8 +187,8 @@ function ChatDefaultsContent() {
             />
           </Field>
           <Field
-            label="Default workflow"
-            about="Controls the stages and tools used by story chats without a locked workflow."
+            label="Default workflow for new chats"
+            about="New story chats start with this workflow. Existing chats keep theirs."
           >
             <Select
               items={[

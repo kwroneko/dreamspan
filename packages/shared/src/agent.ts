@@ -88,6 +88,18 @@ export const ApprovalPrompt = Schema.Struct({
 })
 export type ApprovalPrompt = typeof ApprovalPrompt.Type
 
+export const StepStagePosition = Schema.Literals(["upstream", "reply", "downstream", "background"])
+export type StepStagePosition = typeof StepStagePosition.Type
+
+/** Workflow stage metadata attached to steps in multi-stage / background rollouts. */
+export const StepStage = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  kind: Schema.Literals(["reply", "stage"]),
+  position: StepStagePosition
+})
+export type StepStage = typeof StepStage.Type
+
 const ThoughtStep = Schema.Struct({
   kind: Schema.Literals(["thinking", "text"]),
   text: Schema.String,
@@ -95,7 +107,8 @@ const ThoughtStep = Schema.Struct({
    * The app asked for this turn's reply to be sent after it (spec/REPLY-CONTRACT.md §3.3): on the
    * turn's last step. Counted in "N steps" as a tool call is.
    */
-  asked: Schema.optionalKey(Schema.Literal(true))
+  asked: Schema.optionalKey(Schema.Literal(true)),
+  stage: Schema.optionalKey(StepStage)
 })
 
 const ToolStepFields = {
@@ -121,7 +134,8 @@ const ToolStepFields = {
    * While it runs, how far the tool says it got (an MCP server's progress, spec/MCP.md §7.3):
    * "Working… 40%" or the server's own words. Live only, never stored.
    */
-  progress: Schema.optionalKey(Schema.String)
+  progress: Schema.optionalKey(Schema.String),
+  stage: Schema.optionalKey(StepStage)
 }
 
 /** A subagent's own step, one level deep: never a subagent of its own (spec/SUBAGENTS.md §6.1). */
@@ -201,7 +215,8 @@ export const RefusalBranchStep = Schema.Struct({
   probability: Schema.optionalKey(Schema.Number),
   fromModel: Schema.String,
   toModel: Schema.String,
-  discardedSteps: Schema.Array(ChildStep)
+  discardedSteps: Schema.Array(ChildStep),
+  stage: Schema.optionalKey(StepStage)
 })
 export type RefusalBranchStep = typeof RefusalBranchStep.Type
 

@@ -189,18 +189,9 @@ export function WorkflowChip({
     <WorkflowPickerPopover
       selection={selection}
       triggerClassName={chipClass()}
-      triggerLabel={`Workflow: ${selection.label}.${selection.lock?.locked ? " Locked for this chat." : ""} Change the workflow`}
+      triggerLabel={`Workflow: ${selection.label}. Change the workflow for this chat`}
       hint={selection.doc?.description ?? selection.label}
-      trigger={
-        <>
-          {selection.lock?.locked && (
-            <span role="img" aria-label="Workflow locked for this chat">
-              <Icon name="lock" size={12} />
-            </span>
-          )}
-          <ChipText>{selection.label}</ChipText>
-        </>
-      }
+      trigger={<ChipText>{selection.label}</ChipText>}
       {...(workflowPanel ? { onEdit: () => onSettings("workflow") } : {})}
     />
   )

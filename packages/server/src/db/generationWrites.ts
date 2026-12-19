@@ -12,7 +12,12 @@ import { uuidv7 } from "@dreamspan/shared/id.ts"
 import { Effect } from "effect"
 import { SqlClient } from "effect/sql"
 import { forkThrough } from "./forks.ts"
-import { hydratePayloadValue, insertRolloutPayload, updateSentContextValue } from "./rolloutPayloadCodec.ts"
+import {
+  countTranscriptStageSteps,
+  hydratePayloadValue,
+  insertRolloutPayload,
+  updateSentContextValue
+} from "./rolloutPayloadCodec.ts"
 import {
   DEFAULT_JUDGE,
   JUDGE_ENDINGS,
@@ -346,6 +351,11 @@ export const makeGenerationWriteHandlers = Effect.gen(function* () {
                 stageName: stage.stageName,
                 stageKind: stage.stageKind,
                 ...(stage.phase ? { phase: stage.phase } : {}),
+                ...(stage.after !== undefined
+                  ? { after: [...stage.after] }
+                  : Array.isArray(prevStage?.after)
+                    ? { after: prevStage.after }
+                    : {}),
                 ...(mergedStageTools ? { toolDeclarations: mergedStageTools } : {}),
                 ...(nextStageIds.length > 0 ? { requestIds: nextStageIds } : {})
               }
@@ -453,6 +463,12 @@ export const makeGenerationWriteHandlers = Effect.gen(function* () {
       Effect.gen(function* () {
         yield* ownedRollout(userId, rolloutId)
         yield* sql`UPDATE rollout_payloads SET transcript_json = ${transcript} WHERE rollout_id = ${rolloutId}`
+        const stageCounts = countTranscriptStageSteps(transcript)
+        if (stageCounts !== null) {
+          yield* sql`UPDATE rollout_payloads
+            SET sent_meta_json = json_set(sent_meta_json, '$.stageStepCounts', json(${JSON.stringify(stageCounts)}))
+            WHERE rollout_id = ${rolloutId} AND sent_meta_json IS NOT NULL`
+        }
         yield* sql`UPDATE rollouts SET step_count = ${steps}, updated_at = ${Date.now()} WHERE id = ${rolloutId}`
         if (contract)
           yield* sql`UPDATE rollouts SET contract_outcome = ${contract.outcome}, contract_nudges = ${contract.nudges}

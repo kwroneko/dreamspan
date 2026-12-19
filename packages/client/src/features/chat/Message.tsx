@@ -1162,8 +1162,8 @@ export const Message = memo(function Message({
     version.status === "complete" &&
     version.writer === "model" &&
     !version.recorded &&
-    version.splitPhases?.includes("prep") &&
-    version.splitPhases.includes("write")
+    ((version.stages?.some((s) => s.position === "upstream") && version.stages.some((s) => s.kind === "reply")) ||
+      (version.splitPhases?.includes("prep") && version.splitPhases.includes("write")))
   // The version controls: in the footer, or in the bar over the version shown while composing.
   const versionControls = (
     <SlotOutlet

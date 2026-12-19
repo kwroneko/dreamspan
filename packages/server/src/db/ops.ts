@@ -896,7 +896,8 @@ const StartChatFields = {
   ),
   first: FirstTurn,
   /** The chat's title; null or blank: its cast's names. */
-  title: Schema.NullOr(Schema.String)
+  title: Schema.NullOr(Schema.String),
+  workflow: Schema.optionalKey(Schema.String)
 }
 
 export const StartChatResult = Schema.Struct({ ...AppendResult.fields, composer: Draft })
@@ -2561,7 +2562,8 @@ const WriteOpsChatOwn = RpcGroup.make(
       status: Schema.Literals(["pending", "active"]),
       title: Schema.String,
       participants: Schema.Array(EntityId),
-      greeting: Schema.NullOr(NewVersion)
+      greeting: Schema.NullOr(NewVersion),
+      workflow: Schema.optionalKey(Schema.String)
     },
     success: Chat,
     error: Schema.Union([NotFound, StorageError])
@@ -4808,7 +4810,8 @@ const WriteOpsLibraryOwn = RpcGroup.make(
           stageId: Schema.String,
           stageName: Schema.String,
           stageKind: WorkflowStageKind,
-          phase: Schema.optionalKey(Schema.Literals(["prep", "write", "post", "sidecar"]))
+          phase: Schema.optionalKey(Schema.Literals(["prep", "write", "post", "sidecar"])),
+          after: Schema.optionalKey(Schema.Array(Schema.String))
         })
       ),
       /** Ledger llm_requests.id for this attempt, tracked per stage/phase for inspection. */

@@ -279,10 +279,83 @@ export const extractSentMeta = (parsed: unknown): string => {
     for (const key of Object.keys(parsed.phases)) setOwn(phases, key, 1)
     meta.phases = phases
   }
+  if (isRecord(parsed.stages)) {
+    const stages: Record<string, Record<string, unknown>> = {}
+    for (const [id, raw] of Object.entries(parsed.stages)) {
+      if (!isRecord(raw)) continue
+      const entry: Record<string, unknown> = {}
+      if (typeof raw.stageId === "string") entry.stageId = raw.stageId
+      if (typeof raw.stageName === "string") entry.stageName = raw.stageName
+      if (typeof raw.stageKind === "string") entry.stageKind = raw.stageKind
+      if (typeof raw.phase === "string") entry.phase = raw.phase
+      if (Array.isArray(raw.after)) entry.after = raw.after
+      setOwn(stages, id, entry)
+    }
+    if (Object.keys(stages).length > 0) meta.stages = stages
+  }
+  if (Array.isArray(parsed.stageOrder)) {
+    meta.stageOrder = parsed.stageOrder
+  }
+  if (isRecord(parsed.stageStepCounts)) {
+    meta.stageStepCounts = parsed.stageStepCounts
+  }
   if (parsed.historyCheckpointSent !== undefined) {
     meta.historyCheckpointSent = parsed.historyCheckpointSent
   }
   return JSON.stringify(meta)
+}
+
+/**
+ * Counts counted rollout steps (tool calls + refusal branches) per stage ID from a persisted
+ * transcript JSON string containing `rpStage` or `rpSplitPhase` markers. Returns null when the
+ * transcript has no stage markers.
+ */
+export const countTranscriptStageSteps = (transcriptJson: string | null | undefined): Record<string, number> | null => {
+  if (!transcriptJson || (!transcriptJson.includes('"rpStage"') && !transcriptJson.includes('"rpSplitPhase"'))) {
+    return null
+  }
+  try {
+    const entries = JSON.parse(transcriptJson) as ReadonlyArray<Record<string, unknown>>
+    if (!Array.isArray(entries)) return null
+    const counts: Record<string, number> = {}
+    let currentStageId: string | null = null
+    for (const entry of entries) {
+      if (!entry || typeof entry !== "object") continue
+      if (entry.role === "rpStage" && typeof entry.stageId === "string") {
+        const stageId = entry.stageId
+        currentStageId = stageId
+        if (counts[stageId] === undefined) counts[stageId] = 0
+        continue
+      }
+      if (entry.role === "rpSplitPhase" && typeof entry.phase === "string") {
+        const phase = entry.phase
+        currentStageId = phase
+        if (counts[phase] === undefined) counts[phase] = 0
+        continue
+      }
+      if (currentStageId === null) continue
+      if (entry.role === "assistant" && Array.isArray(entry.content)) {
+        let n = 0
+        for (const part of entry.content) {
+          if (
+            isRecord(part) &&
+            part.type === "toolCall" &&
+            part.name !== "send_message" &&
+            part.name !== "no_reply" &&
+            part.name !== "finish_post"
+          ) {
+            n++
+          }
+        }
+        counts[currentStageId] = (counts[currentStageId] ?? 0) + n
+      } else if (entry.role === "rpRefusalBranch") {
+        counts[currentStageId] = (counts[currentStageId] ?? 0) + 1
+      }
+    }
+    return Object.keys(counts).length > 0 ? counts : null
+  } catch {
+    return null
+  }
 }
 
 /** SQL snippet checking whether a rollout payload has a stored context snapshot (compressed or legacy). */
@@ -472,10 +545,15 @@ export const updateSentContextValue = (sql: SqlClient.SqlClient, rolloutId: stri
   Effect.gen(function* () {
     const encoded = encodePayloadValue(value)
     if (encoded.chunks.length > 0) yield* persistNewChunks(sql, encoded.chunks)
+    const meta = extractSentMeta(encoded.parsed)
     yield* sql`UPDATE rollout_payloads
       SET sent_context_json = NULL,
           sent_context_blob = ${encoded.blob},
-          sent_meta_json = ${extractSentMeta(encoded.parsed)}
+          sent_meta_json = CASE
+            WHEN sent_meta_json IS NOT NULL AND json_type(sent_meta_json, '$.stageStepCounts') = 'object'
+              THEN json_set(${meta}, '$.stageStepCounts', json_extract(sent_meta_json, '$.stageStepCounts'))
+            ELSE ${meta}
+          END
       WHERE rollout_id = ${rolloutId}`
   })
 
@@ -569,6 +647,19 @@ export const cloneRolloutPayload = (
       sentBlob = encoded.blob
       sentMeta = extractSentMeta(encoded.parsed)
     }
+    const nextTranscript = keepTranscript ? source.transcript_json : (input.transcriptOverride ?? null)
+    const stageCounts = countTranscriptStageSteps(nextTranscript)
+    if (sentMeta !== null && stageCounts !== null) {
+      try {
+        const parsedMeta = JSON.parse(sentMeta) as Record<string, unknown>
+        if (isRecord(parsedMeta)) {
+          parsedMeta.stageStepCounts = stageCounts
+          sentMeta = JSON.stringify(parsedMeta)
+        }
+      } catch {
+        // Ignore malformed sentMeta.
+      }
+    }
 
     if (newChunks.length > 0) yield* persistNewChunks(sql, newChunks)
 
@@ -578,7 +669,7 @@ export const cloneRolloutPayload = (
       ) VALUES (
         ${input.targetRolloutId},
         ${snapJson}, ${snapBlob}, ${snapMeta},
-        ${keepTranscript ? source.transcript_json : (input.transcriptOverride ?? null)},
+        ${nextTranscript},
         ${sentJson}, ${sentBlob}, ${sentMeta}
       )`
   })

@@ -25,6 +25,7 @@ import {
   type SlotId,
   type Version,
   type VersionId,
+  type VersionStage,
   versionInContext
 } from "@dreamspan/shared/chat.ts"
 import type { Cast, CastChange } from "@dreamspan/shared/chatSetupApi.ts"
@@ -122,12 +123,14 @@ export const liveSections = Atom.family((_id: VersionId) => Atom.make<string | n
 /** A generating agent reply's steps as they stand (spec/AGENTIC.md §5.1); null when it isn't generating or has none yet. */
 export const liveBlocks = Atom.family((_id: VersionId) => Atom.make<ReadonlyArray<VersionBlock> | null>(null))
 export const liveSteps = Atom.family((_id: VersionId) => Atom.make<ReadonlyArray<RolloutStep> | null>(null))
+export const liveStages = Atom.family((_id: VersionId) => Atom.make<ReadonlyArray<VersionStage> | null>(null))
 /** How many background subagents a generating reply waits for (spec/SUBAGENTS.md §3.2); 0: none. */
 export const liveWaitingFor = Atom.family((_id: VersionId) => Atom.make(0))
 /** Live status of a non-blocking sidecar pass attached to a message version (spec/IMAGE-MODELS-AND-SIDECAR.md). */
 export interface LiveSidecarState {
   readonly stageId?: string
   readonly stageName?: string
+  readonly after?: ReadonlyArray<string>
   readonly status: "running" | "completed" | "stopped" | "failed"
   readonly label?: string
   readonly steps?: ReadonlyArray<RolloutStep>
@@ -139,8 +142,12 @@ interface ExecutedStage {
   readonly id: string
   readonly name: string
   readonly phase: "post" | "sidecar"
+  readonly after?: ReadonlyArray<string>
+  readonly stepCount?: number
 }
 export const executedStages = Atom.family((_id: VersionId) => Atom.make<readonly ExecutedStage[]>([]))
+/** Incremented when a version's stored steps change (e.g. a background stage finishes) so open panels refetch. */
+export const storedStepsRevision = Atom.family((_id: VersionId) => Atom.make(0))
 
 /** Multiple workbench views share live atoms in the same registry. */
 const liveOwners = new WeakMap<AtomRegistry.AtomRegistry, Map<VersionId, number>>()
@@ -1349,6 +1356,7 @@ export class ChatSession {
           reasoning,
           sections,
           steps,
+          stages,
           blocks,
           waitingFor
         } of event.live) {
@@ -1358,6 +1366,7 @@ export class ChatSession {
           this.liveSnapshot(liveReasoning(versionId), reasoning, sequence)
           this.liveSnapshot(liveSections(versionId), sections, sequence)
           if (steps) this.setLiveSteps(versionId, steps)
+          if (stages) this.registry.set(liveStages(versionId), stages)
           if (blocks) this.registry.set(liveBlocks(versionId), blocks)
           if (waitingFor) this.registry.set(liveWaitingFor(versionId), waitingFor)
         }
@@ -1434,6 +1443,7 @@ export class ChatSession {
           return
         }
         this.setLiveSteps(event.versionId, event.steps)
+        if (event.stages !== undefined) this.registry.set(liveStages(event.versionId), event.stages)
         if (event.blocks) this.registry.set(liveBlocks(event.versionId), event.blocks)
         if (event.blockBoundary) {
           this.registry.set(liveText(event.versionId), "")
@@ -1442,7 +1452,7 @@ export class ChatSession {
         this.registry.set(liveWaitingFor(event.versionId), event.waitingFor ?? 0)
         return
       case "Sidecar": {
-        const { versionId, status, stageId, stageName, label, steps } = event
+        const { versionId, status, stageId, stageName, after, label, steps } = event
         const current = this.registry.get(liveSidecar(versionId))
         const index = current.findIndex((s) => s.stageId === stageId)
         const next = [...current]
@@ -1452,16 +1462,28 @@ export class ChatSession {
             status,
             ...(stageId ? { stageId } : {}),
             ...(stageName ? { stageName } : {}),
+            ...(after ? { after } : {}),
             ...(label ? { label } : {}),
             ...(steps ? { steps } : {})
           }
         } else {
           if (status === "done") {
+            storedStepReads.delete(versionId)
+            const revAtom = storedStepsRevision(versionId)
+            this.registry.set(revAtom, this.registry.get(revAtom) + 1)
+            const stepCount = steps
+              ? steps.filter((s) => s.kind === "tool" || s.kind === "refusal_branch" || s.asked === true).length
+              : current[index]?.steps?.filter(
+                  (s) => s.kind === "tool" || s.kind === "refusal_branch" || s.asked === true
+                ).length
+            const mergedAfter = after ?? current[index]?.after
             this.rememberStages(versionId, [
               {
                 id: stageId ?? "sidecar",
                 name: stageName ?? current[index]?.stageName ?? stageId ?? "Sidecar",
-                phase: "sidecar"
+                phase: "sidecar",
+                ...(mergedAfter && mergedAfter.length > 0 ? { after: mergedAfter } : {}),
+                ...(stepCount !== undefined ? { stepCount } : {})
               }
             ])
           }
@@ -1822,6 +1844,7 @@ export class ChatSession {
     this.registry.set(liveReasoning(id), null)
     this.registry.set(liveSections(id), null)
     this.registry.set(liveSteps(id), null)
+    this.registry.set(liveStages(id), null)
     this.registry.set(liveBlocks(id), null)
     this.registry.set(liveWaitingFor(id), 0)
     this.live.get(id)?.()

@@ -2334,19 +2334,17 @@ describe("Unit 2: Story Workflow DAG Execution Engine", () => {
         const me = yield* api.Whoami()
         const { entry: slot1 } = yield* reader.GetSlot({ userId: me.id, slotId: v1.slotId })
 
-        // 1. Reject `"reply"` and upstream `"prep"` targets for BOTH delete_stage and rerun_stage!
+        // 1. Reject `"reply"` and upstream `"prep"` targets for delete_stage (cannot delete core reply/upstream stages)
         for (const badStage of ["reply", "prep"] as const) {
-          for (const badAction of ["delete_stage", "rerun_stage"] as const) {
-            const exit = yield* Effect.exit(
-              api.SplitSwipe({
-                versionId: v1.id,
-                expectedRowVersion: slot1.rowVersion,
-                action: badAction,
-                stageId: badStage
-              })
-            )
-            assert.isTrue(exit._tag === "Failure", `${badAction}(${badStage}) must be rejected`)
-          }
+          const exit = yield* Effect.exit(
+            api.SplitSwipe({
+              versionId: v1.id,
+              expectedRowVersion: slot1.rowVersion,
+              action: "delete_stage",
+              stageId: badStage
+            })
+          )
+          assert.isTrue(exit._tag === "Failure", `delete_stage(${badStage}) must be rejected`)
         }
 
         // 2. delete_stage("s1") MUST cascade to drop `s2`, while preserving sibling `illustrator` rollout AND `image_exclude`!
@@ -2414,6 +2412,262 @@ describe("Unit 2: Story Workflow DAG Execution Engine", () => {
         })
         assert.strictEqual(assetsAfterDelIllus.recentAttachments.length, 0)
         assert.strictEqual(assetsAfterDelIllus.storyAssets.length, 0)
+      }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
+    }
+  )
+
+  it.live(
+    "11. populates Version.stages + stage-tagged GetRolloutSteps (including background rollouts) and supports upstream & parallel-sibling SplitSwipe rerun_stage",
+    () => {
+      const config = testConfig()
+      let u1Runs = 0
+      let u2Runs = 0
+      let replyRuns = 0
+      let postRuns = 0
+      let bgRuns = 0
+
+      return Effect.gen(function* () {
+        const llm = yield* Effect.acquireRelease(
+          Effect.promise(() =>
+            startMockProvider((req, res) => {
+              const body = req.body as RecordedBody
+              const text = JSON.stringify(body)
+              const toolMsgs = (body.messages ?? []).filter((m) => m.role === "tool")
+
+              if (text.includes("SW11_U1")) {
+                if (toolMsgs.length === 0) {
+                  u1Runs++
+                  sse(res, [
+                    ...toolCall(`call_u1_${u1Runs}`, "pin_context", {
+                      id: "u1_pin",
+                      title: "U1 Pin",
+                      content: `U1 run #${u1Runs}`
+                    }),
+                    "[DONE]"
+                  ])
+                  return
+                }
+                sse(res, [
+                  ...toolCall(`call_u1_fin_${u1Runs}`, "finish_stage", { brief: `U1_HANDOFF_${u1Runs}` }),
+                  "[DONE]"
+                ])
+                return
+              }
+              if (text.includes("SW11_U2")) {
+                if (toolMsgs.length === 0) {
+                  u2Runs++
+                  sse(res, [
+                    ...toolCall(`call_u2_${u2Runs}`, "pin_context", {
+                      id: "u2_pin",
+                      title: "U2 Pin",
+                      content: `U2 run #${u2Runs}`
+                    }),
+                    "[DONE]"
+                  ])
+                  return
+                }
+                sse(res, [
+                  ...toolCall(`call_u2_fin_${u2Runs}`, "finish_stage", { brief: `U2_HANDOFF_${u2Runs}` }),
+                  "[DONE]"
+                ])
+                return
+              }
+              if (text.includes("SW11_POST")) {
+                if (toolMsgs.length === 0) {
+                  postRuns++
+                  sse(res, [
+                    ...toolCall(`call_post_${postRuns}`, "write_note", {
+                      title: "Post Note",
+                      content: `Post run #${postRuns}`
+                    }),
+                    "[DONE]"
+                  ])
+                  return
+                }
+                sse(res, [...toolCall(`call_post_fin_${postRuns}`, "finish_stage", {}), "[DONE]"])
+                return
+              }
+              if (text.includes("SW11_PRE_BG")) {
+                if (toolMsgs.length === 0) {
+                  bgRuns++
+                  sse(res, [
+                    ...toolCall(`call_bg_${bgRuns}`, "write_note", {
+                      title: "BG Note",
+                      content: `BG run #${bgRuns}`
+                    }),
+                    "[DONE]"
+                  ])
+                  return
+                }
+                sse(res, [...toolCall(`call_bg_fin_${bgRuns}`, "finish_stage", {}), "[DONE]"])
+                return
+              }
+              replyRuns++
+              sse(res, [...textReply(`Prose reply #${replyRuns}.`), "[DONE]"])
+            })
+          ),
+          (m) => Effect.promise(() => m.close())
+        )
+
+        const api = yield* client()
+        const reader = yield* Reader
+        const wfDoc: WorkflowDoc = {
+          schema_version: WORKFLOW_SCHEMA_VERSION,
+          slots: {
+            models: [builtinModelSlot("main"), builtinModelSlot("agent")],
+            presets: [builtinPresetSlot("main"), builtinPresetSlot("agent")],
+            tools: []
+          },
+          stages: [
+            stage({
+              id: "u1",
+              name: "Upstream One",
+              after: [],
+              builtinTools: ["pin_context"],
+              instructions: "SW11_U1",
+              handoffs: [{ to: "reply", mode: "required" }]
+            }),
+            stage({
+              id: "u2",
+              name: "Upstream Two",
+              after: [],
+              builtinTools: ["pin_context"],
+              instructions: "SW11_U2",
+              handoffs: [{ to: "reply", mode: "required" }]
+            }),
+            stage({
+              id: "pre_bg",
+              name: "Pre Background",
+              after: [],
+              blocking: false,
+              builtinTools: ["write_note"],
+              instructions: "SW11_PRE_BG",
+              handoffs: []
+            }),
+            replyStage({ after: ["u1", "u2"] }),
+            stage({
+              id: "post",
+              name: "Post Sync",
+              after: ["reply"],
+              builtinTools: ["write_note"],
+              instructions: "SW11_POST",
+              handoffs: []
+            })
+          ]
+        }
+        const wfRef = yield* api.CreateWorkflow({ label: "Upstream Redo & Stages WF", doc: wfDoc })
+
+        const {
+          chat,
+          version: v1,
+          events
+        } = yield* generateReply(api, {
+          connection: { kind: "openai-chat", baseUrl: `${llm.url}/v1` },
+          modelKey: "sw11-model",
+          model: { tools: true },
+          before: (c) =>
+            api.ChangeCast({
+              chatId: c.id,
+              forkId: c.currentForkId,
+              slotId: c.activeLeafSlotId,
+              change: { _tag: "Workflow", ref: wfRef.id }
+            })
+        })
+
+        yield* eventually(() =>
+          events.some(
+            (e) => e._tag === "Sidecar" && e.versionId === v1.id && e.stageId === "pre_bg" && e.status === "done"
+          )
+        )
+        const me = yield* api.Whoami()
+
+        // 1. Version.stages includes parallel upstream stages, Reply, Post Sync, AND completed background stage with step counts
+        const { entry: slotAfterRun } = yield* reader.GetSlot({ userId: me.id, slotId: v1.slotId })
+        const stages = slotAfterRun.version.stages ?? []
+        assert.deepStrictEqual(
+          new Set(stages.slice(0, 2).map((s) => `${s.id}:${s.position}:${s.status}`)),
+          new Set(["u1:upstream:done", "u2:upstream:done"])
+        )
+        assert.deepStrictEqual(
+          stages.slice(2).map((s) => ({ id: s.id, position: s.position, status: s.status })),
+          [
+            { id: "reply", position: "reply", status: "done" },
+            { id: "post", position: "downstream", status: "done" },
+            { id: "pre_bg", position: "background", status: "done" }
+          ]
+        )
+        assert.deepStrictEqual(stages.find((s) => s.id === "reply")?.after, ["u1", "u2"])
+        assert.strictEqual(stages.find((s) => s.id === "u1")?.stepCount, 2)
+        assert.strictEqual(stages.find((s) => s.id === "reply")?.stepCount, 0)
+        assert.strictEqual(stages.find((s) => s.id === "post")?.stepCount, 2)
+        assert.strictEqual(stages.find((s) => s.id === "pre_bg")?.stepCount, 2)
+
+        // 2. GetRolloutSteps tags every step by stage AND appends completed background rollout steps
+        const stepsV1 = yield* api.GetRolloutSteps({ versionId: v1.id })
+        const stepStageIds = new Set(stepsV1.map((s) => s.stage?.id))
+        assert.isTrue(stepStageIds.has("u1"))
+        assert.isTrue(stepStageIds.has("u2"))
+        assert.isTrue(stepStageIds.has("post"))
+        assert.isTrue(stepStageIds.has("pre_bg"))
+        assert.strictEqual(stepsV1.find((s) => s.stage?.id === "pre_bg")?.stage?.position, "background")
+
+        // 3. SplitSwipe(rerun_stage, "u2"): keeps parallel sibling `u1` AND independent `pre_bg`, redoes `u2` -> `reply` -> `post`!
+        assert.strictEqual(u1Runs, 1)
+        assert.strictEqual(u2Runs, 1)
+        assert.strictEqual(replyRuns, 1)
+        assert.strictEqual(postRuns, 1)
+        assert.strictEqual(bgRuns, 1)
+
+        const redoU2 = yield* api.SplitSwipe({
+          versionId: v1.id,
+          expectedRowVersion: slotAfterRun.rowVersion,
+          action: "rerun_stage",
+          stageId: "u2"
+        })
+        yield* eventually(() => finished(events, redoU2.version.id) !== undefined)
+        const v2 = finished(events, redoU2.version.id)!
+        assert.strictEqual(v2.status, "complete")
+        assert.strictEqual(u1Runs, 1, "parallel sibling u1 must NOT re-run when redoing u2")
+        assert.strictEqual(bgRuns, 1, "independent pre-reply background pre_bg must NOT re-run when redoing u2")
+        assert.strictEqual(u2Runs, 2, "target upstream stage u2 must re-run")
+        assert.strictEqual(replyRuns, 2, "dependent Reply must re-run after u2")
+        assert.strictEqual(postRuns, 2, "dependent Post Sync must re-run after Reply")
+
+        const castAfterU2 = yield* api.GetCast({ chatId: chat.id, forkId: chat.currentForkId, slotId: v1.slotId })
+        assert.strictEqual(castAfterU2.workingPins?.find((p) => p.id === "u1_pin")?.content, "U1 run #1")
+        assert.strictEqual(castAfterU2.workingPins?.find((p) => p.id === "u2_pin")?.content, "U2 run #2")
+
+        // 4. SplitSwipe(rerun_stage, "reply"): keeps BOTH u1 and u2, redoes Reply + Post Sync
+        const { entry: slotAfterU2 } = yield* reader.GetSlot({ userId: me.id, slotId: v1.slotId })
+        const redoReply = yield* api.SplitSwipe({
+          versionId: v2.id,
+          expectedRowVersion: slotAfterU2.rowVersion,
+          action: "rerun_stage",
+          stageId: "reply"
+        })
+        yield* eventually(() => finished(events, redoReply.version.id) !== undefined)
+        const v3 = finished(events, redoReply.version.id)!
+        assert.strictEqual(v3.status, "complete")
+        assert.strictEqual(u1Runs, 1)
+        assert.strictEqual(u2Runs, 2)
+        assert.strictEqual(replyRuns, 3)
+        assert.strictEqual(postRuns, 3)
+
+        // 5. SplitSwipe(rerun_stage, "pre_bg"): redoes pre-reply background stage cleanly!
+        const { entry: slotAfterReply } = yield* reader.GetSlot({ userId: me.id, slotId: v1.slotId })
+        const redoBg = yield* api.SplitSwipe({
+          versionId: v3.id,
+          expectedRowVersion: slotAfterReply.rowVersion,
+          action: "rerun_stage",
+          stageId: "pre_bg"
+        })
+        yield* eventually(() =>
+          events.some(
+            (e) =>
+              e._tag === "Sidecar" && e.versionId === redoBg.version.id && e.stageId === "pre_bg" && e.status === "done"
+          )
+        )
+        assert.strictEqual(bgRuns, 2, "pre-reply background stage must be redoable via SplitSwipe")
       }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
     }
   )

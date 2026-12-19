@@ -66,7 +66,7 @@ export function DuplicateBuiltin({
       variant="primary"
       hint={
         select
-          ? "Create an editable Library copy and select it for story chats using this setting."
+          ? "Create an editable Library copy and select it for this chat."
           : "Open an editable copy in the Library."
       }
       onClick={() => void duplicate()}

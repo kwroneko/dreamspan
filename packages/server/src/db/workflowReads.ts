@@ -25,7 +25,7 @@ import {
   type PresetSlotBindingValue
 } from "@dreamspan/shared/workflowResolution.ts"
 import { Effect, Result, Schema } from "effect"
-import { SqlClient } from "effect/sql"
+import { SqlClient, type SqlError } from "effect/sql"
 import { ownedModel, ownedPreset, readDefaults } from "./generationSettings.ts"
 import { NotFound, type ReadOps } from "./ops.ts"
 import { readSetting } from "./settings.ts"
@@ -202,6 +202,40 @@ const sanitizeChatSlotBindings = (
     return { models, presets, tools } satisfies SlotBindingsDoc
   })
 
+export const newChatWorkflowBinding = (
+  sql: SqlClient.SqlClient,
+  userId: UserId
+): Effect.Effect<{ readonly ref: string } | null, SqlError.SqlError> =>
+  Effect.gen(function* () {
+    const defaults = yield* readDefaults(sql, userId)
+    const ref = defaults.workflow
+    if (!ref || ref === DEFAULT_WORKFLOW_REF) return null
+    if (isBuiltinRef(ref)) return getBuiltinWorkflow(ref) ? { ref } : null
+    const [row] = yield* sql<{ readonly id: string }>`
+      SELECT r.id FROM entity_refs r JOIN entities e ON e.id = r.entity_id
+      WHERE r.id = ${ref} AND e.owner_user_id = ${userId} AND e.kind = 'workflow' AND e.deleted_at IS NULL`
+    return row ? { ref } : null
+  })
+
+export const resolveNewChatWorkflowBinding = (
+  sql: SqlClient.SqlClient,
+  userId: UserId,
+  explicit?: string | null
+): Effect.Effect<{ readonly ref: string } | null, NotFound | SqlError.SqlError> =>
+  Effect.gen(function* () {
+    if (explicit === undefined) return yield* newChatWorkflowBinding(sql, userId)
+    if (explicit === null || explicit === DEFAULT_WORKFLOW_REF) return null
+    if (isBuiltinRef(explicit)) {
+      if (!getBuiltinWorkflow(explicit)) return yield* new NotFound({ entity: "workflow", id: explicit })
+      return { ref: explicit }
+    }
+    const [row] = yield* sql<{ readonly id: string }>`
+      SELECT r.id FROM entity_refs r JOIN entities e ON e.id = r.entity_id
+      WHERE r.id = ${explicit} AND e.owner_user_id = ${userId} AND e.kind = 'workflow' AND e.deleted_at IS NULL`
+    if (!row) return yield* new NotFound({ entity: "workflow", id: explicit })
+    return { ref: explicit }
+  })
+
 export const makeWorkflowReadHandlers = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
   return {
@@ -219,9 +253,10 @@ export const makeWorkflowReadHandlers = Effect.gen(function* () {
       Effect.gen(function* () {
         const defaults = yield* readDefaults(sql, userId)
         const accountBindings = yield* readSlotBindings(sql, userId)
-        const explicit =
-          workflowBinding !== undefined || (defaults.workflow !== undefined && defaults.workflow !== null)
-        const workflowRef = workflowBinding?.ref ?? defaults.workflow ?? DEFAULT_WORKFLOW_REF
+        // Workflows are per-chat (`workflow.binding`); new chats inherit `workflow.default` at
+        // creation time, while existing chats without a binding stay on Plain chat.
+        const explicit = workflowBinding !== undefined
+        const workflowRef = workflowBinding?.ref ?? DEFAULT_WORKFLOW_REF
 
         let workflowKey: string
         let workflowLabel: string

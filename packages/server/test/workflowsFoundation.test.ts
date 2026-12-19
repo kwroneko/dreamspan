@@ -1174,7 +1174,111 @@ layer(serverLayer(config), { excludeTestServices: true, timeout: "60 seconds" })
         const defaultsReset = yield* alice.ChangeGenerationDefaults({ change: { workflow: null } })
         assert.isUndefined(defaultsReset.workflow)
 
-        // 7. Branch causal state events via ChangeCast & GetCast
+        // 7. Per-chat workflow semantics & opt-in default for new chats + fork inheritance
+        const existingPlainChat = yield* alice.CreateChat({ title: "Existing Plain Chat" })
+        assert.isUndefined(
+          (yield* alice.GetCast({ chatId: existingPlainChat.id, slotId: null })).workflowBinding,
+          "new chat created while default is Plain chat has no explicit non-plain override"
+        )
+
+        // Setting GenerationDefaults.workflow only applies to NEW chats, never existing ones
+        yield* alice.ChangeGenerationDefaults({ change: { workflow: "builtin:ttrpg-gm" } })
+        const inheritedChat = yield* alice.CreateChat({ title: "Inherited Default Chat" })
+        assert.deepStrictEqual(
+          (yield* alice.GetCast({ chatId: inheritedChat.id, slotId: null })).workflowBinding,
+          { ref: "builtin:ttrpg-gm" },
+          "newly created chat copies the opt-in default workflow"
+        )
+        assert.isUndefined(
+          (yield* alice.GetCast({ chatId: existingPlainChat.id, slotId: null })).workflowBinding,
+          "existing chat stays unchanged when new-chat default changes"
+        )
+
+        // StartChat inherits default or honors explicit per-chat workflow override
+        const card = yield* alice.CreateCard({ label: "Workflow Card", name: "Workflow Card" })
+        const startedDefault = yield* alice.StartChat({
+          title: "Started Default Chat",
+          cards: [card.entityId],
+          persona: null,
+          greeting: null,
+          greeters: [],
+          first: { _tag: "Send", content: "Hello", speakerEntityId: null }
+        })
+        assert.deepStrictEqual(
+          (yield* alice.GetCast({ chatId: startedDefault.chat.id, slotId: null })).workflowBinding,
+          { ref: "builtin:ttrpg-gm" }
+        )
+        const startedExplicit = yield* alice.StartChat({
+          title: "Started Explicit Chat",
+          cards: [card.entityId],
+          persona: null,
+          greeting: null,
+          greeters: [],
+          workflow: created.id,
+          first: { _tag: "Send", content: "Hello", speakerEntityId: null }
+        })
+        assert.deepStrictEqual(
+          (yield* alice.GetCast({ chatId: startedExplicit.chat.id, slotId: null })).workflowBinding,
+          { ref: created.id }
+        )
+
+        // Forking carries over the parent chat's workflow and forks diverge independently
+        const forked = yield* alice.CreateFork({
+          chatId: startedExplicit.chat.id,
+          fromForkId: startedExplicit.chat.currentForkId,
+          atSlotId: startedExplicit.chat.activeLeafSlotId
+        })
+        assert.deepStrictEqual(
+          (yield* alice.GetCast({
+            chatId: startedExplicit.chat.id,
+            forkId: forked.fork.id,
+            slotId: startedExplicit.chat.activeLeafSlotId
+          })).workflowBinding,
+          { ref: created.id },
+          "fork inherits workflow from parent"
+        )
+        yield* alice.ChangeCast({
+          chatId: startedExplicit.chat.id,
+          forkId: forked.fork.id,
+          slotId: startedExplicit.chat.activeLeafSlotId,
+          change: { _tag: "Workflow", ref: "builtin:story-tools" }
+        })
+        assert.deepStrictEqual(
+          (yield* alice.GetCast({
+            chatId: startedExplicit.chat.id,
+            forkId: forked.fork.id,
+            slotId: startedExplicit.chat.activeLeafSlotId
+          })).workflowBinding,
+          { ref: "builtin:story-tools" }
+        )
+        assert.deepStrictEqual(
+          (yield* alice.GetCast({
+            chatId: startedExplicit.chat.id,
+            forkId: startedExplicit.chat.currentForkId,
+            slotId: startedExplicit.chat.activeLeafSlotId
+          })).workflowBinding,
+          { ref: created.id },
+          "changing workflow on a fork does not affect the parent fork"
+        )
+
+        // Changing workflow on one chat never affects another chat or the account default
+        yield* alice.ChangeCast({
+          chatId: existingPlainChat.id,
+          slotId: null,
+          change: { _tag: "Workflow", ref: created.id }
+        })
+        assert.deepStrictEqual((yield* alice.GetCast({ chatId: existingPlainChat.id, slotId: null })).workflowBinding, {
+          ref: created.id
+        })
+        assert.deepStrictEqual((yield* alice.GetCast({ chatId: inheritedChat.id, slotId: null })).workflowBinding, {
+          ref: "builtin:ttrpg-gm"
+        })
+        assert.strictEqual((yield* alice.GetGenerationDefaults()).workflow, "builtin:ttrpg-gm")
+
+        // Reset default back to Plain chat
+        yield* alice.ChangeGenerationDefaults({ change: { workflow: null } })
+
+        // 8. Branch causal state events via ChangeCast & GetCast
         const chat = yield* alice.CreateChat({ title: "Workflow State Chat" })
         const cast1 = yield* alice.ChangeCast({
           chatId: chat.id,

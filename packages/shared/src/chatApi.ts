@@ -28,7 +28,8 @@ import {
   SlotId,
   Version,
   VersionBlock,
-  VersionId
+  VersionId,
+  VersionStage
 } from "./chat.ts"
 import { AutoRefused, EffectUndoRefused, LeafMoved, NotFound, ServerError, StaleWrite } from "./errors.ts"
 import { ComposerImageIds, ComposerChoice, TextTooLong } from "./composerApi.ts"
@@ -397,6 +398,7 @@ export const ChatEvent = Schema.Union([
         sections: Schema.optionalKey(Schema.String),
         /** An agent reply's steps so far, when it has any (spec/AGENTIC.md §5.1). */
         steps: Schema.optionalKey(Schema.Array(RolloutStep)),
+        stages: Schema.optionalKey(Schema.Array(VersionStage)),
         blocks: Schema.optionalKey(Schema.Array(VersionBlock)),
         waitingFor: Schema.optionalKey(Schema.Int)
       })
@@ -408,6 +410,7 @@ export const ChatEvent = Schema.Union([
           versionId: VersionId,
           stageId: Schema.optionalKey(Schema.String),
           stageName: Schema.optionalKey(Schema.String),
+          after: Schema.optionalKey(Schema.Array(Schema.String)),
           label: Schema.optionalKey(Schema.String),
           steps: Schema.optionalKey(Schema.Array(RolloutStep))
         })
@@ -431,6 +434,7 @@ export const ChatEvent = Schema.Union([
   Schema.TaggedStruct("Steps", {
     versionId: VersionId,
     steps: Schema.Array(RolloutStep),
+    stages: Schema.optionalKey(Schema.Array(VersionStage)),
     blocks: Schema.optionalKey(Schema.Array(VersionBlock)),
     blockBoundary: Schema.optionalKey(Schema.Boolean),
     /** Background subagents the run waits for (spec/SUBAGENTS.md §3.2): "Waiting for 2 subagents". */
@@ -441,6 +445,7 @@ export const ChatEvent = Schema.Union([
     versionId: VersionId,
     stageId: Schema.optionalKey(Schema.String),
     stageName: Schema.optionalKey(Schema.String),
+    after: Schema.optionalKey(Schema.Array(Schema.String)),
     status: Schema.Literals(["running", "done", "failed", "stopped"]),
     label: Schema.optionalKey(Schema.String),
     steps: Schema.optionalKey(Schema.Array(RolloutStep))

@@ -1,9 +1,5 @@
 import type { Effect } from "effect"
-import type { VersionBlock } from "@dreamspan/shared/chat.ts"
-// What produces a version's text. The real one will be the context assembler in front of
-// the provider layer (PLAN phase 2); until it exists, only tests, the development server
-// and the performance harness have one: the fake (fakeGenerator.ts).
-import type { ChatId, ForkId, SlotId, VersionId } from "@dreamspan/shared/chat.ts"
+import type { ChatId, ForkId, SlotId, VersionBlock, VersionId, VersionStage } from "@dreamspan/shared/chat.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import type { ConnectionId, ModelId } from "@dreamspan/shared/providers.ts"
 import type { PlannedRefusalAttempt, RefusalChatKind, SoftRefusalConfig } from "@dreamspan/shared/refusalRetry.ts"
@@ -88,12 +84,14 @@ export interface GenerationRequest {
     readonly continuation?: string
   }
   /**
-   * Partial multi-stage workflow swipe (`rewrite_keep_upstream` or `rerun_stage`): its rollout is
-   * already created (`PrepareSplitSwipe`) with kept stages' transcript, sent context, and filtered state events.
+   * Partial multi-stage workflow swipe (`rewrite_keep_upstream`, `rerun_stage`, or `rerun_upstream`):
+   * its rollout is already created (`PrepareSplitSwipe`) with kept stages' transcript, sent context,
+   * and filtered state events.
    */
   readonly splitSwipe?: {
-    readonly mode: "rewrite_keep_upstream" | "rerun_stage"
+    readonly mode: "rewrite_keep_upstream" | "rerun_stage" | "rerun_upstream"
     readonly targetStageId?: string
+    readonly keptStageIds?: ReadonlyArray<string>
     readonly rolloutId: string
     readonly keptMessages: ReadonlyArray<unknown>
     readonly keptTools: ReadonlyArray<unknown>
@@ -153,6 +151,7 @@ export type GenerationChunk =
       readonly blocks?: ReadonlyArray<VersionBlock>
       readonly blockBoundary?: boolean
       readonly steps: ReadonlyArray<RolloutStep>
+      readonly stages?: ReadonlyArray<VersionStage>
       readonly versionId?: VersionId
       /** Background subagents the run waits for (spec/SUBAGENTS.md §3.2); absent: none. */
       readonly waitingFor?: number

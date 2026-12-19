@@ -53,5 +53,7 @@ export const StartChatInput = {
    */
   title: Schema.optionalKey(Schema.String),
   /** Start the chat in blind mode (cardex roulette): hides card identity/definitions until revealed. */
-  blind: Schema.optionalKey(BlindStartInput)
+  blind: Schema.optionalKey(BlindStartInput),
+  /** Optional explicit initial Story Workflow (`"builtin:<id>"` or Library `RefId`); absent uses the account's new-chat default. */
+  workflow: Schema.optionalKey(Schema.String)
 }

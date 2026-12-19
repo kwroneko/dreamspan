@@ -1,6 +1,12 @@
 import { resolveSummaryModel } from "../assembler/summaryModel.ts"
 import { lcmPath } from "./lcmPath.ts"
-import { hydratePayloadJson, hydratePayloadPairs, hydratePayloadValue, sqlSnapshotMeta } from "./rolloutPayloadCodec.ts"
+import {
+  hydratePayloadJson,
+  hydratePayloadPairs,
+  hydratePayloadValue,
+  sqlSentMeta,
+  sqlSnapshotMeta
+} from "./rolloutPayloadCodec.ts"
 import { CALL_TOOL, dispatcherMessages } from "../agent/dispatcher.ts"
 import { recoveredOperationText } from "./operationReceipts.ts"
 import { continuityEffectsReason, toRolloutEffect } from "./workshopEffects.ts"
@@ -9,7 +15,7 @@ import { WorkerAssembler } from "../assembler/assembler.ts"
 import { prepareTextTokens } from "../assembler/textTokens.ts"
 import { providerRequest } from "../assembler/wire.ts"
 import type { AssembledRequest, ModelInput, StageWire, WireContext } from "../assembler/types.ts"
-import { sliceTranscriptStages } from "../agent/workflowEngine.ts"
+import { sliceTranscriptStages, stageBoundaryMessage } from "../agent/workflowEngine.ts"
 import { liveSuffix } from "../agent/messages.ts"
 import { forTarget, rolloutRequest } from "../agent/wire.ts"
 import type { Tool } from "@earendil-works/pi-ai"
@@ -270,26 +276,159 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
         const [row] = yield* sql<{
           readonly transcript: string | null
           readonly tools: string | null
+          readonly sent_meta: string | null
           readonly running: number
           readonly rollout_id: string
         }>`
-          SELECT p.transcript_json AS transcript, json_extract(${sql.literal(sqlSnapshotMeta("p"))}, '$.agent.tools') AS tools,
+          SELECT p.transcript_json AS transcript,
+            json_extract(${sql.literal(sqlSnapshotMeta("p"))}, '$.agent.tools') AS tools,
+            ${sql.literal(sqlSentMeta("p"))} AS sent_meta,
             r.status IN ('pending', 'created', 'running') AS running, r.id AS rollout_id
           FROM versions v JOIN slots s ON s.id = v.slot_id JOIN chats c ON c.id = s.chat_id
           JOIN rollouts r ON r.id = v.rollout_id LEFT JOIN rollout_payloads p ON p.rollout_id = r.id
           WHERE v.id = ${versionId} AND c.owner_user_id = ${userId}
             AND v.deleted_at IS NULL AND s.deleted_at IS NULL AND c.deleted_at IS NULL`
         if (!row) return yield* new NotFound({ entity: "version", id: versionId })
-        if (!row.transcript) return []
+        const sidecarRows = yield* sql<{
+          readonly id: string
+          readonly status: string
+          readonly agent_handle: string | null
+          readonly transcript: string | null
+          readonly tools: string | null
+          readonly sidecar_meta: string | null
+        }>`
+          SELECT r.id, r.status, r.agent_handle, p.transcript_json AS transcript,
+            json_extract(${sql.literal(sqlSnapshotMeta("p"))}, '$.agent.tools') AS tools,
+            json_extract(${sql.literal(sqlSnapshotMeta("p"))}, '$.sidecar') AS sidecar_meta
+          FROM rollouts r LEFT JOIN rollout_payloads p ON p.rollout_id = r.id
+          WHERE r.spawned_by_rollout_id = ${row.rollout_id} AND r.role = 'sidecar'
+          ORDER BY r.started_at ASC, r.id ASC`
+
+        const messages = row.transcript ? (JSON.parse(row.transcript) as ReadonlyArray<AgentMessage>) : []
         const tools = row.tools ? (JSON.parse(row.tools) as ReadonlyArray<FrozenTool>) : []
-        // The selected version scopes legacy carried transcripts; the call keeps its own subagent row.
-        const messages = JSON.parse(row.transcript) as ReadonlyArray<AgentMessage>
-        return yield* withSubagents(
-          sql,
-          row.rollout_id,
-          stepsOf(messages, tools, row.running === 0, versionId),
-          messages
-        )
+        const hasStageMarkers = messages.some((m) => {
+          const role = (m as { readonly role?: unknown }).role
+          return role === "rpStage" || role === "rpSplitPhase"
+        })
+
+        // Single-stage / workshop / legacy rollouts without stage markers or background stages
+        // return the exact untagged RolloutStep[] expected by existing callers.
+        if (!hasStageMarkers && sidecarRows.length === 0) {
+          if (!row.transcript) return []
+          return yield* withSubagents(
+            sql,
+            row.rollout_id,
+            stepsOf(messages, tools, row.running === 0, versionId),
+            messages
+          )
+        }
+
+        const stagePhaseById = new Map<string, string>()
+        if (row.sent_meta) {
+          try {
+            const parsed = JSON.parse(row.sent_meta) as {
+              readonly stages?: Record<string, { readonly phase?: string }>
+            }
+            if (parsed.stages) {
+              for (const [sid, meta] of Object.entries(parsed.stages)) {
+                if (typeof meta?.phase === "string") stagePhaseById.set(sid, meta.phase)
+              }
+            }
+          } catch {
+            // Ignore malformed sent_meta.
+          }
+        }
+
+        const outSteps: Array<import("@dreamspan/shared/agent.ts").RolloutStep> = []
+        if (messages.length > 0) {
+          const segments = hasStageMarkers ? sliceTranscriptStages(messages) : []
+          if (segments.length > 0) {
+            const replyIdx = segments.findIndex((s) => s.kind === "reply")
+            const parentRaw: Array<import("@dreamspan/shared/agent.ts").RolloutStep> = []
+            for (let i = 0; i < segments.length; i++) {
+              const seg = segments[i]!
+              const recordedPhase = stagePhaseById.get(seg.stageId) ?? seg.phase
+              const position: "upstream" | "reply" | "downstream" =
+                seg.kind === "reply"
+                  ? "reply"
+                  : recordedPhase === "prep"
+                    ? "upstream"
+                    : recordedPhase === "post"
+                      ? "downstream"
+                      : replyIdx >= 0 && i > replyIdx
+                        ? "downstream"
+                        : "upstream"
+              const segMsgs: ReadonlyArray<AgentMessage> = [
+                stageBoundaryMessage({ stageId: seg.stageId, stageName: seg.stageName, kind: seg.kind }),
+                ...seg.messages
+              ]
+              const segSteps = stepsOf(segMsgs, tools, row.running === 0, versionId)
+              const stageTag = { id: seg.stageId, name: seg.stageName, kind: seg.kind, position }
+              for (const step of segSteps) parentRaw.push({ ...step, stage: stageTag })
+            }
+            const enriched = yield* withSubagents(sql, row.rollout_id, parentRaw, messages)
+            outSteps.push(...enriched)
+          } else {
+            const raw = yield* withSubagents(
+              sql,
+              row.rollout_id,
+              stepsOf(messages, tools, row.running === 0, versionId),
+              messages
+            )
+            const replyTag = { id: "reply", name: "Reply", kind: "reply" as const, position: "reply" as const }
+            for (const step of raw) outSteps.push({ ...step, stage: replyTag })
+          }
+        }
+
+        // Keep the latest linked child rollout per background stageId (preserving first-seen order).
+        const latestByStage = new Map<
+          string,
+          {
+            readonly id: string
+            readonly stageId: string
+            readonly stageName: string
+            readonly status: string
+            readonly transcript: string | null
+            readonly tools: string | null
+          }
+        >()
+        for (const sc of sidecarRows) {
+          let stageId = sc.agent_handle || "sidecar"
+          let stageName = sc.agent_handle || "Sidecar"
+          if (sc.sidecar_meta) {
+            try {
+              const meta = JSON.parse(sc.sidecar_meta) as { readonly stageId?: string; readonly stageName?: string }
+              if (meta.stageId) stageId = meta.stageId
+              if (meta.stageName) stageName = meta.stageName
+            } catch {
+              // Fall back to agent_handle.
+            }
+          }
+          latestByStage.set(stageId, {
+            id: sc.id,
+            stageId,
+            stageName,
+            status: sc.status,
+            transcript: sc.transcript,
+            tools: sc.tools
+          })
+        }
+        for (const sc of latestByStage.values()) {
+          if (!sc.transcript) continue
+          const scMessages = JSON.parse(sc.transcript) as ReadonlyArray<AgentMessage>
+          const scTools = sc.tools ? (JSON.parse(sc.tools) as ReadonlyArray<FrozenTool>) : []
+          const scFinal = sc.status !== "running" && sc.status !== "pending" && sc.status !== "created"
+          const scSteps = yield* withSubagents(sql, sc.id, stepsOf(scMessages, scTools, scFinal, versionId), scMessages)
+          const stageTag = {
+            id: sc.stageId,
+            name: sc.stageName,
+            kind: "stage" as const,
+            position: "background" as const
+          }
+          for (const step of scSteps) outSteps.push({ ...step, stage: stageTag })
+        }
+
+        return outSteps
       }).pipe(query("RolloutSteps")),
 
     HistoryProjectionNeeded: ({ userId, chatId, forkId, leafSlotId, viewers }) =>

@@ -1,5 +1,5 @@
 import { workshopBlocks } from "../agent/workshopBlocks.ts"
-import { sqlHasSnapshot, sqlSentMeta, sqlSnapshotMeta } from "./rolloutPayloadCodec.ts"
+import { sqlHasSent, sqlHasSnapshot, sqlSentMeta, sqlSnapshotMeta } from "./rolloutPayloadCodec.ts"
 import { counted, stepsOf } from "../agent/steps.ts"
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import type { FrozenTool } from "../agent/tools.ts"
@@ -21,6 +21,7 @@ import {
   type SpeakerPick,
   Version,
   type VersionId,
+  type VersionStage,
   versionInContext
 } from "@dreamspan/shared/chat.ts"
 import { User, type UserId } from "@dreamspan/shared/domain.ts"
@@ -183,6 +184,10 @@ export interface VersionRow {
   readonly served_route_json?: string | null
   /** Recorded split-model phase keys from `rollout_payloads.sent_context_json` (`versionExtras`). */
   readonly split_phases_json?: string | null
+  /** Recorded stage metadata from `rollout_payloads.sent_meta_json` / `sent_context_json`. */
+  readonly sent_stages_json?: string | null
+  /** Linked background (`role = 'sidecar'`) child rollouts on this version's rollout. */
+  readonly background_stages_json?: string | null
   /** Its agent rollout's tool calls and run time, as JSON (`versionExtras`); null without steps. */
   readonly steps_material?: string | null
   readonly steps_json?: string | null
@@ -248,6 +253,29 @@ export const versionExtras = (alias: string) =>
     FROM rollout_payloads p, json_each(json_extract(${sqlSentMeta("p")}, '$.phases')) k
     WHERE p.rollout_id = ${alias}.rollout_id
       AND json_type(${sqlSentMeta("p")}, '$.phases') = 'object') AS split_phases_json,
+  (SELECT json_object(
+      'stages', json_extract(${sqlSentMeta("p")}, '$.stages'),
+      'order', json_extract(${sqlSentMeta("p")}, '$.stageOrder'),
+      'counts', json_extract(${sqlSentMeta("p")}, '$.stageStepCounts')
+    )
+    FROM rollout_payloads p
+    WHERE p.rollout_id = ${alias}.rollout_id
+      AND json_type(${sqlSentMeta("p")}, '$.stages') = 'object') AS sent_stages_json,
+  (SELECT json_group_array(json_object(
+      'id', coalesce(json_extract(${sqlSnapshotMeta("sp")}, '$.sidecar.stageId'), sr.agent_handle, 'sidecar'),
+      'name', coalesce(json_extract(${sqlSnapshotMeta("sp")}, '$.sidecar.stageName'), sr.agent_handle, 'Sidecar'),
+      'after', json_extract(${sqlSnapshotMeta("sp")}, '$.sidecar.after'),
+      'status', sr.status,
+      'stepCount', sr.step_count,
+      'hasContext', CASE WHEN ${sqlHasSent("sp")} THEN 1 ELSE 0 END
+    ))
+    FROM (
+      SELECT sr.id, sr.agent_handle, sr.status, sr.step_count, sr.started_at
+      FROM rollouts sr
+      WHERE sr.spawned_by_rollout_id = ${alias}.rollout_id AND sr.role = 'sidecar'
+      ORDER BY sr.started_at ASC, sr.id ASC
+    ) sr
+    LEFT JOIN rollout_payloads sp ON sp.rollout_id = sr.id) AS background_stages_json,
   (SELECT json_object(
       'count', r.step_count,
       'ms', CASE WHEN r.completed_at IS NULL THEN NULL ELSE max(
@@ -516,14 +544,135 @@ export const toVersion = (row: VersionRow) =>
     createdAt: row.created_at,
     ...modelOf(row),
     ...(() => {
-      if (!row.split_phases_json) return {}
-      try {
-        const raw = JSON.parse(row.split_phases_json) as ReadonlyArray<unknown>
-        const order: ReadonlyArray<"prep" | "write" | "post"> = ["prep", "write", "post"]
-        const phases = order.filter((p) => raw.includes(p))
-        return phases.length > 0 ? { splitPhases: phases } : {}
-      } catch {
-        return {}
+      const stages: Array<VersionStage> = []
+      const blockingStatus: "running" | "done" | "failed" =
+        row.status === "generating" ? "running" : row.status === "failed" ? "failed" : "done"
+      let phases: Array<"prep" | "write" | "post"> = []
+      if (row.split_phases_json) {
+        try {
+          const raw = JSON.parse(row.split_phases_json) as ReadonlyArray<unknown>
+          const order: ReadonlyArray<"prep" | "write" | "post"> = ["prep", "write", "post"]
+          phases = order.filter((p) => raw.includes(p))
+        } catch {
+          phases = []
+        }
+      }
+      if (row.sent_stages_json) {
+        try {
+          const parsed = JSON.parse(row.sent_stages_json) as {
+            readonly stages?: Record<
+              string,
+              {
+                readonly stageId?: string
+                readonly stageName?: string
+                readonly stageKind?: "reply" | "stage"
+                readonly phase?: string
+                readonly after?: ReadonlyArray<unknown>
+              }
+            >
+            readonly order?: ReadonlyArray<string>
+            readonly counts?: Record<string, unknown> | null
+          }
+          const map = parsed.stages ?? {}
+          const counts = parsed.counts && typeof parsed.counts === "object" ? parsed.counts : null
+          const order = Array.isArray(parsed.order) && parsed.order.length > 0 ? parsed.order : Object.keys(map)
+          const replyIdx = order.findIndex((id) => map[id]?.stageKind === "reply")
+          for (let i = 0; i < order.length; i++) {
+            const id = order[i]!
+            const entry = map[id]
+            if (!entry) continue
+            const kind: "reply" | "stage" = entry.stageKind === "reply" ? "reply" : "stage"
+            const position: VersionStage["position"] =
+              kind === "reply"
+                ? "reply"
+                : entry.phase === "prep"
+                  ? "upstream"
+                  : entry.phase === "post"
+                    ? "downstream"
+                    : replyIdx >= 0 && i > replyIdx
+                      ? "downstream"
+                      : "upstream"
+            const after = Array.isArray(entry.after)
+              ? entry.after.filter((a): a is string => typeof a === "string")
+              : undefined
+            const rawCount = counts?.[entry.stageId ?? id]
+            const stepCount =
+              typeof rawCount === "number" && Number.isSafeInteger(rawCount)
+                ? rawCount
+                : counts !== null
+                  ? 0
+                  : undefined
+            stages.push({
+              id: entry.stageId ?? id,
+              name: entry.stageName ?? id,
+              kind,
+              position,
+              status: blockingStatus,
+              ...(stepCount !== undefined ? { stepCount } : {}),
+              ...(after && after.length > 0 ? { after } : {}),
+              hasContext: true
+            })
+          }
+        } catch {
+          // Ignore malformed sent_stages_json.
+        }
+      } else if (phases.length > 0 && (phases.includes("prep") || phases.includes("post"))) {
+        for (const p of phases) {
+          stages.push({
+            id: p,
+            name: p === "prep" ? "Prep" : p === "write" ? "Reply" : "Post-sync",
+            kind: p === "write" ? "reply" : "stage",
+            position: p === "prep" ? "upstream" : p === "write" ? "reply" : "downstream",
+            status: blockingStatus,
+            hasContext: true
+          })
+        }
+      }
+      if (row.background_stages_json) {
+        try {
+          const rawBg = JSON.parse(row.background_stages_json) as ReadonlyArray<{
+            readonly id?: string
+            readonly name?: string
+            readonly after?: ReadonlyArray<unknown> | null
+            readonly status?: string
+            readonly stepCount?: number
+            readonly hasContext?: number
+          }>
+          // Keep the latest child rollout per stageId while preserving first-seen order.
+          const bgById = new Map<string, VersionStage>()
+          for (const item of rawBg) {
+            if (!item || typeof item.id !== "string") continue
+            const status: VersionStage["status"] =
+              item.status === "completed"
+                ? "done"
+                : item.status === "running" || item.status === "pending" || item.status === "created"
+                  ? "running"
+                  : item.status === "stopped"
+                    ? "stopped"
+                    : "failed"
+            const after = Array.isArray(item.after)
+              ? item.after.filter((a): a is string => typeof a === "string")
+              : undefined
+            bgById.set(item.id, {
+              id: item.id,
+              name: typeof item.name === "string" && item.name.trim() ? item.name : item.id,
+              kind: "stage",
+              position: "background",
+              status,
+              ...(typeof item.stepCount === "number" ? { stepCount: item.stepCount } : {}),
+              ...(after && after.length > 0 ? { after } : {}),
+              hasContext: item.hasContext === 1
+            })
+          }
+          for (const bg of bgById.values()) stages.push(bg)
+        } catch {
+          // Ignore malformed background_stages_json.
+        }
+      }
+      const hasMultiOrNonReply = stages.length > 1 || stages.some((s) => s.kind !== "reply")
+      return {
+        ...(phases.length > 0 ? { splitPhases: phases } : {}),
+        ...(hasMultiOrNonReply ? { stages } : {})
       }
     })(),
     error: toVersionError(row.error_json),

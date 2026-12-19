@@ -77,6 +77,7 @@ import { seedSplitChats } from "./splitChats.ts"
 import { preloadChatPage } from "./chatPageLoader.ts"
 import { type PreviewInput, useDraftPreview } from "./draftRequest.tsx"
 import { FIRST_REQUEST_PATH, firstRequests } from "./firstRequest.ts"
+import { PendingWorkflowContext } from "../pickers/workflowSelection.ts"
 
 const guidanceKey = (userId: string, entityId: EntityId) =>
   `dreamspan.pendingGuidance:${userId}:${pendingChatCopy(entityId)}`
@@ -137,6 +138,8 @@ function Pending({
   const members = greeters.length === 1 ? null : greeters.map((item) => item.card)
   // Who replies: in a group, the character picked (its first, as the chat's default speaker).
   const [selectedSpeaker, setSelectedSpeaker] = useState<EntityId | null>(null)
+  const [pickedWorkflow, setPickedWorkflow] = useState<string | null>(null)
+  const pendingWorkflow = useMemo(() => ({ value: pickedWorkflow, set: setPickedWorkflow }), [pickedWorkflow])
   const [text, setTextState] = useState("")
   // The latest text, for what's typed while the first send is on its way (read after it).
   const typed = useRef("")
@@ -353,6 +356,7 @@ function Pending({
             greeting: null,
             greeters: greeterChoices(),
             ...(startBlind === undefined ? {} : { blind: startBlind }),
+            ...(pickedWorkflow === null ? {} : { workflow: pickedWorkflow }),
             first:
               first === "send"
                 ? {
@@ -505,150 +509,152 @@ function Pending({
 
   return (
     <BlindChatContext value={blind}>
-      <PendingSurface cast={cast} wide={wide} ready={view.cast !== null}>
-        <div
-          className="flex min-h-0 flex-1"
-          // Pasting an image or dropping it anywhere in the chat attaches it, as in a saved chat.
-          {...attachments?.surface}
-          style={
-            {
-              "--chat-portrait-width": `${{ small: 48, default: 60, large: 72, largest: 84 }[prefs.portraitSize]}px`
-            } as CSSProperties
-          }
-        >
-          <SlotOutlet slot={chatColumns} props={{ wide }} />
+      <PendingWorkflowContext value={pendingWorkflow}>
+        <PendingSurface cast={cast} wide={wide} ready={view.cast !== null}>
           <div
-            ref={chatMain}
-            data-chat-main
-            style={chatFontStyle(viewPrefs.prefs)}
-            tabIndex={-1}
-            className="relative flex min-w-0 flex-1 flex-col"
+            className="flex min-h-0 flex-1"
+            // Pasting an image or dropping it anywhere in the chat attaches it, as in a saved chat.
+            {...attachments?.surface}
+            style={
+              {
+                "--chat-portrait-width": `${{ small: 48, default: 60, large: 72, largest: 84 }[prefs.portraitSize]}px`
+              } as CSSProperties
+            }
           >
-            <ChatBackdrop prefs={prefs} />
-            <PendingChatHeader
-              pending={pending}
-              view={view}
-              title={title}
-              pageTitle={pageTitle}
-              panel={{ userId, open: panel, wide, onToggle: (tab) => show(panel === tab ? null : tab) }}
-            />
-            {topBar}
-            {fallbackNote && (
-              <p role="status" className="chat-column border-b border-border px-2 py-1 text-sm text-muted">
-                {fallbackNote}
-              </p>
-            )}
-            <TooltipProvider>
-              <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-                {/* The message list's column, its padding and its gap between rows. */}
-                <div className="chat-column flex flex-col gap-1.5 py-4">
-                  {options.every((list) => list.length === 0) && greeters.length > 0 && (
-                    <p className="px-3 text-sm text-muted">
-                      {members === null
-                        ? `${card?.card.name ?? "They"} has no greeting.`
-                        : "None of them has a greeting."}{" "}
-                      Your first message starts the chat.
-                    </p>
-                  )}
-                  {greeters.map((greeter, at) =>
-                    options[at]!.length === 0 ? (
-                      members !== null && (
-                        <p key={greeter.card.entityId} className="px-3 text-sm text-muted">
-                          {greeter.card.name} has no greeting.
-                        </p>
-                      )
-                    ) : (
-                      <Greeting
-                        key={greeter.card.entityId}
-                        card={greeter}
-                        count={options[at]!.length}
-                        groupOnly={greetingPick(options[at]!, effectivePicks[at]!)!.groupOnly}
-                        index={options[at]!.findIndex((option) => option.index === effectivePicks[at])}
-                        onIndex={(index) => pending.pick(at, options[at]![index]!.index)}
-                        text={shownGreetings[at]!}
-                      />
-                    )
-                  )}
-                </div>
-              </div>
-            </TooltipProvider>
-            {/* What to know before sending, above the composer as the saved chat's notes are. */}
-            <PendingComposerControls placement="notes" context={controls} />
-            {/* The chat's composer: its column, the box, and what's said under it. */}
+            <SlotOutlet slot={chatColumns} props={{ wide }} />
             <div
-              ref={composerRef}
-              className="@container chat-column flex flex-col gap-1.5 border-t border-border pt-2 pb-2 max-sm:px-2"
+              ref={chatMain}
+              data-chat-main
+              style={chatFontStyle(viewPrefs.prefs)}
+              tabIndex={-1}
+              className="relative flex min-w-0 flex-1 flex-col"
             >
-              <ComposerBox
-                guidance={guidance}
-                header={<UserDraftNotices draft={durable} />}
-                attachments={attachments?.editor(lastModel ?? undefined)}
-                start={
-                  <>
-                    <PendingComposerControls placement="speaker" context={controls} />
-                    {/* Where the saved composer has its earlier text. */}
-                    <UserDraftUndo draft={durable} place="composer" />
-                    {attachments?.action}
-                  </>
-                }
-                end={
-                  <>
-                    <PendingComposerControls placement="guidance" context={controls} />
-                    <PendingComposerControls placement="actions" context={controls} />
-                  </>
-                }
+              <ChatBackdrop prefs={prefs} />
+              <PendingChatHeader
+                pending={pending}
+                view={view}
+                title={title}
+                pageTitle={pageTitle}
+                panel={{ userId, open: panel, wide, onToggle: (tab) => show(panel === tab ? null : tab) }}
+              />
+              {topBar}
+              {fallbackNote && (
+                <p role="status" className="chat-column border-b border-border px-2 py-1 text-sm text-muted">
+                  {fallbackNote}
+                </p>
+              )}
+              <TooltipProvider>
+                <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+                  {/* The message list's column, its padding and its gap between rows. */}
+                  <div className="chat-column flex flex-col gap-1.5 py-4">
+                    {options.every((list) => list.length === 0) && greeters.length > 0 && (
+                      <p className="px-3 text-sm text-muted">
+                        {members === null
+                          ? `${card?.card.name ?? "They"} has no greeting.`
+                          : "None of them has a greeting."}{" "}
+                        Your first message starts the chat.
+                      </p>
+                    )}
+                    {greeters.map((greeter, at) =>
+                      options[at]!.length === 0 ? (
+                        members !== null && (
+                          <p key={greeter.card.entityId} className="px-3 text-sm text-muted">
+                            {greeter.card.name} has no greeting.
+                          </p>
+                        )
+                      ) : (
+                        <Greeting
+                          key={greeter.card.entityId}
+                          card={greeter}
+                          count={options[at]!.length}
+                          groupOnly={greetingPick(options[at]!, effectivePicks[at]!)!.groupOnly}
+                          index={options[at]!.findIndex((option) => option.index === effectivePicks[at])}
+                          onIndex={(index) => pending.pick(at, options[at]![index]!.index)}
+                          text={shownGreetings[at]!}
+                        />
+                      )
+                    )}
+                  </div>
+                </div>
+              </TooltipProvider>
+              {/* What to know before sending, above the composer as the saved chat's notes are. */}
+              <PendingComposerControls placement="notes" context={controls} />
+              {/* The chat's composer: its column, the box, and what's said under it. */}
+              <div
+                ref={composerRef}
+                className="@container chat-column flex flex-col gap-1.5 border-t border-border pt-2 pb-2 max-sm:px-2"
               >
-                {guidance && (
-                  <span aria-hidden className="px-2 pt-0.5 text-xs font-medium text-guidance">
-                    Guidance
-                  </span>
-                )}
-                {/* Named on itself, not by a label's `for`: two frames can each show a composer. */}
-                <AutoGrowTextarea
-                  aria-label={guidance ? "Guidance" : "Message"}
-                  id={composerId}
-                  data-testid="composer"
-                  fontScale={viewPrefs.prefs.chatFontScale ?? viewPrefs.prefs.fontScale}
-                  data-has-attachments={attachments?.count ? true : undefined}
-                  value={text}
-                  readOnly={!durable.ready}
-                  // Short, so it fits one line on a phone, as the chat's composer does.
-                  placeholder={guidance ? "Guidance for the next message…" : "Message…"}
-                  onKeyDown={(event) =>
-                    composerKeyDown(async () => {
-                      await invokePendingComposer(controls)
-                    }, viewPrefs.prefs.enterSends)(event)
+                <ComposerBox
+                  guidance={guidance}
+                  header={<UserDraftNotices draft={durable} />}
+                  attachments={attachments?.editor(lastModel ?? undefined)}
+                  start={
+                    <>
+                      <PendingComposerControls placement="speaker" context={controls} />
+                      {/* Where the saved composer has its earlier text. */}
+                      <UserDraftUndo draft={durable} place="composer" />
+                      {attachments?.action}
+                    </>
                   }
-                  onChange={(event) => {
-                    const value = event.currentTarget.value
-                    typed.current = value
-                    setText(value)
-                    // While the first send is out, the copy keeps both, as a failed send leaves them.
-                    const out = sending.current
-                    void keep(out === null || out === "" ? value : value === "" ? out : `${out}\n\n${value}`)
-                  }}
-                />
-              </ComposerBox>
-              <ErrorAlert error={action.error} />
-              <StripRow scroll={phone}>
-                <PendingComposerControls placement="strip" context={controls} />
-              </StripRow>
+                  end={
+                    <>
+                      <PendingComposerControls placement="guidance" context={controls} />
+                      <PendingComposerControls placement="actions" context={controls} />
+                    </>
+                  }
+                >
+                  {guidance && (
+                    <span aria-hidden className="px-2 pt-0.5 text-xs font-medium text-guidance">
+                      Guidance
+                    </span>
+                  )}
+                  {/* Named on itself, not by a label's `for`: two frames can each show a composer. */}
+                  <AutoGrowTextarea
+                    aria-label={guidance ? "Guidance" : "Message"}
+                    id={composerId}
+                    data-testid="composer"
+                    fontScale={viewPrefs.prefs.chatFontScale ?? viewPrefs.prefs.fontScale}
+                    data-has-attachments={attachments?.count ? true : undefined}
+                    value={text}
+                    readOnly={!durable.ready}
+                    // Short, so it fits one line on a phone, as the chat's composer does.
+                    placeholder={guidance ? "Guidance for the next message…" : "Message…"}
+                    onKeyDown={(event) =>
+                      composerKeyDown(async () => {
+                        await invokePendingComposer(controls)
+                      }, viewPrefs.prefs.enterSends)(event)
+                    }
+                    onChange={(event) => {
+                      const value = event.currentTarget.value
+                      typed.current = value
+                      setText(value)
+                      // While the first send is out, the copy keeps both, as a failed send leaves them.
+                      const out = sending.current
+                      void keep(out === null || out === "" ? value : value === "" ? out : `${out}\n\n${value}`)
+                    }}
+                  />
+                </ComposerBox>
+                <ErrorAlert error={action.error} />
+                <StripRow scroll={phone}>
+                  <PendingComposerControls placement="strip" context={controls} />
+                </StripRow>
+              </div>
             </div>
+            {panel !== null && place.show && (
+              <ChatSidePanel
+                tab={panel}
+                wide={wide}
+                host={place.host}
+                title={title}
+                onTab={show}
+                onClose={close}
+                pending={pending}
+                view={view}
+              />
+            )}
           </div>
-          {panel !== null && place.show && (
-            <ChatSidePanel
-              tab={panel}
-              wide={wide}
-              host={place.host}
-              title={title}
-              onTab={show}
-              onClose={close}
-              pending={pending}
-              view={view}
-            />
-          )}
-        </div>
-      </PendingSurface>
+        </PendingSurface>
+      </PendingWorkflowContext>
     </BlindChatContext>
   )
 }

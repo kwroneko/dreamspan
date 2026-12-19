@@ -10,7 +10,6 @@ import type { ChatId, ForkId, SlotId } from "@dreamspan/shared/chat.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import type { RevisionId } from "@dreamspan/shared/library.ts"
 import type { McpConnection } from "@dreamspan/shared/mcp.ts"
-import type { ConnectionId, ModelId } from "@dreamspan/shared/providers.ts"
 import { foldState, type ChatState, type FoldableEvent } from "@dreamspan/shared/state.ts"
 import { STORY_HELPER } from "@dreamspan/shared/subagents.ts"
 import {
@@ -59,6 +58,7 @@ export interface StageInspectionMeta {
   readonly stageName: string
   readonly stageKind: "reply" | "stage"
   readonly phase?: "prep" | "write" | "post" | "sidecar"
+  readonly after?: ReadonlyArray<string>
 }
 
 export interface StageHandoffPayload {

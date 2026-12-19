@@ -1379,7 +1379,7 @@ export const makeMessageVersionHandlers = Effect.gen(function* () {
         })
         const speakerEntityId = yield* speakerNow(id, chatId, before, source.speakerEntityId)
 
-        // Build stage dependency edges (preferring snapshot's own workflow graph, falling back to active branch workflow).
+        // Build stage dependency edges (preferring snapshot's own workflow graph, falling back to sent stages or active branch workflow).
         const afterById = new Map<string, ReadonlyArray<string>>()
         let activePlan: WorkflowStagePlan | null = null
         const snapHasAfter = snapshot.workflow?.stages?.some((s) => Array.isArray(s.after)) ?? false
@@ -1387,7 +1387,7 @@ export const makeMessageVersionHandlers = Effect.gen(function* () {
           for (const st of snapshot.workflow.stages) {
             afterById.set(st.id, st.after ?? [])
           }
-        } else if (action !== "rewrite_keep_upstream") {
+        } else {
           const evs = yield* reader
             .StateEventsAt({ userId: id, chatId, slotId: before.parentSlotId, forkId: forkId ?? null })
             .pipe(Effect.orElseSucceed(() => []))
@@ -1440,6 +1440,32 @@ export const makeMessageVersionHandlers = Effect.gen(function* () {
           }
         }
 
+        const taggedStepsForSegments = (kept: ReadonlyArray<(typeof segments)[number]>) => {
+          if (!usesStageBoundaries)
+            return stepsOf(
+              kept.flatMap((s) => s.messages),
+              snapshotTools,
+              true
+            )
+          const out: Array<import("@dreamspan/shared/agent.ts").RolloutStep> = []
+          for (const seg of kept) {
+            const phase = rawStages?.[seg.stageId]?.phase ?? seg.phase
+            const position: "upstream" | "reply" | "downstream" =
+              seg.kind === "reply"
+                ? "reply"
+                : phase === "post" || blockingDownstreamStageIds.includes(seg.stageId)
+                  ? "downstream"
+                  : "upstream"
+            const segMsgs: ReadonlyArray<AgentMessage> = [
+              stageBoundaryMessage({ stageId: seg.stageId, stageName: seg.stageName, kind: seg.kind }),
+              ...seg.messages
+            ]
+            const stageTag = { id: seg.stageId, name: seg.stageName, kind: seg.kind, position }
+            for (const step of stepsOf(segMsgs, snapshotTools, true)) out.push({ ...step, stage: stageTag })
+          }
+          return out
+        }
+
         const hasAncestor = (stageKey: string, ancestorKey: string): boolean => {
           const visited = new Set<string>()
           const walk = (cur: string): boolean => {
@@ -1482,12 +1508,15 @@ export const makeMessageVersionHandlers = Effect.gen(function* () {
                   ...droppedSegments.flatMap((s) => scopedToolCallIdsIn(s.stageId, s.messages))
                 ])
               ]
+          const replyCascadeIds = collectDependents(replyStageId)
+          const droppedSidecars = sidecarList.filter((sc) => replyCascadeIds.has(sc.stageId))
+          const keptSidecars = sidecarList.filter((sc) => !replyCascadeIds.has(sc.stageId))
           const dropOriginPrefixes: Array<string> = []
           const droppedMediaIds = new Set<string>()
           for (const seg of droppedSegments) {
             for (const mediaId of attachedMediaIdsIn(seg.messages)) droppedMediaIds.add(mediaId)
           }
-          for (const sc of sidecarList) {
+          for (const sc of droppedSidecars) {
             dropOriginPrefixes.push(`${sc.rolloutId}:`)
             const scMsgs = parseTranscript(sc.transcript)
             for (const mediaId of attachedMediaIdsIn(scMsgs)) droppedMediaIds.add(mediaId)
@@ -1520,7 +1549,7 @@ export const makeMessageVersionHandlers = Effect.gen(function* () {
 
           const filteredImages = filterImages(droppedMediaIds)
           const prepStepsCount = countSteps(keptMessages)
-          const prepSteps = stepsOf(keptMessages, snapshotTools, true)
+          const prepSteps = taggedStepsForSegments(keptSegments)
           const newRolloutId = uuidv7()
           const newVersion: NewVersion = {
             ...generating,
@@ -1542,7 +1571,8 @@ export const makeMessageVersionHandlers = Effect.gen(function* () {
             prepSteps: prepStepsCount,
             keptSentContext: JSON.stringify(keptSentRoot),
             dropCallIds,
-            ...(dropOriginPrefixes.length > 0 ? { dropOriginPrefixes } : {})
+            ...(dropOriginPrefixes.length > 0 ? { dropOriginPrefixes } : {}),
+            ...(keptSidecars.length > 0 ? { keepSidecarRolloutIds: keptSidecars.map((sc) => sc.rolloutId) } : {})
           })
           if (dropCallIds.length > 0 || dropOriginPrefixes.length > 0) hub.publish(chatId, { _tag: "State" })
           const entry = yield* publishSlot(id, material.slotId, added.forkId)
@@ -1565,9 +1595,6 @@ export const makeMessageVersionHandlers = Effect.gen(function* () {
         }
 
         // `rerun_stage` or `delete_stage`
-        if (source.content.trim() === "")
-          return yield* new GenerationUnavailable({ message: "There is no reply text to run this stage on." })
-
         const upstreamSet = new Set<string>(upstreamStageIds)
         for (const sid of afterById.keys()) {
           if (hasAncestor(replyStageId, sid)) upstreamSet.add(sid)
@@ -1582,11 +1609,135 @@ export const makeMessageVersionHandlers = Effect.gen(function* () {
           (action === "rerun_stage" ? workflowDownstreamId : sidecarList[0]?.stageId)
         if (!targetStageId) return yield* new NotFound({ entity: "stage", id: versionId })
 
-        if (targetStageId === replyStageId || upstreamSet.has(targetStageId)) {
+        const isReplyTarget = targetStageId === replyStageId
+        const isUpstreamTarget = upstreamSet.has(targetStageId)
+
+        if (action === "delete_stage" && (isReplyTarget || isUpstreamTarget)) {
           return yield* new GenerationUnavailable({
-            message: "Only stages downstream of Reply can be re-run or deleted with this action."
+            message: "Only stages downstream of Reply or background stages can be deleted with this action."
           })
         }
+
+        // Redoing Reply or any upstream stage re-runs that stage and every stage that depends on / follows it.
+        if (action === "rerun_stage" && (isReplyTarget || isUpstreamTarget)) {
+          const dropStageIds = new Set<string>(collectDependents(targetStageId))
+          dropStageIds.add(replyStageId)
+          for (const dep of collectDependents(replyStageId)) dropStageIds.add(dep)
+          for (const ds of blockingDownstreamStageIds) dropStageIds.add(ds)
+          const keptSegments = segments.filter((s) => !dropStageIds.has(s.stageId))
+          const droppedSegments = segments.filter((s) => dropStageIds.has(s.stageId))
+          const keptStageIds = keptSegments.map((s) => s.stageId)
+          const keptMessages: ReadonlyArray<AgentMessage> = usesStageBoundaries
+            ? keptSegments.flatMap((s) => [
+                stageBoundaryMessage({ stageId: s.stageId, stageName: s.stageName, kind: s.kind }),
+                ...s.messages
+              ])
+            : isReplyTarget
+              ? extractSplitPrep(transcript).prepMessages
+              : []
+          const dropCallIds = usesStageBoundaries
+            ? droppedSegments.flatMap((s) => scopedToolCallIdsIn(s.stageId, s.messages))
+            : isReplyTarget
+              ? [
+                  ...new Set([
+                    ...extractSplitPrep(transcript).writeAndPostCallIds,
+                    ...droppedSegments.flatMap((s) => scopedToolCallIdsIn(s.stageId, s.messages))
+                  ])
+                ]
+              : transcript.flatMap((m) =>
+                  m.role === "assistant" ? m.content.flatMap((p) => (p.type === "toolCall" ? [p.id] : [])) : []
+                )
+          const droppedSidecars = sidecarList.filter((sc) => dropStageIds.has(sc.stageId))
+          const keptSidecars = sidecarList.filter((sc) => !dropStageIds.has(sc.stageId))
+          const dropOriginPrefixes = droppedSidecars.map((sc) => `${sc.rolloutId}:`)
+          const droppedMediaIds = new Set<string>()
+          for (const seg of droppedSegments) {
+            for (const mediaId of attachedMediaIdsIn(seg.messages)) droppedMediaIds.add(mediaId)
+          }
+          for (const sc of droppedSidecars) {
+            const scMsgs = parseTranscript(sc.transcript)
+            for (const mediaId of attachedMediaIdsIn(scMsgs)) droppedMediaIds.add(mediaId)
+          }
+
+          const keptStages = rawStages
+            ? Object.fromEntries(Object.entries(rawStages).filter(([sid]) => !dropStageIds.has(sid)))
+            : undefined
+          const keptOrder = rawStages ? rawStageOrder.filter((sid) => !dropStageIds.has(sid)) : undefined
+          const keptPhases: Record<string, Record<string, unknown>> = {}
+          if (rawPhases?.prep && keptStageIds.length > 0) keptPhases.prep = rawPhases.prep
+          const firstKeptId = keptOrder?.[0]
+          const rootBase =
+            (firstKeptId && rawStages?.[firstKeptId]) || (keptStageIds.length > 0 ? rawPhases?.prep : undefined) || {}
+          const keptSentRoot: Record<string, unknown> = {
+            ...rootBase,
+            ...(keptStages && Object.keys(keptStages).length > 0 ? { stages: keptStages, stageOrder: keptOrder } : {}),
+            ...(Object.keys(keptPhases).length > 0 ? { phases: keptPhases } : {})
+          }
+
+          const model =
+            (yield* shownModel(reader, {
+              userId: id,
+              chatId,
+              slotId: material.slotId,
+              forkId: forkId ?? null
+            })) ??
+            (material.connectionId && material.modelId
+              ? { connection: material.connectionId, model: material.modelId }
+              : undefined)
+          if (!model && Option.isSome(generator) && generator.value.requiresModel === true)
+            return yield* new GenerationUnavailable({ message: "No model is chosen for this chat. Choose one first." })
+
+          const filteredImages = filterImages(droppedMediaIds)
+          const keptStepsCount = countSteps(keptMessages)
+          const keptSteps = taggedStepsForSegments(keptSegments)
+          const newRolloutId = uuidv7()
+          const newVersion: NewVersion = {
+            ...generating,
+            speakerEntityId,
+            ...(filteredImages === undefined ? {} : { images: filteredImages }),
+            ...(source.direction ? { direction: source.direction } : {})
+          }
+
+          const added = yield* writer.PrepareSplitSwipe({
+            userId: id,
+            sourceVersionId: source.id,
+            forkId: forkId ?? null,
+            expectedRowVersion,
+            rolloutId: newRolloutId,
+            completed: false,
+            version: newVersion,
+            ...(model ? { model } : {}),
+            prepTranscript: JSON.stringify(keptMessages),
+            prepSteps: keptStepsCount,
+            keptSentContext: JSON.stringify(keptSentRoot),
+            dropCallIds,
+            ...(dropOriginPrefixes.length > 0 ? { dropOriginPrefixes } : {}),
+            ...(keptSidecars.length > 0 ? { keepSidecarRolloutIds: keptSidecars.map((sc) => sc.rolloutId) } : {})
+          })
+          if (dropCallIds.length > 0 || dropOriginPrefixes.length > 0) hub.publish(chatId, { _tag: "State" })
+          const entry = yield* publishSlot(id, material.slotId, added.forkId)
+          yield* generations.start({
+            userId: id,
+            chatId: added.chatId,
+            slotId: material.slotId,
+            versionId: added.version.id,
+            forkId: added.forkId,
+            ...(model ? { model } : {}),
+            splitSwipe: {
+              mode: isReplyTarget ? "rewrite_keep_upstream" : "rerun_upstream",
+              targetStageId,
+              keptStageIds,
+              rolloutId: newRolloutId,
+              keptMessages,
+              keptTools: snapshotTools,
+              keptSteps
+            }
+          })
+          return entry
+        }
+
+        if (source.content.trim() === "")
+          return yield* new GenerationUnavailable({ message: "There is no reply text to run this stage on." })
 
         const wfStageMeta =
           snapshot.workflow?.stages?.find((s) => s.id === targetStageId) ?? activePlan?.byId[targetStageId]?.stage
@@ -1595,12 +1746,6 @@ export const makeMessageVersionHandlers = Effect.gen(function* () {
           rawStages?.[targetStageId] !== undefined || (rawPhases?.post !== undefined && targetStageId === "post")
         const isBackgroundTarget =
           !isBlockingRecorded && (matchingSidecars.length > 0 || (wfStageMeta !== undefined && !wfStageMeta.blocking))
-
-        if (isBackgroundTarget && afterById.has(targetStageId) && !hasAncestor(targetStageId, replyStageId)) {
-          return yield* new GenerationUnavailable({
-            message: "Only stages downstream of Reply can be re-run or deleted with this action."
-          })
-        }
 
         const cascadeStageIds = collectDependents(targetStageId)
 
@@ -1727,7 +1872,7 @@ export const makeMessageVersionHandlers = Effect.gen(function* () {
 
         const filteredImages = filterImages(droppedMediaIds)
         const prepStepsCount = countSteps(keptMessages)
-        const prepSteps = stepsOf(keptMessages, snapshotTools, true)
+        const prepSteps = taggedStepsForSegments(keptSegments)
         const newRolloutId = uuidv7()
         const newVersion: NewVersion =
           action === "delete_stage"

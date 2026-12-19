@@ -7,7 +7,7 @@ import { Summarizer } from "../lcm/Summarizer.ts"
 // so a crash keeps most of it. Stopping one keeps its text; a failure becomes a failed
 // version with its cause. Everything here runs on the main thread and never blocks it:
 // text arrives in chunks, and storage is a message to the writer worker.
-import type { ChatId, ForkId, NewVersion, SlotId, Version, VersionId } from "@dreamspan/shared/chat.ts"
+import type { ChatId, ForkId, NewVersion, SlotId, Version, VersionId, VersionStage } from "@dreamspan/shared/chat.ts"
 import { buildAttemptPlan, refusalKindOf, resolveEffectiveRefusalRetry } from "@dreamspan/shared/refusalRetry.ts"
 import { foldState } from "@dreamspan/shared/state.ts"
 import { resolveModel } from "@dreamspan/shared/providers.ts"
@@ -71,6 +71,7 @@ interface Running {
   blocks?: ReadonlyArray<VersionBlock> | undefined
   waitingFor?: number | undefined
   steps: ReadonlyArray<RolloutStep> | null
+  stages?: ReadonlyArray<VersionStage> | undefined
   /** What a reply parser holds back for now, kept if the reply ends here. */
   held: { readonly held: string; readonly into: "body" | "section" } | null
   /**
@@ -121,6 +122,7 @@ export class Generations extends Context.Service<
       readonly blocks?: ReadonlyArray<VersionBlock>
       readonly waitingFor?: number
       readonly steps?: ReadonlyArray<RolloutStep>
+      readonly stages?: ReadonlyArray<VersionStage>
     }>
     /** The versions generating in a chat. */
     readonly runningIn: (chatId: ChatId, forkIds?: ReadonlyArray<ForkId>) => Array<VersionId>
@@ -856,6 +858,7 @@ export class Generations extends Context.Service<
                   const versionId = chunk.versionId ?? entry.request.versionId
                   if (versionId === entry.request.versionId) {
                     entry.steps = chunk.steps
+                    if (chunk.stages !== undefined) entry.stages = chunk.stages
                     entry.blocks = chunk.blocks
                     entry.waitingFor = chunk.waitingFor
                   }
@@ -863,6 +866,7 @@ export class Generations extends Context.Service<
                     _tag: "Steps",
                     versionId,
                     steps: chunk.steps,
+                    ...(chunk.stages === undefined ? {} : { stages: chunk.stages }),
                     ...(chunk.blocks === undefined ? {} : { blocks: chunk.blocks }),
                     ...(chunk.blockBoundary ? { blockBoundary: true } : {}),
                     ...(chunk.waitingFor ? { waitingFor: chunk.waitingFor } : {})
@@ -1049,6 +1053,7 @@ export class Generations extends Context.Service<
               ...(entry.shown.reasoning ? { reasoning: entry.shown.reasoning } : {}),
               ...(entry.shown.sections ? { sections: entry.shown.sections } : {}),
               ...(entry.steps ? { steps: entry.steps } : {}),
+              ...(entry.stages ? { stages: entry.stages } : {}),
               ...(entry.blocks ? { blocks: entry.blocks } : {}),
               ...(entry.waitingFor ? { waitingFor: entry.waitingFor } : {})
             })),

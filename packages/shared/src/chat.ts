@@ -338,6 +338,22 @@ export const blockField = (block: Pick<TextBlock, "message" | "part">) => `block
 export const visibleBlockText = (blocks: ReadonlyArray<VersionBlock>) =>
   blocks.flatMap((block) => (block.kind === "text" ? [block.text] : [])).join("\n\n")
 
+export const VersionStagePosition = Schema.Literals(["upstream", "reply", "downstream", "background"])
+export type VersionStagePosition = typeof VersionStagePosition.Type
+
+/** Per-stage execution summary attached to a version (blocking parent stages + linked background stages). */
+export const VersionStage = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  kind: Schema.Literals(["reply", "stage"]),
+  position: VersionStagePosition,
+  status: Schema.Literals(["running", "done", "failed", "stopped"]),
+  stepCount: Schema.optionalKey(Schema.Int),
+  after: Schema.optionalKey(Schema.Array(Schema.String)),
+  hasContext: Schema.optionalKey(Schema.Boolean)
+})
+export type VersionStage = typeof VersionStage.Type
+
 export class Version extends Schema.Class<Version>("Version")({
   id: VersionId,
   slotId: SlotId,
@@ -376,6 +392,8 @@ export class Version extends Schema.Class<Version>("Version")({
   servedRoutes: Schema.optionalKey(Schema.Array(ServedRoute)),
   /** Recorded split-model phases on this version's rollout (`prep`, `write`, `post`), when split-model ran. */
   splitPhases: Schema.optionalKey(Schema.Array(Schema.Literals(["prep", "write", "post"]))),
+  /** Recorded workflow stages (upstream, reply, downstream, and linked background child rollouts). */
+  stages: Schema.optionalKey(Schema.Array(VersionStage)),
   /** An imported version's generation figures, as its app recorded them; absent otherwise. */
   recorded: Schema.optionalKey(RecordedGeneration),
   /** Set on failed versions only. */

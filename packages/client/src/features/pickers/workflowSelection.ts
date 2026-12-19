@@ -16,7 +16,7 @@ import {
 } from "@dreamspan/shared/workflowResolution.ts"
 import { Schema } from "effect"
 import { AsyncResult, Atom } from "effect/reactivity"
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react"
+import { createContext, useContext, useEffect, useMemo, useState, useSyncExternalStore } from "react"
 import { showToast } from "../../ui/Toast.tsx"
 import { describeCause } from "../../errors.ts"
 import { useAction } from "../../actions.tsx"
@@ -51,8 +51,15 @@ async function changeLock(session: ChatSession, change: Parameters<ChatSession["
   return result.ok
 }
 
+/** Holds a source-card pending chat's chosen workflow before StartChat creates it on the server. */
+export const PendingWorkflowContext = createContext<{
+  readonly value: string | null
+  readonly set: (ref: string) => void
+} | null>(null)
+
 export function useWorkflowSelection(session: ChatSession | null) {
   const action = useAction()
+  const pendingWorkflow = useContext(PendingWorkflowContext)
   const defaults = useAtomValue(defaultsAtom)
   const registry = useAtomValue(builtinWorkflows)
   const library = useAtomValue(workflows)
@@ -78,8 +85,16 @@ export function useWorkflowSelection(session: ChatSession | null) {
   const workshop = kind === "workshop"
   const account = AsyncResult.isSuccess(defaults) ? defaults.value : null
   const binding = cast?.workflowBinding
+  const defaultWorkflow = account?.workflow ?? DEFAULT_WORKFLOW_REF
+  // Workflows are per-chat (carrying across forks); new chats inherit `defaultWorkflow` at creation time.
   const value =
-    workshop || loadingChat ? DEFAULT_WORKFLOW_REF : (binding?.ref ?? account?.workflow ?? DEFAULT_WORKFLOW_REF)
+    workshop || loadingChat
+      ? DEFAULT_WORKFLOW_REF
+      : session !== null
+        ? (binding?.ref ?? DEFAULT_WORKFLOW_REF)
+        : pendingWorkflow !== null
+          ? (pendingWorkflow.value ?? defaultWorkflow)
+          : defaultWorkflow
   const builtins = AsyncResult.isSuccess(registry) ? registry.value : BUILTIN_WORKFLOWS
   const live = AsyncResult.isSuccess(library) ? library.value : []
   const archived = AsyncResult.isSuccess(hidden) ? hidden.value : []
@@ -119,10 +134,24 @@ export function useWorkflowSelection(session: ChatSession | null) {
         : AsyncResult.isFailure(defaults)
           ? describeCause(defaults.cause)
           : null
-  const choose = async (ref: string) =>
-    session && binding
-      ? changeLock(session, { _tag: "Workflow", ref })
-      : (await action.run((api) => api("ChangeGenerationDefaults", { change: { workflow: ref } }), ["settings"])).ok
+  const setDefaultForNewChats = async (ref: string | null) =>
+    (
+      await action.run(
+        (api) =>
+          api("ChangeGenerationDefaults", {
+            change: { workflow: ref === null || ref === DEFAULT_WORKFLOW_REF ? null : ref }
+          }),
+        ["settings"]
+      )
+    ).ok
+  const choose = async (ref: string) => {
+    if (session) return changeLock(session, { _tag: "Workflow", ref })
+    if (pendingWorkflow) {
+      pendingWorkflow.set(ref)
+      return true
+    }
+    return setDefaultForNewChats(ref)
+  }
   const [creating, setCreating] = useState(false)
   const createNew = async (label?: string) => {
     if (creating) return null
@@ -144,6 +173,11 @@ export function useWorkflowSelection(session: ChatSession | null) {
     )
     return created.ok && (!select || (await choose(created.value.id))) ? created.value : null
   }
+  const defaultWorkflowLabel =
+    builtins.find((b) => b.ref === defaultWorkflow)?.label ??
+    live.find((r) => r.id === defaultWorkflow)?.label ??
+    archived.find((r) => r.id === defaultWorkflow)?.label ??
+    "Plain chat"
   return {
     value,
     ref: value,
@@ -160,16 +194,11 @@ export function useWorkflowSelection(session: ChatSession | null) {
     account,
     cast,
     workshop,
+    defaultWorkflow,
+    defaultWorkflowLabel,
+    setDefaultForNewChats,
+    lock: undefined,
     label: loaded || loadError ? (builtin?.label ?? current?.label ?? "Workflow unavailable") : null,
-    ...(session && !workshop
-      ? {
-          lock: {
-            locked: !!binding,
-            disabled: !loaded,
-            change: (on: boolean) => void changeLock(session, { _tag: "Workflow", ref: on ? value : null })
-          }
-        }
-      : {}),
     choose,
     createNew,
     duplicateBuiltin,

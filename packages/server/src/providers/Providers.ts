@@ -245,6 +245,7 @@ export interface StreamRequest {
           readonly stageName: string
           readonly stageKind: "reply" | "stage"
           readonly phase?: "prep" | "write" | "post" | "sidecar" | undefined
+          readonly after?: ReadonlyArray<string> | undefined
         }
       | undefined
   }
@@ -3313,6 +3314,9 @@ export const layer = (options: ProvidersOptions = {}) =>
                                     stageKind: request.inspection.stage.stageKind,
                                     ...(request.inspection.stage.phase !== undefined
                                       ? { phase: request.inspection.stage.phase }
+                                      : {}),
+                                    ...(request.inspection.stage.after !== undefined
+                                      ? { after: [...request.inspection.stage.after] }
                                       : {})
                                   }
                                 }
@@ -3423,6 +3427,9 @@ export const layer = (options: ProvidersOptions = {}) =>
                                 stageKind: request.inspection.stage.stageKind,
                                 ...(request.inspection.stage.phase !== undefined
                                   ? { phase: request.inspection.stage.phase }
+                                  : {}),
+                                ...(request.inspection.stage.after !== undefined
+                                  ? { after: [...request.inspection.stage.after] }
                                   : {})
                               }
                             }

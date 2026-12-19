@@ -386,7 +386,7 @@ export class Cast extends Schema.Class<Cast>("Cast")({
   refusalRetry: Schema.optionalKey(RefusalRetryKindConfig),
   preset: Schema.NullOr(RefId),
   presetLocked: Schema.optional(Schema.Boolean),
-  /** Branch-locked Story Workflow (`workflow.binding`); absent follows account default (`builtin:plain`). */
+  /** Per-chat Story Workflow (`workflow.binding`); absent is `builtin:plain`. */
   workflowBinding: Schema.optionalKey(
     Schema.Struct({
       ref: Schema.String,
@@ -528,7 +528,7 @@ export const CastChange = Schema.Union([
   /** The chat's own model or preset taken off (`model.unbind`, `preset.unbind`): it uses the default again. */
   Schema.TaggedStruct("DefaultModel", {}),
   Schema.TaggedStruct("DefaultPreset", {}),
-  /** Lock or unlock the chat's story workflow (`workflow.binding` / `workflow.unbind`); null unlocks to account default. */
+  /** Set the chat's story workflow (`workflow.binding` / `workflow.unbind`); null resets to Plain chat. */
   Schema.TaggedStruct("Workflow", {
     ref: Schema.NullOr(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))),
     revision: Schema.optionalKey(RevisionId)

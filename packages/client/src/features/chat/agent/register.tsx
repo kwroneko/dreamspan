@@ -7,12 +7,13 @@ import { Loading } from "../../../ui/Spinner.tsx"
 import { chatPanels, lazyPanel, type PanelProps } from "../panels.tsx"
 import {
   chatSettingSections,
+  messageDirections,
   messageHeaderDetails,
   reasoningPanels,
   runInspectorSections,
   runInspectorTranscript
 } from "../presentation.tsx"
-import { Steps, StepsBadge } from "./Steps.tsx"
+import { PostAndBackgroundStages, Steps, StepsBadge } from "./Steps.tsx"
 import { cardDefinitionSections } from "../../editor/cardSections.ts"
 import { invokeMessageAction, messageActions, viewOf } from "../messageActions.tsx"
 import { resumeOffer } from "./resume.ts"
@@ -48,6 +49,8 @@ export const registerAgent = () => [
   }),
   // Above the reasoning: the steps came before the final turn's reasoning and text.
   reasoningPanels.register({ id: "agent.steps", order: 5, component: Steps }),
+  // Below the prose: blocking post-write stages and independent async background stages.
+  messageDirections.register({ id: "agent.post-and-background-stages", order: 5, component: PostAndBackgroundStages }),
   messageHeaderDetails.register({ id: "message.steps-badge", order: 15, component: StepsBadge }),
   // A call that asks the user first: what it will do, and Allow, Allow in this workshop, Decline.
   stepActions.register({ id: "agent.approval", order: 10, component: ApprovalPanel }),

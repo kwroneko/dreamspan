@@ -10,7 +10,7 @@ import { Summarizer } from "../lcm/Summarizer.ts"
 // (ARCHITECTURE §15, spec/WORKFLOWS.md §5).
 import { uuidv7 } from "@dreamspan/shared/id.ts"
 import { getBuiltinWorkflow } from "@dreamspan/shared/builtins/workflows.ts"
-import { type SlotId, type VersionId } from "@dreamspan/shared/chat.ts"
+import { type SlotId, type VersionId, type VersionStage } from "@dreamspan/shared/chat.ts"
 import type { WorkflowDoc } from "@dreamspan/shared/docs/workflow.ts"
 import type { ConnectionId, ModelId } from "@dreamspan/shared/providers.ts"
 import { Cause, Effect, Exit, Layer, Option, Queue, Semaphore, Stream } from "effect"
@@ -32,11 +32,9 @@ import {
   type ResolvedWorkflowSlots
 } from "@dreamspan/shared/workflowResolution.ts"
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
-import type { Tool } from "@earendil-works/pi-ai"
 import { defaultMode, planTurn, type OutputContract } from "../agent/modes.ts"
 import { countSteps } from "../agent/steps.ts"
 import { makeRolloutMediaHost } from "../agent/mediaHost.ts"
-import { VISUAL_MEDIA_TOOL_IDS } from "../agent/tools/visualMedia.ts"
 import { buildStoryAssetsManifest } from "../agent/visualAssetsManifest.ts"
 import {
   buildIncomingHandoffs,
@@ -85,8 +83,7 @@ import {
   mcpOfferTools,
   mcpSkillOf,
   mcpToolFromFrozen,
-  readResultTool,
-  type McpWorkshopEntry
+  readResultTool
 } from "../agent/tools/mcp.ts"
 import type { LoreAdmission, LoreInput } from "../decision/points/lore.ts"
 
@@ -1092,7 +1089,7 @@ export const layer = Layer.effect(
           }
 
           const replyToolsResolved = resolveToolsForStage(plan.reply, replyModelChoice)
-          const replyHasTools = replyToolsResolved.tools.length > 0
+          const replyHasTools = replyToolsResolved.tools.length > 0 || isLegacyBranchAgent
 
           const replyRawContract: OutputContract = replyStage.outputContract ?? "send_message"
           const replySendPresence =
@@ -1630,6 +1627,11 @@ export const layer = Layer.effect(
 
           // Shared DAG execution state
           const completed = new Map<string, CompletedStageResult>()
+          const liveStages = new Map<string, VersionStage>()
+          const setLiveStage = (entry: VersionStage) => {
+            liveStages.set(entry.id, entry)
+          }
+          const snapshotLiveStages = (): ReadonlyArray<VersionStage> => [...liveStages.values()]
           const chatStateMutex = yield* Semaphore.make(1)
           let accumulatedMessages: Array<AgentMessage> = []
           let accumulatedSteps: Array<RolloutStep> = []
@@ -1645,8 +1647,32 @@ export const layer = Layer.effect(
             accumulatedMessages = [...(sw.keptMessages as ReadonlyArray<AgentMessage>)]
             accumulatedSteps = [...sw.keptSteps]
             const keptTools = sw.keptTools as ReadonlyArray<FrozenTool>
-            for (const seg of sliceTranscriptStages(accumulatedMessages)) {
+            const keptSegments = sliceTranscriptStages(accumulatedMessages)
+            const replySegIdx = keptSegments.findIndex((s) => s.kind === "reply")
+            for (let i = 0; i < keptSegments.length; i++) {
+              const seg = keptSegments[i]!
               const planned = plan.byId[seg.stageId] ?? null
+              const pos: VersionStage["position"] =
+                seg.kind === "reply"
+                  ? "reply"
+                  : planned
+                    ? legacyPhaseForStage(plan, seg.stageId) === "post"
+                      ? "downstream"
+                      : "upstream"
+                    : replySegIdx >= 0 && i > replySegIdx
+                      ? "downstream"
+                      : "upstream"
+              const segStepsCount = accumulatedSteps.filter((st) => st.stage?.id === seg.stageId).length
+              setLiveStage({
+                id: seg.stageId,
+                name: planned?.stage.name ?? seg.stageName,
+                kind: seg.kind,
+                position: pos,
+                status: "done",
+                stepCount: segStepsCount,
+                ...(planned && planned.effectiveAfter.length > 0 ? { after: [...planned.effectiveAfter] } : {}),
+                hasContext: true
+              })
               completed.set(seg.stageId, {
                 stageId: seg.stageId,
                 stageName: planned?.stage.name ?? seg.stageName,
@@ -1953,13 +1979,27 @@ export const layer = Layer.effect(
                       stageId: stage.id,
                       stageName: stage.name,
                       stageKind: "stage",
-                      phase: stagePhase
+                      phase: stagePhase,
+                      after: plannedStage.effectiveAfter
                     },
                     plannedStage,
                     allowPass,
                     priorSteps: deferTranscriptSave ? [] : accumulatedSteps,
                     priorMessages: deferTranscriptSave ? [] : accumulatedMessages,
                     deferTranscriptSave,
+                    liveStages: (ownSteps) => {
+                      setLiveStage({
+                        id: stage.id,
+                        name: stage.name,
+                        kind: "stage",
+                        position,
+                        status: "running",
+                        stepCount: ownSteps.length,
+                        ...(plannedStage.effectiveAfter.length > 0 ? { after: [...plannedStage.effectiveAfter] } : {}),
+                        hasContext: true
+                      })
+                      return snapshotLiveStages()
+                    },
                     ...(onSteps ? { onSteps } : {}),
                     onDone: (res) => {
                       donePayload = { handoff: res.handoff, messages: res.messages, steps: res.steps }
@@ -1996,14 +2036,34 @@ export const layer = Layer.effect(
 
                 if (wave.length === 1) {
                   const plannedStage = wave[0]!
+                  setLiveStage({
+                    id: plannedStage.stage.id,
+                    name: plannedStage.stage.name,
+                    kind: "stage",
+                    position,
+                    status: "running",
+                    stepCount: 0,
+                    ...(plannedStage.effectiveAfter.length > 0 ? { after: [...plannedStage.effectiveAfter] } : {}),
+                    hasContext: true
+                  })
                   const prepared = yield* executeBlockingStage({
                     plannedStage,
                     position,
                     deferTranscriptSave: false
                   }).pipe(
                     Effect.map((v) => ({ ok: true as const, value: v })),
-                    Effect.catch((err) =>
-                      position === "downstream"
+                    Effect.catch((err) => {
+                      setLiveStage({
+                        id: plannedStage.stage.id,
+                        name: plannedStage.stage.name,
+                        kind: "stage",
+                        position,
+                        status: "failed",
+                        stepCount: 0,
+                        ...(plannedStage.effectiveAfter.length > 0 ? { after: [...plannedStage.effectiveAfter] } : {}),
+                        hasContext: true
+                      })
+                      return position === "downstream"
                         ? Effect.logWarning(`Stage "${plannedStage.stage.name}" assembly failed`, err).pipe(
                             Effect.tap(() =>
                               Effect.sync(() =>
@@ -2013,9 +2073,14 @@ export const layer = Layer.effect(
                             Effect.as({ ok: false as const })
                           )
                         : Effect.fail(err)
-                    )
+                    })
                   )
-                  if (!prepared.ok) return Stream.empty
+                  if (!prepared.ok) {
+                    return Stream.succeed<GenerationChunk>({
+                      steps: accumulatedSteps,
+                      stages: snapshotLiveStages()
+                    })
+                  }
 
                   const stageStream =
                     position === "downstream"
@@ -2024,20 +2089,40 @@ export const layer = Layer.effect(
                             Stream.unwrap(
                               Effect.logWarning(`Stage "${plannedStage.stage.name}" failed`, err).pipe(
                                 Effect.tap(() =>
-                                  Effect.sync(() =>
+                                  Effect.sync(() => {
+                                    setLiveStage({
+                                      id: plannedStage.stage.id,
+                                      name: plannedStage.stage.name,
+                                      kind: "stage",
+                                      position,
+                                      status: "failed",
+                                      ...(plannedStage.effectiveAfter.length > 0
+                                        ? { after: [...plannedStage.effectiveAfter] }
+                                        : {}),
+                                      hasContext: true
+                                    })
                                     request.onNotice?.(
                                       `Stage "${plannedStage.stage.name}" failed; your reply was kept.`
                                     )
-                                  )
+                                  })
                                 ),
-                                Effect.as(Stream.empty)
+                                Effect.as(
+                                  Stream.succeed<GenerationChunk>({
+                                    steps: accumulatedSteps,
+                                    stages: snapshotLiveStages()
+                                  })
+                                )
                               )
                             )
                           )
                         )
                       : prepared.value.stream
 
-                  return stageStream.pipe(
+                  return Stream.succeed<GenerationChunk>({
+                    steps: accumulatedSteps,
+                    stages: snapshotLiveStages()
+                  }).pipe(
+                    Stream.concat(stageStream),
                     Stream.concat(
                       Stream.unwrap(
                         Effect.gen(function* () {
@@ -2049,6 +2134,18 @@ export const layer = Layer.effect(
                             ...res.messages.filter((m) => m.role !== "rpRequest")
                           ]
                           accumulatedSteps = [...accumulatedSteps, ...res.steps]
+                          setLiveStage({
+                            id: res.stageId,
+                            name: res.stageName,
+                            kind: "stage",
+                            position,
+                            status: "done",
+                            stepCount: res.steps.length,
+                            ...(plannedStage.effectiveAfter.length > 0
+                              ? { after: [...plannedStage.effectiveAfter] }
+                              : {}),
+                            hasContext: true
+                          })
                           if (
                             position === "upstream" &&
                             res.handoff.pass === true &&
@@ -2057,10 +2154,16 @@ export const layer = Layer.effect(
                           ) {
                             turnPassed = true
                             yield* cancelBeforeReplyBackgrounds()
-                            return Stream.succeed<GenerationChunk>({ silent: true })
+                            return Stream.fromIterable<GenerationChunk>([
+                              { steps: accumulatedSteps, stages: snapshotLiveStages() },
+                              { silent: true }
+                            ])
                           }
                           yield* launchReadyBackgroundStages()
-                          return Stream.empty
+                          return Stream.succeed<GenerationChunk>({
+                            steps: accumulatedSteps,
+                            stages: snapshotLiveStages()
+                          })
                         })
                       )
                     )
@@ -2070,14 +2173,27 @@ export const layer = Layer.effect(
                 // Parallel wave (N > 1 stages): run all stages concurrently via Effect.all({ concurrency: "unbounded" })
                 const queue = yield* Queue.unbounded<GenerationChunk, GenerationFailed | Cause.Done>()
                 const perStageSteps = new Map<string, ReadonlyArray<RolloutStep>>()
+                for (const plannedStage of wave) {
+                  setLiveStage({
+                    id: plannedStage.stage.id,
+                    name: plannedStage.stage.name,
+                    kind: "stage",
+                    position,
+                    status: "running",
+                    stepCount: 0,
+                    ...(plannedStage.effectiveAfter.length > 0 ? { after: [...plannedStage.effectiveAfter] } : {}),
+                    hasContext: true
+                  })
+                }
                 const emitMergedSteps = () => {
                   const merged = [...accumulatedSteps, ...wave.flatMap((s) => perStageSteps.get(s.stage.id) ?? [])]
-                  void Queue.offerUnsafe(queue, { steps: merged })
+                  void Queue.offerUnsafe(queue, { steps: merged, stages: snapshotLiveStages() })
                 }
 
                 yield* Effect.forkScoped(
                   Effect.gen(function* () {
                     if (position !== "downstream") void Queue.offerUnsafe(queue, { agentic: true })
+                    emitMergedSteps()
                     const results = yield* Effect.all(
                       wave.map((plannedStage): Effect.Effect<CompletedStageResult | null, GenerationFailed> => {
                         const runOne = Effect.gen(function* () {
@@ -2087,22 +2203,61 @@ export const layer = Layer.effect(
                             deferTranscriptSave: true,
                             onSteps: (ownSteps) => {
                               perStageSteps.set(plannedStage.stage.id, ownSteps)
+                              setLiveStage({
+                                id: plannedStage.stage.id,
+                                name: plannedStage.stage.name,
+                                kind: "stage",
+                                position,
+                                status: "running",
+                                stepCount: ownSteps.length,
+                                ...(plannedStage.effectiveAfter.length > 0
+                                  ? { after: [...plannedStage.effectiveAfter] }
+                                  : {}),
+                                hasContext: true
+                              })
                               emitMergedSteps()
                             }
                           })
                           yield* Stream.runDrain(exec.stream)
-                          return exec.getResult()
+                          const done = exec.getResult()
+                          perStageSteps.set(plannedStage.stage.id, done.steps)
+                          setLiveStage({
+                            id: plannedStage.stage.id,
+                            name: plannedStage.stage.name,
+                            kind: "stage",
+                            position,
+                            status: "done",
+                            stepCount: done.steps.length,
+                            ...(plannedStage.effectiveAfter.length > 0
+                              ? { after: [...plannedStage.effectiveAfter] }
+                              : {}),
+                            hasContext: true
+                          })
+                          emitMergedSteps()
+                          return done
                         })
                         if (position === "downstream") {
                           return runOne.pipe(
                             Effect.catch((err) =>
                               Effect.logWarning(`Stage "${plannedStage.stage.name}" failed`, err).pipe(
                                 Effect.tap(() =>
-                                  Effect.sync(() =>
+                                  Effect.sync(() => {
+                                    setLiveStage({
+                                      id: plannedStage.stage.id,
+                                      name: plannedStage.stage.name,
+                                      kind: "stage",
+                                      position,
+                                      status: "failed",
+                                      ...(plannedStage.effectiveAfter.length > 0
+                                        ? { after: [...plannedStage.effectiveAfter] }
+                                        : {}),
+                                      hasContext: true
+                                    })
+                                    emitMergedSteps()
                                     request.onNotice?.(
                                       `Stage "${plannedStage.stage.name}" failed; your reply was kept.`
                                     )
-                                  )
+                                  })
                                 ),
                                 Effect.as(null)
                               )
@@ -2143,7 +2298,7 @@ export const layer = Layer.effect(
                         steps: countSteps(accumulatedMessages)
                       })
                       .pipe(Effect.catch(() => Effect.void))
-                    void Queue.offerUnsafe(queue, { steps: accumulatedSteps })
+                    void Queue.offerUnsafe(queue, { steps: accumulatedSteps, stages: snapshotLiveStages() })
 
                     if (anyPassed) {
                       turnPassed = true
@@ -2286,7 +2441,8 @@ export const layer = Layer.effect(
                       stageId: replyStage.id,
                       stageName: replyStage.name,
                       stageKind: "reply",
-                      phase: "write"
+                      phase: "write",
+                      after: plan.reply.effectiveAfter
                     },
                     resolveImages: resolveImagesFor(writerModel)
                   })
@@ -2388,10 +2544,24 @@ export const layer = Layer.effect(
                           stageId: replyStage.id,
                           stageName: replyStage.name,
                           stageKind: "reply",
-                          phase: "write"
+                          phase: "write",
+                          after: plan.reply.effectiveAfter
                         },
                         priorSteps: accumulatedSteps,
                         priorMessages: accumulatedMessages,
+                        liveStages: (ownSteps) => {
+                          setLiveStage({
+                            id: replyStage.id,
+                            name: replyStage.name,
+                            kind: "reply",
+                            position: "reply",
+                            status: "running",
+                            stepCount: ownSteps.length,
+                            ...(plan.reply.effectiveAfter.length > 0 ? { after: [...plan.reply.effectiveAfter] } : {}),
+                            hasContext: true
+                          })
+                          return snapshotLiveStages()
+                        },
                         onDone: (res) => {
                           accumulatedMessages = [...res.messages]
                           accumulatedSteps = [...res.steps]
@@ -2403,8 +2573,42 @@ export const layer = Layer.effect(
                   innerStream = parsed(request, writerGen, emptyAfterPrefill(request, writerGen, true, rawReply))
                 }
 
-                return innerStream.pipe(
+                setLiveStage({
+                  id: replyStage.id,
+                  name: replyStage.name,
+                  kind: "reply",
+                  position: "reply",
+                  status: "running",
+                  stepCount: 0,
+                  ...(plan.reply.effectiveAfter.length > 0 ? { after: [...plan.reply.effectiveAfter] } : {}),
+                  hasContext: true
+                })
+
+                return Stream.succeed<GenerationChunk>({
+                  steps: accumulatedSteps,
+                  stages: snapshotLiveStages()
+                }).pipe(
+                  Stream.concat(innerStream),
                   Stream.tap((chunk) => Effect.sync(() => tracker.onChunk(chunk))),
+                  Stream.concat(
+                    Stream.suspend(() => {
+                      const replyStepCount = accumulatedSteps.filter((st) => st.stage?.id === replyStage.id).length
+                      setLiveStage({
+                        id: replyStage.id,
+                        name: replyStage.name,
+                        kind: "reply",
+                        position: "reply",
+                        status: "done",
+                        stepCount: replyStepCount,
+                        ...(plan.reply.effectiveAfter.length > 0 ? { after: [...plan.reply.effectiveAfter] } : {}),
+                        hasContext: true
+                      })
+                      return Stream.succeed<GenerationChunk>({
+                        steps: accumulatedSteps,
+                        stages: snapshotLiveStages()
+                      })
+                    })
+                  ),
                   Stream.onExit((exit) =>
                     Effect.gen(function* () {
                       if (Exit.isFailure(exit) || tracker.passed() || tracker.text().trim() === "") {
@@ -2425,7 +2629,9 @@ export const layer = Layer.effect(
             const sw = request.splitSwipe
             const initStream = Stream.fromIterable<GenerationChunk>([
               { agentic: true },
-              ...(accumulatedSteps.length > 0 ? [{ steps: accumulatedSteps }] : [])
+              ...(accumulatedSteps.length > 0 || liveStages.size > 0
+                ? [{ steps: accumulatedSteps, stages: snapshotLiveStages() }]
+                : [])
             ])
             if (sw.mode === "rerun_stage") {
               replyCompleted = true
@@ -2450,7 +2656,37 @@ export const layer = Layer.effect(
               }
               return stream
             }
-            // rewrite_keep_upstream: keep upstream stages, re-run Reply + downstream waves + post-reply backgrounds!
+            if (sw.mode === "rerun_upstream") {
+              const keptSet = new Set(sw.keptStageIds ?? [...completed.keys()])
+              for (const bg of plan.backgroundStages) {
+                if (
+                  bg.startsBeforeReply &&
+                  bg.stage.id !== sw.targetStageId &&
+                  !dependsOnStage(plan, bg.stage.id, sw.targetStageId ?? "") &&
+                  bg.effectiveAfter.every((dep) => keptSet.has(dep))
+                ) {
+                  launchedBackground.add(bg.stage.id)
+                }
+              }
+              let stream: Stream.Stream<GenerationChunk, GenerationFailed> = initStream.pipe(
+                Stream.concat(Stream.fromEffect(launchReadyBackgroundStages()).pipe(Stream.drain))
+              )
+              for (const wave of plan.upstreamWaves) {
+                const subWave = wave.filter((s) => !keptSet.has(s.stage.id))
+                if (subWave.length > 0) {
+                  stream = stream.pipe(Stream.concat(runBlockingWaveStream(subWave, "upstream")))
+                }
+              }
+              stream = stream.pipe(Stream.concat(buildReplyStageStream()))
+              for (const wave of plan.downstreamWaves) {
+                stream = stream.pipe(Stream.concat(runBlockingWaveStream(wave, "downstream")))
+              }
+              return stream.pipe(Stream.onExit(() => (!replyCompleted ? cancelBeforeReplyBackgrounds() : Effect.void)))
+            }
+            // rewrite_keep_upstream: keep upstream stages (and independent pre-reply backgrounds), re-run Reply + downstream waves + post-reply backgrounds!
+            for (const bg of plan.backgroundStages) {
+              if (bg.startsBeforeReply) launchedBackground.add(bg.stage.id)
+            }
             let stream: Stream.Stream<GenerationChunk, GenerationFailed> = initStream.pipe(
               Stream.concat(buildReplyStageStream())
             )

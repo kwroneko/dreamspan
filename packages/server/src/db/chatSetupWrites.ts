@@ -9,6 +9,7 @@ import { composerKey, Draft, DraftKey } from "@dreamspan/shared/drafts.ts"
 import { composerImages } from "./composerImages.ts"
 import { composerLibrary } from "./composerLibrary.ts"
 import { newChatLcmSettings } from "./generationSettings.ts"
+import { resolveNewChatWorkflowBinding } from "./workflowReads.ts"
 import { makeShellWriteHandlers } from "./shellWrites.ts"
 import { recordHistoryReduction } from "./historyChanges.ts"
 // Write handlers for chat setup, speakers and the send queue (DESIGN §2.1, §2.2). They run
@@ -405,8 +406,12 @@ export const makeChatSetupWriteHandlers = (bin: Bin) =>
       persona,
       greeters,
       title,
-      draftFor
-    }: Parameters<WriteHandlers["StartGreetingChat"]>[0] & { readonly draftFor?: string }) =>
+      draftFor,
+      workflow
+    }: Parameters<WriteHandlers["StartGreetingChat"]>[0] & {
+      readonly draftFor?: string
+      readonly workflow?: string | undefined
+    }) =>
       Effect.gen(function* () {
         const ids = [...new Set([...cards, ...(persona === null ? [] : [persona])])]
         const loaded = yield* loadLiveCards(sql, userId, ids)
@@ -419,6 +424,7 @@ export const makeChatSetupWriteHandlers = (bin: Bin) =>
         for (const greeter of greeters) {
           if (!cards.includes(greeter.entityId)) return yield* new NotFound({ entity: "card", id: greeter.entityId })
         }
+        const initialWorkflow = yield* resolveNewChatWorkflowBinding(sql, userId, workflow)
         const at = Date.now()
         const chatId = uuidv7() as ChatId
         const names = ids.filter((id) => cards.includes(id)).map((id) => byId.get(id)!.card.name)
@@ -435,6 +441,12 @@ export const makeChatSetupWriteHandlers = (bin: Bin) =>
           key: "lcm.settings",
           value: yield* newChatLcmSettings(sql, userId)
         })
+        if (initialWorkflow !== null) {
+          yield* graph.insertStateEvent(userId, chatId, null, null, null, {
+            key: "workflow.binding",
+            value: initialWorkflow
+          })
+        }
         for (const entity of ids) {
           yield* graph.insertStateEvent(userId, chatId, null, null, null, {
             key: "participant.join",
@@ -1021,9 +1033,9 @@ export const makeChatSetupWriteHandlers = (bin: Bin) =>
             WHERE version_seq IN (SELECT v.seq FROM versions v JOIN slots s ON s.id = v.slot_id WHERE s.chat_id = ${chatId})`
           return { pending: true, changed, fellBack }
         }).pipe(transaction("SyncPendingGreetings")),
-      StartChat: ({ guidance, userId, cards, persona, greeters, first, title }) =>
+      StartChat: ({ guidance, userId, cards, persona, greeters, first, title, workflow }) =>
         Effect.gen(function* () {
-          const { chatId, root } = yield* greetingChat({ userId, cards, persona, greeters, title })
+          const { chatId, root } = yield* greetingChat({ userId, cards, persona, greeters, title, workflow })
           const version =
             first._tag === "Send"
               ? userMessage(first.content, first.speakerEntityId, first.images)

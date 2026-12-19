@@ -1,10 +1,12 @@
 // An agent reply's steps (spec/AGENTIC.md §5.1; DESIGN §7.4): inline in the version, above its
-// reasoning and text. While the reply is written, "Working…" with every step as it comes, open
-// by default; folded once the reply is done, as "3 steps · 14 s". Folding or opening it during a
-// run becomes the user's choice for every reply after (`steps` in the display preferences), as
-// reasoning's does. A finished reply's steps are read from its transcript when first opened. The
-// header badge (`StepsBadge`) opens the same element. A call waiting for the user keeps the element
-// open, and the badge says so; what a step offers under its row is registered (`stepActions`).
+// reasoning and text, with multi-stage workflows presented as a 3 + 1 layout:
+//   1. Pre-write & Reply stages (collapsed `Steps` above prose; expanded into named stage sections
+//      grouped into parallel waves, each with Inspector + Redo).
+//   2. Message body & Rewrite/Swipe footer (Message.tsx).
+//   3. Post-write blocking stages (own collapsed row below prose; expanded into named waves with
+//      Inspector + Redo + Delete).
+//   +1. Background async stages (own independent top-level row & live spinner below prose; expanded
+//      into named waves with Stop/Retry/Dismiss + Inspector + Redo + Delete + Run controls).
 import { useAtom, useAtomValue } from "@effect/atom-react"
 import { WorkflowTurnContext } from "../workflowTurn.tsx"
 import { Button } from "../../../ui/Button.tsx"
@@ -20,11 +22,31 @@ import { showToast } from "../../../ui/Toast.tsx"
 import { Tooltip } from "../../../ui/Tooltip.tsx"
 import { useViewPrefs } from "../../../ui/viewPrefs.ts"
 import { useAutoOpen } from "../autoOpen.ts"
-import { executedStages, liveBlocks, liveSidecar, liveSteps, liveWaitingFor, type ChatSession } from "../session.ts"
 import {
+  executedStages,
+  liveBlocks,
+  liveSidecar,
+  liveStages,
+  liveSteps,
+  liveWaitingFor,
+  storedStepsRevision,
+  type ChatSession
+} from "../session.ts"
+import {
+  activeWaveLabel,
+  bandStepCount,
+  finishedBandSummary,
+  groupStagesIntoWaves,
+  mergeDisplayStages,
+  partitionStepsForBand,
+  type DisplayStage
+} from "./stageBands.ts"
+import {
+  backgroundChoice,
   excerpt,
   isOpen,
   postedSteps,
+  postWriteChoice,
   statusText,
   stepsAutoOpen,
   stepsChoice,
@@ -43,6 +65,10 @@ const effectIcon: Record<Extract<RolloutStep, { kind: "tool" }>["effect"], IconN
 
 const cleanStepResult = (raw: string) => cleanToolResultDisplay(raw).text
 
+const PRE_WRITE_POSITIONS: ReadonlySet<DisplayStage["position"]> = new Set(["upstream", "reply"])
+const POST_WRITE_POSITIONS: ReadonlySet<DisplayStage["position"]> = new Set(["downstream"])
+const BACKGROUND_POSITIONS: ReadonlySet<DisplayStage["position"]> = new Set(["background"])
+
 interface Stored {
   readonly id: string
   readonly versionId: string
@@ -55,9 +81,11 @@ const reads = storedStepReads as Map<string, Promise<Stored>>
 
 /** A finished reply's steps, read when first opened; null until they've come. */
 function useStoredSteps(session: ChatSession, version: Version, wanted: boolean) {
+  const revision = useAtomValue(storedStepsRevision(version.id))
   const [stored, setStored] = useState<Stored | null>(null)
   const id = version.id
-  const key = version.blocks === undefined ? id : `${id}:${version.rowVersion}`
+  const baseKey = version.blocks === undefined ? id : `${id}:${version.rowVersion}`
+  const key = revision === 0 ? baseKey : `${baseKey}:r${revision}`
   useEffect(() => {
     if (!wanted) return
     let active = true
@@ -84,6 +112,34 @@ function useStoredSteps(session: ChatSession, version: Version, wanted: boolean)
       (version.blocks && stored.steps && (stored.versionId === id || stored.versionId === version.sourceVersionId)))
     ? stored
     : null
+}
+
+const publicDiceIn = (steps: ReadonlyArray<RolloutStep> | null | undefined) =>
+  (steps ?? []).filter(
+    (step): step is Extract<RolloutStep, { kind: "tool" }> =>
+      step.kind === "tool" &&
+      step.tool === "roll_dice" &&
+      step.status === "done" &&
+      (step.args as { readonly hidden?: boolean } | null)?.hidden !== true
+  )
+
+function PublicDicePills({ rolls }: { rolls: ReadonlyArray<Extract<RolloutStep, { kind: "tool" }>> }) {
+  if (rolls.length === 0) return null
+  return (
+    <>
+      {rolls.map((roll) => (
+        <Tooltip key={roll.id} label={roll.subtitle ?? roll.title}>
+          <span
+            data-public-dice=""
+            className="inline-flex items-center gap-1 rounded-full border border-border bg-surface px-2 py-0.5 text-xs font-medium text-text"
+          >
+            <Icon name="dice" size={12} className="text-accent" />
+            <span>{roll.title}</span>
+          </span>
+        </Tooltip>
+      ))}
+    </>
+  )
 }
 
 export function StepRow({
@@ -252,125 +308,287 @@ export function StepRow({
   )
 }
 
-export function Steps({ version, session }: { version: Version; session: ChatSession }) {
-  if (session.snapshot().chat?.kind === "workshop") return null
-  return <StepPanel version={version} session={session} />
-}
-
-function StageControls({ version, session }: { version: Version; session: ChatSession }) {
-  const turn = useContext(WorkflowTurnContext)
-  const live = useAtomValue(liveSidecar(version.id))
+function useStageRunner(version: Version, session: ChatSession) {
   const [pending, setPending] = useState<ReadonlySet<string>>(new Set())
-  const complete = version.status === "complete"
-  const history = useAtomValue(executedStages(version.id))
-  const recordedPost = history.filter((s) => s.phase === "post")
-  // With only legacy phase metadata the server selects the version's first recorded post stage.
-  const post = recordedPost.length
-    ? recordedPost
-    : version.splitPhases?.includes("post")
-      ? [{ id: "post", name: "Post-sync" }]
-      : []
-  const background = turn.background.filter((stage) => !live.some((s) => (s.stageId ?? "sidecar") === stage.id))
-  if (!live.length && (!complete || (!background.length && !post.length))) return null
-  async function run(action: "stop" | "run" | "rerun_stage" | "delete_stage", id?: string, key = id ?? "sidecar") {
+  const run = async (
+    action: "stop" | "run" | "rerun_stage" | "delete_stage" | "rewrite_keep_upstream",
+    stageId?: string,
+    key = `${action}:${stageId ?? "sidecar"}`
+  ) => {
     if (pending.has(key)) return
     const entry = session.snapshot().entries.find((e) => e.version.id === version.id)
-    if (!entry) return
+    if (!entry && action !== "stop" && action !== "run") return
     setPending((previous) => new Set(previous).add(key))
     try {
       const outcome =
         action === "stop"
-          ? await session.stopSidecar(version.id, id)
+          ? await session.stopSidecar(version.id, stageId)
           : action === "run"
-            ? await session.runSidecar(version.id, id)
-            : await session.splitSwipe(entry, action, id)
+            ? await session.runSidecar(version.id, stageId)
+            : await session.splitSwipe(entry!, action, stageId)
       if (!outcome.ok) showToast({ title: "Stage action failed", description: outcome.error.message })
     } finally {
       setPending((previous) => new Set([...previous].filter((p) => p !== key)))
     }
   }
+  return { pending, run }
+}
+
+function StageCard({
+  stage,
+  steps,
+  loadingSteps,
+  stepsError,
+  version,
+  session,
+  pending,
+  onRun
+}: {
+  stage: DisplayStage
+  steps: ReadonlyArray<RolloutStep>
+  loadingSteps: boolean
+  stepsError: string | null
+  version: Version
+  session: ChatSession
+  pending: ReadonlySet<string>
+  onRun: ReturnType<typeof useStageRunner>["run"]
+}) {
+  const complete = version.status === "complete" && version.writer === "model" && !version.recorded
+  const fork = session.snapshot().forkId
+  const canInspect =
+    stage.status !== "running" && stage.hasContext && (version.context !== null || stage.position === "background")
+  const canRedo =
+    complete && stage.status !== "running" && (stage.legacyPhase !== "prep" || stage.position !== "upstream")
+  const canDelete =
+    complete && stage.status !== "running" && (stage.position === "downstream" || stage.position === "background")
+  const redoAction = stage.legacyPhase === "write" ? ("rewrite_keep_upstream" as const) : ("rerun_stage" as const)
+  const redoTarget = stage.legacyPhase ? undefined : stage.id
+  const redoKey = `${redoAction}:${stage.id}`
+  const deleteKey = `delete_stage:${stage.id}`
+  const stopKey = `stop:${stage.id}`
+  const retryKey = `run:${stage.id}`
+  const counted = steps.filter((s) => s.kind === "tool" || s.kind === "refusal_branch" || s.asked === true).length
+  const displayStepCount = steps.length > 0 ? counted : (stage.stepCount ?? 0)
+  const redoHint =
+    stage.kind === "reply"
+      ? "Redo Reply and every stage that depends on it in a new swipe, keeping earlier stages."
+      : stage.position === "upstream"
+        ? `Redo ${stage.name} and every stage after it in a new swipe, keeping earlier and parallel stages.`
+        : stage.position === "background"
+          ? `Redo ${stage.name} and dependent background stages in a new swipe with the same reply.`
+          : `Redo ${stage.name} and later stages in a new swipe with the same reply.`
+
   return (
-    <div className="flex min-w-0 flex-wrap items-center gap-1">
-      {live.map((stage) => {
-        const key = stage.stageId ?? "sidecar"
-        const running = stage.status === "running"
-        return (
-          <span
-            key={key}
-            data-sidecar-status={stage.status}
-            className={`inline-flex min-w-0 items-center gap-1 rounded-md border border-border px-2 text-xs ${running ? "text-muted" : "text-danger"}`}
-          >
-            <span className="truncate">
-              {stage.stageName ?? stage.stageId ?? "Sidecar"} ·{" "}
-              {running ? (stage.label ?? "Running…") : (stage.label ?? "Failed")}
-            </span>
+    <section
+      data-stage-card={stage.id}
+      data-stage-id={stage.id}
+      data-stage-status={stage.status}
+      aria-label={stage.name}
+      className="flex min-w-0 flex-col gap-1.5 rounded-md border border-border bg-surface/50 px-2.5 py-2"
+    >
+      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+        <div className="flex min-w-0 items-center gap-1.5 text-xs">
+          {stage.status === "running" ? (
+            <Spinner className="size-3.5" />
+          ) : stage.status === "failed" ? (
+            <Icon name="close" size={13} className="text-danger" />
+          ) : stage.status === "stopped" ? (
+            <Icon name="stop" size={12} className="text-warning" />
+          ) : (
+            <Icon name="check" size={13} className="text-success" />
+          )}
+          <span className="truncate font-medium text-text">{stage.name}</span>
+          {stage.status === "running" && stage.liveLabel ? (
+            <span className="truncate text-muted">· {stage.liveLabel}</span>
+          ) : stage.status === "stopped" ? (
+            <span className="text-muted">· stopped</span>
+          ) : displayStepCount > 0 ? (
+            <span className="shrink-0 text-muted">· {stepsText(displayStepCount, null)}</span>
+          ) : null}
+        </div>
+        <div className="ml-auto flex shrink-0 flex-wrap items-center gap-1">
+          {stage.position === "background" && stage.status === "running" && (
             <Button
               size="chip"
               variant="ghost"
-              disabled={pending.has(key)}
-              aria-label={`${running ? "Stop" : "Retry"} ${stage.stageName ?? stage.stageId ?? "Sidecar"}`}
-              onClick={() => void run(running ? "stop" : "run", stage.stageId)}
+              disabled={pending.has(stopKey)}
+              aria-label={`Stop ${stage.name}`}
+              onClick={() => void onRun("stop", stage.id, stopKey)}
             >
-              {running ? "Stop" : "Retry"}
+              <Icon name="stop" size={11} /> Stop
             </Button>
-            {!running && (
+          )}
+          {stage.position === "background" && stage.status === "failed" && (
+            <>
               <Button
                 size="chip"
                 variant="ghost"
-                aria-label={`Dismiss ${stage.stageName ?? stage.stageId ?? "Sidecar"} failure`}
-                onClick={() => session.dismissFailedSidecar(version.id, stage.stageId)}
+                disabled={pending.has(retryKey)}
+                aria-label={`Retry ${stage.name}`}
+                onClick={() => void onRun("run", stage.id, retryKey)}
+              >
+                <Icon name="regenerate" size={11} /> Retry
+              </Button>
+              <Button
+                size="chip"
+                variant="ghost"
+                aria-label={`Dismiss ${stage.name} failure`}
+                onClick={() => session.dismissFailedSidecar(version.id, stage.id)}
               >
                 Dismiss
               </Button>
+            </>
+          )}
+          {canInspect && (
+            <Tooltip label={`Inspect ${stage.name}'s request and turns`}>
+              <Link
+                to="/chats/$chatId/context/$versionId"
+                params={{ chatId: session.id, versionId: version.id }}
+                search={{
+                  ...(fork === null ? {} : { fork }),
+                  ...(stage.legacyPhase ? { phase: stage.legacyPhase } : { stageId: stage.id })
+                }}
+                hash="run-steps"
+                className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-xs text-muted outline-none hover:bg-surface-raised hover:text-text focus-visible:ring-2 focus-visible:ring-focus"
+              >
+                <Icon name="search" size={11} />
+                <span>Inspector</span>
+              </Link>
+            </Tooltip>
+          )}
+          {canRedo && (
+            <Button
+              size="chip"
+              variant="ghost"
+              disabled={pending.has(redoKey)}
+              aria-label={`Redo ${stage.name}`}
+              hint={redoHint}
+              onClick={() => void onRun(redoAction, redoTarget, redoKey)}
+            >
+              <Icon name="regenerate" size={11} /> Redo
+            </Button>
+          )}
+          {canDelete && (
+            <Button
+              size="chip"
+              variant="ghost"
+              disabled={pending.has(deleteKey)}
+              aria-label={`Delete ${stage.name}`}
+              hint={`Create a swipe without the changes from ${stage.name}.`}
+              onClick={() => void onRun("delete_stage", redoTarget, deleteKey)}
+            >
+              <Icon name="trash" size={11} /> Delete
+            </Button>
+          )}
+        </div>
+      </div>
+      {stage.status === "failed" && stage.liveLabel && (
+        <p role="alert" className="text-xs text-danger">
+          {stage.liveLabel}
+        </p>
+      )}
+      {steps.length > 0 ? (
+        <ol className="flex flex-col gap-1" aria-label={`Steps of ${stage.name}`}>
+          {steps.map((step, i) => (
+            <StepRow
+              key={step.kind === "tool" ? step.id : `${stage.id}-${step.kind}-${i}`}
+              step={step}
+              index={i}
+              version={version}
+              session={session}
+            />
+          ))}
+        </ol>
+      ) : loadingSteps ? (
+        <p className="text-xs text-muted">Loading steps…</p>
+      ) : stepsError ? (
+        <p role="alert" className="text-xs text-danger">
+          {stepsError}
+        </p>
+      ) : stage.status === "running" ? (
+        <p className="text-xs text-muted">Working…</p>
+      ) : (
+        <p className="text-xs text-muted">No tool steps.</p>
+      )}
+    </section>
+  )
+}
+
+function StageWaveList({
+  band,
+  stages,
+  byStage,
+  untagged,
+  loadingSteps,
+  stepsError,
+  version,
+  session
+}: {
+  band: "pre_write" | "post_write" | "background"
+  stages: ReadonlyArray<DisplayStage>
+  byStage: ReadonlyMap<string, ReadonlyArray<RolloutStep>>
+  untagged: ReadonlyArray<RolloutStep>
+  loadingSteps: boolean
+  stepsError: string | null
+  version: Version
+  session: ChatSession
+}) {
+  const { pending, run } = useStageRunner(version, session)
+  const waves = groupStagesIntoWaves(stages)
+  return (
+    <div className="@container flex flex-col gap-2" data-stage-band={band}>
+      {waves.map((wave, waveIndex) => {
+        const parallel = wave.length > 1
+        return (
+          <div
+            key={wave.map((s) => s.id).join(",")}
+            data-stage-wave={parallel ? "parallel" : "serial"}
+            className="flex flex-col gap-1"
+          >
+            {parallel && (
+              <div className="flex items-center gap-1 text-[11px] font-medium text-muted">
+                <Icon name="threads" size={12} />
+                <span>Parallel ({wave.length})</span>
+              </div>
             )}
-          </span>
+            <div className={parallel ? "grid grid-cols-1 gap-2 @min-[36rem]:grid-cols-2" : "flex flex-col gap-2"}>
+              {wave.map((stage) => (
+                <StageCard
+                  key={`${waveIndex}:${stage.id}`}
+                  stage={stage}
+                  steps={byStage.get(stage.id) ?? []}
+                  loadingSteps={loadingSteps && stage.status !== "running"}
+                  stepsError={stepsError}
+                  version={version}
+                  session={session}
+                  pending={pending}
+                  onRun={run}
+                />
+              ))}
+            </div>
+          </div>
         )
       })}
-      {complete &&
-        [
-          ...post.map((stage) => ({ stage, detached: false })),
-          ...background.map((stage) => ({ stage, detached: true }))
-        ].map(({ stage, detached }) => {
-          const canDelete = !detached || history.some((s) => s.phase === "sidecar" && s.id === stage.id)
-          const target = detached || recordedPost.length ? stage.id : undefined
-          return (
-            <span
-              key={`${detached}:${stage.id}`}
-              className="inline-flex max-w-full items-center gap-1"
-              data-stage-id={stage.id}
-            >
-              <Button
-                size="chip"
-                variant="ghost"
-                disabled={pending.has(stage.id)}
-                hint={
-                  detached
-                    ? "Start this stage in the background."
-                    : "Run this stage in a new swipe with the same reply."
-                }
-                onClick={() => void run(detached ? "run" : "rerun_stage", target, stage.id)}
-              >
-                <span className="truncate">
-                  {detached ? "Run" : "Rerun"} {stage.name}
-                </span>
-              </Button>
-              {canDelete && (
-                <Button
-                  size="chip"
-                  variant="ghost"
-                  disabled={pending.has(stage.id)}
-                  aria-label={`Delete ${stage.name}`}
-                  hint={`Create a swipe without the changes from ${stage.name}.`}
-                  onClick={() => void run("delete_stage", target, stage.id)}
-                >
-                  <Icon name="trash" size={12} /> Delete
-                </Button>
-              )}
-            </span>
-          )
-        })}
+      {untagged.length > 0 && (
+        <ol className="flex flex-col gap-1" aria-label="Additional steps">
+          {untagged.map((step, i) => (
+            <StepRow
+              key={step.kind === "tool" ? step.id : `untagged-${step.kind}-${i}`}
+              step={step}
+              index={i}
+              version={version}
+              session={session}
+            />
+          ))}
+        </ol>
+      )}
     </div>
   )
+}
+
+export function Steps({ version, session }: { version: Version; session: ChatSession }) {
+  if (session.snapshot().chat?.kind === "workshop") return null
+  return <StepPanel version={version} session={session} />
 }
 
 export function StepPanel({
@@ -385,10 +603,24 @@ export function StepPanel({
   active?: boolean
 }) {
   const live = useAtomValue(liveSteps(version.id))
+  const stagesLive = useAtomValue(liveStages(version.id))
+  const sidecarsLive = useAtomValue(liveSidecar(version.id))
+  const history = useAtomValue(executedStages(version.id))
   const waitingFor = useAtomValue(liveWaitingFor(version.id))
-
   const posted = useAtomValue(postedSteps(version.id))
   const generating = version.status === "generating"
+  const workshop = trace !== undefined || session.snapshot().chat?.kind === "workshop"
+  const bands = workshop
+    ? { preWrite: [], postWrite: [], background: [] }
+    : mergeDisplayStages({
+        version,
+        liveStages: stagesLive,
+        liveSidecars: sidecarsLive,
+        executedFallback: history
+      })
+  const hasStageMeta =
+    !workshop && (bands.preWrite.length > 0 || bands.postWrite.length > 0 || bands.background.length > 0)
+
   const view = trace
     ? {
         running: active,
@@ -408,12 +640,15 @@ export function StepPanel({
   const [all, setAll] = useAtom(stepsChoice(version.id))
   const [choice, setChoice] = useState<{ all: typeof all; open: boolean; streaming: boolean } | null>(null)
   const chosen = trace && choice?.all === all ? choice : all
-  const streaming = view?.running ?? false
+
+  const preWriteRunning = hasStageMeta
+    ? generating &&
+      (bands.preWrite.some((s) => s.status === "running") || (bands.postWrite.length === 0 && (view?.running ?? false)))
+    : (view?.running ?? false)
+  const streaming = preWriteRunning
   const phase = trace ? generating : streaming
   // A call waiting for the user stays in sight: the answer is in its row.
   const waiting = waitsForUser(view?.live)
-  // Open on its own only after it has streamed a while, and folded a while after the reply (autoOpen.ts).
-  // In spoiler-safe (DM) mode, live steps stay collapsed unless explicitly revealed.
   const sharedAuto = useAtom(stepsAutoOpen(version.id))
   const traceAuto = useState(false)
   const auto = useAutoOpen(
@@ -422,15 +657,147 @@ export function StepPanel({
     !spoilerSafe && preferred === "expanded",
     trace ? traceAuto : sharedAuto
   )
-  const open = view !== null && (waiting || isOpen(chosen, phase, spoilerSafe ? false : auto))
-  const stored = useStoredSteps(session, version, open && view !== null && !generating)
+  const open = (view !== null || hasStageMeta) && (waiting || isOpen(chosen, phase, spoilerSafe ? false : auto))
+  const stored = useStoredSteps(session, version, open && !generating)
   const id = useId()
   const hintId = useId()
-  const stageControls =
-    !trace && version.writer === "model" && !version.recorded ? (
-      <StageControls key={version.id} session={session} version={version} />
-    ) : null
-  if (view === null) return stageControls
+
+  const saved = posted ?? stored?.steps ?? (lastLive?.id === version.id ? lastLive.steps : null)
+  const rawSteps = view?.live ?? (trace ? (saved?.slice(trace.start, trace.end) ?? null) : saved)
+
+  if (hasStageMeta) {
+    const partitioned = partitionStepsForBand(rawSteps, bands.preWrite, PRE_WRITE_POSITIONS)
+    const stepsLoaded = rawSteps !== null
+    const hasUpstream = bands.preWrite.some((s) => s.position === "upstream")
+    const preStepCount = bandStepCount(
+      bands.preWrite,
+      stepsLoaded,
+      partitioned,
+      bands.postWrite.length === 0 ? (view?.count ?? 0) : 0
+    )
+    const showPreWrite = hasUpstream || preWriteRunning || preStepCount > 0 || waiting || waitingFor > 0
+    if (!showPreWrite) return null
+
+    const hint = waiting
+      ? "The assistant is waiting for your answer below."
+      : waitingFor > 0
+        ? "The assistant goes on when its subagents report back. Stop ends the wait."
+        : spoilerSafe && !open
+          ? "Spoiler-safe mode: click to reveal the stages and steps behind this reply."
+          : open
+            ? streaming
+              ? "Click to hide the stages and steps. Replies after this one show them folded too."
+              : "Click to hide the stages and steps"
+            : streaming
+              ? "Click to show the stages and steps as they happen. Replies after this one show them open too."
+              : "Click to show the stages and steps behind this reply"
+
+    const toggle = () => {
+      if (waiting) return
+      setAll({ open: !open, streaming })
+      if (streaming && !spoilerSafe) {
+        const nextPref: ReasoningDisplay = open ? "collapsed" : "expanded"
+        if (nextPref !== preferred) void viewer.change({ steps: nextPref })
+      }
+    }
+
+    const upstreamStages = bands.preWrite.filter((s) => s.position === "upstream")
+    const runningLabel = !spoilerSafe ? activeWaveLabel(bands.preWrite, "") : ""
+    const finishedLabel =
+      preStepCount > 0
+        ? `${stepsText(preStepCount, bands.postWrite.length === 0 ? (view?.ms ?? null) : null)}${spoilerSafe && !open ? " (hidden)" : ""}`
+        : spoilerSafe && !open
+          ? `${upstreamStages.length === 1 ? "1 stage" : `${upstreamStages.length} stages`} (hidden)`
+          : upstreamStages.length === 1
+            ? upstreamStages[0]!.name
+            : `${upstreamStages.length} stages`
+    const preStepsFlat = [...partitioned.untagged, ...[...partitioned.byStage.values()].flat()]
+    const publicDice = publicDiceIn(preStepsFlat)
+
+    return (
+      <div className="flex flex-col gap-1" data-steps-panel={streaming ? "running" : "done"}>
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <Tooltip label={hint}>
+            <button
+              type="button"
+              aria-expanded={open}
+              aria-controls={id}
+              aria-describedby={hintId}
+              aria-disabled={waiting || undefined}
+              onClick={toggle}
+              className="-ml-1 flex w-fit max-w-full items-center gap-1.5 rounded-md px-1 py-0.5 text-xs text-muted outline-none hover:bg-surface-raised hover:text-text focus-visible:ring-2 focus-visible:ring-focus"
+            >
+              <Icon name={open ? "down" : "right"} size={14} />
+              <Icon name={spoilerSafe && !open ? "eyeOff" : "tool"} size={14} />
+              {streaming ? (
+                <>
+                  {waiting ? (
+                    <span className="font-medium text-text" data-waiting="">
+                      Waiting for you
+                    </span>
+                  ) : waitingFor > 0 ? (
+                    <span className="font-medium text-text" data-waiting-subagents={waitingFor}>
+                      {subagentsWaitText(waitingFor)}
+                    </span>
+                  ) : (
+                    <span className="animate-pulse font-medium motion-reduce:animate-none" data-working="">
+                      Working…
+                    </span>
+                  )}
+                  {runningLabel && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="truncate">{runningLabel}</span>
+                    </>
+                  )}
+                  {preStepCount > 0 && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span>{stepsText(preStepCount, null)}</span>
+                    </>
+                  )}
+                </>
+              ) : (
+                <span className="font-medium">{finishedLabel}</span>
+              )}
+            </button>
+          </Tooltip>
+          {!open && <PublicDicePills rolls={publicDice} />}
+          <span id={hintId} hidden>
+            {hint}
+          </span>
+        </div>
+        {open && (
+          <div
+            id={id}
+            role="region"
+            aria-label="Stages and steps"
+            aria-busy={streaming ? true : undefined}
+            className="flex flex-col gap-1.5 border-l-2 border-border pl-3"
+          >
+            <StageWaveList
+              band="pre_write"
+              stages={bands.preWrite}
+              byStage={partitioned.byStage}
+              untagged={partitioned.untagged}
+              loadingSteps={!generating && rawSteps === null && !stored?.error}
+              stepsError={stored?.error ?? null}
+              version={version}
+              session={session}
+            />
+          </div>
+        )}
+        {viewer.error && (
+          <p role="alert" className="text-xs text-danger">
+            Your choice wasn’t saved: {viewer.error.message}
+          </p>
+        )}
+      </div>
+    )
+  }
+
+  // Single-stage or workshop reply: unchanged compact flat step list.
+  if (view === null) return null
   const hint = waiting
     ? "The assistant is waiting for your answer below."
     : view.waitingFor > 0
@@ -448,22 +815,13 @@ export function StepPanel({
     if (waiting) return
     if (trace) setChoice({ all, open: !open, streaming: phase })
     else setAll({ open: !open, streaming })
-    // During a run the choice sticks: later replies show their steps that way too (DESIGN §7.4).
-    // In spoiler-safe mode, peeking once never flips the account-wide streaming preference.
     if (streaming && !spoilerSafe) {
       const steps: ReasoningDisplay = open ? "collapsed" : "expanded"
       if (steps !== preferred) void viewer.change({ steps })
     }
   }
-  const saved = posted ?? stored?.steps ?? (lastLive?.id === version.id ? lastLive.steps : null)
-  const steps = view.live ?? (trace ? (saved?.slice(trace.start, trace.end) ?? null) : saved)
-  const publicDice = (steps ?? []).filter(
-    (step): step is Extract<RolloutStep, { kind: "tool" }> =>
-      step.kind === "tool" &&
-      step.tool === "roll_dice" &&
-      step.status === "done" &&
-      (step.args as { readonly hidden?: boolean } | null)?.hidden !== true
-  )
+  const steps = rawSteps
+  const publicDice = publicDiceIn(steps)
 
   return (
     <div
@@ -514,19 +872,7 @@ export function StepPanel({
             )}
           </button>
         </Tooltip>
-        {!open &&
-          publicDice.map((roll) => (
-            <Tooltip key={roll.id} label={roll.subtitle ?? roll.title}>
-              <span
-                data-public-dice=""
-                className="inline-flex items-center gap-1 rounded-full border border-border bg-surface px-2 py-0.5 text-xs font-medium text-text"
-              >
-                <Icon name="dice" size={12} className="text-accent" />
-                <span>{roll.title}</span>
-              </span>
-            </Tooltip>
-          ))}
-        {stageControls}
+        {!open && <PublicDicePills rolls={publicDice} />}
         <span id={hintId} hidden>
           {hint}
         </span>
@@ -592,12 +938,355 @@ export function StepPanel({
 }
 
 /**
+ * Below-message Band 3 (Post-write blocking stages) and Band 4 (+1 Background async stages).
+ * Registered in `messageDirections` so post-write and async work appear cleanly beneath the prose,
+ * each with its own independent collapsed summary, live spinner, and stage-separated expanded view.
+ */
+export function PostAndBackgroundStages({ entry, session }: { entry: PathEntry; session: ChatSession }) {
+  const { version } = entry
+  if (session.snapshot().chat?.kind === "workshop") return null
+  if (version.writer !== "model" || version.recorded) return null
+  return <PostAndBackgroundPanels version={version} session={session} />
+}
+
+function PostAndBackgroundPanels({ version, session }: { version: Version; session: ChatSession }) {
+  const turn = useContext(WorkflowTurnContext)
+  const live = useAtomValue(liveSteps(version.id))
+  const stagesLive = useAtomValue(liveStages(version.id))
+  const sidecarsLive = useAtomValue(liveSidecar(version.id))
+  const history = useAtomValue(executedStages(version.id))
+  const posted = useAtomValue(postedSteps(version.id))
+  const generating = version.status === "generating"
+  const complete = version.status === "complete"
+
+  const bands = mergeDisplayStages({
+    version,
+    liveStages: stagesLive,
+    liveSidecars: sidecarsLive,
+    executedFallback: history
+  })
+  const knownBackgroundIds = new Set(bands.background.map((s) => s.id))
+  const unrunBackground = complete ? turn.background.filter((stage) => !knownBackgroundIds.has(stage.id)) : []
+
+  const hasPost = bands.postWrite.length > 0
+  const hasBg = bands.background.length > 0 || unrunBackground.length > 0
+  if (!hasPost && !hasBg) return null
+
+  return (
+    <div className="mt-1 flex flex-col gap-1">
+      {hasPost && (
+        <PostWriteBand
+          version={version}
+          session={session}
+          stages={bands.postWrite}
+          live={generating ? live : null}
+          posted={posted}
+          generating={generating}
+          spoilerSafe={turn.spoilerSafe}
+        />
+      )}
+      {hasBg && (
+        <BackgroundBand
+          version={version}
+          session={session}
+          stages={bands.background}
+          unrun={unrunBackground}
+          posted={posted}
+          complete={complete}
+          spoilerSafe={turn.spoilerSafe}
+        />
+      )}
+    </div>
+  )
+}
+
+function PostWriteBand({
+  version,
+  session,
+  stages,
+  live,
+  posted,
+  generating,
+  spoilerSafe
+}: {
+  version: Version
+  session: ChatSession
+  stages: ReadonlyArray<DisplayStage>
+  live: ReadonlyArray<RolloutStep> | null
+  posted: ReadonlyArray<RolloutStep> | null
+  generating: boolean
+  spoilerSafe: boolean
+}) {
+  const [open, setOpen] = useAtom(postWriteChoice(version.id))
+  const running = generating && stages.some((s) => s.status === "running")
+  const stored = useStoredSteps(session, version, open && !generating)
+  const id = useId()
+  const rawSteps = running ? live : (posted ?? stored?.steps ?? null)
+  const partitioned = partitionStepsForBand(rawSteps, stages, POST_WRITE_POSITIONS)
+  const stepTotal = bandStepCount(stages, rawSteps !== null, partitioned)
+  const postStepsFlat = [...partitioned.byStage.values()].flat()
+  const publicDice = publicDiceIn(postStepsFlat)
+  const label = running
+    ? `Post-write · ${spoilerSafe && !open ? "Running…" : activeWaveLabel(stages, "Running…")}${stepTotal > 0 ? ` · ${stepsText(stepTotal, null)}` : ""}`
+    : finishedBandSummary("Post-write", stages, stepTotal, spoilerSafe && !open)
+  const hint =
+    spoilerSafe && !open
+      ? "Spoiler-safe mode: click to reveal post-write stages."
+      : open
+        ? "Click to hide post-write stages"
+        : "Click to inspect or redo post-write stages"
+
+  return (
+    <div className="flex flex-col gap-1" data-post-write-panel={running ? "running" : "done"}>
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <Tooltip label={hint}>
+          <button
+            type="button"
+            aria-expanded={open}
+            aria-controls={id}
+            onClick={() => setOpen(!open)}
+            className="-ml-1 flex w-fit max-w-full items-center gap-1.5 rounded-md px-1 py-0.5 text-xs text-muted outline-none hover:bg-surface-raised hover:text-text focus-visible:ring-2 focus-visible:ring-focus"
+          >
+            <Icon name={open ? "down" : "right"} size={14} />
+            {running ? (
+              <Spinner className="size-3.5" />
+            ) : (
+              <Icon name={spoilerSafe && !open ? "eyeOff" : "layers"} size={14} />
+            )}
+            <span className={running ? "animate-pulse font-medium motion-reduce:animate-none" : "font-medium"}>
+              {label}
+            </span>
+          </button>
+        </Tooltip>
+        {!open && <PublicDicePills rolls={publicDice} />}
+      </div>
+      {open && (
+        <div
+          id={id}
+          role="region"
+          aria-label="Post-write stages"
+          aria-busy={running ? true : undefined}
+          className="flex flex-col gap-1.5 border-l-2 border-border pl-3"
+        >
+          <StageWaveList
+            band="post_write"
+            stages={stages}
+            byStage={partitioned.byStage}
+            untagged={[]}
+            loadingSteps={!running && rawSteps === null && !stored?.error}
+            stepsError={stored?.error ?? null}
+            version={version}
+            session={session}
+          />
+        </div>
+      )}
+    </div>
+  )
+}
+
+function BackgroundBand({
+  version,
+  session,
+  stages,
+  unrun,
+  posted,
+  complete,
+  spoilerSafe
+}: {
+  version: Version
+  session: ChatSession
+  stages: ReadonlyArray<DisplayStage>
+  unrun: ReadonlyArray<{ readonly id: string; readonly name: string }>
+  posted: ReadonlyArray<RolloutStep> | null
+  complete: boolean
+  spoilerSafe: boolean
+}) {
+  const [open, setOpen] = useAtom(backgroundChoice(version.id))
+  const { pending, run } = useStageRunner(version, session)
+  const id = useId()
+  const runningStages = stages.filter((s) => s.status === "running")
+  const failedStages = stages.filter((s) => s.status === "failed")
+  const stoppedStages = stages.filter((s) => s.status === "stopped")
+  const doneStages = stages.filter((s) => s.status === "done")
+  const anyRunning = runningStages.length > 0
+  const anyFailed = failedStages.length > 0
+  const hasPersisted = stages.some((s) => s.status !== "running")
+  const stored = useStoredSteps(session, version, open && hasPersisted)
+
+  // Quiet inline trigger when no background stages have run yet on this complete message.
+  if (stages.length === 0) {
+    if (!complete || unrun.length === 0) return null
+    return (
+      <div className="flex flex-wrap items-center gap-1" data-background-panel="idle">
+        <span className="inline-flex items-center gap-1 text-xs text-muted">
+          <Icon name="activity" size={13} />
+          <span>Background</span>
+        </span>
+        {unrun.map((stage) => {
+          const key = `run:${stage.id}`
+          return (
+            <Button
+              key={stage.id}
+              size="chip"
+              variant="ghost"
+              data-stage-id={stage.id}
+              disabled={pending.has(key)}
+              hint="Start this stage in the background."
+              onClick={() => void run("run", stage.id, key)}
+            >
+              <span className="truncate">Run {stage.name}</span>
+            </Button>
+          )
+        })}
+      </div>
+    )
+  }
+
+  const rawSteps = posted ?? stored?.steps ?? null
+  const partitioned = partitionStepsForBand(rawSteps, stages, BACKGROUND_POSITIONS)
+  const stepTotal = bandStepCount(stages, rawSteps !== null, partitioned)
+  const bgStepsFlat = [...partitioned.byStage.values()].flat()
+  const publicDice = publicDiceIn(bgStepsFlat)
+
+  const panelState = anyRunning ? "running" : anyFailed ? "failed" : "done"
+  const progressSuffix =
+    anyRunning && stages.length > runningStages.length ? ` (${doneStages.length}/${stages.length})` : ""
+  const summaryLabel = anyRunning
+    ? `Background · ${spoilerSafe && !open ? `${runningStages.length === 1 ? "1 running" : `${runningStages.length} running`}` : activeWaveLabel(stages, "Running…")}${progressSuffix}`
+    : anyFailed
+      ? `Background · ${failedStages.length === 1 ? `${failedStages[0]!.name} failed` : `${failedStages.length} failed`}`
+      : `${finishedBandSummary("Background", stages, stepTotal, spoilerSafe && !open)}${stoppedStages.length > 0 && !(spoilerSafe && !open) ? " · stopped" : ""}`
+
+  const hint = anyRunning
+    ? "Background stages are running independently. Click to inspect or manage them."
+    : spoilerSafe && !open
+      ? "Spoiler-safe mode: click to reveal background stages."
+      : open
+        ? "Click to hide background stages"
+        : "Click to inspect, redo, or remove background stages"
+
+  const singleRunning = runningStages.length === 1 ? runningStages[0]! : null
+  const singleFailed = !anyRunning && failedStages.length === 1 ? failedStages[0]! : null
+
+  return (
+    <div
+      className="flex flex-col gap-1"
+      data-background-panel={panelState}
+      data-sidecar-status={anyRunning ? "running" : anyFailed ? "failed" : undefined}
+    >
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <Tooltip label={hint}>
+          <button
+            type="button"
+            aria-expanded={open}
+            aria-controls={id}
+            onClick={() => setOpen(!open)}
+            className={`-ml-1 flex w-fit max-w-full items-center gap-1.5 rounded-md px-1 py-0.5 text-xs outline-none hover:bg-surface-raised focus-visible:ring-2 focus-visible:ring-focus ${
+              anyFailed && !anyRunning ? "text-danger hover:text-danger" : "text-muted hover:text-text"
+            }`}
+          >
+            <Icon name={open ? "down" : "right"} size={14} />
+            {anyRunning ? (
+              <Spinner className="size-3.5" />
+            ) : anyFailed ? (
+              <Icon name="alert" size={14} className="text-danger" />
+            ) : (
+              <Icon name={spoilerSafe && !open ? "eyeOff" : "activity"} size={14} />
+            )}
+            <span className={anyRunning ? "animate-pulse font-medium motion-reduce:animate-none" : "font-medium"}>
+              {summaryLabel}
+            </span>
+          </button>
+        </Tooltip>
+        {!open && singleRunning && (
+          <Button
+            size="chip"
+            variant="ghost"
+            disabled={pending.has(`stop:${singleRunning.id}`)}
+            aria-label={`Stop ${singleRunning.name}`}
+            onClick={() => void run("stop", singleRunning.id, `stop:${singleRunning.id}`)}
+          >
+            Stop
+          </Button>
+        )}
+        {!open && singleFailed && (
+          <>
+            <Button
+              size="chip"
+              variant="ghost"
+              disabled={pending.has(`run:${singleFailed.id}`)}
+              aria-label={`Retry ${singleFailed.name}`}
+              onClick={() => void run("run", singleFailed.id, `run:${singleFailed.id}`)}
+            >
+              Retry
+            </Button>
+            <Button
+              size="chip"
+              variant="ghost"
+              aria-label={`Dismiss ${singleFailed.name} failure`}
+              onClick={() => session.dismissFailedSidecar(version.id, singleFailed.id)}
+            >
+              Dismiss
+            </Button>
+          </>
+        )}
+        {!open && <PublicDicePills rolls={publicDice} />}
+      </div>
+      {open && (
+        <div
+          id={id}
+          role="region"
+          aria-label="Background stages"
+          aria-busy={anyRunning ? true : undefined}
+          className="flex flex-col gap-1.5 border-l-2 border-border pl-3"
+        >
+          <StageWaveList
+            band="background"
+            stages={stages}
+            byStage={partitioned.byStage}
+            untagged={[]}
+            loadingSteps={hasPersisted && rawSteps === null && !stored?.error}
+            stepsError={stored?.error ?? null}
+            version={version}
+            session={session}
+          />
+          {complete && unrun.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1 pt-0.5">
+              {unrun.map((stage) => {
+                const key = `run:${stage.id}`
+                return (
+                  <Button
+                    key={stage.id}
+                    size="chip"
+                    variant="ghost"
+                    data-stage-id={stage.id}
+                    disabled={pending.has(key)}
+                    hint="Start this stage in the background."
+                    onClick={() => void run("run", stage.id, key)}
+                  >
+                    <Icon name="play" size={11} />
+                    <span className="truncate">Run {stage.name}</span>
+                  </Button>
+                )
+              })}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/**
  * "3 steps · 14 s" in the message header (spec/AGENTIC.md §5.1), for a reply whose run made tool
  * calls; nothing for a plain one. A click opens or folds the steps in the message.
  */
 export function StepsBadge({ entry, session }: { entry: PathEntry; session: ChatSession; generating: boolean }) {
   const version = entry.version
   const live = useAtomValue(liveSteps(version.id))
+  const stagesLive = useAtomValue(liveStages(version.id))
+  const sidecarsLive = useAtomValue(liveSidecar(version.id))
+  const history = useAtomValue(executedStages(version.id))
   const waitingFor = useAtomValue(liveWaitingFor(version.id))
   const generating = version.status === "generating"
   const liveLayout = useAtomValue(liveBlocks(version.id))
@@ -611,11 +1300,31 @@ export function StepsBadge({ entry, session }: { entry: PathEntry; session: Chat
       : stepsView(live, version.steps, generating, waitingFor)
   const viewer = useViewPrefs()
   const [chosen, setChosen] = useAtom(stepsChoice(version.id))
+  const [postOpen, setPostOpen] = useAtom(postWriteChoice(version.id))
   const auto = useAtomValue(stepsAutoOpen(version.id))
   if (view === null || (view.count === 0 && view.waitingFor === 0)) return null
+
+  const bands = workshop
+    ? null
+    : mergeDisplayStages({
+        version,
+        liveStages: stagesLive,
+        liveSidecars: sidecarsLive,
+        executedFallback: history
+      })
+  const hasPrePanel =
+    !bands ||
+    bands.preWrite.length === 0 ||
+    bands.preWrite.some((s) => s.position === "upstream") ||
+    bands.preWrite.some((s) => (s.stepCount ?? 0) > 0) ||
+    bands.postWrite.length === 0
+  const targetsPostWrite = !hasPrePanel && !!bands && bands.postWrite.length > 0
+
   const streaming = view.running
   const waiting = waitsForUser(view.live)
-  const open = waiting || isOpen(chosen, streaming, workshop || spoilerSafe ? false : auto)
+  const open = targetsPostWrite
+    ? postOpen
+    : waiting || isOpen(chosen, streaming, workshop || spoilerSafe ? false : auto)
   return (
     <Tooltip
       label={
@@ -636,6 +1345,14 @@ export function StepsBadge({ entry, session }: { entry: PathEntry; session: Chat
           if (waiting) {
             const asked = event.currentTarget.closest("article")?.querySelector("[data-approval]")
             asked?.scrollIntoView({ block: "nearest" })
+            return
+          }
+          if (targetsPostWrite) {
+            setPostOpen(!postOpen)
+            if (!postOpen) {
+              const panel = event.currentTarget.closest("article")?.querySelector("[data-post-write-panel]")
+              requestAnimationFrame(() => panel?.scrollIntoView({ block: "nearest" }))
+            }
             return
           }
           setChosen({ open: !open, streaming })

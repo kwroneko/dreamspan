@@ -29,6 +29,7 @@ import { EDIT_THINKING_FIELD, NotAmendable } from "@dreamspan/shared/chatApi.ts"
 import { makeGraphWrites } from "./graphWrites.ts"
 import { DraftTooLarge, NotFound, StaleWrite, WriteOps } from "./ops.ts"
 import { newChatLcmSettings, ownedModel } from "./generationSettings.ts"
+import { resolveNewChatWorkflowBinding } from "./workflowReads.ts"
 import { forkColumns, forkThrough, shownElsewhere, withDisplayEnd } from "./forks.ts"
 import {
   eventApplies,
@@ -403,15 +404,22 @@ export const makeWriteHandlers = (bin: Bin) =>
     const handlers = {
       Ready: () => Effect.void,
 
-      CreateChat: ({ userId, kind, status, title, participants, greeting }) =>
+      CreateChat: ({ userId, kind, status, title, participants, greeting, workflow }) =>
         Effect.gen(function* () {
           const at = Date.now()
           const chatId = uuidv7()
+          const initialWorkflow = kind === "rp" ? yield* resolveNewChatWorkflowBinding(sql, userId, workflow) : null
           yield* sql`INSERT INTO chats ${sql.insert({ id: chatId, owner_user_id: userId, kind, status, title, created_at: at })}`
           yield* insertStateEvent(userId, chatId, null, null, null, {
             key: "lcm.settings",
             value: yield* newChatLcmSettings(sql, userId, chatKinds.get(kind)?.allowsSummaries ? undefined : false)
           })
+          if (initialWorkflow !== null) {
+            yield* insertStateEvent(userId, chatId, null, null, null, {
+              key: "workflow.binding",
+              value: initialWorkflow
+            })
+          }
           for (const entity of participants) {
             yield* insertStateEvent(userId, chatId, null, null, null, { key: "participant.join", value: { entity } })
           }

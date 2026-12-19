@@ -56,6 +56,7 @@ import {
 } from "@dreamspan/shared/agentInstructions.ts"
 import { danglingCalls } from "./resume.ts"
 import type { ApprovalPrompt, RolloutStep, SubagentRow } from "@dreamspan/shared/agent.ts"
+import type { VersionStage } from "@dreamspan/shared/chat.ts"
 import type { PermitInput, PermitResult } from "./approvals.ts"
 import {
   budgetResult,
@@ -222,6 +223,7 @@ export interface AgentRun {
         readonly priorSteps?: ReadonlyArray<RolloutStep>
         readonly priorMessages?: ReadonlyArray<AgentMessage>
         readonly deferTranscriptSave?: boolean
+        readonly liveStages?: (ownSteps: ReadonlyArray<RolloutStep>) => ReadonlyArray<VersionStage>
         readonly onSteps?: (ownSteps: ReadonlyArray<RolloutStep>) => void
         readonly onDone?: (result: {
           readonly handoff: StageHandoffPayload
@@ -235,6 +237,7 @@ export interface AgentRun {
         readonly stage: StageInspectionMeta
         readonly priorSteps: ReadonlyArray<RolloutStep>
         readonly priorMessages: ReadonlyArray<AgentMessage>
+        readonly liveStages?: (ownSteps: ReadonlyArray<RolloutStep>) => ReadonlyArray<VersionStage>
         readonly onDone?: (result: {
           readonly messages: ReadonlyArray<AgentMessage>
           readonly steps: ReadonlyArray<RolloutStep>
@@ -2136,17 +2139,33 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
               (workshop && (mailbox.hasMail || mailbox.waitingFor > 0))
           )
           const blocks = workshop ? workshopBlocks(transcript, frozen, false, id, placed) : undefined
+          const stageTag = stageRun
+            ? {
+                id: stageRun.stage.stageId,
+                name: stageRun.stage.stageName,
+                kind: stageRun.stage.stageKind,
+                position: (stageRun.role === "reply"
+                  ? "reply"
+                  : stageRun.background
+                    ? "background"
+                    : stageRun.stage.phase === "post"
+                      ? "downstream"
+                      : "upstream") as "upstream" | "reply" | "downstream" | "background"
+              }
+            : undefined
           const ownSteps = placed.map(({ step }) => {
             const approval = step.kind === "tool" ? waiting.get(step.id) : undefined
             const child = step.kind === "tool" ? children.get(step.id) : undefined
             const progress = step.kind === "tool" && step.status === "running" ? progressOf.get(step.id) : undefined
             const withChild = child && step.kind === "tool" ? { ...step, subagent: child } : step
             const shown = progress !== undefined && withChild.kind === "tool" ? { ...withChild, progress } : withChild
-            return approval && shown.kind === "tool"
-              ? { ...shown, ...approval.presentation, status: "waiting" as const, approval }
-              : shown
+            const enriched =
+              approval && shown.kind === "tool"
+                ? { ...shown, ...approval.presentation, status: "waiting" as const, approval }
+                : shown
+            return stageTag ? { ...enriched, stage: stageTag } : enriched
           })
-          let latestOwnSteps: ReadonlyArray<RolloutStep> = ownSteps
+          const latestOwnSteps: ReadonlyArray<RolloutStep> = ownSteps
           const steps =
             stageRun && !(stageRun.role === "stage" && (stageRun.background || stageRun.deferTranscriptSave))
               ? [...(stageRun.priorSteps ?? []), ...ownSteps]
@@ -2165,15 +2184,17 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
             if (json === shown.get(id)) continue
             shown.set(id, json)
             if (stageRun?.role === "stage") stageRun.onSteps?.(ownSteps)
-            else splitPhase?.kind === "sidecar" && splitPhase.onSteps?.(ownSteps)
+            else if (splitPhase?.kind === "sidecar") splitPhase.onSteps?.(ownSteps)
             continue
           }
+          const stages = stageRun?.liveStages?.(ownSteps)
           // The working message says how many background subagents the run waits for (§3.2).
-          const json = JSON.stringify([steps, waits, blocks, partial !== undefined])
+          const json = JSON.stringify([steps, stages, waits, blocks, partial !== undefined])
           if (json === shown.get(id)) continue
           shown.set(id, json)
           emit({
             steps,
+            ...(stages === undefined ? {} : { stages }),
             ...(blocks === undefined ? {} : { blocks, ...(partial ? { blockBoundary: true } : {}) }),
             ...(several ? { versionId: id } : {}),
             ...(waits > 0 ? { waitingFor: waits } : {})
