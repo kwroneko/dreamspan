@@ -8,6 +8,7 @@
 // with `PRAGMA foreign_key_check` before committing, and turns them back on.
 import { Effect } from "effect"
 import { SqlClient } from "effect/sql"
+import { DatabaseStartupError } from "./startupError.ts"
 
 export interface TableRebuild {
   /** The table to rebuild. */
@@ -96,7 +97,7 @@ export const rebuildTable = (rebuild: TableRebuild) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
     const { table } = rebuild
-    const fail = (message: string) => Effect.die(new Error(`Rebuilding ${table}: ${message}`))
+    const fail = (message: string) => Effect.die(new DatabaseStartupError(`Rebuilding ${table}: ${message}`))
     const [kind] = yield* sql<{ type: string }>`SELECT type FROM sqlite_master WHERE name = ${table}`
     if (kind?.type !== "table") return yield* fail("there is no such table")
     const header = /^\s*CREATE\s+TABLE\s+("?)([A-Za-z_][A-Za-z0-9_]*)\1\s*\(/i.exec(rebuild.create)

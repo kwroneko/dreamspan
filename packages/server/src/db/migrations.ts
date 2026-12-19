@@ -21,6 +21,7 @@ import { cardTextsMigration } from "./migrationCardTexts.ts"
 import { discountRouterMigration } from "./migrationDiscountRouter.ts"
 import { rebuildTable, type OutsideStep } from "./tableRebuild.ts"
 import { preMigrationBackup } from "./preMigrationBackup.ts"
+import { DatabaseStartupError, safeSystemCode } from "./startupError.ts"
 
 /**
  * A migration is data, so a recorded release can fingerprint exactly what it ran
@@ -665,7 +666,7 @@ const readMigrationLedger = (definitions: Readonly<Record<string, MigrationDefin
     const skipped = keys.filter((key) => newest !== null && idOf(key) < newest && !recorded.has(idOf(key)))
     if (unknown.length === 0 && skipped.length > 0)
       return yield* Effect.die(
-        new Error(
+        new DatabaseStartupError(
           `This build has a database change (${skipped.join(", ")}) numbered below one this data already has, so it would never run. ` +
             `Nothing was changed. This is a fault in the build, not in the data: renumber the change above the newest one.`
         )
@@ -674,13 +675,13 @@ const readMigrationLedger = (definitions: Readonly<Record<string, MigrationDefin
     const ids = unknown.map((row) => `${pad(row.migration_id)}_${row.name}`).join(", ")
     if (unknown.every((row) => row.migration_id > newestKnown))
       return yield* Effect.die(
-        new Error(
+        new DatabaseStartupError(
           `This data was made by a newer version of Dreamspan (it has ${ids}, which this version doesn't know). Nothing was changed. ` +
             `Update Dreamspan to the version that made it, or restore the backup taken before that version's update. Look in <dataDir>/backups/ for an automatic pre-migration backup.`
         )
       )
     return yield* Effect.die(
-      new Error(
+      new DatabaseStartupError(
         `This data was made by a version of Dreamspan whose database this version can't read (it has ${ids}; this version knows ${keys.join(", ")}). ` +
           `Nothing was changed. Run the version that made it, or restore a backup made by this version.`
       )
@@ -743,7 +744,7 @@ const refuseNewBreakage = (
     if (added.length === 0) return now
     const these = plural(run, "this database change", "these database changes")
     return yield* Effect.die(
-      new Error(
+      new DatabaseStartupError(
         `Dreamspan won't start: this update's database ${plural(run, "change", "changes")} ${list(run)} would leave ${describeBroken(added)}. ` +
           `So ${these} ${plural(run, "was", "were")} undone, and the data is not served. ` +
           (kept.length === 0
@@ -783,7 +784,7 @@ const runOutside = (
     yield* sql.unsafe("PRAGMA foreign_keys = OFF")
     const [state] = yield* sql<{ foreign_keys: number }>`PRAGMA foreign_keys`
     if (state!.foreign_keys !== 0)
-      return yield* Effect.die(new Error(`${key} must run outside a transaction, with foreign keys off`))
+      return yield* Effect.die(new DatabaseStartupError(`${key} must run outside a transaction, with foreign keys off`))
     yield* sql.withTransaction(
       Effect.gen(function* () {
         for (const step of steps) yield* typeof step === "string" ? sql.unsafe(step) : rebuildTable(step)
@@ -793,7 +794,12 @@ const runOutside = (
     )
   }).pipe(
     Effect.ensuring(restoreConnection),
-    Effect.catch((error) => Effect.die(new Error(`Migration "${key}" failed`, { cause: error })))
+    Effect.catch((error) => {
+      const detail = safeSystemCode(error, true)
+      return Effect.die(
+        new DatabaseStartupError(`Migration "${key}" failed${detail ? ` (${detail})` : ""}`, { cause: error })
+      )
+    })
   )
 
 /** Two migrations with one number: the migrator would run only one of them. A fault in the build. */
@@ -820,7 +826,7 @@ export const migrate = (
     const duplicates = duplicateMigrationIds(Object.keys(definitions))
     if (duplicates.length > 0)
       return yield* Effect.die(
-        new Error(
+        new DatabaseStartupError(
           `This build has database changes that share a number (${duplicates.join("; ")}), so only one of each would run. ` +
             `Nothing was changed. This is a fault in the build, not in the data.`
         )

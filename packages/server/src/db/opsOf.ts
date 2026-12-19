@@ -1,6 +1,7 @@
 // How code types itself from an operation group (ARCHITECTURE.md §3.2).
 import { Effect, type Layer, type Scope } from "effect"
 import { type Rpc, RpcGroup, type RpcSchema } from "effect/rpc"
+import { DatabaseStartupError } from "./startupError.ts"
 
 /** What every helper here takes: a group, read only through its `requests` map. */
 export interface OpsGroup {
@@ -80,7 +81,7 @@ export const serveOps = <Group extends OpsGroup, Handlers extends HandlersOf<Gro
   (group as unknown as RpcGroup.RpcGroup<Rpc.Any>).toLayer(
     Effect.flatMap(build, (handlers) => {
       const problem = handlerProblem(group.requests.keys(), handlers)
-      return problem === undefined ? Effect.succeed(handlers) : Effect.die(new Error(problem))
+      return problem === undefined ? Effect.succeed(handlers) : Effect.die(new DatabaseStartupError(problem))
     }) as never
   ) as never
 

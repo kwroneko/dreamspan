@@ -61,6 +61,7 @@ import { makeStImportJobWriteHandlers } from "./stImportJobWrites.ts"
 import { trackSummaryTouches } from "./summaryValidity.ts"
 import { attributed, trackAutoRuns } from "./autoGuard.ts"
 import { runWarmWorker } from "./warmWorker.ts"
+import { describeWriterStop } from "./startupError.ts"
 import type { WorkerRunner } from "effect/workers"
 
 interface WriterWorkerData {
@@ -198,7 +199,7 @@ const serveWriter = (
     Layer.provide(RpcServer.layerProtocolWorkerRunner),
     Layer.provide(runner),
     Layer.launch,
-    Effect.tapCause((cause) => Effect.logError("Database writer stopped", cause)),
+    Effect.tapCause((cause) => Effect.logError(describeWriterStop(cause), cause)),
     Effect.provide(serverLogs)
   )
 

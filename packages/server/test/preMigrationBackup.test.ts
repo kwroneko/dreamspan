@@ -1,12 +1,16 @@
+import { spawn } from "node:child_process"
 import { existsSync, readdirSync, statSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { assert, it } from "@effect/vitest"
-import { Cause, Effect, Exit, Layer } from "effect"
-import { SqlClient } from "effect/sql"
+import { Cause, Effect, Exit, Layer, Logger } from "effect"
+import { Migrator, SqlClient, SqlError } from "effect/sql"
 import * as Database from "../src/db/Database.ts"
 import { databaseFile, writerConnection } from "../src/db/connection.ts"
 import { migrate, migrationDefinitions, Migrations } from "../src/db/migrations.ts"
+import { isTransientWindowsLock, retryWindowsLock } from "../src/db/preMigrationBackup.ts"
+import { DatabaseStartupError, describeWriterStop, SnapshotVerificationError } from "../src/db/startupError.ts"
+import { serverLogs } from "../src/serverLogs.ts"
 import { testWorkers } from "./support/bundles.ts"
 import { tempDir } from "./support/tempDir.ts"
 
@@ -127,4 +131,143 @@ it.live("refuses startup before running any migration if a file blocks the backu
     assert.include(message, "No migrations ran")
     assert.deepStrictEqual(inspect(databaseFile(dataDir)), preMigration)
   })
+)
+
+it.live("surfaces safe writer startup diagnostics through serverLogs without leaking arbitrary defect messages", () =>
+  Effect.gen(function* () {
+    const secret = "sk-synthetic-writer-secret-99881"
+    const lines: Array<string> = []
+    const collector = Logger.make((entry) => lines.push(Logger.formatJson.log(entry)))
+    const logStop = (cause: Cause.Cause<unknown>) =>
+      Effect.logError(describeWriterStop(cause), cause).pipe(
+        Effect.provide(serverLogs),
+        Effect.provide(Logger.layer([collector]))
+      )
+
+    // Server-authored startup refusals and migration errors surface verbatim with safe OS/SQLite codes.
+    yield* logStop(
+      Cause.die(
+        new DatabaseStartupError(
+          "Could not create the pre-migration database backup in /tmp/backups (0049 to 0050): EPERM on rename. No migrations ran."
+        )
+      )
+    )
+    yield* logStop(
+      Cause.die(
+        new Migrator.MigrationError({
+          kind: "Failed",
+          message: 'Migration "0050_performance_indexes" failed',
+          cause: new SqlError.SqlError({
+            reason: new SqlError.UnknownError({
+              operation: "execute",
+              message: "Failed to execute statement",
+              cause: Object.assign(new Error("no such column: bad_col"), {
+                code: "ERR_SQLITE_ERROR",
+                errcode: 1,
+                errstr: "SQL logic error"
+              })
+            })
+          })
+        })
+      )
+    )
+    // Snapshot verification errors surface their server-authored message.
+    yield* logStop(
+      Cause.die(
+        new DatabaseStartupError(
+          `Could not create the pre-migration database backup: ${new SnapshotVerificationError("The snapshot failed SQLite's integrity check (2 issues).").message}`
+        )
+      )
+    )
+    // Unknown defects MUST NEVER leak arbitrary error messages (secrets / user content).
+    yield* logStop(Cause.die(new Error(`unexpected ${secret}`)))
+    yield* logStop(Cause.die(Object.assign(new TypeError(`bad value ${secret}`), { code: "EBUSY", syscall: "rename" })))
+
+    assert.include(lines[0]!, "Could not create the pre-migration database backup")
+    assert.include(lines[0]!, "EPERM on rename")
+    assert.include(lines[1]!, 'Migration \\"0050_performance_indexes\\" failed')
+    assert.include(lines[1]!, "no such column: bad_col")
+    assert.include(lines[2]!, "integrity check (2 issues)")
+    assert.include(lines[3]!, "Database writer stopped (Error)")
+    assert.notInclude(lines[3]!, secret)
+    assert.include(lines[4]!, "Database writer stopped (TypeError: EBUSY on rename)")
+    assert.notInclude(lines[4]!, secret)
+  })
+)
+
+it.live("retries transient Windows lock errors and stops immediately on permanent errors", () =>
+  Effect.gen(function* () {
+    assert.isTrue(isTransientWindowsLock(Object.assign(new Error("locked"), { code: "EPERM" })))
+    assert.isTrue(isTransientWindowsLock(Object.assign(new Error("busy"), { code: "EBUSY" })))
+    assert.isTrue(isTransientWindowsLock(Object.assign(new Error("denied"), { code: "EACCES" })))
+    assert.isTrue(isTransientWindowsLock(Object.assign(new Error("sqlite busy"), { errcode: 5 })))
+    assert.isFalse(isTransientWindowsLock(Object.assign(new Error("disk full"), { code: "ENOSPC" })))
+    assert.isFalse(isTransientWindowsLock(new SnapshotVerificationError("corrupt")))
+
+    let attempts = 0
+    const recovered = yield* retryWindowsLock(
+      Effect.suspend(() => {
+        attempts++
+        return attempts < 3
+          ? Effect.fail(Object.assign(new Error("transient"), { code: attempts === 1 ? "EBUSY" : "EPERM" }))
+          : Effect.succeed("ok")
+      }),
+      { enabled: true, times: 5, baseDelayMs: 5 }
+    )
+    assert.strictEqual(recovered, "ok")
+    assert.strictEqual(attempts, 3)
+
+    let permanentAttempts = 0
+    const failed = yield* Effect.exit(
+      retryWindowsLock(
+        Effect.suspend(() => {
+          permanentAttempts++
+          return Effect.fail(Object.assign(new Error("no space"), { code: "ENOSPC" }))
+        }),
+        { enabled: true, times: 5, baseDelayMs: 5 }
+      )
+    )
+    assert.isTrue(Exit.isFailure(failed))
+    assert.strictEqual(permanentAttempts, 1)
+  })
+)
+
+it.live(
+  "logs the pre-migration backup refusal message from the real writer worker process",
+  () =>
+    Effect.gen(function* () {
+      const dataDir = tempDir("migration-backup-log")
+      yield* Effect.scoped(seed(dataDir))
+      writeFileSync(join(dataDir, "backups"), "synthetic obstruction")
+      const logs = yield* Effect.promise(
+        () =>
+          new Promise<string>((resolveOutput) => {
+            const child = spawn(process.execPath, ["src/main.ts"], {
+              cwd: new URL("..", import.meta.url),
+              env: {
+                ...process.env,
+                DATA_DIR: dataDir,
+                HOST: "127.0.0.1",
+                PORT: "0",
+                DB_READERS: "1",
+                DB_WORKERS: "source",
+                FAKE_CARD_SOURCE: "off"
+              },
+              stdio: ["ignore", "pipe", "pipe"]
+            })
+            let combined = ""
+            for (const stream of [child.stdout, child.stderr]) {
+              stream.setEncoding("utf8")
+              stream.on("data", (chunk: string) => {
+                combined += chunk
+              })
+            }
+            child.once("close", () => resolveOutput(combined))
+          })
+      )
+      assert.include(logs, "Could not create the pre-migration database backup")
+      assert.include(logs, "EEXIST on mkdir")
+      assert.include(logs, "No migrations ran")
+    }),
+  30_000
 )

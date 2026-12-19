@@ -1,4 +1,5 @@
 import { serverLogs } from "../serverLogs.ts"
+import { describeWorkerStop } from "./startupError.ts"
 import { makePluginReadHandlers } from "./pluginData.ts"
 import { makeFileVersionReadHandlers } from "./fileVersions.ts"
 import { makeFileShareReadHandlers } from "./fileShares.ts"
@@ -202,7 +203,7 @@ const serveReader = ({ dbPath, binLimits }: ReaderWorkerData, runner: Layer.Laye
     Layer.provide(RpcServer.layerProtocolWorkerRunner),
     Layer.provide(runner),
     Layer.launch,
-    Effect.tapCause((cause) => Effect.logError("Database reader stopped", cause)),
+    Effect.tapCause((cause) => Effect.logError(describeWorkerStop("Database reader stopped", cause), cause)),
     Effect.provide(serverLogs)
   )
 
