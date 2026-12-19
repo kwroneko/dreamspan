@@ -5,6 +5,7 @@ import { CardDoc } from "@dreamspan/shared/docs/card.ts"
 import { LorebookDoc } from "@dreamspan/shared/docs/lorebook.ts"
 import { NoteDoc } from "@dreamspan/shared/docs/note.ts"
 import { LegacyPresetDoc as PresetDoc } from "@dreamspan/shared/docs/preset.ts"
+import { WorkflowDoc } from "@dreamspan/shared/docs/workflow.ts"
 import { Context, Effect, Layer, Option, Predicate, Schema } from "effect"
 import { exportCardCharx, exportCardJson, exportCardPng } from "../formats/cardExport.ts"
 import { exportPromptPreset } from "../formats/presetSettings.ts"
@@ -272,6 +273,19 @@ const builtins: ReadonlyArray<Exporter> = [
           "preset"
         )(JSON.stringify({ ...importStPreset('{"main_prompt":""}').document, ...JSON.parse(input.docJson) })),
         (doc) => json(exportPromptPreset(doc))
+      )
+  },
+  {
+    id: "dreamspan-workflow",
+    kind: "workflow",
+    label: "Workflow JSON",
+    mime: "application/json",
+    extension: "json",
+    media: "none",
+    description: "The workflow as portable Dreamspan Workflow JSON, with no local models, presets, or MCP servers.",
+    write: (input) =>
+      Effect.map(decode(WorkflowDoc, "workflow")(input.docJson), (doc) =>
+        json({ format: "dreamspan-workflow", ...doc })
       )
   }
 ]

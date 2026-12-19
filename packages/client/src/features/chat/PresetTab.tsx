@@ -22,8 +22,12 @@ import { RefName } from "../editor/RefDialogs.tsx"
 import { HeldChangesBar } from "../editor/SaveRevert.tsx"
 import { SaveRevision } from "../editor/SaveRevision.tsx"
 import { type EditorStore, useEditorState, useLeaveGuard } from "../editor/store.ts"
-import { useChatPreset, useSelectedPreset } from "./chatPreset.ts"
-import type { ChatSession, ChatView } from "./session.ts"
+import { isBuiltinRef } from "@dreamspan/shared/builtins/slots.ts"
+import { Button } from "../../ui/Button.tsx"
+import { PresetTabPicker } from "../pickers/PanelPickers.tsx"
+import { SlotTabs } from "../pickers/SlotTabs.tsx"
+import { usePresetSlots, useActiveSlot } from "../pickers/workflowSelection.ts"
+import type { ChatSession } from "./session.ts"
 
 function PresetColumn({ store }: { store: EditorStore }) {
   const workspace = usePresetWorkspace()
@@ -89,29 +93,70 @@ function PresetColumn({ store }: { store: EditorStore }) {
   )
 }
 
-/** The preset's column, or what stands in for it while there's none to edit. */
-function PresetBody({ preset, builtin }: { preset: string | undefined; builtin: boolean }) {
+export function PresetTab({ session }: { session: ChatSession | null }) {
   const workspace = usePresetWorkspace()
-  return preset && workspace ? (
-    <PresetColumn key={preset} store={workspace.store(preset as RefId)} />
-  ) : (
-    <p className="text-sm text-muted">
-      {builtin ? "The built-in default. Import a preset to edit its prompts." : "Loading the current preset…"}
-    </p>
+  const { slots, selection: forSlot, labelFor, builtins, duplicate, pending, workflow } = usePresetSlots(session)
+  const tabs = useActiveSlot(slots, workflow.scope)
+  const { active } = tabs
+  const selection = forSlot(active)
+  const ref = active.preset.ref
+  const builtin = builtins.find((b) => b.ref === ref)
+  if (workflow.loading) return <p role="status">Loading preset…</p>
+  return (
+    <>
+      <div className="flex flex-col gap-3">
+        <SlotTabs {...tabs} />
+        <PresetTabPicker key={workflow.scope + active.scopeKey} selection={selection} />
+      </div>
+      <ErrorAlert error={selection.error} />
+      {selection.label === null ? (
+        <p role="status">Loading preset…</p>
+      ) : active.isFollowingMain || isBuiltinRef(ref) ? (
+        <section className="flex flex-col items-start gap-3 text-sm">
+          {active.isFollowingMain ? (
+            <div className="w-full rounded-md border border-border bg-surface-raised p-3">
+              <p className="font-medium">Following Main: {labelFor(ref)}</p>
+              <p className="text-muted">Choose another preset above or make a separate copy for {active.slot.label}.</p>
+            </div>
+          ) : (
+            <>
+              <div className="flex items-center gap-2 font-medium">
+                {labelFor(ref)}
+                <Badge>Read-only</Badge>
+              </div>
+              <p className="text-muted">{builtin?.description}</p>
+            </>
+          )}
+          <Button variant="primary" pending={pending} onClick={() => void duplicate(active)}>
+            {active.isFollowingMain ? "Duplicate Main" : "Duplicate & customize"}
+          </Button>
+          {builtin && (
+            <div className="w-full divide-y divide-border">
+              {builtin.doc.order.map((entry) => {
+                const prompt = builtin.doc.prompts.find((p) => p.identifier === entry.identifier)
+                return (
+                  <details key={entry.identifier} className="py-2">
+                    <summary className="cursor-pointer rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-focus">
+                      {prompt?.name || entry.identifier}
+                      {!entry.enabled && <span className="text-muted"> · Off</span>}
+                    </summary>
+                    <p className="mt-1 whitespace-pre-wrap text-xs text-muted [overflow-wrap:anywhere]">
+                      {prompt?.content || (prompt?.marker ? "Filled when the request is assembled." : "Empty prompt")}
+                    </p>
+                  </details>
+                )
+              })}
+            </div>
+          )}
+        </section>
+      ) : (
+        workspace && <PresetColumn key={ref} store={workspace.store(ref as RefId)} />
+      )}
+    </>
   )
 }
 
-export function PresetTab({ session, view }: { session: ChatSession; view: ChatView }) {
-  const { ref, builtin } = useChatPreset(session, view)
-  return <PresetBody preset={ref} builtin={builtin} />
-}
-
-/**
- * A chat not made yet: the account's preset, which its first reply is built with, edited the
- * same way. Its page has no chat providers, so the tab brings the editors' workspace.
- */
 export function PendingPresetTab() {
-  const selected = useSelectedPreset(null)
-  const body = <PresetBody preset={selected?.ref ?? undefined} builtin={selected !== null && selected.ref === null} />
+  const body = <PresetTab session={null} />
   return usePresetWorkspace() ? body : <PresetWorkspace>{body}</PresetWorkspace>
 }

@@ -9,7 +9,7 @@ import { Dialog, DialogActions } from "../../ui/Dialog.tsx"
 import { Field, Input } from "../../ui/Field.tsx"
 import { useDurableText, useOpenPlace } from "./durable.tsx"
 
-type NewDocumentKind = "lorebook" | "note"
+type NewDocumentKind = "lorebook" | "note" | "workflow"
 
 export function NewDocumentDialog({
   kind,
@@ -46,6 +46,7 @@ export function NewDocumentDialog({
       : await action.run(
           (client) =>
             Effect.gen(function* () {
+              if (kind === "workflow") return yield* client("CreateWorkflow", { label: name.trim() })
               if (kind === "lorebook") return yield* client("CreateLorebook", { label: name.trim() })
               return yield* client("CreateSharedNote", { title: name.trim(), content: "" })
             }),
@@ -99,7 +100,7 @@ export function NewDocumentDialog({
             variant="primary"
             pending={action.pending || finishing}
             disabled={created === null && !name.trim()}
-            hint={`Creates an empty ${kind} and opens its editor.`}
+            hint={`Creates a new ${kind} and opens its editor.`}
           >
             Create
           </Button>

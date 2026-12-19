@@ -81,7 +81,7 @@ export const storageKinds = makeRegistry<StorageKind>([
   },
   {
     id: "entities.kind",
-    values: ["card", "preset", "lorebook", "note", "preset_overlay"]
+    values: ["card", "preset", "lorebook", "note", "preset_overlay", "workflow"]
   },
   {
     id: "entity_revisions.origin",

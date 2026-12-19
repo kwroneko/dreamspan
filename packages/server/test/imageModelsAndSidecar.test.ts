@@ -11,6 +11,9 @@ import type { VersionId } from "@dreamspan/shared/chat.ts"
 import type { ChatEvent } from "@dreamspan/shared/chatApi.ts"
 import type { McpConnection, McpConnectionId } from "@dreamspan/shared/mcp.ts"
 import { cleanPresetAgentDefaults, resolveAgentSettings } from "@dreamspan/shared/agentDefaults.ts"
+import { builtinModelSlot, builtinPresetSlot, builtinToolSlot, slotScopeKey } from "@dreamspan/shared/builtins/slots.ts"
+import { WORKFLOW_SCHEMA_VERSION, type WorkflowDoc } from "@dreamspan/shared/docs/workflow.ts"
+import { formatModelSlotPick } from "@dreamspan/shared/workflowResolution.ts"
 import { isImageGenModel, isImageOnlyModel } from "@dreamspan/shared/providers.ts"
 import { foldState, type FoldableEvent } from "@dreamspan/shared/state.ts"
 import { Effect, Stream } from "effect"
@@ -973,9 +976,9 @@ describe("Unit 3: End-to-end Image Generation + Non-Blocking Sidecar Pass", () =
                               id: "call_prep_1",
                               type: "function",
                               function: {
-                                name: "finish_prep",
+                                name: "finish_stage",
                                 arguments: JSON.stringify({
-                                  notes: "Wren steps onto the foggy harbor pier under yellow gaslamps."
+                                  brief: "Wren steps onto the foggy harbor pier under yellow gaslamps."
                                 })
                               }
                             }
@@ -1121,8 +1124,8 @@ describe("Unit 3: End-to-end Image Generation + Non-Blocking Sidecar Pass", () =
                             id: "call_sc_done",
                             type: "function",
                             function: {
-                              name: "finish_sidecar",
-                              arguments: JSON.stringify({ summary: "Illustrated pier" })
+                              name: "finish_stage",
+                              arguments: JSON.stringify({})
                             }
                           }
                         ]
@@ -1182,6 +1185,60 @@ describe("Unit 3: End-to-end Image Generation + Non-Blocking Sidecar Pass", () =
         const v5Model = naiModels.find((m) => m.key === "nai-diffusion-5-full")!
         assert.isDefined(v5Model)
 
+        const sidecarWorkflowDoc: WorkflowDoc = {
+          schema_version: WORKFLOW_SCHEMA_VERSION,
+          slots: {
+            models: [builtinModelSlot("main"), builtinModelSlot("agent")],
+            presets: [builtinPresetSlot("main"), builtinPresetSlot("agent")],
+            tools: [builtinToolSlot("images")]
+          },
+          stages: [
+            {
+              id: "prep",
+              name: "Prep",
+              enabled: true,
+              kind: "stage",
+              after: [],
+              blocking: true,
+              modelSlot: "agent",
+              presetSlot: "agent",
+              builtinTools: ["list_notes"],
+              toolSlots: [],
+              instructions: "Prepare scene context.",
+              handoffs: [{ to: "reply", mode: "required" }]
+            },
+            {
+              id: "reply",
+              name: "Reply",
+              enabled: true,
+              kind: "reply",
+              after: ["prep"],
+              blocking: true,
+              modelSlot: "main",
+              presetSlot: "main",
+              builtinTools: [],
+              toolSlots: [],
+              instructions: "",
+              handoffs: []
+            },
+            {
+              id: "illustrator",
+              name: "Illustrator",
+              enabled: true,
+              kind: "stage",
+              after: ["reply"],
+              blocking: false,
+              modelSlot: "agent",
+              presetSlot: "agent",
+              builtinTools: ["list_assets", "inspect_image", "attach_image", "save_asset", "set_chat_background"],
+              toolSlots: ["images"],
+              instructions: "Illustrate the scene after the reply.",
+              handoffs: []
+            }
+          ]
+        }
+        const sidecarWfRef = yield* api.CreateWorkflow({ label: "Sidecar Illustrator WF", doc: sidecarWorkflowDoc })
+
         const events: Array<ChatEvent> = []
         const { chat, version } = yield* generateReply(api, {
           connection: { kind: "openai-chat", baseUrl: `${llm.url}/v1`, apiKey: "test-key" },
@@ -1195,46 +1252,35 @@ describe("Unit 3: End-to-end Image Generation + Non-Blocking Sidecar Pass", () =
             }
           },
           events,
-          state: [
-            { key: "agent.enabled", value: { on: true } },
-            {
-              key: "agent.tools",
-              value: {
-                tools: [
-                  "list_assets",
-                  "inspect_image",
-                  "generate_image",
-                  "attach_image",
-                  "save_asset",
-                  "set_chat_background"
-                ]
-              }
-            },
-            { key: "agent.split_mode", value: { mode: "agent_writer" } },
-            { key: "agent.sidecar_model", value: { pick: "prep" } },
-            { key: "agent.sidecar_timing", value: { timing: "after_write" } }
-          ],
-          before: () =>
+          before: (c) =>
             Effect.gen(function* () {
               const conns = yield* api.ListConnections()
-              const llmConn = conns.find((c) => c.kind === "openai-chat")!
+              const llmConn = conns.find((x) => x.kind === "openai-chat")!
               const prepModel = yield* api.AddUserModel({
                 connectionId: llmConn.id,
                 key: "prep-model",
                 overrides: { tools: true, vision: true }
               })
-              yield* api.ChangeGenerationDefaults({
-                change: {
-                  prepModel: { connection: llmConn.id, model: prepModel.id },
-                  imageModel: { connection: naiConn.id, model: v5Model.id }
-                }
+              yield* api.SetSlotModelBinding({
+                scopeKey: slotScopeKey(sidecarWfRef.id, "builtin", "model", "agent"),
+                picks: [formatModelSlotPick({ connection: llmConn.id, model: prepModel.id })]
+              })
+              yield* api.SetSlotToolBinding({
+                scopeKey: slotScopeKey(sidecarWfRef.id, "builtin", "tool", "images"),
+                items: [{ kind: "image_model", connection: naiConn.id, model: v5Model.id }]
+              })
+              yield* api.ChangeCast({
+                chatId: c.id,
+                forkId: c.currentForkId,
+                slotId: c.activeLeafSlotId,
+                change: { _tag: "Workflow", ref: sidecarWfRef.id }
               })
             })
         })
 
         assert.strictEqual(version.content, "Wren steps onto the wet planks of the harbor pier, lantern raised.")
 
-        // Wait for non-blocking Sidecar to complete
+        // Wait for non-blocking Sidecar (`illustrator`) to complete
         yield* eventually(() =>
           events.some((e) => e._tag === "Sidecar" && e.versionId === version.id && e.status === "done")
         )
@@ -1252,11 +1298,11 @@ describe("Unit 3: End-to-end Image Generation + Non-Blocking Sidecar Pass", () =
         assert.include(seenLlm[4]!.text, "Prompt: foggy harbor pier at night, yellow gaslamp, anime illustration")
         assert.include(seenLlm[4]!.text, "aspect_ratio=16:9")
         // Sidecar ran on prep-model, saw the written reply & <story_assets> manifest,
-        // declared `finish_sidecar` EXACTLY ONCE, and did NOT receive uncallable Prep tools (`finish_prep`).
+        // declared `finish_stage` EXACTLY ONCE, and did NOT receive uncallable Prep tools (`list_notes`).
         assert.isAtLeast(seenLlm.length, 5)
         assert.strictEqual(seenLlm[2]!.model, "prep-model")
-        assert.strictEqual(seenLlm[2]!.toolNames.filter((n) => n === "finish_sidecar").length, 1)
-        assert.notInclude(seenLlm[2]!.toolNames, "finish_prep")
+        assert.strictEqual(seenLlm[2]!.toolNames.filter((n) => n === "finish_stage").length, 1)
+        assert.notInclude(seenLlm[2]!.toolNames, "list_notes")
         assert.include(seenLlm[2]!.text, "Wren steps onto the wet planks of the harbor pier")
         assert.include(seenLlm[2]!.text, "<story_assets>")
         assert.include(seenLlm[2]!.text, "short dark hair, waxed green cloak")

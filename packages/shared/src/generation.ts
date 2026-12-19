@@ -55,7 +55,9 @@ export class GenerationDefaults extends Schema.Class<GenerationDefaults>("Genera
    */
   judgeEndings: Schema.optionalKey(Schema.Boolean),
   /** The current account prompt preset; none selects the built-in preset named Default. */
-  preset: Schema.NullOr(RefId)
+  preset: Schema.NullOr(RefId),
+  /** Account default Story Workflow (`"builtin:<id>"` or Library `RefId`); absent or null defaults to `builtin:plain`. */
+  workflow: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))))
 }) {}
 
 /**
@@ -76,6 +78,7 @@ export const GenerationDefaultsChange = Schema.Struct({
   sidecarModel: Schema.optionalKey(Schema.NullOr(PostSyncModelDefault)),
   sidecarTiming: Schema.optionalKey(Schema.NullOr(Schema.Literals(["during_write", "after_write"]))),
   preset: Schema.optionalKey(Schema.NullOr(RefId)),
+  workflow: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)))),
   judge: Schema.optionalKey(Schema.NullOr(ModelChoice)),
   judgeEndings: Schema.optionalKey(Schema.Boolean),
   fallback: Schema.optionalKey(Schema.NullOr(ModelChoice)),

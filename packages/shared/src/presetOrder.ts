@@ -119,20 +119,36 @@ export function presetOrder(prompts: ReadonlyArray<PresetPrompt>, order: Readonl
 }
 
 /**
- * The "Agent instructions" prompt (owner, 2026-11-17): what an agent reply is told about its
- * tools and how to give its reply, held, edited and placed like any prompt. Sent only when the
- * reply uses tools, never in a workshop (its own text is `workshopTurn`). Empty text sends the
- * app's default, which follows the chat's tools and reply setting. Last among the order's
- * prompts that are on, it goes with the end-of-request message, where a preset without it sends
- * the default (the fallback); anywhere else it's its own message there.
+ * The "Workflow / stage instructions" placement marker (spec/WORKFLOWS.md §6.2; keeps identifier
+ * `"agentInstructions"` for compatibility with existing presets). Absent or placed last among
+ * enabled prompts, stage instructions append at the volatile tail; moved earlier, they render at
+ * that exact position in the prompt order.
  */
 export const agentInstructionsPrompt: PresetPrompt = {
   identifier: "agentInstructions",
-  name: "Agent instructions",
+  name: "Workflow / stage instructions",
   role: "system",
   content: "",
   system_prompt: true,
-  marker: false,
+  marker: true,
+  injection_position: "relative",
+  injection_depth: 4,
+  injection_order: 100,
+  injection_trigger: [],
+  forbid_overrides: true
+}
+
+/**
+ * Companion placement marker for explicit turn-scoped stage handoffs (spec/WORKFLOWS.md §6.2).
+ * Defaults to the volatile tail right before stage instructions unless explicitly placed earlier.
+ */
+export const stageHandoffsPrompt: PresetPrompt = {
+  identifier: "stageHandoffs",
+  name: "Stage handoffs",
+  role: "system",
+  content: "",
+  system_prompt: true,
+  marker: true,
   injection_position: "relative",
   injection_depth: 4,
   injection_order: 100,

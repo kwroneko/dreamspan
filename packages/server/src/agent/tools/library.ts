@@ -40,7 +40,8 @@ const kindNoun: Record<EntityKind, string> = {
   lorebook: "lorebook",
   preset: "preset",
   note: "note",
-  preset_overlay: "preset overlay"
+  preset_overlay: "preset overlay",
+  workflow: "workflow"
 }
 
 /** A card outside view needs separate consent for its embedded lorebook. */
@@ -145,7 +146,8 @@ const listedNoun: Record<EntityKind, string> = {
   lorebook: "your lorebooks",
   preset: "your presets",
   note: "your notes",
-  preset_overlay: "your preset overlays"
+  preset_overlay: "your preset overlays",
+  workflow: "your workflows"
 }
 
 /**

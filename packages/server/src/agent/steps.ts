@@ -169,12 +169,18 @@ export const placedSteps = (
   // answer to the cap's "write now".
   const sendOnly = (messages.find((m) => m.role === "rpRequest") as { contract?: string } | undefined)?.contract
   const writeNowAnswer = messages[plain - 1]?.role === "rpApp" && !isNudge(messages[plain - 1])
+  const lastStageBeforePlain =
+    plain >= 0
+      ? (messages.slice(0, plain).findLast((m) => (m as { readonly role?: unknown }).role === "rpStage") as
+          { readonly kind?: string } | undefined)
+      : undefined
   const stray =
     plain >= 0 &&
     !writeNowAnswer &&
     (sendOnly === "send_message" ||
       sendOnly === "prep" ||
       sendOnly === "post" ||
+      lastStageBeforePlain?.kind === "stage" ||
       messages.slice(0, plain).some((m) => isNudge(m)))
   // A message sent after a plain turn (one the app asked to be sent) makes that turn a step.
   const noFinalText =

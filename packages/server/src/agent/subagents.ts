@@ -20,8 +20,6 @@ import type { ChatId, SlotId } from "@dreamspan/shared/chat.ts"
 import type { ConnectionId, ModelId } from "@dreamspan/shared/providers.ts"
 import { uuidv7 } from "@dreamspan/shared/id.ts"
 import { makeRegistry } from "@dreamspan/shared/registry.ts"
-import { resolveAgentSettings } from "@dreamspan/shared/agentDefaults.ts"
-import type { RefId, RevisionId } from "@dreamspan/shared/library.ts"
 import { foldState } from "@dreamspan/shared/state.ts"
 import { READ_RESULT } from "./tools/mcp.ts"
 import type {
@@ -582,16 +580,17 @@ const parametersFor = (
       : {})
   })
 
-/** The chat's subagent models at a position, as `SubagentModelsAt` resolves them. */
+/** The chat's subagent models at a position, as `SubagentModelsAt` resolves them (or stage `subagentModelPicks`). */
 const modelsAt = (
-  context: Pick<OfferContext, "reader" | "userId" | "chatId" | "forkId" | "leafSlotId">
+  context: Pick<OfferContext, "reader" | "userId" | "chatId" | "forkId" | "leafSlotId" | "subagentModelPicks">
 ): Effect.Effect<SubagentModelsAt | null> =>
   context.reader
     .SubagentModelsAt({
       userId: context.userId,
       chatId: context.chatId,
       forkId: context.forkId,
-      leafSlotId: context.leafSlotId
+      leafSlotId: context.leafSlotId,
+      ...(context.subagentModelPicks ? { picksOverride: [...context.subagentModelPicks] } : {})
     })
     .pipe(
       Effect.map((json) => JSON.parse(json) as SubagentModelsAt),
@@ -901,7 +900,8 @@ const runSubagent = (ctx: ToolContext, args: AgentArgs): Effect.Effect<ToolOutpu
       userId,
       chatId,
       forkId: ctx.forkId,
-      leafSlotId: ctx.leafSlotId
+      leafSlotId: ctx.leafSlotId,
+      ...(host.run.subagentModelPicks ? { subagentModelPicks: host.run.subagentModelPicks } : {})
     })
     if (at === null) return refuse("The app couldn't read which models subagents may use. Try again.")
     const execution = yield* executionRegistry
@@ -948,30 +948,20 @@ const runSubagent = (ctx: ToolContext, args: AgentArgs): Effect.Effect<ToolOutpu
     const runCost = runCostFor(type, limits)
     // Never more than the parent: the type's tools among those the parent was offered, less the
     // capabilities turned off now (§6.1). Ask first stays Ask first: the child's permit asks.
-    // For the story helper, also include MCP tools whose server was opted in via `agent.mcp_helper`
-    // or the active preset's `agent_defaults.mcp_servers` (spec/AGENTIC-RP.md §5.3), plus `read_result`.
-    const helperMcp =
+    // For the story helper, include MCP servers bound on the stage (workflow `toolSlots`) or
+    // legacy branch `agent.mcp_helper` opt-ins, plus `read_result` (never PresetDoc.agent_defaults).
+    const helperMcp: Readonly<Record<string, boolean>> =
       type.id === "helper"
-        ? yield* Effect.gen(function* () {
-            const st = foldState(
-              yield* reader
-                .StateEventsAt({ userId, chatId: ctx.chatId, forkId: ctx.forkId, slotId: ctx.slotId })
-                .pipe(Effect.orElseSucceed(() => []))
-            )
-            const b = st.presetBindings[""]
-            const presetDefaults = yield* reader
-              .GetPresetAgentDefaults({
-                userId,
-                binding: b
-                  ? {
-                      ...(b.ref === undefined ? {} : { ref: b.ref as RefId }),
-                      ...(b.revision === undefined ? {} : { revision: b.revision as RevisionId })
-                    }
-                  : null
-              })
-              .pipe(Effect.orElseSucceed(() => null))
-            return resolveAgentSettings(st, presetDefaults).mcpHelperChoices
-          })
+        ? host.run.storyHelperMcpIds !== undefined
+          ? Object.fromEntries([...host.run.storyHelperMcpIds].map((id) => [id, true]))
+          : yield* Effect.gen(function* () {
+              const st = foldState(
+                yield* reader
+                  .StateEventsAt({ userId, chatId: ctx.chatId, forkId: ctx.forkId, slotId: ctx.slotId })
+                  .pipe(Effect.orElseSucceed(() => []))
+              )
+              return st.agentMcpHelper ?? {}
+            })
         : {}
     const helperHasMcp = Object.values(helperMcp).some(Boolean)
     const { tools, frozen } = yield* childTools(
@@ -1288,7 +1278,8 @@ const carryOn = (
       userId,
       chatId: ctx.chatId,
       forkId: ctx.forkId,
-      leafSlotId: ctx.leafSlotId
+      leafSlotId: ctx.leafSlotId,
+      ...(host.run.subagentModelPicks ? { subagentModelPicks: host.run.subagentModelPicks } : {})
     })
     if (at === null) return refuse("The app couldn't read which models subagents may use. Try again.")
     if (!stillAllowed(at, host, model)) return refuse(modelGone(prior.handle))
@@ -1577,28 +1568,21 @@ const runChild = (ctx: ToolContext, host: Host, start: ChildStart): Effect.Effec
     }
     let report = start.resume?.continuation ?? ""
     let startedAt = Date.now()
-    const readStoryMcp = Effect.gen(function* () {
-      const events = yield* run.reader.StateEventsAt({
-        userId,
-        chatId: chatId as ChatId,
-        slotId: ctx.slotId as SlotId,
-        ...(input.request.forkId ? { forkId: input.request.forkId } : {})
-      })
-      const st = foldState(events)
-      const b = st.presetBindings[""]
-      const presetDefaults = yield* run.reader
-        .GetPresetAgentDefaults({
-          userId,
-          binding: b
-            ? {
-                ...(b.ref === undefined ? {} : { ref: b.ref as RefId }),
-                ...(b.revision === undefined ? {} : { revision: b.revision as RevisionId })
-              }
-            : null
-        })
-        .pipe(Effect.orElseSucceed(() => null))
-      return resolveAgentSettings(st, presetDefaults).mcpChoices
-    }).pipe(Effect.orElseSucceed(() => ({}) as Readonly<Record<string, boolean>>))
+    const readStoryMcp = run.storyMcpLive
+      ? run.storyMcpLive.choicesNow.pipe(Effect.orElseSucceed(() => ({}) as Readonly<Record<string, boolean>>))
+      : run.storyHelperMcpIds !== undefined
+        ? Effect.succeed(
+            Object.fromEntries([...run.storyHelperMcpIds].map((id) => [id, true])) as Readonly<Record<string, boolean>>
+          )
+        : Effect.gen(function* () {
+            const events = yield* run.reader.StateEventsAt({
+              userId,
+              chatId: chatId as ChatId,
+              slotId: ctx.slotId as SlotId,
+              ...(input.request.forkId ? { forkId: input.request.forkId } : {})
+            })
+            return foldState(events).agentMcp ?? {}
+          }).pipe(Effect.orElseSucceed(() => ({}) as Readonly<Record<string, boolean>>))
     const storyMcpChoices = run.allowsOutside === true ? undefined : yield* readStoryMcp
     const permit = makePermit({
       registries: execution,
@@ -1607,7 +1591,17 @@ const runChild = (ctx: ToolContext, host: Host, start: ChildStart): Effect.Effec
       userId,
       chatId,
       rolloutId,
-      ...(storyMcpChoices !== undefined ? { story: { mcpChoices: storyMcpChoices, choicesNow: readStoryMcp } } : {})
+      ...(storyMcpChoices !== undefined
+        ? {
+            story: {
+              mcpChoices: storyMcpChoices,
+              choicesNow: readStoryMcp,
+              ...(run.storyMcpLive?.workflowBindingsNow
+                ? { workflowBindingsNow: run.storyMcpLive.workflowBindingsNow }
+                : {})
+            }
+          }
+        : {})
     })
     const sight = makeLibrarySight({
       registries: execution,
@@ -2272,7 +2266,8 @@ const continueChild = (
       userId,
       chatId: ctx.chatId,
       forkId: ctx.forkId,
-      leafSlotId: ctx.leafSlotId
+      leafSlotId: ctx.leafSlotId,
+      ...(host.run.subagentModelPicks ? { subagentModelPicks: host.run.subagentModelPicks } : {})
     })
     if (at === null) return refuse("The app couldn't read which models subagents may use. Try again.")
     if (!stillAllowed(at, host, model)) return refuse(modelGone(prior.handle))

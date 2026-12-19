@@ -258,7 +258,7 @@ export const reasoningReplayStage = (
     Effect.gen(function* () {
       const settings = replySectionsOf(need(assembly, "preset").doc)
       const summary = !!assembly.request.summaryJob || !!assembly.request.summarizing
-      const toolRun = !!assembly.request.agent && assembly.request.agent.splitPhase !== "write"
+      const toolRun = !!assembly.request.agent && assembly.request.agent.allowPrefill !== true
       const n = summary ? 0 : reasoningSendBack(settings)
       const sections = summary ? 0 : settings.send_back
       const items: Array<ThinkingSend> = [...(assembly.thinkingSent ?? [])]

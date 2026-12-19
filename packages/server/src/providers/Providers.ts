@@ -238,6 +238,15 @@ export interface StreamRequest {
     readonly display?: InspectionInputs | undefined
     /** Split-model phase for separate per-phase request inspection (`prep`, `write`, `post`, `sidecar`). */
     readonly phase?: "prep" | "write" | "post" | "sidecar" | undefined
+    /** Multi-stage workflow metadata for per-stage request inspection (`$.stages[stageId]`). */
+    readonly stage?:
+      | {
+          readonly stageId: string
+          readonly stageName: string
+          readonly stageKind: "reply" | "stage"
+          readonly phase?: "prep" | "write" | "post" | "sidecar" | undefined
+        }
+      | undefined
   }
   readonly options?: {
     /** A forced tool used as generated prose, included in usage estimates. */
@@ -1810,8 +1819,7 @@ export const layer = (options: ProvidersOptions = {}) =>
           isInferHubPrepared,
           "an InferHub",
           true,
-          ({ ctx, isReasoning }) =>
-            routeGuard.verifyInferHubRoute({ ctx, modelKey, routeModelKey, mode, isReasoning })
+          ({ ctx, isReasoning }) => routeGuard.verifyInferHubRoute({ ctx, modelKey, routeModelKey, mode, isReasoning })
         )
 
       const getNagaBalance: ProvidersShape["getNagaBalance"] = (userId, connectionId, refresh = false) =>
@@ -1825,21 +1833,14 @@ export const layer = (options: ProvidersOptions = {}) =>
         modelKey,
         refresh = false
       ) =>
-        withRouterModel(
-          userId,
-          connectionId,
-          modelKey,
-          isNagaPrepared,
-          "a NagaAI",
-          false,
-          ({ prepared, ctx, model }) =>
-            routeGuard.getNagaModelHealth({
-              ctx,
-              modelKey,
-              model,
-              connectionRawRouting: prepared.settings.naga,
-              refresh
-            })
+        withRouterModel(userId, connectionId, modelKey, isNagaPrepared, "a NagaAI", false, ({ prepared, ctx, model }) =>
+          routeGuard.getNagaModelHealth({
+            ctx,
+            modelKey,
+            model,
+            connectionRawRouting: prepared.settings.naga,
+            refresh
+          })
         )
 
       const verifyNagaModel: ProvidersShape["verifyNagaModel"] = ({ userId, connectionId, modelKey, mode }) =>
@@ -3304,6 +3305,18 @@ export const layer = (options: ProvidersOptions = {}) =>
                                 : wire
                             ),
                             ...(request.inspection?.phase ? { phase: request.inspection.phase } : {}),
+                            ...(request.inspection?.stage
+                              ? {
+                                  stage: {
+                                    stageId: request.inspection.stage.stageId,
+                                    stageName: request.inspection.stage.stageName,
+                                    stageKind: request.inspection.stage.stageKind,
+                                    ...(request.inspection.stage.phase !== undefined
+                                      ? { phase: request.inspection.stage.phase }
+                                      : {})
+                                  }
+                                }
+                              : {}),
                             requestId,
                             // Also among the reply's notes, so the message says it (thinkingBinding.ts).
                             ...(thinkingNotes.length ? { issues: thinkingNotes } : {})
@@ -3402,6 +3415,18 @@ export const layer = (options: ProvidersOptions = {}) =>
                         userId: request.userId,
                         rolloutId,
                         ...(request.inspection?.phase ? { phase: request.inspection.phase } : {}),
+                        ...(request.inspection?.stage
+                          ? {
+                              stage: {
+                                stageId: request.inspection.stage.stageId,
+                                stageName: request.inspection.stage.stageName,
+                                stageKind: request.inspection.stage.stageKind,
+                                ...(request.inspection.stage.phase !== undefined
+                                  ? { phase: request.inspection.stage.phase }
+                                  : {})
+                              }
+                            }
+                          : {}),
                         issues: postIssues
                       })
                     )

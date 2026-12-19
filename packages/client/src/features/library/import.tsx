@@ -51,8 +51,12 @@ const statusOf = (upload: Upload) => {
 function useIntoLabel(into: RefId | null) {
   const library = useAtomValue(libraryAtom)
   if (into === null || !AsyncResult.isSuccess(library)) return null
-  const { card, lorebook, preset } = library.value
-  return [...card, ...lorebook, ...preset].find((ref) => ref.id === into)?.label ?? null
+  const { card, lorebook, preset, workflow, archivedPresets, archivedWorkflows } = library.value
+  return (
+    [...card, ...lorebook, ...preset, ...workflow, ...archivedPresets, ...archivedWorkflows].find(
+      (ref) => ref.id === into
+    )?.label ?? null
+  )
 }
 
 function UploadRow({ upload }: { upload: Upload }) {
@@ -223,7 +227,7 @@ export function ImportPage() {
             about={
               into
                 ? "Pick its new version. Your own edits are merged with it; anything that conflicts is left as it was."
-                : "Import character cards (PNG, JSON or CHARX), lorebooks and prompt presets. Import model and connection settings in Settings → Connections."
+                : "Import character cards (PNG, JSON or CHARX), lorebooks, prompt presets and Dreamspan workflow JSON files. Import model and connection settings in Settings → Connections."
             }
           />
           <FileDrop

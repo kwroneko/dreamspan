@@ -2,9 +2,7 @@
 // any read tool (by `call_id` with zero copy tokens) or explicit snippets into a budgeted,
 // tail-injected `<working_context>` block that persists across turns and reverts on swipe.
 import { Type } from "@earendil-works/pi-ai"
-import { resolveAgentSettings } from "@dreamspan/shared/agentDefaults.ts"
-import type { RefId, RevisionId } from "@dreamspan/shared/library.ts"
-import { foldState, MAX_WORKING_PINS, type WorkingPin } from "@dreamspan/shared/state.ts"
+import { DEFAULT_WORKING_BUDGET, foldState, MAX_WORKING_PINS, type WorkingPin } from "@dreamspan/shared/state.ts"
 import { approxPinTokens } from "@dreamspan/shared/workingContext.ts"
 import { Effect } from "effect"
 import { savedToolResult, toolDataBody } from "../toolData.ts"
@@ -140,19 +138,7 @@ export const pinContext: RolloutTool<{
         })
         const state = foldState(events)
         const currentPins = state.workingPins ?? []
-        const presetBinding = state.presetBindings[""]
-        const presetDefaults = yield* context.reader
-          .GetPresetAgentDefaults({
-            userId: context.userId,
-            binding: presetBinding
-              ? {
-                  ...(presetBinding.ref === undefined ? {} : { ref: presetBinding.ref as RefId }),
-                  ...(presetBinding.revision === undefined ? {} : { revision: presetBinding.revision as RevisionId })
-                }
-              : null
-          })
-          .pipe(Effect.orElseSucceed(() => null))
-        const budget = resolveAgentSettings(state, presetDefaults).workingBudget
+        const budget = context.workingBudget ?? state.workingBudget ?? DEFAULT_WORKING_BUDGET
         const replaceSet = new Set((args.replace ?? []).map((id) => id.trim()).filter(Boolean))
 
         const pinId = args.id ? sanitizePinId(args.id) : nextPinId(currentPins)

@@ -1,3 +1,5 @@
+import { SLOT_SAME } from "@dreamspan/shared/workflowResolution.ts"
+import type { WorkflowSelection } from "./workflowSelection.ts"
 import { ChatLock } from "./PickerParts.tsx"
 // The prompt preset picker (the owner, 2026-11-01): the composer's preset chip and the Prompt
 // preset tab open this same list. A filter; Name, Modified, Used or Archived; each preset with
@@ -46,7 +48,21 @@ const lines = (items: ReadonlyArray<string>): ReactNode => (
   </span>
 )
 
-export function PresetPicker({ selection, focusRef, focus, onChosen, onNew }: PresetPickerProps) {
+export function PresetPicker(props: PresetPickerProps) {
+  return <LibraryPicker {...props} />
+}
+
+export function LibraryPicker({
+  selection,
+  focusRef,
+  focus,
+  onChosen,
+  onNew,
+  workflow = false
+}: PickerBodyProps & { selection: PresetSelection | WorkflowSelection; onNew: () => void; workflow?: boolean }) {
+  const noun = workflow ? "workflow" : "preset"
+  const title = workflow ? "Workflow" : "Prompt preset"
+  const usage = "usage" in selection ? selection.usage : undefined
   const { prefs, change } = useViewPrefs()
   const [archivedView, setArchivedView] = useState(false)
   const view: PresetView = archivedView ? "archived" : prefs.presetSort
@@ -59,7 +75,7 @@ export function PresetPicker({ selection, focusRef, focus, onChosen, onNew }: Pr
   const { live, archived, value, current } = selection
   const shown = presetsInView(view, query, live, archived)
   const q = query.trim()
-  const matchesBuiltin = q === "" || BUILTIN_PRESET_LABEL.toLowerCase().includes(q.toLowerCase())
+
   // The preset in use stays shown though archived: marked so, at the top of the other views.
   // From the click on, not from when the lists are read again: the row doesn't wait to move.
   const [holding, setHolding] = useState<LibraryRef | null>(null)
@@ -85,17 +101,19 @@ export function PresetPicker({ selection, focusRef, focus, onChosen, onNew }: Pr
       detail: presetDetail(ref, view),
       ...(archivedRow && view !== "archived" ? { badge: <Badge tone="warning">Archived</Badge> } : {}),
       tooltip: lines([
-        selection.usage === "edit"
+        usage === "edit"
           ? inUse
             ? "Shown in this editor"
             : "Opens this preset in this editor"
-          : selection.usage === "summary"
+          : usage === "summary"
             ? inUse
               ? "In use for summaries"
               : "Use this preset for summaries"
-            : inUse
-              ? `In use for the next reply in ${selection.lock?.locked ? "this chat only" : "every chat"}`
-              : `Use this preset for the next reply in ${selection.lock?.locked ? "this chat only" : "every chat"}`,
+            : "overrideNotice" in selection && selection.overrideNotice
+              ? selection.overrideNotice
+              : inUse
+                ? `In use for the next reply in ${selection.lock?.locked ? "this chat only" : "every chat"}`
+                : `Use this ${noun} for the next reply in ${selection.lock?.locked ? "this chat only" : "every chat"}`,
         ...presetTimes(ref)
       ]),
       action: archivedRow
@@ -115,31 +133,36 @@ export function PresetPicker({ selection, focusRef, focus, onChosen, onNew }: Pr
           }
     }
   }
-  const items: Array<PickerItem> = [
-    ...(pinned ? [row(pinned)] : []),
-    ...(selection.usage === undefined && view !== "archived" && matchesBuiltin
-      ? [
-          {
-            value: BUILTIN,
-            label: BUILTIN_PRESET_LABEL,
-            detail: "built in",
-            tooltip: lines([
-              value === BUILTIN
-                ? `In use for the next reply in ${selection.lock?.locked ? "this chat only" : "every chat"}`
-                : `Use the built-in default preset for the next reply in ${selection.lock?.locked ? "this chat only" : "every chat"}`,
-              "Built in: it can't be edited or archived"
-            ])
-          }
-        ]
-      : []),
-    ...shown.filter((ref) => ref.id !== pinned?.id).map(row)
+  const builtins = selection.builtins ?? [
+    { ref: BUILTIN, label: BUILTIN_PRESET_LABEL, description: "Built-in default preset" }
   ]
+  const matches = (label: string) => label.toLowerCase().includes(q.toLowerCase())
+  const items: PickerItem[] = []
+  if (usage === undefined && view !== "archived") {
+    if ("secondary" in selection && selection.secondary && matches("Same as Main"))
+      items.push({ value: SLOT_SAME, label: "Same as Main", tooltip: "Follow the Main prompt preset." })
+    for (const entry of builtins.filter((b) => matches(b.label))) {
+      items.push({
+        value: entry.ref,
+        label: entry.label,
+        ...(workflow && !items.length ? { section: "Built-in" } : {}),
+        detail: workflow ? entry.description : "Built in",
+        badge: workflow ? <Badge>Read-only</Badge> : null,
+        tooltip: lines([entry.description, "Duplicate to customize this built-in " + noun + "."])
+      })
+    }
+  }
+  const refs = [...(pinned ? [pinned] : []), ...shown.filter((r) => r.id !== pinned?.id)]
+  items.push(...refs.map((ref, i) => ({ ...row(ref), ...(workflow && i === 0 ? { section: "Your workflows" } : {}) })))
   const archivedCount = new Set([...archived, ...live].filter(isArchived).map((ref) => ref.id)).size
   return (
     <>
-      <ChatLock lock={selection.lock} kind="preset" />
+      <ChatLock lock={selection.lock} kind={noun} />
+      {"overrideNotice" in selection && selection.overrideNotice && (
+        <p className="px-2 text-xs text-muted">{selection.overrideNotice}</p>
+      )}
       <PickerSearch
-        label="Find a prompt preset"
+        label={workflow ? "Find a workflow" : "Find a prompt preset"}
         placeholder="Find by name"
         value={query}
         onChange={setQuery}
@@ -148,7 +171,7 @@ export function PresetPicker({ selection, focusRef, focus, onChosen, onNew }: Pr
         navigate={(key) => navigation.current?.searchKey(key)}
       />
       <Segmented<PresetView>
-        label="Show presets"
+        label={`Show ${noun}s`}
         value={view}
         onValueChange={(next) => {
           setArchivedView(next === "archived")
@@ -156,14 +179,14 @@ export function PresetPicker({ selection, focusRef, focus, onChosen, onNew }: Pr
         }}
         options={PRESET_VIEWS.map((option) => ({
           value: option.value,
-          description: option.description,
+          description: option.description.replace("presets", noun + "s"),
           label: option.value === "archived" && archivedCount > 0 ? `${option.label} · ${archivedCount}` : option.label
         }))}
       />
       <PickerList
         ref={navigation}
         id={listId}
-        title="Prompt preset"
+        title={title}
         items={items}
         value={value}
         onChoose={(next) => {
@@ -175,8 +198,8 @@ export function PresetPicker({ selection, focusRef, focus, onChosen, onNew }: Pr
         empty={
           view === "archived"
             ? q
-              ? `No archived preset is called “${q}”.`
-              : "No archived presets. Archive one with the box beside it to hide it from these lists; nothing is deleted."
+              ? `No archived ${noun} is called “${q}”.`
+              : `No archived ${noun}s.`
             : `Nothing is called “${q}”.`
         }
       />
@@ -205,14 +228,17 @@ export function PresetPicker({ selection, focusRef, focus, onChosen, onNew }: Pr
       <ErrorAlert error={selection.error} />
       <PickerFooterButton
         hint={
-          selection.usage === "edit"
-            ? `${NEW_PRESET_HINT}, opened in this editor`
-            : `${NEW_PRESET_HINT}, ${selection.usage === "summary" ? "chosen for summaries" : "chosen for the next reply"} and opened for editing`
+          workflow
+            ? "Create a workflow and open its settings."
+            : usage === "edit"
+              ? `${NEW_PRESET_HINT}, opened in this editor`
+              : `${NEW_PRESET_HINT}, ${usage === "summary" ? "chosen for summaries" : "chosen for the next reply"} and opened for editing`
         }
         icon="plus"
+        disabled={"pending" in selection && selection.pending}
         onClick={onNew}
       >
-        New preset…
+        New {noun}…
       </PickerFooterButton>
     </>
   )
@@ -248,6 +274,8 @@ export function useNewPreset(selection: PresetSelection, place: string) {
  */
 export function PresetPickerPopover({
   selection,
+  tabs,
+  scopeKey,
   trigger,
   triggerLabel,
   triggerClassName,
@@ -256,6 +284,8 @@ export function PresetPickerPopover({
   footer,
   place
 }: {
+  tabs?: ReactNode
+  scopeKey?: string
   selection: PresetSelection
   trigger: ReactNode
   triggerLabel: string
@@ -280,17 +310,21 @@ export function PresetPickerPopover({
         {...(footer === undefined ? {} : { footer })}
       >
         {(body) => (
-          <SlotOutlet
-            slot={presetPickers}
-            props={{
-              ...body,
-              selection,
-              onNew: () => {
-                body.onChosen()
-                created.start()
-              }
-            }}
-          />
+          <>
+            {tabs}
+            <SlotOutlet
+              key={scopeKey}
+              slot={presetPickers}
+              props={{
+                ...body,
+                selection,
+                onNew: () => {
+                  body.onChosen()
+                  created.start()
+                }
+              }}
+            />
+          </>
         )}
       </PickerPopover>
       {created.dialog}

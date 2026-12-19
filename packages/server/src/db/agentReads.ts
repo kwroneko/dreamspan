@@ -7,7 +7,8 @@ import { budgetTokens } from "@dreamspan/shared/imageTokens.ts"
 import { WorkerAssembler } from "../assembler/assembler.ts"
 import { prepareTextTokens } from "../assembler/textTokens.ts"
 import { providerRequest } from "../assembler/wire.ts"
-import type { AssembledRequest, ModelInput } from "../assembler/types.ts"
+import type { AssembledRequest, ModelInput, StageWire, WireContext } from "../assembler/types.ts"
+import { sliceTranscriptStages } from "../agent/workflowEngine.ts"
 import { liveSuffix } from "../agent/messages.ts"
 import { forTarget, rolloutRequest } from "../agent/wire.ts"
 import type { Tool } from "@earendil-works/pi-ai"
@@ -45,9 +46,9 @@ import { knowsSql, readKnowers } from "./knowers.ts"
 import { threadStretches } from "./threadStretches.ts"
 import { foldState, type FoldableEvent } from "@dreamspan/shared/state.ts"
 import { readBackgroundHolds } from "./backgroundMedia.ts"
-import { stateEventsThrough } from "./stateRead.ts"
+import { stateEventRowsThrough } from "./stateRead.ts"
 import { withoutPurged } from "./stateRefs.ts"
-import { imageExcludedIn, originalSql } from "./forkState.ts"
+import { eventApplies, imageExcludedIn, originalSql } from "./forkState.ts"
 import type { CardDoc } from "@dreamspan/shared/docs/card.ts"
 import { chatKinds } from "@dreamspan/shared/chatKinds.ts"
 import { resolveLcm } from "@dreamspan/shared/lcmSettings.ts"
@@ -791,20 +792,63 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
         let prepDurationMs: number | null = null
         if (row.sent_context) {
           try {
-            const sent = JSON.parse(row.sent_context) as {
-              readonly phases?: { readonly prep?: { readonly requestIds?: ReadonlyArray<string> } }
+            const sent = JSON.parse(row.sent_context) as WireContext
+            let upstreamIds: Array<string> = []
+            if (sent.stages && Object.keys(sent.stages).length > 0) {
+              const order = sent.stageOrder ?? Object.keys(sent.stages)
+              for (const sid of order) {
+                const sw = sent.stages[sid]
+                if (!sw) continue
+                if (sw.stageKind === "reply") break
+                if (sw.requestIds?.length) upstreamIds.push(...sw.requestIds)
+              }
+            } else if (sent.phases?.prep?.requestIds?.length) {
+              upstreamIds = [...sent.phases.prep.requestIds]
             }
-            const prepIds = sent.phases?.prep?.requestIds ?? []
-            if (prepIds.length > 0) {
+            if (upstreamIds.length > 0) {
               const [dur] = yield* sql<{ readonly ms: number | null }>`
                 SELECT sum(max(0, ended_at - started_at)) AS ms FROM llm_requests
-                WHERE id IN ${sql.in([...prepIds])} AND owner_user_id = ${userId} AND ended_at IS NOT NULL`
+                WHERE id IN ${sql.in(upstreamIds)} AND owner_user_id = ${userId} AND ended_at IS NOT NULL`
               if (dur?.ms !== null && dur?.ms !== undefined) prepDurationMs = dur.ms
             }
           } catch {
             // Ignore malformed sent_context_json.
           }
         }
+        const sidecarRows = yield* sql<{
+          readonly id: string
+          readonly agent_handle: string | null
+          readonly transcript: string | null
+          readonly sent_context: string | null
+          readonly snapshot: string | null
+        }>`
+          SELECT r.id, r.agent_handle, p.transcript_json AS transcript, p.sent_context_json AS sent_context,
+            p.context_snapshot_json AS snapshot
+          FROM rollouts r LEFT JOIN rollout_payloads p ON p.rollout_id = r.id
+          WHERE r.spawned_by_rollout_id = ${row.rollout_id} AND r.role = 'sidecar'
+          ORDER BY r.created_at ASC, r.id ASC`
+        const sidecars = sidecarRows.map((sc) => {
+          let stageId = sc.agent_handle || "sidecar"
+          let stageName = sc.agent_handle || "Sidecar"
+          if (sc.snapshot) {
+            try {
+              const snap = JSON.parse(sc.snapshot) as {
+                readonly sidecar?: { readonly stageId?: string; readonly stageName?: string }
+              }
+              if (snap.sidecar?.stageId) stageId = snap.sidecar.stageId
+              if (snap.sidecar?.stageName) stageName = snap.sidecar.stageName
+            } catch {
+              // ignore malformed snapshot
+            }
+          }
+          return {
+            rolloutId: sc.id,
+            stageId,
+            stageName,
+            transcript: sc.transcript,
+            sentContext: sc.sent_context
+          }
+        })
         return {
           chatId: row.chat_id as ChatId,
           slotId: row.slot_id as SlotId,
@@ -814,10 +858,11 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
           snapshot: row.snapshot,
           transcript: row.transcript,
           sentContext: row.sent_context,
-          prepDurationMs
+          prepDurationMs,
+          ...(sidecars.length > 0 ? { sidecars } : {})
         }
       }).pipe(query("SplitSwipeMaterial")),
-    RolloutTranscript: ({ userId, versionId, phase }) =>
+    RolloutTranscript: ({ userId, versionId, phase, stageId }) =>
       Effect.gen(function* () {
         const [row] = yield* sql<{
           readonly transcript: string | null
@@ -841,103 +886,241 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
           WHERE v.id = ${versionId} AND c.owner_user_id = ${userId}
             AND v.deleted_at IS NULL AND s.deleted_at IS NULL AND c.deleted_at IS NULL`
         if (!row) return yield* new NotFound({ entity: "version", id: versionId })
-        if (phase === "sidecar") {
-          const [sc] = yield* sql<{
+        if (phase === "sidecar" || stageId !== undefined) {
+          const scRows = yield* sql<{
+            readonly id: string
+            readonly agent_handle: string | null
             readonly transcript: string | null
             readonly tools: string | null
             readonly model: string | null
             readonly turn_cap: number | null
+            readonly sidecar_meta: string | null
           }>`
-            SELECT p.transcript_json AS transcript,
+            SELECT r.id, r.agent_handle, p.transcript_json AS transcript,
               json_extract(p.context_snapshot_json, '$.agent.tools') AS tools,
               json_extract(p.context_snapshot_json, '$.inputs.model') AS model,
-              json_extract(p.context_snapshot_json, '$.agent.turnCap') AS turn_cap
+              json_extract(p.context_snapshot_json, '$.agent.turnCap') AS turn_cap,
+              json_extract(p.context_snapshot_json, '$.sidecar') AS sidecar_meta
             FROM rollouts r LEFT JOIN rollout_payloads p ON p.rollout_id = r.id
             WHERE r.spawned_by_rollout_id = ${row.rollout_id} AND r.role = 'sidecar'
-            ORDER BY r.created_at DESC, r.id DESC LIMIT 1`
-          if (!sc) return { tools: [], entries: [], cut: [] }
-          const scTools = sc.tools ? (JSON.parse(sc.tools) as ReadonlyArray<FrozenTool>) : []
-          const scMessages = sc.transcript ? (JSON.parse(sc.transcript) as ReadonlyArray<AgentMessage>) : []
-          const scTurnCap = sc.turn_cap ?? Number.MAX_SAFE_INTEGER
-          const scCount = yield* prepareTextTokens(
-            assembler.textCounters.list(),
-            sc.model ? (JSON.parse(sc.model) as ModelInput) : null
-          )
-          return {
-            tools: scTools.map((t) => ({
-              name: t.name,
-              label: t.label,
-              description: t.description,
-              parameters: t.parameters,
-              ...(t.capability ? { capability: t.capability } : {}),
-              ...(t.titleField ? { titleField: t.titleField } : {}),
-              effect: t.effect,
-              tokens: scCount(JSON.stringify({ name: t.name, description: t.description, parameters: t.parameters })),
-              ...(t.deferred ? { deferred: true } : {})
-            })),
-            entries: transcriptEntries(
-              scMessages,
-              scTools.length,
-              scTurnCap,
-              placedSteps(scMessages, scTools, true, versionId)
-            ),
-            cut: []
-          }
-        }
-        const tools = row.tools ? (JSON.parse(row.tools) as ReadonlyArray<FrozenTool>) : []
-        const rawMessages = row.transcript ? (JSON.parse(row.transcript) as ReadonlyArray<AgentMessage>) : []
-
-        // Separate split-model phases: Write is a plain single request with no agentic steps;
-        // Prep and Post-sync each show only their own turns.
-        const sentPhases = row.sent
-          ? (JSON.parse(row.sent) as { readonly phases?: Record<string, unknown> }).phases
-          : undefined
-        let hasSplitWrite = sentPhases?.write !== undefined
-        if (!sentPhases && tools.length > 0) {
-          const modelCount = yield* sql<{ readonly n: number }>`
-            SELECT count(DISTINCT model_key) AS n FROM llm_requests INDEXED BY llm_requests_rollout
-            WHERE rollout_id = ${row.rollout_id} AND owner_user_id = ${userId}`
-          if ((modelCount[0]?.n ?? 0) > 1) hasSplitWrite = true
-        }
-        const effectivePhase = hasSplitWrite ? (phase ?? "write") : phase
-        const writeSplitAt = rawMessages.findIndex(
-          (m) =>
-            (m as { readonly role?: string; readonly phase?: string }).role === "rpSplitPhase" &&
-            (m as { readonly phase?: string }).phase === "write"
-        )
-        const postSplitAt = rawMessages.findIndex(
-          (m) =>
-            (m as { readonly role?: string; readonly phase?: string }).role === "rpSplitPhase" &&
-            (m as { readonly phase?: string }).phase === "post"
-        )
-        const hasPrepPhase = sentPhases?.prep !== undefined
-        if (effectivePhase === "write" && writeSplitAt < 0 && hasPrepPhase) {
-          return { tools: [], entries: [], cut: [] }
-        }
-        const firstSplitAt =
-          writeSplitAt >= 0 && postSplitAt >= 0
-            ? Math.min(writeSplitAt, postSplitAt)
-            : writeSplitAt >= 0
-              ? writeSplitAt
-              : postSplitAt
-        const messages =
-          effectivePhase === "post"
-            ? postSplitAt >= 0
-              ? rawMessages.slice(postSplitAt + 1)
+            ORDER BY r.created_at DESC, r.id DESC`
+          const parsedSidecars = scRows.map((sc) => {
+            const meta = sc.sidecar_meta
+              ? (JSON.parse(sc.sidecar_meta) as { readonly stageId?: string; readonly stageName?: string })
+              : null
+            return {
+              ...sc,
+              stageId: meta?.stageId ?? sc.agent_handle ?? "sidecar",
+              stageName: meta?.stageName ?? sc.agent_handle ?? "Sidecar"
+            }
+          })
+          const matchedSidecar =
+            stageId !== undefined ? parsedSidecars.find((sc) => sc.stageId === stageId) : parsedSidecars[0]
+          if (matchedSidecar) {
+            const scTools = matchedSidecar.tools ? (JSON.parse(matchedSidecar.tools) as ReadonlyArray<FrozenTool>) : []
+            const scMessages = matchedSidecar.transcript
+              ? (JSON.parse(matchedSidecar.transcript) as ReadonlyArray<AgentMessage>)
               : []
-            : effectivePhase === "write"
-              ? writeSplitAt >= 0
-                ? postSplitAt > writeSplitAt
-                  ? rawMessages.slice(writeSplitAt + 1, postSplitAt)
-                  : rawMessages.slice(writeSplitAt + 1)
-                : postSplitAt >= 0
-                  ? rawMessages.slice(0, postSplitAt)
+            const scTurnCap = matchedSidecar.turn_cap ?? Number.MAX_SAFE_INTEGER
+            const scCount = yield* prepareTextTokens(
+              assembler.textCounters.list(),
+              matchedSidecar.model ? (JSON.parse(matchedSidecar.model) as ModelInput) : null
+            )
+            return {
+              tools: scTools.map((t) => ({
+                name: t.name,
+                label: t.label,
+                description: t.description,
+                parameters: t.parameters,
+                ...(t.capability ? { capability: t.capability } : {}),
+                ...(t.titleField ? { titleField: t.titleField } : {}),
+                effect: t.effect,
+                tokens: scCount(JSON.stringify({ name: t.name, description: t.description, parameters: t.parameters })),
+                ...(t.deferred ? { deferred: true } : {}),
+                ...(t.mcp
+                  ? {
+                      mcp: {
+                        connection: t.mcp.connection,
+                        connectionName: t.mcp.connectionName,
+                        host: t.mcp.host,
+                        listedAt: t.mcp.listedAt ?? null
+                      }
+                    }
+                  : {})
+              })),
+              entries: transcriptEntries(
+                scMessages,
+                scTools.length,
+                scTurnCap,
+                placedSteps(scMessages, scTools, true, versionId)
+              ),
+              cut: [],
+              stageId: matchedSidecar.stageId,
+              stageName: matchedSidecar.stageName,
+              stageKind: "stage" as const
+            }
+          }
+          if (phase === "sidecar") return { tools: [], entries: [], cut: [] }
+        }
+        const allTools = row.tools ? (JSON.parse(row.tools) as ReadonlyArray<FrozenTool>) : []
+        const rawMessages = row.transcript ? (JSON.parse(row.transcript) as ReadonlyArray<AgentMessage>) : []
+        const sentObj = row.sent ? (JSON.parse(row.sent) as WireContext) : null
+        const sentStages = sentObj?.stages
+        const sentStageOrder = sentObj?.stageOrder ?? (sentStages ? Object.keys(sentStages) : [])
+        const segments = sliceTranscriptStages(rawMessages)
+
+        let tools: ReadonlyArray<FrozenTool> = allTools
+        let messages: ReadonlyArray<AgentMessage> = rawMessages
+        let outStageId: string | undefined
+        let outStageName: string | undefined
+        let outStageKind: "reply" | "stage" | undefined
+
+        const filterStageTools = (sw: StageWire | undefined, kind: "reply" | "stage"): ReadonlyArray<FrozenTool> => {
+          const decls = sw?.toolDeclarations?.definitions
+          if (decls) {
+            const names = new Set(
+              Object.values(decls).map((raw) => (JSON.parse(raw) as { readonly name: string }).name)
+            )
+            return allTools.filter((t) => names.has(t.name))
+          }
+          return kind === "reply" ? [] : allTools
+        }
+
+        if (stageId !== undefined) {
+          const sw = sentStages?.[stageId]
+          const seg = segments.find((s) => s.stageId === stageId)
+          outStageId = stageId
+          outStageName = sw?.stageName ?? seg?.stageName ?? stageId
+          outStageKind = sw?.stageKind ?? seg?.kind ?? "stage"
+          if (!seg) {
+            return {
+              tools: [],
+              entries: [],
+              cut: [],
+              stageId: outStageId,
+              stageName: outStageName,
+              stageKind: outStageKind
+            }
+          }
+          tools = filterStageTools(sw, outStageKind)
+          messages = seg.messages
+        } else if (sentStages && sentStageOrder.length > 0) {
+          if (phase !== undefined) {
+            const matchingIds = sentStageOrder.filter(
+              (sid) => sentStages[sid]?.phase === phase || (phase === "write" && sentStages[sid]?.stageKind === "reply")
+            )
+            if (matchingIds.length === 1) {
+              const sid = matchingIds[0]!
+              const sw = sentStages[sid]!
+              const seg = segments.find((s) => s.stageId === sid)
+              outStageId = sid
+              outStageName = sw.stageName
+              outStageKind = sw.stageKind
+              if (!seg) {
+                return {
+                  tools: [],
+                  entries: [],
+                  cut: [],
+                  stageId: outStageId,
+                  stageName: outStageName,
+                  stageKind: outStageKind
+                }
+              }
+              tools = filterStageTools(sw, sw.stageKind)
+              messages = seg.messages
+            } else if (matchingIds.length > 1) {
+              const firstSw = sentStages[matchingIds[0]!]!
+              outStageId = firstSw.stageId
+              outStageName = firstSw.stageName
+              outStageKind = firstSw.stageKind
+              const idSet = new Set(matchingIds)
+              messages = segments.filter((s) => idSet.has(s.stageId)).flatMap((s) => s.messages)
+            } else {
+              return { tools: [], entries: [], cut: [] }
+            }
+          } else if (sentStageOrder.length > 1) {
+            const replyId = sentStageOrder.find((sid) => sentStages[sid]?.stageKind === "reply")
+            if (replyId) {
+              const sw = sentStages[replyId]!
+              const seg = segments.find((s) => s.stageId === replyId)
+              outStageId = replyId
+              outStageName = sw.stageName
+              outStageKind = "reply"
+              if (!seg) {
+                return {
+                  tools: [],
+                  entries: [],
+                  cut: [],
+                  stageId: outStageId,
+                  stageName: outStageName,
+                  stageKind: "reply" as const
+                }
+              }
+              tools = filterStageTools(sw, "reply")
+              messages = seg.messages
+            }
+          } else {
+            const onlyId = sentStageOrder[0]!
+            const sw = sentStages[onlyId]
+            if (sw) {
+              outStageId = sw.stageId
+              outStageName = sw.stageName
+              outStageKind = sw.stageKind
+            }
+            const seg = segments.find((s) => s.stageId === onlyId)
+            if (seg) messages = seg.messages
+          }
+        } else {
+          // Legacy split-model phases fallback: Write is a plain single request with no agentic steps;
+          // Prep and Post-sync each show only their own turns.
+          const sentPhases = sentObj?.phases
+          let hasSplitWrite = sentPhases?.write !== undefined
+          if (!sentPhases && allTools.length > 0) {
+            const modelCount = yield* sql<{ readonly n: number }>`
+              SELECT count(DISTINCT model_key) AS n FROM llm_requests INDEXED BY llm_requests_rollout
+              WHERE rollout_id = ${row.rollout_id} AND owner_user_id = ${userId}`
+            if ((modelCount[0]?.n ?? 0) > 1) hasSplitWrite = true
+          }
+          const effectivePhase = hasSplitWrite ? (phase ?? "write") : phase
+          const writeSplitAt = rawMessages.findIndex(
+            (m) =>
+              (m as { readonly role?: string; readonly phase?: string }).role === "rpSplitPhase" &&
+              (m as { readonly phase?: string }).phase === "write"
+          )
+          const postSplitAt = rawMessages.findIndex(
+            (m) =>
+              (m as { readonly role?: string; readonly phase?: string }).role === "rpSplitPhase" &&
+              (m as { readonly phase?: string }).phase === "post"
+          )
+          const hasPrepPhase = sentPhases?.prep !== undefined
+          if (effectivePhase === "write" && writeSplitAt < 0 && hasPrepPhase) {
+            return { tools: [], entries: [], cut: [] }
+          }
+          const firstSplitAt =
+            writeSplitAt >= 0 && postSplitAt >= 0
+              ? Math.min(writeSplitAt, postSplitAt)
+              : writeSplitAt >= 0
+                ? writeSplitAt
+                : postSplitAt
+          messages =
+            effectivePhase === "post"
+              ? postSplitAt >= 0
+                ? rawMessages.slice(postSplitAt + 1)
+                : []
+              : effectivePhase === "write"
+                ? writeSplitAt >= 0
+                  ? postSplitAt > writeSplitAt
+                    ? rawMessages.slice(writeSplitAt + 1, postSplitAt)
+                    : rawMessages.slice(writeSplitAt + 1)
+                  : postSplitAt >= 0
+                    ? rawMessages.slice(0, postSplitAt)
+                    : rawMessages
+                : effectivePhase === "prep"
+                  ? (firstSplitAt >= 0 ? rawMessages.slice(0, firstSplitAt) : rawMessages).filter(
+                      (m) => (m as { readonly splitPhase?: string }).splitPhase !== "write"
+                    )
                   : rawMessages
-              : effectivePhase === "prep"
-                ? (firstSplitAt >= 0 ? rawMessages.slice(0, firstSplitAt) : rawMessages).filter(
-                    (m) => (m as { readonly splitPhase?: string }).splitPhase !== "write"
-                  )
-                : rawMessages
+        }
         const turnCap = row.turn_cap ?? Number.MAX_SAFE_INTEGER
         const branches = row.transcript
           ? yield* sql<{ readonly reason: string; readonly fork_index: number; readonly messages_json: string }>`
@@ -969,6 +1152,9 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
               ORDER BY c.started_at, c.id`
           : []
         return {
+          ...(outStageId !== undefined ? { stageId: outStageId } : {}),
+          ...(outStageName !== undefined ? { stageName: outStageName } : {}),
+          ...(outStageKind !== undefined ? { stageKind: outStageKind } : {}),
           ...(mcpCalls.length
             ? {
                 mcpCalls: mcpCalls.map((c) => ({
@@ -1089,7 +1275,7 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
         }
       }).pipe(query("ListActivity")),
 
-    ListStoryVisualAssets: ({ userId, chatId, forkId, leafSlotId, rolloutId }) =>
+    ListStoryVisualAssets: ({ userId, chatId, forkId, leafSlotId, versionId, rolloutId }) =>
       Effect.gen(function* () {
         const [chat] = yield* sql<{ readonly id: string; readonly current_fork_id: string }>`
           SELECT id, current_fork_id FROM chats WHERE id = ${chatId} AND owner_user_id = ${userId} AND deleted_at IS NULL`
@@ -1101,10 +1287,27 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
           readonly split_chat: number
         }>`SELECT id, tip_slot_id, split_chat FROM forks WHERE id = ${effectiveFork} AND chat_id = ${chatId}`
         const targetLeaf = (leafSlotId ?? forkRow?.tip_slot_id ?? null) as SlotId | null
-        const rawEvents = yield* stateEventsThrough(sql, chatId, targetLeaf, forkRow?.id ?? null)
+        const rawEvents = yield* stateEventRowsThrough(sql, chatId, targetLeaf, forkRow?.id ?? null)
+        const versionEvents = versionId
+          ? yield* sql<{
+              readonly id: string
+              readonly key: string
+              readonly scope: string | null
+              readonly value_json: string
+            }>`
+              SELECT e.id, e.key, e.scope, e.value_json
+              FROM state_events e
+              JOIN versions v ON v.id = e.version_id AND v.deleted_at IS NULL
+              JOIN slots s ON s.id = v.slot_id AND s.chat_id = ${chatId}
+              WHERE e.chat_id = ${chatId} AND e.version_id = ${versionId}
+                AND ${forkRow ? eventApplies(sql, forkRow.id, "e") : sql`e.superseded_by_changeset IS NULL`}
+              ORDER BY e.seq`
+          : []
+        const seenEventIds = new Set(rawEvents.map((e) => e.id))
+        const mergedEvents = [...rawEvents, ...versionEvents.filter((e) => !seenEventIds.has(e.id))]
         const filtered = yield* withoutPurged(
           sql,
-          rawEvents.map((e) => ({
+          mergedEvents.map((e) => ({
             scope: e.scope,
             data: { key: e.key, value: JSON.parse(e.value_json) }
           })) as Array<FoldableEvent>
@@ -1227,41 +1430,79 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
           readonly altText: string | null
           readonly excluded: boolean
         }> = []
-        if (targetLeaf && forkRow) {
+        const seenAtt = new Set<string>()
+        if (forkRow) {
           const fork: string | null =
             forkId != null
               ? forkRow.id
-              : ((yield* forkThrough(sql, chatId, targetLeaf, chat.current_fork_id))?.id ?? forkRow.id)
-          const rows = yield* sql<{
-            media_id: string
-            version_id: string
-            speaker_entity_id: string | null
-            alt_text: string | null
-            excluded: number
-          }>`
-            WITH RECURSIVE path(id, depth_n) AS (
-              SELECT id, 1 FROM slots WHERE id = ${targetLeaf} AND chat_id = ${chatId}
-              UNION ALL
-              SELECT s.parent_slot_id, p.depth_n + 1 FROM slots s JOIN path p ON s.id = p.id
-              WHERE s.parent_slot_id IS NOT NULL AND p.depth_n < 80
-            )
-            SELECT va.media_id, v.id AS version_id, v.speaker_entity_id, va.alt_text,
-              ${imageExcludedIn(sql, fork, `(${originalSql("v")})`, "va.media_id")} AS excluded
-            FROM path p
-            JOIN slots s ON s.id = p.id
-            JOIN versions v ON v.id = ${shownIn(sql, fork, "s")}
-            JOIN version_attachments va ON va.version_id = v.id AND va.kind <> 'file'
-            WHERE NOT ${slotDeletedIn(sql, fork, "s")}
-            ORDER BY p.depth_n ASC, va.ordinal DESC
-            LIMIT 12`
-          for (const row of rows) {
-            recentAttachments.push({
-              mediaId: row.media_id,
-              versionId: row.version_id,
-              speakerName: row.speaker_entity_id ? (nameByEntity.get(row.speaker_entity_id) ?? null) : null,
-              altText: row.alt_text,
-              excluded: row.excluded === 1
-            })
+              : targetLeaf
+                ? ((yield* forkThrough(sql, chatId, targetLeaf, chat.current_fork_id))?.id ?? forkRow.id)
+                : forkRow.id
+          if (versionId) {
+            const curRows = yield* sql<{
+              media_id: string
+              version_id: string
+              speaker_entity_id: string | null
+              alt_text: string | null
+              excluded: number
+            }>`
+              SELECT va.media_id, v.id AS version_id, v.speaker_entity_id, va.alt_text,
+                ${imageExcludedIn(sql, fork, `(${originalSql("v")})`, "va.media_id")} AS excluded
+              FROM versions v
+              JOIN slots s ON s.id = v.slot_id AND s.chat_id = ${chatId}
+              JOIN version_attachments va ON va.version_id = v.id AND va.kind <> 'file'
+              WHERE v.id = ${versionId} AND v.deleted_at IS NULL
+              ORDER BY va.ordinal DESC
+              LIMIT 12`
+            for (const row of curRows) {
+              const key = `${row.version_id}:${row.media_id}`
+              if (seenAtt.has(key)) continue
+              seenAtt.add(key)
+              recentAttachments.push({
+                mediaId: row.media_id,
+                versionId: row.version_id,
+                speakerName: row.speaker_entity_id ? (nameByEntity.get(row.speaker_entity_id) ?? null) : null,
+                altText: row.alt_text,
+                excluded: row.excluded === 1
+              })
+            }
+          }
+          if (targetLeaf && recentAttachments.length < 12) {
+            const rows = yield* sql<{
+              media_id: string
+              version_id: string
+              speaker_entity_id: string | null
+              alt_text: string | null
+              excluded: number
+            }>`
+              WITH RECURSIVE path(id, depth_n) AS (
+                SELECT id, 1 FROM slots WHERE id = ${targetLeaf} AND chat_id = ${chatId}
+                UNION ALL
+                SELECT s.parent_slot_id, p.depth_n + 1 FROM slots s JOIN path p ON s.id = p.id
+                WHERE s.parent_slot_id IS NOT NULL AND p.depth_n < 80
+              )
+              SELECT va.media_id, v.id AS version_id, v.speaker_entity_id, va.alt_text,
+                ${imageExcludedIn(sql, fork, `(${originalSql("v")})`, "va.media_id")} AS excluded
+              FROM path p
+              JOIN slots s ON s.id = p.id
+              JOIN versions v ON v.id = ${shownIn(sql, fork, "s")}
+              JOIN version_attachments va ON va.version_id = v.id AND va.kind <> 'file'
+              WHERE NOT ${slotDeletedIn(sql, fork, "s")}
+              ORDER BY p.depth_n ASC, va.ordinal DESC
+              LIMIT 12`
+            for (const row of rows) {
+              if (recentAttachments.length >= 12) break
+              const key = `${row.version_id}:${row.media_id}`
+              if (seenAtt.has(key)) continue
+              seenAtt.add(key)
+              recentAttachments.push({
+                mediaId: row.media_id,
+                versionId: row.version_id,
+                speakerName: row.speaker_entity_id ? (nameByEntity.get(row.speaker_entity_id) ?? null) : null,
+                altText: row.alt_text,
+                excluded: row.excluded === 1
+              })
+            }
           }
         }
 
@@ -1274,6 +1515,9 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
                     SELECT ${rolloutId}
                     UNION SELECT spawned_by_rollout_id FROM rollouts WHERE id = ${rolloutId} AND spawned_by_rollout_id IS NOT NULL
                     UNION SELECT id FROM rollouts WHERE spawned_by_rollout_id = ${rolloutId}
+                    UNION SELECT sibling.id FROM rollouts cur
+                      JOIN rollouts sibling ON sibling.spawned_by_rollout_id = cur.spawned_by_rollout_id
+                      WHERE cur.id = ${rolloutId} AND cur.spawned_by_rollout_id IS NOT NULL
                   )
                 ORDER BY rm.created_at DESC LIMIT 20`).map((r) => ({
               mediaId: r.media_id,

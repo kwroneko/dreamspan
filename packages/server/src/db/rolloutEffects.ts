@@ -527,7 +527,8 @@ export const makeRolloutEffectHandlers = (steps: LibrarySteps) => {
       snapshot,
       mode,
       forkId,
-      versionId
+      versionId,
+      stageId
     }) =>
       Effect.gen(function* () {
         const [ownedModel] = yield* sql<{ id: string }>`
@@ -559,6 +560,7 @@ export const makeRolloutEffectHandlers = (steps: LibrarySteps) => {
           effectiveFork = forkId
         }
         const now = Date.now()
+        const handle = stageId?.trim() || "sidecar"
         yield* sql`INSERT INTO rollouts (
           id, chat_id, kind, status, slot_id, leaf_slot_id, parent_rollout_id,
           spawned_by_rollout_id, spawned_by_call_id, agent_handle,
@@ -567,7 +569,7 @@ export const makeRolloutEffectHandlers = (steps: LibrarySteps) => {
           fork_id, step_count, mode, created_at, started_at, updated_at
         ) VALUES (
           ${rolloutId}, ${parent.chat_id}, ${parent.kind}, 'running', ${parent.slot_id}, ${parent.leaf_slot_id}, NULL,
-          ${parentRolloutId}, ${`sidecar:${rolloutId}`}, 'sidecar',
+          ${parentRolloutId}, ${`sidecar:${rolloutId}`}, ${handle},
           'sidecar', ${connectionId}, ${modelId}, 'background', '[]',
           NULL, NULL, NULL,
           ${effectiveFork}, 0, ${mode}, ${now}, ${now}, ${now}

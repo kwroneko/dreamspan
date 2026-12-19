@@ -1,3 +1,4 @@
+import { isBuiltinRef } from "@dreamspan/shared/builtins/slots.ts"
 import { useNavigate, useSearch } from "@tanstack/react-router"
 import type { PresetContext } from "@dreamspan/shared/inspectorApi.ts"
 import type { ChatNotePosition } from "@dreamspan/shared/editorApi.ts"
@@ -39,9 +40,9 @@ interface Workspace {
   store: (ref: RefId, chatNote?: ChatNotePosition) => EditorStore
   edits: { tracker: UnsavedTracker; stores: ReadonlyMap<string, EditorStore> }
   /** Opens an entry's editor in its own tab (features/workbench), beside the chat. */
-  open: (ref: RefId, focus?: string) => void
+  open: (ref: string, focus?: string) => void
   /** That tab's URL, for the opener's link. */
-  href: (ref: RefId, focus?: string) => string
+  href: (ref: string, focus?: string) => string
   close: () => void
   context: PresetContext | null | undefined
   chat: WorkspaceChat | undefined
@@ -85,9 +86,9 @@ export function PresetWorkspace({
   const tab = useWorkbenchTab()
   const navigate = useNavigate()
   const search = useSearch({ strict: false }) as Record<string, unknown>
-  const href = (ref: RefId, focus?: string) =>
+  const href = (ref: string, focus?: string) =>
     editorHref(ref, focus, chat, tab?.tabId, search[presetSectionKey("column", ref)])
-  const open = (ref: RefId, focus?: string) => {
+  const open = (ref: string, focus?: string) => {
     // The chat it's opened from stays open beside its editor.
     if (tab) workbench?.pin(tab.tabId)
     if (compact) onOpen?.()
@@ -229,7 +230,7 @@ export function BoundScroll({ children }: { children: ReactNode }) {
 
 /** An entry's editor, as a tab of its own: bound to the chat it's opened from (live.ts). */
 const editorHref = (
-  ref: RefId,
+  ref: string,
   focus: string | undefined,
   chat: WorkspaceChat | undefined,
   sourceId: string | undefined,
@@ -294,7 +295,7 @@ export function ChatBoundEditor({
     </Region>
   ) : (
     children({
-      store: live.workspace.store(refId),
+      store: isBuiltinRef(refId) ? undefined : live.workspace.store(refId),
       context: live.workspace.context,
       current: live.workspace.chat,
       session: live.session

@@ -1,3 +1,5 @@
+import { Link } from "@tanstack/react-router"
+import { runStages } from "./runStages.ts"
 // A reply's generation time and tokens under its portrait, as ST shows them ("12.4s",
 // "384t"; parity finding 5, msgmeta): two message details (messageDetails.tsx). For a reply
 // generated here, elapsed seconds and output tokens summed over the requests behind its text
@@ -670,6 +672,47 @@ function ModelMetricsCard({ group, disambiguate }: { group: ModelMetricsGroup; d
   )
 }
 
+// Request details are large. Only fetch them while this popover is open.
+function StageMetrics({ entry, session }: MessageDetailProps) {
+  const [rows, setRows] = useState<ReturnType<typeof runStages>>([])
+  const versionId = entry.version.id
+  useEffect(() => {
+    let live = true
+    void session
+      .call((client) => client("GetRunContext", { versionId }))
+      .then((result) => {
+        if (!live || !result.ok) return
+        session.rememberRunStages(result.value)
+        setRows(runStages(result.value))
+      })
+    return () => {
+      live = false
+    }
+  }, [session, versionId])
+  if (rows.length < 2) return null
+  const fork = session.snapshot().forkId
+  return (
+    <nav
+      aria-label="Requests by stage"
+      className="flex max-h-36 shrink-0 flex-col overflow-y-auto border-b border-border pb-1 text-xs"
+    >
+      {rows.map((row) => (
+        <Link
+          key={row.key}
+          to="/chats/$chatId/context/$versionId"
+          params={{ chatId: session.id, versionId: entry.version.id }}
+          search={{ ...(fork ? { fork } : {}), ...row.search }}
+          className="flex items-baseline gap-2 rounded-md p-1 outline-none hover:bg-surface-raised focus-visible:ring-2 focus-visible:ring-focus"
+        >
+          <span className="min-w-0 flex-1 truncate text-accent">{row.label}</span>
+          <span className="max-w-1/2 truncate text-muted">{row.model}</span>
+          <span className="tabular-nums">{requestsText(row.requests)}</span>
+        </Link>
+      ))}
+    </nav>
+  )
+}
+
 function Figure({ which, ...props }: MessageDetailProps & { which: "time" | "tokens" | "cost" }) {
   const figures = useFigures(props)
   const [open, setOpen] = useState(false)
@@ -706,6 +749,11 @@ function Figure({ which, ...props }: MessageDetailProps & { which: "time" | "tok
         align="start"
         hint={<MetricsHoverHint figures={figures} />}
       >
+        {open &&
+          props.session.snapshot().chat?.kind === "rp" &&
+          props.entry.version.writer === "model" &&
+          !props.entry.version.recorded &&
+          props.entry.version.context !== null && <StageMetrics key={props.entry.version.id} {...props} />}
         {groups && figures.metrics ? (
           <div className="flex min-h-0 flex-col gap-2 overflow-y-auto">
             <div className="flex items-baseline justify-between gap-3 rounded-md border border-border bg-surface-raised px-2.5 py-1.5 text-xs tabular-nums">

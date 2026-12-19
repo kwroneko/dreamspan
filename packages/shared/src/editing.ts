@@ -10,7 +10,10 @@ import { LorebookDoc } from "./docs/lorebook.ts"
 import { NOTE_SCHEMA_VERSION, NoteDoc, upgradedCondition } from "./docs/note.ts"
 import { withMain } from "./presetOrder.ts"
 import { PresetDoc } from "./docs/preset.ts"
+import { newWorkflowDoc, validateWorkflowDoc, WorkflowDoc } from "./docs/workflow.ts"
 import type { Doc, EntityKind } from "./library.ts"
+
+export { newWorkflowDoc }
 
 export type FieldPath = ReadonlyArray<string | number>
 
@@ -319,7 +322,8 @@ const setAtCow = (
 /** Lists whose elements have ids, by kind: a path names their elements by id, never by index. */
 const IDENTIFIED: Partial<Record<EntityKind, ReadonlyArray<string>>> = {
   card: ["modules", "character_book/entries", "regex"],
-  preset: ["prompts", "order", "regex", "lorebooks"]
+  preset: ["prompts", "order", "regex", "lorebooks"],
+  workflow: ["stages", "slots/models", "slots/presets", "slots/tools"]
 }
 
 /** Whether a path goes into a list with ids by an index, where a reorder would move it to another element. */
@@ -364,7 +368,8 @@ const PROTECTED: Partial<Record<EntityKind, ReadonlySet<string>>> = {
   ]),
   preset: new Set(["schema_version", "regex_approved", ...HTML_APPROVALS]),
   // A slot's link changes only by picking, saving as or unlinking a shared note.
-  note: new Set(["schema_version", "owner", "link"])
+  note: new Set(["schema_version", "owner", "link"]),
+  workflow: new Set(["schema_version"])
 }
 
 /**
@@ -459,7 +464,13 @@ export const withValues = (doc: Doc, values: ReadonlyArray<{ readonly path: Fiel
   return copy
 }
 
-const SCHEMAS = { card: CardDoc, preset: PresetDoc, note: NoteDoc, lorebook: LorebookDoc } as const
+const SCHEMAS = {
+  card: CardDoc,
+  preset: PresetDoc,
+  note: NoteDoc,
+  lorebook: LorebookDoc,
+  workflow: WorkflowDoc
+} as const
 
 /** Whether documents of this kind have a schema to be checked against. */
 export const hasSchema = (kind: EntityKind): kind is keyof typeof SCHEMAS => Object.hasOwn(SCHEMAS, kind)
@@ -478,11 +489,24 @@ export const validateDoc = (
   | { readonly ok: false; readonly problems: ReadonlyArray<string>; readonly paths: ReadonlyArray<FieldPath> } => {
   if (!hasSchema(kind)) return { ok: false, problems: [`A ${kind} can't be edited yet.`], paths: [] }
   const result = Schema.decodeUnknownResult(SCHEMAS[kind] as Schema.Codec<unknown, unknown>)(doc)
-  if (Result.isSuccess(result))
+  if (Result.isSuccess(result)) {
+    if (kind === "workflow") {
+      const workflowIssues = validateWorkflowDoc(result.success as WorkflowDoc).slice(0, 20)
+      if (workflowIssues.length > 0) {
+        return {
+          ok: false,
+          problems: workflowIssues.map(
+            (issue) => `${issue.path.map(String).join(".") || "the document"}: ${issue.message}`
+          ),
+          paths: workflowIssues.map((issue) => issue.path)
+        }
+      }
+    }
     return {
       ok: true,
       doc: (kind === "preset" ? withMain(result.success as PresetDoc) : result.success) as Doc
     }
+  }
   const issues = formatIssues(result.failure.issue).issues.slice(0, 20)
   return {
     ok: false,

@@ -15,12 +15,13 @@ import {
   Placement
 } from "@dreamspan/shared/docs/note.ts"
 import { PRESET_SCHEMA_VERSION } from "@dreamspan/shared/docs/preset.ts"
-import { ImportIssue, ImportReport } from "@dreamspan/shared/importReport.ts"
+import { WORKFLOW_SCHEMA_VERSION } from "@dreamspan/shared/docs/workflow.ts"
+import { ImportIssue, ImportReport, ReportBuilder, shownList } from "@dreamspan/shared/importReport.ts"
 import type { Doc, EntityKind } from "@dreamspan/shared/library.ts"
 import { Context, Effect, Layer, Predicate, Schema } from "effect"
 import { importCard } from "../formats/cardImport.ts"
 import { isStPresetFile } from "../formats/preset.ts"
-import { attempt, defaultLimits, type FormatError } from "../formats/safety.ts"
+import { attempt, defaultLimits, type FormatError, parseJson } from "../formats/safety.ts"
 import { AuthorNoteLorePlace, importLorebook } from "../formats/worldInfo.ts"
 import { OUR_EXTENSION } from "../formats/lorebook.ts"
 import { docHash, searchText } from "../db/documents.ts"
@@ -312,6 +313,122 @@ const presetImporter: Importer = {
     })
 }
 
+const MAX_WORKFLOW_BYTES = 2 * 1024 * 1024
+const WORKFLOW_FORMAT = "dreamspan-workflow"
+const WORKFLOW_TOP_KEYS = new Set([
+  "format",
+  "name",
+  "label",
+  "schema_version",
+  "description",
+  "spoiler_safe",
+  "working_budget",
+  "slots",
+  "stages"
+])
+const WORKFLOW_SLOT_GROUP_KEYS = new Set(["models", "presets", "tools"])
+const WORKFLOW_MODEL_SLOT_KEYS = new Set(["id", "scope", "label", "description", "cardinality"])
+const WORKFLOW_PRESET_SLOT_KEYS = new Set(["id", "scope", "label", "description"])
+const WORKFLOW_TOOL_SLOT_KEYS = new Set(["id", "scope", "label", "description", "required", "suggestedKinds"])
+const WORKFLOW_STAGE_KEYS = new Set([
+  "id",
+  "name",
+  "enabled",
+  "kind",
+  "after",
+  "blocking",
+  "modelSlot",
+  "presetSlot",
+  "subagentModelSlot",
+  "builtinTools",
+  "toolSlots",
+  "instructions",
+  "handoffs",
+  "includeAutoSummary",
+  "receiveReplyReasoning",
+  "allowPass",
+  "outputContract",
+  "sendNudge",
+  "requestCap"
+])
+const WORKFLOW_HANDOFF_KEYS = new Set(["to", "mode", "allowEmpty"])
+
+const collectUnexpectedKeys = (obj: unknown, allowed: ReadonlySet<string>, prefix: string, found: Array<string>) => {
+  if (!Predicate.isObject(obj) || Array.isArray(obj)) return
+  for (const key of Object.keys(obj)) {
+    if (!allowed.has(key)) found.push(prefix ? `${prefix}.${key}` : key)
+  }
+}
+
+const workflowImporter: Importer = {
+  id: WORKFLOW_FORMAT,
+  detect: (file) => file.container === "json" && file.keys.has("slots") && file.keys.has("stages"),
+  parse: (bytes, fileName) =>
+    attempt(() => {
+      const r = new ReportBuilder()
+      const parsed = parseJson(bytes, MAX_WORKFLOW_BYTES, defaultLimits, r)
+      if (!Predicate.isObject(parsed) || Array.isArray(parsed)) {
+        r.add("error", "workflow.unrecognized", "The file isn't a Dreamspan workflow JSON object.")
+        return { report: r.build(WORKFLOW_FORMAT), library: null, files: [] }
+      }
+      const unexpected: Array<string> = []
+      collectUnexpectedKeys(parsed, WORKFLOW_TOP_KEYS, "", unexpected)
+      if (Predicate.isObject(parsed.slots) && !Array.isArray(parsed.slots)) {
+        collectUnexpectedKeys(parsed.slots, WORKFLOW_SLOT_GROUP_KEYS, "slots", unexpected)
+        if (Array.isArray(parsed.slots.models)) {
+          parsed.slots.models.forEach((s, i) =>
+            collectUnexpectedKeys(s, WORKFLOW_MODEL_SLOT_KEYS, `slots.models[${i}]`, unexpected)
+          )
+        }
+        if (Array.isArray(parsed.slots.presets)) {
+          parsed.slots.presets.forEach((s, i) =>
+            collectUnexpectedKeys(s, WORKFLOW_PRESET_SLOT_KEYS, `slots.presets[${i}]`, unexpected)
+          )
+        }
+        if (Array.isArray(parsed.slots.tools)) {
+          parsed.slots.tools.forEach((s, i) =>
+            collectUnexpectedKeys(s, WORKFLOW_TOOL_SLOT_KEYS, `slots.tools[${i}]`, unexpected)
+          )
+        }
+      }
+      if (Array.isArray(parsed.stages)) {
+        parsed.stages.forEach((stage, i) => {
+          collectUnexpectedKeys(stage, WORKFLOW_STAGE_KEYS, `stages[${i}]`, unexpected)
+          if (Predicate.isObject(stage) && Array.isArray(stage.handoffs)) {
+            stage.handoffs.forEach((h, hIdx) =>
+              collectUnexpectedKeys(h, WORKFLOW_HANDOFF_KEYS, `stages[${i}].handoffs[${hIdx}]`, unexpected)
+            )
+          }
+        })
+      }
+      if (unexpected.length > 0) {
+        r.add(
+          "warning",
+          "workflow.field_stripped",
+          `Unexpected or instance-local workflow fields were stripped on import: ${shownList(unexpected.slice(0, 20))}.`
+        )
+      }
+      const checked = validateDoc("workflow", parsed)
+      if (!checked.ok) {
+        for (const problem of checked.problems) r.add("error", "workflow.invalid", problem)
+        return { report: r.build(WORKFLOW_FORMAT), library: null, files: [] }
+      }
+      const rawName =
+        typeof parsed.name === "string" ? parsed.name : typeof parsed.label === "string" ? parsed.label : ""
+      return {
+        report: r.build(WORKFLOW_FORMAT),
+        library: {
+          kind: "workflow",
+          label: labelFrom(rawName, baseName(fileName)),
+          doc: checked.doc,
+          schemaVersion: WORKFLOW_SCHEMA_VERSION,
+          note: null
+        },
+        files: []
+      }
+    })
+}
+
 const cardV1Importer: Importer = { ...cardImporter, id: "card-v1", detect: (file) => file.keys.has("name") }
 
 /** The registry with the built-in importers registered for the layer's lifetime. */
@@ -319,7 +436,7 @@ export const layer = Layer.effect(
   Importers,
   Effect.gen(function* () {
     const registry = makeRegistry<Importer>()
-    for (const importer of [cardImporter, lorebookImporter, presetImporter, cardV1Importer]) {
+    for (const importer of [cardImporter, lorebookImporter, workflowImporter, presetImporter, cardV1Importer]) {
       yield* registry.register(importer)
     }
     return registry
@@ -396,7 +513,9 @@ export const parsedFile = (
     library: library && {
       kind: library.kind,
       label: library.label,
-      ...encoded(library.kind === "preset" && docCheck?.ok ? docCheck.doc : library.doc),
+      ...encoded(
+        (library.kind === "preset" || library.kind === "workflow") && docCheck?.ok ? docCheck.doc : library.doc
+      ),
       schemaVersion: library.schemaVersion,
       noteDocJson: library.note && JSON.stringify(library.note),
       ...(library.notes?.length ? { notesDocJson: library.notes.map((note) => JSON.stringify(note)) } : {})
@@ -440,7 +559,7 @@ export const parseFile = (bytes: Uint8Array, fileName: string) =>
           report: failed(
             "unknown",
             "file.unrecognized",
-            "This isn't a character card, World Info file or chat-completion preset that this app can import."
+            "This isn't a character card, World Info file, workflow, or chat-completion preset that this app can import."
           ),
           library: null,
           files: []

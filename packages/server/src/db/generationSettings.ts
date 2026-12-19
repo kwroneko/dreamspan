@@ -9,9 +9,12 @@ import type { ConnectionId, ModelId } from "@dreamspan/shared/providers.ts"
 import type { GlobalRegex } from "@dreamspan/shared/regexScripts.ts"
 import { Effect } from "effect"
 import type { SqlClient } from "effect/sql"
+import { isBuiltinRef } from "@dreamspan/shared/builtins/slots.ts"
+import { getBuiltinWorkflow } from "@dreamspan/shared/builtins/workflows.ts"
 
 export const DEFAULT_PERSONA = "chat.persona"
 export const DEFAULT_MODEL = "generation.model"
+export const DEFAULT_WORKFLOW = "workflow.default"
 export const DEFAULT_SPLIT_MODE = "generation.split_mode"
 export const DEFAULT_PREP_MODEL = "generation.prep_model"
 export const DEFAULT_PREP_POST_SYNC = "generation.prep_post_sync"
@@ -41,6 +44,18 @@ export const ownedPreset = (sql: SqlClient.SqlClient, userId: UserId, ref: strin
     WHERE r.id = ${ref} AND e.owner_user_id = ${userId} AND e.kind = 'preset' AND e.deleted_at IS NULL`.pipe(
     Effect.map(([row]) => row?.n === 1)
   )
+
+/** A live workflow ref of the user's. */
+export const ownedWorkflowRef = (sql: SqlClient.SqlClient, userId: UserId, ref: string) =>
+  sql<{ n: number }>`
+    SELECT count(*) AS n FROM entity_refs r JOIN entities e ON e.id = r.entity_id
+    WHERE r.id = ${ref} AND e.owner_user_id = ${userId} AND e.kind = 'workflow' AND e.deleted_at IS NULL`.pipe(
+    Effect.map(([row]) => row?.n === 1)
+  )
+
+/** Validates a workflow ref: either a registered `builtin:<id>` workflow or an owned live workflow ref. */
+export const isValidWorkflowRef = (sql: SqlClient.SqlClient, userId: UserId, ref: string) =>
+  isBuiltinRef(ref) ? Effect.succeed(getBuiltinWorkflow(ref) !== undefined) : ownedWorkflowRef(sql, userId, ref)
 
 /** A live, unarchived card in this account's persona folder. */
 export const ownedPersona = (sql: SqlClient.SqlClient, userId: UserId, entityId: string) =>
@@ -134,6 +149,9 @@ export const readDefaults = (sql: SqlClient.SqlClient, userId: UserId) =>
     const sidecarTimingRaw = yield* setting(sql, userId, DEFAULT_SIDECAR_TIMING)
     const sidecarTiming =
       sidecarTimingRaw === "during_write" || sidecarTimingRaw === "after_write" ? sidecarTimingRaw : null
+    const workflowRaw = yield* setting(sql, userId, DEFAULT_WORKFLOW)
+    const workflow =
+      typeof workflowRaw === "string" && (yield* isValidWorkflowRef(sql, userId, workflowRaw)) ? workflowRaw : null
     return new GenerationDefaults({
       persona: personaOk ? (persona as EntityId) : null,
       model: modelOk ? { connection: model!.connection as ConnectionId, model: model!.model as ModelId } : null,
@@ -149,7 +167,8 @@ export const readDefaults = (sql: SqlClient.SqlClient, userId: UserId) =>
         ? { judge: { connection: judge!.connection as ConnectionId, model: judge!.model as ModelId } }
         : {}),
       ...((yield* setting(sql, userId, JUDGE_ENDINGS)) === true ? { judgeEndings: true } : {}),
-      preset: presetOk ? (preset as RefId) : null
+      preset: presetOk ? (preset as RefId) : null,
+      ...(workflow !== null ? { workflow } : {})
     })
   })
 

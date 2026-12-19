@@ -131,7 +131,11 @@ export class AgentApi extends RpcGroup.make(
   }),
   /** A version's run after its request, verbatim, with the tools it was offered; empty for a plain reply. */
   Rpc.make("GetRunTranscript", {
-    payload: { versionId: VersionId, phase: Schema.optionalKey(SplitPhase) },
+    payload: {
+      versionId: VersionId,
+      phase: Schema.optionalKey(SplitPhase),
+      stageId: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)))
+    },
     success: RunTranscript,
     error: Schema.Union([NotFound, ServerError])
   }),

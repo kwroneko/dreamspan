@@ -1,3 +1,10 @@
+import { isBuiltinRef } from "@dreamspan/shared/builtins/slots.ts"
+import { getBuiltinPreset } from "@dreamspan/shared/builtins/presets.ts"
+import { getBuiltinWorkflow } from "@dreamspan/shared/builtins/workflows.ts"
+import { BuiltinPresetPage, BuiltinWorkflowPage } from "./BuiltinWorkflow.tsx"
+import { WorkflowEditor } from "./WorkflowEditor.tsx"
+import { WorkflowActions } from "../library/WorkflowActions.tsx"
+import type { ChatSession } from "../chat/session.ts"
 import { addedTo, DeleteLorebookButton } from "./StandaloneLorebook.tsx"
 import { RefVariants } from "./RefVariants.tsx"
 import { CenterHeaderContent, compactHeaderControls } from "../../ui/CenterHeader.tsx"
@@ -95,6 +102,7 @@ const savedNotice = (saved: SavedRef) => {
 export function Editor({
   refId,
   suppliedStore,
+  session,
   context,
   focus,
   current,
@@ -102,6 +110,7 @@ export function Editor({
 }: {
   refId: RefId
   suppliedStore?: EditorStore
+  session?: ChatSession | undefined
   context?: PresetContext | null | undefined
   focus?: string | undefined
   /** The chat it's opened over, for a rename's "only in this chat". */
@@ -259,7 +268,9 @@ export function Editor({
           ? "Note editor"
           : ref.kind === "preset"
             ? "Preset editor"
-            : "Editor"
+            : ref.kind === "workflow"
+              ? "Workflow editor"
+              : "Editor"
   return (
     <SearchNavigation value={searchMatch}>
       <Region label={region} className={onClose ? "flex min-h-0 flex-1 flex-col" : "contents"}>
@@ -409,6 +420,7 @@ export function Editor({
                           Make a variant
                         </Button>
                         <SlotOutlet slot={editorActions} props={{ store }} />
+                        {ref.kind === "workflow" && <WorkflowActions entry={ref} store={store} onClose={onClose} />}
                         {ref.kind === "lorebook" && <DeleteLorebookButton store={store} onClose={onClose} />}
                       </>
                     )
@@ -526,6 +538,7 @@ export function Editor({
                 }
               />
             )}
+            {ref.kind === "workflow" && <WorkflowEditor store={store} session={session} layout="document" />}
             {ref.kind === "note" && (
               <Card>
                 <NoteFields store={store} />
@@ -554,6 +567,10 @@ export function EditorPage() {
   const shownFocus = typeof focus === "string" ? focus : undefined
   // Opened from a chat (PresetWorkspace): the chat's stores and context while it's open, and
   // a Close that returns to it.
+  const builtin = refId && isBuiltinRef(refId) ? refId : undefined
+  const workflow = builtin && getBuiltinWorkflow(builtin)
+  const preset = builtin && getBuiltinPreset(builtin)
+  if (builtin && !workflow && !preset) return <p role="status">Built-in item unavailable.</p>
   const fromChat = typeof chat === "string" && chat !== ""
   // A source's card opened from a chat's panel: for reading, never through the chat's editable
   // store; its tab still scrolls on its own, as one opened from a chat does.
@@ -571,7 +588,11 @@ export function EditorPage() {
       <EnsurePortraitViewer>
         <ChatBoundEditor key={refId} refId={refId as RefId} focus={shownFocus} chatId={chat as string} onClose={close}>
           {(bound) =>
-            own && !bound.session ? (
+            workflow ? (
+              <BuiltinWorkflowPage refId={workflow.ref} session={bound.session} onClose={close} />
+            ) : preset ? (
+              <BuiltinPresetPage builtin={preset} onClose={close} />
+            ) : own && !bound.session ? (
               <BoundScroll>
                 <own.component refId={refId as RefId} />
               </BoundScroll>
@@ -580,6 +601,7 @@ export function EditorPage() {
                 refId={refId as RefId}
                 focus={shownFocus}
                 {...(bound.store ? { suppliedStore: bound.store } : {})}
+                session={bound.session}
                 context={bound.context}
                 current={bound.current}
                 {...(close ? { onClose: close } : {})}
@@ -590,6 +612,8 @@ export function EditorPage() {
       </EnsurePortraitViewer>
     )
   }
+  if (workflow) return <BuiltinWorkflowPage key={refId} refId={workflow.ref} />
+  if (preset) return <BuiltinPresetPage key={refId} builtin={preset} />
   if (own) return <own.component key={refId} refId={refId as RefId} />
   return (
     <EnsurePortraitViewer>

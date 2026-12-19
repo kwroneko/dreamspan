@@ -60,6 +60,14 @@ const NOTE_LABELS: Record<string, string> = {
   agent_editable: "The agent may edit it"
 }
 
+const WORKFLOW_LABELS: Record<string, string> = {
+  description: "Description",
+  spoiler_safe: "Spoiler-safe steps (DM mode)",
+  working_budget: "Working context budget",
+  slots: "Slots",
+  stages: "Stages"
+}
+
 /** A lorebook entry's fields as the entry table names them, after ST. */
 const ENTRY_LABELS: Record<string, string> = {
   comment: "Title",
@@ -77,7 +85,8 @@ const ENTRY_LABELS: Record<string, string> = {
 const LABELS: Partial<Record<EntityKind, Record<string, string>>> = {
   card: CARD_LABELS,
   preset: PRESET_LABELS,
-  note: NOTE_LABELS
+  note: NOTE_LABELS,
+  workflow: WORKFLOW_LABELS
 }
 
 const words = (key: string) => {
@@ -88,9 +97,9 @@ const words = (key: string) => {
 /** What an element of a list is called: its name or title, else its id. */
 const elementName = (doc: Doc, path: FieldPath, removedFrom?: Doc) => {
   const element = (getAt(doc, path) ?? (removedFrom && getAt(removedFrom, path))) as
-    { name?: unknown; title?: unknown; comment?: unknown } | undefined
-  // A lorebook entry's title is its `comment`, as in ST.
-  const name = element?.name || element?.title || element?.comment
+    { name?: unknown; title?: unknown; comment?: unknown; label?: unknown } | undefined
+  // A lorebook entry's title is its `comment`, as in ST; a workflow slot's title is its `label`.
+  const name = element?.name || element?.title || element?.comment || element?.label
   const segment = String(path.at(-1))
   return typeof name === "string" && name !== "" ? `“${name}”` : segment.slice(segment.indexOf("=") + 1)
 }
@@ -109,10 +118,23 @@ export const fieldLabel = (kind: EntityKind, doc: Doc, path: FieldPath, removedF
     const book = (at: Doc | undefined) => (at && (getAt(at, ["character_book"]) as Doc | undefined)) ?? undefined
     return `${first}: ${fieldLabel("lorebook", book(doc) ?? {}, [second, ...rest], book(removedFrom))}`
   }
+  // A workflow's slot lists sit under `slots/<models|presets|tools>/id=<slotId>`.
+  if (kind === "workflow" && top === "slots" && (second === "models" || second === "presets" || second === "tools")) {
+    const slotGroup = { models: "Model slot", presets: "Preset slot", tools: "Tool slot" }[second]
+    const [third, ...afterSlot] = rest
+    if (third === undefined) return `${first}: ${words(second)}`
+    if (third === ORDER_UNIT) return `${slotGroup} order`
+    const head =
+      typeof third === "number"
+        ? `${slotGroup} ${third + 1}`
+        : `${slotGroup} ${elementName(doc, [top, second, third], removedFrom)}`
+    return afterSlot.length > 0 ? `${head}: ${afterSlot.map((k) => words(String(k))).join(" ")}` : head
+  }
   const part = (key: unknown) =>
     (kind === "lorebook" && top === "entries" && ENTRY_LABELS[String(key)]) || words(String(key))
   const singular =
-    { prompts: "Prompt", modules: "Module", regex: "Regex script", entries: "Entry" }[String(top)] ?? first
+    { prompts: "Prompt", modules: "Module", regex: "Regex script", entries: "Entry", stages: "Stage" }[String(top)] ??
+    first
   if (typeof second === "number") {
     const named = elementName(doc, [top!, second], removedFrom)
     const head = named.startsWith("“") ? `${singular} ${named}` : `${first} ${second + 1}`
@@ -191,8 +213,20 @@ export const builtinSearchable = (kind: EntityKind, doc: Doc): ReadonlyArray<Sea
   }
   if (kind === "preset") {
     const utility = getAt(doc, ["utility_prompts"])
+    const prompts = getAt(doc, ["prompts"])
+    const promptFields = Array.isArray(prompts)
+      ? prompts.flatMap((element: Record<string, unknown>) => {
+          const id = String(element.identifier)
+          // Pure placement markers (`agentInstructions`, `stageHandoffs`) carry no editable content.
+          const fields = id === "agentInstructions" || id === "stageHandoffs" ? ["name"] : ["name", "content"]
+          return strings(
+            doc,
+            fields.map((field) => ["prompts", `identifier=${id}`, field])
+          )
+        })
+      : []
     return [
-      ...identified(doc, "prompts", "identifier", ["name", "content"]).map(label),
+      ...promptFields.map(label),
       ...strings(doc, [
         ["prefill", "assistant"],
         ["prefill", "impersonation"]
@@ -205,6 +239,43 @@ export const builtinSearchable = (kind: EntityKind, doc: Doc): ReadonlyArray<Sea
         ])
       ).map(label),
       ...regexScriptFields(kind, doc)
+    ]
+  }
+  if (kind === "workflow") {
+    const stages = getAt(doc, ["stages"])
+    const stageFields = Array.isArray(stages)
+      ? stages.flatMap((element: Record<string, unknown>) => {
+          const id = String(element.id)
+          const hasTools =
+            (Array.isArray(element.builtinTools) ? element.builtinTools.length : 0) +
+              (Array.isArray(element.toolSlots) ? element.toolSlots.length : 0) >
+            0
+          const fields =
+            element.kind === "reply" && hasTools ? ["name", "instructions", "sendNudge"] : ["name", "instructions"]
+          return strings(
+            doc,
+            fields.map((field) => ["stages", `id=${id}`, field])
+          )
+        })
+      : []
+    const slotFields = (group: "models" | "presets" | "tools") => {
+      const elements = getAt(doc, ["slots", group])
+      if (!Array.isArray(elements)) return []
+      return elements.flatMap((element: Record<string, unknown>) => {
+        // Built-in shared slot labels are canonical and read-only; only custom slots have editable labels.
+        const fields = element.scope === "custom" ? ["label", "description"] : ["description"]
+        return strings(
+          doc,
+          fields.map((field) => ["slots", group, `id=${String(element.id)}`, field])
+        )
+      })
+    }
+    return [
+      ...strings(doc, [["description"]]).map(label),
+      ...stageFields.map(label),
+      ...slotFields("models").map(label),
+      ...slotFields("presets").map(label),
+      ...slotFields("tools").map(label)
     ]
   }
   return strings(doc, [["title"], ["content"]]).map(label)
@@ -269,10 +340,10 @@ export const libraryReplaceKinds = makeRegistry<{
   readonly fields: (doc: Doc) => ReadonlyArray<Searchable>
   readonly validate: (doc: unknown) => ReturnType<typeof validateDoc>
 }>([
-  ...(["card", "lorebook", "preset", "note"] as const).map((kind) => ({
+  ...(["card", "lorebook", "preset", "note", "workflow"] as const).map((kind) => ({
     id: kind,
     one: kind,
-    many: { card: "Cards", lorebook: "Lorebooks", preset: "Presets", note: "Notes" }[kind],
+    many: { card: "Cards", lorebook: "Lorebooks", preset: "Presets", note: "Notes", workflow: "Workflows" }[kind],
     fields: (doc: Doc) => coreLibraryTextFields(kind, doc),
     validate: (doc: unknown) => validateDoc(kind, doc)
   }))

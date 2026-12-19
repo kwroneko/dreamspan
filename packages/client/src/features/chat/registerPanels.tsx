@@ -38,27 +38,13 @@ export const registerPanels = () => [
     order: 20,
     icon: "model",
     component: lazyPanel(
-      () =>
-        Promise.all([import("./GenerationControls.tsx"), import("../pickers/PanelPickers.tsx")]).then(([m, p]) => ({
-          default: ({ session, view }: PanelProps) => (
-            <>
-              <p.ModelTabPicker session={session} />
-              <m.GenerationSettingsPanel session={session} view={view} kind="model" />
-            </>
-          )
-        })),
+      () => import("./GenerationControls.tsx").then((m) => ({ default: m.GenerationSettingsPanel })),
       "model"
     ),
-    // The model is the account's: chosen and its settings edited here before the first send too.
     pending: lazyPending(
       () =>
-        Promise.all([import("./GenerationControls.tsx"), import("../pickers/PanelPickers.tsx")]).then(([m, p]) => ({
-          default: ({ view }: PendingPanelProps) => (
-            <>
-              <p.ModelTabPicker session={null} />
-              <m.GenerationSettingsPanel session={null} view={view} kind="model" />
-            </>
-          )
+        import("./GenerationControls.tsx").then((m) => ({
+          default: () => <m.GenerationSettingsPanel session={null} />
         })),
       "model"
     )
@@ -70,32 +56,18 @@ export const registerPanels = () => [
     description: "The prompt preset the next reply is built with, to choose and edit.",
     order: 30,
     icon: "preset",
-    component: lazyPanel(
-      () =>
-        Promise.all([import("./PresetTab.tsx"), import("../pickers/PanelPickers.tsx")]).then(([m, p]) => ({
-          // The picker is its own mount above the tab's content (pickers/PanelPickers.tsx).
-          default: ({ session, view }: PanelProps) => (
-            <>
-              <p.PresetTabPicker session={session} />
-              <m.PresetTab session={session} view={view} />
-            </>
-          )
-        })),
-      "preset"
-    ),
-    // Before the first send too: the account's preset, chosen and edited the same way.
-    pending: lazyPending(
-      () =>
-        Promise.all([import("./PresetTab.tsx"), import("../pickers/PanelPickers.tsx")]).then(([m, p]) => ({
-          default: () => (
-            <>
-              <p.PresetTabPicker session={null} />
-              <m.PendingPresetTab />
-            </>
-          )
-        })),
-      "preset"
-    )
+    component: lazyPanel(() => import("./PresetTab.tsx").then((m) => ({ default: m.PresetTab })), "preset"),
+    pending: lazyPending(() => import("./PresetTab.tsx").then((m) => ({ default: m.PendingPresetTab })), "preset")
+  }),
+  chatPanels.register({
+    id: "workflow",
+    label: "Workflow",
+    order: 35,
+    icon: "branch",
+    description: "Choose a story workflow and edit its stages, slots and instructions.",
+    holdsEditor: (ref) => ref.kind === "workflow",
+    component: lazyPanel(() => import("./WorkflowTab.tsx").then((m) => ({ default: m.WorkflowTab })), "workflow"),
+    pending: lazyPending(() => import("./WorkflowTab.tsx").then((m) => ({ default: m.PendingWorkflowTab })), "workflow")
   }),
   chatPanels.register({
     id: "cast",

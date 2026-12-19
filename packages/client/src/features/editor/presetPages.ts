@@ -1,4 +1,3 @@
-import { SEND_NUDGE_PROMPT } from "@dreamspan/shared/agentInstructions.ts"
 import type { FieldPath } from "@dreamspan/shared/editing.ts"
 import { endOfRequestText } from "@dreamspan/shared/endOfRequest.ts"
 
@@ -28,17 +27,6 @@ export const presetPages = [
     ]
   },
   {
-    value: "tools",
-    label: "Tools",
-    description: "Story tools, model workflow and recovery instructions.",
-    sections: [
-      { id: "defaults", label: "Tool defaults", detail: "Built-in tools and MCP servers" },
-      { id: "workflow", label: "Workflow", detail: "Models, reply format and limits" },
-      { id: "split", label: "Split models", detail: "Prep, post-reply and sidecar instructions" },
-      { id: "nudge", label: "Unsent replies", detail: "Reminder to use the send tool" }
-    ]
-  },
-  {
     value: "scripts",
     label: "Scripts",
     description: "Regex scripts, panel permissions and saved media.",
@@ -57,14 +45,10 @@ export function presetSectionFor([key, field]: FieldPath): PresetSection {
     case "prompts": {
       const id = String(field).replace(/^identifier=/, "")
       if (endOfRequestText(id)) return "end"
-      return id === SEND_NUDGE_PROMPT.identifier ? "nudge" : "prompts"
+      return "prompts"
     }
     case "utility_prompts":
       switch (field) {
-        case "prep_prompt":
-        case "post_sync_prompt":
-        case "sidecar_prompt":
-          return "split"
         case "merge_section_prompt":
         case "merge_join_prompt":
         case "absent_gap_prompt":
@@ -90,8 +74,6 @@ export function presetSectionFor([key, field]: FieldPath): PresetSection {
     case "regex":
     case "regex_approved":
       return "regex"
-    case "agent_defaults":
-      return "defaults"
     case "html_scripts_approved":
     case "html_network_approved":
       return "panels"

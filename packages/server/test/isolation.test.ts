@@ -77,6 +77,8 @@ interface Party {
   readonly modelId: ModelId
   readonly refId: RefId
   readonly loreRefId: RefId
+  readonly workflowRefId: RefId
+  readonly workflowEntityId: EntityId
   readonly requestId: LlmRequestId
   readonly password: string
   /** The session cookie, for the HTTP routes. */
@@ -4571,6 +4573,152 @@ const matrix: { readonly [Tag in Rpc.Tag<AppRpcs>]: Entry } = {
         yield* refused(actor.api.DeleteLorebook({ refId: owner.editor.cardRefId }), "NotFound")
       })
   },
+  // --- Story Workflows & slot bindings (spec/WORKFLOWS.md)
+  ListBuiltinWorkflows: {
+    probe: (actor) =>
+      Effect.gen(function* () {
+        const list = yield* actor.api.ListBuiltinWorkflows({})
+        assert.isTrue(list.some((w) => w.ref === "builtin:plain"))
+      })
+  },
+  GetBuiltinWorkflow: {
+    probe: (actor, owner) =>
+      Effect.gen(function* () {
+        const found = yield* actor.api.GetBuiltinWorkflow({ id: "plain" })
+        assert.strictEqual(found.ref, "builtin:plain")
+        yield* refused(actor.api.GetBuiltinWorkflow({ id: owner.workflowRefId }), "NotFound")
+      })
+  },
+  ListBuiltinPresets: {
+    probe: (actor) =>
+      Effect.gen(function* () {
+        const list = yield* actor.api.ListBuiltinPresets({})
+        assert.isTrue(list.some((p) => p.ref === "builtin:default"))
+      })
+  },
+  GetBuiltinPreset: {
+    probe: (actor, owner) =>
+      Effect.gen(function* () {
+        const found = yield* actor.api.GetBuiltinPreset({ id: "default" })
+        assert.strictEqual(found.ref, "builtin:default")
+        yield* refused(actor.api.GetBuiltinPreset({ id: owner.refId }), "NotFound")
+      })
+  },
+  CreateWorkflow: {
+    probe: (actor, owner) =>
+      Effect.gen(function* () {
+        const created = yield* actor.api.CreateWorkflow({ label: `${actor.user.handle} workflow` })
+        assert.strictEqual(created.kind, "workflow")
+        assert.isFalse((yield* owner.api.ListLibrary({ kind: "workflow" })).some((r) => r.id === created.id))
+      })
+  },
+  DeleteWorkflow: {
+    probe: (actor, owner) =>
+      Effect.gen(function* () {
+        yield* refused(actor.api.DeleteWorkflow({ refId: owner.workflowRefId }), "NotFound")
+        yield* refused(actor.api.DeleteWorkflow({ refId: owner.refId }), "NotFound")
+      })
+  },
+  DuplicateBuiltinWorkflow: {
+    probe: (actor, owner) =>
+      Effect.gen(function* () {
+        const duplicated = yield* actor.api.DuplicateBuiltinWorkflow({
+          id: "ttrpg-gm",
+          label: `${actor.user.handle} GM copy`,
+          copyCustomBindings: true
+        })
+        assert.strictEqual(duplicated.kind, "workflow")
+        const actorBindings = yield* actor.api.GetSlotBindings({})
+        assert.notInclude(JSON.stringify(actorBindings), owner.modelId)
+        assert.notInclude(JSON.stringify(actorBindings), owner.connectionId)
+      })
+  },
+  DuplicateBuiltinPreset: {
+    probe: (actor, owner) =>
+      Effect.gen(function* () {
+        const duplicated = yield* actor.api.DuplicateBuiltinPreset({
+          id: "default",
+          label: `${actor.user.handle} Default copy`
+        })
+        assert.strictEqual(duplicated.kind, "preset")
+        assert.isFalse((yield* owner.api.ListLibrary({ kind: "preset" })).some((r) => r.id === duplicated.id))
+      })
+  },
+  GetSlotBindings: {
+    probe: (actor, owner) =>
+      Effect.gen(function* () {
+        const seen = JSON.stringify(yield* actor.api.GetSlotBindings({}))
+        assert.notInclude(seen, owner.connectionId)
+        assert.notInclude(seen, owner.modelId)
+        assert.notInclude(seen, owner.refId)
+        assert.notInclude(seen, owner.mcpConnectionId)
+        assert.notInclude(seen, owner.workflowEntityId)
+      })
+  },
+  SetSlotModelBinding: {
+    probe: (actor, owner) =>
+      Effect.gen(function* () {
+        yield* refused(
+          actor.api.SetSlotModelBinding({
+            scopeKey: "builtin:model:agent",
+            picks: [`${owner.connectionId} ${owner.modelId}`]
+          }),
+          "NotFound"
+        )
+        yield* refused(
+          actor.api.SetSlotModelBinding({
+            scopeKey: `custom:${owner.workflowEntityId}:model:custom_slot`,
+            picks: [`${actor.connectionId} ${actor.modelId}`]
+          }),
+          "NotFound"
+        )
+      })
+  },
+  SetSlotPresetBinding: {
+    probe: (actor, owner) =>
+      Effect.gen(function* () {
+        yield* refused(
+          actor.api.SetSlotPresetBinding({
+            scopeKey: "builtin:preset:agent",
+            binding: { ref: owner.refId }
+          }),
+          "NotFound"
+        )
+        yield* refused(
+          actor.api.SetSlotPresetBinding({
+            scopeKey: `custom:${owner.workflowEntityId}:preset:custom_slot`,
+            binding: { ref: actor.refId }
+          }),
+          "NotFound"
+        )
+      })
+  },
+  SetSlotToolBinding: {
+    probe: (actor, owner) =>
+      Effect.gen(function* () {
+        yield* refused(
+          actor.api.SetSlotToolBinding({
+            scopeKey: "builtin:tool:research",
+            items: [{ kind: "mcp_server", connectionId: owner.mcpConnectionId }]
+          }),
+          "NotFound"
+        )
+        yield* refused(
+          actor.api.SetSlotToolBinding({
+            scopeKey: "builtin:tool:images",
+            items: [{ kind: "image_model", connection: owner.connectionId, model: owner.modelId }]
+          }),
+          "NotFound"
+        )
+        yield* refused(
+          actor.api.SetSlotToolBinding({
+            scopeKey: `custom:${owner.workflowEntityId}:tool:custom_slot`,
+            items: [{ kind: "builtin", toolId: "roll_dice" }]
+          }),
+          "NotFound"
+        )
+      })
+  },
   // --- Branches, the recycle bin, the composer, notices
   SwitchBranch: {
     probe: (actor, owner) =>
@@ -5309,6 +5457,15 @@ const seed = Effect.gen(function* () {
       yield* importCard("Theirs.")
       const pendingCardRefId = pendingCard.id
       const pendingNoteRefId = yield* pending(note.id, ["content"])
+      const workflow = yield* api.CreateWorkflow({ label: `${user.handle}'s workflow` })
+      yield* api.SetSlotModelBinding({
+        scopeKey: "builtin:model:agent",
+        picks: [`${connection.id} ${model.id}`]
+      })
+      yield* api.SetSlotModelBinding({
+        scopeKey: "custom:builtin:ttrpg-gm:model:custom_gm",
+        picks: [`${connection.id} ${model.id}`]
+      })
       const queued = yield* api.SendMessage({
         chatId: chat.id,
         parentSlotId: reply.entry.slotId,
@@ -5393,6 +5550,8 @@ const seed = Effect.gen(function* () {
         modelId: model.id,
         refId: ref.id,
         loreRefId: lore.ref.id,
+        workflowRefId: workflow.id,
+        workflowEntityId: workflow.entityId,
         requestId,
         cookie,
         port,
@@ -6381,6 +6540,8 @@ const snapshot = (owner: Party) =>
       outcome(owner.api.ListLlmRequests({ limit: 1000, before: null }), JSON.stringify),
       outcome(owner.api.ListUsers(), JSON.stringify),
       outcome(owner.api.ListLibrary({ kind: "preset" }), JSON.stringify),
+      outcome(owner.api.ListLibrary({ kind: "workflow" }), JSON.stringify),
+      outcome(owner.api.GetSlotBindings({}), JSON.stringify),
       outcome(owner.api.GetNetworkSettings(), JSON.stringify),
       outcome(owner.api.ListChats({ limit: 500, before: null }), JSON.stringify),
       // A generating version's saved text grows on its own, so only which one it is counts.

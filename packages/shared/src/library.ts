@@ -5,7 +5,7 @@ import { Schema } from "effect"
 import { idSchema } from "./id.ts"
 import { ChatId, EntityId } from "./chat.ts"
 
-export const EntityKind = Schema.Literals(["card", "preset", "lorebook", "note", "preset_overlay"])
+export const EntityKind = Schema.Literals(["card", "preset", "lorebook", "note", "preset_overlay", "workflow"])
 export type EntityKind = typeof EntityKind.Type
 
 export const RefId = idSchema("RefId", "ref")

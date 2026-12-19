@@ -401,11 +401,13 @@ export const ChatEvent = Schema.Union([
         waitingFor: Schema.optionalKey(Schema.Int)
       })
     ),
-    /** Active non-blocking Sidecar child rollouts running in this chat (spec/IMAGE-MODELS-AND-SIDECAR.md §4). */
+    /** Active non-blocking background / Sidecar child rollouts running in this chat. */
     liveSidecars: Schema.optionalKey(
       Schema.Array(
         Schema.Struct({
           versionId: VersionId,
+          stageId: Schema.optionalKey(Schema.String),
+          stageName: Schema.optionalKey(Schema.String),
           label: Schema.optionalKey(Schema.String),
           steps: Schema.optionalKey(Schema.Array(RolloutStep))
         })
@@ -434,9 +436,11 @@ export const ChatEvent = Schema.Union([
     /** Background subagents the run waits for (spec/SUBAGENTS.md §3.2): "Waiting for 2 subagents". */
     waitingFor: Schema.optionalKey(Schema.Int)
   }),
-  /** Live progress or completion of an asynchronous Sidecar child rollout on a version. */
+  /** Live progress or completion of an asynchronous background / Sidecar child rollout on a version. */
   Schema.TaggedStruct("Sidecar", {
     versionId: VersionId,
+    stageId: Schema.optionalKey(Schema.String),
+    stageName: Schema.optionalKey(Schema.String),
     status: Schema.Literals(["running", "done", "failed", "stopped"]),
     label: Schema.optionalKey(Schema.String),
     steps: Schema.optionalKey(Schema.Array(RolloutStep))
@@ -1222,23 +1226,36 @@ export class MessageVersionApi extends RpcGroup.make(
       versionId: VersionId,
       forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
       expectedRowVersion: Schema.Int,
-      action: Schema.Literals(["rewrite_keep_prep", "post_sync", "delete_post_sync"])
+      action: Schema.Literals([
+        "rewrite_keep_prep",
+        "post_sync",
+        "delete_post_sync",
+        "rewrite_keep_upstream",
+        "rerun_stage",
+        "delete_stage"
+      ]),
+      /** Target stage ID for generalized `rerun_stage` / `delete_stage` partial swipes (spec/WORKFLOWS.md §5.5). */
+      stageId: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)))
     },
     success: PathEntry,
     error: Schema.Union([...WriteErrors, GenerationUnavailable])
   }),
-  /** Manually starts or re-runs the Sidecar phase on a completed version (non-blocking). */
+  /** Manually starts or re-runs a background / Sidecar stage on a completed version (non-blocking). */
   Rpc.make("RunSidecar", {
     payload: {
       versionId: VersionId,
-      forkId: Schema.optionalKey(Schema.NullOr(ForkId))
+      forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
+      stageId: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)))
     },
     success: Schema.Struct({ started: Schema.Boolean }),
     error: Schema.Union([...Errors, GenerationUnavailable])
   }),
-  /** Stops a running Sidecar child rollout on a version. */
+  /** Stops a running background / Sidecar child rollout on a version (all stages if `stageId` is omitted). */
   Rpc.make("StopSidecar", {
-    payload: { versionId: VersionId },
+    payload: {
+      versionId: VersionId,
+      stageId: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)))
+    },
     success: Schema.Struct({ stopped: Schema.Boolean }),
     error: Schema.Union([...Errors])
   }),

@@ -3,7 +3,7 @@
 // Changes tab, each change's Undo and Open under its step, the warning before a new version of a
 // reply that changed things outside the chat, and the workshop beside a story (its Workshop tab
 // and "Talk about this chat").
-import { resolveAgentSettings } from "@dreamspan/shared/agentDefaults.ts"
+
 import { lazy, Suspense } from "react"
 import { stepActions } from "../chat/agent/stepActions.ts"
 import { chatStartSections } from "../chat/ChatsPage.tsx"
@@ -21,8 +21,8 @@ import { replyGuards } from "../chat/replyGuards.ts"
 import { appTools } from "../shell.tsx"
 import { CapabilityChip } from "./CapabilityChip.tsx"
 import { CHANGES } from "./effects.ts"
-import { CAPABILITY_CHIP, STORY_SUBAGENT_MODELS_CHIP, SUBAGENT_MODELS_CHIP, workshopLook } from "./kinds.ts"
-import { SavedSubagentModelsChip, StorySubagentModelsChip } from "./SubagentModelsChip.tsx"
+import { CAPABILITY_CHIP, SUBAGENT_MODELS_CHIP, workshopLook } from "./kinds.ts"
+import { SavedSubagentModelsChip } from "./SubagentModelsChip.tsx"
 import { SubagentLimitsSection, SubagentModelsSection } from "./SubagentSettings.tsx"
 import { SubagentTypesSection } from "./SubagentTypes.tsx"
 import { CardLibraryGrants, LibraryGrantsSection } from "./LibraryGrants.tsx"
@@ -142,19 +142,7 @@ export const register = () => [
     available: ({ view }) => kindShows(view.chat?.kind, SUBAGENT_MODELS_CHIP),
     component: ({ session }) => <SavedSubagentModelsChip session={session} />
   }),
-  // In a story, right after the model chip whenever Tools are on: hosts the Prep / tools model
-  // selector (split-model agentic RP) and, when a subagent tool is allowed, Subagent models too.
-  composerControls.register({
-    id: STORY_SUBAGENT_MODELS_CHIP,
-    order: 25,
-    placement: "strip",
-    available: ({ view }) => {
-      if (view.chat == null || kindShows(view.chat.kind, SUBAGENT_MODELS_CHIP)) return false
-      const resolved = resolveAgentSettings(view.cast, view.cast?.presetAgentDefaults)
-      return resolved.enabled
-    },
-    component: ({ session }) => <StorySubagentModelsChip session={session} />
-  }),
+
   // What the reply may do: after the request's size and before the workshop's working folder.
   composerControls.register({
     id: CAPABILITY_CHIP,

@@ -1,6 +1,15 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import { uuidv7 } from "@dreamspan/shared/id.ts"
 import { extractSplitPrep } from "../agent/splitTurn.ts"
+import {
+  attachedMediaIdsIn,
+  isStageBoundary,
+  scopedToolCallIdsIn,
+  sliceTranscriptStages,
+  stageBoundaryMessage
+} from "../agent/workflowEngine.ts"
+import { planWorkflowStages, type WorkflowStagePlan } from "@dreamspan/shared/workflowResolution.ts"
+import type { RevisionId } from "@dreamspan/shared/library.ts"
 import { countSteps, stepsOf } from "../agent/steps.ts"
 import type { FrozenTool } from "../agent/tools.ts"
 import { CustomCssCopies } from "./customCssCopies.ts"
@@ -1286,9 +1295,15 @@ export const makeMessageVersionHandlers = Effect.gen(function* () {
         return new PathEntry({ ...slot.entry, version })
       }).pipe(internal("ReadMessageVersion")),
 
-    SplitSwipe: ({ versionId, forkId, expectedRowVersion, action }) =>
+    SplitSwipe: ({ versionId, forkId, expectedRowVersion, action: rawAction, stageId }) =>
       Effect.gen(function* () {
-        if (action !== "delete_post_sync") yield* needGenerator
+        const action: "rewrite_keep_upstream" | "rerun_stage" | "delete_stage" =
+          rawAction === "rewrite_keep_prep" || rawAction === "rewrite_keep_upstream"
+            ? "rewrite_keep_upstream"
+            : rawAction === "post_sync" || rawAction === "rerun_stage"
+              ? "rerun_stage"
+              : "delete_stage"
+        if (action !== "delete_stage") yield* needGenerator
         const id = yield* userId
         const source = yield* reader.GetVersion({ userId: id, versionId })
         if (source.status === "generating")
@@ -1299,40 +1314,404 @@ export const makeMessageVersionHandlers = Effect.gen(function* () {
           rawSent && rawSent.phases && typeof rawSent.phases === "object" && !Array.isArray(rawSent.phases)
             ? (rawSent.phases as Record<string, Record<string, unknown>>)
             : null
-        if (!rawSent || !rawPhases) return yield* new NotFound({ entity: "split rollout", id: versionId })
-        if (action === "rewrite_keep_prep" && !rawPhases.prep)
-          return yield* new NotFound({ entity: "split prep", id: versionId })
-        if (action === "delete_post_sync" && !rawPhases.post)
-          return yield* new NotFound({ entity: "post-reply sync", id: versionId })
-        if ((action === "post_sync" || action === "delete_post_sync") && source.content.trim() === "")
-          return yield* new GenerationUnavailable({ message: "There is no reply text to run post-sync on." })
+        const rawStages =
+          rawSent && rawSent.stages && typeof rawSent.stages === "object" && !Array.isArray(rawSent.stages)
+            ? (rawSent.stages as Record<string, Record<string, unknown>>)
+            : null
+        const rawStageOrder =
+          rawSent && Array.isArray(rawSent.stageOrder)
+            ? (rawSent.stageOrder as ReadonlyArray<string>).filter((sid) => rawStages?.[sid] !== undefined)
+            : rawStages
+              ? Object.keys(rawStages)
+              : []
+        const sidecarList = material.sidecars ?? []
+        if (!rawSent || (!rawPhases && !rawStages && sidecarList.length === 0))
+          return yield* new NotFound({ entity: "split rollout", id: versionId })
 
         const snapshot = JSON.parse(material.snapshot) as {
           readonly agent?: { readonly tools?: ReadonlyArray<FrozenTool> }
+          readonly workflow?: {
+            readonly stages?: ReadonlyArray<{
+              readonly id: string
+              readonly name: string
+              readonly kind: "reply" | "stage"
+              readonly blocking: boolean
+              readonly after?: ReadonlyArray<string>
+            }>
+          }
         }
         const snapshotTools = snapshot.agent?.tools ?? []
         const transcript = material.transcript ? (JSON.parse(material.transcript) as ReadonlyArray<AgentMessage>) : []
-        const extracted = extractSplitPrep(transcript)
-        const keptMessages = action === "rewrite_keep_prep" ? extracted.prepMessages : extracted.prePostMessages
-        const dropCallIds = action === "rewrite_keep_prep" ? extracted.writeAndPostCallIds : extracted.postCallIds
-        const prepStepsCount = countSteps(keptMessages)
-        const prepSteps = stepsOf(keptMessages, snapshotTools, true)
+        const usesStageBoundaries = transcript.some(isStageBoundary)
+        const segments = sliceTranscriptStages(transcript)
 
-        const keptPhases: Record<string, Record<string, unknown>> = {}
-        if (rawPhases.prep) keptPhases.prep = rawPhases.prep
-        if (action !== "rewrite_keep_prep" && rawPhases.write) keptPhases.write = rawPhases.write
-        const keptSentRoot =
-          action === "rewrite_keep_prep" && rawPhases.prep
-            ? { ...rawPhases.prep, phases: keptPhases }
-            : { ...rawSent, phases: keptPhases }
+        const parseTranscript = (json: string | null): ReadonlyArray<AgentMessage> =>
+          json ? (JSON.parse(json) as ReadonlyArray<AgentMessage>) : []
+        const filterImages = (droppedMediaIds: ReadonlySet<string>) => {
+          if (source.images === undefined || droppedMediaIds.size === 0) return source.images
+          return source.images.filter((img) => !droppedMediaIds.has(img.mediaId))
+        }
+
+        const replyStageId =
+          (rawStages ? rawStageOrder.find((sid) => rawStages[sid]?.stageKind === "reply") : undefined) ??
+          snapshot.workflow?.stages?.find((s) => s.kind === "reply")?.id ??
+          "reply"
+        const replyOrderIdx = rawStageOrder.indexOf(replyStageId)
+        const upstreamStageIds: ReadonlyArray<string> = rawStages
+          ? replyOrderIdx >= 0
+            ? rawStageOrder.slice(0, replyOrderIdx)
+            : rawStageOrder.filter((sid) => rawStages[sid]?.stageKind !== "reply" && rawStages[sid]?.phase === "prep")
+          : rawPhases?.prep
+            ? ["prep"]
+            : []
+        const blockingDownstreamStageIds: ReadonlyArray<string> = rawStages
+          ? replyOrderIdx >= 0
+            ? rawStageOrder.slice(replyOrderIdx + 1)
+            : rawStageOrder.filter((sid) => rawStages[sid]?.stageKind !== "reply" && rawStages[sid]?.phase === "post")
+          : rawPhases?.post
+            ? ["post"]
+            : []
 
         const { chatId, entry: before } = yield* reader.GetSlot({
           userId: id,
           slotId: material.slotId,
           forkId: forkId ?? null
         })
+        const speakerEntityId = yield* speakerNow(id, chatId, before, source.speakerEntityId)
+
+        // Build stage dependency edges (preferring snapshot's own workflow graph, falling back to active branch workflow).
+        const afterById = new Map<string, ReadonlyArray<string>>()
+        let activePlan: WorkflowStagePlan | null = null
+        const snapHasAfter = snapshot.workflow?.stages?.some((s) => Array.isArray(s.after)) ?? false
+        if (snapHasAfter && snapshot.workflow?.stages) {
+          for (const st of snapshot.workflow.stages) {
+            afterById.set(st.id, st.after ?? [])
+          }
+        } else if (action !== "rewrite_keep_upstream") {
+          const evs = yield* reader
+            .StateEventsAt({ userId: id, chatId, slotId: before.parentSlotId, forkId: forkId ?? null })
+            .pipe(Effect.orElseSucceed(() => []))
+          const st = foldState(evs)
+          const mainPreset = st.presetBindings[""]
+          const mainModel = st.modelBindings[""]
+          const wfData = yield* reader
+            .ReadStoryWorkflow({
+              userId: id,
+              ...(st.workflowBinding
+                ? {
+                    workflowBinding: {
+                      ref: st.workflowBinding.ref,
+                      ...(st.workflowBinding.revision ? { revision: st.workflowBinding.revision as RevisionId } : {})
+                    }
+                  }
+                : {}),
+              ...(st.slotModelBindings ? { slotModelBindings: st.slotModelBindings } : {}),
+              ...(st.slotPresetBindings
+                ? {
+                    slotPresetBindings: Object.fromEntries(
+                      Object.entries(st.slotPresetBindings).map(([k, v]) => [
+                        k,
+                        { ref: v.ref, ...(v.revision ? { revision: v.revision as RevisionId } : {}) }
+                      ])
+                    )
+                  }
+                : {}),
+              ...(st.slotToolBindings ? { slotToolBindings: st.slotToolBindings } : {}),
+              mainModelBinding: mainModel ?? null,
+              mainPresetBinding:
+                mainPreset !== undefined
+                  ? {
+                      ref: mainPreset.ref ?? null,
+                      ...(mainPreset.revision ? { revision: mainPreset.revision as RevisionId } : {}),
+                      locked: true
+                    }
+                  : null
+            })
+            .pipe(Effect.orElseSucceed(() => null))
+          if (wfData) {
+            try {
+              activePlan = planWorkflowStages(wfData.doc)
+              for (const [sid, planned] of Object.entries(activePlan.byId)) {
+                afterById.set(sid, planned.effectiveAfter)
+              }
+            } catch {
+              // ignore invalid workflow doc
+            }
+          }
+        }
+
+        const hasAncestor = (stageKey: string, ancestorKey: string): boolean => {
+          const visited = new Set<string>()
+          const walk = (cur: string): boolean => {
+            for (const dep of afterById.get(cur) ?? []) {
+              if (dep === ancestorKey) return true
+              if (!visited.has(dep)) {
+                visited.add(dep)
+                if (walk(dep)) return true
+              }
+            }
+            return false
+          }
+          return walk(stageKey)
+        }
+
+        const collectDependents = (rootId: string): Set<string> => {
+          const set = new Set<string>([rootId])
+          for (const sid of afterById.keys()) {
+            if (sid !== rootId && hasAncestor(sid, rootId)) set.add(sid)
+          }
+          return set
+        }
+
+        if (action === "rewrite_keep_upstream") {
+          if (upstreamStageIds.length === 0) return yield* new NotFound({ entity: "split prep", id: versionId })
+          const upstreamSet = new Set(upstreamStageIds)
+          const keptSegments = segments.filter((s) => upstreamSet.has(s.stageId))
+          const droppedSegments = segments.filter((s) => !upstreamSet.has(s.stageId))
+          const keptMessages: ReadonlyArray<AgentMessage> = usesStageBoundaries
+            ? keptSegments.flatMap((s) => [
+                stageBoundaryMessage({ stageId: s.stageId, stageName: s.stageName, kind: s.kind }),
+                ...s.messages
+              ])
+            : extractSplitPrep(transcript).prepMessages
+          const dropCallIds = usesStageBoundaries
+            ? droppedSegments.flatMap((s) => scopedToolCallIdsIn(s.stageId, s.messages))
+            : [
+                ...new Set([
+                  ...extractSplitPrep(transcript).writeAndPostCallIds,
+                  ...droppedSegments.flatMap((s) => scopedToolCallIdsIn(s.stageId, s.messages))
+                ])
+              ]
+          const dropOriginPrefixes: Array<string> = []
+          const droppedMediaIds = new Set<string>()
+          for (const seg of droppedSegments) {
+            for (const mediaId of attachedMediaIdsIn(seg.messages)) droppedMediaIds.add(mediaId)
+          }
+          for (const sc of sidecarList) {
+            dropOriginPrefixes.push(`${sc.rolloutId}:`)
+            const scMsgs = parseTranscript(sc.transcript)
+            for (const mediaId of attachedMediaIdsIn(scMsgs)) droppedMediaIds.add(mediaId)
+          }
+
+          const keptStages = rawStages
+            ? Object.fromEntries(upstreamStageIds.flatMap((sid) => (rawStages[sid] ? [[sid, rawStages[sid]!]] : [])))
+            : undefined
+          const keptPhases: Record<string, Record<string, unknown>> = {}
+          if (rawPhases?.prep) keptPhases.prep = rawPhases.prep
+          const rootBase = (rawStages && rawStages[upstreamStageIds[0]!]) || rawPhases?.prep || rawSent
+          const keptSentRoot: Record<string, unknown> = {
+            ...rootBase,
+            ...(keptStages ? { stages: keptStages, stageOrder: [...upstreamStageIds] } : {}),
+            ...(Object.keys(keptPhases).length > 0 ? { phases: keptPhases } : {})
+          }
+
+          const model =
+            (yield* shownModel(reader, {
+              userId: id,
+              chatId,
+              slotId: material.slotId,
+              forkId: forkId ?? null
+            })) ??
+            (material.connectionId && material.modelId
+              ? { connection: material.connectionId, model: material.modelId }
+              : undefined)
+          if (!model && Option.isSome(generator) && generator.value.requiresModel === true)
+            return yield* new GenerationUnavailable({ message: "No model is chosen for this chat. Choose one first." })
+
+          const filteredImages = filterImages(droppedMediaIds)
+          const prepStepsCount = countSteps(keptMessages)
+          const prepSteps = stepsOf(keptMessages, snapshotTools, true)
+          const newRolloutId = uuidv7()
+          const newVersion: NewVersion = {
+            ...generating,
+            speakerEntityId,
+            ...(filteredImages === undefined ? {} : { images: filteredImages }),
+            ...(source.direction ? { direction: source.direction } : {})
+          }
+
+          const added = yield* writer.PrepareSplitSwipe({
+            userId: id,
+            sourceVersionId: source.id,
+            forkId: forkId ?? null,
+            expectedRowVersion,
+            rolloutId: newRolloutId,
+            completed: false,
+            version: newVersion,
+            ...(model ? { model } : {}),
+            prepTranscript: JSON.stringify(keptMessages),
+            prepSteps: prepStepsCount,
+            keptSentContext: JSON.stringify(keptSentRoot),
+            dropCallIds,
+            ...(dropOriginPrefixes.length > 0 ? { dropOriginPrefixes } : {})
+          })
+          if (dropCallIds.length > 0 || dropOriginPrefixes.length > 0) hub.publish(chatId, { _tag: "State" })
+          const entry = yield* publishSlot(id, material.slotId, added.forkId)
+          yield* generations.start({
+            userId: id,
+            chatId: added.chatId,
+            slotId: material.slotId,
+            versionId: added.version.id,
+            forkId: added.forkId,
+            ...(model ? { model } : {}),
+            splitSwipe: {
+              mode: "rewrite_keep_upstream",
+              rolloutId: newRolloutId,
+              keptMessages,
+              keptTools: snapshotTools,
+              keptSteps: prepSteps
+            }
+          })
+          return entry
+        }
+
+        // `rerun_stage` or `delete_stage`
+        if (source.content.trim() === "")
+          return yield* new GenerationUnavailable({ message: "There is no reply text to run this stage on." })
+
+        const upstreamSet = new Set<string>(upstreamStageIds)
+        for (const sid of afterById.keys()) {
+          if (hasAncestor(replyStageId, sid)) upstreamSet.add(sid)
+        }
+        const workflowDownstreamId =
+          snapshot.workflow?.stages?.find((s) => s.blocking && s.id !== replyStageId && !upstreamSet.has(s.id))?.id ??
+          activePlan?.downstreamWaves[0]?.[0]?.stage.id
+        const targetStageId =
+          stageId ??
+          blockingDownstreamStageIds[0] ??
+          (rawPhases?.post ? "post" : undefined) ??
+          (action === "rerun_stage" ? workflowDownstreamId : sidecarList[0]?.stageId)
+        if (!targetStageId) return yield* new NotFound({ entity: "stage", id: versionId })
+
+        if (targetStageId === replyStageId || upstreamSet.has(targetStageId)) {
+          return yield* new GenerationUnavailable({
+            message: "Only stages downstream of Reply can be re-run or deleted with this action."
+          })
+        }
+
+        const wfStageMeta =
+          snapshot.workflow?.stages?.find((s) => s.id === targetStageId) ?? activePlan?.byId[targetStageId]?.stage
+        const matchingSidecars = sidecarList.filter((sc) => sc.stageId === targetStageId)
+        const isBlockingRecorded =
+          rawStages?.[targetStageId] !== undefined || (rawPhases?.post !== undefined && targetStageId === "post")
+        const isBackgroundTarget =
+          !isBlockingRecorded && (matchingSidecars.length > 0 || (wfStageMeta !== undefined && !wfStageMeta.blocking))
+
+        if (isBackgroundTarget && afterById.has(targetStageId) && !hasAncestor(targetStageId, replyStageId)) {
+          return yield* new GenerationUnavailable({
+            message: "Only stages downstream of Reply can be re-run or deleted with this action."
+          })
+        }
+
+        const cascadeStageIds = collectDependents(targetStageId)
+
+        if (isBackgroundTarget) {
+          const droppedSidecars = sidecarList.filter((sc) => cascadeStageIds.has(sc.stageId))
+          const keptSidecars = sidecarList.filter((sc) => !cascadeStageIds.has(sc.stageId))
+          if (action === "delete_stage" && droppedSidecars.length === 0)
+            return yield* new NotFound({ entity: "background stage", id: targetStageId })
+          if (action === "rerun_stage" && Option.isNone(sidecars))
+            return yield* new GenerationUnavailable({ message: "Sidecar runner is unavailable on this server." })
+
+          const dropOriginPrefixes: Array<string> = []
+          const droppedMediaIds = new Set<string>()
+          for (const sc of droppedSidecars) {
+            dropOriginPrefixes.push(`${sc.rolloutId}:`)
+            const scMsgs = parseTranscript(sc.transcript)
+            for (const mediaId of attachedMediaIdsIn(scMsgs)) droppedMediaIds.add(mediaId)
+          }
+          const filteredImages = filterImages(droppedMediaIds)
+          const newRolloutId = uuidv7()
+          const newVersion: NewVersion = {
+            ...userText(source.content, "edited", speakerEntityId, source.id),
+            ...(filteredImages === undefined ? {} : { images: filteredImages }),
+            ...(source.reasoning ? { reasoning: source.reasoning } : {}),
+            ...(source.replySections ? { replySections: source.replySections } : {}),
+            ...(source.direction ? { direction: source.direction } : {})
+          }
+          const added = yield* writer.PrepareSplitSwipe({
+            userId: id,
+            sourceVersionId: source.id,
+            forkId: forkId ?? null,
+            expectedRowVersion,
+            rolloutId: newRolloutId,
+            completed: true,
+            preservePresence: true,
+            version: newVersion,
+            prepTranscript: JSON.stringify(transcript),
+            prepSteps: countSteps(transcript),
+            keptSentContext: JSON.stringify(rawSent),
+            dropCallIds: [],
+            ...(dropOriginPrefixes.length > 0 ? { dropOriginPrefixes } : {}),
+            ...(keptSidecars.length > 0 ? { keepSidecarRolloutIds: keptSidecars.map((sc) => sc.rolloutId) } : {}),
+            completedDurationMs: material.prepDurationMs
+          })
+          if (dropOriginPrefixes.length > 0) hub.publish(chatId, { _tag: "State" })
+          const entry = yield* publishSlot(id, material.slotId, added.forkId)
+          if (action === "rerun_stage" && Option.isSome(sidecars)) {
+            yield* sidecars.value.runManual({
+              userId: id,
+              versionId: added.version.id,
+              forkId: added.forkId,
+              stageId: targetStageId,
+              cascade: true
+            })
+          }
+          return entry
+        }
+
+        // Blocking downstream stage `rerun_stage` or `delete_stage`
+        if (action === "delete_stage" && !isBlockingRecorded)
+          return yield* new NotFound({ entity: "post-reply sync", id: versionId })
+        if (action === "rerun_stage" && !isBlockingRecorded && wfStageMeta === undefined)
+          return yield* new NotFound({ entity: "stage", id: targetStageId })
+
+        const dropStageIds = cascadeStageIds
+        const keptSegments = segments.filter((s) => !dropStageIds.has(s.stageId))
+        const droppedSegments = segments.filter((s) => dropStageIds.has(s.stageId))
+        const keptMessages: ReadonlyArray<AgentMessage> = usesStageBoundaries
+          ? keptSegments.flatMap((s) => [
+              stageBoundaryMessage({ stageId: s.stageId, stageName: s.stageName, kind: s.kind }),
+              ...s.messages
+            ])
+          : extractSplitPrep(transcript).prePostMessages
+        const dropCallIds = usesStageBoundaries
+          ? droppedSegments.flatMap((s) => scopedToolCallIdsIn(s.stageId, s.messages))
+          : [
+              ...new Set([
+                ...extractSplitPrep(transcript).postCallIds,
+                ...extractSplitPrep(transcript).postCallIds.map((cid) => `post:${cid}`)
+              ])
+            ]
+        const droppedSidecars = sidecarList.filter((sc) => dropStageIds.has(sc.stageId))
+        const keptSidecars = sidecarList.filter((sc) => !dropStageIds.has(sc.stageId))
+        const dropOriginPrefixes = droppedSidecars.map((sc) => `${sc.rolloutId}:`)
+        const droppedMediaIds = new Set<string>()
+        for (const seg of droppedSegments) {
+          for (const mediaId of attachedMediaIdsIn(seg.messages)) droppedMediaIds.add(mediaId)
+        }
+        for (const sc of droppedSidecars) {
+          const scMsgs = parseTranscript(sc.transcript)
+          for (const mediaId of attachedMediaIdsIn(scMsgs)) droppedMediaIds.add(mediaId)
+        }
+
+        const keptStages = rawStages
+          ? Object.fromEntries(Object.entries(rawStages).filter(([sid]) => !dropStageIds.has(sid)))
+          : undefined
+        const keptStageOrder = rawStages ? rawStageOrder.filter((sid) => !dropStageIds.has(sid)) : undefined
+        const keptPhases: Record<string, Record<string, unknown>> = {}
+        if (rawPhases?.prep) keptPhases.prep = rawPhases.prep
+        if (rawPhases?.write) keptPhases.write = rawPhases.write
+        if (rawPhases?.post && keptStages && Object.values(keptStages).some((sw) => sw.phase === "post")) {
+          keptPhases.post = rawPhases.post
+        }
+        const keptSentRoot: Record<string, unknown> = {
+          ...rawSent,
+          ...(keptStages ? { stages: keptStages, stageOrder: keptStageOrder } : {}),
+          ...(rawPhases ? { phases: keptPhases } : {})
+        }
+
         const model =
-          action === "delete_post_sync"
+          action === "delete_stage"
             ? undefined
             : ((yield* shownModel(reader, {
                 userId: id,
@@ -1343,41 +1722,31 @@ export const makeMessageVersionHandlers = Effect.gen(function* () {
               (material.connectionId && material.modelId
                 ? { connection: material.connectionId, model: material.modelId }
                 : undefined))
-        if (
-          action !== "delete_post_sync" &&
-          !model &&
-          Option.isSome(generator) &&
-          generator.value.requiresModel === true
-        )
+        if (action !== "delete_stage" && !model && Option.isSome(generator) && generator.value.requiresModel === true)
           return yield* new GenerationUnavailable({ message: "No model is chosen for this chat. Choose one first." })
 
+        const filteredImages = filterImages(droppedMediaIds)
+        const prepStepsCount = countSteps(keptMessages)
+        const prepSteps = stepsOf(keptMessages, snapshotTools, true)
         const newRolloutId = uuidv7()
-        const speakerEntityId = yield* speakerNow(id, chatId, before, source.speakerEntityId)
         const newVersion: NewVersion =
-          action === "delete_post_sync"
+          action === "delete_stage"
             ? {
                 ...userText(source.content, "edited", speakerEntityId, source.id),
-                ...(source.images === undefined ? {} : { images: source.images }),
+                ...(filteredImages === undefined ? {} : { images: filteredImages }),
                 ...(source.reasoning ? { reasoning: source.reasoning } : {}),
                 ...(source.replySections ? { replySections: source.replySections } : {}),
                 ...(source.direction ? { direction: source.direction } : {})
               }
-            : action === "post_sync"
-              ? {
-                  ...generating,
-                  content: source.content,
-                  speakerEntityId,
-                  ...(source.images === undefined ? {} : { images: source.images }),
-                  ...(source.reasoning ? { reasoning: source.reasoning } : {}),
-                  ...(source.replySections ? { replySections: source.replySections } : {}),
-                  ...(source.direction ? { direction: source.direction } : {})
-                }
-              : {
-                  ...generating,
-                  speakerEntityId,
-                  ...(source.images === undefined ? {} : { images: source.images }),
-                  ...(source.direction ? { direction: source.direction } : {})
-                }
+            : {
+                ...generating,
+                content: source.content,
+                speakerEntityId,
+                ...(filteredImages === undefined ? {} : { images: filteredImages }),
+                ...(source.reasoning ? { reasoning: source.reasoning } : {}),
+                ...(source.replySections ? { replySections: source.replySections } : {}),
+                ...(source.direction ? { direction: source.direction } : {})
+              }
 
         const added = yield* writer.PrepareSplitSwipe({
           userId: id,
@@ -1385,20 +1754,23 @@ export const makeMessageVersionHandlers = Effect.gen(function* () {
           forkId: forkId ?? null,
           expectedRowVersion,
           rolloutId: newRolloutId,
-          completed: action === "delete_post_sync",
+          completed: action === "delete_stage",
+          preservePresence: true,
           version: newVersion,
           ...(model ? { model } : {}),
           prepTranscript: JSON.stringify(keptMessages),
           prepSteps: prepStepsCount,
           keptSentContext: JSON.stringify(keptSentRoot),
-          dropCallIds: [...dropCallIds],
-          ...(action === "delete_post_sync" ? { completedDurationMs: material.prepDurationMs } : {})
+          dropCallIds,
+          ...(dropOriginPrefixes.length > 0 ? { dropOriginPrefixes } : {}),
+          ...(keptSidecars.length > 0 ? { keepSidecarRolloutIds: keptSidecars.map((sc) => sc.rolloutId) } : {}),
+          ...(action === "delete_stage" ? { completedDurationMs: material.prepDurationMs } : {})
         })
 
-        if (dropCallIds.length > 0) hub.publish(chatId, { _tag: "State" })
+        if (dropCallIds.length > 0 || dropOriginPrefixes.length > 0) hub.publish(chatId, { _tag: "State" })
         const entry = yield* publishSlot(id, material.slotId, added.forkId)
 
-        if (action !== "delete_post_sync") {
+        if (action === "rerun_stage") {
           yield* generations.start({
             userId: id,
             chatId: added.chatId,
@@ -1406,40 +1778,41 @@ export const makeMessageVersionHandlers = Effect.gen(function* () {
             versionId: added.version.id,
             forkId: added.forkId,
             ...(model ? { model } : {}),
-            ...(action === "post_sync"
-              ? {
-                  initial: {
-                    text: source.content,
-                    reasoning: source.reasoning ?? "",
-                    ...(source.replySections ? { sections: source.replySections } : {})
-                  }
-                }
-              : {}),
+            initial: {
+              text: source.content,
+              reasoning: source.reasoning ?? "",
+              ...(source.replySections ? { sections: source.replySections } : {})
+            },
             splitSwipe: {
-              mode: action,
+              mode: "rerun_stage",
+              targetStageId,
               rolloutId: newRolloutId,
-              prepMessages: keptMessages,
-              prepHandoff: extracted.handoff,
-              prepTools: snapshotTools,
-              prepSteps
+              keptMessages,
+              keptTools: snapshotTools,
+              keptSteps: prepSteps
             }
           })
         }
         return entry
       }).pipe(Effect.uninterruptible, internal("SplitSwipe")),
-    RunSidecar: ({ versionId, forkId }) =>
+    RunSidecar: ({ versionId, forkId, stageId }) =>
       Effect.gen(function* () {
         yield* needGenerator
         if (Option.isNone(sidecars))
           return yield* new GenerationUnavailable({ message: "Sidecar runner is unavailable on this server." })
         const id = yield* userId
-        const started = yield* sidecars.value.runManual({ userId: id, versionId, forkId: forkId ?? null })
+        const started = yield* sidecars.value.runManual({
+          userId: id,
+          versionId,
+          forkId: forkId ?? null,
+          ...(stageId ? { stageId } : {})
+        })
         return { started }
       }).pipe(internal("RunSidecar")),
-    StopSidecar: ({ versionId }) =>
+    StopSidecar: ({ versionId, stageId }) =>
       Effect.gen(function* () {
         const id = yield* userId
-        const stopped = Option.isSome(sidecars) ? yield* sidecars.value.stop(id, versionId) : false
+        const stopped = Option.isSome(sidecars) ? yield* sidecars.value.stop(id, versionId, stageId) : false
         return { stopped }
       }).pipe(internal("StopSidecar")),
     UpdateChatBackground: ({ chatId, mediaId, name, description }) =>

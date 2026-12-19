@@ -8,7 +8,15 @@ import { uuidv7 } from "@dreamspan/shared/id.ts"
 import { Effect } from "effect"
 import { SqlClient, type SqlError } from "effect/sql"
 import { effectRef } from "./rolloutEffects.ts"
-import { nextSeq, insertFork, eventApplies } from "./forkState.ts"
+import {
+  nextSeq,
+  insertFork,
+  eventApplies,
+  imageExcludedIn,
+  imageTarget,
+  originalSql,
+  writeOverride
+} from "./forkState.ts"
 import { placeAsShown } from "./forkOrder.ts"
 import type { ForkRow } from "./rows.ts"
 import type { StorageError, WriteOps } from "./ops.ts"
@@ -40,9 +48,16 @@ export const makeRolloutWriteHandlers = (addSelectedVersion: AddSelectedVersion)
       readonly forkId: ForkId
       readonly now: number
       readonly keep: (originRef: string | null) => boolean
+      readonly remapOriginRef?: (originRef: string | null) => string | null
     }) =>
       Effect.gen(function* () {
         const prefix = `${input.sourceRolloutId}:`
+        const defaultRemap = (originRef: string | null): string | null =>
+          originRef?.startsWith(prefix)
+            ? `${input.targetRolloutId}:${originRef.slice(prefix.length)}`
+            : originRef === input.sourceRolloutId
+              ? input.targetRolloutId
+              : originRef
         const events = yield* sql<{
           readonly key: string
           readonly scope: string | null
@@ -72,11 +87,7 @@ export const makeRolloutWriteHandlers = (addSelectedVersion: AddSelectedVersion)
             scope: e.scope,
             value_json: e.value_json,
             origin: e.origin,
-            origin_ref: e.origin_ref?.startsWith(prefix)
-              ? `${input.targetRolloutId}:${e.origin_ref.slice(prefix.length)}`
-              : e.origin_ref === input.sourceRolloutId
-                ? input.targetRolloutId
-                : e.origin_ref,
+            origin_ref: input.remapOriginRef ? input.remapOriginRef(e.origin_ref) : defaultRemap(e.origin_ref),
             slot_chain_id: e.slot_chain_id,
             slot_depth: e.slot_depth,
             created_at: input.now
@@ -253,6 +264,10 @@ export const makeRolloutWriteHandlers = (addSelectedVersion: AddSelectedVersion)
         prepSteps,
         keptSentContext,
         dropCallIds,
+        dropOriginRefs,
+        dropOriginPrefixes,
+        keepSidecarRolloutIds,
+        preservePresence,
         completedDurationMs
       }) =>
         Effect.gen(function* () {
@@ -305,11 +320,106 @@ export const makeRolloutWriteHandlers = (addSelectedVersion: AddSelectedVersion)
             FROM rollout_payloads WHERE rollout_id = ${source.rollout_id}`
           yield* sql`INSERT INTO lore_activations (rollout_id, entries_json, message_offset)
             SELECT ${rolloutId}, entries_json, message_offset FROM lore_activations WHERE rollout_id = ${source.rollout_id}`
-          yield* sql`UPDATE version_records SET rollout_id = ${rolloutId}, updated_at = ${now}
-            WHERE id = ${added.version.id}`
+          if (preservePresence) {
+            const [presence] = yield* sql<{
+              presence_json: string | null
+              chain_id: string
+              depth: number
+              seq: number
+            }>`
+              SELECT t.presence_json, s.chain_id, s.depth,
+                coalesce((SELECT seq FROM versions original WHERE original.id=v.source_version_id AND v.fork_id IS NOT NULL),v.seq) AS seq
+              FROM versions v JOIN version_texts t ON t.version_seq=v.seq JOIN slots s ON s.id=v.slot_id WHERE v.id=${sourceVersionId}`
+            const effectivePresence = rangedPresence(
+              parsePresence(presence!.presence_json),
+              yield* readPresenceRanges(sql, added.forkId),
+              presence!.chain_id,
+              presence!.depth,
+              presence!.seq
+            )
+            yield* sql`UPDATE version_records SET rollout_id = ${rolloutId},
+                cast_json = (SELECT cast_json FROM version_records WHERE id = ${sourceVersionId}),
+                presence_json = ${presenceJson(effectivePresence)}, updated_at = ${now}
+              WHERE id = ${added.version.id}`
+          } else {
+            yield* sql`UPDATE version_records SET rollout_id = ${rolloutId}, updated_at = ${now}
+              WHERE id = ${added.version.id}`
+          }
+
+          // Copy effective `image_exclude` overrides for surviving attachments so kept illustrations
+          // remain excluded from future LLM context on the new swipe.
+          const survivingExcluded = yield* sql<{ readonly media_id: string }>`
+            SELECT DISTINCT va.media_id
+            FROM version_attachments va
+            JOIN versions src ON src.id = ${sourceVersionId}
+            WHERE va.version_id = ${added.version.id} AND va.kind <> 'file'
+              AND ${imageExcludedIn(sql, added.forkId, `(${originalSql("src")})`, "va.media_id")}`
+          if (survivingExcluded.length > 0) {
+            const [targetOrig] = yield* sql<{ readonly orig: string }>`
+              SELECT ${sql.literal(originalSql("v"))} AS orig FROM versions v WHERE v.id = ${added.version.id}`
+            const newOrigId = targetOrig?.orig ?? added.version.id
+            for (const { media_id } of survivingExcluded) {
+              yield* writeOverride(
+                sql,
+                { id: added.forkId, chatId: added.chatId },
+                {
+                  kind: "image_exclude",
+                  targetId: imageTarget(newOrigId, media_id),
+                  slotId: source.slot_id,
+                  valueId: null,
+                  flag: 1
+                }
+              )
+            }
+          }
+
+          // Clone kept sibling sidecar child rollouts onto `rolloutId` (without duplicating `llm_requests`
+          // so cost isn't double-counted), preserving Inspector, Transcript, handoffs & subsequent SplitSwipes.
+          const sidecarRemap = new Map<string, string>()
+          const keepScIds = [...new Set(keepSidecarRolloutIds ?? [])]
+          if (keepScIds.length > 0) {
+            const keptScRows = yield* sql<{ readonly id: string }>`
+              SELECT id FROM rollouts
+              WHERE spawned_by_rollout_id = ${source.rollout_id} AND role = 'sidecar'
+                AND id IN ${sql.in(keepScIds)}
+              ORDER BY created_at ASC, id ASC`
+            for (const sc of keptScRows) {
+              const clonedScId = uuidv7()
+              sidecarRemap.set(sc.id, clonedScId)
+              yield* sql`INSERT INTO rollouts (
+                  id, chat_id, kind, status, slot_id, leaf_slot_id, parent_rollout_id,
+                  spawned_by_rollout_id, spawned_by_call_id, agent_handle,
+                  role, connection_id, model_id, request_class, context_issues_json,
+                  history_start_slot_id, history_start_depth, history_depth,
+                  fork_id, step_count, mode, created_at, started_at, updated_at, completed_at
+                )
+                SELECT ${clonedScId}, chat_id, kind, status, ${source.slot_id}, leaf_slot_id, id,
+                  ${rolloutId}, ${`sidecar:${clonedScId}`}, agent_handle,
+                  role, connection_id, model_id, request_class, context_issues_json,
+                  history_start_slot_id, history_start_depth, history_depth,
+                  ${added.forkId}, step_count, mode, created_at, started_at, ${now}, completed_at
+                FROM rollouts WHERE id = ${sc.id}`
+              yield* sql`INSERT INTO rollout_payloads (rollout_id, context_snapshot_json, transcript_json, sent_context_json)
+                SELECT ${clonedScId},
+                  CASE WHEN json_extract(context_snapshot_json, '$.sidecar') IS NOT NULL
+                    THEN json_set(context_snapshot_json, '$.sidecar.versionId', ${added.version.id})
+                    ELSE context_snapshot_json END,
+                  transcript_json, sent_context_json
+                FROM rollout_payloads WHERE rollout_id = ${sc.id}`
+              yield* sql`INSERT OR IGNORE INTO rollout_media (rollout_id, media_id, owner_user_id, created_at)
+                SELECT ${clonedScId}, media_id, owner_user_id, created_at
+                FROM rollout_media WHERE rollout_id = ${sc.id}`
+            }
+          }
+
           // Copy active causal state events attached to the source version EXCEPT those produced by
-          // dropped Phase 3 Post-sync tool calls. Never copy llm_requests rows!
-          const dropped = new Set(dropCallIds.map((id) => effectRef(source.rollout_id, id)))
+          // dropped stages (blocking or background child rollouts). Never copy llm_requests rows!
+          const dropped = new Set([
+            ...dropCallIds.map((id) => effectRef(source.rollout_id, id)),
+            ...(dropOriginRefs ?? [])
+          ])
+          const prefixes = dropOriginPrefixes ?? []
+          const sourcePrefix = `${source.rollout_id}:`
           yield* copyStateEvents({
             sourceRolloutId: source.rollout_id,
             sourceVersionId,
@@ -319,7 +429,25 @@ export const makeRolloutWriteHandlers = (addSelectedVersion: AddSelectedVersion)
             slotId: source.slot_id,
             forkId: added.forkId,
             now,
-            keep: (originRef) => !originRef || !dropped.has(originRef)
+            keep: (originRef) => {
+              if (!originRef) return true
+              if (dropped.has(originRef)) return false
+              for (const p of prefixes) {
+                if (originRef.startsWith(p) || `${originRef}:` === p) return false
+              }
+              return true
+            },
+            remapOriginRef: (originRef) => {
+              if (!originRef) return originRef
+              if (originRef.startsWith(sourcePrefix)) return `${rolloutId}:${originRef.slice(sourcePrefix.length)}`
+              if (originRef === source.rollout_id) return rolloutId
+              for (const [oldSc, newSc] of sidecarRemap) {
+                const scPrefix = `${oldSc}:`
+                if (originRef.startsWith(scPrefix)) return `${newSc}:${originRef.slice(scPrefix.length)}`
+                if (originRef === oldSc) return newSc
+              }
+              return originRef
+            }
           })
           return added
         }).pipe(transaction(sql, "PrepareSplitSwipe"))

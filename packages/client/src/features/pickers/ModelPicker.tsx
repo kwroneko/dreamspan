@@ -1,3 +1,4 @@
+import { MAX_PICKS } from "@dreamspan/shared/subagents.ts"
 import { ChatLock } from "./PickerParts.tsx"
 // The model picker: the composer's model chip and the Model tab open this same list. A search,
 // a connection filter and the sort in one row, the list (a host's own choices such as "No
@@ -422,6 +423,8 @@ export function ModelSelect({
 /** The picker in its popover, opened by `trigger`: the registered body, then the host's `footer` rows. */
 export function ModelPickerPopover({
   selection,
+  tabs,
+  scopeKey,
   trigger,
   triggerLabel,
   triggerClassName,
@@ -429,6 +432,8 @@ export function ModelPickerPopover({
   side,
   footer
 }: {
+  tabs?: ReactNode
+  scopeKey?: string
   selection: ModelSelection
   trigger: ReactNode
   triggerLabel: string
@@ -455,7 +460,16 @@ export function ModelPickerPopover({
       }}
       {...(footer === undefined ? {} : { footer })}
     >
-      {(body) => <SlotOutlet key={opening} slot={modelPickers} props={{ ...body, selection }} />}
+      {(body) => (
+        <>
+          {tabs}
+          <SlotOutlet
+            key={`${opening}:${scopeKey ?? ""}`}
+            slot={modelPickers}
+            props={{ ...body, selection, selectedValues: selection.selectedValues, maxSelected: MAX_PICKS }}
+          />
+        </>
+      )}
     </PickerPopover>
   )
 }

@@ -29,6 +29,7 @@ import {
   type RequestFigures,
   type RequestTools,
   RunContext,
+  type RunStageSummary,
   type SplitPhase,
   type SplitPhaseSummary,
   versionMetricsOf
@@ -577,166 +578,444 @@ export const makeInspectorReadHandlers = Effect.gen(function* () {
       readonly sent_context_json: string | null
     },
     snapshot: ContinuousSnapshot | null,
-    requestedPhase?: SplitPhase
+    requestedPhase?: SplitPhase,
+    requestedStageId?: string
   ) =>
     Effect.gen(function* () {
       const chatId = row.chat_id as ChatId
       const allRequests = yield* rolloutUsage(sql, userId, row.rollout_id)
       const rootWire = row.sent_context_json ? (JSON.parse(row.sent_context_json) as WireContext) : null
 
-      // Split-model runs (Prep → Write → optional Post-sync) have completely separate contexts per phase.
+      // Multi-stage workflow runs and legacy split-model runs have separate contexts per stage/phase.
       let activePhase: SplitPhase | undefined
       let phases: Array<SplitPhaseSummary> | undefined
+      let activeStageId: string | undefined
+      let activeStageName: string | undefined
+      let activeStageKind: "reply" | "stage" | undefined
+      let stages: Array<RunStageSummary> | undefined
       let wire: WireContext | null = rootWire
       let requests = allRequests
       let fallbackModelDisplay: NonNullable<WireContext["display"]>["model"] | null = null
 
-      const [sidecarRow] = yield* sql<{
+      const allSidecarRows = yield* sql<{
         readonly id: string
+        readonly agent_handle: string | null
         readonly status: string
         readonly started_at: number | null
         readonly sent_context_json: string | null
         readonly context_snapshot_json: string | null
       }>`
-        SELECT r.id, r.status, r.started_at, p.sent_context_json, p.context_snapshot_json
+        SELECT r.id, r.agent_handle, r.status, r.started_at, p.sent_context_json, p.context_snapshot_json
         FROM rollouts r LEFT JOIN rollout_payloads p ON p.rollout_id = r.id
         WHERE r.spawned_by_rollout_id = ${row.rollout_id} AND r.role = 'sidecar'
-        ORDER BY r.created_at DESC, r.id DESC LIMIT 1`
-      const sidecarReqs = sidecarRow ? yield* rolloutUsage(sql, userId, sidecarRow.id) : []
-      const sidecarRaw = sidecarRow?.sent_context_json
-        ? (JSON.parse(sidecarRow.sent_context_json) as WireContext & {
-            readonly phases?: Partial<Record<SplitPhase, WireContext>>
-          })
-        : null
-      const sidecarWire: WireContext | null = sidecarRaw ? (sidecarRaw.phases?.sidecar ?? sidecarRaw) : null
+        ORDER BY r.created_at ASC, r.id ASC`
 
-      const recordedPhases = rootWire?.phases
-      const phaseOrder: ReadonlyArray<"prep" | "write" | "post"> = ["prep", "write", "post"]
-      const presentRecorded = recordedPhases ? phaseOrder.filter((p) => recordedPhases[p] !== undefined) : []
-      if (presentRecorded.length > 0 && recordedPhases) {
+      // Keep the newest child rollout per distinct background stageId, preserving first-seen stage order.
+      const sidecarOrder: Array<string> = []
+      const latestSidecarByStage = new Map<
+        string,
+        {
+          readonly row: (typeof allSidecarRows)[number]
+          readonly stageId: string
+          readonly stageName: string
+        }
+      >()
+      for (const sr of allSidecarRows) {
+        let sid = sr.agent_handle || "sidecar"
+        let sname = sr.agent_handle || "Sidecar"
+        if (sr.context_snapshot_json) {
+          try {
+            const snap = JSON.parse(sr.context_snapshot_json) as {
+              readonly sidecar?: { readonly stageId?: string; readonly stageName?: string }
+            }
+            if (snap.sidecar?.stageId) sid = snap.sidecar.stageId
+            if (snap.sidecar?.stageName) sname = snap.sidecar.stageName
+          } catch {
+            // ignore malformed snapshot
+          }
+        }
+        if (!latestSidecarByStage.has(sid)) sidecarOrder.push(sid)
+        latestSidecarByStage.set(sid, { row: sr, stageId: sid, stageName: sname })
+      }
+      type SidecarInfo = {
+        readonly row: (typeof allSidecarRows)[number]
+        readonly stageId: string
+        readonly stageName: string
+        readonly reqs: Effect.Success<ReturnType<typeof rolloutUsage>>
+        readonly wire: WireContext | null
+      }
+      const sidecarInfos: Array<SidecarInfo> = []
+      for (const sid of sidecarOrder) {
+        const item = latestSidecarByStage.get(sid)!
+        const reqs = yield* rolloutUsage(sql, userId, item.row.id)
+        const raw = item.row.sent_context_json
+          ? (JSON.parse(item.row.sent_context_json) as WireContext & {
+              readonly phases?: Partial<Record<SplitPhase, WireContext>>
+            })
+          : null
+        const scWire: WireContext | null = raw ? (raw.stages?.[sid] ?? raw.phases?.sidecar ?? raw) : null
+        sidecarInfos.push({ row: item.row, stageId: item.stageId, stageName: item.stageName, reqs, wire: scWire })
+      }
+      let activeSidecar: SidecarInfo | null = null
+
+      const recordedStages = rootWire?.stages
+      const recordedStageOrder = recordedStages
+        ? (rootWire.stageOrder ?? Object.keys(recordedStages)).filter((id) => recordedStages[id] !== undefined)
+        : []
+
+      if (recordedStageOrder.length > 0 && recordedStages) {
         const assigned = new Set<string>()
-        const reqsByPhase = new Map<SplitPhase, Array<(typeof allRequests)[number]>>()
-        for (const p of presentRecorded) {
-          const pw = recordedPhases[p]!
-          const ids = new Set(pw.requestIds ?? [])
+        const reqsByStage = new Map<string, Array<(typeof allRequests)[number]>>()
+        for (const sid of recordedStageOrder) {
+          const sw = recordedStages[sid]!
+          const ids = new Set(sw.requestIds ?? [])
           const matched = ids.size > 0 ? allRequests.filter((r) => ids.has(r.id)) : []
           for (const r of matched) assigned.add(r.id)
-          reqsByPhase.set(p, matched)
+          reqsByStage.set(sid, matched)
         }
-        // Any attempt not explicitly listed in requestIds (e.g. a failed retry) matches by model_key.
         for (const r of allRequests) {
           if (assigned.has(r.id)) continue
-          const target = presentRecorded.find((p) => recordedPhases[p]?.display?.model?.model === r.model_key)
-          if (target) reqsByPhase.get(target)!.push(r)
+          const target = recordedStageOrder.find((sid) => recordedStages[sid]?.display?.model?.model === r.model_key)
+          if (target) reqsByStage.get(target)!.push(r)
         }
-        phases = presentRecorded.map((p) => {
-          const pw = recordedPhases[p]!
-          const pReqs = reqsByPhase.get(p) ?? []
+
+        const stageSummaries: Array<RunStageSummary> = recordedStageOrder.map((sid) => {
+          const sw = recordedStages[sid]!
+          const sReqs = reqsByStage.get(sid) ?? []
           return {
-            phase: p,
-            model: pw.display?.model?.model ?? pReqs[0]?.model_key ?? null,
-            connection: pw.display?.model?.connection ?? pReqs[0]?.connection_name ?? null,
-            requests: pReqs.length,
-            capture: pw.display ? "captured" : "unavailable"
+            stageId: sw.stageId || sid,
+            stageName: sw.stageName || sid,
+            stageKind: sw.stageKind,
+            ...(sw.phase ? { phase: sw.phase } : {}),
+            model: sw.display?.model?.model ?? sReqs[0]?.model_key ?? null,
+            connection: sw.display?.model?.connection ?? sReqs[0]?.connection_name ?? null,
+            requests: sReqs.length,
+            capture: sw.display ? "captured" : "unavailable"
           }
         })
-        if (sidecarRow) {
-          reqsByPhase.set("sidecar", [...sidecarReqs])
-          phases.push({
+        const sidecarByStageId = new Map<string, SidecarInfo>()
+        for (const sc of sidecarInfos) {
+          sidecarByStageId.set(sc.stageId, sc)
+          if (recordedStages[sc.stageId]) continue
+          stageSummaries.push({
+            stageId: sc.stageId,
+            stageName: sc.stageName,
+            stageKind: "stage",
             phase: "sidecar",
-            model: sidecarWire?.display?.model?.model ?? sidecarReqs[0]?.model_key ?? null,
-            connection: sidecarWire?.display?.model?.connection ?? sidecarReqs[0]?.connection_name ?? null,
-            requests: sidecarReqs.length,
-            capture: sidecarWire?.display ? "captured" : "unavailable"
+            model: sc.wire?.display?.model?.model ?? sc.reqs[0]?.model_key ?? null,
+            connection: sc.wire?.display?.model?.connection ?? sc.reqs[0]?.connection_name ?? null,
+            requests: sc.reqs.length,
+            capture: sc.wire?.display ? "captured" : "unavailable"
           })
         }
-        const allPhaseKeys: ReadonlyArray<SplitPhase> = [
-          ...presentRecorded,
-          ...(sidecarRow ? (["sidecar"] as const) : [])
-        ]
-        activePhase =
-          requestedPhase && allPhaseKeys.includes(requestedPhase)
-            ? requestedPhase
-            : presentRecorded.includes("write")
-              ? "write"
-              : presentRecorded[0]!
-        wire = activePhase === "sidecar" ? sidecarWire : (recordedPhases[activePhase] ?? null)
-        requests = reqsByPhase.get(activePhase) ?? []
-      } else if (sidecarRow) {
-        phases = [
-          {
-            phase: "write",
-            model: rootWire?.display?.model?.model ?? allRequests[0]?.model_key ?? null,
-            connection: rootWire?.display?.model?.connection ?? allRequests[0]?.connection_name ?? null,
-            requests: allRequests.length,
-            capture: rootWire?.display ? "captured" : "unavailable"
-          },
-          {
-            phase: "sidecar",
-            model: sidecarWire?.display?.model?.model ?? sidecarReqs[0]?.model_key ?? null,
-            connection: sidecarWire?.display?.model?.connection ?? sidecarReqs[0]?.connection_name ?? null,
-            requests: sidecarReqs.length,
-            capture: sidecarWire?.display ? "captured" : "unavailable"
+        stages = stageSummaries
+
+        // Build legacy-compatible phase switcher entries when multiple stages ran.
+        if (stageSummaries.length > 1) {
+          const seenPhase = new Set<SplitPhase>()
+          const phaseList: Array<SplitPhaseSummary> = []
+          for (const st of stageSummaries) {
+            const p: SplitPhase | undefined = st.phase ?? (st.stageKind === "reply" ? "write" : undefined)
+            if (!p || seenPhase.has(p)) continue
+            seenPhase.add(p)
+            phaseList.push({
+              phase: p,
+              stageId: st.stageId,
+              stageName: st.stageName,
+              stageKind: st.stageKind,
+              model: st.model,
+              connection: st.connection,
+              requests: st.requests,
+              capture: st.capture
+            })
           }
-        ]
-        activePhase = requestedPhase === "sidecar" ? "sidecar" : "write"
-        wire = activePhase === "sidecar" ? sidecarWire : rootWire
-        requests = activePhase === "sidecar" ? sidecarReqs : allRequests
-      } else if (snapshot?.agent && allRequests.length > 1) {
-        // Retroactive phase separation for split-model runs recorded before `$.phases` existed:
-        // top-level sent_context_json is Write's exact wire; Prep's requests have a different model_key.
-        const writeModelKey = rootWire?.display?.model?.model ?? allRequests.at(-1)?.model_key
-        const writeReqs = writeModelKey ? allRequests.filter((r) => r.model_key === writeModelKey) : []
-        const prepReqs = writeModelKey ? allRequests.filter((r) => r.model_key !== writeModelKey) : []
-        if (writeReqs.length > 0 && prepReqs.length > 0) {
+          if (phaseList.length > 1) phases = phaseList
+        }
+
+        const chosenStage =
+          (requestedStageId ? stageSummaries.find((s) => s.stageId === requestedStageId) : undefined) ??
+          (requestedPhase
+            ? stageSummaries.find(
+                (s) => s.phase === requestedPhase || (requestedPhase === "write" && s.stageKind === "reply")
+              )
+            : undefined) ??
+          stageSummaries.find((s) => s.stageKind === "reply") ??
+          stageSummaries[0]!
+
+        activeStageId = chosenStage.stageId
+        activeStageName = chosenStage.stageName
+        activeStageKind = chosenStage.stageKind
+        activePhase = chosenStage.phase ?? (chosenStage.stageKind === "reply" ? "write" : undefined)
+
+        const matchedSc = sidecarByStageId.get(chosenStage.stageId)
+        if (matchedSc && !recordedStages[chosenStage.stageId]) {
+          activeSidecar = matchedSc
+          wire = matchedSc.wire
+          requests = matchedSc.reqs
+        } else {
+          wire = recordedStages[chosenStage.stageId] ?? null
+          requests = reqsByStage.get(chosenStage.stageId) ?? []
+        }
+      } else {
+        const latestSidecar = sidecarInfos.at(-1) ?? null
+        const recordedPhases = rootWire?.phases
+        const phaseOrder: ReadonlyArray<"prep" | "write" | "post"> = ["prep", "write", "post"]
+        const presentRecorded = recordedPhases ? phaseOrder.filter((p) => recordedPhases[p] !== undefined) : []
+        const phaseLabel = (p: SplitPhase): string =>
+          p === "prep" ? "Prep" : p === "write" ? "Reply" : p === "post" ? "Post-sync" : "Sidecar"
+
+        if (presentRecorded.length > 0 && recordedPhases) {
+          const assigned = new Set<string>()
+          const reqsByPhase = new Map<SplitPhase, Array<(typeof allRequests)[number]>>()
+          for (const p of presentRecorded) {
+            const pw = recordedPhases[p]!
+            const ids = new Set(pw.requestIds ?? [])
+            const matched = ids.size > 0 ? allRequests.filter((r) => ids.has(r.id)) : []
+            for (const r of matched) assigned.add(r.id)
+            reqsByPhase.set(p, matched)
+          }
+          // Any attempt not explicitly listed in requestIds (e.g. a failed retry) matches by model_key.
+          for (const r of allRequests) {
+            if (assigned.has(r.id)) continue
+            const target = presentRecorded.find((p) => recordedPhases[p]?.display?.model?.model === r.model_key)
+            if (target) reqsByPhase.get(target)!.push(r)
+          }
+          phases = presentRecorded.map((p) => {
+            const pw = recordedPhases[p]!
+            const pReqs = reqsByPhase.get(p) ?? []
+            return {
+              phase: p,
+              stageId: p === "write" ? "reply" : p,
+              stageName: phaseLabel(p),
+              stageKind: p === "write" ? ("reply" as const) : ("stage" as const),
+              model: pw.display?.model?.model ?? pReqs[0]?.model_key ?? null,
+              connection: pw.display?.model?.connection ?? pReqs[0]?.connection_name ?? null,
+              requests: pReqs.length,
+              capture: pw.display ? "captured" : "unavailable"
+            }
+          })
+          stages = presentRecorded.map((p) => {
+            const pw = recordedPhases[p]!
+            const pReqs = reqsByPhase.get(p) ?? []
+            return {
+              stageId: p === "write" ? "reply" : p,
+              stageName: phaseLabel(p),
+              stageKind: p === "write" ? ("reply" as const) : ("stage" as const),
+              phase: p,
+              model: pw.display?.model?.model ?? pReqs[0]?.model_key ?? null,
+              connection: pw.display?.model?.connection ?? pReqs[0]?.connection_name ?? null,
+              requests: pReqs.length,
+              capture: pw.display ? "captured" : "unavailable"
+            }
+          })
+          for (const sc of sidecarInfos) {
+            stages.push({
+              stageId: sc.stageId,
+              stageName: sc.stageName,
+              stageKind: "stage",
+              phase: "sidecar",
+              model: sc.wire?.display?.model?.model ?? sc.reqs[0]?.model_key ?? null,
+              connection: sc.wire?.display?.model?.connection ?? sc.reqs[0]?.connection_name ?? null,
+              requests: sc.reqs.length,
+              capture: sc.wire?.display ? "captured" : "unavailable"
+            })
+          }
+          if (latestSidecar) {
+            reqsByPhase.set("sidecar", [...latestSidecar.reqs])
+            phases.push({
+              phase: "sidecar",
+              stageId: latestSidecar.stageId,
+              stageName: latestSidecar.stageName,
+              stageKind: "stage",
+              model: latestSidecar.wire?.display?.model?.model ?? latestSidecar.reqs[0]?.model_key ?? null,
+              connection:
+                latestSidecar.wire?.display?.model?.connection ?? latestSidecar.reqs[0]?.connection_name ?? null,
+              requests: latestSidecar.reqs.length,
+              capture: latestSidecar.wire?.display ? "captured" : "unavailable"
+            })
+          }
+          const matchedRequestedSc = requestedStageId
+            ? sidecarInfos.find((sc) => sc.stageId === requestedStageId)
+            : undefined
+          if (matchedRequestedSc) {
+            activeSidecar = matchedRequestedSc
+            activePhase = "sidecar"
+            activeStageId = matchedRequestedSc.stageId
+            activeStageName = matchedRequestedSc.stageName
+            activeStageKind = "stage"
+            wire = matchedRequestedSc.wire
+            requests = matchedRequestedSc.reqs
+          } else {
+            const allPhaseKeys: ReadonlyArray<SplitPhase> = [
+              ...presentRecorded,
+              ...(latestSidecar ? (["sidecar"] as const) : [])
+            ]
+            const phaseFromStageId: SplitPhase | undefined =
+              requestedStageId === "reply" || requestedStageId === "write"
+                ? "write"
+                : requestedStageId === "prep" || requestedStageId === "post" || requestedStageId === "sidecar"
+                  ? requestedStageId
+                  : undefined
+            const wantedPhase = phaseFromStageId ?? requestedPhase
+            activePhase =
+              wantedPhase && allPhaseKeys.includes(wantedPhase)
+                ? wantedPhase
+                : presentRecorded.includes("write")
+                  ? "write"
+                  : presentRecorded[0]!
+            if (activePhase === "sidecar" && latestSidecar) {
+              activeSidecar = latestSidecar
+              activeStageId = latestSidecar.stageId
+              activeStageName = latestSidecar.stageName
+              activeStageKind = "stage"
+              wire = latestSidecar.wire
+              requests = latestSidecar.reqs
+            } else {
+              activeStageId = activePhase === "write" ? "reply" : activePhase
+              activeStageName = phaseLabel(activePhase)
+              activeStageKind = activePhase === "write" ? "reply" : "stage"
+              wire = recordedPhases[activePhase as "prep" | "write" | "post"] ?? null
+              requests = reqsByPhase.get(activePhase) ?? []
+            }
+          }
+        } else if (sidecarInfos.length > 0) {
+          stages = [
+            {
+              stageId: "reply",
+              stageName: "Reply",
+              stageKind: "reply",
+              phase: "write",
+              model: rootWire?.display?.model?.model ?? allRequests[0]?.model_key ?? null,
+              connection: rootWire?.display?.model?.connection ?? allRequests[0]?.connection_name ?? null,
+              requests: allRequests.length,
+              capture: rootWire?.display ? "captured" : "unavailable"
+            },
+            ...sidecarInfos.map((sc) => ({
+              stageId: sc.stageId,
+              stageName: sc.stageName,
+              stageKind: "stage" as const,
+              phase: "sidecar" as const,
+              model: sc.wire?.display?.model?.model ?? sc.reqs[0]?.model_key ?? null,
+              connection: sc.wire?.display?.model?.connection ?? sc.reqs[0]?.connection_name ?? null,
+              requests: sc.reqs.length,
+              capture: sc.wire?.display ? ("captured" as const) : ("unavailable" as const)
+            }))
+          ]
           phases = [
             {
-              phase: "prep",
-              model: prepReqs[0]!.model_key,
-              connection: prepReqs[0]!.connection_name,
-              requests: prepReqs.length,
-              capture: "unavailable"
+              phase: "write",
+              stageId: "reply",
+              stageName: "Reply",
+              stageKind: "reply",
+              model: rootWire?.display?.model?.model ?? allRequests[0]?.model_key ?? null,
+              connection: rootWire?.display?.model?.connection ?? allRequests[0]?.connection_name ?? null,
+              requests: allRequests.length,
+              capture: rootWire?.display ? "captured" : "unavailable"
             },
             {
-              phase: "write",
-              model: writeModelKey ?? null,
-              connection: rootWire?.display?.model?.connection ?? writeReqs[0]!.connection_name,
-              requests: writeReqs.length,
-              capture: rootWire?.display ? "captured" : "unavailable"
+              phase: "sidecar",
+              stageId: latestSidecar!.stageId,
+              stageName: latestSidecar!.stageName,
+              stageKind: "stage",
+              model: latestSidecar!.wire?.display?.model?.model ?? latestSidecar!.reqs[0]?.model_key ?? null,
+              connection:
+                latestSidecar!.wire?.display?.model?.connection ?? latestSidecar!.reqs[0]?.connection_name ?? null,
+              requests: latestSidecar!.reqs.length,
+              capture: latestSidecar!.wire?.display ? "captured" : "unavailable"
             }
           ]
-          activePhase = requestedPhase === "prep" ? "prep" : "write"
-          if (activePhase === "write") {
-            wire = rootWire
-            requests = writeReqs
+          const chosenSc =
+            (requestedStageId ? sidecarInfos.find((sc) => sc.stageId === requestedStageId) : undefined) ??
+            (requestedPhase === "sidecar" ? latestSidecar : undefined)
+          if (chosenSc) {
+            activeSidecar = chosenSc
+            activePhase = "sidecar"
+            activeStageId = chosenSc.stageId
+            activeStageName = chosenSc.stageName
+            activeStageKind = "stage"
+            wire = chosenSc.wire
+            requests = chosenSc.reqs
           } else {
-            wire = null
-            requests = prepReqs
-            fallbackModelDisplay = {
-              model: prepReqs[0]!.model_key,
-              connection: prepReqs[0]!.connection_name ?? "unknown",
-              kind: "",
-              breakpoints: "none"
+            activePhase = "write"
+            activeStageId = "reply"
+            activeStageName = "Reply"
+            activeStageKind = "reply"
+            wire = rootWire
+            requests = allRequests
+          }
+        } else if (snapshot?.agent && allRequests.length > 1) {
+          // Retroactive phase separation for split-model runs recorded before `$.phases` existed:
+          // top-level sent_context_json is Write's exact wire; Prep's requests have a different model_key.
+          const writeModelKey = rootWire?.display?.model?.model ?? allRequests.at(-1)?.model_key
+          const writeReqs = writeModelKey ? allRequests.filter((r) => r.model_key === writeModelKey) : []
+          const prepReqs = writeModelKey ? allRequests.filter((r) => r.model_key !== writeModelKey) : []
+          if (writeReqs.length > 0 && prepReqs.length > 0) {
+            phases = [
+              {
+                phase: "prep",
+                stageId: "prep",
+                stageName: "Prep",
+                stageKind: "stage",
+                model: prepReqs[0]!.model_key,
+                connection: prepReqs[0]!.connection_name,
+                requests: prepReqs.length,
+                capture: "unavailable"
+              },
+              {
+                phase: "write",
+                stageId: "reply",
+                stageName: "Reply",
+                stageKind: "reply",
+                model: writeModelKey ?? null,
+                connection: rootWire?.display?.model?.connection ?? writeReqs[0]!.connection_name,
+                requests: writeReqs.length,
+                capture: rootWire?.display ? "captured" : "unavailable"
+              }
+            ]
+            stages = phases.map((p) => ({
+              stageId: p.stageId!,
+              stageName: p.stageName!,
+              stageKind: p.stageKind!,
+              phase: p.phase,
+              model: p.model,
+              connection: p.connection,
+              requests: p.requests,
+              capture: p.capture
+            }))
+            activePhase = requestedStageId === "prep" || requestedPhase === "prep" ? "prep" : "write"
+            activeStageId = activePhase === "prep" ? "prep" : "reply"
+            activeStageName = activePhase === "prep" ? "Prep" : "Reply"
+            activeStageKind = activePhase === "prep" ? "stage" : "reply"
+            if (activePhase === "write") {
+              wire = rootWire
+              requests = writeReqs
+            } else {
+              wire = null
+              requests = prepReqs
+              fallbackModelDisplay = {
+                model: prepReqs[0]!.model_key,
+                connection: prepReqs[0]!.connection_name ?? "unknown",
+                kind: "",
+                breakpoints: "none"
+              }
             }
           }
         }
       }
 
       const display = wire?.display
-      const activeSnapshot =
-        activePhase === "sidecar" && sidecarRow?.context_snapshot_json
-          ? (JSON.parse(sidecarRow.context_snapshot_json) as typeof snapshot)
-          : snapshot
-      const activeRolloutId = activePhase === "sidecar" && sidecarRow ? sidecarRow.id : row.rollout_id
-      const activeStatus = activePhase === "sidecar" && sidecarRow ? sidecarRow.status : row.status
-      const activeStartedAt = activePhase === "sidecar" && sidecarRow ? sidecarRow.started_at : row.started_at
+      const activeSnapshot = activeSidecar?.row.context_snapshot_json
+        ? (JSON.parse(activeSidecar.row.context_snapshot_json) as typeof snapshot)
+        : snapshot
+      const activeRolloutId = activeSidecar ? activeSidecar.row.id : row.rollout_id
+      const activeStatus = activeSidecar ? activeSidecar.row.status : row.status
+      const activeStartedAt = activeSidecar ? activeSidecar.row.started_at : row.started_at
+      const isReplyView = activeStageKind === "reply" || activePhase === "write"
       const writeHasTools =
-        activePhase === "write" &&
-        wire?.toolDeclarations !== undefined &&
-        Object.keys(wire.toolDeclarations.definitions).length > 0
-      const frozenTools = activePhase === "write" && !writeHasTools ? [] : (activeSnapshot?.agent?.tools ?? [])
-      let capturedTools = activePhase === "write" && !writeHasTools ? undefined : wire?.toolDeclarations
-      if (activePhase !== "write" && activeSnapshot && capturedTools === undefined && frozenTools.length > 0) {
+        isReplyView && wire?.toolDeclarations !== undefined && Object.keys(wire.toolDeclarations.definitions).length > 0
+      const frozenTools = isReplyView && !writeHasTools ? [] : (activeSnapshot?.agent?.tools ?? [])
+      let capturedTools = isReplyView && !writeHasTools ? undefined : wire?.toolDeclarations
+      if (!isReplyView && activeSnapshot && capturedTools === undefined && frozenTools.length > 0) {
         const [legacy] = yield* sql<{ transcript_json: string | null }>`
           SELECT transcript_json FROM rollout_payloads WHERE rollout_id = ${activeRolloutId}`
         capturedTools = legacyRequestToolCapture(
@@ -749,7 +1028,7 @@ export const makeInspectorReadHandlers = Effect.gen(function* () {
       }
       const model = activeSnapshot?.inputs.model ?? null
       const toolDeclarations =
-        (display || activePhase === "prep" || activePhase === "sidecar") && capturedTools
+        (display || activeStageKind === "stage" || activePhase === "prep" || activePhase === "sidecar") && capturedTools
           ? yield* requestToolDisplay(capturedTools, frozenTools, assembler, model)
           : undefined
       // Captured wire messages are text; their images are the snapshot's, with its estimates.
@@ -818,13 +1097,18 @@ export const makeInspectorReadHandlers = Effect.gen(function* () {
           requests: requests.map(inspectorUsageOf)
         } satisfies InspectedRequest,
         ...(activePhase ? { phase: activePhase } : {}),
-        ...(phases && phases.length > 1 ? { phases } : {})
+        ...(phases && phases.length > 1 ? { phases } : {}),
+        ...(activeStageId ? { stageId: activeStageId } : {}),
+        ...(activeStageName ? { stageName: activeStageName } : {}),
+        ...(activeStageKind ? { stageKind: activeStageKind } : {}),
+        ...(stages && stages.length > 0 ? { stages } : {})
       }
     })
   const readRun = (
     userId: import("@dreamspan/shared/domain.ts").UserId,
     versionId: VersionId,
-    requestedPhase?: SplitPhase
+    requestedPhase?: SplitPhase,
+    requestedStageId?: string
   ) => {
     return Effect.gen(function* () {
       const [row] = yield* sql<{
@@ -846,7 +1130,13 @@ export const makeInspectorReadHandlers = Effect.gen(function* () {
           AND v.deleted_at IS NULL AND s.deleted_at IS NULL AND c.deleted_at IS NULL`
       if (!row) return yield* new NotFound({ entity: "context", id: versionId })
       const snapshot = JSON.parse(row.snapshot) as ContinuousSnapshot
-      const { request, phase, phases } = yield* inspect(userId, row, snapshot, requestedPhase)
+      const { request, phase, phases, stageId, stageName, stageKind, stages } = yield* inspect(
+        userId,
+        row,
+        snapshot,
+        requestedPhase,
+        requestedStageId
+      )
       return new RunContext({
         ...(snapshot.continuity
           ? {
@@ -865,6 +1155,10 @@ export const makeInspectorReadHandlers = Effect.gen(function* () {
         ...decisionsOffOf(snapshot),
         ...(phase ? { phase } : {}),
         ...(phases ? { phases } : {}),
+        ...(stageId ? { stageId } : {}),
+        ...(stageName ? { stageName } : {}),
+        ...(stageKind ? { stageKind } : {}),
+        ...(stages ? { stages } : {}),
         ...request
       })
     }).pipe(query("RunContext"))
@@ -943,7 +1237,7 @@ export const makeInspectorReadHandlers = Effect.gen(function* () {
       })
     }).pipe(query("SummaryRunContext"))
   const handlers = {
-    RunContext: ({ userId, versionId, phase }) => readRun(userId, versionId, phase),
+    RunContext: ({ userId, versionId, phase, stageId }) => readRun(userId, versionId, phase, stageId),
     SummaryRunContext: ({ userId, summaryId, revisionId }) => readSummaryRun(userId, summaryId, revisionId),
 
     // A version's generation requests and those of the versions it continued, followed through

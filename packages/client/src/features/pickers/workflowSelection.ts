@@ -1,0 +1,417 @@
+import { useAtomRefresh, useAtomValue } from "@effect/atom-react"
+import { BUILTIN_PRESETS, DEFAULT_PRESET_REF } from "@dreamspan/shared/builtins/presets.ts"
+import { isBuiltinRef } from "@dreamspan/shared/builtins/slots.ts"
+import { BUILTIN_WORKFLOWS, DEFAULT_WORKFLOW_REF, getBuiltinWorkflow } from "@dreamspan/shared/builtins/workflows.ts"
+import { validateWorkflowDoc, WorkflowDoc, type ToolSlotItem } from "@dreamspan/shared/docs/workflow.ts"
+import type { Doc, LibraryRef, RefId, RevisionId } from "@dreamspan/shared/library.ts"
+import { MAX_PICKS } from "@dreamspan/shared/subagents.ts"
+import {
+  EMPTY_SLOT_BINDINGS,
+  resolveWorkflowSlots,
+  SLOT_SAME,
+  type ResolvedModelSlot,
+  type ResolvedPresetSlot,
+  type ResolvedToolSlot
+} from "@dreamspan/shared/workflowResolution.ts"
+import { Schema } from "effect"
+import { AsyncResult, Atom } from "effect/reactivity"
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react"
+import { showToast } from "../../ui/Toast.tsx"
+import { describeCause } from "../../errors.ts"
+import { useAction } from "../../actions.tsx"
+import { onLibraryChange } from "../../libraryChanges.ts"
+import { AppClient } from "../../rpc.ts"
+import type { ChatSession } from "../chat/session.ts"
+import { connectionsAtom } from "../connections/data.ts"
+import { libraryListAtom } from "../library/queries.ts"
+import { defaultsAtom, noSubscribe, useRefreshOnContext } from "./defaults.ts"
+import { useModelSelection, type ModelSelection } from "./modelSelection.ts"
+import { duplicatePresetLabel } from "./presetList.ts"
+import { BUILTIN, presetsAtom, usePresetSelection, type PresetSelection } from "./presetSelection.ts"
+
+const workflows = libraryListAtom("workflow")
+const archivedWorkflows = libraryListAtom("workflow", true)
+const builtinWorkflows = AppClient.query("ListBuiltinWorkflows", {}, { timeToLive: "5 minutes" })
+export const builtinPresetsAtom = AppClient.query("ListBuiltinPresets", {}, { timeToLive: "5 minutes" })
+export const slotBindingsAtom = AppClient.query("GetSlotBindings", {}, { reactivityKeys: ["settings"] })
+// Execution uses the saved revision. Drafts in a concurrently open editor must not change the pickers.
+const revision = Atom.family((key: string): Atom.Atom<AsyncResult.AsyncResult<Doc | null, unknown>> => {
+  if (!key) return Atom.make(AsyncResult.success(null))
+  const [refId, revisionId] = JSON.parse(key) as [RefId, RevisionId]
+  return AppClient.query("GetRevision", { refId, revisionId }, { timeToLive: "1 minute" })
+})
+const isWorkflow = Schema.is(WorkflowDoc)
+const plain = getBuiltinWorkflow(DEFAULT_WORKFLOW_REF)!.doc
+const referenceTools = new Set(["ref_list_files", "ref_search_files", "ref_read_file"])
+
+async function changeLock(session: ChatSession, change: Parameters<ChatSession["changeCast"]>[0]) {
+  const result = await session.changeCast(change)
+  if (!result.ok) showToast({ title: "Chat selection wasn’t changed", description: result.error.message })
+  return result.ok
+}
+
+export function useWorkflowSelection(session: ChatSession | null) {
+  const action = useAction()
+  const defaults = useAtomValue(defaultsAtom)
+  const registry = useAtomValue(builtinWorkflows)
+  const library = useAtomValue(workflows)
+  const hidden = useAtomValue(archivedWorkflows)
+  const refreshLive = useAtomRefresh(workflows)
+  const refreshHidden = useAtomRefresh(archivedWorkflows)
+  useEffect(
+    () =>
+      onLibraryChange(() => {
+        refreshLive()
+        refreshHidden()
+      }),
+    [refreshLive, refreshHidden]
+  )
+  useRefreshOnContext(session, defaultsAtom)
+  useRefreshOnContext(session, workflows)
+  useRefreshOnContext(session, archivedWorkflows)
+  const subscribe = session?.subscribe ?? noSubscribe
+  const cast = useSyncExternalStore(subscribe, () => session?.snapshot().cast ?? null)
+  const forkId = useSyncExternalStore(subscribe, () => session?.snapshot().forkId ?? null)
+  const kind = useSyncExternalStore(subscribe, () => session?.snapshot().chat?.kind ?? null)
+  const loadingChat = session !== null && kind === null
+  const workshop = kind === "workshop"
+  const account = AsyncResult.isSuccess(defaults) ? defaults.value : null
+  const binding = cast?.workflowBinding
+  const value =
+    workshop || loadingChat ? DEFAULT_WORKFLOW_REF : (binding?.ref ?? account?.workflow ?? DEFAULT_WORKFLOW_REF)
+  const builtins = AsyncResult.isSuccess(registry) ? registry.value : BUILTIN_WORKFLOWS
+  const live = AsyncResult.isSuccess(library) ? library.value : []
+  const archived = AsyncResult.isSuccess(hidden) ? hidden.value : []
+  const current = live.find((r) => r.id === value) ?? archived.find((r) => r.id === value) ?? null
+  const builtin = builtins.find((b) => b.ref === value)
+  const saved = useAtomValue(
+    revision(current ? JSON.stringify([current.id, binding?.revision ?? current.headRevisionId]) : "")
+  )
+  const candidate = current && AsyncResult.isSuccess(saved) && isWorkflow(saved.value) ? saved.value : null
+  const issues = useMemo(() => (candidate ? validateWorkflowDoc(candidate) : []), [candidate])
+  const doc = builtin?.doc ?? (issues.length === 0 ? candidate : null)
+  const invalid =
+    current && AsyncResult.isSuccess(saved) && !doc
+      ? {
+          tag: "InvalidDocument",
+          message: "This workflow revision cannot run.",
+          reason: null,
+          problems: candidate ? issues.map((issue) => issue.message) : ["The saved workflow is missing or malformed."]
+        }
+      : null
+  const loaded =
+    workshop ||
+    !!(
+      !loadingChat &&
+      account &&
+      (!session || cast) &&
+      AsyncResult.isSuccess(library) &&
+      AsyncResult.isSuccess(hidden) &&
+      (!current || AsyncResult.isSuccess(saved))
+    )
+  const loadError = AsyncResult.isFailure(saved)
+    ? describeCause(saved.cause)
+    : AsyncResult.isFailure(library)
+      ? describeCause(library.cause)
+      : AsyncResult.isFailure(hidden)
+        ? describeCause(hidden.cause)
+        : AsyncResult.isFailure(defaults)
+          ? describeCause(defaults.cause)
+          : null
+  const choose = async (ref: string) =>
+    session && binding
+      ? changeLock(session, { _tag: "Workflow", ref })
+      : (await action.run((api) => api("ChangeGenerationDefaults", { change: { workflow: ref } }), ["settings"])).ok
+  const [creating, setCreating] = useState(false)
+  const createNew = async (label?: string) => {
+    if (creating) return null
+    setCreating(true)
+    try {
+      const labels = new Set([...live, ...archived].map((r) => r.label))
+      let next = "New workflow"
+      for (let n = 2; labels.has(next); n++) next = `New workflow ${n}`
+      const created = await action.run((api) => api("CreateWorkflow", { label: label ?? next }), ["library"])
+      return created.ok && (await choose(created.value.id)) ? created.value : null
+    } finally {
+      setCreating(false)
+    }
+  }
+  const duplicateBuiltin = async (id = value, select = true) => {
+    const created = await action.run(
+      (api) => api("DuplicateBuiltinWorkflow", { id, copyCustomBindings: true }),
+      ["library", "settings"]
+    )
+    return created.ok && (!select || (await choose(created.value.id))) ? created.value : null
+  }
+  return {
+    value,
+    ref: value,
+    forkId,
+    scope: `${value}:${forkId ?? ""}`,
+    doc,
+    loaded,
+    loading: !loaded && !loadError,
+    builtin,
+    current,
+    builtins,
+    live,
+    archived,
+    account,
+    cast,
+    workshop,
+    label: loaded || loadError ? (builtin?.label ?? current?.label ?? "Workflow unavailable") : null,
+    ...(session && !workshop
+      ? {
+          lock: {
+            locked: !!binding,
+            disabled: !loaded,
+            change: (on: boolean) => void changeLock(session, { _tag: "Workflow", ref: on ? value : null })
+          }
+        }
+      : {}),
+    choose,
+    createNew,
+    duplicateBuiltin,
+    setArchived: async (ref: LibraryRef, next: boolean) => {
+      const result = await action.run((api) => api("SetRefArchived", { refId: ref.id, archived: next }), ["library"])
+      return result.ok ? result.value : null
+    },
+    refresh: () => {
+      refreshLive()
+      refreshHidden()
+    },
+    error:
+      action.error ?? invalid ?? loadError ?? (AsyncResult.isFailure(registry) ? describeCause(registry.cause) : null),
+    pending: creating || action.pending
+  }
+}
+export type WorkflowSelection = ReturnType<typeof useWorkflowSelection>
+
+export function useActiveWorkflowSlots(session: ChatSession | null) {
+  const workflow = useWorkflowSelection(session)
+  const { account, cast, doc, current, value, workshop } = workflow
+  const action = useAction()
+  const bindings = useAtomValue(slotBindingsAtom)
+  const connections = useAtomValue(connectionsAtom)
+  useRefreshOnContext(session, slotBindingsAtom)
+  const connection = (cast?.model ?? account?.model)?.connection
+  const presetsResult = useAtomValue(presetsAtom)
+  const activeConnection = AsyncResult.isSuccess(connections)
+    ? connections.value.find((c) => c.id === connection)
+    : null
+  const overrideId = activeConnection?.presetOverrideRefId
+  const override =
+    !workshop && overrideId && AsyncResult.isSuccess(presetsResult)
+      ? (presetsResult.value.live.find((p) => p.id === overrideId) ??
+        presetsResult.value.archived.find((p) => p.id === overrideId))
+      : null
+  const resolved = resolveWorkflowSlots({
+    workflowKey: current?.entityId ?? value,
+    doc: doc ?? plain,
+    accountBindings: AsyncResult.isSuccess(bindings) ? bindings.value : EMPTY_SLOT_BINDINGS,
+    chatSlotBindings: {
+      models: cast?.slotModelBindings ?? {},
+      presets: cast?.slotPresetBindings ?? {},
+      tools: cast?.slotToolBindings ?? {}
+    },
+    chatMainModel: cast?.model,
+    accountMainModel: account?.model,
+    chatMainPreset: cast?.presetLocked ? { locked: true, ref: cast.preset } : null,
+    accountMainPresetRef: account?.preset,
+    connectionMainPresetRef: override?.id
+  })
+  const ready = AsyncResult.isSuccess(bindings) && workflow.loaded && doc !== null
+  const slots = (doc ?? plain).slots
+  const models = slots.models.map((s) => resolved.models[s.id]!)
+  const presets = slots.presets.map((s) => resolved.presets[s.id]!)
+  const tools = slots.tools.map((s) => resolved.tools[s.id]!)
+  function toolSelection({ locked, scopeKey, items }: ResolvedToolSlot) {
+    return {
+      lock: session
+        ? {
+            locked,
+            disabled: !ready,
+            change: (on: boolean) => void changeLock(session, { _tag: "SlotTool", scopeKey, items: on ? items : null })
+          }
+        : undefined,
+      choose: async (next: readonly ToolSlotItem[]) => {
+        if (session && locked) {
+          // A queued blur must never write the previous branch's tools into the newly opened branch.
+          if (workflow.forkId !== session.snapshot().forkId)
+            return {
+              ok: false as const,
+              error: { message: "The active branch changed before the tools could be saved." }
+            }
+          return session.changeCast({ _tag: "SlotTool", scopeKey, items: next })
+        }
+        return action.run((api) => api("SetSlotToolBinding", { scopeKey, items: next }), ["settings"])
+      }
+    }
+  }
+
+  const usesReferences =
+    doc?.stages.some(
+      (s) =>
+        s.enabled &&
+        (s.builtinTools.some((t) => referenceTools.has(t)) ||
+          s.toolSlots.some((id) =>
+            resolved.tools[id]?.items.some((t) => t.kind === "builtin" && referenceTools.has(t.toolId))
+          ))
+    ) ?? false
+  return {
+    workflow,
+    override: override ? activeConnection?.name : undefined,
+    resolved,
+    models,
+    presets,
+    tools,
+    toolSelection,
+    usesReferences,
+    ready,
+    action,
+    session,
+    error: action.error ?? (AsyncResult.isFailure(bindings) ? describeCause(bindings.cause) : workflow.error)
+  }
+}
+
+export function useModelSlots(session: ChatSession | null) {
+  const { models, presets, tools, ready, action, error, workflow } = useActiveWorkflowSlots(session)
+  const main = useModelSelection(
+    session,
+    models.flatMap((m) => m.rawPicks.filter((p) => p !== SLOT_SAME))
+  )
+  function selection({ slot, scopeKey, locked, rawPicks }: ResolvedModelSlot): ModelSelection {
+    if (slot.id === "main") return main
+    const multi = slot.cardinality === "multi"
+    const missing = multi
+      ? rawPicks
+          .filter((pick) => pick !== SLOT_SAME && !main.models.some((m) => m.value === pick))
+          .map((value) => ({
+            value,
+            label: "Model not found",
+            description: "Uncheck to remove this unavailable model."
+          }))
+      : []
+    const choices = [
+      { value: SLOT_SAME, label: "Same as Main", description: main.current?.label ?? "Follow the main model" },
+      ...main.models
+    ]
+    return {
+      ...main,
+      models: [...choices, ...missing],
+      value: rawPicks[0] ?? null,
+      current: choices.find((m) => rawPicks.includes(m.value)),
+      ...(multi ? { selectedValues: new Set(rawPicks) } : {}),
+      ...(session
+        ? {
+            lock: {
+              locked,
+              disabled: !ready,
+              change: (on: boolean) =>
+                void changeLock(session, { _tag: "SlotModel", scopeKey, picks: on ? rawPicks : null })
+            }
+          }
+        : {}),
+      waitForChoice: true,
+      error,
+      choose: async (next) => {
+        const picks = multi
+          ? rawPicks.includes(next)
+            ? rawPicks.filter((p) => p !== next)
+            : [...rawPicks, next]
+          : [next]
+        if (!ready || picks.length > MAX_PICKS) return false
+        if (!picks.length) picks.push(SLOT_SAME)
+        if (locked && session) return changeLock(session, { _tag: "SlotModel", scopeKey, picks })
+        return (await action.run((api) => api("SetSlotModelBinding", { scopeKey, picks }), ["settings"])).ok
+      }
+    }
+  }
+  return { slots: models, main, selection, workflow, presets, tools, ready }
+}
+
+export function usePresetCatalog(session: ChatSession | null) {
+  const main = usePresetSelection(session)
+  const registry = useAtomValue(builtinPresetsAtom)
+  const builtins = AsyncResult.isSuccess(registry) ? registry.value : BUILTIN_PRESETS
+  const find = (id: string) => main.live.find((r) => r.id === id) ?? main.archived.find((r) => r.id === id) ?? null
+  const labelFor = (ref: string) =>
+    builtins.find((b) => b.ref === ref)?.label ?? find(ref)?.label ?? "Preset unavailable"
+  return { main, registry, builtins, find, labelFor }
+}
+
+export function usePresetSlots(session: ChatSession | null) {
+  const { presets, ready, action, workflow, error, override } = useActiveWorkflowSlots(session)
+  const { main, registry, builtins, find, labelFor } = usePresetCatalog(session)
+  function selection({ slot, scopeKey, locked, rawRef, preset }: ResolvedPresetSlot): PresetSelection {
+    const failure = error ?? main.error ?? (AsyncResult.isFailure(registry) ? describeCause(registry.cause) : null)
+    if (workflow.workshop) return { ...main, error: failure }
+    const primary = slot.id === "main"
+    const overridden = primary && !locked && override !== undefined
+    const overrideNotice = overridden
+      ? `${override} overrides the account preset with “${labelFor(rawRef)}”. ` +
+        (session
+          ? "Choosing another preset locks it for this chat."
+          : "A new choice changes the account default. This connection will keep its override.")
+      : undefined
+    return {
+      ...main,
+      builtins,
+      secondary: !primary,
+      ...(overrideNotice ? { overrideNotice } : {}),
+      value: rawRef,
+      current: find(rawRef),
+      label: main.loaded ? (rawRef === SLOT_SAME ? "Same as Main" : labelFor(preset.ref)) : null,
+      ...(session
+        ? {
+            lock: {
+              locked,
+              disabled: !main.loaded || (!primary && !ready),
+              change: (on: boolean) => {
+                if (primary)
+                  void changeLock(
+                    session,
+                    on
+                      ? { _tag: "Preset", ref: rawRef === DEFAULT_PRESET_REF ? null : (rawRef as RefId) }
+                      : { _tag: "DefaultPreset" }
+                  )
+                else void changeLock(session, { _tag: "SlotPreset", scopeKey, ref: on ? rawRef : null })
+              }
+            }
+          }
+        : {}),
+      error: failure,
+      choose: async (ref) => {
+        if (overridden && session)
+          return changeLock(session, { _tag: "Preset", ref: ref === DEFAULT_PRESET_REF ? null : (ref as RefId) })
+        if (primary) return main.choose(ref === DEFAULT_PRESET_REF ? BUILTIN : ref)
+        if (!ready) return false
+        if (locked && session) return changeLock(session, { _tag: "SlotPreset", scopeKey, ref })
+        return (await action.run((api) => api("SetSlotPresetBinding", { scopeKey, binding: { ref } }), ["settings"])).ok
+      }
+    }
+  }
+  async function duplicate(slot: ResolvedPresetSlot) {
+    const ref = slot.preset.ref
+    const label = duplicatePresetLabel(labelFor(ref), slot.slot.label, [...main.live, ...main.archived])
+    const result = isBuiltinRef(ref)
+      ? await action.run((api) => api("DuplicateBuiltinPreset", { id: ref, label }), ["library"])
+      : await action.run(
+          (api) => api("ForkVariant", { refId: ref as RefId, label, subtitle: "Copy", moveDrafts: false }),
+          ["library"]
+        )
+    if (result.ok) await selection(slot).choose(result.value.id)
+  }
+  return { slots: presets, workflow, selection, builtins, labelFor, duplicate, pending: action.pending }
+}
+
+export function useActiveSlot<T extends ResolvedModelSlot | ResolvedPresetSlot | ResolvedToolSlot>(
+  slots: readonly T[],
+  scope: string
+) {
+  const [picked, setPicked] = useState<{ scope: string; key: string } | null>(null)
+  if (picked && picked.scope !== scope) setPicked(null)
+  const key = picked?.scope === scope ? picked.key : null
+  const active = slots.find((s) => s.scopeKey === key) ?? slots.find((s) => s.slot.id === "main") ?? slots[0]!
+  return { slots, active, onChange: (key: string) => setPicked({ scope, key }) }
+}

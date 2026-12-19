@@ -65,6 +65,53 @@ export const enabledStoryServers = (
     .map((connection) => ({ connection, grant: "allow" as const }))
 
 /**
+ * Resolves `mcp_server` ToolSlotItems into offer entries (spec/WORKFLOWS.md §4.1), preserving
+ * server creation order and intersecting optional per-item `tools` subsets strictly with the
+ * user's server-level tool allowlist (`mcpToolAllowed`).
+ */
+export const mcpEntriesForSlotItems = (
+  connections: ReadonlyArray<McpConnection>,
+  specs: ReadonlyArray<{ readonly connectionId: string; readonly tools?: ReadonlyArray<string> | undefined }>
+): ReadonlyArray<McpWorkshopEntry> => {
+  if (specs.length === 0) return []
+  // null means whole server (all allowed tools); Set<string> means union of selected tool names.
+  const selectedByConn = new Map<string, Set<string> | null>()
+  for (const spec of specs) {
+    if (!spec.tools) {
+      selectedByConn.set(spec.connectionId, null)
+    } else {
+      const existing = selectedByConn.get(spec.connectionId)
+      if (existing === null) continue
+      const set = existing ?? new Set<string>()
+      for (const name of spec.tools) set.add(name)
+      selectedByConn.set(spec.connectionId, set)
+    }
+  }
+  const entries: Array<McpWorkshopEntry> = []
+  for (const connection of connections) {
+    if (!selectedByConn.has(connection.id)) continue
+    const subset = selectedByConn.get(connection.id)
+    const filteredConnection =
+      subset === null || subset === undefined
+        ? connection
+        : {
+            ...connection,
+            tools: connection.tools.filter((tool) => {
+              const offeredExposed =
+                connection.use.offeredKey === connection.key
+                  ? tool.exposed
+                  : mcpOfferedToolName(tool.exposed, connection.key, connection.use.offeredKey)
+              return subset.has(tool.name) || subset.has(tool.exposed) || subset.has(offeredExposed)
+            })
+          }
+    if (allowedTools(filteredConnection).length > 0) {
+      entries.push({ connection: filteredConnection, grant: "allow" as const })
+    }
+  }
+  return entries
+}
+
+/**
  * The servers explicitly opted in for the Sidecar phase: must be enabled for this story branch
  * (`mcpStoryOn`) AND explicitly opted into Sidecar (`sidecarChoices[id] === true`).
  */

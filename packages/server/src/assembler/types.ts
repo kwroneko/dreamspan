@@ -15,7 +15,7 @@ import { STRETCH_VIEW } from "@dreamspan/shared/knowledge.ts"
 import { Schema } from "effect"
 
 /** Bump whenever identical inputs would assemble differently. Missing means version 0. */
-export const ASSEMBLER_VERSION = 91
+export const ASSEMBLER_VERSION = 92
 
 export type Role = "system" | "user" | "assistant"
 
@@ -245,11 +245,23 @@ export type SplitPhaseWire = WireContext & {
   readonly requestIds?: ReadonlyArray<string>
 }
 
+export type StageWire = WireContext & {
+  readonly stageId: string
+  readonly stageName: string
+  readonly stageKind: "reply" | "stage"
+  readonly phase?: "prep" | "write" | "post" | "sidecar"
+  readonly requestIds?: ReadonlyArray<string>
+}
+
 /** Safe provider mapping with indices back to the assembled messages. No transport settings. */
 export interface WireContext {
   readonly workshop?: true
   /** Per-phase captured requests when a split-model run executed separate Prep / Write / Post phases. */
   readonly phases?: Partial<Record<"prep" | "write" | "post", SplitPhaseWire>>
+  /** Per-stage captured requests for multi-stage story workflows (spec/WORKFLOWS.md §5.5). */
+  readonly stages?: Readonly<Record<string, StageWire>>
+  /** Execution order of recorded stages in `stages`. */
+  readonly stageOrder?: ReadonlyArray<string>
   readonly toolDeclarations?: import("../providers/requestTools.ts").CapturedRequestTools
   readonly extraMessageText?: ReadonlyArray<string>
   /** The current history checkpoint was present in the final payload. Server-only. */
@@ -363,18 +375,30 @@ export interface AgentAssembly {
   /** Compact reusable visual assets manifest for story chats (spec/IMAGE-MODELS-AND-SIDECAR.md §3.2). */
   readonly assetsManifest?: string
   /**
-   * Split-model agentic RP phase (`"prep"`, `"write"`, `"post"`, or `"sidecar"`). Absent in
-   * single-model agentic mode and workshops. Governs prompt `phase` filtering, tail handoff
-   * injection, and post-reply sync / sidecar message appending.
+   * Split-model agentic RP phase (`"prep"`, `"write"`, `"post"`, or `"sidecar"`). Kept for
+   * snapshot read compatibility; new multi-stage workflow turns populate `stageId`/`stageKind`/`stagePosition`.
    */
   readonly splitPhase?: "prep" | "write" | "post" | "sidecar"
-  /** Minimal terminal-tool contract appended when a preset overrides `prep_prompt` / `post_sync_prompt` without mentioning it. */
+  /** Workflow stage identity for multi-stage story workflows (spec/WORKFLOWS.md §5). */
+  readonly stageId?: string
+  readonly stageName?: string
+  readonly stageKind?: "reply" | "stage"
+  readonly stagePosition?: "upstream" | "reply" | "downstream" | "background_pre" | "background_post"
+  /** True when a Reply stage runs with 0 tools so preset prefill & reasoning replay stay intact. */
+  readonly allowPrefill?: boolean
+  /** Minimal terminal-tool contract appended when stage instructions omit `finish_stage`. */
   readonly splitContract?: string
-  /** Volatile `<turn_prep>` handoff block injected at the tail of Phase 2 (`write`) and Phase 3 (`post`). */
+  /** Formatted volatile `<stage_handoff>` blocks from completed upstream stages. */
+  readonly stageHandoffs?: string
+  /** Legacy volatile `<turn_prep>` handoff block (preserved for replay compatibility). */
   readonly turnPrep?: string
-  /** Newly written assistant reply appended before post-sync instructions in Phase 3 (`post`). */
+  /** Working-context token budget from the active `WorkflowDoc` (spec/WORKFLOWS.md §5.2). */
+  readonly workingBudget?: number
+  /** Custom reply-contract nudge from the active workflow's Reply stage (`WorkflowStage.sendNudge`). */
+  readonly sendNudge?: string
+  /** Newly written assistant reply appended before downstream stage instructions. */
   readonly writtenReply?: string
-  /** Writer's private reasoning / extracted hidden sections passed to Phase 3 (`post`) for hidden DM note sync. */
+  /** Writer's private reasoning / extracted hidden sections passed to downstream stages. */
   readonly writtenReasoning?: string
   readonly stepSummaries?: Readonly<Record<string, string>>
   /** "model": the reply reserve is the model's max output within a quarter of the context. */

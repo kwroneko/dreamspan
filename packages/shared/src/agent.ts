@@ -2,6 +2,7 @@
 // and afterwards from its transcript.
 import { Schema } from "effect"
 import { StoryAtField } from "./chatPosition.ts"
+import { WorkflowStageKind } from "./builtins/slots.ts"
 
 const EffectClass = Schema.Literals(["read", "chat_state", "external", "library", "setup", "outside", "mcp", "files"])
 
@@ -435,7 +436,11 @@ export const RunTranscript = Schema.Struct({
   /** The ledger's rows of the run's MCP calls, oldest first (spec/MCP.md §10); absent without any. */
   mcpCalls: Schema.optionalKey(Schema.Array(McpCallLine)),
   /** Its attempts at the send tool's contract; absent for a run under another contract. */
-  contract: Schema.optionalKey(ContractRecord)
+  contract: Schema.optionalKey(ContractRecord),
+  /** Executed workflow stage identity when inspecting a multi-stage workflow run. */
+  stageId: Schema.optionalKey(Schema.String),
+  stageName: Schema.optionalKey(Schema.String),
+  stageKind: Schema.optionalKey(WorkflowStageKind)
 })
 export type RunTranscript = typeof RunTranscript.Type
 

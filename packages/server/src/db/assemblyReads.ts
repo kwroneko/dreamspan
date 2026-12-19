@@ -203,6 +203,7 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
       frozen,
       partialBatch,
       model,
+      preset,
       includeVersionState,
       agent,
       decisions
@@ -216,7 +217,8 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
           ...(partialBatch === undefined ? {} : { partialBatch }),
           ...(includeVersionState ? { includeVersionState: true } : {}),
           ...(agent?.workshop ? { workshopHistory: true } : {}),
-          ...(model === undefined ? {} : { modelOverride: model })
+          ...(model === undefined ? {} : { modelOverride: model }),
+          ...(preset === undefined ? {} : { presetOverride: preset })
         })
         return assembler
           .assemble({

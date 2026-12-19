@@ -4,7 +4,9 @@
 // else, and so is a deleted one, except when the event removes it. Reads leave out what
 // a purge removed for good.
 import type { UserId } from "@dreamspan/shared/domain.ts"
+import { isBuiltinRef, parseSlotScopeKey } from "@dreamspan/shared/builtins/slots.ts"
 import type { EntityKind } from "@dreamspan/shared/library.ts"
+import { SLOT_SAME } from "@dreamspan/shared/workflowResolution.ts"
 import {
   type FoldableEvent,
   isStateRole,
@@ -16,6 +18,13 @@ import {
 import { Effect } from "effect"
 import type { SqlClient } from "effect/sql"
 import { NotFound, StorageError } from "./ops.ts"
+import {
+  isValidWorkflowRef,
+  validateModelSlotPicks,
+  validatePresetSlotBinding,
+  validateSlotScopeKey,
+  validateToolSlotItems
+} from "./workflowRefs.ts"
 
 type Reference =
   | {
@@ -100,6 +109,73 @@ const referencesOf = (declared: Declared, of: unknown): ReadonlyArray<Reference>
   })
 }
 
+const customRefId = (data: FoldableEvent["data"]): string | null => {
+  if (data.key === "workflow.binding" && !isBuiltinRef(data.value.ref)) return data.value.ref
+  if (data.key === "slot.preset.binding" && data.value.ref !== SLOT_SAME && !isBuiltinRef(data.value.ref)) {
+    return data.value.ref
+  }
+  return null
+}
+
+const customSlotWorkflowEntityId = (data: FoldableEvent["data"]): string | null => {
+  switch (data.key) {
+    case "slot.model.binding":
+    case "slot.model.unbind":
+    case "slot.preset.binding":
+    case "slot.preset.unbind":
+    case "slot.tool.binding":
+    case "slot.tool.unbind": {
+      const parsed = parseSlotScopeKey(data.value.scopeKey)
+      return parsed && parsed.scope === "custom" && !isBuiltinRef(parsed.workflowKey) ? parsed.workflowKey : null
+    }
+    default:
+      return null
+  }
+}
+
+const checkWorkflowStateRefs = (sql: SqlClient.SqlClient, userId: UserId, data: WritableStateEvent) => {
+  switch (data.key) {
+    case "workflow.binding":
+      return Effect.gen(function* () {
+        if (isBuiltinRef(data.value.ref) && data.value.revision !== undefined) {
+          return yield* new NotFound({ entity: "revision", id: data.value.revision })
+        }
+        if (!(yield* isValidWorkflowRef(sql, userId, data.value.ref))) {
+          return yield* new NotFound({ entity: "ref", id: data.value.ref })
+        }
+      })
+    case "slot.model.binding":
+      return Effect.gen(function* () {
+        const parsed = yield* validateSlotScopeKey(sql, userId, data.value.scopeKey, "model")
+        yield* validateModelSlotPicks(sql, userId, data.value.picks, parsed)
+      })
+    case "slot.model.unbind":
+      return validateSlotScopeKey(sql, userId, data.value.scopeKey, "model", { allowDeletedCustom: true }).pipe(
+        Effect.asVoid
+      )
+    case "slot.preset.binding":
+      return Effect.gen(function* () {
+        yield* validateSlotScopeKey(sql, userId, data.value.scopeKey, "preset")
+        yield* validatePresetSlotBinding(sql, userId, data.value)
+      })
+    case "slot.preset.unbind":
+      return validateSlotScopeKey(sql, userId, data.value.scopeKey, "preset", { allowDeletedCustom: true }).pipe(
+        Effect.asVoid
+      )
+    case "slot.tool.binding":
+      return Effect.gen(function* () {
+        yield* validateSlotScopeKey(sql, userId, data.value.scopeKey, "tool")
+        yield* validateToolSlotItems(sql, userId, data.value.items)
+      })
+    case "slot.tool.unbind":
+      return validateSlotScopeKey(sql, userId, data.value.scopeKey, "tool", { allowDeletedCustom: true }).pipe(
+        Effect.asVoid
+      )
+    default:
+      return Effect.void
+  }
+}
+
 export const checkStateReferences = (
   sql: SqlClient.SqlClient,
   userId: UserId,
@@ -121,13 +197,15 @@ export const checkStateReferences = (
     )
   // Keys that take something out of the state work on deleted and purged things too.
   const live = declaration.removes ? 0 : 1
-  return Effect.forEach(
-    [...references(data), ...scopeReferences(scope)],
-    (reference) => {
-      const count = (() => {
-        switch (reference.table) {
-          case "entity":
-            return sql<{ n: number }>`SELECT count(*) AS n FROM entities WHERE id = ${reference.id}
+  return checkWorkflowStateRefs(sql, userId, data).pipe(
+    Effect.andThen(
+      Effect.forEach(
+        [...references(data), ...scopeReferences(scope)],
+        (reference) => {
+          const count = (() => {
+            switch (reference.table) {
+              case "entity":
+                return sql<{ n: number }>`SELECT count(*) AS n FROM entities WHERE id = ${reference.id}
               AND owner_user_id = ${userId} AND kind = ${reference.kind} AND (${reference.allowDeleted ? 0 : live} = 0 OR deleted_at IS NULL)
               AND (${reference.chatOwned ? 1 : 0} = 0 OR NOT EXISTS (
                 SELECT 1 FROM entity_refs r JOIN entity_revisions v ON v.id = r.head_revision_id
@@ -138,53 +216,57 @@ export const checkStateReferences = (
                 SELECT 1 FROM entity_refs r JOIN entity_revisions v ON v.id = r.head_revision_id
                 WHERE r.entity_id = ${reference.id}
                   AND json_extract(v.doc_json, '$.owner.chat') = ${chatId}))`
-          case "ref":
-            return sql<{ n: number }>`SELECT count(*) AS n FROM entity_refs r JOIN entities e ON e.id = r.entity_id
+              case "ref":
+                return sql<{ n: number }>`SELECT count(*) AS n FROM entity_refs r JOIN entities e ON e.id = r.entity_id
               WHERE r.id = ${reference.id} AND e.owner_user_id = ${userId} AND e.kind = ${reference.kind}
                 AND (${live} = 0 OR e.deleted_at IS NULL)
                 AND (${reference.entity ?? null} IS NULL OR r.entity_id = ${reference.entity ?? null})`
-          case "revision":
-            return sql<{ n: number }>`SELECT count(*) AS n FROM entity_revisions v JOIN entities e ON e.id = v.entity_id
+              case "revision":
+                return sql<{
+                  n: number
+                }>`SELECT count(*) AS n FROM entity_revisions v JOIN entities e ON e.id = v.entity_id
               WHERE v.id = ${reference.id} AND e.owner_user_id = ${userId} AND e.kind = ${reference.kind}
                 AND e.deleted_at IS NULL
                 AND (${reference.entity ?? null} IS NULL OR v.entity_id = ${reference.entity ?? null})
                 AND (${reference.ref ?? null} IS NULL
                   OR v.entity_id = (SELECT entity_id FROM entity_refs WHERE id = ${reference.ref ?? null}))`
-          case "connection":
-            return sql<{ n: number }>`SELECT count(*) AS n FROM connections WHERE id = ${reference.id}
+              case "connection":
+                return sql<{ n: number }>`SELECT count(*) AS n FROM connections WHERE id = ${reference.id}
               AND owner_user_id = ${userId} AND deleted_at IS NULL AND purged_at IS NULL`
-          case "mcp_connection":
-            // A server the user can use (their own, or one an admin shared with them, spec/MCP.md
-            // §3: they have a use of it), not in the bin.
-            return sql<{ n: number }>`SELECT count(*) AS n FROM mcp_connections m
+              case "mcp_connection":
+                // A server the user can use (their own, or one an admin shared with them, spec/MCP.md
+                // §3: they have a use of it), not in the bin.
+                return sql<{ n: number }>`SELECT count(*) AS n FROM mcp_connections m
               JOIN mcp_uses u ON u.connection_id = m.id AND u.user_id = ${userId}
               WHERE m.id = ${reference.id}
                 AND (${live} = 0 OR m.deleted_at IS NULL) AND m.purged_at IS NULL`
-          case "model":
-            return sql<{ n: number }>`SELECT count(*) AS n FROM models m JOIN connections c ON c.id = m.connection_id
+              case "model":
+                return sql<{
+                  n: number
+                }>`SELECT count(*) AS n FROM models m JOIN connections c ON c.id = m.connection_id
               WHERE m.id = ${reference.id} AND m.connection_id = ${reference.connection ?? null} AND c.owner_user_id = ${userId}`
-          case "chat":
-            return sql<{ n: number }>`SELECT count(*) AS n FROM chats WHERE id = ${reference.id}
+              case "chat":
+                return sql<{ n: number }>`SELECT count(*) AS n FROM chats WHERE id = ${reference.id}
               AND id <> ${chatId} AND owner_user_id = ${userId} AND (${live} = 0 OR deleted_at IS NULL)`
-          // A fork or message of the user's live story that this workshop is beside (WORKSHOP-BRANCHES §2).
-          case "storyFork":
-            return sql<{ n: number }>`SELECT count(*) AS n FROM forks f JOIN chats s ON s.id = f.chat_id
+              // A fork or message of the user's live story that this workshop is beside (WORKSHOP-BRANCHES §2).
+              case "storyFork":
+                return sql<{ n: number }>`SELECT count(*) AS n FROM forks f JOIN chats s ON s.id = f.chat_id
               WHERE f.id = ${reference.id} AND f.deleted_at IS NULL AND s.owner_user_id = ${userId}
                 AND s.deleted_at IS NULL AND s.id = (SELECT json_extract(value_json, '$.chat') FROM state_events
                   WHERE chat_id = ${chatId} AND key = 'workshop.attached' AND slot_id IS NULL LIMIT 1)`
-          case "storySlot":
-            return sql<{ n: number }>`SELECT count(*) AS n FROM slots x JOIN chats s ON s.id = x.chat_id
+              case "storySlot":
+                return sql<{ n: number }>`SELECT count(*) AS n FROM slots x JOIN chats s ON s.id = x.chat_id
               WHERE x.id = ${reference.id} AND s.owner_user_id = ${userId}
                 AND s.id = (SELECT json_extract(value_json, '$.chat') FROM state_events
                   WHERE chat_id = ${chatId} AND key = 'workshop.attached' AND slot_id IS NULL LIMIT 1)`
-        }
-      })()
-      return Effect.gen(function* () {
-        if ((yield* count)[0]?.n === 1) return
-        // Retain a purged summary choice already stored by this user. This lets existing
-        // settings remain editable and new chats copy their default while using fallback.
-        if (data.key === "lcm.settings" && reference.table === "ref") {
-          const [retained] = yield* sql<{ ok: number }>`SELECT
+            }
+          })()
+          return Effect.gen(function* () {
+            if ((yield* count)[0]?.n === 1) return
+            // Retain a purged summary choice already stored by this user. This lets existing
+            // settings remain editable and new chats copy their default while using fallback.
+            if (data.key === "lcm.settings" && reference.table === "ref") {
+              const [retained] = yield* sql<{ ok: number }>`SELECT
             NOT EXISTS (SELECT 1 FROM entity_refs WHERE id=${reference.id}) AND (
               EXISTS (SELECT 1 FROM settings WHERE scope = 'user' AND scope_id = ${userId} AND key='generation.lcm'
                 AND json_extract(value_json, '$.preset')=${reference.id}) OR
@@ -192,12 +274,14 @@ export const checkStateReferences = (
                 WHERE c.id=${chatId} AND c.owner_user_id=${userId} AND e.key='lcm.settings'
                   AND json_extract(e.value_json, '$.preset')=${reference.id})
             ) AS ok`
-          if (retained?.ok === 1) return
-        }
-        return yield* new NotFound({ entity: reference.table, id: reference.id })
-      })
-    },
-    { discard: true }
+              if (retained?.ok === 1) return
+            }
+            return yield* new NotFound({ entity: reference.table, id: reference.id })
+          })
+        },
+        { discard: true }
+      )
+    )
   )
 }
 
@@ -215,6 +299,10 @@ export const withoutPurged = <E extends FoldableEvent>(
   Effect.gen(function* () {
     const ids = { entity: new Set<string>(), ref: new Set<string>(), revision: new Set<string>() }
     for (const event of events) {
+      const refId = customRefId(event.data)
+      if (refId !== null) ids.ref.add(refId)
+      const wfEntityId = customSlotWorkflowEntityId(event.data)
+      if (wfEntityId !== null) ids.entity.add(wfEntityId)
       for (const reference of [...references(event.data), ...scopeReferences(event.scope)]) {
         if (reference.table in ids) ids[reference.table as keyof typeof ids].add(reference.id)
       }
@@ -276,6 +364,10 @@ export const withoutPurged = <E extends FoldableEvent>(
       // Summary settings retain an unavailable preset for fallback and the settings warning;
       // dropping this event would also lose its switch, instruction and token bands.
       if (event.data.key === "lcm.settings") return [event]
+      const refId = customRefId(event.data)
+      if (refId !== null && gone.has(refId)) return []
+      const wfEntityId = customSlotWorkflowEntityId(event.data)
+      if (wfEntityId !== null && gone.has(wfEntityId)) return []
       if (!references(event.data).some((reference) => gone.has(reference.id))) return [event]
       const { data } = event
       if (data.key === "card.swap") {

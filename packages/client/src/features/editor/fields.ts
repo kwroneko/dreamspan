@@ -2,9 +2,10 @@ import { changedEntryOrder, ORDER_UNIT } from "@dreamspan/shared/changeReversal.
 // What the editors call a document's fields: their labels, which hold text to search, and
 // which differ between two versions of a document.
 // The fields themselves are @dreamspan/shared/libraryText.ts's, which the library-wide search reads too.
-import { canonicalJson, type FieldPath, parseField } from "@dreamspan/shared/editing.ts"
+import { canonicalJson, type FieldPath, getAt, parseField } from "@dreamspan/shared/editing.ts"
 import type { Doc, EntityKind } from "@dreamspan/shared/library.ts"
 import { builtinSearchable, fieldLabel, type Searchable } from "@dreamspan/shared/libraryText.ts"
+import type { WorkflowStage } from "@dreamspan/shared/docs/workflow.ts"
 import { makeRegistry } from "../../registry.ts"
 
 export { fieldLabel, regexScriptFields, type Searchable } from "@dreamspan/shared/libraryText.ts"
@@ -29,7 +30,18 @@ export const searchable = (
   doc: Doc,
   contributions: ReadonlyArray<TextFieldContribution> = editorTextFields.list()
 ): ReadonlyArray<Searchable> => [
-  ...builtinSearchable(kind, doc),
+  // Search & Replace must only offer fields editable in the document.
+  ...builtinSearchable(kind, doc).filter(({ path }) => {
+    if (kind === "workflow" && path[0] === "slots" && path[3] === "label")
+      return getAt(doc, [...path.slice(0, 3), "scope"]) === "custom"
+    if (kind === "workflow" && path[0] === "stages" && path[2] === "sendNudge") {
+      const stage = getAt(doc, path.slice(0, 2)) as WorkflowStage | undefined
+      return stage?.kind === "reply" && stage.builtinTools.length + stage.toolSlots.length > 0
+    }
+    if (kind === "preset" && path[0] === "prompts")
+      return path[1] !== "identifier=agentInstructions" && path[1] !== "identifier=stageHandoffs"
+    return true
+  }),
   ...contributions.flatMap((entry) => (entry.kind === kind ? entry.fields(doc) : []))
 ]
 

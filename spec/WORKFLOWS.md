@@ -1,6 +1,6 @@
 # Story Workflows & Slot-Based Agentic Configuration
 
-**Status**: Proposed, 2026-12-19. Redesigns agentic RP configuration, multi-stage turn orchestration, and story tool/model/preset bindings, superseding the `PresetDoc.agent_defaults`, `SplitWorkflowMode`, `PromptPhase`, `This chat → Tools`, and story `SubagentModelsChip` configuration designs in [AGENTIC-RP.md](AGENTIC-RP.md) and [IMAGE-MODELS-AND-SIDECAR.md](IMAGE-MODELS-AND-SIDECAR.md) (their underlying runtime primitives — dice, notes/HUD, `<working_context>`, reference folder/PDFs, image providers, reusable story assets, non-blocking child rollouts, causal state events, and Request Inspector — remain intact and are reused directly).
+**Status**: Built; obsolete as an implementation proposal (2026-12-19, moved to [ARCHITECTURE.md](../ARCHITECTURE.md); kept as the design record). Redesigns agentic RP configuration, multi-stage turn orchestration, and story tool/model/preset bindings, superseding the `PresetDoc.agent_defaults`, `SplitWorkflowMode`, `PromptPhase`, `This chat → Tools`, and story `SubagentModelsChip` configuration designs in [AGENTIC-RP.md](AGENTIC-RP.md) and [IMAGE-MODELS-AND-SIDECAR.md](IMAGE-MODELS-AND-SIDECAR.md) (their underlying runtime primitives — dice, notes/HUD, `<working_context>`, reference folder/PDFs, image providers, reusable story assets, non-blocking child rollouts, causal state events, and Request Inspector — remain intact and are reused directly).
 
 Each item is marked:
 - **[D] Decided**: explicitly stated or confirmed by the owner (2026-12-19).
@@ -49,9 +49,10 @@ Unlike `workshopSeeds.ts` (which copies once into `entity_revisions` on first us
 - **Local bindings survive updates:** Any per-workflow custom-slot bindings stored for a built-in workflow are keyed by `builtin:<id>` + `slotId`. As long as a built-in workflow preserves its slot IDs when updated, the user's bound models, presets, and tools remain intact across deploys.
 - **Historical Request Inspector integrity:** Every executed rollout continues to snapshot its assembled requests, stage metadata, and workflow summary at run time, so updating a built-in never alters historical inspector views.
 
-### 3.1 Built-in Prompt Presets **[P]**
-1. **`builtin:default`** (`Default (built-in)`): the existing built-in story preset, migrated cleanly onto the registry alongside user presets.
-2. **`builtin:minimal-agent`** (`Minimal story context (built-in)`): a clean, inspectable, forkable preset containing only story facts (`charDefinitions` / cards, persona, lorebooks, summaries, chat history, `newestMessage`, and the `agentInstructions` placement marker) with no prose-style instructions or prefill — available for any user who *chooses* to bind a lean preset to a secondary stage's Preset slot. Never substituted automatically behind the user's back **[D]**.
+### 3.1 Built-in Prompt Presets **[D]**
+1. **`builtin:default`** (`Default (built-in)`): the existing built-in story preset, migrated cleanly onto the live code-backed registry alongside user presets.
+
+*(Additional lean built-in presets such as `builtin:minimal-agent` are deferred beyond Unit 1; users who want a lean preset for a secondary Preset slot may duplicate `builtin:default` or create a Library preset — the runtime never substitutes a hidden preset behind the user's back **[D]**.)*
 
 *(Built-in Workflows are specified in §8.)*
 
@@ -91,8 +92,8 @@ Each slot declaration contains `{ id, kind, scope: "builtin" | "custom", label, 
 - **Built-in shared slots:** Identified by a reserved `builtin` slot ID. A user's selection for a built-in slot **persists across every workflow** that declares that built-in slot (unless locked on a specific chat). `main` (model and preset) is always built-in and never changes when switching workflows.
 - **Custom slots:** Declared by a specific workflow with a workflow-local ID (`scope: "custom"`). Selections are stored **per workflow** (keyed by `(userId, workflowKey, slotId)` where `workflowKey` is `EntityId` for Library workflows or `"builtin:<id>"` for built-ins) so unrelated workflows never collide. When a user duplicates a workflow, its local custom-slot bindings may be copied onto the new workflow **[P]**.
 
-#### Proposed Built-in Shared Slot Catalog **[P]**
-A built-in slot tab only appears in the UI when the active workflow actually declares it:
+#### Built-in Shared Slot Catalog **[D]**
+Starting built-in shared slot set (`main/agent/fast/vision/subagents` for Models; `main/agent/fast/vision` for Presets; `research/images/extra` for Tools). A built-in slot tab only appears in the UI when the active workflow actually declares it:
 
 | Kind | ID | Default Label | Cardinality | Typical Use |
 |---|---|---|---|---|
@@ -129,6 +130,8 @@ Because slot tabs appear at the top of each picker popover and `Lock for this ch
    - Secondary `multi` model slot → resolves to `[effective main model]`
    - Secondary preset slot → resolves to effective `main` preset
    - Tool slot → empty `[]`
+
+**Secondary Model slot tracking options [D]:** Secondary `Model` slot tabs offer only **`Same as Main`** plus concrete user models (no separate `"This chat's summary model"` tracking option).
 
 **Workflow selection itself** follows the exact same `Chat branch lock > Account default > builtin:plain` precedence as `main` model and `main` preset.
 
@@ -252,7 +255,7 @@ export interface WorkflowDoc {
   - The dependency graph defined by `after` over enabled stages is strictly acyclic (DAG).
   - A `blocking: true` stage cannot depend on a `blocking: false` stage (background work never blocks synchronous completion).
   - Every `handoffs[].to` target must be strictly downstream (reachable via `after` dependencies) of the emitting stage, and every `modelSlot`, `presetSlot`, `subagentModelSlot`, and `toolSlots[]` entry must name a declared slot.
-  - Disabling a stage cleanly bridges or ignores disabled dependencies (or validation requires updating dependents — **[P]** auto-skipping disabled stages along transitive dependencies is friendlier when toggling a starter stage off; editor clearly shows skipped links).
+  - **[D]** Disabling an intermediate stage transparently skips it during execution, bridging its upstream `after` dependencies straight onto any enabled downstream stages that depended on it (and dropping handoffs whose target is disabled); the editor clearly indicates skipped links.
 
 ### 5.4 Stage Communication & Handoffs **[D] / [P]**
 Three mechanisms carry information across stages within a turn:
@@ -405,9 +408,9 @@ Each slice is independently testable with targeted server/client checks and leav
 
 ---
 
-## 11. Open Decisions **[O]**
+## 11. Settled Decisions **[D]**
 
-1. **Built-in shared slot catalog (§4.2):** Confirm or trim the initial built-in shared slot IDs (`main / agent / fast / vision / subagents` for Models; `main / agent / fast / vision` for Presets; `research / images / extra` for Tools).
-2. **Disabled stage dependency handling (§5.3):** When a user toggles an intermediate stage off in the Workflow Editor (e.g., turning off `Researcher` in `Researcher → Game Master → Reply`), should execution transparently skip the disabled stage (connecting its upstream to its downstream), or should the editor prompt to rewire? (Transparent skip is proposed as the friendliest default.)
-3. **Secondary model slot tracking options (§4.3):** Confirm that secondary `Model` slot tabs offer only `Same as Main` + concrete models (omitting a separate `"This chat's summary model"` tracking item).
-4. **Built-in preset `builtin:minimal-agent` (§3.1):** Confirm whether we should ship a minimal story-context built-in preset alongside `Default (built-in)` right away in Unit 1 for binding to secondary Preset slots.
+1. **Built-in shared slot catalog (§4.2) — [D]:** Confirmed starting built-in shared slot set: `main / agent / fast / vision / subagents` for Models; `main / agent / fast / vision` for Presets; `research / images / extra` for Tools.
+2. **Disabled stage dependency handling (§5.3) — [D]:** Disabled intermediate stages are transparently skipped during execution, bridging upstream dependencies straight onto downstream enabled stages.
+3. **Secondary model slot tracking options (§4.3) — [D]:** Secondary `Model` slot tabs offer only `Same as Main` + concrete models (no `"This chat's summary model"` tracking option).
+4. **Built-in presets (§3.1) — [D]:** Keep the live code-backed built-in presets registry with `builtin:default` (`Default (built-in)`) for now (`builtin:minimal-agent` dropped from Unit 1).

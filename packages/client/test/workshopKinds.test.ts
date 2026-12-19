@@ -73,13 +73,17 @@ describe("chat kind looks", () => {
     dispose.push(...registerFiles())
     expect(strip("rp")).toEqual([
       "composer.model",
+      "composer.refusalRetry",
       "composer.preset",
+      "composer.workflow",
+      "composer.tools",
       "composer.context",
       "composer.cache",
       "composer.next"
     ])
     expect(strip("workshop")).toEqual([
       "composer.model",
+      "composer.refusalRetry",
       "workshop.subagent-models",
       "composer.preset",
       "composer.context",
@@ -128,11 +132,13 @@ describe("chat kind looks", () => {
   it("leaves the Summaries tab out of a kind whose profile has none, and keeps the rest", () => {
     const tabs = (kind: string) => panelTabs(viewOf(kind), null).map((tab) => tab.value)
     expect(tabs("rp")).toContain("summaries")
+    expect(tabs("rp")).toContain("workflow")
+    expect(tabs("workshop")).not.toContain("workflow")
     // Workshops summarize too (spec/WORKSHOP-CONTEXT.md §2.4), and add their Changes tab.
     expect(tabs("rp")).not.toContain("workshop.changes")
     // A story chat has the Workshop tab beside it (W9); a workshop doesn't.
     expect(tabs("workshop").filter((tab) => tab !== "workshop.changes")).toEqual(
-      tabs("rp").filter((tab) => tab !== "workshop")
+      tabs("rp").filter((tab) => tab !== "workshop" && tab !== "workflow")
     )
     expect(tabs("workshop")).toContain("workshop.changes")
     expect(summarizes(chatOf("workshop"))).toBe(true)
@@ -213,6 +219,7 @@ describe("chat kind looks", () => {
           try {
             expect(strip("synthetic/assistant")).toEqual([
               "composer.model",
+              "composer.refusalRetry",
               "composer.preset",
               "composer.context",
               "composer.next",
@@ -229,10 +236,12 @@ describe("chat kind looks", () => {
       )
     )
     expect(chatKinds.get("synthetic/assistant")).toBeUndefined()
-    // Disabling the workshop's look gives its chats the story look and strip.
+    // With the workshop look disabled, story-only controls still check the actual chat kind.
     const off = chatKindLooks.disable("workshop")
     try {
-      expect(strip("workshop")).toEqual(strip("rp"))
+      expect(strip("workshop")).toEqual(
+        strip("rp").filter((id) => id !== "composer.workflow" && id !== "composer.tools")
+      )
     } finally {
       off()
     }

@@ -64,8 +64,8 @@ import {
   type SourcePins,
   type Target
 } from "../assembler/types.ts"
-import { forbidCardOverrides, importStPreset } from "../formats/preset.ts"
-import { agentInstructionsPrompt } from "@dreamspan/shared/presetOrder.ts"
+import { builtinDefaultLegacyPreset, getBuiltinPreset } from "@dreamspan/shared/builtins/presets.ts"
+import { isBuiltinRef } from "@dreamspan/shared/builtins/slots.ts"
 import {
   connectionColumns,
   connectionFrom,
@@ -122,20 +122,11 @@ const decodeLorebook = Schema.decodeUnknownExit(LorebookDoc)
 const decodeNote = Schema.decodeUnknownExit(NoteDoc)
 const decodePreset = Schema.decodeUnknownExit(PresetDoc)
 
-const stDefaults = forbidCardOverrides(
-  importStPreset(JSON.stringify({ frequency_penalty: 0, group_nudge_prompt: "", impersonation_prompt: "" })).document!
-)
-
 /**
- * The built-in preset uses our end-of-request defaults; ST imports retain their own wording. Its
- * Agent instructions come last in the order, empty: the app's default with the end of the
- * request, as a preset without them sends it.
+ * The built-in preset (`builtin:default`, spec/WORKFLOWS.md §3.1 [D]), shared as a single source
+ * of truth with `@dreamspan/shared/builtins/presets.ts`.
  */
-export const builtinPreset = {
-  ...stDefaults,
-  prompts: [...stDefaults.prompts, agentInstructionsPrompt],
-  order: [...stDefaults.order, { identifier: agentInstructionsPrompt.identifier, enabled: true }]
-}
+export const builtinPreset = builtinDefaultLegacyPreset
 
 const invalid = (what: string) =>
   new AssemblyFailed({
@@ -209,9 +200,11 @@ type Settings = {
     readonly cursor: string
     readonly cursorDepth: number
   }
-  /** A model chosen for this context over the chat's bindings: "Retry with…", a summary job's fallback. */
+  /** A model chosen for this context over the chat's bindings: "Retry with…", a summary job's fallback, or a workflow stage's bound model. */
   readonly modelOverride?: { readonly connection: string; readonly model: string }
-  /** Also fold state events already attached to this generating version (split-model Phase 2/3). */
+  /** A prompt preset chosen for this workflow stage (`builtin:<id>` or Library `RefId` + optional pinned `revision`). */
+  readonly presetOverride?: { readonly ref: string; readonly revision?: string | undefined }
+  /** Also fold state events already attached to this generating version (multi-stage workflows). */
   readonly includeVersionState?: boolean
 } & (
   | { readonly userId: UserId; readonly chatId: ChatId; readonly slotId: string; readonly versionId: string }
@@ -1253,6 +1246,39 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
       }),
     preset: (chain) =>
       Effect.gen(function* () {
+        if (settings.presetOverride) {
+          const override = settings.presetOverride
+          if (isBuiltinRef(override.ref)) {
+            const builtin = getBuiltinPreset(override.ref)
+            const doc: PresetDoc = builtin ? withEndOfRequest({ ...builtinPreset, ...builtin.doc }).doc : builtinPreset
+            return {
+              ref: null,
+              revision: null,
+              scope: "builtin",
+              doc: withModelSettings(
+                doc,
+                resolvedModel?.settings ?? {},
+                resolvedModel?.context,
+                resolvedModel?.maxOutput
+              )
+            } satisfies PresetInput
+          }
+          const found = yield* presetFrom(override, "chat")
+          if (found)
+            return {
+              ...found,
+              doc: withModelSettings(
+                found.doc,
+                resolvedModel?.settings ?? {},
+                resolvedModel?.context,
+                resolvedModel?.maxOutput
+              )
+            }
+          return yield* new AssemblyFailed({
+            reason: "invalid_document",
+            message: "The prompt preset bound to this workflow stage is gone. Choose another."
+          })
+        }
         // Unlike the current account preset, a summary's specific choice must be live.
         if (chain.summary) {
           const [available] =

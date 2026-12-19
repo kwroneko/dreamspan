@@ -1,3 +1,4 @@
+import { ToolsChip } from "../pickers/ToolsPicker.tsx"
 import { QueuedMessages } from "./QueuedMessages.tsx"
 import { RoundControls } from "./RoundControls.tsx"
 import { type PendingComposerContext, pendingComposerControls } from "./pendingComposerControls.tsx"
@@ -8,7 +9,7 @@ import { SquareIconButton, Tooltip } from "../../ui/Tooltip.tsx"
 import { CacheChip } from "./CacheIndicator.tsx"
 import { ContextChip } from "./ContextChip.tsx"
 import { DraftContextChip } from "./draftRequest.tsx"
-import { ModelChip, PresetChip } from "./GenerationControls.tsx"
+import { ModelChip, PresetChip, WorkflowChip } from "./GenerationControls.tsx"
 import { GenerateIcon, SendIcon } from "./icons.tsx"
 import { RefusalRetryChip } from "./RefusalRetryChip.tsx"
 import { NextReplyChip } from "./ReplyFrom.tsx"
@@ -188,6 +189,18 @@ export const registerComposerControls = () => [
     placement: "strip",
     component: ({ view, onSettings }) => <PresetChip session={null} view={view} onSettings={onSettings} />
   }),
+  pendingComposerControls.register({
+    id: "pending.workflow",
+    order: 41,
+    placement: "strip",
+    component: ({ view, onSettings }) => <WorkflowChip view={view} session={null} onSettings={onSettings} />
+  }),
+  pendingComposerControls.register({
+    id: "pending.tools",
+    order: 42,
+    placement: "strip",
+    component: () => <ToolsChip session={null} />
+  }),
   // Where the saved composer's cache chip is: the first request's size, and the request (DESIGN §2.1).
   pendingComposerControls.register({
     id: "pending.context",
@@ -222,6 +235,20 @@ export const registerComposerControls = () => [
     order: 30,
     placement: "strip",
     component: ({ session, view, onSettings }) => <PresetChip session={session} view={view} onSettings={onSettings} />
+  }),
+  composerControls.register({
+    id: "composer.workflow",
+    order: 31,
+    placement: "strip",
+    available: ({ view }) => view.chat?.kind === "rp",
+    component: ({ session, view, onSettings }) => <WorkflowChip view={view} session={session} onSettings={onSettings} />
+  }),
+  composerControls.register({
+    id: "composer.tools",
+    order: 32,
+    placement: "strip",
+    available: ({ view }) => view.chat?.kind === "rp",
+    component: ({ session }) => <ToolsChip session={session} />
   }),
   composerControls.register({
     id: "composer.context",

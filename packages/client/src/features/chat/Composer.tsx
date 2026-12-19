@@ -283,7 +283,7 @@ export function Composer({
 }: {
   session: ChatSession
   view: ChatView
-  onSettings: (tab: "model" | "preset" | "cast") => void
+  onSettings: (tab: "model" | "preset" | "workflow" | "cast") => void
   onBeforeSubmit?: () => void
   attachmentInput?: AttachmentInput
 }) {

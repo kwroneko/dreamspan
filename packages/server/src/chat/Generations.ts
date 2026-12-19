@@ -30,6 +30,7 @@ import { OUT_OF_TIME } from "@dreamspan/shared/regexScripts.ts"
 import type { LiveRewrite } from "./liveRewrites.ts"
 import { Notices } from "./Notices.ts"
 import { Providers } from "../providers/Providers.ts"
+import { SidecarRunner } from "./SidecarRunner.ts"
 import {
   AutoRequestGuard,
   GenerationFailed,
@@ -139,6 +140,7 @@ export class Generations extends Context.Service<
       const notices = yield* Notices
       const generator = yield* Generator
       const providers = yield* Effect.serviceOption(Providers)
+      const sidecars = yield* Effect.serviceOption(SidecarRunner)
       const warmth = yield* Effect.serviceOption(CacheWarmth)
       // Decision points that act after a reply (spec/AGENTIC.md §7: presence); optional.
       const decisions = yield* Effect.serviceOption(DecisionEngine)
@@ -374,6 +376,9 @@ export class Generations extends Context.Service<
                       ),
                       Effect.catch(() => Effect.void)
                     )
+                  if (Option.isSome(sidecars)) {
+                    yield* sidecars.value.cancelInternal(request.versionId).pipe(Effect.catch(() => Effect.void))
+                  }
                 }
               } else if (status === "failed" && error?.class === "contract" && unsent) {
                 softChecked = true

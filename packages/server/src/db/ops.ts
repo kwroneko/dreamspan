@@ -1,4 +1,12 @@
 import { BlindChatsMap, BlindStartInput } from "@dreamspan/shared/blind.ts"
+import {
+  ModelSlotBindingValue,
+  PresetSlotBindingValue,
+  SlotBindingsDoc,
+  ToolSlotBindingValue
+} from "@dreamspan/shared/workflowResolution.ts"
+import { WorkflowStageKind } from "@dreamspan/shared/builtins/slots.ts"
+import { WorkflowDoc } from "@dreamspan/shared/docs/workflow.ts"
 import { PresetAgentDefaults } from "@dreamspan/shared/docs/preset.ts"
 import { RouteGuardEntry, RouteGuardSpend } from "@dreamspan/shared/routeGuard.ts"
 import { ChatBackgroundChange, ChatBackgroundGallery } from "@dreamspan/shared/chatBackgrounds.ts"
@@ -4794,7 +4802,16 @@ const WriteOpsLibraryOwn = RpcGroup.make(
       issues: Schema.optionalKey(Schema.Array(ContextIssue)),
       /** Split-model phase this wire belongs to (stored separately under `$.phases[phase]`). */
       phase: Schema.optionalKey(Schema.Literals(["prep", "write", "post", "sidecar"])),
-      /** Ledger llm_requests.id for this attempt, tracked per phase for split-model inspection. */
+      /** Multi-stage workflow metadata for per-stage capture under `$.stages[stageId]`. */
+      stage: Schema.optionalKey(
+        Schema.Struct({
+          stageId: Schema.String,
+          stageName: Schema.String,
+          stageKind: WorkflowStageKind,
+          phase: Schema.optionalKey(Schema.Literals(["prep", "write", "post", "sidecar"]))
+        })
+      ),
+      /** Ledger llm_requests.id for this attempt, tracked per stage/phase for inspection. */
       requestId: Schema.optionalKey(Schema.String)
     },
     success: Schema.Void,
@@ -4910,7 +4927,9 @@ const WriteOpsLibraryOwn = RpcGroup.make(
       snapshot: Schema.String,
       mode: Schema.String,
       forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
-      versionId: Schema.optionalKey(VersionId)
+      versionId: Schema.optionalKey(VersionId),
+      stageId: Schema.optionalKey(Schema.String),
+      stageName: Schema.optionalKey(Schema.String)
     },
     success: Schema.Struct({ rolloutId: Schema.String, versionId: VersionId }),
     error: Schema.Union([NotFound, StorageError])
@@ -5107,7 +5126,15 @@ const WriteOpsLibraryOwn = RpcGroup.make(
       prepSteps: Schema.Int,
       keptSentContext: Schema.String,
       dropCallIds: Schema.Array(Schema.String),
-      /** Preserved step duration in ms when `completed` is true (`delete_post_sync`). */
+      /** Exact `state_events.origin_ref` values to drop (supports parent & linked background child rollouts). */
+      dropOriginRefs: Schema.optionalKey(Schema.Array(Schema.String)),
+      /** `state_events.origin_ref` prefixes to drop (e.g. `<droppedSidecarRolloutId>:` so uncommitted/in-flight effects never leak). */
+      dropOriginPrefixes: Schema.optionalKey(Schema.Array(Schema.String)),
+      /** Sibling sidecar child rollout IDs on the source rollout to clone onto the new rollout (without copying `llm_requests`). */
+      keepSidecarRolloutIds: Schema.optionalKey(Schema.Array(Schema.String)),
+      /** Preserve `presence_json` and `cast_json` from `sourceVersionId` when keeping the Reply (`rerun_stage` / `delete_stage`). */
+      preservePresence: Schema.optionalKey(Schema.Boolean),
+      /** Preserved step duration in ms when `completed` is true (`delete_post_sync` / `delete_stage`). */
       completedDurationMs: Schema.optionalKey(Schema.NullOr(Schema.Number))
     },
     success: Schema.Struct({ chatId: ChatId, forkId: ForkId, version: Version }),
@@ -5360,7 +5387,47 @@ const WriteOpsLibraryOwn = RpcGroup.make(
   })
 )
 
-export class WriteOpsLibrary extends mergeOps(WriteOpsLibraryOwn, SavedMediaWriteOps) {}
+const WorkflowWriteOps = RpcGroup.make(
+  Rpc.make("DuplicateBuiltinWorkflow", {
+    payload: {
+      userId: UserId,
+      id: Schema.String,
+      label: Schema.optionalKey(LibraryLabel),
+      copyCustomBindings: Schema.optionalKey(Schema.Boolean)
+    },
+    success: LibraryRef,
+    error: Schema.Union([NotFound, StorageError])
+  }),
+  Rpc.make("SetSlotModelBinding", {
+    payload: {
+      userId: UserId,
+      scopeKey: Schema.String,
+      picks: Schema.NullOr(ModelSlotBindingValue)
+    },
+    success: SlotBindingsDoc,
+    error: Schema.Union([NotFound, StorageError])
+  }),
+  Rpc.make("SetSlotPresetBinding", {
+    payload: {
+      userId: UserId,
+      scopeKey: Schema.String,
+      binding: Schema.NullOr(PresetSlotBindingValue)
+    },
+    success: SlotBindingsDoc,
+    error: Schema.Union([NotFound, StorageError])
+  }),
+  Rpc.make("SetSlotToolBinding", {
+    payload: {
+      userId: UserId,
+      scopeKey: Schema.String,
+      items: Schema.NullOr(ToolSlotBindingValue)
+    },
+    success: SlotBindingsDoc,
+    error: Schema.Union([NotFound, StorageError])
+  })
+)
+
+export class WriteOpsLibrary extends mergeOps(WriteOpsLibraryOwn, SavedMediaWriteOps, WorkflowWriteOps) {}
 
 /** Every write operation. Database.ts types the writer's client from the two halves. */
 export class WriteOps extends mergeOps(WriteOpsChat, WriteOpsLibrary) {}
@@ -6605,6 +6672,7 @@ const ReadOpsOwn = RpcGroup.make(
       chatId: ChatId,
       forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
       leafSlotId: Schema.optionalKey(Schema.NullOr(SlotId)),
+      versionId: Schema.optionalKey(VersionId),
       rolloutId: Schema.optionalKey(Schema.String)
     },
     success: Schema.Struct({
@@ -6754,8 +6822,10 @@ const ReadOpsOwn = RpcGroup.make(
   Rpc.make("AssembleContext", {
     payload: {
       partialBatch: Schema.optionalKey(Schema.Boolean),
-      /** "Retry with…": this model instead of the chat's. */
+      /** "Retry with…" or workflow stage bound model. */
       model: Schema.optionalKey(ModelChoice),
+      /** Workflow stage bound prompt preset (`builtin:<id>` or Library `RefId` + optional pinned `revision`). */
+      preset: Schema.optionalKey(PresetSlotBindingValue),
       userId: UserId,
       chatId: ChatId,
       slotId: SlotId,
@@ -6765,9 +6835,9 @@ const ReadOpsOwn = RpcGroup.make(
       now: Schema.Number,
       timeZone: Schema.String,
       frozen: Schema.NullOr(Schema.Record(Schema.String, Schema.Record(Schema.String, Schema.String))),
-      /** Include state events attached to this generating version (split-model Phase 2 / Phase 3). */
+      /** Include state events attached to this generating version (multi-stage workflows). */
       includeVersionState: Schema.optionalKey(Schema.Boolean),
-      /** An agent reply's assembly (spec/AGENTIC.md §6). */
+      /** An agent reply's assembly (spec/AGENTIC.md §6, spec/WORKFLOWS.md §5–§6). */
       agent: Schema.optionalKey(
         Schema.Struct({
           instructions: Schema.String,
@@ -6778,8 +6848,18 @@ const ReadOpsOwn = RpcGroup.make(
           referenceManifest: Schema.optionalKey(Schema.String),
           assetsManifest: Schema.optionalKey(Schema.String),
           splitPhase: Schema.optionalKey(Schema.Literals(["prep", "write", "post", "sidecar"])),
+          stageId: Schema.optionalKey(Schema.String),
+          stageName: Schema.optionalKey(Schema.String),
+          stageKind: Schema.optionalKey(WorkflowStageKind),
+          stagePosition: Schema.optionalKey(
+            Schema.Literals(["upstream", "reply", "downstream", "background_pre", "background_post"])
+          ),
+          allowPrefill: Schema.optionalKey(Schema.Boolean),
           splitContract: Schema.optionalKey(Schema.String),
+          stageHandoffs: Schema.optionalKey(Schema.String),
           turnPrep: Schema.optionalKey(Schema.String),
+          workingBudget: Schema.optionalKey(Schema.Int),
+          sendNudge: Schema.optionalKey(Schema.String),
           writtenReply: Schema.optionalKey(Schema.String),
           writtenReasoning: Schema.optionalKey(Schema.String),
           stepSummaries: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
@@ -6851,7 +6931,8 @@ const ReadOpsOwn = RpcGroup.make(
     payload: {
       userId: UserId,
       versionId: VersionId,
-      phase: Schema.optionalKey(Schema.Literals(["prep", "write", "post", "sidecar"]))
+      phase: Schema.optionalKey(Schema.Literals(["prep", "write", "post", "sidecar"])),
+      stageId: Schema.optionalKey(Schema.String)
     },
     success: RunContext,
     error: Schema.Union([NotFound, StorageError])
@@ -7486,7 +7567,8 @@ const ReadOpsOwn = RpcGroup.make(
     payload: {
       userId: UserId,
       versionId: VersionId,
-      phase: Schema.optionalKey(Schema.Literals(["prep", "write", "post", "sidecar"]))
+      phase: Schema.optionalKey(Schema.Literals(["prep", "write", "post", "sidecar"])),
+      stageId: Schema.optionalKey(Schema.String)
     },
     success: RunTranscript,
     error: Schema.Union([NotFound, StorageError])
@@ -7543,7 +7625,8 @@ const ReadOpsOwn = RpcGroup.make(
       userId: UserId,
       chatId: ChatId,
       forkId: Schema.NullOr(ForkId),
-      leafSlotId: Schema.NullOr(SlotId)
+      leafSlotId: Schema.NullOr(SlotId),
+      picksOverride: Schema.optionalKey(Schema.Array(Schema.String))
     },
     success: Schema.String,
     error: Schema.Union([NotFound, StorageError, AssemblyFailed])
@@ -7654,7 +7737,18 @@ const ReadOpsOwn = RpcGroup.make(
       snapshot: Schema.String,
       transcript: Schema.NullOr(Schema.String),
       sentContext: Schema.NullOr(Schema.String),
-      prepDurationMs: Schema.NullOr(Schema.Number)
+      prepDurationMs: Schema.NullOr(Schema.Number),
+      sidecars: Schema.optionalKey(
+        Schema.Array(
+          Schema.Struct({
+            rolloutId: Schema.String,
+            stageId: Schema.String,
+            stageName: Schema.String,
+            transcript: Schema.NullOr(Schema.String),
+            sentContext: Schema.NullOr(Schema.String)
+          })
+        )
+      )
     }),
     error: Schema.Union([NotFound, StorageError])
   }),
@@ -8051,4 +8145,48 @@ const ReadOpsOwn = RpcGroup.make(
   })
 )
 
-export class ReadOps extends mergeOps(ReadOpsOwn, McpReadOps) {}
+const WorkflowReadOps = RpcGroup.make(
+  Rpc.make("GetSlotBindings", {
+    payload: { userId: UserId },
+    success: SlotBindingsDoc,
+    error: StorageError
+  }),
+  /** Resolves the active story workflow and verifies ownership of every resolved slot resource. */
+  Rpc.make("ReadStoryWorkflow", {
+    payload: {
+      userId: UserId,
+      workflowBinding: Schema.optionalKey(
+        Schema.Struct({ ref: Schema.String, revision: Schema.optionalKey(RevisionId) })
+      ),
+      slotModelBindings: Schema.optionalKey(Schema.Record(Schema.String, Schema.Array(Schema.String))),
+      slotPresetBindings: Schema.optionalKey(
+        Schema.Record(Schema.String, Schema.Struct({ ref: Schema.String, revision: Schema.optionalKey(RevisionId) }))
+      ),
+      slotToolBindings: Schema.optionalKey(Schema.Record(Schema.String, ToolSlotBindingValue)),
+      mainModelBinding: Schema.optionalKey(
+        Schema.NullOr(Schema.Struct({ connection: Schema.String, model: Schema.String }))
+      ),
+      mainPresetBinding: Schema.optionalKey(
+        Schema.NullOr(
+          Schema.Struct({
+            ref: Schema.optionalKey(Schema.NullOr(Schema.String)),
+            revision: Schema.optionalKey(RevisionId),
+            locked: Schema.optionalKey(Schema.Boolean)
+          })
+        )
+      )
+    },
+    success: Schema.Struct({
+      workflowRef: Schema.String,
+      workflowKey: Schema.String,
+      workflowLabel: Schema.String,
+      explicit: Schema.Boolean,
+      doc: WorkflowDoc,
+      resolvedSlotsJson: Schema.String,
+      imageModelKeys: Schema.Record(Schema.String, Schema.String)
+    }),
+    error: Schema.Union([NotFound, StorageError])
+  })
+)
+
+export class ReadOps extends mergeOps(ReadOpsOwn, McpReadOps, WorkflowReadOps) {}

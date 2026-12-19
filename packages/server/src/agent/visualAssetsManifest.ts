@@ -2,7 +2,7 @@
 // gives story agents and the Sidecar phase immediate awareness of existing backgrounds (with descriptions),
 // saved branch assets, present cast card portraits/CCv3 assets, and recent illustrations without
 // mutating the cached history prefix.
-import type { ChatId, ForkId, SlotId } from "@dreamspan/shared/chat.ts"
+import type { ChatId, ForkId, SlotId, VersionId } from "@dreamspan/shared/chat.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import { Effect } from "effect"
 import type { Reader } from "../db/Database.ts"
@@ -30,6 +30,8 @@ export const buildStoryAssetsManifest = (
     readonly chatId: ChatId
     readonly forkId: ForkId | null
     readonly leafSlotId: SlotId | null
+    readonly versionId?: VersionId | undefined
+    readonly rolloutId?: string | undefined
   }
 ): Effect.Effect<string> =>
   reader
@@ -37,7 +39,9 @@ export const buildStoryAssetsManifest = (
       userId: input.userId,
       chatId: input.chatId,
       forkId: input.forkId,
-      leafSlotId: input.leafSlotId
+      leafSlotId: input.leafSlotId,
+      ...(input.versionId ? { versionId: input.versionId } : {}),
+      ...(input.rolloutId ? { rolloutId: input.rolloutId } : {})
     })
     .pipe(
       Effect.map((data) => {

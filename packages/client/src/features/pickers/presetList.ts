@@ -98,3 +98,13 @@ export function presetTimes(ref: LibraryRef) {
     ...(ref.archivedAt == null ? [] : [`Archived ${exactTime(ref.archivedAt)}`])
   ]
 }
+
+/** Keep the slot name and copy number visible even when the source already fills LibraryLabel. */
+export function duplicatePresetLabel(source: string, slot: string, refs: readonly LibraryRef[]) {
+  const names = new Set(refs.map((ref) => ref.label))
+  for (let n = 1; ; n++) {
+    const suffix = ` (${slot})${n === 1 ? "" : " " + n}`
+    const label = source.slice(0, 200 - suffix.length).trimEnd() + suffix
+    if (!names.has(label)) return label
+  }
+}

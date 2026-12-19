@@ -162,10 +162,12 @@ export function DecisionsPage() {
   ) => void action.run((client) => client("SetDecisionPoint", { pointId, assignment }), ["decisions"])
 
   const saveRefusalKind = (kind: RefusalChatKind, config: RefusalRetryKindConfig) =>
-    void action.run(
-      (client) => client("SetRefusalRetrySettings", { patch: { _tag: "Kind", kind, config } }),
-      [...REFUSAL_RETRY_KEYS]
-    )
+    action
+      .run(
+        (client) => client("SetRefusalRetrySettings", { patch: { _tag: "Kind", kind, config } }),
+        [...REFUSAL_RETRY_KEYS]
+      )
+      .then((result) => result.ok)
 
   const saveGenDefaults = (change: GenerationDefaultsChange) =>
     void action
@@ -271,6 +273,7 @@ export function DecisionsPage() {
 
           <div className="border-t border-border pt-4">
             <SoftRefusalEditor
+              draftScope={kindTab}
               value={activeKindConfig.softRefusal}
               allChoices={detectors.allChoices}
               isSystemOne={detectors.isSystemOne}

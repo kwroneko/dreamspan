@@ -11,13 +11,19 @@ const slots: Record<string, readonly [string, string]> = {
   main: ["Main", "The main instruction for the chat. A card's own prompt can replace it."],
   jailbreak: ["Post-history", "Instructions sent after the chat history. A card's own prompt can replace it."],
   nsfw: ["Auxiliary", "Additional instructions alongside the main prompt."],
-  enhanceDefinitions: ["Enhance definitions", "Instructions for expanding the character definitions."],
-  agentInstructions: [
-    "Agent instructions",
-    "Sent only when a reply uses tools: tells the model it has tools and how to give its reply. Empty, the app's default text is sent. Last in the list, it goes at the very end of the request; anywhere else, it's its own message there."
-  ]
+  enhanceDefinitions: ["Enhance definitions", "Instructions for expanding the character definitions."]
 }
 const markers: Record<string, readonly [string, IconName, string]> = {
+  agentInstructions: [
+    "Workflow / stage instructions",
+    "branch",
+    "Instructions from the active workflow stage. By default they go at the end of the request."
+  ],
+  stageHandoffs: [
+    "Stage handoffs",
+    "insert",
+    "Messages from earlier stages, normally placed just before stage instructions."
+  ],
   worldInfoBefore: ["World Info before", "insert-above", "Lorebook entries placed before the character definitions"],
   worldInfoAfter: ["World Info after", "insert-below", "Lorebook entries placed after the character definitions"],
   charDefinitions: [
@@ -52,6 +58,16 @@ export function promptKind(prompt: PresetPrompt) {
 }
 
 const sourceHelp: Record<string, readonly [string, string, string?]> = {
+  agentInstructions: [
+    "the active stage’s instructions",
+    "Edit them in Workflow → Stages.",
+    "Placing this above Chat history prevents KV-cache reuse across stages sharing a model and preset."
+  ],
+  stageHandoffs: [
+    "handoffs addressed to this stage",
+    "Choose recipients in Workflow → Stages.",
+    "Place this below Chat history to preserve the KV cache across turns."
+  ],
   charDescription: [
     "each character's Description from their cards",
     "Edit Description in each character's card, Definition tab.",

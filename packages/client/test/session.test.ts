@@ -23,7 +23,7 @@ import type { AppClient } from "../src/rpc.ts"
 
 // rpc.ts reads the page's location when imported.
 vi.stubGlobal("location", { protocol: "http:", host: "127.0.0.1" })
-const { ChatSession, liveReasoning, liveSections, liveSteps, liveText } =
+const { ChatSession, executedStages, liveSidecar, liveReasoning, liveSections, liveSteps, liveText } =
   await import("../src/features/chat/session.ts")
 
 const chatId = "chat-1" as ChatId
@@ -126,6 +126,33 @@ const boundCast = (macroBindings: Record<string, string> = {}) =>
   })
 
 describe("ChatSession", () => {
+  it("keeps live stage order and dismisses only a failed stage on its own version", () => {
+    const { s, registry, receive } = session()
+    const versionId = first.version.id
+    const stage = { _tag: "Sidecar", versionId, status: "running" } as const
+    try {
+      receive({ ...stage, stageId: "art", stageName: "Illustrator" })
+      receive({ ...stage, stageId: "notes" })
+      receive({ ...stage, stageId: "art", label: "Drawing" })
+      s.dismissFailedSidecar(versionId, "art")
+      expect(registry.get(liveSidecar(versionId))).toMatchObject([
+        { stageId: "art", stageName: "Illustrator", label: "Drawing" },
+        { stageId: "notes" }
+      ])
+      receive({ ...stage, stageId: "notes", status: "failed" })
+      s.dismissFailedSidecar(versionId, "notes")
+      expect(registry.get(liveSidecar(versionId)).map((item) => item.stageId)).toEqual(["art"])
+      expect(registry.get(executedStages(versionId))).toEqual([])
+      receive({ ...stage, stageId: "art", status: "done" })
+      expect(registry.get(liveSidecar(versionId))).toEqual([])
+      expect(registry.get(executedStages(versionId))).toEqual([{ id: "art", name: "Illustrator", phase: "sidecar" }])
+      expect(registry.get(executedStages(reply.id))).toEqual([])
+    } finally {
+      s.dispose()
+      registry.dispose()
+    }
+  })
+
   it("does not rename the physical chat when the split lookup fails", async () => {
     const { s, registry } = session()
     const error = { tag: "ServerError", message: "Split lookup failed", problems: [], reason: null } as const

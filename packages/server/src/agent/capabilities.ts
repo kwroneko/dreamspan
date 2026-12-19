@@ -45,9 +45,10 @@ export const LIBRARY_CLASSES = {
 } as const
 export type LibraryClass = (typeof LIBRARY_CLASSES)[keyof typeof LIBRARY_CLASSES]
 export const libraryClassIds: ReadonlyArray<string> = Object.values(LIBRARY_CLASSES)
-/** A preset overlay is a preset's, so it's under presets. */
-export const classOfKind = (kind: "card" | "lorebook" | "preset" | "note" | "preset_overlay"): LibraryClass =>
-  LIBRARY_CLASSES[kind === "preset_overlay" ? "preset" : kind]
+/** A preset overlay or workflow currently shares the presets library class. */
+export const classOfKind = (
+  kind: "card" | "lorebook" | "preset" | "note" | "preset_overlay" | "workflow"
+): LibraryClass => LIBRARY_CLASSES[kind === "preset_overlay" || kind === "workflow" ? "preset" : kind]
 
 /** Allow always grants (spec/WORKSHOP-CARDS.md §2.5): the assistant card's, and every workshop's. */
 export interface StandingGrants {

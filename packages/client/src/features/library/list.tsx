@@ -1,3 +1,4 @@
+import { BuiltinWorkflows } from "./WorkflowActions.tsx"
 import { Tooltip } from "../../ui/Tooltip.tsx"
 import { CenterHeaderContent } from "../../ui/CenterHeader.tsx"
 import { PersonaBadge } from "../../ui/PersonaBadge.tsx"
@@ -321,7 +322,7 @@ function Picture({ item, size }: { item: Item; size: "lg" | "fill" }) {
     )
   return (
     <span className="inline-flex size-10 shrink-0 items-center justify-center rounded-md bg-surface-raised text-muted">
-      <Icon name={entry.kind === "lorebook" ? "book" : "sliders"} size={20} />
+      <Icon name={entry.kind === "lorebook" ? "book" : entry.kind === "workflow" ? "branch" : "sliders"} size={20} />
     </span>
   )
 }
@@ -448,7 +449,7 @@ function Section({
   const needle = search.trim().toLowerCase()
   const cards = kind === "card"
   // Presets list as the preset pickers do: Name, Modified, Used or Archived (pickers/presetList.ts).
-  const presets = kind === "preset"
+  const presets = kind === "preset" || kind === "workflow"
   const views = useViewPrefs()
   const [presetView, setPresetView] = usePlaceParam<PresetView>(
     "presets",
@@ -479,7 +480,7 @@ function Section({
   const personas = all.filter(persona).length
   const noun = presets && presetView === "archived" ? `archived ${title.toLowerCase()}` : title.toLowerCase()
   const total = presets && presetView === "archived" ? archived.length : all.length
-  if (all.length === 0 && archived.length === 0)
+  if (kind !== "workflow" && all.length === 0 && archived.length === 0)
     return (
       <EmptyState title={`No ${noun} yet`}>
         {kind === "note" ? (
@@ -506,7 +507,7 @@ function Section({
         />
         {presets && (
           <Segmented<PresetView>
-            label="Show presets"
+            label={`Show ${title.toLowerCase()}`}
             value={presetView}
             onValueChange={(next) => {
               setPresetView(next, true)
@@ -514,7 +515,7 @@ function Section({
             }}
             options={PRESET_VIEWS.map((option) => ({
               value: option.value,
-              description: option.description,
+              description: option.description.replace("presets", title.toLowerCase()),
               label:
                 option.value === "archived" && archived.length > 0
                   ? `${option.label} · ${archived.length}`
@@ -589,7 +590,11 @@ function Section({
           </div>
         )}
       </div>
-      {items.length === 0 ? (
+      {kind === "workflow" && presetView !== "archived" && items.length === 0 ? (
+        <p className="text-sm text-muted">
+          {needle ? "No matching Library workflows." : "Create a workflow or customize a built-in below."}
+        </p>
+      ) : items.length === 0 ? (
         <EmptyState title={needle ? `No ${noun} match “${search.trim()}”` : `No ${noun} here`}>
           {needle && (
             <Button hint="Clears the library search." variant="ghost" onClick={() => setSearch("")}>
@@ -600,6 +605,7 @@ function Section({
       ) : (
         <Items title={title} items={items} view={cards ? prefs.view : "list"} formats={formats} />
       )}
+      {kind === "workflow" && presetView !== "archived" && <BuiltinWorkflows query={needle} />}
     </div>
   )
 }
@@ -645,7 +651,11 @@ export function LibraryPage() {
                       usage: usage.get(entry.entityId)?.card,
                       shell: cards.get(entry.entityId)?.persona ? undefined : usage.get(entry.entityId)
                     }))}
-                    {...(kind === "preset" ? { archived: lists.archivedPresets } : {})}
+                    {...(kind === "preset"
+                      ? { archived: lists.archivedPresets }
+                      : kind === "workflow"
+                        ? { archived: lists.archivedWorkflows }
+                        : {})}
                     prefs={prefs}
                     setPrefs={setPrefs}
                     formats={lists.exportFormats}

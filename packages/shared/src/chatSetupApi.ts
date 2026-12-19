@@ -31,6 +31,7 @@ import { ConnectionId, ModelId } from "./providers.ts"
 import { McpConnectionId } from "./mcp.ts"
 import { RegexScript } from "./docs/regexScript.ts"
 import { GlobalRegex, GlobalScripts } from "./regexScripts.ts"
+import { ModelSlotBindingValue, PresetSlotBindingValue, ToolSlotBindingValue } from "./workflowResolution.ts"
 
 /** A card's greetings and the fields its macros read, for a chat that isn't made yet. */
 export class CardForChat extends Schema.Class<CardForChat>("CardForChat")({
@@ -385,6 +386,19 @@ export class Cast extends Schema.Class<Cast>("Cast")({
   refusalRetry: Schema.optionalKey(RefusalRetryKindConfig),
   preset: Schema.NullOr(RefId),
   presetLocked: Schema.optional(Schema.Boolean),
+  /** Branch-locked Story Workflow (`workflow.binding`); absent follows account default (`builtin:plain`). */
+  workflowBinding: Schema.optionalKey(
+    Schema.Struct({
+      ref: Schema.String,
+      revision: Schema.optionalKey(RevisionId)
+    })
+  ),
+  /** Branch-locked workflow Model slot bindings (`slot.model.binding`), keyed by `scopeKey`. */
+  slotModelBindings: Schema.optionalKey(Schema.Record(Schema.String, ModelSlotBindingValue)),
+  /** Branch-locked workflow Preset slot bindings (`slot.preset.binding`), keyed by `scopeKey`. */
+  slotPresetBindings: Schema.optionalKey(Schema.Record(Schema.String, PresetSlotBindingValue)),
+  /** Branch-locked workflow Tool slot bindings (`slot.tool.binding`), keyed by `scopeKey`. */
+  slotToolBindings: Schema.optionalKey(Schema.Record(Schema.String, ToolSlotBindingValue)),
   lorebooks: Schema.Array(RefId),
   /** Cards whose own lorebook this chat has turned off. */
   cardLorebooksOff: Schema.Array(EntityId),
@@ -514,6 +528,27 @@ export const CastChange = Schema.Union([
   /** The chat's own model or preset taken off (`model.unbind`, `preset.unbind`): it uses the default again. */
   Schema.TaggedStruct("DefaultModel", {}),
   Schema.TaggedStruct("DefaultPreset", {}),
+  /** Lock or unlock the chat's story workflow (`workflow.binding` / `workflow.unbind`); null unlocks to account default. */
+  Schema.TaggedStruct("Workflow", {
+    ref: Schema.NullOr(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))),
+    revision: Schema.optionalKey(RevisionId)
+  }),
+  /** Lock or unlock a workflow Model slot on this branch (`slot.model.binding` / `slot.model.unbind`); picks null unlocks. */
+  Schema.TaggedStruct("SlotModel", {
+    scopeKey: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+    picks: Schema.NullOr(ModelSlotBindingValue)
+  }),
+  /** Lock or unlock a workflow Preset slot on this branch (`slot.preset.binding` / `slot.preset.unbind`); ref null unlocks. */
+  Schema.TaggedStruct("SlotPreset", {
+    scopeKey: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+    ref: Schema.NullOr(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))),
+    revision: Schema.optionalKey(RevisionId)
+  }),
+  /** Lock or unlock a workflow Tool slot on this branch (`slot.tool.binding` / `slot.tool.unbind`); items null unlocks. */
+  Schema.TaggedStruct("SlotTool", {
+    scopeKey: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+    items: Schema.NullOr(ToolSlotBindingValue)
+  }),
   /**
    * The models this chat's subagents may use, locked for this chat (`subagents.models`, the
    * subagent model chip's lock); null follows the account's picks again.

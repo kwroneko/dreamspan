@@ -8,9 +8,14 @@ import { internal } from "./internal.ts"
 export const makeInspectorHandlers = Effect.gen(function* () {
   const reader = yield* Reader
   return {
-    GetRunContext: ({ versionId, phase }) =>
+    GetRunContext: ({ versionId, phase, stageId }) =>
       Effect.flatMap(CurrentUser, (user) =>
-        reader.RunContext({ userId: user.id, versionId, ...(phase ? { phase } : {}) })
+        reader.RunContext({
+          userId: user.id,
+          versionId,
+          ...(phase ? { phase } : {}),
+          ...(stageId ? { stageId } : {})
+        })
       ).pipe(internal("GetRunContext")),
     GetVersionMetrics: ({ versionIds }) =>
       Effect.flatMap(CurrentUser, (user) => reader.VersionMetrics({ userId: user.id, versionIds })).pipe(

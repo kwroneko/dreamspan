@@ -18,7 +18,7 @@ export const register = () => {
     nav: {
       label: "Library",
       icon: "book",
-      description: "Browse characters, personas, lorebooks and presets.",
+      description: "Browse characters, personas, lorebooks, presets and workflows.",
       order: 20
     }
   })

@@ -1,6 +1,6 @@
 # Agentic RP: Reference Material, Working Context, and TTRPG Support
 
-**Status**: Partially implemented, 2026-12-14 (Units 1–4 plus Preset Narrator Conditions & `PresetDoc.agent_defaults` implemented and moved to [ARCHITECTURE.md](../ARCHITECTURE.md); Unit 5 Plugin Static Data Assets and §7 Causal Sandbox Filesystem remain follow-up). Designed from the owner's 2026-12-13 discussion on making Dreamspan's agentic RP practical for complex scenarios—specifically running tabletop RPGs under rules and running published campaign modules—without hardcoding any single game system into Dreamspan core. Everything below remains **[P] Proposed** unless citing an existing **[D]** in [DESIGN.md](DESIGN.md).
+**Status**: Partially implemented, 2026-12-14 (Units 1–4 plus Preset Narrator Conditions implemented and moved to [ARCHITECTURE.md](../ARCHITECTURE.md); Unit 5 Plugin Static Data Assets and §7 Causal Sandbox Filesystem remain follow-up; legacy `PresetDoc.agent_defaults`, `SplitWorkflowMode`, `PromptPhase`, and `This chat → Tools` configuration sections were superseded on 2026-12-19 by Story Workflows in [ARCHITECTURE.md](../ARCHITECTURE.md), while all runtime primitives remain implemented). Designed from the owner's 2026-12-13 discussion on making Dreamspan's agentic RP practical for complex scenarios—specifically running tabletop RPGs under rules and running published campaign modules—without hardcoding any single game system into Dreamspan core. Everything below remains **[P] Proposed** unless citing an existing **[D]** in [DESIGN.md](DESIGN.md).
 
 ---
 

@@ -1,3 +1,4 @@
+import { useDurableText } from "../editor/durable.tsx"
 // Reusable editor for soft-refusal detection settings: unified detector picker (System-One
 // decision model with confidence slider OR chat-model judge), optional token-length heuristic
 // (measured on stripped visible output body only), and quick connection link.
@@ -14,6 +15,7 @@ import { ModelSelect } from "../pickers/ModelPicker.tsx"
 const NONE = "none"
 
 export function SoftRefusalEditor({
+  draftScope,
   value,
   allChoices,
   isSystemOne,
@@ -23,23 +25,18 @@ export function SoftRefusalEditor({
   onChange,
   onNavigate
 }: {
+  draftScope: string
   value: SoftRefusalConfig
   allChoices: ReadonlyArray<ModelChoice>
   isSystemOne: (val: string | null) => boolean
   hasDecisionConnection: boolean
   disabled?: boolean
   compact?: boolean
-  onChange: (next: SoftRefusalConfig) => void
+  onChange: (next: SoftRefusalConfig) => Promise<boolean>
   onNavigate?: () => void
 }) {
   const [draggingThreshold, setDraggingThreshold] = useState<number | null>(null)
-  const [tokenText, setTokenText] = useState(() => (value.maxTokens === null ? "" : String(value.maxTokens)))
-  const [lastSyncedTokens, setLastSyncedTokens] = useState<number | null>(value.maxTokens)
-  if (lastSyncedTokens !== value.maxTokens) {
-    setLastSyncedTokens(value.maxTokens)
-    setTokenText(value.maxTokens === null ? "" : String(value.maxTokens))
-  }
-
+  const tokens = useDurableText(`soft-refusal:${draftScope}`, "Maximum tokens", String(value.maxTokens ?? ""))
   const chosenValue = value.detector ? modelValue(value.detector.connection, value.detector.model) : NONE
   const systemOneSelected = isSystemOne(chosenValue === NONE ? null : chosenValue)
   const items: ReadonlyArray<ModelChoice> = [
@@ -51,18 +48,15 @@ export function SoftRefusalEditor({
     ...allChoices
   ]
 
-  const commitMaxTokens = (raw: string) => {
-    const trimmed = raw.trim()
-    if (trimmed === "") {
-      if (value.maxTokens !== null) onChange({ ...value, maxTokens: null })
+  const commitMaxTokens = () => {
+    if (!tokens.ready || tokens.text === String(value.maxTokens ?? "")) return
+    const trimmed = tokens.text.trim()
+    const maxTokens = trimmed === "" ? null : Number(trimmed)
+    if (maxTokens !== null && (!Number.isInteger(maxTokens) || maxTokens < 1 || maxTokens > 100_000)) {
+      void tokens.discard()
       return
     }
-    const n = Number(trimmed)
-    if (Number.isInteger(n) && n >= 1 && n <= 100_000) {
-      if (value.maxTokens !== n) onChange({ ...value, maxTokens: n })
-    } else {
-      setTokenText(value.maxTokens === null ? "" : String(value.maxTokens))
-    }
+    void tokens.commit(async () => maxTokens === value.maxTokens || onChange({ ...value, maxTokens }))
   }
 
   return (
@@ -135,9 +129,10 @@ export function SoftRefusalEditor({
               aria-label="Maximum visible tokens to check for soft refusals"
               placeholder="Every reply"
               disabled={disabled}
-              value={tokenText}
-              onChange={(event) => setTokenText(event.currentTarget.value)}
-              onBlur={() => commitMaxTokens(tokenText)}
+              value={tokens.text}
+              readOnly={!tokens.ready}
+              onChange={(event) => tokens.setText(event.currentTarget.value)}
+              onBlur={commitMaxTokens}
               onKeyDown={(event) => {
                 if (event.key === "Enter") {
                   event.currentTarget.blur()

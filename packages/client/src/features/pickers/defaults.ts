@@ -6,6 +6,9 @@ import { useContext, useEffect } from "react"
 import { AppClient } from "../../rpc.ts"
 import type { ChatSession } from "../chat/session.ts"
 
+export const noSubscribe = () => () => {}
+export const noSnapshot = () => null
+
 export const defaultsAtom = AppClient.query("GetGenerationDefaults", undefined, {
   reactivityKeys: ["settings", "library"],
   timeToLive: "400 millis"

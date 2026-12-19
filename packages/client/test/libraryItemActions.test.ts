@@ -42,7 +42,7 @@ const format = (id: string, kind: ExportFormatInfo["kind"]): ExportFormatInfo =>
   extension: id,
   media: "none"
 })
-const formats = [format("png", "card"), format("preset-json", "preset")]
+const formats = [format("png", "card"), format("preset-json", "preset"), format("dreamspan-workflow", "workflow")]
 const ids = (context: LibraryItemContext) => availableItemActions(context).map((action) => action.id)
 
 it("offers each kind its own actions, a lorebook an Edit, a card no merging update from a file", () => {
@@ -61,6 +61,14 @@ it("offers each kind its own actions, a lorebook an Edit, a card no merging upda
     expect(ids({ ...card, entry: ref({ kind: "lorebook", parentEntityId: "parent" as EntityId }) })).toEqual([
       "library.edit",
       "library.delete"
+    ])
+    expect(ids({ ...card, entry: ref({ kind: "workflow" }) })).toEqual([
+      "library.edit",
+      "library.archive",
+      "library.duplicate-workflow",
+      "library.update",
+      "library.export",
+      "library.delete-workflow"
     ])
     // A preset has its archive button beside Edit, as in the preset pickers.
     // A variant merges its original's new versions instead of importing a file.

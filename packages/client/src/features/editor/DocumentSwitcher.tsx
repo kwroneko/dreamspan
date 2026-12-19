@@ -128,7 +128,7 @@ function LibrarySwitcher({
   const choices = AsyncResult.isSuccess(result)
     ? result.value.map((ref) => ({ value: ref.id, label: ref.label, subtitle: ref.subtitle, updatedAt: ref.updatedAt }))
     : []
-  const creatable = kind === "lorebook" || kind === "note" ? kind : null
+  const creatable = kind === "lorebook" || kind === "note" || kind === "workflow" ? kind : null
   return (
     <>
       <ChoicesSwitcher
@@ -138,7 +138,7 @@ function LibrarySwitcher({
           creatable
             ? {
                 label: `New ${creatable}…`,
-                hint: `Creates an empty ${creatable} and opens its editor.`,
+                hint: `Creates a new ${creatable} and opens its editor.`,
                 start: () => setMaking(true)
               }
             : undefined

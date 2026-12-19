@@ -1,9 +1,10 @@
-// The preset's Agent instructions (DESIGN §7.2, owner 2026-11-17) and This chat's request cap,
-// at 1440 and 390 with the layout audit. An imported preset has no Agent instructions: the
-// editor says the default is sent and adds them on request. Tools on, This chat offers "Model
-// requests per reply", saved for the chat. Nothing is generated; every card is made up.
+// Workflows supply instructions and limits. Presets control the placement of stage text.
+// Exercise the same synthetic chat in the side panel and a Library copy of Story tools.
 import { expect, test } from "@playwright/test"
 import type { EntityId } from "@dreamspan/shared/chat.ts"
+import { DEFAULT_REQUEST_CAP, MAX_REQUEST_CAP } from "@dreamspan/shared/agentLimits.ts"
+import type { WorkflowDoc } from "@dreamspan/shared/docs/workflow.ts"
+import { expectSaveState, saveButton, saveRevision } from "./support/saveRevision.ts"
 import { Effect } from "effect"
 import { expectLayout } from "./support/layoutAudit.ts"
 import { openPanel } from "./support/panel.ts"
@@ -39,7 +40,7 @@ test.beforeEach(async ({ page }) => {
 })
 
 for (const width of [1440]) {
-  test(`a preset without Agent instructions adds them, at ${width}`, async ({ page }) => {
+  test(`an imported preset can place stage handoffs before workflow instructions, at ${width}`, async ({ page }) => {
     await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 })
     const name = `Imported ${width}`
     await upload(name, syntheticPreset())
@@ -47,36 +48,25 @@ for (const width of [1440]) {
       Effect.map(api.ListLibrary({ kind: "preset" }), (rows) => rows.find((r) => r.label === name)!.id)
     )
     await page.goto(`${server().url}/library/${refId}`)
-    const missing = page.locator("[data-agent-instructions-missing]")
-    await expect(missing).toContainText("the app's default text at the very end of the request")
-    // Wait for lazy CodeMirror prompt editors above to settle so scrolling/hovering isn't shifted away.
-    await expect(page.getByText("Loading editor…")).toHaveCount(0)
-    await missing.scrollIntoViewIfNeeded()
-    const add = missing.getByRole("button", { name: "Add to preset" })
-    await add.hover()
-    await expect(page.locator('[data-layout-overlay="Tooltip floats above the page"]')).toContainText(
-      "empty so the default is still sent"
-    )
-    await page.mouse.move(0, 0)
-    await expectLayout(page, test.info(), `agent-instructions-missing-${width}`, {
-      scope: "[data-agent-instructions-missing]"
-    })
-    await add.click()
-    const block = page.locator('[data-prompt="agentInstructions"]')
-    await expect(block).toBeVisible()
-    await expect(missing).toHaveCount(0)
-    await expect(block).toContainText("Empty: the app's default is sent")
-    await expect(block.locator("[data-prompt-kind-tag]").first()).toHaveText("Agent instructions")
+    await page.getByRole("button", { name: "Add Workflow / stage instructions" }).click()
+    await page.getByRole("button", { name: "Add Stage handoffs" }).click()
+    const markers = page.locator('[data-prompt="agentInstructions"], [data-prompt="stageHandoffs"]')
+    await expect(markers).toHaveCount(2)
+    await expect(markers.first()).toContainText("Stage handoffs")
+    await expect(markers.last()).toContainText("Workflow / stage instructions")
+    await expect(markers.getByRole("textbox")).toHaveCount(0)
     await page.mouse.move(0, 0)
     await expectLayout(page, test.info(), `agent-instructions-added-${width}`, {
       scope: '[data-prompt="agentInstructions"]'
     })
   })
 
-  test(`This chat sets the model requests per reply, at ${width}`, async ({ page }) => {
+  test(`Reply request cap survives a failed workflow save, at ${width}`, async ({ page }) => {
     await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 })
-    const chatId = await admin((api) =>
+    const { chatId, refId } = await admin((api) =>
       Effect.gen(function* () {
+        const workflow = yield* api.DuplicateBuiltinWorkflow({ id: "story-tools", copyCustomBindings: true })
+        yield* api.ChangeGenerationDefaults({ change: { workflow: workflow.id } })
         const mira = (yield* api.ListCards()).find((card) => card.name === "Mira")!.entityId as EntityId
         const started = yield* api.StartChat({
           cards: [mira],
@@ -85,22 +75,22 @@ for (const width of [1440]) {
           greeters: [],
           first: { _tag: "Send", content: "Evening.", speakerEntityId: null }
         })
-        return started.chat.id
+        return { chatId: started.chat.id, refId: workflow.id }
       })
     )
     const capOf = () =>
       admin((api) =>
-        Effect.gen(function* () {
-          const chat = yield* api.GetChat({ chatId })
-          return (yield* api.GetCast({ chatId: chat.id, slotId: chat.activeLeafSlotId })).requestCap
-        })
+        Effect.map(
+          api.OpenEditor({ refId }),
+          (snapshot) => (snapshot.doc as WorkflowDoc).stages.find((s) => s.kind === "reply")?.requestCap
+        )
       )
     let refused = false
     await page.routeWebSocket(/\/rpc$/, (socket) => {
       const upstream = socket.connectToServer()
       socket.onMessage((data) => {
         const request = typeof data === "string" ? JSON.parse(data) : null
-        if (refused || request?.tag !== "ChangeCast" || request.payload?.change?._tag !== "RequestCap")
+        if (refused || request?.tag !== "CommitEditorDrafts" || request.payload?.refId !== refId)
           return upstream.send(data)
         refused = true
         socket.send(
@@ -116,45 +106,37 @@ for (const width of [1440]) {
       })
     })
     await page.goto(`${server().url}/chats/${chatId}`)
-    const settings = await openPanel(page, "This chat")
-    const field = () => settings.getByRole("spinbutton", { name: /Model requests per reply/ })
-    await expect(field()).toHaveCount(0)
-    const tools = settings.getByRole("switch", { name: "Tools", exact: true })
-    await tools.scrollIntoViewIfNeeded()
-    await tools.click()
-    await expect(field()).toHaveValue("12")
-    await expect(settings.getByText("At most 12 model requests per reply.")).toBeVisible()
-    await field().fill("3")
-    await field().blur()
-    await expect(settings.getByRole("alert")).toContainText("Tools weren't changed")
-    await expect(field()).toHaveValue("3")
-    expect((await capOf()) ?? 12).toBe(12)
-    const ownerId = (await admin((api) => api.Whoami())).id
-    await expect
-      .poll(() =>
-        admin((api) =>
-          api.GetUserDraft({ ownerId, targetId: `request-cap:${chatId}`, field: "Model requests per reply" })
-        )
-      )
-      .toMatchObject({ status: "active", content: "3" })
+    const openReply = async () => {
+      const panel = await openPanel(page, "Workflow")
+      const reply = panel.getByRole("article", { name: "Reply", exact: true })
+      const toggle = reply.getByRole("button", { name: /After: Start/ })
+      await expect(toggle).toBeVisible()
+      if ((await toggle.getAttribute("aria-expanded")) === "false") await toggle.click()
+      return { panel, field: reply.getByRole("spinbutton", { name: /Request cap/ }) }
+    }
+    const { panel, field } = await openReply()
+    await expect(field).toHaveValue(String(DEFAULT_REQUEST_CAP))
+    await expect(field).toHaveAttribute("min", "1")
+    await expect(field).toHaveAttribute("max", String(MAX_REQUEST_CAP))
+    await field.fill("3")
+    await field.blur()
+    await saveButton(panel).click()
+    await expectSaveState(panel, "failed")
+    await expect(field).toHaveValue("3")
+    expect(await capOf()).toBe(DEFAULT_REQUEST_CAP)
     await page.reload()
-    await openPanel(page, "This chat")
-    await expect(field()).toHaveValue("3")
-    await field().press("Enter")
+    const restored = await openReply()
+    await expect(restored.field).toHaveValue("3")
+    await saveRevision(restored.panel)
     await expect.poll(capOf).toBe(3)
-    await expect(settings.getByText("At most 3 model requests per reply.")).toBeVisible()
-    await expect(field()).toHaveValue("3")
-    await field().fill("0")
-    await expect(field()).toHaveValue("0")
-    await expect(settings.getByText("A whole number from 1 to 100.")).toBeVisible()
-    await field().fill("3")
+    await restored.field.fill("0")
+    await restored.field.blur()
+    await expect(restored.field).toHaveValue("3")
     await page.mouse.move(0, 0)
     await expectLayout(page, test.info(), `request-cap-${width}`, {
-      scope: '[role="tabpanel"][aria-label="This chat"]'
+      scope: '[role="tabpanel"][aria-label="Workflow"]'
     })
     await page.reload()
-    await expect(
-      (await openPanel(page, "This chat")).getByRole("spinbutton", { name: /Model requests per reply/ })
-    ).toHaveValue("3")
+    await expect((await openReply()).field).toHaveValue("3")
   })
 }

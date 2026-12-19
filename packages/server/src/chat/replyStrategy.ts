@@ -6,6 +6,7 @@ import { providerRequest } from "../assembler/wire.ts"
 import type { Providers } from "../providers/Providers.ts"
 import { GenerationFailed, type GenerationRequest, type GenerationChunk } from "./Generator.ts"
 import type { ReplyOutputStrategy } from "./replyOutput.ts"
+import type { StageInspectionMeta } from "../agent/workflowEngine.ts"
 import { requestDigest, type NativeReasoning } from "../assembler/reasoningReplay.ts"
 import type { AssistantMessage } from "@earendil-works/pi-ai"
 
@@ -23,6 +24,8 @@ export interface ReplyStrategy {
     readonly agent?: import("../agent/session.ts").AgentRun
     /** Split-model phase tag so the inspector records this phase's exact request separately. */
     readonly splitPhase?: "write"
+    /** Multi-stage workflow stage metadata for per-stage inspector capture. */
+    readonly stageMeta?: StageInspectionMeta
   }) => Stream.Stream<GenerationChunk, GenerationFailed>
 }
 /** The existing single provider turn, including streaming preference and output decoding. */
@@ -40,7 +43,8 @@ const runPlainReply = ({
   resolveImages,
   purpose,
   target,
-  splitPhase
+  splitPhase,
+  stageMeta
 }: {
   readonly request: Pick<
     GenerationRequest,
@@ -54,6 +58,7 @@ const runPlainReply = ({
   readonly resolveImages: Parameters<ReplyStrategy["run"]>[0]["resolveImages"]
   readonly purpose?: "generation" | "workshop"
   readonly splitPhase?: "write"
+  readonly stageMeta?: StageInspectionMeta
 }) =>
   Stream.unwrap(
     Effect.gen(function* () {
@@ -104,7 +109,8 @@ const runPlainReply = ({
             request: generation.request,
             model,
             display: generation.inspection,
-            ...(splitPhase ? { phase: splitPhase } : {})
+            ...(stageMeta?.phase ? { phase: stageMeta.phase } : splitPhase ? { phase: splitPhase } : {}),
+            ...(stageMeta ? { stage: stageMeta } : {})
           },
           options: {
             ...(model.settings?.cacheRetention ? { cacheRetention: model.settings.cacheRetention } : {}),

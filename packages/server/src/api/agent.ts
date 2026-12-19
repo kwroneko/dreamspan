@@ -23,6 +23,7 @@ import { Effect, Option } from "effect"
 import { planResume, planStepResume, type ResumePlan, StepNotResumable, withoutThinking } from "../agent/resume.ts"
 import { countSteps } from "../agent/steps.ts"
 import { notesAt } from "../agent/tools/notes.ts"
+import { STORY_REF_TOOLS } from "../agent/tools/storyFiles.ts"
 import {
   type FrozenTool,
   frozenTool,
@@ -122,6 +123,7 @@ const agentVersionResumer = Effect.gen(function* () {
       const removed = new Set(before.plan.tools.filter((id) => !after.plan.tools.includes(id)))
       const candidates = after.plan.tools.flatMap((id) => {
         if (before.plan.tools.includes(id) || at.frozen.some((t) => t.name === id)) return []
+        if ((STORY_REF_TOOLS as ReadonlyArray<string>).includes(id) && !at.now.storyReferenceFolder) return []
         const tool = toolForKind(execution, chat.kind, id)
         return tool && (profile.allowsOutside || !outsideEffect(tool.effect)) ? [tool] : []
       })
@@ -460,9 +462,14 @@ export const makeAgentHandlers = Effect.gen(function* () {
           ),
         "edit"
       ).pipe(internal("ResumeFromStep")),
-    GetRunTranscript: ({ versionId, phase }) =>
+    GetRunTranscript: ({ versionId, phase, stageId }) =>
       Effect.flatMap(CurrentUser, (user) =>
-        reader.RolloutTranscript({ userId: user.id, versionId, ...(phase ? { phase } : {}) })
+        reader.RolloutTranscript({
+          userId: user.id,
+          versionId,
+          ...(phase ? { phase } : {}),
+          ...(stageId ? { stageId } : {})
+        })
       ).pipe(internal("GetRunTranscript")),
     GetModelBehaviour: () =>
       Effect.flatMap(CurrentUser, (user) => reader.ModelBehaviour({ userId: user.id })).pipe(

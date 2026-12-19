@@ -4,11 +4,6 @@
 import { CARD_JOIN_PREFIX, CARD_JOIN_SUFFIX } from "@dreamspan/shared/docs/preset.ts"
 import { MERGE_JOIN_DEFAULT, MERGE_SECTION_DEFAULT } from "@dreamspan/shared/mergeApi.ts"
 import { ABSENT_GAP_DEFAULT, ABSENT_JOIN_DEFAULT } from "@dreamspan/shared/knowledge.ts"
-import {
-  DEFAULT_POST_SYNC_PROMPT,
-  DEFAULT_PREP_PROMPT,
-  DEFAULT_SIDECAR_PROMPT
-} from "@dreamspan/shared/agentInstructions.ts"
 import { type ReactNode, useContext, useLayoutEffect, useRef, useState } from "react"
 import { usePlaceValue } from "../../usePlaceParam.ts"
 import { TabRow } from "../../ui/Tabs.tsx"
@@ -20,7 +15,7 @@ import { DocumentRegexScripts } from "./RegexScripts.tsx"
 import { presetEditorSections, presetEditorWarnings } from "./presetSections.ts"
 import { SlotOutlet } from "../../slots.tsx"
 import type { PresetContext } from "@dreamspan/shared/inspectorApi.ts"
-import { Card, CardHeader, Disclosure } from "../../ui/Surface.tsx"
+import { Card, CardHeader } from "../../ui/Surface.tsx"
 import type { Caller } from "./caller.ts"
 import { SelectField, SwitchField, TextField } from "./controls.tsx"
 import { type EditorStore, useValue } from "./store.ts"
@@ -100,50 +95,6 @@ function AbsentTemplate({ store, which }: { store: EditorStore; which: "absent_g
           : undefined
       }
     />
-  )
-}
-
-function SplitPhaseTemplate({
-  store,
-  which
-}: {
-  store: EditorStore
-  which: "prep_prompt" | "post_sync_prompt" | "sidecar_prompt"
-}) {
-  const stored = useValue<string | undefined>(store, ["utility_prompts", which])
-  const fallback =
-    which === "prep_prompt"
-      ? DEFAULT_PREP_PROMPT
-      : which === "post_sync_prompt"
-        ? DEFAULT_POST_SYNC_PROMPT
-        : DEFAULT_SIDECAR_PROMPT
-  const label =
-    which === "prep_prompt"
-      ? "Split-model prep instructions"
-      : which === "post_sync_prompt"
-        ? "Split-model post-sync instructions"
-        : "Sidecar instructions"
-  const about =
-    which === "prep_prompt"
-      ? "Sent to the Prep model in split-model agentic RP instead of the built-in librarian instructions. Leave empty for the default. If omitted, the finish_prep handoff contract is appended automatically."
-      : which === "post_sync_prompt"
-        ? "Sent to the Post-reply sync model in split-model agentic RP instead of the built-in state-sync instructions. Leave empty for the default. If omitted, the finish_post contract is appended automatically."
-        : "Sent to the Sidecar model (parallel or non-blocking post-reply pass) instead of the built-in instructions. Leave empty for the default. If omitted, the finish_sidecar contract is appended automatically."
-  const viewDefaultLabel =
-    which === "prep_prompt"
-      ? "View default prep instructions"
-      : which === "post_sync_prompt"
-        ? "View default post-sync instructions"
-        : "View default sidecar instructions"
-  return (
-    <div className="flex min-w-0 flex-col gap-1">
-      <TextField store={store} path={["utility_prompts", which]} label={label} rows={3} about={about} />
-      {!stored?.trim() && (
-        <Disclosure title={viewDefaultLabel}>
-          <span className="text-sm whitespace-pre-wrap text-muted [overflow-wrap:anywhere]">{fallback}</span>
-        </Disclosure>
-      )}
-    </div>
   )
 }
 
@@ -322,7 +273,7 @@ export function PresetEditor({
 }
 
 // Contributions not assigned a dedicated page stay reachable alongside panel and media permissions.
-const dedicated = ["preset.end-of-request", "preset.reply-sections", "preset.agent-defaults", "preset.send-nudge"]
+const dedicated = ["preset.end-of-request", "preset.reply-sections"]
 
 function PresetSettings({
   store,
@@ -338,17 +289,6 @@ function PresetSettings({
       return <SlotOutlet slot={presetEditorSections} props={{ store }} only="preset.end-of-request" />
     case "thinking":
       return <SlotOutlet slot={presetEditorSections} props={{ store }} only="preset.reply-sections" />
-    case "nudge":
-      return <SlotOutlet slot={presetEditorSections} props={{ store }} only="preset.send-nudge" />
-    case "defaults":
-    case "workflow":
-      return (
-        <SlotOutlet
-          slot={presetEditorSections}
-          props={{ store, workflow: section === "workflow" }}
-          only="preset.agent-defaults"
-        />
-      )
     case "panels":
       return <SlotOutlet slot={presetEditorSections} props={{ store }} except={dedicated} />
     case "examples":
@@ -461,17 +401,6 @@ function PresetSettings({
             </div>
           </Card>
         </>
-      )
-    case "split":
-      return (
-        <Card>
-          <CardHeader title="Split-model instructions" />
-          <div className="flex flex-col gap-4">
-            <SplitPhaseTemplate store={store} which="prep_prompt" />
-            <SplitPhaseTemplate store={store} which="post_sync_prompt" />
-            <SplitPhaseTemplate store={store} which="sidecar_prompt" />
-          </div>
-        </Card>
       )
     case "regex":
       return (

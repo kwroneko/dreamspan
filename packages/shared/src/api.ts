@@ -1,4 +1,5 @@
 import { PluginApi } from "./plugins.ts"
+import { WorkflowApi } from "./workflowApi.ts"
 import { UpdateApi } from "./updates.ts"
 import { ExternalMediaApi } from "./externalMedia.ts"
 import { SavedMediaApi } from "./savedMedia.ts"
@@ -579,7 +580,11 @@ export class AuthenticatedComposerLibraryApi extends ComposerLibraryApi.middlewa
 
 export class AuthenticatedNoticeApi extends NoticeApi.middleware(Authentication) {}
 
+/** Story Workflows, live built-in workflow/preset registries, and account slot bindings (workflowApi.ts). */
+export class AuthenticatedWorkflowApi extends WorkflowApi.middleware(Authentication) {}
+
 export class AppApi extends AppCoreApi.merge(AuthenticatedMessageVersionApi)
+  .merge(AuthenticatedWorkflowApi)
   .merge(AuthenticatedNoticeApi)
   .merge(AuthenticatedComposerLibraryApi)
   .merge(DatabaseStatusApi)

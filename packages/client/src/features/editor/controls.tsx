@@ -180,7 +180,11 @@ export function TextField({
   // Prompt text shares the code editor's macro colours and revision line markers.
   const codeEditor =
     rows !== undefined &&
-    (kind === "card" || kind === "preset" || kind === "note" || (kind === "lorebook" && path.at(-1) === "content"))
+    (kind === "card" ||
+      kind === "preset" ||
+      kind === "workflow" ||
+      kind === "note" ||
+      (kind === "lorebook" && path.at(-1) === "content"))
   const target = useRef<HTMLDivElement>(null)
   useEffect(() => {
     if (!match) return

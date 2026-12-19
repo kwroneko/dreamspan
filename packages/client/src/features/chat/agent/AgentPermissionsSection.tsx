@@ -5,7 +5,7 @@
 // once the chat has its own choice for a box, Reset beside it goes back to that setting. Shown
 // with the Tools list, for a mode that uses tools.
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react"
-import { resolveAgentSettings } from "@dreamspan/shared/agentDefaults.ts"
+import { useActiveWorkflowSlots } from "../../pickers/workflowSelection.ts"
 import type { AgentPermissions } from "@dreamspan/shared/agentApi.ts"
 import type { CastChange } from "@dreamspan/shared/chatSetupApi.ts"
 import { AsyncResult } from "effect/reactivity"
@@ -59,9 +59,16 @@ function Row({ children, reset }: { children: ReactNode; reset: ReactNode }) {
 export function AgentPermissionsSection({ session }: { session: ChatSession }) {
   const view = useSyncExternalStore(session.subscribe, session.snapshot)
   const { tools: available } = useReplyTools(session)
-  const resolved = resolveAgentSettings(view.cast, view.cast?.presetAgentDefaults)
-  if (!available || !resolved.enabled) return null
-  const tools = resolved.tools ?? available.defaultTools
+  const { workflow, resolved } = useActiveWorkflowSlots(session)
+  const tools = workflow.doc?.stages
+    .filter((s) => s.enabled)
+    .flatMap((s) => [
+      ...s.builtinTools,
+      ...s.toolSlots.flatMap(
+        (id) => resolved.tools[id]?.items.flatMap((t) => (t.kind === "builtin" ? [t.toolId] : [])) ?? []
+      )
+    ])
+  if (!available || !tools?.length) return null
   const offered = (ids: ReadonlyArray<string>) => ids.some((id) => tools.includes(id))
   const cardTool = available.tools.find((t) => t.id === CARD_TOOL)
   return (
@@ -69,12 +76,12 @@ export function AgentPermissionsSection({ session }: { session: ChatSession }) {
       session={session}
       forkId={view.forkId}
       leafSlotId={view.leafSlotId}
-      notesOff={offered(NOTE_TOOLS) ? null : "Tick a tool that changes notes under Tools first."}
+      notesOff={offered(NOTE_TOOLS) ? null : "Enable a tool that changes notes in the workflow first."}
       cardsOff={
         offered([CARD_TOOL])
           ? null
           : cardTool
-            ? `Tick “${cardTool.explanation}” under Tools first.`
+            ? `Enable “${cardTool.explanation}” in the workflow first.`
             : "No tool that changes cards is installed."
       }
     />

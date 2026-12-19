@@ -32,7 +32,7 @@ export interface ComposerControlContext {
   readonly session: ChatSession
   readonly view: ChatView
   /** Opens a side panel tab. */
-  readonly onSettings: (tab: "model" | "preset" | "cast") => void
+  readonly onSettings: (tab: "model" | "preset" | "workflow" | "cast") => void
   readonly speaker: ComponentProps<typeof SpeakerSwitcher>
   readonly recent: ReadonlyArray<{ id: EntityId; name: string; mediaId: string | null; crop?: AvatarCrop | undefined }>
   readonly onRecent: (id: EntityId) => void

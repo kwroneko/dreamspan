@@ -19,7 +19,9 @@ export function ContextViewSection({ run }: { run: RunContext }) {
   if (view.narrator)
     return (
       <section aria-label="Whose context" className="flex flex-col gap-1">
-        <h2 className="text-base font-semibold">Whose context</h2>
+        <h2 className="text-base font-semibold">
+          Whose context{run.stageName && <span className="font-normal text-muted"> · {run.stageName}</span>}
+        </h2>
         <p className="text-sm text-muted">
           {who} is the narrator: this reply saw the whole chat, whoever was present for each message.
         </p>
@@ -27,7 +29,9 @@ export function ContextViewSection({ run }: { run: RunContext }) {
     )
   return (
     <section aria-label="Whose context" className="flex flex-col gap-2">
-      <h2 className="text-base font-semibold">Whose context</h2>
+      <h2 className="text-base font-semibold">
+        Whose context{run.stageName && <span className="font-normal text-muted"> · {run.stageName}</span>}
+      </h2>
       <p className="text-sm text-muted">
         Separate contexts: written from {who}'s view.{" "}
         {view.leftOut.length === 0

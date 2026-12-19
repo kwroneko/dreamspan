@@ -18,6 +18,15 @@ import type { LibrarySight } from "./librarySight.ts"
  */
 type EffectClass = "read" | "chat_state" | "external" | "library" | "setup" | "outside" | "mcp" | "files"
 
+/** One bound image model exposed to a workflow stage's `generate_image` tool (spec/WORKFLOWS.md §4.1). */
+export interface BoundImageModel {
+  readonly connection: import("@dreamspan/shared/providers.ts").ConnectionId
+  readonly model: import("@dreamspan/shared/providers.ts").ModelId
+  readonly modelKey?: string
+  readonly label?: string
+  readonly note?: string
+}
+
 export interface ToolContext {
   readonly userId: UserId
   readonly chatId: ChatId
@@ -26,6 +35,8 @@ export interface ToolContext {
   readonly versionId: VersionId
   readonly rolloutId: string
   readonly toolCallId: string
+  /** Active workflow's working-context token budget, if set (spec/WORKFLOWS.md §5.2). */
+  readonly workingBudget?: number
   /** The current run only, for recovering compacted steps. */
   readonly transcript?: () => ReadonlyArray<import("@earendil-works/pi-agent-core").AgentMessage>
   /** The message before the one being generated: nothing after it is visible. */
@@ -59,6 +70,8 @@ export interface ToolContext {
       readonly connection: import("@dreamspan/shared/providers.ts").ConnectionId
       readonly model: import("@dreamspan/shared/providers.ts").ModelId
     } | null
+    /** Bound image models from a workflow stage's tool slots (strictly confines `generate_image` when non-empty). */
+    readonly availableImageModels?: ReadonlyArray<BoundImageModel>
     readonly generateImage?: (input: {
       readonly connectionId: import("@dreamspan/shared/providers.ts").ConnectionId
       readonly modelId: import("@dreamspan/shared/providers.ts").ModelId
@@ -149,6 +162,10 @@ export interface OfferContext {
   /** The chat's kind, and the registries in effect: which subagent types it offers (§10). */
   readonly kind?: string
   readonly execution?: import("../execution.ts").ExecutionRegistry["Service"]
+  /** Workflow stage's resolved `subagentModelSlot` picks (`"<connectionId> <modelId>"` or `"same"`). */
+  readonly subagentModelPicks?: ReadonlyArray<string>
+  /** Workflow stage's bound image models from `image_model` tool-slot items. */
+  readonly availableImageModels?: ReadonlyArray<BoundImageModel>
 }
 
 /** The tools a new run offers, each as its `offerFor` makes it for this chat (absent: as registered). */

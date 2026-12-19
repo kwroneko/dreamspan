@@ -258,7 +258,7 @@ export const makeLibraryQueries = (sql: SqlClient.SqlClient) => {
       SELECT count(*) AS n FROM chats c
       WHERE c.owner_user_id = ${userId} AND ${listed(sql, "c")}
         AND EXISTS (SELECT 1 FROM state_events s WHERE s.chat_id = c.id
-          AND s.key IN ('preset.binding', 'lorebook.attach')
+          AND s.key IN ('preset.binding', 'lorebook.attach', 'workflow.binding', 'slot.preset.binding')
           AND json_extract(s.value_json, '$.ref') = ${ref.id})`
     ).pipe(Effect.map(([row]) => row!.n))
 

@@ -43,7 +43,6 @@ import type {
   LoreDecisionInput
 } from "./types.ts"
 import { replySectionsOf } from "@dreamspan/shared/replySections.ts"
-import { ownSendNudge } from "@dreamspan/shared/agentInstructions.ts"
 import { ASSEMBLER_VERSION, AssemblyFailed, historyLeafOf } from "./types.ts"
 import type { LcmDefaults, ResolvedLcm } from "@dreamspan/shared/lcmSettings.ts"
 import type { CalibrationSample, ImageTokenRule } from "@dreamspan/shared/imageTokens.ts"
@@ -537,9 +536,9 @@ export const assemble = (stages: StageRegistry, request: AssemblyRequest, transf
       // How the reply's leading tagged sections are parsed (spec/REPLY-SECTIONS.md).
       ...(request.summaryJob ? {} : { replySections: replySectionsOf(preset.doc) }),
       ...(request.agent ? { agentAssembly: request.agent } : {}),
-      // The preset's own nudge, its macros expanded as the other prompts' (read-only: it's no piece).
-      ...(request.agent && !request.agent.workshop && ownSendNudge(preset.doc.prompts) !== null
-        ? { sendNudge: need(assembly, "macros").preview("preset:sendNudge", ownSendNudge(preset.doc.prompts)!) }
+      // The workflow Reply stage's own nudge (spec/WORKFLOWS.md §6.1), macros expanded.
+      ...(request.agent && !request.agent.workshop && request.agent.sendNudge?.trim()
+        ? { sendNudge: need(assembly, "macros").preview("workflow:sendNudge", request.agent.sendNudge.trim()) }
         : {}),
       // The books an agent's lookup_lore reads: those this context's lore came from (AGENTIC §4.5).
       ...(request.agent && assembly.lorebooks?.length

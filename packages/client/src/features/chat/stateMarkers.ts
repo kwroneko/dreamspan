@@ -1,3 +1,12 @@
+import { getBuiltinWorkflow } from "@dreamspan/shared/builtins/workflows.ts"
+import { getBuiltinPreset } from "@dreamspan/shared/builtins/presets.ts"
+import {
+  parseSlotScopeKey,
+  getBuiltinModelSlot,
+  getBuiltinPresetSlot,
+  getBuiltinToolSlot
+} from "@dreamspan/shared/builtins/slots.ts"
+import { parseModelSlotPick, SLOT_SAME } from "@dreamspan/shared/workflowResolution.ts"
 import { SPLIT_WORKFLOW_OPTIONS } from "@dreamspan/shared/agentDefaults.ts"
 import { sceneBackgroundName } from "@dreamspan/shared/chatBackgrounds.ts"
 // The timeline's change markers (DESIGN §3.4): a quiet line under the message after which
@@ -348,6 +357,81 @@ const modelKind = folded({
         before.modelBindings[scope]?.model === after.modelBindings[scope]?.model,
       true
     )
+  }
+})
+
+const workflowKind = folded({
+  id: "state.workflow",
+  order: 55,
+  label: "Workflow and slot locks",
+  description: "Changes to this branch’s workflow, models, presets or tools.",
+  keys: [
+    "workflow.binding",
+    "workflow.unbind",
+    "slot.model.binding",
+    "slot.model.unbind",
+    "slot.preset.binding",
+    "slot.preset.unbind",
+    "slot.tool.binding",
+    "slot.tool.unbind"
+  ],
+  open: { panel: "workflow", label: "Workflow" },
+  changes: (before, after, { name }) => {
+    const changes: StateChange[] = []
+    function record(id: string, label: string, from: unknown, to: unknown, value?: string) {
+      if (JSON.stringify(from) === JSON.stringify(to)) return
+      changes.push({
+        id,
+        text: to === undefined ? `${label} unlocked` : `${label}: ${value ?? "Locked for this chat"}`,
+        explanation:
+          to === undefined ? "This branch follows the account selection again." : "This branch keeps its own selection."
+      })
+    }
+    const ref = after.workflowBinding?.ref
+    record(
+      "workflow",
+      "Workflow",
+      before.workflowBinding,
+      after.workflowBinding,
+      ref ? (getBuiltinWorkflow(ref)?.label ?? name(ref) ?? "Library workflow") : undefined
+    )
+    for (const key of ["slotModelBindings", "slotPresetBindings", "slotToolBindings"] as const) {
+      for (const id of new Set([...Object.keys(before[key] ?? {}), ...Object.keys(after[key] ?? {})])) {
+        const slot = parseSlotScopeKey(id)
+        if (!slot) continue
+        const title =
+          slot.scope === "custom"
+            ? slot.slotId.replace(/[-_]/g, " ")
+            : ((slot.kind === "model"
+                ? getBuiltinModelSlot
+                : slot.kind === "preset"
+                  ? getBuiltinPresetSlot
+                  : getBuiltinToolSlot)(slot.slotId)?.label ?? slot.slotId)
+        const picks = after.slotModelBindings?.[id]
+        const preset = after.slotPresetBindings?.[id]?.ref
+        const items = after.slotToolBindings?.[id]
+        const value = picks
+          ? picks
+              .map((p) => {
+                const pick = parseModelSlotPick(p)
+                return pick?.kind === "same"
+                  ? "Same as Main"
+                  : pick?.kind === "model"
+                    ? (name(pick.model) ?? "Selected model")
+                    : "Unavailable"
+              })
+              .join(", ")
+          : preset
+            ? preset === SLOT_SAME
+              ? "Same as Main"
+              : (getBuiltinPreset(preset)?.label ?? name(preset) ?? "Library preset")
+            : items
+              ? `${items.length} selected`
+              : undefined
+        record(id, slot.kind === "tool" ? title : `${title} ${slot.kind}`, before[key]?.[id], after[key]?.[id], value)
+      }
+    }
+    return changes
   }
 })
 
@@ -823,6 +907,7 @@ export const registerStateMarkerKinds = () =>
     notesKind,
     modelKind,
     presetKind,
+    workflowKind,
     lorebookKind,
     settingsKind,
     backgroundKind,

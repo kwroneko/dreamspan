@@ -7,6 +7,7 @@ import type { RefusalRetryKindConfig } from "./refusalRetry.ts"
 import { Data, Effect, Schema, type SchemaAST, Scope } from "effect"
 import { ChatId, EntityId } from "./chat.ts"
 import { REPLACEABLE_CARD_FIELDS } from "./docs/note.ts"
+import { BuiltinToolId, type ToolSlotItem } from "./docs/workflow.ts"
 import { ID_TABLE, idSchema } from "./id.ts"
 import { type EntityKind, RefId, RevisionId } from "./library.ts"
 import { McpConnectionId } from "./mcp.ts"
@@ -89,6 +90,34 @@ export type StoryAsset = typeof StoryAsset.Type
 
 export const MAX_STORY_ASSETS = 64
 
+/**
+ * Unbranded `ToolSlotItem` shape for branch `slot.tool.binding` events (matching `refusal.retry`):
+ * nested connection/model/MCP IDs cannot carry top-level `ID_TABLE` annotations for `stateKeyProblems`,
+ * and are validated against the acting user's own resources in `checkStateReferences`.
+ */
+const StateToolSlotItem = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("mcp_server"),
+    connectionId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+    tools: Schema.optionalKey(
+      Schema.Array(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))).check(Schema.isMaxLength(200))
+    )
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("image_model"),
+    connection: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+    model: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+    label: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(120))),
+    note: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(300)))
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("builtin"),
+    toolId: BuiltinToolId
+  })
+])
+
+const ScopeKey = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))
+
 export const StateEventData = Schema.Union([
   event("chat.background", SceneBackground),
   event("chat.asset", StoryAsset),
@@ -137,6 +166,45 @@ export const StateEventData = Schema.Union([
   /** The scope's `preset.binding` or `model.binding` taken off: it follows the default again. */
   event("preset.unbind", Schema.Struct({})),
   event("model.unbind", Schema.Struct({})),
+  /** Story workflow lock (`ref`: Library `RefId` or `"builtin:<id>"`, optional pinned `revision`). */
+  event(
+    "workflow.binding",
+    Schema.Struct({
+      ref: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+      revision: Schema.optional(RevisionId)
+    })
+  ),
+  event("workflow.unbind", Schema.Struct({})),
+  /** Per-slot Model lock on this branch (`picks`: `"same"` or `"<connectionId> <modelId>"`). */
+  event(
+    "slot.model.binding",
+    Schema.Struct({
+      scopeKey: ScopeKey,
+      picks: Schema.Array(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300))).check(
+        Schema.isMaxLength(32)
+      )
+    })
+  ),
+  event("slot.model.unbind", Schema.Struct({ scopeKey: ScopeKey })),
+  /** Per-slot Preset lock on this branch (`ref`: `"same"`, `"builtin:<id>"`, or Library `RefId`). */
+  event(
+    "slot.preset.binding",
+    Schema.Struct({
+      scopeKey: ScopeKey,
+      ref: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+      revision: Schema.optional(RevisionId)
+    })
+  ),
+  event("slot.preset.unbind", Schema.Struct({ scopeKey: ScopeKey })),
+  /** Per-slot Tool lock on this branch (`items`: heterogeneous `ToolSlotItem[]`). */
+  event(
+    "slot.tool.binding",
+    Schema.Struct({
+      scopeKey: ScopeKey,
+      items: Schema.Array(StateToolSlotItem).check(Schema.isMaxLength(100))
+    })
+  ),
+  event("slot.tool.unbind", Schema.Struct({ scopeKey: ScopeKey })),
   /**
    * The models this chat's subagents may use, locked for this chat (spec/SUBAGENTS.md §5.1a): the
    * subagent model chip's picks (`same`, `summary`, `<connection> <model>`); null follows the
@@ -475,6 +543,14 @@ export const stateKeyIds: { readonly [K in StateEventData["key"]]: StateKeyIds<V
   },
   "preset.unbind": { ids: {} },
   "model.unbind": { ids: {} },
+  "workflow.binding": { ids: { revision: { table: "revision", kind: "workflow", ref: "ref" } } },
+  "workflow.unbind": { ids: {} },
+  "slot.model.binding": { ids: {} },
+  "slot.model.unbind": { ids: {} },
+  "slot.preset.binding": { ids: { revision: { table: "revision", kind: "preset", ref: "ref" } } },
+  "slot.preset.unbind": { ids: {} },
+  "slot.tool.binding": { ids: {} },
+  "slot.tool.unbind": { ids: {} },
   "subagents.models": { ids: {} },
   "refusal.retry": { ids: {} },
   "layout.cards": { ids: {} },
@@ -726,6 +802,16 @@ export interface ChatState {
   readonly presetBindings: Readonly<Record<string, Binding>>
   readonly presetOverlays: Readonly<Record<string, boolean>>
   readonly modelBindings: Readonly<Record<string, { readonly connection: string; readonly model: string }>>
+  /** `workflow.binding` / `workflow.unbind`: branch-locked story workflow (`"builtin:<id>"` or Library `RefId`). */
+  readonly workflowBinding?: { readonly ref: string; readonly revision?: string | undefined }
+  /** `slot.model.binding` / `slot.model.unbind`: branch-locked model slot picks keyed by `scopeKey`. */
+  readonly slotModelBindings?: Readonly<Record<string, ReadonlyArray<string>>>
+  /** `slot.preset.binding` / `slot.preset.unbind`: branch-locked preset slot bindings keyed by `scopeKey`. */
+  readonly slotPresetBindings?: Readonly<
+    Record<string, { readonly ref: string; readonly revision?: string | undefined }>
+  >
+  /** `slot.tool.binding` / `slot.tool.unbind`: branch-locked tool slot items keyed by `scopeKey`. */
+  readonly slotToolBindings?: Readonly<Record<string, ReadonlyArray<ToolSlotItem>>>
   readonly layoutCards: "concat" | "swap_tail" | null
   readonly rolesProjection: string | null
   /** The merge layout's id; null (no event) is `parallel`. */
@@ -971,6 +1057,57 @@ const applyCore = (
     case "model.unbind": {
       const { [at]: _gone, ...modelBindings } = state.modelBindings
       return { ...state, modelBindings }
+    }
+    case "workflow.binding":
+      return {
+        ...state,
+        workflowBinding: {
+          ref: data.value.ref,
+          ...(data.value.revision === undefined ? {} : { revision: data.value.revision })
+        }
+      }
+    case "workflow.unbind": {
+      const { workflowBinding: _gone, ...rest } = state
+      return rest
+    }
+    case "slot.model.binding":
+      return {
+        ...state,
+        slotModelBindings: { ...state.slotModelBindings, [data.value.scopeKey]: data.value.picks }
+      }
+    case "slot.model.unbind": {
+      const { [data.value.scopeKey]: _gone, ...kept } = state.slotModelBindings ?? {}
+      const { slotModelBindings: _old, ...rest } = state
+      return Object.keys(kept).length > 0 ? { ...rest, slotModelBindings: kept } : rest
+    }
+    case "slot.preset.binding":
+      return {
+        ...state,
+        slotPresetBindings: {
+          ...state.slotPresetBindings,
+          [data.value.scopeKey]: {
+            ref: data.value.ref,
+            ...(data.value.revision === undefined ? {} : { revision: data.value.revision })
+          }
+        }
+      }
+    case "slot.preset.unbind": {
+      const { [data.value.scopeKey]: _gone, ...kept } = state.slotPresetBindings ?? {}
+      const { slotPresetBindings: _old, ...rest } = state
+      return Object.keys(kept).length > 0 ? { ...rest, slotPresetBindings: kept } : rest
+    }
+    case "slot.tool.binding":
+      return {
+        ...state,
+        slotToolBindings: {
+          ...state.slotToolBindings,
+          [data.value.scopeKey]: data.value.items as ReadonlyArray<ToolSlotItem>
+        }
+      }
+    case "slot.tool.unbind": {
+      const { [data.value.scopeKey]: _gone, ...kept } = state.slotToolBindings ?? {}
+      const { slotToolBindings: _old, ...rest } = state
+      return Object.keys(kept).length > 0 ? { ...rest, slotToolBindings: kept } : rest
     }
     case "layout.cards":
       return { ...state, layoutCards: data.value }

@@ -31,7 +31,9 @@ const readStoryGalleries = (ctx: ToolContext) =>
       userId: ctx.userId,
       chatId: ctx.chatId,
       forkId: ctx.forkId,
-      leafSlotId: ctx.leafSlotId
+      leafSlotId: ctx.leafSlotId,
+      versionId: ctx.versionId,
+      rolloutId: ctx.rolloutId
     })
     .pipe(Effect.map((res) => ({ local: res.chatBackgrounds, global: res.globalBackgrounds })))
 

@@ -14,22 +14,16 @@ import { nameBlock, speakerLabel, speakerLabelOnce } from "./contextMarkup.ts"
 import { ASSUMED_MAX_OUTPUT, DEFAULT_RESPONSE, withModelSettings } from "@dreamspan/shared/modelSettings.ts"
 import { fitPair, resolveLcm, summaryMacroPrompts } from "@dreamspan/shared/lcmSettings.ts"
 import {
-  agentInstructionsPlace,
   agentInstructionsPrompt,
   charDefinitions,
   newestMessage,
   ownTurnNotes,
   presetOrder,
+  stageHandoffsPrompt,
   withMain
 } from "@dreamspan/shared/presetOrder.ts"
-import {
-  CARD_JOIN_PREFIX,
-  CARD_JOIN_SUFFIX,
-  type PresetPrompt,
-  type PromptCondition,
-  type PromptPhase
-} from "@dreamspan/shared/docs/preset.ts"
-import { conditionOf, phaseOf, triggersFor } from "@dreamspan/shared/presetConditions.ts"
+import { CARD_JOIN_PREFIX, CARD_JOIN_SUFFIX, type PromptCondition } from "@dreamspan/shared/docs/preset.ts"
+import { conditionOf, triggersFor } from "@dreamspan/shared/presetConditions.ts"
 import {
   CONTINUE_NUDGE,
   CONTINUE_TEXT,
@@ -1172,45 +1166,12 @@ const conditionHolds = (assembly: Assembly, condition: PromptCondition) => {
   }
 }
 
-/** Which execution phase this assembly represents for preset `phase` filtering (spec/AGENTIC-RP.md). */
-const effectivePhaseOf = (assembly: Assembly): "plain" | "single_agentic" | "prep" | "write" | "post" | "sidecar" => {
-  const split = assembly.request.agent?.splitPhase
-  if (split) return split
-  if (assembly.request.agent && !assembly.request.agent.workshop) return "single_agentic"
-  return "plain"
-}
-
-/**
- * Whether a preset prompt's `phase` admits this execution phase:
- * - `"all"`: plain, single-model agentic, split Prep, split Write, split Post, and Sidecar.
- * - `"agentic"`: single-model agentic and split Prep (general tool-use rules).
- * - `"prep"`: split Prep phase only (never single-model agentic).
- * - `"write"`: plain, single-model agentic, and split Write (prose/style rules).
- * - `"post"`: split Post-reply sync phase only.
- * - `"sidecar"`: Sidecar phase only.
- */
-const phaseHolds = (assembly: Assembly, phase: PromptPhase): boolean => {
-  if (phase === "all") return true
-  const current = effectivePhaseOf(assembly)
-  switch (phase) {
-    case "agentic":
-      return current === "single_agentic" || current === "prep"
-    case "prep":
-      return current === "prep"
-    case "write":
-      return current === "plain" || current === "single_agentic" || current === "write"
-    case "post":
-      return current === "post"
-    case "sidecar":
-      return current === "sidecar"
-  }
-}
-
 /**
  * The prompt collection, as ST's PromptManager builds it: the order's enabled prompts whose
  * condition holds and whose ST triggers allow this generation type, prepared (macros
  * expanded); a disabled `main` stays as an empty prompt. A conditioned prompt after the
  * history changes from turn to turn, so it's never inside the cached part.
+ * Legacy `PromptPhase` fields on stored preset prompts are ignored (spec/WORKFLOWS.md §6.1).
  */
 const collectionOf = (assembly: Assembly): Array<StPrompt> => {
   const doc = withMain(need(assembly, "preset").doc)
@@ -1224,6 +1185,8 @@ const collectionOf = (assembly: Assembly): Array<StPrompt> => {
   const collection: Array<StPrompt> = []
   let afterHistory = false
   const skipped: Array<Source> = []
+  const instructionsPlace = agentInstructionsAt(assembly)
+  const handoffsPlace = stageHandoffsAt(assembly)
   for (const entry of presetOrder(doc.prompts, doc.order)) {
     const prompt = prompts.get(entry.identifier)
     // The end-of-request texts are sent by their own stage, never from the order (DESIGN §2.2).
@@ -1233,12 +1196,45 @@ const collectionOf = (assembly: Assembly): Array<StPrompt> => {
       (assembly.request.agent?.workshop && prompt.identifier === "workshopTurn")
     )
       continue
-    // Agent instructions in the order only where it's its own message (`agentInstructionsAt`).
-    if (prompt.identifier === agentInstructionsPrompt.identifier && agentInstructionsAt(assembly) !== "order") continue
+    // Pure placement markers appear in the order only when enabled before later non-tail prompts.
+    if (prompt.identifier === agentInstructionsPrompt.identifier) {
+      if (instructionsPlace !== "order") continue
+      const text = agentInstructionsText(assembly)
+      if (!text) continue
+      collection.push({
+        identifier: prompt.identifier,
+        role: prompt.role,
+        ...(afterHistory ? { kind: "volatile" as const } : {}),
+        content: text.text,
+        piece: text.piece,
+        system_prompt: prompt.system_prompt,
+        injection_position: prompt.injection_position,
+        injection_depth: prompt.injection_depth,
+        injection_order: prompt.injection_order,
+        forbid_overrides: true
+      })
+      continue
+    }
+    if (prompt.identifier === stageHandoffsPrompt.identifier) {
+      if (handoffsPlace !== "order") continue
+      const text = stageHandoffsText(assembly)
+      if (!text) continue
+      collection.push({
+        identifier: prompt.identifier,
+        role: prompt.role,
+        kind: "volatile",
+        content: text.text,
+        piece: text.piece,
+        system_prompt: prompt.system_prompt,
+        injection_position: prompt.injection_position,
+        injection_depth: prompt.injection_depth,
+        injection_order: prompt.injection_order,
+        forbid_overrides: true
+      })
+      continue
+    }
     const condition = conditionOf(prompt)
-    const phase = phaseOf(prompt)
-    const allowed =
-      entry.enabled && triggersFor(prompt, type) && conditionHolds(assembly, condition) && phaseHolds(assembly, phase)
+    const allowed = entry.enabled && triggersFor(prompt, type) && conditionHolds(assembly, condition)
     if (entry.identifier === "chatHistory") afterHistory = true
     if (entry.enabled && !allowed) {
       if (!triggersFor(prompt, type))
@@ -1253,11 +1249,9 @@ const collectionOf = (assembly: Assembly): Array<StPrompt> => {
     }
     if (!allowed && entry.identifier !== "main") continue
     const own = () =>
-      prompt.identifier === agentInstructionsPrompt.identifier && allowed
-        ? agentInstructionsText(assembly, prompt, condition)
-        : allowed && prompt.content
-          ? presetText(assembly, prompt.identifier, prompt.content, {}, condition === "always" ? undefined : condition)
-          : null
+      allowed && prompt.content
+        ? presetText(assembly, prompt.identifier, prompt.content, {}, condition === "always" ? undefined : condition)
+        : null
     // A note may replace it in this chat (DESIGN §4.2).
     const text = allowed ? withReplacement(assembly, `preset:${prompt.identifier}`, own) : null
     const summary = text !== null && hasSummary(assembly, text.piece)
@@ -1282,62 +1276,88 @@ const collectionOf = (assembly: Assembly): Array<StPrompt> => {
   return collection
 }
 
+const effectiveStageHandoffs = (agent: Assembly["request"]["agent"]): string =>
+  [agent?.stageHandoffs?.trim(), agent?.turnPrep?.trim()].filter(Boolean).join("\n\n")
+
 /**
- * Where this request sends the agent instructions (`agentInstructionsPlace`), or null: the reply
- * doesn't use tools, or it's a workshop's, whose own text is `workshopTurn`.
+ * Pure placement marker for workflow/stage instructions (spec/WORKFLOWS.md §6.2):
+ * absent, disabled, or last among enabled prompts -> `"end"` (volatile tail);
+ * enabled before any later enabled prompt -> `"order"` (inline at that exact position).
+ * Never suppresses a stage's instructions when disabled in the preset.
  */
-const agentInstructionsAt = (assembly: Assembly) => {
+const agentInstructionsAt = (assembly: Assembly): "order" | "end" | null => {
   const agent = assembly.request.agent
   if (!agent || agent.workshop || assembly.request.summarizing) return null
-  if (agent.splitPhase === "write" && !agent.instructions.trim()) return null
+  if (!agent.instructions.trim() && !agent.splitContract?.trim()) return null
   const doc = need(assembly, "preset").doc
-  return agentInstructionsPlace(doc.prompts, doc.order).place
+  const ordered = presetOrder(doc.prompts, doc.order)
+  const at = ordered.findIndex((e) => e.identifier === agentInstructionsPrompt.identifier)
+  if (at < 0 || !ordered[at]!.enabled) return "end"
+  return ordered.slice(at + 1).some((e) => e.enabled) ? "order" : "end"
 }
 
 /**
- * The agent instructions' text: the preset's own (macros expanded), or, when it's empty or the
- * preset has no such prompt, the app's default for the tools offered and the reply contract.
- * Split-model Prep and Post phases always use their phase's harness contract instructions so a
- * single-model `send_message` override does not contradict `finish_prep` / `finish_post`.
+ * Pure placement marker for turn-scoped stage handoffs (spec/WORKFLOWS.md §6.2):
+ * defaults to `"end"` (volatile tail right before stage instructions) unless explicitly enabled
+ * earlier in the prompt order.
  */
-const agentInstructionsText = (
-  assembly: Assembly,
-  prompt: PresetPrompt | null,
-  condition: PromptCondition = "always"
-): Text | null => {
-  const split = assembly.request.agent?.splitPhase
-  if (split === "prep" || split === "post" || split === "sidecar") {
-    const utility = need(assembly, "preset").doc.utility_prompts
-    const custom = (
-      split === "prep" ? utility.prep_prompt : split === "post" ? utility.post_sync_prompt : utility.sidecar_prompt
-    )?.trim()
-    if (custom) {
-      const terminal = split === "prep" ? FINISH_PREP : split === "post" ? FINISH_POST : FINISH_SIDECAR
-      const contract = assembly.request.agent?.splitContract?.trim()
-      const raw = !custom.includes(terminal) && contract ? `${custom}\n\n${contract}` : custom
-      const id = split === "prep" ? "prep_prompt" : split === "post" ? "post_sync_prompt" : "sidecar_prompt"
-      const text = presetText(assembly, id, raw)
-      return text.text.trim() ? text : null
+const stageHandoffsAt = (assembly: Assembly): "order" | "end" | null => {
+  const agent = assembly.request.agent
+  if (!agent || agent.workshop || assembly.request.summarizing) return null
+  if (!effectiveStageHandoffs(agent)) return null
+  const doc = need(assembly, "preset").doc
+  const ordered = presetOrder(doc.prompts, doc.order)
+  const at = ordered.findIndex((e) => e.identifier === stageHandoffsPrompt.identifier)
+  if (at < 0 || !ordered[at]!.enabled) return "end"
+  const hasLaterNonTail = ordered
+    .slice(at + 1)
+    .some((e) => e.enabled && e.identifier !== agentInstructionsPrompt.identifier)
+  return hasLaterNonTail ? "order" : "end"
+}
+
+/**
+ * Stage instructions always come directly from the workflow stage (never overridden by preset
+ * `agentInstructions` body text or legacy `utility_prompts.prep_prompt`/`post_sync_prompt`/`sidecar_prompt`),
+ * with macros expanded against the active turn's macro environment.
+ */
+const agentInstructionsText = (assembly: Assembly): Text | null => {
+  const agent = assembly.request.agent
+  if (!agent) return null
+  const base = agent.instructions.trim()
+  const contract = agent.splitContract?.trim() ?? ""
+  let raw = base
+  if (contract) {
+    if (!raw) {
+      raw = contract
+    } else if (
+      !raw.includes("finish_stage") &&
+      !raw.includes(FINISH_PREP) &&
+      !raw.includes(FINISH_POST) &&
+      !raw.includes(FINISH_SIDECAR)
+    ) {
+      raw = `${raw}\n\n${contract}`
     }
   }
-  if (split !== "prep" && split !== "post" && split !== "sidecar" && prompt?.content.trim()) {
-    const text = presetText(
-      assembly,
-      prompt.identifier,
-      prompt.content,
-      {},
-      condition === "always" ? undefined : condition
-    )
-    return text.text.trim() ? text : null
-  }
-  const instructions = assembly.request.agent?.instructions.trim()
-  if (!instructions) return null
+  if (!raw) return null
+  const env = need(assembly, "macros")
+  const piece = env.piece(
+    "agent:instructions",
+    { kind: "assembler", what: agent.stageName ? `Stage instructions (${agent.stageName})` : "Stage instructions" },
+    raw
+  )
+  const text = env.text(piece).trim()
+  return text ? { text, piece } : null
+}
+
+const stageHandoffsText = (assembly: Assembly): Text | null => {
+  const handoffs = effectiveStageHandoffs(assembly.request.agent)
+  if (!handoffs) return null
   return {
-    text: instructions,
+    text: handoffs,
     piece: need(assembly, "macros").verbatim(
-      "agent:instructions",
-      { kind: "assembler", what: "Agent instructions" },
-      instructions
+      "story:stage-handoffs",
+      { kind: "assembler", what: "Stage handoffs" },
+      handoffs
     )
   }
 }
@@ -1416,16 +1436,18 @@ const prefill = (assembly: Assembly) => {
   const expanded = raw ? presetText(assembly, id, raw).text : ""
   const text = expanded.trimEnd()
   if (!text) return
-  if (
-    assembly.request.agent &&
-    (assembly.request.agent.splitPhase !== "write" || assembly.request.agent.instructions.trim() !== "") &&
-    type !== "impersonate"
-  ) {
-    if (
-      assembly.request.agent.splitPhase !== "prep" &&
-      assembly.request.agent.splitPhase !== "post" &&
-      assembly.request.agent.splitPhase !== "sidecar"
-    ) {
+  const agent = assembly.request.agent
+  const plainReplyStage =
+    agent !== undefined &&
+    (agent.allowPrefill === true || (agent.splitPhase === "write" && agent.instructions.trim() === ""))
+  const nonReplyStage =
+    agent !== undefined &&
+    (agent.stageKind === "stage" ||
+      agent.splitPhase === "prep" ||
+      agent.splitPhase === "post" ||
+      agent.splitPhase === "sidecar")
+  if (agent && !plainReplyStage && type !== "impersonate") {
+    if (!nonReplyStage) {
       assembly.issues.push({
         kind: "prefill_dropped",
         message: "The preset's prefill wasn't sent: the reply mode uses tools."
@@ -3033,34 +3055,35 @@ const endOfRequestStage = sync("end-of-request", (assembly) => {
   assembly.renderEndOfRequest = () => {
     const doc = need(assembly, "preset").doc
     const { speaker, personas } = need(assembly, "cast")
-    const split = assembly.request.agent?.splitPhase
+    const agent = assembly.request.agent
+    const pos = agent?.stagePosition
+    const split = agent?.splitPhase
     const turn = continuesWithoutPrefill(assembly)
       ? CONTINUE_NUDGE
       : speaker !== null && personas.includes(speaker)
         ? IMPERSONATION_PROMPT
         : GROUP_NUDGE
     const direction = need(assembly, "target").direction?.trim() ? [DIRECTION_PROMPT] : []
-    // Split Prep keeps any OOC direction so Prep sees it, but omits the prose-writing turn nudge;
-    // Split Post and Sidecar omit both and send only their phase instructions.
-    const identifiers =
-      split === "post" || split === "sidecar" ? [] : split === "prep" ? direction : [turn, ...direction]
+    // Upstream stages (and pre-reply background stages) see OOC direction without the prose nudge;
+    // downstream / post-reply background stages omit both and send only handoffs & stage instructions.
+    const isDownstreamOrPostBg =
+      pos === "downstream" || pos === "background_post" || split === "post" || split === "sidecar"
+    const isUpstreamOrPreBg = pos === "upstream" || pos === "background_pre" || split === "prep"
+    const identifiers = isDownstreamOrPostBg ? [] : isUpstreamOrPreBg ? direction : [turn, ...direction]
     const parts = identifiers.flatMap((identifier) => {
       const content = doc.prompts.find((p) => p.identifier === identifier)?.content ?? ""
       if (content.trim() === "") return []
       const text = presetText(assembly, identifier, content)
       return text.text.trim() === "" ? [] : [text]
     })
-    // An agent reply's instructions come last, so the prefix is the plain reply's (spec/AGENTIC.md
-    // §6), unless the preset places its Agent instructions prompt elsewhere or turns it off.
+    // Stage handoffs default to the volatile tail right before stage instructions (spec/WORKFLOWS.md §6.2).
+    if (stageHandoffsAt(assembly) === "end") {
+      const text = stageHandoffsText(assembly)
+      if (text?.text.trim()) parts.push(text)
+    }
+    // Stage instructions default to the volatile tail so stages sharing model + preset share KV cache.
     if (agentInstructionsAt(assembly) === "end") {
-      const own = doc.prompts.find((p) => p.identifier === agentInstructionsPrompt.identifier) ?? null
-      const sent =
-        own === null || (triggersFor(own, need(assembly, "cast").type) && conditionHolds(assembly, conditionOf(own)))
-      const text = sent
-        ? withReplacement(assembly, `preset:${agentInstructionsPrompt.identifier}`, () =>
-            agentInstructionsText(assembly, own, own ? conditionOf(own) : "always")
-          )
-        : null
+      const text = agentInstructionsText(assembly)
       if (text?.text.trim()) parts.push(text)
     }
     if (parts.length === 0) return
@@ -3137,9 +3160,8 @@ const workingContextStage = sync("working-context", (assembly) => {
   const pins = state.workingPins ?? []
   const manifest = assembly.request.agent?.referenceManifest?.trim() ?? ""
   const assetsManifest = assembly.request.agent?.assetsManifest?.trim() ?? ""
-  const turnPrep = assembly.request.agent?.turnPrep?.trim() ?? ""
   const writtenReasoning = assembly.request.agent?.writtenReasoning?.trim() ?? ""
-  if (pins.length === 0 && !manifest && !assetsManifest && !turnPrep && !writtenReasoning) return
+  if (pins.length === 0 && !manifest && !assetsManifest && !writtenReasoning) return
   const previous = assembly.renderEndOfRequest
   assembly.renderEndOfRequest = () => {
     const end = previous?.()
@@ -3160,15 +3182,10 @@ const workingContextStage = sync("working-context", (assembly) => {
       extras.push({ text: assetsManifest, piece })
     }
     if (pins.length > 0) {
-      const budget =
-        state.workingBudget ?? need(assembly, "preset").doc.agent_defaults?.working_budget ?? DEFAULT_WORKING_BUDGET
+      const budget = assembly.request.agent?.workingBudget ?? state.workingBudget ?? DEFAULT_WORKING_BUDGET
       const rendered = formatWorkingContext(pins, budget, currentDepth, count)
       const piece = env.verbatim("story:working-context", { kind: "assembler", what: "Working context" }, rendered)
       extras.push({ text: rendered, piece })
-    }
-    if (turnPrep) {
-      const piece = env.verbatim("story:turn-prep", { kind: "assembler", what: "Turn prep" }, turnPrep)
-      extras.push({ text: turnPrep, piece })
     }
     if (writtenReasoning) {
       const wrapped = `<writer_reasoning>\n${writtenReasoning}\n</writer_reasoning>`

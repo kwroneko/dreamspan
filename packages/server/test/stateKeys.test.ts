@@ -63,6 +63,21 @@ const oracle: { readonly [K in StateEventData["key"]]?: Expected } = {
   "note.deactivate": { value: (t) => ({ note: t.note.entity }), removes: true },
   "note.binding": { value: (t) => ({ note: t.note.entity, revision: t.note.revision }), belongs: ["revision"] },
   "preset.binding": { value: (t) => ({ ref: t.preset.ref, revision: t.preset.revision }), belongs: ["revision"] },
+  "workflow.binding": { value: (t) => ({ ref: t.workflow.ref, revision: t.workflow.revision }), belongs: ["revision"] },
+  "slot.model.binding": { value: (t) => ({ scopeKey: "builtin:model:agent", picks: [`${t.connection} ${t.model}`] }) },
+  "slot.preset.binding": {
+    value: (t) => ({ scopeKey: "builtin:preset:agent", ref: t.preset.ref, revision: t.preset.revision }),
+    belongs: ["revision"]
+  },
+  "slot.tool.binding": {
+    value: (t) => ({
+      scopeKey: "builtin:tool:images",
+      items: [
+        { kind: "mcp_server", connectionId: t.mcp },
+        { kind: "image_model", connection: t.connection, model: t.model }
+      ]
+    })
+  },
   "preset_overlay.binding": { value: (t) => ({ overlay: t.preset_overlay.entity, on: true }) },
   "model.binding": { value: (t) => ({ connection: t.connection, model: t.model }), belongs: ["model"] },
   "lorebook.binding": { value: (t) => ({ entity: t.card.entity, ref: t.lorebook.ref }) },
@@ -81,7 +96,7 @@ const oracle: { readonly [K in StateEventData["key"]]?: Expected } = {
   "workshop.story_at": { value: (t) => ({ leaf: t.chat }), creationOnly: true }
 }
 
-const kinds: ReadonlyArray<EntityKind> = ["card", "preset", "lorebook", "note", "preset_overlay"]
+const kinds: ReadonlyArray<EntityKind> = ["card", "preset", "lorebook", "note", "preset_overlay", "workflow"]
 
 class Fixture extends Context.Service<
   Fixture,
@@ -324,6 +339,7 @@ function placeholder(prefix: string): Things {
     lorebook: item("lorebook"),
     note: item("note"),
     preset_overlay: item("preset_overlay"),
+    workflow: item("workflow"),
     connection: `${prefix}-c` as ConnectionId,
     model: `${prefix}-m` as ModelId,
     mcp: `${prefix}-mcp` as McpConnectionId,

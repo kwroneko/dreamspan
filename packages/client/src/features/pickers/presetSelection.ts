@@ -1,3 +1,4 @@
+import type { BuiltinPresetInfo } from "@dreamspan/shared/workflowApi.ts"
 import { libraryListAtom } from "../library/queries.ts"
 // The account's prompt preset and the presets to choose from, as every preset picker reads
 // them: the composer's chip and the Prompt preset tab share these queries, so a choice or an
@@ -10,16 +11,19 @@ import { useEffect, useState, useSyncExternalStore } from "react"
 import { allOf, useAction } from "../../actions.tsx"
 import { onLibraryChange } from "../../libraryChanges.ts"
 import type { ChatSession } from "../chat/session.ts"
-import { defaultsAtom, useRefreshOnContext } from "./defaults.ts"
+import { defaultsAtom, noSnapshot, noSubscribe, useRefreshOnContext } from "./defaults.ts"
 
 const livePresets = libraryListAtom("preset")
 const archivedPresets = libraryListAtom("preset", true)
-const presetsAtom = allOf({ live: livePresets, archived: archivedPresets })
+export const presetsAtom = allOf({ live: livePresets, archived: archivedPresets })
 
 /** The built-in preset's value in a picker: the account has none of its own chosen. */
 export const BUILTIN = "builtin"
 
 export interface PresetSelection {
+  readonly overrideNotice?: string
+  readonly builtins?: ReadonlyArray<BuiltinPresetInfo>
+  readonly secondary?: boolean
   /**
    * Summary pickers choose only library refs and describe their own use; an editor's header
    * ("edit") switches which preset it edits, choosing none for a reply.
@@ -55,7 +59,7 @@ export function usePresetSelection(session: ChatSession | null): PresetSelection
   useRefreshOnContext(session, livePresets)
   useRefreshOnContext(session, archivedPresets)
   const lists = AsyncResult.isSuccess(presets) ? presets.value : null
-  const view = useSyncExternalStore(session?.subscribe ?? (() => () => {}), session?.snapshot ?? (() => null))
+  const view = useSyncExternalStore(session?.subscribe ?? noSubscribe, session?.snapshot ?? noSnapshot)
   const locked = view?.cast?.presetLocked ?? false
   const chosen = locked ? view!.cast!.preset : AsyncResult.isSuccess(defaults) ? defaults.value.preset : undefined
   const live = lists?.live ?? []

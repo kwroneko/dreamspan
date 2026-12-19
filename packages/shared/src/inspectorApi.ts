@@ -12,6 +12,7 @@ import { RefId } from "./library.ts"
 import { ScriptRef } from "./regexScripts.ts"
 import { ThinkingSends } from "./thinkingSends.ts"
 import { OfferedTool } from "./agent.ts"
+import { WorkflowStageKind } from "./builtins/slots.ts"
 
 /** Historical activation decisions; keyword text is scrubbed with the sent request. */
 export const SourceActivation = Schema.Union([
@@ -297,12 +298,28 @@ export type SplitPhase = typeof SplitPhase.Type
 /** Summary of one executed phase in a split-model run, for the Request Inspector phase switcher. */
 export const SplitPhaseSummary = Schema.Struct({
   phase: SplitPhase,
+  stageId: Schema.optionalKey(Schema.String),
+  stageName: Schema.optionalKey(Schema.String),
+  stageKind: Schema.optionalKey(WorkflowStageKind),
   model: Schema.NullOr(Schema.String),
   connection: Schema.NullOr(Schema.String),
   requests: Schema.Int,
   capture: Schema.Literals(["captured", "unavailable"])
 })
 export type SplitPhaseSummary = typeof SplitPhaseSummary.Type
+
+/** Summary of one executed stage in a multi-stage workflow run (spec/WORKFLOWS.md §5.5). */
+export const RunStageSummary = Schema.Struct({
+  stageId: Schema.String,
+  stageName: Schema.String,
+  stageKind: WorkflowStageKind,
+  phase: Schema.optionalKey(SplitPhase),
+  model: Schema.NullOr(Schema.String),
+  connection: Schema.NullOr(Schema.String),
+  requests: Schema.Int,
+  capture: Schema.Literals(["captured", "unavailable"])
+})
+export type RunStageSummary = typeof RunStageSummary.Type
 
 /** Per-model rollup when a version's requests spanned multiple models (e.g. split-model Prep → Write). */
 export const ModelMetricsGroup = Schema.Struct({
@@ -658,6 +675,12 @@ export class RunContext extends Schema.Class<RunContext>("RunContext")({
   phase: Schema.optionalKey(SplitPhase),
   /** All executed phases of a split-model run, in chronological order. */
   phases: Schema.optionalKey(Schema.Array(SplitPhaseSummary)),
+  /** Active workflow stage identity when inspecting a multi-stage workflow run. */
+  stageId: Schema.optionalKey(Schema.String),
+  stageName: Schema.optionalKey(Schema.String),
+  stageKind: Schema.optionalKey(WorkflowStageKind),
+  /** All executed workflow stages of this run, in execution order. */
+  stages: Schema.optionalKey(Schema.Array(RunStageSummary)),
   ...InspectedRequest.fields
 }) {}
 
@@ -1013,7 +1036,11 @@ export type ChatCost = typeof ChatCost.Type
 export class InspectorApi extends RpcGroup.make(
   /** The context a version was generated from, as sent; NotFound without one. */
   Rpc.make("GetRunContext", {
-    payload: { versionId: VersionId, phase: Schema.optionalKey(SplitPhase) },
+    payload: {
+      versionId: VersionId,
+      phase: Schema.optionalKey(SplitPhase),
+      stageId: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)))
+    },
     success: RunContext,
     error: Schema.Union([NotFound, ServerError])
   }),

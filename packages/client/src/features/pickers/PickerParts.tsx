@@ -152,6 +152,7 @@ interface PickerRowAction {
 }
 
 export interface PickerItem {
+  readonly section?: string
   readonly value: string
   readonly label: string
   /** The muted line under the name. */
@@ -279,68 +280,71 @@ export function PickerList({
         const current = item.value === value
         const checked = ticked ? ticked(item.value) : current
         return (
-          <div
-            data-picker-row={item.value}
-            className={`grid shrink-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-1 rounded-md hover:bg-surface-raised ${item.action ? `${rowActionInsetClass} [--row-action-inset:2rem]` : ""}`}
-          >
-            <Tooltip label={item.tooltip}>
-              <button
-                ref={current ? (focusRef as RefObject<HTMLButtonElement | null> | undefined) : undefined}
-                type="button"
-                role={ticked ? "checkbox" : "radio"}
-                aria-checked={checked}
-                aria-label={item.label}
-                {...(item.detail ? { "aria-description": item.detail } : {})}
-                onClick={() => onChoose(item.value)}
-                className={`grid w-full min-w-0 items-start gap-x-2 rounded-md px-2 py-1.5 text-left text-sm outline-none focus-visible:ring-2 focus-visible:ring-focus aria-checked:font-medium ${item.leading ? "grid-cols-[1rem_auto_minmax(0,1fr)]" : "grid-cols-[1rem_1fr]"}`}
-              >
-                <span className={`pt-0.5 text-accent ${item.leading ? "row-span-2 self-center" : ""}`}>
-                  {ticked ? (
-                    // A box on every row where several can be ticked, so an unticked one reads as one.
-                    <span
-                      aria-hidden
-                      className={`flex size-4 items-center justify-center rounded-sm border ${checked ? "border-accent" : "border-border"}`}
-                    >
-                      {checked && <Icon name="check" size={12} />}
-                    </span>
-                  ) : (
-                    checked && <Icon name="check" size={14} />
-                  )}
-                </span>
-                {item.leading && (
-                  <span aria-hidden className="row-span-2 flex self-center">
-                    {item.leading}
-                  </span>
-                )}
-                <span
-                  className={`flex min-w-0 flex-wrap items-center gap-x-1.5 [overflow-wrap:anywhere] ${item.leading ? "self-end" : ""}`}
+          <>
+            {item.section && <p className="px-2 py-1 text-xs font-medium text-muted">{item.section}</p>}
+            <div
+              data-picker-row={item.value}
+              className={`grid shrink-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-1 rounded-md hover:bg-surface-raised ${item.action ? `${rowActionInsetClass} [--row-action-inset:2rem]` : ""}`}
+            >
+              <Tooltip label={item.tooltip}>
+                <button
+                  ref={current ? (focusRef as RefObject<HTMLButtonElement | null> | undefined) : undefined}
+                  type="button"
+                  role={ticked ? "checkbox" : "radio"}
+                  aria-checked={checked}
+                  aria-label={item.label}
+                  {...(item.detail ? { "aria-description": item.detail } : {})}
+                  onClick={() => onChoose(item.value)}
+                  className={`grid w-full min-w-0 items-start gap-x-2 rounded-md px-2 py-1.5 text-left text-sm outline-none focus-visible:ring-2 focus-visible:ring-focus aria-checked:font-medium ${item.leading ? "grid-cols-[1rem_auto_minmax(0,1fr)]" : "grid-cols-[1rem_1fr]"}`}
                 >
-                  <span className="min-w-0">{item.label}</span>
-                  {item.badge}
-                </span>
-                {item.detail && (
-                  <span
-                    className={`text-xs font-normal text-muted [overflow-wrap:anywhere] ${item.leading ? "col-start-3 self-start" : "col-start-2"}`}
-                  >
-                    {item.detail}
+                  <span className={`pt-0.5 text-accent ${item.leading ? "row-span-2 self-center" : ""}`}>
+                    {ticked ? (
+                      // A box on every row where several can be ticked, so an unticked one reads as one.
+                      <span
+                        aria-hidden
+                        className={`flex size-4 items-center justify-center rounded-sm border ${checked ? "border-accent" : "border-border"}`}
+                      >
+                        {checked && <Icon name="check" size={12} />}
+                      </span>
+                    ) : (
+                      checked && <Icon name="check" size={14} />
+                    )}
                   </span>
-                )}
-              </button>
-            </Tooltip>
-            {item.action && (
-              <IconButton
-                data-picker-action=""
-                label={item.action.label}
-                hint={item.action.hint}
-                icon={item.action.icon}
-                disabled={item.action.pending === true}
-                onClick={() => {
-                  refocus.current = { index, value: item.value }
-                  item.action!.onClick()
-                }}
-              />
-            )}
-          </div>
+                  {item.leading && (
+                    <span aria-hidden className="row-span-2 flex self-center">
+                      {item.leading}
+                    </span>
+                  )}
+                  <span
+                    className={`flex min-w-0 flex-wrap items-center gap-x-1.5 [overflow-wrap:anywhere] ${item.leading ? "self-end" : ""}`}
+                  >
+                    <span className="min-w-0">{item.label}</span>
+                    {item.badge}
+                  </span>
+                  {item.detail && (
+                    <span
+                      className={`text-xs font-normal text-muted [overflow-wrap:anywhere] ${item.leading ? "col-start-3 self-start" : "col-start-2"}`}
+                    >
+                      {item.detail}
+                    </span>
+                  )}
+                </button>
+              </Tooltip>
+              {item.action && (
+                <IconButton
+                  data-picker-action=""
+                  label={item.action.label}
+                  hint={item.action.hint}
+                  icon={item.action.icon}
+                  disabled={item.action.pending === true}
+                  onClick={() => {
+                    refocus.current = { index, value: item.value }
+                    item.action!.onClick()
+                  }}
+                />
+              )}
+            </div>
+          </>
         )
       }}
     />
@@ -354,11 +358,13 @@ export const pickerRowClass =
   "flex w-full shrink-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm text-accent outline-none hover:bg-surface-raised focus-visible:ring-2 focus-visible:ring-focus"
 
 export function PickerFooterButton({
+  disabled,
   hint,
   icon,
   onClick,
   children
 }: {
+  disabled?: boolean
   hint: string
   icon?: IconName
   onClick: () => void
@@ -366,7 +372,7 @@ export function PickerFooterButton({
 }) {
   return (
     <Tooltip label={hint}>
-      <button type="button" onClick={onClick} className={pickerRowClass}>
+      <button type="button" disabled={disabled} onClick={onClick} className={pickerRowClass}>
         {icon && <Icon name={icon} size={14} />}
         {children}
       </button>
@@ -379,7 +385,7 @@ export function ChatLock({
   kind
 }: {
   lock: { readonly locked: boolean; readonly disabled: boolean; readonly change: (locked: boolean) => void } | undefined
-  kind: "preset" | "model"
+  kind: "preset" | "model" | "workflow" | "tool selection"
 }) {
   if (!lock) return null
   return (

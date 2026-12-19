@@ -13,7 +13,7 @@ import type { MediaHolds } from "../importer/MediaHolds.ts"
 import { SUPPORTED_IMAGE_MIMES } from "../providers/imageGen.ts"
 import type { Providers } from "../providers/Providers.ts"
 import type { RolloutEffectRecord } from "@dreamspan/shared/workshopApi.ts"
-import type { ToolContext } from "./tools.ts"
+import type { BoundImageModel, ToolContext } from "./tools.ts"
 
 const MAX_SAVE_IMAGE_BYTES = 32 * 1024 * 1024
 const DEFAULT_READ_MEDIA_MAX_BYTES = 10 * 1024 * 1024
@@ -30,6 +30,8 @@ export const makeRolloutMediaHost = (input: {
   readonly holds?: MediaHolds["Service"]
   readonly auto?: string | null
   readonly defaultImageModel?: { readonly connection: ConnectionId; readonly model: ModelId } | null
+  /** Bound image models from a workflow stage's tool slots (strictly confines `generate_image` when defined; empty array denies generation). */
+  readonly availableImageModels?: ReadonlyArray<BoundImageModel>
   /** Optional workshop file-save hook: mirrors generated images to `/files/generated/...` when Files is allowed. */
   readonly saveWorkshopFile?: (input: {
     readonly bytes: Uint8Array
@@ -42,6 +44,7 @@ export const makeRolloutMediaHost = (input: {
 }): NonNullable<ToolContext["media"]> => ({
   dataDir: input.dataDir,
   defaultImageModel: input.defaultImageModel ?? null,
+  ...(input.availableImageModels !== undefined ? { availableImageModels: input.availableImageModels } : {}),
   ...(input.providers
     ? {
         generateImage: ({ connectionId, modelId, request }) =>

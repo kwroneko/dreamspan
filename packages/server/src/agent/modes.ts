@@ -89,8 +89,9 @@ export const defaultMode: OrchestrationMode = {
   id: "default",
   label: "Default",
   description: "Plans each reply from the chat settings.",
-  plan: ({ state, presetDefaults }) => {
-    const effective = resolveAgentSettings(state, presetDefaults)
+  plan: ({ state }) => {
+    // PresetDoc.agent_defaults is no longer consulted for story turns (spec/WORKFLOWS.md §6.1).
+    const effective = resolveAgentSettings(state, null)
     if (!effective.enabled) return { strategy: "reply", tools: [], contract: "final_text", turnCap: 1 }
     // The send tool by default (spec/REPLY-CONTRACT.md §3.1): text outside it is never the reply.
     // A workshop's several messages are no story contract (§3.1: one reply, one message): the default.

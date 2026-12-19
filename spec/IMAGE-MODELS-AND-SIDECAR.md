@@ -1,6 +1,6 @@
 # Image Models, Reusable Story Assets, and the Sidecar Agent Phase
 
-**Status**: Built; obsolete as an implementation proposal (2026-12-19, Units 1–4 plus OpenRouter `/images` API, per-user `media_generations` / `variation_of`, MCP image metadata & Sidecar MCP skills, and Workshop image generation / `/files/generated/` auto-save moved to [ARCHITECTURE.md](../ARCHITECTURE.md); kept as the design record). Owner-confirmed requirements are marked **[D]**; design details are marked **[P]**.
+**Status**: Built; obsolete as an implementation proposal (2026-12-19, Units 1–4 plus OpenRouter `/images` API, per-user `media_generations` / `variation_of`, MCP image metadata & Sidecar MCP skills, and Workshop image generation / `/files/generated/` auto-save moved to [ARCHITECTURE.md](../ARCHITECTURE.md); kept as the design record; legacy `PresetDoc.agent_defaults`, `SplitWorkflowMode`, `PromptPhase`, and `This chat → Tools` configuration sections are superseded by Story Workflows in [ARCHITECTURE.md](../ARCHITECTURE.md), while all runtime primitives remain implemented). Owner-confirmed requirements are marked **[D]**; design details are marked **[P]**.
 
 ---
 

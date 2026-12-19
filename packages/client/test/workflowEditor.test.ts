@@ -1,0 +1,228 @@
+import { describe, expect, it, vi } from "vitest"
+import { Effect } from "effect"
+import type { Caller } from "../src/features/editor/caller.ts"
+import { EditorStore } from "../src/features/editor/store.ts"
+import { planWorkflowStages } from "@dreamspan/shared/workflowResolution.ts"
+import { createElement } from "react"
+import { renderToStaticMarkup } from "react-dom/server"
+import { WorkflowEditor } from "../src/features/editor/WorkflowEditor.tsx"
+import { TooltipProvider } from "../src/ui/Tooltip.tsx"
+import { BUILTIN_WORKFLOWS } from "@dreamspan/shared/builtins/workflows.ts"
+import { newWorkflowDoc, validateWorkflowDoc } from "@dreamspan/shared/docs/workflow.ts"
+import { applyDrafts, textField, validateDoc, valueField } from "@dreamspan/shared/editing.ts"
+import { searchable } from "../src/features/editor/fields.ts"
+import { agentInstructionsPrompt, stageHandoffsPrompt } from "@dreamspan/shared/presetOrder.ts"
+import { addStage, bypass, descendants, toggled, workflowRows } from "../src/features/editor/workflowGraph.ts"
+import { placeholderHelp, promptKind } from "../src/features/editor/promptKinds.tsx"
+
+vi.hoisted(() => {
+  vi.stubGlobal("location", { protocol: "http:", host: "127.0.0.1" })
+})
+
+describe("Workflow editor", () => {
+  const starter = newWorkflowDoc()
+  const [prep, reply, post, sidecar] = starter.stages
+  it.each(["column", "document"] as const)("shows a read-only pipeline in the %s layout", (layout) => {
+    const html = renderToStaticMarkup(
+      createElement(
+        TooltipProvider,
+        null,
+        createElement(WorkflowEditor, { layout, readOnly: true, refId: "builtin:example", doc: starter })
+      )
+    )
+    for (const stage of starter.stages) expect(html).toContain(stage.name)
+    expect(html).toContain("Parallel stages")
+    expect(html).toContain("Background")
+    expect(html).toContain("After: Start")
+    expect(html).toContain("After: Prep (off) → Start")
+    expect(html).not.toContain("Stage after")
+    expect(html).not.toContain("Parallel stage</button>")
+  })
+  it("shows disabled steps in place and preserves parallel siblings", () => {
+    expect(workflowRows(starter.stages)).toEqual([[prep], [reply], [post, sidecar]])
+    expect(descendants(starter.stages, "prep")).toEqual(new Set(["reply", "post", "sidecar"]))
+  })
+  it.each(BUILTIN_WORKFLOWS)("shows every stage after its dependencies in $label", ({ doc }) => {
+    const seen = new Set<string>()
+    for (const row of workflowRows(doc.stages)) {
+      for (const stage of row) expect(stage.after.every((id) => seen.has(id))).toBe(true)
+      for (const stage of row) seen.add(stage.id)
+    }
+    expect(seen.size).toBe(doc.stages.length)
+  })
+  it("keeps a cycle visible and repairable", () => {
+    const stages = starter.stages.map((s) => (s.id === "prep" ? { ...s, enabled: true, after: ["reply"] } : s))
+    expect(workflowRows(stages).flat()).toEqual(stages)
+    expect(descendants(stages, "prep").has("prep")).toBe(false)
+    expect(validateWorkflowDoc({ ...starter, stages }).some((e) => e.code === "cycle")).toBe(true)
+  })
+  it("distinguishes successors and siblings and never duplicates the Reply anchor", () => {
+    const after = addStage(reply!, "after", "after")
+    const sibling = addStage(reply!, "parallel", "parallel")
+    const duplicate = addStage({ ...reply!, sendNudge: "Send", outputContract: "both" }, "duplicate", "copy")
+    expect(after.after).toEqual(["reply"])
+    expect(sibling.after).toEqual(["prep"])
+    expect(sibling.blocking).toBe(false)
+    expect(addStage({ ...sibling, blocking: true }, "parallel", "second", reply).blocking).toBe(false)
+    expect(planWorkflowStages({ ...starter, stages: [...starter.stages, sibling] }).backgroundStages).toMatchObject([
+      { stage: { id: sibling.id }, startsBeforeReply: true }
+    ])
+    expect(duplicate.kind).toBe("stage")
+    expect(duplicate).not.toHaveProperty("outputContract")
+    expect(duplicate).not.toHaveProperty("sendNudge")
+    expect(validateWorkflowDoc({ ...starter, stages: [...starter.stages, after, sibling, duplicate] })).toEqual([])
+  })
+  it("identifies independent blocking stages that the planner runs after Reply", () => {
+    const independent = { ...addStage(reply!, "parallel", "independent"), blocking: true }
+    const doc = { ...starter, stages: [...starter.stages, independent] }
+    expect(
+      planWorkflowStages(doc)
+        .downstreamWaves.flat()
+        .map((p) => p.stage.id)
+    ).toEqual(["independent"])
+    const html = renderToStaticMarkup(
+      createElement(
+        TooltipProvider,
+        null,
+        createElement(WorkflowEditor, { layout: "document", readOnly: true, refId: "builtin:example", doc })
+      )
+    )
+    expect(html).toContain("Runs after Reply")
+  })
+  it("keeps checked dependencies unique", () => {
+    expect(toggled(["one", "one"], "two", true)).toEqual(["one", "two"])
+    expect(toggled(["one"], "one", true)).toEqual(["one"])
+  })
+  it("reconnects dependencies and drops handoffs to deleted stages", () => {
+    expect(
+      bypass(
+        { ...reply!, after: ["prep", "extra"], handoffs: [{ to: "prep", mode: "optional" }] },
+        { ...prep!, after: ["extra", "first"] }
+      )
+    ).toEqual({ after: ["extra", "first"], handoffs: [] })
+  })
+  it("edits added stages and slots through persistent identity paths and finds their text", () => {
+    const stage = addStage(reply!, "after", "art")
+    const slot = { id: "artist", scope: "custom", cardinality: "single", label: "Artist" }
+    const drafts = [
+      { field: valueField(["stages", "id=art"]), content: JSON.stringify(stage) },
+      { field: textField(["stages", "id=art", "instructions"]), content: "Illustrate a garden." },
+      { field: valueField(["slots", "models", "id=artist"]), content: JSON.stringify(slot) },
+      { field: valueField(["stages", "id=art", "modelSlot"]), content: JSON.stringify("artist") },
+      { field: textField(["slots", "models", "id=artist", "description"]), content: "Art direction" }
+    ]
+    const result = applyDrafts("workflow", starter, drafts)
+    expect(result.problems).toEqual([])
+    expect(validateDoc("workflow", result.doc).ok).toBe(true)
+    const fields = searchable("workflow", result.doc)
+    expect(fields.map((f) => f.text)).toEqual(
+      expect.arrayContaining(["Illustrate a garden.", "Art direction", "Artist"])
+    )
+    expect(fields.filter((f) => f.path[3] === "label").map((f) => f.text)).toEqual(["Artist"])
+  })
+  it("searches only nudges that can be edited", () => {
+    const nudges = (tools: string[]) =>
+      searchable("workflow", {
+        ...starter,
+        stages: [
+          { ...prep!, sendNudge: "Hidden" },
+          { ...reply!, sendNudge: "Visible", builtinTools: tools }
+        ]
+      })
+        .filter((f) => f.path[2] === "sendNudge")
+        .map((f) => f.text)
+    expect(nudges([])).toEqual([])
+    expect(nudges(["roll_dice"])).toEqual(["Visible"])
+  })
+
+  it("waits for all drafts of an unsaved stage to be discarded before Save", async () => {
+    const path = ["stages", "id=temporary"]
+    let release!: () => void
+    const discard = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const discarded: string[] = []
+    const commits: string[][] = []
+    const rpc = (tag: string, input: { field: string; content: string; fields: { field: string }[] }) => {
+      const draft = {
+        id: input.field,
+        rowVersion: 1,
+        session: 1,
+        recovered: 0,
+        baseRevision: "rev",
+        content: input.content
+      }
+      switch (tag) {
+        case "OpenEditor":
+          return Effect.succeed({
+            ref: { id: "workflow", kind: "workflow", headRevisionId: "rev", rowVersion: 1 },
+            doc: starter,
+            drafts: []
+          })
+        case "SaveEditorDraft":
+          return Effect.succeed({ ...draft, status: "active" })
+        case "DiscardEditorDraft":
+          discarded.push(input.field)
+          return Effect.promise(async () => {
+            await discard
+            return { ...draft, status: "discarded", rowVersion: 2 }
+          })
+        case "CommitEditorDrafts":
+          commits.push(input.fields.map((f) => f.field))
+          return Effect.succeed({ recovered: 0 })
+        default:
+          throw new Error(tag)
+      }
+    }
+    const call = (async (use: (client: typeof rpc) => Effect.Effect<unknown>) => ({
+      ok: true,
+      value: await Effect.runPromise(use(rpc))
+    })) as unknown as Caller
+    const store = new EditorStore("workflow" as never, "synthetic", call, {
+      setTimer: () => 0,
+      clearTimer: () => {},
+      now: () => 1,
+      keepalive: async () => false
+    })
+    await store.load()
+    store.setValue(path, addStage(reply!, "parallel", "temporary"))
+    // An active, clean child draft also needs to end.
+    store.setText([...path, "instructions"], "")
+    await store.flush()
+    store.setText([...path, "name"], "Temporary")
+    const removing = store.removeItem(path)
+    store.setText(["description"], "Keep this change")
+    const saving = store.commit(null)
+    await vi.waitFor(() => expect(discarded).toHaveLength(3))
+    expect(commits).toEqual([])
+    release()
+    await Promise.all([removing, saving])
+    expect(commits).toEqual([[textField(["description"])]])
+    expect(store.dirtyFields()).toEqual([])
+    const slot = ["slots", "models", "id=custom-1"]
+    store.setValue(slot, { id: "custom-1", scope: "custom", cardinality: "single", label: "Custom" })
+    await store.removeItem(slot)
+    expect(store.dirtyFields()).toEqual([])
+    expect(store.working().doc).toEqual(starter)
+    await store.removeItem(["stages", "id=sidecar"])
+    expect(store.dirtyFields()).toEqual([valueField(["stages", "id=sidecar"])])
+    expect(store.value(["stages", "id=sidecar"])).toBeUndefined()
+  })
+
+  it("keeps workflow markers out of preset Search & Replace", () => {
+    const prompts = [
+      agentInstructionsPrompt,
+      stageHandoffsPrompt,
+      { identifier: "custom", name: "Custom", content: "Text" }
+    ]
+    expect(searchable("preset", { prompts }).map((f) => f.text)).toEqual(["Custom", "Text"])
+  })
+  it.each([agentInstructionsPrompt, stageHandoffsPrompt])(
+    "describes $name as a cache-sensitive placement marker",
+    (prompt) => {
+      expect(promptKind(prompt)?.label).toBe(prompt.name)
+      expect(placeholderHelp(prompt.identifier)).toContain("Chat history")
+      expect(placeholderHelp(prompt.identifier)).toContain("Workflow")
+    }
+  )
+})

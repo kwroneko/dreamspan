@@ -1,6 +1,6 @@
 // Agent replies in the client (spec/AGENTIC.md §5, §6), as registered parts a plugin can replace:
 // a stopped reply's Resume, the steps inside a reply and its header badge, the run inspector's
-// tools and steps (with their edits), the Activity tab, the Tools setting, and the answer to a
+// tools and steps (with their edits), the Activity tab, tool permissions, and the answer to a
 // call that waits for the user, under its step.
 import { lazy, Suspense, type ComponentProps } from "react"
 import { Loading } from "../../../ui/Spinner.tsx"
@@ -22,7 +22,6 @@ import { SubagentPanel } from "./SubagentPanel.tsx"
 
 const RunSteps = lazy(() => import("./RunSteps.tsx").then((m) => ({ default: m.RunSteps })))
 const RunAttempts = lazy(() => import("./RunSteps.tsx").then((m) => ({ default: m.RunAttempts })))
-const ToolsSection = lazy(() => import("./ToolsSection.tsx").then((m) => ({ default: m.ToolsSection })))
 const AgentPermissionsSection = lazy(() =>
   import("./AgentPermissionsSection.tsx").then((m) => ({ default: m.AgentPermissionsSection }))
 )
@@ -73,16 +72,6 @@ export const registerAgent = () => [
       </Suspense>
     )
   }),
-  chatSettingSections.register({
-    id: "settings.tools",
-    order: 20,
-    component: (props: ComponentProps<typeof ToolsSection>) => (
-      <Suspense fallback={null}>
-        <ToolsSection {...props} />
-      </Suspense>
-    )
-  }),
-  // Below Tools: what the tools may change in this chat.
   chatSettingSections.register({
     id: "settings.agent-permissions",
     order: 21,

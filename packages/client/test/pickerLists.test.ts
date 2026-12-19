@@ -10,7 +10,12 @@ import {
   modelsInOrder,
   reorderPinOrder
 } from "../src/features/pickers/modelList.ts"
-import { presetDetail, presetsInView, selectablePresets } from "../src/features/pickers/presetList.ts"
+import {
+  duplicatePresetLabel,
+  presetDetail,
+  presetsInView,
+  selectablePresets
+} from "../src/features/pickers/presetList.ts"
 
 const day = 86_400_000
 const now = new Date(2026, 10, 1, 12).getTime()
@@ -43,6 +48,14 @@ const archived = [
 const labels = (refs: ReadonlyArray<LibraryRef>) => refs.map((ref) => ref.label)
 
 describe("the preset lists", () => {
+  it("names a copy after its slot without colliding with live or archived copies", () => {
+    const copies = [preset("Alpha (Writer)", {}), preset("Alpha (Writer) 2", { archivedAt: now })]
+    expect(duplicatePresetLabel("Alpha", "Writer", copies)).toBe("Alpha (Writer) 3")
+    const long = duplicatePresetLabel("a".repeat(200), "Writer", copies)
+    expect(long).toHaveLength(200)
+    expect(long.endsWith(" (Writer)")).toBe(true)
+  })
+
   it("sorts each view, leaving archived presets to the Archived view", () => {
     expect(labels(presetsInView("name", "", live, archived))).toEqual(["Alpha", "Bravo", "Café noir"])
     expect(labels(presetsInView("modified", "", live, archived))).toEqual(["Bravo", "Café noir", "Alpha"])

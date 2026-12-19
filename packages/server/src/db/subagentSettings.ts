@@ -112,7 +112,7 @@ export const makeSubagentSettingReadHandlers = Effect.gen(function* () {
   return {
     SubagentSettings: ({ userId }) => stored(sql, userId).pipe(query("SubagentSettings")),
 
-    SubagentModelsAt: ({ userId, chatId, forkId, leafSlotId }) =>
+    SubagentModelsAt: ({ userId, chatId, forkId, leafSlotId, picksOverride }) =>
       Effect.gen(function* () {
         const [chat] = yield* sql<{ id: string }>`
           SELECT id FROM chats WHERE id = ${chatId} AND owner_user_id = ${userId} AND deleted_at IS NULL`
@@ -121,11 +121,11 @@ export const makeSubagentSettingReadHandlers = Effect.gen(function* () {
         const sources = sqlSources(sql, { userId, chatId, next: true, leafSlotId })
         const base = yield* Effect.map(AssemblySources, (s) => s).pipe(Effect.provide(sources.layer))
         const state = foldState((yield* base.events(leafSlotId)).map((e) => e.event))
-        // The chat's lock, else the account's picks: as the model chip's lock (§5.1a [D]).
-        const picks = state.subagentModels ?? models.picks
+        // Workflow stage subagentModelSlot override, else chat lock, else account picks.
+        const picks = picksOverride ?? state.subagentModels ?? models.picks
         const rows = rowsFor(models, picks)
         const chatModel = yield* modelOf(base, state.modelBindings[""] ?? null)
-        const listed: Array<ModelInput> = chatModel ? [chatModel] : []
+        const listed: Array<ModelInput> = picks.includes(SAME) && chatModel ? [chatModel] : []
         const entries: Array<SubagentModelEntry> = []
         const entry = (
           pick: string,

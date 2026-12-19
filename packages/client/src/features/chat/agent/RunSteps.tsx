@@ -788,8 +788,12 @@ function Transcript({
 
 export function RunSteps({ run }: { run: RunContext }) {
   const atom = useMemo(
-    () => AppClient.query("GetRunTranscript", { versionId: run.versionId, ...(run.phase ? { phase: run.phase } : {}) }),
-    [run.versionId, run.phase]
+    () =>
+      AppClient.query("GetRunTranscript", {
+        versionId: run.versionId,
+        ...(run.stageId ? { stageId: run.stageId } : run.phase ? { phase: run.phase } : {})
+      }),
+    [run.versionId, run.phase, run.stageId]
   )
   const result = useAtomValue(atom)
   // Nothing while it loads (the context above says it's loading); a run without steps adds nothing.
@@ -819,8 +823,12 @@ export function RunSteps({ run }: { run: RunContext }) {
  */
 export function RunAttempts({ run }: { run: RunContext }) {
   const atom = useMemo(
-    () => AppClient.query("GetRunTranscript", { versionId: run.versionId, ...(run.phase ? { phase: run.phase } : {}) }),
-    [run.versionId, run.phase]
+    () =>
+      AppClient.query("GetRunTranscript", {
+        versionId: run.versionId,
+        ...(run.stageId ? { stageId: run.stageId } : run.phase ? { phase: run.phase } : {})
+      }),
+    [run.versionId, run.phase, run.stageId]
   )
   const result = useAtomValue(atom)
   if (!AsyncResult.isSuccess(result)) return null

@@ -1,0 +1,360 @@
+// Database reader handlers for Story Workflow account slot bindings (spec/WORKFLOWS.md §9).
+// Reads `workflow.slot_bindings` from `settings` and filters out any references to deleted,
+// purged, or no-longer-owned resources so callers always receive clean, valid bindings.
+import { getBuiltinPreset } from "@dreamspan/shared/builtins/presets.ts"
+import { DEFAULT_WORKFLOW_REF, getBuiltinWorkflow } from "@dreamspan/shared/builtins/workflows.ts"
+import {
+  isBuiltinRef,
+  isBuiltinSlotId,
+  isValidBuiltinToolId,
+  parseSlotScopeKey
+} from "@dreamspan/shared/builtins/slots.ts"
+import { validateWorkflowDoc, WorkflowDoc, type ToolSlotItem } from "@dreamspan/shared/docs/workflow.ts"
+import type { UserId } from "@dreamspan/shared/domain.ts"
+import type { RevisionId } from "@dreamspan/shared/library.ts"
+import type { ConnectionId, ModelId } from "@dreamspan/shared/providers.ts"
+import {
+  EMPTY_SLOT_BINDINGS,
+  formatModelSlotPick,
+  parseModelSlotPick,
+  resolveWorkflowSlots,
+  SLOT_SAME,
+  SlotBindingsDoc,
+  type ModelSlotBindingValue,
+  type ModelSlotChoice,
+  type PresetSlotBindingValue
+} from "@dreamspan/shared/workflowResolution.ts"
+import { Effect, Result, Schema } from "effect"
+import { SqlClient } from "effect/sql"
+import { ownedModel, ownedPreset, readDefaults } from "./generationSettings.ts"
+import { NotFound, type ReadOps } from "./ops.ts"
+import { readSetting } from "./settings.ts"
+import { query } from "./tx.ts"
+import { ownedMcpConnection, ownedPresetRevision, ownedWorkflowEntity } from "./workflowRefs.ts"
+
+export const WORKFLOW_SLOT_BINDINGS_KEY = "workflow.slot_bindings"
+
+const decodeBindings = Schema.decodeUnknownResult(SlotBindingsDoc)
+const decodeWorkflowDoc = Schema.decodeUnknownResult(WorkflowDoc)
+
+/** Reads the raw decoded `SlotBindingsDoc` from `settings` (or empty if missing/malformed). */
+export const readRawSlotBindings = (sql: SqlClient.SqlClient, userId: UserId) =>
+  Effect.map(readSetting(sql, "user", userId, WORKFLOW_SLOT_BINDINGS_KEY), ({ value }): SlotBindingsDoc => {
+    if (value === null || typeof value !== "object") return EMPTY_SLOT_BINDINGS
+    const decoded = decodeBindings(value)
+    return Result.isSuccess(decoded) ? decoded.success : EMPTY_SLOT_BINDINGS
+  })
+
+const liveScopeKey = (
+  sql: SqlClient.SqlClient,
+  userId: UserId,
+  scopeKey: string,
+  expectedKind: "model" | "preset" | "tool"
+) =>
+  Effect.gen(function* () {
+    const parsed = parseSlotScopeKey(scopeKey)
+    if (!parsed || parsed.kind !== expectedKind) return false
+    if (parsed.scope === "builtin") {
+      if ((expectedKind === "model" || expectedKind === "preset") && parsed.slotId === "main") return false
+      return isBuiltinSlotId(expectedKind, parsed.slotId)
+    }
+    if (isBuiltinSlotId(expectedKind, parsed.slotId)) return false
+    if (isBuiltinRef(parsed.workflowKey)) return getBuiltinWorkflow(parsed.workflowKey) !== undefined
+    return yield* ownedWorkflowEntity(sql, userId, parsed.workflowKey)
+  })
+
+/** Reads the user's `SlotBindingsDoc`, filtering out deleted/unowned models, presets, workflows, and MCP servers. */
+export const readSlotBindings = (sql: SqlClient.SqlClient, userId: UserId) =>
+  Effect.gen(function* () {
+    const raw = yield* readRawSlotBindings(sql, userId)
+    const models: Record<string, ModelSlotBindingValue> = {}
+    for (const [scopeKey, picks] of Object.entries(raw.models)) {
+      if (!(yield* liveScopeKey(sql, userId, scopeKey, "model"))) continue
+      const kept: Array<string> = []
+      for (const pick of picks) {
+        if (pick === SLOT_SAME) {
+          kept.push(pick)
+          continue
+        }
+        const parsed = parseModelSlotPick(pick)
+        if (parsed && parsed.kind === "model" && (yield* ownedModel(sql, userId, parsed.connection, parsed.model))) {
+          kept.push(pick)
+        }
+      }
+      if (kept.length > 0 || picks.length === 0) models[scopeKey] = kept
+    }
+
+    const presets: Record<string, PresetSlotBindingValue> = {}
+    for (const [scopeKey, binding] of Object.entries(raw.presets)) {
+      if (!(yield* liveScopeKey(sql, userId, scopeKey, "preset"))) continue
+      if (binding.ref === SLOT_SAME) {
+        if (binding.revision === undefined) presets[scopeKey] = { ref: SLOT_SAME }
+        continue
+      }
+      if (isBuiltinRef(binding.ref)) {
+        if (getBuiltinPreset(binding.ref) !== undefined && binding.revision === undefined) {
+          presets[scopeKey] = { ref: binding.ref }
+        }
+        continue
+      }
+      if (!(yield* ownedPreset(sql, userId, binding.ref))) continue
+      if (binding.revision !== undefined && !(yield* ownedPresetRevision(sql, userId, binding.ref, binding.revision))) {
+        continue
+      }
+      presets[scopeKey] = {
+        ref: binding.ref,
+        ...(binding.revision === undefined ? {} : { revision: binding.revision as RevisionId })
+      }
+    }
+
+    const tools: Record<string, ReadonlyArray<ToolSlotItem>> = {}
+    for (const [scopeKey, items] of Object.entries(raw.tools)) {
+      if (!(yield* liveScopeKey(sql, userId, scopeKey, "tool"))) continue
+      const kept: Array<ToolSlotItem> = []
+      for (const item of items) {
+        if (item.kind === "builtin") {
+          if (isValidBuiltinToolId(item.toolId)) kept.push(item)
+        } else if (item.kind === "image_model") {
+          if (yield* ownedModel(sql, userId, item.connection, item.model)) kept.push(item)
+        } else if (item.kind === "mcp_server") {
+          if (yield* ownedMcpConnection(sql, userId, item.connectionId)) kept.push(item)
+        }
+      }
+      if (kept.length > 0 || items.length === 0) tools[scopeKey] = kept
+    }
+
+    return { models, presets, tools } satisfies SlotBindingsDoc
+  })
+
+const readOwnedModelKey = (sql: SqlClient.SqlClient, userId: UserId, connection: string, model: string) =>
+  sql<{ model_key: string }>`
+    SELECT m.model_key FROM models m JOIN connections c ON c.id = m.connection_id
+    WHERE m.id = ${model} AND c.id = ${connection} AND c.owner_user_id = ${userId}
+      AND c.deleted_at IS NULL AND c.purged_at IS NULL`.pipe(Effect.map(([row]) => row?.model_key ?? null))
+
+const sanitizeChatSlotBindings = (
+  sql: SqlClient.SqlClient,
+  userId: UserId,
+  input: {
+    readonly slotModelBindings?: Readonly<Record<string, ReadonlyArray<string>>> | undefined
+    readonly slotPresetBindings?:
+      Readonly<Record<string, { readonly ref: string; readonly revision?: RevisionId | undefined }>> | undefined
+    readonly slotToolBindings?: Readonly<Record<string, ReadonlyArray<ToolSlotItem>>> | undefined
+  }
+) =>
+  Effect.gen(function* () {
+    const models: Record<string, ModelSlotBindingValue> = {}
+    for (const [scopeKey, picks] of Object.entries(input.slotModelBindings ?? {})) {
+      if (!(yield* liveScopeKey(sql, userId, scopeKey, "model"))) continue
+      const kept: Array<string> = []
+      for (const pick of picks) {
+        if (pick === SLOT_SAME) {
+          kept.push(pick)
+          continue
+        }
+        const parsed = parseModelSlotPick(pick)
+        if (parsed && parsed.kind === "model" && (yield* ownedModel(sql, userId, parsed.connection, parsed.model))) {
+          kept.push(pick)
+        }
+      }
+      if (kept.length > 0 || picks.length === 0) models[scopeKey] = kept
+    }
+
+    const presets: Record<string, PresetSlotBindingValue> = {}
+    for (const [scopeKey, binding] of Object.entries(input.slotPresetBindings ?? {})) {
+      if (!(yield* liveScopeKey(sql, userId, scopeKey, "preset"))) continue
+      if (binding.ref === SLOT_SAME) {
+        if (binding.revision === undefined) presets[scopeKey] = { ref: SLOT_SAME }
+        continue
+      }
+      if (isBuiltinRef(binding.ref)) {
+        if (getBuiltinPreset(binding.ref) !== undefined && binding.revision === undefined) {
+          presets[scopeKey] = { ref: binding.ref }
+        }
+        continue
+      }
+      if (!(yield* ownedPreset(sql, userId, binding.ref))) continue
+      if (binding.revision !== undefined && !(yield* ownedPresetRevision(sql, userId, binding.ref, binding.revision))) {
+        continue
+      }
+      presets[scopeKey] = {
+        ref: binding.ref,
+        ...(binding.revision === undefined ? {} : { revision: binding.revision })
+      }
+    }
+
+    const tools: Record<string, ReadonlyArray<ToolSlotItem>> = {}
+    for (const [scopeKey, items] of Object.entries(input.slotToolBindings ?? {})) {
+      if (!(yield* liveScopeKey(sql, userId, scopeKey, "tool"))) continue
+      const kept: Array<ToolSlotItem> = []
+      for (const item of items) {
+        if (item.kind === "builtin") {
+          if (isValidBuiltinToolId(item.toolId)) kept.push(item)
+        } else if (item.kind === "image_model") {
+          if (yield* ownedModel(sql, userId, item.connection, item.model)) kept.push(item)
+        } else if (item.kind === "mcp_server") {
+          if (yield* ownedMcpConnection(sql, userId, item.connectionId)) kept.push(item)
+        }
+      }
+      if (kept.length > 0 || items.length === 0) tools[scopeKey] = kept
+    }
+
+    return { models, presets, tools } satisfies SlotBindingsDoc
+  })
+
+export const makeWorkflowReadHandlers = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient
+  return {
+    GetSlotBindings: ({ userId }) => readSlotBindings(sql, userId).pipe(query("GetSlotBindings")),
+
+    ReadStoryWorkflow: ({
+      userId,
+      workflowBinding,
+      slotModelBindings,
+      slotPresetBindings,
+      slotToolBindings,
+      mainModelBinding,
+      mainPresetBinding
+    }) =>
+      Effect.gen(function* () {
+        const defaults = yield* readDefaults(sql, userId)
+        const accountBindings = yield* readSlotBindings(sql, userId)
+        const explicit =
+          workflowBinding !== undefined || (defaults.workflow !== undefined && defaults.workflow !== null)
+        const workflowRef = workflowBinding?.ref ?? defaults.workflow ?? DEFAULT_WORKFLOW_REF
+
+        let workflowKey: string
+        let workflowLabel: string
+        let doc: WorkflowDoc
+
+        if (isBuiltinRef(workflowRef)) {
+          const builtin = getBuiltinWorkflow(workflowRef)
+          if (!builtin) return yield* new NotFound({ entity: "workflow", id: workflowRef })
+          workflowKey = builtin.ref
+          workflowLabel = builtin.label
+          doc = builtin.doc
+        } else {
+          const [refRow] = yield* sql<{
+            readonly entity_id: string
+            readonly head_revision_id: string
+            readonly label: string
+          }>`
+            SELECT r.entity_id, r.head_revision_id, r.label
+            FROM entity_refs r JOIN entities e ON e.id = r.entity_id
+            WHERE r.id = ${workflowRef} AND e.owner_user_id = ${userId}
+              AND e.kind = 'workflow' AND e.deleted_at IS NULL`
+          if (!refRow) return yield* new NotFound({ entity: "workflow", id: workflowRef })
+          const targetRev = workflowBinding?.revision ?? refRow.head_revision_id
+          const [revRow] = yield* sql<{ readonly doc_json: string }>`
+            SELECT doc_json FROM entity_revisions
+            WHERE id = ${targetRev} AND entity_id = ${refRow.entity_id}`
+          if (!revRow) return yield* new NotFound({ entity: "revision", id: targetRev })
+          let parsedJson: unknown
+          try {
+            parsedJson = JSON.parse(revRow.doc_json)
+          } catch {
+            return yield* new NotFound({ entity: "workflow", id: workflowRef })
+          }
+          const decoded = decodeWorkflowDoc(parsedJson)
+          if (!Result.isSuccess(decoded) || validateWorkflowDoc(decoded.success).length > 0) {
+            return yield* new NotFound({ entity: "workflow", id: workflowRef })
+          }
+          workflowKey = refRow.entity_id
+          workflowLabel = refRow.label
+          doc = decoded.success
+        }
+
+        const chatSlotBindings = yield* sanitizeChatSlotBindings(sql, userId, {
+          slotModelBindings,
+          slotPresetBindings,
+          slotToolBindings
+        })
+
+        let chatMainModel: ModelSlotChoice | null = null
+        if (mainModelBinding && (yield* ownedModel(sql, userId, mainModelBinding.connection, mainModelBinding.model))) {
+          chatMainModel = {
+            connection: mainModelBinding.connection as ConnectionId,
+            model: mainModelBinding.model as ModelId
+          }
+        }
+
+        let chatMainPreset: {
+          readonly ref?: string | null
+          readonly revision?: RevisionId
+          readonly locked?: boolean
+        } | null = null
+        if (mainPresetBinding) {
+          const locked =
+            mainPresetBinding.locked === true || mainPresetBinding.ref != null || mainPresetBinding.revision != null
+          if (locked) {
+            const pRef = mainPresetBinding.ref ?? null
+            if (pRef === null) {
+              chatMainPreset = { ref: null, locked: true }
+            } else if (isBuiltinRef(pRef)) {
+              if (getBuiltinPreset(pRef) !== undefined && mainPresetBinding.revision === undefined) {
+                chatMainPreset = { ref: pRef, locked: true }
+              }
+            } else if (yield* ownedPreset(sql, userId, pRef)) {
+              const revOk =
+                mainPresetBinding.revision === undefined ||
+                (yield* ownedPresetRevision(sql, userId, pRef, mainPresetBinding.revision))
+              if (revOk) {
+                chatMainPreset = {
+                  ref: pRef,
+                  ...(mainPresetBinding.revision ? { revision: mainPresetBinding.revision } : {}),
+                  locked: true
+                }
+              }
+            }
+          }
+        }
+
+        const effectiveMainConn = chatMainModel?.connection ?? defaults.model?.connection ?? null
+        let connectionMainPresetRef: string | null = null
+        if (effectiveMainConn) {
+          const [connRow] = yield* sql<{ readonly preset_override_ref_id: string | null }>`
+            SELECT preset_override_ref_id FROM connections
+            WHERE id = ${effectiveMainConn} AND owner_user_id = ${userId}
+              AND deleted_at IS NULL AND purged_at IS NULL`
+          const overrideRef = connRow?.preset_override_ref_id ?? null
+          if (overrideRef && (yield* ownedPreset(sql, userId, overrideRef))) {
+            connectionMainPresetRef = overrideRef
+          }
+        }
+
+        const resolvedSlots = resolveWorkflowSlots({
+          workflowKey,
+          doc,
+          accountBindings,
+          chatSlotBindings,
+          chatMainModel,
+          accountMainModel: defaults.model,
+          chatMainPreset,
+          connectionMainPresetRef,
+          accountMainPresetRef: defaults.preset
+        })
+
+        // Collect model keys for all bound image_model items so generate_image displays clear names.
+        const imageModelKeys: Record<string, string> = {}
+        for (const resolvedTool of Object.values(resolvedSlots.tools)) {
+          for (const item of resolvedTool.items) {
+            if (item.kind !== "image_model") continue
+            const pickKey = formatModelSlotPick(item)
+            if (pickKey in imageModelKeys) continue
+            const modelKey = yield* readOwnedModelKey(sql, userId, item.connection, item.model)
+            if (modelKey) imageModelKeys[pickKey] = modelKey
+          }
+        }
+
+        return {
+          workflowRef,
+          workflowKey,
+          workflowLabel,
+          explicit,
+          doc,
+          resolvedSlotsJson: JSON.stringify(resolvedSlots),
+          imageModelKeys
+        }
+      }).pipe(query("ReadStoryWorkflow"))
+  } satisfies Partial<Parameters<typeof ReadOps.of>[0]>
+})

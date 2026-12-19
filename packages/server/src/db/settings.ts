@@ -24,6 +24,7 @@ import { LcmDefaults, ModelChoice } from "@dreamspan/shared/lcmSettings.ts"
 import { RefusalRetrySettings } from "@dreamspan/shared/refusalRetry.ts"
 import { GlobalScripts } from "@dreamspan/shared/regexScripts.ts"
 import { SubagentLimits, SubagentModels, SubagentTypes } from "@dreamspan/shared/subagents.ts"
+import { SlotBindingsDoc } from "@dreamspan/shared/workflowResolution.ts"
 import { StaleWrite } from "@dreamspan/shared/errors.ts"
 import { StorageError } from "./ops.ts"
 
@@ -38,7 +39,8 @@ export const USER_ONLY_SETTINGS: ReadonlySet<string> = new Set([
   ALWAYS_GRANTS,
   CUSTOM_CSS_COPIES,
   BLIND_CHATS_KEY,
-  "refusal.retry"
+  "refusal.retry",
+  "workflow.slot_bindings"
 ])
 
 type SettingScope = "app" | "user" | "device"
@@ -133,6 +135,8 @@ const definitions: ReadonlyArray<SettingDefinition> = [
     schema: Schema.NullOr(Schema.Literals(["during_write", "after_write"]))
   },
   { id: "generation.preset", scope: "user", schema: Schema.NullOr(Schema.String) },
+  { id: "workflow.default", scope: "user", schema: Schema.NullOr(Schema.String) },
+  { id: "workflow.slot_bindings", scope: "user", schema: SlotBindingsDoc },
   { id: "generation.judge", scope: "user", schema: Schema.NullOr(ModelChoice) },
   // Whether the judge also reads a reply that was never sent (spec/REPLY-CONTRACT.md §3.6).
   { id: "generation.judge_endings", scope: "user", schema: Schema.Boolean },

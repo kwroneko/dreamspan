@@ -5,7 +5,7 @@ import type { CardDoc } from "@dreamspan/shared/docs/card.ts"
 import type { LegacyPresetDoc as PresetDoc } from "@dreamspan/shared/docs/preset.ts"
 import type { EntityId } from "@dreamspan/shared/chat.ts"
 import { LOREBOOK_SCHEMA_VERSION } from "@dreamspan/shared/docs/lorebook.ts"
-import { newCardDoc, newCardNote } from "@dreamspan/shared/editing.ts"
+import { newCardDoc, newCardNote, newWorkflowDoc } from "@dreamspan/shared/editing.ts"
 import type { Doc, EntityKind } from "@dreamspan/shared/library.ts"
 import { importStPreset } from "../../src/formats/preset.ts"
 
@@ -52,5 +52,7 @@ export const docFor = (kind: EntityKind, name: string): Doc => {
       return newCardNote("0190a000-0000-7000-8000-000000000000" as EntityId, name)
     case "preset_overlay":
       return {}
+    case "workflow":
+      return newWorkflowDoc()
   }
 }

@@ -106,7 +106,7 @@ export function Versions({
   onPick,
   onFlag,
   onOpen,
-  onRewriteKeepPrep
+  onRewriteKeepUpstream
 }: {
   entry: PathEntry
   /**
@@ -122,8 +122,8 @@ export function Versions({
   onPick: (version: Version) => void
   onFlag: (version: Version, flags: { starred?: boolean; hidden?: boolean }) => void
   onOpen: () => void
-  /** Split-model message: generate a new flat swipe reusing Phase 1 Prep's work. */
-  onRewriteKeepPrep?: (() => void) | undefined
+  /** Write a new swipe reusing the completed stages before Reply. */
+  onRewriteKeepUpstream?: (() => void) | undefined
 }) {
   // The ArrowRight command acts on the last reply only (replyCommands.ts).
   const key = latest ? " (ArrowRight outside inputs)" : ""
@@ -173,11 +173,11 @@ export function Versions({
         onFlag={onFlag}
         onOpen={onOpen}
       />
-      {onRewriteKeepPrep && (
-        <Tooltip label="Rewrite (keep prep): generate a new swipe keeping this turn’s prep work (rolls, lore lookups, and handoff).">
+      {onRewriteKeepUpstream && (
+        <Tooltip label="Rewrite the reply and later stages in a new swipe. Keep earlier stages, rolls and handoffs.">
           <button
             type="button"
-            onClick={onRewriteKeepPrep}
+            onClick={onRewriteKeepUpstream}
             className="ml-1 inline-flex h-6 shrink-0 items-center gap-1 rounded-md border border-border px-1.5 text-xs font-medium text-muted outline-none hover:bg-surface-raised hover:text-text focus-visible:ring-2 focus-visible:ring-focus"
           >
             <Icon name="regenerate" size={12} />

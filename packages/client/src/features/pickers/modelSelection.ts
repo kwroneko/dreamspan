@@ -7,7 +7,7 @@ import { useAction } from "../../actions.tsx"
 import { AppClient } from "../../rpc.ts"
 import { type ModelChoice, modelValue, parseModelValue, useModelChoiceList } from "../chat/modelChoices.ts"
 import type { ChatSession } from "../chat/session.ts"
-import { defaultsAtom, useRefreshOnContext } from "./defaults.ts"
+import { defaultsAtom, noSnapshot, noSubscribe, useRefreshOnContext } from "./defaults.ts"
 
 const modelUseAtom = AppClient.query("ListModelUse", undefined, {
   reactivityKeys: ["models", "settings"],
@@ -16,6 +16,7 @@ const modelUseAtom = AppClient.query("ListModelUse", undefined, {
 const unused: ReadonlyMap<string, number> = new Map()
 
 export interface ModelSelection {
+  readonly selectedValues?: ReadonlySet<string>
   /** False until the account's choice and the model lists are read. */
   readonly lock?: { readonly locked: boolean; readonly disabled: boolean; readonly change: (locked: boolean) => void }
   readonly loaded: boolean
@@ -35,16 +36,16 @@ export interface ModelSelection {
   readonly error: ReturnType<typeof useAction>["error"]
 }
 
-export function useModelSelection(session: ChatSession | null): ModelSelection {
+export function useModelSelection(session: ChatSession | null, picks?: readonly string[]): ModelSelection {
   const action = useAction()
   const defaults = useAtomValue(defaultsAtom)
   const { used, refresh: refreshUse } = useModelUse(session)
   useRefreshOnContext(session, defaultsAtom)
-  const view = useSyncExternalStore(session?.subscribe ?? (() => () => {}), session?.snapshot ?? (() => null))
+  const view = useSyncExternalStore(session?.subscribe ?? noSubscribe, session?.snapshot ?? noSnapshot)
   const locked = view?.cast?.model != null
   const chosen = view?.cast?.model ?? (AsyncResult.isSuccess(defaults) ? defaults.value.model : undefined)
   const value = chosen ? modelValue(chosen.connection, chosen.model) : null
-  const { choices, loaded } = useModelChoiceList(true, value)
+  const { choices, loaded } = useModelChoiceList(true, picks ?? value)
   return {
     ...(session
       ? {

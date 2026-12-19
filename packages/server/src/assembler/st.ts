@@ -289,7 +289,7 @@ export const compose = (input: {
 
   const relative = (identifier: string) => {
     const at = index(identifier)
-    if (at === -1) return
+    if (at === -1 || slots.has(at)) return
     if (input.disabled(identifier) && identifier !== "main") return
     const prompt = collection[at]!
     if (prompt.injection_position === "absolute") return
@@ -320,11 +320,18 @@ export const compose = (input: {
   const control = input.control ?? []
   spend(control.reduce((n, m) => n + countMessage(m), 0))
   const userRelative = collection
-    .filter((p) => p.system_prompt === false && p.injection_position !== "absolute")
+    .filter(
+      (p) =>
+        p.system_prompt === false &&
+        p.injection_position !== "absolute" &&
+        p.identifier !== "stageHandoffs" &&
+        p.identifier !== "agentInstructions"
+    )
     .map((p) => p.identifier)
   for (const id of ["nsfw", "jailbreak", ...userRelative]) relative(id)
   if (has("enhanceDefinitions")) relative("enhanceDefinitions")
-  // The Agent instructions, where the order places them (the stage collects them only then).
+  // Stage handoffs and Workflow / stage instructions markers, where the order places them.
+  relative("stageHandoffs")
   relative("agentInstructions")
   const main = slots.get(index("main"))
   for (const { message, at } of input.beside) {

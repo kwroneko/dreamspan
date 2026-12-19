@@ -150,35 +150,40 @@ describe("the Agent instructions prompt", () => {
     }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
   )
 
-  it.live("edited, its text replaces the default, with macros expanded", () =>
+  it.live("is a pure placement marker: legacy prompt.content never overrides stage instructions", () =>
     Effect.gen(function* () {
       const body = yield* firstRequest(withPrompt("Check your notes first, {{char}}.", "end"))
       const last = body.messages.at(-1)!
-      assert.isTrue(last.content.endsWith("\nCheck your notes first, Mira."), last.content)
-      assert.notInclude(JSON.stringify(body.messages), "Use them only when they help.")
+      assert.isTrue(last.content.endsWith(`\n${agentInstructions(OFFERED, "send_message")}`), last.content)
+      assert.notInclude(JSON.stringify(body.messages), "Check your notes first")
     }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
   )
 
-  it.live("moved above the chat history, it's its own message there", () =>
+  it.live("moved above the chat history, places the stage instructions inline as their own message there", () =>
     Effect.gen(function* () {
-      const body = yield* firstRequest(withPrompt("Tools first.", "beforeHistory"))
-      const at = body.messages.findIndex((m) => m.content === "Tools first.")
+      const expected = agentInstructions(OFFERED, "send_message")
+      const body = yield* firstRequest(withPrompt("Legacy ignored text.", "beforeHistory"))
+      const at = body.messages.findIndex((m) => m.content === expected)
       assert.isAtLeast(at, 0, JSON.stringify(body.messages))
       assert.strictEqual(body.messages[at]!.role, "system")
       assert.isBelow(at, body.messages.length - 2)
-      assert.notInclude(body.messages.at(-1)!.content, "Tools first.")
-      assert.notInclude(body.messages.at(-1)!.content, "Use them only when they help.")
+      assert.notInclude(JSON.stringify(body.messages), "Legacy ignored text.")
+      assert.notInclude(body.messages.at(-1)!.content, expected)
     }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
   )
 
-  it.live("turned off, nothing is sent; a plain reply never sends it", () =>
-    Effect.gen(function* () {
-      const off = yield* firstRequest(withPrompt("Tools first.", "off"))
-      assert.notInclude(JSON.stringify(off.messages), "Tools first.")
-      assert.notInclude(JSON.stringify(off.messages), "Use them only when they help.")
-      const plain = yield* firstRequest(withPrompt("Tools first.", "beforeHistory"), false)
-      assert.notInclude(JSON.stringify(plain.messages), "Tools first.")
-    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  it.live(
+    "turned off, falls back to placing stage instructions at the volatile tail; a plain reply never sends it",
+    () =>
+      Effect.gen(function* () {
+        const expected = agentInstructions(OFFERED, "send_message")
+        const off = yield* firstRequest(withPrompt("Tools first.", "off"))
+        assert.notInclude(JSON.stringify(off.messages), "Tools first.")
+        assert.isTrue(off.messages.at(-1)!.content.endsWith(`\n${expected}`), off.messages.at(-1)!.content)
+        const plain = yield* firstRequest(withPrompt("Tools first.", "beforeHistory"), false)
+        assert.notInclude(JSON.stringify(plain.messages), "Tools first.")
+        assert.notInclude(JSON.stringify(plain.messages), "Use them only when they help.")
+      }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
   )
 })
 

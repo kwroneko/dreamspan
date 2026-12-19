@@ -1,3 +1,5 @@
+import { DEFAULT_WORKFLOW_REF } from "@dreamspan/shared/builtins/workflows.ts"
+import { useWorkflowSelection } from "../pickers/workflowSelection.ts"
 import { ModelSelect } from "../pickers/ModelPicker.tsx"
 import { Tooltip } from "../../ui/Tooltip.tsx"
 import { CenterHeaderContent } from "../../ui/CenterHeader.tsx"
@@ -24,7 +26,7 @@ import { LCM_BUILTIN, lcmMisfits, resolveLcm } from "@dreamspan/shared/lcmSettin
 import { Effect } from "effect"
 import { Link } from "@tanstack/react-router"
 import { useEffect, useRef, useState } from "react"
-import { useAction } from "../../actions.tsx"
+import { ErrorAlert, useAction } from "../../actions.tsx"
 import { useTitle } from "../shell.tsx"
 import { Button } from "../../ui/Button.tsx"
 import { Switch } from "../../ui/Choice.tsx"
@@ -61,6 +63,7 @@ function ChatDefaultsContent() {
   useTitle("Chats")
   const action = useAction()
   const [defaults, setDefaults] = useState<GenerationDefaults | null>(null)
+  const workflows = useWorkflowSelection(null)
   const models = useModelChoices(
     true,
     [defaults?.model, defaults?.judge, defaults?.lcm?.summarizer, defaults?.lcm?.fallback].flatMap((model) =>
@@ -183,6 +186,24 @@ function ChatDefaultsContent() {
               onValueChange={(value) => void change({ preset: value === NONE ? null : (value as LibraryRef["id"]) })}
             />
           </Field>
+          <Field
+            label="Default workflow"
+            about="Controls the stages and tools used by story chats without a locked workflow."
+          >
+            <Select
+              items={[
+                ...workflows.builtins.map(({ ref, label, description }) => ({ value: ref, label, description })),
+                ...selectablePresets(workflows.live, workflows.archived, defaults?.workflow ?? null).map(
+                  (item, index) => ({ ...item, separatorBefore: index === 0 })
+                )
+              ]}
+              value={defaults && workflows.loaded ? (defaults.workflow ?? DEFAULT_WORKFLOW_REF) : null}
+              placeholder={workflows.error ? "Workflow unavailable" : "Loading workflow…"}
+              disabled={!defaults || !workflows.loaded}
+              onValueChange={(workflow) => void change({ workflow })}
+            />
+          </Field>
+          <ErrorAlert error={workflows.error} />
           <Field
             label="Refusal judge"
             about="Detect refusals in summaries and unsent endings with a System-One decision model or any chat model. None catches only refusals reported by the provider."

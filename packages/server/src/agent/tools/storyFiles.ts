@@ -137,13 +137,28 @@ export const makeStoryFileTools = (deps: {
       }
     })
 
+  const offerWhenAttached =
+    (getTool: () => RolloutTool<never>): NonNullable<RolloutTool<never>["offerFor"]> =>
+    (context) =>
+      context.reader
+        .StateEventsAt({
+          userId: context.userId,
+          chatId: context.chatId,
+          forkId: context.forkId,
+          slotId: context.leafSlotId
+        })
+        .pipe(
+          Effect.map((events) => (foldState(events).storyReferenceFolder !== undefined ? getTool() : null)),
+          Effect.orElseSucceed(() => null)
+        )
+
   const refListFiles: RolloutTool<{ readonly path?: string; readonly depth?: number }> = {
     source: import.meta.url,
     id: "ref_list_files",
     label: "Listed reference files",
     explanation: "List files in the attached read-only reference folder",
     effect: "read",
-    replyTool: false,
+    offerFor: offerWhenAttached(() => refListFiles as RolloutTool<never>),
     description: "List files/folders in the chat's read-only reference folder.",
     parameters: Type.Object({
       path: Type.Optional(Type.String({ description: "Relative subfolder." })),
@@ -200,7 +215,7 @@ export const makeStoryFileTools = (deps: {
     label: "Read a reference file",
     explanation: "Read text, PDFs, or images from the attached read-only reference folder",
     effect: "read",
-    replyTool: false,
+    offerFor: offerWhenAttached(() => refReadFile as RolloutTool<never>),
     description:
       "Read a file from the reference folder: text/Markdown lines (`offset`/`limit`), PDF (`outline=true` or `pages='1-5'`), or image (vision).",
     parameters: Type.Object({
@@ -309,7 +324,7 @@ export const makeStoryFileTools = (deps: {
       label: "Searched reference files",
       explanation: "Search text and PDFs in the attached read-only reference folder",
       effect: "read",
-      replyTool: false,
+      offerFor: offerWhenAttached(() => refSearchFiles as RolloutTool<never>),
       description: "Search text/Markdown/JSON/PDF files in the reference folder for all words (case-insensitive).",
       parameters: Type.Object({
         query: Type.String({ description: "Words that must all appear." }),

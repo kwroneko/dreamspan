@@ -1,3 +1,4 @@
+import { useDurableText } from "../editor/durable.tsx"
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react"
 import {
   BACKGROUND_BLUR,
@@ -161,25 +162,24 @@ function SelectedBackgroundDescription({
 }) {
   const action = useAction()
   const userId = useSession().user.id
-  const [draft, setDraft] = useState<string | null>(null)
-  const value = draft ?? description ?? ""
+  const draft = useDurableText(`background:${chatId ?? "account"}:${mediaId}`, "Description", description ?? "")
+  const value = draft.text
   const dirty = value.trim() !== (description ?? "").trim()
-  const save = async () => {
-    const trimmed = value.trim()
-    const result = await action.run(
-      (client) =>
-        client("UpdateChatBackground", {
-          mediaId,
-          ...(chatId !== undefined ? { chatId } : {}),
-          description: trimmed === "" ? null : trimmed
-        }),
-      [galleryKey(userId), "displayPrefs"]
-    )
-    if (result.ok) {
-      setDraft(null)
-      onSaved()
-    }
-  }
+  const save = () =>
+    draft.commit(async (text) => {
+      const trimmed = text.trim()
+      const result = await action.run(
+        (client) =>
+          client("UpdateChatBackground", {
+            mediaId,
+            ...(chatId !== undefined ? { chatId } : {}),
+            description: trimmed === "" ? null : trimmed
+          }),
+        [galleryKey(userId), "displayPrefs"]
+      )
+      if (result.ok) onSaved()
+      return result.ok
+    })
   return (
     <Field
       label={`Description for “${name}”`}
@@ -190,7 +190,8 @@ function SelectedBackgroundDescription({
           value={value}
           disabled={disabled || action.pending}
           placeholder="e.g. Rainy harbor tavern interior at night, warm lanterns"
-          onValueChange={setDraft}
+          readOnly={!draft.ready}
+          onValueChange={draft.setText}
           onKeyDown={(event) => {
             if (event.key === "Enter" && dirty) void save()
           }}

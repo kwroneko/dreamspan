@@ -126,6 +126,12 @@ export interface PermitDeps {
      * began (a Resume's included) is off. Absent or failing: the frozen ones.
      */
     readonly choicesNow?: Effect.Effect<Readonly<Record<string, boolean>>, unknown>
+    /**
+     * For workflow stages: live map of active bound `mcp_server` connectionId -> allowed tool subset
+     * (`null` = all server-allowed tools). `null` indicates legacy branch mode (use `choicesNow`).
+     * Checked on every MCP call so unbinding or narrowing a tool slot revokes access immediately.
+     */
+    readonly workflowBindingsNow?: Effect.Effect<ReadonlyMap<string, ReadonlySet<string> | null> | null, unknown>
   }
 }
 
@@ -181,17 +187,33 @@ export const makePermit =
       if (tool.capability === MCP_CAPABILITY && tool.mcp) {
         const ref = tool.mcp
         const story = deps.story
-        const choices = story
-          ? story.choicesNow
-            ? yield* story.choicesNow.pipe(Effect.orElseSucceed(() => story.mcpChoices))
-            : story.mcpChoices
-          : undefined
+        const workflowBindings = story?.workflowBindingsNow
+          ? yield* story.workflowBindingsNow.pipe(
+              Effect.orElseSucceed(
+                () =>
+                  new Map<string, ReadonlySet<string> | null>() as ReadonlyMap<
+                    string,
+                    ReadonlySet<string> | null
+                  > | null
+              )
+            )
+          : null
+        const choices =
+          story && workflowBindings === null
+            ? story.choicesNow
+              ? yield* story.choicesNow.pipe(Effect.orElseSucceed(() => story.mcpChoices))
+              : story.mcpChoices
+            : undefined
         const entry = story
           ? (yield* reader.McpStoryConnections({ userId: userId as never }))
               .filter((c) => c.id === ref.connection)
               .map((connection) => ({
                 connection,
-                grant: mcpStoryOn(connection, choices) ? ("allow" as const) : ("off" as const)
+                grant: (
+                  workflowBindings !== null ? workflowBindings.has(connection.id) : mcpStoryOn(connection, choices)
+                )
+                  ? ("allow" as const)
+                  : ("off" as const)
               }))[0]
           : (yield* reader.McpWorkshopConnections({
               userId: userId as never,
@@ -205,7 +227,12 @@ export const makePermit =
             text: unavailableText ?? (story ? storyOffText(entry.connection.name) : offText(entry.connection.name))
           } as const
         const listed = entry.connection.tools.find((t) => t.name === ref.tool)
-        if (!listed || !mcpToolAllowed(listed, entry.connection.use))
+        const stageSubset = workflowBindings !== null ? workflowBindings.get(ref.connection) : null
+        if (
+          !listed ||
+          !mcpToolAllowed(listed, entry.connection.use) ||
+          (stageSubset !== null && stageSubset !== undefined && !stageSubset.has(ref.tool))
+        )
           return {
             run: false,
             text:

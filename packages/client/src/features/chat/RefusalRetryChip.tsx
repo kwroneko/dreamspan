@@ -90,10 +90,12 @@ export function RefusalRetryChip({ session, view }: { session: ChatSession | nul
   }
 
   const saveKindConfig = (config: RefusalRetryKindConfig) =>
-    void action.run(
-      (client) => client("SetRefusalRetrySettings", { patch: { _tag: "Kind", kind, config } }),
-      [...REFUSAL_RETRY_KEYS]
-    )
+    action
+      .run(
+        (client) => client("SetRefusalRetrySettings", { patch: { _tag: "Kind", kind, config } }),
+        [...REFUSAL_RETRY_KEYS]
+      )
+      .then((result) => result.ok)
 
   const saveModelOverride = (chain: RefusalRetryChain | null) => {
     if (!activeChoice) return
@@ -113,8 +115,8 @@ export function RefusalRetryChip({ session, view }: { session: ChatSession | nul
   }
 
   const saveChatLock = (config: RefusalRetryKindConfig | null) => {
-    if (!session) return
-    void session.changeCast({ _tag: "RefusalRetry", config })
+    if (!session) return Promise.resolve(false)
+    return session.changeCast({ _tag: "RefusalRetry", config }).then((result) => result.ok)
   }
 
   const modelOverride = activeModelKey ? (settings.modelOverrides[kind][activeModelKey] ?? null) : null
@@ -197,6 +199,7 @@ export function RefusalRetryChip({ session, view }: { session: ChatSession | nul
                 <div className="border-t border-border pt-2.5">
                   <SoftRefusalEditor
                     compact
+                    draftScope={`chat:${session?.id}:${(liveView ?? view).forkId ?? "root"}`}
                     value={chatLock.softRefusal}
                     allChoices={detectors.allChoices}
                     isSystemOne={detectors.isSystemOne}
@@ -320,6 +323,7 @@ export function RefusalRetryChip({ session, view }: { session: ChatSession | nul
                     <div className="border-t border-border pt-2.5">
                       <SoftRefusalEditor
                         compact
+                        draftScope={kind}
                         value={settings[kind].softRefusal}
                         allChoices={detectors.allChoices}
                         isSystemOne={detectors.isSystemOne}

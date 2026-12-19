@@ -23,6 +23,7 @@ import type { PresetPrompt, PromptOrderEntry } from "@dreamspan/shared/docs/pres
 import type { PresetContext } from "@dreamspan/shared/inspectorApi.ts"
 import {
   agentInstructionsPrompt,
+  stageHandoffsPrompt,
   charDefinitions,
   newestMessage,
   ownTurnNotes,
@@ -30,16 +31,7 @@ import {
   presetOrder
 } from "@dreamspan/shared/presetOrder.ts"
 import { WORKSHOP_PIECE_IDS } from "@dreamspan/shared/workshopPreset.ts"
-import { agentInstructions } from "@dreamspan/shared/agentInstructions.ts"
-import {
-  CONDITION_LABELS,
-  conditionOf,
-  PHASE_LABELS,
-  phaseOf,
-  presetWarnings,
-  PROMPT_PHASES,
-  TRIGGERS
-} from "@dreamspan/shared/presetConditions.ts"
+import { CONDITION_LABELS, conditionOf, presetWarnings, TRIGGERS } from "@dreamspan/shared/presetConditions.ts"
 import { DIRECTION_PROMPT } from "@dreamspan/shared/endOfRequest.ts"
 import { type FieldPath, textField } from "@dreamspan/shared/editing.ts"
 import { Link } from "@tanstack/react-router"
@@ -105,22 +97,17 @@ const conditionBadges = {
   with_direction: "with guidance"
 } as const
 
-/** Which execution phase receives a prompt (spec/AGENTIC-RP.md). */
-const phases = PROMPT_PHASES.map((value) => ({ value, label: PHASE_LABELS[value] }))
-const phaseBadges = {
-  agentic: "agentic",
-  prep: "prep only",
-  write: "writing reply",
-  post: "post-sync only",
-  sidecar: "sidecar only"
-} as const
-
+const workflowMarkers = [stageHandoffsPrompt, agentInstructionsPrompt]
+const placement = (id: string) => workflowMarkers.find((m) => m.identifier === id)
+const switchHint = (entry: PromptOrderEntry, name: string) =>
+  placement(entry.identifier)
+    ? entry.enabled
+      ? "Use default end-of-request placement."
+      : `Place ${name} here.`
+    : entry.enabled
+      ? `Stops sending ${name}.`
+      : `Sends ${name}.`
 const NEW_PROMPT_HINT = "Adds a new prompt at the end of the list."
-/** Under an empty Agent instructions prompt: what's sent instead. */
-const AGENT_DEFAULT = `Empty: the app's default is sent, which follows the chat's tools and how replies are given, such as “${agentInstructions(["tool"], "both")}”`
-/** A preset without Agent instructions: what it sends, and the way to edit them. */
-const AGENT_MISSING =
-  "This preset has no Agent instructions, so replies that use tools get the app's default text at the very end of the request."
 const DEFINITIONS_LABEL = "Card definitions block"
 const DEFINITIONS_BUTTON = "Add definitions block"
 const DEFINITIONS_HINT = "Adds a definitions block: it places every cast card's definitions there."
@@ -322,9 +309,6 @@ function PromptOptions({ store, path, prompt }: { store: EditorStore; path: Fiel
             fallback="always"
           />
         </div>
-        <div className="w-56 max-w-full">
-          <SelectField store={store} path={[...path, "phase"]} label="Phase" items={phases} fallback="all" />
-        </div>
       </div>
       {/* ST's generation types (ST's Triggers), beside the condition (DESIGN §2.2). */}
       <TriggersField store={store} path={[...path, "injection_trigger"]} label="Generation types" items={TRIGGERS} />
@@ -340,25 +324,19 @@ function PromptOptions({ store, path, prompt }: { store: EditorStore; path: Fiel
 
 /** Main and ST's system prompts keep their place; markers have no text to lose. */
 const deletable = (entry: PromptOrderEntry, prompt: PresetPrompt) =>
-  entry.identifier === "ownTurnNotes" || (entry.identifier !== "main" && !prompt.system_prompt && !prompt.marker)
+  entry.identifier === "ownTurnNotes" ||
+  !!placement(entry.identifier) ||
+  (entry.identifier !== "main" && !prompt.system_prompt && !prompt.marker)
 
-/** How a prompt is sent: role, position, and any condition, phase or generation types. */
+/** How a prompt is sent: role, position, and any condition or generation types. */
 function SendBadges({ prompt }: { prompt: PresetPrompt }) {
   const condition = conditionOf(prompt)
-  const phase = phaseOf(prompt)
   return (
     <>
       {condition !== "always" && (
         <Tooltip label={`Sent ${CONDITION_LABELS[condition].toLowerCase()}.`}>
           <span tabIndex={0}>
             <Badge tone="accent">{conditionBadges[condition]}</Badge>
-          </span>
-        </Tooltip>
-      )}
-      {phase !== "all" && (
-        <Tooltip label={`Sent in: ${PHASE_LABELS[phase]}.`}>
-          <span tabIndex={0}>
-            <Badge tone="accent">{phaseBadges[phase]}</Badge>
           </span>
         </Tooltip>
       )}
@@ -463,11 +441,15 @@ function PromptBlock({
   )
   const path = at(entry.identifier)
   const namePath = [...path, "name"]
-  const prompt = useValue<PresetPrompt | undefined>(store, path) ?? newestMessage
+  const stored = useValue<PresetPrompt | undefined>(store, path)
+  const workflowMarker = placement(entry.identifier)
+  const prompt = workflowMarker ?? stored ?? newestMessage
   const byDefinitions = definitions && perFieldMarkers.includes(entry.identifier)
   const typed = useText(store, namePath)
   const content = useText(store, [...path, "content"])
-  const label = prompt.marker ? { text: typed || prompt.name, derived: false } : promptLabel(typed, content)
+  const label = prompt.marker
+    ? { text: workflowMarker?.name ?? (typed || prompt.name), derived: false }
+    : promptLabel(typed, content)
   const name = label.text
   const nameHighlights = useSearchHighlights(store, namePath)
   const nameMatch = useSearchMatch(namePath)
@@ -489,7 +471,7 @@ function PromptBlock({
   const landmark = entry.identifier === "chatHistory"
 
   const sendSwitch = entry.identifier !== "newestMessage" && (
-    <Tooltip label={entry.enabled ? `Stops sending ${name}.` : `Sends ${name}.`}>
+    <Tooltip label={switchHint(entry, name)}>
       <span className="inline-flex">
         <Switch
           labelHidden
@@ -503,7 +485,7 @@ function PromptBlock({
             )
           }
         >
-          <span className="sr-only">Send {name}</span>
+          <span className="sr-only">{workflowMarker ? `Place ${name} here` : `Send ${name}`}</span>
         </Switch>
       </span>
     </Tooltip>
@@ -552,9 +534,20 @@ function PromptBlock({
           {landmark && !nameMatch ? "Chat history" : markedName}
         </span>
         {!entry.enabled && (
-          <Tooltip label="This block is switched off.">
+          <Tooltip
+            label={
+              workflowMarker ? "Uses the default position at the end of the request." : "This block is switched off."
+            }
+          >
             <span>
-              <Badge>off</Badge>
+              <Badge>{workflowMarker ? "default position" : "off"}</Badge>
+            </span>
+          </Tooltip>
+        )}
+        {workflowMarker && entry.enabled && aboveBreakpoint && (
+          <Tooltip label="Placing this above Chat history prevents KV-cache reuse between stages sharing a model and preset. Move it below the history to preserve the cache.">
+            <span tabIndex={0}>
+              <Badge tone="warning">Cache break</Badge>
             </span>
           </Tooltip>
         )}
@@ -719,7 +712,7 @@ function PromptBlock({
             data-prompt-info
             className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2 self-start min-h-8"
           >
-            {aboveBreakpoint && <VolatileBadge names={volatileMacros(content)} />}
+            {!prompt.marker && aboveBreakpoint && <VolatileBadge names={volatileMacros(content)} />}
             {replacedBadge}
             {summary}
             {!prompt.marker && <SendBadges prompt={prompt} />}
@@ -772,9 +765,6 @@ function PromptBlock({
             labelHidden
             autoFocus={autoFocus}
             rows={Math.min(8, Math.max(2, content.split("\n").length))}
-            {...(entry.identifier === agentInstructionsPrompt.identifier && content.trim() === ""
-              ? { description: AGENT_DEFAULT }
-              : {})}
           />
         </BlockBody>
       )}
@@ -936,7 +926,10 @@ export function PromptDocument({
   }, [searchMatch])
   const root = useRef<HTMLDivElement>(null)
   const names = new Map(
-    [...prompts, newestMessage].map((p) => [p.identifier, p.marker ? p.name : promptLabel(p.name, p.content).text])
+    [...prompts, newestMessage].map((p) => [
+      p.identifier,
+      placement(p.identifier)?.name ?? (p.marker ? p.name : promptLabel(p.name, p.content).text)
+    ])
   )
   if (!names.has(charDefinitions.identifier)) names.set(charDefinitions.identifier, charDefinitions.name)
   /**
@@ -1267,7 +1260,9 @@ export function PromptDocument({
                   definitions={definitionsOn}
                   autoFocus={added === entry.identifier}
                   layout={layout}
-                  aboveBreakpoint={entry.enabled && index <= firstBreakpoint}
+                  aboveBreakpoint={
+                    entry.enabled && (placement(entry.identifier) ? index < history : index <= firstBreakpoint)
+                  }
                   collapsed={!isOpen(opened, entry.identifier)}
                   toggle={() => {
                     if (!isOpen(opened, entry.identifier)) reveal(entry.identifier)
@@ -1310,30 +1305,33 @@ export function PromptDocument({
       </SortableList>
       {history >= 0 && afterHistory >= order.length && tailStarts}
       {!newestAfterTail && slot("Notes at the very end", (p) => p.mode === "section" && p.section === "tail_end")}
-      {!order.some((e) => e.identifier === agentInstructionsPrompt.identifier) &&
-        !prompts.some((p) => WORKSHOP_PIECE_IDS.has(p.identifier)) && (
-          <Block
-            data-agent-instructions-missing
-            data-prompt-type="placeholder"
-            className="prompt-placeholder my-1 flex min-h-10 flex-wrap items-center gap-2 px-3 py-2 text-sm"
-          >
-            <span className="flex size-8 shrink-0 items-center justify-center text-muted" aria-hidden="true">
-              <Icon name="insert" />
-            </span>
-            <span className="flex min-w-0 flex-1 flex-col items-start gap-1 break-words">
-              <span className="prompt-kind-tag rounded px-1.5 py-0.5 font-medium">Agent instructions</span>
-              <span className="text-xs text-muted">{AGENT_MISSING}</span>
-            </span>
-            <Button
-              className="h-8! shrink-0 px-2!"
-              hint="Adds the Agent instructions to this preset at the end of the list, empty so the default is still sent, ready to edit and move."
-              onClick={() => addAt(order.length, agentInstructionsPrompt)}
+      {!prompts.some((p) => WORKSHOP_PIECE_IDS.has(p.identifier)) &&
+        workflowMarkers.map((marker) => {
+          if (order.some((e) => e.identifier === marker.identifier)) return null
+          const instructions = order.findIndex((e) => e.identifier === agentInstructionsPrompt.identifier)
+          const index = marker === stageHandoffsPrompt && instructions >= 0 ? instructions : order.length
+          return (
+            <Block
+              key={marker.identifier}
+              data-prompt-type="placeholder"
+              className="prompt-placeholder my-1 flex min-h-10 flex-wrap items-center gap-2 px-3 py-2 text-sm"
             >
-              <Icon name="plus" />
-              <span>Add to preset</span>
-            </Button>
-          </Block>
-        )}
+              <div className="min-w-0 flex-1 basis-44">
+                <span className="font-medium">{marker.name}</span>
+                <PlaceholderSource identifier={marker.identifier} />
+              </div>
+              <Button
+                className="h-8! px-2!"
+                aria-label={`Add ${marker.name}`}
+                hint="Adds a movable placement marker. The workflow supplies its text."
+                onClick={() => addAt(index, marker)}
+              >
+                <Icon name="plus" />
+                Add to preset
+              </Button>
+            </Block>
+          )
+        })}
       <PresetLorebooks store={store} column={column} onOpen={onOpenLorebook} />
     </div>
   )
@@ -1396,7 +1394,7 @@ export function PromptDocument({
                         <span aria-hidden="true" className="w-7 shrink-0" />
                       ) : (
                         <span className="flex w-7 shrink-0 items-center justify-center pr-1">
-                          <Tooltip label={e.enabled ? `Stops sending ${label}.` : `Sends ${label}.`}>
+                          <Tooltip label={switchHint(e, label)}>
                             <span className="inline-flex">
                               <Switch
                                 size="mini"

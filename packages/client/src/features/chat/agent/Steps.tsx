@@ -6,22 +6,21 @@
 // header badge (`StepsBadge`) opens the same element. A call waiting for the user keeps the element
 // open, and the badge says so; what a step offers under its row is registered (`stepActions`).
 import { useAtom, useAtomValue } from "@effect/atom-react"
-import { AsyncResult } from "effect/reactivity"
-import { resolveAgentSettings } from "@dreamspan/shared/agentDefaults.ts"
-import { defaultsAtom } from "../../pickers/defaults.ts"
+import { WorkflowTurnContext } from "../workflowTurn.tsx"
+import { Button } from "../../../ui/Button.tsx"
 import type { RolloutStep } from "@dreamspan/shared/agent.ts"
 import type { PathEntry, Version, VersionBlock } from "@dreamspan/shared/chat.ts"
 import type { ReasoningDisplay } from "@dreamspan/shared/chatApi.ts"
 import { cleanToolResultDisplay, formatToolArgs } from "./toolDisplay.ts"
 import { Link } from "@tanstack/react-router"
-import { useEffect, useId, useState, useSyncExternalStore } from "react"
+import { useEffect, useId, useState, useContext } from "react"
 import { Icon, type IconName } from "../../../ui/Icon.tsx"
 import { Spinner } from "../../../ui/Spinner.tsx"
 import { showToast } from "../../../ui/Toast.tsx"
 import { Tooltip } from "../../../ui/Tooltip.tsx"
 import { useViewPrefs } from "../../../ui/viewPrefs.ts"
 import { useAutoOpen } from "../autoOpen.ts"
-import { liveBlocks, liveSidecar, liveSteps, liveWaitingFor, type ChatSession } from "../session.ts"
+import { executedStages, liveBlocks, liveSidecar, liveSteps, liveWaitingFor, type ChatSession } from "../session.ts"
 import {
   excerpt,
   isOpen,
@@ -258,6 +257,122 @@ export function Steps({ version, session }: { version: Version; session: ChatSes
   return <StepPanel version={version} session={session} />
 }
 
+function StageControls({ version, session }: { version: Version; session: ChatSession }) {
+  const turn = useContext(WorkflowTurnContext)
+  const live = useAtomValue(liveSidecar(version.id))
+  const [pending, setPending] = useState<ReadonlySet<string>>(new Set())
+  const complete = version.status === "complete"
+  const history = useAtomValue(executedStages(version.id))
+  const recordedPost = history.filter((s) => s.phase === "post")
+  // With only legacy phase metadata the server selects the version's first recorded post stage.
+  const post = recordedPost.length
+    ? recordedPost
+    : version.splitPhases?.includes("post")
+      ? [{ id: "post", name: "Post-sync" }]
+      : []
+  const background = turn.background.filter((stage) => !live.some((s) => (s.stageId ?? "sidecar") === stage.id))
+  if (!live.length && (!complete || (!background.length && !post.length))) return null
+  async function run(action: "stop" | "run" | "rerun_stage" | "delete_stage", id?: string, key = id ?? "sidecar") {
+    if (pending.has(key)) return
+    const entry = session.snapshot().entries.find((e) => e.version.id === version.id)
+    if (!entry) return
+    setPending((previous) => new Set(previous).add(key))
+    try {
+      const outcome =
+        action === "stop"
+          ? await session.stopSidecar(version.id, id)
+          : action === "run"
+            ? await session.runSidecar(version.id, id)
+            : await session.splitSwipe(entry, action, id)
+      if (!outcome.ok) showToast({ title: "Stage action failed", description: outcome.error.message })
+    } finally {
+      setPending((previous) => new Set([...previous].filter((p) => p !== key)))
+    }
+  }
+  return (
+    <div className="flex min-w-0 flex-wrap items-center gap-1">
+      {live.map((stage) => {
+        const key = stage.stageId ?? "sidecar"
+        const running = stage.status === "running"
+        return (
+          <span
+            key={key}
+            data-sidecar-status={stage.status}
+            className={`inline-flex min-w-0 items-center gap-1 rounded-md border border-border px-2 text-xs ${running ? "text-muted" : "text-danger"}`}
+          >
+            <span className="truncate">
+              {stage.stageName ?? stage.stageId ?? "Sidecar"} ·{" "}
+              {running ? (stage.label ?? "Running…") : (stage.label ?? "Failed")}
+            </span>
+            <Button
+              size="chip"
+              variant="ghost"
+              disabled={pending.has(key)}
+              aria-label={`${running ? "Stop" : "Retry"} ${stage.stageName ?? stage.stageId ?? "Sidecar"}`}
+              onClick={() => void run(running ? "stop" : "run", stage.stageId)}
+            >
+              {running ? "Stop" : "Retry"}
+            </Button>
+            {!running && (
+              <Button
+                size="chip"
+                variant="ghost"
+                aria-label={`Dismiss ${stage.stageName ?? stage.stageId ?? "Sidecar"} failure`}
+                onClick={() => session.dismissFailedSidecar(version.id, stage.stageId)}
+              >
+                Dismiss
+              </Button>
+            )}
+          </span>
+        )
+      })}
+      {complete &&
+        [
+          ...post.map((stage) => ({ stage, detached: false })),
+          ...background.map((stage) => ({ stage, detached: true }))
+        ].map(({ stage, detached }) => {
+          const canDelete = !detached || history.some((s) => s.phase === "sidecar" && s.id === stage.id)
+          const target = detached || recordedPost.length ? stage.id : undefined
+          return (
+            <span
+              key={`${detached}:${stage.id}`}
+              className="inline-flex max-w-full items-center gap-1"
+              data-stage-id={stage.id}
+            >
+              <Button
+                size="chip"
+                variant="ghost"
+                disabled={pending.has(stage.id)}
+                hint={
+                  detached
+                    ? "Start this stage in the background."
+                    : "Run this stage in a new swipe with the same reply."
+                }
+                onClick={() => void run(detached ? "run" : "rerun_stage", target, stage.id)}
+              >
+                <span className="truncate">
+                  {detached ? "Run" : "Rerun"} {stage.name}
+                </span>
+              </Button>
+              {canDelete && (
+                <Button
+                  size="chip"
+                  variant="ghost"
+                  disabled={pending.has(stage.id)}
+                  aria-label={`Delete ${stage.name}`}
+                  hint={`Create a swipe without the changes from ${stage.name}.`}
+                  onClick={() => void run("delete_stage", target, stage.id)}
+                >
+                  <Icon name="trash" size={12} /> Delete
+                </Button>
+              )}
+            </span>
+          )
+        })}
+    </div>
+  )
+}
+
 export function StepPanel({
   version,
   session,
@@ -271,7 +386,7 @@ export function StepPanel({
 }) {
   const live = useAtomValue(liveSteps(version.id))
   const waitingFor = useAtomValue(liveWaitingFor(version.id))
-  const sidecar = useAtomValue(liveSidecar(version.id))
+
   const posted = useAtomValue(postedSteps(version.id))
   const generating = version.status === "generating"
   const view = trace
@@ -289,10 +404,7 @@ export function StepPanel({
     setLastLive({ id: version.id, steps: live })
   const viewer = useViewPrefs()
   const preferred: ReasoningDisplay = viewer.prefs.steps
-  const spoilerSafe = useSyncExternalStore(session.subscribe, () => {
-    const cast = session.snapshot().cast
-    return resolveAgentSettings(cast, cast?.presetAgentDefaults).spoilerSafe
-  })
+  const { spoilerSafe } = useContext(WorkflowTurnContext)
   const [all, setAll] = useAtom(stepsChoice(version.id))
   const [choice, setChoice] = useState<{ all: typeof all; open: boolean; streaming: boolean } | null>(null)
   const chosen = trace && choice?.all === all ? choice : all
@@ -314,118 +426,11 @@ export function StepPanel({
   const stored = useStoredSteps(session, version, open && view !== null && !generating)
   const id = useId()
   const hintId = useId()
-  const [postBusy, setPostBusy] = useState<"post_sync" | "delete_post_sync" | null>(null)
-  const [sidecarBusy, setSidecarBusy] = useState(false)
-  const cast = useSyncExternalStore(session.subscribe, () => session.snapshot().cast)
-  const defaultsResult = useAtomValue(defaultsAtom)
-  const accountDefaults = AsyncResult.isSuccess(defaultsResult) ? defaultsResult.value : null
-  const agentResolved = resolveAgentSettings(cast, cast?.presetAgentDefaults, accountDefaults)
-  const canRunSidecar =
-    !trace &&
-    agentResolved.enabled &&
-    version.writer === "model" &&
-    version.status === "complete" &&
-    sidecar?.status !== "running" &&
-    (agentResolved.sidecar || (version.splitPhases?.length ?? 0) > 0 || (version.steps?.count ?? 0) > 0)
-
-  const handleRunSidecar = async () => {
-    if (sidecarBusy) return
-    setSidecarBusy(true)
-    try {
-      const outcome = await session.runSidecar(version.id)
-      if (!outcome.ok) showToast({ title: "Sidecar failed", description: outcome.error.message })
-    } finally {
-      setSidecarBusy(false)
-    }
-  }
-  const handleStopSidecar = async () => {
-    if (sidecarBusy) return
-    setSidecarBusy(true)
-    try {
-      const outcome = await session.stopSidecar(version.id)
-      if (!outcome.ok) showToast({ title: "Couldn’t stop sidecar", description: outcome.error.message })
-    } finally {
-      setSidecarBusy(false)
-    }
-  }
-
-  const sidecarPill =
-    !trace && sidecar?.status === "running" ? (
-      <span
-        data-sidecar-status="running"
-        className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface px-2 py-0.5 text-xs text-muted"
-      >
-        <span className="animate-pulse font-medium text-text motion-reduce:animate-none">
-          Sidecar{sidecar.label ? ` · ${sidecar.label}` : " · Running…"}
-        </span>
-        <Tooltip label="Stop this sidecar pass without affecting the message.">
-          <button
-            type="button"
-            disabled={sidecarBusy}
-            onClick={() => void handleStopSidecar()}
-            className="inline-flex items-center gap-0.5 rounded px-1 text-xs text-muted outline-none hover:bg-surface-raised hover:text-danger focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-50"
-          >
-            <Icon name="close" size={11} />
-            <span>Stop</span>
-          </button>
-        </Tooltip>
-      </span>
-    ) : !trace && sidecar?.status === "failed" ? (
-      <span
-        data-sidecar-status="failed"
-        className="inline-flex items-center gap-1.5 rounded-full border border-danger/40 bg-surface px-2 py-0.5 text-xs text-danger"
-      >
-        <span>Sidecar failed{sidecar.error ? `: ${sidecar.error}` : ""}</span>
-        <button
-          type="button"
-          disabled={sidecarBusy}
-          onClick={() => void handleRunSidecar()}
-          className="underline underline-offset-2 hover:text-text"
-        >
-          Retry
-        </button>
-      </span>
+  const stageControls =
+    !trace && version.writer === "model" && !version.recorded ? (
+      <StageControls key={version.id} session={session} version={version} />
     ) : null
-
-  if (view === null) {
-    if (!sidecarPill && !canRunSidecar) return null
-    return (
-      <div className="flex flex-wrap items-center gap-2">
-        {sidecarPill}
-        {canRunSidecar && agentResolved.sidecar && (
-          <Tooltip label="Run the non-blocking sidecar pass on this reply.">
-            <button
-              type="button"
-              disabled={sidecarBusy}
-              onClick={() => void handleRunSidecar()}
-              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-muted outline-none hover:bg-surface-raised hover:text-text focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-50"
-            >
-              <Icon name="image" size={12} />
-              <span>Run sidecar</span>
-            </button>
-          </Tooltip>
-        )}
-      </div>
-    )
-  }
-
-  const splitPhases = version.splitPhases
-  const canPostControl =
-    !streaming && !trace && version.status !== "generating" && splitPhases?.includes("write") === true
-  const hasPost = splitPhases?.includes("post") === true
-  const runPostAction = async (action: "post_sync" | "delete_post_sync") => {
-    if (postBusy !== null) return
-    const slotEntry = session.snapshot().entries.find((e) => e.slotId === version.slotId)
-    if (!slotEntry) return
-    setPostBusy(action)
-    try {
-      const outcome = await session.splitSwipe(slotEntry, action)
-      if (!outcome.ok) showToast({ title: "Post-sync action failed", description: outcome.error.message })
-    } finally {
-      setPostBusy(null)
-    }
-  }
-
+  if (view === null) return stageControls
   const hint = waiting
     ? "The assistant is waiting for your answer below."
     : view.waitingFor > 0
@@ -521,62 +526,7 @@ export function StepPanel({
               </span>
             </Tooltip>
           ))}
-        {canPostControl && (
-          <span className="inline-flex items-center gap-1" data-post-sync-controls="">
-            {hasPost ? (
-              <>
-                <Tooltip label="Redo post-sync: create a new swipe re-running post-reply state sync on this reply.">
-                  <button
-                    type="button"
-                    disabled={postBusy !== null}
-                    onClick={() => void runPostAction("post_sync")}
-                    className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-muted outline-none hover:bg-surface-raised hover:text-text focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-50"
-                  >
-                    <Icon name="regenerate" size={12} />
-                    <span>Redo post-sync</span>
-                  </button>
-                </Tooltip>
-                <Tooltip label="Delete post-sync: create a new swipe dropping this turn’s post-sync state changes.">
-                  <button
-                    type="button"
-                    disabled={postBusy !== null}
-                    onClick={() => void runPostAction("delete_post_sync")}
-                    className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-muted outline-none hover:bg-surface-raised hover:text-danger focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-50"
-                  >
-                    <Icon name="trash" size={12} />
-                    <span>Delete post-sync</span>
-                  </button>
-                </Tooltip>
-              </>
-            ) : (
-              <Tooltip label="Run post-sync: create a new swipe running post-reply state sync on this reply.">
-                <button
-                  type="button"
-                  disabled={postBusy !== null}
-                  onClick={() => void runPostAction("post_sync")}
-                  className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-muted outline-none hover:bg-surface-raised hover:text-text focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-50"
-                >
-                  <Icon name="tool" size={12} />
-                  <span>Run post-sync</span>
-                </button>
-              </Tooltip>
-            )}
-          </span>
-        )}
-        {sidecarPill}
-        {canRunSidecar && !sidecarPill && (
-          <Tooltip label="Run the non-blocking sidecar pass on this reply.">
-            <button
-              type="button"
-              disabled={sidecarBusy}
-              onClick={() => void handleRunSidecar()}
-              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-muted outline-none hover:bg-surface-raised hover:text-text focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-50"
-            >
-              <Icon name="image" size={12} />
-              <span>Run sidecar</span>
-            </button>
-          </Tooltip>
-        )}
+        {stageControls}
         <span id={hintId} hidden>
           {hint}
         </span>
@@ -621,7 +571,7 @@ export function StepPanel({
                 params={{ chatId: session.id, versionId: version.id }}
                 search={{
                   ...(session.snapshot().forkId === null ? {} : { fork: session.snapshot().forkId! }),
-                  phase: splitPhases?.includes("prep") ? "prep" : "write"
+                  ...(version.splitPhases?.includes("prep") ? { phase: "prep" } : {})
                 }}
                 hash="run-steps"
                 className="w-fit text-xs text-muted underline-offset-2 hover:text-text hover:underline focus-visible:ring-2 focus-visible:ring-focus focus-visible:outline-none"
@@ -653,6 +603,7 @@ export function StepsBadge({ entry, session }: { entry: PathEntry; session: Chat
   const liveLayout = useAtomValue(liveBlocks(version.id))
   const layout = liveLayout ?? version.blocks
   const traceCount = layout?.reduce((count, block) => count + (block.kind === "trace" ? block.count : 0), 0)
+  const { spoilerSafe } = useContext(WorkflowTurnContext)
   const workshop = session.snapshot().chat?.kind === "workshop"
   const view =
     workshop && traceCount !== undefined
@@ -664,7 +615,7 @@ export function StepsBadge({ entry, session }: { entry: PathEntry; session: Chat
   if (view === null || (view.count === 0 && view.waitingFor === 0)) return null
   const streaming = view.running
   const waiting = waitsForUser(view.live)
-  const open = waiting || isOpen(chosen, streaming, workshop ? false : auto)
+  const open = waiting || isOpen(chosen, streaming, workshop || spoilerSafe ? false : auto)
   return (
     <Tooltip
       label={
@@ -688,7 +639,7 @@ export function StepsBadge({ entry, session }: { entry: PathEntry; session: Chat
             return
           }
           setChosen({ open: !open, streaming })
-          if (streaming) {
+          if (streaming && !spoilerSafe) {
             const steps: ReasoningDisplay = open ? "collapsed" : "expanded"
             if (steps !== viewer.prefs.steps) void viewer.change({ steps })
           }

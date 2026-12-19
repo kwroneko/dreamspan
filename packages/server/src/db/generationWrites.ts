@@ -26,7 +26,9 @@ import {
   DEFAULT_SIDECAR_TIMING,
   DEFAULT_PERSONA,
   DEFAULT_PRESET,
+  DEFAULT_WORKFLOW,
   GLOBAL_REGEX,
+  isValidWorkflowRef,
   ownedModel,
   ownedPreset,
   ownedPersona,
@@ -260,11 +262,31 @@ export const makeGenerationWriteHandlers = Effect.gen(function* () {
       }).pipe(transaction(sql, "StartRollout"))
     },
 
-    RecordSentContext: ({ userId, rolloutId, wire, issues, phase, requestId }) =>
+    RecordSentContext: ({ userId, rolloutId, wire, issues, phase, stage, requestId }) =>
       Effect.gen(function* () {
         yield* ownedRollout(userId, rolloutId)
+        const mergeTools = (
+          prev: Record<string, unknown> | undefined,
+          next: Record<string, unknown> | undefined
+        ): Record<string, unknown> | undefined => {
+          if (!next) return prev
+          if (!prev) return next
+          return {
+            ...prev,
+            ...next,
+            attempts: {
+              ...((prev.attempts as Record<string, unknown> | undefined) ?? {}),
+              ...((next.attempts as Record<string, unknown> | undefined) ?? {})
+            },
+            definitions: {
+              ...((prev.definitions as Record<string, unknown> | undefined) ?? {}),
+              ...((next.definitions as Record<string, unknown> | undefined) ?? {})
+            }
+          }
+        }
+        const effectivePhase = stage?.phase ?? phase
         if (wire !== undefined) {
-          if (phase !== undefined) {
+          if (stage !== undefined || effectivePhase !== undefined) {
             const [existingRow] = yield* sql<{ sent_context_json: string | null }>`
               SELECT sent_context_json FROM rollout_payloads WHERE rollout_id = ${rolloutId}`
             const existing = existingRow?.sent_context_json
@@ -275,48 +297,77 @@ export const makeGenerationWriteHandlers = Effect.gen(function* () {
               existing.phases && typeof existing.phases === "object" && !Array.isArray(existing.phases)
                 ? { ...(existing.phases as Record<string, Record<string, unknown>>) }
                 : {}
-            const prevPhase = existingPhases[phase]
-            const mergeTools = (
-              prev: Record<string, unknown> | undefined,
-              next: Record<string, unknown> | undefined
-            ): Record<string, unknown> | undefined => {
-              if (!next) return prev
-              if (!prev) return next
-              return {
-                ...prev,
-                ...next,
-                attempts: {
-                  ...((prev.attempts as Record<string, unknown> | undefined) ?? {}),
-                  ...((next.attempts as Record<string, unknown> | undefined) ?? {})
-                },
-                definitions: {
-                  ...((prev.definitions as Record<string, unknown> | undefined) ?? {}),
-                  ...((next.definitions as Record<string, unknown> | undefined) ?? {})
-                }
+            const existingStages =
+              existing.stages && typeof existing.stages === "object" && !Array.isArray(existing.stages)
+                ? { ...(existing.stages as Record<string, Record<string, unknown>>) }
+                : {}
+            const existingOrder = Array.isArray(existing.stageOrder) ? [...(existing.stageOrder as Array<string>)] : []
+
+            let nextStageEntry: Record<string, unknown> | undefined
+            if (stage !== undefined) {
+              const prevStage = existingStages[stage.stageId]
+              const mergedStageTools = mergeTools(
+                prevStage?.toolDeclarations as Record<string, unknown> | undefined,
+                incoming.toolDeclarations as Record<string, unknown> | undefined
+              )
+              const prevStageIds = Array.isArray(prevStage?.requestIds) ? (prevStage.requestIds as Array<string>) : []
+              const nextStageIds =
+                requestId && !prevStageIds.includes(requestId) ? [...prevStageIds, requestId] : prevStageIds
+              nextStageEntry = {
+                ...incoming,
+                stageId: stage.stageId,
+                stageName: stage.stageName,
+                stageKind: stage.stageKind,
+                ...(stage.phase ? { phase: stage.phase } : {}),
+                ...(mergedStageTools ? { toolDeclarations: mergedStageTools } : {}),
+                ...(nextStageIds.length > 0 ? { requestIds: nextStageIds } : {})
               }
+              existingStages[stage.stageId] = nextStageEntry
+              if (!existingOrder.includes(stage.stageId)) existingOrder.push(stage.stageId)
             }
-            const mergedTools = mergeTools(
-              prevPhase?.toolDeclarations as Record<string, unknown> | undefined,
-              incoming.toolDeclarations as Record<string, unknown> | undefined
-            )
-            const prevIds = Array.isArray(prevPhase?.requestIds) ? (prevPhase.requestIds as Array<string>) : []
-            const nextIds = requestId && !prevIds.includes(requestId) ? [...prevIds, requestId] : prevIds
-            const nextPhase: Record<string, unknown> = {
-              ...incoming,
-              ...(mergedTools ? { toolDeclarations: mergedTools } : {}),
-              ...(nextIds.length > 0 ? { requestIds: nextIds } : {})
+
+            let nextPhaseEntry: Record<string, unknown> | undefined
+            if (effectivePhase !== undefined) {
+              const prevPhase = existingPhases[effectivePhase]
+              const mergedPhaseTools = mergeTools(
+                prevPhase?.toolDeclarations as Record<string, unknown> | undefined,
+                incoming.toolDeclarations as Record<string, unknown> | undefined
+              )
+              const prevIds = Array.isArray(prevPhase?.requestIds) ? (prevPhase.requestIds as Array<string>) : []
+              const nextIds = requestId && !prevIds.includes(requestId) ? [...prevIds, requestId] : prevIds
+              nextPhaseEntry = {
+                ...incoming,
+                ...(mergedPhaseTools ? { toolDeclarations: mergedPhaseTools } : {}),
+                ...(nextIds.length > 0 ? { requestIds: nextIds } : {})
+              }
+              existingPhases[effectivePhase] = nextPhaseEntry
             }
-            existingPhases[phase] = nextPhase
-            // Top-level sent_context_json holds Write's exact wire (never polluted with Prep's tools
-            // and never overwritten by Post-sync); Prep sits at top-level only before Write runs.
+
+            const hasStages = Object.keys(existingStages).length > 0
+            const hasPhases = Object.keys(existingPhases).length > 0
+            const envelope: Record<string, unknown> = {
+              ...(hasPhases ? { phases: existingPhases } : {}),
+              ...(hasStages ? { stages: existingStages, stageOrder: existingOrder } : {})
+            }
+
+            // Top-level sent_context_json holds Reply/Write's exact wire (preserving historyCheckpointSent & CacheWarmth
+            // without polluting with upstream/downstream tools). Upstream sits at top-level only before Reply runs.
+            const isReply = stage?.stageKind === "reply" || effectivePhase === "write"
+            const hasReplyAlready =
+              existingPhases.write !== undefined || Object.values(existingStages).some((s) => s.stageKind === "reply")
             let nextRoot: Record<string, unknown>
-            if (phase === "write") {
-              const { toolDeclarations: _dropTools, ...cleanWrite } = incoming
-              nextRoot = { ...cleanWrite, phases: existingPhases }
-            } else if (phase === "prep" && !existingPhases.write) {
-              nextRoot = { ...nextPhase, phases: existingPhases }
+            if (isReply) {
+              const { toolDeclarations: _dropTools, ...cleanReply } = incoming
+              const replyTools = nextStageEntry?.toolDeclarations ?? nextPhaseEntry?.toolDeclarations
+              nextRoot = {
+                ...cleanReply,
+                ...(replyTools ? { toolDeclarations: replyTools } : {}),
+                ...envelope
+              }
+            } else if (!hasReplyAlready && !existing.messages) {
+              nextRoot = { ...(nextStageEntry ?? nextPhaseEntry ?? incoming), ...envelope }
             } else {
-              nextRoot = { ...existing, phases: existingPhases }
+              nextRoot = { ...existing, ...envelope }
             }
             yield* sql`UPDATE rollout_payloads SET sent_context_json = ${JSON.stringify(nextRoot)}
               WHERE rollout_id = ${rolloutId}`
@@ -342,11 +393,17 @@ export const makeGenerationWriteHandlers = Effect.gen(function* () {
             yield* sql`UPDATE rollout_payloads
               SET sent_context_json = json_insert(sent_context_json, '$.display.issues[#]', json(${json}))
               WHERE rollout_id = ${rolloutId} AND json_type(sent_context_json, '$.display.issues') = 'array'`
-            if (phase !== undefined) {
-              const phasePath = `$.phases.${phase}.display.issues`
+            if (effectivePhase !== undefined) {
+              const phasePath = `$.phases.${effectivePhase}.display.issues`
               yield* sql`UPDATE rollout_payloads
                 SET sent_context_json = json_insert(sent_context_json, ${`${phasePath}[#]`}, json(${json}))
                 WHERE rollout_id = ${rolloutId} AND json_type(sent_context_json, ${phasePath}) = 'array'`
+            }
+            if (stage !== undefined) {
+              const stagePath = `$.stages."${stage.stageId.replace(/"/g, "")}".display.issues`
+              yield* sql`UPDATE rollout_payloads
+                SET sent_context_json = json_insert(sent_context_json, ${`${stagePath}[#]`}, json(${json}))
+                WHERE rollout_id = ${rolloutId} AND json_type(sent_context_json, ${stagePath}) = 'array'`
             }
           }
         }
@@ -469,6 +526,13 @@ export const makeGenerationWriteHandlers = Effect.gen(function* () {
         if (preset !== null && !(yield* ownedPreset(sql, userId, preset))) {
           return yield* new NotFound({ entity: "ref", id: preset })
         }
+        if (
+          defaults.workflow !== undefined &&
+          defaults.workflow !== null &&
+          !(yield* isValidWorkflowRef(sql, userId, defaults.workflow))
+        ) {
+          return yield* new NotFound({ entity: "workflow", id: defaults.workflow })
+        }
         if (defaults.lcm?.preset && !(yield* ownedPreset(sql, userId, defaults.lcm.preset)))
           return yield* new NotFound({ entity: "ref", id: defaults.lcm.preset })
         for (const choice of [
@@ -496,6 +560,7 @@ export const makeGenerationWriteHandlers = Effect.gen(function* () {
         if (defaults.sidecarTiming !== undefined)
           yield* putSetting(userId, DEFAULT_SIDECAR_TIMING, defaults.sidecarTiming)
         yield* putSetting(userId, DEFAULT_PRESET, locked ?? preset)
+        if (defaults.workflow !== undefined) yield* putSetting(userId, DEFAULT_WORKFLOW, defaults.workflow)
         if (defaults.lcm !== undefined) yield* putSetting(userId, DEFAULT_LCM, defaults.lcm)
         if (defaults.judge !== undefined) yield* putSetting(userId, DEFAULT_JUDGE, defaults.judge)
         if (defaults.judgeEndings !== undefined) yield* putSetting(userId, JUDGE_ENDINGS, defaults.judgeEndings)
@@ -524,6 +589,12 @@ export const makeGenerationWriteHandlers = Effect.gen(function* () {
           return yield* new NotFound({ entity: "model", id: change.model.model })
         if (change.preset && !(yield* ownedPreset(sql, userId, change.preset)))
           return yield* new NotFound({ entity: "ref", id: change.preset })
+        if (
+          change.workflow !== undefined &&
+          change.workflow !== null &&
+          !(yield* isValidWorkflowRef(sql, userId, change.workflow))
+        )
+          return yield* new NotFound({ entity: "workflow", id: change.workflow })
         if (change.lcm?.preset && !(yield* ownedPreset(sql, userId, change.lcm.preset)))
           return yield* new NotFound({ entity: "ref", id: change.lcm.preset })
         for (const choice of [
@@ -548,6 +619,7 @@ export const makeGenerationWriteHandlers = Effect.gen(function* () {
         if (change.sidecarModel !== undefined) yield* putSetting(userId, DEFAULT_SIDECAR_MODEL, change.sidecarModel)
         if (change.sidecarTiming !== undefined) yield* putSetting(userId, DEFAULT_SIDECAR_TIMING, change.sidecarTiming)
         if (change.preset !== undefined) yield* putSetting(userId, DEFAULT_PRESET, change.preset)
+        if (change.workflow !== undefined) yield* putSetting(userId, DEFAULT_WORKFLOW, change.workflow)
         if (change.judge !== undefined) yield* putSetting(userId, DEFAULT_JUDGE, change.judge)
         if (change.judgeEndings !== undefined) yield* putSetting(userId, JUDGE_ENDINGS, change.judgeEndings)
         if (

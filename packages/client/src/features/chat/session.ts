@@ -40,7 +40,7 @@ import type {
   PathWindow,
   SendResult
 } from "@dreamspan/shared/chatApi.ts"
-import type { CacheWarmth, NextContext } from "@dreamspan/shared/inspectorApi.ts"
+import type { CacheWarmth, NextContext, RunContext } from "@dreamspan/shared/inspectorApi.ts"
 import type { LcmCoverage, LcmState } from "@dreamspan/shared/lcm.ts"
 import type { InsertBody, InsertedMessage, MovedMessage } from "@dreamspan/shared/messagesApi.ts"
 import { Cause, Context, Effect, Exit, Fiber, Schedule, Stream } from "effect"
@@ -126,12 +126,21 @@ export const liveSteps = Atom.family((_id: VersionId) => Atom.make<ReadonlyArray
 export const liveWaitingFor = Atom.family((_id: VersionId) => Atom.make(0))
 /** Live status of a non-blocking sidecar pass attached to a message version (spec/IMAGE-MODELS-AND-SIDECAR.md). */
 export interface LiveSidecarState {
+  readonly stageId?: string
+  readonly stageName?: string
   readonly status: "running" | "completed" | "stopped" | "failed"
   readonly label?: string
   readonly steps?: ReadonlyArray<RolloutStep>
-  readonly error?: string
 }
-export const liveSidecar = Atom.family((_id: VersionId) => Atom.make<LiveSidecarState | null>(null))
+export const liveSidecar = Atom.family((_id: VersionId) => Atom.make<readonly LiveSidecarState[]>([]))
+
+// Only retain stage identities, never a full captured request, alongside a mounted message.
+interface ExecutedStage {
+  readonly id: string
+  readonly name: string
+  readonly phase: "post" | "sidecar"
+}
+export const executedStages = Atom.family((_id: VersionId) => Atom.make<readonly ExecutedStage[]>([]))
 
 /** Multiple workbench views share live atoms in the same registry. */
 const liveOwners = new WeakMap<AtomRegistry.AtomRegistry, Map<VersionId, number>>()
@@ -865,7 +874,7 @@ export class ChatSession {
     if (this.subscription) Effect.runFork(Fiber.interrupt(this.subscription))
     for (const unmount of this.live.values()) unmount()
     this.live.clear()
-    for (const id of this.liveSidecars) this.registry.set(liveSidecar(id), null)
+    for (const id of this.liveSidecars) this.registry.set(liveSidecar(id), [])
     this.liveSidecars.clear()
     for (const listener of this.disposeListeners) listener()
     this.disposeListeners.clear()
@@ -1353,14 +1362,11 @@ export class ChatSession {
           if (waitingFor) this.registry.set(liveWaitingFor(versionId), waitingFor)
         }
         const incomingSidecars = new Set<VersionId>()
-        for (const { versionId, label, steps } of event.liveSidecars ?? []) {
+        for (const { versionId, ...stage } of event.liveSidecars ?? []) {
+          const previous = incomingSidecars.has(versionId) ? this.registry.get(liveSidecar(versionId)) : []
           incomingSidecars.add(versionId)
           this.liveSidecars.add(versionId)
-          this.registry.set(liveSidecar(versionId), {
-            status: "running",
-            ...(label ? { label } : {}),
-            ...(steps ? { steps } : {})
-          })
+          this.registry.set(liveSidecar(versionId), [...previous, { ...stage, status: "running" }])
         }
         // The first Hello opens the chat. Another means the socket reconnected, and
         // anything may have changed meanwhile.
@@ -1372,7 +1378,7 @@ export class ChatSession {
         for (const id of [...this.liveSidecars]) {
           if (!incomingSidecars.has(id)) {
             this.liveSidecars.delete(id)
-            this.registry.set(liveSidecar(id), null)
+            this.registry.set(liveSidecar(id), [])
           }
         }
         for (const listener of this.choiceListeners) listener(null)
@@ -1435,25 +1441,35 @@ export class ChatSession {
         }
         this.registry.set(liveWaitingFor(event.versionId), event.waitingFor ?? 0)
         return
-      case "Sidecar":
-        if (event.status === "running") {
-          this.liveSidecars.add(event.versionId)
-          this.registry.set(liveSidecar(event.versionId), {
-            status: "running",
-            ...(event.label ? { label: event.label } : {}),
-            ...(event.steps ? { steps: event.steps } : {})
-          })
-        } else if (event.status === "failed") {
-          this.liveSidecars.add(event.versionId)
-          this.registry.set(liveSidecar(event.versionId), {
-            status: "failed",
-            ...(event.label ? { error: event.label } : {})
-          })
+      case "Sidecar": {
+        const { versionId, status, stageId, stageName, label, steps } = event
+        const current = this.registry.get(liveSidecar(versionId))
+        const index = current.findIndex((s) => s.stageId === stageId)
+        const next = [...current]
+        if (status === "running" || status === "failed") {
+          next[index === -1 ? next.length : index] = {
+            ...current[index],
+            status,
+            ...(stageId ? { stageId } : {}),
+            ...(stageName ? { stageName } : {}),
+            ...(label ? { label } : {}),
+            ...(steps ? { steps } : {})
+          }
         } else {
-          this.liveSidecars.delete(event.versionId)
-          this.registry.set(liveSidecar(event.versionId), null)
+          if (status === "done") {
+            this.rememberStages(versionId, [
+              {
+                id: stageId ?? "sidecar",
+                name: stageName ?? current[index]?.stageName ?? stageId ?? "Sidecar",
+                phase: "sidecar"
+              }
+            ])
+          }
+          if (index !== -1) next.splice(index, 1)
         }
+        this.setSidecars(versionId, next)
         return
+      }
       case "WorkshopSwipe":
         this.invalidate(["rollout-effects", "library", "chats", "chat-lists", "bin"])
         this.notice(event.message)
@@ -2206,29 +2222,68 @@ export class ChatSession {
     )
   }
 
-  /** Partial split-model swipe: rewrite keeping prep, run/redo post-sync, or delete post-sync. */
+  /** Keep upstream work or change a single downstream stage in a new swipe. */
   async splitSwipe(
     entry: PathEntry,
-    action: "rewrite_keep_prep" | "post_sync" | "delete_post_sync"
+    action: "rewrite_keep_upstream" | "rerun_stage" | "delete_stage",
+    stageId?: string
   ): Promise<Outcome<unknown>> {
     return this.slotWrite(entry.slotId, (client) =>
       client("SplitSwipe", {
         versionId: entry.version.id,
         forkId: this.view.forkId,
         expectedRowVersion: entry.rowVersion,
-        action
+        action,
+        ...(stageId ? { stageId } : {})
       })
     )
   }
 
+  private setSidecars(versionId: VersionId, next: readonly LiveSidecarState[]) {
+    if (next.length) this.liveSidecars.add(versionId)
+    else this.liveSidecars.delete(versionId)
+    this.registry.set(liveSidecar(versionId), next)
+  }
+
+  dismissFailedSidecar(versionId: VersionId, stageId?: string) {
+    const current = this.registry.get(liveSidecar(versionId))
+    this.setSidecars(
+      versionId,
+      current.filter((s) => s.stageId !== stageId || s.status !== "failed")
+    )
+  }
+
+  private rememberStages(versionId: VersionId, stages: readonly ExecutedStage[]) {
+    const atom = executedStages(versionId)
+    const known = new Map(this.registry.get(atom).map((s) => [s.id, s]))
+    for (const stage of stages) known.set(stage.id, stage)
+    this.registry.set(atom, [...known.values()])
+  }
+
+  rememberRunStages(run: RunContext) {
+    const stages: ExecutedStage[] = []
+    for (const stage of run.stages ?? run.phases ?? []) {
+      if (stage.phase === "post" || stage.phase === "sidecar") {
+        stages.push({
+          id: stage.stageId ?? stage.phase,
+          name: stage.stageName ?? (stage.phase === "post" ? "Post-sync" : "Sidecar"),
+          phase: stage.phase
+        })
+      }
+    }
+    if (stages.length) this.rememberStages(run.versionId, stages)
+  }
+
   /** Manually run (or re-run) the non-blocking sidecar pass on a finished message version. */
-  async runSidecar(versionId: VersionId): Promise<Outcome<unknown>> {
-    return this.call((client) => client("RunSidecar", { versionId, forkId: this.view.forkId }))
+  async runSidecar(versionId: VersionId, stageId?: string): Promise<Outcome<unknown>> {
+    return this.call((client) =>
+      client("RunSidecar", { versionId, forkId: this.view.forkId, ...(stageId ? { stageId } : {}) })
+    )
   }
 
   /** Stop an active sidecar pass running on a message version. */
-  async stopSidecar(versionId: VersionId): Promise<Outcome<unknown>> {
-    return this.call((client) => client("StopSidecar", { versionId }))
+  async stopSidecar(versionId: VersionId, stageId?: string): Promise<Outcome<unknown>> {
+    return this.call((client) => client("StopSidecar", { versionId, ...(stageId ? { stageId } : {}) }))
   }
 
   /**

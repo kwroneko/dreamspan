@@ -53,6 +53,7 @@ import { makeLibraryWriteHandlers } from "./libraryWrites.ts"
 import { makeAdoptWriteHandlers } from "./cardOrigins.ts"
 import { makeProviderWriteHandlers } from "./providerWrites.ts"
 import { makeRouteGuardWriteHandlers } from "./routeGuard.ts"
+import { makeWorkflowWriteHandlers } from "./workflowWrites.ts"
 import { makeMcpWriteHandlers } from "./mcpWrites.ts"
 import { makeWriteHandlers } from "./writes.ts"
 import { makeStImportWriteHandlers } from "./stImportWrites.ts"
@@ -144,6 +145,7 @@ const makeHandlers = (binLimits: BinLimits, draftClock: SharedArrayBuffer | null
                 ...binOps,
                 ...providers,
                 ...(yield* makeRouteGuardWriteHandlers),
+                ...(yield* makeWorkflowWriteHandlers),
                 // --- MCP servers (spec/MCP.md §12)
                 ...(yield* makeMcpWriteHandlers),
                 ...accounts,

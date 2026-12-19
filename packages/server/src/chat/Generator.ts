@@ -88,20 +88,16 @@ export interface GenerationRequest {
     readonly continuation?: string
   }
   /**
-   * Partial split-model swipe (`rewrite_keep_prep` or `post_sync`): its rollout is already created
-   * (`PrepareSplitSwipe`) with Phase 1 Prep's transcript, sent context, and filtered state events.
+   * Partial multi-stage workflow swipe (`rewrite_keep_upstream` or `rerun_stage`): its rollout is
+   * already created (`PrepareSplitSwipe`) with kept stages' transcript, sent context, and filtered state events.
    */
   readonly splitSwipe?: {
-    readonly mode: "rewrite_keep_prep" | "post_sync"
+    readonly mode: "rewrite_keep_upstream" | "rerun_stage"
+    readonly targetStageId?: string
     readonly rolloutId: string
-    readonly prepMessages: ReadonlyArray<unknown>
-    readonly prepHandoff: {
-      readonly brief?: string
-      readonly includeCallIds?: ReadonlyArray<string>
-      readonly pass?: boolean
-    }
-    readonly prepTools: ReadonlyArray<unknown>
-    readonly prepSteps: ReadonlyArray<RolloutStep>
+    readonly keptMessages: ReadonlyArray<unknown>
+    readonly keptTools: ReadonlyArray<unknown>
+    readonly keptSteps: ReadonlyArray<RolloutStep>
   }
 }
 

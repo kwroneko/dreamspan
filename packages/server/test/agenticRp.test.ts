@@ -17,6 +17,9 @@ import {
   parsePrepModelPick,
   resolveAgentSettings
 } from "@dreamspan/shared/agentDefaults.ts"
+import { builtinModelSlot, builtinPresetSlot, builtinToolSlot, slotScopeKey } from "@dreamspan/shared/builtins/slots.ts"
+import { WORKFLOW_SCHEMA_VERSION, type WorkflowDoc } from "@dreamspan/shared/docs/workflow.ts"
+import { formatModelSlotPick } from "@dreamspan/shared/workflowResolution.ts"
 import { foldState, type FoldableEvent } from "@dreamspan/shared/state.ts"
 import { formatWorkingContext } from "@dreamspan/shared/workingContext.ts"
 import { STORY_HELPER } from "@dreamspan/shared/subagents.ts"
@@ -770,11 +773,9 @@ describe("End-to-end: pin_context by call_id, hidden notes, and tail context ass
     assert.deepStrictEqual(inherited.mcpChoices, { "mcp-dnd": true })
     assert.deepStrictEqual(inherited.mcpHelperChoices, { "mcp-dnd": true })
 
+    // Story runtime (`defaultMode.plan`) intentionally ignores legacy `PresetDoc.agent_defaults`.
     const planned = defaultMode.plan({ state: emptyState, kind: "rp", presetDefaults })
-    assert.strictEqual(planned.strategy, "agent")
-    assert.deepStrictEqual(planned.tools, ["roll_dice", "write_note"])
-    assert.strictEqual(planned.contract, "both")
-    assert.strictEqual(planned.turnCap, 18)
+    assert.strictEqual(planned.strategy, "reply")
 
     // 2. Explicit chat `false` overrides preset `true`, and `null` resets back to inheriting from preset.
     const ev = (data: FoldableEvent["data"]): FoldableEvent => ({ scope: null, data })
@@ -924,7 +925,7 @@ describe("End-to-end: pin_context by call_id, hidden notes, and tail context ass
   })
 
   it.live(
-    "applies PresetDoc.agent_defaults (including instance-local MCP + helper) with per-chat tri-state override & reset",
+    "ignores legacy PresetDoc.agent_defaults at story runtime while executing Story Workflow + MCP tool slots",
     () => {
       const config = testConfig()
       return Effect.gen(function* () {
@@ -961,8 +962,39 @@ describe("End-to-end: pin_context by call_id, hidden notes, and tail context ass
         assert.isTrue(createdMcp.check.ok, createdMcp.check.detail)
         const mcpId = createdMcp.connection.id
 
-        // Preset enables Tools, STORY_HELPER, spoiler_safe, final_text, AND binds DndPreset MCP + helper!
-        // Zero per-chat agent state events are set!
+        const wfDoc: WorkflowDoc = {
+          schema_version: WORKFLOW_SCHEMA_VERSION,
+          spoiler_safe: true,
+          working_budget: 10_000,
+          slots: {
+            models: [builtinModelSlot("main"), builtinModelSlot("subagents")],
+            presets: [builtinPresetSlot("main")],
+            tools: [builtinToolSlot("research")]
+          },
+          stages: [
+            {
+              id: "reply",
+              name: "Reply",
+              enabled: true,
+              kind: "reply",
+              after: [],
+              blocking: true,
+              modelSlot: "main",
+              presetSlot: "main",
+              builtinTools: ["search_chat", STORY_HELPER],
+              toolSlots: ["research"],
+              subagentModelSlot: "subagents",
+              outputContract: "final_text",
+              requestCap: 16,
+              instructions: "",
+              handoffs: []
+            }
+          ]
+        }
+        const wfRef = yield* api.CreateWorkflow({ label: "Story Helper MCP WF", doc: wfDoc })
+
+        // Legacy PresetDoc.agent_defaults decodes harmlessly on the preset while the bound Story Workflow +
+        // ToolSlot drives tools, STORY_HELPER, and MCP access!
         const { chat, version: r1 } = yield* generateReply(api, {
           connection: { kind: "openai-chat", baseUrl: `${provider.url}/v1` },
           model: {},
@@ -970,49 +1002,31 @@ describe("End-to-end: pin_context by call_id, hidden notes, and tail context ass
           presetFields: {
             agent_defaults: {
               enabled: true,
-              tools: ["search_chat", STORY_HELPER],
-              spoiler_safe: true,
-              output_contract: "final_text",
-              request_cap: 16,
-              working_budget: 10_000,
-              mcp_servers: [{ id: mcpId, enabled: true, helper: true }]
+              tools: ["roll_dice"],
+              spoiler_safe: true
             }
-          }
+          },
+          before: (c) =>
+            Effect.gen(function* () {
+              yield* api.SetSlotToolBinding({
+                scopeKey: slotScopeKey(wfRef.id, "builtin", "tool", "research"),
+                items: [{ kind: "mcp_server", connectionId: mcpId }]
+              })
+              yield* api.ChangeCast({
+                chatId: c.id,
+                forkId: c.currentForkId,
+                slotId: c.activeLeafSlotId,
+                change: { _tag: "Workflow", ref: wfRef.id }
+              })
+            })
         })
 
-        // Generating with ZERO per-chat agent state events ran agentic tools + preset MCP + helper MCP!
         assert.lengthOf(
           mcp.methods().filter((m) => m === "tools/call"),
           1
         )
-
-        // GetCast surfaces presetAgentDefaults cleanly without needing any chat state events.
         const cast = yield* api.GetCast({ chatId: chat.id, forkId: chat.currentForkId, slotId: r1.slotId })
-        assert.strictEqual(cast.agentEnabled, undefined)
-        assert.strictEqual(cast.presetAgentDefaults?.enabled, true)
-        assert.strictEqual(cast.presetAgentDefaults?.spoiler_safe, true)
-        assert.deepStrictEqual(cast.presetAgentDefaults?.mcp_servers, [{ id: mcpId, enabled: true, helper: true }])
-
-        // Explicitly overriding spoilerSafe to false on the chat wins over preset true, and null resets back!
-        yield* api.ChangeCast({
-          chatId: chat.id,
-          forkId: chat.currentForkId,
-          slotId: r1.slotId,
-          change: { _tag: "SpoilerSafe", on: false }
-        })
-        const castOff = yield* api.GetCast({ chatId: chat.id, forkId: chat.currentForkId, slotId: r1.slotId })
-        assert.strictEqual(castOff.spoilerSafe, false)
-        assert.strictEqual(resolveAgentSettings(castOff, castOff.presetAgentDefaults).spoilerSafe, false)
-
-        yield* api.ChangeCast({
-          chatId: chat.id,
-          forkId: chat.currentForkId,
-          slotId: r1.slotId,
-          change: { _tag: "SpoilerSafe", on: null }
-        })
-        const castReset = yield* api.GetCast({ chatId: chat.id, forkId: chat.currentForkId, slotId: r1.slotId })
-        assert.strictEqual(castReset.spoilerSafe, undefined)
-        assert.strictEqual(resolveAgentSettings(castReset, castReset.presetAgentDefaults).spoilerSafe, true)
+        assert.strictEqual(cast.workflowBinding?.ref, wfRef.id)
       }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
     }
   )
@@ -1400,11 +1414,10 @@ describe("Split-model Agentic RP (Prep → Write → Post + PromptPhase)", () =>
   )
 
   it.live(
-    "runs Prep -> Write (0 tools + <turn_prep>) -> Post-reply sync, enforces PromptPhase matrix, and reverts on swipe / pass",
+    "runs 3-stage Story Workflow (Prep -> Reply 0 tools + <stage_handoff> -> Post-sync), drops PromptPhase filtering, and reverts on SplitSwipe / pass",
     () => {
       const config = testConfig()
 
-      // Track every HTTP request sent to the mock provider with its model, tools, and prompt text.
       const seen: Array<{
         readonly model: string
         readonly toolNames: ReadonlyArray<string>
@@ -1440,13 +1453,12 @@ describe("Split-model Agentic RP (Prep → Write → Post + PromptPhase)", () =>
               seen.push({ model, toolNames, text: JSON.stringify(req.body) })
 
               const step = reqIndex++
-              // Turn 1 (Single-model check FIRST — prepModel="same"): verify "prep" NEVER fires in single-model!
+              // Turn 1: single-stage agentic workflow (`builtin:story-tools`)
               if (step === 0) {
                 sse(res, [...toolCall("s_send", "send_message", { message: "Single-model reply." }), "[DONE]"])
                 return
               }
-              // Turn 2 (Split-model 3-phase):
-              // step 1: Phase 1 Prep req 1 (roll_dice + pin_context + list_notes; durable note mutations belong in Post-sync!)
+              // Turn 2: 3-stage workflow (Prep -> Reply -> Post)
               if (step === 1) {
                 sse(res, [
                   chunk(
@@ -1490,18 +1502,19 @@ describe("Split-model Agentic RP (Prep → Write → Post + PromptPhase)", () =>
                 ])
                 return
               }
-              // step 2: Phase 1 Prep req 2 (finish_prep with brief + include_call_ids)
               if (step === 2) {
                 sse(res, [
-                  ...toolCall("p_finish", "finish_prep", {
-                    brief: "Stealth check succeeded; torchlit hall ahead.",
+                  ...toolCall("p_finish", "finish_stage", {
+                    handoffs: {
+                      reply: "Stealth check succeeded; torchlit hall ahead.",
+                      post: "Stealth check succeeded; torchlit hall ahead."
+                    },
                     include_call_ids: ["p_list"]
                   }),
                   "[DONE]"
                 ])
                 return
               }
-              // step 3: Phase 2 Write (plain text reply + private reasoning on writer-model)
               if (step === 3) {
                 sse(res, [
                   chunk(
@@ -1516,7 +1529,6 @@ describe("Split-model Agentic RP (Prep → Write → Post + PromptPhase)", () =>
                 ])
                 return
               }
-              // step 4: Phase 3 Post-reply sync req 1 (write_note creating Party HUD with HP 18/32)
               if (step === 4) {
                 sse(res, [
                   ...toolCall("post_write", "write_note", {
@@ -1529,12 +1541,11 @@ describe("Split-model Agentic RP (Prep → Write → Post + PromptPhase)", () =>
                 ])
                 return
               }
-              // step 5: Phase 3 Post-reply sync req 2 (finish_post)
               if (step === 5) {
-                sse(res, [...toolCall("post_done", "finish_post", {}), "[DONE]"])
+                sse(res, [...toolCall("post_done", "finish_stage", {}), "[DONE]"])
                 return
               }
-              // step 6 & 7: SplitSwipe("post_sync") -> ONLY Post-sync runs (write_note HP 14/32 + finish_post)
+              // step 6 & 7: SplitSwipe("post_sync") -> ONLY Post runs
               if (step === 6) {
                 sse(res, [
                   ...toolCall("post2_write", "write_note", {
@@ -1548,10 +1559,10 @@ describe("Split-model Agentic RP (Prep → Write → Post + PromptPhase)", () =>
                 return
               }
               if (step === 7) {
-                sse(res, [...toolCall("post2_done", "finish_post", {}), "[DONE]"])
+                sse(res, [...toolCall("post2_done", "finish_stage", {}), "[DONE]"])
                 return
               }
-              // step 8, 9, 10: SplitSwipe("rewrite_keep_prep") -> Write fresh + Post-sync fresh (Prep skipped!)
+              // step 8, 9, 10: SplitSwipe("rewrite_keep_prep") -> Reply fresh + Post fresh
               if (step === 8) {
                 sse(res, [...textReply("Alternate slip past the guard."), "[DONE]"])
                 return
@@ -1569,12 +1580,12 @@ describe("Split-model Agentic RP (Prep → Write → Post + PromptPhase)", () =>
                 return
               }
               if (step === 10) {
-                sse(res, [...toolCall("post3_done", "finish_post", {}), "[DONE]"])
+                sse(res, [...toolCall("post3_done", "finish_stage", {}), "[DONE]"])
                 return
               }
-              // step 11: Turn 2 full swipe -> finish_prep({ pass: true }) skips Writer & Post!
+              // step 11: full swipe -> finish_stage({ pass: true }) skips Reply & Post!
               if (step === 11) {
-                sse(res, [...toolCall("p_pass", "finish_prep", { pass: true }), "[DONE]"])
+                sse(res, [...toolCall("p_pass", "finish_stage", { pass: true }), "[DONE]"])
                 return
               }
               sse(res, [...textReply("Fallback."), "[DONE]"])
@@ -1587,22 +1598,19 @@ describe("Split-model Agentic RP (Prep → Write → Post + PromptPhase)", () =>
         const reader = yield* Reader
         const customPrompts = [
           phasePrompt("p_all", "all", "PHASE_MARKER_ALL"),
-          phasePrompt("p_agentic", "agentic", "PHASE_MARKER_AGENTIC"),
-          phasePrompt("p_prep", "prep", "PHASE_MARKER_PREP"),
-          phasePrompt("p_write", "write", "PHASE_MARKER_WRITE"),
-          phasePrompt("p_post", "post", "PHASE_MARKER_POST")
+          phasePrompt("p_write", "write", "PHASE_MARKER_WRITE")
         ]
         const presetFields = {
           prompts: [...builtinPreset.prompts, ...customPrompts],
           order: [...builtinPreset.order, ...customPrompts.map((p) => ({ identifier: p.identifier, enabled: true }))],
           utility_prompts: {
             ...builtinPreset.utility_prompts,
-            prep_prompt: "CUSTOM_PREP_OVERRIDE for {{char}}",
-            post_sync_prompt: "CUSTOM_POST_OVERRIDE for {{char}}"
+            prep_prompt: "IGNORED_LEGACY_PREP_PROMPT",
+            post_sync_prompt: "IGNORED_LEGACY_POST_PROMPT"
           }
         }
 
-        // Turn 1: Single-model agentic (no prepModel configured yet)
+        // Turn 1: Single-stage agentic (`builtin:story-tools`)
         const {
           version: v1,
           events,
@@ -1613,25 +1621,21 @@ describe("Split-model Agentic RP (Prep → Write → Post + PromptPhase)", () =>
           model: {},
           presetFields,
           mira: { description: "An impartial tabletop DM." },
-          state: [
-            { key: "agent.enabled", value: { on: true } },
-            {
-              key: "agent.tools",
-              value: { tools: ["roll_dice", "list_notes", "write_note", "edit_note", "pin_context", "unpin_context"] }
-            }
-          ]
+          before: (c) =>
+            api.ChangeCast({
+              chatId: c.id,
+              forkId: c.currentForkId,
+              slotId: c.activeLeafSlotId,
+              change: { _tag: "Workflow", ref: "builtin:story-tools" }
+            })
         })
         assert.strictEqual(v1.content, "Single-model reply.")
         assert.strictEqual(seen.length, 1)
-        // Critical matrix check: single-model agentic gets ALL + AGENTIC + WRITE, and NEVER PREP or POST!
         assert.strictEqual(seen[0]!.model, "writer-model")
         assert.include(seen[0]!.text, "PHASE_MARKER_ALL")
-        assert.include(seen[0]!.text, "PHASE_MARKER_AGENTIC")
         assert.include(seen[0]!.text, "PHASE_MARKER_WRITE")
-        assert.notInclude(seen[0]!.text, "PHASE_MARKER_PREP")
-        assert.notInclude(seen[0]!.text, "PHASE_MARKER_POST")
 
-        // Add a second model ("prep-model") on the same connection and configure it as account Prep model + postSync!
+        // Create a 3-stage Story Workflow (Prep -> Reply -> Post) and bind `agent` slot to prep-model!
         const conns = yield* api.ListConnections()
         const connId = conns[0]!.id
         const prepModel = yield* api.AddUserModel({
@@ -1639,11 +1643,75 @@ describe("Split-model Agentic RP (Prep → Write → Post + PromptPhase)", () =>
           key: "prep-model",
           overrides: {}
         })
-        yield* api.ChangeGenerationDefaults({
-          change: { prepModel: { connection: connId, model: prepModel.id }, prepPostSync: true }
+        const threeStageDoc: WorkflowDoc = {
+          schema_version: WORKFLOW_SCHEMA_VERSION,
+          slots: {
+            models: [builtinModelSlot("main"), builtinModelSlot("agent")],
+            presets: [builtinPresetSlot("main"), builtinPresetSlot("agent")],
+            tools: []
+          },
+          stages: [
+            {
+              id: "prep",
+              name: "Prep",
+              enabled: true,
+              kind: "stage",
+              after: [],
+              blocking: true,
+              modelSlot: "agent",
+              presetSlot: "agent",
+              builtinTools: ["roll_dice", "list_notes", "write_note", "edit_note", "pin_context", "unpin_context"],
+              toolSlots: [],
+              allowPass: true,
+              instructions: "CUSTOM_WORKFLOW_PREP_INSTRUCTIONS for {{char}}",
+              handoffs: [
+                { to: "reply", mode: "required" },
+                { to: "post", mode: "optional" }
+              ]
+            },
+            {
+              id: "reply",
+              name: "Reply",
+              enabled: true,
+              kind: "reply",
+              after: ["prep"],
+              blocking: true,
+              modelSlot: "main",
+              presetSlot: "main",
+              builtinTools: [],
+              toolSlots: [],
+              instructions: "",
+              handoffs: []
+            },
+            {
+              id: "post",
+              name: "Post-sync",
+              enabled: true,
+              kind: "stage",
+              after: ["reply"],
+              blocking: true,
+              modelSlot: "agent",
+              presetSlot: "agent",
+              builtinTools: ["write_note", "edit_note"],
+              toolSlots: [],
+              instructions: "CUSTOM_WORKFLOW_POST_INSTRUCTIONS for {{char}}",
+              handoffs: []
+            }
+          ]
+        }
+        const wfRef = yield* api.CreateWorkflow({ label: "3-Stage RPG WF", doc: threeStageDoc })
+        yield* api.SetSlotModelBinding({
+          scopeKey: slotScopeKey(wfRef.id, "builtin", "model", "agent"),
+          picks: [formatModelSlotPick({ connection: connId, model: prepModel.id })]
+        })
+        yield* api.ChangeCast({
+          chatId: chat.id,
+          forkId: chat.currentForkId,
+          slotId: v1.slotId as SlotId,
+          change: { _tag: "Workflow", ref: wfRef.id }
         })
 
-        // Turn 2: Split-model 3-phase turn (Prep -> Write -> Post)
+        // Turn 2: 3-stage workflow (Prep -> Reply -> Post)
         const u2 = yield* posted(
           api.SendMessage({
             chatId: chat.id,
@@ -1658,7 +1726,7 @@ describe("Split-model Agentic RP (Prep → Write → Post + PromptPhase)", () =>
         assert.strictEqual(v2.status, "complete")
         assert.strictEqual(v2.content, "You slip past the guard into the torchlit hall.")
 
-        // Requests 1 & 2 = Phase 1 Prep on prep-model (agent_writer keeps ALL enabled tools in Prep, even when Post-sync is also enabled!)
+        // Requests 1 & 2 = Stage 1 Prep on prep-model (with finish_stage, stage instructions, ignoring legacy prep_prompt)
         assert.strictEqual(seen.length, 6)
         assert.strictEqual(seen[1]!.model, "prep-model")
         assert.include(seen[1]!.toolNames, "roll_dice")
@@ -1666,60 +1734,48 @@ describe("Split-model Agentic RP (Prep → Write → Post + PromptPhase)", () =>
         assert.include(seen[1]!.toolNames, "unpin_context")
         assert.include(seen[1]!.toolNames, "write_note")
         assert.include(seen[1]!.toolNames, "edit_note")
-        assert.include(seen[1]!.toolNames, "finish_prep")
+        assert.include(seen[1]!.toolNames, "finish_stage")
         assert.notInclude(seen[1]!.toolNames, "send_message")
         assert.include(seen[1]!.text, "PHASE_MARKER_ALL")
-        assert.include(seen[1]!.text, "PHASE_MARKER_AGENTIC")
-        assert.include(seen[1]!.text, "PHASE_MARKER_PREP")
-        assert.include(seen[1]!.text, "CUSTOM_PREP_OVERRIDE for Mira")
-        assert.include(seen[1]!.text, "finish_prep")
-        assert.notInclude(seen[1]!.text, "PHASE_MARKER_WRITE")
-        assert.notInclude(seen[1]!.text, "PHASE_MARKER_POST")
+        assert.include(seen[1]!.text, "PHASE_MARKER_WRITE")
+        assert.include(seen[1]!.text, "CUSTOM_WORKFLOW_PREP_INSTRUCTIONS for Mira")
+        assert.notInclude(seen[1]!.text, "IGNORED_LEGACY_PREP_PROMPT")
 
-        // Request 3 = Phase 2 Write on writer-model (0 tools + <turn_prep> + <working_context> + WRITE prompt)
+        // Request 3 = Stage 2 Reply on writer-model (0 tools + <stage_handoff> + <working_context>)
         assert.strictEqual(seen[3]!.model, "writer-model")
         assert.strictEqual(seen[3]!.toolNames.length, 0)
         assert.include(seen[3]!.text, "PHASE_MARKER_ALL")
         assert.include(seen[3]!.text, "PHASE_MARKER_WRITE")
-        assert.notInclude(seen[3]!.text, "PHASE_MARKER_AGENTIC")
-        assert.notInclude(seen[3]!.text, "PHASE_MARKER_PREP")
-        assert.notInclude(seen[3]!.text, "PHASE_MARKER_POST")
-        assert.include(seen[3]!.text, "<turn_prep>")
+        assert.include(seen[3]!.text, "<stage_handoff")
         assert.include(seen[3]!.text, "Stealth: 1d20+4 = ")
         assert.include(seen[3]!.text, "Stealth check succeeded; torchlit hall ahead.")
         assert.include(seen[3]!.text, "Torchlit hall guarded by two sentries.")
 
-        // Requests 4 & 5 = Phase 3 Post-reply sync on prep-model (state-mutation tools + <turn_prep> + <writer_reasoning> + written reply + POST prompt)
+        // Requests 4 & 5 = Stage 3 Post-sync on prep-model
         assert.strictEqual(seen[4]!.model, "prep-model")
         assert.include(seen[4]!.toolNames, "write_note")
         assert.include(seen[4]!.toolNames, "edit_note")
-        assert.include(seen[4]!.toolNames, "finish_post")
+        assert.include(seen[4]!.toolNames, "finish_stage")
         assert.notInclude(seen[4]!.toolNames, "roll_dice")
         assert.notInclude(seen[4]!.toolNames, "list_notes")
-        assert.include(seen[4]!.text, "PHASE_MARKER_ALL")
-        assert.include(seen[4]!.text, "PHASE_MARKER_POST")
-        assert.include(seen[4]!.text, "CUSTOM_POST_OVERRIDE for Mira")
-        assert.include(seen[4]!.text, "finish_post")
-        assert.notInclude(seen[4]!.text, "PHASE_MARKER_AGENTIC")
-        assert.notInclude(seen[4]!.text, "PHASE_MARKER_PREP")
-        assert.notInclude(seen[4]!.text, "PHASE_MARKER_WRITE")
+        assert.include(seen[4]!.text, "CUSTOM_WORKFLOW_POST_INSTRUCTIONS for Mira")
+        assert.notInclude(seen[4]!.text, "IGNORED_LEGACY_POST_PROMPT")
         assert.include(seen[4]!.text, "You slip past the guard into the torchlit hall.")
-        assert.include(seen[4]!.text, "<turn_prep>")
+        assert.include(seen[4]!.text, "<stage_handoff")
         assert.include(seen[4]!.text, "Stealth: 1d20+4 = ")
         assert.include(seen[4]!.text, "<writer_reasoning>")
         assert.include(seen[4]!.text, "SECRET_DM_PLAN: The captain is secretly a doppelganger.")
 
-        // Confirm Cast has HUD note updated by Phase 3 (HP 18/32)!
+        // Confirm Cast has HUD note updated by Stage 3 (HP 18/32)!
         const castAfter2 = yield* api.GetCast({ chatId: chat.id, forkId: chat.currentForkId, slotId: r2.entry.slotId })
         assert.strictEqual(castAfter2.hudNotes?.length, 1)
         assert.strictEqual(castAfter2.hudNotes![0]!.summary, "HP 18/32")
         assert.include(castAfter2.hudNotes![0]!.content, "HP 18/32")
 
-        // Confirm Request Inspector separates Write, Prep, and Post-sync into distinct exact phases:
-        // 1) Default (Write): pure Writer request — exact Writer messages (<turn_prep>, PHASE_MARKER_WRITE),
-        //    ONLY Write's attempt in Usage, ZERO tools, ZERO agentic steps!
+        // Confirm Request Inspector separates Prep, Reply, and Post-sync into distinct stages & phases:
         const writeInspect = yield* api.GetRunContext({ versionId: v2.id })
         assert.strictEqual(writeInspect.phase, "write")
+        assert.strictEqual(writeInspect.stageId, "reply")
         assert.deepStrictEqual(
           writeInspect.phases?.map((p) => ({
             phase: p.phase,
@@ -1738,24 +1794,16 @@ describe("Split-model Agentic RP (Prep → Write → Post + PromptPhase)", () =>
           writeInspect.requests.map((r) => r.modelKey),
           ["writer-model"]
         )
-        assert.isUndefined(writeInspect.toolDeclarations, "Write phase must have zero tool declarations")
+        assert.isUndefined(writeInspect.toolDeclarations, "Reply stage must have zero tool declarations")
         assert.isTrue(
-          writeInspect.messages.some((m) => m.content.includes("<turn_prep>")),
-          "Write Messages must include <turn_prep>"
-        )
-        assert.isTrue(
-          writeInspect.messages.some((m) => m.content.includes("PHASE_MARKER_WRITE")),
-          "Write Messages must include PHASE_MARKER_WRITE"
-        )
-        assert.isFalse(
-          writeInspect.messages.some((m) => m.content.includes("PHASE_MARKER_PREP")),
-          "Write Messages must not include PHASE_MARKER_PREP"
+          writeInspect.messages.some((m) => m.content.includes("<stage_handoff")),
+          "Reply Messages must include <stage_handoff>"
         )
         const writeTranscript = yield* api.GetRunTranscript({ versionId: v2.id })
-        assert.strictEqual(writeTranscript.entries.length, 0, "Write phase must have zero agentic steps")
-        assert.strictEqual(writeTranscript.tools.length, 0, "Write phase must have zero tools")
+        assert.strictEqual(writeTranscript.entries.length, 0, "Reply stage must have zero agentic steps")
+        assert.strictEqual(writeTranscript.tools.length, 0, "Reply stage must have zero tools")
 
-        // 2) Prep phase: exact Prep request (PHASE_MARKER_PREP, Prep tools, Prep's 2 requests & steps only)
+        // 2) Prep stage:
         const prepInspect = yield* api.GetRunContext({ versionId: v2.id, phase: "prep" })
         assert.strictEqual(prepInspect.phase, "prep")
         assert.strictEqual(prepInspect.model?.model, "prep-model")
@@ -1763,9 +1811,7 @@ describe("Split-model Agentic RP (Prep → Write → Post + PromptPhase)", () =>
           prepInspect.requests.map((r) => r.modelKey),
           ["prep-model", "prep-model"]
         )
-        assert.isDefined(prepInspect.toolDeclarations, "Prep phase must keep its tool declarations")
-        assert.isTrue(prepInspect.messages.some((m) => m.content.includes("PHASE_MARKER_PREP")))
-        assert.isFalse(prepInspect.messages.some((m) => m.content.includes("PHASE_MARKER_WRITE")))
+        assert.isDefined(prepInspect.toolDeclarations, "Prep stage must keep its tool declarations")
         const prepTranscript = yield* api.GetRunTranscript({ versionId: v2.id, phase: "prep" })
         assert.isTrue(
           prepTranscript.entries.some(
@@ -1774,11 +1820,11 @@ describe("Split-model Agentic RP (Prep → Write → Post + PromptPhase)", () =>
         )
         assert.isFalse(
           prepTranscript.entries.some(
-            (e) => e.role === "assistant" && e.parts.some((p) => p.type === "toolCall" && p.name === "finish_post")
+            (e) => e.role === "assistant" && e.parts.some((p) => p.type === "toolCall" && p.name === "write_note")
           )
         )
 
-        // 3) Post-sync phase: exact Post request (PHASE_MARKER_POST, written reply, Post's 2 requests & steps only)
+        // 3) Post-sync stage:
         const postInspect = yield* api.GetRunContext({ versionId: v2.id, phase: "post" })
         assert.strictEqual(postInspect.phase, "post")
         assert.strictEqual(postInspect.model?.model, "prep-model")
@@ -1786,14 +1832,13 @@ describe("Split-model Agentic RP (Prep → Write → Post + PromptPhase)", () =>
           postInspect.requests.map((r) => r.modelKey),
           ["prep-model", "prep-model"]
         )
-        assert.isTrue(postInspect.messages.some((m) => m.content.includes("PHASE_MARKER_POST")))
         assert.isTrue(
           postInspect.messages.some((m) => m.content.includes("You slip past the guard into the torchlit hall."))
         )
         const postTranscript = yield* api.GetRunTranscript({ versionId: v2.id, phase: "post" })
         assert.isTrue(
           postTranscript.entries.some(
-            (e) => e.role === "assistant" && e.parts.some((p) => p.type === "toolCall" && p.name === "finish_post")
+            (e) => e.role === "assistant" && e.parts.some((p) => p.type === "toolCall" && p.name === "write_note")
           )
         )
         assert.isFalse(
@@ -1805,7 +1850,7 @@ describe("Split-model Agentic RP (Prep → Write → Post + PromptPhase)", () =>
         const chatSteps2 = yield* api.GetRolloutSteps({ versionId: v2.id })
         assert.isFalse(
           chatSteps2.some((s) => s.kind === "text" && s.text.includes("You slip past the guard")),
-          "Chat Steps panel must not treat the Write turn as a step"
+          "Chat Steps panel must not treat the Reply turn as a step"
         )
 
         // Editing an agentic reply preserves BOTH its causal state (HUD note + working pin) AND its
@@ -1831,14 +1876,12 @@ describe("Split-model Agentic RP (Prep → Write → Post + PromptPhase)", () =>
         assert.strictEqual(castAfterEdit.hudNotes![0]!.summary, "HP 18/32")
         assert.strictEqual(castAfterEdit.workingPins?.length, 1)
         assert.strictEqual(castAfterEdit.workingPins![0]!.id, "guard-watch")
-        // VersionMetrics must NOT double-count or fabricate requests on the human edit.
         const metricsAfterEdit = yield* api.GetVersionMetrics({ versionIds: [v2.id, edited.version.id] })
         assert.strictEqual(metricsAfterEdit.length, 1)
         assert.strictEqual(metricsAfterEdit[0]!.versionId, v2.id)
         assert.deepStrictEqual(v2.splitPhases, ["prep", "write", "post"])
 
-        // Partial split swipe 1: Delete post-sync (synchronous, 0 new requests) drops Post-sync HUD
-        // while preserving reply text, Phase 1 working-context pin, and Prep/Write phases.
+        // Partial split swipe 1: Delete post-sync
         const { entry: slotBeforeDelPost } = yield* reader.GetSlot({ userId: me.id, slotId: r2.entry.slotId })
         const delPost = yield* api.SplitSwipe({
           versionId: v2.id,
@@ -1857,8 +1900,7 @@ describe("Split-model Agentic RP (Prep → Write → Post + PromptPhase)", () =>
         assert.strictEqual(castAfterDelPost.workingPins?.length, 1)
         assert.strictEqual(castAfterDelPost.workingPins![0]!.id, "guard-watch")
 
-        // Partial split swipe 2: Run post-sync on the deleted-post swipe -> runs ONLY Phase 3 (2 reqs),
-        // preserves reply text & working-context pin, writes new HUD (HP 14/32), never double-counts v2!
+        // Partial split swipe 2: Run post-sync on the deleted-post swipe -> runs ONLY Post (2 reqs)
         const runPost = yield* api.SplitSwipe({
           versionId: delPost.version.id,
           expectedRowVersion: delPost.rowVersion,
@@ -1869,7 +1911,7 @@ describe("Split-model Agentic RP (Prep → Write → Post + PromptPhase)", () =>
         assert.strictEqual(seen.length, 8)
         assert.strictEqual(seen[6]!.model, "prep-model")
         assert.include(seen[6]!.text, "You slip past the guard into the torchlit hall.")
-        assert.include(seen[6]!.text, "<turn_prep>")
+        assert.include(seen[6]!.text, "<stage_handoff")
         assert.include(seen[6]!.text, "SECRET_DM_PLAN: The captain is secretly a doppelganger.")
         assert.strictEqual(vRunPost.content, "You slip past the guard into the torchlit hall.")
         assert.deepStrictEqual(vRunPost.splitPhases, ["prep", "write", "post"])
@@ -1884,7 +1926,7 @@ describe("Split-model Agentic RP (Prep → Write → Post + PromptPhase)", () =>
         const runPostMetrics = yield* api.GetVersionMetrics({ versionIds: [vRunPost.id] })
         assert.strictEqual(runPostMetrics[0]!.requests, 2)
 
-        // Partial split swipe 3: Rewrite (keep prep) -> skips Prep, runs Write fresh + Post-sync fresh (3 reqs)!
+        // Partial split swipe 3: Rewrite (keep prep) -> skips Prep, runs Reply fresh + Post fresh (3 reqs)!
         const { entry: slotBeforeRewrite } = yield* reader.GetSlot({ userId: me.id, slotId: r2.entry.slotId })
         const rewrite = yield* api.SplitSwipe({
           versionId: v2.id,
@@ -1896,7 +1938,7 @@ describe("Split-model Agentic RP (Prep → Write → Post + PromptPhase)", () =>
         assert.strictEqual(seen.length, 11)
         assert.strictEqual(seen[8]!.model, "writer-model")
         assert.strictEqual(seen[8]!.toolNames.length, 0)
-        assert.include(seen[8]!.text, "<turn_prep>")
+        assert.include(seen[8]!.text, "<stage_handoff")
         assert.include(seen[8]!.text, "Stealth: 1d20+4 = ")
         assert.include(seen[8]!.text, "Torchlit hall guarded by two sentries.")
         assert.strictEqual(seen[9]!.model, "prep-model")
@@ -1914,14 +1956,12 @@ describe("Split-model Agentic RP (Prep → Write → Post + PromptPhase)", () =>
         const rewriteMetrics = yield* api.GetVersionMetrics({ versionIds: [vRewrite.id] })
         assert.strictEqual(rewriteMetrics[0]!.requests, 3)
 
-        // Turn 2 full swipe: Prep calls finish_prep({ pass: true }) -> Writer is NOT called, version is silent,
-        // and both Phase 1 + Phase 3 note mutations are cleanly reverted!
+        // Turn 2 full swipe: Prep calls finish_stage({ pass: true }) -> Reply & Post skipped, silent pass!
         const { entry: slot2 } = yield* reader.GetSlot({ userId: me.id, slotId: r2.entry.slotId })
         const swipe2 = yield* api.Regenerate({ slotId: slot2.slotId, expectedRowVersion: slot2.rowVersion })
         yield* eventually(() => finished(events, swipe2.version.id) !== undefined)
         const v2Swipe = finished(events, swipe2.version.id)!
         assert.strictEqual(v2Swipe.mark, "silent")
-        // Only 1 request made for the pass (step 11); Writer was skipped!
         assert.strictEqual(seen.length, 12)
         assert.strictEqual(seen[11]!.model, "prep-model")
         const castAfterSwipe = yield* api.GetCast({
@@ -1931,8 +1971,7 @@ describe("Split-model Agentic RP (Prep → Write → Post + PromptPhase)", () =>
         })
         assert.isUndefined(castAfterSwipe.hudNotes)
 
-        // Chat running cost total counts every finished llm_request exactly once (zero double-counting),
-        // and includes rolling 24h / 6h / 2h / 1h window totals.
+        // Chat running cost total counts every finished llm_request exactly once
         const chatCost = yield* api.GetChatCost({ chatId: chat.id })
         assert.strictEqual(chatCost.chatId, chat.id)
         assert.strictEqual(chatCost.totalRequests, seen.length)
@@ -1955,7 +1994,7 @@ describe("Split-model Agentic RP (Prep → Write → Post + PromptPhase)", () =>
   )
 
   it.live(
-    "supports research_writer, research_agent (DM tools on Write), and single + independent postSyncModel workflows",
+    "supports builtin:research-writer, builtin:ttrpg-research-gm (DM tools on Reply), and Reply + Post workflows",
     () => {
       const config = testConfig()
       const seen: Array<{
@@ -1978,16 +2017,16 @@ describe("Split-model Agentic RP (Prep → Write → Post + PromptPhase)", () =>
                 text: JSON.stringify(req.body)
               })
               const step = reqIndex++
-              // Turn 1 (`research_writer`): Prep short-circuits with empty finish_prep -> Write plain prose (0 tools)
+              // Turn 1 (`builtin:research-writer`): Prep short-circuits with empty finish_stage -> Reply plain prose (0 tools)
               if (step === 0) {
-                sse(res, [...toolCall("rw_done", "finish_prep", {}), "[DONE]"])
+                sse(res, [...toolCall("rw_done", "finish_stage", {}), "[DONE]"])
                 return
               }
               if (step === 1) {
                 sse(res, [...textReply("Quiet tavern evening."), "[DONE]"])
                 return
               }
-              // Turn 2 (`research_agent`): Prep pins research -> Write rolls dice & sends message!
+              // Turn 2 (`builtin:ttrpg-research-gm`): Researcher pins research -> Reply rolls dice & sends message!
               if (step === 2) {
                 sse(res, [
                   ...toolCall("ra_pin", "pin_context", {
@@ -2000,7 +2039,7 @@ describe("Split-model Agentic RP (Prep → Write → Post + PromptPhase)", () =>
                 return
               }
               if (step === 3) {
-                sse(res, [...toolCall("ra_finish", "finish_prep", { brief: "Lock DC 14." }), "[DONE]"])
+                sse(res, [...toolCall("ra_finish", "finish_stage", { brief: "Lock DC 14." }), "[DONE]"])
                 return
               }
               if (step === 4) {
@@ -2014,7 +2053,7 @@ describe("Split-model Agentic RP (Prep → Write → Post + PromptPhase)", () =>
                 ])
                 return
               }
-              // Turn 3 (`single` + independent `postSyncModel: "write"`): Write sends reply -> Post-sync writes HUD note!
+              // Turn 3 (Reply + Post workflow): Reply sends message -> Post writes HUD note!
               if (step === 6) {
                 sse(res, [...toolCall("sp_send", "send_message", { message: "You pocket the silver key." }), "[DONE]"])
                 return
@@ -2032,7 +2071,7 @@ describe("Split-model Agentic RP (Prep → Write → Post + PromptPhase)", () =>
                 return
               }
               if (step === 8) {
-                sse(res, [...toolCall("sp_post_done", "finish_post", {}), "[DONE]"])
+                sse(res, [...toolCall("sp_post_done", "finish_stage", {}), "[DONE]"])
                 return
               }
               sse(res, [...textReply("Fallback."), "[DONE]"])
@@ -2052,52 +2091,45 @@ describe("Split-model Agentic RP (Prep → Write → Post + PromptPhase)", () =>
           modelKey: "writer-model",
           model: {},
           mira: { description: "An impartial tabletop DM." },
-          state: [
-            { key: "agent.enabled", value: { on: true } },
-            {
-              key: "agent.tools",
-              value: {
-                tools: ["roll_dice", "list_notes", "write_note", "edit_note", "pin_context", "unpin_context"]
-              }
-            },
-            { key: "agent.split_mode", value: { mode: "research_writer" } },
-            { key: "agent.prep_model", value: { pick: "same" } },
-            { key: "agent.post_sync_model", value: { pick: "off" } }
-          ]
+          before: (c) =>
+            api.ChangeCast({
+              chatId: c.id,
+              forkId: c.currentForkId,
+              slotId: c.activeLeafSlotId,
+              change: { _tag: "Workflow", ref: "builtin:research-writer" }
+            })
         })
 
-        // Turn 1 (`research_writer` on same model): Prep gets research/pin tools ONLY (NO roll_dice / write_note / edit_note); Write gets 0 tools!
+        // Turn 1 (`builtin:research-writer` on main model fallback): Researcher has research/pin tools ONLY; Reply has 0 tools!
         assert.strictEqual(v1.content, "Quiet tavern evening.")
         assert.strictEqual(seen.length, 2)
         assert.strictEqual(seen[0]!.model, "writer-model")
         assert.include(seen[0]!.toolNames, "pin_context")
         assert.include(seen[0]!.toolNames, "list_notes")
-        assert.include(seen[0]!.toolNames, "finish_prep")
+        assert.include(seen[0]!.toolNames, "finish_stage")
         assert.notInclude(seen[0]!.toolNames, "roll_dice")
         assert.notInclude(seen[0]!.toolNames, "write_note")
         assert.notInclude(seen[0]!.toolNames, "edit_note")
         assert.strictEqual(seen[1]!.model, "writer-model")
         assert.strictEqual(seen[1]!.toolNames.length, 0)
 
-        // Add prep-model and switch to `research_agent`!
+        // Add prep-model, bind `agent` slot to prep-model, and switch to `builtin:ttrpg-research-gm`!
         const conns = yield* api.ListConnections()
         const connId = conns[0]!.id
         const prepModel = yield* api.AddUserModel({ connectionId: connId, key: "prep-model", overrides: {} })
         const me = yield* api.Whoami()
-        yield* api.ChangeCast({
-          chatId: chat.id,
-          forkId: chat.currentForkId,
-          slotId: v1.slotId as SlotId,
-          change: { _tag: "SplitMode", mode: "research_agent" }
+        yield* api.SetSlotModelBinding({
+          scopeKey: slotScopeKey("builtin:ttrpg-research-gm", "builtin", "model", "fast"),
+          picks: [formatModelSlotPick({ connection: connId, model: prepModel.id })]
         })
         yield* api.ChangeCast({
           chatId: chat.id,
           forkId: chat.currentForkId,
           slotId: v1.slotId as SlotId,
-          change: { _tag: "PrepModel", pick: `${connId} ${prepModel.id}` }
+          change: { _tag: "Workflow", ref: "builtin:ttrpg-research-gm" }
         })
 
-        // Turn 2 (`research_agent`): Prep gets research/pin tools ONLY; Write gets DM tools (roll_dice/notes) + <turn_prep> and NO pin_context!
+        // Turn 2 (`builtin:ttrpg-research-gm`): Researcher gets research/pin tools ONLY; Reply gets DM tools + <stage_handoff> and NO pin_context!
         const u2 = yield* posted(
           api.SendMessage({
             chatId: chat.id,
@@ -2111,12 +2143,10 @@ describe("Split-model Agentic RP (Prep → Write → Post + PromptPhase)", () =>
         const v2 = finished(events, r2.entry.version.id)!
         assert.strictEqual(v2.content, "The tumbler clicks open cleanly.")
         assert.strictEqual(seen.length, 6)
-        // Prep (steps 2 & 3):
         assert.strictEqual(seen[2]!.model, "prep-model")
         assert.include(seen[2]!.toolNames, "pin_context")
         assert.notInclude(seen[2]!.toolNames, "roll_dice")
         assert.notInclude(seen[2]!.toolNames, "write_note")
-        // Write (steps 4 & 5): DM tools only + <turn_prep>, NO pin_context!
         assert.strictEqual(seen[4]!.model, "writer-model")
         assert.include(seen[4]!.toolNames, "roll_dice")
         assert.include(seen[4]!.toolNames, "write_note")
@@ -2125,27 +2155,60 @@ describe("Split-model Agentic RP (Prep → Write → Post + PromptPhase)", () =>
         assert.include(seen[4]!.toolNames, "send_message")
         assert.notInclude(seen[4]!.toolNames, "pin_context")
         assert.notInclude(seen[4]!.toolNames, "unpin_context")
-        assert.include(seen[4]!.text, "<turn_prep>")
+        assert.include(seen[4]!.text, "<stage_handoff")
         assert.include(seen[4]!.text, "Lock DC 14.")
-        // Inspector cleanly separates Prep and agentic Write (Write shows its real toolDeclarations & transcript!).
         const raWriteInspect = yield* api.GetRunContext({ versionId: v2.id, phase: "write" })
         assert.strictEqual(raWriteInspect.phase, "write")
         assert.isDefined(raWriteInspect.toolDeclarations)
         const raWriteTranscript = yield* api.GetRunTranscript({ versionId: v2.id, phase: "write" })
         assert.isAbove(raWriteTranscript.entries.length, 0)
 
-        // Turn 3 (`single` + independent `postSyncModel: "write"`): NO Prep; Write has all tools; Post-sync runs right after on writer-model!
+        // Turn 3 (Reply + Post workflow on writer-model): NO Prep; Reply has tools; Post runs right after on writer-model!
+        const replyPostDoc: WorkflowDoc = {
+          schema_version: WORKFLOW_SCHEMA_VERSION,
+          slots: {
+            models: [builtinModelSlot("main")],
+            presets: [builtinPresetSlot("main")],
+            tools: []
+          },
+          stages: [
+            {
+              id: "reply",
+              name: "Reply",
+              enabled: true,
+              kind: "reply",
+              after: [],
+              blocking: true,
+              modelSlot: "main",
+              presetSlot: "main",
+              builtinTools: ["roll_dice", "pin_context", "list_notes"],
+              toolSlots: [],
+              outputContract: "send_message",
+              instructions: "",
+              handoffs: []
+            },
+            {
+              id: "post",
+              name: "Post-sync",
+              enabled: true,
+              kind: "stage",
+              after: ["reply"],
+              blocking: true,
+              modelSlot: "main",
+              presetSlot: "main",
+              builtinTools: ["write_note", "edit_note"],
+              toolSlots: [],
+              instructions: "Sync notes after the reply.",
+              handoffs: []
+            }
+          ]
+        }
+        const replyPostRef = yield* api.CreateWorkflow({ label: "Reply + Post WF", doc: replyPostDoc })
         yield* api.ChangeCast({
           chatId: chat.id,
           forkId: chat.currentForkId,
           slotId: r2.entry.slotId,
-          change: { _tag: "SplitMode", mode: "single" }
-        })
-        yield* api.ChangeCast({
-          chatId: chat.id,
-          forkId: chat.currentForkId,
-          slotId: r2.entry.slotId,
-          change: { _tag: "PostSyncModel", pick: "write" }
+          change: { _tag: "Workflow", ref: replyPostRef.id }
         })
         const u3 = yield* posted(
           api.SendMessage({
@@ -2167,13 +2230,13 @@ describe("Split-model Agentic RP (Prep → Write → Post + PromptPhase)", () =>
         assert.include(seen[6]!.toolNames, "send_message")
         assert.strictEqual(seen[7]!.model, "writer-model")
         assert.include(seen[7]!.toolNames, "write_note")
-        assert.include(seen[7]!.toolNames, "finish_post")
+        assert.include(seen[7]!.toolNames, "finish_stage")
         assert.notInclude(seen[7]!.toolNames, "roll_dice")
         const castAfter3 = yield* api.GetCast({ chatId: chat.id, forkId: chat.currentForkId, slotId: r3.entry.slotId })
         assert.strictEqual(castAfter3.hudNotes?.length, 1)
         assert.strictEqual(castAfter3.hudNotes![0]!.summary, "Silver key")
 
-        // Delete post-sync on a `single + post` turn cleanly drops the Post-sync HUD note!
+        // Delete post-sync cleanly drops the Post-sync HUD note!
         const { entry: slot3 } = yield* reader.GetSlot({ userId: me.id, slotId: r3.entry.slotId })
         const delPost3 = yield* api.SplitSwipe({
           versionId: v3.id,

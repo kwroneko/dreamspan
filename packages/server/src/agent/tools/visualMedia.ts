@@ -10,7 +10,7 @@ import { Effect } from "effect"
 import type { ImageGenerationMeta } from "../../db/ops.ts"
 import type { ImageAspectRatio, ImageGenReference, ImageReferenceRole } from "../../providers/imageGen.ts"
 import { savedToolResult } from "../toolData.ts"
-import type { RolloutTool, ToolContext, ToolOutput } from "../tools.ts"
+import type { BoundImageModel, RolloutTool, ToolContext, ToolOutput } from "../tools.ts"
 
 const VALID_BUILTIN_ASPECT_RATIOS = new Set<ImageAspectRatio>(["1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3"])
 
@@ -91,6 +91,7 @@ const listAssetsTool: RolloutTool<Static<typeof listAssetsParams>> = {
           chatId: ctx.chatId,
           forkId: ctx.forkId,
           leafSlotId: ctx.leafSlotId,
+          versionId: ctx.versionId,
           rolloutId: ctx.rolloutId
         })
         const q = query?.trim().toLowerCase() ?? ""
@@ -193,45 +194,49 @@ const ReferenceSpecSchema = Type.Object(
   strict
 )
 
+const generateImageBaseFields = {
+  prompt: Type.String({
+    minLength: 1,
+    maxLength: 8000,
+    description: "Detailed visual prompt describing subject, composition, lighting, setting, mood, and style."
+  }),
+  negative_prompt: Type.Optional(Type.String({ maxLength: 2000 })),
+  variation_of: Type.Optional(
+    Type.String({
+      minLength: 1,
+      maxLength: 100,
+      description:
+        "Optional mediaId of an existing image to make a variation of: automatically inherits its stored generation settings (model, aspect_ratio, negative_prompt, steps, scale, transparent) unless overridden, and passes it as a visual reference."
+    })
+  ),
+  aspect_ratio: Type.Optional(AspectRatioSchema),
+  reference_media_ids: Type.Optional(
+    Type.Array(Type.String({ minLength: 1, maxLength: 100 }), {
+      maxItems: 4,
+      description:
+        "Optional mediaIds (card portraits, saved character sheets, or previous scene images) for consistency."
+    })
+  ),
+  references: Type.Optional(
+    Type.Array(ReferenceSpecSchema, {
+      maxItems: 4,
+      description:
+        "Optional structured references with role ('character', 'style', 'outfit', 'scene') and optional caption/strength."
+    })
+  ),
+  transparent: Type.Optional(
+    Type.Boolean({
+      description: "Request transparent background where supported (e.g. NovelAI V5 / OpenAI Images / OpenRouter)."
+    })
+  ),
+  seed: Type.Optional(Type.Integer({ minimum: 0, maximum: 4294967295 })),
+  steps: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })),
+  scale: Type.Optional(Type.Number({ minimum: 0, maximum: 30 }))
+}
+
 const generateImageParams = Type.Object(
   {
-    prompt: Type.String({
-      minLength: 1,
-      maxLength: 8000,
-      description: "Detailed visual prompt describing subject, composition, lighting, setting, mood, and style."
-    }),
-    negative_prompt: Type.Optional(Type.String({ maxLength: 2000 })),
-    variation_of: Type.Optional(
-      Type.String({
-        minLength: 1,
-        maxLength: 100,
-        description:
-          "Optional mediaId of an existing image to make a variation of: automatically inherits its stored generation settings (model, aspect_ratio, negative_prompt, steps, scale, transparent) unless overridden, and passes it as a visual reference."
-      })
-    ),
-    aspect_ratio: Type.Optional(AspectRatioSchema),
-    reference_media_ids: Type.Optional(
-      Type.Array(Type.String({ minLength: 1, maxLength: 100 }), {
-        maxItems: 4,
-        description:
-          "Optional mediaIds (card portraits, saved character sheets, or previous scene images) for consistency."
-      })
-    ),
-    references: Type.Optional(
-      Type.Array(ReferenceSpecSchema, {
-        maxItems: 4,
-        description:
-          "Optional structured references with role ('character', 'style', 'outfit', 'scene') and optional caption/strength."
-      })
-    ),
-    transparent: Type.Optional(
-      Type.Boolean({
-        description: "Request transparent background where supported (e.g. NovelAI V5 / OpenAI Images / OpenRouter)."
-      })
-    ),
-    seed: Type.Optional(Type.Integer({ minimum: 0, maximum: 4294967295 })),
-    steps: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })),
-    scale: Type.Optional(Type.Number({ minimum: 0, maximum: 30 })),
+    ...generateImageBaseFields,
     model: Type.Optional(
       Type.String({
         maxLength: 300,
@@ -243,11 +248,70 @@ const generateImageParams = Type.Object(
   strict
 )
 
+const generateImageSingleModelParams = Type.Object({ ...generateImageBaseFields }, strict)
+
+const boundModelDisplayName = (entry: BoundImageModel): string =>
+  entry.label?.trim() || entry.modelKey?.trim() || entry.model
+
+const formatBoundImageModelLine = (entry: BoundImageModel, index: number): string => {
+  const name = boundModelDisplayName(entry)
+  const note = entry.note?.trim()
+  return note ? `${index + 1}. ${name} (${note})` : `${index + 1}. ${name}`
+}
+
+const matchBoundImageModel = (models: ReadonlyArray<BoundImageModel>, query: string): BoundImageModel | undefined => {
+  const trimmed = query.trim()
+  if (!trimmed) return models[0]
+  if (/^\d+$/.test(trimmed)) {
+    const idx = Number.parseInt(trimmed, 10)
+    if (idx >= 1 && idx <= models.length) return models[idx - 1]
+  }
+  const lower = trimmed.toLowerCase()
+  for (let i = 0; i < models.length; i++) {
+    const m = models[i]!
+    const display = boundModelDisplayName(m)
+    const fullLine = formatBoundImageModelLine(m, i)
+    const candidates = [
+      `${m.connection} ${m.model}`,
+      m.label?.trim(),
+      m.modelKey?.trim(),
+      m.model,
+      display,
+      fullLine,
+      `${i + 1}. ${display}`
+    ].filter((c): c is string => Boolean(c))
+    if (candidates.some((c) => c.toLowerCase() === lower)) return m
+  }
+  return undefined
+}
+
+const generateImageDescriptionBase =
+  "Generate a draft image (or pass variation_of=<mediaId> to inherit an existing image's settings and use it as a reference while modifying the prompt). Returns a mediaId (and displays the image if you have vision so you can inspect quality before committing). Does NOT attach the image to the message or change the background automatically — call attach_image, set_chat_background, or save_asset with the returned mediaId once satisfied."
+
 const resolveImageTarget = (
   ctx: ToolContext,
   override?: string
 ): Effect.Effect<{ readonly connectionId: ConnectionId; readonly modelId: ModelId }, Error> =>
   Effect.gen(function* () {
+    const bound = ctx.media?.availableImageModels
+    if (bound !== undefined) {
+      if (bound.length === 0) {
+        return yield* Effect.fail(
+          new Error("No image model is bound to this workflow stage. Bind one in the stage's tool slots.")
+        )
+      }
+      const trimmed = override?.trim()
+      if (!trimmed) {
+        return { connectionId: bound[0]!.connection, modelId: bound[0]!.model }
+      }
+      const hit = matchBoundImageModel(bound, trimmed)
+      if (hit) return { connectionId: hit.connection, modelId: hit.model }
+      const allowed = bound.map((m, i) => formatBoundImageModelLine(m, i)).join("; ")
+      return yield* Effect.fail(
+        new Error(`Image model "${trimmed}" is not bound to this stage. Allowed models: ${allowed}.`)
+      )
+    }
+
     const trimmed = override?.trim()
     if (trimmed) {
       const space = trimmed.indexOf(" ")
@@ -278,7 +342,7 @@ const resolveImageTarget = (
     const def = ctx.media?.defaultImageModel
     if (def) return { connectionId: def.connection, modelId: def.model }
     return yield* Effect.fail(
-      new Error("No default image model is configured. Pick one in Settings → Image models or This chat → Tools.")
+      new Error("No default image model is configured. Bind one in the Tools picker or Settings → Image models.")
     )
   })
 
@@ -288,9 +352,42 @@ const generateImageTool: RolloutTool<Static<typeof generateImageParams>> = {
   label: "Generated an image",
   effect: "read",
   explanation: "Generate an image with the configured image model (supports character/scene references and vision QA).",
-  description:
-    "Generate a draft image using the chat or account's image model (or pass variation_of=<mediaId> to inherit an existing image's settings and use it as a reference while modifying the prompt). Returns a mediaId (and displays the image if you have vision so you can inspect quality before committing). Does NOT attach the image to the message or change the background automatically — call attach_image, set_chat_background, or save_asset with the returned mediaId once satisfied.",
+  description: generateImageDescriptionBase,
   parameters: generateImageParams,
+  offerFor: (context) => {
+    const bound = context.availableImageModels
+    if (bound === undefined) return Effect.succeed(generateImageTool as RolloutTool<never>)
+    if (bound.length === 0) return Effect.succeed(null)
+    if (bound.length === 1) {
+      const single = bound[0]!
+      const label = boundModelDisplayName(single)
+      const note = single.note?.trim() ? ` (${single.note.trim()})` : ""
+      return Effect.succeed({
+        ...generateImageTool,
+        description: `${generateImageDescriptionBase}\n\nBound image model: ${label}${note}.`,
+        parameters: generateImageSingleModelParams
+      } as unknown as RolloutTool<never>)
+    }
+    const lines = bound.map((m, i) => formatBoundImageModelLine(m, i))
+    const listText = lines.join("\n")
+    const paramSummary = lines.join("; ")
+    return Effect.succeed({
+      ...generateImageTool,
+      description: `${generateImageDescriptionBase}\n\nAvailable image models (select via \`model\` by number, label, or model key; defaults to 1 if omitted):\n${listText}`,
+      parameters: Type.Object(
+        {
+          ...generateImageBaseFields,
+          model: Type.Optional(
+            Type.String({
+              maxLength: 300,
+              description: `Which bound image model to use: ${paramSummary}. Omit to default to 1 (${boundModelDisplayName(bound[0]!)}).`
+            })
+          )
+        },
+        strict
+      )
+    } as unknown as RolloutTool<never>)
+  },
   summarize: ({ prompt, aspect_ratio }) =>
     `${aspect_ratio ? `[${aspect_ratio}] ` : ""}${prompt.replace(/\s+/g, " ").trim().slice(0, 80)}`,
   execute: (ctx, args) =>

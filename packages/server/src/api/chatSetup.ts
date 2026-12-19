@@ -74,6 +74,35 @@ const toEvent = (change: Exclude<CastChange, { readonly _tag: "Persona" }>): Sta
       return { key: "model.unbind", value: {} }
     case "DefaultPreset":
       return { key: "preset.unbind", value: {} }
+    case "Workflow":
+      return change.ref === null
+        ? { key: "workflow.unbind", value: {} }
+        : {
+            key: "workflow.binding",
+            value: {
+              ref: change.ref,
+              ...(change.revision === undefined ? {} : { revision: change.revision })
+            }
+          }
+    case "SlotModel":
+      return change.picks === null
+        ? { key: "slot.model.unbind", value: { scopeKey: change.scopeKey } }
+        : { key: "slot.model.binding", value: { scopeKey: change.scopeKey, picks: change.picks } }
+    case "SlotPreset":
+      return change.ref === null
+        ? { key: "slot.preset.unbind", value: { scopeKey: change.scopeKey } }
+        : {
+            key: "slot.preset.binding",
+            value: {
+              scopeKey: change.scopeKey,
+              ref: change.ref,
+              ...(change.revision === undefined ? {} : { revision: change.revision })
+            }
+          }
+    case "SlotTool":
+      return change.items === null
+        ? { key: "slot.tool.unbind", value: { scopeKey: change.scopeKey } }
+        : { key: "slot.tool.binding", value: { scopeKey: change.scopeKey, items: change.items } }
     case "SubagentModels":
       return { key: "subagents.models", value: { picks: change.picks } }
     case "RefusalRetry":
@@ -760,6 +789,31 @@ export const makeChatSetupHandlers = Effect.gen(function* () {
       ...(state.refusalRetry ? { refusalRetry: state.refusalRetry } : {}),
       preset: (state.presetBindings[""]?.ref ?? null) as Cast["preset"],
       presetLocked: state.presetBindings[""] !== undefined,
+      ...(state.workflowBinding
+        ? {
+            workflowBinding: {
+              ref: state.workflowBinding.ref,
+              ...(state.workflowBinding.revision === undefined
+                ? {}
+                : { revision: state.workflowBinding.revision as RevisionId })
+            }
+          }
+        : {}),
+      ...(state.slotModelBindings ? { slotModelBindings: state.slotModelBindings } : {}),
+      ...(state.slotPresetBindings
+        ? {
+            slotPresetBindings: Object.fromEntries(
+              Object.entries(state.slotPresetBindings).map(([k, v]) => [
+                k,
+                {
+                  ref: v.ref,
+                  ...(v.revision === undefined ? {} : { revision: v.revision as RevisionId })
+                }
+              ])
+            )
+          }
+        : {}),
+      ...(state.slotToolBindings ? { slotToolBindings: state.slotToolBindings } : {}),
       lorebooks: state.lorebooks as Cast["lorebooks"],
       cardLorebooksOff: Object.entries(state.embeddedLorebooks).flatMap(([entity, on]) =>
         on ? [] : [entity as Cast["cardLorebooksOff"][number]]

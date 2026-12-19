@@ -1,53 +1,57 @@
-// Non-blocking 4th-role Sidecar runner (spec/IMAGE-MODELS-AND-SIDECAR.md §4):
-// executes sidecar turns as linked child rollouts (`spawned_by_rollout_id`, `role = 'sidecar'`)
-// either concurrently with Write (`during_write` after Prep) or non-blocking after Write (`after_write`),
-// as well as on-demand via `RunSidecar`. Preserves KV-cache prefix alignment when sharing a model
-// with Prep or Write.
+// Generalized non-blocking background stage runner (spec/WORKFLOWS.md §5.5):
+// executes any `blocking: false` workflow stage as a linked child rollout
+// (`spawned_by_rollout_id`, `role = 'sidecar'`), tracked independently per `(versionId, stageId)`
+// so multiple background stages can run concurrently, chain off each other, stream live progress
+// with `{ stageId, stageName }`, and be individually stopped or manually re-run.
 import type { RolloutStep } from "@dreamspan/shared/agent.ts"
-import {
-  parseImageModelPick,
-  parsePostSyncModelPick,
-  parsePrepModelPick,
-  resolveAgentSettings
-} from "@dreamspan/shared/agentDefaults.ts"
-import { sidecarContract, sidecarInstructions } from "@dreamspan/shared/agentInstructions.ts"
 import type { ChatId, ForkId, SlotId, VersionId } from "@dreamspan/shared/chat.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import { NotFound } from "@dreamspan/shared/errors.ts"
 import { uuidv7 } from "@dreamspan/shared/id.ts"
-import type { RefId, RevisionId } from "@dreamspan/shared/library.ts"
+import type { RevisionId } from "@dreamspan/shared/library.ts"
 import type { ConnectionId, ModelId } from "@dreamspan/shared/providers.ts"
 import { foldState, type FoldableEvent } from "@dreamspan/shared/state.ts"
+import {
+  planWorkflowStages,
+  type PlannedStage,
+  type PresetSlotChoice,
+  type ResolvedWorkflowSlots
+} from "@dreamspan/shared/workflowResolution.ts"
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
-import { Cause, Context, Effect, Exit, Fiber, Layer, Option, Stream } from "effect"
+import { Cause, Context, Effect, Exit, Fiber, Layer, Option, Semaphore, Stream } from "effect"
 import { makePermit } from "../agent/approvals.ts"
 import { dispatcherDefinition } from "../agent/dispatcher.ts"
-import { loadingWireFor, planToolLoading, type skillMarkerInput } from "../agent/loadingPlan.ts"
+import { loadingWireFor, offerableTools, planToolLoading, skillMarkerInput } from "../agent/loadingPlan.ts"
 import { makeRolloutMediaHost } from "../agent/mediaHost.ts"
-import { DEFAULT_SIDECAR_TOOL_IDS, buildTurnPrep, extractSplitPrep } from "../agent/splitTurn.ts"
 import { frozenOffer } from "../agent/toolLoading.ts"
-import { type FrozenTool, type RolloutTool, finishSidecarDefinition, frozenTool } from "../agent/tools.ts"
-import {
-  type McpWorkshopEntry,
-  enabledSidecarServers,
-  mcpLoadingOverrides,
-  mcpOfferTools,
-  mcpSkillOf,
-  readResultTool
-} from "../agent/tools/mcp.ts"
+import { type BoundImageModel, type FrozenTool, type RolloutTool, frozenTool, offeredFor } from "../agent/tools.ts"
+import { type McpWorkshopEntry, mcpLoadingOverrides, mcpSkillOf } from "../agent/tools/mcp.ts"
 import { VISUAL_MEDIA_TOOL_IDS } from "../agent/tools/visualMedia.ts"
 import { buildStoryAssetsManifest } from "../agent/visualAssetsManifest.ts"
+import {
+  buildIncomingHandoffs,
+  dependsOnStage,
+  finishStageDefinition,
+  makeLiveStageMcpPolicy,
+  reconstructStageHandoff,
+  resolveStageTools,
+  sliceTranscriptStages,
+  stageContractText,
+  type CompletedStageResult,
+  type StageHandoffPayload
+} from "../agent/workflowEngine.ts"
 import type { Generation } from "../assembler/types.ts"
 import { AppConfig } from "../config.ts"
 import { Reader, Writer } from "../db/Database.ts"
-import { executionRegistry, toolForKind } from "../execution.ts"
+import { executionRegistry } from "../execution.ts"
+import { WorkshopFiles } from "../files/WorkshopFiles.ts"
 import { MediaHolds } from "../importer/MediaHolds.ts"
 import { McpConnections } from "../mcp/McpConnections.ts"
 import { Providers } from "../providers/Providers.ts"
 import { ChatHub } from "./ChatHub.ts"
+import type { GenerationRequest } from "./Generator.ts"
 import { hydrateMessageImages } from "./messageImages.ts"
 import { Notices } from "./Notices.ts"
-import type { GenerationRequest } from "./Generator.ts"
 
 export interface SidecarLaunchInput {
   readonly userId: UserId
@@ -57,12 +61,19 @@ export interface SidecarLaunchInput {
   readonly versionId: VersionId
   readonly parentRolloutId: string
   readonly leafSlotId: SlotId | null
+  readonly stageId: string
+  readonly stageName: string
+  readonly plannedStage: PlannedStage
+  readonly startsBeforeReply: boolean
   readonly model: { readonly connection: ConnectionId; readonly model: ModelId }
+  readonly preset?: PresetSlotChoice | undefined
   readonly defaultImageModel?: { readonly connection: ConnectionId; readonly model: ModelId } | null
-  readonly timing: "during_write" | "after_write"
+  readonly availableImageModels?: ReadonlyArray<BoundImageModel> | undefined
   readonly tools: ReadonlyArray<RolloutTool<never>>
   readonly mcpServers?: ReadonlyArray<McpWorkshopEntry>
   readonly mcpChoices?: Readonly<Record<string, boolean>>
+  readonly subagentModelPicks?: ReadonlyArray<string> | undefined
+  readonly workingBudget?: number | undefined
   readonly assemblyNow?: number
   readonly partialBatch?: boolean
   readonly admittedLore?: {
@@ -70,23 +81,30 @@ export interface SidecarLaunchInput {
     readonly lore: ReadonlyArray<{ readonly entry: string; readonly probability: number }>
   }
   readonly referenceManifest?: string
-  readonly markerSkills?: ReturnType<typeof skillMarkerInput>
-  readonly turnPrep?: string
+  readonly stageHandoffs?: string
   readonly writtenReply?: string
   readonly writtenReasoning?: string
   readonly speakerCardOnly: boolean
   readonly turnCap?: number
   readonly request: GenerationRequest
+  readonly chatStateMutex?: Semaphore.Semaphore | undefined
+  /** Invoked after this background stage finishes successfully (for chaining dependent background stages). */
+  readonly onComplete?: (outcome: CompletedStageResult) => Effect.Effect<void>
 }
 
 interface ActiveSidecar {
+  readonly key: string
   readonly userId: UserId
   readonly chatId: ChatId
   readonly versionId: VersionId
+  readonly stageId: string
+  readonly stageName: string
   label: string
   steps: ReadonlyArray<RolloutStep>
   fiber: Fiber.Fiber<void, never> | undefined
 }
+
+const activeKey = (versionId: VersionId, stageId: string) => `${versionId}:${stageId}`
 
 const currentLabelOf = (steps: ReadonlyArray<RolloutStep>): string => {
   const running = [...steps].reverse().find((s) => s.kind === "tool" && s.status === "running")
@@ -98,23 +116,16 @@ const currentLabelOf = (steps: ReadonlyArray<RolloutStep>): string => {
   return "Working…"
 }
 
-const presetBindingOf = (state: ReturnType<typeof foldState>) => {
-  const b = state.presetBindings[""]
-  if (!b) return null
-  return {
-    ...(b.ref ? { ref: b.ref as RefId } : {}),
-    ...(b.revision ? { revision: b.revision as RevisionId } : {})
-  }
-}
-
 export class SidecarRunner extends Context.Service<
   SidecarRunner,
   {
     readonly launch: (input: SidecarLaunchInput) => Effect.Effect<void>
-    readonly cancelInternal: (versionId: VersionId) => Effect.Effect<void>
-    readonly stop: (userId: UserId, versionId: VersionId) => Effect.Effect<boolean>
+    readonly cancelInternal: (versionId: VersionId, stageId?: string) => Effect.Effect<void>
+    readonly stop: (userId: UserId, versionId: VersionId, stageId?: string) => Effect.Effect<boolean>
     readonly liveIn: (chatId: ChatId) => Array<{
       readonly versionId: VersionId
+      readonly stageId: string
+      readonly stageName: string
       readonly label?: string
       readonly steps?: ReadonlyArray<RolloutStep>
     }>
@@ -122,6 +133,9 @@ export class SidecarRunner extends Context.Service<
       readonly userId: UserId
       readonly versionId: VersionId
       readonly forkId?: ForkId | null
+      readonly stageId?: string | undefined
+      /** When true alongside `stageId`, also cascade and chain dependent background stages. */
+      readonly cascade?: boolean | undefined
     }) => Effect.Effect<boolean, NotFound>
   }
 >()("rp/chat/SidecarRunner") {
@@ -136,17 +150,46 @@ export class SidecarRunner extends Context.Service<
       const execution = yield* executionRegistry
       const providersOpt = yield* Effect.serviceOption(Providers)
       const mcpOpt = yield* Effect.serviceOption(McpConnections)
+      const workshopFilesOpt = yield* Effect.serviceOption(WorkshopFiles)
       const holdsOpt = yield* Effect.serviceOption(MediaHolds)
       const scope = yield* Effect.scope
 
-      const active = new Map<VersionId, ActiveSidecar>()
+      const active = new Map<string, ActiveSidecar>()
+      const versionMutexes = new Map<VersionId, Semaphore.Semaphore>()
+      const getVersionMutex = (versionId: VersionId): Semaphore.Semaphore => {
+        let mutex = versionMutexes.get(versionId)
+        if (!mutex) {
+          mutex = Semaphore.makeUnsafe(1)
+          versionMutexes.set(versionId, mutex)
+        }
+        return mutex
+      }
+      const pruneVersionMutex = (versionId: VersionId) => {
+        for (const entry of active.values()) {
+          if (entry.versionId === versionId) return
+        }
+        versionMutexes.delete(versionId)
+      }
 
-      const cancelInternal = (versionId: VersionId) =>
+      const cancelInternal = (versionId: VersionId, stageId?: string) =>
         Effect.gen(function* () {
-          const entry = active.get(versionId)
-          if (!entry) return
-          active.delete(versionId)
-          if (entry.fiber) yield* Fiber.interrupt(entry.fiber)
+          if (stageId !== undefined) {
+            const key = activeKey(versionId, stageId)
+            const entry = active.get(key)
+            if (!entry) return
+            active.delete(key)
+            if (entry.fiber) yield* Fiber.interrupt(entry.fiber)
+            return
+          }
+          const matching: Array<ActiveSidecar> = []
+          for (const [key, entry] of active.entries()) {
+            if (entry.versionId !== versionId) continue
+            active.delete(key)
+            matching.push(entry)
+          }
+          for (const entry of matching) {
+            if (entry.fiber) yield* Fiber.interrupt(entry.fiber)
+          }
         })
 
       const launch = (input: SidecarLaunchInput): Effect.Effect<void> =>
@@ -157,37 +200,64 @@ export class SidecarRunner extends Context.Service<
           const agentStrategy = execution.replyStrategies.get("agent")
           if (!outputStrategy || !agentStrategy) return
 
-          yield* cancelInternal(input.versionId)
+          yield* cancelInternal(input.versionId, input.stageId)
 
+          const key = activeKey(input.versionId, input.stageId)
           const entry: ActiveSidecar = {
+            key,
             userId: input.userId,
             chatId: input.chatId,
             versionId: input.versionId,
+            stageId: input.stageId,
+            stageName: input.stageName,
             label: "Starting…",
             steps: [],
             fiber: undefined
           }
-          active.set(input.versionId, entry)
+          active.set(key, entry)
           hub.publish(input.chatId, {
             _tag: "Sidecar",
             versionId: input.versionId,
+            stageId: input.stageId,
+            stageName: input.stageName,
             status: "running",
             label: entry.label
           })
 
           let failureMessage: string | undefined
+          let completedResult: CompletedStageResult | undefined
           const runEffect = Effect.gen(function* () {
             const hasVisualTools = input.tools.some((t) => VISUAL_MEDIA_TOOL_IDS.has(t.id))
-            const hasMcpTools = input.tools.some((t) => t.id.startsWith("mcp:"))
+            const hasMcpTools = input.tools.some((t) => t.mcp !== undefined)
             const assetsManifest = hasVisualTools
               ? yield* buildStoryAssetsManifest(reader, {
                   userId: input.userId,
                   chatId: input.chatId,
                   forkId: input.forkId,
-                  leafSlotId: input.leafSlotId
+                  leafSlotId: input.leafSlotId,
+                  versionId: input.versionId,
+                  rolloutId: input.parentRolloutId
                 })
               : ""
 
+            const effectiveImageModels = input.availableImageModels ?? []
+            const runTools = yield* offeredFor(input.tools, {
+              reader,
+              userId: input.userId,
+              chatId: input.chatId,
+              forkId: input.forkId,
+              leafSlotId: input.leafSlotId,
+              contract: "final_text",
+              kind: "rp",
+              execution,
+              ...(input.subagentModelPicks ? { subagentModelPicks: input.subagentModelPicks } : {}),
+              availableImageModels: effectiveImageModels
+            })
+            const markerSkills = hasMcpTools
+              ? skillMarkerInput(execution, "rp", yield* offerableTools({ reader, userId: input.userId }, runTools))
+              : undefined
+
+            const contract = stageContractText(input.plannedStage, false)
             const assembled = yield* reader
               .AssembleContext({
                 userId: input.userId,
@@ -199,21 +269,32 @@ export class SidecarRunner extends Context.Service<
                 timeZone: "UTC",
                 frozen: null,
                 ...(input.partialBatch ? { partialBatch: input.partialBatch } : {}),
-                includeVersionState: input.timing === "after_write",
+                includeVersionState: true,
                 model: input.model,
+                ...(input.preset
+                  ? {
+                      preset:
+                        input.preset.revision !== undefined
+                          ? { ref: input.preset.ref, revision: input.preset.revision }
+                          : { ref: input.preset.ref }
+                    }
+                  : {}),
                 ...(input.admittedLore ? { decisions: input.admittedLore } : {}),
                 agent: {
-                  instructions: sidecarInstructions(
-                    input.tools.map((t) => t.id),
-                    input.timing
-                  ),
-                  splitContract: sidecarContract(),
+                  instructions: input.plannedStage.stage.instructions,
+                  splitContract: contract,
+                  stageId: input.stageId,
+                  stageName: input.stageName,
+                  stageKind: "stage",
+                  stagePosition: input.startsBeforeReply ? "background_pre" : "background_post",
+                  allowPrefill: false,
                   speakerCardOnly: input.speakerCardOnly,
                   splitPhase: "sidecar",
+                  ...(input.workingBudget !== undefined ? { workingBudget: input.workingBudget } : {}),
                   ...(input.referenceManifest ? { referenceManifest: input.referenceManifest } : {}),
                   ...(assetsManifest ? { assetsManifest } : {}),
-                  ...(hasMcpTools && input.markerSkills ? { skills: input.markerSkills } : {}),
-                  ...(input.turnPrep ? { turnPrep: input.turnPrep } : {}),
+                  ...(markerSkills ? { skills: markerSkills } : {}),
+                  ...(input.stageHandoffs ? { stageHandoffs: input.stageHandoffs } : {}),
                   ...(input.writtenReply ? { writtenReply: input.writtenReply } : {}),
                   ...(input.writtenReasoning ? { writtenReasoning: input.writtenReasoning } : {})
                 }
@@ -222,36 +303,40 @@ export class SidecarRunner extends Context.Service<
 
             const sidecarGen = JSON.parse(assembled.generation) as Generation
             const sidecarModel = sidecarGen.model
-            if (!sidecarModel) return
+            if (!sidecarModel) {
+              return yield* Effect.fail(new Error(`Model for background stage "${input.stageName}" is unavailable.`))
+            }
 
             const sidecarMcpServers = input.mcpServers ?? []
             const sidecarLoading = yield* planToolLoading(
               { execution, reader, userId: input.userId },
               {
                 kind: "rp",
-                tools: input.tools,
+                tools: runTools,
                 model: sidecarModel,
-                skills: sidecarMcpServers.map((entry) => mcpSkillOf(entry.connection, true)),
+                skills: sidecarMcpServers.map((s) => mcpSkillOf(s.connection, true)),
                 ...(sidecarMcpServers.length ? { loading: mcpLoadingOverrides(sidecarMcpServers, true) } : {}),
                 cards: []
               }
             )
             const sidecarLoadingWire = loadingWireFor(execution, sidecarModel)
+            const finishDef = finishStageDefinition(input.plannedStage, false)
             const sidecarFrozen: ReadonlyArray<FrozenTool> = [
               ...frozenOffer(sidecarLoading.offer.tools, sidecarLoading.offer.deferred, frozenTool),
-              finishSidecarDefinition,
+              finishDef,
               ...(sidecarLoading.offer.deferred.size && sidecarLoadingWire?.dispatcher
                 ? [{ ...dispatcherDefinition, label: "Called a loaded tool", effect: "read" as const }]
                 : [])
             ]
             const sidecarRolloutId = uuidv7()
+            const effectiveTurnCap = input.plannedStage.stage.requestCap ?? input.turnCap ?? 12
             const snapshot = JSON.stringify({
               ...JSON.parse(assembled.snapshot),
-              sidecar: { versionId: input.versionId },
+              sidecar: { versionId: input.versionId, stageId: input.stageId, stageName: input.stageName },
               agent: {
                 mode: "default",
                 contract: "final_text",
-                turnCap: Math.min(6, input.turnCap ?? 6),
+                turnCap: effectiveTurnCap,
                 inspection: sidecarGen.inspection,
                 tools: sidecarFrozen
               }
@@ -267,7 +352,9 @@ export class SidecarRunner extends Context.Service<
                 snapshot,
                 mode: "default",
                 forkId: input.forkId,
-                versionId: input.versionId
+                versionId: input.versionId,
+                stageId: input.stageId,
+                stageName: input.stageName
               })
               .pipe(Effect.mapError((e) => new Error(String(e))))
 
@@ -293,20 +380,30 @@ export class SidecarRunner extends Context.Service<
               providers,
               ...(Option.isSome(holdsOpt) ? { holds: holdsOpt.value } : {}),
               ...(input.request.autoGuard !== undefined ? { auto: input.request.autoGuard } : {}),
-              defaultImageModel: input.defaultImageModel ?? null
+              defaultImageModel: null,
+              availableImageModels: effectiveImageModels
             })
 
-            const choicesNow = reader
-              .StateEventsAt({
-                userId: input.userId,
-                chatId: input.chatId,
-                slotId: input.leafSlotId,
-                forkId: input.forkId
-              })
-              .pipe(
-                Effect.map((events) => foldState(events as unknown as ReadonlyArray<FoldableEvent>).agentMcp ?? {}),
-                Effect.orElseSucceed(() => ({}) as Readonly<Record<string, boolean>>)
-              )
+            const stageMcpChoices = input.mcpChoices ?? {}
+            const stageMcpIdSet = new Set(sidecarMcpServers.map((s) => s.connection.id))
+            const liveMcp = makeLiveStageMcpPolicy({
+              reader,
+              userId: input.userId,
+              chatId: input.chatId,
+              slotId: input.slotId,
+              forkId: input.forkId,
+              stageId: input.stageId,
+              initialMcpChoices: stageMcpChoices
+            })
+            const chatStateMutex = input.chatStateMutex ?? getVersionMutex(input.versionId)
+
+            let stageResult:
+              | {
+                  readonly handoff: StageHandoffPayload
+                  readonly messages: ReadonlyArray<AgentMessage>
+                  readonly steps: ReadonlyArray<RolloutStep>
+                }
+              | undefined
 
             const stream = agentStrategy.run({
               purpose: "generation",
@@ -323,9 +420,9 @@ export class SidecarRunner extends Context.Service<
               agent: {
                 plan: {
                   strategy: "agent",
-                  tools: input.tools.map((t) => t.id),
+                  tools: runTools.map((t) => t.id),
                   contract: "final_text",
-                  turnCap: Math.min(6, input.turnCap ?? 6)
+                  turnCap: effectiveTurnCap
                 },
                 mode: "default",
                 allowsOutside: false,
@@ -334,6 +431,14 @@ export class SidecarRunner extends Context.Service<
                 kind: "rp",
                 cardSkills: sidecarLoading.cardSkills,
                 ...(sidecarLoadingWire ? { loadingWire: sidecarLoadingWire } : {}),
+                ...(input.workingBudget !== undefined ? { workingBudget: input.workingBudget } : {}),
+                ...(input.subagentModelPicks ? { subagentModelPicks: input.subagentModelPicks } : {}),
+                storyHelperMcpIds: stageMcpIdSet,
+                storyMcpLive: {
+                  choicesNow: liveMcp.choicesNow,
+                  workflowBindingsNow: liveMcp.workflowBindingsNow
+                },
+                chatStateMutex,
                 reader,
                 writer,
                 media,
@@ -344,7 +449,7 @@ export class SidecarRunner extends Context.Service<
                   userId: input.userId,
                   chatId: input.chatId,
                   rolloutId: sidecarRolloutId,
-                  story: { mcpChoices: input.mcpChoices ?? {}, choicesNow }
+                  story: liveMcp
                 }),
                 onChanged: (target) => {
                   hub.publish(target, { _tag: "Reload" })
@@ -352,18 +457,32 @@ export class SidecarRunner extends Context.Service<
                 onState: () => hub.publish(input.chatId, { _tag: "State" }),
                 onDisplayChanged: () => notices.publish(input.userId, { _tag: "DisplayPrefsChanged" }),
                 onLibraryChanged: () => notices.publish(input.userId, { _tag: "LibraryChanged" }),
-                splitPhase: {
-                  kind: "sidecar",
+                stageRun: {
+                  role: "stage",
+                  stage: {
+                    stageId: input.stageId,
+                    stageName: input.stageName,
+                    stageKind: "stage",
+                    phase: "sidecar"
+                  },
+                  plannedStage: input.plannedStage,
+                  allowPass: false,
+                  background: true,
                   onSteps: (steps) => {
                     entry.steps = steps
                     entry.label = currentLabelOf(steps)
                     hub.publish(input.chatId, {
                       _tag: "Sidecar",
                       versionId: input.versionId,
+                      stageId: input.stageId,
+                      stageName: input.stageName,
                       status: "running",
                       label: entry.label,
                       steps: [...steps]
                     })
+                  },
+                  onDone: (res) => {
+                    stageResult = { handoff: res.handoff, messages: res.messages, steps: res.steps }
                   }
                 }
               },
@@ -392,10 +511,34 @@ export class SidecarRunner extends Context.Service<
                 return finishRollout(status, errText)
               })
             )
+
+            completedResult = {
+              stageId: input.stageId,
+              stageName: input.stageName,
+              stageKind: "stage",
+              includeAutoSummary: input.plannedStage.stage.includeAutoSummary !== false,
+              handoff: stageResult?.handoff ?? { briefs: {} },
+              messages: stageResult?.messages ?? [],
+              tools: sidecarFrozen,
+              steps: stageResult?.steps ?? entry.steps,
+              outboundHandoffs: input.plannedStage.outboundHandoffs
+            }
           }).pipe(
+            Effect.tap(() =>
+              completedResult && input.onComplete
+                ? input
+                    .onComplete(completedResult)
+                    .pipe(
+                      Effect.catch((err) =>
+                        Effect.logWarning(`Background stage chaining after ${input.stageId} failed`, err)
+                      )
+                    )
+                : Effect.void
+            ),
             Effect.onExit((exit) =>
               Effect.sync(() => {
-                if (active.get(input.versionId) === entry) active.delete(input.versionId)
+                if (active.get(key) === entry) active.delete(key)
+                pruneVersionMutex(input.versionId)
                 const status = Exit.isSuccess(exit)
                   ? ("done" as const)
                   : Cause.hasInterruptsOnly(exit.cause)
@@ -415,6 +558,8 @@ export class SidecarRunner extends Context.Service<
                 hub.publish(input.chatId, {
                   _tag: "Sidecar",
                   versionId: input.versionId,
+                  stageId: input.stageId,
+                  stageName: input.stageName,
                   status,
                   ...(errLabel ? { label: errLabel } : {}),
                   ...(entry.steps.length > 0 ? { steps: [...entry.steps] } : {})
@@ -424,24 +569,38 @@ export class SidecarRunner extends Context.Service<
               })
             ),
             Effect.catch((error) =>
-              Effect.logWarning(`Sidecar failed for version ${input.versionId}`, error).pipe(Effect.asVoid)
+              Effect.logWarning(
+                `Background stage "${input.stageId}" failed for version ${input.versionId}`,
+                error
+              ).pipe(Effect.asVoid)
             )
           )
 
           entry.fiber = yield* Effect.forkIn(runEffect, scope)
         })
 
-      const stop = (userId: UserId, versionId: VersionId): Effect.Effect<boolean> =>
+      const stop = (userId: UserId, versionId: VersionId, stageId?: string): Effect.Effect<boolean> =>
         Effect.gen(function* () {
-          const entry = active.get(versionId)
-          if (!entry || entry.userId !== userId) return false
-          yield* cancelInternal(versionId)
-          return true
+          if (stageId !== undefined) {
+            const entry = active.get(activeKey(versionId, stageId))
+            if (!entry || entry.userId !== userId) return false
+            yield* cancelInternal(versionId, stageId)
+            return true
+          }
+          let any = false
+          for (const entry of [...active.values()]) {
+            if (entry.versionId !== versionId || entry.userId !== userId) continue
+            any = true
+            yield* cancelInternal(versionId, entry.stageId)
+          }
+          return any
         })
 
       const liveIn = (chatId: ChatId) => {
         const out: Array<{
           readonly versionId: VersionId
+          readonly stageId: string
+          readonly stageName: string
           readonly label?: string
           readonly steps?: ReadonlyArray<RolloutStep>
         }> = []
@@ -449,6 +608,8 @@ export class SidecarRunner extends Context.Service<
           if (entry.chatId !== chatId) continue
           out.push({
             versionId: entry.versionId,
+            stageId: entry.stageId,
+            stageName: entry.stageName,
             label: entry.label,
             ...(entry.steps.length > 0 ? { steps: [...entry.steps] } : {})
           })
@@ -459,11 +620,15 @@ export class SidecarRunner extends Context.Service<
       const runManual = ({
         userId,
         versionId,
-        forkId
+        forkId,
+        stageId,
+        cascade
       }: {
         readonly userId: UserId
         readonly versionId: VersionId
         readonly forkId?: ForkId | null
+        readonly stageId?: string | undefined
+        readonly cascade?: boolean | undefined
       }): Effect.Effect<boolean, NotFound> =>
         Effect.gen(function* () {
           const material = yield* reader
@@ -503,118 +668,226 @@ export class SidecarRunner extends Context.Service<
             .StateEventsAt({ userId, chatId, slotId: slot.entry.parentSlotId, forkId: effectiveFork })
             .pipe(Effect.orElseSucceed(() => []))
           const state = foldState(events as unknown as ReadonlyArray<FoldableEvent>)
-          const presetBinding = presetBindingOf(state)
-          const presetDefaults = yield* reader
-            .GetPresetAgentDefaults({
+          const mainPresetBinding = state.presetBindings[""]
+          const mainModelBinding = state.modelBindings[""]
+
+          const workflowData = yield* reader
+            .ReadStoryWorkflow({
               userId,
-              binding: presetBinding
+              ...(state.workflowBinding
+                ? {
+                    workflowBinding: {
+                      ref: state.workflowBinding.ref,
+                      ...(state.workflowBinding.revision
+                        ? { revision: state.workflowBinding.revision as RevisionId }
+                        : {})
+                    }
+                  }
+                : {}),
+              ...(state.slotModelBindings ? { slotModelBindings: state.slotModelBindings } : {}),
+              ...(state.slotPresetBindings
+                ? {
+                    slotPresetBindings: Object.fromEntries(
+                      Object.entries(state.slotPresetBindings).map(([k, v]) => [
+                        k,
+                        { ref: v.ref, ...(v.revision ? { revision: v.revision as RevisionId } : {}) }
+                      ])
+                    )
+                  }
+                : {}),
+              ...(state.slotToolBindings ? { slotToolBindings: state.slotToolBindings } : {}),
+              mainModelBinding: mainModelBinding ?? null,
+              mainPresetBinding:
+                mainPresetBinding !== undefined
+                  ? {
+                      ref: mainPresetBinding.ref ?? null,
+                      ...(mainPresetBinding.revision ? { revision: mainPresetBinding.revision as RevisionId } : {}),
+                      locked: true
+                    }
+                  : null
             })
-            .pipe(Effect.orElseSucceed(() => null))
-          const resolved = resolveAgentSettings(state, presetDefaults, defaults)
-
-          const writeModel =
-            material.connectionId && material.modelId
-              ? { connection: material.connectionId, model: material.modelId }
-              : (defaults?.model ?? null)
-          if (!writeModel) return false
-
-          const chatSummarizer = state.modelBindings["summarizer"]
-          const summaryModelChoice =
-            chatSummarizer && chatSummarizer.connection && chatSummarizer.model
-              ? { connection: chatSummarizer.connection as ConnectionId, model: chatSummarizer.model as ModelId }
-              : (defaults?.lcm?.summarizer ?? null)
-
-          const parsedPrep = parsePrepModelPick(resolved.prepModel)
-          const prepModel =
-            parsedPrep.kind === "model"
-              ? { connection: parsedPrep.connection as ConnectionId, model: parsedPrep.model as ModelId }
-              : parsedPrep.kind === "summary" && summaryModelChoice
-                ? summaryModelChoice
-                : writeModel
-
-          const parsedSidecar = parsePostSyncModelPick(resolved.sidecarModel)
-          const sidecarModel: { readonly connection: ConnectionId; readonly model: ModelId } =
-            parsedSidecar.kind === "model"
-              ? { connection: parsedSidecar.connection as ConnectionId, model: parsedSidecar.model as ModelId }
-              : parsedSidecar.kind === "prep"
-                ? prepModel
-                : parsedSidecar.kind === "write"
-                  ? writeModel
-                  : parsedSidecar.kind === "summary" && summaryModelChoice
-                    ? summaryModelChoice
-                    : prepModel
-
-          const parsedImg = parseImageModelPick(resolved.imageModel)
-          const defaultImageModel = parsedImg
-            ? { connection: parsedImg.connection as ConnectionId, model: parsedImg.model as ModelId }
-            : (defaults?.imageModel ?? null)
-
-          const desiredIds = resolved.sidecarTools ?? DEFAULT_SIDECAR_TOOL_IDS
-          const builtinTools: Array<RolloutTool<never>> = desiredIds.flatMap((id) => {
-            const tool = toolForKind(execution, "rp", id)
-            return tool ? [tool] : []
-          })
-          const sidecarMcpServers: ReadonlyArray<McpWorkshopEntry> = Option.isSome(mcpOpt)
-            ? yield* reader.McpStoryConnections({ userId }).pipe(
-                Effect.map((conns) =>
-                  enabledSidecarServers(conns, resolved.mcpChoices, resolved.mcpSidecarChoices).filter(
-                    (s) => s.connection.transport !== "stdio" || mcpOpt.value.localPrograms
-                  )
-                ),
-                Effect.orElseSucceed(() => [] as Array<McpWorkshopEntry>)
+            .pipe(
+              Effect.catchTag(["StorageError", "RpcClientError"], () =>
+                Effect.fail(new NotFound({ entity: "workflow", id: versionId }))
               )
+            )
+
+          const plan = planWorkflowStages(workflowData.doc)
+          const resolvedSlots = JSON.parse(workflowData.resolvedSlotsJson) as ResolvedWorkflowSlots
+          const targets =
+            stageId === undefined
+              ? plan.backgroundStages
+              : cascade
+                ? plan.backgroundStages.filter(
+                    (s) => s.stage.id === stageId || dependsOnStage(plan, s.stage.id, stageId)
+                  )
+                : plan.backgroundStages.filter((s) => s.stage.id === stageId)
+          if (stageId !== undefined && targets.length === 0) {
+            return yield* new NotFound({ entity: "stage", id: stageId })
+          }
+          if (targets.length === 0) return false
+
+          const mainModel =
+            resolvedSlots.models["main"]?.models[0] ??
+            (material.connectionId && material.modelId
+              ? { connection: material.connectionId, model: material.modelId }
+              : (defaults?.model ?? null))
+          if (!mainModel) return false
+
+          const allMcpConnections = Option.isSome(mcpOpt)
+            ? yield* reader.McpStoryConnections({ userId }).pipe(Effect.orElseSucceed(() => []))
             : []
-          const mcpTools: ReadonlyArray<RolloutTool<never>> =
-            Option.isSome(mcpOpt) && sidecarMcpServers.length > 0 ? mcpOfferTools(mcpOpt.value, sidecarMcpServers) : []
 
-          const allTools: ReadonlyArray<RolloutTool<never>> = [
-            ...builtinTools,
-            ...mcpTools,
-            ...(mcpTools.length > 0 ? [readResultTool as unknown as RolloutTool<never>] : [])
-          ]
-          if (allTools.length === 0) return false
-
-          let turnPrep = ""
-          if (material.transcript) {
+          // Reconstruct completed upstream & background stage handoffs from stored transcripts.
+          const completed = new Map<string, CompletedStageResult>()
+          const snapTools = (() => {
             try {
-              const transcript = JSON.parse(material.transcript) as ReadonlyArray<AgentMessage>
               const snap = JSON.parse(material.snapshot) as {
                 readonly agent?: { readonly tools?: ReadonlyArray<FrozenTool> }
               }
-              const extracted = extractSplitPrep(transcript)
-              turnPrep = buildTurnPrep(extracted.prepMessages, snap.agent?.tools ?? [], extracted.handoff)
+              return snap.agent?.tools ?? []
             } catch {
-              // ignore
+              return []
+            }
+          })()
+          if (material.transcript) {
+            try {
+              const transcript = JSON.parse(material.transcript) as ReadonlyArray<AgentMessage>
+              for (const seg of sliceTranscriptStages(transcript)) {
+                const planned = plan.byId[seg.stageId] ?? null
+                completed.set(seg.stageId, {
+                  stageId: seg.stageId,
+                  stageName: planned?.stage.name ?? seg.stageName,
+                  stageKind: seg.kind,
+                  includeAutoSummary: planned?.stage.includeAutoSummary !== false,
+                  handoff: reconstructStageHandoff(planned, seg.messages),
+                  messages: seg.messages,
+                  tools: snapTools,
+                  steps: [],
+                  outboundHandoffs: planned?.outboundHandoffs ?? []
+                })
+              }
+            } catch {
+              // ignore malformed transcript
+            }
+          }
+          for (const sc of material.sidecars ?? []) {
+            if (!sc.transcript || completed.has(sc.stageId)) continue
+            try {
+              const scMsgs = JSON.parse(sc.transcript) as ReadonlyArray<AgentMessage>
+              const planned = plan.byId[sc.stageId] ?? null
+              completed.set(sc.stageId, {
+                stageId: sc.stageId,
+                stageName: planned?.stage.name ?? sc.stageName,
+                stageKind: "stage",
+                includeAutoSummary: planned?.stage.includeAutoSummary !== false,
+                handoff: reconstructStageHandoff(planned, scMsgs),
+                messages: scMsgs,
+                tools: snapTools,
+                steps: [],
+                outboundHandoffs: planned?.outboundHandoffs ?? []
+              })
+            } catch {
+              // ignore malformed sidecar transcript
             }
           }
 
-          yield* launch({
-            userId,
-            chatId,
-            forkId: effectiveFork,
-            slotId,
-            versionId,
-            parentRolloutId: material.rolloutId,
-            leafSlotId: slot.entry.parentSlotId,
-            model: sidecarModel,
-            defaultImageModel,
-            timing: "after_write",
-            tools: allTools,
-            mcpServers: sidecarMcpServers,
-            mcpChoices: resolved.mcpChoices,
-            ...(turnPrep ? { turnPrep } : {}),
-            writtenReply: version.content,
-            speakerCardOnly: state.cardsRotation === true,
-            turnCap: resolved.requestCap,
-            request: {
-              userId,
-              chatId,
-              slotId,
-              versionId,
-              ...(effectiveFork ? { forkId: effectiveFork } : {})
-            }
-          })
-          return true
+          const referenceManifest =
+            state.storyReferenceFolder && Option.isSome(workshopFilesOpt)
+              ? yield* workshopFilesOpt.value
+                  .storyReferenceManifest(userId, state.storyReferenceFolder)
+                  .pipe(Effect.orElseSucceed(() => null))
+              : null
+
+          // When running multiple background stages (e.g. `stageId` omitted or `cascade: true`),
+          // launch only ready roots whose in-target background dependencies are satisfied and
+          // chain dependent background stages sequentially in `onComplete` with fresh handoffs.
+          const targetSet = new Set(targets.map((s) => s.stage.id))
+          if (targets.length > 1) {
+            for (const tid of targetSet) completed.delete(tid)
+          }
+          const launched = new Set<string>()
+          const manualMutex = getVersionMutex(versionId)
+
+          const launchReady = (): Effect.Effect<boolean> =>
+            Effect.gen(function* () {
+              let started = false
+              for (const bg of targets) {
+                if (launched.has(bg.stage.id)) continue
+                const ready = bg.effectiveAfter.every((depId) => !targetSet.has(depId) || completed.has(depId))
+                if (!ready) continue
+                launched.add(bg.stage.id)
+                const stageModel = resolvedSlots.models[bg.stage.modelSlot]?.models[0] ?? mainModel
+                const stagePreset = resolvedSlots.presets[bg.stage.presetSlot]?.preset
+                const resolvedTools = resolveStageTools({
+                  plannedStage: bg,
+                  resolvedSlots,
+                  imageModelKeys: workflowData.imageModelKeys,
+                  execution,
+                  chatKind: chatRow.kind,
+                  hasReferenceFolder: state.storyReferenceFolder !== undefined,
+                  ...(Option.isSome(mcpOpt) ? { mcp: mcpOpt.value } : {}),
+                  allMcpConnections,
+                  stageModelChoice: stageModel,
+                  mainModelChoice: mainModel
+                })
+                const handoffs = buildIncomingHandoffs(bg, completed)
+                const seesReply = dependsOnStage(plan, bg.stage.id, plan.reply.stage.id)
+                yield* launch({
+                  userId,
+                  chatId,
+                  forkId: effectiveFork,
+                  slotId,
+                  versionId,
+                  parentRolloutId: material.rolloutId,
+                  leafSlotId: slot.entry.parentSlotId,
+                  stageId: bg.stage.id,
+                  stageName: bg.stage.name,
+                  plannedStage: bg,
+                  startsBeforeReply: bg.startsBeforeReply,
+                  model: stageModel,
+                  ...(stagePreset ? { preset: stagePreset } : {}),
+                  defaultImageModel: null,
+                  availableImageModels: resolvedTools.availableImageModels,
+                  tools: resolvedTools.tools,
+                  mcpServers: resolvedTools.mcpServers,
+                  mcpChoices: resolvedTools.mcpChoices,
+                  ...(resolvedTools.subagentModelPicks ? { subagentModelPicks: resolvedTools.subagentModelPicks } : {}),
+                  ...(workflowData.doc.working_budget !== undefined
+                    ? { workingBudget: workflowData.doc.working_budget }
+                    : {}),
+                  ...(resolvedTools.hasRefTools && referenceManifest ? { referenceManifest } : {}),
+                  ...(handoffs ? { stageHandoffs: handoffs } : {}),
+                  ...(seesReply ? { writtenReply: version.content } : {}),
+                  ...(seesReply && bg.stage.receiveReplyReasoning !== false && version.reasoning
+                    ? { writtenReasoning: version.reasoning }
+                    : {}),
+                  speakerCardOnly: state.cardsRotation === true,
+                  ...(bg.stage.requestCap !== undefined ? { turnCap: bg.stage.requestCap } : {}),
+                  chatStateMutex: manualMutex,
+                  request: {
+                    userId,
+                    chatId,
+                    slotId,
+                    versionId,
+                    ...(effectiveFork ? { forkId: effectiveFork } : {})
+                  },
+                  ...(targets.length > 1
+                    ? {
+                        onComplete: (outcome) =>
+                          Effect.gen(function* () {
+                            completed.set(bg.stage.id, outcome)
+                            yield* launchReady()
+                          })
+                      }
+                    : {})
+                })
+                started = true
+              }
+              return started
+            })
+
+          return yield* launchReady()
         })
 
       return SidecarRunner.of({

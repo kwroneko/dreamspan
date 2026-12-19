@@ -139,7 +139,6 @@ const SITES: Readonly<Record<string, ReadonlyArray<Site>>> = {
   ],
 
   // Settings and other pages.
-  "features/credentials.tsx": [{ durable: "useUserDraft", what: "a new key's addresses" }],
   "features/network.tsx": [{ durable: "useDurableForm", what: "proxy bypass list (network settings form)" }],
   "features/mcp/list.tsx": [
     { durable: "useDurableForm", what: "new MCP server's \"What it's for\"" },
@@ -203,6 +202,10 @@ const secret: Site = { exempt: "a secret: never kept, in a draft or the browser"
 const search = (what: string): Site => ({ exempt: `search: ${what}` })
 const times = (count: number, site: Site) => Array.from({ length: count }, () => site)
 
+const routing = kept("useUserDraft", "routing settings on a model or connection", [
+  "features/connections/ModelSettingsEditor.tsx",
+  "features/connections/detail.tsx"
+])
 const INPUTS: Readonly<Record<string, ReadonlyArray<Site>>> = {
   "ui/Field.tsx": [secret, secret],
   "ui/InlineRename.tsx": [kept("useDurableFields", "a name renamed in place")],
@@ -226,6 +229,8 @@ const INPUTS: Readonly<Record<string, ReadonlyArray<Site>>> = {
   "features/autoRun/AutoRun.tsx": times(2, kept("usePlaceParam", "Auto replies: replies and token limit")),
   "features/bin/BinCapacity.tsx": [kept("useDurableForm", "Bin capacity: the size typed and its unit")],
   "features/cardForks/surfacesImpl.tsx": [search("Parent card picker's filter")],
+  "features/cardSources/RoulettePage.tsx": [search("search a source before drawing a card")],
+  "features/cardSources/browse.tsx": times(2, search("a card source's query")),
   "features/cardSources/SourcesSettings.tsx": [
     secret,
     kept("useDurableForm", "Card sources: cache size limit and unit")
@@ -235,16 +240,16 @@ const INPUTS: Readonly<Record<string, ReadonlyArray<Site>>> = {
     search("a card source's filters (tag, creator lookup, dates, range ends, value)")
   ),
   "features/characters/ArchiveUnused.tsx": [kept("useDurableForm", "Archive unused: each rule's amount, as typed")],
-  "features/characters/CardGridControls.tsx": [search("a card source's query"), search("filter the cards")],
+  "features/characters/CardGridControls.tsx": [search("filter the cards")],
   "features/characters/CardPage.tsx": [search("find a chat")],
   "features/characters/ShellBrowser.tsx": [
     search("find a branch"),
-    search("a card source's query"),
     search("find by name or in messages, its text kept in the URL (sideQ) with the sort, filter and scope")
   ],
   "features/chat/BranchControl.tsx": [search("find a branch")],
   "features/chat/CardForkDialogs.tsx": times(3, kept("useUserDraft", "fork for this chat: name, version, nickname")),
   "features/chat/CastAdd.tsx": [search("find a character to add")],
+  "features/chat/ChatBackgroundSettings.tsx": [kept("useDurableText", "story background description")],
   "features/chat/ChatHeader.tsx": [kept("useDurableText", "inline chat name")],
   "features/chat/ChatList.tsx": [search("find a chat")],
   "features/chat/ChatsPage.tsx": [kept("useUserDraft", "title of the new chat")],
@@ -254,13 +259,14 @@ const INPUTS: Readonly<Record<string, ReadonlyArray<Site>>> = {
   "features/chat/NameDialog.tsx": [kept("useUserDraft", "chat, group and split names")],
   "features/chat/SpeakerSwitcher.tsx": [search("filter the speakers")],
   "features/chat/VersionPicker.tsx": [search("find in versions")],
-  "features/chat/agent/ToolsSection.tsx": [kept("useDurableText", "model requests per reply, until it's saved")],
   "features/chat/htmlTextField.tsx": [kept("useDurableText", "a text input in a message's HTML")],
   "features/chat/nextReplyStrip.tsx": [search("find in a next-reply list")],
   "features/connections/detail.tsx": [
-    ...times(4, kept("useUserDraft", "connection name, base URL, concurrency, cache lifetime")),
-    secret,
-    { exempt: "a header's name, in the headers dialog: it travels with the header's secret value, never kept" },
+    ...times(3, kept("useUserDraft", "connection name, base URL, cache lifetime")),
+    secret
+  ],
+  "features/settings/endpointControls.tsx": [
+    { exempt: "a header's name travels with its secret value and is never kept" },
     secret,
     secret
   ],
@@ -268,18 +274,22 @@ const INPUTS: Readonly<Record<string, ReadonlyArray<Site>>> = {
     kept("useUserDraft", "new connection: name"),
     kept("useUserDraft", "new connection: base URL"),
     secret,
-    kept("useUserDraft", "new connection: model"),
-    kept("useUserDraft", "new connection: concurrency")
+    secret,
+    secret,
+    { exempt: "temporary model lookup for a connection test, separate from the model being added" },
+    ...times(2, kept("useUserDraft", "new connection: model"))
   ],
+  "features/connections/InferHubRoutingEditor.tsx": times(2, routing),
+  "features/connections/NagaRoutingEditor.tsx": [secret],
+  "features/connections/OpenRouterRoutingEditor.tsx": times(5, routing),
+  "features/connections/UnoRouterRoutingEditor.tsx": [secret, search("inspect a supplier"), ...times(6, routing)],
+  "features/connections/routingShared.tsx": times(5, routing),
   "features/connections/modelTable.tsx": [kept("usePlaceParam", "the model list's filter, in the URL (q)")],
   "features/connections/models.tsx": [kept("useUserDraft", "Add a model: model id")],
   "features/connections/ModelSettingsEditor.tsx": [
     ...times(
-      8,
-      kept(
-        "useUserDraft",
-        "model settings: name, history target, seed, images, caching, routing lists (Edit N…: useDurableForm)"
-      )
+      7,
+      kept("useUserDraft", "model settings: name, history target, seed, images, caching (Edit N…: useDurableForm)")
     ),
     ...times(
       2,
@@ -300,14 +310,15 @@ const INPUTS: Readonly<Record<string, ReadonlyArray<Site>>> = {
     secret,
     secret,
     ...times(4, kept("useUserDraft", "cache settings", ["features/connections/detail.tsx"])),
-    ...times(2, kept("useUserDraft", "rate limit requests and window", ["features/connections/detail.tsx"]))
+    ...times(
+      3,
+      kept("useUserDraft", "rate limit requests, window and concurrency", ["features/connections/detail.tsx"])
+    )
   ],
   "features/costs.tsx": times(8, kept("useUserDraft", "pricing rules and rates")),
+  "features/decisions/SoftRefusalEditor.tsx": [kept("useDurableText", "maximum visible tokens to check")],
   "features/credentials.tsx": [
-    { exempt: "an address in Allow for another address: the dialog takes the secret key, and doesn't reopen" },
     secret,
-    secret,
-    { exempt: "another address in Replace key: the dialog takes the secret key, and doesn't reopen" },
     kept("useUserDraft", "Save a key: name"),
     secret,
     kept("useUserDraft", "Rename a key: name")
@@ -318,14 +329,19 @@ const INPUTS: Readonly<Record<string, ReadonlyArray<Site>>> = {
   "features/editor/LorebookPicker.tsx": [search("the library's lorebooks")],
   "features/editor/LorebookTable.tsx": [kept("EditorStore", "an entry's title"), search("filter the entries")],
   "features/editor/NewCard.tsx": times(3, kept("useUserDraft", "new card: name, nickname, version")),
-  "features/editor/NewDocument.tsx": [kept("useDurableText", "new lorebook or note: name")],
+  "features/editor/NewDocument.tsx": [kept("useDurableText", "new lorebook, workflow or note: name")],
+  "features/editor/WorkflowSlots.tsx": [kept("useDurableText", "custom workflow slot ID")],
   "features/editor/NewPreset.tsx": [kept("useDurableText", "New prompt preset: name")],
   "features/editor/RefDialogs.tsx": times(3, kept("useUserDraft", "fork or variant: name, subtitle, nickname")),
   "features/editor/RegexScripts.tsx": times(2, kept("EditorStore", "a script's text fields and depth")),
   "features/editor/ReplySectionsSettings.tsx": times(3, kept("EditorStore", "tag pairs and send-back count")),
   "features/editor/controls.tsx": times(2, kept("EditorStore", "TextField and NumberField")),
   "features/editor/lorebookColumns.tsx": [kept("EditorStore", "a column's number"), search("find a lorebook")],
-  "features/editor/notes.tsx": [kept("EditorStore", "a note's depth"), search("pick a shared note")],
+  "features/editor/notes.tsx": [
+    kept("EditorStore", "a note's depth"),
+    kept("EditorStore", "HUD summary"),
+    search("pick a shared note")
+  ],
   "features/files/FileBrowser.tsx": [kept("useDurableText", "rename, new folder and new file names")],
   "features/files/FolderChip.tsx": [kept("useDurableText", "the folder chip's new folder name")],
   "features/files/ShareDialog.tsx": [kept("useDurableText", "Share: account name")],
@@ -333,13 +349,7 @@ const INPUTS: Readonly<Record<string, ReadonlyArray<Site>>> = {
   "features/library/list.tsx": [search("the library")],
   "features/library/stImport.tsx": [kept("useDurableText", "SillyTavern import: folder path")],
   "features/login.tsx": [{ exempt: "sign-in handle, beside the password: never kept" }, secret],
-  "features/mcp/detail.tsx": [
-    ...times(3, kept("useDurableForm", "MCP server: name, URL, timeout")),
-    secret,
-    { exempt: "a header's name: it travels with the header's secret value, never kept" },
-    secret,
-    secret
-  ],
+  "features/mcp/detail.tsx": [...times(3, kept("useDurableForm", "MCP server: name, URL, timeout")), secret],
   "features/mcp/list.tsx": [
     kept("useDurableForm", "new MCP server: name"),
     kept("useDurableForm", "new MCP server: URL"),
@@ -350,6 +360,7 @@ const INPUTS: Readonly<Record<string, ReadonlyArray<Site>>> = {
   "features/pickers/DocumentPickers.tsx": [search("find a document"), search("find a card")],
   "features/pickers/ModelPicker.tsx": [search("find a model")],
   "features/pickers/PickerParts.tsx": [search("PickerSearch itself; its uses are counted")],
+  "features/pickers/ToolsPicker.tsx": [kept("useDurableText", "image model note"), search("find tools")],
   "features/pickers/PresetPicker.tsx": [search("find a prompt preset")],
   "features/plugins/index.tsx": [search("a plugin registry")],
   "pluginUi.tsx": [

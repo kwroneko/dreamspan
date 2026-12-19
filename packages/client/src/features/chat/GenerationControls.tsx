@@ -1,32 +1,21 @@
-import { Tooltip } from "../../ui/Tooltip.tsx"
+import { formatModelSlotPick, SLOT_SAME } from "@dreamspan/shared/workflowResolution.ts"
+import { useActiveSlot, useModelSlots, usePresetSlots, useWorkflowSelection } from "../pickers/workflowSelection.ts"
+import { SlotTabs } from "../pickers/SlotTabs.tsx"
+import { WorkflowPickerPopover } from "../pickers/WorkflowPicker.tsx"
+import { ModelTabPicker } from "../pickers/PanelPickers.tsx"
+import { Segmented } from "../../ui/Segmented.tsx"
+import { ErrorAlert, useAction } from "../../actions.tsx"
 // Account selections: the strip's model and preset chips, and their side panel tabs.
-import { BUILTIN_PRESET_LABEL, type GenerationDefaults } from "@dreamspan/shared/generation.ts"
 import type { Model } from "@dreamspan/shared/providers.ts"
 import { Icon } from "../../ui/Icon.tsx"
-import { Link } from "@tanstack/react-router"
-import { useAtomValue } from "@effect/atom-react"
-import { AsyncResult } from "effect/reactivity"
 import { useEffect, useState } from "react"
-import { useAction } from "../../actions.tsx"
+
 import { ModelSettingsEditor } from "../connections/models.tsx"
-import { Editor } from "../editor/EditorPage.tsx"
 import type { ChatSession, ChatView } from "./session.ts"
 import { useIsPanelTab } from "./panels.tsx"
 import { ChipText, chipClass, LoadingChip, PopoverRow } from "./nextReplyStrip.tsx"
 import { ModelPickerPopover } from "../pickers/ModelPicker.tsx"
 import { PresetPickerPopover } from "../pickers/PresetPicker.tsx"
-import { useModelSelection } from "../pickers/modelSelection.ts"
-import { usePresetSelection } from "../pickers/presetSelection.ts"
-import { defaultsAtom, useRefreshOnContext } from "../pickers/defaults.ts"
-
-/** The account's selections, as the pickers read them (refreshed when the chat's context changes). */
-function useSelections(session: ChatSession | null) {
-  const action = useAction()
-  const result = useAtomValue(defaultsAtom)
-  useRefreshOnContext(session, defaultsAtom)
-  const defaults: GenerationDefaults | null = AsyncResult.isSuccess(result) ? result.value : null
-  return { action, defaults }
-}
 
 /**
  * The next-reply strip's model chip: the chat lock, or the account's model
@@ -45,9 +34,22 @@ export function ModelChip({
   onSettings: (tab: "model") => void
 }) {
   const modelPanel = useIsPanelTab("model", view)
-  const selection = useModelSelection(session)
-  const { current: chosen, value: current, loaded } = selection
-  if (view.loading || !loaded) return <LoadingChip label="Model" />
+  const { slots, selection: forSlot, main, workflow } = useModelSlots(session)
+  const tabs = useActiveSlot(slots, workflow.scope)
+  const selection = forSlot(tabs.active)
+  const count = slots.filter((s) => s.slot.id !== "main" && !s.isFollowingMain).length
+  const breakdown = slots.map((s) => (
+    <div key={s.scopeKey}>
+      {s.slot.label} ·{" "}
+      {s.rawPicks
+        .map((p) =>
+          p === SLOT_SAME ? "Same as Main" : (main.models.find((m) => m.value === p)?.label ?? "Unavailable")
+        )
+        .join(", ") || "No model"}
+    </div>
+  ))
+  const { current: chosen, value: current, loaded } = main
+  if (view.loading || !loaded || workflow.loading) return <LoadingChip label="Model" />
   // A model no list has (its connection gone, say) says so, and the chip still opens to choose one.
   const short = chosen
     ? chosen.label.slice(chosen.label.indexOf(" · ") + 3)
@@ -56,24 +58,31 @@ export function ModelChip({
       : "Choose a model"
   return (
     <ModelPickerPopover
+      tabs={<SlotTabs {...tabs} />}
+      scopeKey={tabs.active.scopeKey}
       selection={selection}
       triggerLabel={chosen ? `Model: ${chosen.label}. Change the model` : "Choose a model"}
       hint={
-        chosen
-          ? `Model for the next reply: ${chosen.label}`
-          : current !== null
-            ? "Your model isn't in any connection's list now: choose another"
-            : "No model chosen yet"
+        slots.length > 1
+          ? breakdown
+          : chosen
+            ? `Model for the next reply: ${chosen.label}`
+            : current !== null
+              ? "Your model isn't in any connection's list now: choose another"
+              : "No model chosen yet"
       }
       triggerClassName={chipClass()}
       trigger={
         <>
-          {selection.lock?.locked && (
+          {main.lock?.locked && (
             <span role="img" aria-label="Model locked for this chat">
               <Icon name="lock" size={12} />
             </span>
           )}
-          <ChipText>{short}</ChipText>
+          <ChipText>
+            {short}
+            {count > 0 && <span className="text-muted"> · +{count}</span>}
+          </ChipText>
         </>
       }
       {...(modelPanel
@@ -108,24 +117,41 @@ export function PresetChip({
   onSettings: (tab: "preset") => void
 }) {
   const presetPanel = useIsPanelTab("preset", view)
-  const selection = usePresetSelection(session)
-  const label = selection.label
-  if (view.loading || label === null) return <LoadingChip label="Prompt preset" />
+  const { slots, selection: forSlot, labelFor, workflow } = usePresetSlots(session)
+  const tabs = useActiveSlot(slots, workflow.scope)
+  const selection = forSlot(tabs.active)
+  const main = forSlot(slots.find((s) => s.slot.id === "main")!)
+  const count = slots.filter((s) => s.slot.id !== "main" && !s.isFollowingMain).length
+  const label = main.label
+  if (view.loading || label === null || workflow.loading) return <LoadingChip label="Prompt preset" />
   return (
     <PresetPickerPopover
+      tabs={<SlotTabs {...tabs} />}
+      scopeKey={tabs.active.scopeKey}
       place="composer"
       selection={selection}
       triggerLabel={`Prompt preset: ${label}. Change the preset`}
-      hint={`Prompt preset for the next reply: ${label}`}
+      hint={
+        slots.length > 1
+          ? slots.map((s) => (
+              <div key={s.scopeKey}>
+                {s.slot.label} · {s.isFollowingMain ? "Same as Main" : labelFor(s.preset.ref)}
+              </div>
+            ))
+          : `Prompt preset for the next reply: ${label}`
+      }
       triggerClassName={chipClass()}
       trigger={
         <>
-          {selection.lock?.locked && (
+          {main.lock?.locked && (
             <span role="img" aria-label="Preset locked for this chat">
               <Icon name="lock" size={12} />
             </span>
           )}
-          <ChipText>{label}</ChipText>
+          <ChipText>
+            {label}
+            {count > 0 && <span className="text-muted"> · +{count}</span>}
+          </ChipText>
         </>
       }
       {...(presetPanel
@@ -146,62 +172,115 @@ export function PresetChip({
   )
 }
 
-/**
- * The Model tab edits the model the chat's next reply actually uses (the next-context estimate's
- * model, the same one the budget note and the refusal open), named at the top; before the
- * estimate arrives, the account's current model.
- */
-export function GenerationSettingsPanel({
+export function WorkflowChip({
   session,
   view,
-  kind
+  onSettings
 }: {
-  /** Null in a chat not made yet: the account's model, whose settings don't need the chat. */
   session: ChatSession | null
   view: ChatView
-  kind: "model" | "preset"
+  onSettings: (tab: "workflow") => void
 }) {
-  const { action, defaults } = useSelections(session)
-  const used = view.history?.model
-  const target = used
-    ? { connection: used.connection, model: used.model }
-    : defaults?.model
-      ? { connection: defaults.model.connection, model: defaults.model.model }
-      : null
+  const workflowPanel = useIsPanelTab("workflow", view)
+  const selection = useWorkflowSelection(session)
+  if (selection.workshop) return null
+  if (!selection.label) return <LoadingChip label="Workflow" />
+  return (
+    <WorkflowPickerPopover
+      selection={selection}
+      triggerClassName={chipClass()}
+      triggerLabel={`Workflow: ${selection.label}.${selection.lock?.locked ? " Locked for this chat." : ""} Change the workflow`}
+      hint={selection.doc?.description ?? selection.label}
+      trigger={
+        <>
+          {selection.lock?.locked && (
+            <span role="img" aria-label="Workflow locked for this chat">
+              <Icon name="lock" size={12} />
+            </span>
+          )}
+          <ChipText>{selection.label}</ChipText>
+        </>
+      }
+      {...(workflowPanel ? { onEdit: () => onSettings("workflow") } : {})}
+    />
+  )
+}
+
+export function GenerationSettingsPanel({ session }: { session: ChatSession | null }) {
+  const { slots, selection: forSlot, main, workflow } = useModelSlots(session)
+  const tabs = useActiveSlot(slots, workflow.scope)
+  const { active } = tabs
+  const selection = forSlot(active)
+  const scope = `${workflow.scope}:${active.scopeKey}`
+  const [picked, setPicked] = useState<{ scope: string; value: string } | null>(null)
+  if (picked && picked.scope !== scope) setPicked(null)
+  const choices = active.models.map((m) => formatModelSlotPick(m))
+  const value = choices.find((v) => v === picked?.value && scope === picked.scope) ?? choices[0]
+  const model = main.models.find((m) => m.value === value)
+  if (workflow.loading) return <p role="status">Loading model…</p>
+  return (
+    <>
+      <div className="flex flex-col gap-3">
+        <SlotTabs {...tabs} />
+        <ModelTabPicker key={scope} selection={selection} />
+      </div>
+      {active.isFollowingMain && (
+        <p className="mb-2 text-sm text-muted">Following Main ({main.current?.label ?? "no model chosen"})</p>
+      )}
+      {choices.length > 1 && (
+        <div className="mb-2 overflow-x-auto">
+          <Segmented
+            label="Model settings"
+            size="compact"
+            value={value ?? null}
+            onValueChange={(value) => setPicked({ scope, value })}
+            options={choices.map((v) => ({
+              value: v,
+              label: main.models.find((m) => m.value === v)?.modelKey ?? "Unavailable",
+              description: main.models.find((m) => m.value === v)?.label ?? "Model unavailable"
+            }))}
+          />
+        </div>
+      )}
+      {value && (
+        <BoundSettings
+          key={value}
+          target={active.models[choices.indexOf(value)]!}
+          connectionName={model?.connectionName ?? null}
+          locked={active.locked}
+        />
+      )}
+    </>
+  )
+}
+
+function BoundSettings({
+  target,
+  connectionName,
+  locked
+}: {
+  target: { connection: Model["connectionId"]; model: Model["id"] }
+  connectionName: string | null
+  locked: boolean
+}) {
+  const action = useAction()
   // Undefined while it's read; null when its connection doesn't list it.
   const [model, setModel] = useState<Model | null | undefined>(undefined)
   // Bumped after a save, so the name above the form shows what was saved.
   const [saves, setSaves] = useState(0)
   useEffect(() => {
     let live = true
-    if (kind === "model" && target)
-      void action
-        .run((client) =>
-          client("ListModels", { connectionId: target.connection as Model["connectionId"], includeHidden: true })
-        )
-        .then((result) => {
-          if (live && result.ok) setModel(result.value.find((entry) => entry.id === target.model) ?? null)
-        })
+
+    void action
+      .run((client) => client("ListModels", { connectionId: target.connection, includeHidden: true }))
+      .then((result) => {
+        if (live && result.ok) setModel(result.value.find((entry) => entry.id === target.model) ?? null)
+      })
     return () => {
       live = false
     }
-  }, [target?.connection, target?.model, kind, saves]) // eslint-disable-line react-hooks/exhaustive-deps
-  if (kind === "preset")
-    return defaults?.preset ? (
-      <Editor key={defaults.preset} refId={defaults.preset} />
-    ) : (
-      <p className="text-sm text-muted">
-        {BUILTIN_PRESET_LABEL} is the built-in prompt preset. Import a prompt preset from the{" "}
-        <Tooltip label="Opens the import page.">
-          <Link to="/import" className="text-accent">
-            Import page
-          </Link>
-        </Tooltip>{" "}
-        to edit your own.
-      </p>
-    )
-  // With none chosen, the picker above the tab is its content (pickers/PanelPickers.tsx).
-  if (!target) return null
+  }, [target.connection, target.model, saves]) // eslint-disable-line react-hooks/exhaustive-deps
+  if (action.error) return <ErrorAlert error={action.error} />
   if (model === null)
     return <p className="text-sm text-muted">This model isn't in its connection's list now: choose another above.</p>
   if (!model || model.id !== target.model)
@@ -210,7 +289,7 @@ export function GenerationSettingsPanel({
         Loading the model's settings…
       </p>
     )
-  const connectionName = used?.connectionName ?? null
+
   return (
     <div className="flex flex-col gap-3">
       <div>
@@ -219,7 +298,7 @@ export function GenerationSettingsPanel({
           {connectionName && <span className="font-normal text-muted"> on {connectionName}</span>}
         </p>
         <p className="text-xs text-muted">
-          {used?.scope === "chat"
+          {locked
             ? "This chat keeps this model when you change it elsewhere."
             : "Your current model for chats without a lock."}
         </p>

@@ -984,8 +984,8 @@ export class EditorStore {
   }
 
   /** The draft as the server returned it. */
-  private hold(field: FieldDraft, draft: Draft, key?: string) {
-    this.noteRecovered(draft.recovered, key)
+  private hold(field: FieldDraft, draft: Draft, key?: string, migrated = false) {
+    this.noteRecovered(migrated ? draft.recovered - 1 : draft.recovered, key)
     field.draftId = draft.id
     field.baseRevision = draft.baseRevision as RevisionId | null
     field.saved = draft.status === "active" ? draft.content : null
@@ -996,6 +996,7 @@ export class EditorStore {
   /** Everything typed, saved. */
   async flush() {
     await Promise.all([...this.fields.keys()].map((key) => this.save(key)))
+    while (this.removals.size) await Promise.all(this.removals)
   }
 
   /** The server's drafts and head again, without losing what's typed here. */
@@ -1050,7 +1051,10 @@ export class EditorStore {
   }
 
   isSaving() {
-    return [...this.fields.values()].some((field) => field.local !== null || field.inFlight !== null)
+    return (
+      this.removals.size > 0 ||
+      [...this.fields.values()].some((field) => field.local !== null || field.inFlight !== null)
+    )
   }
 
   /** The head with every change applied, for the diff and the search. */
@@ -1128,7 +1132,7 @@ export class EditorStore {
   }
 
   /** Ends one field's draft unsaved; its text goes to the bin's recovered texts. */
-  async discard(key: string) {
+  async discard(key: string, removal?: "remove" | "move") {
     const picked = this.current(key)
     await this.save(key)
     const field = this.field(key)
@@ -1140,7 +1144,7 @@ export class EditorStore {
       (client) => client("DiscardEditorDraft", { ...this.target, field: key, draftId, expectedRowVersion: rowVersion }),
       ["drafts"]
     )
-    if (result.ok) await this.settle(key, result.value)
+    if (result.ok) await this.settle(key, result.value, removal)
     return result
   }
 
@@ -1293,37 +1297,46 @@ export class EditorStore {
     return result
   }
 
-  /**
-   * Removes a list element, and ends the drafts of fields inside it (their text goes to the
-   * recovered texts): nothing could save them any more.
-   */
-  async removeItem(path: FieldPath) {
-    this.setValue(path, null)
-    const inside = this.dirtyFields().filter((key) => {
-      const field = parseField(key)?.path
-      return field !== undefined && field.length > path.length && path.every((segment, at) => field[at] === segment)
-    })
-    await Promise.all(inside.map((key) => this.discard(key)))
+  // A click can start a removal immediately before Save. Wait for the discards as
+  // well as the field writes, so a commit never includes the item being discarded.
+  private readonly removals = new Set<Promise<void>>()
+
+  removeItem(path: FieldPath, options?: { migrated: boolean }) {
+    return this.removePath(path, null, options?.migrated)
   }
 
-  /**
-   * Removes an optional object field (such as a card's `character_book`), ending active drafts
-   * inside it so their text goes to recovered texts. When the saved revision already lacks the
-   * field, discards the field's own draft too rather than leaving a no-op removal draft behind.
-   */
-  async removeField(path: FieldPath) {
-    const inside = [...this.fields.entries()].flatMap(([key, field]) => {
+  removeField(path: FieldPath) {
+    return this.removePath(path, undefined)
+  }
+
+  /** Saved list elements use null and optional fields use undefined. For an
+   * unsaved addition, ending its draft alone restores the original document. */
+  private async removePath(path: FieldPath, deletion: null | undefined, migrated = false) {
+    if (this.readOnly) return
+    const keys = [...this.fields.entries()].flatMap(([key, field]) => {
       if (field.local === null && field.saved === null) return []
       const parsed = parseField(key)?.path
       return parsed !== undefined && parsed.length > path.length && path.every((segment, at) => parsed[at] === segment)
         ? [key]
         : []
     })
-    if (getAt(this.head, path) !== undefined) {
-      this.setValue(path, undefined)
-      await Promise.all(inside.map((key) => this.discard(key)))
-    } else {
-      await Promise.all([valueField(path), ...inside].map((key) => this.discard(key)))
+    if (getAt(this.head, path) !== undefined) this.setValue(path, deletion)
+    else keys.push(valueField(path))
+    const removal = Promise.all(keys.map((key) => this.discard(key, migrated ? "move" : "remove"))).then((results) => {
+      for (const result of results) {
+        if (result && !result.ok) {
+          this.saveError = result.error
+          break
+        }
+      }
+    })
+    this.removals.add(removal)
+    this.bump(DRAFTS)
+    try {
+      await removal
+    } finally {
+      this.removals.delete(removal)
+      this.bump(DRAFTS)
     }
   }
 
@@ -1365,13 +1378,16 @@ export class EditorStore {
    * it with. What was typed while it was on its way stays, on the base it was typed on, and
    * its save goes on top.
    */
-  private async settle(key: string, draft: Draft): Promise<void> {
+  private async settle(key: string, draft: Draft, removal?: "remove" | "move"): Promise<void> {
     if (this.field(key).local !== null) this.noteRecovered(draft.recovered, key)
     const field = this.field(key)
-    if (field.local === null) this.hold(field, draft, key)
+    // A renamed slot already carries the visible text at its new path.
+    if (field.local === null)
+      this.hold(field, draft, key, removal === "move" && this.isDirty(key) && !!field.saved?.trim())
     else this.schedule(key)
     if (key.startsWith("=")) this.rebuild()
     this.bump(key, STRUCTURE, DRAFTS)
+    if (removal) return // removePath already ends all descendant drafts.
     // Undoing or reverting an added object can remove the home of its field drafts.
     // Recover those texts just as removing a list entry does; hidden orphan drafts
     // would otherwise block every later revision save. Keep descendants that still fit.

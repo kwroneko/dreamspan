@@ -5,18 +5,17 @@
 import { Icon } from "../../ui/Icon.tsx"
 import { Button } from "../../ui/Button.tsx"
 import { Tooltip } from "../../ui/Tooltip.tsx"
-import type { ChatSession } from "../chat/session.ts"
 import { NEW_PRESET_HINT } from "../editor/NewPreset.tsx"
 import { ConnectionsLink, ModelPickerPopover } from "./ModelPicker.tsx"
 import { PresetPickerPopover, useNewPreset } from "./PresetPicker.tsx"
-import { useModelSelection } from "./modelSelection.ts"
-import { usePresetSelection } from "./presetSelection.ts"
+import type { ModelSelection } from "./modelSelection.ts"
+import type { PresetSelection } from "./presetSelection.ts"
 
 /** A dropdown's trigger: the field look, the whole width up to a row of controls' (`max-w-controls`). */
-const dropdown =
+export const dropdown =
   "flex h-9 w-full max-w-controls min-w-0 flex-1 items-center justify-between gap-2 rounded-md border border-border bg-surface px-3 text-left text-base text-text shadow-xs outline-none select-none hover:bg-surface-raised focus-visible:border-focus focus-visible:ring-2 focus-visible:ring-focus/40 disabled:opacity-60 sm:text-sm"
 
-function Trigger({ text, muted = false }: { text: string; muted?: boolean }) {
+export function Trigger({ text, muted = false }: { text: string; muted?: boolean }) {
   return (
     <>
       <span data-layout-name className={`min-w-0 truncate ${muted ? "text-muted" : ""}`}>
@@ -40,8 +39,7 @@ function Loading({ label }: { label: string }) {
 const linkClass =
   "rounded-sm text-accent underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-focus"
 
-export function PresetTabPicker({ session }: { session: ChatSession | null }) {
-  const selection = usePresetSelection(session)
+export function PresetTabPicker({ selection }: { selection: PresetSelection }) {
   const created = useNewPreset(selection, "panel")
   const label = selection.label
   return (
@@ -57,9 +55,10 @@ export function PresetTabPicker({ session }: { session: ChatSession | null }) {
             triggerClassName={dropdown}
             triggerLabel={`Prompt preset for the next reply: ${label}. Change it`}
             hint={
-              selection.lock?.locked
+              selection.overrideNotice ??
+              (selection.lock?.locked
                 ? "Change the preset for this chat only"
-                : "Change the preset for every chat without a lock"
+                : "Change the preset for every chat without a lock")
             }
             trigger={<Trigger text={selection.current?.archivedAt != null ? `${label} (archived)` : label} />}
           />
@@ -71,15 +70,22 @@ export function PresetTabPicker({ session }: { session: ChatSession | null }) {
           </Button>
         </Tooltip>
       </div>
+      {selection.overrideNotice && <p className="text-xs text-muted">{selection.overrideNotice}</p>}
       {created.dialog}
     </section>
   )
 }
 
-export function ModelTabPicker({ session }: { session: ChatSession | null }) {
-  const selection = useModelSelection(session)
+export function ModelTabPicker({ selection }: { selection: ModelSelection }) {
   const { current, value, loaded, models } = selection
-  const text = current ? current.label : value !== null ? "Model not found" : "Choose a model"
+  const text =
+    selection.selectedValues && selection.selectedValues.size > 1
+      ? `${selection.selectedValues.size} models`
+      : current
+        ? current.label
+        : value !== null
+          ? "Model not found"
+          : "Choose a model"
   return (
     <section aria-label="Choose the model" className="mb-3 flex flex-col gap-1.5 border-b border-border pb-3">
       {!loaded ? (
@@ -89,7 +95,9 @@ export function ModelTabPicker({ session }: { session: ChatSession | null }) {
           selection={selection}
           side="bottom"
           triggerClassName={dropdown}
-          triggerLabel={current ? `Model for the next reply: ${current.label}. Change it` : "Choose a model"}
+          triggerLabel={
+            current || selection.selectedValues ? `Model for the next reply: ${text}. Change it` : "Choose a model"
+          }
           hint={
             selection.lock?.locked
               ? "Change the model for this chat only"

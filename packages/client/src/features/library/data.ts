@@ -11,6 +11,7 @@ export const LISTED = [
   { kind: "card", title: "Cards" },
   { kind: "lorebook", title: "Lorebooks" },
   { kind: "preset", title: "Presets" },
+  { kind: "workflow", title: "Workflows" },
   { kind: "note", title: "Notes" }
 ] as const satisfies ReadonlyArray<{ kind: EntityKind; title: string }>
 
@@ -21,7 +22,8 @@ export const libraryAtom = allOf({
   card: listAtom("card"),
   lorebook: listAtom("lorebook"),
   preset: listAtom("preset"),
-  /** Archived presets, for the presets' Archived view (the other kinds have none yet). */
+  workflow: listAtom("workflow"),
+  archivedWorkflows: listAtom("workflow", true),
   archivedPresets: libraryListAtom("preset", true),
   castCards: castCardsAtom,
   exportFormats: AppClient.query("ListExportFormats", undefined, { reactivityKeys: ["library"] })

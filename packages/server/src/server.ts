@@ -1,4 +1,4 @@
-import { AuthenticatedNoticeApi } from "@dreamspan/shared/api.ts"
+import { AuthenticatedNoticeApi, AuthenticatedWorkflowApi } from "@dreamspan/shared/api.ts"
 import { TransportApi, type TransportRpcs } from "@dreamspan/shared/transportApi.ts"
 import { installCardSourceCommands } from "./agent/cardSourceCommands.ts"
 import { pluginRoutes } from "./plugins/serve.ts"
@@ -134,6 +134,7 @@ import { makeGenerationHandlers } from "./api/generation.ts"
 import { makeBinHandlers } from "./api/bin.ts"
 import { makeComposerHandlers, makeComposerLibraryHandlers } from "./api/composer.ts"
 import { makeNoticeHandlers } from "./api/notices.ts"
+import { makeWorkflowHandlers } from "./api/workflows.ts"
 import { makeInspectorHandlers } from "./api/inspector.ts"
 import { Notices } from "./chat/Notices.ts"
 import {
@@ -292,6 +293,7 @@ const HandlerLayers = Layer.mergeAll(
   DatabaseStatusHandlers,
   UpdateHandlers,
   AuthenticatedNoticeApi.toLayer(makeNoticeHandlers),
+  AuthenticatedWorkflowApi.toLayer(makeWorkflowHandlers),
   AuthenticatedOwnTurnNoteApi.toLayer(makeOwnTurnNoteHandlers),
   AuthenticatedComposerLibraryApi.toLayer(makeComposerLibraryHandlers),
   AuthenticatedSharedNoteRefsApi.toLayer(makeSharedNoteRefsHandlers),
