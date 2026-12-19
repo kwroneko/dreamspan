@@ -1,4 +1,5 @@
 import { purgeChatBackgrounds } from "./displayPrefs.ts"
+import { collectChatChunkHashes, pruneCandidateRolloutChunks } from "./rolloutPayloadCodec.ts"
 import { readBlindChats } from "./blindChats.ts"
 import { splitChatMarkers, splitGroups } from "./splitChats.ts"
 // The recycle bin (DESIGN §6.2), used by the writer. Deleting marks rows (deleted_at,
@@ -1554,9 +1555,18 @@ export const makeBin = (sql: SqlClient.SqlClient, defaults: BinLimits, now: () =
              OR f.bin_item_id IN (${items("'branch', 'threads'")}))`,
         [...params, ...params, ...params]
       )
+      const purgedChats = yield* sql.unsafe<{ id: string }>(
+        `SELECT id FROM chats /* chat:includes-pending: permanent removal */ WHERE id IN (${targets("chat")})`,
+        params
+      )
+      const candidateChunks = yield* collectChatChunkHashes(
+        sql,
+        purgedChats.map((c) => c.id)
+      )
       // A chat goes with everything in it, its other bin items included.
       yield* run(`DELETE FROM bin_items WHERE kind <> 'chat' AND chat_id IN (${targets("chat")})`)
       yield* run(`DELETE FROM chats WHERE id IN (${targets("chat")})`)
+      if (candidateChunks.size > 0) yield* pruneCandidateRolloutChunks(sql, candidateChunks)
       for (const { id, owner_user_id } of galleries) yield* purgeChatBackgrounds(sql, owner_user_id, id)
 
       // Messages and branches keep their slots as empty placeholders, so the

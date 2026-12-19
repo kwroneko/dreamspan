@@ -11,7 +11,7 @@
 // Any input JSON object that already has its own `"$dc"` key is losslessly escaped as
 // `{"$dc": null, "$v": <recursively-encoded object>}`, making the transform a bijection on all JSON.
 import { createHash } from "node:crypto"
-import { existsSync, statSync, statfsSync } from "node:fs"
+import { accessSync, constants as fsConstants, statSync, statfsSync } from "node:fs"
 import { freemem, tmpdir } from "node:os"
 import { dirname, resolve } from "node:path"
 import { DatabaseSync } from "node:sqlite"
@@ -76,7 +76,11 @@ export const encodePayloadValue = (parsed: unknown): EncodedPayload => {
   const chunkEntries: Array<RawChunkEntry> = []
   const chunkIndexByHex = new Map<string, number>()
 
-  const walk = (value: unknown): unknown => {
+  const walk = (raw: unknown): unknown => {
+    const value =
+      raw !== null && typeof raw === "object" && typeof (raw as { toJSON?: unknown }).toJSON === "function"
+        ? (raw as { toJSON: () => unknown }).toJSON()
+        : raw
     if (typeof value === "string") {
       // Only chunk well-formed UTF-16 strings: lone surrogates would collapse to U+FFFD under UTF-8,
       // causing silent corruption and hash collisions; keeping ill-formed strings inline preserves them via JSON escapes.
@@ -245,7 +249,7 @@ export const extractSnapshotMeta = (parsed: unknown): string => {
     meta.historyStart = { state: parsed.historyStart.state }
   }
 
-  if (Array.isArray(parsed.turnEvents)) meta.turnEvents = parsed.turnEvents
+  if (parsed.turnEvents !== undefined) meta.turnEvents = parsed.turnEvents
   if (parsed.agentLore !== undefined) meta.agentLore = parsed.agentLore
 
   if (isRecord(parsed.agentAssembly) && parsed.agentAssembly.workshop !== undefined) {
@@ -683,6 +687,94 @@ const collectBlobChunkHexes = (blob: Uint8Array, out: Set<string>) => {
   }
 }
 
+const collectBlobChunkEntries = (blob: Uint8Array, out: Map<string, Uint8Array>) => {
+  const { chunkCount } = parseHeader(blob)
+  for (let i = 0; i < chunkCount; i++) {
+    const start = HEADER_FIXED_BYTES + i * HASH_BYTES
+    const slice = blob.subarray(start, start + HASH_BYTES)
+    const hex = toHex(slice)
+    if (!out.has(hex)) out.set(hex, copyBytes(slice))
+  }
+}
+
+/** Collects unique chunk hashes referenced by compressed rollout payloads of `chatIds` (header-only). */
+export const collectChatChunkHashes = (sql: SqlClient.SqlClient, chatIds: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const out = new Map<string, Uint8Array>()
+    if (chatIds.length === 0) return out
+    for (let offset = 0; offset < chatIds.length; offset += SQL_IN_BATCH) {
+      const batch = chatIds.slice(offset, offset + SQL_IN_BATCH)
+      const rows = yield* sql<{
+        readonly context_snapshot_blob: Uint8Array | null
+        readonly sent_context_blob: Uint8Array | null
+      }>`
+        SELECT p.context_snapshot_blob, p.sent_context_blob
+        FROM rollouts r JOIN rollout_payloads p ON p.rollout_id = r.id
+        WHERE r.chat_id IN ${sql.in(batch)}
+          AND (p.context_snapshot_blob IS NOT NULL OR p.sent_context_blob IS NOT NULL)`
+      for (const row of rows) {
+        if (row.context_snapshot_blob) collectBlobChunkEntries(row.context_snapshot_blob, out)
+        if (row.sent_context_blob) collectBlobChunkEntries(row.sent_context_blob, out)
+      }
+    }
+    return out
+  })
+
+type BlobCursorRow = {
+  readonly rollout_id: string
+  readonly context_snapshot_blob: Uint8Array | null
+  readonly sent_context_blob: Uint8Array | null
+}
+
+/**
+ * Deletes any chunk in `candidates` that is no longer referenced by any surviving rollout payload.
+ * Used immediately inside permanent chat-purge transactions so erased chat prose never lingers.
+ */
+export const pruneCandidateRolloutChunks = (sql: SqlClient.SqlClient, candidates: Map<string, Uint8Array>) =>
+  Effect.gen(function* () {
+    if (candidates.size === 0) return 0
+    const remaining = new Map(candidates)
+    let cursor: string | null = null
+    while (remaining.size > 0) {
+      const rows: ReadonlyArray<BlobCursorRow> =
+        cursor === null
+          ? yield* sql<BlobCursorRow>`
+              SELECT rollout_id, context_snapshot_blob, sent_context_blob FROM rollout_payloads
+              WHERE context_snapshot_blob IS NOT NULL OR sent_context_blob IS NOT NULL
+              ORDER BY rollout_id ASC
+              LIMIT 500`
+          : yield* sql<BlobCursorRow>`
+              SELECT rollout_id, context_snapshot_blob, sent_context_blob FROM rollout_payloads
+              WHERE rollout_id > ${cursor}
+                AND (context_snapshot_blob IS NOT NULL OR sent_context_blob IS NOT NULL)
+              ORDER BY rollout_id ASC
+              LIMIT 500`
+      if (rows.length === 0) break
+      for (const row of rows) {
+        const dropLive = (blob: Uint8Array) => {
+          const { chunkCount } = parseHeader(blob)
+          for (let i = 0; i < chunkCount; i++) {
+            const start = HEADER_FIXED_BYTES + i * HASH_BYTES
+            remaining.delete(toHex(blob.subarray(start, start + HASH_BYTES)))
+            if (remaining.size === 0) return
+          }
+        }
+        if (row.context_snapshot_blob) dropLive(row.context_snapshot_blob)
+        if (remaining.size === 0) break
+        if (row.sent_context_blob) dropLive(row.sent_context_blob)
+        if (remaining.size === 0) break
+      }
+      cursor = rows.at(-1)!.rollout_id
+      if (rows.length < 500) break
+    }
+    const dead = [...remaining.values()]
+    for (let offset = 0; offset < dead.length; offset += SQL_IN_BATCH) {
+      const batch = dead.slice(offset, offset + SQL_IN_BATCH)
+      yield* sql`DELETE FROM rollout_chunks WHERE hash IN ${sql.in(batch)}`
+    }
+    return dead.length
+  })
+
 /**
  * Mark-and-sweep garbage collection for `rollout_chunks`.
  * Keyset-paginates over `rollout_payloads` and reads only the uncompressed binary envelope headers
@@ -691,18 +783,21 @@ const collectBlobChunkHexes = (blob: Uint8Array, out: Set<string>) => {
 export const pruneOrphanedRolloutChunks = (sql: SqlClient.SqlClient) =>
   Effect.gen(function* () {
     const liveHex = new Set<string>()
-    let cursor = ""
+    let cursor: string | null = null
     while (true) {
-      const rows = yield* sql<{
-        readonly rollout_id: string
-        readonly context_snapshot_blob: Uint8Array | null
-        readonly sent_context_blob: Uint8Array | null
-      }>`
-        SELECT rollout_id, context_snapshot_blob, sent_context_blob FROM rollout_payloads
-        WHERE rollout_id > ${cursor}
-          AND (context_snapshot_blob IS NOT NULL OR sent_context_blob IS NOT NULL)
-        ORDER BY rollout_id ASC
-        LIMIT 500`
+      const rows: ReadonlyArray<BlobCursorRow> =
+        cursor === null
+          ? yield* sql<BlobCursorRow>`
+              SELECT rollout_id, context_snapshot_blob, sent_context_blob FROM rollout_payloads
+              WHERE context_snapshot_blob IS NOT NULL OR sent_context_blob IS NOT NULL
+              ORDER BY rollout_id ASC
+              LIMIT 500`
+          : yield* sql<BlobCursorRow>`
+              SELECT rollout_id, context_snapshot_blob, sent_context_blob FROM rollout_payloads
+              WHERE rollout_id > ${cursor}
+                AND (context_snapshot_blob IS NOT NULL OR sent_context_blob IS NOT NULL)
+              ORDER BY rollout_id ASC
+              LIMIT 500`
       if (rows.length === 0) break
       for (const row of rows) {
         if (row.context_snapshot_blob) collectBlobChunkHexes(row.context_snapshot_blob, liveHex)
@@ -737,15 +832,30 @@ const availableBytesAt = (dir: string): number | undefined => {
   }
 }
 
+const isWritableDir = (path: string | undefined): path is string => {
+  if (!path) return false
+  try {
+    if (!statSync(path).isDirectory()) return false
+    accessSync(path, fsConstants.W_OK | fsConstants.X_OK)
+    return true
+  } catch {
+    return false
+  }
+}
+
 /** Resolves the directory SQLite uses for `temp_store = FILE` temporary files. */
 const sqliteTempDir = (): string => {
-  if (process.env.SQLITE_TMPDIR && existsSync(process.env.SQLITE_TMPDIR)) return process.env.SQLITE_TMPDIR
+  if (isWritableDir(process.env.SQLITE_TMPDIR)) return process.env.SQLITE_TMPDIR
   if (process.platform !== "win32") {
-    if (process.env.TMPDIR && existsSync(process.env.TMPDIR)) return process.env.TMPDIR
-    if (existsSync("/var/tmp")) return "/var/tmp"
+    if (isWritableDir(process.env.TMPDIR)) return process.env.TMPDIR
+    if (isWritableDir("/var/tmp")) return "/var/tmp"
+    if (isWritableDir("/usr/tmp")) return "/usr/tmp"
   }
   return tmpdir()
 }
+
+const availableMemoryBytes = (): number =>
+  typeof process.availableMemory === "function" ? process.availableMemory() : freemem()
 
 const sameFilesystem = (a: string, b: string): boolean => {
   try {
@@ -836,7 +946,8 @@ export const reclaimDatabaseSpace = (
     const requiredSingleDisk = Math.ceil(liveBytes * 1.25) + VACUUM_DISK_BUFFER_BYTES
     const dataFree = dataDir ? availableBytesAt(dataDir) : Number.POSITIVE_INFINITY
 
-    const useMemoryTemp = isMemory || liveBytes <= Math.min(MAX_MEM_VACUUM_LIVE_BYTES, Math.floor(freemem() * 0.4))
+    const useMemoryTemp =
+      isMemory || liveBytes <= Math.min(MAX_MEM_VACUUM_LIVE_BYTES, Math.floor(availableMemoryBytes() * 0.4))
     if (useMemoryTemp) {
       if (dataFree !== undefined && dataFree < requiredSingleDisk) {
         return {
@@ -900,7 +1011,11 @@ export const reclaimDatabaseSpace = (
               helper.exec("PRAGMA temp_store = FILE")
               helper.exec("PRAGMA auto_vacuum = INCREMENTAL")
               helper.exec("VACUUM")
-              helper.exec("PRAGMA wal_checkpoint(TRUNCATE)")
+              try {
+                helper.exec("PRAGMA wal_checkpoint(TRUNCATE)")
+              } catch {
+                // VACUUM already succeeded; a busy checkpoint finishes on the next passive checkpoint.
+              }
             } finally {
               helper.close()
             }

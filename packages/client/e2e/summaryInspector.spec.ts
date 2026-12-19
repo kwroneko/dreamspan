@@ -11,6 +11,7 @@ import type { RefId } from "@dreamspan/shared/library.ts"
 import { expect, type Page, test } from "@playwright/test"
 import { Effect } from "effect"
 import { fixtureSql } from "../../server/test/support/lcmFixtures.ts"
+import { queryRolloutPayloads } from "../../server/test/support/rolloutPayload.ts"
 import { expectLayout } from "./support/layoutAudit.ts"
 import { type FakeProvider, startProvider } from "./support/provider.ts"
 import { asUser } from "./support/rpc.ts"
@@ -122,14 +123,25 @@ test.beforeAll(async () => {
     job = uuidv7(),
     request = uuidv7()
   const covered = made.entries.slice(0, 2)
-  const instruction = JSON.stringify({
+  const instructionObj = {
     role: "user",
     content: INSTRUCTION,
     inputs: [],
     sources: [
       { kind: "assembler", id: "summary-instruction", label: "Summary instruction", activation: null, slotId: null }
     ]
-  })
+  }
+  const [replyPayload] = queryRolloutPayloads<{
+    context_snapshot_json: string | null
+    sent_context_json: string | null
+  }>(
+    server().dataDir,
+    `SELECT p.context_snapshot_json, p.context_snapshot_blob, p.sent_context_json, p.sent_context_blob
+     FROM versions v JOIN rollout_payloads p ON p.rollout_id = v.rollout_id WHERE v.id = ?`,
+    [made.reply]
+  )
+  const replySent = JSON.parse(replyPayload!.sent_context_json!) as { messages: Array<unknown> }
+  const summarySent = JSON.stringify({ ...replySent, messages: [...replySent.messages, instructionObj] })
   await Effect.runPromise(
     fixtureSql(server().dataDir, [
       {
@@ -138,10 +150,8 @@ test.beforeAll(async () => {
       },
       // The reply's own snapshot and capture, the instruction after its messages.
       {
-        sql: `INSERT INTO rollout_payloads(rollout_id,context_snapshot_json,sent_context_json)
-          SELECT ?,p.context_snapshot_json,json_insert(p.sent_context_json,'$.messages[#]',json(?))
-          FROM versions v JOIN rollout_payloads p ON p.rollout_id=v.rollout_id WHERE v.id=?`,
-        params: [rollout, instruction, made.reply]
+        sql: "INSERT INTO rollout_payloads(rollout_id,context_snapshot_json,sent_context_json) VALUES(?,?,?)",
+        params: [rollout, replyPayload!.context_snapshot_json, summarySent]
       },
       {
         sql: "INSERT INTO summary_revisions(id,summary_id,content,token_count,origin,created_at,rollout_id) VALUES(?,?,?,20,'generated',3500,?)",

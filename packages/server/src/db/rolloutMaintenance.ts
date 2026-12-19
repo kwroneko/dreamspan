@@ -29,7 +29,7 @@ const drainIncrementalVacuum = (firstFreed: number, firstRemaining: number, page
     }
   })
 
-const runStartupCompaction = Effect.gen(function* () {
+const runMaintenancePass = Effect.gen(function* () {
   const writer = yield* Writer
   let totalCompacted = 0
   let totalChunksAdded = 0
@@ -59,7 +59,8 @@ const runStartupCompaction = Effect.gen(function* () {
   }
 
   // Drain any freed pages: performs a one-time safe VACUUM + auto_vacuum=INCREMENTAL switch on
-  // legacy auto_vacuum=0 databases with large freelists, or incremental_vacuum chunks otherwise.
+  // legacy auto_vacuum=0 databases with large freelists (retrying on later passes if initially
+  // deferred or interrupted), or incremental_vacuum chunks once auto_vacuum=2 is active.
   const first = yield* writer.ReclaimDatabaseSpace({ allowFullVacuum: true })
   if (first.action === "vacuum") {
     yield* Effect.logInfo(
@@ -74,18 +75,6 @@ const runStartupCompaction = Effect.gen(function* () {
   }
 })
 
-const runPeriodicMaintenance = Effect.gen(function* () {
-  const writer = yield* Writer
-  const pruned = yield* writer.PruneOrphanedRolloutChunks({})
-  if (pruned.deleted > 0) {
-    yield* Effect.logInfo(`Pruned ${pruned.deleted} orphaned rollout chunks (${pruned.kept} kept).`)
-  }
-  const first = yield* writer.ReclaimDatabaseSpace({ allowFullVacuum: false })
-  if (first.action === "incremental_vacuum") {
-    yield* drainIncrementalVacuum(first.freedPages, first.remainingFreelist, first.pageSize)
-  }
-})
-
 const logNonInterrupt = (label: string) => (cause: Cause.Cause<unknown>) =>
   Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.logWarning(label, cause)
 
@@ -95,9 +84,9 @@ export const rolloutMaintenanceLayer = Layer.effectDiscard(
     if (process.env.RP_TEST_FAST_SQLITE === "1") return
     yield* Effect.gen(function* () {
       yield* Effect.sleep(INITIAL_DELAY)
-      yield* runStartupCompaction.pipe(Effect.catchCause(logNonInterrupt("Startup rollout payload maintenance failed")))
+      yield* runMaintenancePass.pipe(Effect.catchCause(logNonInterrupt("Startup rollout payload maintenance failed")))
       yield* Effect.sleep(PERIODIC_INTERVAL)
-      yield* runPeriodicMaintenance.pipe(
+      yield* runMaintenancePass.pipe(
         Effect.catchCause(logNonInterrupt("Periodic rollout payload maintenance failed")),
         Effect.repeat(Schedule.spaced(PERIODIC_INTERVAL))
       )

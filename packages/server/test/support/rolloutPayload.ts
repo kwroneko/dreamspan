@@ -22,8 +22,8 @@ export const queryRolloutPayloads = <T = Record<string, unknown>>(
   params: ReadonlyArray<string | number | null> = []
 ): Array<T> => {
   const db = new DatabaseSync(databaseFile(dataDir), { readOnly: true })
-  db.exec("PRAGMA busy_timeout = 5000; BEGIN")
   try {
+    db.exec("PRAGMA busy_timeout = 5000; BEGIN")
     const rows = db.prepare(sql).all(...params) as Array<Record<string, unknown>>
     const hydrated = rows.map((row) => {
       const out: Record<string, unknown> = { ...row }
@@ -48,7 +48,11 @@ export const queryRolloutPayloads = <T = Record<string, unknown>>(
     db.exec("COMMIT")
     return hydrated
   } catch (error) {
-    db.exec("ROLLBACK")
+    try {
+      db.exec("ROLLBACK")
+    } catch {
+      // Ignore if SQLite already ended the transaction.
+    }
     throw error
   } finally {
     db.close()
@@ -74,12 +78,16 @@ export const readVersionSnapshot = (dataDir: string, versionId: string): string 
 /** Runs a write transaction against `dataDir`'s database for tests mutating stored rollout payloads. */
 export const mutateRolloutPayloadDb = (dataDir: string, run: (db: DatabaseSync) => void): void => {
   const db = new DatabaseSync(databaseFile(dataDir))
-  db.exec("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE")
   try {
+    db.exec("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE")
     run(db)
     db.exec("COMMIT")
   } catch (error) {
-    db.exec("ROLLBACK")
+    try {
+      db.exec("ROLLBACK")
+    } catch {
+      // Ignore if SQLite already ended the transaction.
+    }
     throw error
   } finally {
     db.close()

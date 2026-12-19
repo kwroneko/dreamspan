@@ -217,6 +217,7 @@ const pruneCompletedBackups = Effect.fnUntraced(function* (
       : [...backups]
   const keep = Number.isFinite(options.retain) ? Math.max(1, Math.floor(options.retain)) : ordered.length
   const remaining = [...ordered]
+  const failed = new Set<string>()
   let pruned = 0
 
   const removeFile = (path: string) =>
@@ -240,6 +241,8 @@ const pruneCompletedBackups = Effect.fnUntraced(function* (
     if (yield* removeFile(entry.path)) {
       remaining.splice(i, 1)
       pruned++
+    } else {
+      failed.add(entry.path)
     }
   }
 
@@ -249,10 +252,12 @@ const pruneCompletedBackups = Effect.fnUntraced(function* (
       const freeBytes = options.getFreeBytes(backupDir)
       if (freeBytes === undefined || freeBytes >= options.targetFreeBytes) break
       const entry = remaining[i]!
-      if (entry.name === options.protectName) continue
+      if (entry.name === options.protectName || failed.has(entry.path)) continue
       if (yield* removeFile(entry.path)) {
         remaining.splice(i, 1)
         pruned++
+      } else {
+        failed.add(entry.path)
       }
     }
   }

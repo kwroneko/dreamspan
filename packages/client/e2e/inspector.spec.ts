@@ -1,4 +1,5 @@
 import { fixtureSql } from "../../server/test/support/lcmFixtures.ts"
+import { queryRolloutPayloads } from "../../server/test/support/rolloutPayload.ts"
 import { Writer, layer as databaseLayer } from "../../server/src/db/Database.ts"
 import type { WireContext } from "../../server/src/assembler/types.ts"
 // The request inspector and the cache-warmth indicator (DESIGN §5.5, §7.4), against the
@@ -855,20 +856,12 @@ test("a held branch reply says waiting for the cache, including after reload", a
 
 // The worker integration test exercises registration and capture; this pins the generic UI contract.
 test("a namespaced provenance source renders its title and library link", async ({ page }) => {
-  const [rows] = await Effect.runPromise(
-    fixtureSql(
-      server().dataDir,
-      [
-        {
-          sql: "SELECT p.rollout_id, p.sent_context_json FROM rollout_payloads p JOIN versions v ON v.rollout_id = p.rollout_id WHERE v.id = ?",
-          params: [chat.reply]
-        }
-      ],
-      { readOnly: true }
-    )
+  const [row] = queryRolloutPayloads<{ rollout_id: string; sent_context_json: string | null }>(
+    server().dataDir,
+    "SELECT p.rollout_id, p.sent_context_json, p.sent_context_blob FROM rollout_payloads p JOIN versions v ON v.rollout_id = p.rollout_id WHERE v.id = ?",
+    [chat.reply]
   )
-  const row = rows![0]!
-  const original = row.sent_context_json as string
+  const original = row!.sent_context_json!
   const wire = JSON.parse(original) as WireContext
   const source = wire.messages.flatMap((message) => message.sources ?? []).find((source) => source.ref)!
   const ref = source.ref!
@@ -887,8 +880,8 @@ test("a namespaced provenance source renders its title and library link", async 
     Effect.runPromise(
       fixtureSql(server().dataDir, [
         {
-          sql: "UPDATE rollout_payloads SET sent_context_json = ? WHERE rollout_id = ?",
-          params: [json, row!.rollout_id as string]
+          sql: "UPDATE rollout_payloads SET sent_context_json = ?, sent_context_blob = NULL, sent_meta_json = NULL WHERE rollout_id = ?",
+          params: [json, row!.rollout_id]
         }
       ])
     )
@@ -916,20 +909,12 @@ test("a namespaced provenance source renders its title and library link", async 
 // marked "changed before sending", rather than reading as the assembler's own text (inv A1). The worker
 // integration test (`inspectorCapture.test.ts`) covers locating it; this pins the UI.
 test("a rewritten piece shows in its source's box, labelled changed before sending", async ({ page }) => {
-  const [rows] = await Effect.runPromise(
-    fixtureSql(
-      server().dataDir,
-      [
-        {
-          sql: "SELECT p.rollout_id, p.sent_context_json FROM rollout_payloads p JOIN versions v ON v.rollout_id = p.rollout_id WHERE v.id = ?",
-          params: [chat.reply]
-        }
-      ],
-      { readOnly: true }
-    )
+  const [row] = queryRolloutPayloads<{ rollout_id: string; sent_context_json: string | null }>(
+    server().dataDir,
+    "SELECT p.rollout_id, p.sent_context_json, p.sent_context_blob FROM rollout_payloads p JOIN versions v ON v.rollout_id = p.rollout_id WHERE v.id = ?",
+    [chat.reply]
   )
-  const row = rows![0]!
-  const original = row.sent_context_json as string
+  const original = row!.sent_context_json!
   const wire = JSON.parse(original) as WireContext
   const before = "Mira keeps the harbor ledger."
   // The same length, so the recorded offsets still hold.
@@ -952,8 +937,8 @@ test("a rewritten piece shows in its source's box, labelled changed before sendi
     Effect.runPromise(
       fixtureSql(server().dataDir, [
         {
-          sql: "UPDATE rollout_payloads SET sent_context_json = ? WHERE rollout_id = ?",
-          params: [json, row.rollout_id as string]
+          sql: "UPDATE rollout_payloads SET sent_context_json = ?, sent_context_blob = NULL, sent_meta_json = NULL WHERE rollout_id = ?",
+          params: [json, row!.rollout_id]
         }
       ])
     )

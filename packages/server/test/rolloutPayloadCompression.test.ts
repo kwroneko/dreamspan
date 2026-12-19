@@ -90,6 +90,17 @@ describe("rolloutPayloadCodec", () => {
     assert.strictEqual(decoded.wellFormed, input.wellFormed)
   })
 
+  it("normalizes toJSON() objects like Date and preserves turnEvents: null metadata parity", () => {
+    const dt = new Date("2026-12-19T18:00:00.000Z")
+    const encoded = encodePayloadValue({ when: dt, nested: [{ at: dt }] })
+    const decoded = decodePayloadBlobValue(encoded.blob, new Map()) as { when: string; nested: Array<{ at: string }> }
+    assert.deepStrictEqual(decoded, { when: dt.toISOString(), nested: [{ at: dt.toISOString() }] })
+
+    const metaNullEvents = JSON.parse(extractSnapshotMeta({ turnEvents: null })) as Record<string, unknown>
+    assert.isTrue("turnEvents" in metaNullEvents)
+    assert.isNull(metaNullEvents.turnEvents)
+  })
+
   it("extracts exact SQL metadata subsets for snapshot_meta_json and sent_meta_json", () => {
     const snap = {
       agent: { tools: [{ name: "search" }], contract: "several", turnCap: 12, ignored: true },
@@ -416,5 +427,80 @@ describe("rollout_payloads compression, compaction, GC, and space reclamation", 
         }
       }).pipe(Effect.scoped),
     30_000
+  )
+
+  it.live(
+    "preserves chunks of empty-string rollout_id during GC and immediately erases chunks on permanent chat purge",
+    () =>
+      Effect.gen(function* () {
+        const dataDir = tempDir("rollout-gc-purge")
+        const dbPath = databaseFile(dataDir)
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const writer = yield* Database.Writer
+            const emptyIdProse =
+              "Empty-string rollout id regression prose that must survive mark-and-sweep GC. ".repeat(4)
+            const purgedProse =
+              "Unique permanently deleted chat prose that must disappear immediately on purge. ".repeat(4)
+            const sharedProse = "Shared system prompt prose referenced by both surviving and purged chats. ".repeat(4)
+
+            const setupDb = new DatabaseSync(dbPath)
+            try {
+              setupDb.exec("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;")
+              setupDb.exec(
+                "INSERT INTO users (id, handle, display_name, role, created_at) VALUES ('u', 'u', 'Owner', 'user', 0)"
+              )
+              setupDb.exec(
+                "INSERT INTO chats (id, owner_user_id, kind, status, created_at) VALUES ('c-keep', 'u', 'story', 'active', 0), ('c-purge', 'u', 'story', 'active', 0)"
+              )
+              setupDb.exec(
+                "INSERT INTO rollouts (id, chat_id, kind, status, role, request_class, created_at, updated_at) VALUES ('', 'c-keep', 'generation', 'completed', 'narrator', 'interactive', 0, 0), ('r-purge', 'c-purge', 'generation', 'completed', 'narrator', 'interactive', 0, 0)"
+              )
+              const insertLegacy = setupDb.prepare(
+                "INSERT INTO rollout_payloads (rollout_id, context_snapshot_json) VALUES (?, ?)"
+              )
+              insertLegacy.run("", JSON.stringify({ prose: emptyIdProse, shared: sharedProse }))
+              insertLegacy.run("r-purge", JSON.stringify({ prose: purgedProse, shared: sharedProse }))
+            } finally {
+              setupDb.close()
+            }
+
+            // Compact both rollouts, then run PruneOrphanedRolloutChunks: empty-string rollout_id's chunks MUST survive!
+            const compacted = yield* writer.CompactRolloutPayloads({ limit: 10 })
+            assert.strictEqual(compacted.compacted, 2)
+            const gc = yield* writer.PruneOrphanedRolloutChunks({})
+            assert.strictEqual(gc.deleted, 0)
+            assert.strictEqual(gc.kept, 3)
+
+            // Soft-delete then permanently purge `c-purge` via the recycle bin: unique purged chunk vanishes immediately.
+            const deleted = yield* writer.DeleteChat({ userId: "u" as never, chatId: "c-purge" as never })
+            yield* writer.PurgeBinItem({ userId: "u" as never, itemId: deleted.id })
+
+            const afterPurge = new DatabaseSync(dbPath, { readOnly: true })
+            try {
+              const chunkCount = Number(afterPurge.prepare("SELECT count(*) AS n FROM rollout_chunks").get()?.n ?? 0)
+              assert.strictEqual(
+                chunkCount,
+                2,
+                "purged chat's unique chunk must be erased immediately without waiting for periodic GC"
+              )
+              const keptRow = afterPurge
+                .prepare(
+                  "SELECT context_snapshot_json, context_snapshot_blob FROM rollout_payloads WHERE rollout_id = ''"
+                )
+                .get() as { context_snapshot_json: string | null; context_snapshot_blob: Uint8Array | null }
+              assert.deepStrictEqual(
+                JSON.parse(
+                  decodePayloadFromDbSync(afterPurge, keptRow.context_snapshot_json, keptRow.context_snapshot_blob)!
+                ),
+                { prose: emptyIdProse, shared: sharedProse }
+              )
+            } finally {
+              afterPurge.close()
+            }
+          }).pipe(Effect.provide(Database.layer({ dataDir, readers: 1, allowNetworkFs: false, ...testWorkers })))
+        )
+      }).pipe(Effect.scoped)
   )
 })
