@@ -23,7 +23,8 @@ import { HeldChangesBar } from "../editor/SaveRevert.tsx"
 import { SaveRevision } from "../editor/SaveRevision.tsx"
 import { type EditorStore, useEditorState, useLeaveGuard } from "../editor/store.ts"
 import { isBuiltinRef } from "@dreamspan/shared/builtins/slots.ts"
-import { Button } from "../../ui/Button.tsx"
+import { Button, LinkButton } from "../../ui/Button.tsx"
+import { Icon } from "../../ui/Icon.tsx"
 import { PresetTabPicker } from "../pickers/PanelPickers.tsx"
 import { SlotTabs } from "../pickers/SlotTabs.tsx"
 import { usePresetSlots, useActiveSlot } from "../pickers/workflowSelection.ts"
@@ -127,9 +128,21 @@ export function PresetTab({ session }: { session: ChatSession | null }) {
               <p className="text-muted">{builtin?.description}</p>
             </>
           )}
-          <Button variant="primary" pending={pending} onClick={() => void duplicate(active)}>
-            {active.isFollowingMain ? "Duplicate Main" : "Duplicate & customize"}
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="primary" pending={pending} onClick={() => void duplicate(active)}>
+              {active.isFollowingMain ? "Duplicate Main" : "Duplicate & customize"}
+            </Button>
+            {!active.isFollowingMain && isBuiltinRef(ref) && workspace && (
+              <LinkButton
+                href={workspace.href(ref)}
+                onOpen={() => workspace.open(ref)}
+                hint="Open this preset in a workbench tab."
+              >
+                <Icon name="expand" size={14} />
+                Large view
+              </LinkButton>
+            )}
+          </div>
           {builtin && (
             <div className="w-full divide-y divide-border">
               {builtin.doc.order.map((entry) => {

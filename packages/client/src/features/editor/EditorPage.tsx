@@ -69,7 +69,13 @@ import { editorActions, editorNotices } from "./editorSlots.ts"
 
 const CARD_BOOK = ["character_book"]
 
-const KINDS: Record<string, string> = { card: "card", preset: "preset", note: "note", lorebook: "lorebook" }
+const KINDS: Record<string, string> = {
+  card: "card",
+  preset: "preset",
+  note: "note",
+  lorebook: "lorebook",
+  workflow: "workflow"
+}
 
 type Open = "history" | "search" | "fork" | null
 

@@ -1,17 +1,20 @@
-import { useState, type ReactNode } from "react"
+import { Fragment, useState, type ReactNode } from "react"
 import type { BuiltinPreset } from "@dreamspan/shared/builtins/presets.ts"
+import type { RefId } from "@dreamspan/shared/library.ts"
 import { presetOrder } from "@dreamspan/shared/presetOrder.ts"
-import { useNavigate } from "@tanstack/react-router"
+import { Link, useNavigate, useSearch } from "@tanstack/react-router"
 import type { BuiltinWorkflowInfo } from "@dreamspan/shared/workflowApi.ts"
 import { ErrorAlert, useAction } from "../../actions.tsx"
 import { Button, LinkButton } from "../../ui/Button.tsx"
-import { CenterHeaderContent } from "../../ui/CenterHeader.tsx"
+import { CenterHeaderContent, compactHeaderControls } from "../../ui/CenterHeader.tsx"
 import { Icon } from "../../ui/Icon.tsx"
 import { Badge } from "../../ui/Surface.tsx"
+import { Tooltip } from "../../ui/Tooltip.tsx"
 import { WindowClose } from "../../ui/WindowClose.tsx"
 import type { ChatSession } from "../chat/session.ts"
 import { useWorkflowSelection, type WorkflowSelection } from "../pickers/workflowSelection.ts"
 import { useTitle } from "../shell.tsx"
+import { DocumentSwitcher } from "./DocumentSwitcher.tsx"
 import { BoundScroll, Region, usePresetWorkspace } from "./PresetWorkspace.tsx"
 import { WorkflowEditor } from "./WorkflowEditor.tsx"
 
@@ -33,11 +36,13 @@ export function LargeWorkflow({ refId, builtin = false }: { refId: string; built
 export function DuplicateBuiltin({
   builtin,
   selection,
-  select = true
+  select = true,
+  onDuplicated
 }: {
   builtin: BuiltinWorkflowInfo
   selection: WorkflowSelection
   select?: boolean
+  onDuplicated?: (refId: RefId) => void
 }) {
   const navigate = useNavigate()
   const workspace = usePresetWorkspace()
@@ -47,7 +52,8 @@ export function DuplicateBuiltin({
     try {
       const ref = await selection.duplicateBuiltin(builtin.id, select)
       if (!ref) return
-      if (select && workspace) workspace.open(ref.id)
+      if (onDuplicated) onDuplicated(ref.id)
+      else if (select && workspace) workspace.open(ref.id)
       else void navigate({ to: "/library/$refId", params: { refId: ref.id } })
     } finally {
       setPending(false)
@@ -99,6 +105,21 @@ export function BuiltinWorkflow({
   )
 }
 
+function useOpenInEditor() {
+  const search = useSearch({ strict: false }) as Record<string, unknown>
+  const navigate = useNavigate()
+  return (refId: RefId) => {
+    const chat = typeof search.chat === "string" ? { chat: search.chat } : {}
+    const chatFork = typeof search.chatFork === "string" ? { chatFork: search.chatFork } : {}
+    const chatTab = typeof search.chatTab === "string" ? { chatTab: search.chatTab } : {}
+    void navigate({
+      to: "/library/$refId",
+      params: { refId },
+      search: { ...chat, ...chatFork, ...chatTab }
+    })
+  }
+}
+
 export function BuiltinWorkflowPage({
   refId,
   session = null,
@@ -109,22 +130,34 @@ export function BuiltinWorkflowPage({
   onClose?: (() => void) | undefined
 }) {
   const selection = useWorkflowSelection(session)
+  const openInEditor = useOpenInEditor()
   const builtin = selection.builtins.find((item) => item.ref === refId)
   return (
-    <Inspector label="Workflow" title={builtin?.label ?? "Workflow"} onClose={onClose}>
+    <BuiltinEditor
+      kind="workflow"
+      refId={refId}
+      title={builtin?.label ?? "Workflow"}
+      description={builtin?.description}
+      subtitle="Built-in workflow · read-only. Duplicate to customize it."
+      toolbar={
+        builtin && (
+          <DuplicateBuiltin
+            builtin={builtin}
+            selection={selection}
+            select={session !== null && selection.value === builtin.ref}
+            onDuplicated={openInEditor}
+          />
+        )
+      }
+      onClose={onClose}
+    >
       <ErrorAlert error={selection.error} />
       {builtin ? (
-        <BuiltinWorkflow
-          builtin={builtin}
-          selection={selection}
-          select={session !== null}
-          session={session}
-          layout="document"
-        />
+        <WorkflowEditor readOnly doc={builtin.doc} refId={builtin.ref} layout="document" session={session} />
       ) : (
         <p role="status">{selection.loaded ? "Workflow unavailable" : "Opening workflow…"}</p>
       )}
-    </Inspector>
+    </BuiltinEditor>
   )
 }
 
@@ -136,73 +169,115 @@ export function BuiltinPresetPage({
   onClose?: (() => void) | undefined
 }) {
   const action = useAction()
-  const navigate = useNavigate()
-  const workspace = usePresetWorkspace()
+  const openInEditor = useOpenInEditor()
   const { prompts, order } = builtin.doc
   async function duplicate() {
     const result = await action.run((api) => api("DuplicateBuiltinPreset", { id: builtin.id }), ["library"])
     if (!result.ok) return
-    if (workspace) workspace.open(result.value.id)
-    else void navigate({ to: "/library/$refId", params: { refId: result.value.id } })
+    openInEditor(result.value.id)
   }
   return (
-    <Inspector label="Preset" title={builtin.label} onClose={onClose}>
-      <div className="flex min-w-0 flex-col gap-3 text-sm [overflow-wrap:anywhere]">
-        <div className="flex flex-wrap items-center gap-2">
-          <Badge>Read-only</Badge>
-          <Button variant="primary" pending={action.pending} onClick={() => void duplicate()}>
-            Duplicate &amp; customize
-          </Button>
-        </div>
-        <ErrorAlert error={action.error} />
-        <p className="text-muted">{builtin.description}</p>
-        <ol className="flex flex-col gap-2">
-          {presetOrder(prompts, order).map(({ identifier, enabled }) => {
-            const prompt = prompts.find((p) => p.identifier === identifier)
-            if (!prompt) return null
-            return (
-              <li key={identifier} className="rounded-lg border border-border bg-surface p-3">
-                <div className="flex flex-wrap items-center gap-2">
-                  <strong>{prompt.name}</strong>
-                  <Badge>{prompt.marker ? "Placeholder" : prompt.role}</Badge>
-                  {!enabled && <Badge>Off</Badge>}
-                </div>
-                {!prompt.marker && prompt.content && <p className="mt-1 whitespace-pre-wrap">{prompt.content}</p>}
-              </li>
-            )
-          })}
-        </ol>
-      </div>
-    </Inspector>
+    <BuiltinEditor
+      kind="preset"
+      refId={builtin.ref}
+      title={builtin.label}
+      description={builtin.description}
+      subtitle="Built-in prompt preset · read-only. Duplicate to customize it."
+      toolbar={
+        <Button variant="primary" pending={action.pending} onClick={() => void duplicate()}>
+          Duplicate &amp; customize
+        </Button>
+      }
+      onClose={onClose}
+    >
+      <ErrorAlert error={action.error} />
+      <ol className="flex flex-col gap-2 text-sm [overflow-wrap:anywhere]">
+        {presetOrder(prompts, order).map(({ identifier, enabled }) => {
+          const prompt = prompts.find((p) => p.identifier === identifier)
+          if (!prompt) return null
+          return (
+            <li key={identifier} className="rounded-lg border border-border bg-surface p-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <strong>{prompt.name}</strong>
+                <Badge>{prompt.marker ? "Placeholder" : prompt.role}</Badge>
+                {!enabled && <Badge>Off</Badge>}
+              </div>
+              {!prompt.marker && prompt.content && <p className="mt-1 whitespace-pre-wrap">{prompt.content}</p>}
+            </li>
+          )
+        })}
+      </ol>
+    </BuiltinEditor>
   )
 }
 
-function Inspector({
-  label,
+function BuiltinEditor({
+  kind,
+  refId,
   title,
+  description,
+  subtitle,
+  toolbar,
   onClose,
   children
 }: {
-  label: string
+  kind: "workflow" | "preset"
+  refId: string
   title: string
+  description?: string | undefined
+  subtitle: string
+  toolbar?: ReactNode
   onClose: (() => void) | undefined
   children: ReactNode
 }) {
   useTitle(title)
-  const body = (
-    <>
-      <CenterHeaderContent>
-        <div className="flex w-full min-w-0 items-center justify-between gap-2">
-          <h1 className="truncate font-semibold">{title}</h1>
-          {onClose && <WindowClose onClick={onClose} />}
-        </div>
-      </CenterHeaderContent>
-      {children}
-    </>
-  )
+  const Scroll = onClose ? BoundScroll : Fragment
+  const region = kind === "workflow" ? "Workflow editor" : "Preset editor"
   return (
-    <Region label={`${label} inspector`} className={onClose ? "flex min-h-0 flex-1 flex-col" : "contents"}>
-      {onClose ? <BoundScroll>{body}</BoundScroll> : body}
+    <Region label={region} className={onClose ? "flex min-h-0 flex-1 flex-col" : "contents"}>
+      <Scroll>
+        <div className="flex flex-col gap-6">
+          <header className="flex flex-col gap-1">
+            {onClose ? null : (
+              <Tooltip label="Returns to the library.">
+                <Link to="/library" className="text-sm text-muted underline-offset-4 hover:text-text hover:underline">
+                  ← Library
+                </Link>
+              </Tooltip>
+            )}
+            <CenterHeaderContent>
+              <div
+                data-editor-header
+                className={`flex w-full min-w-0 items-center justify-between gap-2 ${compactHeaderControls}`}
+              >
+                <div className="flex min-w-0 flex-1 items-center gap-2">
+                  <h1 aria-label={title} className="min-w-24 flex-1 text-base font-semibold">
+                    <DocumentSwitcher refId={refId} label={title} kind={kind} />
+                  </h1>
+                  <Badge>{kind}</Badge>
+                  <Badge>Built-in</Badge>
+                </div>
+                {onClose && (
+                  <div className="flex shrink-0 items-center gap-1">
+                    <WindowClose onClick={onClose} />
+                  </div>
+                )}
+              </div>
+            </CenterHeaderContent>
+            {description && <p className="text-muted [overflow-wrap:anywhere]">{description}</p>}
+            <p className="text-sm text-muted">{subtitle}</p>
+          </header>
+          {toolbar && (
+            <div
+              data-layout-overlay="Sticky editor toolbar covers scrolled document content"
+              className="sticky top-[calc(var(--scroll-pad,0px)*-1)] z-10 flex flex-wrap items-center gap-2 border-b border-border bg-canvas/95 py-2 backdrop-blur"
+            >
+              {toolbar}
+            </div>
+          )}
+          {children}
+        </div>
+      </Scroll>
     </Region>
   )
 }

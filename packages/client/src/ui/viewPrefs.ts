@@ -76,7 +76,7 @@ export function useViewPrefs() {
   }, [userId, refresh])
   const action = useAction()
   const writes = useAtomValue(writesFor(userId))
-  const optimistic = useSyncExternalStore(writes.subscribe, writes.snapshot)
+  const optimistic = useSyncExternalStore(writes.subscribe, writes.snapshot, writes.snapshot)
   const prefs = AsyncResult.isSuccess(result) ? result.value.prefs : DEFAULT_DISPLAY_PREFS
   useEffect(() => {
     if (AsyncResult.isSuccess(result) && !result.waiting) writes.confirm(result.value.revision)

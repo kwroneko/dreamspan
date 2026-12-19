@@ -1,3 +1,5 @@
+import { BUILTIN_PRESETS } from "@dreamspan/shared/builtins/presets.ts"
+import { isBuiltinRef } from "@dreamspan/shared/builtins/slots.ts"
 import type { BuiltinPresetInfo } from "@dreamspan/shared/workflowApi.ts"
 import { libraryListAtom } from "../library/queries.ts"
 // The account's prompt preset and the presets to choose from, as every preset picker reads
@@ -109,7 +111,7 @@ export function usePresetSelection(session: ChatSession | null): PresetSelection
  * The preset an editor edits, as its header's picker (the side panel's, switching documents):
  * the same lists, archive and New preset; choosing opens the other preset in this editor.
  */
-export function useEditedPresetSelection(refId: RefId, label: string, open: (refId: RefId) => void): PresetSelection {
+export function useEditedPresetSelection(refId: string, label: string, open: (refId: string) => void): PresetSelection {
   const action = useAction()
   const presets = useAtomValue(presetsAtom)
   const refreshPresets = useAtomRefresh(presetsAtom)
@@ -118,16 +120,18 @@ export function useEditedPresetSelection(refId: RefId, label: string, open: (ref
   const live = lists?.live ?? []
   const archived = lists?.archived ?? []
   const current = live.find((ref) => ref.id === refId) ?? archived.find((ref) => ref.id === refId) ?? null
+  const builtin = isBuiltinRef(refId) ? BUILTIN_PRESETS.find((b) => b.ref === refId) : undefined
   return {
     usage: "edit",
+    ...(builtin ? { builtins: BUILTIN_PRESETS } : {}),
     loaded: lists !== null,
     value: refId,
     current,
-    label: current?.label ?? label,
+    label: builtin?.label ?? current?.label ?? label,
     live,
     archived,
     choose: (value) => {
-      if (value !== refId && value !== BUILTIN) open(value as RefId)
+      if (value !== refId && value !== BUILTIN) open(value)
       return Promise.resolve(true)
     },
     setArchived: (ref, next) =>

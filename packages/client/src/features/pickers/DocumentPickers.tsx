@@ -24,6 +24,8 @@ import { CardBrowseBar } from "../characters/CardBrowseBar.tsx"
 import { shortAgo } from "../characters/cardRecency.ts"
 import { formatAgo } from "../characters/data.ts"
 import { browsable, shellAtom } from "../characters/shellData.tsx"
+import { useOpenPlace } from "../editor/durable.tsx"
+import { NewDocumentDialog } from "../editor/NewDocument.tsx"
 import {
   type PickerBodyProps,
   PickerFooterButton,
@@ -36,6 +38,8 @@ import {
 import { PresetPickerPopover } from "./PresetPicker.tsx"
 import { exactTime, fold } from "./presetList.ts"
 import { useEditedPresetSelection } from "./presetSelection.ts"
+import { WorkflowPickerPopover } from "./WorkflowPicker.tsx"
+import { useEditedWorkflowSelection } from "./workflowSelection.ts"
 
 /** A header switcher's trigger: the document's name with a chevron, the header's own look. */
 const headerSwitcherClass =
@@ -408,22 +412,24 @@ export function HeaderSwitcher({
   createPersona,
   open
 }: {
-  kind: "preset" | "card" | "document"
-  /** "preset", "card", "persona", "lorebook", "note", "snippet". */
+  kind: "preset" | "workflow" | "card" | "document"
+  /** "preset", "workflow", "card", "persona", "lorebook", "note", "snippet". */
   subject: string
-  value: RefId
+  value: string
   label: string
   /** The documents a `document` switcher offers. */
   choices?: ReadonlyArray<DocumentChoice>
   persona?: boolean
-  /** "New …" at the end of a card or document list (presets have their own). */
+  /** "New …" at the end of a card or document list (presets and workflows have their own). */
   create?: NewDocument | undefined
   createPersona?: NewDocument | undefined
-  open: (refId: RefId) => void
+  open: (refId: string) => void
 }) {
   const hint = `Switches to another ${subject} in this editor.`
   const triggerLabel = `Switch ${subject}`
   if (kind === "preset") return <PresetHeaderSwitcher value={value} label={label} open={open} hint={hint} />
+  if (kind === "workflow") return <WorkflowHeaderSwitcher value={value} label={label} open={open} hint={hint} />
+  const openRef = (refId: RefId) => open(refId)
   return (
     <PickerPopover
       title={`${subject[0]!.toUpperCase()}${subject.slice(1)}`}
@@ -435,11 +441,14 @@ export function HeaderSwitcher({
     >
       {(body) =>
         kind === "card" ? (
-          <SlotOutlet slot={cardPickers} props={{ ...body, value, persona, onChoose: open, create, createPersona }} />
+          <SlotOutlet
+            slot={cardPickers}
+            props={{ ...body, value: value as RefId, persona, onChoose: openRef, create, createPersona }}
+          />
         ) : (
           <SlotOutlet
             slot={documentPickers}
-            props={{ ...body, subject, choices: choices ?? [], value, onChoose: open, create }}
+            props={{ ...body, subject, choices: choices ?? [], value: value as RefId, onChoose: openRef, create }}
           />
         )
       }
@@ -453,9 +462,9 @@ function PresetHeaderSwitcher({
   open,
   hint
 }: {
-  value: RefId
+  value: string
   label: string
-  open: (refId: RefId) => void
+  open: (refId: string) => void
   hint: string
 }) {
   const selection = useEditedPresetSelection(value, label, open)
@@ -469,5 +478,42 @@ function PresetHeaderSwitcher({
       hint={hint}
       trigger={<HeaderTrigger text={selection.current?.archivedAt != null ? `${label} (archived)` : label} />}
     />
+  )
+}
+
+function WorkflowHeaderSwitcher({
+  value,
+  label,
+  open,
+  hint
+}: {
+  value: string
+  label: string
+  open: (refId: string) => void
+  hint: string
+}) {
+  const selection = useEditedWorkflowSelection(value, label, open)
+  const [making, setMaking] = useOpenPlace(`new-document:switcher:workflow:${value}`)
+  return (
+    <>
+      <WorkflowPickerPopover
+        selection={selection}
+        side="bottom"
+        triggerClassName={headerSwitcherClass}
+        triggerLabel="Switch workflow"
+        hint={hint}
+        trigger={<HeaderTrigger text={selection.current?.archivedAt != null ? `${label} (archived)` : label} />}
+        onNew={() => setMaking(true)}
+      />
+      <NewDocumentDialog
+        kind="workflow"
+        open={making}
+        onOpenChange={setMaking}
+        onCreated={(ref) => {
+          setMaking(false)
+          open(ref.id)
+        }}
+      />
+    </>
   )
 }

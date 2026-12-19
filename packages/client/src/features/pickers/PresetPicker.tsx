@@ -1,5 +1,6 @@
+import { isBuiltinRef } from "@dreamspan/shared/builtins/slots.ts"
 import { SLOT_SAME } from "@dreamspan/shared/workflowResolution.ts"
-import type { WorkflowSelection } from "./workflowSelection.ts"
+import type { EditedWorkflowSelection, WorkflowSelection } from "./workflowSelection.ts"
 import { ChatLock } from "./PickerParts.tsx"
 // The prompt preset picker (the owner, 2026-11-01): the composer's preset chip and the Prompt
 // preset tab open this same list. A filter; Name, Modified, Used or Archived; each preset with
@@ -28,7 +29,15 @@ import {
   PickerPopover,
   PickerSearch
 } from "./PickerParts.tsx"
-import { PRESET_VIEWS, type PresetView, isArchived, presetDetail, presetTimes, presetsInView } from "./presetList.ts"
+import {
+  PRESET_VIEWS,
+  type PresetView,
+  fold,
+  isArchived,
+  presetDetail,
+  presetTimes,
+  presetsInView
+} from "./presetList.ts"
 import { BUILTIN, type PresetSelection } from "./presetSelection.ts"
 
 export interface PresetPickerProps extends PickerBodyProps {
@@ -59,7 +68,11 @@ export function LibraryPicker({
   onChosen,
   onNew,
   workflow = false
-}: PickerBodyProps & { selection: PresetSelection | WorkflowSelection; onNew: () => void; workflow?: boolean }) {
+}: PickerBodyProps & {
+  selection: PresetSelection | WorkflowSelection | EditedWorkflowSelection
+  onNew: () => void
+  workflow?: boolean
+}) {
   const noun = workflow ? "workflow" : "preset"
   const title = workflow ? "Workflow" : "Prompt preset"
   const usage = "usage" in selection ? selection.usage : undefined
@@ -104,7 +117,7 @@ export function LibraryPicker({
         usage === "edit"
           ? inUse
             ? "Shown in this editor"
-            : "Opens this preset in this editor"
+            : `Opens this ${noun} in this editor`
           : usage === "summary"
             ? inUse
               ? "In use for summaries"
@@ -136,25 +149,35 @@ export function LibraryPicker({
   const builtins = selection.builtins ?? [
     { ref: BUILTIN, label: BUILTIN_PRESET_LABEL, description: "Built-in default preset" }
   ]
-  const matches = (label: string) => label.toLowerCase().includes(q.toLowerCase())
+  const qFold = fold(q)
+  const matches = (label: string, description = "") =>
+    qFold === "" || fold(label).includes(qFold) || (description !== "" && fold(description).includes(qFold))
   const items: PickerItem[] = []
-  if (usage === undefined && view !== "archived") {
-    if ("secondary" in selection && selection.secondary && matches("Same as Main"))
+  const showBuiltins = view !== "archived" && (usage === undefined || workflow || isBuiltinRef(value))
+  if (showBuiltins) {
+    if (usage === undefined && "secondary" in selection && selection.secondary && matches("Same as Main"))
       items.push({ value: SLOT_SAME, label: "Same as Main", tooltip: "Follow the Main prompt preset." })
-    for (const entry of builtins.filter((b) => matches(b.label))) {
+    let firstBuiltin = true
+    for (const entry of builtins.filter((b) => matches(b.label, workflow ? b.description : ""))) {
+      const inUse = entry.ref === value
       items.push({
         value: entry.ref,
         label: entry.label,
-        ...(workflow && !items.length ? { section: "Built-in" } : {}),
+        ...(workflow && firstBuiltin ? { section: "Built-in" } : {}),
         detail: workflow ? entry.description : "Built in",
         badge: workflow ? <Badge>Built-in</Badge> : null,
-        tooltip: lines([
-          entry.description,
-          workflow
-            ? "Built-in workflows are read-only, but can be duplicated to customize them."
-            : "Duplicate to customize this built-in " + noun + "."
-        ])
+        tooltip: lines(
+          usage === "edit"
+            ? [inUse ? "Shown in this editor" : `Opens this built-in ${noun} in this editor`, entry.description]
+            : [
+                entry.description,
+                workflow
+                  ? "Built-in workflows are read-only, but can be duplicated to customize them."
+                  : "Duplicate to customize this built-in " + noun + "."
+              ]
+        )
       })
+      firstBuiltin = false
     }
   }
   const refs = [...(pinned ? [pinned] : []), ...shown.filter((r) => r.id !== pinned?.id)]
@@ -239,7 +262,9 @@ export function LibraryPicker({
       <PickerFooterButton
         hint={
           workflow
-            ? "Create a workflow and open its settings."
+            ? usage === "edit"
+              ? "Creates a new workflow and opens it in this editor."
+              : "Create a workflow and open its settings."
             : usage === "edit"
               ? `${NEW_PRESET_HINT}, opened in this editor`
               : `${NEW_PRESET_HINT}, ${usage === "summary" ? "chosen for summaries" : "chosen for the next reply"} and opened for editing`

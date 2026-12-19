@@ -7,13 +7,18 @@ import { createElement } from "react"
 import { renderToStaticMarkup } from "react-dom/server"
 import { WorkflowEditor } from "../src/features/editor/WorkflowEditor.tsx"
 import { TooltipProvider } from "../src/ui/Tooltip.tsx"
+import { BUILTIN_PRESETS } from "@dreamspan/shared/builtins/presets.ts"
 import { BUILTIN_WORKFLOWS } from "@dreamspan/shared/builtins/workflows.ts"
 import { newWorkflowDoc, validateWorkflowDoc } from "@dreamspan/shared/docs/workflow.ts"
 import { applyDrafts, textField, validateDoc, valueField } from "@dreamspan/shared/editing.ts"
-import { searchable } from "../src/features/editor/fields.ts"
+import { LibraryRef } from "@dreamspan/shared/library.ts"
 import { agentInstructionsPrompt, stageHandoffsPrompt } from "@dreamspan/shared/presetOrder.ts"
+import type { Session } from "@dreamspan/shared/api.ts"
+import { searchable } from "../src/features/editor/fields.ts"
 import { addStage, bypass, descendants, toggled, workflowRows } from "../src/features/editor/workflowGraph.ts"
 import { placeholderHelp, promptKind } from "../src/features/editor/promptKinds.tsx"
+import { LibraryPicker } from "../src/features/pickers/PresetPicker.tsx"
+import { SessionContext } from "../src/session.ts"
 
 vi.hoisted(() => {
   vi.stubGlobal("location", { protocol: "http:", host: "127.0.0.1" })
@@ -225,4 +230,119 @@ describe("Workflow editor", () => {
       expect(placeholderHelp(prompt.identifier)).toContain("Workflow")
     }
   )
+
+  it("shows both built-in and Library workflows in the workflow editor header switcher", () => {
+    const custom = new LibraryRef({
+      id: "ref-wf-1" as LibraryRef["id"],
+      entityId: "entity-wf-1" as LibraryRef["entityId"],
+      kind: "workflow",
+      label: "Custom Campaign",
+      subtitle: "",
+      headRevisionId: "rev-wf-1" as LibraryRef["headRevisionId"],
+      parentEntityId: null,
+      updateAvailable: false,
+      rowVersion: 1,
+      updatedAt: 1_700_000_000_000,
+      archivedAt: null,
+      lastUsedAt: null
+    })
+    const session = { user: { id: "user-1" } } as unknown as Session
+    const render = (props: Parameters<typeof LibraryPicker>[0]) =>
+      renderToStaticMarkup(
+        createElement(
+          SessionContext.Provider,
+          { value: session },
+          createElement(TooltipProvider, null, createElement(LibraryPicker, props))
+        )
+      )
+    const noop = {
+      choose: async () => true,
+      setArchived: async () => null,
+      refresh: () => {},
+      error: null,
+      pending: false,
+      loaded: true
+    }
+    const baseBody = {
+      focus: "search" as const,
+      focusRef: { current: null },
+      onChosen: () => {},
+      onNew: () => {}
+    }
+
+    // Both built-in and Library workflow editors list all built-ins and Library workflows.
+    for (const value of ["builtin:ttrpg-gm", custom.id]) {
+      const html = render({
+        ...baseBody,
+        workflow: true,
+        selection: {
+          ...noop,
+          usage: "edit",
+          value,
+          builtin: BUILTIN_WORKFLOWS.find((w) => w.ref === value),
+          current: value === custom.id ? custom : null,
+          builtins: BUILTIN_WORKFLOWS,
+          live: [custom],
+          archived: [],
+          label: value === custom.id ? custom.label : "TTRPG (GM + Writer)"
+        }
+      })
+      expect(html).toContain("Built-in")
+      expect(html).toContain("Your workflows")
+      expect(html).toContain("TTRPG (GM + Writer)")
+      expect(html).toContain("Illustrated RP")
+      expect(html).toContain("Custom Campaign")
+      expect(html).toContain("Find a workflow")
+      expect(html).toContain("New workflow…")
+      expect(html).not.toContain("Lock for this chat")
+    }
+
+    // Preset editor header switcher keeps built-ins out for Library presets, but includes them when viewing a built-in preset.
+    const presetRef = new LibraryRef({
+      id: "ref-p-1" as LibraryRef["id"],
+      entityId: "entity-p-1" as LibraryRef["entityId"],
+      kind: "preset",
+      label: "Custom Preset",
+      subtitle: "",
+      headRevisionId: "rev-p-1" as LibraryRef["headRevisionId"],
+      parentEntityId: null,
+      updateAvailable: false,
+      rowVersion: 1,
+      updatedAt: 1_700_000_000_000,
+      archivedAt: null,
+      lastUsedAt: null
+    })
+    const libPresetHtml = render({
+      ...baseBody,
+      workflow: false,
+      selection: {
+        ...noop,
+        usage: "edit",
+        value: presetRef.id,
+        current: presetRef,
+        live: [presetRef],
+        archived: [],
+        label: presetRef.label
+      }
+    })
+    expect(libPresetHtml).toContain("Custom Preset")
+    expect(libPresetHtml).not.toContain("Default (built-in)")
+
+    const builtinPresetHtml = render({
+      ...baseBody,
+      workflow: false,
+      selection: {
+        ...noop,
+        usage: "edit",
+        builtins: BUILTIN_PRESETS,
+        value: BUILTIN_PRESETS[0]!.ref,
+        current: null,
+        live: [presetRef],
+        archived: [],
+        label: BUILTIN_PRESETS[0]!.label
+      }
+    })
+    expect(builtinPresetHtml).toContain("Default (built-in)")
+    expect(builtinPresetHtml).toContain("Custom Preset")
+  })
 })

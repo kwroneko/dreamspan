@@ -5,6 +5,7 @@ import { BUILTIN_WORKFLOWS, DEFAULT_WORKFLOW_REF, getBuiltinWorkflow } from "@dr
 import { validateWorkflowDoc, WorkflowDoc, type ToolSlotItem } from "@dreamspan/shared/docs/workflow.ts"
 import type { Doc, LibraryRef, RefId, RevisionId } from "@dreamspan/shared/library.ts"
 import { MAX_PICKS } from "@dreamspan/shared/subagents.ts"
+import type { BuiltinWorkflowInfo } from "@dreamspan/shared/workflowApi.ts"
 import {
   EMPTY_SLOT_BINDINGS,
   resolveWorkflowSlots,
@@ -186,6 +187,86 @@ export function useWorkflowSelection(session: ChatSession | null) {
   }
 }
 export type WorkflowSelection = ReturnType<typeof useWorkflowSelection>
+
+export interface EditedWorkflowSelection {
+  readonly usage: "edit"
+  readonly lock?: undefined
+  readonly loaded: boolean
+  readonly value: string
+  readonly builtin: BuiltinWorkflowInfo | undefined
+  readonly current: LibraryRef | null
+  readonly builtins: ReadonlyArray<BuiltinWorkflowInfo>
+  readonly live: ReadonlyArray<LibraryRef>
+  readonly archived: ReadonlyArray<LibraryRef>
+  readonly label: string
+  readonly choose: (value: string) => Promise<boolean>
+  readonly setArchived: (ref: LibraryRef, archived: boolean) => Promise<LibraryRef | null>
+  readonly refresh: () => void
+  readonly error: ReturnType<typeof useAction>["error"]
+  readonly pending: boolean
+}
+
+/**
+ * The workflow an editor views or edits, as its header's switcher (switching documents in the
+ * editor without changing the chat's or account's active workflow).
+ */
+export function useEditedWorkflowSelection(
+  refId: string,
+  label: string,
+  open: (refId: string) => void
+): EditedWorkflowSelection {
+  const action = useAction()
+  const registry = useAtomValue(builtinWorkflows)
+  const library = useAtomValue(workflows)
+  const hidden = useAtomValue(archivedWorkflows)
+  const refreshLive = useAtomRefresh(workflows)
+  const refreshHidden = useAtomRefresh(archivedWorkflows)
+  useEffect(
+    () =>
+      onLibraryChange(() => {
+        refreshLive()
+        refreshHidden()
+      }),
+    [refreshLive, refreshHidden]
+  )
+  const builtins = AsyncResult.isSuccess(registry) ? registry.value : BUILTIN_WORKFLOWS
+  const live = AsyncResult.isSuccess(library) ? library.value : []
+  const archived = AsyncResult.isSuccess(hidden) ? hidden.value : []
+  const current = live.find((ref) => ref.id === refId) ?? archived.find((ref) => ref.id === refId) ?? null
+  const builtin = builtins.find((item) => item.ref === refId)
+  const loadError = AsyncResult.isFailure(library)
+    ? describeCause(library.cause)
+    : AsyncResult.isFailure(hidden)
+      ? describeCause(hidden.cause)
+      : AsyncResult.isFailure(registry)
+        ? describeCause(registry.cause)
+        : null
+  return {
+    usage: "edit",
+    loaded: AsyncResult.isSuccess(library) && AsyncResult.isSuccess(hidden),
+    value: refId,
+    builtin,
+    current,
+    builtins,
+    live,
+    archived,
+    label: builtin?.label ?? current?.label ?? label,
+    choose: (value) => {
+      if (value !== refId) open(value)
+      return Promise.resolve(true)
+    },
+    setArchived: async (ref, next) => {
+      const result = await action.run((api) => api("SetRefArchived", { refId: ref.id, archived: next }), ["library"])
+      return result.ok ? result.value : null
+    },
+    refresh: () => {
+      refreshLive()
+      refreshHidden()
+    },
+    error: action.error ?? loadError,
+    pending: action.pending
+  }
+}
 
 export function useActiveWorkflowSlots(session: ChatSession | null) {
   const workflow = useWorkflowSelection(session)

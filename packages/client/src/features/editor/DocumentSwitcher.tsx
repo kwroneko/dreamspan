@@ -22,7 +22,7 @@ export function DocumentSwitcher({
   subject: suppliedSubject,
   create
 }: {
-  refId: RefId
+  refId: string
   label: string
   kind: EntityKind
   /** The documents offered, when not the library's of this kind (a chat's notes, snippets). */
@@ -37,7 +37,7 @@ export function DocumentSwitcher({
 }) {
   const search = useSearch({ strict: false }) as Record<string, unknown>
   const navigate = useNavigate()
-  const open = (next: RefId) => {
+  const open = (next: string) => {
     if (next === refId) return
     // An editor opened from a chat stays bound to that chat.
     const chat = typeof search.chat === "string" ? { chat: search.chat } : {}
@@ -51,7 +51,9 @@ export function DocumentSwitcher({
   }
   if (kind === "preset")
     return <HeaderSwitcher kind="preset" subject="preset" value={refId} label={label} open={open} />
-  if (kind === "card") return <CardSwitcher refId={refId} label={label} open={open} />
+  if (kind === "workflow")
+    return <HeaderSwitcher kind="workflow" subject="workflow" value={refId} label={label} open={open} />
+  if (kind === "card") return <CardSwitcher refId={refId as RefId} label={label} open={open} />
   const subject = suppliedSubject ?? kind
   const made: NewDocument | undefined = create && {
     label: create.label,
@@ -62,13 +64,13 @@ export function DocumentSwitcher({
       })
   }
   return items ? (
-    <ChoicesSwitcher refId={refId} label={label} subject={subject} choices={items} open={open} create={made} />
+    <ChoicesSwitcher refId={refId as RefId} label={label} subject={subject} choices={items} open={open} create={made} />
   ) : (
-    <LibrarySwitcher refId={refId} label={label} subject={subject} kind={kind} open={open} />
+    <LibrarySwitcher refId={refId as RefId} label={label} subject={subject} kind={kind} open={open} />
   )
 }
 
-function CardSwitcher({ refId, label, open }: { refId: RefId; label: string; open: (refId: RefId) => void }) {
+function CardSwitcher({ refId, label, open }: { refId: RefId; label: string; open: (refId: string) => void }) {
   const shell = useAtomValue(shellAtom)
   const persona = AsyncResult.isSuccess(shell) && shell.value.personas.some((p) => p.card.refId === refId)
   // The library's New card form, outliving the list it's started from; the card opens here.
@@ -121,14 +123,14 @@ function LibrarySwitcher({
   label: string
   subject: string
   kind: EntityKind
-  open: (refId: RefId) => void
+  open: (refId: string) => void
 }) {
   const result = useAtomValue(libraryListAtom(kind))
   const [making, setMaking] = useOpenPlace(`new-document:switcher:${kind}:${props.refId}`)
   const choices = AsyncResult.isSuccess(result)
     ? result.value.map((ref) => ({ value: ref.id, label: ref.label, subtitle: ref.subtitle, updatedAt: ref.updatedAt }))
     : []
-  const creatable = kind === "lorebook" || kind === "note" || kind === "workflow" ? kind : null
+  const creatable = kind === "lorebook" || kind === "note" ? kind : null
   return (
     <>
       <ChoicesSwitcher
@@ -172,7 +174,7 @@ function ChoicesSwitcher({
   subject: string
   choices: ReadonlyArray<DocumentChoice>
   create?: NewDocument | undefined
-  open: (refId: RefId) => void
+  open: (refId: string) => void
 }) {
   // A card's own lorebook isn't one of the library's: it's offered too, under its own name.
   const all = choices.some((choice) => choice.value === refId) ? choices : [{ value: refId, label }, ...choices]

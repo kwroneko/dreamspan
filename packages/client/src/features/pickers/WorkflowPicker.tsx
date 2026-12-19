@@ -3,16 +3,18 @@ import { Button } from "../../ui/Button.tsx"
 import { Icon } from "../../ui/Icon.tsx"
 import { PickerPopover, PickerFooterButton } from "./PickerParts.tsx"
 import { LibraryPicker } from "./PresetPicker.tsx"
-import type { WorkflowSelection } from "./workflowSelection.ts"
+import type { EditedWorkflowSelection, WorkflowSelection } from "./workflowSelection.ts"
 import { dropdown, Trigger } from "./PanelPickers.tsx"
 
 export function WorkflowPickerPopover({
   selection,
   onEdit,
+  onNew,
   ...props
 }: Omit<ComponentProps<typeof PickerPopover>, "title" | "children" | "footer"> & {
-  selection: WorkflowSelection
+  selection: WorkflowSelection | EditedWorkflowSelection
   onEdit?: () => void
+  onNew?: () => void
 }) {
   return (
     <PickerPopover
@@ -40,14 +42,20 @@ export function WorkflowPickerPopover({
           {...body}
           workflow
           selection={selection}
-          onNew={() =>
+          onNew={() => {
+            if (onNew) {
+              body.onChosen()
+              onNew()
+              return
+            }
+            if (!("createNew" in selection)) return
             void selection.createNew().then((ref) => {
               if (ref) {
                 body.onChosen()
                 onEdit?.()
               }
             })
-          }
+          }}
         />
       )}
     </PickerPopover>
