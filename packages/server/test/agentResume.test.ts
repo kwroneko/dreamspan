@@ -15,6 +15,7 @@ import type { RunTranscript } from "@dreamspan/shared/agent.ts"
 import { planResume, planStepResume, StepNotResumable } from "../src/agent/resume.ts"
 import type { RolloutTool } from "../src/agent/tools.ts"
 import { databaseFile } from "../src/db/connection.ts"
+import { decodePayloadFromDbSync } from "../src/db/rolloutPayloadCodec.ts"
 import { Reader } from "../src/db/Database.ts"
 import { ExecutionRegistry } from "../src/execution.ts"
 import { fixtureSql } from "./support/lcmFixtures.ts"
@@ -248,14 +249,22 @@ const tools = (body: Body) => body.messages.filter((m) => m.role === "tool").len
 const rolloutOf = (dataDir: string, versionId: VersionId) => {
   const db = new DatabaseSync(databaseFile(dataDir), { readOnly: true })
   try {
-    return db
+    const row = db
       .prepare(
-        `SELECT r.*, p.context_snapshot_json AS snapshot, p.transcript_json AS transcript, v.origin,
+        `SELECT r.*, p.context_snapshot_json, p.context_snapshot_blob, p.transcript_json AS transcript, v.origin,
            v.source_version_id, v.status AS version_status
          FROM versions v JOIN rollouts r ON r.id = v.rollout_id JOIN rollout_payloads p ON p.rollout_id = r.id
          WHERE v.id = ?`
       )
-      .get(versionId) as Record<string, string | number | null>
+      .get(versionId) as Record<string, unknown>
+    const snapshot = decodePayloadFromDbSync(
+      db,
+      row.context_snapshot_json as string | null,
+      row.context_snapshot_blob as Uint8Array | null
+    )
+    delete row.context_snapshot_json
+    delete row.context_snapshot_blob
+    return { ...row, snapshot } as Record<string, string | number | null>
   } finally {
     db.close()
   }

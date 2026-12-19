@@ -11,6 +11,7 @@ import { Effect } from "effect"
 import type { ContextSnapshot } from "../src/assembler/types.ts"
 import { cardDoc } from "./support/docs.ts"
 import { fixtureSql } from "./support/lcmFixtures.ts"
+import { queryRolloutPayloads } from "./support/rolloutPayload.ts"
 import { lcmHarness, lcmTest, PAIRS_8K } from "./support/lcmHarness.ts"
 import type { Recorded } from "./support/mockProvider.ts"
 import { sentText } from "./support/threadStory.ts"
@@ -143,20 +144,16 @@ describe("summaries after a merge kept separate (merge2)", () => {
         for (let n = 0; n < 80; n++) yield* say(ledger, F, n % 2 ? kai : mira, `After ${n}. ${filler}`)
         yield* h.settle
 
-        const [jobs] = yield* fixtureSql(
+        const jobs = queryRolloutPayloads<{ audience: string | null; context_snapshot_json: string | null }>(
           h.dataDir,
-          [
-            {
-              sql: `SELECT j.audience_json AS audience, p.context_snapshot_json AS snapshot FROM summarization_jobs j
-                JOIN rollout_payloads p ON p.rollout_id = j.rollout_id WHERE j.chat_id = ?`,
-              params: [ledger]
-            }
-          ],
-          { readOnly: true }
+          `SELECT j.audience_json AS audience, p.context_snapshot_json, p.context_snapshot_blob
+           FROM summarization_jobs j JOIN rollout_payloads p ON p.rollout_id = j.rollout_id
+           WHERE j.chat_id = ?`,
+          [ledger]
         )
-        const requests = (jobs as unknown as Array<{ audience: string | null; snapshot: string }>).map((r) => ({
+        const requests = jobs.map((r) => ({
           audience: r.audience === null ? null : (JSON.parse(r.audience) as Array<string>),
-          text: sentText(JSON.parse(r.snapshot) as ContextSnapshot)
+          text: sentText(JSON.parse(r.context_snapshot_json!) as ContextSnapshot)
         }))
         const kaiOwn = requests.filter((r) => r.audience?.includes(kai))
         const miraOwn = requests.filter((r) => r.audience?.includes(mira))

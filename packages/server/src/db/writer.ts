@@ -44,6 +44,7 @@ import { transaction } from "./tx.ts"
 import { makeBinWriteHandlers } from "./binWrites.ts"
 import { makeChatSetupWriteHandlers } from "./chatSetupWrites.ts"
 import { makeGenerationWriteHandlers } from "./generationWrites.ts"
+import { makeRolloutMaintenanceWriteHandlers } from "./rolloutMaintenanceWrites.ts"
 import { makeRolloutWriteHandlers } from "./rolloutWrites.ts"
 import { makeSubagentWriteHandlers } from "./subagents.ts"
 import { makeSubagentSettingWriteHandlers } from "./subagentSettings.ts"
@@ -170,6 +171,7 @@ const makeHandlers = (binLimits: BinLimits, draftClock: SharedArrayBuffer | null
                 ...(yield* makeLcmUiWriteHandlers),
                 ...(yield* makeLcmEnableWriteHandlers(bin)),
                 ...(yield* makeRolloutWriteHandlers(graph.AddSelectedVersion)),
+                ...(yield* makeRolloutMaintenanceWriteHandlers),
                 // --- Subagents (spec/SUBAGENTS.md §11)
                 ...(yield* makeSubagentWriteHandlers),
                 ...(yield* makeSubagentSettingWriteHandlers),

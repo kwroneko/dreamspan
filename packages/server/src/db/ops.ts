@@ -5427,7 +5427,52 @@ const WorkflowWriteOps = RpcGroup.make(
   })
 )
 
-export class WriteOpsLibrary extends mergeOps(WriteOpsLibraryOwn, SavedMediaWriteOps, WorkflowWriteOps) {}
+const RolloutMaintenanceWriteOps = RpcGroup.make(
+  Rpc.make("CompactRolloutPayloads", {
+    payload: {
+      limit: Schema.Int
+    },
+    success: Schema.Struct({
+      compacted: Schema.Int,
+      remaining: Schema.Int,
+      chunksAdded: Schema.Int,
+      rawBytes: Schema.Int,
+      blobBytes: Schema.Int
+    }),
+    error: StorageError
+  }),
+  Rpc.make("PruneOrphanedRolloutChunks", {
+    payload: {},
+    success: Schema.Struct({
+      deleted: Schema.Int,
+      kept: Schema.Int
+    }),
+    error: StorageError
+  }),
+  Rpc.make("ReclaimDatabaseSpace", {
+    payload: {
+      allowFullVacuum: Schema.Boolean,
+      minVacuumFreelistBytes: Schema.optionalKey(Schema.Int)
+    },
+    success: Schema.Struct({
+      action: Schema.Literals(["none", "incremental_vacuum", "vacuum", "skipped"]),
+      freedPages: Schema.Int,
+      remainingFreelist: Schema.Int,
+      autoVacuum: Schema.Int,
+      pageCount: Schema.Int,
+      pageSize: Schema.Int,
+      reason: Schema.NullOr(Schema.String)
+    }),
+    error: StorageError
+  })
+)
+
+export class WriteOpsLibrary extends mergeOps(
+  WriteOpsLibraryOwn,
+  SavedMediaWriteOps,
+  WorkflowWriteOps,
+  RolloutMaintenanceWriteOps
+) {}
 
 /** Every write operation. Database.ts types the writer's client from the two halves. */
 export class WriteOps extends mergeOps(WriteOpsChat, WriteOpsLibrary) {}

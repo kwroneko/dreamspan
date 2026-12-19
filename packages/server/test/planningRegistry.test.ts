@@ -10,6 +10,7 @@ import { client, outcome, serverLayer, testConfig } from "./support/config.ts"
 import { generateReply } from "./support/generation.ts"
 import { completionChunks, sse, startMockProvider } from "./support/mockProvider.ts"
 import { fixtureSql } from "./support/lcmFixtures.ts"
+import { readRolloutPayloads } from "./support/rolloutPayload.ts"
 import type { ContextSnapshot } from "../src/assembler/types.ts"
 import type * as Plugin from "./support/planningPlugin.ts"
 
@@ -84,13 +85,11 @@ lcmTest("registered base instructions and style selection reach durable requests
     const modules = yield* AssemblyModules
     const execution = yield* ExecutionRegistry
     const h = yield* lcmHarness(server, { messages: 18, settings: { fanout: 2 } })
-    const snapshot = Effect.gen(function* () {
-      const [rows] = yield* fixtureSql(h.dataDir, [
-        {
-          sql: "SELECT context_snapshot_json AS snapshot FROM rollout_payloads WHERE context_snapshot_json LIKE '%Synthetic%' ORDER BY rowid DESC LIMIT 1"
-        }
-      ])
-      return JSON.parse(rows![0]!.snapshot as string) as ContextSnapshot
+    const snapshot = Effect.sync(() => {
+      const match = readRolloutPayloads(h.dataDir)
+        .reverse()
+        .find((row) => row.context_snapshot_json?.includes("Synthetic"))
+      return JSON.parse(match!.context_snapshot_json!) as ContextSnapshot
     })
     let frozen: ContextSnapshot | undefined
     yield* Effect.scoped(

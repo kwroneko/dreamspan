@@ -1,4 +1,5 @@
 import { workshopBlocks } from "../agent/workshopBlocks.ts"
+import { sqlHasSnapshot, sqlSentMeta, sqlSnapshotMeta } from "./rolloutPayloadCodec.ts"
 import { counted, stepsOf } from "../agent/steps.ts"
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import type { FrozenTool } from "../agent/tools.ts"
@@ -215,7 +216,7 @@ export const versionExtras = (alias: string) =>
   (SELECT count(*) FROM version_history h WHERE h.version_id = ${alias}.id) AS amend_count,
   (SELECT r.context_issues_json FROM rollouts r WHERE r.id = ${alias}.rollout_id) AS context_issues,
   EXISTS (SELECT 1 FROM rollout_payloads p WHERE p.rollout_id = ${alias}.rollout_id
-    AND p.context_snapshot_json IS NOT NULL) AS has_context,
+    AND ${sqlHasSnapshot("p")}) AS has_context,
   (SELECT c.name || ' · ' || m.model_key FROM models m JOIN connections c ON c.id = m.connection_id
     WHERE m.id = ${alias}.model_id) AS model_label,
   (SELECT json_object('provider', c.kind, 'model', m.model_key) FROM models m JOIN connections c ON c.id = m.connection_id
@@ -244,9 +245,9 @@ export const versionExtras = (alias: string) =>
       ORDER BY q.started_at ASC, q.id ASC
     ) sub) AS served_route_json,
   (SELECT json_group_array(k.key)
-    FROM rollout_payloads p, json_each(json_extract(p.sent_context_json, '$.phases')) k
+    FROM rollout_payloads p, json_each(json_extract(${sqlSentMeta("p")}, '$.phases')) k
     WHERE p.rollout_id = ${alias}.rollout_id
-      AND json_type(p.sent_context_json, '$.phases') = 'object') AS split_phases_json,
+      AND json_type(${sqlSentMeta("p")}, '$.phases') = 'object') AS split_phases_json,
   (SELECT json_object(
       'count', r.step_count,
       'ms', CASE WHEN r.completed_at IS NULL THEN NULL ELSE max(
@@ -277,17 +278,17 @@ export const versionExtras = (alias: string) =>
       ) END
     ) FROM rollouts r
     WHERE r.id = ${alias}.rollout_id AND (r.step_count > 0 OR r.mode IS NOT NULL)) AS steps_json,
-  (SELECT json_object('transcript', json(p.transcript_json), 'tools', json_extract(p.context_snapshot_json, '$.agent.tools'),
+  (SELECT json_object('transcript', json(p.transcript_json), 'tools', json_extract(${sqlSnapshotMeta("p")}, '$.agent.tools'),
     'workshop', r.kind = 'workshop',
     'final', r.status NOT IN ('created', 'running'),
-    'perVersion', json_extract(p.context_snapshot_json, '$.agent.contract') = 'several'
-      OR coalesce(json_extract(p.context_snapshot_json, '$.continuity.historical'), 0) > 0)
+    'perVersion', json_extract(${sqlSnapshotMeta("p")}, '$.agent.contract') = 'several'
+      OR coalesce(json_extract(${sqlSnapshotMeta("p")}, '$.continuity.historical'), 0) > 0)
     FROM rollout_payloads p JOIN rollouts r ON r.id = p.rollout_id
     WHERE p.rollout_id = ${alias}.rollout_id AND (
       r.kind = 'workshop' OR
-      json_extract(p.context_snapshot_json, '$.agent.contract') = 'several'
-      OR coalesce(json_extract(p.context_snapshot_json, '$.continuity.historical'), 0) > 0
-      OR (r.step_count = 0 AND json_extract(p.context_snapshot_json, '$.agent.contract') IN ('send_message', 'both'))
+      json_extract(${sqlSnapshotMeta("p")}, '$.agent.contract') = 'several'
+      OR coalesce(json_extract(${sqlSnapshotMeta("p")}, '$.continuity.historical'), 0) > 0
+      OR (r.step_count = 0 AND json_extract(${sqlSnapshotMeta("p")}, '$.agent.contract') IN ('send_message', 'both'))
     )) AS steps_material`
 
 const toVersionError = (json: string | null) => {

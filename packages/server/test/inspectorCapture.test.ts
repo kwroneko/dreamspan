@@ -1,15 +1,14 @@
 import { assert, it } from "@effect/vitest"
 import { Effect, Layer } from "effect"
-import { Worker } from "node:worker_threads"
 import { wireDigest } from "../src/assembler/wire.ts"
 import { Reader } from "../src/db/Database.ts"
-import { databaseFile } from "../src/db/connection.ts"
 import { ProviderRegistry } from "../src/providers/registry.ts"
 import * as ProviderBuiltins from "../src/providers/builtins.ts"
 import { client, serverLayer, testConfig, posted } from "./support/config.ts"
 import { generateReply, eventually, finished } from "./support/generation.ts"
 import { startMockProvider, sse, completionChunks } from "./support/mockProvider.ts"
 import { startHttpProxy } from "./support/proxies.ts"
+import { readRolloutPayloads } from "./support/rolloutPayload.ts"
 type Message = { role: string; content: string; name?: string }
 
 const resource = <A extends { close: () => Promise<void> }>(start: () => Promise<A>) =>
@@ -29,22 +28,8 @@ const provider = () =>
   )
 
 const savedContexts = (dataDir: string) =>
-  Effect.promise(
-    () =>
-      new Promise<string>((resolve, reject) => {
-        const worker = new Worker(
-          `const {parentPort,workerData}=require('node:worker_threads'); const {DatabaseSync}=require('node:sqlite'); const db=new DatabaseSync(workerData,{readOnly:true}); try { parentPort.postMessage(JSON.stringify(db.prepare('SELECT sent_context_json FROM rollout_payloads').all())) } finally { db.close() }`,
-          { eval: true, workerData: databaseFile(dataDir) }
-        )
-        let value = ""
-        worker.once("message", (message) => {
-          value = message
-        })
-        worker.once("error", reject)
-        worker.once("exit", (code) =>
-          code === 0 ? resolve(value) : reject(new Error(`fixture worker exited ${code}`))
-        )
-      })
+  Effect.sync(() =>
+    JSON.stringify(readRolloutPayloads(dataDir).map((r) => ({ sent_context_json: r.sent_context_json })))
   )
 
 it.live("review: unchanged prefix stays warm with an ordinary short header value", () => {

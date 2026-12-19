@@ -13,6 +13,12 @@ import { stepsOf } from "../agent/steps.ts"
 import type { FrozenTool } from "../agent/tools.ts"
 import { transcriptEntries } from "./transcriptEntries.ts"
 import { ownedModel } from "./generationSettings.ts"
+import {
+  hydratePayloadPairs,
+  hydratePayloadValue,
+  insertRolloutPayload,
+  sqlSnapshotMeta
+} from "./rolloutPayloadCodec.ts"
 import { inspectorUsageOf, requestToolDisplay, rolloutUsage } from "./inspectorReads.ts"
 import { WorkerAssembler } from "../assembler/assembler.ts"
 import type { ModelInput } from "../assembler/types.ts"
@@ -225,20 +231,36 @@ interface ChildRecord {
 
 /** A run chain's children, newest first; `calls` narrows them to those calls. */
 const childrenOf = (sql: SqlClient.SqlClient, chain: ReadonlyArray<string>, calls?: ReadonlyArray<string>) =>
-  sql<ChildRecord>`
-    SELECT r.id, r.agent_handle AS handle, r.status, r.spawned_by_rollout_id, r.spawned_by_call_id,
-      r.parent_rollout_id, r.step_count,
-      r.created_at, r.completed_at, r.error,
-      p.context_snapshot_json AS snapshot, p.transcript_json AS transcript,
-      (SELECT count(*) FROM llm_requests q WHERE q.rollout_id = r.id) AS requests,
-      (SELECT sum(q.cost) FROM llm_requests q WHERE q.rollout_id = r.id) AS cost,
-      (SELECT min(q.cost_currency) FROM llm_requests q WHERE q.rollout_id = r.id) AS currency,
-      (SELECT count(*) FROM llm_requests q WHERE q.rollout_id = r.id AND q.cost IS NULL) AS unpriced,
-      (SELECT t.result_json FROM rollout_receipts t WHERE t.rollout_id = r.id AND t.tool_call_id = ${COPY_CALL}) AS copy_outcome
-    FROM rollouts r LEFT JOIN rollout_payloads p ON p.rollout_id = r.id
-    WHERE r.spawned_by_rollout_id IN (SELECT value FROM json_each(${JSON.stringify(chain)}))
-      ${calls ? sql`AND r.spawned_by_call_id IN (SELECT value FROM json_each(${JSON.stringify(calls)}))` : sql``}
-    ORDER BY r.created_at DESC, r.id DESC`
+  Effect.gen(function* () {
+    const rows = yield* sql<
+      Omit<ChildRecord, "snapshot"> & {
+        readonly snapshot_json: string | null
+        readonly snapshot_blob: Uint8Array | null
+      }
+    >`
+      SELECT r.id, r.agent_handle AS handle, r.status, r.spawned_by_rollout_id, r.spawned_by_call_id,
+        r.parent_rollout_id, r.step_count,
+        r.created_at, r.completed_at, r.error,
+        p.context_snapshot_json AS snapshot_json, p.context_snapshot_blob AS snapshot_blob,
+        p.transcript_json AS transcript,
+        (SELECT count(*) FROM llm_requests q WHERE q.rollout_id = r.id) AS requests,
+        (SELECT sum(q.cost) FROM llm_requests q WHERE q.rollout_id = r.id) AS cost,
+        (SELECT min(q.cost_currency) FROM llm_requests q WHERE q.rollout_id = r.id) AS currency,
+        (SELECT count(*) FROM llm_requests q WHERE q.rollout_id = r.id AND q.cost IS NULL) AS unpriced,
+        (SELECT t.result_json FROM rollout_receipts t WHERE t.rollout_id = r.id AND t.tool_call_id = ${COPY_CALL}) AS copy_outcome
+      FROM rollouts r LEFT JOIN rollout_payloads p ON p.rollout_id = r.id
+      WHERE r.spawned_by_rollout_id IN (SELECT value FROM json_each(${JSON.stringify(chain)}))
+        ${calls ? sql`AND r.spawned_by_call_id IN (SELECT value FROM json_each(${JSON.stringify(calls)}))` : sql``}
+      ORDER BY r.created_at DESC, r.id DESC`
+    const snapshots = yield* hydratePayloadPairs(
+      sql,
+      rows.map((r) => ({ json: r.snapshot_json, blob: r.snapshot_blob }))
+    )
+    return rows.map((row, idx): ChildRecord => {
+      const { snapshot_json: _j, snapshot_blob: _b, ...rest } = row
+      return { ...rest, snapshot: snapshots[idx] ?? null }
+    })
+  })
 
 const parse = <A>(json: string | null, fallback: A): A => {
   if (json === null) return fallback
@@ -451,12 +473,12 @@ export const makeSubagentReadHandlers = Effect.gen(function* () {
         }>`
           WITH runs AS (
             SELECT c.owner_user_id AS user_id, r.id AS rollout_id, r.created_at,
-              json_extract(p.context_snapshot_json, '$.subagent.workspace.copy') AS copy,
-              json_extract(p.context_snapshot_json, '$.subagent.workspace.copy.path') AS path,
+              json_extract(${sql.literal(sqlSnapshotMeta("p"))}, '$.subagent.workspace.copy') AS copy,
+              json_extract(${sql.literal(sqlSnapshotMeta("p"))}, '$.subagent.workspace.copy.path') AS path,
               EXISTS (SELECT 1 FROM rollout_receipts t WHERE t.rollout_id = r.id AND t.tool_call_id = ${COPY_CALL}) AS outcome
             FROM rollouts r JOIN chats c ON c.id = r.chat_id JOIN rollout_payloads p ON p.rollout_id = r.id
             WHERE r.spawned_by_rollout_id IS NOT NULL
-              AND json_extract(p.context_snapshot_json, '$.subagent.workspace.copy.path') IS NOT NULL
+              AND json_extract(${sql.literal(sqlSnapshotMeta("p"))}, '$.subagent.workspace.copy.path') IS NOT NULL
           ),
           newest AS (
             SELECT *, row_number() OVER (PARTITION BY user_id, path ORDER BY created_at DESC, rollout_id DESC) AS n FROM runs
@@ -536,10 +558,18 @@ export const makeSubagentReadHandlers = Effect.gen(function* () {
         }>(child.snapshot, {})
         const tools = snapshot.subagent?.fork?.offered ?? snapshot.agent?.tools ?? []
         const model = snapshot.inputs?.model ?? null
-        const [sent] = yield* sql<{ declarations: string | null }>`
-          SELECT json_extract(sent_context_json, '$.toolDeclarations') AS declarations
+        const [sent] = yield* sql<{
+          sent_context_json: string | null
+          sent_context_blob: Uint8Array | null
+        }>`
+          SELECT sent_context_json, sent_context_blob
           FROM rollout_payloads WHERE rollout_id = ${child.id}`
-        const declarations = parse<CapturedRequestTools | undefined>(sent?.declarations ?? null, undefined)
+        const sentObj = yield* hydratePayloadValue<{ readonly toolDeclarations?: CapturedRequestTools }>(
+          sql,
+          sent?.sent_context_json,
+          sent?.sent_context_blob
+        )
+        const declarations = sentObj?.toolDeclarations
         const toolDeclarations = declarations
           ? yield* requestToolDisplay(declarations, tools, assembler, model)
           : undefined
@@ -670,7 +700,7 @@ export const makeSubagentWriteHandlers = Effect.gen(function* () {
           spawned_by_call_id: callId,
           agent_handle: handle
         })}`
-        yield* sql`INSERT INTO rollout_payloads ${sql.insert({ rollout_id: rolloutId, context_snapshot_json: snapshot })}`
+        yield* insertRolloutPayload(sql, { rolloutId, snapshot })
         return { rolloutId, handle, existing: false }
       }).pipe(transaction(sql, "StartSubagent"))
   } satisfies Partial<Parameters<typeof WriteOps.of>[0]>

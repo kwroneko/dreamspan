@@ -1,4 +1,5 @@
 import { putUserSetting } from "./settings.ts"
+import { insertRolloutPayload } from "./rolloutPayloadCodec.ts"
 // Decision models' storage (spec/AGENTIC.md §7). The settings are `settings` key `decisions`,
 // `{ connections: { [id]: { model, points: { [point]: { on, threshold } } } } }`; only entries
 // whose connection (and model) are still the user's and live read back, so a deleted connection
@@ -319,7 +320,7 @@ export const makeDecisionWriteHandlers = (bin: Bin) =>
             started_at: now,
             updated_at: now
           })}`
-          yield* sql`INSERT INTO rollout_payloads ${sql.insert({ rollout_id: rolloutId, context_snapshot_json: snapshot })}`
+          yield* insertRolloutPayload(sql, { rolloutId, snapshot })
         }).pipe(transaction(sql, "StartDecisionRollout")),
 
       FinishDecisionRollout: ({ userId, rolloutId, status, error, result }) =>

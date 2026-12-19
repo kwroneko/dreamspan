@@ -5,7 +5,7 @@ import type { ChatEvent } from "@dreamspan/shared/chatApi.ts"
 import type { CacheWarmth } from "@dreamspan/shared/inspectorApi.ts"
 import { Effect } from "effect"
 import { Reader, Writer } from "../src/db/Database.ts"
-import { fixtureSql } from "./support/lcmFixtures.ts"
+import { readVersionSnapshot } from "./support/rolloutPayload.ts"
 import { client, posted, serverLayer, testConfig } from "./support/config.ts"
 import { eventually, generateReply } from "./support/generation.ts"
 import { completionChunks, type Recorded, sse, startMockProvider } from "./support/mockProvider.ts"
@@ -232,18 +232,7 @@ describe("the cache-warmth estimate", () => {
           const ended = events.findIndex((e) => e._tag === "Version" && e.version.id === version.id)
           yield* estimate(events, ended, (w) => w !== null && w.changed === null)
           const run = yield* api.GetRunContext({ versionId: version.id })
-          const [rows] = yield* fixtureSql(
-            config.dataDir,
-            [
-              {
-                sql: `SELECT p.context_snapshot_json AS snapshot FROM rollout_payloads p
-              JOIN versions v ON v.rollout_id = p.rollout_id WHERE v.id = ?`,
-                params: [version.id]
-              }
-            ],
-            { readOnly: true }
-          )
-          const snapshot = rows![0]!.snapshot as string
+          const snapshot = readVersionSnapshot(config.dataDir, version.id)!
           const rebuilt = yield* reader.RebuildContext({ userId, snapshot })
           const [greeting] = (yield* api.ReadPath({
             chatId: chat.id,

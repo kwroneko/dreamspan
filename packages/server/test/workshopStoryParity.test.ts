@@ -7,6 +7,7 @@ import { Reader } from "../src/db/Database.ts"
 import { client, serverLayer, testConfig } from "./support/config.ts"
 import { generateReply } from "./support/generation.ts"
 import { fixtureSql } from "./support/lcmFixtures.ts"
+import { queryRolloutPayloads } from "./support/rolloutPayload.ts"
 import { sse, startMockProvider } from "./support/mockProvider.ts"
 
 it.live("keeps story requests and persisted rows identical to the single-message contract", () => {
@@ -78,13 +79,15 @@ it.live("keeps story requests and persisted rows identical to the single-message
         params: [result.chat.id]
       },
       { sql: "SELECT * FROM rollouts WHERE chat_id = ? ORDER BY created_at, id", params: [result.chat.id] },
-      {
-        sql: "SELECT p.* FROM rollout_payloads p JOIN rollouts r ON r.id = p.rollout_id WHERE r.chat_id = ? ORDER BY r.created_at, r.id",
-        params: [result.chat.id]
-      },
       { sql: "SELECT e.* FROM state_events e WHERE chat_id = ? ORDER BY seq", params: [result.chat.id] }
     ]
-    const rows = yield* fixtureSql(config.dataDir, tables, { readOnly: true })
+    const rawRows = yield* fixtureSql(config.dataDir, tables, { readOnly: true })
+    const payloads = queryRolloutPayloads(
+      config.dataDir,
+      "SELECT p.* FROM rollout_payloads p JOIN rollouts r ON r.id = p.rollout_id WHERE r.chat_id = ? ORDER BY r.created_at, r.id",
+      [result.chat.id]
+    )
+    const rows = [...rawRows.slice(0, 4), payloads, ...rawRows.slice(4)]
     assert.lengthOf(rows[0]!, 3)
     assert.lengthOf(rows[1]!, 3)
     assert.lengthOf(rows[3]!, 1)

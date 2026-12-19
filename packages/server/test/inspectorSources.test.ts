@@ -8,33 +8,15 @@ import { assert, it } from "@effect/vitest"
 import { Effect, Layer } from "effect"
 import { ProviderRegistry } from "../src/providers/registry.ts"
 import * as ProviderBuiltins from "../src/providers/builtins.ts"
-import { Worker } from "node:worker_threads"
 import { client, serverLayer, testConfig, posted, outcome } from "./support/config.ts"
 import { generateReply, eventually, finished } from "./support/generation.ts"
 import { startMockProvider, sse, completionChunks } from "./support/mockProvider.ts"
 import { loreBook, loreEntry } from "./support/loreFixtures.ts"
+import { readRolloutPayloads } from "./support/rolloutPayload.ts"
 import { Reader, Writer } from "../src/db/Database.ts"
-import { databaseFile } from "../src/db/connection.ts"
 import { wireDigest } from "../src/assembler/wire.ts"
 const key = "sk-synthetic-seam-secret-1234"
-interface PayloadRow {
-  context_snapshot_json: string
-  sent_context_json: string | null
-}
-const readPayloads = (dataDir: string) =>
-  Effect.promise(
-    () =>
-      new Promise<PayloadRow[]>((resolve, reject) => {
-        const worker = new Worker(
-          `const {parentPort,workerData}=require('node:worker_threads');const {DatabaseSync}=require('node:sqlite');const db=new DatabaseSync(workerData,{readOnly:true});try{parentPort.postMessage(db.prepare('SELECT * FROM rollout_payloads').all())}finally{db.close()}`,
-          { eval: true, workerData: databaseFile(dataDir) }
-        )
-        let rows: PayloadRow[] = []
-        worker.once("message", (r) => (rows = r))
-        worker.once("error", reject)
-        worker.once("exit", (c) => (c ? reject(new Error(`fixture worker exited ${c}`)) : resolve(rows)))
-      })
-  )
+const readPayloads = (dataDir: string) => Effect.sync(() => readRolloutPayloads(dataDir))
 const setupScenario = (config: AppConfigShape, failBeforeCapture: boolean, duplicateBook: boolean) => {
   return Effect.gen(function* () {
     const mock = yield* Effect.acquireRelease(
@@ -115,7 +97,9 @@ const setupScenario = (config: AppConfigShape, failBeforeCapture: boolean, dupli
     const run = yield* api.GetRunContext({ versionId: entry.version.id })
     const rows = yield* readPayloads(config.dataDir)
     const row = rows.find(
-      (r) => (JSON.parse(r.context_snapshot_json) as ContextSnapshot).inputs.versionId === entry.version.id
+      (r) =>
+        r.context_snapshot_json !== null &&
+        (JSON.parse(r.context_snapshot_json) as ContextSnapshot).inputs.versionId === entry.version.id
     )!
     return { api, writer, reader, me, chat, entry, run, row, mock, book, note, events }
   })
@@ -150,7 +134,7 @@ it.live("lore/note content redaction, final digests, exact replay, and bin inspe
         sent.messages.map((m) => m.digest),
         actual.map(wireDigest)
       )
-      const snapshot: ContextSnapshot = { ...(JSON.parse(row.context_snapshot_json) as ContextSnapshot), wire: sent }
+      const snapshot: ContextSnapshot = { ...(JSON.parse(row.context_snapshot_json!) as ContextSnapshot), wire: sent }
       const rebuilt = yield* reader.RebuildContext({ userId: me.id, snapshot: JSON.stringify(snapshot) })
       if (rebuilt._tag !== "Rebuilt") return yield* Effect.die(new Error("expected current snapshot replay"))
       assert.deepStrictEqual(JSON.parse(rebuilt.snapshot), snapshot)
@@ -187,7 +171,7 @@ it.live("inspector scrubs lore/note source labels with the request inventory", (
 it.live("inspector exposes activation reasons for every activated lore entry and note", () =>
   scenario(({ run, row }) =>
     Effect.sync(() => {
-      const snapshot = JSON.parse(row.context_snapshot_json) as ContextSnapshot
+      const snapshot = JSON.parse(row.context_snapshot_json!) as ContextSnapshot
       const lore = snapshot.pieces.filter(
         (p) => p.source.kind === "lorebook" && p.source.activation.status === "activated"
       )
@@ -238,7 +222,7 @@ it.live("distinct lorebooks with equal names and entry UIDs retain distinct insp
   scenario(
     ({ run, row }) =>
       Effect.sync(() => {
-        const snapshot = JSON.parse(row.context_snapshot_json) as ContextSnapshot
+        const snapshot = JSON.parse(row.context_snapshot_json!) as ContextSnapshot
         const pieceSources = snapshot.pieces.filter(
           (p) => p.source.kind === "lorebook" && p.source.activation.status === "activated"
         )

@@ -7,6 +7,7 @@ import { Reader, Writer } from "../src/db/Database.ts"
 import { client, posted, serverLayer, testConfig } from "./support/config.ts"
 import { eventually, finished, generateReply } from "./support/generation.ts"
 import { completeFixture, fixtureSql } from "./support/lcmFixtures.ts"
+import { readVersionSnapshot } from "./support/rolloutPayload.ts"
 import { anthropicSse, completionChunks, sse, startMockProvider } from "./support/mockProvider.ts"
 import { placeBreakpoints } from "../src/assembler/breakpoints.ts"
 import { providerRequest as anthropicWire } from "../src/assembler/wire.ts"
@@ -118,13 +119,7 @@ for (const [mode, anthropic] of [
         )
         const reply = yield* posted(api.Generate({ chatId: chat.id, parentSlotId: sent.entry.slotId, branch: false }))
         yield* eventually(() => finished(events, reply.entry.version.id) !== undefined)
-        const [rows] = yield* fixtureSql(config.dataDir, [
-          {
-            sql: "SELECT p.context_snapshot_json AS snapshot FROM versions v JOIN rollout_payloads p ON p.rollout_id=v.rollout_id WHERE v.id=?",
-            params: [reply.entry.version.id]
-          }
-        ])
-        const json = rows![0]!.snapshot as string,
+        const json = readVersionSnapshot(config.dataDir, reply.entry.version.id)!,
           snapshot = JSON.parse(json) as ContextSnapshot
         assert.strictEqual(snapshot.assemblerVersion, ASSEMBLER_VERSION)
         assert.strictEqual(snapshot.lcm!.cursor, second.slotId)

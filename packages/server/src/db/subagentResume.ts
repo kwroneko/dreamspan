@@ -8,6 +8,7 @@ import { SqlClient } from "effect/sql"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import { ownedModel } from "./generationSettings.ts"
 import { NotFound, type WriteOps } from "./ops.ts"
+import { cloneRolloutPayload } from "./rolloutPayloadCodec.ts"
 import { chainOf, replySubagents, spendOf } from "./subagents.ts"
 import { transaction } from "./tx.ts"
 
@@ -71,9 +72,20 @@ export const makeSubagentResumeHandlers = Effect.gen(function* () {
           SELECT ${rolloutId}, chat_id, fork_id, kind, 'running', NULL, leaf_slot_id, id, role, mode, connection_id,
             model_id, request_class, ${steps}, ${now}, ${now}, ${now}, ${parentRolloutId}, ${callId}, agent_handle
           FROM rollouts WHERE id = ${sourceRolloutId}`
-        yield* sql`INSERT INTO rollout_payloads (rollout_id, context_snapshot_json, transcript_json)
-          SELECT ${rolloutId}, ${versionId === undefined ? sql`context_snapshot_json` : sql`json_set(context_snapshot_json, '$.subagent.versionId', ${versionId})`},
-            ${transcript} FROM rollout_payloads WHERE rollout_id = ${sourceRolloutId}`
+        yield* cloneRolloutPayload(sql, {
+          sourceRolloutId,
+          targetRolloutId: rolloutId,
+          transcriptOverride: transcript,
+          keepSentContext: false,
+          ...(versionId === undefined
+            ? {}
+            : {
+                mutateSnapshot: (snap) =>
+                  snap.subagent !== null && typeof snap.subagent === "object" && !Array.isArray(snap.subagent)
+                    ? { ...snap, subagent: { ...(snap.subagent as Record<string, unknown>), versionId } }
+                    : snap
+              })
+        })
         for (const id of keptCalls)
           yield* sql`INSERT INTO rollout_receipts (rollout_id, tool_call_id, result_json, is_error, created_at)
             SELECT ${rolloutId}, tool_call_id, result_json, is_error, ${now} FROM rollout_receipts
@@ -152,13 +164,26 @@ export const makeSubagentResumeHandlers = Effect.gen(function* () {
           SELECT ${rolloutId}, chat_id, fork_id, kind, 'running', NULL, leaf_slot_id, id, role, mode, connection_id,
             model_id, request_class, ${steps}, ${now}, ${now}, ${now}, ${parentRolloutId}, ${callId}, agent_handle
           FROM rollouts WHERE id = ${sourceRolloutId}`
-        yield* sql`INSERT INTO rollout_payloads (rollout_id, context_snapshot_json, transcript_json)
-          SELECT ${rolloutId}, json_set(context_snapshot_json, '$.subagent.continued', json('true'),
-              '$.subagent.background', json(${background ? "true" : "false"}),
-              '$.subagent.spawnedBy', ${parentRolloutId}, '$.subagent.callId', ${callId},
-              '$.subagent.versionId', ${versionId ?? null}),
-            ${transcript}
-          FROM rollout_payloads WHERE rollout_id = ${sourceRolloutId}`
+        yield* cloneRolloutPayload(sql, {
+          sourceRolloutId,
+          targetRolloutId: rolloutId,
+          transcriptOverride: transcript,
+          keepSentContext: false,
+          mutateSnapshot: (snap) =>
+            snap.subagent !== null && typeof snap.subagent === "object" && !Array.isArray(snap.subagent)
+              ? {
+                  ...snap,
+                  subagent: {
+                    ...(snap.subagent as Record<string, unknown>),
+                    continued: true,
+                    background: Boolean(background),
+                    spawnedBy: parentRolloutId,
+                    callId,
+                    versionId: versionId ?? null
+                  }
+                }
+              : snap
+        })
         for (const id of keptCalls)
           yield* sql`INSERT INTO rollout_receipts (rollout_id, tool_call_id, result_json, is_error, created_at)
             SELECT ${rolloutId}, tool_call_id, result_json, is_error, ${now} FROM rollout_receipts

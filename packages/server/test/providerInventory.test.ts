@@ -4,16 +4,15 @@ import { vi } from "vitest"
 import { readFileSync, writeFileSync } from "node:fs"
 import { spawn } from "node:child_process"
 import { fileURLToPath } from "node:url"
-import { Worker } from "node:worker_threads"
 import { setGlobalProxyFromEnv } from "node:http"
 import { scrubProviderEnvironment } from "../src/providerEnvironment.ts"
-import { databaseFile } from "../src/db/connection.ts"
 import { ProviderRegistry } from "../src/providers/registry.ts"
 import * as ProviderBuiltins from "../src/providers/builtins.ts"
 import { client, serverLayer, testConfig, posted } from "./support/config.ts"
 import { generateReply, eventually, finished } from "./support/generation.ts"
 import { startMockProvider, sse, completionChunks, json } from "./support/mockProvider.ts"
 import { startHttpProxy } from "./support/proxies.ts"
+import { readRolloutPayloads } from "./support/rolloutPayload.ts"
 import { slowIt } from "./support/slow.ts"
 // Audited in pinned pi-ai, OpenAI, Anthropic and Google sources; see ARCHITECTURE §6.
 const SDK_ENV = [
@@ -158,22 +157,8 @@ const echo = (registry: import("../src/providers/registry.ts").ProviderRegistryS
     })
   })
 const savedContexts = (dataDir: string) =>
-  Effect.promise(
-    () =>
-      new Promise<string>((resolve, reject) => {
-        const worker = new Worker(
-          `const {parentPort,workerData}=require('node:worker_threads'); const {DatabaseSync}=require('node:sqlite'); const db=new DatabaseSync(workerData,{readOnly:true}); try { parentPort.postMessage(JSON.stringify(db.prepare('SELECT sent_context_json FROM rollout_payloads').all())) } finally { db.close() }`,
-          { eval: true, workerData: databaseFile(dataDir) }
-        )
-        let value = ""
-        worker.once("message", (message) => {
-          value = message
-        })
-        worker.once("error", reject)
-        worker.once("exit", (code) =>
-          code === 0 ? resolve(value) : reject(new Error(`fixture worker exited ${code}`))
-        )
-      })
+  Effect.sync(() =>
+    JSON.stringify(readRolloutPayloads(dataDir).map((r) => ({ sent_context_json: r.sent_context_json })))
   )
 
 for (const kind of ["openai-chat", "openai-responses", "anthropic", "google"]) {

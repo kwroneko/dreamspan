@@ -6,6 +6,7 @@ import {
   readBackgroundHolds
 } from "./backgroundMedia.ts"
 import { nextReceiptTime, pendingOperationReceipt, recoveredOperationText } from "./operationReceipts.ts"
+import { insertRolloutPayload, sqlSnapshotMeta } from "./rolloutPayloadCodec.ts"
 // A rollout's chat-state effects (spec/AGENTIC.md §4.3): a tool call's notes and state events,
 // attached to the version being generated so they hold only while it's shown (a swipe reverses
 // them), written with the call's receipt in one transaction. A call already receipted writes
@@ -115,8 +116,8 @@ export const makeRolloutEffectHandlers = (steps: LibrarySteps) => {
           LEFT JOIN rollout_payloads p ON p.rollout_id = r.id AND r.spawned_by_rollout_id IS NOT NULL
           WHERE r.id = ${rolloutId} AND c.owner_user_id = ${userId} AND c.deleted_at IS NULL AND v.deleted_at IS NULL
           ORDER BY (v.id IS coalesce(
-            json_extract(p.context_snapshot_json, '$.subagent.versionId'),
-            json_extract(p.context_snapshot_json, '$.sidecar.versionId')
+            json_extract(${sql.literal(sqlSnapshotMeta("p"))}, '$.subagent.versionId'),
+            json_extract(${sql.literal(sqlSnapshotMeta("p"))}, '$.sidecar.versionId')
           )) DESC,
             (v.status = 'generating') DESC, v.created_at DESC, v.id DESC LIMIT 1`
         if (!rollout) return yield* new NotFound({ entity: "rollout", id: rolloutId })
@@ -413,8 +414,8 @@ export const makeRolloutEffectHandlers = (steps: LibrarySteps) => {
           LEFT JOIN rollout_payloads p ON p.rollout_id = r.id AND r.spawned_by_rollout_id IS NOT NULL
           WHERE r.id = ${rolloutId} AND c.owner_user_id = ${userId} AND c.deleted_at IS NULL AND v.deleted_at IS NULL
           ORDER BY (v.id IS coalesce(
-            json_extract(p.context_snapshot_json, '$.subagent.versionId'),
-            json_extract(p.context_snapshot_json, '$.sidecar.versionId')
+            json_extract(${sql.literal(sqlSnapshotMeta("p"))}, '$.subagent.versionId'),
+            json_extract(${sql.literal(sqlSnapshotMeta("p"))}, '$.sidecar.versionId')
           )) DESC,
             (v.status = 'generating') DESC, v.created_at DESC, v.id DESC LIMIT 1`
         if (!rollout) return yield* new NotFound({ entity: "rollout", id: rolloutId })
@@ -574,8 +575,7 @@ export const makeRolloutEffectHandlers = (steps: LibrarySteps) => {
           NULL, NULL, NULL,
           ${effectiveFork}, 0, ${mode}, ${now}, ${now}, ${now}
         )`
-        yield* sql`INSERT INTO rollout_payloads (rollout_id, context_snapshot_json, transcript_json)
-          VALUES (${rolloutId}, ${snapshot}, '[]')`
+        yield* insertRolloutPayload(sql, { rolloutId, snapshot, transcript: "[]" })
         return { rolloutId, versionId: parent.version_id as VersionId }
       }).pipe(transaction(sql, "StartSidecarRollout"))
   } satisfies Partial<Parameters<typeof WriteOps.of>[0]>

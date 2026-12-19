@@ -8,6 +8,7 @@ import { Deferred, Effect, Fiber } from "effect"
 import { DatabaseSync } from "node:sqlite"
 import type { ServerResponse } from "node:http"
 import { databaseFile } from "../src/db/connection.ts"
+import { decodePayloadFromDbSync } from "../src/db/rolloutPayloadCodec.ts"
 import { WRITE_NOW } from "../src/agent/session.ts"
 import { sendNudgeText } from "@dreamspan/shared/agentInstructions.ts"
 import { agentInstructions } from "../src/agent/modes.ts"
@@ -25,12 +26,19 @@ const read = (dataDir: string, versionId: VersionId) => {
     const version = db.prepare("SELECT rollout_id FROM versions WHERE id = ?").get(versionId) as { rollout_id: string }
     const rollout = db.prepare("SELECT * FROM rollouts WHERE id = ?").get(version.rollout_id) as Record<string, unknown>
     const payload = db
-      .prepare("SELECT context_snapshot_json, transcript_json FROM rollout_payloads WHERE rollout_id = ?")
-      .get(version.rollout_id) as { context_snapshot_json: string; transcript_json: string | null }
+      .prepare(
+        "SELECT context_snapshot_json, context_snapshot_blob, transcript_json FROM rollout_payloads WHERE rollout_id = ?"
+      )
+      .get(version.rollout_id) as {
+      context_snapshot_json: string | null
+      context_snapshot_blob: Uint8Array | null
+      transcript_json: string | null
+    }
     const requests = db.prepare("SELECT status FROM llm_requests WHERE rollout_id = ?").all(version.rollout_id)
+    const snapshotJson = decodePayloadFromDbSync(db, payload.context_snapshot_json, payload.context_snapshot_blob)!
     return {
       rollout,
-      snapshot: JSON.parse(payload.context_snapshot_json) as Record<string, unknown>,
+      snapshot: JSON.parse(snapshotJson) as Record<string, unknown>,
       transcript: JSON.parse(payload.transcript_json ?? "null") as Array<Record<string, unknown>> | null,
       requests
     }

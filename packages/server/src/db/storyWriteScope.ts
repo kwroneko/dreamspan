@@ -8,6 +8,7 @@ import type { StoryAt } from "@dreamspan/shared/chat.ts"
 import { HistoryRejected } from "@dreamspan/shared/historyApi.ts"
 import { historyFork } from "./historyShared.ts"
 import { pathPieces, displaySlots, displayLength } from "./displayPath.ts"
+import { sqlSnapshotMeta } from "./rolloutPayloadCodec.ts"
 
 export const checkStoryWrite = Effect.fnUntraced(function* (
   sql: SqlClient.SqlClient,
@@ -19,7 +20,7 @@ export const checkStoryWrite = Effect.fnUntraced(function* (
   const [attachment] = yield* sql<{
     chat: string
     snapshot: string | null
-  }>`SELECT p.context_snapshot_json AS snapshot, e.value_json ->> '$.chat' AS chat
+  }>`SELECT ${sql.literal(sqlSnapshotMeta("p"))} AS snapshot, e.value_json ->> '$.chat' AS chat
     FROM rollouts r JOIN chats c ON c.id=r.chat_id JOIN state_events e ON e.chat_id=c.id
     LEFT JOIN rollout_payloads p ON p.rollout_id=r.id
     WHERE r.id=${rolloutId} AND c.owner_user_id=${userId} AND c.deleted_at IS NULL AND e.key='workshop.attached' LIMIT 1`

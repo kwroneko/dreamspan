@@ -21,6 +21,7 @@ import { ExecutionRegistry, toolForKind } from "../src/execution.ts"
 import { client, login, outcome, posted, serverLayer, testConfig } from "./support/config.ts"
 import { eventually, finished, generateReply } from "./support/generation.ts"
 import { completeFixture, fixtureSql } from "./support/lcmFixtures.ts"
+import { queryRolloutPayloads } from "./support/rolloutPayload.ts"
 import { completionChunks, sse, startMockProvider } from "./support/mockProvider.ts"
 import { presetDoc } from "./support/docs.ts"
 
@@ -1041,7 +1042,7 @@ describe("side chat", () => {
       // A branch read stores the story's stale fork summaries (db/Database.ts); the side chat's
       // reads of the story may already have, so both runs store them before comparing.
       yield* api.ListForks({ chatId: id })
-      const rows = yield* fixtureSql(
+      const rawRows = yield* fixtureSql(
         config.dataDir,
         [
           { sql: "SELECT * FROM chats WHERE id = ?", params: [id] },
@@ -1056,10 +1057,6 @@ describe("side chat", () => {
           },
           { sql: "SELECT * FROM rollouts WHERE chat_id = ? ORDER BY created_at, id", params: [id] },
           { sql: "SELECT * FROM llm_requests WHERE chat_id = ? ORDER BY started_at, id", params: [id] },
-          {
-            sql: "SELECT p.* FROM rollout_payloads p JOIN rollouts r ON r.id = p.rollout_id WHERE r.chat_id = ? ORDER BY r.created_at, r.id",
-            params: [id]
-          },
           { sql: "SELECT * FROM state_events WHERE chat_id = ? ORDER BY seq", params: [id] },
           { sql: "SELECT * FROM forks WHERE chat_id = ? ORDER BY created_at, id", params: [id] },
           { sql: "SELECT * FROM summaries WHERE chat_id = ? ORDER BY id", params: [id] },
@@ -1075,6 +1072,12 @@ describe("side chat", () => {
         ],
         { readOnly: true }
       )
+      const payloads = queryRolloutPayloads(
+        config.dataDir,
+        "SELECT p.* FROM rollout_payloads p JOIN rollouts r ON r.id = p.rollout_id WHERE r.chat_id = ? ORDER BY r.created_at, r.id",
+        [id]
+      )
+      const rows = [...rawRows.slice(0, 6), payloads, ...rawRows.slice(6)]
       return normalize({ request: story[0], shell, nextContext, search, rows })
     }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
   }

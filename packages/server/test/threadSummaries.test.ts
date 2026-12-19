@@ -12,6 +12,7 @@ import { Effect } from "effect"
 import type { ContextSnapshot } from "../src/assembler/types.ts"
 import { cardDoc } from "./support/docs.ts"
 import { fixtureSql } from "./support/lcmFixtures.ts"
+import { queryRolloutPayloads } from "./support/rolloutPayload.ts"
 import { lcmHarness, lcmTest } from "./support/lcmHarness.ts"
 import type { Recorded } from "./support/mockProvider.ts"
 import { sentText } from "./support/threadStory.ts"
@@ -150,19 +151,14 @@ const story = (
     })
     for (let n = 0; n < 70; n++) yield* say(F, n % 2 ? wren : mira, `After ${n}. ${filler}`)
     yield* h.settle
-    const summaryRequests = Effect.map(
-      fixtureSql(
+    const summaryRequests = Effect.sync(() =>
+      queryRolloutPayloads<{ context_snapshot_json: string | null }>(
         h.dataDir,
-        [
-          {
-            sql: `SELECT p.context_snapshot_json AS snapshot FROM summarization_jobs j
-        JOIN rollout_payloads p ON p.rollout_id = j.rollout_id WHERE j.chat_id = ?`,
-            params: [chatId]
-          }
-        ],
-        { readOnly: true }
-      ),
-      ([rows]) => (rows as unknown as Array<{ snapshot: string }>).map((r) => JSON.parse(r.snapshot) as ContextSnapshot)
+        `SELECT p.context_snapshot_json, p.context_snapshot_blob
+         FROM summarization_jobs j JOIN rollout_payloads p ON p.rollout_id = j.rollout_id
+         WHERE j.chat_id = ?`,
+        [chatId]
+      ).map((r) => JSON.parse(r.context_snapshot_json!) as ContextSnapshot)
     )
     const summaries = Effect.map(
       fixtureSql(

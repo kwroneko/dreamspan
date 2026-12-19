@@ -13,6 +13,7 @@ import { effectiveOverride } from "./forkState.ts"
 import { contextExcludedIn } from "./lcmVisibility.ts"
 import { Summary, SummaryAttempt, SummaryDetails } from "@dreamspan/shared/lcm.ts"
 import { shownIn, shownVersionDeletedIn, slotDeletedIn, viewAt } from "./forkState.ts"
+import { hydratePayloadJson, hydratePayloadPairs } from "./rolloutPayloadCodec.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import { Context, Effect, Schema } from "effect"
 import { SqlClient } from "effect/sql"
@@ -958,9 +959,10 @@ export const makeLcmReadHandlers = Effect.gen(function* () {
         started_at: number | null
         completed_at: number | null
         sent: string | null
+        sent_blob: Uint8Array | null
         parts: number
       }>`SELECT s.chat_id,r.fork_id,r.id AS rollout_id,j.id AS job_id,j.attempts,m.model_key AS model,
-          r.started_at,r.completed_at,p.sent_context_json AS sent,
+          r.started_at,r.completed_at,p.sent_context_json AS sent,p.sent_context_blob AS sent_blob,
           (SELECT count(*) FROM summary_parents sp WHERE sp.summary_id=s.id) AS parts
           FROM summaries s JOIN chats c ON c.id=s.chat_id
           LEFT JOIN summary_revisions revision ON revision.id=${revisionId ?? null} AND revision.summary_id=s.id
@@ -976,19 +978,27 @@ export const makeLcmReadHandlers = Effect.gen(function* () {
           ? []
           : yield* sql<LlmRequestRow>`SELECT * FROM llm_requests
           WHERE rollout_id=${row.rollout_id} AND owner_user_id=${userId} ORDER BY started_at,id`
-      const request = displayRequest(row.sent)
+      const hydratedRowSent = yield* hydratePayloadJson(sql, row.sent, row.sent_blob)
+      const request = displayRequest(hydratedRowSent)
       const storedAttempts =
         row.rollout_id === null
           ? []
-          : yield* sql<{ rollout_id: string; sent: string | null }>`
-          SELECT a.rollout_id,p.sent_context_json AS sent FROM summary_attempts a
+          : yield* sql<{ rollout_id: string; sent: string | null; sent_blob: Uint8Array | null }>`
+          SELECT a.rollout_id,p.sent_context_json AS sent,p.sent_context_blob AS sent_blob FROM summary_attempts a
           LEFT JOIN rollout_payloads p ON p.rollout_id=a.rollout_id
           WHERE a.job_id=(SELECT job_id FROM summary_attempts WHERE rollout_id=${row.rollout_id})
           AND a.epoch <= (SELECT epoch FROM summary_attempts WHERE rollout_id=${row.rollout_id})
           ORDER BY a.epoch`
-      const attempts = [...storedAttempts]
+      const hydratedAttempts = yield* hydratePayloadPairs(
+        sql,
+        storedAttempts.map((a) => ({ json: a.sent, blob: a.sent_blob }))
+      )
+      const attempts = storedAttempts.map((a, idx) => ({
+        rollout_id: a.rollout_id,
+        sent: hydratedAttempts[idx] ?? null
+      }))
       if (row.rollout_id !== null && !attempts.some((a) => a.rollout_id === row.rollout_id))
-        attempts.push({ rollout_id: row.rollout_id, sent: row.sent })
+        attempts.push({ rollout_id: row.rollout_id, sent: hydratedRowSent })
       const generations = yield* Effect.forEach(attempts, (attempt) =>
         Effect.gen(function* () {
           const ledger = yield* sql<

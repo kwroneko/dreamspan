@@ -16,6 +16,7 @@ import { ExecutionRegistry } from "../src/execution.ts"
 import { client, serverLayer, testConfig } from "./support/config.ts"
 import { eventually, finished, generateReply } from "./support/generation.ts"
 import { fixtureSql } from "./support/lcmFixtures.ts"
+import { queryRolloutPayloads } from "./support/rolloutPayload.ts"
 import { anthropicSse, completionChunks, json, type Recorded, sse, startMockProvider } from "./support/mockProvider.ts"
 
 type Api = Effect.Success<ReturnType<typeof client>>
@@ -938,19 +939,15 @@ describe("audit: Resume uses the chat's model as it is now", () => {
       failing = false
       const resumed = yield* resume(api, events, version.id)
       assert.strictEqual(resumed.content, "Ansel waves.")
-      const [rows] = yield* fixtureSql(
+      const rows = queryRolloutPayloads<{ context_snapshot_json: string | null }>(
         config.dataDir,
-        [
-          {
-            sql: `SELECT p.context_snapshot_json AS snapshot FROM versions v JOIN rollout_payloads p ON p.rollout_id = v.rollout_id
-              WHERE v.id IN (?, ?) ORDER BY v.created_at`,
-            params: [version.id, resumed.id]
-          }
-        ],
-        { readOnly: true }
+        `SELECT p.context_snapshot_json, p.context_snapshot_blob
+         FROM versions v JOIN rollout_payloads p ON p.rollout_id = v.rollout_id
+         WHERE v.id IN (?, ?) ORDER BY v.created_at`,
+        [version.id, resumed.id]
       )
-      assert.lengthOf(rows!, 2)
-      assert.strictEqual(rows![1]!.snapshot, rows![0]!.snapshot)
+      assert.lengthOf(rows, 2)
+      assert.strictEqual(rows[1]!.context_snapshot_json, rows[0]!.context_snapshot_json)
       const sent = bodies(mock.requests())
       assert.deepStrictEqual(sent.at(-1), sent.at(-2))
       const raw = mock

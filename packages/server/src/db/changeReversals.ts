@@ -4,6 +4,7 @@
 // `change_reversals` with the changes it covers (`change_reversal_effects`), from which an effect's
 // state is derived: `undone_at` stays one-shot Undo's. A card file's revert runs on the files host
 // (it's on disk) and records here through `RecordFileReversal`.
+import { sqlHasSent, sqlSnapshotMeta } from "./rolloutPayloadCodec.ts"
 import {
   CARD_SKILLS_UNIT,
   PORTRAIT_UNIT,
@@ -572,18 +573,18 @@ export const makeChangeReversalReadHandlers = Effect.gen(function* () {
         const [legacy] = yield* sql<{ at: number | null }>`
           WITH first_tracked AS (
             SELECT min(r.created_at) AS at FROM rollouts r JOIN rollout_payloads p ON p.rollout_id = r.id
-            WHERE r.chat_id = ${chatId} AND json_type(p.context_snapshot_json, '$.turnEvents') = 'array'
+            WHERE r.chat_id = ${chatId} AND json_type(${sql.literal(sqlSnapshotMeta("p"))}, '$.turnEvents') = 'array'
           )
           SELECT max(r.completed_at) AS at FROM rollouts r
           JOIN chats c ON c.id = r.chat_id LEFT JOIN rollout_payloads p ON p.rollout_id = r.id
           CROSS JOIN first_tracked f
           WHERE r.chat_id = ${chatId} AND c.owner_user_id = ${userId} AND r.spawned_by_rollout_id IS NULL
-            AND json_type(p.context_snapshot_json, '$.turnEvents') IS NULL
+            AND json_type(${sql.literal(sqlSnapshotMeta("p"))}, '$.turnEvents') IS NULL
             AND (f.at IS NULL OR r.completed_at < f.at)`
         const seen = sql`SELECT j.value FROM rollouts r JOIN chats c ON c.id = r.chat_id
           JOIN rollout_payloads p ON p.rollout_id = r.id
-          CROSS JOIN json_each(p.context_snapshot_json, '$.turnEvents') j
-          WHERE r.chat_id = ${chatId} AND c.owner_user_id = ${userId} AND p.sent_context_json IS NOT NULL AND j.type = 'text'`
+          CROSS JOIN json_each(${sql.literal(sqlSnapshotMeta("p"))}, '$.turnEvents') j
+          WHERE r.chat_id = ${chatId} AND c.owner_user_id = ${userId} AND ${sql.literal(sqlHasSent("p"))} AND j.type = 'text'`
         const rows = yield* sql<ReversalRow & { kind: string }>`SELECT r.*,
             coalesce((SELECT e.kind FROM entities e WHERE e.id = r.target_id AND r.target_kind = 'entity'), 'card') AS kind
           FROM change_reversals r

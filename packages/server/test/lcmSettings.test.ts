@@ -6,7 +6,7 @@ import { BUILTIN_SUMMARY_INSTRUCTION } from "@dreamspan/shared/lcmSettings.ts"
 import { Effect } from "effect"
 import type { ContextSnapshot } from "../src/assembler/types.ts"
 import { estimateBackfill } from "../src/lcm/backfill.ts"
-import { fixtureSql } from "./support/lcmFixtures.ts"
+import { queryRolloutPayloads } from "./support/rolloutPayload.ts"
 import { lcmHarness, lcmTest, requestsTo } from "./support/lcmHarness.ts"
 
 /** About 103 tokens as the planner costs messages (characters / 4, plus 3). */
@@ -283,14 +283,14 @@ lcmTest("without the preset a summary ends with a user instruction after continu
       ["Message 6.", "Message 7.", "Message 8."]
     )
     // The breakpoint covers continuity only; the final instruction is outside the reusable prefix.
-    const [snapshots] = yield* fixtureSql(h.dataDir, [
-      {
-        sql: `SELECT p.context_snapshot_json AS s FROM rollouts r JOIN rollout_payloads p ON p.rollout_id = r.id
-          WHERE r.chat_id = ? AND r.kind = 'summarize' ORDER BY r.started_at, r.id`,
-        params: [h.chat.id]
-      }
-    ])
-    const contexts = snapshots!.map((row) => JSON.parse(row.s as string) as ContextSnapshot)
+    const snapshots = queryRolloutPayloads<{ context_snapshot_json: string | null }>(
+      h.dataDir,
+      `SELECT p.context_snapshot_json, p.context_snapshot_blob
+       FROM rollouts r JOIN rollout_payloads p ON p.rollout_id = r.id
+       WHERE r.chat_id = ? AND r.kind = 'summarize' ORDER BY r.started_at, r.id`,
+      [h.chat.id]
+    )
+    const contexts = snapshots.map((row) => JSON.parse(row.context_snapshot_json!) as ContextSnapshot)
     assert.deepStrictEqual(contexts[0]!.request.breakpoints, [])
     assert.deepStrictEqual(contexts[1]!.request.breakpoints, [{ message: 0, reason: "summary" }])
     assert.deepStrictEqual(contexts[2]!.request.breakpoints, [{ message: 1, reason: "summary" }])

@@ -10,6 +10,7 @@ import { readSummary } from "./lcmReads.ts"
 import { shownImages } from "./lcmImages.ts"
 import { audienceIds } from "./lcmAudience.ts"
 import { lcmPath, slotInput } from "./lcmPath.ts"
+import { hydratePayloadValue, sqlHasSnapshot } from "./rolloutPayloadCodec.ts"
 
 /** How a job failed, as its error and its failed summary record it (the class and reason of a failed version). */
 export interface JobError {
@@ -28,19 +29,23 @@ export const prefixAt = (sql: SqlClient.SqlClient, chatId: string, leafSlotId: s
   Effect.gen(function* () {
     const fork = yield* viewAt(sql, chatId, leafSlotId)
     const [origin] = triggerVersionId
-      ? yield* sql<{ snapshot: string }>`
-          SELECT p.context_snapshot_json AS snapshot FROM versions v JOIN slots s ON s.id = v.slot_id
+      ? yield* sql<{ snapshot: string | null; snapshot_blob: Uint8Array | null }>`
+          SELECT p.context_snapshot_json AS snapshot, p.context_snapshot_blob AS snapshot_blob
+          FROM versions v JOIN slots s ON s.id = v.slot_id
             JOIN rollouts r ON r.id = v.rollout_id JOIN rollout_payloads p ON p.rollout_id = r.id
           WHERE v.id = ${triggerVersionId} AND s.chat_id = ${chatId} AND r.kind = 'generation'
-            AND p.context_snapshot_json IS NOT NULL`
-      : yield* sql<{ snapshot: string }>`WITH RECURSIVE path(id, n) AS (
+            AND ${sql.literal(sqlHasSnapshot("p"))}`
+      : yield* sql<{ snapshot: string | null; snapshot_blob: Uint8Array | null }>`WITH RECURSIVE path(id, n) AS (
           SELECT ${leafSlotId}, 1 UNION ALL SELECT s.parent_slot_id, p.n + 1 FROM slots s JOIN path p ON p.id = s.id
             WHERE s.parent_slot_id IS NOT NULL AND p.n < 400
-        ) SELECT p.context_snapshot_json AS snapshot FROM path a JOIN slots s ON s.id = a.id
+        ) SELECT p.context_snapshot_json AS snapshot, p.context_snapshot_blob AS snapshot_blob
+          FROM path a JOIN slots s ON s.id = a.id
           JOIN versions v ON v.id = ${shownIn(sql, fork, "s")} JOIN rollouts r ON r.id = v.rollout_id
           JOIN rollout_payloads p ON p.rollout_id = r.id WHERE r.chat_id = ${chatId} AND r.kind = 'generation'
-          AND p.context_snapshot_json IS NOT NULL ORDER BY s.depth DESC LIMIT 1`
-    return origin ? JSON.stringify(takeSummaryPrefix(JSON.parse(origin.snapshot) as ContextSnapshot)) : null
+          AND ${sql.literal(sqlHasSnapshot("p"))} ORDER BY s.depth DESC LIMIT 1`
+    if (!origin) return null
+    const snap = yield* hydratePayloadValue<ContextSnapshot>(sql, origin.snapshot, origin.snapshot_blob)
+    return snap ? JSON.stringify(takeSummaryPrefix(snap)) : null
   })
 
 /**

@@ -13,6 +13,7 @@ import { audienceIds } from "./lcmAudience.ts"
 import { lcmPath } from "./lcmPath.ts"
 import { followsInDisplay, lcmView, placesOf, positionIn } from "./lcmDisplay.ts"
 import type { Summary } from "@dreamspan/shared/lcm.ts"
+import { hydratePayloadValue } from "./rolloutPayloadCodec.ts"
 import { NotFound, StaleWrite, StorageError, type WriteOps } from "./ops.ts"
 import { transaction } from "./tx.ts"
 
@@ -73,9 +74,16 @@ export const makeLcmWriteHandlers = (bin: Bin) =>
           let request: ContextSnapshot | undefined
           if (job.rollout_id !== null) {
             const [payload] = yield* sql<{
-              context_snapshot_json: string
-            }>`SELECT context_snapshot_json FROM rollout_payloads WHERE rollout_id = ${rolloutId}`
-            request = payload ? (JSON.parse(payload.context_snapshot_json) as ContextSnapshot) : undefined
+              context_snapshot_json: string | null
+              context_snapshot_blob: Uint8Array | null
+            }>`SELECT context_snapshot_json, context_snapshot_blob FROM rollout_payloads WHERE rollout_id = ${rolloutId}`
+            request = payload
+              ? ((yield* hydratePayloadValue<ContextSnapshot>(
+                  sql,
+                  payload.context_snapshot_json,
+                  payload.context_snapshot_blob
+                )) ?? undefined)
+              : undefined
             const frozen = request?.summaryJob
             if (
               job.rollout_id !== rolloutId ||

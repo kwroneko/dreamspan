@@ -231,8 +231,11 @@ for (const change of [
               }
             : change === "fenced"
               ? {
-                  sql: "UPDATE rollout_payloads SET context_snapshot_json = json_set(context_snapshot_json, '$.assemblerVersion', 1) WHERE rollout_id = ?",
-                  params: [material.rolloutId]
+                  sql: "UPDATE rollout_payloads SET context_snapshot_json = ?, context_snapshot_blob = NULL, snapshot_meta_json = NULL WHERE rollout_id = ?",
+                  params: [
+                    JSON.stringify({ ...JSON.parse(material.snapshot), assemblerVersion: 1 }),
+                    material.rolloutId
+                  ]
                 }
               : {
                   sql: "UPDATE rollout_payloads SET transcript_json = ? WHERE rollout_id = ?",

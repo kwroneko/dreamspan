@@ -6,6 +6,7 @@ import { generateReply } from "./support/generation.ts"
 import { completionChunks, sse, startMockProvider } from "./support/mockProvider.ts"
 import { lcmHarness, lcmTest } from "./support/lcmHarness.ts"
 import { fixtureSql } from "./support/lcmFixtures.ts"
+import { queryRolloutPayloads } from "./support/rolloutPayload.ts"
 import type { ContextSnapshot } from "../src/assembler/types.ts"
 
 lcmTest("an unavailable instruction fails only its selected strategy before a provider call", (server) =>
@@ -170,13 +171,14 @@ for (const withPreset of [true, false])
                 assert.include(JSON.stringify(body.messages), factory.instruction)
                 assert.notInclude(JSON.stringify(body.messages), "summary_tool")
                 assert.strictEqual(calls, 1)
-                const [rows] = yield* fixtureSql(h.dataDir, [
-                  {
-                    sql: "SELECT p.context_snapshot_json AS snapshot FROM summaries s JOIN rollout_payloads p ON p.rollout_id=s.rollout_id WHERE s.chat_id=? ORDER BY s.created_at DESC,s.id DESC LIMIT 1",
-                    params: [h.chat.id]
-                  }
-                ])
-                pluginSnapshot = JSON.parse(rows![0]!.snapshot as string) as ContextSnapshot
+                const rows = queryRolloutPayloads<{ context_snapshot_json: string | null }>(
+                  h.dataDir,
+                  `SELECT p.context_snapshot_json, p.context_snapshot_blob
+                   FROM summaries s JOIN rollout_payloads p ON p.rollout_id = s.rollout_id
+                   WHERE s.chat_id = ? ORDER BY s.created_at DESC, s.id DESC LIMIT 1`,
+                  [h.chat.id]
+                )
+                pluginSnapshot = JSON.parse(rows[0]!.context_snapshot_json!) as ContextSnapshot
                 assert.include(pluginSnapshot.summaryJob!.tail, factory.instruction)
               })
             )

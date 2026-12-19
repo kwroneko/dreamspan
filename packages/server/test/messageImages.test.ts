@@ -9,7 +9,7 @@ import { generateReply } from "./support/generation.ts"
 import { png, textChunk } from "./formats/support.ts"
 import { anthropicSse, completionChunks, sse, startMockProvider } from "./support/mockProvider.ts"
 import { cardDoc } from "./support/docs.ts"
-import { fixtureSql } from "./support/lcmFixtures.ts"
+import { readVersionSnapshot } from "./support/rolloutPayload.ts"
 import type { ContextSnapshot } from "../src/assembler/types.ts"
 
 const upload = (bytes = png()) =>
@@ -443,23 +443,13 @@ describe("message images", () => {
       assert.strictEqual(body.split('"type":"image_url"').length - 1, 1, body)
       assert.include(body, `data:image/png;base64,${Buffer.from(png()).toString("base64")}`)
       assert.notInclude(body, Buffer.from(png(textChunk("fixture", "older"))).toString("base64"))
-      const [rows] = yield* fixtureSql(
-        config.dataDir,
-        [
-          {
-            sql: "SELECT p.context_snapshot_json AS snapshot FROM versions v JOIN rollout_payloads p ON p.rollout_id=v.rollout_id WHERE v.id=?",
-            params: [generated.version.id]
-          }
-        ],
-        { readOnly: true }
-      )
-      const stored = rows![0]!
-      const snapshot = JSON.parse(stored.snapshot as string) as ContextSnapshot
+      const storedSnapshot = readVersionSnapshot(config.dataDir, generated.version.id)!
+      const snapshot = JSON.parse(storedSnapshot) as ContextSnapshot
       assert.lengthOf(
         snapshot.request.messages.flatMap((m) => m.images ?? []),
         2
       )
-      assert.notInclude(stored!.snapshot as string, Buffer.from(png()).toString("base64"))
+      assert.notInclude(storedSnapshot, Buffer.from(png()).toString("base64"))
       assert.include(
         snapshot.issues.map((i) => i.kind),
         "images_limited"
@@ -479,7 +469,7 @@ describe("message images", () => {
       })
       const rebuilt = yield* (yield* Reader).RebuildContext({
         userId: (yield* api.Whoami()).id,
-        snapshot: stored.snapshot as string
+        snapshot: storedSnapshot
       })
       assert.strictEqual(rebuilt._tag, "Rebuilt")
       if (rebuilt._tag === "Rebuilt") assert.deepStrictEqual(JSON.parse(rebuilt.snapshot), snapshot)

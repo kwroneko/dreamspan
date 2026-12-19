@@ -207,7 +207,8 @@ describe("0002_files", () => {
           "rollout_media",
           "rollout_media_trigger",
           "media_generations",
-          "performance_indexes"
+          "performance_indexes",
+          "rollout_payload_compression"
         ]
       )
       // The existing row is kept, an image by default.
@@ -621,7 +622,8 @@ it.effect("fresh defaults include composer guidance, branch additions and global
       "0047_rollout_media",
       "0048_rollout_media_trigger",
       "0049_media_generations",
-      "0050_performance_indexes"
+      "0050_performance_indexes",
+      "0051_rollout_payload_compression"
     ])
   }).pipe(Effect.provide(layer()))
 )

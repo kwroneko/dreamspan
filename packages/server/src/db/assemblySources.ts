@@ -1,4 +1,5 @@
 import { workshopHistory } from "../agent/workshopHistory.ts"
+import { sqlSnapshotMeta } from "./rolloutPayloadCodec.ts"
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import { loreEffectsAt, type LoreReceipt, type LoreTimeline } from "../assembler/loreTiming.ts"
 import { refSourcePathSql } from "./library.ts"
@@ -773,7 +774,7 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
         const workshopTranscript = settings.workshopHistory
           ? sql`(SELECT p.transcript_json FROM rollout_payloads p JOIN rollouts r ON r.id = p.rollout_id
               WHERE p.rollout_id = v.rollout_id AND r.status NOT IN ('created', 'running')
-                AND json_extract(p.context_snapshot_json, '$.agentAssembly.workshop') = 1)`
+                AND json_extract(${sql.literal(sqlSnapshotMeta("p"))}, '$.agentAssembly.workshop') = 1)`
           : sql`NULL`
         const columns = sql`${workshopTranscript} AS workshop_transcript, s.id AS slot_id, s.parent_slot_id, ${sql.literal(window === null ? "s.depth" : "path.position AS depth, s.inserted")}, ${contextExcludedIn(sql, fork)} AS context_excluded,
             ${slotDeletedIn(sql, fork, "s")} AS slot_deleted, v.id AS version_id, o.ordinal, v.status,

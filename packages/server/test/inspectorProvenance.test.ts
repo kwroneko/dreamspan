@@ -8,11 +8,12 @@ import type { ContextMessage, RunContext } from "@dreamspan/shared/inspectorApi.
 import type { StateEventData } from "@dreamspan/shared/state.ts"
 import { Effect } from "effect"
 import { Reader, Writer } from "../src/db/Database.ts"
+import { decodePayloadFromDbSync } from "../src/db/rolloutPayloadCodec.ts"
 import { client, posted, serverLayer, testConfig } from "./support/config.ts"
 import { eventually, finished, generateReply } from "./support/generation.ts"
-import { fixtureSql } from "./support/lcmFixtures.ts"
 import { loreBook, loreEntry } from "./support/loreFixtures.ts"
 import { completionChunks, sse, startMockProvider } from "./support/mockProvider.ts"
+import { mutateRolloutPayloadDb, readVersionSnapshot } from "./support/rolloutPayload.ts"
 
 /** The text of each part whose source matches, as the inspector marks it in its message. */
 const partTexts = (run: RunContext, match: (label: string) => boolean) =>
@@ -303,17 +304,7 @@ it.live(
       const versions = yield* api.ListVersions({ slotId: reply.slotId, forkId: chat.currentForkId })
       assert.strictEqual(versions.findIndex((v) => v.id === swipe.version.id) + 1, 2)
       assert.deepStrictEqual(yield* api.GetRunContext({ versionId: next.entry.version.id }), run)
-      const [payloads] = yield* fixtureSql(
-        config.dataDir,
-        [
-          {
-            sql: "SELECT context_snapshot_json FROM rollout_payloads WHERE rollout_id = (SELECT rollout_id FROM versions WHERE id = ?)",
-            params: [next.entry.version.id]
-          }
-        ],
-        { readOnly: true }
-      )
-      const snapshot = payloads![0]!.context_snapshot_json as string
+      const snapshot = readVersionSnapshot(config.dataDir, next.entry.version.id)!
       const rebuilt = yield* (yield* Reader).RebuildContext({ userId: me.id, snapshot })
       assert.strictEqual(rebuilt._tag, "Rebuilt")
       if (rebuilt._tag === "Rebuilt") assert.deepStrictEqual(JSON.parse(rebuilt.snapshot), JSON.parse(snapshot))
@@ -327,15 +318,30 @@ it.live(
       assert.deepStrictEqual(yield* api.GetRunContext({ versionId: restoredReply.entry.version.id }), restoredRun)
 
       // A capture from before parts were recorded still opens, verbatim, with its sources.
-      yield* fixtureSql(config.dataDir, [
-        {
-          sql: `UPDATE rollout_payloads SET sent_context_json = (
-              SELECT json_set(json_remove(sent_context_json, '$.display.notSent'), '$.messages',
-                (SELECT json_group_array(json_remove(m.value, '$.parts')) FROM json_each(sent_context_json, '$.messages') m))
-            ) WHERE rollout_id = (SELECT rollout_id FROM versions WHERE id = ?)`,
-          params: [next.entry.version.id]
+      mutateRolloutPayloadDb(config.dataDir, (db) => {
+        const row = db
+          .prepare(
+            `SELECT p.rollout_id, p.sent_context_json, p.sent_context_blob
+             FROM versions v JOIN rollout_payloads p ON p.rollout_id = v.rollout_id
+             WHERE v.id = ?`
+          )
+          .get(next.entry.version.id) as {
+          rollout_id: string
+          sent_context_json: string | null
+          sent_context_blob: Uint8Array | null
         }
-      ])
+        const sent = JSON.parse(decodePayloadFromDbSync(db, row.sent_context_json, row.sent_context_blob)!) as {
+          display?: Record<string, unknown>
+          messages: Array<Record<string, unknown>>
+        }
+        if (sent.display) delete sent.display.notSent
+        for (const message of sent.messages) delete message.parts
+        db.prepare(
+          `UPDATE rollout_payloads
+           SET sent_context_json = ?, sent_context_blob = NULL, sent_meta_json = NULL
+           WHERE rollout_id = ?`
+        ).run(JSON.stringify(sent), row.rollout_id)
+      })
       const old = yield* api.GetRunContext({ versionId: next.entry.version.id })
       assert.strictEqual(old.capture, "captured")
       assert.deepStrictEqual(

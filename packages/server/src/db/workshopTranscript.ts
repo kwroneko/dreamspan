@@ -10,6 +10,7 @@ import { messageBounds, placedSteps } from "../agent/steps.ts"
 import { attachedElements, inlineLimit } from "../agent/libraryView.ts"
 import type { HistoryLibraryItem } from "../assembler/types.ts"
 import { libraryDocuments } from "./libraryAttachments.ts"
+import { sqlSnapshotMeta } from "./rolloutPayloadCodec.ts"
 import type { FrozenTool } from "../agent/tools.ts"
 
 /** One set-based, owner/chat-scoped read. A rollout's prefix is never summary material. */
@@ -48,7 +49,7 @@ export const workshopTranscript = Effect.fnUntraced(function* (
     rollout: string
     content: string
   }>`
-    SELECT v.id,v.content,p.transcript_json AS transcript,p.context_snapshot_json AS snapshot,r.id AS rollout
+    SELECT v.id,v.content,p.transcript_json AS transcript,${sql.literal(sqlSnapshotMeta("p"))} AS snapshot,r.id AS rollout
     FROM json_each(${JSON.stringify(versions)}) wanted CROSS JOIN version_records v ON v.id=wanted.value
     JOIN slots s ON s.id=v.slot_id JOIN rollouts r ON r.id=v.rollout_id JOIN rollout_payloads p ON p.rollout_id=r.id
     WHERE s.chat_id=${chatId} AND r.chat_id=${chatId} AND r.kind='workshop'`

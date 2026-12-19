@@ -8,6 +8,7 @@ import { uuidv7 } from "@dreamspan/shared/id.ts"
 import { Effect } from "effect"
 import { SqlClient, type SqlError } from "effect/sql"
 import { effectRef } from "./rolloutEffects.ts"
+import { cloneRolloutPayload, sqlSnapshotMeta } from "./rolloutPayloadCodec.ts"
 import {
   nextSeq,
   insertFork,
@@ -134,8 +135,8 @@ export const makeRolloutWriteHandlers = (addSelectedVersion: AddSelectedVersion)
           if (resuming) return yield* new NotResumable({ versionId, message: "It's already being resumed." })
           const [payload] = yield* sql<{
             several: number
-          }>`SELECT json_extract(context_snapshot_json, '$.agent.contract') = 'several' AS several
-            FROM rollout_payloads WHERE rollout_id = ${source.rollout_id}`
+          }>`SELECT json_extract(${sql.literal(sqlSnapshotMeta("p"))}, '$.agent.contract') = 'several' AS several
+            FROM rollout_payloads p WHERE p.rollout_id = ${source.rollout_id}`
           let targetFork = forkId ?? null
           if (payload?.several) {
             const [current] = yield* sql<ForkRow>`SELECT f.* FROM forks f JOIN chats c ON c.id = f.chat_id
@@ -176,9 +177,13 @@ export const makeRolloutWriteHandlers = (addSelectedVersion: AddSelectedVersion)
             FROM rollouts WHERE id = ${source.rollout_id}`
           // The reply goes on in the new run: its contract record is the new run's once it ends.
           yield* sql`UPDATE rollouts SET contract_outcome = NULL, contract_nudges = NULL WHERE id = ${source.rollout_id}`
-          yield* sql`INSERT INTO rollout_payloads (rollout_id, context_snapshot_json, transcript_json)
-            SELECT ${rolloutId}, coalesce(${snapshot ?? null}, context_snapshot_json), ${transcript}
-            FROM rollout_payloads WHERE rollout_id = ${source.rollout_id}`
+          yield* cloneRolloutPayload(sql, {
+            sourceRolloutId: source.rollout_id,
+            targetRolloutId: rolloutId,
+            ...(snapshot !== undefined ? { snapshotOverride: snapshot } : {}),
+            transcriptOverride: transcript,
+            keepSentContext: false
+          })
           yield* sql`INSERT INTO lore_activations (rollout_id, entries_json, message_offset)
             SELECT ${rolloutId}, entries_json, message_offset FROM lore_activations WHERE rollout_id = ${source.rollout_id}`
           // A continued version carries the source as this branch knows it. Raw presence is
@@ -315,9 +320,13 @@ export const makeRolloutWriteHandlers = (addSelectedVersion: AddSelectedVersion)
               ${now},
               ${completed ? (dur === null ? sql`completed_at` : sql`started_at + ${dur}`) : null}
             FROM rollouts WHERE id = ${source.rollout_id}`
-          yield* sql`INSERT INTO rollout_payloads (rollout_id, context_snapshot_json, transcript_json, sent_context_json)
-            SELECT ${rolloutId}, context_snapshot_json, ${prepTranscript}, ${keptSentContext}
-            FROM rollout_payloads WHERE rollout_id = ${source.rollout_id}`
+          yield* cloneRolloutPayload(sql, {
+            sourceRolloutId: source.rollout_id,
+            targetRolloutId: rolloutId,
+            transcriptOverride: prepTranscript,
+            sentContextOverride: keptSentContext,
+            keepSentContext: false
+          })
           yield* sql`INSERT INTO lore_activations (rollout_id, entries_json, message_offset)
             SELECT ${rolloutId}, entries_json, message_offset FROM lore_activations WHERE rollout_id = ${source.rollout_id}`
           if (preservePresence) {
@@ -399,13 +408,17 @@ export const makeRolloutWriteHandlers = (addSelectedVersion: AddSelectedVersion)
                   history_start_slot_id, history_start_depth, history_depth,
                   ${added.forkId}, step_count, mode, created_at, started_at, ${now}, completed_at
                 FROM rollouts WHERE id = ${sc.id}`
-              yield* sql`INSERT INTO rollout_payloads (rollout_id, context_snapshot_json, transcript_json, sent_context_json)
-                SELECT ${clonedScId},
-                  CASE WHEN json_extract(context_snapshot_json, '$.sidecar') IS NOT NULL
-                    THEN json_set(context_snapshot_json, '$.sidecar.versionId', ${added.version.id})
-                    ELSE context_snapshot_json END,
-                  transcript_json, sent_context_json
-                FROM rollout_payloads WHERE rollout_id = ${sc.id}`
+              yield* cloneRolloutPayload(sql, {
+                sourceRolloutId: sc.id,
+                targetRolloutId: clonedScId,
+                mutateSnapshot: (snap) =>
+                  snap.sidecar !== null && typeof snap.sidecar === "object" && !Array.isArray(snap.sidecar)
+                    ? {
+                        ...snap,
+                        sidecar: { ...(snap.sidecar as Record<string, unknown>), versionId: added.version.id }
+                      }
+                    : snap
+              })
               yield* sql`INSERT OR IGNORE INTO rollout_media (rollout_id, media_id, owner_user_id, created_at)
                 SELECT ${clonedScId}, media_id, owner_user_id, created_at
                 FROM rollout_media WHERE rollout_id = ${sc.id}`

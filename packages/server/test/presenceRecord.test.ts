@@ -18,6 +18,7 @@ import { Effect } from "effect"
 import { DatabaseSync } from "node:sqlite"
 import { Generator } from "../src/chat/Generator.ts"
 import { databaseFile } from "../src/db/connection.ts"
+import { decodePayloadFromDbSync } from "../src/db/rolloutPayloadCodec.ts"
 import { Reader, Writer } from "../src/db/Database.ts"
 import { client, serverLayer, testConfig } from "./support/config.ts"
 import { cardDoc } from "./support/docs.ts"
@@ -30,14 +31,21 @@ const stored = (dataDir: string, versionId: string) => {
   try {
     const row = db
       .prepare(
-        `SELECT v.presence_json AS presence, v.cast_json AS cast, p.context_snapshot_json AS snapshot
+        `SELECT v.presence_json AS presence, v.cast_json AS cast,
+           p.context_snapshot_json AS snapshot_json, p.context_snapshot_blob AS snapshot_blob
          FROM version_records v LEFT JOIN rollout_payloads p ON p.rollout_id = v.rollout_id WHERE v.id = ?`
       )
-      .get(versionId) as { presence: string | null; cast: string | null; snapshot: string | null }
+      .get(versionId) as {
+      presence: string | null
+      cast: string | null
+      snapshot_json: string | null
+      snapshot_blob: Uint8Array | null
+    }
+    const snapshot = decodePayloadFromDbSync(db, row.snapshot_json, row.snapshot_blob)
     return {
       presence: row.presence === null ? null : (JSON.parse(row.presence) as unknown),
       cast: row.cast === null ? null : (JSON.parse(row.cast) as Array<string>),
-      inputs: row.snapshot === null ? null : (JSON.parse(row.snapshot) as { inputs: Record<string, unknown> }).inputs
+      inputs: snapshot === null ? null : (JSON.parse(snapshot) as { inputs: Record<string, unknown> }).inputs
     }
   } finally {
     db.close()

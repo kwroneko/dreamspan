@@ -9,6 +9,7 @@ import { DatabaseSync } from "node:sqlite"
 import type { ContextSnapshot } from "../src/assembler/types.ts"
 import { chatCompletionsFields } from "../src/assembler/wire.ts"
 import { databaseFile } from "../src/db/connection.ts"
+import { decodePayloadFromDbSync } from "../src/db/rolloutPayloadCodec.ts"
 import { client, posted, serverLayer, testConfig, takenFrom, typeInto } from "./support/config.ts"
 import { eventually, finished, generateReply } from "./support/generation.ts"
 import {
@@ -30,12 +31,16 @@ const recorded = (dataDir: string, versionId: VersionId) => {
       unknown
     >
     const payload = db
-      .prepare("SELECT context_snapshot_json FROM rollout_payloads WHERE rollout_id = ?")
-      .get(version.rollout_id as string) as { context_snapshot_json: string }
+      .prepare("SELECT context_snapshot_json, context_snapshot_blob FROM rollout_payloads WHERE rollout_id = ?")
+      .get(version.rollout_id as string) as {
+      context_snapshot_json: string | null
+      context_snapshot_blob: Uint8Array | null
+    }
     const requests = db.prepare("SELECT * FROM llm_requests WHERE version_id = ?").all(versionId) as Array<
       Record<string, unknown>
     >
-    return { version, rollout, snapshot: JSON.parse(payload.context_snapshot_json) as ContextSnapshot, requests }
+    const snapshotJson = decodePayloadFromDbSync(db, payload.context_snapshot_json, payload.context_snapshot_blob)!
+    return { version, rollout, snapshot: JSON.parse(snapshotJson) as ContextSnapshot, requests }
   } finally {
     db.close()
   }

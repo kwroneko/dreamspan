@@ -11,6 +11,7 @@ import { calibratedCount, textDisplay } from "./textDisplay.ts"
 import { fitSummaryOutput } from "../lcm/requestBudget.ts"
 import { presetContext } from "./presetContext.ts"
 import { cacheExpiry } from "./cacheExpiry.ts"
+import { hydratePayloadValue } from "./rolloutPayloadCodec.ts"
 import { inFork, viewAt, thinkingHiddenSql, withFork } from "./forkState.ts"
 // Context assembly and rebuilding in the reader workers (ARCHITECTURE §15).
 import { Effect, Option, Schema } from "effect"
@@ -378,10 +379,13 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
           cache_write: number | null
           model_id: string | null
           sent_context_json: string | null
+          sent_context_blob: Uint8Array | null
           snapshot: string | null
+          snapshot_blob: Uint8Array | null
         }>`
           SELECT q.started_at, q.cache_read, q.cache_write, q.model_id,
-            p.context_snapshot_json AS snapshot, p.sent_context_json
+            p.context_snapshot_json AS snapshot, p.context_snapshot_blob AS snapshot_blob,
+            p.sent_context_json, p.sent_context_blob
           FROM llm_requests q JOIN rollout_payloads p ON p.rollout_id = q.rollout_id
             -- A decision model's request (the scene check, say) is no chat request: its snapshot has
             -- no request messages or breakpoints, and it warms no cache the next reply reads. Nor
@@ -507,13 +511,14 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
               }
             : {})
         }
-        if (next instanceof AssemblyFailed || !next.inputs.model || !last?.snapshot || last.model_id === null) {
+        const saved = last ? yield* hydratePayloadValue<ContextSnapshot>(sql, last.snapshot, last.snapshot_blob) : null
+        if (next instanceof AssemblyFailed || !next.inputs.model || !last || !saved || last.model_id === null) {
           return { ...boundary, warmth: null }
         }
-        const saved = JSON.parse(last.snapshot) as ContextSnapshot
-        const previous = {
+        const savedWire = yield* hydratePayloadValue<WireContext>(sql, last.sent_context_json, last.sent_context_blob)
+        const previous: ContextSnapshot = {
           ...saved,
-          ...(last.sent_context_json ? { wire: JSON.parse(last.sent_context_json) as WireContext } : {})
+          ...(savedWire ? { wire: savedWire } : {})
         }
         const end = lastBreakpoint(previous)
         const sameModel =

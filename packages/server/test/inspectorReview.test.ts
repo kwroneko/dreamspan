@@ -1,7 +1,6 @@
 import * as ProviderBuiltins from "../src/providers/builtins.ts"
 import { ProviderRegistry } from "../src/providers/registry.ts"
-import { Worker } from "node:worker_threads"
-import { databaseFile } from "../src/db/connection.ts"
+import { decodePayloadFromDbSync } from "../src/db/rolloutPayloadCodec.ts"
 import { assert, describe, it } from "@effect/vitest"
 import type { ChatEvent } from "@dreamspan/shared/chatApi.ts"
 import { Effect, Layer } from "effect"
@@ -9,6 +8,7 @@ import { Reader } from "../src/db/Database.ts"
 import { client, serverLayer, testConfig, posted } from "./support/config.ts"
 import { eventually, finished, generateReply } from "./support/generation.ts"
 import { startMockProvider, completionChunks, sse, anthropicSse } from "./support/mockProvider.ts"
+import { mutateRolloutPayloadDb } from "./support/rolloutPayload.ts"
 const mock = (echo = false) =>
   Effect.acquireRelease(
     Effect.promise(() =>
@@ -409,31 +409,25 @@ it.live("malformed legacy snapshot issues remain inspectable over RPC", () => {
     })
     // Exactly the post-0013 state for an otherwise valid pre-0013 snapshot with bad issues:
     // migration leaves context_snapshot_json untouched and backfills context_issues_json=null.
-    yield* Effect.promise(
-      () =>
-        new Promise<void>((resolve, reject) => {
-          const worker = new Worker(
-            `
-      const {DatabaseSync} = require('node:sqlite');
-      const {workerData} = require('node:worker_threads');
-      const db = new DatabaseSync(workerData);
-      // The server's writer may be in a transaction: wait for it rather than fail.
-      db.exec('PRAGMA busy_timeout = 5000');
-      try {
-        const row = db.prepare('SELECT rollout_id, context_snapshot_json FROM rollout_payloads LIMIT 1').get();
-        const snapshot = JSON.parse(row.context_snapshot_json);
-        snapshot.issues = 'not an array';
-        db.prepare('DELETE FROM rollout_payloads WHERE rollout_id=?').run(row.rollout_id);
-        db.prepare('INSERT INTO rollout_payloads(rollout_id,context_snapshot_json) VALUES(?,?)').run(row.rollout_id, JSON.stringify(snapshot));
-        db.exec('UPDATE rollouts SET context_issues_json=NULL');
-      } finally { db.close(); }
-    `,
-            { eval: true, workerData: databaseFile(config.dataDir) }
-          )
-          worker.once("error", reject)
-          worker.once("exit", (code) => (code === 0 ? resolve() : reject(new Error(`fixture worker exited ${code}`))))
-        })
-    )
+    mutateRolloutPayloadDb(config.dataDir, (db) => {
+      const row = db
+        .prepare("SELECT rollout_id, context_snapshot_json, context_snapshot_blob FROM rollout_payloads LIMIT 1")
+        .get() as {
+        rollout_id: string
+        context_snapshot_json: string | null
+        context_snapshot_blob: Uint8Array | null
+      }
+      const snapshot = JSON.parse(
+        decodePayloadFromDbSync(db, row.context_snapshot_json, row.context_snapshot_blob)!
+      ) as Record<string, unknown>
+      snapshot.issues = "not an array"
+      db.prepare("DELETE FROM rollout_payloads WHERE rollout_id = ?").run(row.rollout_id)
+      db.prepare("INSERT INTO rollout_payloads(rollout_id, context_snapshot_json) VALUES(?, ?)").run(
+        row.rollout_id,
+        JSON.stringify(snapshot)
+      )
+      db.exec("UPDATE rollouts SET context_issues_json = NULL")
+    })
     const result = yield* api.GetRunContext({ versionId: version.id }).pipe(Effect.exit)
     if (result._tag === "Success") {
       assert.deepEqual(result.value.issues, [])

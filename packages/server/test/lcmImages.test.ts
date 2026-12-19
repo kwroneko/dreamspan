@@ -1,7 +1,7 @@
 import { assert } from "@effect/vitest"
 import { Effect } from "effect"
 import { lcmHarness, lcmTest } from "./support/lcmHarness.ts"
-import { fixtureSql } from "./support/lcmFixtures.ts"
+import { queryRolloutPayloads } from "./support/rolloutPayload.ts"
 import { serverPort } from "./support/config.ts"
 import { png, textChunk } from "./formats/support.ts"
 
@@ -71,18 +71,15 @@ for (const style of ["direct", "tool"] as const) {
           assert.notInclude(body, Buffer.from(png(textChunk("fixture", "older"))).toString("base64"))
           assert.notInclude(body, Buffer.from(png(textChunk("fixture", "outside"))).toString("base64"))
         }
-        const [rows] = yield* fixtureSql(
+        const rows = queryRolloutPayloads<{ status: string; context_snapshot_json: string | null }>(
           h.dataDir,
-          [
-            {
-              sql: "SELECT j.status, p.context_snapshot_json AS snapshot FROM summarization_jobs j JOIN rollout_payloads p ON p.rollout_id=j.rollout_id WHERE j.id=?",
-              params: [job!.id]
-            }
-          ],
-          { readOnly: true }
+          `SELECT j.status, p.context_snapshot_json, p.context_snapshot_blob
+           FROM summarization_jobs j JOIN rollout_payloads p ON p.rollout_id = j.rollout_id
+           WHERE j.id = ?`,
+          [job!.id]
         )
-        assert.strictEqual(rows![0]!.status, "complete")
-        const stored = String(rows![0]!.snapshot)
+        assert.strictEqual(rows[0]!.status, "complete")
+        const stored = String(rows[0]!.context_snapshot_json)
         assert.include(stored, newest.mediaId)
         assert.notInclude(stored, Buffer.from(png(textChunk("fixture", "newest"))).toString("base64"))
       }).pipe(Effect.scoped)

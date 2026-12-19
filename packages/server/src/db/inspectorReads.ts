@@ -9,6 +9,7 @@ import { eventApplies, inFork, viewAt } from "./forkState.ts"
 import { selectSummaryLayer } from "./lcmLayer.ts"
 import { tokensOf } from "../assembler/st.ts"
 import { contextImage, wireImages } from "../assembler/imageTokens.ts"
+import { hydratePayloadValue, sqlHasSnapshot } from "./rolloutPayloadCodec.ts"
 // The request inspector's reads (DESIGN §7.4; ARCHITECTURE §15): a version's context as it
 // was sent, from its rollout's stored snapshot, with each piece's source named for the user.
 import { createHash } from "node:crypto"
@@ -576,6 +577,7 @@ export const makeInspectorReadHandlers = Effect.gen(function* () {
       readonly status: string
       readonly started_at: number | null
       readonly sent_context_json: string | null
+      readonly sent_context_blob: Uint8Array | null
     },
     snapshot: ContinuousSnapshot | null,
     requestedPhase?: SplitPhase,
@@ -584,7 +586,7 @@ export const makeInspectorReadHandlers = Effect.gen(function* () {
     Effect.gen(function* () {
       const chatId = row.chat_id as ChatId
       const allRequests = yield* rolloutUsage(sql, userId, row.rollout_id)
-      const rootWire = row.sent_context_json ? (JSON.parse(row.sent_context_json) as WireContext) : null
+      const rootWire = yield* hydratePayloadValue<WireContext>(sql, row.sent_context_json, row.sent_context_blob)
 
       // Multi-stage workflow runs and legacy split-model runs have separate contexts per stage/phase.
       let activePhase: SplitPhase | undefined
@@ -603,9 +605,13 @@ export const makeInspectorReadHandlers = Effect.gen(function* () {
         readonly status: string
         readonly started_at: number | null
         readonly sent_context_json: string | null
+        readonly sent_context_blob: Uint8Array | null
         readonly context_snapshot_json: string | null
+        readonly context_snapshot_blob: Uint8Array | null
       }>`
-        SELECT r.id, r.agent_handle, r.status, r.started_at, p.sent_context_json, p.context_snapshot_json
+        SELECT r.id, r.agent_handle, r.status, r.started_at,
+          p.sent_context_json, p.sent_context_blob,
+          p.context_snapshot_json, p.context_snapshot_blob
         FROM rollouts r LEFT JOIN rollout_payloads p ON p.rollout_id = r.id
         WHERE r.spawned_by_rollout_id = ${row.rollout_id} AND r.role = 'sidecar'
         ORDER BY r.created_at ASC, r.id ASC`
@@ -616,6 +622,7 @@ export const makeInspectorReadHandlers = Effect.gen(function* () {
         string,
         {
           readonly row: (typeof allSidecarRows)[number]
+          readonly snapshot: typeof snapshot
           readonly stageId: string
           readonly stageName: string
         }
@@ -623,22 +630,22 @@ export const makeInspectorReadHandlers = Effect.gen(function* () {
       for (const sr of allSidecarRows) {
         let sid = sr.agent_handle || "sidecar"
         let sname = sr.agent_handle || "Sidecar"
-        if (sr.context_snapshot_json) {
-          try {
-            const snap = JSON.parse(sr.context_snapshot_json) as {
-              readonly sidecar?: { readonly stageId?: string; readonly stageName?: string }
-            }
-            if (snap.sidecar?.stageId) sid = snap.sidecar.stageId
-            if (snap.sidecar?.stageName) sname = snap.sidecar.stageName
-          } catch {
-            // ignore malformed snapshot
-          }
-        }
+        const parsedSnap = yield* hydratePayloadValue<ContinuousSnapshot>(
+          sql,
+          sr.context_snapshot_json,
+          sr.context_snapshot_blob
+        ).pipe(Effect.catchDefect(() => Effect.succeed(null)))
+        const scMeta = (
+          parsedSnap as { readonly sidecar?: { readonly stageId?: string; readonly stageName?: string } } | null
+        )?.sidecar
+        if (scMeta?.stageId) sid = scMeta.stageId
+        if (scMeta?.stageName) sname = scMeta.stageName
         if (!latestSidecarByStage.has(sid)) sidecarOrder.push(sid)
-        latestSidecarByStage.set(sid, { row: sr, stageId: sid, stageName: sname })
+        latestSidecarByStage.set(sid, { row: sr, snapshot: parsedSnap, stageId: sid, stageName: sname })
       }
       type SidecarInfo = {
         readonly row: (typeof allSidecarRows)[number]
+        readonly snapshot: typeof snapshot
         readonly stageId: string
         readonly stageName: string
         readonly reqs: Effect.Success<ReturnType<typeof rolloutUsage>>
@@ -648,13 +655,20 @@ export const makeInspectorReadHandlers = Effect.gen(function* () {
       for (const sid of sidecarOrder) {
         const item = latestSidecarByStage.get(sid)!
         const reqs = yield* rolloutUsage(sql, userId, item.row.id)
-        const raw = item.row.sent_context_json
-          ? (JSON.parse(item.row.sent_context_json) as WireContext & {
-              readonly phases?: Partial<Record<SplitPhase, WireContext>>
-            })
-          : null
+        const raw = yield* hydratePayloadValue<
+          WireContext & { readonly phases?: Partial<Record<SplitPhase, WireContext>> }
+        >(sql, item.row.sent_context_json, item.row.sent_context_blob).pipe(
+          Effect.catchDefect(() => Effect.succeed(null))
+        )
         const scWire: WireContext | null = raw ? (raw.stages?.[sid] ?? raw.phases?.sidecar ?? raw) : null
-        sidecarInfos.push({ row: item.row, stageId: item.stageId, stageName: item.stageName, reqs, wire: scWire })
+        sidecarInfos.push({
+          row: item.row,
+          snapshot: item.snapshot,
+          stageId: item.stageId,
+          stageName: item.stageName,
+          reqs,
+          wire: scWire
+        })
       }
       let activeSidecar: SidecarInfo | null = null
 
@@ -1004,9 +1018,7 @@ export const makeInspectorReadHandlers = Effect.gen(function* () {
       }
 
       const display = wire?.display
-      const activeSnapshot = activeSidecar?.row.context_snapshot_json
-        ? (JSON.parse(activeSidecar.row.context_snapshot_json) as typeof snapshot)
-        : snapshot
+      const activeSnapshot = activeSidecar?.snapshot ?? snapshot
       const activeRolloutId = activeSidecar ? activeSidecar.row.id : row.rollout_id
       const activeStatus = activeSidecar ? activeSidecar.row.status : row.status
       const activeStartedAt = activeSidecar ? activeSidecar.row.started_at : row.started_at
@@ -1118,18 +1130,22 @@ export const makeInspectorReadHandlers = Effect.gen(function* () {
         rollout_id: string
         status: string
         started_at: number | null
-        snapshot: string
+        snapshot: string | null
+        snapshot_blob: Uint8Array | null
         sent_context_json: string | null
+        sent_context_blob: Uint8Array | null
         speaker_pick_json: string | null
       }>`
-        SELECT s.chat_id, r.fork_id, v.slot_id, r.id AS rollout_id, r.status, r.started_at, p.context_snapshot_json AS snapshot,
-          p.sent_context_json, v.speaker_pick_json
+        SELECT s.chat_id, r.fork_id, v.slot_id, r.id AS rollout_id, r.status, r.started_at,
+          p.context_snapshot_json AS snapshot, p.context_snapshot_blob AS snapshot_blob,
+          p.sent_context_json, p.sent_context_blob, v.speaker_pick_json
         FROM versions v JOIN slots s ON s.id = v.slot_id JOIN chats c ON c.id = s.chat_id
         JOIN rollouts r ON r.id = v.rollout_id JOIN rollout_payloads p ON p.rollout_id = r.id
-        WHERE v.id = ${versionId} AND c.owner_user_id = ${userId} AND p.context_snapshot_json IS NOT NULL
+        WHERE v.id = ${versionId} AND c.owner_user_id = ${userId} AND ${sql.literal(sqlHasSnapshot("p"))}
           AND v.deleted_at IS NULL AND s.deleted_at IS NULL AND c.deleted_at IS NULL`
       if (!row) return yield* new NotFound({ entity: "context", id: versionId })
-      const snapshot = JSON.parse(row.snapshot) as ContinuousSnapshot
+      const snapshot = yield* hydratePayloadValue<ContinuousSnapshot>(sql, row.snapshot, row.snapshot_blob)
+      if (!snapshot) return yield* new NotFound({ entity: "context", id: versionId })
       const { request, phase, phases, stageId, stageName, stageKind, stages } = yield* inspect(
         userId,
         row,
@@ -1180,13 +1196,16 @@ export const makeInspectorReadHandlers = Effect.gen(function* () {
         status: string
         started_at: number | null
         snapshot: string | null
+        snapshot_blob: Uint8Array | null
         sent_context_json: string | null
+        sent_context_blob: Uint8Array | null
         attempts: number | null
         target: number | null
         clip_tokens: number | null
         parts: number
-      }>`SELECT s.chat_id, r.fork_id, r.id AS rollout_id, r.status, r.started_at, p.context_snapshot_json AS snapshot,
-          p.sent_context_json, j.attempts, j.target_token_count AS target, j.clip_tokens,
+      }>`SELECT s.chat_id, r.fork_id, r.id AS rollout_id, r.status, r.started_at,
+          p.context_snapshot_json AS snapshot, p.context_snapshot_blob AS snapshot_blob,
+          p.sent_context_json, p.sent_context_blob, j.attempts, j.target_token_count AS target, j.clip_tokens,
           (SELECT count(*) FROM summary_parents sp WHERE sp.summary_id = s.id) AS parts
         FROM summaries s JOIN chats c ON c.id = s.chat_id
         LEFT JOIN summary_revisions revision ON revision.id = ${revisionId ?? null} AND revision.summary_id = s.id
@@ -1198,7 +1217,7 @@ export const makeInspectorReadHandlers = Effect.gen(function* () {
           AND (${revisionId ?? null} IS NULL OR revision.id IS NOT NULL)`
       if (!row || row.rollout_id === null)
         return yield* new NotFound({ entity: "summary request", id: revisionId ?? summaryId })
-      const snapshot = row.snapshot === null ? null : (JSON.parse(row.snapshot) as ContinuousSnapshot)
+      const snapshot = yield* hydratePayloadValue<ContinuousSnapshot>(sql, row.snapshot, row.snapshot_blob)
       const { request } = yield* inspect(userId, { ...row, rollout_id: row.rollout_id }, snapshot)
       const summary = yield* readSummary(sql, userId, summaryId).pipe(
         inSummaryFork(sql, userId, summaryId, row.fork_id)

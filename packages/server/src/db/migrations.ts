@@ -608,6 +608,41 @@ export const migrationDefinitions = {
       `CREATE INDEX IF NOT EXISTS jobs_owner_kind_status_updated ON jobs(owner_user_id, kind, status, updated_at DESC)`,
       `CREATE INDEX IF NOT EXISTS rollout_effects_restored_head ON rollout_effects(json_extract(undo_result_json, '$.restoredHead')) WHERE undo_result_json IS NOT NULL`
     ]
+  },
+  // 100% lossless content-addressed chunk deduplication + zstd compression for rollout_payloads,
+  // with tiny SQL-readable metadata columns and a partial index for gentle background compaction.
+  "0051_rollout_payload_compression": {
+    statements: [
+      `CREATE TABLE rollout_chunks (
+        hash BLOB PRIMARY KEY,
+        data BLOB NOT NULL
+      ) STRICT, WITHOUT ROWID`,
+      `ALTER TABLE rollout_payloads ADD COLUMN context_snapshot_blob BLOB`,
+      `ALTER TABLE rollout_payloads ADD COLUMN sent_context_blob BLOB`,
+      `ALTER TABLE rollout_payloads ADD COLUMN snapshot_meta_json TEXT CHECK (snapshot_meta_json IS NULL OR json_valid(snapshot_meta_json))`,
+      `ALTER TABLE rollout_payloads ADD COLUMN sent_meta_json TEXT CHECK (sent_meta_json IS NULL OR json_valid(sent_meta_json))`,
+      `CREATE INDEX rollout_payloads_uncompacted ON rollout_payloads(rollout_id)
+        WHERE (context_snapshot_json IS NOT NULL AND context_snapshot_blob IS NULL)
+           OR (sent_context_json IS NOT NULL AND sent_context_blob IS NULL)`,
+      `DROP TRIGGER rollout_snapshot_frozen`,
+      `CREATE TRIGGER rollout_snapshot_frozen
+        BEFORE UPDATE OF context_snapshot_json, context_snapshot_blob, snapshot_meta_json ON rollout_payloads
+        WHEN (
+          (OLD.context_snapshot_json IS NOT NULL OR OLD.context_snapshot_blob IS NOT NULL OR OLD.snapshot_meta_json IS NOT NULL)
+          AND (
+            NEW.context_snapshot_json IS NOT OLD.context_snapshot_json
+            OR NEW.context_snapshot_blob IS NOT OLD.context_snapshot_blob
+            OR NEW.snapshot_meta_json IS NOT OLD.snapshot_meta_json
+          )
+          AND NOT (
+            OLD.context_snapshot_json IS NOT NULL
+            AND OLD.context_snapshot_blob IS NULL
+            AND NEW.context_snapshot_json IS NULL
+            AND NEW.context_snapshot_blob IS NOT NULL
+          )
+        )
+        BEGIN SELECT RAISE(ABORT, 'a rollout context snapshot is frozen once written'); END`
+    ]
   }
 } satisfies Readonly<Record<string, MigrationDefinition>>
 

@@ -1,4 +1,5 @@
 import { versionSteps } from "./rows.ts"
+import { sqlSnapshotMeta } from "./rolloutPayloadCodec.ts"
 import { visibleBlockText } from "@dreamspan/shared/chat.ts"
 import type { StoredStateEventData } from "@dreamspan/shared/state.ts"
 import { refusePending } from "./chatKindPolicy.ts"
@@ -1209,7 +1210,7 @@ export const makeChatSetupWriteHandlers = (bin: Bin) =>
           const [run] = yield* sql<{ fork_id: string; chat_id: string }>`
             SELECT r.fork_id, r.chat_id FROM rollouts r JOIN rollout_payloads p ON p.rollout_id = r.id
             WHERE r.id = ${rolloutId} AND r.status = 'running'
-              AND json_extract(p.context_snapshot_json, '$.agent.contract') = 'several'`
+              AND json_extract(${sql.literal(sqlSnapshotMeta("p"))}, '$.agent.contract') = 'several'`
           const [receipt] = yield* sql<{ result_json: string }>`SELECT result_json FROM rollout_receipts
             WHERE rollout_id = ${rolloutId} AND tool_call_id = ${toolCallId}`
           if (run && row.rollout_id === rolloutId && receipt)

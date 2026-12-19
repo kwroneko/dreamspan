@@ -6,6 +6,7 @@ import { Effect } from "effect"
 import type { SqlClient } from "effect/sql"
 import { editWorkshopBlocks } from "../agent/workshopBlocks.ts"
 import { uuidv7 } from "@dreamspan/shared/id.ts"
+import { cloneRolloutPayload } from "./rolloutPayloadCodec.ts"
 import { type VersionRow, versionSteps } from "./rows.ts"
 
 /** The caller owns both versions and runs this with the version write in one transaction. */
@@ -35,8 +36,11 @@ export const writeWorkshopEdit = Effect.fnUntraced(function* (
       role, connection_id, model_id, request_class, created_at, started_at, updated_at, completed_at,
       context_issues_json, history_start_slot_id, history_start_depth, history_depth, ${fork}, step_count, mode
       FROM rollouts WHERE id = ${source.rollout_id}`
-    yield* sql`INSERT INTO rollout_payloads (rollout_id, context_snapshot_json, transcript_json, sent_context_json)
-      SELECT ${rollout}, context_snapshot_json, ${json}, sent_context_json FROM rollout_payloads WHERE rollout_id = ${source.rollout_id}`
+    yield* cloneRolloutPayload(sql, {
+      sourceRolloutId: source.rollout_id,
+      targetRolloutId: rollout,
+      transcriptOverride: json
+    })
     yield* sql`UPDATE versions SET rollout_id = ${rollout} WHERE id = ${target}`
   }
   const final = blocks.findLast((block) => block.kind === "text")

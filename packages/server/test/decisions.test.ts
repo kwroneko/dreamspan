@@ -19,6 +19,7 @@ import { client, serverLayer, testConfig } from "./support/config.ts"
 import { eventually, generateReply } from "./support/generation.ts"
 import { loreEntry } from "./support/loreFixtures.ts"
 import { completionChunks, json, type Recorded, sse, startMockProvider } from "./support/mockProvider.ts"
+import { readVersionSnapshot } from "./support/rolloutPayload.ts"
 
 type Api = Effect.Success<ReturnType<typeof client>>
 
@@ -452,13 +453,8 @@ describe("decision models", () => {
       // Admitted: sent with the reply, and frozen with it.
       assert.include(sentText(mock.requests()), "The Gull, an airship, hangs over the harbour.")
       assert.notInclude(sentText(mock.requests()), "Ice fields")
-      const [snapshot] = rows<{ context_snapshot_json: string }>(
-        config.dataDir,
-        `SELECT p.context_snapshot_json FROM rollout_payloads p JOIN versions v ON v.rollout_id = p.rollout_id
-         WHERE v.id = ?`,
-        version.id
-      )
-      const frozen = JSON.parse(snapshot!.context_snapshot_json) as {
+      const snapshot = readVersionSnapshot(config.dataDir, version.id)!
+      const frozen = JSON.parse(snapshot) as {
         decisionAssembly?: unknown
         loreDecision?: unknown
         request?: unknown
@@ -470,7 +466,7 @@ describe("decision models", () => {
       assert.isUndefined(frozen.loreDecision)
       const reader = yield* Reader
       const userId = (yield* api.Whoami()).id
-      const rebuilt = yield* reader.RebuildContext({ userId, snapshot: snapshot!.context_snapshot_json })
+      const rebuilt = yield* reader.RebuildContext({ userId, snapshot })
       assert.strictEqual(rebuilt._tag, "Rebuilt")
       if (rebuilt._tag === "Rebuilt") assert.deepStrictEqual(JSON.parse(rebuilt.snapshot).request, frozen.request)
       assert.strictEqual(mock.requests().filter((r) => r.path === "/decide").length, 1)

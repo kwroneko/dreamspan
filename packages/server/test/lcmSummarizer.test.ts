@@ -8,6 +8,7 @@ import { lcmServer } from "./support/lcmHarness.ts"
 import { completionChunks, sse, startMockProvider } from "./support/mockProvider.ts"
 import { eventually, finished, generateReply } from "./support/generation.ts"
 import { completeFixture, fixtureSql } from "./support/lcmFixtures.ts"
+import { queryRolloutPayloads, readVersionSnapshot } from "./support/rolloutPayload.ts"
 import type { ContextSnapshot } from "../src/assembler/types.ts"
 
 for (const mode of ["direct", "tool", "refused", "partial", "gap"] as const) {
@@ -237,15 +238,24 @@ for (const mode of ["direct", "tool", "refused", "partial", "gap"] as const) {
           )
           return
         }
-        let summaryRows: Array<Record<string, unknown>> = []
+        let summaryRows: Array<{
+          id: string
+          summary_status: string
+          batch_id: string | null
+          request_class: string
+          status: string
+          context_snapshot_json: string | null
+        }> = []
         for (let n = 0; n < 200; n++) {
-          const [rows] = yield* fixtureSql(config.dataDir, [
-            {
-              sql: "SELECT s.id,s.status AS summary_status,s.batch_id,r.request_class,r.status,p.context_snapshot_json AS snapshot FROM summaries s JOIN rollouts r ON r.id=s.rollout_id JOIN rollout_payloads p ON p.rollout_id=r.id WHERE s.chat_id=? AND s.status<>'failed'",
-              params: [chat.id]
-            }
-          ])
-          summaryRows = rows!
+          summaryRows = queryRolloutPayloads(
+            config.dataDir,
+            `SELECT s.id, s.status AS summary_status, s.batch_id, r.request_class, r.status,
+               p.context_snapshot_json, p.context_snapshot_blob
+             FROM summaries s JOIN rollouts r ON r.id = s.rollout_id
+             JOIN rollout_payloads p ON p.rollout_id = r.id
+             WHERE s.chat_id = ? AND s.status <> 'failed'`,
+            [chat.id]
+          )
           if (summaryRows.length) break
           yield* Effect.sleep(100)
         }
@@ -273,14 +283,8 @@ for (const mode of ["direct", "tool", "refused", "partial", "gap"] as const) {
           }
           return
         }
-        const summarySnapshot = JSON.parse(summaryRows[0]!.snapshot as string) as ContextSnapshot
-        const [live] = yield* fixtureSql(config.dataDir, [
-          {
-            sql: "SELECT p.context_snapshot_json AS snapshot FROM versions v JOIN rollout_payloads p ON p.rollout_id=v.rollout_id WHERE v.id=?",
-            params: [reply.entry.version.id]
-          }
-        ])
-        const liveSnapshot = JSON.parse(live![0]!.snapshot as string) as ContextSnapshot
+        const summarySnapshot = JSON.parse(summaryRows[0]!.context_snapshot_json!) as ContextSnapshot
+        const liveSnapshot = JSON.parse(readVersionSnapshot(config.dataDir, reply.entry.version.id)!) as ContextSnapshot
         const boundary = liveSnapshot.request.breakpoints.find((b) => b.reason === "summary")!.message
         const requests = mock.requests().map((r) => r.body!)
         const summaryRequest = requests.find((r) =>

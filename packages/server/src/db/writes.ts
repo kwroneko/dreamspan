@@ -1,4 +1,5 @@
 import { writeWorkshopEdit } from "./workshopEdits.ts"
+import { cloneRolloutPayload } from "./rolloutPayloadCodec.ts"
 import { visibleBlockText } from "@dreamspan/shared/chat.ts"
 import { refusePending, refusePendingOf } from "./chatKindPolicy.ts"
 import { chatKinds } from "@dreamspan/shared/chatKinds.ts"
@@ -720,9 +721,10 @@ export const makeWriteHandlers = (bin: Bin) =>
                   CASE WHEN ${stepsMs} IS NULL THEN completed_at ELSE started_at + ${stepsMs} END,
                   context_issues_json, history_start_slot_id, history_start_depth, history_depth, ${fork.id}, step_count, mode
                 FROM rollouts WHERE id = ${source.rollout_id}`
-              yield* sql`INSERT INTO rollout_payloads (rollout_id, context_snapshot_json, transcript_json, sent_context_json)
-                SELECT ${clonedRolloutId}, context_snapshot_json, transcript_json, sent_context_json
-                FROM rollout_payloads WHERE rollout_id = ${source.rollout_id}`
+              yield* cloneRolloutPayload(sql, {
+                sourceRolloutId: source.rollout_id,
+                targetRolloutId: clonedRolloutId
+              })
               yield* sql`INSERT INTO lore_activations (rollout_id, entries_json, message_offset)
                 SELECT ${clonedRolloutId}, entries_json, message_offset
                 FROM lore_activations WHERE rollout_id = ${source.rollout_id}`

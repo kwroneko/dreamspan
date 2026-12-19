@@ -10,6 +10,7 @@ import { agentInstructions } from "../src/agent/modes.ts"
 import { WRITE_NOW } from "../src/agent/session.ts"
 import type { RolloutTool } from "../src/agent/tools.ts"
 import { databaseFile } from "../src/db/connection.ts"
+import { decodePayloadFromDbSync } from "../src/db/rolloutPayloadCodec.ts"
 import { Reader } from "../src/db/Database.ts"
 import { ExecutionRegistry } from "../src/execution.ts"
 import { importStPreset } from "../src/formats/preset.ts"
@@ -190,12 +191,18 @@ describe("the Agent instructions prompt", () => {
 const rolloutOf = (dataDir: string, versionId: VersionId) => {
   const db = new DatabaseSync(databaseFile(dataDir), { readOnly: true })
   try {
-    return db
+    const row = db
       .prepare(
-        `SELECT r.id, p.context_snapshot_json AS snapshot FROM versions v JOIN rollouts r ON r.id = v.rollout_id
+        `SELECT r.id, p.context_snapshot_json, p.context_snapshot_blob
+           FROM versions v JOIN rollouts r ON r.id = v.rollout_id
            JOIN rollout_payloads p ON p.rollout_id = r.id WHERE v.id = ?`
       )
-      .get(versionId) as { id: string; snapshot: string }
+      .get(versionId) as {
+      id: string
+      context_snapshot_json: string | null
+      context_snapshot_blob: Uint8Array | null
+    }
+    return { id: row.id, snapshot: decodePayloadFromDbSync(db, row.context_snapshot_json, row.context_snapshot_blob)! }
   } finally {
     db.close()
   }

@@ -12,6 +12,7 @@ import { uuidv7 } from "@dreamspan/shared/id.ts"
 import { Effect } from "effect"
 import { SqlClient } from "effect/sql"
 import { forkThrough } from "./forks.ts"
+import { hydratePayloadValue, insertRolloutPayload, updateSentContextValue } from "./rolloutPayloadCodec.ts"
 import {
   DEFAULT_JUDGE,
   JUDGE_ENDINGS,
@@ -215,7 +216,11 @@ export const makeGenerationWriteHandlers = Effect.gen(function* () {
           started_at: now,
           updated_at: now
         })}`
-        yield* sql`INSERT INTO rollout_payloads ${sql.insert({ rollout_id: rolloutId, context_snapshot_json: snapshot, ...(transcript ? { transcript_json: transcript } : {}) })}`
+        yield* insertRolloutPayload(sql, {
+          rolloutId,
+          snapshot,
+          ...(transcript ? { transcript } : {})
+        })
         yield* sql`INSERT INTO lore_activations (rollout_id, entries_json, message_offset)
           VALUES (${rolloutId}, ${loreTiming}, ${messageOffset})`
         // Pin the cast actually assembled, including an earlier-message swipe and a cast
@@ -284,23 +289,45 @@ export const makeGenerationWriteHandlers = Effect.gen(function* () {
             }
           }
         }
+        const isObj = (v: unknown): v is Record<string, unknown> =>
+          v !== null && typeof v === "object" && !Array.isArray(v)
+        const jsonMergePatch = (target: unknown, patch: unknown): unknown => {
+          if (!isObj(patch)) return patch
+          const base = isObj(target) ? { ...target } : {}
+          for (const [k, v] of Object.entries(patch)) {
+            if (v === null) delete base[k]
+            else if (k === "__proto__") {
+              Object.defineProperty(base, k, {
+                value: jsonMergePatch(Object.getOwnPropertyDescriptor(base, k)?.value, v),
+                enumerable: true,
+                writable: true,
+                configurable: true
+              })
+            } else base[k] = jsonMergePatch(base[k], v)
+          }
+          return base
+        }
         const effectivePhase = stage?.phase ?? phase
         if (wire !== undefined) {
+          const [existingRow] = yield* sql<{
+            sent_context_json: string | null
+            sent_context_blob: Uint8Array | null
+          }>`SELECT sent_context_json, sent_context_blob FROM rollout_payloads WHERE rollout_id = ${rolloutId}`
+          const existingObj =
+            (yield* hydratePayloadValue<Record<string, unknown>>(
+              sql,
+              existingRow?.sent_context_json,
+              existingRow?.sent_context_blob
+            )) ?? {}
+          const incoming = JSON.parse(wire) as Record<string, unknown>
           if (stage !== undefined || effectivePhase !== undefined) {
-            const [existingRow] = yield* sql<{ sent_context_json: string | null }>`
-              SELECT sent_context_json FROM rollout_payloads WHERE rollout_id = ${rolloutId}`
-            const existing = existingRow?.sent_context_json
-              ? (JSON.parse(existingRow.sent_context_json) as Record<string, unknown>)
+            const existing = existingObj
+            const existingPhases = isObj(existing.phases)
+              ? { ...(existing.phases as Record<string, Record<string, unknown>>) }
               : {}
-            const incoming = JSON.parse(wire) as Record<string, unknown>
-            const existingPhases =
-              existing.phases && typeof existing.phases === "object" && !Array.isArray(existing.phases)
-                ? { ...(existing.phases as Record<string, Record<string, unknown>>) }
-                : {}
-            const existingStages =
-              existing.stages && typeof existing.stages === "object" && !Array.isArray(existing.stages)
-                ? { ...(existing.stages as Record<string, Record<string, unknown>>) }
-                : {}
+            const existingStages = isObj(existing.stages)
+              ? { ...(existing.stages as Record<string, Record<string, unknown>>) }
+              : {}
             const existingOrder = Array.isArray(existing.stageOrder) ? [...(existing.stageOrder as Array<string>)] : []
 
             let nextStageEntry: Record<string, unknown> | undefined
@@ -350,7 +377,7 @@ export const makeGenerationWriteHandlers = Effect.gen(function* () {
               ...(hasStages ? { stages: existingStages, stageOrder: existingOrder } : {})
             }
 
-            // Top-level sent_context_json holds Reply/Write's exact wire (preserving historyCheckpointSent & CacheWarmth
+            // Top-level sent_context holds Reply/Write's exact wire (preserving historyCheckpointSent & CacheWarmth
             // without polluting with upstream/downstream tools). Upstream sits at top-level only before Reply runs.
             const isReply = stage?.stageKind === "reply" || effectivePhase === "write"
             const hasReplyAlready =
@@ -369,42 +396,55 @@ export const makeGenerationWriteHandlers = Effect.gen(function* () {
             } else {
               nextRoot = { ...existing, ...envelope }
             }
-            yield* sql`UPDATE rollout_payloads SET sent_context_json = ${JSON.stringify(nextRoot)}
-              WHERE rollout_id = ${rolloutId}`
+            yield* updateSentContextValue(sql, rolloutId, nextRoot)
           } else {
-            yield* sql`UPDATE rollout_payloads SET sent_context_json =
-              CASE WHEN json_type(${wire}, '$.toolDeclarations') = 'object' THEN json_set(
-                ${wire}, '$.toolDeclarations',
-                json_patch(coalesce(json_extract(sent_context_json, '$.toolDeclarations'), '{}'),
-                  json_extract(${wire}, '$.toolDeclarations')))
-              ELSE ${wire} END
-              WHERE rollout_id = ${rolloutId}`
+            const nextWire = isObj(incoming.toolDeclarations)
+              ? {
+                  ...incoming,
+                  toolDeclarations: jsonMergePatch(
+                    isObj(existingObj.toolDeclarations) ? existingObj.toolDeclarations : {},
+                    incoming.toolDeclarations
+                  )
+                }
+              : incoming
+            yield* updateSentContextValue(sql, rolloutId, nextWire)
           }
         }
         // The provider layer's notes join the reply's, once each (thinkingBinding.ts).
-        for (const issue of issues ?? []) {
+        const noteList = issues ?? []
+        for (const issue of noteList) {
           const json = JSON.stringify(issue)
           yield* sql`UPDATE rollouts
             SET context_issues_json = json_insert(coalesce(context_issues_json, '[]'), '$[#]', json(${json}))
             WHERE id = ${rolloutId} AND NOT EXISTS (SELECT 1 FROM json_each(coalesce(context_issues_json, '[]')) i
               WHERE i.value ->> 'kind' = ${issue.kind} AND i.value ->> 'message' = ${issue.message})`
-          // Notes from after the response join the sent context's too, which the inspector shows.
-          if (wire === undefined) {
-            yield* sql`UPDATE rollout_payloads
-              SET sent_context_json = json_insert(sent_context_json, '$.display.issues[#]', json(${json}))
-              WHERE rollout_id = ${rolloutId} AND json_type(sent_context_json, '$.display.issues') = 'array'`
-            if (effectivePhase !== undefined) {
-              const phasePath = `$.phases.${effectivePhase}.display.issues`
-              yield* sql`UPDATE rollout_payloads
-                SET sent_context_json = json_insert(sent_context_json, ${`${phasePath}[#]`}, json(${json}))
-                WHERE rollout_id = ${rolloutId} AND json_type(sent_context_json, ${phasePath}) = 'array'`
+        }
+        // Notes from after the response join the sent context's too, which the inspector shows.
+        if (wire === undefined && noteList.length > 0) {
+          const [sentRow] = yield* sql<{
+            sent_context_json: string | null
+            sent_context_blob: Uint8Array | null
+          }>`SELECT sent_context_json, sent_context_blob FROM rollout_payloads WHERE rollout_id = ${rolloutId}`
+          const sentObj = yield* hydratePayloadValue<Record<string, unknown>>(
+            sql,
+            sentRow?.sent_context_json,
+            sentRow?.sent_context_blob
+          )
+          if (sentObj && isObj(sentObj)) {
+            let changed = false
+            const appendIssues = (container: unknown) => {
+              if (!isObj(container) || !isObj(container.display) || !Array.isArray(container.display.issues)) return
+              container.display.issues.push(...noteList)
+              changed = true
             }
-            if (stage !== undefined) {
-              const stagePath = `$.stages."${stage.stageId.replace(/"/g, "")}".display.issues`
-              yield* sql`UPDATE rollout_payloads
-                SET sent_context_json = json_insert(sent_context_json, ${`${stagePath}[#]`}, json(${json}))
-                WHERE rollout_id = ${rolloutId} AND json_type(sent_context_json, ${stagePath}) = 'array'`
+            appendIssues(sentObj)
+            if (effectivePhase !== undefined && isObj(sentObj.phases)) {
+              appendIssues(sentObj.phases[effectivePhase])
             }
+            if (stage !== undefined && isObj(sentObj.stages)) {
+              appendIssues(sentObj.stages[stage.stageId])
+            }
+            if (changed) yield* updateSentContextValue(sql, rolloutId, sentObj)
           }
         }
       }).pipe(transaction(sql, "RecordSentContext")),

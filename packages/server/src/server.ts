@@ -161,6 +161,7 @@ import * as ContextGenerator from "./chat/ContextGenerator.ts"
 import { Generator } from "./chat/Generator.ts"
 import { AppConfig } from "./config.ts"
 import * as Database from "./db/Database.ts"
+import { rolloutMaintenanceLayer } from "./db/rolloutMaintenance.ts"
 import { Forbidden, ServerError } from "@dreamspan/shared/errors.ts"
 import { EventLoopMonitor } from "./eventLoop.ts"
 import * as Formats from "./importer/Formats.ts"
@@ -925,64 +926,68 @@ export const serverWith = <E>(
           )
         )
     }
-  ).pipe(
-    Layer.provide(AttachmentPublicationRecovery),
-    // --- ST data folder import (ARCHITECTURE.md §13)
-    // Provided on, so a plugin can register folder handlers into it (PLUGINS §8).
-    // Import jobs (StImportJobs) run the path imports in their own scope, past any request.
-    Layer.provideMerge(StImportJobs.layer),
-    // The re-import preview (StImportPlans): a dry run of the import over a folder, nothing written.
-    Layer.provideMerge(StImportPlans.layer),
-    Layer.provideMerge(StImports.layer),
-    Layer.provide(
-      // The estimate waits while a reply is written (CacheWarmth.hold).
-      Generations.layer
-        .pipe(
-          Layer.provideMerge(
-            CacheWarmth.layer.pipe(Layer.provideMerge(ImageTokenCounts.layer), Layer.provideMerge(TextTokens.layer))
-          )
-        )
-        .pipe(
-          Layer.provideMerge(generator),
-          Layer.provideMerge(SidecarRunner.layer),
-          Layer.provideMerge(summaries),
-          // The refusal judge registers itself with the summary checks the summarizer runs.
-          Layer.provideMerge(RefusalJudge.layer.pipe(Layer.provideMerge(SummaryChecks.layer))),
-          // Decision models (spec/AGENTIC.md §7): asked only for the points a user turned on.
-          Layer.provideMerge(decisions),
-          // Last, so the summarizer can tell open chats that their summaries changed.
-          Layer.provideMerge(ChatHub.layer)
-        )
-    ),
-    // The custom CSS's copies of fonts and images (DESIGN §7.4): downloads between writer transactions.
-    Layer.provideMerge(CustomCssCopies.layer),
-    Layer.provideMerge(
-      PluginHost.layer.pipe(
-        // The workshop's file tools and commands (spec/FILES-AND-ENVIRONMENT.md §5).
-        Layer.provideMerge(WorkshopFiles.layer),
-        Layer.provideMerge(ExecutionRegistry.layer),
-        Layer.provideMerge(Commands.layer),
-        Layer.provideMerge(Notices.layer),
-        Layer.provideMerge(decisions)
-      )
-    ),
-    Layer.provideMerge(sources),
-    Layer.provideMerge(ExternalMedia.layer),
-    // Saved card media (spec/SAVED-MEDIA.md): its task downloads between writer transactions.
-    Layer.provideMerge(SavedMedia.layer),
-    // One set of held files for uploads, the ST folder import and adopting a source's cards.
-    Layer.provideMerge(MediaHolds.layer),
-    // MCP servers (spec/MCP.md): Check and, later, tool calls, over the same network.
-    Layer.provideMerge(McpConnections.layer.pipe(Layer.provide(ProvidersLive))),
-    Layer.provide(ProvidersLive),
-    Layer.provideMerge(HttpServerLive),
-    Layer.provide(Updates.layer),
-    Layer.provideMerge(Accounts.layer),
-    Layer.provideMerge(TrustedAddresses.layer),
-    Layer.provideMerge(Layer.mergeAll(DatabaseLive, EventLoopMonitor.layer, formats)),
-    Layer.provide(InFlightRpcs.layer),
-    Layer.provide(serverLogs)
   )
+    .pipe(
+      Layer.provide(AttachmentPublicationRecovery),
+      // --- ST data folder import (ARCHITECTURE.md §13)
+      // Provided on, so a plugin can register folder handlers into it (PLUGINS §8).
+      // Import jobs (StImportJobs) run the path imports in their own scope, past any request.
+      Layer.provideMerge(StImportJobs.layer),
+      // The re-import preview (StImportPlans): a dry run of the import over a folder, nothing written.
+      Layer.provideMerge(StImportPlans.layer),
+      Layer.provideMerge(StImports.layer),
+      Layer.provide(
+        // The estimate waits while a reply is written (CacheWarmth.hold).
+        Generations.layer
+          .pipe(
+            Layer.provideMerge(
+              CacheWarmth.layer.pipe(Layer.provideMerge(ImageTokenCounts.layer), Layer.provideMerge(TextTokens.layer))
+            )
+          )
+          .pipe(
+            Layer.provideMerge(generator),
+            Layer.provideMerge(SidecarRunner.layer),
+            Layer.provideMerge(summaries),
+            // The refusal judge registers itself with the summary checks the summarizer runs.
+            Layer.provideMerge(RefusalJudge.layer.pipe(Layer.provideMerge(SummaryChecks.layer))),
+            // Decision models (spec/AGENTIC.md §7): asked only for the points a user turned on.
+            Layer.provideMerge(decisions),
+            // Last, so the summarizer can tell open chats that their summaries changed.
+            Layer.provideMerge(ChatHub.layer)
+          )
+      ),
+      // The custom CSS's copies of fonts and images (DESIGN §7.4): downloads between writer transactions.
+      Layer.provideMerge(CustomCssCopies.layer),
+      Layer.provideMerge(
+        PluginHost.layer.pipe(
+          // The workshop's file tools and commands (spec/FILES-AND-ENVIRONMENT.md §5).
+          Layer.provideMerge(WorkshopFiles.layer),
+          Layer.provideMerge(ExecutionRegistry.layer),
+          Layer.provideMerge(Commands.layer),
+          Layer.provideMerge(Notices.layer),
+          Layer.provideMerge(decisions)
+        )
+      ),
+      Layer.provideMerge(sources),
+      Layer.provideMerge(ExternalMedia.layer),
+      // Saved card media (spec/SAVED-MEDIA.md): its task downloads between writer transactions.
+      Layer.provideMerge(SavedMedia.layer),
+      // One set of held files for uploads, the ST folder import and adopting a source's cards.
+      Layer.provideMerge(MediaHolds.layer),
+      // MCP servers (spec/MCP.md): Check and, later, tool calls, over the same network.
+      Layer.provideMerge(McpConnections.layer.pipe(Layer.provide(ProvidersLive))),
+      Layer.provide(ProvidersLive),
+      Layer.provideMerge(HttpServerLive),
+      Layer.provide(Updates.layer),
+      Layer.provideMerge(Accounts.layer),
+      Layer.provideMerge(TrustedAddresses.layer)
+    )
+    .pipe(
+      Layer.provideMerge(rolloutMaintenanceLayer),
+      Layer.provideMerge(Layer.mergeAll(DatabaseLive, EventLoopMonitor.layer, formats)),
+      Layer.provide(InFlightRpcs.layer),
+      Layer.provide(serverLogs)
+    )
 
 /**
  * The whole server, minus configuration, generating with the context assembler and the

@@ -13,6 +13,7 @@ import { positionOf, type PathPiece } from "./displayPath.ts"
 import { toLlmRequest, type LlmRequestRow } from "./providers.ts"
 import { readingOnce, readSummary } from "./lcmReads.ts"
 import { NotFound, type ReadOps } from "./ops.ts"
+import { hydratePayloadValue } from "./rolloutPayloadCodec.ts"
 import { query } from "./tx.ts"
 import { lcmPath } from "./lcmPath.ts"
 import { activeRunSummaries } from "../agent/compaction.ts"
@@ -441,9 +442,14 @@ export const makeLcmUiReadHandlers = Effect.gen(function* () {
             if (job.rollout_id) {
               const [payload] = yield* sql<{
                 context_snapshot_json: string | null
-              }>`SELECT context_snapshot_json FROM rollout_payloads WHERE rollout_id=${job.rollout_id}`
-              const snapshot = payload?.context_snapshot_json
-                ? (JSON.parse(payload.context_snapshot_json) as import("../assembler/types.ts").ContextSnapshot)
+                context_snapshot_blob: Uint8Array | null
+              }>`SELECT context_snapshot_json, context_snapshot_blob FROM rollout_payloads WHERE rollout_id=${job.rollout_id}`
+              const snapshot = payload
+                ? ((yield* hydratePayloadValue<import("../assembler/types.ts").ContextSnapshot>(
+                    sql,
+                    payload.context_snapshot_json,
+                    payload.context_snapshot_blob
+                  )) ?? undefined)
                 : undefined
               const ids =
                 snapshot?.summaryJob?.inputs.flatMap((input) => (input.versionId ? [input.versionId] : [])) ?? []

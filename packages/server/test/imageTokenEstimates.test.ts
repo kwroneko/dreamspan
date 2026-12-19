@@ -8,7 +8,7 @@ import { client, serverLayer, serverPort, testConfig } from "./support/config.ts
 import { eventually, generateReply, finished } from "./support/generation.ts"
 import { sizedPng } from "./formats/support.ts"
 import { anthropicSse, completionChunks, json, sse, startMockProvider } from "./support/mockProvider.ts"
-import { fixtureSql } from "./support/lcmFixtures.ts"
+import { readVersionSnapshot } from "./support/rolloutPayload.ts"
 import type { ContextSnapshot } from "../src/assembler/types.ts"
 import { AssemblyModules } from "../src/assembler/modules.ts"
 import type * as ImageTokenPlugin from "./support/imageTokenPlugin.ts"
@@ -34,19 +34,7 @@ const mockProvider = (handler: Parameters<typeof startMockProvider>[0]) =>
   )
 
 const snapshotOf = (dataDir: string, versionId: string) =>
-  Effect.map(
-    fixtureSql(
-      dataDir,
-      [
-        {
-          sql: "SELECT p.context_snapshot_json AS snapshot FROM versions v JOIN rollout_payloads p ON p.rollout_id=v.rollout_id WHERE v.id=?",
-          params: [versionId]
-        }
-      ],
-      { readOnly: true }
-    ),
-    ([rows]) => JSON.parse(rows![0]!.snapshot as string) as ContextSnapshot
-  )
+  Effect.sync(() => JSON.parse(readVersionSnapshot(dataDir, versionId)!) as ContextSnapshot)
 
 describe("image token estimates", () => {
   it.live("use the model's formula in the snapshot, the context view and the next context", () => {

@@ -1,4 +1,5 @@
 import { listed } from "./listedChats.ts"
+import { sqlSnapshotMeta } from "./rolloutPayloadCodec.ts"
 import { contextExcludedIn } from "./lcmVisibility.ts"
 import { HistoryRejected, type HistoryEdit, type HistoryHit } from "@dreamspan/shared/historyApi.ts"
 import { NotFound } from "@dreamspan/shared/errors.ts"
@@ -203,15 +204,15 @@ export const makeHistoryReadHandlers = Effect.gen(function* () {
           SELECT ${forkId}, 9223372036854775807 UNION ALL
           SELECT f.parent_fork_id, min(a.bound, f.branched_at) FROM ancestry a JOIN forks f ON f.id=a.id WHERE f.parent_fork_id IS NOT NULL
          ) SELECT c.*, f.name, w.id AS workshop_chat,w.title AS workshop_name,
-          coalesce((SELECT wm.id FROM versions wm WHERE wm.id=p.context_snapshot_json ->> '$.workshop.version'),
-            (SELECT wm.id FROM versions wm WHERE wm.rollout_id=p.context_snapshot_json ->> '$.workshop.rollout' ORDER BY wm.created_at DESC,wm.id DESC LIMIT 1)) AS workshop_version,
-          coalesce((SELECT ws.id FROM slots ws WHERE ws.id=p.context_snapshot_json ->> '$.workshop.slot'),
-            (SELECT wm.slot_id FROM versions wm WHERE wm.rollout_id=p.context_snapshot_json ->> '$.workshop.rollout' ORDER BY wm.created_at DESC,wm.id DESC LIMIT 1),
-            (SELECT wr.leaf_slot_id FROM rollouts wr WHERE wr.id=p.context_snapshot_json ->> '$.workshop.rollout')) AS workshop_slot,
-          p.context_snapshot_json ->> '$.workshop.toolCall' AS workshop_call FROM ancestry a JOIN changesets c ON c.fork_id=a.id AND c.seq<=a.bound
+          coalesce((SELECT wm.id FROM versions wm WHERE wm.id=${sql.literal(sqlSnapshotMeta("p"))} ->> '$.workshop.version'),
+            (SELECT wm.id FROM versions wm WHERE wm.rollout_id=${sql.literal(sqlSnapshotMeta("p"))} ->> '$.workshop.rollout' ORDER BY wm.created_at DESC,wm.id DESC LIMIT 1)) AS workshop_version,
+          coalesce((SELECT ws.id FROM slots ws WHERE ws.id=${sql.literal(sqlSnapshotMeta("p"))} ->> '$.workshop.slot'),
+            (SELECT wm.slot_id FROM versions wm WHERE wm.rollout_id=${sql.literal(sqlSnapshotMeta("p"))} ->> '$.workshop.rollout' ORDER BY wm.created_at DESC,wm.id DESC LIMIT 1),
+            (SELECT wr.leaf_slot_id FROM rollouts wr WHERE wr.id=${sql.literal(sqlSnapshotMeta("p"))} ->> '$.workshop.rollout')) AS workshop_slot,
+          ${sql.literal(sqlSnapshotMeta("p"))} ->> '$.workshop.toolCall' AS workshop_call FROM ancestry a JOIN changesets c ON c.fork_id=a.id AND c.seq<=a.bound
           JOIN forks f ON f.id=c.fork_id
           LEFT JOIN rollout_payloads p ON p.rollout_id=c.rollout_id
-          LEFT JOIN chats w ON w.id=p.context_snapshot_json ->> '$.workshop.chat' AND w.owner_user_id=${userId} AND w.deleted_at IS NULL
+          LEFT JOIN chats w ON w.id=${sql.literal(sqlSnapshotMeta("p"))} ->> '$.workshop.chat' AND w.owner_user_id=${userId} AND w.deleted_at IS NULL
           WHERE c.chat_id=${chatId} ORDER BY c.created_at DESC, c.id DESC`
         return yield* Effect.forEach(rows, (row) =>
           Effect.gen(function* () {

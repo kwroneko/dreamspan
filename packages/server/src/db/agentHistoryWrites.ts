@@ -12,6 +12,7 @@ import type { WriteOps } from "./ops.ts"
 import { agentHistorySnapshot, checkWorkshopAccess, rewriteFork, type WorkshopCall } from "./agentHistoryShared.ts"
 import { generatingIn, selectedIn, nextSeq } from "./forkState.ts"
 import { transaction } from "./tx.ts"
+import { insertRolloutPayload } from "./rolloutPayloadCodec.ts"
 import { nextReceiptTime, pendingOperationResult, unwrapOperationResult } from "./operationReceipts.ts"
 import { workshopLimits } from "../workshopLimits.ts"
 
@@ -48,7 +49,18 @@ export const makeAgentHistoryWriteHandlers = (
       ORDER BY (status='generating') DESC,created_at DESC,id DESC LIMIT 1`
     yield* sql`INSERT INTO rollouts(id,chat_id,fork_id,kind,status,role,request_class,leaf_slot_id,created_at,started_at,updated_at,completed_at)
       VALUES (${id},${input.chatId},${input.forkId},'edit','completed','assistant','interactive',${leaf},${at},${at},${at},${at})`
-    yield* sql`INSERT INTO rollout_payloads(rollout_id,context_snapshot_json) VALUES (${id},${JSON.stringify({ workshop: { chat: source.chat_id, rollout: input.rolloutId, toolCall: input.toolCallId, version: message?.id ?? null, slot: message?.slot_id ?? null } })})`
+    yield* insertRolloutPayload(sql, {
+      rolloutId: id,
+      snapshot: JSON.stringify({
+        workshop: {
+          chat: source.chat_id,
+          rollout: input.rolloutId,
+          toolCall: input.toolCallId,
+          version: message?.id ?? null,
+          slot: message?.slot_id ?? null
+        }
+      })
+    })
     return id
   })
   return {

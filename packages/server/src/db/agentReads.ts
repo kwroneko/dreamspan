@@ -1,5 +1,6 @@
 import { resolveSummaryModel } from "../assembler/summaryModel.ts"
 import { lcmPath } from "./lcmPath.ts"
+import { hydratePayloadJson, hydratePayloadPairs, hydratePayloadValue, sqlSnapshotMeta } from "./rolloutPayloadCodec.ts"
 import { CALL_TOOL, dispatcherMessages } from "../agent/dispatcher.ts"
 import { recoveredOperationText } from "./operationReceipts.ts"
 import { continuityEffectsReason, toRolloutEffect } from "./workshopEffects.ts"
@@ -272,7 +273,7 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
           readonly running: number
           readonly rollout_id: string
         }>`
-          SELECT p.transcript_json AS transcript, json_extract(p.context_snapshot_json, '$.agent.tools') AS tools,
+          SELECT p.transcript_json AS transcript, json_extract(${sql.literal(sqlSnapshotMeta("p"))}, '$.agent.tools') AS tools,
             r.status IN ('pending', 'created', 'running') AS running, r.id AS rollout_id
           FROM versions v JOIN slots s ON s.id = v.slot_id JOIN chats c ON c.id = s.chat_id
           JOIN rollouts r ON r.id = v.rollout_id LEFT JOIN rollout_payloads p ON p.rollout_id = r.id
@@ -479,7 +480,7 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
     LookupLore: ({ userId, rolloutId, query: text, entry, entries: requestedEntries, list, limit }) =>
       Effect.gen(function* () {
         const [row] = yield* sql<{ readonly books: string | null }>`
-          SELECT json_extract(p.context_snapshot_json, '$.agentLore') AS books
+          SELECT json_extract(${sql.literal(sqlSnapshotMeta("p"))}, '$.agentLore') AS books
           FROM rollouts r JOIN chats c ON c.id = r.chat_id JOIN rollout_payloads p ON p.rollout_id = r.id
           WHERE r.id = ${rolloutId} AND c.owner_user_id = ${userId} AND c.deleted_at IS NULL`
         if (!row) return yield* new NotFound({ entity: "rollout", id: rolloutId })
@@ -744,26 +745,28 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
           readonly resumed: number
           readonly mode: string | null
           readonly snapshot: string | null
+          readonly snapshot_blob: Uint8Array | null
           readonly transcript: string | null
         }>`
           SELECT r.id AS rollout_id, r.status, v.status AS version_status, r.mode,
             EXISTS (SELECT 1 FROM versions child WHERE child.rollout_id = r.id AND child.origin = 'resumed') AS resumed,
-            p.context_snapshot_json AS snapshot, p.transcript_json AS transcript
+            p.context_snapshot_json AS snapshot, p.context_snapshot_blob AS snapshot_blob, p.transcript_json AS transcript
           FROM versions v JOIN slots s ON s.id = v.slot_id JOIN chats c ON c.id = s.chat_id
           JOIN rollouts r ON r.id = v.rollout_id LEFT JOIN rollout_payloads p ON p.rollout_id = r.id
           WHERE v.id = ${versionId} AND c.owner_user_id = ${userId} AND r.kind IN ('generation', 'workshop')
             AND v.deleted_at IS NULL AND s.deleted_at IS NULL AND c.deleted_at IS NULL`
-        if (!row || row.snapshot === null) return yield* new NotFound({ entity: "rollout", id: versionId })
+        const snapshotJson = row ? yield* hydratePayloadJson(sql, row.snapshot, row.snapshot_blob) : null
+        if (!row || snapshotJson === null) return yield* new NotFound({ entity: "rollout", id: versionId })
         return {
           rolloutId: row.rollout_id,
           status: row.status,
           versionStatus: row.version_status,
           resumed: !!row.resumed,
-          effectsReason: JSON.parse(row.snapshot).continuity
+          effectsReason: JSON.parse(snapshotJson).continuity
             ? yield* continuityEffectsReason(sql, userId, row.rollout_id)
             : null,
           mode: row.mode,
-          snapshot: row.snapshot,
+          snapshot: snapshotJson,
           transcript: row.transcript
         }
       }).pipe(query("RolloutMaterial")),
@@ -776,23 +779,33 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
           readonly connection_id: string | null
           readonly model_id: string | null
           readonly snapshot: string | null
+          readonly snapshot_blob: Uint8Array | null
           readonly transcript: string | null
           readonly sent_context: string | null
+          readonly sent_context_blob: Uint8Array | null
           readonly started_at: number | null
           readonly completed_at: number | null
         }>`
           SELECT s.chat_id, v.slot_id, r.id AS rollout_id, r.connection_id, r.model_id,
-            p.context_snapshot_json AS snapshot, p.transcript_json AS transcript, p.sent_context_json AS sent_context,
+            p.context_snapshot_json AS snapshot, p.context_snapshot_blob AS snapshot_blob,
+            p.transcript_json AS transcript,
+            p.sent_context_json AS sent_context, p.sent_context_blob AS sent_context_blob,
             r.started_at, r.completed_at
           FROM versions v JOIN slots s ON s.id = v.slot_id JOIN chats c ON c.id = s.chat_id
           JOIN rollouts r ON r.id = v.rollout_id LEFT JOIN rollout_payloads p ON p.rollout_id = r.id
           WHERE v.id = ${versionId} AND c.owner_user_id = ${userId} AND r.kind = 'generation'
             AND v.deleted_at IS NULL AND s.deleted_at IS NULL AND c.deleted_at IS NULL`
-        if (!row || row.snapshot === null) return yield* new NotFound({ entity: "split rollout", id: versionId })
+        const [hydratedSnap, hydratedSent] = row
+          ? yield* hydratePayloadPairs(sql, [
+              { json: row.snapshot, blob: row.snapshot_blob },
+              { json: row.sent_context, blob: row.sent_context_blob }
+            ])
+          : [null, null]
+        if (!row || hydratedSnap == null) return yield* new NotFound({ entity: "split rollout", id: versionId })
         let prepDurationMs: number | null = null
-        if (row.sent_context) {
+        if (hydratedSent) {
           try {
-            const sent = JSON.parse(row.sent_context) as WireContext
+            const sent = JSON.parse(hydratedSent) as WireContext
             let upstreamIds: Array<string> = []
             if (sent.stages && Object.keys(sent.stages).length > 0) {
               const order = sent.stageOrder ?? Object.keys(sent.stages)
@@ -820,23 +833,27 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
           readonly agent_handle: string | null
           readonly transcript: string | null
           readonly sent_context: string | null
-          readonly snapshot: string | null
+          readonly sent_context_blob: Uint8Array | null
+          readonly sidecar_meta: string | null
         }>`
-          SELECT r.id, r.agent_handle, p.transcript_json AS transcript, p.sent_context_json AS sent_context,
-            p.context_snapshot_json AS snapshot
+          SELECT r.id, r.agent_handle, p.transcript_json AS transcript,
+            p.sent_context_json AS sent_context, p.sent_context_blob AS sent_context_blob,
+            json_extract(${sql.literal(sqlSnapshotMeta("p"))}, '$.sidecar') AS sidecar_meta
           FROM rollouts r LEFT JOIN rollout_payloads p ON p.rollout_id = r.id
           WHERE r.spawned_by_rollout_id = ${row.rollout_id} AND r.role = 'sidecar'
           ORDER BY r.created_at ASC, r.id ASC`
-        const sidecars = sidecarRows.map((sc) => {
+        const sidecarSent = yield* hydratePayloadPairs(
+          sql,
+          sidecarRows.map((sc) => ({ json: sc.sent_context, blob: sc.sent_context_blob }))
+        )
+        const sidecars = sidecarRows.map((sc, idx) => {
           let stageId = sc.agent_handle || "sidecar"
           let stageName = sc.agent_handle || "Sidecar"
-          if (sc.snapshot) {
+          if (sc.sidecar_meta) {
             try {
-              const snap = JSON.parse(sc.snapshot) as {
-                readonly sidecar?: { readonly stageId?: string; readonly stageName?: string }
-              }
-              if (snap.sidecar?.stageId) stageId = snap.sidecar.stageId
-              if (snap.sidecar?.stageName) stageName = snap.sidecar.stageName
+              const meta = JSON.parse(sc.sidecar_meta) as { readonly stageId?: string; readonly stageName?: string }
+              if (meta.stageId) stageId = meta.stageId
+              if (meta.stageName) stageName = meta.stageName
             } catch {
               // ignore malformed snapshot
             }
@@ -846,7 +863,7 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
             stageId,
             stageName,
             transcript: sc.transcript,
-            sentContext: sc.sent_context
+            sentContext: sidecarSent[idx] ?? null
           }
         })
         return {
@@ -855,9 +872,9 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
           rolloutId: row.rollout_id,
           connectionId: row.connection_id as ConnectionId | null,
           modelId: row.model_id as ModelId | null,
-          snapshot: row.snapshot,
+          snapshot: hydratedSnap,
           transcript: row.transcript,
-          sentContext: row.sent_context,
+          sentContext: hydratedSent ?? null,
           prepDurationMs,
           ...(sidecars.length > 0 ? { sidecars } : {})
         }
@@ -874,13 +891,14 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
           readonly status: string
           readonly outcome: ContractOutcome | null
           readonly sent: string | null
+          readonly sent_blob: Uint8Array | null
         }>`
-          SELECT p.transcript_json AS transcript, json_extract(p.context_snapshot_json, '$.agent.tools') AS tools,
+          SELECT p.transcript_json AS transcript, json_extract(${sql.literal(sqlSnapshotMeta("p"))}, '$.agent.tools') AS tools,
             r.status, r.contract_outcome AS outcome,
-            json_extract(p.context_snapshot_json, '$.agent.turnCap') AS turn_cap, r.id AS rollout_id,
-            json_extract(p.context_snapshot_json, '$.inputs.model') AS model,
-            json_extract(p.context_snapshot_json, '$.request.names') AS names,
-            p.sent_context_json AS sent
+            json_extract(${sql.literal(sqlSnapshotMeta("p"))}, '$.agent.turnCap') AS turn_cap, r.id AS rollout_id,
+            json_extract(${sql.literal(sqlSnapshotMeta("p"))}, '$.inputs.model') AS model,
+            json_extract(${sql.literal(sqlSnapshotMeta("p"))}, '$.request.names') AS names,
+            p.sent_context_json AS sent, p.sent_context_blob AS sent_blob
           FROM versions v JOIN slots s ON s.id = v.slot_id JOIN chats c ON c.id = s.chat_id
           JOIN rollouts r ON r.id = v.rollout_id LEFT JOIN rollout_payloads p ON p.rollout_id = r.id
           WHERE v.id = ${versionId} AND c.owner_user_id = ${userId}
@@ -897,10 +915,10 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
             readonly sidecar_meta: string | null
           }>`
             SELECT r.id, r.agent_handle, p.transcript_json AS transcript,
-              json_extract(p.context_snapshot_json, '$.agent.tools') AS tools,
-              json_extract(p.context_snapshot_json, '$.inputs.model') AS model,
-              json_extract(p.context_snapshot_json, '$.agent.turnCap') AS turn_cap,
-              json_extract(p.context_snapshot_json, '$.sidecar') AS sidecar_meta
+              json_extract(${sql.literal(sqlSnapshotMeta("p"))}, '$.agent.tools') AS tools,
+              json_extract(${sql.literal(sqlSnapshotMeta("p"))}, '$.inputs.model') AS model,
+              json_extract(${sql.literal(sqlSnapshotMeta("p"))}, '$.agent.turnCap') AS turn_cap,
+              json_extract(${sql.literal(sqlSnapshotMeta("p"))}, '$.sidecar') AS sidecar_meta
             FROM rollouts r LEFT JOIN rollout_payloads p ON p.rollout_id = r.id
             WHERE r.spawned_by_rollout_id = ${row.rollout_id} AND r.role = 'sidecar'
             ORDER BY r.created_at DESC, r.id DESC`
@@ -964,7 +982,7 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
         }
         const allTools = row.tools ? (JSON.parse(row.tools) as ReadonlyArray<FrozenTool>) : []
         const rawMessages = row.transcript ? (JSON.parse(row.transcript) as ReadonlyArray<AgentMessage>) : []
-        const sentObj = row.sent ? (JSON.parse(row.sent) as WireContext) : null
+        const sentObj = yield* hydratePayloadValue<WireContext>(sql, row.sent, row.sent_blob)
         const sentStages = sentObj?.stages
         const sentStageOrder = sentObj?.stageOrder ?? (sentStages ? Object.keys(sentStages) : [])
         const segments = sliceTranscriptStages(rawMessages)

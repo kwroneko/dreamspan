@@ -13,6 +13,7 @@ import { uuidv7 } from "@dreamspan/shared/id.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import { Effect } from "effect"
 import { SqlClient } from "effect/sql"
+import { insertRolloutPayload } from "./rolloutPayloadCodec.ts"
 import type { ContextSnapshot } from "../assembler/types.ts"
 import { ownedModel } from "./generationSettings.ts"
 import { drivenSql, enforceCaps, heldSql } from "./lcmBackfill.ts"
@@ -592,7 +593,7 @@ export const makeLcmQueueHandlers = Effect.gen(function* () {
           started_at: now,
           updated_at: now
         })}`
-        yield* sql`INSERT INTO rollout_payloads ${sql.insert({ rollout_id: rolloutId, context_snapshot_json: snapshot })}`
+        yield* insertRolloutPayload(sql, { rolloutId, snapshot })
         yield* sql`INSERT INTO summary_attempts ${sql.insert({ job_id: jobId, epoch: attempt, rollout_id: rolloutId })}`
         yield* sql`UPDATE summarization_jobs SET rollout_id = ${rolloutId} WHERE id = ${jobId}`
       }).pipe(transaction(sql, "StartSummaryRollout")),

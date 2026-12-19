@@ -29,6 +29,16 @@ export const writerConnection = (filename: string) =>
       // Bounds the WAL file after checkpoints. Auto-checkpoints stay PASSIVE (the default),
       // which never waits for or blocks readers.
       yield* sql.unsafe("PRAGMA journal_size_limit = 67108864")
+      // Enable INCREMENTAL auto-vacuum on brand-new empty databases so freed pages can be
+      // reclaimed later without a full VACUUM. Existing databases switch during maintenance.
+      const [schemaCount] = yield* sql<{ readonly n: number }>`SELECT count(*) AS n FROM sqlite_master`
+      if ((schemaCount?.n ?? 1) === 0) {
+        const [av] = yield* sql<{ readonly auto_vacuum: number }>`PRAGMA auto_vacuum`
+        if ((av?.auto_vacuum ?? 0) !== 2) {
+          yield* sql.unsafe("PRAGMA auto_vacuum = INCREMENTAL")
+          yield* sql.unsafe("VACUUM")
+        }
+      }
     })
   ).pipe(Layer.provideMerge(SqliteClient.layer({ filename })))
 
