@@ -343,8 +343,10 @@ const withReplay = (request: AssembledRequest, model: ModelInput, wire: Provider
           ? "reasoning"
           : model.kind === "deepseek"
             ? "reasoning_content"
-            : (r.native.field ??
-              (model.kind === "openai-chat" && model.provider !== "openai" ? "reasoning_content" : "reasoning"))
+            : model.kind === "unorouter" || model.kind === "inferhub" || model.kind === "naga"
+              ? "reasoning_content"
+              : (r.native.field ??
+                (model.kind === "openai-chat" && model.provider !== "openai" ? "reasoning_content" : "reasoning"))
       sent[r.message] = details
         ? { ...message, reasoning_details: details }
         : { ...message, [textField]: r.native.parts.map((part) => part.text).join("\n") }

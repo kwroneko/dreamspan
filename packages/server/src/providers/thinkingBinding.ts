@@ -106,6 +106,75 @@ export const replayTerms = (target: {
   return { prefix: false }
 }
 
+/**
+ * Proprietary families whose thinking output is cryptographically signed and/or summarized
+ * (Claude, Gemini, OpenAI GPT/o-series — excluding open-weight `gpt-oss`). Never treated as
+ * raw unsigned chain-of-thought for cross-provider carryover.
+ */
+export const isSignedSummaryModelKey = (key: string): boolean => {
+  if (/(?:^|[-./:_])gpt-oss(?:$|[-.@:_])/i.test(key)) return false
+  return (
+    /(?:^|[-./:_])claude-(?:opus|sonnet|haiku|fable|mythos|[1-9]|instant)(?:$|[-.@:_])/i.test(key) ||
+    /(?:^|[-./:_])gemini-(?:$|[-.@:_0-9])/i.test(key) ||
+    /(?:^|[-./:_])(?:gpt-[456789](?:\.\d+)?|o[134])(?:$|[-.@:_])/i.test(key)
+  )
+}
+
+const PLAIN_REASONING_FIELDS = new Set(["reasoning", "reasoning_content", "reasoning_text"])
+
+/**
+ * Whether a single thinking part's `signature` represents real unsigned plain-text thinking
+ * (empty, a plain field name like `reasoning_content`, or OpenRouter `reasoning_details` whose
+ * entries are exclusively unsigned `type: "reasoning.text"`). Returns false for cryptographic
+ * signatures, encrypted items, and summarized `reasoning.summary` blocks.
+ */
+export const isUnsignedThinkingSignature = (signature: string | undefined): boolean => {
+  if (signature === undefined || signature.trim() === "") return true
+  if (PLAIN_REASONING_FIELDS.has(signature)) return true
+  try {
+    const parsed: unknown = JSON.parse(signature)
+    if (!Array.isArray(parsed) || parsed.length === 0) return false
+    return parsed.every((entry) => {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) return false
+      const rec = entry as Record<string, unknown>
+      return (
+        rec.type === "reasoning.text" &&
+        typeof rec.text === "string" &&
+        (rec.signature === undefined || rec.signature === null || rec.signature === "") &&
+        (rec.encrypted_content === undefined || rec.encrypted_content === null || rec.encrypted_content === "") &&
+        (rec.data === undefined || rec.data === null || rec.data === "")
+      )
+    })
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Whether a destination model/connection accepts plain-text unsigned thinking in `reasoning` /
+ * `reasoning_content` across providers (DeepSeek, non-OpenAI OpenAI-compatible servers, and
+ * open-weight models on OpenRouter / UnoRouter / InferHub / NagaAI Chat Completions).
+ */
+export const acceptsUnsignedThinkingTarget = (target: {
+  readonly api: string
+  readonly kind?: string | undefined
+  readonly provider?: string | undefined
+  readonly key: string
+}): boolean => {
+  if (target.api !== "openai-completions") return false
+  if (target.kind === "deepseek") return true
+  if (target.kind === "openai-chat" && target.provider !== "openai") return !isSignedSummaryModelKey(target.key)
+  if (
+    target.kind === "openrouter" ||
+    target.kind === "unorouter" ||
+    target.kind === "inferhub" ||
+    target.kind === "naga"
+  ) {
+    return !isSignedSummaryModelKey(target.key)
+  }
+  return false
+}
+
 /** The beta that `thinking.block_binding` needs on Anthropic Messages. */
 export const THINKING_BINDING_BETA = "thinking-binding-controls-2026-08-01"
 /** The beta for Anthropic on-demand signed compaction (`compact-2026-09-04`). */

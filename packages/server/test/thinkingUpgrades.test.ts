@@ -1232,4 +1232,183 @@ describe("4. Thinking recovery, post-reset latch fix, reference-point reset & Th
         assert.isDefined(replayedAssistant?.reasoning_details, "OpenRouter Gemini Turn 2 carries Turn 1 reasoning_details")
       }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
   )
+
+  it.live(
+    "carries real unsigned thinking across providers (OpenRouter DeepSeek -> DeepSeek direct) while blocking signed summaries (Gemini -> DeepSeek)",
+    () =>
+      Effect.gen(function* () {
+        const dsBodies: Array<Record<string, unknown>> = []
+        const mockOr = yield* Effect.acquireRelease(
+          Effect.promise(() =>
+            startMockProvider((req, res) => {
+              const body = (req.body ?? {}) as Record<string, unknown>
+              const modelKey = String(body.model ?? "")
+              res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" })
+              const chunk1 = modelKey.includes("gemini")
+                ? {
+                    id: "cmpl-gem",
+                    object: "chat.completion.chunk",
+                    created: 1,
+                    model: modelKey,
+                    choices: [
+                      {
+                        index: 0,
+                        delta: {
+                          role: "assistant",
+                          reasoning_details: [
+                            { type: "reasoning.summary", summary: "Gemini summarized thought." },
+                            { type: "reasoning.encrypted", data: "enc-gem-blob" }
+                          ]
+                        },
+                        finish_reason: null
+                      }
+                    ]
+                  }
+                : {
+                    id: "cmpl-ds-or",
+                    object: "chat.completion.chunk",
+                    created: 1,
+                    model: modelKey,
+                    choices: [
+                      {
+                        index: 0,
+                        delta: {
+                          role: "assistant",
+                          reasoning_details: [
+                            { type: "reasoning.text", text: "Real DeepSeek verbatim CoT.", signature: null }
+                          ],
+                          reasoning: "Real DeepSeek verbatim CoT."
+                        },
+                        finish_reason: null
+                      }
+                    ]
+                  }
+              const chunk2 = {
+                id: "cmpl-end",
+                object: "chat.completion.chunk",
+                created: 1,
+                model: modelKey,
+                choices: [
+                  {
+                    index: 0,
+                    delta: { content: modelKey.includes("gemini") ? "Gemini answer." : "OR DeepSeek answer." },
+                    finish_reason: "stop"
+                  }
+                ],
+                usage: { prompt_tokens: 15, completion_tokens: 8, total_tokens: 23 }
+              }
+              res.write(`data: ${JSON.stringify(chunk1)}\n\ndata: ${JSON.stringify(chunk2)}\n\ndata: [DONE]\n\n`)
+              res.end()
+            })
+          ),
+          (m) => Effect.promise(() => m.close())
+        )
+        const mockDs = yield* Effect.acquireRelease(
+          Effect.promise(() =>
+            startMockProvider((req, res) => {
+              dsBodies.push(structuredClone((req.body ?? {}) as Record<string, unknown>))
+              res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" })
+              res.write(
+                `data: ${JSON.stringify({
+                  id: "cmpl-ds-direct",
+                  object: "chat.completion.chunk",
+                  created: 1,
+                  model: "deepseek-reasoner",
+                  choices: [
+                    {
+                      index: 0,
+                      delta: { role: "assistant", reasoning_content: "Direct DS thought.", content: "Direct DS answer." },
+                      finish_reason: "stop"
+                    }
+                  ],
+                  usage: { prompt_tokens: 20, completion_tokens: 10, total_tokens: 30 }
+                })}\n\ndata: [DONE]\n\n`
+              )
+              res.end()
+            })
+          ),
+          (m) => Effect.promise(() => m.close())
+        )
+
+        const api = yield* client()
+        const writer = yield* Writer
+        const user = yield* api.Whoami()
+
+        // Turn 1: DeepSeek R1 on OpenRouter (real unsigned CoT via reasoning.text)
+        const first = yield* generateReply(api, {
+          connection: { kind: "openrouter", baseUrl: `${mockOr.url}/v1`, apiKey: "sk-or-test-0000" },
+          modelKey: "deepseek/deepseek-r1",
+          model: { reasoning: true },
+          content: "Turn 1 on OpenRouter DeepSeek.",
+          before: (c) => api.ChangeThinkingSettings({ chatId: c.id, change: { mode: "all" } })
+        })
+        const chatId = first.chat.id
+        const path1 = yield* api.ReadPath({ chatId, leafSlotId: null, range: { _tag: "Bottom" }, limit: 10 })
+        const r1 = path1.entries.at(-1)!
+
+        // Turn 2: Gemini 4 Neon on OpenRouter (signed summary + encrypted blob)
+        const orGem = yield* api.AddUserModel({
+          connectionId: first.connection.id,
+          key: "google/gemini-4-neon",
+          overrides: { reasoning: true }
+        })
+        yield* writer.AddStateEvent({
+          userId: user.id,
+          chatId,
+          slotId: null,
+          versionId: null,
+          scope: null,
+          data: { key: "model.binding", value: { connection: first.connection.id, model: orGem.id } }
+        })
+        const m2 = yield* posted(api.SendMessage({ chatId, parentSlotId: r1.slotId, branch: false, content: "Turn 2 on Gemini." }))
+        const r2 = yield* posted(api.Generate({ chatId, parentSlotId: m2.entry.slotId, branch: false }))
+        yield* eventually(() => finished(first.events, r2.entry.version.id) !== undefined)
+
+        // Turn 3: Switch to DeepSeek Direct (`deepseek-reasoner`)
+        const dsConn = yield* api.CreateConnection({
+          kind: "deepseek",
+          provider: "deepseek",
+          settings: {
+            name: "DeepSeek Direct",
+            baseUrl: `${mockDs.url}/v1`,
+            compat: {},
+            cacheTtlS: null,
+            maxConcurrent: null,
+            presetOverrideRefId: null
+          },
+          apiKey: "sk-ds-test-0000"
+        })
+        const dsModel = yield* api.AddUserModel({
+          connectionId: dsConn.id,
+          key: "deepseek-reasoner",
+          overrides: { reasoning: true }
+        })
+        yield* writer.AddStateEvent({
+          userId: user.id,
+          chatId,
+          slotId: null,
+          versionId: null,
+          scope: null,
+          data: { key: "model.binding", value: { connection: dsConn.id, model: dsModel.id } }
+        })
+
+        const m3 = yield* posted(api.SendMessage({ chatId, parentSlotId: r2.entry.slotId, branch: false, content: "Turn 3 on DeepSeek Direct." }))
+        const r3 = yield* posted(api.Generate({ chatId, parentSlotId: m3.entry.slotId, branch: false }))
+        yield* eventually(() => finished(first.events, r3.entry.version.id) !== undefined)
+
+        const sentMsgs = (dsBodies[0]?.messages ?? []) as Array<Record<string, unknown>>
+        const dsOrTurn = sentMsgs.find((m) => m.role === "assistant" && m.content === "OR DeepSeek answer.")
+        const gemTurn = sentMsgs.find((m) => m.role === "assistant" && m.content === "Gemini answer.")
+        assert.strictEqual(
+          dsOrTurn?.reasoning_content,
+          "Real DeepSeek verbatim CoT.",
+          "unsigned DeepSeek thinking from OpenRouter carries over to DeepSeek Direct"
+        )
+        assert.isUndefined(
+          gemTurn?.reasoning_content,
+          "signed/summarized Gemini thinking is NOT forwarded to DeepSeek Direct"
+        )
+        assert.isUndefined(dsOrTurn?.reasoning_details, "cross-provider carryover sends plain reasoning_content, not foreign reasoning_details")
+      }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
 })

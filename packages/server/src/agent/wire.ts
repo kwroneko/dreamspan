@@ -5,6 +5,11 @@
 import type { AssistantMessage, Message, Tool } from "@earendil-works/pi-ai"
 import type { ProviderRequest } from "../assembler/wire.ts"
 import type { ModelInput } from "../assembler/types.ts"
+import {
+  acceptsUnsignedThinkingTarget,
+  isSignedSummaryModelKey,
+  isUnsignedThinkingSignature
+} from "../providers/thinkingBinding.ts"
 const piProviders: Readonly<Record<string, string>> = {
   "openai-chat": "openai",
   "openai-responses": "openai",
@@ -82,7 +87,23 @@ export const completionsMessage = (
             (p) => p.type === "thinking" && ["reasoning", "reasoning_content"].includes(p.thinkingSignature ?? "")
           )
         : undefined
-    const reasoningField = field?.type === "thinking" ? field.thinkingSignature : undefined
+    const carryUnsigned =
+      replayReasoning &&
+      !sameModel &&
+      target !== undefined &&
+      acceptsUnsignedThinkingTarget(target) &&
+      m.api === "openai-completions" &&
+      !isSignedSummaryModelKey(m.model) &&
+      reasoning.trim().length > 0 &&
+      m.content.every((p) => p.type !== "thinking" || (!p.redacted && isUnsignedThinkingSignature(p.thinkingSignature)))
+    const reasoningField =
+      field?.type === "thinking"
+        ? field.thinkingSignature
+        : carryUnsigned
+          ? target?.kind === "openrouter"
+            ? "reasoning"
+            : "reasoning_content"
+          : undefined
     // DeepSeek's thinking mode refuses (400) a replayed call turn without `reasoning_content`,
     // and takes an empty one (live, 2026-11-12): a turn another model wrote has none to send.
     const emptyReasoning = target?.kind === "deepseek" && calls.length > 0 && !reasoning
@@ -140,13 +161,21 @@ export const forTarget = (
   strip = false
 ): Array<Message> => {
   const provider = piProviderOf(target)
+  const targetTakesUnsigned = !strip && acceptsUnsignedThinkingTarget(target)
   return suffix.map((m) => {
     if (
       m.role !== "assistant" ||
       (!strip && m.api === target.api && m.model === target.key && (provider === undefined || m.provider === provider))
     )
       return m
+    const canKeepUnsigned =
+      targetTakesUnsigned &&
+      m.api === "openai-completions" &&
+      !isSignedSummaryModelKey(m.model) &&
+      m.content.some((p) => p.type === "thinking" && p.thinking.trim() !== "") &&
+      m.content.every((p) => p.type !== "thinking" || (!p.redacted && isUnsignedThinkingSignature(p.thinkingSignature)))
     if (
+      !canKeepUnsigned &&
       !m.content.some(
         (p) =>
           p.type === "thinking" ||
@@ -157,7 +186,16 @@ export const forTarget = (
       return m
     const content: AssistantMessage["content"] = []
     for (const p of m.content) {
-      if (p.type === "thinking") continue
+      if (p.type === "thinking") {
+        if (canKeepUnsigned && p.thinking.trim() !== "") {
+          content.push({
+            type: "thinking",
+            thinking: p.thinking,
+            thinkingSignature: target.kind === "openrouter" ? "reasoning" : "reasoning_content"
+          })
+        }
+        continue
+      }
       if (p.type === "toolCall" && p.thoughtSignature) {
         const { thoughtSignature: _signature, ...call } = p
         content.push(call)
@@ -165,7 +203,8 @@ export const forTarget = (
         content.push({ type: "text", text: p.text })
       } else content.push(p)
     }
-    const { providerThinkingLevel: _effort, ...message } = m
+    const { providerThinkingLevel: _effort, ...rest } = m
+    const { thinkingRecord: _rec, ...message } = rest as AssistantMessage & { readonly thinkingRecord?: unknown }
     return { ...message, content }
   })
 }

@@ -24,7 +24,13 @@ import { resolveThinkingPreservation } from "@dreamspan/shared/thinkingPreservat
 import type { ModelId } from "@dreamspan/shared/providers.ts"
 import { ANTHROPIC_INLINE_MIN_THRESHOLD, nativeCompactionStrategy } from "../providers/compaction.ts"
 import { supportsNativeEphemeralTail } from "../providers/ephemeralTail.ts"
-import { keyOf, replayTerms } from "../providers/thinkingBinding.ts"
+import {
+  acceptsUnsignedThinkingTarget,
+  isSignedSummaryModelKey,
+  isUnsignedThinkingSignature,
+  keyOf,
+  replayTerms
+} from "../providers/thinkingBinding.ts"
 import { AssemblySources, need, type AssemblerStage, type Assembly } from "./pipeline.ts"
 import type { ModelInput, RequestMessage } from "./types.ts"
 
@@ -128,6 +134,14 @@ const signedTerms = (native: NativeReasoning, model: ModelInput) =>
     ? { form: "signed" as const, bound: replayTerms(model).prefix }
     : { form: "none" as const, reason: "model" as const }
 
+/** Real unsigned chain-of-thought (never cryptographically signed or summarized thinking). */
+const isUnsignedThinking = (native: NativeReasoning): boolean =>
+  native.api === "openai-completions" &&
+  !isSignedSummaryModelKey(native.key) &&
+  native.textSignature === undefined &&
+  native.parts.some((part) => part.text.trim() !== "") &&
+  native.parts.every((part) => !part.redacted && isUnsignedThinkingSignature(part.signature))
+
 const signed = (native: NativeReasoning) =>
   native.parts.length > 0 && native.parts.every((part) => (part.signature ?? "").trim() !== "")
 
@@ -193,14 +207,16 @@ const builtinReplayRules: ReadonlyArray<ReasoningReplayRule> = [
         model.kind === "inferhub" ||
         model.kind === "naga") &&
       model.api === "openai-completions",
-    accepts: (native, model) =>
-      !sameWriter(native, model)
-        ? { form: "none", reason: "model" }
-        : reasoningDetails(native)
-          ? { form: "signed", bound: replayTerms(model).prefix }
-          : native.parts.some((part) => part.text.trim() !== "")
-            ? { form: "text" }
-            : { form: "none", reason: "provider" }
+    accepts: (native, model) => {
+      if (sameWriter(native, model)) {
+        if (reasoningDetails(native)) return { form: "signed", bound: replayTerms(model).prefix }
+        return native.parts.some((part) => part.text.trim() !== "")
+          ? { form: "text" }
+          : { form: "none", reason: "provider" }
+      }
+      if (acceptsUnsignedThinkingTarget(model) && isUnsignedThinking(native)) return { form: "text" }
+      return { form: "none", reason: "model" }
+    }
   },
   {
     id: "google-generative-ai",
@@ -213,23 +229,29 @@ const builtinReplayRules: ReadonlyArray<ReasoningReplayRule> = [
   {
     id: "deepseek",
     appliesTo: (model) => model.kind === "deepseek",
-    accepts: (native, model) =>
-      native.key !== model.key || native.connectionId !== model.connectionId
-        ? { form: "none", reason: "model" }
-        : native.parts.some((part) => part.text.trim() !== "")
+    accepts: (native, model) => {
+      if (sameWriter(native, model)) {
+        return native.parts.some((part) => part.text.trim() !== "")
           ? { form: "text" }
           : { form: "none", reason: "provider" }
+      }
+      if (isUnsignedThinking(native)) return { form: "text" }
+      return { form: "none", reason: "model" }
+    }
   },
   {
     id: "openai-compatible",
     appliesTo: (model) =>
       model.kind === "openai-chat" && model.provider !== "openai" && model.api === "openai-completions",
-    accepts: (native, model) =>
-      native.key !== model.key || native.connectionId !== model.connectionId
-        ? { form: "none", reason: "model" }
-        : native.parts.some((part) => part.text.trim() !== "")
+    accepts: (native, model) => {
+      if (sameWriter(native, model)) {
+        return native.parts.some((part) => part.text.trim() !== "")
           ? { form: "text" }
           : { form: "none", reason: "provider" }
+      }
+      if (acceptsUnsignedThinkingTarget(model) && isUnsignedThinking(native)) return { form: "text" }
+      return { form: "none", reason: "model" }
+    }
   }
 ]
 
