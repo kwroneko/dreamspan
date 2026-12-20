@@ -77,6 +77,7 @@ import { seedSplitChats } from "./splitChats.ts"
 import { preloadChatPage } from "./chatPageLoader.ts"
 import { type PreviewInput, useDraftPreview } from "./draftRequest.tsx"
 import { FIRST_REQUEST_PATH, firstRequests } from "./firstRequest.ts"
+import type { StageTrigger } from "@dreamspan/shared/docs/workflow.ts"
 import { PendingWorkflowContext } from "../pickers/workflowSelection.ts"
 
 const guidanceKey = (userId: string, entityId: EntityId) =>
@@ -139,7 +140,23 @@ function Pending({
   // Who replies: in a group, the character picked (its first, as the chat's default speaker).
   const [selectedSpeaker, setSelectedSpeaker] = useState<EntityId | null>(null)
   const [pickedWorkflow, setPickedWorkflow] = useState<string | null>(null)
-  const pendingWorkflow = useMemo(() => ({ value: pickedWorkflow, set: setPickedWorkflow }), [pickedWorkflow])
+  const [pickedStageTriggers, setPickedStageTriggers] = useState<Readonly<Record<string, StageTrigger>>>({})
+  const pendingWorkflow = useMemo(
+    () => ({
+      value: pickedWorkflow,
+      set: setPickedWorkflow,
+      stageTriggers: pickedStageTriggers,
+      setStageTrigger: (stageId: string, trigger: StageTrigger | null) =>
+        setPickedStageTriggers((prev) => {
+          if (trigger === null) {
+            const { [stageId]: _gone, ...rest } = prev
+            return rest
+          }
+          return { ...prev, [stageId]: trigger }
+        })
+    }),
+    [pickedWorkflow, pickedStageTriggers]
+  )
   const [text, setTextState] = useState("")
   // The latest text, for what's typed while the first send is on its way (read after it).
   const typed = useRef("")
@@ -357,6 +374,7 @@ function Pending({
             greeters: greeterChoices(),
             ...(startBlind === undefined ? {} : { blind: startBlind }),
             ...(pickedWorkflow === null ? {} : { workflow: pickedWorkflow }),
+            ...(Object.keys(pickedStageTriggers).length === 0 ? {} : { stageTriggers: pickedStageTriggers }),
             first:
               first === "send"
                 ? {

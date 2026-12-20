@@ -4,6 +4,7 @@
 import { Schema } from "effect"
 import { BlindStartInput } from "./blind.ts"
 import { EntityId, FrozenMacros, MessageImages } from "./chat.ts"
+import { StageTrigger, WorkflowSlug } from "./docs/workflow.ts"
 
 /** The first turn of a new chat: what turns a card's greeting into a chat. */
 export const FirstTurn = Schema.Union([
@@ -55,5 +56,7 @@ export const StartChatInput = {
   /** Start the chat in blind mode (cardex roulette): hides card identity/definitions until revealed. */
   blind: Schema.optionalKey(BlindStartInput),
   /** Optional explicit initial Story Workflow (`"builtin:<id>"` or Library `RefId`); absent uses the account's new-chat default. */
-  workflow: Schema.optionalKey(Schema.String)
+  workflow: Schema.optionalKey(Schema.String),
+  /** Optional initial per-chat background stage trigger overrides (`stageId -> "auto" | "manual"`). */
+  stageTriggers: Schema.optionalKey(Schema.Record(WorkflowSlug, StageTrigger))
 }

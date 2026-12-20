@@ -966,7 +966,15 @@ function PostAndBackgroundPanels({ version, session }: { version: Version; sessi
     executedFallback: history
   })
   const knownBackgroundIds = new Set(bands.background.map((s) => s.id))
-  const unrunBackground = complete ? turn.background.filter((stage) => !knownBackgroundIds.has(stage.id)) : []
+  const unrunBackground = complete
+    ? turn.backgroundPlans
+        .filter((plan) => !knownBackgroundIds.has(plan.stage.id))
+        .map((plan) => ({
+          id: plan.stage.id,
+          name: plan.stage.name,
+          manual: plan.trigger === "manual"
+        }))
+    : []
 
   const hasPost = bands.postWrite.length > 0
   const hasBg = bands.background.length > 0 || unrunBackground.length > 0
@@ -1096,7 +1104,7 @@ function BackgroundBand({
   version: Version
   session: ChatSession
   stages: ReadonlyArray<DisplayStage>
-  unrun: ReadonlyArray<{ readonly id: string; readonly name: string }>
+  unrun: ReadonlyArray<{ readonly id: string; readonly name: string; readonly manual?: boolean }>
   posted: ReadonlyArray<RolloutStep> | null
   complete: boolean
   spoilerSafe: boolean
@@ -1131,7 +1139,9 @@ function BackgroundBand({
               variant="ghost"
               data-stage-id={stage.id}
               disabled={pending.has(key)}
-              hint="Start this stage in the background."
+              hint={
+                stage.manual ? "Run this on-demand stage in the background." : "Start this stage in the background."
+              }
               onClick={() => void run("run", stage.id, key)}
             >
               <span className="truncate">Run {stage.name}</span>
@@ -1230,6 +1240,28 @@ function BackgroundBand({
             </Button>
           </>
         )}
+        {!open && complete && !anyRunning && !anyFailed && unrun.length > 0 && (
+          <>
+            {unrun.map((stage) => {
+              const key = `run:${stage.id}`
+              return (
+                <Button
+                  key={stage.id}
+                  size="chip"
+                  variant="ghost"
+                  data-stage-id={stage.id}
+                  disabled={pending.has(key)}
+                  hint={
+                    stage.manual ? "Run this on-demand stage in the background." : "Start this stage in the background."
+                  }
+                  onClick={() => void run("run", stage.id, key)}
+                >
+                  <span className="truncate">Run {stage.name}</span>
+                </Button>
+              )
+            })}
+          </>
+        )}
         {!open && <PublicDicePills rolls={publicDice} />}
       </div>
       {open && (
@@ -1261,7 +1293,11 @@ function BackgroundBand({
                     variant="ghost"
                     data-stage-id={stage.id}
                     disabled={pending.has(key)}
-                    hint="Start this stage in the background."
+                    hint={
+                      stage.manual
+                        ? "Run this on-demand stage in the background."
+                        : "Start this stage in the background."
+                    }
                     onClick={() => void run("run", stage.id, key)}
                   >
                     <Icon name="play" size={11} />

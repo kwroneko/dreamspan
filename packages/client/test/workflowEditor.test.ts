@@ -18,6 +18,8 @@ import { searchable } from "../src/features/editor/fields.ts"
 import { addStage, bypass, descendants, toggled, workflowRows } from "../src/features/editor/workflowGraph.ts"
 import { placeholderHelp, promptKind } from "../src/features/editor/promptKinds.tsx"
 import { LibraryPicker } from "../src/features/pickers/PresetPicker.tsx"
+import { BackgroundTriggersStrip } from "../src/features/pickers/WorkflowPicker.tsx"
+import type { WorkflowSelection } from "../src/features/pickers/workflowSelection.ts"
 import { SessionContext } from "../src/session.ts"
 
 vi.hoisted(() => {
@@ -344,5 +346,88 @@ describe("Workflow editor", () => {
     })
     expect(builtinPresetHtml).toContain("Default (built-in)")
     expect(builtinPresetHtml).toContain("Custom Preset")
+  })
+
+  it("shows On demand badge for manual background stages and conditionally renders the per-chat trigger strip", () => {
+    const manualDoc = {
+      ...starter,
+      stages: starter.stages.map((s) => (s.id === "sidecar" ? { ...s, enabled: true, trigger: "manual" as const } : s))
+    }
+    const editorHtml = renderToStaticMarkup(
+      createElement(
+        TooltipProvider,
+        null,
+        createElement(WorkflowEditor, { layout: "document", readOnly: true, refId: "builtin:example", doc: manualDoc })
+      )
+    )
+    expect(editorHtml).toContain("Background")
+    expect(editorHtml).toContain("On demand")
+
+    const defaultHtml = renderToStaticMarkup(
+      createElement(
+        TooltipProvider,
+        null,
+        createElement(WorkflowEditor, { layout: "document", readOnly: true, refId: "builtin:example", doc: starter })
+      )
+    )
+    expect(defaultHtml).not.toContain("On demand")
+
+    const makeSelection = (over: Partial<WorkflowSelection>): WorkflowSelection =>
+      ({
+        canOverrideStageTriggers: true,
+        backgroundStages: [],
+        setStageTrigger: async () => true,
+        ...over
+      }) as unknown as WorkflowSelection
+
+    // Zero-background workflow renders nothing
+    const emptyStrip = renderToStaticMarkup(
+      createElement(
+        TooltipProvider,
+        null,
+        createElement(BackgroundTriggersStrip, {
+          selection: makeSelection({ backgroundStages: [] }),
+          surface: "popover"
+        })
+      )
+    )
+    expect(emptyStrip).toBe("")
+
+    // Workflow with background stages renders Auto / On demand controls + dependency hint in both popover and panel
+    const activeSelection = makeSelection({
+      backgroundStages: [
+        {
+          id: "illustrator",
+          name: "Illustrator",
+          defaultTrigger: "auto",
+          effectiveTrigger: "manual",
+          overridden: true,
+          waitsOnManualNames: []
+        },
+        {
+          id: "captioner",
+          name: "Captioner",
+          defaultTrigger: "auto",
+          effectiveTrigger: "auto",
+          overridden: false,
+          waitsOnManualNames: ["Illustrator"]
+        }
+      ]
+    })
+    for (const surface of ["popover", "panel"] as const) {
+      const html = renderToStaticMarkup(
+        createElement(
+          TooltipProvider,
+          null,
+          createElement(BackgroundTriggersStrip, { selection: activeSelection, surface })
+        )
+      )
+      expect(html).toContain(`data-background-triggers="${surface}"`)
+      expect(html).toContain("Illustrator")
+      expect(html).toContain("Captioner")
+      expect(html).toContain("Runs after Illustrator")
+      expect(html).toContain("Auto")
+      expect(html).toContain("On demand")
+    }
   })
 })

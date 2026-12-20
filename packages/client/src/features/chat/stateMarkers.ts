@@ -368,6 +368,7 @@ const workflowKind = folded({
   keys: [
     "workflow.binding",
     "workflow.unbind",
+    "workflow.stage_trigger",
     "slot.model.binding",
     "slot.model.unbind",
     "slot.preset.binding",
@@ -393,6 +394,30 @@ const workflowKind = folded({
         id: "workflow",
         text: `Workflow: ${ref ? (getBuiltinWorkflow(ref)?.label ?? name(ref) ?? "Library workflow") : "Plain chat"}`,
         explanation: "This branch uses this workflow from here on."
+      })
+    }
+    for (const stageId of new Set([
+      ...Object.keys(before.stageTriggers ?? {}),
+      ...Object.keys(after.stageTriggers ?? {})
+    ])) {
+      const from = before.stageTriggers?.[stageId]
+      const to = after.stageTriggers?.[stageId]
+      if (from === to) continue
+      const stageName =
+        (ref ? getBuiltinWorkflow(ref)?.doc.stages.find((s) => s.id === stageId)?.name : undefined) ??
+        stageId.replace(/[-_]/g, " ")
+      changes.push({
+        id: `stage-trigger:${stageId}`,
+        text:
+          to === undefined
+            ? `${stageName}: workflow default`
+            : `${stageName}: ${to === "manual" ? "On demand" : "Auto"}`,
+        explanation:
+          to === undefined
+            ? "This branch follows the workflow’s default trigger for this background stage."
+            : to === "manual"
+              ? "This background stage skips automatic runs in this branch and runs only on demand."
+              : "This background stage runs automatically on every turn in this branch."
       })
     }
     for (const key of ["slotModelBindings", "slotPresetBindings", "slotToolBindings"] as const) {

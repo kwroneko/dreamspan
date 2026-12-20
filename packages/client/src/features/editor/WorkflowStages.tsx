@@ -3,6 +3,7 @@ import { AsyncResult } from "effect/reactivity"
 import { DEFAULT_REQUEST_CAP, MAX_REQUEST_CAP } from "@dreamspan/shared/agentLimits.ts"
 import {
   bridgeDisabledDependencies,
+  type StageTrigger,
   type WorkflowStage,
   type StageHandoffMode,
   type WorkflowOutputContract
@@ -109,6 +110,7 @@ export function WorkflowStages(props: Props) {
                         {name(id)}
                         {reply && <Badge tone="accent">Reply</Badge>}
                         {!blocking && <Badge>Background</Badge>}
+                        {!blocking && stage.trigger === "manual" && <Badge>On demand</Badge>}
                         {delayed(stage) && <Badge>Runs after Reply</Badge>}
                         {!enabled && <Badge>Off</Badge>}
                       </span>
@@ -205,11 +207,34 @@ function StageFields({ doc, stage, store }: StageProps) {
       <Switch
         disabled={reply || !store}
         checked={stage.blocking}
-        onCheckedChange={(v) => write("blocking", v)}
+        onCheckedChange={(v) => {
+          write("blocking", v)
+          if (v && stage.trigger === "manual") write("trigger", undefined)
+        }}
         about="Blocking stages finish before the turn ends. Background stages continue independently."
       >
         {stage.blocking ? "Blocking" : "Background"}
       </Switch>
+      {!reply && !stage.blocking && (
+        <Field
+          label="Trigger"
+          description={
+            stage.trigger === "manual"
+              ? "Runs only when you click Run on a message."
+              : "Runs automatically on every turn."
+          }
+        >
+          <Select<StageTrigger>
+            disabled={!store}
+            value={stage.trigger ?? "auto"}
+            items={[
+              { value: "auto", label: "Auto (every turn)" },
+              { value: "manual", label: "On demand (manual)" }
+            ]}
+            onValueChange={(v) => write("trigger", v === "auto" ? undefined : "manual")}
+          />
+        </Field>
+      )}
       <fieldset className="flex min-w-0 flex-col gap-1">
         <legend className="mb-1 font-medium">Runs after</legend>
         {!after.length && <p className="text-xs text-muted">No stage dependencies.</p>}

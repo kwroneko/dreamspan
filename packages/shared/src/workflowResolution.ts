@@ -9,6 +9,7 @@ import {
   ToolSlotItem,
   validateWorkflowDoc,
   type StageHandoffMode,
+  type StageTrigger,
   type WorkflowDoc,
   type WorkflowModelSlot,
   type WorkflowPresetSlot,
@@ -37,6 +38,61 @@ export type PresetSlotBindingValue = typeof PresetSlotBindingValue.Type
 
 export const ToolSlotBindingValue = Schema.Array(ToolSlotItem).check(Schema.isMaxLength(100))
 export type ToolSlotBindingValue = typeof ToolSlotBindingValue.Type
+
+/** Resolves a background stage's effective trigger (`"auto"` vs `"manual"`), honoring per-chat overrides. */
+export const effectiveStageTrigger = (
+  stage: Pick<WorkflowStage, "id" | "blocking" | "trigger">,
+  overrides?: Readonly<Record<string, StageTrigger>> | undefined
+): StageTrigger => {
+  if (stage.blocking) return "auto"
+  return overrides?.[stage.id] ?? stage.trigger ?? "auto"
+}
+
+/**
+ * Returns the set of enabled background stage IDs skipped from automatic launch during a turn:
+ * any background stage whose effective trigger is `"manual"`, plus any background stage that
+ * transitively depends on a skipped manual stage.
+ */
+export const manualSkippedBackgroundIds = (
+  plan: Pick<WorkflowStagePlan, "backgroundStages">,
+  overrides?: Readonly<Record<string, StageTrigger>> | undefined
+): ReadonlySet<string> => {
+  const skipped = new Set<string>()
+  for (const bg of plan.backgroundStages) {
+    if (effectiveStageTrigger(bg.stage, overrides) === "manual" || bg.effectiveAfter.some((dep) => skipped.has(dep))) {
+      skipped.add(bg.stage.id)
+    }
+  }
+  return skipped
+}
+
+/**
+ * Computes the background stages to launch when explicitly triggering `rootStageId` on demand
+ * (or redoing it via `SplitSwipe`): always includes `rootStageId`, plus any transitive background
+ * dependents whose effective trigger is `"auto"` and whose background dependencies are either in
+ * this cascade or already completed on the target version (never crossing another `"manual"` stage).
+ */
+export const cascadeAutoBackgroundStages = (
+  plan: Pick<WorkflowStagePlan, "backgroundStages">,
+  rootStageId: string,
+  overrides?: Readonly<Record<string, StageTrigger>> | undefined,
+  completedIds?: ReadonlySet<string> | undefined
+): ReadonlyArray<PlannedBackgroundStage> => {
+  const bgIds = new Set(plan.backgroundStages.map((s) => s.stage.id))
+  if (!bgIds.has(rootStageId)) return []
+  const included = new Set<string>([rootStageId])
+  for (const bg of plan.backgroundStages) {
+    if (bg.stage.id === rootStageId) continue
+    const bgDeps = bg.effectiveAfter.filter((dep) => bgIds.has(dep))
+    if (bgDeps.length === 0) continue
+    if (!bgDeps.some((dep) => included.has(dep))) continue
+    if (effectiveStageTrigger(bg.stage, overrides) !== "auto") continue
+    if (bgDeps.every((dep) => included.has(dep) || (completedIds?.has(dep) ?? false))) {
+      included.add(bg.stage.id)
+    }
+  }
+  return plan.backgroundStages.filter((s) => included.has(s.stage.id))
+}
 
 /** Hard cap on stored entries per slot category (`models`, `presets`, `tools`) to bound settings size. */
 export const MAX_SLOT_BINDINGS_PER_CATEGORY = 256

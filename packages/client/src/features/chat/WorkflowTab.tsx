@@ -7,7 +7,7 @@ import { RefName } from "../editor/RefDialogs.tsx"
 import { SaveRevision } from "../editor/SaveRevision.tsx"
 import { type EditorStore, useEditorState, useLeaveGuard } from "../editor/store.ts"
 import { WorkflowEditor } from "../editor/WorkflowEditor.tsx"
-import { WorkflowTabPicker } from "../pickers/WorkflowPicker.tsx"
+import { BackgroundTriggersStrip, WorkflowTabPicker } from "../pickers/WorkflowPicker.tsx"
 import { useWorkflowSelection } from "../pickers/workflowSelection.ts"
 import type { ChatSession } from "./session.ts"
 
@@ -47,6 +47,7 @@ export function WorkflowTab({ session }: { session: ChatSession | null }) {
     <>
       <WorkflowTabPicker selection={selection} />
       <ErrorAlert error={selection.error} />
+      <BackgroundTriggersStrip selection={selection} surface="panel" />
       {selection.loading ? (
         <p role="status" className="text-sm text-muted">
           Loading workflow…

@@ -337,6 +337,7 @@ const WORKFLOW_STAGE_KEYS = new Set([
   "kind",
   "after",
   "blocking",
+  "trigger",
   "modelSlot",
   "presetSlot",
   "subagentModelSlot",

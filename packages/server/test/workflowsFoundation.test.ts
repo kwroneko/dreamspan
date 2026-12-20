@@ -45,8 +45,11 @@ import type { McpConnectionId } from "@dreamspan/shared/mcp.ts"
 import { agentInstructionsPrompt, stageHandoffsPrompt } from "@dreamspan/shared/presetOrder.ts"
 import type { ConnectionId, ModelId } from "@dreamspan/shared/providers.ts"
 import {
+  cascadeAutoBackgroundStages,
+  effectiveStageTrigger,
   EMPTY_SLOT_BINDINGS,
   formatModelSlotPick,
+  manualSkippedBackgroundIds,
   planWorkflowStages,
   resolveWorkflowSlots,
   SLOT_SAME,
@@ -718,8 +721,90 @@ describe("pure resolveWorkflowSlots precedence and fallbacks", () => {
       accountMainModel: { connection: connA, model: modelMain }
     })
     assert.deepStrictEqual(emptyMulti.models["subagents"]!.models, [])
-    assert.isFalse(emptyMulti.models["subagents"]!.isFollowingMain)
+    assert.isTrue(emptyMulti.models["subagents"]!.isFollowingMain === false)
   })
+
+  it.effect(
+    "validates background stage trigger ('auto' | 'manual'), preserves it on import, and computes manual skips and cascades",
+    () =>
+      Effect.gen(function* () {
+        const manualDoc: WorkflowDoc = {
+          schema_version: WORKFLOW_SCHEMA_VERSION,
+          slots: {
+            models: [builtinModelSlot("main"), builtinModelSlot("agent")],
+            presets: [builtinPresetSlot("main"), builtinPresetSlot("agent")],
+            tools: []
+          },
+          stages: [
+            replyStage(),
+            stage({ id: "bg_a", name: "Art", blocking: false, trigger: "manual", after: ["reply"] }),
+            stage({ id: "bg_b", name: "Caption", blocking: false, after: ["bg_a"] }),
+            stage({ id: "bg_c", name: "Recap", blocking: false, trigger: "manual", after: ["reply"] }),
+            stage({ id: "bg_join", name: "Digest", blocking: false, after: ["bg_a", "bg_c"] }),
+            stage({ id: "bg_manual_2", name: "Upscale", blocking: false, trigger: "manual", after: ["bg_b"] }),
+            stage({ id: "bg_auto", name: "Music", blocking: false, after: ["reply"] })
+          ]
+        }
+        assert.deepStrictEqual(validateWorkflowDoc(manualDoc), [])
+
+        // Rejects `trigger: "manual"` on reply or blocking stages
+        const badReply: WorkflowDoc = { ...manualDoc, stages: [replyStage({ trigger: "manual" })] }
+        assert.isTrue(validateWorkflowDoc(badReply).some((i) => i.code === "invalid_reply_stage"))
+        const badBlocking: WorkflowDoc = {
+          ...manualDoc,
+          stages: [
+            replyStage(),
+            stage({ id: "post", name: "Post", blocking: true, trigger: "manual", after: ["reply"] })
+          ]
+        }
+        assert.isTrue(validateWorkflowDoc(badBlocking).some((i) => i.code === "invalid_stage_option"))
+
+        // Portable JSON import preserves `trigger: "manual"` without stripping warnings
+        const exportedBytes = yield* exportFile({
+          format: "dreamspan-workflow",
+          docJson: JSON.stringify(manualDoc),
+          noteDocJson: null,
+          notesDocJson: [],
+          avatar: null,
+          assets: []
+        })
+        const parsed = yield* parseFile(exportedBytes, "manual-bg.json").pipe(Effect.provide(ImportersLayer))
+        assert.isNotNull(parsed.library)
+        assert.lengthOf(parsed.report.issues, 0)
+        assert.strictEqual(
+          (JSON.parse(parsed.library!.docJson) as WorkflowDoc).stages.find((s) => s.id === "bg_a")?.trigger,
+          "manual"
+        )
+
+        // Pure trigger & skip/cascade helpers
+        const plan = planWorkflowStages(manualDoc)
+        assert.strictEqual(effectiveStageTrigger(manualDoc.stages[0]!, { reply: "manual" }), "auto")
+        assert.strictEqual(effectiveStageTrigger(manualDoc.stages[1]!, undefined), "manual")
+        assert.strictEqual(effectiveStageTrigger(manualDoc.stages[1]!, { bg_a: "auto" }), "auto")
+
+        // Default skips: bg_a (manual), bg_b (after bg_a), bg_c (manual), bg_join (after bg_a+bg_c), bg_manual_2 (manual); bg_auto still runs
+        assert.deepStrictEqual(
+          [...manualSkippedBackgroundIds(plan)],
+          ["bg_a", "bg_c", "bg_b", "bg_join", "bg_manual_2"]
+        )
+        // Per-chat override flipping bg_a -> auto and bg_auto -> manual
+        assert.deepStrictEqual(
+          [...manualSkippedBackgroundIds(plan, { bg_a: "auto", bg_auto: "manual" })],
+          ["bg_c", "bg_auto", "bg_join", "bg_manual_2"]
+        )
+
+        // Cascade when manually running bg_a: chains bg_b (auto), stops before bg_manual_2 (manual), waits on bg_join (needs bg_c)
+        assert.deepStrictEqual(
+          cascadeAutoBackgroundStages(plan, "bg_a", undefined, new Set()).map((s) => s.stage.id),
+          ["bg_a", "bg_b"]
+        )
+        // Once bg_a is completed, running bg_c ALSO launches bg_join!
+        assert.deepStrictEqual(
+          cascadeAutoBackgroundStages(plan, "bg_c", undefined, new Set(["bg_a"])).map((s) => s.stage.id),
+          ["bg_c", "bg_join"]
+        )
+      })
+  )
 })
 
 describe("workflow libraryTextFields and portable JSON import/export", () => {
@@ -1215,27 +1300,56 @@ layer(serverLayer(config), { excludeTestServices: true, timeout: "60 seconds" })
           greeting: null,
           greeters: [],
           workflow: created.id,
+          stageTriggers: { illustrator: "manual" },
           first: { _tag: "Send", content: "Hello", speakerEntityId: null }
         })
-        assert.deepStrictEqual(
-          (yield* alice.GetCast({ chatId: startedExplicit.chat.id, slotId: null })).workflowBinding,
-          { ref: created.id }
-        )
+        const startedExplicitCast = yield* alice.GetCast({ chatId: startedExplicit.chat.id, slotId: null })
+        assert.deepStrictEqual(startedExplicitCast.workflowBinding, { ref: created.id })
+        assert.deepStrictEqual(startedExplicitCast.stageTriggers, { illustrator: "manual" })
 
-        // Forking carries over the parent chat's workflow and forks diverge independently
+        // Forking carries over both workflow and stageTriggers, and forks diverge independently
         const forked = yield* alice.CreateFork({
           chatId: startedExplicit.chat.id,
           fromForkId: startedExplicit.chat.currentForkId,
           atSlotId: startedExplicit.chat.activeLeafSlotId
         })
+        const forkedInitialCast = yield* alice.GetCast({
+          chatId: startedExplicit.chat.id,
+          forkId: forked.fork.id,
+          slotId: startedExplicit.chat.activeLeafSlotId
+        })
         assert.deepStrictEqual(
+          forkedInitialCast.workflowBinding,
+          { ref: created.id },
+          "fork inherits workflow from parent"
+        )
+        assert.deepStrictEqual(
+          forkedInitialCast.stageTriggers,
+          { illustrator: "manual" },
+          "fork inherits per-chat stageTriggers from parent"
+        )
+        yield* alice.ChangeCast({
+          chatId: startedExplicit.chat.id,
+          forkId: forked.fork.id,
+          slotId: startedExplicit.chat.activeLeafSlotId,
+          change: { _tag: "StageTrigger", stageId: "illustrator", trigger: null }
+        })
+        assert.isUndefined(
           (yield* alice.GetCast({
             chatId: startedExplicit.chat.id,
             forkId: forked.fork.id,
             slotId: startedExplicit.chat.activeLeafSlotId
-          })).workflowBinding,
-          { ref: created.id },
-          "fork inherits workflow from parent"
+          })).stageTriggers,
+          "clearing StageTrigger on fork removes the override on that fork"
+        )
+        assert.deepStrictEqual(
+          (yield* alice.GetCast({
+            chatId: startedExplicit.chat.id,
+            forkId: startedExplicit.chat.currentForkId,
+            slotId: startedExplicit.chat.activeLeafSlotId
+          })).stageTriggers,
+          { illustrator: "manual" },
+          "clearing StageTrigger on a fork does not affect the parent fork"
         )
         yield* alice.ChangeCast({
           chatId: startedExplicit.chat.id,

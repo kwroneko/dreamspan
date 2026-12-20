@@ -1,6 +1,7 @@
 import { versionSteps } from "./rows.ts"
 import { sqlSnapshotMeta } from "./rolloutPayloadCodec.ts"
 import { visibleBlockText } from "@dreamspan/shared/chat.ts"
+import type { StageTrigger } from "@dreamspan/shared/docs/workflow.ts"
 import type { StoredStateEventData } from "@dreamspan/shared/state.ts"
 import { refusePending } from "./chatKindPolicy.ts"
 import { fileTyped, noteDroppedReply, pendingRow, type SweptDraft, sweepPendingChat, titleFor } from "./pendingChats.ts"
@@ -407,10 +408,12 @@ export const makeChatSetupWriteHandlers = (bin: Bin) =>
       greeters,
       title,
       draftFor,
-      workflow
+      workflow,
+      stageTriggers
     }: Parameters<WriteHandlers["StartGreetingChat"]>[0] & {
       readonly draftFor?: string
       readonly workflow?: string | undefined
+      readonly stageTriggers?: Readonly<Record<string, StageTrigger>> | undefined
     }) =>
       Effect.gen(function* () {
         const ids = [...new Set([...cards, ...(persona === null ? [] : [persona])])]
@@ -446,6 +449,14 @@ export const makeChatSetupWriteHandlers = (bin: Bin) =>
             key: "workflow.binding",
             value: initialWorkflow
           })
+        }
+        if (stageTriggers) {
+          for (const [stageId, trigger] of Object.entries(stageTriggers)) {
+            yield* graph.insertStateEvent(userId, chatId, null, null, null, {
+              key: "workflow.stage_trigger",
+              value: { stageId, trigger }
+            })
+          }
         }
         for (const entity of ids) {
           yield* graph.insertStateEvent(userId, chatId, null, null, null, {
@@ -1033,9 +1044,17 @@ export const makeChatSetupWriteHandlers = (bin: Bin) =>
             WHERE version_seq IN (SELECT v.seq FROM versions v JOIN slots s ON s.id = v.slot_id WHERE s.chat_id = ${chatId})`
           return { pending: true, changed, fellBack }
         }).pipe(transaction("SyncPendingGreetings")),
-      StartChat: ({ guidance, userId, cards, persona, greeters, first, title, workflow }) =>
+      StartChat: ({ guidance, userId, cards, persona, greeters, first, title, workflow, stageTriggers }) =>
         Effect.gen(function* () {
-          const { chatId, root } = yield* greetingChat({ userId, cards, persona, greeters, title, workflow })
+          const { chatId, root } = yield* greetingChat({
+            userId,
+            cards,
+            persona,
+            greeters,
+            title,
+            workflow,
+            stageTriggers
+          })
           const version =
             first._tag === "Send"
               ? userMessage(first.content, first.speakerEntityId, first.images)

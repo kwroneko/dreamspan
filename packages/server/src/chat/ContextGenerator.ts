@@ -26,6 +26,7 @@ import type { RolloutStep } from "@dreamspan/shared/agent.ts"
 import { DEFAULT_REQUEST_CAP, foldState, type FoldableEvent } from "@dreamspan/shared/state.ts"
 import type { RevisionId } from "@dreamspan/shared/library.ts"
 import {
+  manualSkippedBackgroundIds,
   planWorkflowStages,
   type PlannedStage,
   type PresetSlotChoice,
@@ -1696,11 +1697,14 @@ export const layer = Layer.effect(
               }
             })
 
+          const skippedManualBackgrounds = manualSkippedBackgroundIds(plan, state.stageTriggers)
+
           const launchReadyBackgroundStages = (): Effect.Effect<void> =>
             Effect.gen(function* () {
               if (!sidecarRunner || turnPassed || aborted) return
               for (const bg of plan.backgroundStages) {
                 if (launchedBackground.has(bg.stage.id)) continue
+                if (skippedManualBackgrounds.has(bg.stage.id)) continue
                 if (!bg.startsBeforeReply && (!replyCompleted || tracker.text().trim() === "")) continue
                 const ready = bg.effectiveAfter.every((depId) =>
                   depId === plan.reply.stage.id ? replyCompleted : completed.has(depId)

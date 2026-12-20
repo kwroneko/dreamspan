@@ -2671,4 +2671,249 @@ describe("Unit 2: Story Workflow DAG Execution Engine", () => {
       }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
     }
   )
+
+  it.live(
+    "12. supports on-demand background stages (trigger: 'manual'), per-chat StageTrigger overrides, and RunSidecar auto-dependent cascading",
+    () => {
+      const config = testConfig()
+      let bgManualRuns = 0
+      let bgAutoChildRuns = 0
+      let bgAutoChildSawHandoff = false
+      let bgManual2Runs = 0
+      let bgAutoSiblingRuns = 0
+
+      return Effect.gen(function* () {
+        const llm = yield* Effect.acquireRelease(
+          Effect.promise(() =>
+            startMockProvider((req, res) => {
+              const body = req.body as RecordedBody
+              const text = JSON.stringify(body.messages ?? [])
+              if (text.includes("ONDEMAND_BG_MANUAL_1")) {
+                bgManualRuns++
+                sse(res, [
+                  ...toolCall(`bgm1_${bgManualRuns}`, "finish_stage", { brief: "MANUAL_1_HANDOFF_OK" }),
+                  "[DONE]"
+                ])
+                return
+              }
+              if (text.includes("ONDEMAND_BG_AUTO_CHILD")) {
+                bgAutoChildRuns++
+                if (text.includes("MANUAL_1_HANDOFF_OK")) bgAutoChildSawHandoff = true
+                sse(res, [...toolCall(`bgac_${bgAutoChildRuns}`, "finish_stage", {}), "[DONE]"])
+                return
+              }
+              if (text.includes("ONDEMAND_BG_MANUAL_2")) {
+                bgManual2Runs++
+                sse(res, [...toolCall(`bgm2_${bgManual2Runs}`, "finish_stage", {}), "[DONE]"])
+                return
+              }
+              if (text.includes("ONDEMAND_BG_AUTO_SIBLING")) {
+                bgAutoSiblingRuns++
+                sse(res, [...toolCall(`bgas_${bgAutoSiblingRuns}`, "finish_stage", {}), "[DONE]"])
+                return
+              }
+              sse(res, [...textReply("The lantern flares along the pier."), "[DONE]"])
+            })
+          ),
+          (s) => Effect.promise(() => s.close())
+        )
+
+        const api = yield* client()
+
+        const wfDoc: WorkflowDoc = {
+          schema_version: 1,
+          slots: {
+            models: [builtinModelSlot("main"), builtinModelSlot("agent")],
+            presets: [builtinPresetSlot("main"), builtinPresetSlot("agent")],
+            tools: []
+          },
+          stages: [
+            {
+              id: "reply",
+              name: "Reply",
+              enabled: true,
+              kind: "reply",
+              after: [],
+              blocking: true,
+              modelSlot: "main",
+              presetSlot: "main",
+              builtinTools: [],
+              toolSlots: [],
+              instructions: "",
+              handoffs: []
+            },
+            {
+              id: "bg_manual",
+              name: "Illustrator",
+              enabled: true,
+              kind: "stage",
+              after: ["reply"],
+              blocking: false,
+              trigger: "manual",
+              modelSlot: "agent",
+              presetSlot: "agent",
+              builtinTools: [],
+              toolSlots: [],
+              instructions: "ONDEMAND_BG_MANUAL_1",
+              handoffs: [{ to: "bg_auto_child", mode: "required" }]
+            },
+            {
+              id: "bg_auto_child",
+              name: "Captioner",
+              enabled: true,
+              kind: "stage",
+              after: ["bg_manual"],
+              blocking: false,
+              modelSlot: "agent",
+              presetSlot: "agent",
+              builtinTools: [],
+              toolSlots: [],
+              instructions: "ONDEMAND_BG_AUTO_CHILD",
+              handoffs: []
+            },
+            {
+              id: "bg_manual_2",
+              name: "Upscaler",
+              enabled: true,
+              kind: "stage",
+              after: ["bg_auto_child"],
+              blocking: false,
+              trigger: "manual",
+              modelSlot: "agent",
+              presetSlot: "agent",
+              builtinTools: [],
+              toolSlots: [],
+              instructions: "ONDEMAND_BG_MANUAL_2",
+              handoffs: []
+            },
+            {
+              id: "bg_auto_sibling",
+              name: "Recap",
+              enabled: true,
+              kind: "stage",
+              after: ["reply"],
+              blocking: false,
+              modelSlot: "agent",
+              presetSlot: "agent",
+              builtinTools: [],
+              toolSlots: [],
+              instructions: "ONDEMAND_BG_AUTO_SIBLING",
+              handoffs: []
+            }
+          ]
+        }
+        const wfRef = yield* api.CreateWorkflow({ label: "On-demand Background WF", doc: wfDoc })
+
+        // Turn 1: Default triggers — only bg_auto_sibling runs automatically; bg_manual, bg_auto_child, and bg_manual_2 are skipped
+        const {
+          chat,
+          version: v1,
+          events
+        } = yield* generateReply(api, {
+          connection: { kind: "openai-chat", baseUrl: `${llm.url}/v1` },
+          modelKey: "ondemand-model",
+          model: { tools: true },
+          before: (c) =>
+            api.ChangeCast({
+              chatId: c.id,
+              forkId: c.currentForkId,
+              slotId: c.activeLeafSlotId,
+              change: { _tag: "Workflow", ref: wfRef.id }
+            })
+        })
+
+        yield* eventually(() =>
+          events.some(
+            (e) =>
+              e._tag === "Sidecar" && e.versionId === v1.id && e.stageId === "bg_auto_sibling" && e.status === "done"
+          )
+        )
+        // Small settle window to confirm manual stages never auto-launched
+        yield* Effect.sleep("80 millis")
+        assert.strictEqual(bgAutoSiblingRuns, 1)
+        assert.strictEqual(bgManualRuns, 0, "manual background stage must not auto-run")
+        assert.strictEqual(bgAutoChildRuns, 0, "auto dependent of a manual stage must not auto-run")
+        assert.strictEqual(bgManual2Runs, 0, "downstream manual stage must not auto-run")
+
+        // Trigger bg_manual on demand -> runs bg_manual AND cascades to bg_auto_child with handoff, stopping before bg_manual_2
+        const run1 = yield* api.RunSidecar({ versionId: v1.id, stageId: "bg_manual" })
+        assert.isTrue(run1.started)
+        yield* eventually(() =>
+          events.some(
+            (e) => e._tag === "Sidecar" && e.versionId === v1.id && e.stageId === "bg_auto_child" && e.status === "done"
+          )
+        )
+        yield* Effect.sleep("60 millis")
+        assert.strictEqual(bgManualRuns, 1)
+        assert.strictEqual(bgAutoChildRuns, 1)
+        assert.isTrue(bgAutoChildSawHandoff, "cascaded auto child must receive manual parent's handoff")
+        assert.strictEqual(bgManual2Runs, 0, "cascade must stop before another manual stage")
+
+        // Trigger bg_manual_2 explicitly on demand
+        const run2 = yield* api.RunSidecar({ versionId: v1.id, stageId: "bg_manual_2" })
+        assert.isTrue(run2.started)
+        yield* eventually(() =>
+          events.some(
+            (e) => e._tag === "Sidecar" && e.versionId === v1.id && e.stageId === "bg_manual_2" && e.status === "done"
+          )
+        )
+        assert.strictEqual(bgManual2Runs, 1)
+
+        // Turn 2: Per-chat StageTrigger overrides — flip bg_manual -> auto and bg_auto_sibling -> manual!
+        yield* api.ChangeCast({
+          chatId: chat.id,
+          forkId: chat.currentForkId,
+          slotId: v1.slotId,
+          change: { _tag: "StageTrigger", stageId: "bg_manual", trigger: "auto" }
+        })
+        yield* api.ChangeCast({
+          chatId: chat.id,
+          forkId: chat.currentForkId,
+          slotId: v1.slotId,
+          change: { _tag: "StageTrigger", stageId: "bg_auto_sibling", trigger: "manual" }
+        })
+
+        const u2 = yield* posted(
+          api.SendMessage({
+            chatId: chat.id,
+            parentSlotId: v1.slotId as SlotId,
+            branch: false,
+            content: "Look toward the lighthouse."
+          })
+        )
+        const g2 = yield* posted(
+          api.Generate({
+            chatId: chat.id,
+            parentSlotId: u2.entry.slotId,
+            branch: false
+          })
+        )
+        yield* eventually(() => finished(events, g2.entry.version.id) !== undefined)
+        const v2 = finished(events, g2.entry.version.id)!
+        assert.strictEqual(v2.status, "complete")
+
+        yield* eventually(() =>
+          events.some(
+            (e) => e._tag === "Sidecar" && e.versionId === v2.id && e.stageId === "bg_auto_child" && e.status === "done"
+          )
+        )
+        yield* Effect.sleep("80 millis")
+        assert.strictEqual(bgManualRuns, 2, "per-chat override to auto must launch bg_manual automatically")
+        assert.strictEqual(bgAutoChildRuns, 2, "auto dependent must chain after overridden bg_manual")
+        assert.strictEqual(bgAutoSiblingRuns, 1, "per-chat override to manual must skip bg_auto_sibling")
+        assert.strictEqual(bgManual2Runs, 1, "bg_manual_2 remains manual and skipped")
+
+        // Manually run bg_auto_sibling on v2 even though it was overridden to manual at v1's slot
+        const runSib = yield* api.RunSidecar({ versionId: v2.id, stageId: "bg_auto_sibling" })
+        assert.isTrue(runSib.started)
+        yield* eventually(() =>
+          events.some(
+            (e) =>
+              e._tag === "Sidecar" && e.versionId === v2.id && e.stageId === "bg_auto_sibling" && e.status === "done"
+          )
+        )
+        assert.strictEqual(bgAutoSiblingRuns, 2)
+      }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
+    }
+  )
 })

@@ -7,7 +7,7 @@ import type { RefusalRetryKindConfig } from "./refusalRetry.ts"
 import { Data, Effect, Schema, type SchemaAST, Scope } from "effect"
 import { ChatId, EntityId } from "./chat.ts"
 import { REPLACEABLE_CARD_FIELDS } from "./docs/note.ts"
-import { BuiltinToolId, type ToolSlotItem } from "./docs/workflow.ts"
+import { BuiltinToolId, StageTrigger, WorkflowSlug, type ToolSlotItem } from "./docs/workflow.ts"
 import { ID_TABLE, idSchema } from "./id.ts"
 import { type EntityKind, RefId, RevisionId } from "./library.ts"
 import { McpConnectionId } from "./mcp.ts"
@@ -175,6 +175,14 @@ export const StateEventData = Schema.Union([
     })
   ),
   event("workflow.unbind", Schema.Struct({})),
+  /** Per-chat trigger override for a background workflow stage (`null` clears back to workflow default). */
+  event(
+    "workflow.stage_trigger",
+    Schema.Struct({
+      stageId: WorkflowSlug,
+      trigger: Schema.NullOr(StageTrigger)
+    })
+  ),
   /** Per-slot Model lock on this branch (`picks`: `"same"` or `"<connectionId> <modelId>"`). */
   event(
     "slot.model.binding",
@@ -545,6 +553,7 @@ export const stateKeyIds: { readonly [K in StateEventData["key"]]: StateKeyIds<V
   "model.unbind": { ids: {} },
   "workflow.binding": { ids: { revision: { table: "revision", kind: "workflow", ref: "ref" } } },
   "workflow.unbind": { ids: {} },
+  "workflow.stage_trigger": { ids: {} },
   "slot.model.binding": { ids: {} },
   "slot.model.unbind": { ids: {} },
   "slot.preset.binding": { ids: { revision: { table: "revision", kind: "preset", ref: "ref" } } },
@@ -804,6 +813,8 @@ export interface ChatState {
   readonly modelBindings: Readonly<Record<string, { readonly connection: string; readonly model: string }>>
   /** `workflow.binding` / `workflow.unbind`: branch-locked story workflow (`"builtin:<id>"` or Library `RefId`). */
   readonly workflowBinding?: { readonly ref: string; readonly revision?: string | undefined }
+  /** `workflow.stage_trigger`: per-chat background stage trigger overrides keyed by `stageId`. */
+  readonly stageTriggers?: Readonly<Record<string, StageTrigger>>
   /** `slot.model.binding` / `slot.model.unbind`: branch-locked model slot picks keyed by `scopeKey`. */
   readonly slotModelBindings?: Readonly<Record<string, ReadonlyArray<string>>>
   /** `slot.preset.binding` / `slot.preset.unbind`: branch-locked preset slot bindings keyed by `scopeKey`. */
@@ -1069,6 +1080,17 @@ const applyCore = (
     case "workflow.unbind": {
       const { workflowBinding: _gone, ...rest } = state
       return rest
+    }
+    case "workflow.stage_trigger": {
+      if (data.value.trigger === null) {
+        const { [data.value.stageId]: _gone, ...kept } = state.stageTriggers ?? {}
+        const { stageTriggers: _old, ...rest } = state
+        return Object.keys(kept).length > 0 ? { ...rest, stageTriggers: kept } : rest
+      }
+      return {
+        ...state,
+        stageTriggers: { ...state.stageTriggers, [data.value.stageId]: data.value.trigger }
+      }
     }
     case "slot.model.binding":
       return {

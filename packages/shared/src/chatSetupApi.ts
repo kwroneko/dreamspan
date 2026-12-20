@@ -10,6 +10,7 @@ import { HtmlDepth, MAX_REQUEST_CAP, MAX_WORKING_BUDGET, MIN_WORKING_BUDGET, Wor
 import { RefusalRetryKindConfig } from "./refusalRetry.ts"
 import { REPLACEABLE_CARD_FIELDS, ReplaceTarget } from "./docs/note.ts"
 import { PresetAgentDefaults } from "./docs/preset.ts"
+import { StageTrigger, WorkflowSlug } from "./docs/workflow.ts"
 import { Rpc, RpcGroup } from "effect/rpc"
 import {
   CastCard,
@@ -393,6 +394,8 @@ export class Cast extends Schema.Class<Cast>("Cast")({
       revision: Schema.optionalKey(RevisionId)
     })
   ),
+  /** Per-chat trigger overrides for background workflow stages (`workflow.stage_trigger`), keyed by `stageId`. */
+  stageTriggers: Schema.optionalKey(Schema.Record(Schema.String, StageTrigger)),
   /** Branch-locked workflow Model slot bindings (`slot.model.binding`), keyed by `scopeKey`. */
   slotModelBindings: Schema.optionalKey(Schema.Record(Schema.String, ModelSlotBindingValue)),
   /** Branch-locked workflow Preset slot bindings (`slot.preset.binding`), keyed by `scopeKey`. */
@@ -532,6 +535,11 @@ export const CastChange = Schema.Union([
   Schema.TaggedStruct("Workflow", {
     ref: Schema.NullOr(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))),
     revision: Schema.optionalKey(RevisionId)
+  }),
+  /** Override a background stage's trigger (`auto` / `manual`) for this branch; null follows the workflow default. */
+  Schema.TaggedStruct("StageTrigger", {
+    stageId: WorkflowSlug,
+    trigger: Schema.NullOr(StageTrigger)
   }),
   /** Lock or unlock a workflow Model slot on this branch (`slot.model.binding` / `slot.model.unbind`); picks null unlocks. */
   Schema.TaggedStruct("SlotModel", {

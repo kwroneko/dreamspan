@@ -83,6 +83,9 @@ export type StageHandoffTarget = typeof StageHandoffTarget.Type
 export const WorkflowOutputContract = Schema.Literals(["send_message", "final_text", "both"])
 export type WorkflowOutputContract = typeof WorkflowOutputContract.Type
 
+export const StageTrigger = Schema.Literals(["auto", "manual"])
+export type StageTrigger = typeof StageTrigger.Type
+
 export const WorkflowStage = Schema.Struct({
   id: WorkflowSlug,
   name: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(100)),
@@ -90,6 +93,8 @@ export const WorkflowStage = Schema.Struct({
   kind: WorkflowStageKind,
   after: Schema.Array(WorkflowSlug).check(Schema.isMaxLength(64)),
   blocking: Schema.Boolean,
+  /** When `"manual"` on a background (`blocking: false`) stage, skips auto-run and runs only on demand. */
+  trigger: Schema.optionalKey(StageTrigger),
   modelSlot: WorkflowSlug,
   presetSlot: WorkflowSlug,
   subagentModelSlot: Schema.optionalKey(WorkflowSlug),
@@ -561,11 +566,25 @@ export const validateWorkflowDoc = (doc: WorkflowDoc): ReadonlyArray<WorkflowVal
         path: [...path, "receiveReplyReasoning"]
       })
     }
+    if (reply.trigger === "manual") {
+      issues.push({
+        code: "invalid_reply_stage",
+        message: 'The "reply" stage cannot set trigger "manual".',
+        path: [...path, "trigger"]
+      })
+    }
   }
 
   // Dependency & handoff target existence across all stages
   doc.stages.forEach((stage, i) => {
     const path = ["stages", i]
+    if (stage.kind !== "reply" && stage.blocking && stage.trigger === "manual") {
+      issues.push({
+        code: "invalid_stage_option",
+        message: `Stage "${stage.id}" can only set trigger "manual" when blocking is false (Background).`,
+        path: [...path, "trigger"]
+      })
+    }
     const seenAfter = new Set<string>()
     stage.after.forEach((depId, depIdx) => {
       if (depId === stage.id) {

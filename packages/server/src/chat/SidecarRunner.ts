@@ -12,6 +12,7 @@ import type { RevisionId } from "@dreamspan/shared/library.ts"
 import type { ConnectionId, ModelId } from "@dreamspan/shared/providers.ts"
 import { foldState, type FoldableEvent } from "@dreamspan/shared/state.ts"
 import {
+  cascadeAutoBackgroundStages,
   planWorkflowStages,
   type PlannedStage,
   type PresetSlotChoice,
@@ -686,79 +687,71 @@ export class SidecarRunner extends Context.Service<
           const version = versions.find((v) => v.id === versionId) ?? slot.entry.version
           if (!version || version.id !== versionId) return yield* new NotFound({ entity: "version", id: versionId })
 
-          const events = yield* reader
-            .StateEventsAt({ userId, chatId, slotId: slot.entry.parentSlotId, forkId: effectiveFork })
-            .pipe(Effect.orElseSucceed(() => []))
-          const state = foldState(events as unknown as ReadonlyArray<FoldableEvent>)
-          const mainPresetBinding = state.presetBindings[""]
-          const mainModelBinding = state.modelBindings[""]
-
-          const workflowData = yield* reader
-            .ReadStoryWorkflow({
-              userId,
-              ...(state.workflowBinding
-                ? {
-                    workflowBinding: {
-                      ref: state.workflowBinding.ref,
-                      ...(state.workflowBinding.revision
-                        ? { revision: state.workflowBinding.revision as RevisionId }
-                        : {})
-                    }
-                  }
-                : {}),
-              ...(state.slotModelBindings ? { slotModelBindings: state.slotModelBindings } : {}),
-              ...(state.slotPresetBindings
-                ? {
-                    slotPresetBindings: Object.fromEntries(
-                      Object.entries(state.slotPresetBindings).map(([k, v]) => [
-                        k,
-                        { ref: v.ref, ...(v.revision ? { revision: v.revision as RevisionId } : {}) }
-                      ])
-                    )
-                  }
-                : {}),
-              ...(state.slotToolBindings ? { slotToolBindings: state.slotToolBindings } : {}),
-              mainModelBinding: mainModelBinding ?? null,
-              mainPresetBinding:
-                mainPresetBinding !== undefined
-                  ? {
-                      ref: mainPresetBinding.ref ?? null,
-                      ...(mainPresetBinding.revision ? { revision: mainPresetBinding.revision as RevisionId } : {}),
-                      locked: true
-                    }
-                  : null
-            })
-            .pipe(
-              Effect.catchTag(["StorageError", "RpcClientError"], () =>
-                Effect.fail(new NotFound({ entity: "workflow", id: versionId }))
-              )
-            )
-
-          const plan = planWorkflowStages(workflowData.doc)
-          const resolvedSlots = JSON.parse(workflowData.resolvedSlotsJson) as ResolvedWorkflowSlots
-          const targets =
-            stageId === undefined
-              ? plan.backgroundStages
-              : cascade
-                ? plan.backgroundStages.filter(
-                    (s) => s.stage.id === stageId || dependsOnStage(plan, s.stage.id, stageId)
+          const readWorkflowAt = (atSlotId: SlotId | null) =>
+            Effect.gen(function* () {
+              const positioned = yield* reader
+                .StateAtDisplayPosition({ userId, chatId, slotId: atSlotId, forkId: effectiveFork })
+                .pipe(Effect.orElseSucceed(() => ({ slotId: atSlotId, forkId: effectiveFork, events: [] })))
+              const folded = foldState(positioned.events as unknown as ReadonlyArray<FoldableEvent>)
+              const mainPresetBinding = folded.presetBindings[""]
+              const mainModelBinding = folded.modelBindings[""]
+              const workflow = yield* reader
+                .ReadStoryWorkflow({
+                  userId,
+                  ...(folded.workflowBinding
+                    ? {
+                        workflowBinding: {
+                          ref: folded.workflowBinding.ref,
+                          ...(folded.workflowBinding.revision
+                            ? { revision: folded.workflowBinding.revision as RevisionId }
+                            : {})
+                        }
+                      }
+                    : {}),
+                  ...(folded.slotModelBindings ? { slotModelBindings: folded.slotModelBindings } : {}),
+                  ...(folded.slotPresetBindings
+                    ? {
+                        slotPresetBindings: Object.fromEntries(
+                          Object.entries(folded.slotPresetBindings).map(([k, v]) => [
+                            k,
+                            { ref: v.ref, ...(v.revision ? { revision: v.revision as RevisionId } : {}) }
+                          ])
+                        )
+                      }
+                    : {}),
+                  ...(folded.slotToolBindings ? { slotToolBindings: folded.slotToolBindings } : {}),
+                  mainModelBinding: mainModelBinding ?? null,
+                  mainPresetBinding:
+                    mainPresetBinding !== undefined
+                      ? {
+                          ref: mainPresetBinding.ref ?? null,
+                          ...(mainPresetBinding.revision ? { revision: mainPresetBinding.revision as RevisionId } : {}),
+                          locked: true
+                        }
+                      : null
+                })
+                .pipe(
+                  Effect.catchTag(["StorageError", "RpcClientError"], () =>
+                    Effect.fail(new NotFound({ entity: "workflow", id: versionId }))
                   )
-                : plan.backgroundStages.filter((s) => s.stage.id === stageId)
-          if (stageId !== undefined && targets.length === 0) {
-            return yield* new NotFound({ entity: "stage", id: stageId })
+                )
+              return { state: folded, workflowData: workflow, plan: planWorkflowStages(workflow.doc) }
+            })
+
+          let resolved = yield* readWorkflowAt(slotId)
+          if (stageId !== undefined && !resolved.plan.backgroundStages.some((s) => s.stage.id === stageId)) {
+            const forks = yield* reader.ListForks({ userId, chatId }).pipe(Effect.orElseSucceed(() => []))
+            const tipSlotId = forks.find((f) => f.id === effectiveFork)?.tipSlotId ?? chatRow.activeLeafSlotId ?? null
+            if (tipSlotId !== slotId) {
+              const atTip = yield* readWorkflowAt(tipSlotId).pipe(Effect.orElseSucceed(() => null))
+              if (atTip && atTip.plan.backgroundStages.some((s) => s.stage.id === stageId)) {
+                resolved = atTip
+              }
+            }
           }
-          if (targets.length === 0) return false
 
-          const mainModel =
-            resolvedSlots.models["main"]?.models[0] ??
-            (material.connectionId && material.modelId
-              ? { connection: material.connectionId, model: material.modelId }
-              : (defaults?.model ?? null))
-          if (!mainModel) return false
-
-          const allMcpConnections = Option.isSome(mcpOpt)
-            ? yield* reader.McpStoryConnections({ userId }).pipe(Effect.orElseSucceed(() => []))
-            : []
+          const { state, workflowData, plan } = resolved
+          const resolvedSlots = JSON.parse(workflowData.resolvedSlotsJson) as ResolvedWorkflowSlots
 
           // Reconstruct completed upstream & background stage handoffs from stored transcripts.
           const completed = new Map<string, CompletedStageResult>()
@@ -772,11 +765,13 @@ export class SidecarRunner extends Context.Service<
               return []
             }
           })()
+          const parentStageIds = new Set<string>()
           if (material.transcript) {
             try {
               const transcript = JSON.parse(material.transcript) as ReadonlyArray<AgentMessage>
               for (const seg of sliceTranscriptStages(transcript)) {
                 const planned = plan.byId[seg.stageId] ?? null
+                parentStageIds.add(seg.stageId)
                 completed.set(seg.stageId, {
                   stageId: seg.stageId,
                   stageName: planned?.stage.name ?? seg.stageName,
@@ -794,7 +789,7 @@ export class SidecarRunner extends Context.Service<
             }
           }
           for (const sc of material.sidecars ?? []) {
-            if (!sc.transcript || completed.has(sc.stageId)) continue
+            if (!sc.transcript || parentStageIds.has(sc.stageId)) continue
             try {
               const scMsgs = JSON.parse(sc.transcript) as ReadonlyArray<AgentMessage>
               const planned = plan.byId[sc.stageId] ?? null
@@ -813,6 +808,28 @@ export class SidecarRunner extends Context.Service<
               // ignore malformed sidecar transcript
             }
           }
+
+          const targets =
+            stageId === undefined
+              ? plan.backgroundStages
+              : cascade
+                ? cascadeAutoBackgroundStages(plan, stageId, state.stageTriggers, new Set(completed.keys()))
+                : plan.backgroundStages.filter((s) => s.stage.id === stageId)
+          if (stageId !== undefined && targets.length === 0) {
+            return yield* new NotFound({ entity: "stage", id: stageId })
+          }
+          if (targets.length === 0) return false
+
+          const mainModel =
+            resolvedSlots.models["main"]?.models[0] ??
+            (material.connectionId && material.modelId
+              ? { connection: material.connectionId, model: material.modelId }
+              : (defaults?.model ?? null))
+          if (!mainModel) return false
+
+          const allMcpConnections = Option.isSome(mcpOpt)
+            ? yield* reader.McpStoryConnections({ userId }).pipe(Effect.orElseSucceed(() => []))
+            : []
 
           const referenceManifest =
             state.storyReferenceFolder && Option.isSome(workshopFilesOpt)

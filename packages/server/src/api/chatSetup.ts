@@ -84,6 +84,8 @@ const toEvent = (change: Exclude<CastChange, { readonly _tag: "Persona" }>): Sta
               ...(change.revision === undefined ? {} : { revision: change.revision })
             }
           }
+    case "StageTrigger":
+      return { key: "workflow.stage_trigger", value: { stageId: change.stageId, trigger: change.trigger } }
     case "SlotModel":
       return change.picks === null
         ? { key: "slot.model.unbind", value: { scopeKey: change.scopeKey } }
@@ -799,6 +801,7 @@ export const makeChatSetupHandlers = Effect.gen(function* () {
             }
           }
         : {}),
+      ...(state.stageTriggers ? { stageTriggers: state.stageTriggers } : {}),
       ...(state.slotModelBindings ? { slotModelBindings: state.slotModelBindings } : {}),
       ...(state.slotPresetBindings
         ? {
@@ -995,7 +998,19 @@ export const makeChatSetupHandlers = Effect.gen(function* () {
       Effect.flatMap(userId, (id) => reader.GetCardForChat({ userId: id, entityId })).pipe(internal("GetCardForChat")),
 
     // Once the chat is written, a first reply starts even if the caller has gone.
-    StartChat: ({ guidance, cards, persona, greeting, first, frozen, greeters, title, blind, workflow }) =>
+    StartChat: ({
+      guidance,
+      cards,
+      persona,
+      greeting,
+      first,
+      frozen,
+      greeters,
+      title,
+      blind,
+      workflow,
+      stageTriggers
+    }) =>
       Effect.gen(function* () {
         if (first._tag === "Generate" && Option.isNone(generator)) {
           return yield* new GenerationUnavailable({
@@ -1040,7 +1055,8 @@ export const makeChatSetupHandlers = Effect.gen(function* () {
           greeters: drawn,
           first,
           title: title ?? null,
-          ...(workflow === undefined ? {} : { workflow })
+          ...(workflow === undefined ? {} : { workflow }),
+          ...(stageTriggers === undefined ? {} : { stageTriggers })
         }
         const prepared = [...fromSources.values()].map((card) => card.prepared)
         const { adopted, ...result } =

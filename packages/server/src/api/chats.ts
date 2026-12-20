@@ -1950,7 +1950,7 @@ export const makeMessageVersionHandlers = Effect.gen(function* () {
           userId: id,
           versionId,
           forkId: forkId ?? null,
-          ...(stageId ? { stageId } : {})
+          ...(stageId ? { stageId, cascade: true } : {})
         })
         return { started }
       }).pipe(internal("RunSidecar")),

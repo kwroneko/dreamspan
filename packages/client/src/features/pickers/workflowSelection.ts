@@ -2,12 +2,20 @@ import { useAtomRefresh, useAtomValue } from "@effect/atom-react"
 import { BUILTIN_PRESETS, DEFAULT_PRESET_REF } from "@dreamspan/shared/builtins/presets.ts"
 import { isBuiltinRef } from "@dreamspan/shared/builtins/slots.ts"
 import { BUILTIN_WORKFLOWS, DEFAULT_WORKFLOW_REF, getBuiltinWorkflow } from "@dreamspan/shared/builtins/workflows.ts"
-import { validateWorkflowDoc, WorkflowDoc, type ToolSlotItem } from "@dreamspan/shared/docs/workflow.ts"
+import {
+  validateWorkflowDoc,
+  WorkflowDoc,
+  type StageTrigger,
+  type ToolSlotItem
+} from "@dreamspan/shared/docs/workflow.ts"
 import type { Doc, LibraryRef, RefId, RevisionId } from "@dreamspan/shared/library.ts"
 import { MAX_PICKS } from "@dreamspan/shared/subagents.ts"
 import type { BuiltinWorkflowInfo } from "@dreamspan/shared/workflowApi.ts"
 import {
+  effectiveStageTrigger,
   EMPTY_SLOT_BINDINGS,
+  manualSkippedBackgroundIds,
+  planWorkflowStages,
   resolveWorkflowSlots,
   SLOT_SAME,
   type ResolvedModelSlot,
@@ -51,11 +59,22 @@ async function changeLock(session: ChatSession, change: Parameters<ChatSession["
   return result.ok
 }
 
-/** Holds a source-card pending chat's chosen workflow before StartChat creates it on the server. */
+/** Holds a source-card pending chat's chosen workflow and trigger overrides before StartChat creates it. */
 export const PendingWorkflowContext = createContext<{
   readonly value: string | null
   readonly set: (ref: string) => void
+  readonly stageTriggers: Readonly<Record<string, StageTrigger>>
+  readonly setStageTrigger: (stageId: string, trigger: StageTrigger | null) => void
 } | null>(null)
+
+export interface BackgroundStageTriggerState {
+  readonly id: string
+  readonly name: string
+  readonly defaultTrigger: StageTrigger
+  readonly effectiveTrigger: StageTrigger
+  readonly overridden: boolean
+  readonly waitsOnManualNames: ReadonlyArray<string>
+}
 
 export function useWorkflowSelection(session: ChatSession | null) {
   const action = useAction()
@@ -178,6 +197,54 @@ export function useWorkflowSelection(session: ChatSession | null) {
     live.find((r) => r.id === defaultWorkflow)?.label ??
     archived.find((r) => r.id === defaultWorkflow)?.label ??
     "Plain chat"
+  const stageTriggers = useMemo<Readonly<Record<string, StageTrigger>>>(
+    () =>
+      workshop || loadingChat
+        ? {}
+        : session !== null
+          ? (cast?.stageTriggers ?? {})
+          : pendingWorkflow !== null
+            ? pendingWorkflow.stageTriggers
+            : {},
+    [workshop, loadingChat, session, cast?.stageTriggers, pendingWorkflow]
+  )
+  const backgroundStages = useMemo<ReadonlyArray<BackgroundStageTriggerState>>(() => {
+    if (workshop || !doc) return []
+    try {
+      const plan = planWorkflowStages(doc)
+      if (plan.backgroundStages.length === 0) return []
+      const skipped = manualSkippedBackgroundIds(plan, stageTriggers)
+      const nameById = new Map(plan.backgroundStages.map((bg) => [bg.stage.id, bg.stage.name]))
+      return plan.backgroundStages.map((bg) => {
+        const eff = effectiveStageTrigger(bg.stage, stageTriggers)
+        const waitsOnManualNames =
+          eff === "auto" && skipped.has(bg.stage.id)
+            ? bg.effectiveAfter.filter((dep) => skipped.has(dep)).map((dep) => nameById.get(dep) ?? dep)
+            : []
+        return {
+          id: bg.stage.id,
+          name: bg.stage.name,
+          defaultTrigger: bg.stage.trigger ?? "auto",
+          effectiveTrigger: eff,
+          overridden: stageTriggers[bg.stage.id] !== undefined,
+          waitsOnManualNames
+        }
+      })
+    } catch {
+      return []
+    }
+  }, [workshop, doc, stageTriggers])
+  const canOverrideStageTriggers = !workshop && (session !== null || pendingWorkflow !== null)
+  const setStageTrigger = async (stageId: string, trigger: StageTrigger) => {
+    const stageDefault = doc?.stages.find((s) => s.id === stageId)?.trigger ?? "auto"
+    const stored: StageTrigger | null = trigger === stageDefault ? null : trigger
+    if (session) return changeLock(session, { _tag: "StageTrigger", stageId, trigger: stored })
+    if (pendingWorkflow) {
+      pendingWorkflow.setStageTrigger(stageId, stored)
+      return true
+    }
+    return false
+  }
   return {
     value,
     ref: value,
@@ -197,6 +264,10 @@ export function useWorkflowSelection(session: ChatSession | null) {
     defaultWorkflow,
     defaultWorkflowLabel,
     setDefaultForNewChats,
+    stageTriggers,
+    backgroundStages,
+    canOverrideStageTriggers,
+    setStageTrigger,
     lock: undefined,
     label: loaded || loadError ? (builtin?.label ?? current?.label ?? "Workflow unavailable") : null,
     choose,

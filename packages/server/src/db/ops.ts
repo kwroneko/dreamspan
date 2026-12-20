@@ -6,7 +6,7 @@ import {
   ToolSlotBindingValue
 } from "@dreamspan/shared/workflowResolution.ts"
 import { WorkflowStageKind } from "@dreamspan/shared/builtins/slots.ts"
-import { WorkflowDoc } from "@dreamspan/shared/docs/workflow.ts"
+import { StageTrigger, WorkflowDoc, WorkflowSlug } from "@dreamspan/shared/docs/workflow.ts"
 import { PresetAgentDefaults } from "@dreamspan/shared/docs/preset.ts"
 import { RouteGuardEntry, RouteGuardSpend } from "@dreamspan/shared/routeGuard.ts"
 import { ChatBackgroundChange, ChatBackgroundGallery } from "@dreamspan/shared/chatBackgrounds.ts"
@@ -897,7 +897,8 @@ const StartChatFields = {
   first: FirstTurn,
   /** The chat's title; null or blank: its cast's names. */
   title: Schema.NullOr(Schema.String),
-  workflow: Schema.optionalKey(Schema.String)
+  workflow: Schema.optionalKey(Schema.String),
+  stageTriggers: Schema.optionalKey(Schema.Record(WorkflowSlug, StageTrigger))
 }
 
 export const StartChatResult = Schema.Struct({ ...AppendResult.fields, composer: Draft })
