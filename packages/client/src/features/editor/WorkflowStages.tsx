@@ -8,6 +8,11 @@ import {
   type StageHandoffMode,
   type WorkflowOutputContract
 } from "@dreamspan/shared/docs/workflow.ts"
+import type {
+  ContinuityMode,
+  ContextDiscipline,
+  StageThinkingPreservation
+} from "@dreamspan/shared/thinkingPreservation.ts"
 import { STORY_HELPER } from "@dreamspan/shared/subagents.ts"
 import { AppClient } from "../../rpc.ts"
 import { Button } from "../../ui/Button.tsx"
@@ -268,6 +273,77 @@ function StageFields({ doc, stage, store }: StageProps) {
           />
         </Field>
       </div>
+      <fieldset className="flex min-w-0 flex-col gap-3 rounded-md border border-border p-3">
+        <legend className="px-1 text-xs font-medium text-muted">Continuity &amp; thinking</legend>
+        <div className={grid}>
+          <Field
+            label="Continuity"
+            description={
+              (stage.continuity ?? (reply ? undefined : "per_turn")) === "persistent"
+                ? "Keeps this stage's own tool traces across turns without leaking into other stages."
+                : "Resets this stage's tool trace each turn."
+            }
+          >
+            <Select<ContinuityMode | "inherit">
+              disabled={!store}
+              value={stage.continuity ?? (reply ? "inherit" : "per_turn")}
+              items={[
+                ...(reply ? [{ value: "inherit" as const, label: "Chat setting" }] : []),
+                { value: "per_turn" as const, label: "Per-turn reset" },
+                { value: "persistent" as const, label: "Persistent across turns" }
+              ]}
+              onValueChange={(v) => write("continuity", v === "inherit" ? undefined : v)}
+            />
+          </Field>
+          <Field
+            label="Context discipline"
+            description={
+              (stage.contextMode ?? (reply ? undefined : "constructed")) === "append_only"
+                ? "Append-only prefix: stage instructions sit once in the static prefix; briefs persist per turn."
+                : "Constructed: rebuilds context fresh each turn."
+            }
+          >
+            <Select<ContextDiscipline | "inherit">
+              disabled={!store}
+              value={stage.contextMode ?? (reply ? "inherit" : "constructed")}
+              items={[
+                ...(reply ? [{ value: "inherit" as const, label: "Chat setting" }] : []),
+                { value: "constructed" as const, label: "Constructed" },
+                { value: "append_only" as const, label: "Append-Only" }
+              ]}
+              onValueChange={(v) => write("contextMode", v === "inherit" ? undefined : v)}
+            />
+          </Field>
+          <Field label="Thinking preservation">
+            <Select<StageThinkingPreservation>
+              disabled={!store}
+              value={stage.thinkingPreservation ?? "inherit"}
+              items={[
+                { value: "inherit", label: "Inherit from chat" },
+                { value: "off", label: "Off" },
+                { value: "last_n", label: "Last N turns" },
+                { value: "all", label: "All turns" }
+              ]}
+              onValueChange={(v) => write("thinkingPreservation", v === "inherit" ? undefined : v)}
+            />
+          </Field>
+        </div>
+        {stage.thinkingPreservation === "last_n" &&
+          (store ? (
+            <NumberField
+              store={store}
+              path={[...path, "thinkingLastN"]}
+              label="Turns to keep (Last N)"
+              min={0}
+              max={100}
+              integer
+              optional
+              about="Number of recent turns whose thinking is replayed for this stage."
+            />
+          ) : (
+            <p className="text-xs text-muted">Turns to keep · {stage.thinkingLastN ?? 0}</p>
+          ))}
+      </fieldset>
       <StageTools stage={stage} disabled={!store} change={(tools) => write("builtinTools", tools)} />
       {doc.slots.tools.length > 0 && (
         <fieldset className="flex min-w-0 flex-col gap-1">

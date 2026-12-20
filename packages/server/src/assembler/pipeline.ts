@@ -344,6 +344,8 @@ export interface Assembly {
   providerCompaction?: import("../providers/compaction.ts").ActiveProviderCompaction
   /** Newly computed append-only reminders (lore, note updates, turn cues, direction) to persist. */
   pendingPersistReminders?: Array<import("./types.ts").PendingPersistReminder>
+  /** True when non-LCM tool-result elision ran during budget fitting (Summaries off). */
+  elidedToolResults?: boolean
   summaryFill?: ContextSnapshot["summaryFill"]
   lcmRecent?: { readonly target: number; readonly maximum: number }
   lcmMeasure?: NonNullable<ContextSnapshot["lcm"]>["measure"]

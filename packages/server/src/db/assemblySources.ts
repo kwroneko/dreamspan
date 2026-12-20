@@ -1,4 +1,5 @@
 import { workshopHistory } from "../agent/workshopHistory.ts"
+import { sliceTranscriptStages } from "../agent/workflowEngine.ts"
 import { sqlSnapshotMeta } from "./rolloutPayloadCodec.ts"
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import { loreEffectsAt, type LoreReceipt, type LoreTimeline } from "../assembler/loreTiming.ts"
@@ -213,6 +214,8 @@ type Settings = {
   readonly includeVersionState?: boolean
   /** Stage scope for `turn_reminders` reads (`""` for the main thread / writer). */
   readonly stageId?: string
+  /** Stage kind when assembling a multi-stage workflow stage (isolates per-stage transcripts). */
+  readonly stageKind?: "reply" | "stage"
 } & (
   | { readonly userId: UserId; readonly chatId: ChatId; readonly slotId: string; readonly versionId: string }
   | { readonly userId: UserId; readonly chatId: ChatId; readonly next: true; readonly leafSlotId?: string | null }
@@ -781,9 +784,18 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
                 }
               })
         const workshopTranscript = settings.persistentHistory
-          ? sql`(SELECT p.transcript_json FROM rollout_payloads p JOIN rollouts r ON r.id = p.rollout_id
-              WHERE p.rollout_id = v.rollout_id AND r.status NOT IN ('created', 'running')
-                AND p.transcript_json IS NOT NULL)`
+          ? settings.stageKind === "stage" && settings.stageId
+            ? sql`COALESCE(
+                (SELECT p.transcript_json FROM stage_rollouts sr JOIN rollout_payloads p ON p.rollout_id = sr.rollout_id
+                  WHERE sr.slot_id = s.id AND sr.version_id = v.id AND sr.stage_id = ${settings.stageId}
+                    AND p.transcript_json IS NOT NULL LIMIT 1),
+                (SELECT p.transcript_json FROM rollout_payloads p JOIN rollouts r ON r.id = p.rollout_id
+                  WHERE p.rollout_id = v.rollout_id AND r.status NOT IN ('created', 'running')
+                    AND p.transcript_json IS NOT NULL)
+              )`
+            : sql`(SELECT p.transcript_json FROM rollout_payloads p JOIN rollouts r ON r.id = p.rollout_id
+                WHERE p.rollout_id = v.rollout_id AND r.status NOT IN ('created', 'running')
+                  AND p.transcript_json IS NOT NULL)`
           : settings.workshopHistory
             ? sql`(SELECT p.transcript_json FROM rollout_payloads p JOIN rollouts r ON r.id = p.rollout_id
                 WHERE p.rollout_id = v.rollout_id AND r.status NOT IN ('created', 'running')
@@ -865,13 +877,28 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
             side: row.first_writer === "human" && row.first_origin !== "greeting" ? "user" : "assistant",
             content: row.content,
             ...(row.workshop_transcript
-              ? {
-                  workshopHistory: workshopHistory(
-                    JSON.parse(row.workshop_transcript) as Array<AgentMessage>,
-                    row.version_id
-                  ),
-                  ...(row.amend_count > 0 ? { workshopEdited: true as const } : {})
-                }
+              ? (() => {
+                  const raw = JSON.parse(row.workshop_transcript) as Array<AgentMessage>
+                  const segments = sliceTranscriptStages(raw)
+                  let trace: ReadonlyArray<import("../agent/workshopHistory.ts").WorkshopMessage>
+                  if (segments.length > 0) {
+                    if (settings.stageKind === "stage" && settings.stageId) {
+                      const own = segments.find((seg) => seg.stageId === settings.stageId)
+                      trace = own ? workshopHistory(own.messages, row.version_id) : []
+                    } else {
+                      const replySeg = segments.find((seg) => seg.kind === "reply")
+                      trace = replySeg ? workshopHistory(replySeg.messages, row.version_id) : []
+                    }
+                  } else {
+                    trace = settings.stageKind === "stage" ? [] : workshopHistory(raw, row.version_id)
+                  }
+                  return trace.length > 0
+                    ? {
+                        workshopHistory: trace,
+                        ...(row.amend_count > 0 ? { workshopEdited: true as const } : {})
+                      }
+                    : {}
+                })()
               : {}),
             ...sectionsOf(row.reply_sections),
             ...(row.hidden_thinking ? { thinkingHidden: hiddenParts(row.hidden_thinking) } : {}),

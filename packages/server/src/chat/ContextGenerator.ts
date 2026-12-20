@@ -11,7 +11,7 @@ import { Summarizer } from "../lcm/Summarizer.ts"
 import { uuidv7 } from "@dreamspan/shared/id.ts"
 import { getBuiltinWorkflow } from "@dreamspan/shared/builtins/workflows.ts"
 import { type SlotId, type VersionId, type VersionStage } from "@dreamspan/shared/chat.ts"
-import type { WorkflowDoc } from "@dreamspan/shared/docs/workflow.ts"
+import type { WorkflowDoc, WorkflowStage } from "@dreamspan/shared/docs/workflow.ts"
 import type { ConnectionId, ModelId } from "@dreamspan/shared/providers.ts"
 import { Cause, Effect, Exit, Layer, Option, Queue, Semaphore, Stream } from "effect"
 import { type ContextSnapshot, type Generation, generationOf } from "../assembler/types.ts"
@@ -1893,6 +1893,137 @@ export const layer = Layer.effect(
               }
             })
 
+          const stageContinuityOf = (stage: WorkflowStage): "per_turn" | "persistent" =>
+            stage.continuity ?? (stage.kind === "reply" ? rpThinking.continuity : "per_turn")
+          const stageContextModeOf = (stage: WorkflowStage): "constructed" | "append_only" =>
+            stage.contextMode ?? (stage.kind === "reply" ? rpThinking.contextMode : "constructed")
+          const stageThinkingModeOf = (
+            stage: WorkflowStage
+          ): { readonly mode: "off" | "last_n" | "all"; readonly lastN: number } => {
+            const pick = stage.thinkingPreservation ?? "inherit"
+            if (pick === "inherit") return { mode: rpThinking.mode, lastN: rpThinking.lastN }
+            return { mode: pick, lastN: stage.thinkingLastN ?? rpThinking.lastN }
+          }
+          const stageReminderScope = (stageId: string): string => (stageId === replyStage.id ? "" : stageId)
+          const pendingAssistantHandoffs = new Map<
+            string,
+            Array<{ readonly kind: TurnReminderKind; readonly title: string; readonly content: string }>
+          >()
+
+          /**
+           * Persists outbound `<stage_handoff>` briefs into `turn_reminders` for any target stage
+           * running in `append_only` mode so Turn T+1 replays Turn T's exact brief bytes until compaction.
+           */
+          const persistOutboundStageHandoffs = (res: CompletedStageResult): Effect.Effect<void> =>
+            Effect.gen(function* () {
+              const parentSlot = parent
+                ? yield* reader
+                    .GetSlot({ userId, slotId: parent, forkId })
+                    .pipe(Effect.orElseSucceed(() => null))
+                : null
+              const attachToParent = parentSlot !== null && parentSlot.entry.side === "user"
+              const targetSlot = attachToParent ? parentSlot.entry.slotId : slotId
+              const targetVersion = attachToParent ? parentSlot.entry.version.id : versionId
+              for (const edge of res.outboundHandoffs) {
+                const targetPlanned = plan.byId[edge.to]
+                if (!targetPlanned) continue
+                if (stageContextModeOf(targetPlanned.stage) !== "append_only") continue
+                const formatted = buildIncomingHandoffs(
+                  targetPlanned,
+                  new Map([[res.stageId, res]])
+                )
+                if (!formatted?.trim()) continue
+                const title = `Brief from ${res.stageName}`
+                if (!attachToParent) {
+                  const list = pendingAssistantHandoffs.get(edge.to) ?? []
+                  list.push({ kind: "stage_handoff", title, content: formatted })
+                  pendingAssistantHandoffs.set(edge.to, list)
+                }
+                yield* writer
+                  .RecordTurnReminders({
+                    userId,
+                    chatId,
+                    slotId: targetSlot,
+                    versionId: targetVersion,
+                    stageId: stageReminderScope(edge.to),
+                    reminders: [
+                      {
+                        kind: "stage_handoff",
+                        dedupeKey: `handoff:${res.stageId}->${edge.to}`,
+                        title,
+                        content: formatted
+                      }
+                    ]
+                  })
+                  .pipe(Effect.ignore)
+              }
+            })
+
+          const recordPersistentStageRollout = (stage: WorkflowStage): Effect.Effect<void> =>
+            Effect.gen(function* () {
+              if (stage.kind !== "stage" || stageContinuityOf(stage) !== "persistent") return
+              const priorChain = yield* reader
+                .FindStageRolloutChain({
+                  userId,
+                  chatId,
+                  ...(forkId !== null ? { forkId } : {}),
+                  ...(parent !== null ? { leafSlotId: parent } : {}),
+                  stageId: stage.id
+                })
+                .pipe(Effect.orElseSucceed(() => []))
+              const parentStageRolloutId = priorChain.at(-1)?.rolloutId ?? null
+              yield* writer
+                .RecordStageRollout({
+                  userId,
+                  chatId,
+                  slotId,
+                  versionId,
+                  stageId: stage.id,
+                  rolloutId,
+                  parentStageRolloutId
+                })
+                .pipe(Effect.ignore)
+            })
+
+          const activeTargetEpochBriefsFor = (
+            plannedStage: PlannedStage
+          ): Effect.Effect<ReadonlyArray<{ readonly title: string; readonly content: string }>> =>
+            Effect.gen(function* () {
+              if (stageContinuityOf(plannedStage.stage) === "persistent") return []
+              const out: Array<{ readonly title: string; readonly content: string }> = []
+              for (const edge of plannedStage.outboundHandoffs) {
+                const targetPlanned = plan.byId[edge.to]
+                if (!targetPlanned || stageContextModeOf(targetPlanned.stage) !== "append_only") continue
+                const scope = stageReminderScope(edge.to)
+                // Active persisted handoffs inside the target's current compaction epoch (independent of model binding).
+                const activeComps = yield* reader
+                  .FindActiveProviderCompactions({
+                    userId,
+                    chatId,
+                    ...(forkId !== null ? { forkId } : {}),
+                    ...(parent !== null ? { leafSlotId: parent } : {}),
+                    stageId: scope
+                  })
+                  .pipe(Effect.orElseSucceed(() => []))
+                const afterSlotId = activeComps[0]?.lastSlotId ?? null
+                const rems = yield* reader
+                  .ListTurnReminders({
+                    userId,
+                    chatId,
+                    ...(forkId !== null ? { forkId } : {}),
+                    ...(parent !== null ? { leafSlotId: parent } : {}),
+                    stageId: scope,
+                    ...(afterSlotId !== null ? { afterSlotId } : {})
+                  })
+                  .pipe(Effect.orElseSucceed(() => []))
+                for (const rem of rems) {
+                  if (rem.kind !== "stage_handoff") continue
+                  out.push({ title: rem.title ?? `Brief to ${targetPlanned.stage.name}`, content: rem.content })
+                }
+              }
+              return out
+            })
+
           /** Prepares and returns the Effect running one non-Reply blocking stage. */
           const executeBlockingStage = (opts: {
             readonly plannedStage: PlannedStage
@@ -1944,6 +2075,13 @@ export const layer = Layer.effect(
               const seesReply = position === "downstream" && dependsOnStage(plan, stage.id, plan.reply.stage.id)
               const stagePhase = legacyPhaseForStage(plan, stage.id)
               const contract = stageContractText(plannedStage, allowPass)
+              const stContinuity = stageContinuityOf(stage)
+              const stContextMode = stageContextModeOf(stage)
+              const stThinking = stageThinkingModeOf(stage)
+              const targetEpochBriefs = yield* activeTargetEpochBriefsFor(plannedStage)
+              // When this stage is `append_only`, incoming handoffs from upstream stages were already
+              // persisted into `turn_reminders` for this stage — avoid sending a disappearing volatile duplicate.
+              const volatileStageHandoffs = stContextMode === "append_only" ? undefined : stageHandoffs
 
               const assembled = yield* reader
                 .AssembleContext({
@@ -1967,13 +2105,21 @@ export const layer = Layer.effect(
                     stageName: stage.name,
                     stageKind: "stage",
                     stagePosition: position,
+                    stageContinuity: stContinuity,
+                    stageContextMode: stContextMode,
+                    stageThinkingMode: stThinking.mode,
+                    stageThinkingLastN: stThinking.lastN,
+                    ...(targetEpochBriefs.length > 0 ? { targetEpochBriefs } : {}),
+                    ...(pendingAssistantHandoffs.get(stage.id)?.length
+                      ? { pendingReminders: pendingAssistantHandoffs.get(stage.id) }
+                      : {}),
                     allowPrefill: false,
                     speakerCardOnly: state.cardsRotation === true,
                     splitPhase: stagePhase === "prep" ? "prep" : "post",
                     ...(effectiveDoc.working_budget !== undefined
                       ? { workingBudget: effectiveDoc.working_budget }
                       : {}),
-                    ...(stageHandoffs ? { stageHandoffs } : {}),
+                    ...(volatileStageHandoffs ? { stageHandoffs: volatileStageHandoffs } : {}),
                     ...(stageTools.hasRefTools && referenceManifest ? { referenceManifest } : {}),
                     ...(stageAssetsManifest ? { assetsManifest: stageAssetsManifest } : {}),
                     ...(stageMarkerSkills ? { skills: stageMarkerSkills } : {}),
@@ -1997,6 +2143,7 @@ export const layer = Layer.effect(
 
               let stageGen = JSON.parse(assembled.generation) as Generation
               const stageSnapshot = JSON.parse(assembled.snapshot) as ContinuousSnapshot
+              yield* persistSnapshotReminders(stageSnapshot, stage.id)
               const stageModel = stageGen.model
               if (stageModel === null) {
                 return yield* new GenerationFailed({
@@ -2264,6 +2411,8 @@ export const layer = Layer.effect(
                         Effect.gen(function* () {
                           const res = prepared.value.getResult()
                           completed.set(res.stageId, res)
+                          yield* persistOutboundStageHandoffs(res)
+                          yield* recordPersistentStageRollout(plannedStage.stage)
                           accumulatedMessages = [
                             ...accumulatedMessages,
                             stageBoundaryMessage({ stageId: res.stageId, stageName: res.stageName, kind: "stage" }),
@@ -2409,6 +2558,9 @@ export const layer = Layer.effect(
                     for (const res of results) {
                       if (res === null) continue
                       completed.set(res.stageId, res)
+                      yield* persistOutboundStageHandoffs(res)
+                      const plannedStageForRow = plan.byId[res.stageId]
+                      if (plannedStageForRow) yield* recordPersistentStageRollout(plannedStageForRow.stage)
                       accumulatedMessages = [
                         ...accumulatedMessages,
                         stageBoundaryMessage({ stageId: res.stageId, stageName: res.stageName, kind: "stage" }),
@@ -2499,6 +2651,13 @@ export const layer = Layer.effect(
                       )
                     : undefined
 
+                const replyContinuity = stageContinuityOf(replyStage)
+                const replyContextMode = stageContextModeOf(replyStage)
+                const replyThinking = stageThinkingModeOf(replyStage)
+                // When Reply runs in `append_only`, upstream handoffs were already persisted in
+                // `turn_reminders` for `stageId: ""`, so omit the volatile tail duplicate.
+                const volatileReplyHandoffs = replyContextMode === "append_only" ? undefined : replyHandoffs
+
                 const writerAssembled = yield* reader
                   .AssembleContext({
                     userId,
@@ -2521,13 +2680,20 @@ export const layer = Layer.effect(
                       stageName: replyStage.name,
                       stageKind: "reply",
                       stagePosition: "reply",
+                      stageContinuity: replyContinuity,
+                      stageContextMode: replyContextMode,
+                      stageThinkingMode: replyThinking.mode,
+                      stageThinkingLastN: replyThinking.lastN,
+                      ...(pendingAssistantHandoffs.get(replyStage.id)?.length
+                        ? { pendingReminders: pendingAssistantHandoffs.get(replyStage.id) }
+                        : {}),
                       allowPrefill: !replyHasTools,
                       splitPhase: "write",
                       ...(effectiveDoc.working_budget !== undefined
                         ? { workingBudget: effectiveDoc.working_budget }
                         : {}),
                       ...(replyStage.sendNudge?.trim() ? { sendNudge: replyStage.sendNudge.trim() } : {}),
-                      ...(replyHandoffs ? { stageHandoffs: replyHandoffs } : {}),
+                      ...(volatileReplyHandoffs ? { stageHandoffs: volatileReplyHandoffs } : {}),
                       ...(replyToolsResolved.hasRefTools && referenceManifest ? { referenceManifest } : {}),
                       ...(replyAssetsManifest ? { assetsManifest: replyAssetsManifest } : {}),
                       ...(replyMarkerSkills ? { skills: replyMarkerSkills } : {})
@@ -2547,6 +2713,7 @@ export const layer = Layer.effect(
 
                 const writerGen = JSON.parse(writerAssembled.generation) as Generation
                 const writerSnapshot = JSON.parse(writerAssembled.snapshot) as ContinuousSnapshot
+                yield* persistSnapshotReminders(writerSnapshot, "")
                 const writerSendNudge = writerSnapshot.sendNudge
                 const writerRecentPrefix = writerSnapshot.lcm?.measure?.recentNow
                 const writerModel = writerGen.model

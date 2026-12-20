@@ -59,6 +59,7 @@ import { previousStartIn } from "./historyStart.ts"
 import { historyGap, sentSummaryNotes } from "./historyGap.ts"
 import { displayThrough } from "./displayPath.ts"
 import { readDefaults, readGlobalRegex } from "./generationSettings.ts"
+import { readWorkflowStageHealth } from "./workflowReads.ts"
 import { readCardPromptUse, readLorebookPresets } from "./lorebookSettings.ts"
 import { makeDisplayPrefsReadHandlers } from "./displayPrefs.ts"
 import { makeSourcePrefsReadHandlers } from "./sourcePrefs.ts"
@@ -238,7 +239,8 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
           ...(includeVersionState ? { includeVersionState: true } : {}),
           ...(agent?.workshop ? { workshopHistory: true } : {}),
           ...(persistent ? { persistentHistory: true } : {}),
-          ...(agent?.stageId ? { stageId: agent.stageId } : {}),
+          ...(agent?.stageId ? { stageId: agent.stageKind === "reply" ? "" : agent.stageId } : {}),
+          ...(agent?.stageKind ? { stageKind: agent.stageKind } : {}),
           ...(model === undefined ? {} : { modelOverride: model }),
           ...(preset === undefined ? {} : { presetOverride: preset })
         })
@@ -533,6 +535,19 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
           next instanceof AssemblyFailed || view === null
             ? {}
             : { size: requestSize(next, view.request, sources.pins().target.depth) }
+        const stageHealth =
+          !isWorkshop && !(next instanceof AssemblyFailed) && next.thinkingSends?.health
+            ? yield* readWorkflowStageHealth(sql, userId, chatId, leaf, nextFork, warmThinking)
+            : undefined
+        const thinkingWithStages =
+          next instanceof AssemblyFailed || !next.thinkingSends
+            ? undefined
+            : stageHealth?.length && next.thinkingSends.health
+              ? {
+                  ...next.thinkingSends,
+                  health: { ...next.thinkingSends.health, stages: stageHealth }
+                }
+              : next.thinkingSends
         const boundary = {
           ...estimate,
           ...size,
@@ -545,7 +560,7 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
           // The next request's images, and those whose model hasn't counted them (for ImageTokenCounts).
           ...imagePreview,
           ...(next instanceof AssemblyFailed || !next.imagesLeftOut ? {} : { images: next.imagesLeftOut }),
-          ...(next instanceof AssemblyFailed || !next.thinkingSends ? {} : { thinking: next.thinkingSends }),
+          ...(thinkingWithStages ? { thinking: thinkingWithStages } : {}),
           ...(resolved
             ? {
                 modelRef: {

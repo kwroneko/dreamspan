@@ -335,7 +335,7 @@ const buildThinkingHealth = (input: {
           m.kind === "volatile" &&
           m.pieces.some((p) => {
             const src = assembly.pieces[p]?.source
-            return src?.kind === "prompt"
+            return src?.kind === "preset"
           })
       )
       if (hasVolatileTail && resolved.contextMode === "append_only") {
@@ -355,7 +355,7 @@ const buildThinkingHealth = (input: {
         })
       }
     }
-    if (assembly.issues.some((i) => i.kind === "elided")) {
+    if (assembly.elidedToolResults) {
       blockers.push({
         code: "non_lcm_elision",
         severity: "warning",
@@ -423,12 +423,22 @@ export const reasoningReplayStage = (
       const settings = replySectionsOf(need(assembly, "preset").doc)
       const summary = !!assembly.request.summaryJob || !!assembly.request.summarizing
       const isWorkshop = Boolean(assembly.request.agent?.workshop || assembly.request.summaryJob?.workshop)
-      const resolved = resolveThinkingPreservation(
+      const baseResolved = resolveThinkingPreservation(
         isWorkshop,
         assembly.state?.thinkingSettings,
         assembly.thinkingDefaults,
         reasoningSendBack(settings)
       )
+      const stageAgent = assembly.request.agent
+      const resolved = stageAgent
+        ? {
+            ...baseResolved,
+            ...(stageAgent.stageContinuity !== undefined ? { continuity: stageAgent.stageContinuity } : {}),
+            ...(stageAgent.stageContextMode !== undefined ? { contextMode: stageAgent.stageContextMode } : {}),
+            ...(stageAgent.stageThinkingMode !== undefined ? { mode: stageAgent.stageThinkingMode } : {}),
+            ...(stageAgent.stageThinkingLastN !== undefined ? { lastN: stageAgent.stageThinkingLastN } : {})
+          }
+        : baseResolved
       const persistentTrace = isWorkshop || resolved.continuity === "persistent"
       const toolRun = !!assembly.request.agent && assembly.request.agent.allowPrefill !== true && !persistentTrace
       const n = summary
@@ -442,16 +452,17 @@ export const reasoningReplayStage = (
       const items: Array<ThinkingSend> = [...(assembly.thinkingSent ?? [])]
       const model = assembly.model
 
-      // Workshop / persistent rollout thinking evaluation: thinking blocks live inside each
-      // assistant message's replayed `workshopHistory` trace rather than `version_texts.native_reasoning`.
+      // Workshop / persistent rollout thinking evaluation: thinking blocks for tool-run turns live
+      // inside each assistant message's replayed `workshopHistory` trace rather than `version_texts.native_reasoning`.
+      let tracePreserved = 0
+      let traceTotal = 0
+      let traceDropped = 0
+      const traceVersions = new Set<string>()
       if (persistentTrace && !summary) {
         const result = need(assembly, "result")
         const placedMessages = need(assembly, "messages")
         const resolvedEntries = need(assembly, "resolved")
         const entriesByVersion = new Map(resolvedEntries.map(({ entry }) => [entry.versionId, entry]))
-        let preservedCount = 0
-        let totalCount = 0
-        let droppedCount = 0
         const assistantVersionsSeen = new Set<string>()
         for (const msg of placedMessages) {
           if (msg.role !== "assistant") continue
@@ -463,52 +474,70 @@ export const reasoningReplayStage = (
           assistantVersionsSeen.add(versionId)
           const entry = entriesByVersion.get(versionId)
           if (!entry?.workshopHistory?.length) continue
+          traceVersions.add(versionId)
           const rawHadThinking = entry.workshopHistory.some(
             (m) => m.role === "assistant" && m.content.some((p) => p.type === "thinking")
           )
           if (!rawHadThinking) continue
-          totalCount++
+          traceTotal++
           const hidden = Boolean(entry.thinkingHidden?.includes("reasoning"))
-          const keptThinking = Boolean(
-            msg.workshopHistory?.some(
-              (m) => m.role === "assistant" && m.content.some((p) => p.type === "thinking")
-            )
+          const keptThinking = placedMessages.some(
+            (m) =>
+              m.role === "assistant" &&
+              m.workshopMessage?.role === "assistant" &&
+              m.workshopMessage.content.some((p) => p.type === "thinking") &&
+              m.pieces.some((p) => {
+                const s = assembly.pieces[p]?.source
+                return s?.kind === "message" && s.version === versionId
+              })
           )
           if (hidden) {
             items.push({ versionId: versionId as ThinkingSend["versionId"], part: "reasoning", sent: false, reason: "hidden" })
           } else if (keptThinking && n > 0) {
-            preservedCount++
+            tracePreserved++
             items.push({ versionId: versionId as ThinkingSend["versionId"], part: "reasoning", sent: true, reason: "sent" })
           } else if (n > 0) {
-            droppedCount++
+            traceDropped++
             const reason: ThinkingSendReason = entry.workshopEdited ? "unrecorded" : "model"
             items.push({ versionId: versionId as ThinkingSend["versionId"], part: "reasoning", sent: false, reason })
           }
         }
-        const health = buildThinkingHealth({
-          assembly,
-          resolved,
-          model,
-          preservedCount,
-          totalCount,
-          droppedCount
-        })
-        assembly.thinkingSends = {
-          sections,
-          reasoning: n,
-          mode: resolved.mode,
-          items,
-          health
+        if (isWorkshop) {
+          const health = buildThinkingHealth({
+            assembly,
+            resolved,
+            model: model ?? null,
+            preservedCount: tracePreserved,
+            totalCount: traceTotal,
+            droppedCount: traceDropped
+          })
+          assembly.thinkingSends = {
+            sections,
+            reasoning: n,
+            mode: resolved.mode,
+            items,
+            health
+          }
+          if (n > 0) assembly.result = { ...result, replayReasoning: true }
+          return assembly
         }
-        if (n > 0) assembly.result = { ...result, replayReasoning: true }
-        return assembly
       }
 
       const explicitThinking = Boolean(assembly.state?.thinkingSettings) || Boolean(assembly.providerCompaction)
       const finish = (preservedCount = 0, totalCount = 0, droppedCount = 0) => {
-        if (n > 0 || sections > 0 || explicitThinking) {
+        const totalPreserved = tracePreserved + preservedCount
+        const totalAll = traceTotal + totalCount
+        const totalDropped = traceDropped + droppedCount
+        if (n > 0 || sections > 0 || explicitThinking || traceVersions.size > 0) {
           const health = !summary
-            ? buildThinkingHealth({ assembly, resolved, model, preservedCount, totalCount, droppedCount })
+            ? buildThinkingHealth({
+                assembly,
+                resolved,
+                model: model ?? null,
+                preservedCount: totalPreserved,
+                totalCount: totalAll,
+                droppedCount: totalDropped
+              })
             : undefined
           assembly.thinkingSends = {
             sections,
@@ -528,6 +557,7 @@ export const reasoningReplayStage = (
       // Newest first, the card being written's own (both known), as `reply-sections` counts.
       const candidates = need(assembly, "resolved")
         .map(({ entry }) => entry)
+        .filter((entry) => !traceVersions.has(entry.versionId))
         .filter((entry) => !(speaker !== null && entry.speaker !== null && entry.speaker !== speaker))
         .reverse()
       const chosen: Array<{ entry: (typeof candidates)[number]; native: string | null }> = []

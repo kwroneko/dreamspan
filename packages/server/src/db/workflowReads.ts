@@ -12,7 +12,15 @@ import {
 import { validateWorkflowDoc, WorkflowDoc, type ToolSlotItem } from "@dreamspan/shared/docs/workflow.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import type { RevisionId } from "@dreamspan/shared/library.ts"
-import type { ConnectionId, ModelId } from "@dreamspan/shared/providers.ts"
+import { resolveModel, type ConnectionId, type ModelId } from "@dreamspan/shared/providers.ts"
+import { findProvider, resolveProviderSettings } from "@dreamspan/shared/providerDefinitions.ts"
+import type { StageThinkingHealth } from "@dreamspan/shared/thinkingSends.ts"
+import type { ResolvedThinkingPreservation } from "@dreamspan/shared/thinkingPreservation.ts"
+import { foldState, FoldableEvent } from "@dreamspan/shared/state.ts"
+import { CurrentProviderDefinitions } from "../providers/definitions.ts"
+import { eventApplies } from "./forkState.ts"
+import { activePathSlots } from "./thinkingPreservation.ts"
+import { connectionColumns, connectionFrom, type ConnectionRow, type ModelRow, toConnection, toModel } from "./providers.ts"
 import {
   EMPTY_SLOT_BINDINGS,
   formatModelSlotPick,
@@ -236,12 +244,25 @@ export const resolveNewChatWorkflowBinding = (
     return { ref: explicit }
   })
 
-export const makeWorkflowReadHandlers = Effect.gen(function* () {
-  const sql = yield* SqlClient.SqlClient
-  return {
-    GetSlotBindings: ({ userId }) => readSlotBindings(sql, userId).pipe(query("GetSlotBindings")),
-
-    ReadStoryWorkflow: ({
+const resolveStoryWorkflow = (
+  sql: SqlClient.SqlClient,
+  input: {
+    readonly userId: UserId
+    readonly workflowBinding?: { readonly ref: string; readonly revision?: RevisionId } | undefined
+    readonly slotModelBindings?: Readonly<Record<string, ReadonlyArray<string>>> | undefined
+    readonly slotPresetBindings?:
+      Readonly<Record<string, { readonly ref: string; readonly revision?: RevisionId }>> | undefined
+    readonly slotToolBindings?: Readonly<Record<string, ReadonlyArray<ToolSlotItem>>> | undefined
+    readonly mainModelBinding?: { readonly connection: string; readonly model: string } | null | undefined
+    readonly mainPresetBinding?: {
+      readonly ref?: string | null
+      readonly revision?: RevisionId
+      readonly locked?: boolean
+    } | null | undefined
+  }
+) =>
+  Effect.gen(function* () {
+    const {
       userId,
       workflowBinding,
       slotModelBindings,
@@ -249,125 +270,288 @@ export const makeWorkflowReadHandlers = Effect.gen(function* () {
       slotToolBindings,
       mainModelBinding,
       mainPresetBinding
-    }) =>
-      Effect.gen(function* () {
-        const defaults = yield* readDefaults(sql, userId)
-        const accountBindings = yield* readSlotBindings(sql, userId)
-        // Workflows are per-chat (`workflow.binding`); new chats inherit `workflow.default` at
-        // creation time, while existing chats without a binding stay on Plain chat.
-        const explicit = workflowBinding !== undefined
-        const workflowRef = workflowBinding?.ref ?? DEFAULT_WORKFLOW_REF
+    } = input
+    const defaults = yield* readDefaults(sql, userId)
+    const accountBindings = yield* readSlotBindings(sql, userId)
+    // Workflows are per-chat (`workflow.binding`); new chats inherit `workflow.default` at
+    // creation time, while existing chats without a binding stay on Plain chat.
+    const explicit = workflowBinding !== undefined
+    const workflowRef = workflowBinding?.ref ?? DEFAULT_WORKFLOW_REF
 
-        let workflowKey: string
-        let workflowLabel: string
-        let doc: WorkflowDoc
+    let workflowKey: string
+    let workflowLabel: string
+    let doc: WorkflowDoc
 
-        if (isBuiltinRef(workflowRef)) {
-          const builtin = getBuiltinWorkflow(workflowRef)
-          if (!builtin) return yield* new NotFound({ entity: "workflow", id: workflowRef })
-          workflowKey = builtin.ref
-          workflowLabel = builtin.label
-          doc = builtin.doc
-        } else {
-          const [refRow] = yield* sql<{
-            readonly entity_id: string
-            readonly head_revision_id: string
-            readonly label: string
-          }>`
-            SELECT r.entity_id, r.head_revision_id, r.label
-            FROM entity_refs r JOIN entities e ON e.id = r.entity_id
-            WHERE r.id = ${workflowRef} AND e.owner_user_id = ${userId}
-              AND e.kind = 'workflow' AND e.deleted_at IS NULL`
-          if (!refRow) return yield* new NotFound({ entity: "workflow", id: workflowRef })
-          const targetRev = workflowBinding?.revision ?? refRow.head_revision_id
-          const [revRow] = yield* sql<{ readonly doc_json: string }>`
-            SELECT doc_json FROM entity_revisions
-            WHERE id = ${targetRev} AND entity_id = ${refRow.entity_id}`
-          if (!revRow) return yield* new NotFound({ entity: "revision", id: targetRev })
-          let parsedJson: unknown
-          try {
-            parsedJson = JSON.parse(revRow.doc_json)
-          } catch {
-            return yield* new NotFound({ entity: "workflow", id: workflowRef })
+    if (isBuiltinRef(workflowRef)) {
+      const builtin = getBuiltinWorkflow(workflowRef)
+      if (!builtin) return yield* new NotFound({ entity: "workflow", id: workflowRef })
+      workflowKey = builtin.ref
+      workflowLabel = builtin.label
+      doc = builtin.doc
+    } else {
+      const [refRow] = yield* sql<{
+        readonly entity_id: string
+        readonly head_revision_id: string
+        readonly label: string
+      }>`
+        SELECT r.entity_id, r.head_revision_id, r.label
+        FROM entity_refs r JOIN entities e ON e.id = r.entity_id
+        WHERE r.id = ${workflowRef} AND e.owner_user_id = ${userId}
+          AND e.kind = 'workflow' AND e.deleted_at IS NULL`
+      if (!refRow) return yield* new NotFound({ entity: "workflow", id: workflowRef })
+      const targetRev = workflowBinding?.revision ?? refRow.head_revision_id
+      const [revRow] = yield* sql<{ readonly doc_json: string }>`
+        SELECT doc_json FROM entity_revisions
+        WHERE id = ${targetRev} AND entity_id = ${refRow.entity_id}`
+      if (!revRow) return yield* new NotFound({ entity: "revision", id: targetRev })
+      let parsedJson: unknown
+      try {
+        parsedJson = JSON.parse(revRow.doc_json)
+      } catch {
+        return yield* new NotFound({ entity: "workflow", id: workflowRef })
+      }
+      const decoded = decodeWorkflowDoc(parsedJson)
+      if (!Result.isSuccess(decoded) || validateWorkflowDoc(decoded.success).length > 0) {
+        return yield* new NotFound({ entity: "workflow", id: workflowRef })
+      }
+      workflowKey = refRow.entity_id
+      workflowLabel = refRow.label
+      doc = decoded.success
+    }
+
+    const chatSlotBindings = yield* sanitizeChatSlotBindings(sql, userId, {
+      slotModelBindings,
+      slotPresetBindings,
+      slotToolBindings
+    })
+
+    let chatMainModel: ModelSlotChoice | null = null
+    if (mainModelBinding && (yield* ownedModel(sql, userId, mainModelBinding.connection, mainModelBinding.model))) {
+      chatMainModel = {
+        connection: mainModelBinding.connection as ConnectionId,
+        model: mainModelBinding.model as ModelId
+      }
+    }
+
+    let chatMainPreset: {
+      readonly ref?: string | null
+      readonly revision?: RevisionId
+      readonly locked?: boolean
+    } | null = null
+    if (mainPresetBinding) {
+      const locked =
+        mainPresetBinding.locked === true || mainPresetBinding.ref != null || mainPresetBinding.revision != null
+      if (locked) {
+        const pRef = mainPresetBinding.ref ?? null
+        if (pRef === null) {
+          chatMainPreset = { ref: null, locked: true }
+        } else if (isBuiltinRef(pRef)) {
+          if (getBuiltinPreset(pRef) !== undefined && mainPresetBinding.revision === undefined) {
+            chatMainPreset = { ref: pRef, locked: true }
           }
-          const decoded = decodeWorkflowDoc(parsedJson)
-          if (!Result.isSuccess(decoded) || validateWorkflowDoc(decoded.success).length > 0) {
-            return yield* new NotFound({ entity: "workflow", id: workflowRef })
-          }
-          workflowKey = refRow.entity_id
-          workflowLabel = refRow.label
-          doc = decoded.success
-        }
-
-        const chatSlotBindings = yield* sanitizeChatSlotBindings(sql, userId, {
-          slotModelBindings,
-          slotPresetBindings,
-          slotToolBindings
-        })
-
-        let chatMainModel: ModelSlotChoice | null = null
-        if (mainModelBinding && (yield* ownedModel(sql, userId, mainModelBinding.connection, mainModelBinding.model))) {
-          chatMainModel = {
-            connection: mainModelBinding.connection as ConnectionId,
-            model: mainModelBinding.model as ModelId
-          }
-        }
-
-        let chatMainPreset: {
-          readonly ref?: string | null
-          readonly revision?: RevisionId
-          readonly locked?: boolean
-        } | null = null
-        if (mainPresetBinding) {
-          const locked =
-            mainPresetBinding.locked === true || mainPresetBinding.ref != null || mainPresetBinding.revision != null
-          if (locked) {
-            const pRef = mainPresetBinding.ref ?? null
-            if (pRef === null) {
-              chatMainPreset = { ref: null, locked: true }
-            } else if (isBuiltinRef(pRef)) {
-              if (getBuiltinPreset(pRef) !== undefined && mainPresetBinding.revision === undefined) {
-                chatMainPreset = { ref: pRef, locked: true }
-              }
-            } else if (yield* ownedPreset(sql, userId, pRef)) {
-              const revOk =
-                mainPresetBinding.revision === undefined ||
-                (yield* ownedPresetRevision(sql, userId, pRef, mainPresetBinding.revision))
-              if (revOk) {
-                chatMainPreset = {
-                  ref: pRef,
-                  ...(mainPresetBinding.revision ? { revision: mainPresetBinding.revision } : {}),
-                  locked: true
-                }
-              }
+        } else if (yield* ownedPreset(sql, userId, pRef)) {
+          const revOk =
+            mainPresetBinding.revision === undefined ||
+            (yield* ownedPresetRevision(sql, userId, pRef, mainPresetBinding.revision))
+          if (revOk) {
+            chatMainPreset = {
+              ref: pRef,
+              ...(mainPresetBinding.revision ? { revision: mainPresetBinding.revision } : {}),
+              locked: true
             }
           }
         }
+      }
+    }
 
-        const effectiveMainConn = chatMainModel?.connection ?? defaults.model?.connection ?? null
-        let connectionMainPresetRef: string | null = null
-        if (effectiveMainConn) {
-          const [connRow] = yield* sql<{ readonly preset_override_ref_id: string | null }>`
-            SELECT preset_override_ref_id FROM connections
-            WHERE id = ${effectiveMainConn} AND owner_user_id = ${userId}
-              AND deleted_at IS NULL AND purged_at IS NULL`
-          const overrideRef = connRow?.preset_override_ref_id ?? null
-          if (overrideRef && (yield* ownedPreset(sql, userId, overrideRef))) {
-            connectionMainPresetRef = overrideRef
+    const effectiveMainConn = chatMainModel?.connection ?? defaults.model?.connection ?? null
+    let connectionMainPresetRef: string | null = null
+    if (effectiveMainConn) {
+      const [connRow] = yield* sql<{ readonly preset_override_ref_id: string | null }>`
+        SELECT preset_override_ref_id FROM connections
+        WHERE id = ${effectiveMainConn} AND owner_user_id = ${userId}
+          AND deleted_at IS NULL AND purged_at IS NULL`
+      const overrideRef = connRow?.preset_override_ref_id ?? null
+      if (overrideRef && (yield* ownedPreset(sql, userId, overrideRef))) {
+        connectionMainPresetRef = overrideRef
+      }
+    }
+
+    const resolvedSlots = resolveWorkflowSlots({
+      workflowKey,
+      doc,
+      accountBindings,
+      chatSlotBindings,
+      chatMainModel,
+      accountMainModel: defaults.model,
+      chatMainPreset,
+      connectionMainPresetRef,
+      accountMainPresetRef: defaults.preset
+    })
+
+    return { workflowRef, workflowKey, workflowLabel, explicit, doc, resolvedSlots }
+  })
+
+const WORKFLOW_HEALTH_KEYS = [
+  "workflow.binding",
+  "workflow.unbind",
+  "slot.model.binding",
+  "slot.model.unbind",
+  "slot.preset.binding",
+  "slot.preset.unbind",
+  "slot.tool.binding",
+  "slot.tool.unbind",
+  "model.bind",
+  "model.unbind",
+  "preset.bind",
+  "preset.unbind"
+] as const
+
+const decodeFoldableEvent = Schema.decodeUnknownResult(FoldableEvent)
+
+/**
+ * Computes per-stage Thinking Health rows for multi-stage workflows (>1 enabled stage) so the
+ * sidebar Thinking Health section surfaces every stage's continuity, context discipline, binding,
+ * and health status accurately (spec/THINKING-PRESERVATION.md §9).
+ */
+export const readWorkflowStageHealth = (
+  sql: SqlClient.SqlClient,
+  userId: UserId,
+  chatId: string,
+  leafSlotId: string | null,
+  forkId: string | null,
+  chatThinking: ResolvedThinkingPreservation
+): Effect.Effect<ReadonlyArray<StageThinkingHealth> | undefined, SqlError.SqlError> =>
+  Effect.gen(function* () {
+    const path = yield* activePathSlots(sql, chatId, leafSlotId)
+    const pathSlotIds = path.map((p) => p.slotId)
+    const eventRows = yield* sql<{
+      readonly key: string
+      readonly scope: string | null
+      readonly value_json: string
+    }>`
+      SELECT e.key, e.scope, e.value_json
+      FROM state_events e
+      WHERE e.chat_id = ${chatId}
+        AND (e.slot_id IS NULL ${pathSlotIds.length > 0 ? sql`OR e.slot_id IN ${sql.in(pathSlotIds)}` : sql``})
+        AND e.key IN ${sql.in(WORKFLOW_HEALTH_KEYS)}
+        AND ${eventApplies(sql, forkId, "e")}
+      ORDER BY e.seq ASC, e.id ASC`
+    if (eventRows.length === 0) return undefined
+    const events: Array<FoldableEvent> = []
+    for (const row of eventRows) {
+      try {
+        const parsed = decodeFoldableEvent({ scope: row.scope, data: { key: row.key, value: JSON.parse(row.value_json) } })
+        if (Result.isSuccess(parsed)) events.push(parsed.success)
+      } catch {
+        // Ignore malformed historical state rows
+      }
+    }
+    const state = foldState(events)
+    if (!state.workflowBinding) return undefined
+    const mainPresetBinding = state.presetBindings[""]
+    const mainModelBinding = state.modelBindings[""]
+    const resolved = yield* resolveStoryWorkflow(sql, {
+      userId,
+      workflowBinding: {
+        ref: state.workflowBinding.ref,
+        ...(state.workflowBinding.revision ? { revision: state.workflowBinding.revision as RevisionId } : {})
+      },
+      ...(state.slotModelBindings ? { slotModelBindings: state.slotModelBindings } : {}),
+      ...(state.slotPresetBindings
+        ? {
+            slotPresetBindings: Object.fromEntries(
+              Object.entries(state.slotPresetBindings).map(([k, v]) => [
+                k,
+                { ref: v.ref, ...(v.revision ? { revision: v.revision as RevisionId } : {}) }
+              ])
+            )
           }
-        }
+        : {}),
+      ...(state.slotToolBindings ? { slotToolBindings: state.slotToolBindings } : {}),
+      mainModelBinding: mainModelBinding ?? null,
+      mainPresetBinding:
+        mainPresetBinding !== undefined
+          ? {
+              ref: mainPresetBinding.ref ?? null,
+              ...(mainPresetBinding.revision ? { revision: mainPresetBinding.revision as RevisionId } : {}),
+              locked: true
+            }
+          : null
+    }).pipe(Effect.catchTag("NotFound", () => Effect.succeed(null)))
+    if (!resolved) return undefined
+    const enabledStages = resolved.doc.stages.filter((s) => s.enabled)
+    if (enabledStages.length <= 1) return undefined
 
-        const resolvedSlots = resolveWorkflowSlots({
-          workflowKey,
-          doc,
-          accountBindings,
-          chatSlotBindings,
-          chatMainModel,
-          accountMainModel: defaults.model,
-          chatMainPreset,
-          connectionMainPresetRef,
-          accountMainPresetRef: defaults.preset
-        })
+    const providers = yield* CurrentProviderDefinitions
+    const rows: Array<StageThinkingHealth> = []
+    for (const stage of enabledStages) {
+      const continuity = stage.continuity ?? (stage.kind === "reply" ? chatThinking.continuity : "per_turn")
+      const contextMode = stage.contextMode ?? (stage.kind === "reply" ? chatThinking.contextMode : "constructed")
+      const pick = stage.thinkingPreservation ?? "inherit"
+      const mode = pick === "inherit" ? chatThinking.mode : pick
+      const modelChoice = resolved.resolvedSlots.models[stage.modelSlot]?.models[0] ?? null
+      let modelKey: string | null = null
+      let binding: StageThinkingHealth["binding"] = "prefix_bound"
+      let bindingSource: StageThinkingHealth["bindingSource"] = "unknown"
+      if (modelChoice) {
+        const [connRow] = yield* sql<ConnectionRow>`
+          SELECT ${sql.literal(connectionColumns)} FROM ${sql.literal(connectionFrom)}
+          WHERE c.id = ${modelChoice.connection} AND c.owner_user_id = ${userId}
+            AND c.deleted_at IS NULL AND c.purged_at IS NULL`
+        const [modelRow] = connRow
+          ? yield* sql<ModelRow>`SELECT * FROM models WHERE id = ${modelChoice.model} AND connection_id = ${connRow.id}`
+          : []
+        if (connRow && modelRow) {
+          const c = toConnection(connRow)
+          const m = toModel(modelRow)
+          const provider = findProvider(providers, c.provider, c.kind, c.baseUrl)
+          const providerSettings = resolveProviderSettings(provider, c.providerSettings)
+          const effective = resolveModel(m.key, m.upstream, m.overrides, c.compat, providerSettings, {
+            ...c,
+            provider: provider?.id ?? c.provider
+          })
+          modelKey = m.key
+          binding = effective.thinkingBinding.value
+          bindingSource = effective.thinkingBinding.source
+        }
+      }
+      let healthy = true
+      let note: string | null = null
+      if (continuity === "persistent" && mode !== "off") {
+        if (binding === "prefix_bound" && contextMode === "constructed") {
+          healthy = false
+          note = "Prefix-bound model in Constructed mode will invalidate cross-turn thinking."
+        } else if (bindingSource === "unknown") {
+          healthy = false
+          note = "Prefix-binding unverified (assumed prefix-bound)."
+        }
+      }
+      rows.push({
+        stageId: stage.id,
+        stageName: stage.name,
+        continuity,
+        contextMode,
+        mode,
+        modelKey,
+        binding,
+        bindingSource,
+        healthy,
+        note
+      })
+    }
+    return rows
+  })
+
+export const makeWorkflowReadHandlers = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient
+  return {
+    GetSlotBindings: ({ userId }) => readSlotBindings(sql, userId).pipe(query("GetSlotBindings")),
+
+    ReadStoryWorkflow: (input) =>
+      Effect.gen(function* () {
+        const { workflowRef, workflowKey, workflowLabel, explicit, doc, resolvedSlots } =
+          yield* resolveStoryWorkflow(sql, input)
 
         // Collect model keys for all bound image_model items so generate_image displays clear names.
         const imageModelKeys: Record<string, string> = {}
@@ -376,7 +560,7 @@ export const makeWorkflowReadHandlers = Effect.gen(function* () {
             if (item.kind !== "image_model") continue
             const pickKey = formatModelSlotPick(item)
             if (pickKey in imageModelKeys) continue
-            const modelKey = yield* readOwnedModelKey(sql, userId, item.connection, item.model)
+            const modelKey = yield* readOwnedModelKey(sql, input.userId, item.connection, item.model)
             if (modelKey) imageModelKeys[pickKey] = modelKey
           }
         }

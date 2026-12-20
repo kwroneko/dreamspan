@@ -7,7 +7,7 @@ import { Schema } from "effect"
 import { ThinkingPart, VersionId } from "./chat.ts"
 import { ModelId, ThinkingBindingCapability } from "./providers.ts"
 
-const BindingSource = Schema.Literals(["user", "learned", "provider", "catalog", "unknown"])
+const BindingSource = Schema.Literals(["user", "learned", "provider", "catalog", "upstream", "unknown"])
 import {
   ContinuityMode,
   ContextDiscipline,

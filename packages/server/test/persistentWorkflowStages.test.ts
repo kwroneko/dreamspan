@@ -1,0 +1,465 @@
+// Phase 3: Multi-Stage Persistent Workflow Agents — per-stage continuity/context/thinking
+// isolation, stage_rollouts chaining, persisted <stage_handoff> briefs for append-only targets,
+// deterministic targetEpochBriefs for per_turn upstream stages, pin_context producer/consumer
+// gating across mixed stages, and per-stage Thinking Health reporting in CacheWarmth.
+import { assert, describe, it } from "@effect/vitest"
+import { Effect } from "effect"
+import { builtinAppendOnlyRpPresetDoc } from "@dreamspan/shared/builtins/presets.ts"
+import { builtinModelSlot, builtinPresetSlot, slotScopeKey } from "@dreamspan/shared/builtins/slots.ts"
+import { WORKFLOW_SCHEMA_VERSION, type WorkflowDoc, type WorkflowStage } from "@dreamspan/shared/docs/workflow.ts"
+import { formatModelSlotPick } from "@dreamspan/shared/workflowResolution.ts"
+import { Reader, Writer } from "../src/db/Database.ts"
+import { client, posted, serverLayer, testConfig } from "./support/config.ts"
+import { enforcingAnthropic, type AnthropicBody } from "./support/enforcingAnthropic.ts"
+import { eventually, finished, generateReply } from "./support/generation.ts"
+import { startMockProvider } from "./support/mockProvider.ts"
+
+const makeStage = (overrides: Partial<WorkflowStage> & { readonly id: string; readonly name: string }): WorkflowStage => ({
+  enabled: true,
+  kind: "stage",
+  after: [],
+  blocking: true,
+  modelSlot: "agent",
+  presetSlot: "agent",
+  builtinTools: [],
+  toolSlots: [],
+  instructions: "",
+  handoffs: [],
+  ...overrides
+})
+
+const makeReplyStage = (overrides: Partial<WorkflowStage> = {}): WorkflowStage => ({
+  id: "reply",
+  name: "Reply",
+  enabled: true,
+  kind: "reply",
+  after: [],
+  blocking: true,
+  modelSlot: "main",
+  presetSlot: "main",
+  builtinTools: [],
+  toolSlots: [],
+  instructions: "",
+  handoffs: [],
+  ...overrides
+})
+
+const allThinkingTexts = (body: AnthropicBody): Array<string> =>
+  body.messages.flatMap((m) =>
+    m.role === "assistant" && Array.isArray(m.content)
+      ? (m.content as Array<{ type: string; thinking?: string }>).flatMap((b) =>
+          b.type === "thinking" ? [b.thinking ?? ""] : []
+        )
+      : []
+  )
+
+const allToolNamesCalled = (body: AnthropicBody): Array<string> =>
+  body.messages.flatMap((m) =>
+    m.role === "assistant" && Array.isArray(m.content)
+      ? (m.content as Array<{ type: string; name?: string }>).flatMap((b) => (b.type === "tool_use" && b.name ? [b.name] : []))
+      : []
+  )
+
+describe("Phase 3: Multi-Stage Persistent Workflow Agents", () => {
+  it.live(
+    "isolates persistent stage tool traces & thinking across turns, persists stage handoffs, chains stage_rollouts, and reports per-stage Thinking Health",
+    () =>
+      Effect.gen(function* () {
+        const researchBodies: Array<AnthropicBody> = []
+        const writerBodies: Array<AnthropicBody> = []
+        let researchTurn = 0
+        let writerTurn = 0
+
+        const fake = enforcingAnthropic({
+          reply: (body) => {
+            const text = JSON.stringify(body)
+            const isResearch = text.includes("STAGE_PERSISTENT_RESEARCH_INSTR")
+            if (isResearch) {
+              researchBodies.push(body)
+              // Look only at messages AFTER the last user turn (i.e. inside the active tool loop).
+              const lastUserIdx = body.messages.findLastIndex(
+                (m) =>
+                  m.role === "user" &&
+                  (typeof m.content === "string" ||
+                    !(m.content as Array<{ type: string }>).some((b) => b.type === "tool_result"))
+              )
+              const activeLoopHasDice = body.messages
+                .slice(Math.max(0, lastUserIdx))
+                .some(
+                  (m) =>
+                    m.role === "assistant" &&
+                    Array.isArray(m.content) &&
+                    (m.content as Array<{ type: string; name?: string }>).some(
+                      (b) => b.type === "tool_use" && b.name === "roll_dice"
+                    )
+                )
+              if (!activeLoopHasDice) {
+                researchTurn++
+                return {
+                  thinking: `Research roll thought ${researchTurn}.`,
+                  call: { name: "roll_dice", input: { expression: "1d20", reason: `Check ${researchTurn}` } }
+                }
+              }
+              return {
+                thinking: `Research handoff thought ${researchTurn}.`,
+                call: {
+                  name: "finish_stage",
+                  input: {
+                    brief: `RESEARCH_BRIEF_TURN_${researchTurn}: vault latch is brass.`
+                  }
+                }
+              }
+            }
+            writerBodies.push(body)
+            writerTurn++
+            return {
+              thinking: `Writer thought ${writerTurn}.`,
+              text: `Mira acts on turn ${writerTurn}.`
+            }
+          }
+        })
+        const mock = yield* Effect.acquireRelease(
+          Effect.promise(() => startMockProvider(fake.handler)),
+          (m) => Effect.promise(() => m.close())
+        )
+        const api = yield* client()
+        const reader = yield* Reader
+        const writer = yield* Writer
+        const user = yield* api.Whoami()
+
+        const wfDoc: WorkflowDoc = {
+          schema_version: WORKFLOW_SCHEMA_VERSION,
+          slots: {
+            models: [builtinModelSlot("main"), builtinModelSlot("agent")],
+            presets: [builtinPresetSlot("main"), builtinPresetSlot("agent")],
+            tools: []
+          },
+          stages: [
+            makeStage({
+              id: "research",
+              name: "Research",
+              continuity: "persistent",
+              contextMode: "append_only",
+              thinkingPreservation: "all",
+              builtinTools: ["roll_dice"],
+              instructions: "STAGE_PERSISTENT_RESEARCH_INSTR gather clues and hand off.",
+              handoffs: [{ to: "reply", mode: "required" }]
+            }),
+            makeReplyStage({
+              after: ["research"],
+              continuity: "persistent",
+              contextMode: "append_only",
+              thinkingPreservation: "all"
+            })
+          ]
+        }
+        const wfRef = yield* api.CreateWorkflow({ label: "Persistent Research + Writer", doc: wfDoc })
+        const presetEntity = yield* writer.CreateEntity({
+          userId: user.id,
+          kind: "preset",
+          label: "Append-Only Workflow Preset",
+          subtitle: "",
+          schemaVersion: 1,
+          origin: "user",
+          sourcePath: null,
+          doc: builtinAppendOnlyRpPresetDoc
+        })
+
+        // Turn 1
+        const first = yield* generateReply(api, {
+          connection: { kind: "anthropic", baseUrl: mock.url, apiKey: "sk-ant-made-up-for-tests-0000" },
+          modelKey: "claude-opus-5-5",
+          model: { tools: true },
+          content: "Inspect the vault door.",
+          before: (c) =>
+            Effect.gen(function* () {
+              const conns = yield* api.ListConnections()
+              const connId = conns[0]!.id
+              const models = yield* api.ListModels({ connectionId: connId, includeHidden: false })
+              const mainModelId = models[0]!.id
+              yield* api.SetSlotModelBinding({
+                scopeKey: slotScopeKey(wfRef.id, "builtin", "model", "agent"),
+                picks: [formatModelSlotPick({ connection: connId, model: mainModelId })]
+              })
+              yield* api.SetSlotPresetBinding({
+                scopeKey: slotScopeKey(wfRef.id, "builtin", "preset", "agent"),
+                binding: { ref: presetEntity.ref.id }
+              })
+              yield* writer.AddStateEvent({
+                userId: user.id,
+                chatId: c.id,
+                slotId: null,
+                versionId: null,
+                scope: null,
+                data: { key: "preset.binding", value: { ref: presetEntity.ref.id } }
+              })
+              yield* api.ChangeThinkingSettings({
+                chatId: c.id,
+                change: { continuity: "persistent", contextMode: "append_only", mode: "all" }
+              })
+              yield* api.ChangeCast({
+                chatId: c.id,
+                forkId: c.currentForkId,
+                slotId: c.activeLeafSlotId,
+                change: { _tag: "Workflow", ref: wfRef.id }
+              })
+            })
+        })
+        const chatId = first.chat.id
+        const branch1 = yield* api.ReadPath({ chatId, leafSlotId: null, range: { _tag: "Bottom" }, limit: 10 })
+        const leaf1 = branch1.entries.at(-1)!
+
+        // Turn 2
+        const m2 = yield* posted(
+          api.SendMessage({
+            chatId,
+            parentSlotId: leaf1.slotId,
+            branch: false,
+            content: "Turn the latch slowly."
+          })
+        )
+        const r2 = yield* posted(api.Generate({ chatId, parentSlotId: m2.entry.slotId, branch: false }))
+        yield* eventually(() => finished(first.events, r2.entry.version.id) !== undefined)
+
+        // 1. stage_rollouts chain recorded two linked rows for "research"
+        const chain = yield* reader.FindStageRolloutChain({
+          userId: user.id,
+          chatId,
+          leafSlotId: r2.entry.slotId,
+          stageId: "research"
+        })
+        assert.strictEqual(chain.length, 2, "research stage recorded 2 chained rollouts across 2 turns")
+        assert.isNull(chain[0]!.parentStageRolloutId)
+        assert.strictEqual(chain[1]!.parentStageRolloutId, chain[0]!.rolloutId)
+
+        // 2. Research Turn 2 initial request sees its own Turn 1 tool call & thinking, NEVER Writer's thinking!
+        assert.isAtLeast(researchBodies.length, 3)
+        const researchTurn2FirstReq = researchBodies[2]!
+        const resT2Thinking = allThinkingTexts(researchTurn2FirstReq)
+        const resT2Tools = allToolNamesCalled(researchTurn2FirstReq)
+        assert.include(resT2Tools, "roll_dice", "Persistent Research replays its own Turn 1 roll_dice call")
+        assert.include(resT2Thinking, "Research roll thought 1.", "Persistent Research keeps its own Turn 1 thinking")
+        assert.notInclude(resT2Thinking, "Writer thought 1.", "Research NEVER sees Writer's thinking")
+
+        // 3. Writer Turn 2 sees persisted Turn 1 & Turn 2 briefs + its OWN Turn 1 thinking, NEVER Research's tools/thinking!
+        assert.strictEqual(writerBodies.length, 2)
+        const writerTurn2 = writerBodies[1]!
+        const writerT2Json = JSON.stringify(writerTurn2)
+        const writerT2Thinking = allThinkingTexts(writerTurn2)
+        const writerT2Tools = allToolNamesCalled(writerTurn2)
+        assert.include(writerT2Json, "RESEARCH_BRIEF_TURN_1", "Writer replays Turn 1 persisted handoff brief")
+        assert.include(writerT2Json, "RESEARCH_BRIEF_TURN_2", "Writer receives Turn 2 persisted handoff brief")
+        assert.include(writerT2Thinking, "Writer thought 1.", "Writer preserves its own Turn 1 signed thinking")
+        assert.notInclude(writerT2Thinking, "Research roll thought 1.", "Writer NEVER sees Research's thinking")
+        assert.notInclude(writerT2Tools, "roll_dice", "Writer NEVER sees Research's tool calls")
+
+        // 4. All enforcingAnthropic verdicts passed with zero invalidations or drops!
+        assert.isTrue(
+          fake.verdicts.every((v) => v.verdict.ok && !(v.verdict.dropped?.length ?? 0)),
+          JSON.stringify(fake.verdicts.map((v) => v.verdict))
+        )
+
+        // 5. CacheWarmth surfaces per-stage Thinking Health rows for both stages
+        const warmth = yield* api.GetNextContext({ chatId, leafSlotId: r2.entry.slotId })
+        const stagesHealth = warmth.thinking?.health?.stages
+        assert.isDefined(stagesHealth, "multi-stage workflow populates thinking.health.stages")
+        assert.strictEqual(stagesHealth!.length, 2)
+        const resHealth = stagesHealth!.find((s) => s.stageId === "research")!
+        const repHealth = stagesHealth!.find((s) => s.stageId === "reply")!
+        assert.strictEqual(resHealth.continuity, "persistent")
+        assert.strictEqual(resHealth.contextMode, "append_only")
+        assert.strictEqual(resHealth.mode, "all")
+        assert.isTrue(resHealth.healthy)
+        assert.strictEqual(repHealth.continuity, "persistent")
+        assert.strictEqual(repHealth.contextMode, "append_only")
+        assert.isTrue(repHealth.healthy)
+      }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+
+  it.live(
+    "surfaces deterministic active_target_briefs to a per_turn upstream stage feeding an append_only Writer and gates pin_context by consumer presence",
+    () =>
+      Effect.gen(function* () {
+        const researchBodies: Array<AnthropicBody> = []
+        let researchTurn = 0
+        let writerTurn = 0
+
+        const fake = enforcingAnthropic({
+          reply: (body) => {
+            const text = JSON.stringify(body)
+            if (text.includes("STAGE_STATELESS_SCOUT")) {
+              researchBodies.push(body)
+              researchTurn++
+              return {
+                thinking: `Scout thought ${researchTurn}.`,
+                call: {
+                  name: "finish_stage",
+                  input: { brief: `SCOUT_EPOCH_BRIEF_${researchTurn}: hidden pier.` }
+                }
+              }
+            }
+            writerTurn++
+            return {
+              thinking: `Writer thought ${writerTurn}.`,
+              text: `Mira walks the pier on turn ${writerTurn}.`
+            }
+          }
+        })
+        const mock = yield* Effect.acquireRelease(
+          Effect.promise(() => startMockProvider(fake.handler)),
+          (m) => Effect.promise(() => m.close())
+        )
+        const api = yield* client()
+        const writer = yield* Writer
+        const user = yield* api.Whoami()
+
+        // Workflow A: per_turn + constructed Research (with pin_context) -> append_only Writer
+        const mixedDoc: WorkflowDoc = {
+          schema_version: WORKFLOW_SCHEMA_VERSION,
+          slots: {
+            models: [builtinModelSlot("main"), builtinModelSlot("agent")],
+            presets: [builtinPresetSlot("main"), builtinPresetSlot("agent")],
+            tools: []
+          },
+          stages: [
+            makeStage({
+              id: "scout",
+              name: "Scout",
+              continuity: "per_turn",
+              contextMode: "constructed",
+              builtinTools: ["pin_context", "unpin_context"],
+              instructions: "STAGE_STATELESS_SCOUT scout the scene.",
+              handoffs: [{ to: "reply", mode: "required" }]
+            }),
+            makeReplyStage({
+              after: ["scout"],
+              continuity: "persistent",
+              contextMode: "append_only",
+              thinkingPreservation: "all"
+            })
+          ]
+        }
+        const mixedWf = yield* api.CreateWorkflow({ label: "Stateless Scout + Append-Only Writer", doc: mixedDoc })
+        const presetEntity = yield* writer.CreateEntity({
+          userId: user.id,
+          kind: "preset",
+          label: "Append-Only Writer Preset",
+          subtitle: "",
+          schemaVersion: 1,
+          origin: "user",
+          sourcePath: null,
+          doc: builtinAppendOnlyRpPresetDoc
+        })
+
+        // Turn 1
+        const first = yield* generateReply(api, {
+          connection: { kind: "anthropic", baseUrl: mock.url, apiKey: "sk-ant-made-up-for-tests-0000" },
+          modelKey: "claude-opus-5-5",
+          model: { tools: true },
+          content: "Scan the harbor.",
+          before: (c) =>
+            Effect.gen(function* () {
+              const conns = yield* api.ListConnections()
+              const connId = conns[0]!.id
+              const models = yield* api.ListModels({ connectionId: connId, includeHidden: false })
+              yield* api.SetSlotModelBinding({
+                scopeKey: slotScopeKey(mixedWf.id, "builtin", "model", "agent"),
+                picks: [formatModelSlotPick({ connection: connId, model: models[0]!.id })]
+              })
+              yield* writer.AddStateEvent({
+                userId: user.id,
+                chatId: c.id,
+                slotId: null,
+                versionId: null,
+                scope: null,
+                data: { key: "preset.binding", value: { ref: presetEntity.ref.id } }
+              })
+              yield* api.ChangeThinkingSettings({
+                chatId: c.id,
+                change: { continuity: "persistent", contextMode: "append_only", mode: "all" }
+              })
+              yield* api.ChangeCast({
+                chatId: c.id,
+                forkId: c.currentForkId,
+                slotId: c.activeLeafSlotId,
+                change: { _tag: "Workflow", ref: mixedWf.id }
+              })
+            })
+        })
+        const chatId = first.chat.id
+        const branch1 = yield* api.ReadPath({ chatId, leafSlotId: null, range: { _tag: "Bottom" }, limit: 10 })
+        const leaf1 = branch1.entries.at(-1)!
+
+        // Turn 2
+        const m2 = yield* posted(
+          api.SendMessage({
+            chatId,
+            parentSlotId: leaf1.slotId,
+            branch: false,
+            content: "Check under the pier."
+          })
+        )
+        const r2 = yield* posted(api.Generate({ chatId, parentSlotId: m2.entry.slotId, branch: false }))
+        yield* eventually(() => finished(first.events, r2.entry.version.id) !== undefined)
+
+        assert.strictEqual(researchBodies.length, 2)
+        // 1. Because Scout itself is constructed (a consumer exists!), pin_context WAS offered to Scout
+        const mixedToolNames = (researchBodies[0]!.tools ?? []).map((t) => t.name)
+        assert.include(mixedToolNames, "pin_context", "pin_context stays available when at least one stage is constructed")
+
+        // 2. On Turn 2, stateless per_turn Scout deterministically receives Turn 1's active persisted brief!
+        const scoutT2Json = JSON.stringify(researchBodies[1]!)
+        assert.include(scoutT2Json, "active_target_brief", "per_turn upstream stage receives active_target_brief")
+        assert.include(
+          scoutT2Json,
+          "SCOUT_EPOCH_BRIEF_1",
+          "per_turn upstream stage sees Turn 1 brief still active in append_only target's epoch"
+        )
+
+        // 3. Switch to an ALL-append_only workflow (both Scout and Reply are append_only) -> pin_context MUST be omitted!
+        const allAppendDoc: WorkflowDoc = {
+          ...mixedDoc,
+          stages: mixedDoc.stages.map((s) =>
+            s.id === "scout" ? { ...s, continuity: "persistent" as const, contextMode: "append_only" as const } : s
+          )
+        }
+        const allAppendWf = yield* api.CreateWorkflow({ label: "All Append-Only", doc: allAppendDoc })
+        const conns = yield* api.ListConnections()
+        const connId = conns[0]!.id
+        const models = yield* api.ListModels({ connectionId: connId, includeHidden: false })
+        yield* api.SetSlotModelBinding({
+          scopeKey: slotScopeKey(allAppendWf.id, "builtin", "model", "agent"),
+          picks: [formatModelSlotPick({ connection: connId, model: models[0]!.id })]
+        })
+        yield* api.ChangeCast({
+          chatId,
+          forkId: first.chat.currentForkId,
+          slotId: r2.entry.slotId,
+          change: { _tag: "Workflow", ref: allAppendWf.id }
+        })
+        const m3 = yield* posted(
+          api.SendMessage({
+            chatId,
+            parentSlotId: r2.entry.slotId,
+            branch: false,
+            content: "Proceed inside."
+          })
+        )
+        const r3 = yield* posted(api.Generate({ chatId, parentSlotId: m3.entry.slotId, branch: false }))
+        yield* eventually(() => finished(first.events, r3.entry.version.id) !== undefined)
+
+        assert.strictEqual(researchBodies.length, 3)
+        const allAppendToolNames = (researchBodies[2]!.tools ?? []).map((t) => t.name)
+        assert.notInclude(
+          allAppendToolNames,
+          "pin_context",
+          "pin_context is omitted when no enabled stage is constructed"
+        )
+        assert.notInclude(
+          allAppendToolNames,
+          "unpin_context",
+          "unpin_context is omitted when no enabled stage is constructed"
+        )
+      }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+})

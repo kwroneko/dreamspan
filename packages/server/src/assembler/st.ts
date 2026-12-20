@@ -513,6 +513,10 @@ const mergeMessages = (
 ): Array<StMessage> => {
   const startsWithGroupName = (text: string) => names.group.some((name) => text.startsWith(`${name}: `))
   const messages = input.map((original) => {
+    if (original.workshopMessage) {
+      const { name: _name, ...rest } = original
+      return rest
+    }
     let { content, role } = original
     if (role === "system" && original.name === "example_assistant") {
       if (names.char && !content.startsWith(`${names.char}: `) && !startsWithGroupName(content)) {
@@ -544,7 +548,14 @@ const mergeMessages = (
   const merged: Array<StMessage> = []
   for (const message of messages) {
     const last = merged.at(-1)
-    if (last && last.role === message.role && message.content && Boolean(last.summary) === Boolean(message.summary)) {
+    if (
+      last &&
+      !last.workshopMessage &&
+      !message.workshopMessage &&
+      last.role === message.role &&
+      message.content &&
+      Boolean(last.summary) === Boolean(message.summary)
+    ) {
       merged[merged.length - 1] = {
         ...last,
         content: `${last.content}\n\n${message.content}`,

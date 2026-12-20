@@ -107,7 +107,7 @@ describe("Phase 2: opt-in Append-Only RP", () => {
           connection: { kind: "anthropic", baseUrl: mock.url, apiKey: "sk-ant-made-up-for-tests-0000" },
           modelKey: "claude-opus-5-5",
           model: {},
-          message: "Hello Mira."
+          content: "Hello Mira."
         })
         const chatId = first.chat.id
         const branch1 = yield* api.ReadPath({ chatId, leafSlotId: null, range: { _tag: "Bottom" }, limit: 10 })
@@ -140,7 +140,7 @@ describe("Phase 2: opt-in Append-Only RP", () => {
             content: "Tell me about the lantern."
           })
         )
-        const r2 = yield* api.Generate({ chatId, parentSlotId: m2.entry.slotId, branch: false })
+        const r2 = yield* posted(api.Generate({ chatId, parentSlotId: m2.entry.slotId, branch: false }))
         yield* eventually(() => finished(first.events, r2.entry.version.id) !== undefined)
 
         // Verify lore reminder was persisted in turn_reminders on m2
@@ -159,7 +159,7 @@ describe("Phase 2: opt-in Append-Only RP", () => {
             content: "Does the lantern flicker?"
           })
         )
-        const r3 = yield* api.Generate({ chatId, parentSlotId: m3.entry.slotId, branch: false })
+        const r3 = yield* posted(api.Generate({ chatId, parentSlotId: m3.entry.slotId, branch: false }))
         yield* eventually(() => finished(first.events, r3.entry.version.id) !== undefined)
 
         // Lore entry was persisted ONCE (not duplicated on m3)
