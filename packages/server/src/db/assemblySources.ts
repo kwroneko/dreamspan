@@ -1302,7 +1302,8 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
     providerCompactions: (leaf, stageId) =>
       Effect.gen(function* () {
         const path = yield* activePathSlots(sql, chatId, leaf)
-        const slotDepths = new Map(path.map((p) => [p.slotId, p.depth]))
+        // 0-based display-path positions matching `lcmLayer.ts` `cursorDepth` and `lcmPlanning.ts`.
+        const slotDepths = new Map(path.map((p, idx) => [p.slotId, idx]))
         const rows = yield* validCompactionsOnPath(sql, chatId, path, {
           stageId: stageId ?? settings.stageId ?? "",
           activeOnly: true

@@ -175,13 +175,21 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
         const fullPath = yield* activePathSlots(sql, chatId, leafSlotId)
         const activeCompactions = yield* validCompactionsOnPath(sql, chatId, fullPath, { stageId: "", activeOnly: true })
         if (activeCompactions.length > 0) {
-          const slotDepths = new Map(fullPath.map((p) => [p.slotId, p.depth]))
+          const replyModel = yield* Effect.flatMap(AssemblySources, (s) =>
+            s.model(state.modelBindings[""] ?? null)
+          ).pipe(
+            Effect.provide(sources.layer),
+            Effect.catchTag("AssemblyFailed", () => Effect.succeed(null))
+          )
+          const scopeModel = replyModel ?? usable
+          // Use 0-based display-path positions matching `layer.cursorDepth` (`newest.to - 1`).
+          const slotDepths = new Map(fullPath.map((p, idx) => [p.slotId, idx]))
           const scope = compactionScopeKey({
-            kind: usable.kind,
-            provider: usable.provider,
-            api: usable.api,
-            connectionId: usable.connectionId,
-            key: usable.key
+            kind: scopeModel.kind,
+            provider: scopeModel.provider,
+            api: scopeModel.api,
+            connectionId: scopeModel.connectionId,
+            key: scopeModel.key
           })
           const selectedComp = selectActiveCompaction(
             activeCompactions.map((row) => ({

@@ -932,7 +932,12 @@ export interface ProvidersShape {
     readonly userId: UserId
     readonly connectionId: ConnectionId
     readonly modelId: ModelId
-    readonly payload: Readonly<Record<string, unknown>>
+    /** Full pi-ai Context to serialize through the provider's wire pipeline (messages/system/tools or Responses input). */
+    readonly context?: PiContext
+    /** Optional pre-serialized payload overrides (merged on top of captured context payload, or used directly if context is omitted). */
+    readonly payload?: Readonly<Record<string, unknown>>
+    /** Prior active native compaction to prepend when chaining a second/subsequent native compaction. */
+    readonly priorCompaction?: import("./compaction.ts").ActiveProviderCompaction
     readonly instructions: string
     readonly attribution: {
       readonly chatId: ChatId | null
@@ -2541,6 +2546,7 @@ export const layer = (options: ProvidersOptions = {}) =>
           /** The wire's signed-thinking binding, and the payload as it went out (thinkingBinding.ts). */
           binding: undefined as ThinkingBinding | undefined,
           sent: null as Record<string, unknown> | null,
+          compactionPrefixes: undefined as ReadonlyMap<string, string> | undefined,
           signed: { sent: false, dropped: false },
           /** The network route the request took, once one was chosen. */
           route: null as RequestRoute | null,
@@ -2603,7 +2609,8 @@ export const layer = (options: ProvidersOptions = {}) =>
                     modelId: model.id,
                     connectionStamp
                   },
-                  state.binding.reply?.(message, piModel)
+                  state.binding.reply?.(message, piModel),
+                  state.compactionPrefixes
                 )
               }
             : message
@@ -3195,7 +3202,8 @@ export const layer = (options: ProvidersOptions = {}) =>
                     model.upstream,
                     model.overrides,
                     prepared.connection.compat,
-                    prepared.settings
+                    prepared.settings,
+                    { ...prepared.connection, provider: prepared.provider }
                   )
                   const transformed = transforms.reduce(
                     (current, t) =>
@@ -3228,6 +3236,7 @@ export const layer = (options: ProvidersOptions = {}) =>
                           ...(withCompaction.compactionPrefixes ?? [])
                         ])
                       : undefined
+                  state.compactionPrefixes = mergedCompactionPrefixes
                   // Last: signed thinking the provider would refuse is left out (thinkingBinding.ts).
                   const binding = registry.thinkingBindings.list().find((b) => b.appliesTo(target))
                   const bound = binding
@@ -5277,79 +5286,8 @@ export const layer = (options: ProvidersOptions = {}) =>
                   )
                   if (!allowed)
                     return yield* providerError("budget_held", "The compaction request is held at its limit.")
-                  const doFetch = fetchFor(prepared, () => {})
-                  const base = prepared.baseUrl.replace(/\/+$/, "")
-                  let url: string
-                  let body: Record<string, unknown>
-                  let coveredPrefixHash: string | null = null
-                  const headers: Record<string, string> = {
-                    ...prepared.headers,
-                    "content-type": "application/json"
-                  }
-                  if (format === "anthropic_compaction") {
-                    url = base.endsWith("/v1") ? `${base}/messages` : `${base}/v1/messages`
-                    const { stream: _s, betas: _b, thinking: _t, ...rest } = req.payload
-                    void _s
-                    void _b
-                    void _t
-                    const preCompPayload: Record<string, unknown> = {
-                      ...rest,
-                      model: model.key
-                    }
-                    coveredPrefixHash = computeAnthropicCoveredPrefixHash(preCompPayload, {
-                      connectionId: prepared.connection.id,
-                      modelId: model.id,
-                      connectionStamp
-                    })
-                    body = {
-                      ...preCompPayload,
-                      max_tokens: typeof rest.max_tokens === "number" ? rest.max_tokens : 4096,
-                      stream: false,
-                      compaction: {
-                        type: "summarize",
-                        instructions: req.instructions
-                      }
-                    }
-                    headers["anthropic-version"] = "2023-06-01"
-                    const existingBeta = headers["anthropic-beta"]
-                    headers["anthropic-beta"] = existingBeta
-                      ? `${existingBeta},${ANTHROPIC_COMPACT_BETA}`
-                      : ANTHROPIC_COMPACT_BETA
-                    if (prepared.apiKey) {
-                      if (prepared.settings.auth === "bearer") headers["authorization"] = `Bearer ${prepared.apiKey}`
-                      else headers["x-api-key"] = prepared.apiKey
-                    }
-                  } else {
-                    url = base.endsWith("/responses") ? `${base}/compact` : `${base}/responses/compact`
-                    const input = Array.isArray(req.payload.input) ? req.payload.input : []
-                    body = {
-                      model: model.key,
-                      input,
-                      ...(req.instructions ? { instructions: req.instructions } : {})
-                    }
-                    if (prepared.apiKey) headers["authorization"] = `Bearer ${prepared.apiKey}`
-                  }
-                  const response = yield* Effect.tryPromise({
-                    try: () => doFetch(url, { method: "POST", headers, body: JSON.stringify(body) }),
-                    catch: (error) =>
-                      providerError("network", prepared.scrub(error instanceof Error ? error.message : String(error)))
-                  })
-                  const rawText = yield* Effect.tryPromise({
-                    try: () => response.text(),
-                    catch: (error) =>
-                      providerError("network", prepared.scrub(error instanceof Error ? error.message : String(error)))
-                  })
-                  if (!response.ok) {
-                    const err = providerError(
-                      response.status === 401 || response.status === 403
-                        ? "auth"
-                        : response.status === 429
-                          ? "rate_limited"
-                          : "bad_request",
-                      prepared.scrub(`Compaction failed (${response.status}): ${rawText.slice(0, 400)}`),
-                      { status: response.status }
-                    )
-                    yield* fromStorage(
+                  const closeFailed = (err: ProviderError) =>
+                    fromStorage(
                       writer.CloseLlmRequest({
                         userId: req.userId,
                         request: {
@@ -5374,23 +5312,175 @@ export const layer = (options: ProvidersOptions = {}) =>
                           error: { class: err.reason, message: err.message }
                         }
                       })
-                    ).pipe(Effect.ignore)
-                    return yield* err
+                    ).pipe(Effect.ignore, Effect.andThen(Effect.fail(err)))
+
+                  const effective = resolveModel(
+                    model.key,
+                    model.upstream,
+                    model.overrides,
+                    prepared.connection.compat,
+                    prepared.settings,
+                    { ...prepared.connection, provider: prepared.provider }
+                  )
+                  const target: RequestTarget = {
+                    kind: prepared.kind.id,
+                    api: prepared.api,
+                    provider: prepared.provider,
+                    model: model.key
+                  }
+                  let serializedPayload: Record<string, unknown> = { ...(req.payload ?? {}) }
+                  if (req.context) {
+                    const piModel = yield* Effect.tryPromise({
+                      try: () =>
+                        buildPiModel(prepared, model, effective, registry.thinkingBindings.list(), false),
+                      catch: (error) => providerError("unknown", `could not prepare compaction model: ${String(error)}`)
+                    }).pipe(Effect.catch((err) => closeFailed(err)))
+                    const CAPTURE_SENTINEL = Symbol("compact-payload-capture")
+                    let captured: Record<string, unknown> | undefined
+                    yield* Effect.promise(async () => {
+                      const events = prepared.kind.streams.streamSimple(piModel, normalizeContext(req.context!), {
+                        apiKey: TRANSPORT_AUTH,
+                        env: {},
+                        maxRetries: 0,
+                        headers: prepared.headers,
+                        onPayload: (payload: unknown) => {
+                          captured = structuredClone(payload) as Record<string, unknown>
+                          throw CAPTURE_SENTINEL
+                        },
+                        fetch: () => Promise.reject(CAPTURE_SENTINEL)
+                      })
+                      await events.result().catch(() => undefined)
+                    })
+                    if (captured) {
+                      const initialBase = req.payload ? merged(captured, req.payload) : captured
+                      const transforms = registry.transforms.list().filter((t) => t.appliesTo(target))
+                      const transformed = transforms.reduce(
+                        (current, t) =>
+                          t.transform(current, {
+                            target,
+                            messages: req.context!.messages,
+                            breakpoints: [],
+                            cacheLayout: effective.cacheLayout.value,
+                            settings: prepared.settings
+                          }),
+                        initialBase
+                      )
+                      const shimmed = applyShims(registry.shims.list(), transformed, target, undefined)
+                      serializedPayload = limitImages(shimmed.payload, effective.maxImages.value)
+                    }
+                  }
+                  const withPrior = req.priorCompaction
+                    ? injectNativeCompaction(prepared.api, serializedPayload, req.priorCompaction)
+                    : { payload: serializedPayload }
+                  const wirePayload = withPrior.payload
+
+                  const rawFetch = fetchFor(prepared, () => {})
+                  const transportFetch = prepared.kind.transport
+                    ? prepared.kind.transport(rawFetch, {
+                        apiKey: prepared.apiKey,
+                        baseUrl: prepared.baseUrl,
+                        settings: prepared.settings,
+                        aside: rawFetch
+                      })
+                    : rawFetch
+                  const base = prepared.baseUrl.replace(/\/+$/, "")
+                  let url: string
+                  let body: Record<string, unknown>
+                  let coveredPrefixHash: string | null = null
+                  const headers: Record<string, string> = {
+                    ...prepared.headers,
+                    "content-type": "application/json"
+                  }
+                  if (format === "anthropic_compaction") {
+                    url = base.endsWith("/v1") ? `${base}/messages` : `${base}/v1/messages`
+                    const { stream: _s, betas: _b, thinking: _t, ...rest } = wirePayload
+                    void _s
+                    void _b
+                    void _t
+                    const preCompPayload: Record<string, unknown> = {
+                      ...rest,
+                      model: model.key
+                    }
+                    coveredPrefixHash = computeAnthropicCoveredPrefixHash(
+                      preCompPayload,
+                      {
+                        connectionId: prepared.connection.id,
+                        modelId: model.id,
+                        connectionStamp
+                      },
+                      withPrior.compactionPrefixes
+                    )
+                    body = {
+                      ...preCompPayload,
+                      max_tokens: typeof rest.max_tokens === "number" ? rest.max_tokens : 4096,
+                      stream: false,
+                      compaction: {
+                        type: "summarize",
+                        instructions: req.instructions
+                      }
+                    }
+                    headers["anthropic-version"] = "2023-06-01"
+                    const existingBeta = headers["anthropic-beta"]
+                    headers["anthropic-beta"] = existingBeta
+                      ? `${existingBeta},${ANTHROPIC_COMPACT_BETA}`
+                      : ANTHROPIC_COMPACT_BETA
+                    if (!prepared.kind.transport && prepared.apiKey) {
+                      if (prepared.settings.auth === "bearer") headers["authorization"] = `Bearer ${prepared.apiKey}`
+                      else headers["x-api-key"] = prepared.apiKey
+                    }
+                  } else {
+                    url = base.endsWith("/responses") ? `${base}/compact` : `${base}/responses/compact`
+                    const input = Array.isArray(wirePayload.input) ? wirePayload.input : []
+                    const combinedInstructions = [
+                      typeof wirePayload.instructions === "string" ? wirePayload.instructions.trim() : "",
+                      req.instructions.trim()
+                    ]
+                      .filter(Boolean)
+                      .join("\n\n")
+                    body = {
+                      model: model.key,
+                      input,
+                      ...(combinedInstructions ? { instructions: combinedInstructions } : {})
+                    }
+                    if (!prepared.kind.transport && prepared.apiKey) {
+                      headers["authorization"] = `Bearer ${prepared.apiKey}`
+                    }
+                  }
+                  const response = yield* Effect.tryPromise({
+                    try: () => transportFetch(url, { method: "POST", headers, body: JSON.stringify(body) }),
+                    catch: (error) =>
+                      providerError("network", prepared.scrub(error instanceof Error ? error.message : String(error)))
+                  }).pipe(Effect.catch((err) => closeFailed(err)))
+                  const rawText = yield* Effect.tryPromise({
+                    try: () => response.text(),
+                    catch: (error) =>
+                      providerError("network", prepared.scrub(error instanceof Error ? error.message : String(error)))
+                  }).pipe(Effect.catch((err) => closeFailed(err)))
+                  if (!response.ok) {
+                    const err = providerError(
+                      response.status === 401 || response.status === 403
+                        ? "auth"
+                        : response.status === 429
+                          ? "rate_limited"
+                          : "bad_request",
+                      prepared.scrub(`Compaction failed (${response.status}): ${rawText.slice(0, 400)}`),
+                      { status: response.status }
+                    )
+                    return yield* closeFailed(err)
                   }
                   let parsedJson: unknown
                   try {
                     parsedJson = JSON.parse(rawText)
                   } catch {
-                    return yield* providerError("unknown", "Compaction response was not valid JSON.")
+                    return yield* closeFailed(providerError("unknown", "Compaction response was not valid JSON."))
                   }
                   const parsed =
                     format === "anthropic_compaction"
                       ? parseAnthropicCompactionResponse(parsedJson)
                       : parseOpenAICompactionResponse(parsedJson)
                   if (!parsed) {
-                    return yield* providerError(
-                      "bad_request",
-                      `Provider response did not include a ${format} block.`
+                    return yield* closeFailed(
+                      providerError("bad_request", `Provider response did not include a ${format} block.`)
                     )
                   }
                   const nowTs = Date.now()

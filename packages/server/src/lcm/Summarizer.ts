@@ -14,7 +14,11 @@ import { ChatHub } from "../chat/ChatHub.ts"
 import { Reader, Writer } from "../db/Database.ts"
 import type { SummaryJob } from "../db/lcmJobs.ts"
 import { ProviderError, Providers } from "../providers/Providers.ts"
-import { nativeCompactionFormat } from "../providers/compaction.ts"
+import {
+  compactionScopeKey,
+  nativeCompactionFormat,
+  type ActiveProviderCompaction
+} from "../providers/compaction.ts"
 import { JudgeUnavailable } from "../decision/RefusalJudge.ts"
 import { SummaryChecks } from "./OutputChecks.ts"
 import { clipSummary } from "./summaryTool.ts"
@@ -218,12 +222,50 @@ export function makeSummarizer(pool: boolean) {
               [],
               workshopPiTools.length ? workshopPiTools : undefined
             )
+            // If an active same-scope native compaction immediately precedes this chunk, chain from
+            // it so earlier turns [1..k] are preserved inside the cumulative compaction instead of dropped.
+            const targetScope = compactionScopeKey({
+              kind: model.kind,
+              provider: model.provider,
+              api: model.api,
+              connectionId: model.connectionId,
+              key: model.key
+            })
+            const priorRows = yield* reader
+              .FindActiveProviderCompactions({
+                userId: job.userId,
+                chatId: job.chatId,
+                ...(job.forkId ? { forkId: job.forkId } : {}),
+                leafSlotId: job.lastSlotId,
+                stageId: "",
+                scopeKey: targetScope
+              })
+              .pipe(Effect.orElseSucceed(() => []))
+            const priorRow = priorRows.find((r) => r.lastSlotId !== job.lastSlotId)
+            const priorCompaction: ActiveProviderCompaction | undefined = priorRow
+              ? {
+                  id: priorRow.id,
+                  scopeKey: priorRow.scopeKey,
+                  providerKind: priorRow.providerKind,
+                  format: priorRow.format,
+                  firstSlotId: priorRow.firstSlotId,
+                  lastSlotId: priorRow.lastSlotId,
+                  slotCount: priorRow.slotCount,
+                  contentText: priorRow.contentText,
+                  payloadJson: priorRow.payloadJson,
+                  coveredPrefixHash: priorRow.coveredPrefixHash,
+                  tokenCount: priorRow.tokenCount,
+                  degraded: false
+                }
+              : undefined
             const compacted = yield* providers
               .compact({
                 userId: job.userId,
                 connectionId: model.connectionId as ConnectionId,
                 modelId: model.modelId as ModelId,
+                context: compactReq.context,
                 payload: compactReq.payload,
+                ...(priorCompaction ? { priorCompaction } : {}),
                 instructions: snapshot.summaryJob.tail,
                 attribution: { chatId: job.chatId, rolloutId: id }
               })
@@ -244,6 +286,7 @@ export function makeSummarizer(pool: boolean) {
                 scopeKey: compacted.value.scopeKey,
                 providerKind: compacted.value.providerKind,
                 modelId: model.modelId,
+                ...(priorCompaction ? { parentCompactionId: priorCompaction.id } : {}),
                 format: compacted.value.format,
                 contentText: compacted.value.contentText,
                 payloadJson: compacted.value.payloadJson,

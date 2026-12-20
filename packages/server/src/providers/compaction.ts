@@ -2,7 +2,14 @@
 // scope isolation, cross-provider handoff, and switch-back selection (spec/THINKING-PRESERVATION.md §5).
 import { createHash } from "node:crypto"
 import type { ProviderCompactionFormat } from "@dreamspan/shared/thinkingPreservation.ts"
-import { ANTHROPIC_COMPACT_BETA, anthropicBinding, keyOf, thinkingRecord } from "./thinkingBinding.ts"
+import {
+  ANTHROPIC_COMPACT_BETA,
+  anthropicBinding,
+  encodeCoveredPrefixHash,
+  headDigestOf,
+  keyOf,
+  thinkingRecord
+} from "./thinkingBinding.ts"
 
 export interface CompactionTarget {
   readonly kind: string
@@ -126,11 +133,16 @@ export const parseOpenAICompactionResponse = (body: unknown): ParsedCompaction |
   }
 }
 
-/** Compute the resumable step-chained prefix hash over the exact pre-compaction Anthropic request. */
+/** Compute the resumable head+step-chained prefix hash over the exact pre-compaction Anthropic request. */
 export const computeAnthropicCoveredPrefixHash = (
   preCompPayload: Record<string, unknown>,
-  written: { readonly connectionId: string; readonly modelId: string; readonly connectionStamp?: string }
-): string => thinkingRecord(anthropicBinding, preCompPayload, written).chain!
+  written: { readonly connectionId: string; readonly modelId: string; readonly connectionStamp?: string },
+  priorCompactionPrefixes?: ReadonlyMap<string, string>
+): string => {
+  const head = headDigestOf(anthropicBinding, preCompPayload)
+  const chain = thinkingRecord(anthropicBinding, preCompPayload, written, undefined, priorCompactionPrefixes).chain!
+  return encodeCoveredPrefixHash(head, chain)
+}
 
 export interface ActiveProviderCompaction {
   readonly id: string
@@ -257,11 +269,22 @@ export const injectNativeCompaction = (
       typeof block.signature === "string" && compaction.coveredPrefixHash
         ? new Map([[keyOf(block.signature), compaction.coveredPrefixHash]])
         : undefined
+    const firstRole =
+      existing.length > 0 && existing[0] !== null && typeof existing[0] === "object"
+        ? (existing[0] as { readonly role?: unknown }).role
+        : undefined
+    const compactionTurn: Array<unknown> = [
+      { role: "user", content: [{ type: "text", text: "[Prior conversation compacted]" }] },
+      { role: "assistant", content: [block] },
+      ...(firstRole === "assistant"
+        ? [{ role: "user", content: [{ type: "text", text: "Continue." }] }]
+        : [])
+    ]
     return {
       payload: {
         ...payload,
         betas: [...betas, ANTHROPIC_COMPACT_BETA],
-        messages: [{ role: "assistant", content: [block] }, ...existing]
+        messages: [...compactionTurn, ...existing]
       },
       ...(prefixes ? { compactionPrefixes: prefixes } : {})
     }

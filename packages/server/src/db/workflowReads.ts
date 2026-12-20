@@ -401,9 +401,9 @@ const WORKFLOW_HEALTH_KEYS = [
   "slot.preset.unbind",
   "slot.tool.binding",
   "slot.tool.unbind",
-  "model.bind",
+  "model.binding",
   "model.unbind",
-  "preset.bind",
+  "preset.binding",
   "preset.unbind"
 ] as const
 

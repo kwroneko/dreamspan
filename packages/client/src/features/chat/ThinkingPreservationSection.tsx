@@ -185,7 +185,9 @@ export function ThinkingPreservationSection({ session }: { session: ChatSession 
             label="Preserve thinking across turns"
             value={mode}
             onValueChange={(next) => {
-              if (!busy) void write({ mode: next })
+              if (!busy) {
+                void write(next === "last_n" && lastN < 1 ? { mode: next, lastN: 5 } : { mode: next })
+              }
             }}
             options={[
               { value: "off", label: "Off" },
@@ -468,11 +470,23 @@ export function ThinkingDefaultsSection({ defaults, change, pending }: SummaryDe
   const rp = defaults?.thinkingDefaults?.rp
   const ws = defaults?.thinkingDefaults?.workshop
   const rpMode = rp?.mode ?? RP_THINKING_BUILTIN.mode
+  const rpLastN = rp?.lastN ?? RP_THINKING_BUILTIN.lastN
   const rpContext = rp?.contextMode ?? RP_THINKING_BUILTIN.contextMode
   const rpContinuity = rp?.continuity ?? RP_THINKING_BUILTIN.continuity
   const rpDirection = rp?.direction ?? RP_THINKING_BUILTIN.direction
   const wsMode = ws?.mode ?? WORKSHOP_THINKING_BUILTIN.mode
+  const wsLastN = ws?.lastN ?? WORKSHOP_THINKING_BUILTIN.lastN
   const wsDirection = ws?.direction ?? WORKSHOP_THINKING_BUILTIN.direction
+  const [rpLastNText, setRpLastNText] = useState(String(Math.max(1, rpLastN || 5)))
+  const [wsLastNText, setWsLastNText] = useState(String(Math.max(1, wsLastN || 5)))
+
+  useEffect(() => {
+    setRpLastNText(String(Math.max(1, rpLastN || 5)))
+  }, [rpLastN])
+
+  useEffect(() => {
+    setWsLastNText(String(Math.max(1, wsLastN || 5)))
+  }, [wsLastN])
 
   const updateRp = (patch: ThinkingPreservationChange) =>
     void change({
@@ -507,7 +521,9 @@ export function ThinkingDefaultsSection({ defaults, change, pending }: SummaryDe
               label="New roleplay thinking mode"
               value={rpMode}
               onValueChange={(mode) => {
-                if (defaults && !pending) updateRp({ mode })
+                if (defaults && !pending) {
+                  updateRp(mode === "last_n" && rpLastN < 1 ? { mode, lastN: 5 } : { mode })
+                }
               }}
               options={[
                 { value: "off", label: "Off" },
@@ -515,6 +531,23 @@ export function ThinkingDefaultsSection({ defaults, change, pending }: SummaryDe
                 { value: "all", label: "All turns" }
               ]}
             />
+            {rpMode === "last_n" && (
+              <Field label="Number of recent replies">
+                <Input
+                  type="number"
+                  min={1}
+                  max={200}
+                  value={rpLastNText}
+                  disabled={!defaults || pending}
+                  onChange={(e) => setRpLastNText(e.target.value)}
+                  onBlur={() => {
+                    const parsed = Math.max(1, Math.min(200, Math.floor(Number(rpLastNText) || 5)))
+                    setRpLastNText(String(parsed))
+                    if (defaults && !pending && parsed !== rpLastN) updateRp({ lastN: parsed })
+                  }}
+                />
+              </Field>
+            )}
           </Fieldset>
           <Fieldset legend="Context discipline">
             <Segmented
@@ -564,7 +597,9 @@ export function ThinkingDefaultsSection({ defaults, change, pending }: SummaryDe
               label="New workshop thinking mode"
               value={wsMode}
               onValueChange={(mode) => {
-                if (defaults && !pending) updateWs({ mode })
+                if (defaults && !pending) {
+                  updateWs(mode === "last_n" && wsLastN < 1 ? { mode, lastN: 5 } : { mode })
+                }
               }}
               options={[
                 { value: "off", label: "Off" },
@@ -572,6 +607,23 @@ export function ThinkingDefaultsSection({ defaults, change, pending }: SummaryDe
                 { value: "all", label: "All turns" }
               ]}
             />
+            {wsMode === "last_n" && (
+              <Field label="Number of recent replies">
+                <Input
+                  type="number"
+                  min={1}
+                  max={200}
+                  value={wsLastNText}
+                  disabled={!defaults || pending}
+                  onChange={(e) => setWsLastNText(e.target.value)}
+                  onBlur={() => {
+                    const parsed = Math.max(1, Math.min(200, Math.floor(Number(wsLastNText) || 5)))
+                    setWsLastNText(String(parsed))
+                    if (defaults && !pending && parsed !== wsLastN) updateWs({ lastN: parsed })
+                  }}
+                />
+              </Field>
+            )}
           </Fieldset>
           <Fieldset legend="One-turn direction">
             <Segmented
@@ -611,7 +663,8 @@ const REMINDER_LABELS: Record<TurnReminder["kind"], string> = {
 
 /** Keeps the active branch's persisted `turn_reminders` cached for `thinkingTimelineTransform`. */
 export function TurnRemindersSync({ session, view }: { session: ChatSession; view: ChatView }) {
-  const key = `${view.forkId ?? ""}:${view.leafSlotId ?? ""}:${view.entries.length}`
+  const versionStamp = view.entries.map((e) => `${e.version.id}:${e.version.status}`).join(",")
+  const key = `${view.forkId ?? ""}:${view.leafSlotId ?? ""}:${versionStamp}`
   useEffect(() => {
     if (!view.chat || !view.leafSlotId) return
     if (remindersKeyByChat.get(session.id) === key) return
@@ -712,16 +765,22 @@ export const thinkingTimelineTransform: TimelineTransform = {
     for (const row of rows) {
       const slotId = row.entry?.slotId
       const attached = slotId ? bySlot.get(slotId) : undefined
-      if (attached && attached.length > 0) {
-        out.push({
-          key: `reminders:${slotId}`,
-          estimate: 36,
-          from: row.from,
-          to: row.from,
-          render: () => <TurnReminderNotice reminders={attached} />
-        })
+      const renderNotice = () => ({
+        key: `reminders:${slotId}`,
+        estimate: 36,
+        from: row.from,
+        to: row.from,
+        render: () => <TurnReminderNotice reminders={attached!} />
+      })
+      // User-slot reminders (working folder, lore, note snapshot) appear after the user turn;
+      // assistant-slot reminders (stage handoff, direction) appear right before the assistant turn.
+      if (attached && attached.length > 0 && row.entry?.side !== "user") {
+        out.push(renderNotice())
       }
       out.push(row)
+      if (attached && attached.length > 0 && row.entry?.side === "user") {
+        out.push(renderNotice())
+      }
     }
     if (handoffNote && rows.length > 0) {
       const last = rows.at(-1)!

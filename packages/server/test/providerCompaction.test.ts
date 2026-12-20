@@ -155,14 +155,18 @@ describe("provider-native compaction unit helpers", () => {
     const staleSwitchBack = selectActiveCompaction([antComp], "scope-ant-direct", depths, 49)
     assert.isNull(staleSwitchBack)
 
-    // 6. Wire injection prepends compaction block + beta + compactionPrefixes
+    // 6. Wire injection prepends user bridge + compaction block + beta + compactionPrefixes
     const injected = injectNativeCompaction(
       "anthropic-messages",
       { model: "claude-fable-5-2", messages: [{ role: "user", content: "Next" }] },
       sameAnt!
     )
     assert.include(injected.payload.betas as Array<string>, "compact-2026-09-04")
-    assert.lengthOf(injected.payload.messages as Array<unknown>, 2)
+    const injectedMsgs = injected.payload.messages as Array<{ role: string }>
+    assert.lengthOf(injectedMsgs, 3)
+    assert.strictEqual(injectedMsgs[0]!.role, "user", "Anthropic compaction starts with a user role")
+    assert.strictEqual(injectedMsgs[1]!.role, "assistant", "Compaction block is in the assistant message")
+    assert.strictEqual(injectedMsgs[2]!.role, "user", "Existing turns follow cleanly")
     assert.isDefined(injected.compactionPrefixes)
     assert.strictEqual(injected.compactionPrefixes!.size, 1)
   })
@@ -307,6 +311,7 @@ describe("provider-native compaction end-to-end DB & Summarizer", () => {
       return Effect.gen(function* () {
         let seenCompactBeta: string | undefined
         let seenCompactField: unknown
+        let seenCompactMessages: ReadonlyArray<unknown> | undefined
         let seenCompactionBlockInReply = false
         let rejectCompaction = false
         let replyNum = 0
@@ -326,6 +331,7 @@ describe("provider-native compaction end-to-end DB & Summarizer", () => {
               if (req.body?.compaction) {
                 seenCompactBeta = String(req.headers["anthropic-beta"] ?? "")
                 seenCompactField = req.body.compaction
+                seenCompactMessages = Array.isArray(req.body.messages) ? (req.body.messages as Array<unknown>) : []
                 if (rejectCompaction) {
                   res.writeHead(400, { "content-type": "application/json" })
                   res.end(JSON.stringify({ error: { type: "invalid_request_error", message: "unsupported beta" } }))
@@ -459,6 +465,13 @@ describe("provider-native compaction end-to-end DB & Summarizer", () => {
         // Verify Anthropic compact-2026-09-04 was called and stored in provider_compactions!
         assert.include(seenCompactBeta!, "compact-2026-09-04")
         assert.isObject(seenCompactField)
+        assert.isDefined(seenCompactMessages)
+        assert.isAtLeast(seenCompactMessages!.length, 1, "Anthropic compaction request sends real serialized messages")
+        assert.include(
+          JSON.stringify(seenCompactMessages),
+          "Turn 1 workshop request.",
+          "Anthropic compaction request contains the real turn 1 conversation content"
+        )
         const compactions = yield* api.ListProviderCompactions({
           chatId: workshop.id,
           leafSlotId: m2.entry.slotId

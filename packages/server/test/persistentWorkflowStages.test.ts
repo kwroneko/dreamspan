@@ -240,6 +240,11 @@ describe("Phase 3: Multi-Stage Persistent Workflow Agents", () => {
         assert.include(resT2Tools, "roll_dice", "Persistent Research replays its own Turn 1 roll_dice call")
         assert.include(resT2Thinking, "Research roll thought 1.", "Persistent Research keeps its own Turn 1 thinking")
         assert.notInclude(resT2Thinking, "Writer thought 1.", "Research NEVER sees Writer's thinking")
+        assert.include(
+          JSON.stringify(researchTurn2FirstReq),
+          "Mira acts on turn 1.",
+          "Persistent Research still sees the Writer's Turn 1 story prose inside <story_reply>"
+        )
 
         // 3. Writer Turn 2 sees persisted Turn 1 & Turn 2 briefs + its OWN Turn 1 thinking, NEVER Research's tools/thinking!
         assert.strictEqual(writerBodies.length, 2)

@@ -242,6 +242,8 @@ const resolvedThinking = (assembly: Assembly) => {
   }
 }
 
+const REPLY_BOUND_REMINDERS = new Set(["stage_handoff", "direction", "turn_cue"])
+
 const formatReminders = (reminders: ReadonlyArray<{ readonly content: string }>) =>
   reminders.map((r) => `<system-reminder>\n${r.content}\n</system-reminder>`).join("\n")
 
@@ -1587,7 +1589,9 @@ const chatLine = (
   const extraPending =
     isLastUserLine && assembly.pendingPersistReminders?.length
       ? assembly.pendingPersistReminders.filter(
-          (p) => !p.dedupeKey || !baseReminders.some((r) => r.kind === p.kind && r.dedupeKey === p.dedupeKey)
+          (p) =>
+            !REPLY_BOUND_REMINDERS.has(p.kind) &&
+            (!p.dedupeKey || !baseReminders.some((r) => r.kind === p.kind && r.dedupeKey === p.dedupeKey))
         )
       : []
   const reminders = extraPending.length ? [...baseReminders, ...extraPending] : baseReminders
@@ -3221,15 +3225,18 @@ const endOfRequestStage = sync("end-of-request", (assembly) => {
       const text = presetText(assembly, identifier, content)
       return text.text.trim() === "" ? [] : [text]
     })
-    // If append-only reminders were computed on a turn with NO trailing user message (Continue/Regenerate/
-    // consecutive assistant turn), emit them right before the assistant reply here so Turn T matches Turn T+1.
+    // Emit reply-bound reminders (`stage_handoff`, `direction`, `turn_cue`) right before the
+    // assistant turn so swipes own their own copy cleanly, plus any user-bound reminders when
+    // there is NO trailing user message (Continue/Regenerate/consecutive assistant turn).
     const lastProjectedIsUser =
       (assembly.projected?.length ?? 0) > 0 &&
       assembly.projected!.at(-1)!.role === "user" &&
       !assembly.projected!.at(-1)!.system
     const extraAssistantReminders = !agent?.workshop ? (agent?.pendingReminders ?? []) : []
     const tailReminders = [
-      ...(!lastProjectedIsUser ? (assembly.pendingPersistReminders ?? []) : []),
+      ...(assembly.pendingPersistReminders ?? []).filter(
+        (r) => REPLY_BOUND_REMINDERS.has(r.kind) || !lastProjectedIsUser
+      ),
       ...extraAssistantReminders
     ]
     if (tailReminders.length) {
@@ -3466,6 +3473,17 @@ const messagesStage = sync("messages", (assembly) => {
         ]
       : []
     if (m.workshopHistory?.length) {
+      const stageReplyFollowup: Array<StMessage> =
+        assembly.request.agent?.stageKind === "stage" && m.content.trim()
+          ? [
+              {
+                role: "user",
+                content: `<story_reply>\n${m.content}\n</story_reply>`,
+                pieces: m.pieces,
+                kind: "history"
+              }
+            ]
+          : []
       return [
         ...pre,
         ...m.workshopHistory.map((workshopMessage): StMessage => ({
@@ -3474,7 +3492,8 @@ const messagesStage = sync("messages", (assembly) => {
           pieces: m.pieces,
           kind: "history",
           workshopMessage
-        }))
+        })),
+        ...stageReplyFollowup
       ]
     }
     return [...pre, m]
@@ -3819,26 +3838,43 @@ const appendOnlyRemindersStage = sync("append-only-reminders", (assembly) => {
     }
   }
   // Append-only mid-epoch Note updates (spec/THINKING-PRESERVATION.md §8.1): when a non-depth
-  // note is edited or toggled after Turn 0 in an append-only chat/stage, append its full updated
-  // text as a persisted `<note name="..." updated="true">` reminder instead of mutating Turn 0.
-  if (assembly.history?.some((h) => h.side === "assistant")) {
-    const epochDepths = new Set((assembly.history ?? []).map((h) => h.depth))
+  // note is created, edited, or toggled after Turn 0 in an append-only chat/stage, append its full
+  // updated text (or deactivation notice) as a persisted reminder instead of mutating Turn 0.
+  const assistantDepths = (assembly.history ?? []).filter((h) => h.side === "assistant").map((h) => h.depth)
+  if (assistantDepths.length > 0) {
+    const firstAssistantDepth = Math.min(...assistantDepths)
     const epochSnapshotKeys = new Set<string>()
     for (const h of assembly.history ?? []) {
       for (const rem of h.reminders ?? []) {
         if (rem.kind === "note_snapshot" && rem.dedupeKey) epochSnapshotKeys.add(rem.dedupeKey)
       }
     }
+    const earliestNoteEventDepth = new Map<string, number>()
     const midEpochNoteIds = new Set<string>()
+    const midEpochDeactivated = new Map<string, number>()
     for (const ev of assembly.events ?? []) {
-      if (ev.depth !== null && epochDepths.has(ev.depth)) {
-        const key = ev.event.data.key
-        if (key === "note.revision" || key === "note.enabled" || key === "note.active" || key === "note.bind") {
-          const val = ev.event.data.value as { readonly entity?: string; readonly note?: string } | null | undefined
-          const entity = val?.entity ?? val?.note ?? ev.event.scope
-          if (typeof entity === "string") midEpochNoteIds.add(entity)
+      const data = ev.event.data
+      if (data.key === "note.binding" || data.key === "note.activate" || data.key === "note.deactivate") {
+        const noteId = data.value.note
+        const depth = ev.depth ?? -1
+        const prev = earliestNoteEventDepth.get(noteId)
+        if (prev === undefined || depth < prev) earliestNoteEventDepth.set(noteId, depth)
+        if (ev.depth !== null && ev.depth >= firstAssistantDepth) {
+          if (data.key === "note.deactivate") {
+            midEpochDeactivated.set(noteId, ev.depth)
+            midEpochNoteIds.delete(noteId)
+          } else {
+            midEpochNoteIds.add(noteId)
+            midEpochDeactivated.delete(noteId)
+          }
         }
       }
+    }
+    // Notes first created/activated mid-epoch must NOT be injected into Turn 0 (`prefix`),
+    // keeping Turn 0 immutable for KV cache and prefix-locked thinking.
+    const midEpochOnlyNotes = new Set<string>()
+    for (const [noteId, firstDepth] of earliestNoteEventDepth) {
+      if (firstDepth >= firstAssistantDepth) midEpochOnlyNotes.add(noteId)
     }
     for (const note of assembly.notes ?? []) {
       if (note.doc.placement.mode === "depth") continue
@@ -3856,6 +3892,22 @@ const appendOnlyRemindersStage = sync("append-only-reminders", (assembly) => {
         title,
         content: `<note name="${label}" updated="true">\n${content}\n</note>`
       })
+    }
+    for (const [noteId, depth] of midEpochDeactivated) {
+      const dedupeKey = `${noteId}:deactivated:${depth}`
+      if (epochSnapshotKeys.has(dedupeKey)) continue
+      epochSnapshotKeys.add(dedupeKey)
+      pending.push({
+        kind: "note_snapshot",
+        dedupeKey,
+        title: "Note removed",
+        content: `<note id="${noteId}" removed="true">This note is no longer active.</note>`
+      })
+    }
+    if (midEpochOnlyNotes.size > 0 && assembly.notes) {
+      assembly.notes = assembly.notes.filter(
+        (n) => n.doc.placement.mode === "depth" || !midEpochOnlyNotes.has(n.entity)
+      )
     }
   }
 })

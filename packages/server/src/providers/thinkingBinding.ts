@@ -123,6 +123,19 @@ export const keyOf = (signature: string) => createHash("sha256").update(signatur
 const stepHash = (prev: string, chunk: string) =>
   createHash("sha256").update(prev).update("\0").update(chunk).digest("hex")
 
+/** SHA-256 digest of a payload's canonical head (model, system, tools, etc.). */
+export const headDigestOf = (binding: ThinkingBinding, payload: Record<string, unknown>) =>
+  createHash("sha256").update(stable(binding.head(payload))).digest("hex")
+
+/** Encodes a compaction's covered prefix hash together with the request head digest. */
+export const encodeCoveredPrefixHash = (headDigest: string, chainDigest: string) => `${headDigest}:${chainDigest}`
+
+/** Parses either `${headDigest}:${chainDigest}` or a legacy plain chain digest. */
+export const parseCoveredPrefixHash = (encoded: string): { readonly head: string | null; readonly chain: string } => {
+  const sep = encoded.indexOf(":")
+  return sep > 0 ? { head: encoded.slice(0, sep), chain: encoded.slice(sep + 1) } : { head: null, chain: encoded }
+}
+
 /** Remove a marker only on a content block, retaining identically named tool arguments. */
 const unmarked = (value: unknown): unknown => {
   const block = object(value)
@@ -545,7 +558,9 @@ export const bindThinking = (
       records.set(key, { record, prev: at > 0 ? order[at - 1]! : record.prev })
     }
   }
-  const hash = createHash("sha256").update(stable(binding.head(payload)))
+  const headStr = stable(binding.head(payload))
+  const currentHeadDigest = createHash("sha256").update(headStr).digest("hex")
+  const hash = createHash("sha256").update(headStr)
   /** Secondary step-chained hash seeded from a signed Anthropic compaction block's covered prefix. */
   let compChain: string | null = null
   const out: Array<unknown> = []
@@ -566,7 +581,10 @@ export const bindThinking = (
       const compSig = comp ? object(comp)?.signature : undefined
       if (typeof compSig === "string") {
         const covered = input.compactionPrefixes.get(keyOf(compSig)) ?? input.compactionPrefixes.get(compSig)
-        if (covered !== undefined) compChain = covered
+        if (covered !== undefined) {
+          const parsed = parseCoveredPrefixHash(covered)
+          if (parsed.head === null || parsed.head === currentHeadDigest) compChain = parsed.chain
+        }
       }
     }
     const keys = binding.signed(message)
@@ -644,19 +662,35 @@ export const thinkingRecord = (
   binding: ThinkingBinding,
   sent: Record<string, unknown>,
   written: { readonly connectionId: string; readonly modelId: string; readonly connectionStamp?: string },
-  reply?: ReadonlyArray<unknown>
+  reply?: ReadonlyArray<unknown>,
+  compactionPrefixes?: ReadonlyMap<string, string>
 ): ThinkingRecord => {
   const messages = binding.messages(sent) ?? []
   const headStr = stable(binding.head(sent))
+  const currentHeadDigest = createHash("sha256").update(headStr).digest("hex")
   const hash = createHash("sha256").update(headStr)
-  let chain = createHash("sha256").update(headStr).digest("hex")
+  let chain = currentHeadDigest
   let prev: string | null = null
   for (const message of messages) {
+    const isCompactionMsg =
+      object(message)?.role === "assistant" &&
+      blocksOf(message)?.some((b) => object(b)?.type === "compaction") === true
+    if (isCompactionMsg && compactionPrefixes?.size) {
+      const comp = blocksOf(message)?.find((b) => object(b)?.type === "compaction")
+      const compSig = comp ? object(comp)?.signature : undefined
+      if (typeof compSig === "string") {
+        const covered = compactionPrefixes.get(keyOf(compSig)) ?? compactionPrefixes.get(compSig)
+        if (covered !== undefined) {
+          const parsed = parseCoveredPrefixHash(covered)
+          if (parsed.head === null || parsed.head === currentHeadDigest) chain = parsed.chain
+        }
+      }
+    }
     const comparable = binding.comparable(message)
     if (comparable !== null) {
       const s = stable(comparable)
       hash.update(s)
-      chain = stepHash(chain, s)
+      if (!isCompactionMsg) chain = stepHash(chain, s)
     }
     prev = binding.signed(message).at(-1) ?? prev
   }

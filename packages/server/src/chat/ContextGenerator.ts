@@ -1123,11 +1123,13 @@ export const layer = Layer.effect(
             .filter((s) => s.enabled)
             .some(
               (s) =>
-                ((s as { readonly contextMode?: "constructed" | "append_only" }).contextMode ??
-                  rpThinking.contextMode) === "constructed"
+                (s.contextMode ?? (s.kind === "reply" ? rpThinking.contextMode : "constructed")) ===
+                "constructed"
             )
           const stripPinTools = <T extends { readonly id: string }>(list: ReadonlyArray<T>): ReadonlyArray<T> =>
             hasAnyConstructedStage ? list : list.filter((t) => t.id !== "pin_context" && t.id !== "unpin_context")
+
+          const REPLY_BOUND_REMINDER_KINDS = new Set<TurnReminderKind>(["stage_handoff", "direction", "turn_cue"])
 
           const persistSnapshotReminders = (
             snap: ContextSnapshot,
@@ -1136,29 +1138,48 @@ export const layer = Layer.effect(
             Effect.gen(function* () {
               const items = snap.pendingPersistReminders
               if (!items || items.length === 0) return
-              const parentSlot = parent
-                ? yield* reader
-                    .GetSlot({ userId, slotId: parent, forkId })
-                    .pipe(Effect.orElseSucceed(() => null))
-                : null
-              const attachToParent = parentSlot !== null && parentSlot.entry.side === "user"
-              const targetSlot = attachToParent ? parentSlot.entry.slotId : slotId
-              const targetVersion = attachToParent ? parentSlot.entry.version.id : versionId
-              yield* writer
-                .RecordTurnReminders({
-                  userId,
-                  chatId,
-                  slotId: targetSlot,
-                  versionId: targetVersion,
-                  stageId,
-                  reminders: items.map((r) => ({
-                    kind: r.kind,
-                    dedupeKey: r.dedupeKey,
-                    title: r.title,
-                    content: r.content
-                  }))
-                })
-                .pipe(Effect.ignore)
+              const userBound = items.filter((r) => !REPLY_BOUND_REMINDER_KINDS.has(r.kind))
+              const replyBound = items.filter((r) => REPLY_BOUND_REMINDER_KINDS.has(r.kind))
+              if (userBound.length > 0) {
+                const parentSlot = parent
+                  ? yield* reader
+                      .GetSlot({ userId, slotId: parent, forkId })
+                      .pipe(Effect.orElseSucceed(() => null))
+                  : null
+                const attachToParent = parentSlot !== null && parentSlot.entry.side === "user"
+                yield* writer
+                  .RecordTurnReminders({
+                    userId,
+                    chatId,
+                    slotId: attachToParent ? parentSlot.entry.slotId : slotId,
+                    versionId: attachToParent ? parentSlot.entry.version.id : versionId,
+                    stageId,
+                    reminders: userBound.map((r) => ({
+                      kind: r.kind,
+                      dedupeKey: r.dedupeKey,
+                      title: r.title,
+                      content: r.content
+                    }))
+                  })
+                  .pipe(Effect.ignore)
+              }
+              if (replyBound.length > 0) {
+                yield* writer
+                  .RecordTurnReminders({
+                    userId,
+                    chatId,
+                    slotId,
+                    versionId,
+                    stageId,
+                    reminders: replyBound.map((r) => ({
+                      kind: r.kind,
+                      dedupeKey: r.dedupeKey,
+                      title: r.title,
+                      content: r.content
+                    }))
+                  })
+                  .pipe(Effect.ignore)
+              }
             })
 
           const resolveToolsForStage = (
@@ -1911,19 +1932,13 @@ export const layer = Layer.effect(
           >()
 
           /**
-           * Persists outbound `<stage_handoff>` briefs into `turn_reminders` for any target stage
-           * running in `append_only` mode so Turn T+1 replays Turn T's exact brief bytes until compaction.
+           * Persists outbound `<stage_handoff>` briefs into `turn_reminders` attached to this
+           * reply `(slotId, versionId)` for any target stage running in `append_only` mode so
+           * Turn T+1 replays the selected swipe's exact brief bytes until compaction and swiping
+           * never inherits stale briefs from an earlier swipe.
            */
           const persistOutboundStageHandoffs = (res: CompletedStageResult): Effect.Effect<void> =>
             Effect.gen(function* () {
-              const parentSlot = parent
-                ? yield* reader
-                    .GetSlot({ userId, slotId: parent, forkId })
-                    .pipe(Effect.orElseSucceed(() => null))
-                : null
-              const attachToParent = parentSlot !== null && parentSlot.entry.side === "user"
-              const targetSlot = attachToParent ? parentSlot.entry.slotId : slotId
-              const targetVersion = attachToParent ? parentSlot.entry.version.id : versionId
               for (const edge of res.outboundHandoffs) {
                 const targetPlanned = plan.byId[edge.to]
                 if (!targetPlanned) continue
@@ -1934,17 +1949,15 @@ export const layer = Layer.effect(
                 )
                 if (!formatted?.trim()) continue
                 const title = `Brief from ${res.stageName}`
-                if (!attachToParent) {
-                  const list = pendingAssistantHandoffs.get(edge.to) ?? []
-                  list.push({ kind: "stage_handoff", title, content: formatted })
-                  pendingAssistantHandoffs.set(edge.to, list)
-                }
+                const list = pendingAssistantHandoffs.get(edge.to) ?? []
+                list.push({ kind: "stage_handoff", title, content: formatted })
+                pendingAssistantHandoffs.set(edge.to, list)
                 yield* writer
                   .RecordTurnReminders({
                     userId,
                     chatId,
-                    slotId: targetSlot,
-                    versionId: targetVersion,
+                    slotId,
+                    versionId,
                     stageId: stageReminderScope(edge.to),
                     reminders: [
                       {
@@ -1985,6 +1998,10 @@ export const layer = Layer.effect(
                 .pipe(Effect.ignore)
             })
 
+          const baseEpochSnapshot = JSON.parse(baseAssembled.snapshot) as ContextSnapshot
+          const baseLcmCursor = baseEpochSnapshot.lcm?.cursor ?? null
+          const baseSlotDepths = new Map(baseEpochSnapshot.sources?.slotDepths ?? [])
+
           const activeTargetEpochBriefsFor = (
             plannedStage: PlannedStage
           ): Effect.Effect<ReadonlyArray<{ readonly title: string; readonly content: string }>> =>
@@ -1995,7 +2012,8 @@ export const layer = Layer.effect(
                 const targetPlanned = plan.byId[edge.to]
                 if (!targetPlanned || stageContextModeOf(targetPlanned.stage) !== "append_only") continue
                 const scope = stageReminderScope(edge.to)
-                // Active persisted handoffs inside the target's current compaction epoch (independent of model binding).
+                // Active persisted handoffs inside the target's current compaction epoch:
+                // honor BOTH LCM summary cursors (for reply/main scope) AND usable native compactions.
                 const activeComps = yield* reader
                   .FindActiveProviderCompactions({
                     userId,
@@ -2005,7 +2023,26 @@ export const layer = Layer.effect(
                     stageId: scope
                   })
                   .pipe(Effect.orElseSucceed(() => []))
-                const afterSlotId = activeComps[0]?.lastSlotId ?? null
+                // Prefer readable Anthropic or active compaction covering the deepest path position,
+                // never allowing an opaque foreign-model compaction to mask uncompacted turns.
+                const targetModelChoice =
+                  resolvedSlots.models[targetPlanned.stage.modelSlot]?.models[0] ?? effectiveMainModel
+                const usableComps = activeComps.filter(
+                  (c) =>
+                    c.contentText !== null ||
+                    (targetModelChoice !== null && c.modelId === targetModelChoice.model)
+                )
+                const deepestComp = usableComps.sort(
+                  (a, b) =>
+                    (baseSlotDepths.get(b.lastSlotId) ?? -1) - (baseSlotDepths.get(a.lastSlotId) ?? -1) ||
+                    b.createdAt - a.createdAt
+                )[0]
+                let afterSlotId: string | null = deepestComp?.lastSlotId ?? null
+                if (scope === "" && baseLcmCursor) {
+                  const lcmDepth = baseSlotDepths.get(baseLcmCursor) ?? -1
+                  const compDepth = afterSlotId ? (baseSlotDepths.get(afterSlotId) ?? -1) : -1
+                  if (afterSlotId === null || lcmDepth > compDepth) afterSlotId = baseLcmCursor
+                }
                 const rems = yield* reader
                   .ListTurnReminders({
                     userId,
@@ -2013,7 +2050,7 @@ export const layer = Layer.effect(
                     ...(forkId !== null ? { forkId } : {}),
                     ...(parent !== null ? { leafSlotId: parent } : {}),
                     stageId: scope,
-                    ...(afterSlotId !== null ? { afterSlotId } : {})
+                    ...(afterSlotId !== null ? { afterSlotId: afterSlotId as SlotId } : {})
                   })
                   .pipe(Effect.orElseSucceed(() => []))
                 for (const rem of rems) {
@@ -2079,6 +2116,7 @@ export const layer = Layer.effect(
               const stContextMode = stageContextModeOf(stage)
               const stThinking = stageThinkingModeOf(stage)
               const targetEpochBriefs = yield* activeTargetEpochBriefsFor(plannedStage)
+              const stagePendingHandoffs = pendingAssistantHandoffs.get(stage.id)
               // When this stage is `append_only`, incoming handoffs from upstream stages were already
               // persisted into `turn_reminders` for this stage — avoid sending a disappearing volatile duplicate.
               const volatileStageHandoffs = stContextMode === "append_only" ? undefined : stageHandoffs
@@ -2110,8 +2148,8 @@ export const layer = Layer.effect(
                     stageThinkingMode: stThinking.mode,
                     stageThinkingLastN: stThinking.lastN,
                     ...(targetEpochBriefs.length > 0 ? { targetEpochBriefs } : {}),
-                    ...(pendingAssistantHandoffs.get(stage.id)?.length
-                      ? { pendingReminders: pendingAssistantHandoffs.get(stage.id) }
+                    ...(stagePendingHandoffs && stagePendingHandoffs.length > 0
+                      ? { pendingReminders: stagePendingHandoffs }
                       : {}),
                     allowPrefill: false,
                     speakerCardOnly: state.cardsRotation === true,
@@ -2654,6 +2692,7 @@ export const layer = Layer.effect(
                 const replyContinuity = stageContinuityOf(replyStage)
                 const replyContextMode = stageContextModeOf(replyStage)
                 const replyThinking = stageThinkingModeOf(replyStage)
+                const replyPendingHandoffs = pendingAssistantHandoffs.get(replyStage.id)
                 // When Reply runs in `append_only`, upstream handoffs were already persisted in
                 // `turn_reminders` for `stageId: ""`, so omit the volatile tail duplicate.
                 const volatileReplyHandoffs = replyContextMode === "append_only" ? undefined : replyHandoffs
@@ -2684,8 +2723,8 @@ export const layer = Layer.effect(
                       stageContextMode: replyContextMode,
                       stageThinkingMode: replyThinking.mode,
                       stageThinkingLastN: replyThinking.lastN,
-                      ...(pendingAssistantHandoffs.get(replyStage.id)?.length
-                        ? { pendingReminders: pendingAssistantHandoffs.get(replyStage.id) }
+                      ...(replyPendingHandoffs && replyPendingHandoffs.length > 0
+                        ? { pendingReminders: replyPendingHandoffs }
                         : {}),
                       allowPrefill: !replyHasTools,
                       splitPhase: "write",

@@ -9,6 +9,8 @@ import {
   anthropicBinding,
   bindThinking,
   openRouterClaudeBinding,
+  encodeCoveredPrefixHash,
+  headDigestOf,
   providerDroppedThinking,
   providerEffectiveReasoningContext,
   refusesSigned,
@@ -739,7 +741,10 @@ describe("thinkingBinding capability, B5/B9, compactionPrefixes, and catalog max
       tools: c.tools,
       messages: c.wire.slice(0, 3)
     }
-    const coveredPrefixHash = thinkingRecord(anthropicBinding, preCompPayload, written).chain!
+    const coveredPrefixHash = encodeCoveredPrefixHash(
+      headDigestOf(anthropicBinding, preCompPayload),
+      thinkingRecord(anthropicBinding, preCompPayload, written).chain!
+    )
     const compBlock = {
       type: "compaction",
       content: "Summary of turn 1.",
@@ -750,7 +755,11 @@ describe("thinkingBinding capability, B5/B9, compactionPrefixes, and catalog max
       model: "claude-test",
       system: [{ type: "text", text: c.system }],
       tools: c.tools,
-      messages: [{ role: "assistant", content: [compBlock] }, ...c.wire.slice(3)]
+      messages: [
+        { role: "user", content: [{ type: "text", text: "[Prior conversation compacted]" }] },
+        { role: "assistant", content: [compBlock] },
+        ...c.wire.slice(3)
+      ]
     }
     const withoutMap = bindThinking(anthropicBinding, compactedPayload, {
       context: c.pi,
@@ -766,6 +775,18 @@ describe("thinkingBinding capability, B5/B9, compactionPrefixes, and catalog max
     })
     expect(withMap.dropped).toBe(0)
     expect(signed(withMap.payload)).toHaveLength(2)
+    // Changing the system prompt (head) after compaction MUST invalidate post-compaction thinking!
+    const changedHead = {
+      ...compactedPayload,
+      system: [{ type: "text", text: "Changed system prompt." }]
+    }
+    const afterHeadChange = bindThinking(anthropicBinding, changedHead, {
+      context: c.pi,
+      ...written,
+      mode: "check",
+      compactionPrefixes: new Map([["comp-sig-1", coveredPrefixHash]])
+    })
+    expect(afterHeadChange.dropped).toBeGreaterThan(0)
   })
 
   it("B5: parses OpenAI Responses input_transformations drops and effective reasoning.context", () => {

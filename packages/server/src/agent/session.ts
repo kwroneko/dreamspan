@@ -1065,7 +1065,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                   ...(activePrefix.maxTokens !== undefined ? { maxTokens: activePrefix.maxTokens } : {}),
                   ...(replyRoom !== undefined ? { replyRoom } : {}),
                   ...(activePrefix.reasoning ? { reasoning: activePrefix.reasoning } : {}),
-                  ...(generation.request.replayReasoning || workshop ? { replayReasoning: true } : {}),
+                  ...(generation.request.replayReasoning ? { replayReasoning: true } : {}),
                   ...(generation.request.providerCompaction
                     ? { providerCompaction: generation.request.providerCompaction }
                     : {}),

@@ -367,14 +367,21 @@ export const providerRequest = (request: AssembledRequest, model: ModelInput): P
     : request
   const base = withReplay(native, model, baseProviderRequest(native, model))
   const settings = model.settings
-  const preserveCrossTurn = request.replayReasoning === true || request.workshop === true
+  const preserveCrossTurn = request.replayReasoning === true
   const isGlmThinking = /(?:^|[./:_])glm-(?:4\.7|5)/i.test(model.key)
-  const responsesContext =
-    model.api === "openai-responses" && model.mapping?.reasoning !== false
-      ? preserveCrossTurn
-        ? ("all_turns" as const)
-        : ("current_turn" as const)
-      : undefined
+  // Only emit OpenAI Responses `reasoning.context` on direct OpenAI endpoints with GPT-5.6+/6+
+  // models (or when cross-turn preservation is explicitly active) so older models and proxies
+  // never receive an unsupported `reasoning.context` parameter when thinking is off.
+  const supportsResponsesContext =
+    model.api === "openai-responses" &&
+    model.kind === "openai-responses" &&
+    model.mapping?.reasoning !== false &&
+    /(?:^|[./:_])gpt-(?:5\.[6-9]|[6-9])/.test(model.key)
+  const responsesContext = supportsResponsesContext
+    ? preserveCrossTurn
+      ? ("all_turns" as const)
+      : ("current_turn" as const)
+    : undefined
   const glmThinkingPayload =
     isGlmThinking && model.api === "openai-completions" && preserveCrossTurn
       ? { thinking: { type: "enabled", clear_thinking: false } }

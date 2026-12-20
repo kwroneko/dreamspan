@@ -281,18 +281,34 @@ const LEFT_OUT: Partial<Record<ThinkingSendReason, (n: number) => string>> = {
  * run starts from the replies' text, and a summary sees their text only. Records the
  * tagged-thinking decisions of `reply-sections` beside its own.
  */
-const MULTI_UPSTREAM_ROUTERS = new Set(["openrouter", "openrouter-responses", "unorouter", "inferhub", "naga"])
+const MULTI_UPSTREAM_ROUTERS = new Set([
+  "openrouter",
+  "openrouter-responses",
+  "unorouter",
+  "unorouter-anthropic",
+  "inferhub",
+  "inferhub-anthropic",
+  "inferhub-responses",
+  "inferhub-google",
+  "naga",
+  "naga-anthropic",
+  "naga-responses"
+])
 
 const isUnpinnedRouter = (model: ModelInput): boolean => {
   if (!MULTI_UPSTREAM_ROUTERS.has(model.kind)) return false
-  const routing = model.settings?.routing as { readonly only?: ReadonlyArray<string> } | undefined
-  if (routing?.only && routing.only.length === 1) return false
-  const uno = model.settings?.unorouter as { readonly only?: ReadonlyArray<string> } | undefined
-  if (uno?.only && uno.only.length === 1) return false
-  const inferhub = model.settings?.inferhub as { readonly only?: ReadonlyArray<string> } | undefined
-  if (inferhub?.only && inferhub.only.length === 1) return false
-  const naga = model.settings?.naga as { readonly only?: ReadonlyArray<string> } | undefined
-  if (naga?.only && naga.only.length === 1) return false
+  if (model.kind === "openrouter" || model.kind === "openrouter-responses") {
+    const routing = model.settings?.routing as
+      | { readonly only?: ReadonlyArray<string>; readonly allow_fallbacks?: boolean }
+      | undefined
+    return !(routing?.only?.length === 1 && routing.allow_fallbacks === false)
+  }
+  if (model.kind === "unorouter" || model.kind === "unorouter-anthropic") {
+    const uno = model.settings?.unorouter as
+      | { readonly routingMode?: string; readonly only?: ReadonlyArray<string> }
+      | undefined
+    return !(uno?.routingMode !== "auto" && uno?.only?.length === 1)
+  }
   return true
 }
 
@@ -482,14 +498,22 @@ export const reasoningReplayStage = (
           traceTotal++
           const hidden = Boolean(entry.thinkingHidden?.includes("reasoning"))
           const keptThinking = placedMessages.some(
-            (m) =>
-              m.role === "assistant" &&
-              m.workshopMessage?.role === "assistant" &&
-              m.workshopMessage.content.some((p) => p.type === "thinking") &&
-              m.pieces.some((p) => {
+            (m) => {
+              if (m.role !== "assistant" || m.workshopMessage?.role !== "assistant") return false
+              if (!m.workshopMessage.content.some((p) => p.type === "thinking")) return false
+              const matchesVersion = m.pieces.some((p) => {
                 const s = assembly.pieces[p]?.source
                 return s?.kind === "message" && s.version === versionId
               })
+              if (!matchesVersion) return false
+              // Verify signed thinkingRecord belongs to the active model & connection so model/connection
+              // switches accurately report dropped thinking in Thinking Health & thinkingStatus.
+              const rec = (m.workshopMessage as { readonly thinkingRecord?: { readonly connectionId?: string; readonly modelId?: string } }).thinkingRecord
+              if (rec && model && (rec.connectionId !== model.connectionId || rec.modelId !== model.modelId)) {
+                return false
+              }
+              return true
+            }
           )
           if (hidden) {
             items.push({ versionId: versionId as ThinkingSend["versionId"], part: "reasoning", sent: false, reason: "hidden" })
@@ -620,6 +644,10 @@ export const reasoningReplayStage = (
         d.reason = reason
         delete d.replay
       }
+      const activeNativeAnthropicCompaction =
+        assembly.providerCompaction !== undefined &&
+        !assembly.providerCompaction.degraded &&
+        assembly.providerCompaction.format === "anthropic_compaction"
       for (const d of boundReplays) {
         const before = digests.get(d.replay!.message)
         // Written with pi-ai's effort messages (before the chat sent reasoning back), which this
@@ -629,6 +657,11 @@ export const reasoningReplayStage = (
           continue
         }
         if (before === d.replay!.native.prefix) continue
+        // When a signed Anthropic compaction replaced earlier turns, `result.messages` does not
+        // yet contain the injected compaction block (`Providers.ts` injects it before `bindThinking`,
+        // which authoritatively verifies `headDigest` + `compChain`). Keep the block unless only
+        // the disappearing end-of-request tail differed.
+        if (activeNativeAnthropicCompaction && !(before !== undefined && before === d.replay!.native.bare)) continue
         // Only the end-of-request message it was written before is missing: the history never has it.
         leave(d, before !== undefined && before === d.replay!.native.bare ? "end" : "changed")
       }

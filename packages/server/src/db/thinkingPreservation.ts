@@ -148,23 +148,21 @@ export const validCompactionsOnPath = (
         FROM provider_compaction_inputs
         WHERE compaction_id = ${row.id}
         ORDER BY ordinal ASC`
-      if (inputs.length === 0) continue
+      const expectedSpan = last.index - first.index + 1
+      if (inputs.length === 0 || inputs.length !== expectedSpan) continue
       let ok = true
-      let prevIdx = -1
-      for (const inp of inputs) {
-        const hit = bySlot.get(inp.slot_id)
+      for (let i = 0; i < inputs.length; i++) {
+        const inp = inputs[i]!
+        const expectedSlot = path[first.index + i]
         if (
-          !hit ||
-          hit.index <= prevIdx ||
-          hit.index < first.index ||
-          hit.index > last.index ||
-          hit.info.versionId !== inp.version_id ||
-          hit.info.amendCount !== inp.amend_count
+          !expectedSlot ||
+          expectedSlot.slotId !== inp.slot_id ||
+          expectedSlot.versionId !== inp.version_id ||
+          expectedSlot.amendCount !== inp.amend_count
         ) {
           ok = false
           break
         }
-        prevIdx = hit.index
       }
       if (ok) valid.push(row)
     }
@@ -269,6 +267,7 @@ export const makeThinkingPreservationWriteHandlers = (bin: Bin) =>
           yield* ownedChat(sql, userId, chatId)
           const now = Date.now()
           const inserted: Array<string> = []
+          const UPSERT_KINDS = new Set<TurnReminderKind>(["stage_handoff", "direction", "turn_cue"])
           for (const item of reminders) {
             if (item.dedupeKey != null) {
               const [existing] = yield* sql<{ id: string }>`
@@ -276,7 +275,15 @@ export const makeThinkingPreservationWriteHandlers = (bin: Bin) =>
                 WHERE chat_id = ${chatId} AND slot_id = ${slotId} AND version_id = ${versionId}
                   AND stage_id = ${stageId} AND kind = ${item.kind} AND dedupe_key = ${item.dedupeKey}
                 LIMIT 1`
-              if (existing) continue
+              if (existing) {
+                if (UPSERT_KINDS.has(item.kind)) {
+                  yield* sql`
+                    UPDATE turn_reminders
+                    SET title = ${item.title ?? null}, content = ${item.content}, meta_json = ${item.metaJson ?? null}
+                    WHERE id = ${existing.id}`
+                }
+                continue
+              }
             }
             const id = uuidv7()
             yield* sql`INSERT INTO turn_reminders ${sql.insert({
@@ -385,15 +392,46 @@ export const makeThinkingPreservationWriteHandlers = (bin: Bin) =>
           const validInputs = inputs.filter((i): i is { slotId: SlotId; versionId: VersionId; amendCount: number } =>
             i.versionId !== null
           )
+          let effectiveFirstSlotId: string = job.first_slot_id
+          let combinedInputs: ReadonlyArray<{ readonly slotId: string; readonly versionId: string; readonly amendCount: number }> =
+            validInputs
+          if (parentCompactionId) {
+            const [parentRow] = yield* sql<CompactionRow>`
+              SELECT * FROM provider_compactions WHERE id = ${parentCompactionId} AND chat_id = ${job.chat_id}`
+            if (parentRow) {
+              const parentInputs = yield* sql<{
+                slot_id: string
+                version_id: string
+                amend_count: number
+              }>`
+                SELECT slot_id, version_id, amend_count
+                FROM provider_compaction_inputs
+                WHERE compaction_id = ${parentCompactionId}
+                ORDER BY ordinal ASC`
+              if (parentInputs.length > 0) {
+                effectiveFirstSlotId = parentRow.first_slot_id
+                const seen = new Set(parentInputs.map((p) => p.slot_id))
+                combinedInputs = [
+                  ...parentInputs.map((p) => ({
+                    slotId: p.slot_id,
+                    versionId: p.version_id,
+                    amendCount: p.amend_count
+                  })),
+                  ...validInputs.filter((v) => !seen.has(v.slotId))
+                ]
+              }
+              yield* sql`UPDATE provider_compactions SET status = 'superseded' WHERE id = ${parentCompactionId}`
+            }
+          }
           yield* sql`INSERT INTO provider_compactions ${sql.insert({
             id,
             chat_id: job.chat_id,
             scope_key: scopeKey,
             provider_kind: providerKind,
             model_id: modelId ?? null,
-            first_slot_id: job.first_slot_id,
+            first_slot_id: effectiveFirstSlotId,
             last_slot_id: job.last_slot_id,
-            slot_count: Math.max(1, inputs.length),
+            slot_count: Math.max(1, combinedInputs.length),
             parent_compaction_id: parentCompactionId ?? null,
             format,
             content_text: contentText ?? null,
@@ -405,7 +443,7 @@ export const makeThinkingPreservationWriteHandlers = (bin: Bin) =>
             status: "active",
             created_at: now
           })}`
-          for (const [ordinal, input] of validInputs.entries()) {
+          for (const [ordinal, input] of combinedInputs.entries()) {
             yield* sql`INSERT INTO provider_compaction_inputs ${sql.insert({
               compaction_id: id,
               ordinal,
@@ -426,6 +464,12 @@ export const makeThinkingPreservationWriteHandlers = (bin: Bin) =>
           const [row] = yield* sql<CompactionRow>`
             SELECT * FROM provider_compactions WHERE id = ${compactionId} AND chat_id = ${chatId}`
           if (!row) return yield* new NotFound({ entity: "provider compaction", id: compactionId })
+          if (row.status !== "active")
+            return yield* new StorageError({
+              operation: "ConvertProviderCompaction",
+              reason: "constraint",
+              message: `This compaction is already ${row.status} and cannot be converted again.`
+            })
           if (!row.content_text?.trim())
             return yield* new StorageError({
               operation: "ConvertProviderCompaction",
