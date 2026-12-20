@@ -1,6 +1,6 @@
 # Preserved Thinking, Append-Only Context, and Provider-Native Compaction
 
-**Status**: Proposed, 2026-12-20. Design record and implementation plan for cross-turn thinking preservation, provider-native compaction, append-only Workshops, Thinking Health diagnostics, and opt-in in-distribution Roleplay (RP). Verified against codebase `HEAD` by an independent spec audit.
+**Status**: Obsolete (Implemented 2026-12-20 — Phases 1, 2, and 3 shipped). Implementation is documented in [ARCHITECTURE.md](../ARCHITECTURE.md) under *"Preserved Thinking, Append-Only Context, Provider-Native Compaction & Persistent Workflow Stages"*. Kept as historical design record; only the maintainer deletes specs.
 
 Each item is marked as in [DESIGN.md](DESIGN.md):
 - **[D] Decided**: explicitly stated or confirmed by the owner (2026-12-20).
