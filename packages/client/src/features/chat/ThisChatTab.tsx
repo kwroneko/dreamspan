@@ -12,7 +12,7 @@ import type { ForkId } from "@dreamspan/shared/chat.ts"
 import { BUILTIN_SUMMARY_INSTRUCTION, resolveLcm } from "@dreamspan/shared/lcmSettings.ts"
 import type { LcmSettingsView } from "@dreamspan/shared/lcm.ts"
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react"
-import { useAction } from "../../actions.tsx"
+import { Select } from "../../ui/Select.tsx"
 import type { AppError } from "../../errors.ts"
 import { Button } from "../../ui/Button.tsx"
 import { RadioGroup, Switch } from "../../ui/Choice.tsx"
@@ -354,35 +354,27 @@ export function RolesSetting({ session }: { session: ChatSession }) {
   const rolesProjection = cast?.rolesProjection ?? "by_writer"
   const roleOptions = cast?.roleProjections ?? []
   const unknownRoles = cast && !roleOptions.some((option) => option.id === rolesProjection) ? rolesProjection : null
-  const action = useAction()
+  const items = roleOptions.map(({ id, label, description }) => ({ value: id, label, description }))
+  if (unknownRoles)
+    items.unshift({
+      value: unknownRoles,
+      label: `${unknownRoles} (not installed)`,
+      description: "Sent by author until it's back."
+    })
   const [error, setError] = useState<AppError | null>(null)
-  const change = async (next: CastChange) => {
-    const outcome = await session.changeCast(next)
+  const change = async (projection: string) => {
+    const outcome = await session.changeCast({ _tag: "Roles", projection })
     setError(outcome.ok ? null : outcome.error)
   }
+  if (!cast) return null
   return (
-    <Disclosure title="Message roles">
-      <section aria-label="Roles" className="flex flex-col gap-2">
-        <RadioGroup
-          aria-label="Message roles"
-          value={rolesProjection}
-          onValueChange={(projection) => void change({ _tag: "Roles", projection })}
-          options={[
-            ...(unknownRoles
-              ? [
-                  {
-                    value: unknownRoles,
-                    label: `${unknownRoles} (not installed)`,
-                    description: "Sent by author until it's back."
-                  }
-                ]
-              : []),
-            ...roleOptions.map(({ id, label, description }) => ({ value: id, label, description }))
-          ]}
-        />
-      </section>
-      <Problem error={error ?? action.error} />
-    </Disclosure>
+    <Field
+      label="Message roles"
+      description={items.find((option) => option.value === rolesProjection)?.description}
+      error={error?.message}
+    >
+      <Select value={rolesProjection} onValueChange={(projection) => void change(projection)} items={items} />
+    </Field>
   )
 }
 
@@ -431,11 +423,15 @@ export function MergeLayoutSetting({ session }: { session: ChatSession }) {
 
 // The same registered sections own the editors and their writes. Unclassified
 // contributions stay on the overview, in registration order.
+const promptGroups = [
+  { title: "Names and cards", ids: ["settings.macro-bindings", "settings.card-layout"] },
+  { title: "Message formatting", ids: ["settings.roles", "settings.html-depth"] }
+]
 const groups: Record<ChatDetail, string[]> = {
   context: ["settings.context", "settings.merge-layout"],
   thinking: ["settings.thinking-preservation"],
   access: ["settings.agent-permissions"],
-  prompt: ["settings.card-layout", "settings.html-depth", "settings.macro-bindings", "settings.roles"],
+  prompt: promptGroups.flatMap(({ ids }) => ids),
   decisions: ["settings.decisions"]
 }
 const quick = ["settings.picture", "settings.chat", "settings.who-replies", "settings.summaries"]
@@ -512,7 +508,21 @@ export function ThisChatTab({ session, active }: { session: ChatSession; active:
             </button>
             <h2 className="text-lg font-semibold">{chatDetails[detail].title}</h2>
           </div>
-          {groups[detail].map((id) => section(id))}
+          {detail === "prompt" ? (
+            <div className="flex max-w-controls flex-col gap-5">
+              {promptGroups.map(
+                ({ title, ids }) =>
+                  ids.some(visible) && (
+                    <div key={title} className="flex flex-col gap-3 border-t border-border pt-4">
+                      <h3 className="text-xs font-semibold tracking-wide text-muted uppercase">{title}</h3>
+                      {ids.map((id) => section(id))}
+                    </div>
+                  )
+              )}
+            </div>
+          ) : (
+            groups[detail].map((id) => section(id))
+          )}
         </div>
       ) : (
         <>

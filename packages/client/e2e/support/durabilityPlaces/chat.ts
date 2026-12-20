@@ -314,15 +314,12 @@ export const chatPlaces = [
   }),
   place({
     name: "This chat: your name in prompts",
-    source: "features/chat/MacroBindings.tsx:28",
+    source: "features/chat/MacroBindings.tsx:27",
     setup: twoInCast,
     open: async (page, { chatId }, ctx) => {
       await goChat(page, ctx, chatId)
       const panel = await openPanel(page, "This chat")
       await panel.getByRole("button", { name: /^Prompt details/ }).click()
-      const toggle = panel.getByText("Names in prompts", { exact: true })
-      await toggle.waitFor()
-      if (!(await macroName(page).isVisible())) await toggle.click()
       return macroName(page)
     },
     shown: macroName

@@ -66,7 +66,9 @@ const open = async (page: Page, panel?: string) => {
   await page.goto(`${server().url}/chats/${chat}${panel ? `?panel=${encodeURIComponent(panel)}` : ""}`)
 }
 
-test("This chat leads with the chat's name, your persona and summaries; the rest is collapsed", async ({ page }) => {
+test("This chat leads with the chat's name, your persona and summaries and opens prompt controls together", async ({
+  page
+}) => {
   await open(page)
   const tab = await openPanel(page, "This chat")
   await expect(tab.getByRole("heading", { level: 2 })).toContainText("Mira")
@@ -85,7 +87,6 @@ test("This chat leads with the chat's name, your persona and summaries; the rest
   await expect(tab.getByRole("region", { name: "Names in prompts" })).toBeHidden()
   await expect(tab.getByText("Recent messages kept as written")).toHaveCount(0)
   await tab.getByRole("button", { name: /^Prompt details/ }).click()
-  await tab.getByText("Names in prompts", { exact: true }).click()
   await expect(tab.getByRole("form", { name: "Your name in prompts" })).toBeVisible()
   // Summary settings are with the summaries, once.
   await tab.getByRole("button", { name: "This chat", exact: true }).click()

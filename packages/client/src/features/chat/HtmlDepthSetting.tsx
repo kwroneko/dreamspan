@@ -2,7 +2,7 @@
 // default, as ST sends it; or, from N messages back, text only or text without panels.
 import { DEFAULT_HTML_DEPTH, type HtmlDepth } from "@dreamspan/shared/state.ts"
 import { useState, useSyncExternalStore } from "react"
-import { Field, Fieldset } from "../../ui/Field.tsx"
+import { Field } from "../../ui/Field.tsx"
 import { Select } from "../../ui/Select.tsx"
 import type { ChatSession } from "./session.ts"
 
@@ -39,36 +39,34 @@ export function HtmlDepthSetting({ session }: { session: ChatSession }) {
     setError(outcome.ok ? null : `The setting wasn't changed: ${outcome.error.message}`)
   }
   return (
-    <section aria-label="HTML in older messages" className="flex flex-col gap-2">
-      <Fieldset
-        legend="HTML in older messages sent to the model"
+    <section aria-label="HTML in older messages" className="flex flex-col gap-3">
+      <Field
+        label="HTML in older messages"
         about="What the model sees of HTML in messages further back. What you see in the chat doesn't change."
       >
-        <Field label="Send">
-          <Select<HtmlDepth["mode"]>
-            value={depth.mode}
+        <Select<HtmlDepth["mode"]>
+          value={depth.mode}
+          disabled={pending !== null}
+          onValueChange={(mode) => void change({ ...depth, mode })}
+          items={MODES}
+        />
+      </Field>
+      {depth.mode !== "as_written" && (
+        <Field
+          label="Older than"
+          about="Messages further back than this are sent this way. The newest ones always go as written."
+        >
+          <Select<string>
+            value={String(depth.n)}
             disabled={pending !== null}
-            onValueChange={(mode) => void change({ ...depth, mode })}
-            items={MODES}
+            onValueChange={(n) => void change({ ...depth, n: Number(n) })}
+            items={counts.map((n) => ({
+              value: String(n),
+              label: n === 1 ? "1 message" : `${n} messages`
+            }))}
           />
         </Field>
-        {depth.mode !== "as_written" && (
-          <Field
-            label="Older than"
-            about="Messages further back than this are sent this way. The newest ones always go as written."
-          >
-            <Select<string>
-              value={String(depth.n)}
-              disabled={pending !== null}
-              onValueChange={(n) => void change({ ...depth, n: Number(n) })}
-              items={counts.map((n) => ({
-                value: String(n),
-                label: n === 1 ? "1 message" : `${n} messages`
-              }))}
-            />
-          </Field>
-        )}
-      </Fieldset>
+      )}
       {error && (
         <p role="alert" className="text-sm text-danger">
           {error}

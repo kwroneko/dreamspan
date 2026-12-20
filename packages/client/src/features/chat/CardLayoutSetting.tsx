@@ -1,7 +1,6 @@
 // Card rotation applies independently of tools; otherwise cards follow the preset's layout.
 import { useState, useSyncExternalStore } from "react"
 import { Switch } from "../../ui/Choice.tsx"
-import { Fieldset } from "../../ui/Field.tsx"
 import type { ChatSession } from "./session.ts"
 
 export function CardLayoutSetting({ session }: { session: ChatSession }) {
@@ -17,21 +16,21 @@ export function CardLayoutSetting({ session }: { session: ChatSession }) {
     setError(outcome.ok ? null : `Card swap wasn't changed: ${outcome.error.message}`)
   }
   return (
-    <section aria-label="Cards" className="flex flex-col gap-2 [&_[role=switch]]:mt-0">
-      <Fieldset
-        legend="Cards"
-        about="Cards follow your preset's layout. Card swap sends only the replying character's card in those places; your persona stays included."
+    <section aria-label="Cards" className="flex flex-col gap-2">
+      <Switch
+        trailing
+        about="Your persona stays in the prompt. With card swap off, the preset controls where all character cards appear."
+        checked={on}
+        disabled={pending !== null}
+        onCheckedChange={(next) => void change(next)}
+        description={
+          on
+            ? "Only the replying character’s card is sent. This reduces prompt caching."
+            : "Send only the replying character’s card."
+        }
       >
-        <Switch
-          checked={on}
-          disabled={pending !== null}
-          onCheckedChange={(next) => void change(next)}
-          hint={on ? "Click to send every character's card." : "Click to send only the replying character's card."}
-          description={on ? "Cards change with each speaker, so less of the context can be cached." : undefined}
-        >
-          Card swap
-        </Switch>
-      </Fieldset>
+        Card swap
+      </Switch>
       {error && (
         <p role="alert" className="text-sm text-danger">
           {error}

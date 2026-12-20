@@ -1,16 +1,15 @@
 // The names the prompt uses for you and the character, `{{user}}` and `{{char}}` (DESIGN §5.3):
 // they follow the cast, and can be kept fixed so choosing a speaker never changes them.
-import { useDurableText, useOpenPlace } from "../editor/durable.tsx"
+import { useDurableText } from "../editor/durable.tsx"
 import { useState, useSyncExternalStore } from "react"
 import { Button } from "../../ui/Button.tsx"
 import { Field, Input } from "../../ui/Field.tsx"
-import { Disclosure } from "../../ui/Surface.tsx"
 import { useCast } from "./cast.ts"
 import type { ChatSession } from "./session.ts"
 
 const LABELS = {
-  user: { label: "Your name in prompts", follows: "Follows the persona you play" },
-  char: { label: "The character's name in prompts", follows: "Follows who's in the chat" }
+  user: { label: "Your name", follows: "Follows your persona" },
+  char: { label: "Character name", follows: "Follows the cast" }
 } as const
 
 function Binding({
@@ -38,13 +37,14 @@ function Binding({
     if (result.ok) void typed.commit(async () => true)
   }
   const { label, follows } = LABELS[name]
+  const changed = text !== resolved
   return (
     <form
-      aria-label={label}
+      aria-label={`${label} in prompts`}
       className="flex flex-col gap-2"
       onSubmit={(event) => {
         event.preventDefault()
-        if (!pending) void write(text)
+        if (!pending && (!pinned || changed)) void write(text)
       }}
     >
       <Field
@@ -54,35 +54,36 @@ function Binding({
           </>
         }
         description={
-          <span className="line-clamp-3 [overflow-wrap:anywhere]">
-            {`${pinned ? "Kept as you set it" : follows}: ${resolved || "(empty)"}.`}
+          <span className="line-clamp-3 text-xs [overflow-wrap:anywhere]">
+            {pinned ? "Pinned" : follows}
+            {changed && ` · Currently using ${resolved || "(empty)"}`}
           </span>
         }
         error={error}
       >
-        <Input value={text} onValueChange={setText} disabled={pending} />
+        <div className="flex min-w-0 items-center gap-2">
+          <Input value={text} onValueChange={setText} disabled={pending} />
+          {(!pinned || changed) && (
+            <Button
+              type="submit"
+              pending={pending}
+              hint="Use this name in prompts even when the persona or cast changes."
+            >
+              {pinned ? "Save" : "Pin"}
+            </Button>
+          )}
+          {pinned && (
+            <Button
+              type="button"
+              disabled={pending}
+              hint={name === "user" ? "Follow your persona again." : "Follow the cast again."}
+              onClick={() => void write(null)}
+            >
+              Unpin
+            </Button>
+          )}
+        </div>
       </Field>
-      <div className="flex flex-wrap gap-2">
-        <Button
-          type="submit"
-          pending={pending}
-          disabled={pending || (pinned && text === resolved)}
-          hint="Uses this name from now on, whoever is in the chat."
-        >
-          {pinned ? "Keep this name instead" : "Keep this name"}
-        </Button>
-        {pinned && (
-          <Button
-            type="button"
-            variant="ghost"
-            disabled={pending}
-            hint="The name follows who's in the chat again."
-            onClick={() => void write(null)}
-          >
-            {name === "user" ? "Follow the persona again" : "Follow the cast again"}
-          </Button>
-        )}
-      </div>
     </form>
   )
 }
@@ -90,22 +91,18 @@ function Binding({
 export function MacroBindings({ session }: { session: ChatSession }) {
   const { cast } = useCast()
   const forkId = useSyncExternalStore(session.subscribe, () => session.snapshot().forkId)
-  // Open is URL state: a reload shows the names again, with what was typed in them.
-  const [open, setOpen] = useOpenPlace(`macro-names:${session.id}`)
   if (!cast) return null
   return (
-    <Disclosure title="Names in prompts" open={open} onOpenChange={setOpen}>
-      <section aria-label="Names in prompts" className="flex flex-col gap-4">
-        {(["user", "char"] as const).map((name) => (
-          <Binding
-            key={`${session.id}:${forkId}:${name}`}
-            session={session}
-            name={name}
-            resolved={cast.macroNames[name]}
-            pinned={cast.macroBindings[name] !== undefined}
-          />
-        ))}
-      </section>
-    </Disclosure>
+    <section aria-label="Names in prompts" className="flex flex-col gap-3">
+      {(["user", "char"] as const).map((name) => (
+        <Binding
+          key={`${session.id}:${forkId}:${name}`}
+          session={session}
+          name={name}
+          resolved={cast.macroNames[name]}
+          pinned={cast.macroBindings[name] !== undefined}
+        />
+      ))}
+    </section>
   )
 }

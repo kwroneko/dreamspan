@@ -154,15 +154,16 @@ test("a new chat from a card: the greeting follows the persona until the first s
   const settings = page.getByRole("tabpanel", { name: "This chat" })
   // The card layout is the preset's, never a chat's: no selector here.
   await expect(settings.getByText("Card layout")).toHaveCount(0)
-  // Who each message is sent as is advanced, collapsed.
+  // Prompt details shows the current role projection directly.
   await settings.getByRole("button", { name: /^Prompt details/ }).click()
-  await settings.getByText("Message roles", { exact: true }).click()
-  await settings.getByText("By perspective").click()
+  const roles = settings.getByRole("combobox", { name: /^Message roles/ })
+  await roles.click()
+  await page.getByRole("option", { name: "By perspective", exact: true }).click()
+  await expect(roles).toHaveText("By perspective")
   await shoot(page, "chat-settings")
   // Settings are state from the leaf on: read back after a reload.
   await page.reload()
-  await page.getByText("Message roles", { exact: true }).click()
-  await expect(page.getByRole("radio", { name: /By perspective/ })).toBeChecked()
+  await expect(roles).toHaveText("By perspective")
   // Closed, it stays closed.
   await page.getByRole("button", { name: "Hide panel" }).click()
   await expect(page).not.toHaveURL(/panel=/)
