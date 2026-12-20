@@ -1,6 +1,6 @@
 import { cardChoiceLabel } from "./CardVersion.tsx"
 // This chat's reply order and round limit are independent branch settings. The composer
-// applies them when Next reply is Auto (replyPolicy.ts), unless a decision model picks.
+// applies them when Next reply override is Auto (replyPolicy.ts), unless a decision model picks.
 import { useState, useSyncExternalStore } from "react"
 import { Switch } from "../../ui/Choice.tsx"
 import { Field } from "../../ui/Field.tsx"
@@ -31,7 +31,7 @@ export function ReplyOrderSection({ session }: { session: ChatSession }) {
     <>
       <Field
         label="Who replies"
-        about="Auto uses this order. A decision model can choose the speaker when enabled. Pick a character under Next reply to override both for one reply."
+        about="Auto uses this order. A decision model can choose the speaker when enabled. Use Next reply override to pick a character for one reply."
         className="max-w-full grow basis-36"
       >
         <Select

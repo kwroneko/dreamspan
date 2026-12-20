@@ -501,7 +501,7 @@ export function workshopChatTests() {
           await expect(nextReply(page).getByRole("button", { name: /^What the assistant may do/ })).toHaveCount(0)
           await expect(nextReply(page).getByRole("button", { name: /^Next: / })).toHaveCount(1)
           const storySettings = await openPanel(page, "This chat")
-          await expect(storySettings.getByRole("button", { name: "Choose next reply", exact: true })).toBeVisible()
+          await expect(storySettings.getByRole("button", { name: "Next reply override", exact: true })).toBeVisible()
           await expect(storySettings.getByRole("region", { name: "Summaries" })).toBeVisible()
           await closePanel(page)
           await page.getByLabel("Message", { exact: true }).fill("What happens by the harbor?")

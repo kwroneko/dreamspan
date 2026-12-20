@@ -399,23 +399,6 @@ const media = "settings.external-media"
 const builtins = [...quick, ...Object.values(groups).flat(), media]
 const caption = "mt-4 mb-1 text-xs font-semibold tracking-wide text-muted uppercase"
 
-function promptSummary(cast: NonNullable<ReturnType<ChatSession["snapshot"]>["cast"]>) {
-  const role = cast.rolesProjection ?? "by_writer"
-  const html = cast.htmlDepth
-  return (
-    [
-      html &&
-        html.mode !== "as_written" &&
-        `${html.mode === "text" ? "Text only" : "No panels"} after ${html.n} ${html.n === 1 ? "message" : "messages"}`,
-      (cast.macroBindings.user !== undefined || cast.macroBindings.char !== undefined) && "Pinned names",
-      role !== "by_writer" &&
-        (cast.roleProjections?.find((item) => item.id === role)?.label ?? `${role} (not installed)`)
-    ]
-      .filter(Boolean)
-      .join(" · ") || "Names, message roles and HTML"
-  )
-}
-
 export function ThisChatTab({ session, active }: { session: ChatSession; active: boolean }) {
   const { chat, cast } = useSyncExternalStore(session.subscribe, session.snapshot)
   const hidden = useChatKindLook(chat?.kind)?.hides ?? []
@@ -506,7 +489,7 @@ export function ThisChatTab({ session, active }: { session: ChatSession; active:
                 <ChatSettingRow
                   detail="prompt"
                   open={() => open("prompt")}
-                  summary={cast ? promptSummary(cast) : "Loading…"}
+                  summary="{{user}} and {{char}}, user/assistant roles, HTML"
                 />
               )}
               {section("settings.decisions", "decisions")}

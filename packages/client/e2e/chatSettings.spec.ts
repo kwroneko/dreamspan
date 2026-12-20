@@ -57,7 +57,7 @@ for (const width of [1440, 390])
       }
       await expect(settings.getByRole("combobox", { name: "Who replies" })).toHaveText("Natural order")
       await expect(swap()).toBeVisible()
-      await expect(settings).toHaveText(/Next reply.*Card swap.*Summarize older messages/s)
+      await expect(settings).toHaveText(/Next reply override.*Card swap.*Summarize older messages/s)
       await audit("settings-default")
       await expect(context()).toContainText("One shared context")
       await expect(settings.getByRole("button", { name: /^Model access/ })).toHaveCount(0)
@@ -86,7 +86,7 @@ for (const width of [1440, 390])
       await page.reload()
       settings = await openPanel(page, "This chat")
       await expect(swap()).toBeChecked()
-      await expect(prompt()).not.toContainText("Card swap")
+      await expect(prompt()).toHaveAccessibleName("Prompt details {{user}} and {{char}}, user/assistant roles, HTML")
       await withCookie(server(), cookie, (api) =>
         api.ChangeCast({
           chatId: chat.id,
@@ -111,7 +111,7 @@ for (const width of [1440, 390])
       await back()
       await expect(access).not.toContainText("Extra edits allowed")
       await audit("settings-story-tools")
-      const next = settings.getByRole("button", { name: "Choose next reply", exact: true })
+      const next = settings.getByRole("button", { name: "Next reply override", exact: true })
       const picker = page.getByRole("dialog", { name: "Who replies next", exact: true })
       const auto = picker.getByRole("radio", { name: /^Auto/ })
       const noOne = picker.getByRole("radio", { name: "No one", exact: true })
@@ -144,7 +144,7 @@ for (const width of [1440, 390])
   }
 
 for (const width of [1440, 390]) {
-  test(`Card swap stays on the workshop overview without Next reply at ${width}`, async ({ page }, info) => {
+  test(`Card swap stays on the workshop overview without Next reply override at ${width}`, async ({ page }, info) => {
     await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
     await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
     const workshop = await asUser(server(), ADMIN.handle, ADMIN.password, (api) =>

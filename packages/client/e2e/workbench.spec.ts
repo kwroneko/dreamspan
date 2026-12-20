@@ -255,7 +255,7 @@ test("an editor opened from one of two chat views shares that view's panel store
   )
 })
 
-test("Choose next reply keeps the panel and editor open and changes only the owning chat", async ({ page }) => {
+test("Next reply override keeps the panel and editor open and changes only the owning chat", async ({ page }) => {
   await fresh(page, 1440)
   await page.goto(`${server().url}/chats/${fixtures.chatA}`)
   await openPanel(page, "Prompt preset")
@@ -271,7 +271,7 @@ test("Choose next reply keeps the panel and editor open and changes only the own
   await page.getByRole("link", { name: "Open the preset in the large editor" }).click()
   await expect(left.getByRole("region", { name: "Preset editor", exact: true })).toBeVisible()
   const panel = await openPanel(page, "This chat")
-  const picker = panel.getByRole("button", { name: "Choose next reply", exact: true })
+  const picker = panel.getByRole("button", { name: "Next reply override", exact: true })
   await picker.click()
   await expect(picker).toHaveAttribute("aria-expanded", "true")
   await page.getByRole("radio", { name: "No one", exact: true }).click()

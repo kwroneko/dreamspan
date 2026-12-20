@@ -36,16 +36,16 @@ export function ReplyChoicesSetting({ session }: { session: ChatSession }) {
   const decision = useDecisionPointOn("next")
   return (
     <ReplySettingsRow session={session}>
-      <div className="grid w-full grid-cols-[auto_minmax(0,1fr)] items-center gap-x-2 text-sm">
-        <span>Next reply</span>
+      <div className="grid w-full grid-cols-[auto_minmax(6.5rem,1fr)] items-center gap-x-2 text-sm">
+        <span>Next reply override</span>
         <ReplyPicker
-          label="Choose next reply"
+          label="Next reply override"
           autoDetail={
             decision ? `A decision model can choose the speaker. Otherwise, use ${order}.` : `Follow ${order}.`
           }
           triggerClassName={`${buttonClass("ghost")} max-w-full min-w-0 justify-self-end text-accent!`}
           disabled={!choice.loaded || (!faces.length && !choice.noReplies)}
-          hint={`Next reply: ${label}. Choose who replies next.`}
+          hint={`Next reply override is set to ${label}. Choose who replies next.`}
           chip={
             <>
               <span data-layout-name className="truncate">
