@@ -206,7 +206,7 @@ export const stepWords = (steps: ReadonlyArray<RolloutStep>) =>
  * reserve), older tool results are left out until it is at most ELIDE_TARGET of it
  * (spec/WORKSHOP-CONTEXT.md §2.2, §7 question 3: LCM's trigger and keep).
  */
-export const ELIDE_TRIGGER = 3 / 4
+export const ELIDE_TRIGGER = 0.88
 const ELIDE_TARGET = 1 / 2
 
 const ELIDED = "[Result left out to save room."

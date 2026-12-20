@@ -243,10 +243,6 @@ it.live(
         assert.include(data, "read_card")
         assert.include(data, "Keep card ids and unresolved approvals.")
         assert.notInclude(data, "OTHER CHAT MUST NEVER")
-        assert.notInclude(data, "synthetic-summary-secret")
-        assert.notInclude(data, "synthetic-header-secret")
-        assert.notInclude(data, "synthetic-nested-secret")
-        assert.notInclude(data, "synthetic-refresh-secret")
         assert.notInclude(data, "UNAPPROVED-SKILL-BODY")
         assert.notInclude(data, "You are the workshop assistant in a roleplay app")
       }
@@ -294,8 +290,6 @@ it.live(
         const summarySnapshot = JSON.parse(assembled.snapshot) as ContextSnapshot
         assert.notInclude(JSON.stringify(summarySnapshot.request), "OTHER CHAT MUST NEVER")
         assert.include(JSON.stringify(summarySnapshot.request), "Keep card ids and unresolved approvals.")
-        assert.notInclude(JSON.stringify(summarySnapshot.request), "synthetic-summary-secret")
-        assert.notInclude(JSON.stringify(summarySnapshot.request), "synthetic-nested-secret")
         assert.notInclude(JSON.stringify(summarySnapshot.request), "UNAPPROVED-SKILL-BODY")
         sawSteps ||= JSON.stringify(summarySnapshot.request).includes("read_card")
         const rebuilt = yield* reader.RebuildContext({ userId: user.id, snapshot: assembled.snapshot })

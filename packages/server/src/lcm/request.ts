@@ -309,7 +309,8 @@ export const makeSummaryRequestTransform = (instructions: Registry<SummaryInstru
       const job = snapshot.summaryJob
       const instruction = request.summaryInstruction
       if (instruction) {
-        const id = job.workshopTranscript ? "workshop" : job.children?.length ? "condensation" : "leaf"
+        const id =
+          job.workshop || job.workshopTranscript ? "workshop" : job.children?.length ? "condensation" : "leaf"
         const policy = instructions.get(id)
         if (!policy && instruction.base === undefined)
           return yield* new AssemblyFailed({

@@ -43,7 +43,9 @@ const sizes = {
   /** The chunk size for older history that's already there (a backfill, a reset, a long stretch). */
   backlogInput: Schema.optionalKey(Tokens),
   /** Summary length, in tokens; the instruction asks for it in words (`summaryWords`). */
-  leafTarget: Schema.optionalKey(Tokens)
+  leafTarget: Schema.optionalKey(Tokens),
+  /** Use provider-native signed/encrypted compaction when the active model supports it (LCM fallback otherwise). */
+  providerCompaction: Schema.optionalKey(Schema.Boolean)
 }
 
 /** A target must be below its maximum when both are set in one place. */
@@ -112,6 +114,7 @@ export type LcmField =
   | "leafInput"
   | "backlogInput"
   | "leafTarget"
+  | "providerCompaction"
 
 /** A change to a chat's settings: a field set, or null to follow the account default again. */
 export const LcmSettingsChange = Schema.Struct({
@@ -128,7 +131,8 @@ export const LcmSettingsChange = Schema.Struct({
   style: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)))),
   leafInput: Schema.optionalKey(Schema.NullOr(Tokens)),
   backlogInput: Schema.optionalKey(Schema.NullOr(Tokens)),
-  leafTarget: Schema.optionalKey(Schema.NullOr(Tokens))
+  leafTarget: Schema.optionalKey(Schema.NullOr(Tokens)),
+  providerCompaction: Schema.optionalKey(Schema.NullOr(Schema.Boolean))
 })
 export type LcmSettingsChange = typeof LcmSettingsChange.Type
 
@@ -150,7 +154,8 @@ export const LCM_BUILTIN = {
   when: "after-reply" as LcmWhen,
   style: "direct",
   backlogInput: 32_000,
-  leafTarget: 600
+  leafTarget: 600,
+  providerCompaction: false
 } as const
 
 /** A summary length in tokens as the words an instruction asks for: about 0.75 words a token. */
@@ -199,6 +204,8 @@ export interface ResolvedLcm {
   /** The chunk size for older history that's already there, before it is fitted to the summary model. */
   readonly backlogInput: number
   readonly leafTarget: number
+  /** Whether to opportunistically use provider-native compaction (Anthropic / OpenAI) when supported. */
+  readonly providerCompaction: boolean
   /** Where each field comes from. */
   readonly from: Readonly<Record<LcmField, "chat" | "account" | "builtin">>
 }
@@ -246,6 +253,7 @@ export const resolveLcm = (
     leafInput: pick("leafInput", null) as number | null,
     backlogInput: pick("backlogInput", LCM_BUILTIN.backlogInput) as number,
     leafTarget: pick("leafTarget", LCM_BUILTIN.leafTarget) as number,
+    providerCompaction: pick("providerCompaction", LCM_BUILTIN.providerCompaction) as boolean,
     from
   }
 }
@@ -270,6 +278,7 @@ export const newChatLcm = (defaults: LcmDefaults | null | undefined, enabled?: b
     when: r.when,
     style: r.style,
     leafTarget: r.leafTarget,
+    ...(r.from.providerCompaction === "account" ? { providerCompaction: r.providerCompaction } : {}),
     ...(r.leafInput !== null ? { leafInput: r.leafInput } : {}),
     ...(r.from.backlogInput === "account" ? { backlogInput: r.backlogInput } : {})
   }

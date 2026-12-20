@@ -170,33 +170,32 @@ describe("the workshop's working folder", () => {
         assert.strictEqual((yield* json("/files/delete", { path: "/files/thesis" })).status, 200)
         yield* turn("FOLDER TURN three")
         assert.strictEqual(requests.length, 3)
-        // Only the current request includes its working-folder note.
+        // Append-only mode persists Working folder reminders inline on Turn 1 and whenever the folder
+        // changes, and deduplicates unchanged turns so earlier prefixes stay byte-for-byte identical.
         const told = requests.map((r) => r.messages.map(text).filter((t) => t.includes("Working folder:")))
         assert.deepStrictEqual(
           told.map((lines) => lines.length),
-          [1, 1, 1]
+          [1, 2, 3]
         )
-        assert.match(told[0]![0]!, /Working folder: \/files$/m)
-        assert.match(text(requests[0]!.messages.at(-1)!), /Working folder: \/files$/m)
-        assert.strictEqual(text(requests[1]!.messages.at(-2)!), "FOLDER TURN two")
-        assert.match(text(requests[1]!.messages.at(-1)!), /Working folder: \/files\/thesis$/)
+        assert.include(text(requests[0]!.messages.at(-1)!), "Working folder: /files")
+        assert.include(text(requests[1]!.messages.at(-1)!), "FOLDER TURN two")
+        assert.include(text(requests[1]!.messages.at(-1)!), "Working folder: /files/thesis")
         assert.include(text(requests[2]!.messages.at(-1)!), "Working folder: /files (/files/thesis wasn't found")
-        // Each request reuses the previous prefix through the previous user's message.
+        // Every request extends the previous request's entire message prefix without mutating earlier turns.
         for (const [i, request] of requests.entries()) {
           if (i > 0) {
-            const previous = requests[i - 1]!.messages.slice(0, -1).map(text)
+            const previous = requests[i - 1]!.messages.map(text)
             assert.deepStrictEqual(request.messages.slice(0, previous.length).map(text), previous)
           }
           for (const message of request.messages.filter((m) => m.role === "system"))
             assert.notInclude(text(message), "Working folder:")
         }
         yield* turn("FOLDER TURN four")
-        assert.strictEqual(text(requests[3]!.messages.at(-2)!), "FOLDER TURN four")
+        assert.strictEqual(text(requests[3]!.messages.at(-1)!), "FOLDER TURN four")
         const fourth = requests[3]!.messages.map(text)
-        assert.include(fourth.at(-1)!, "Working folder: /files")
         assert.lengthOf(
           fourth.filter((line) => line.includes("Working folder:")),
-          1
+          3
         )
       }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig()))),
     120_000

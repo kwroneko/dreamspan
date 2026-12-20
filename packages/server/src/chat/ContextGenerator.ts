@@ -24,6 +24,7 @@ import { agentInstructions } from "@dreamspan/shared/agentInstructions.ts"
 import { type ReplySections, sectionsDisplay } from "@dreamspan/shared/replySections.ts"
 import type { RolloutStep } from "@dreamspan/shared/agent.ts"
 import { DEFAULT_REQUEST_CAP, foldState, type FoldableEvent } from "@dreamspan/shared/state.ts"
+import { resolveThinkingPreservation, type TurnReminderKind } from "@dreamspan/shared/thinkingPreservation.ts"
 import type { RevisionId } from "@dreamspan/shared/library.ts"
 import {
   manualSkippedBackgroundIds,
@@ -766,13 +767,90 @@ export const layer = Layer.effect(
                       state,
                       offered: tools.map((t) => t.id)
                     })
-                    .pipe(Effect.orElseSucceed(() => null))
-                )).flatMap((line) => {
+                    .pipe(
+                      Effect.map((line) => ({ id: note.id, line })),
+                      Effect.orElseSucceed(() => ({ id: note.id, line: null }))
+                    )
+                )).flatMap(({ id, line }) => {
                   const note = typeof line === "string" ? { text: line, events: [] } : line
-                  return note?.text.trim() ? [note] : []
+                  return note?.text.trim() ? [{ ...note, id }] : []
                 })
               : []
-            const turnNotes = notes.map((note) => note.text)
+            const workshopThinking = plan.assembly?.workshop
+              ? resolveThinkingPreservation(true, state.thinkingSettings, accountDefaults?.thinkingDefaults)
+              : null
+            let turnNotes: Array<string> = notes.map((note) => note.text)
+            let pendingReminders:
+              | Array<{ readonly kind: TurnReminderKind; readonly title?: string | null; readonly content: string }>
+              | undefined
+            if (plan.assembly?.workshop && workshopThinking?.contextMode === "append_only") {
+              // Persist dynamic turn notes into `turn_reminders` attached to the turn's user message
+              // (or this assistant turn on Continue/Regenerate), deduplicating `Working folder:` along
+              // the active branch so Turn T+1 replays Turn T's exact bytes.
+              const priorReminders = parent
+                ? yield* reader
+                    .ListTurnReminders({ userId, chatId, forkId, leafSlotId: parent, stageId: "" })
+                    .pipe(Effect.orElseSucceed(() => []))
+                : []
+              const lastFolder = priorReminders.findLast((r) => r.kind === "working_folder")?.content
+              const toPersist: Array<{
+                readonly kind: TurnReminderKind
+                readonly dedupeKey?: string | null
+                readonly title?: string | null
+                readonly content: string
+              }> = []
+              for (const note of notes) {
+                if (note.id === "files.workingFolder") {
+                  if (note.text !== lastFolder) {
+                    toPersist.push({
+                      kind: "working_folder",
+                      dedupeKey: "working_folder",
+                      title: "Working folder",
+                      content: note.text
+                    })
+                  }
+                } else if (note.id.includes("changed")) {
+                  toPersist.push({ kind: "changed_in_view", dedupeKey: null, title: "Changed in view", content: note.text })
+                } else if (note.id.includes("reversal")) {
+                  toPersist.push({ kind: "reversal", dedupeKey: null, title: "Reverted changes", content: note.text })
+                } else {
+                  toPersist.push({ kind: "custom", dedupeKey: note.id, title: note.id, content: note.text })
+                }
+              }
+              if (workshopThinking.direction === "persisted" && slot.entry.version.direction?.trim()) {
+                toPersist.push({
+                  kind: "direction",
+                  dedupeKey: "direction",
+                  title: "Direction",
+                  content: slot.entry.version.direction.trim()
+                })
+              }
+              if (toPersist.length > 0) {
+                const parentSlot = parent
+                  ? yield* reader
+                      .GetSlot({ userId, slotId: parent, forkId })
+                      .pipe(Effect.orElseSucceed(() => null))
+                  : null
+                const attachToParent = parentSlot !== null && parentSlot.entry.side === "user"
+                const targetSlot = attachToParent ? parentSlot.entry.slotId : slotId
+                const targetVersion = attachToParent ? parentSlot.entry.version.id : versionId
+                yield* writer
+                  .RecordTurnReminders({
+                    userId,
+                    chatId,
+                    slotId: targetSlot,
+                    versionId: targetVersion,
+                    stageId: "",
+                    reminders: toPersist
+                  })
+                  .pipe(Effect.ignore)
+                if (!attachToParent) {
+                  pendingReminders = toPersist.map(({ kind, title, content }) => ({ kind, ...(title !== undefined ? { title } : {}), content }))
+                }
+              }
+              // In append-only mode, reminders live in `turn_reminders` (or `pendingReminders`), never volatile `turnNotes`.
+              turnNotes = []
+            }
             const assembleWith = (admitted?: { readonly stamp: string; readonly lore: ReadonlyArray<LoreAdmission> }) =>
               reader
                 .AssembleContext({
@@ -799,6 +877,7 @@ export const layer = Layer.effect(
                           speakerCardOnly: plan.assembly?.speakerCardOnly ?? false,
                           ...(plan.assembly?.workshop ? { workshop: true } : {}),
                           ...(turnNotes.length ? { turnNotes } : {}),
+                          ...(pendingReminders?.length ? { pendingReminders } : {}),
                           ...(plan.assembly?.response ? { response: plan.assembly.response } : {}),
                           ...(markerSkills ? { skills: markerSkills } : {})
                         }

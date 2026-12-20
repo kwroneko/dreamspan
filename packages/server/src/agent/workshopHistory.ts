@@ -1,6 +1,7 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import type { AssistantMessage, ToolResultMessage, UserMessage } from "@earendil-works/pi-ai"
 import type { RecordedAssistant } from "../providers/thinkingBinding.ts"
+import { activeRunSummaries, runSummaryMessage } from "./compaction.ts"
 import { isNudge } from "./messages.ts"
 import { messageBounds, NO_REPLY, SEND_MESSAGE } from "./steps.ts"
 
@@ -12,8 +13,16 @@ export const workshopHistory = (
   versionId: string
 ): ReadonlyArray<WorkshopMessage> => {
   const { after, through } = messageBounds(transcript, versionId, true)
+  const summaries = activeRunSummaries(transcript).filter((s) => s.from > after && s.through <= through + 1)
+  const summaryAt = new Map(summaries.map((s) => [s.from, s]))
   const output: Array<WorkshopMessage> = []
   for (let i = Math.max(0, after); i <= through && i < transcript.length; i++) {
+    const compacted = summaryAt.get(i)
+    if (compacted) {
+      output.push(runSummaryMessage(compacted))
+      i = compacted.through - 1
+      continue
+    }
     const turn = transcript[i]!
     if (turn.role === "rpApp" && i > after && turn.report) {
       output.push({ role: "user", content: turn.content, timestamp: 0 })

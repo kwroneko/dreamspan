@@ -13,6 +13,7 @@ import { modelName } from "@dreamspan/shared/cardNames.ts"
 import { nameBlock, speakerLabel, speakerLabelOnce } from "./contextMarkup.ts"
 import { ASSUMED_MAX_OUTPUT, DEFAULT_RESPONSE, withModelSettings } from "@dreamspan/shared/modelSettings.ts"
 import { fitPair, resolveLcm, summaryMacroPrompts } from "@dreamspan/shared/lcmSettings.ts"
+import { resolveThinkingPreservation } from "@dreamspan/shared/thinkingPreservation.ts"
 import {
   agentInstructionsPrompt,
   charDefinitions,
@@ -218,9 +219,21 @@ const stateStage: AssemblerStage = {
       const events = yield* sources.events(historyLeafOf(need(assembly, "target")))
       assembly.events = events
       assembly.state = foldState(events.map((e) => e.event))
+      assembly.thinkingDefaults = sources.thinkingDefaults ? yield* sources.thinkingDefaults() : null
       return assembly
     })
 }
+
+const resolvedThinking = (assembly: Assembly) =>
+  resolveThinkingPreservation(
+    Boolean(assembly.request.agent?.workshop || assembly.request.summaryJob?.workshop),
+    need(assembly, "state").thinkingSettings,
+    assembly.thinkingDefaults,
+    assembly.preset?.doc.reasoning_replay
+  )
+
+const formatReminders = (reminders: ReadonlyArray<{ readonly content: string }>) =>
+  reminders.map((r) => `<system-reminder>\n${r.content}\n</system-reminder>`).join("\n")
 
 /** The cast a state names, its cards through their layers; `speaker` speaks, when it's known. */
 const castOf = (state: ChatState, speakerId: string | null, ordinal: number) =>
@@ -1515,28 +1528,53 @@ const chatLine = (
   assembly: Assembly,
   projected: ProjectedEntry,
   groupNames: boolean,
-  scripted: { readonly text: string; readonly volatile: boolean }
+  scripted: { readonly text: string; readonly volatile: boolean },
+  assistantRankFromEnd?: number
 ): ChatLine => {
   const behavior = need(assembly, "preset").doc.names_behavior
   const prose = scripted.text.replace(/\r/gm, "")
-  const text = withLibraryText(projected, prose) || (projected.entry.images?.length ? "[Image]" : "")
+  let text = withLibraryText(projected, prose) || (projected.entry.images?.length ? "[Image]" : "")
   if (projected.libraryText) {
     const piece = assembly.pieces[projected.piece]!
     assembly.pieces[projected.piece] = { ...piece, text: withLibraryText(projected, piece.text ?? "") }
   }
   const pieces = [projected.piece]
+  const reminders = projected.entry.reminders
+  let preAssistantReminder: ChatLine["preAssistantReminder"]
+  if (reminders?.length) {
+    const rendered = formatReminders(reminders)
+    const reminderPiece = need(assembly, "macros").verbatim(
+      `reminders:${projected.entry.versionId}`,
+      { kind: "assembler", what: "Turn reminders" },
+      rendered
+    )
+    if (projected.role === "user") {
+      text = text ? `${text}\n\n${rendered}` : rendered
+      pieces.push(reminderPiece)
+    } else {
+      preAssistantReminder = { content: rendered, piece: reminderPiece }
+    }
+  }
   const images = projected.entry.images?.length ? { images: projected.entry.images } : {}
   // A merged chat's section and join (assembler/merges.ts): system text, as summaries are sent.
   if (projected.system)
     return { role: "system", content: text, pieces, kind: scripted.volatile ? "volatile" : "history" }
-  const workshop = assembly.request.agent?.workshop && !assembly.request.summarizing
+  const workshop =
+    assembly.request.agent?.workshop &&
+    (!assembly.request.summarizing || assembly.request.summaryJob?.withPreset !== false)
   const model = assembly.model
+  const thinking = resolvedThinking(assembly)
+  const stripByPolicy =
+    thinking.mode === "off" ||
+    (thinking.mode === "last_n" &&
+      assistantRankFromEnd !== undefined &&
+      assistantRankFromEnd >= thinking.lastN)
   const trace =
     workshop && projected.role === "assistant" && model && projected.entry.workshopHistory?.length
       ? (forTarget(
           projected.entry.workshopHistory,
           { api: model.api, key: model.key, kind: model.kind },
-          projected.entry.workshopEdited || !!projected.entry.thinkingHidden
+          projected.entry.workshopEdited || !!projected.entry.thinkingHidden || stripByPolicy
         ) as Array<WorkshopMessage>)
       : undefined
   if (trace && projected.entry.workshopEdited) {
@@ -1555,7 +1593,8 @@ const chatLine = (
     pieces,
     // A depth-bounded regex script changes it as the chat grows: it isn't part of the stable prefix.
     kind: !workshop && scripted.volatile ? "volatile" : "history",
-    ...(trace?.length ? { workshopHistory: trace } : {})
+    ...(trace?.length ? { workshopHistory: trace } : {}),
+    ...(preAssistantReminder ? { preAssistantReminder } : {})
   })
   switch (behavior) {
     case "content":
@@ -2515,6 +2554,27 @@ const composeStage = sync("compose", (assembly) => {
       )
       layer.push({ role: "system", content, pieces: [block], kind: "summary" })
     })
+    if (assembly.request.agent?.workshop && resolvedThinking(assembly).contextMode === "append_only") {
+      const override = doc.prompts.find((p) => p.identifier === "workshopTurn")
+      const raw = override?.content ?? assembly.request.agent.instructions
+      const piece = env.piece("workshop:instructions", { kind: "assembler", what: "Workshop instructions" }, raw)
+      const text = env.text(piece)
+      if (text.trim()) {
+        const historyIdx = collection.findIndex((p) => p.identifier === "chatHistory")
+        collection.splice(historyIdx < 0 ? collection.length : historyIdx, 0, {
+          identifier: "workshop:instructions",
+          role: "system",
+          content: text,
+          piece,
+          system_prompt: true,
+          injection_position: "relative",
+          injection_depth: 0,
+          injection_order: 100,
+          forbid_overrides: true,
+          kind: "prefix"
+        })
+      }
+    }
     const layerCost = layer.reduce((n, message) => n + countMessage(message), 0)
     return { collection, beside, injections, layer, layerCost }
   }
@@ -2525,7 +2585,14 @@ const composeStage = sync("compose", (assembly) => {
   const historyRequested = baseCollection.some((prompt) => prompt.identifier === "chatHistory")
   let actualPlacement = placement(notes)
   let reservedPlacement = actualPlacement
-  const lines = projected.map((p, i) => chatLine(assembly, p, groupNames, scripted[i]!))
+  // Rank assistant turns from the end (0 = newest assistant turn) so Thinking Preservation `last_n`
+  // trims older workshop rollout thinking consistently.
+  const assistantRank = new Map<number, number>()
+  let rank = 0
+  for (let idx = projected.length - 1; idx >= 0; idx--) {
+    if (projected[idx]!.role === "assistant" && !projected[idx]!.system) assistantRank.set(idx, rank++)
+  }
+  const lines = projected.map((p, i) => chatLine(assembly, p, groupNames, scripted[i]!, assistantRank.get(i)))
   // The registered end stage owns the renderer. Expand after prompts/notes so its reads see
   // their writes, and its writes cannot change the prefix. Prefill may read its writes next.
   if (assembly.renderEndOfRequest) {
@@ -3052,22 +3119,39 @@ const endOfRequestStage = sync("end-of-request", (assembly) => {
   if (assembly.request.summarizing) return
   assembly.renderEndOfRequest = () => {
     const doc = need(assembly, "preset").doc
-    const { speaker, personas } = need(assembly, "cast")
+    const { speaker, personas, characters } = need(assembly, "cast")
     const agent = assembly.request.agent
     const pos = agent?.stagePosition
     const split = agent?.splitPhase
+    const thinking = resolvedThinking(assembly)
+    const appendOnly = thinking.contextMode === "append_only"
     const turn = continuesWithoutPrefill(assembly)
       ? CONTINUE_NUDGE
       : speaker !== null && personas.includes(speaker)
         ? IMPERSONATION_PROMPT
         : GROUP_NUDGE
-    const direction = need(assembly, "target").direction?.trim() ? [DIRECTION_PROMPT] : []
+    // In append-only mode, suppress the disappearing GROUP_NUDGE tail on standard 1-on-1 user→assistant
+    // turns so Turn T+1 replays Turn T's exact bytes (keeping prefix-bound thinking intact).
+    const lastHistoryRole = assembly.projected?.at(-1)?.role
+    const suppressTailNudge =
+      appendOnly &&
+      turn === GROUP_NUDGE &&
+      characters.length <= 1 &&
+      lastHistoryRole === "user" &&
+      need(assembly, "target").continues === undefined
+    const hasDirection = Boolean(need(assembly, "target").direction?.trim())
+    const direction =
+      hasDirection && !(appendOnly && thinking.direction === "persisted") ? [DIRECTION_PROMPT] : []
     // Upstream stages (and pre-reply background stages) see OOC direction without the prose nudge;
     // downstream / post-reply background stages omit both and send only handoffs & stage instructions.
     const isDownstreamOrPostBg =
       pos === "downstream" || pos === "background_post" || split === "post" || split === "sidecar"
     const isUpstreamOrPreBg = pos === "upstream" || pos === "background_pre" || split === "prep"
-    const identifiers = isDownstreamOrPostBg ? [] : isUpstreamOrPreBg ? direction : [turn, ...direction]
+    const identifiers = isDownstreamOrPostBg
+      ? []
+      : isUpstreamOrPreBg
+        ? direction
+        : [...(suppressTailNudge ? [] : [turn]), ...direction]
     const parts = identifiers.flatMap((identifier) => {
       const content = doc.prompts.find((p) => p.identifier === identifier)?.content ?? ""
       if (content.trim() === "") return []
@@ -3206,18 +3290,31 @@ const workshopInstructionsStage = sync("workshop-instructions", (assembly) => {
   const previous = assembly.renderEndOfRequest
   assembly.renderEndOfRequest = () => {
     const end = previous?.()
-    const override = need(assembly, "preset").doc.prompts.find((p) => p.identifier === "workshopTurn")
-    const raw = override?.content ?? assembly.request.agent!.instructions
     const env = need(assembly, "macros")
-    const piece = env.piece("workshop:instructions", { kind: "assembler", what: "Workshop instructions" }, raw)
-    const text = env.text(piece)
-    // The turn's own lines (the working folder, spec/FILES-AND-ENVIRONMENT.md §2.1), verbatim:
-    // a folder's name is never a macro. In the tail, so a change keeps the cached prefix.
+    const appendOnly = resolvedThinking(assembly).contextMode === "append_only"
+    const own: Array<{ readonly text: string; readonly piece: number }> = []
+    if (!appendOnly) {
+      const override = need(assembly, "preset").doc.prompts.find((p) => p.identifier === "workshopTurn")
+      const raw = override?.content ?? assembly.request.agent!.instructions
+      const piece = env.piece("workshop:instructions", { kind: "assembler", what: "Workshop instructions" }, raw)
+      const text = env.text(piece)
+      if (text.trim()) own.push({ text, piece })
+    }
+    // Persisted reminders attached to an assistant turn with no preceding user message (Continue/Regenerate).
+    const pending = assembly.request.agent!.pendingReminders ?? []
+    if (pending.length) {
+      const text = formatReminders(pending)
+      own.push({
+        text,
+        piece: env.verbatim("workshop:pending-reminders", { kind: "assembler", what: "Turn reminders" }, text)
+      })
+    }
+    // Volatile turn notes (used in constructed mode or direct callers without persisted turn_reminders).
     const notes = (assembly.request.agent!.turnNotes ?? []).map((line, i) => ({
       text: line,
       piece: env.verbatim(`workshop:turn-note:${i}`, { kind: "assembler", what: "Turn note" }, line)
     }))
-    const own = [...(text.trim() ? [{ text, piece }] : []), ...notes]
+    own.push(...notes)
     if (own.length === 0) return end
     return {
       role: "user",
@@ -3232,7 +3329,9 @@ const workshopInstructionsStage = sync("workshop-instructions", (assembly) => {
 const messagesStage = sync("messages", (assembly) => {
   const doc = need(assembly, "preset").doc
   // An empty skipped note still marks the next sent message as the potential boundary.
-  const workshop = assembly.request.agent?.workshop && !assembly.request.summarizing
+  const workshop =
+    assembly.request.agent?.workshop &&
+    (!assembly.request.summarizing || assembly.request.summaryJob?.withPreset !== false)
   let barrier = false
   // After the first place pinned lore can go, the prefix holds only until the history's start moves.
   let pinned = false
@@ -3254,28 +3353,42 @@ const messagesStage = sync("messages", (assembly) => {
       summary
     }
   })
-  messages = messages.filter((m) => m.content || m.workshopHistory?.length)
+  messages = messages.filter((m) => m.content || m.workshopHistory?.length || m.preAssistantReminder)
+  const expandPreReminder = (m: StMessage): Array<StMessage> => {
+    const pre: Array<StMessage> = m.preAssistantReminder
+      ? [
+          {
+            role: "user",
+            content: m.preAssistantReminder.content,
+            pieces: [m.preAssistantReminder.piece],
+            kind: "history"
+          }
+        ]
+      : []
+    if (m.workshopHistory?.length) {
+      return [
+        ...pre,
+        ...m.workshopHistory.map((workshopMessage): StMessage => ({
+          role: workshopMessage.role === "assistant" ? "assistant" : "user",
+          content: workshopMessageText(workshopMessage),
+          pieces: m.pieces,
+          kind: "history",
+          workshopMessage
+        }))
+      ]
+    }
+    return [...pre, m]
+  }
   if (workshop) {
     const prefix = messages.filter((m) => m.kind === "prefix")
     messages = [
       ...(doc.squash ? squash(prefix) : prefix),
       ...messages.filter((m) => m.kind === "summary"),
-      ...messages
-        .filter((m) => m.kind === "history")
-        .flatMap((m) =>
-          m.workshopHistory?.length
-            ? m.workshopHistory.map((workshopMessage): StMessage => ({
-                role: workshopMessage.role === "assistant" ? "assistant" : "user",
-                content: workshopMessageText(workshopMessage),
-                pieces: m.pieces,
-                kind: "history",
-                workshopMessage
-              }))
-            : [m]
-        ),
+      ...messages.filter((m) => m.kind === "history").flatMap(expandPreReminder),
       ...messages.filter((m) => m.kind === "volatile")
     ]
   } else {
+    messages = messages.flatMap((m) => (m.preAssistantReminder ? expandPreReminder(m) : [m]))
     if (doc.squash) messages = squash(messages)
     messages = postProcess(messages, doc.postprocess, need(assembly, "postNames"))
   }

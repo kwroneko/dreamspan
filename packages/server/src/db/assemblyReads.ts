@@ -221,6 +221,7 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
           ...(partialBatch === undefined ? {} : { partialBatch }),
           ...(includeVersionState ? { includeVersionState: true } : {}),
           ...(agent?.workshop ? { workshopHistory: true } : {}),
+          ...(agent?.stageId ? { stageId: agent.stageId } : {}),
           ...(model === undefined ? {} : { modelOverride: model }),
           ...(preset === undefined ? {} : { presetOverride: preset })
         })

@@ -643,6 +643,75 @@ export const migrationDefinitions = {
         )
         BEGIN SELECT RAISE(ABORT, 'a rollout context snapshot is frozen once written'); END`
     ]
+  },
+  // Provider-native compactions (Anthropic signed / OpenAI encrypted), immutable per-turn
+  // reminders (append-only workshops, RP lore/notes/cues, stage handoffs), and per-stage
+  // persistent rollout chains for multi-stage workflows.
+  "0052_thinking_preservation": {
+    statements: [
+      `CREATE TABLE provider_compactions (
+        id                   TEXT PRIMARY KEY,
+        chat_id              TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+        scope_key            TEXT NOT NULL,
+        provider_kind        TEXT NOT NULL,
+        model_id             TEXT,
+        first_slot_id        TEXT NOT NULL REFERENCES slots(id) ON DELETE CASCADE,
+        last_slot_id         TEXT NOT NULL REFERENCES slots(id) ON DELETE CASCADE,
+        slot_count           INTEGER NOT NULL CHECK (slot_count >= 1),
+        parent_compaction_id TEXT REFERENCES provider_compactions(id) ON DELETE SET NULL,
+        format               TEXT NOT NULL CHECK (format IN ('anthropic_compaction', 'openai_encrypted')),
+        content_text         TEXT,
+        payload_json         TEXT NOT NULL CHECK (json_valid(payload_json)),
+        covered_prefix_hash  TEXT,
+        token_count          INTEGER,
+        input_tokens         INTEGER,
+        stage_id             TEXT NOT NULL DEFAULT '',
+        status               TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'converted', 'superseded')),
+        created_at           INTEGER NOT NULL
+      ) STRICT`,
+      `CREATE INDEX provider_compactions_lookup
+        ON provider_compactions(chat_id, scope_key, stage_id, status, created_at DESC)`,
+      `CREATE INDEX provider_compactions_chat_stage
+        ON provider_compactions(chat_id, stage_id, created_at DESC)`,
+      `CREATE TABLE provider_compaction_inputs (
+        compaction_id TEXT NOT NULL REFERENCES provider_compactions(id) ON DELETE CASCADE,
+        ordinal       INTEGER NOT NULL,
+        slot_id       TEXT NOT NULL REFERENCES slots(id) ON DELETE CASCADE,
+        version_id    TEXT NOT NULL REFERENCES versions(id) ON DELETE CASCADE,
+        amend_count   INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (compaction_id, ordinal)
+      ) STRICT, WITHOUT ROWID`,
+      `CREATE INDEX provider_compaction_inputs_slot ON provider_compaction_inputs(slot_id)`,
+      `CREATE TABLE turn_reminders (
+        id         TEXT PRIMARY KEY,
+        chat_id    TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+        slot_id    TEXT NOT NULL REFERENCES slots(id) ON DELETE CASCADE,
+        version_id TEXT NOT NULL REFERENCES versions(id) ON DELETE CASCADE,
+        stage_id   TEXT NOT NULL DEFAULT '',
+        kind       TEXT NOT NULL CHECK (kind IN (
+                     'working_folder', 'changed_in_view', 'reversal',
+                     'lore', 'note_snapshot', 'stage_handoff', 'turn_cue', 'direction', 'custom'
+                   )),
+        dedupe_key TEXT,
+        title      TEXT,
+        content    TEXT NOT NULL,
+        meta_json  TEXT CHECK (meta_json IS NULL OR json_valid(meta_json)),
+        created_at INTEGER NOT NULL
+      ) STRICT`,
+      `CREATE INDEX turn_reminders_slot ON turn_reminders(chat_id, slot_id, version_id, stage_id)`,
+      `CREATE INDEX turn_reminders_dedupe ON turn_reminders(chat_id, stage_id, kind, dedupe_key)`,
+      `CREATE TABLE stage_rollouts (
+        chat_id                 TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+        slot_id                 TEXT NOT NULL REFERENCES slots(id) ON DELETE CASCADE,
+        version_id              TEXT NOT NULL REFERENCES versions(id) ON DELETE CASCADE,
+        stage_id                TEXT NOT NULL,
+        rollout_id              TEXT NOT NULL REFERENCES rollouts(id) ON DELETE CASCADE,
+        parent_stage_rollout_id TEXT REFERENCES rollouts(id) ON DELETE SET NULL,
+        created_at              INTEGER NOT NULL,
+        PRIMARY KEY (version_id, stage_id)
+      ) STRICT, WITHOUT ROWID`,
+      `CREATE INDEX stage_rollouts_lookup ON stage_rollouts(chat_id, stage_id, slot_id)`
+    ]
   }
 } satisfies Readonly<Record<string, MigrationDefinition>>
 

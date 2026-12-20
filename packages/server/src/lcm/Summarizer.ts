@@ -191,11 +191,31 @@ export function makeSummarizer(pool: boolean) {
           )
           const wire = providerRequest(hydrated, model)
           candidate = output.candidate
+          const workshopPiTools = (snapshot.summaryJob?.workshopTools ?? []).map((t) => ({
+            name: t.name,
+            description: t.description,
+            parameters: t.parameters as import("@earendil-works/pi-ai").Tool["parameters"]
+          }))
+          const summaryTools =
+            workshopPiTools.length > 0
+              ? [
+                  ...workshopPiTools,
+                  ...(output.tools ?? []).filter((t) => !workshopPiTools.some((w) => w.name === t.name))
+                ]
+              : output.tools
+          const forbidTools =
+            workshopPiTools.length > 0 && (output.tools === undefined || output.tools.length === 0)
           const extras: Message[] = []
           for (let turn = 0; turn < 8; turn++) {
             output.beginTurn()
             let answer: AssistantMessage | undefined
-            const request = rolloutRequest(wire, model.api, extras, output.tools)
+            const request = rolloutRequest(wire, model.api, extras, summaryTools)
+            const payload = forbidTools
+              ? {
+                  ...request.payload,
+                  tool_choice: model.api === "anthropic-messages" ? { type: "none" } : "none"
+                }
+              : request.payload
             yield* providers
               .stream({
                 userId: job.userId,
@@ -203,7 +223,7 @@ export function makeSummarizer(pool: boolean) {
                 modelId: model.modelId as ModelId,
                 context: request.context,
                 inspection: { request: generation.request, model, display: generation.inspection },
-                options: { ...wire, payload: request.payload, sessionId: job.chatId },
+                options: { ...wire, payload, sessionId: job.chatId },
                 attribution: {
                   purpose: job.level === 1 ? "summarize" : "condense",
                   chatId: job.chatId,

@@ -212,7 +212,8 @@ export const makeWorkshopWriteHandlers = (steps: LibrarySteps, bin: Bin) => {
               ...(yield* newChatLcmSettings(sql, userId)),
               ...workshopLcmSizes(resolved?.context.value, resolved?.maxOutput.value ?? undefined),
               enabled: true,
-              withPreset: "raw" as const,
+              withPreset: "current" as const,
+              providerCompaction: true,
               withNotes: false,
               tail: WORKSHOP_SUMMARY_INSTRUCTION
             }

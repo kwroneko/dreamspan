@@ -94,8 +94,9 @@ export const summaryChunkBudget = Effect.fnUntraced(function* ({
           clipTokens: 1,
           tail: settings.tail ?? (workshop ? WORKSHOP_SUMMARY_INSTRUCTION : BUILTIN_SUMMARY_INSTRUCTION),
           style: selector.select(configuredStyle),
-          ...(settings.withPreset === "raw" || workshop ? { withPreset: false } : {}),
-          ...(workshop ? { workshopTranscript: [] } : {})
+          ...(workshop ? { workshop: true } : {}),
+          ...(settings.withPreset === "raw" ? { withPreset: false } : {}),
+          ...(workshop && settings.withPreset === "raw" ? { workshopTranscript: [] } : {})
         }
       })
       .pipe(
@@ -134,9 +135,10 @@ export const summaryChunkBudget = Effect.fnUntraced(function* ({
     if (piece.source.kind === "message" || piece.source.kind === "summary" || piece.id === "lcm:instruction")
       for (const index of piece.messages) variable.add(index)
   }
-  const prefix = workshop
-    ? 0
-    : budget.request.messages.reduce((n, message, index) => n + (variable.has(index) ? 0 : tokensOf(message)), 0)
+  const prefix =
+    settings.withPreset === "raw"
+      ? 0
+      : budget.request.messages.reduce((n, message, index) => n + (variable.has(index) ? 0 : tokensOf(message)), 0)
   return { room, prefix, tooSmall }
 })
 

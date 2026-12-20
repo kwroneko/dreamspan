@@ -5,7 +5,7 @@ import type { UserId } from "@dreamspan/shared/domain.ts"
 import { chatKinds } from "@dreamspan/shared/chatKinds.ts"
 import { Effect } from "effect"
 import type { SqlClient } from "effect/sql"
-import { activeRunSummaries, summarySafeText } from "../agent/compaction.ts"
+import { activeRunSummaries } from "../agent/compaction.ts"
 import { messageBounds, placedSteps } from "../agent/steps.ts"
 import { attachedElements, inlineLimit } from "../agent/libraryView.ts"
 import type { HistoryLibraryItem } from "../assembler/types.ts"
@@ -75,9 +75,7 @@ export const workshopTranscript = Effect.fnUntraced(function* (
     const material = steps.flatMap(({ step, message, part }) => {
       if (step.kind === "text" && visible.has(`text:${message}:${part}`)) return []
       if (summaries.some((s) => message >= s.from && message < s.through)) return []
-      return step.kind === "thinking"
-        ? []
-        : [step.kind === "tool" ? { ...step, ...(step.result ? { result: summarySafeText(step.result) } : {}) } : step]
+      return step.kind === "thinking" ? [] : [step]
     })
     // Include undone state independently of generated prose. Summaries can never authorize Undo.
     const effects = yield* sql<{ call: string; kind: string; target: string; title: string; undone: number | null }>`
@@ -85,14 +83,12 @@ export const workshopTranscript = Effect.fnUntraced(function* (
       WHERE rollout_id=${row.rollout} AND tool_call_id IN (SELECT value FROM json_each(${JSON.stringify(steps.flatMap(({ step }) => (step.kind === "tool" ? [step.id] : [])))})) ORDER BY created_at,tool_call_id,seq`
     found.set(row.id, {
       ...found.get(row.id),
-      transcript: summarySafeText(
-        JSON.stringify({
-          version: row.id,
-          summaries: summaries.map((s) => ({ id: s.id, from: s.from, through: s.through, content: s.content })),
-          steps: material,
-          changes: effects.map((e) => ({ ...e, state: e.undone === null ? "completed" : "undone" }))
-        })
-      )
+      transcript: JSON.stringify({
+        version: row.id,
+        summaries: summaries.map((s) => ({ id: s.id, from: s.from, through: s.through, content: s.content })),
+        steps: material,
+        changes: effects.map((e) => ({ ...e, state: e.undone === null ? "completed" : "undone" }))
+      })
     })
   }
   return found

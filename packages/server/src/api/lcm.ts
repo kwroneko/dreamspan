@@ -338,6 +338,41 @@ export const makeLcmHandlers = Effect.gen(function* () {
         hub.publish(chatId, { _tag: "State" })
         yield* changed(chatId, id)
       }).pipe(internal("SetLcmEnabled")),
+    ChangeThinkingSettings: ({ chatId, change, forkId }) =>
+      Effect.gen(function* () {
+        const id = yield* userId
+        yield* writer.ChangeThinkingSettings({ userId: id, chatId, change, forkId: forkId ?? null })
+        hub.publish(chatId, { _tag: "State" })
+        yield* changed(chatId, id)
+      }).pipe(internal("ChangeThinkingSettings")),
+    ListTurnReminders: ({ chatId, forkId, leafSlotId, stageId }) =>
+      Effect.flatMap(userId, (id) =>
+        reader.ListTurnReminders({
+          userId: id,
+          chatId,
+          ...(forkId !== undefined ? { forkId } : {}),
+          ...(leafSlotId !== undefined ? { leafSlotId } : {}),
+          ...(stageId !== undefined ? { stageId } : {})
+        })
+      ).pipe(internal("ListTurnReminders")),
+    ListProviderCompactions: ({ chatId, forkId, leafSlotId, stageId }) =>
+      Effect.flatMap(userId, (id) =>
+        reader.ListProviderCompactions({
+          userId: id,
+          chatId,
+          ...(forkId !== undefined ? { forkId } : {}),
+          ...(leafSlotId !== undefined ? { leafSlotId } : {}),
+          ...(stageId !== undefined ? { stageId } : {})
+        })
+      ).pipe(internal("ListProviderCompactions")),
+    ConvertProviderCompaction: ({ chatId, compactionId }) =>
+      Effect.gen(function* () {
+        const id = yield* userId
+        const result = yield* writer.ConvertProviderCompaction({ userId: id, chatId, compactionId })
+        hub.publish(chatId, { _tag: "State" })
+        yield* changed(chatId, id)
+        return result
+      }).pipe(internal("ConvertProviderCompaction")),
     GetSummaryDraft: ({ summaryId, forkId }) =>
       Effect.gen(function* () {
         const id = yield* userId

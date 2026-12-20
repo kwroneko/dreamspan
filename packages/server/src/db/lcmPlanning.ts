@@ -2,7 +2,8 @@ import { backlogChunk, planningContext, summaryChunkBudget } from "./lcmModelBud
 import { resolveSummaryModel } from "../assembler/summaryModel.ts"
 import { workshopText, workshopTranscript } from "./workshopTranscript.ts"
 import { chatKinds } from "@dreamspan/shared/chatKinds.ts"
-import { summarySafeText } from "../agent/compaction.ts"
+import { hydratePayloadValue } from "./rolloutPayloadCodec.ts"
+import type { FrozenTool } from "../agent/tools.ts"
 import { WORKSHOP_AFTER_REPLY_TRIGGER, WORKSHOP_SUMMARY_INSTRUCTION } from "@dreamspan/shared/workshopLcm.ts"
 import { chatAllows } from "./chatKindPolicy.ts"
 import { inJobFork } from "./lcmFork.ts"
@@ -373,7 +374,7 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
               message: "The condensation's parts do not cover the job's chain."
             })
         }
-        const sources = sqlSources(sql, {
+        const baseSources = sqlSources(sql, {
           userId,
           chatId: job.chatId,
           next: true,
@@ -388,12 +389,47 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
             : {})
         })
         const events = yield* Effect.flatMap(AssemblySources, (s) => s.events(job.lastSlotId)).pipe(
-          Effect.provide(sources.layer)
+          Effect.provide(baseSources.layer)
         )
         const state = foldState(events.map((e) => e.event)),
           defaults = yield* readDefaults(sql, userId)
         if (!state.lcm?.enabled)
           return yield* new AssemblyFailed({ reason: "invalid_document", message: "LCM is disabled." })
+        const settings = resolveLcm(state.lcm, defaults.lcm)
+        const [replyModel, summaryModel] = transcriptSummary
+          ? yield* Effect.all([
+              Effect.flatMap(AssemblySources, (base) => base.model(state.modelBindings[""] ?? null)).pipe(
+                Effect.provide(baseSources.layer),
+                Effect.orElseSucceed(() => null)
+              ),
+              Effect.flatMap(AssemblySources, (base) => resolveSummaryModel(base, state.modelBindings)).pipe(
+                Effect.provide(baseSources.layer),
+                Effect.map((r) => r.model),
+                Effect.orElseSucceed(() => null)
+              )
+            ])
+          : [null, null]
+        const sameSummaryModel =
+          replyModel !== null &&
+          summaryModel !== null &&
+          replyModel.modelId === summaryModel.modelId &&
+          replyModel.connectionId === summaryModel.connectionId
+        const liveWorkshopPrefix =
+          transcriptSummary && settings.withPreset !== "raw" && job.level === 1 && sameSummaryModel
+        const sources = liveWorkshopPrefix
+          ? sqlSources(sql, {
+              userId,
+              chatId: job.chatId,
+              next: true,
+              cut: job.lastSlotId,
+              summaryBefore: { slot: chain[0]!.previous, depth: chain[0]!.position - 1 },
+              partialBatch: true,
+              workshopHistory: true,
+              ...(job.modelJson
+                ? { modelOverride: JSON.parse(job.modelJson) as { connection: string; model: string } }
+                : {})
+            })
+          : baseSources
         // Who the range's messages were written with, not the chat's cast now (ARCHITECTURE §16).
         const cast = yield* rangeCast(sql, userId, job.chatId, chain, events)
         // What it compacts, as the planner counts it, recorded with the summary (Summaries tab).
@@ -428,43 +464,66 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
             reason: "invalid_document",
             message: `Summary strategy ${style} is unavailable.`
           })
-        const settings = resolveLcm(state.lcm, defaults.lcm)
         const clipTokens = job.clipTokens
-        const transcript = transcriptSummary
-          ? yield* Effect.gen(function* () {
-              if (job.level > 1)
-                return children.map((s) => ({
-                  role: "user" as const,
-                  content: summarySafeText(JSON.stringify({ summary: s.id, content: s.content }))
-                }))
-              const { model } = yield* Effect.flatMap(AssemblySources, (base) =>
-                resolveSummaryModel(base, state.modelBindings)
-              ).pipe(Effect.provide(sources.layer))
-              const transcripts = yield* workshopTranscript(
-                sql,
-                userId,
-                job.chatId,
-                chain.flatMap((s) => (s.versionId ? [s.versionId] : [])),
-                prepareTextTokens(assembler.textCounters.list(), model),
-                model?.context
+        let liveWorkshopAgent:
+          | { readonly instructions: string; readonly tools: ReadonlyArray<FrozenTool> }
+          | undefined
+        if (liveWorkshopPrefix) {
+          const [latestRollout] = yield* sql<{
+            context_snapshot_json: string | null
+            context_snapshot_blob: Uint8Array | null
+          }>`
+            SELECT p.context_snapshot_json, p.context_snapshot_blob
+            FROM rollouts r JOIN rollout_payloads p ON p.rollout_id = r.id
+            WHERE r.chat_id = ${job.chatId} AND r.kind = 'workshop' AND r.status NOT IN ('created', 'running')
+            ORDER BY r.started_at DESC, r.id DESC LIMIT 1`
+          const prevSnap = latestRollout
+            ? yield* hydratePayloadValue<{
+                readonly request?: { readonly agent?: { readonly instructions?: string } }
+                readonly agent?: { readonly tools?: ReadonlyArray<FrozenTool> }
+              }>(sql, latestRollout.context_snapshot_json, latestRollout.context_snapshot_blob).pipe(
+                Effect.orElseSucceed(() => null)
               )
-              return chain.map((s) => {
-                const material = s.versionId ? transcripts.get(s.versionId) : undefined
-                return {
-                  role: "user" as const,
-                  content: summarySafeText(
-                    JSON.stringify({
+            : null
+          liveWorkshopAgent = {
+            instructions: prevSnap?.request?.agent?.instructions ?? "",
+            tools: prevSnap?.agent?.tools ?? []
+          }
+        }
+        const transcript =
+          transcriptSummary && !liveWorkshopPrefix
+            ? yield* Effect.gen(function* () {
+                if (job.level > 1)
+                  return children.map((s) => ({
+                    role: "user" as const,
+                    content: JSON.stringify({ summary: s.id, content: s.content })
+                  }))
+                const { model } = yield* Effect.flatMap(AssemblySources, (base) =>
+                  resolveSummaryModel(base, state.modelBindings)
+                ).pipe(Effect.provide(sources.layer))
+                const transcripts = yield* workshopTranscript(
+                  sql,
+                  userId,
+                  job.chatId,
+                  chain.flatMap((s) => (s.versionId ? [s.versionId] : [])),
+                  prepareTextTokens(assembler.textCounters.list(), model),
+                  model?.context
+                )
+                return chain.map((s) => {
+                  const material = s.versionId ? transcripts.get(s.versionId) : undefined
+                  return {
+                    role: "user" as const,
+                    content: JSON.stringify({
                       message: s.position + 1,
                       version: s.versionId,
                       text: s.content,
                       ...(material?.library ? { library: material.library } : {}),
                       transcript: material?.transcript ?? null
                     })
-                  )
-                }
+                  }
+                })
               })
-            })
-          : undefined
+            : undefined
         const built = yield* assembler
           .assemble({
             now: prefix?.inputs.now ?? Date.now(),
@@ -472,6 +531,15 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
             frozen: prefix?.frozen ?? {},
             random: Math.random,
             summarizing: true,
+            ...(liveWorkshopAgent
+              ? {
+                  agent: {
+                    instructions: liveWorkshopAgent.instructions,
+                    speakerCardOnly: false,
+                    workshop: true
+                  }
+                }
+              : {}),
             summaryClipTokens: clipTokens,
             summaryInstruction: {
               target: job.target,
@@ -487,6 +555,8 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
                 ? { children: children.map((c) => ({ summaryId: c.id, revisionId: c.revisionId })) }
                 : {}),
               tail: settings.tail ?? (transcriptSummary ? WORKSHOP_SUMMARY_INSTRUCTION : BUILTIN_SUMMARY_INSTRUCTION),
+              ...(transcriptSummary ? { workshop: true } : {}),
+              ...(liveWorkshopAgent?.tools.length ? { workshopTools: liveWorkshopAgent.tools } : {}),
               ...(transcript ? { workshopTranscript: transcript } : {}),
               style,
               ...(settings.withPreset === "raw" ? { withPreset: false } : {}),

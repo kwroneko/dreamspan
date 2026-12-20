@@ -1,5 +1,12 @@
 import { BlindChatsMap, BlindStartInput } from "@dreamspan/shared/blind.ts"
 import {
+  ProviderCompactionFormat,
+  ProviderCompactionView,
+  ThinkingPreservationChange,
+  TurnReminder,
+  TurnReminderKind
+} from "@dreamspan/shared/thinkingPreservation.ts"
+import {
   ModelSlotBindingValue,
   PresetSlotBindingValue,
   SlotBindingsDoc,
@@ -5482,11 +5489,96 @@ const RolloutMaintenanceWriteOps = RpcGroup.make(
   })
 )
 
+const ThinkingPreservationWriteOps = RpcGroup.make(
+  Rpc.make("ChangeThinkingSettings", {
+    payload: {
+      userId: UserId,
+      chatId: ChatId,
+      forkId: Schema.NullOr(ForkId),
+      change: ThinkingPreservationChange
+    },
+    success: Schema.Void,
+    error: Schema.Union([NotFound, StorageError])
+  }),
+  Rpc.make("RecordTurnReminders", {
+    payload: {
+      userId: UserId,
+      chatId: ChatId,
+      slotId: SlotId,
+      versionId: VersionId,
+      stageId: Schema.String,
+      reminders: Schema.Array(
+        Schema.Struct({
+          kind: TurnReminderKind,
+          dedupeKey: Schema.optionalKey(Schema.NullOr(Schema.String)),
+          title: Schema.optionalKey(Schema.NullOr(Schema.String)),
+          content: Schema.String,
+          metaJson: Schema.optionalKey(Schema.NullOr(Schema.String))
+        })
+      )
+    },
+    success: Schema.Array(Schema.String),
+    error: Schema.Union([NotFound, StorageError])
+  }),
+  Rpc.make("SaveProviderCompaction", {
+    payload: {
+      userId: UserId,
+      chatId: ChatId,
+      scopeKey: Schema.String,
+      providerKind: Schema.String,
+      modelId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      firstSlotId: SlotId,
+      lastSlotId: SlotId,
+      slotCount: Schema.Int,
+      parentCompactionId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      format: ProviderCompactionFormat,
+      contentText: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      payloadJson: Schema.String,
+      coveredPrefixHash: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      tokenCount: Schema.optionalKey(Schema.NullOr(Schema.Int)),
+      inputTokens: Schema.optionalKey(Schema.NullOr(Schema.Int)),
+      stageId: Schema.String,
+      inputs: Schema.Array(
+        Schema.Struct({
+          slotId: SlotId,
+          versionId: VersionId,
+          amendCount: Schema.Int
+        })
+      )
+    },
+    success: ProviderCompactionView,
+    error: Schema.Union([NotFound, StorageError])
+  }),
+  Rpc.make("ConvertProviderCompaction", {
+    payload: {
+      userId: UserId,
+      chatId: ChatId,
+      compactionId: Schema.String
+    },
+    success: Schema.Struct({ summaryId: Schema.String, revisionId: Schema.String }),
+    error: Schema.Union([NotFound, StorageError])
+  }),
+  Rpc.make("RecordStageRollout", {
+    payload: {
+      userId: UserId,
+      chatId: ChatId,
+      slotId: SlotId,
+      versionId: VersionId,
+      stageId: Schema.String,
+      rolloutId: Schema.String,
+      parentStageRolloutId: Schema.optionalKey(Schema.NullOr(Schema.String))
+    },
+    success: Schema.Void,
+    error: Schema.Union([NotFound, StorageError])
+  })
+)
+
 export class WriteOpsLibrary extends mergeOps(
   WriteOpsLibraryOwn,
   SavedMediaWriteOps,
   WorkflowWriteOps,
-  RolloutMaintenanceWriteOps
+  RolloutMaintenanceWriteOps,
+  ThinkingPreservationWriteOps
 ) {}
 
 /** Every write operation. Database.ts types the writer's client from the two halves. */
@@ -6905,6 +6997,16 @@ const ReadOpsOwn = RpcGroup.make(
           workshop: Schema.optionalKey(Schema.Boolean),
           /** A workshop turn's tail lines (agent/turnNotes.ts), after its instructions. */
           turnNotes: Schema.optionalKey(Schema.Array(Schema.String)),
+          /** Persisted reminders emitted for a turn with no new user message (Continue/Regenerate). */
+          pendingReminders: Schema.optionalKey(
+            Schema.Array(
+              Schema.Struct({
+                kind: TurnReminderKind,
+                title: Schema.optionalKey(Schema.NullOr(Schema.String)),
+                content: Schema.String
+              })
+            )
+          ),
           referenceManifest: Schema.optionalKey(Schema.String),
           assetsManifest: Schema.optionalKey(Schema.String),
           splitPhase: Schema.optionalKey(Schema.Literals(["prep", "write", "post", "sidecar"])),
@@ -8249,4 +8351,68 @@ const WorkflowReadOps = RpcGroup.make(
   })
 )
 
-export class ReadOps extends mergeOps(ReadOpsOwn, McpReadOps, WorkflowReadOps) {}
+const ThinkingPreservationReadOps = RpcGroup.make(
+  Rpc.make("ListTurnReminders", {
+    payload: {
+      userId: UserId,
+      chatId: ChatId,
+      forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
+      leafSlotId: Schema.optionalKey(Schema.NullOr(SlotId)),
+      stageId: Schema.optionalKey(Schema.String),
+      afterSlotId: Schema.optionalKey(Schema.NullOr(SlotId))
+    },
+    success: Schema.Array(TurnReminder),
+    error: Schema.Union([NotFound, StorageError])
+  }),
+  Rpc.make("ListProviderCompactions", {
+    payload: {
+      userId: UserId,
+      chatId: ChatId,
+      forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
+      leafSlotId: Schema.optionalKey(Schema.NullOr(SlotId)),
+      stageId: Schema.optionalKey(Schema.String)
+    },
+    success: Schema.Array(ProviderCompactionView),
+    error: Schema.Union([NotFound, StorageError])
+  }),
+  Rpc.make("FindActiveProviderCompactions", {
+    payload: {
+      userId: UserId,
+      chatId: ChatId,
+      forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
+      leafSlotId: Schema.optionalKey(Schema.NullOr(SlotId)),
+      stageId: Schema.optionalKey(Schema.String),
+      scopeKey: Schema.optionalKey(Schema.String)
+    },
+    success: Schema.Array(
+      Schema.Struct({
+        ...ProviderCompactionView.fields,
+        payloadJson: Schema.String,
+        coveredPrefixHash: Schema.NullOr(Schema.String)
+      })
+    ),
+    error: Schema.Union([NotFound, StorageError])
+  }),
+  Rpc.make("FindStageRolloutChain", {
+    payload: {
+      userId: UserId,
+      chatId: ChatId,
+      forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
+      leafSlotId: Schema.optionalKey(Schema.NullOr(SlotId)),
+      stageId: Schema.String
+    },
+    success: Schema.Array(
+      Schema.Struct({
+        slotId: SlotId,
+        versionId: VersionId,
+        rolloutId: Schema.String,
+        parentStageRolloutId: Schema.NullOr(Schema.String),
+        transcriptJson: Schema.NullOr(Schema.String),
+        createdAt: Schema.Number
+      })
+    ),
+    error: Schema.Union([NotFound, StorageError])
+  })
+)
+
+export class ReadOps extends mergeOps(ReadOpsOwn, McpReadOps, WorkflowReadOps, ThinkingPreservationReadOps) {}

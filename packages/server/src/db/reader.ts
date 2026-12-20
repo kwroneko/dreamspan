@@ -48,6 +48,7 @@ import { type OpsOf, serveOps } from "./opsOf.ts"
 import { makeProviderReadHandlers } from "./providerReads.ts"
 import { makeRouteGuardReadHandlers } from "./routeGuard.ts"
 import { makeWorkflowReadHandlers } from "./workflowReads.ts"
+import { makeThinkingPreservationReadHandlers } from "./thinkingPreservation.ts"
 import { makeMcpReadHandlers } from "./mcpReads.ts"
 import { makeReadHandlers } from "./reads.ts"
 import { makeStImportReadHandlers } from "./stImportReads.ts"
@@ -113,7 +114,8 @@ const serveReader = ({ dbPath, binLimits }: ReaderWorkerData, runner: Layer.Laye
                 makeBlindChatReadHandlers,
                 makeChangeReversalReadHandlers,
                 makeRouteGuardReadHandlers,
-                makeWorkflowReadHandlers
+                makeWorkflowReadHandlers,
+                makeThinkingPreservationReadHandlers
               ]),
               ([
                 history,
@@ -150,7 +152,8 @@ const serveReader = ({ dbPath, binLimits }: ReaderWorkerData, runner: Layer.Laye
                 blindChats,
                 reversals,
                 routeGuard,
-                workflows
+                workflows,
+                thinkingPreservation
               ]) =>
                 ReadOps.of(
                   stateModuleHandlers(
@@ -161,6 +164,7 @@ const serveReader = ({ dbPath, binLimits }: ReaderWorkerData, runner: Layer.Laye
                         ...providers,
                         ...routeGuard,
                         ...workflows,
+                        ...thinkingPreservation,
                         ...accounts,
                         ...imports,
                         ...chatSetup,

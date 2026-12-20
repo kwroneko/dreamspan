@@ -812,6 +812,8 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
           ? JSON.stringify({
               model,
               enabled: settings.enabled,
+              withPreset: settings.withPreset,
+              providerCompaction: settings.providerCompaction,
               target: settings.leafTarget,
               recentTarget: settings.recentTarget,
               recentMax: settings.recentMax,

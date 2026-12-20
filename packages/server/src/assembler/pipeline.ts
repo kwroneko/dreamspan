@@ -7,6 +7,7 @@ import type { FrozenValues, MacroLookup } from "@dreamspan/shared/macros/expand.
 import type { VariableEffect } from "@dreamspan/shared/macros/variables.ts"
 import type { NoteDoc } from "@dreamspan/shared/docs/note.ts"
 import type { NotFound } from "@dreamspan/shared/errors.ts"
+import type { ThinkingPreservationDefaults } from "@dreamspan/shared/thinkingPreservation.ts"
 import { Context, Effect } from "effect"
 import type { SqlError } from "effect/sql"
 import { makeRegistry, type Registry } from "../registry.ts"
@@ -135,6 +136,8 @@ export class AssemblySources extends Context.Service<
     readonly preset: (chain: PresetChain) => Effect.Effect<PresetInput, SourceError>
     /** The account's summarization defaults (DESIGN §8), which a chat's settings fall back to; none: built-ins. */
     readonly lcmDefaults?: () => Effect.Effect<LcmDefaults | null, SourceError>
+    /** The account's thinking-preservation defaults (new RP & Workshop defaults). */
+    readonly thinkingDefaults?: () => Effect.Effect<ThinkingPreservationDefaults | null, SourceError>
     /**
      * What the ledger and the counting endpoints know about these images for this model
      * (ARCHITECTURE §15, image tokens). Fixtures without it estimate by formula alone.
@@ -333,6 +336,7 @@ export interface Assembly {
   target?: Target
   events?: ReadonlyArray<PositionedEvent>
   state?: ChatState
+  thinkingDefaults?: ThinkingPreservationDefaults | null | undefined
   cast?: Cast
   model?: ModelInput | null
   preset?: PresetInput

@@ -161,6 +161,8 @@ interface HistoryRow {
   readonly attachments_json: string
   /** Its library items with their documents at the recorded revisions (WORKSHOP-CARDS §4.3). */
   readonly library_json: string
+  /** Persisted turn reminders (`turn_reminders`) attached to this slot/version for the active stage. */
+  readonly reminders_json: string
   readonly merge_json: string | null
   readonly slot_id: string
   readonly parent_slot_id: string | null
@@ -207,6 +209,8 @@ type Settings = {
   readonly presetOverride?: { readonly ref: string; readonly revision?: string | undefined }
   /** Also fold state events already attached to this generating version (multi-stage workflows). */
   readonly includeVersionState?: boolean
+  /** Stage scope for `turn_reminders` reads (`""` for the main thread / writer). */
+  readonly stageId?: string
 } & (
   | { readonly userId: UserId; readonly chatId: ChatId; readonly slotId: string; readonly versionId: string }
   | { readonly userId: UserId; readonly chatId: ChatId; readonly next: true; readonly leafSlotId?: string | null }
@@ -491,6 +495,7 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
     loreStates: [] as Array<NonNullable<SourcePins["loreStates"]>[number]>,
     messageCount: [] as Array<NonNullable<SourcePins["messageCount"]>[number]>,
     lcmDefaults: undefined as SourcePins["lcmDefaults"],
+    thinkingDefaults: undefined as SourcePins["thinkingDefaults"],
     imageTokenFacts: undefined as SourcePins["imageTokenFacts"]
   }
 
@@ -795,6 +800,11 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
               (SELECT va.media_id, va.kind, va.name, va.path, m.mime, m.byte_size FROM version_attachments va
                 JOIN media_assets m ON m.id = va.media_id WHERE va.version_id=v.id AND va.path IS NOT NULL ORDER BY va.ordinal) a) AS attachments_json,
             ${libraryDocuments(sql)} AS library_json,
+            (SELECT json_group_array(json_object('id', r.id, 'kind', r.kind, 'title', r.title, 'content', r.content, 'dedupeKey', r.dedupe_key))
+              FROM (SELECT id, kind, title, content, dedupe_key FROM turn_reminders
+                WHERE chat_id = ${chatId} AND slot_id = s.id AND version_id = v.id
+                  AND stage_id = ${settings.stageId ?? ""}
+                ORDER BY created_at ASC, id ASC) r) AS reminders_json,
             (SELECT count(*) FROM versions c WHERE c.slot_id = s.id AND c.fork_id IS NULL
               AND NOT ${versionDeletedIn(sql, fork, "c")}) AS version_count,
             f.writer AS first_writer, f.origin AS first_origin,
@@ -860,6 +870,7 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
             ...(row.images_json !== "[]" ? { images: JSON.parse(row.images_json) } : {}),
             ...(row.attachments_json !== "[]" ? { attachments: JSON.parse(row.attachments_json) } : {}),
             ...(row.library_json !== "[]" ? { library: JSON.parse(row.library_json) } : {}),
+            ...(row.reminders_json !== "[]" ? { reminders: JSON.parse(row.reminders_json) } : {}),
             macroMode: row.macro_mode,
             frozen: row.frozen_macros === null ? null : (JSON.parse(row.frozen_macros) as Record<string, string>),
             written: row.written === 1,
@@ -1248,6 +1259,11 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
         pins.lcmDefaults = read.lcm ?? null
         return pins.lcmDefaults
       }),
+    thinkingDefaults: () =>
+      Effect.map(defaults, (read) => {
+        pins.thinkingDefaults = read.thinkingDefaults ?? null
+        return pins.thinkingDefaults
+      }),
     preset: (chain) =>
       Effect.gen(function* () {
         if (settings.presetOverride) {
@@ -1418,6 +1434,7 @@ const replaySources = (
 
     historyStart: () => Effect.succeed(pins.historyStart ?? null),
     lcmDefaults: () => Effect.succeed(pins.lcmDefaults ?? null),
+    thinkingDefaults: () => Effect.succeed(pins.thinkingDefaults ?? null),
     // A replay estimates images as the snapshot did; one from before this was pinned, by formula.
     imageTokenFacts: () => Effect.succeed(pins.imageTokenFacts ?? { counts: [], samples: [] }),
     historyRevision: (leaf, before) => Effect.succeed(pins.historyRevisions?.[keyOf(leaf, before)] ?? 0),

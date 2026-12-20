@@ -370,6 +370,12 @@ export interface AgentAssembly {
   readonly workshop?: boolean
   /** A workshop turn's tail lines (agent/turnNotes.ts), sent after its instructions, verbatim. */
   readonly turnNotes?: ReadonlyArray<string>
+  /** Persisted turn reminders emitted for a turn with no user message (e.g. Continue/Regenerate). */
+  readonly pendingReminders?: ReadonlyArray<{
+    readonly kind: import("@dreamspan/shared/thinkingPreservation.ts").TurnReminderKind
+    readonly title?: string | null
+    readonly content: string
+  }>
   /** Compact read-only reference folder manifest for story chats (spec/AGENTIC-RP.md §5.2). */
   readonly referenceManifest?: string
   /** Compact reusable visual assets manifest for story chats (spec/IMAGE-MODELS-AND-SIDECAR.md §3.2). */
@@ -486,6 +492,10 @@ export interface ContextSnapshot {
   readonly summaryJob?: {
     /** Literal, own-workshop material frozen for summary replay; no preset or other chat. */
     readonly workshopTranscript?: ReadonlyArray<RequestMessage>
+    /** True when summarizing a workshop chat (selects the `"workshop"` policy even in live-prefix mode). */
+    readonly workshop?: boolean
+    /** Live tool declarations carried on a KV-cached workshop summary request (`tool_choice: none`). */
+    readonly workshopTools?: ReadonlyArray<import("../agent/tools.ts").FrozenTool>
     readonly id: string
     readonly clipTokens: number
     readonly inputs: ReadonlyArray<import("@dreamspan/shared/lcm.ts").Summary["inputs"][number]>
@@ -610,6 +620,8 @@ export interface SourcePins {
   readonly imageTokenFacts?: import("./pipeline.ts").ImageTokenFacts | undefined
   /** The account's summarization defaults as the assembly read them (absent before they were pinned). */
   readonly lcmDefaults?: import("@dreamspan/shared/lcmSettings.ts").LcmDefaults | null | undefined
+  /** The account's thinking-preservation defaults as the assembly read them. */
+  readonly thinkingDefaults?: import("@dreamspan/shared/thinkingPreservation.ts").ThinkingPreservationDefaults | null | undefined
   readonly lcm?: {
     readonly failures?: ReadonlyArray<FailedSummaryRange>
     readonly cursor: string | null
@@ -864,10 +876,21 @@ export interface MergeRow {
   readonly knowers: ReadonlyArray<string>
 }
 
+/** An immutable per-turn reminder persisted in `turn_reminders` for append-only context modes. */
+export interface PersistedTurnReminder {
+  readonly id: string
+  readonly kind: import("@dreamspan/shared/thinkingPreservation.ts").TurnReminderKind
+  readonly title: string | null
+  readonly content: string
+  readonly dedupeKey: string | null
+}
+
 /** One message of the path, as assembly reads it. */
 export interface HistoryEntry {
   readonly workshopHistory?: ReadonlyArray<import("../agent/workshopHistory.ts").WorkshopMessage>
   readonly workshopEdited?: true
+  /** Persisted immutable `<system-reminder>` blocks attached to this message slot/version. */
+  readonly reminders?: ReadonlyArray<PersistedTurnReminder>
   /** A merge's join message (spec/CHAT-MERGE.md); absent on any other message. */
   readonly merge?: HistoryMerge
   readonly images?: ReadonlyArray<HistoryImage>

@@ -404,7 +404,7 @@ describe("workshop runs on a bound-thinking model", () => {
     }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
   )
 
-  it.live("a new task retains calls and results across a changed signed prefix", () =>
+  it.live("a new task preserves signed thinking across turns in append-only workshop mode", () =>
     Effect.gen(function* () {
       const { fake, parents } = yield* workshopRun(
         (at) => (at < 2 ? LIST : "Summed up."),
@@ -412,7 +412,7 @@ describe("workshop runs on a bound-thinking model", () => {
         ["look through my cards", "and again"]
       )
       clean(fake)
-      appendOnly(parents.slice(0, 3))
+      appendOnly(parents)
       const next = parents.at(-1)!
       const earlier = parents[0]!.messages
       const user = earlier.findIndex((message) => JSON.stringify(message).includes("look through my cards"))
@@ -423,7 +423,8 @@ describe("workshop runs on a bound-thinking model", () => {
       assert.include(history, "and again")
       assert.include(history, '"name":"list_library"')
       assert.include(history, '"type":"tool_result"')
-      assert.lengthOf(thinkingIn(next), 0)
+      // Turn 1's 3 thinking blocks + Turn 2's 2 earlier rounds all survive intact across turns.
+      assert.lengthOf(thinkingIn(next), 5)
     }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
   )
 })

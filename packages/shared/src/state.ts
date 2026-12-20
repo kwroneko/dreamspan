@@ -1,5 +1,6 @@
 import { SceneBackground } from "./chatBackgrounds.ts"
 import { LcmSettings } from "./lcmSettings.ts"
+import { ThinkingPreservationSettings } from "./thinkingPreservation.ts"
 import type { RefusalRetryKindConfig } from "./refusalRetry.ts"
 // Chat state on the graph (DESIGN §3.4, DATA-MODEL §5). Every change to chat state is
 // an event at a position; the state at a slot is the fold of the events on the path
@@ -123,6 +124,7 @@ export const StateEventData = Schema.Union([
   event("chat.asset", StoryAsset),
   event("chat.asset_remove", Schema.Struct({ id: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)) })),
   event("lcm.settings", LcmSettings),
+  event("thinking.settings", ThinkingPreservationSettings),
   event("card.swap", Schema.Struct({ entity: EntityId, replaces: EntityId })),
   event("participant.join", Schema.Struct({ entity: EntityId })),
   event("participant.leave", Schema.Struct({ entity: EntityId })),
@@ -517,6 +519,7 @@ type ValueOf<K extends StateEventData["key"]> = Extract<StateEventData, { readon
 /** Every core key's id fields; a new key doesn't compile until it's listed. */
 export const stateKeyIds: { readonly [K in StateEventData["key"]]: StateKeyIds<ValueOf<K>> } = {
   "lcm.settings": { ids: { preset: { table: "ref", kind: "preset" } }, removes: true },
+  "thinking.settings": { ids: {} },
   "participant.join": { ids: { entity: { table: "entity", kind: "card" } } },
   "participant.leave": { ids: { entity: { table: "entity", kind: "card" } }, removes: true },
   "presence.set": { ids: { entity: { table: "entity", kind: "card" } }, removes: true },
@@ -792,6 +795,7 @@ interface Binding {
 export interface ChatState {
   readonly background: SceneBackground | null
   readonly lcm: typeof LcmSettings.Type | null
+  readonly thinkingSettings: ThinkingPreservationSettings | null
   /** In join order. */
   readonly participants: ReadonlyArray<string>
   /** Muted (`presence.set`): never picked to reply automatically; still there and knowing. */
@@ -914,6 +918,7 @@ export interface ChatState {
 const emptyChatState: ChatState = {
   background: null,
   lcm: null,
+  thinkingSettings: null,
   participants: [],
   absent: [],
   away: [],
@@ -985,6 +990,8 @@ const applyCore = (
   switch (data.key) {
     case "lcm.settings":
       return { ...state, lcm: data.value }
+    case "thinking.settings":
+      return { ...state, thinkingSettings: data.value }
     case "participant.join":
       return {
         ...state,

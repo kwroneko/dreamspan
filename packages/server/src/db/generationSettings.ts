@@ -3,6 +3,7 @@ import { readSetting } from "./settings.ts"
 import type { EntityId } from "@dreamspan/shared/chat.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import { GenerationDefaults } from "@dreamspan/shared/generation.ts"
+import { ThinkingPreservationDefaults } from "@dreamspan/shared/thinkingPreservation.ts"
 import { newChatLcm } from "@dreamspan/shared/lcmSettings.ts"
 import type { RefId } from "@dreamspan/shared/library.ts"
 import type { ConnectionId, ModelId } from "@dreamspan/shared/providers.ts"
@@ -27,6 +28,7 @@ export const DEFAULT_JUDGE = "generation.judge"
 /** Whether the judge reads a reply that was never sent (spec/REPLY-CONTRACT.md §3.6). */
 export const JUDGE_ENDINGS = "generation.judge_endings"
 export const DEFAULT_LCM = "generation.lcm"
+export const DEFAULT_THINKING = "generation.thinking"
 /** The account's global regex scripts and their revision (`GlobalRegex`). */
 export const GLOBAL_REGEX = "regex.global"
 
@@ -152,6 +154,9 @@ export const readDefaults = (sql: SqlClient.SqlClient, userId: UserId) =>
     const workflowRaw = yield* setting(sql, userId, DEFAULT_WORKFLOW)
     const workflow =
       typeof workflowRaw === "string" && (yield* isValidWorkflowRef(sql, userId, workflowRaw)) ? workflowRaw : null
+    const thinkingRaw = yield* setting(sql, userId, DEFAULT_THINKING)
+    const thinkingDefaults =
+      thinkingRaw && typeof thinkingRaw === "object" ? (thinkingRaw as typeof ThinkingPreservationDefaults.Type) : null
     return new GenerationDefaults({
       persona: personaOk ? (persona as EntityId) : null,
       model: modelOk ? { connection: model!.connection as ConnectionId, model: model!.model as ModelId } : null,
@@ -168,7 +173,8 @@ export const readDefaults = (sql: SqlClient.SqlClient, userId: UserId) =>
         : {}),
       ...((yield* setting(sql, userId, JUDGE_ENDINGS)) === true ? { judgeEndings: true } : {}),
       preset: presetOk ? (preset as RefId) : null,
-      ...(workflow !== null ? { workflow } : {})
+      ...(workflow !== null ? { workflow } : {}),
+      ...(thinkingDefaults ? { thinkingDefaults } : {})
     })
   })
 

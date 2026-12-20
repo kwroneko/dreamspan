@@ -1,4 +1,5 @@
 import { LcmDefaults, LcmSettingsChange, ModelChoice } from "./lcmSettings.ts"
+import { ThinkingPreservationDefaults } from "./thinkingPreservation.ts"
 // What a user's generations use when a chat doesn't choose (DATA-MODEL §5.4): a default
 // model and a default preset, both the user's own.
 import { Schema } from "effect"
@@ -57,7 +58,9 @@ export class GenerationDefaults extends Schema.Class<GenerationDefaults>("Genera
   /** The current account prompt preset; none selects the built-in preset named Default. */
   preset: Schema.NullOr(RefId),
   /** Account default Story Workflow (`"builtin:<id>"` or Library `RefId`); absent or null defaults to `builtin:plain`. */
-  workflow: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))))
+  workflow: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)))),
+  /** Account defaults for thinking preservation and context discipline (new RP chats and Workshops). */
+  thinkingDefaults: Schema.optionalKey(ThinkingPreservationDefaults)
 }) {}
 
 /**
@@ -85,7 +88,9 @@ export const GenerationDefaultsChange = Schema.Struct({
   summarizer: Schema.optionalKey(Schema.NullOr(ModelChoice)),
   tail: Schema.optionalKey(Schema.NullOr(Schema.String)),
   /** The summarization defaults for new chats (DESIGN §8), one at a time; null restores the built-in. */
-  lcm: Schema.optionalKey(LcmSettingsChange)
+  lcm: Schema.optionalKey(LcmSettingsChange),
+  /** Account defaults for thinking preservation and context discipline. */
+  thinkingDefaults: Schema.optionalKey(Schema.NullOr(ThinkingPreservationDefaults))
 })
 export type GenerationDefaultsChange = typeof GenerationDefaultsChange.Type
 

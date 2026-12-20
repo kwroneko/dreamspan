@@ -55,6 +55,7 @@ import { makeAdoptWriteHandlers } from "./cardOrigins.ts"
 import { makeProviderWriteHandlers } from "./providerWrites.ts"
 import { makeRouteGuardWriteHandlers } from "./routeGuard.ts"
 import { makeWorkflowWriteHandlers } from "./workflowWrites.ts"
+import { makeThinkingPreservationWriteHandlers } from "./thinkingPreservation.ts"
 import { makeMcpWriteHandlers } from "./mcpWrites.ts"
 import { makeWriteHandlers } from "./writes.ts"
 import { makeStImportWriteHandlers } from "./stImportWrites.ts"
@@ -170,6 +171,7 @@ const makeHandlers = (binLimits: BinLimits, draftClock: SharedArrayBuffer | null
                 ...(yield* makeLcmQueueHandlers),
                 ...(yield* makeLcmUiWriteHandlers),
                 ...(yield* makeLcmEnableWriteHandlers(bin)),
+                ...(yield* makeThinkingPreservationWriteHandlers(graph)),
                 ...(yield* makeRolloutWriteHandlers(graph.AddSelectedVersion)),
                 ...(yield* makeRolloutMaintenanceWriteHandlers),
                 // --- Subagents (spec/SUBAGENTS.md §11)

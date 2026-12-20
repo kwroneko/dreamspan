@@ -38,6 +38,8 @@ export interface StMessage {
   readonly kind: Stability
   /** A history message's images, so the budget counts them with its text. */
   readonly images?: ReadonlyArray<RequestImage>
+  /** Persisted `<system-reminder>` block attached to an assistant turn (emitted right before it). */
+  readonly preAssistantReminder?: { readonly content: string; readonly piece: number }
 }
 
 /**
@@ -103,6 +105,8 @@ export interface ChatLine {
   readonly pieces: ReadonlyArray<number>
   readonly kind: Stability
   readonly images?: ReadonlyArray<RequestImage>
+  /** Persisted `<system-reminder>` block attached to an assistant turn (emitted right before it). */
+  readonly preAssistantReminder?: { readonly content: string; readonly piece: number }
 }
 
 /**

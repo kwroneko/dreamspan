@@ -13,10 +13,11 @@ import {
   activeRunSummaries,
   runSummaryMessage,
   compactionBoundaries,
-  summarySafeText,
   transcriptData,
   type RunSummary
 } from "./compaction.ts"
+import { liveSuffix } from "./messages.ts"
+import { forTarget, rolloutRequest } from "./wire.ts"
 import type { FrozenTool } from "./tools.ts"
 
 interface RunCompactorInput {
@@ -65,8 +66,10 @@ export const workshopCompactor: RunCompactor = {
         forkAt >= 0 ? messages.slice(0, floor) : messages.filter((m) => m.role === "rpRequest")
       )
       const available = Math.max(0, room - fixed)
-      const trigger = fixed + (available * 3) / 4
-      const keep = fixed + available / 2
+      // Hard room safety envelope (90% / 60%) so workshop recentMax (80%) and recentTarget (12%)
+      // govern compaction without an earlier artificial 75% ceiling.
+      const trigger = fixed + available * 0.9
+      const keep = fixed + available * 0.6
       const resolved = yield* reader.WorkshopSummaryContext({
         userId: request.userId,
         chatId: request.chatId,
@@ -86,6 +89,8 @@ export const workshopCompactor: RunCompactor = {
         model: ModelInput
         target: number
         enabled: boolean
+        withPreset?: string
+        providerCompaction?: boolean
         changes: string
         tail: string | null
         recentTarget?: number
@@ -170,8 +175,81 @@ export const workshopCompactor: RunCompactor = {
             message: "This subagent reached its limits before it could summarize its work."
           })
         })
-      // Summarize bounded pieces when a single old run is bigger than the summary model. Null:
-      // `beforeSummary` held the next request.
+      // When summarizing on the same model with preset reuse enabled, send the live prefix +
+      // in-run messages + live tools (`tool_choice: none`) + instruction at the tail so the
+      // summary request reuses the live KV cache instead of re-prefilling a separate JSON body.
+      const canReuseLivePrefix =
+        summaryModel.modelId === model.modelId &&
+        summaryModel.connectionId === model.connectionId &&
+        settings.withPreset !== "raw"
+      const livePiTools = tools.map((t) => ({
+        name: t.name,
+        description: t.description,
+        parameters: t.parameters as import("@earendil-works/pi-ai").Tool["parameters"]
+      }))
+      const summarizeLive = Effect.fnUntraced(function* (slice: ReadonlyArray<AgentMessage>) {
+        if (input.beforeSummary && !(yield* input.beforeSummary())) return null
+        const targetInfo = { api: summaryModel.api, key: summaryModel.key, kind: summaryModel.kind }
+        const suffix = forTarget(liveSuffix(slice), targetInfo)
+        const baseWire = providerRequest(
+          { ...prefix, prefill: null, samplers: { ...prefix.samplers, max_tokens: target * 2 } },
+          summaryModel
+        )
+        const wire = rolloutRequest(
+          baseWire,
+          summaryModel.api,
+          [...suffix, { role: "user", content: instruction, timestamp: Date.now() }],
+          livePiTools.length > 0 ? livePiTools : undefined
+        )
+        const payload =
+          livePiTools.length > 0
+            ? {
+                ...wire.payload,
+                tool_choice: summaryModel.api === "anthropic-messages" ? { type: "none" } : "none"
+              }
+            : wire.payload
+        let text = ""
+        yield* providers
+          .stream({
+            userId: request.userId,
+            connectionId: summaryModel.connectionId as ConnectionId,
+            modelId: summaryModel.modelId as ModelId,
+            context: wire.context,
+            options: { ...baseWire, payload, sessionId: request.chatId },
+            inspection: { request: prefix, model: summaryModel },
+            attribution: { purpose: "summarize", chatId: request.chatId, rolloutId }
+          })
+          .pipe(
+            Stream.runForEach((event) =>
+              Effect.sync(() => {
+                if (event.type === "text") text += event.delta
+              })
+            )
+          )
+        if (!text.trim())
+          return yield* new GenerationFailed({
+            class: "server",
+            message: "The summary was empty. Resume to try again."
+          })
+        if (Option.isSome(checks))
+          for (const check of checks.value.list()) {
+            const verdict = yield* check.check({
+              userId: request.userId,
+              chatId: request.chatId,
+              text,
+              rolloutId,
+              instruction
+            })
+            if (verdict === "refused")
+              return yield* new GenerationFailed({
+                class: "server",
+                message: "The summary was refused. Resume to try again."
+              })
+          }
+        return text.slice(0, target * 8)
+      })
+      // Summarize bounded pieces when a single old run is bigger than the summary model or
+      // when using a different summary model / raw mode. Null: `beforeSummary` held the next request.
       const summarize = Effect.fnUntraced(function* (material: string) {
         const chunks: Array<string> = []
         while (material.length) {
@@ -235,7 +313,7 @@ export const workshopCompactor: RunCompactor = {
                   message: "The summary was refused. Resume to try again."
                 })
             }
-          chunks.push(summarySafeText(text).slice(0, target * 8))
+          chunks.push(text.slice(0, target * 8))
         }
         return chunks.join("\n")
       })
@@ -293,8 +371,14 @@ export const workshopCompactor: RunCompactor = {
               "These tool steps can't be shortened enough for this model. Choose a model with more room, then resume."
           })
         }
-        const material = transcriptData(compactedTranscriptRange(messages, from, through))
-        let content = yield* summarize(material)
+        const liveSlice = messages.slice(0, through)
+        const liveFits =
+          canReuseLivePrefix &&
+          (yield* count(liveSlice)) + (yield* countText(instruction)) + target * 2 + 128 <=
+            (summaryModel.context ?? 128_000)
+        let content = liveFits
+          ? yield* summarizeLive(liveSlice)
+          : yield* summarize(transcriptData(compactedTranscriptRange(messages, from, through)))
         if (content === null) return yield* held(messages)
         for (let reduction = 0; reduction < 8 && (yield* countText(content)) > target * 2; reduction++) {
           content = yield* summarize(content)
