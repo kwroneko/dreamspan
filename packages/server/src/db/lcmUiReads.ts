@@ -524,7 +524,8 @@ export const makeLcmUiReadHandlers = Effect.gen(function* () {
             to: j.last_depth + 1,
             firstSlotId: j.first_slot_id as never,
             status: j.status,
-            error: j.error,
+            // A live job can still carry the previous attempt's error while it retries.
+            error: j.status === "failed" ? j.error : null,
             ...(retryOf(j) ? { writing: retryOf(j)! } : {}),
             ...(j.audience_json === null ? {} : { audience: audienceIds(j.audience_json) })
           })),

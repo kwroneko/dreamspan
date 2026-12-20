@@ -47,7 +47,10 @@ const describeFailure = (cause: Cause.Cause<unknown>) => {
   if (error instanceof SummaryRefused)
     return { error: error.message, errorClass: "refused", errorKind: "soft" as const }
   if (error instanceof JudgeUnavailable) return { error: error.message, errorClass: "judge" }
-  return { error: Cause.pretty(cause).slice(0, 2000), errorClass: "unknown" }
+  // The job and failed summary are user-visible. Keep stack traces in the server log.
+  const reason =
+    Cause.isUnknownError(error) && error.cause instanceof Error ? error.cause : Cause.prettyErrors(cause)[0]
+  return { error: (reason?.message || "The summary could not be written.").slice(0, 2000), errorClass: "unknown" }
 }
 
 type PlanReason = "reply" | "completion"
@@ -212,7 +215,8 @@ export function makeSummarizer(pool: boolean) {
             !snapshot.summaryJob.workshopTranscript &&
             job.level === 1 &&
             job.audience === null &&
-            nativeCompactionFormat({ kind: model.kind, provider: model.provider, api: model.api, key: model.key }) !== null
+            nativeCompactionFormat({ kind: model.kind, provider: model.provider, api: model.api, key: model.key }) !==
+              null
           ) {
             const targetScope = compactionScopeForModel(model)
             const precedingSlotId = snapshot.summaryJob.precedingSlotId ?? null
@@ -345,8 +349,7 @@ export function makeSummarizer(pool: boolean) {
                   ...(output.tools ?? []).filter((t) => !workshopPiTools.some((w) => w.name === t.name))
                 ]
               : output.tools
-          const forbidTools =
-            workshopPiTools.length > 0 && (output.tools === undefined || output.tools.length === 0)
+          const forbidTools = workshopPiTools.length > 0 && (output.tools === undefined || output.tools.length === 0)
           const extras: Message[] = []
           for (let turn = 0; turn < 8; turn++) {
             output.beginTurn()

@@ -148,6 +148,49 @@ lcmTest("› generates a new swipe at once, in its branch only, and a click whil
   })
 )
 
+lcmTest("an empty swipe shows an error only if the automatic retries also fail", (server) =>
+  Effect.gen(function* () {
+    let text = "Original."
+    const h = yield* lcmHarness(server, { summarizer: () => ({ text }) })
+    const at = { chatId: h.chat.id, forkId: h.chat.currentForkId!, leafSlotId: h.rows.at(-1)!.slotId }
+    const state = () => h.api.GetLcmState(at)
+    yield* h.enqueue(0, 1)
+    yield* h.drain
+
+    text = "   "
+    yield* h.api.GenerateSummarySwipe({ ...at, summaryId: (yield* state()).layer[0]!.id })
+    const first = yield* h.runNext
+    const pending = yield* state()
+    assert.deepEqual(
+      pending.jobs.map((j) => [j.status, j.error]),
+      [["pending", null]]
+    )
+    const retry = (yield* h.writer.ClaimSummaryJob({ userId: h.userId }))!
+    assert.strictEqual(retry.id, first!.id)
+    const writing = yield* state()
+    assert.deepEqual(
+      writing.jobs.map((j) => [j.status, j.error]),
+      [["processing", null]]
+    )
+    assert.strictEqual(writing.layer[0]!.content, "Original.")
+    text = "Recovered."
+    yield* h.summarizer.runJob(retry)
+    const landed = yield* state()
+    assert.isEmpty(landed.jobs)
+    assert.strictEqual(landed.layer[0]!.content, text)
+    assert.strictEqual(landed.layer[0]!.swipeCount, 2)
+
+    text = "   "
+    yield* h.api.GenerateSummarySwipe({ ...at, summaryId: landed.layer[0]!.id })
+    yield* h.drain
+    const failed = yield* state()
+    assert.strictEqual(failed.jobs[0]!.status, "failed")
+    assert.strictEqual(JSON.parse(failed.jobs[0]!.error!).message, "The summary is empty.")
+    assert.strictEqual(failed.failed[0]!.error, failed.jobs[0]!.error)
+    assert.strictEqual(failed.layer[0]!.content, "Recovered.")
+  })
+)
+
 lcmTest("a new swipe that can't start says why and leaves nothing for a reply to answer", (server) =>
   Effect.gen(function* () {
     const t = yield* summarized(server)

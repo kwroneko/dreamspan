@@ -5,7 +5,7 @@ import { Effect } from "effect"
 import { summaryWords } from "@dreamspan/shared/lcmSettings.ts"
 import { isReasoningEffort, type ReasoningEffort } from "@dreamspan/shared/modelSettings.ts"
 import { claudeThinkingForm } from "../providers/claudeThinking.ts"
-import { gemini4, googleBudget } from "../providers/googleThinking.ts"
+import { googleBudget } from "../providers/googleThinking.ts"
 import type { AssemblyTransform } from "../assembler/pipeline.ts"
 import type { ContextSnapshot, Piece, RequestMessage } from "../assembler/types.ts"
 import { DIRECT_INSTRUCTION, TOOL_INSTRUCTION } from "./instructions.ts"
@@ -225,7 +225,7 @@ export const THINKING_TOKENS: Readonly<Record<ReasoningEffort, number>> = {
  *   the thinking budget to max_tokens itself (`adjustMaxTokensForThinking`), and with no level
  *   set sends no thinking;
  * - a Gemini 2.5 model: its level's budget as google.ts sends it (`googleBudget`), and with no
- *   level set thinking is off; Gemini 4 with no level keeps its own default (high); other Gemini
+ *   level set thinking is off; Gemini 4 gets at least medium room and defaults to high; other Gemini
  *   level models with no level get their lowest level (minimal's tokens);
  * - every other reasoning model counts its thinking inside the output limit (Anthropic adaptive
  *   thinking: effort, max_tokens untouched; OpenAI Chat and Responses: reasoning tokens count in
@@ -239,6 +239,10 @@ export const thinkingAllowance = (model: ContextSnapshot["inputs"]["model"]): nu
   const set = isReasoningEffort(level) ? level : null
   if (model.mapping ? !model.mapping.reasoning : set === null) return 0
   const key = model.catalogKey ?? model.key
+  // A Gemini 4 summary hit the 2,524-token limit with only ~96 visible tokens.
+  // Reserve room for that on native and routed requests without changing the effort sent.
+  if ([model.key, key].some((id) => /(?:^|[-./:_])gemini-4-/i.test(id)))
+    return Math.max(THINKING_TOKENS.medium, THINKING_TOKENS[set ?? "high"])
   // pi-ai sends Anthropic Messages adaptive thinking only where the model takes it (the forms
   // claudeThinking.ts knows), otherwise a budget it adds itself; on Bedrock, budgets are Claude's.
   const adaptive = claudeThinkingForm(key) !== null
@@ -248,7 +252,7 @@ export const thinkingAllowance = (model: ContextSnapshot["inputs"]["model"]): nu
   if (model.api === "google-generative-ai") {
     // Gemini 2.5 takes budgets for minimal to high (higher levels clamp to high).
     const budgeted = googleBudget(key, "high") > 0
-    if (set === null) return gemini4(key) ? THINKING_TOKENS.high : budgeted ? 0 : THINKING_TOKENS.minimal
+    if (set === null) return budgeted ? 0 : THINKING_TOKENS.minimal
     const budget = googleBudget(key, set === "xhigh" || set === "max" ? "high" : set)
     return budget > 0 ? budget : THINKING_TOKENS[set]
   }
@@ -309,8 +313,7 @@ export const makeSummaryRequestTransform = (instructions: Registry<SummaryInstru
       const job = snapshot.summaryJob
       const instruction = request.summaryInstruction
       if (instruction) {
-        const id =
-          job.workshop || job.workshopTranscript ? "workshop" : job.children?.length ? "condensation" : "leaf"
+        const id = job.workshop || job.workshopTranscript ? "workshop" : job.children?.length ? "condensation" : "leaf"
         const policy = instructions.get(id)
         if (!policy && instruction.base === undefined)
           return yield* new AssemblyFailed({

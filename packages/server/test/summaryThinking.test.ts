@@ -87,6 +87,17 @@ describe("a summary's thinking allowance", () => {
     assert.strictEqual(thinkingAllowance(model(google, "gemini-3-pro-preview", "low")), 2048)
   })
 
+  it("leaves room for Gemini 4 reasoning on summary requests through routers", () => {
+    for (const key of ["google/gemini-4-neon", "or-gemini-4-neon"]) {
+      const routed = (effort: ReasoningEffort | "auto") => model("openai-completions", key, effort)
+      assert.strictEqual(summaryOutput({ inputs: { model: routed("minimal") } } as ContextSnapshot, 600), 1500 + 8192)
+      assert.strictEqual(thinkingAllowance(routed("low")), 8192)
+      assert.strictEqual(thinkingAllowance(routed("auto")), 16384)
+      assert.strictEqual(thinkingAllowance(routed("xhigh")), 32768)
+    }
+    assert.strictEqual(thinkingAllowance(model("google-generative-ai", "google/gemini-4-neon", null)), 16384)
+  })
+
   it("a model that doesn't reason gets none; the room stays within the model's output limit", () => {
     assert.strictEqual(thinkingAllowance(model("openai-completions", "plain", "high", { reasoning: false })), 0)
     assert.strictEqual(
