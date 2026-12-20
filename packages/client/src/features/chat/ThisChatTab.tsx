@@ -424,7 +424,7 @@ export function MergeLayoutSetting({ session }: { session: ChatSession }) {
 // The same registered sections own the editors and their writes. Unclassified
 // contributions stay on the overview, in registration order.
 const promptGroups = [
-  { title: "Names and cards", ids: ["settings.macro-bindings", "settings.card-layout"] },
+  { title: "Names", ids: ["settings.macro-bindings"] },
   { title: "Message formatting", ids: ["settings.roles", "settings.html-depth"] }
 ]
 const groups: Record<ChatDetail, string[]> = {
@@ -434,7 +434,13 @@ const groups: Record<ChatDetail, string[]> = {
   prompt: promptGroups.flatMap(({ ids }) => ids),
   decisions: ["settings.decisions"]
 }
-const quick = ["settings.picture", "settings.chat", "settings.who-replies", "settings.summaries"]
+const quick = [
+  "settings.picture",
+  "settings.chat",
+  "settings.who-replies",
+  "settings.card-layout",
+  "settings.summaries"
+]
 const media = "settings.external-media"
 const builtins = [...quick, ...Object.values(groups).flat(), media]
 const caption = "mt-4 mb-1 text-xs font-semibold tracking-wide text-muted uppercase"
@@ -444,7 +450,6 @@ function promptSummary(cast: NonNullable<ReturnType<ChatSession["snapshot"]>["ca
   const html = cast.htmlDepth
   return (
     [
-      cast.cardsRotation && "Card swap",
       html &&
         html.mode !== "as_written" &&
         `${html.mode === "text" ? "Text only" : "No panels"} after ${html.n} ${html.n === 1 ? "message" : "messages"}`,
@@ -453,7 +458,7 @@ function promptSummary(cast: NonNullable<ReturnType<ChatSession["snapshot"]>["ca
         (cast.roleProjections?.find((item) => item.id === role)?.label ?? `${role} (not installed)`)
     ]
       .filter(Boolean)
-      .join(" · ") || "Cards, names, message roles and HTML"
+      .join(" · ") || "Names, message roles and HTML"
   )
 }
 

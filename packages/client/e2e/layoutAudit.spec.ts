@@ -1924,8 +1924,9 @@ test.describe("synthetic library and every app surface", () => {
           await go("group-chat-header", `/chats/${chatId}`)
           const settings = await openPanel(page, "This chat")
           await audit("panel-This chat")
-          await settings.getByRole("button", { name: /^Prompt details/ }).click()
           await settings.getByRole("switch", { name: /^Card swap/ }).click()
+          await audit("panel-This chat-card-swap")
+          await settings.getByRole("button", { name: /^Prompt details/ }).click()
           await audit("panel-This chat-prompt")
           return
         }

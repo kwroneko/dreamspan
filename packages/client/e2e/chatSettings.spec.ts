@@ -55,6 +55,8 @@ for (const width of [1440, 390])
           await settings.screenshot({ path: resolve(process.env.SCREENSHOT_DIR, `${name}-${width}-${theme}.png`) })
         }
       }
+      await expect(swap()).toBeVisible()
+      await expect(settings).toHaveText(/Next reply.*Card swap.*Summarize older messages/s)
       await audit("settings-default")
       await expect(context()).toContainText("One shared context")
       await expect(settings.getByRole("button", { name: /^Model access/ })).toHaveCount(0)
@@ -74,15 +76,16 @@ for (const width of [1440, 390])
       await expect(settings.getByRole("textbox", { name: "Character name {{char}}" })).toBeVisible()
       await expect(settings.getByRole("combobox", { name: /^Message roles/ })).toHaveText("By author")
       await expect(settings.getByRole("combobox", { name: /^HTML in older messages/ })).toHaveText("As written")
+      await expect(swap()).toHaveCount(0)
       await audit("prompt-details")
+      await back()
       await expect(swap()).not.toBeChecked()
       await swap().click()
       await expect.poll(async () => (await read()).cardsRotation).toBe(true)
       await page.reload()
       settings = await openPanel(page, "This chat")
       await expect(swap()).toBeChecked()
-      await back()
-      await expect(prompt()).toContainText("Card swap")
+      await expect(prompt()).not.toContainText("Card swap")
       await withCookie(server(), cookie, (api) =>
         api.ChangeCast({
           chatId: chat.id,
@@ -137,3 +140,18 @@ for (const width of [1440, 390])
       await expect(page).toHaveURL(/\/settings\/connections/)
     })
   }
+
+for (const width of [1440, 390]) {
+  test(`Card swap stays on the workshop overview without Next reply at ${width}`, async ({ page }, info) => {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
+    await apiLogin(page.request, server(), ADMIN.handle, ADMIN.password)
+    const workshop = await asUser(server(), ADMIN.handle, ADMIN.password, (api) =>
+      api.CreateWorkshop({ title: "Workshop settings" })
+    )
+    await page.goto(`${server().url}/chats/${workshop.id}`)
+    const settings = await openPanel(page, "This chat")
+    await expect(settings.getByRole("switch", { name: "Card swap", exact: true })).toBeVisible()
+    await expect(settings.getByRole("group", { name: "Who replies" })).toHaveCount(0)
+    await expectLayout(page, info, "workshop-settings", { scope: '[role="tabpanel"][aria-label="This chat"]' })
+  })
+}

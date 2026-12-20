@@ -16,7 +16,7 @@ export function CardLayoutSetting({ session }: { session: ChatSession }) {
     setError(outcome.ok ? null : `Card swap wasn't changed: ${outcome.error.message}`)
   }
   return (
-    <section aria-label="Cards" className="flex flex-col gap-2">
+    <section aria-label="Cards" className="flex flex-col gap-2 border-t border-border py-2">
       <Switch
         trailing
         about="Your persona stays in the prompt. With card swap off, the preset controls where all character cards appear."

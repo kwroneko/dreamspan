@@ -320,7 +320,6 @@ for (const width of [1440, 390])
       // Keep it linked so the Notes panel's layout audit also checks its shared banner.
       // Card swap, the chat's card layout: a switch of its own, with or without tools.
       await settings.getByRole("button", { name: "This chat", exact: true }).click()
-      await settings.getByRole("button", { name: /^Prompt details/ }).click()
       const swap = settings.getByRole("region", { name: "Cards" })
       await expect(swap.getByRole("switch", { name: "Card swap" })).not.toBeChecked()
       await swap.getByRole("switch", { name: "Card swap" }).click()
