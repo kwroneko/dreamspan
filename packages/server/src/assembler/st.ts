@@ -40,6 +40,10 @@ export interface StMessage {
   readonly images?: ReadonlyArray<RequestImage>
   /** Persisted `<system-reminder>` block attached to an assistant turn (emitted right before it). */
   readonly preAssistantReminder?: { readonly content: string; readonly piece: number }
+  /** Persisted Anthropic `clear_at` tail attached to an assistant turn (replayed right before it when preserving thinking). */
+  readonly ephemeralTailReminder?: { readonly content: string; readonly piece: number }
+  /** Marks a turn-scoped Anthropic mid-conversation system message (`clear_at: "next_user_message"`). */
+  readonly clearAt?: "next_user_message"
   /** Keeps a persisted turn reminder or `<story_reply>` as its own message boundary during `postProcess`. */
   readonly separateReminder?: true
   /** Persistent non-reply stage turns also expand `<story_reply>` prose alongside `workshopHistory`. */
@@ -111,6 +115,8 @@ export interface ChatLine {
   readonly images?: ReadonlyArray<RequestImage>
   /** Persisted `<system-reminder>` block attached to an assistant turn (emitted right before it). */
   readonly preAssistantReminder?: { readonly content: string; readonly piece: number }
+  /** Persisted Anthropic `clear_at` tail attached to an assistant turn (replayed right before it when preserving thinking). */
+  readonly ephemeralTailReminder?: { readonly content: string; readonly piece: number }
   /** Keeps a persisted turn reminder or `<story_reply>` as its own message boundary during `postProcess`. */
   readonly separateReminder?: true
   /** Persistent non-reply stage turns also expand `<story_reply>` prose alongside `workshopHistory`. */
@@ -469,7 +475,8 @@ export const compose = (input: {
 /** ST's squashSystemMessages: consecutive unnamed system messages become one. */
 export const squash = (messages: ReadonlyArray<StMessage>): Array<StMessage> => {
   const out: Array<StMessage> = []
-  const squashable = (m: StMessage) => m.role === "system" && m.tag === undefined && m.name === undefined
+  const squashable = (m: StMessage) =>
+    m.role === "system" && m.tag === undefined && m.name === undefined && m.clearAt === undefined
   for (const message of messages) {
     if (message.role === "system" && !message.content) continue
     const last = out.at(-1)
@@ -527,7 +534,7 @@ const mergeMessages = (
 ): Array<StMessage> => {
   const startsWithGroupName = (text: string) => names.group.some((name) => text.startsWith(`${name}: `))
   const messages = input.map((original) => {
-    if (original.workshopMessage) {
+    if (original.workshopMessage || original.clearAt !== undefined) {
       const { name: _name, ...rest } = original
       return rest
     }
@@ -568,6 +575,8 @@ const mergeMessages = (
       !message.workshopMessage &&
       !last.separateReminder &&
       !message.separateReminder &&
+      !last.clearAt &&
+      !message.clearAt &&
       last.role === message.role &&
       message.content &&
       Boolean(last.summary) === Boolean(message.summary)
@@ -585,7 +594,7 @@ const mergeMessages = (
   }
   if (merged.length === 0) merged.push({ role: "user", content: PROMPT_PLACEHOLDER, pieces: [], kind: "prefix" })
   if (!strict) return merged
-  const roles = merged.map((m, i): StMessage => (i > 0 && m.role === "system" ? { ...m, role: "user" } : m))
+  const roles = merged.map((m, i): StMessage => (i > 0 && m.role === "system" && !m.clearAt ? { ...m, role: "user" } : m))
   if (roles.length > 0 && placeholders) {
     const placeholder: StMessage = { role: "user", content: PROMPT_PLACEHOLDER, pieces: [], kind: "prefix" }
     if (roles[0]!.role === "system" && (roles.length === 1 || roles[1]!.role !== "user")) {

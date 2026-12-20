@@ -4,7 +4,7 @@
 // gating across mixed stages, and per-stage Thinking Health reporting in CacheWarmth.
 import { assert, describe, it } from "@effect/vitest"
 import { Effect } from "effect"
-import { builtinAppendOnlyRpPresetDoc } from "@dreamspan/shared/builtins/presets.ts"
+import { DEFAULT_PRESET_REF, getBuiltinPreset } from "@dreamspan/shared/builtins/presets.ts"
 import { builtinModelSlot, builtinPresetSlot, slotScopeKey } from "@dreamspan/shared/builtins/slots.ts"
 import { WORKFLOW_SCHEMA_VERSION, type WorkflowDoc, type WorkflowStage } from "@dreamspan/shared/docs/workflow.ts"
 import { formatModelSlotPick } from "@dreamspan/shared/workflowResolution.ts"
@@ -13,6 +13,8 @@ import { client, posted, serverLayer, testConfig } from "./support/config.ts"
 import { enforcingAnthropic, type AnthropicBody } from "./support/enforcingAnthropic.ts"
 import { eventually, finished, generateReply } from "./support/generation.ts"
 import { startMockProvider } from "./support/mockProvider.ts"
+
+const defaultPresetDoc = getBuiltinPreset(DEFAULT_PRESET_REF)!.doc
 
 const makeStage = (overrides: Partial<WorkflowStage> & { readonly id: string; readonly name: string }): WorkflowStage => ({
   enabled: true,
@@ -139,7 +141,6 @@ describe("Phase 3: Multi-Stage Persistent Workflow Agents", () => {
               id: "research",
               name: "Research",
               continuity: "persistent",
-              contextMode: "append_only",
               thinkingPreservation: "all",
               builtinTools: ["roll_dice"],
               instructions: "STAGE_PERSISTENT_RESEARCH_INSTR gather clues and hand off.",
@@ -148,7 +149,6 @@ describe("Phase 3: Multi-Stage Persistent Workflow Agents", () => {
             makeReplyStage({
               after: ["research"],
               continuity: "persistent",
-              contextMode: "append_only",
               thinkingPreservation: "all"
             })
           ]
@@ -162,7 +162,7 @@ describe("Phase 3: Multi-Stage Persistent Workflow Agents", () => {
           schemaVersion: 1,
           origin: "user",
           sourcePath: null,
-          doc: builtinAppendOnlyRpPresetDoc
+          doc: defaultPresetDoc
         })
 
         // Turn 1
@@ -195,7 +195,7 @@ describe("Phase 3: Multi-Stage Persistent Workflow Agents", () => {
               })
               yield* api.ChangeThinkingSettings({
                 chatId: c.id,
-                change: { continuity: "persistent", contextMode: "append_only", mode: "all" }
+                change: { continuity: "persistent", mode: "all" }
               })
               yield* api.ChangeCast({
                 chatId: c.id,
@@ -272,17 +272,15 @@ describe("Phase 3: Multi-Stage Persistent Workflow Agents", () => {
         const resHealth = stagesHealth!.find((s) => s.stageId === "research")!
         const repHealth = stagesHealth!.find((s) => s.stageId === "reply")!
         assert.strictEqual(resHealth.continuity, "persistent")
-        assert.strictEqual(resHealth.contextMode, "append_only")
         assert.strictEqual(resHealth.mode, "all")
         assert.isTrue(resHealth.healthy)
         assert.strictEqual(repHealth.continuity, "persistent")
-        assert.strictEqual(repHealth.contextMode, "append_only")
         assert.isTrue(repHealth.healthy)
       }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
   )
 
   it.live(
-    "surfaces deterministic active_target_briefs to a per_turn upstream stage feeding an append_only Writer and gates pin_context by consumer presence",
+    "keeps pin_context available across per_turn and persistent stages while delivering handoff briefs cleanly",
     () =>
       Effect.gen(function* () {
         const researchBodies: Array<AnthropicBody> = []
@@ -318,7 +316,7 @@ describe("Phase 3: Multi-Stage Persistent Workflow Agents", () => {
         const writer = yield* Writer
         const user = yield* api.Whoami()
 
-        // Workflow A: per_turn + constructed Research (with pin_context) -> append_only Writer
+        // Workflow A: per_turn Scout (with pin_context) -> persistent Writer
         const mixedDoc: WorkflowDoc = {
           schema_version: WORKFLOW_SCHEMA_VERSION,
           slots: {
@@ -331,7 +329,6 @@ describe("Phase 3: Multi-Stage Persistent Workflow Agents", () => {
               id: "scout",
               name: "Scout",
               continuity: "per_turn",
-              contextMode: "constructed",
               builtinTools: ["pin_context", "unpin_context"],
               instructions: "STAGE_STATELESS_SCOUT scout the scene.",
               handoffs: [{ to: "reply", mode: "required" }]
@@ -339,21 +336,20 @@ describe("Phase 3: Multi-Stage Persistent Workflow Agents", () => {
             makeReplyStage({
               after: ["scout"],
               continuity: "persistent",
-              contextMode: "append_only",
               thinkingPreservation: "all"
             })
           ]
         }
-        const mixedWf = yield* api.CreateWorkflow({ label: "Stateless Scout + Append-Only Writer", doc: mixedDoc })
+        const mixedWf = yield* api.CreateWorkflow({ label: "Stateless Scout + Persistent Writer", doc: mixedDoc })
         const presetEntity = yield* writer.CreateEntity({
           userId: user.id,
           kind: "preset",
-          label: "Append-Only Writer Preset",
+          label: "Workflow Preset",
           subtitle: "",
           schemaVersion: 1,
           origin: "user",
           sourcePath: null,
-          doc: builtinAppendOnlyRpPresetDoc
+          doc: defaultPresetDoc
         })
 
         // Turn 1
@@ -381,7 +377,7 @@ describe("Phase 3: Multi-Stage Persistent Workflow Agents", () => {
               })
               yield* api.ChangeThinkingSettings({
                 chatId: c.id,
-                change: { continuity: "persistent", contextMode: "append_only", mode: "all" }
+                change: { continuity: "persistent", mode: "all" }
               })
               yield* api.ChangeCast({
                 chatId: c.id,
@@ -408,39 +404,30 @@ describe("Phase 3: Multi-Stage Persistent Workflow Agents", () => {
         yield* eventually(() => finished(first.events, r2.entry.version.id) !== undefined)
 
         assert.strictEqual(researchBodies.length, 2)
-        // 1. Because Scout itself is constructed (a consumer exists!), pin_context WAS offered to Scout
+        // pin_context stays available on both per_turn and persistent stages (riding in ephemeral tail when needed)
         const mixedToolNames = (researchBodies[0]!.tools ?? []).map((t) => t.name)
-        assert.include(mixedToolNames, "pin_context", "pin_context stays available when at least one stage is constructed")
+        assert.include(mixedToolNames, "pin_context")
 
-        // 2. On Turn 2, stateless per_turn Scout deterministically receives Turn 1's active persisted brief!
-        const scoutT2Json = JSON.stringify(researchBodies[1]!)
-        assert.include(scoutT2Json, "active_target_brief", "per_turn upstream stage receives active_target_brief")
-        assert.include(
-          scoutT2Json,
-          "SCOUT_EPOCH_BRIEF_1",
-          "per_turn upstream stage sees Turn 1 brief still active in append_only target's epoch"
-        )
-
-        // 3. Switch to an ALL-append_only workflow (both Scout and Reply are append_only) -> pin_context MUST be omitted!
-        const allAppendDoc: WorkflowDoc = {
+        // Switch Scout to persistent too -> pin_context remains available!
+        const allPersistentDoc: WorkflowDoc = {
           ...mixedDoc,
           stages: mixedDoc.stages.map((s) =>
-            s.id === "scout" ? { ...s, continuity: "persistent" as const, contextMode: "append_only" as const } : s
+            s.id === "scout" ? { ...s, continuity: "persistent" as const } : s
           )
         }
-        const allAppendWf = yield* api.CreateWorkflow({ label: "All Append-Only", doc: allAppendDoc })
+        const allPersistentWf = yield* api.CreateWorkflow({ label: "All Persistent", doc: allPersistentDoc })
         const conns = yield* api.ListConnections()
         const connId = conns[0]!.id
         const models = yield* api.ListModels({ connectionId: connId, includeHidden: false })
         yield* api.SetSlotModelBinding({
-          scopeKey: slotScopeKey(allAppendWf.id, "builtin", "model", "agent"),
+          scopeKey: slotScopeKey(allPersistentWf.id, "builtin", "model", "agent"),
           picks: [formatModelSlotPick({ connection: connId, model: models[0]!.id })]
         })
         yield* api.ChangeCast({
           chatId,
           forkId: first.chat.currentForkId,
           slotId: r2.entry.slotId,
-          change: { _tag: "Workflow", ref: allAppendWf.id }
+          change: { _tag: "Workflow", ref: allPersistentWf.id }
         })
         const m3 = yield* posted(
           api.SendMessage({
@@ -454,17 +441,9 @@ describe("Phase 3: Multi-Stage Persistent Workflow Agents", () => {
         yield* eventually(() => finished(first.events, r3.entry.version.id) !== undefined)
 
         assert.strictEqual(researchBodies.length, 3)
-        const allAppendToolNames = (researchBodies[2]!.tools ?? []).map((t) => t.name)
-        assert.notInclude(
-          allAppendToolNames,
-          "pin_context",
-          "pin_context is omitted when no enabled stage is constructed"
-        )
-        assert.notInclude(
-          allAppendToolNames,
-          "unpin_context",
-          "unpin_context is omitted when no enabled stage is constructed"
-        )
+        const allPersistentToolNames = (researchBodies[2]!.tools ?? []).map((t) => t.name)
+        assert.include(allPersistentToolNames, "pin_context")
+        assert.include(allPersistentToolNames, "unpin_context")
       }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
   )
 
@@ -514,7 +493,6 @@ describe("Phase 3: Multi-Stage Persistent Workflow Agents", () => {
               id: "research",
               name: "Research",
               continuity: "persistent",
-              contextMode: "append_only",
               thinkingPreservation: "all",
               instructions: "RESEARCH_GUARD_PROMPT",
               handoffs: [{ to: "reply", mode: "required" }]
@@ -522,7 +500,6 @@ describe("Phase 3: Multi-Stage Persistent Workflow Agents", () => {
             makeReplyStage({
               after: ["research"],
               continuity: "persistent",
-              contextMode: "append_only",
               thinkingPreservation: "all"
             })
           ]
@@ -531,12 +508,12 @@ describe("Phase 3: Multi-Stage Persistent Workflow Agents", () => {
         const presetEntity = yield* writer.CreateEntity({
           userId: user.id,
           kind: "preset",
-          label: "Append-Only Guard Preset",
+          label: "Guard Preset",
           subtitle: "",
           schemaVersion: 1,
           origin: "user",
           sourcePath: null,
-          doc: builtinAppendOnlyRpPresetDoc
+          doc: defaultPresetDoc
         })
 
         // Turn 1 with an OOC direction AND upstream handoff brief!
@@ -564,7 +541,7 @@ describe("Phase 3: Multi-Stage Persistent Workflow Agents", () => {
               })
               yield* api.ChangeThinkingSettings({
                 chatId: c.id,
-                change: { continuity: "persistent", contextMode: "append_only", mode: "all", direction: "persisted" }
+                change: { continuity: "persistent", mode: "all" }
               })
               yield* api.ChangeCast({
                 chatId: c.id,

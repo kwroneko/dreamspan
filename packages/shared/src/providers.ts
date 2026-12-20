@@ -5,6 +5,7 @@ import { openAIStructuredTools } from "./modelFamilies.ts"
 import { InferHubRouting } from "./inferhubRouting.ts"
 import { NagaRouting } from "./nagaRouting.ts"
 import { mergeOpenRouterRouting, OpenRouterRouting } from "./openrouterRouting.ts"
+import { resolveEffectiveWireApi } from "./providerWire.ts"
 import { UnoRouterRouting } from "./unorouterRouting.ts"
 import { Schema } from "effect"
 import { idSchema } from "./id.ts"
@@ -872,6 +873,18 @@ export const resolveModel = (
   provider: ProviderSettings = {},
   connection?: ModelConnection
 ): EffectiveModel => {
+  const effectiveConnection: ModelConnection | undefined = connection
+    ? {
+        ...connection,
+        api: resolveEffectiveWireApi({
+          provider: connection.provider,
+          kind: connection.kind,
+          api: connection.api,
+          key,
+          wireApi: overrides.settings?.wireApi ?? listed.settings?.wireApi
+        })
+      }
+    : undefined
   const rawRouting = { ...listed.settings, ...overrides.settings }.routing
   const routing = mergeOpenRouterRouting(provider.routing, rawRouting).wire
   const { upstream, ...route } = routedUpstream(listed, routing)
@@ -912,11 +925,11 @@ export const resolveModel = (
   const splitDefault =
     breakpoints.value === "explicit" &&
     cacheLayout.value.summarySplit === undefined &&
-    (connection?.api === "anthropic-messages" ||
-      ((connection?.api === "openai-responses" ||
-        (connection?.api === "openai-completions" && connection.provider !== "openai-bedrock")) &&
+    (effectiveConnection?.api === "anthropic-messages" ||
+      ((effectiveConnection?.api === "openai-responses" ||
+        (effectiveConnection?.api === "openai-completions" && effectiveConnection.provider !== "openai-bedrock")) &&
         cacheLayout.value.marker === "prompt_cache_breakpoint") ||
-      (connection?.kind === "openrouter" && key.startsWith("anthropic/claude")))
+      (effectiveConnection?.kind === "openrouter" && key.startsWith("anthropic/claude")))
   // Reasoning nobody reports is assumed on (owner, 2026-11-23: "Every model today has thinking"),
   // so a chosen effort is sent. Assumed, it changes nothing else: no effort sends no "off" value
   // (the model's own default stands), and system messages keep the system role.
@@ -925,7 +938,7 @@ export const resolveModel = (
   const levels = pick("thinkingLevels", null)
   const vision = pick("vision", true)
   const pickedPrefill = pick("prefill", "none" as const)
-  const defaultPrefill = pickedPrefill.source === "unknown" ? providerPrefill(connection, key) : undefined
+  const defaultPrefill = pickedPrefill.source === "unknown" ? providerPrefill(effectiveConnection, key) : undefined
   const prefill = defaultPrefill === undefined ? pickedPrefill : { value: defaultPrefill, source: "provider" as const }
   const reachable = reachableUpstream(routing)
   const routeRefusesPrefill =
@@ -947,13 +960,13 @@ export const resolveModel = (
           return rest
         })()
   const pickedMaxImages = pick("maxImages", 4)
-  const defaultMaxImages = pickedMaxImages.source === "unknown" ? providerMaxImages(connection) : undefined
+  const defaultMaxImages = pickedMaxImages.source === "unknown" ? providerMaxImages(effectiveConnection) : undefined
   const maxImages: Resolved<number> =
     defaultMaxImages === undefined ? pickedMaxImages : { value: defaultMaxImages, source: "provider" }
   const pickedThinkingBinding = pick("thinkingBinding", "prefix_bound" as const)
   const knownBinding =
     pickedThinkingBinding.source === "unknown"
-      ? knownThinkingBinding(connection, key, upstream.catalog?.match)
+      ? knownThinkingBinding(effectiveConnection, key, upstream.catalog?.match)
       : null
   const thinkingBinding: Resolved<ThinkingBindingCapability> = knownBinding ?? pickedThinkingBinding
   return {
@@ -961,7 +974,9 @@ export const resolveModel = (
     context,
     maxOutput,
     vision:
-      vision.source === "unknown" && providerVision(connection, key) ? { value: true, source: "provider" } : vision,
+      vision.source === "unknown" && providerVision(effectiveConnection, key)
+        ? { value: true, source: "provider" }
+        : vision,
     maxImages,
     midChatSystem: pick("midChatSystem", false),
     reasoning,

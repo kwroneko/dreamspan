@@ -111,12 +111,15 @@ export const usageObservers: Record<string, (data: unknown, capture: Capture) =>
     const event = record(data)
     if (!event) return
     // message_start carries the input side; message_delta the final counts.
-    const usage = record(event.type === "message_start" ? record(event.message)?.usage : event.usage)
+    const message = record(event.message)
+    const usage = record(event.type === "message_start" ? message?.usage : event.usage)
     if (usage) {
       capture.rawUsage = { ...capture.rawUsage, ...usage }
       const cost = reportedUsageCost(usage)
       if (cost !== null) capture.reportedCost = cost
     }
+    const provider = message?.provider ?? event.provider
+    if (Predicate.isString(provider) && provider.length > 0) capture.upstream = provider
     const stop = record(record(event.delta)?.stop_details)
     if (stop && Predicate.isString(stop.category) && stop.category.length > 0) capture.refusalCategory = stop.category
   },

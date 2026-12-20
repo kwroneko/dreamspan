@@ -2,7 +2,7 @@
 // compactions, in a group of their own: AppCoreApi is at TypeScript's instantiation depth (TS2589).
 import { Schema } from "effect"
 import { Rpc, RpcGroup } from "effect/rpc"
-import { ChatId, ForkId, PathEntry, SlotId, ThinkingPart, VersionId } from "./chat.ts"
+import { ChatId, EntityId, ForkId, PathEntry, SlotId, ThinkingPart, VersionId } from "./chat.ts"
 import { NotFound, ServerError } from "./errors.ts"
 import {
   ProviderCompactionView,
@@ -60,6 +60,12 @@ export class ThinkingApi extends RpcGroup.make(
   Rpc.make("ConvertProviderCompaction", {
     payload: { chatId: ChatId, compactionId: Schema.String },
     success: Schema.Struct({ summaryId: Schema.String, revisionId: Schema.String }),
+    error: Schema.Union([NotFound, ServerError])
+  }),
+  /** Moves an active depth-placed note to tail placement (`{ mode: "tail", role }`) for Thinking Health CTA. */
+  Rpc.make("MoveNoteToTail", {
+    payload: { chatId: ChatId, entityId: EntityId },
+    success: Schema.Void,
     error: Schema.Union([NotFound, ServerError])
   })
 ) {}

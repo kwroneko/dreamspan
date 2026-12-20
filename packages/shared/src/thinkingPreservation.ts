@@ -3,44 +3,32 @@
 import { Schema } from "effect"
 import { ChatId, SlotId, VersionId } from "./chat.ts"
 
-/** Axis 1: whether a chat/stage resets each turn or preserves its rollout/tool history across turns. */
+/** Whether a chat/stage resets tool traces each turn or runs as a Persistent Agent across turns. */
 export const ContinuityMode = Schema.Literals(["per_turn", "persistent"])
 export type ContinuityMode = typeof ContinuityMode.Type
 
-/** Axis 2: ST-style rebuilt context vs append-only prefix-preserving context. */
-export const ContextDiscipline = Schema.Literals(["constructed", "append_only"])
-export type ContextDiscipline = typeof ContextDiscipline.Type
-
-/** Axis 3: how many earlier turns' thinking/reasoning blocks are sent back. */
+/** How many earlier turns' thinking/reasoning blocks are sent back. */
 export const ThinkingPreservationMode = Schema.Literals(["off", "last_n", "all"])
 export type ThinkingPreservationMode = typeof ThinkingPreservationMode.Type
 
-/** Whether one-turn OOC direction is kept ephemerally (current turn only) or persisted inline. */
-export const DirectionMode = Schema.Literals(["ephemeral", "persisted"])
-export type DirectionMode = typeof DirectionMode.Type
-
-/** Per-stage thinking preservation override (Phase 3 workflows). */
+/** Per-stage thinking preservation override (workflows). */
 export const StageThinkingPreservation = Schema.Literals(["inherit", "off", "last_n", "all"])
 export type StageThinkingPreservation = typeof StageThinkingPreservation.Type
 
-/** Chat-level or default settings for thinking preservation & context discipline. */
+/** Chat-level or default settings for thinking preservation & persistent agent continuity. */
 export const ThinkingPreservationSettings = Schema.Struct({
   continuity: Schema.optionalKey(ContinuityMode),
-  contextMode: Schema.optionalKey(ContextDiscipline),
   mode: Schema.optionalKey(ThinkingPreservationMode),
   /** Number of recent turns to keep when `mode === "last_n"`. */
-  lastN: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
-  direction: Schema.optionalKey(DirectionMode)
+  lastN: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)))
 })
 export type ThinkingPreservationSettings = typeof ThinkingPreservationSettings.Type
 
 /** Field-by-field patch for chat-level thinking preservation settings (null reverts to default). */
 export const ThinkingPreservationChange = Schema.Struct({
   continuity: Schema.optionalKey(Schema.NullOr(ContinuityMode)),
-  contextMode: Schema.optionalKey(Schema.NullOr(ContextDiscipline)),
   mode: Schema.optionalKey(Schema.NullOr(ThinkingPreservationMode)),
-  lastN: Schema.optionalKey(Schema.NullOr(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)))),
-  direction: Schema.optionalKey(Schema.NullOr(DirectionMode))
+  lastN: Schema.optionalKey(Schema.NullOr(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))))
 })
 export type ThinkingPreservationChange = typeof ThinkingPreservationChange.Type
 
@@ -53,33 +41,25 @@ export type ThinkingPreservationDefaults = typeof ThinkingPreservationDefaults.T
 
 export interface ResolvedThinkingPreservation {
   readonly continuity: ContinuityMode
-  readonly contextMode: ContextDiscipline
   readonly mode: ThinkingPreservationMode
   readonly lastN: number
-  readonly direction: DirectionMode
   readonly from: {
     readonly continuity: "chat" | "account" | "builtin"
-    readonly contextMode: "chat" | "account" | "builtin"
     readonly mode: "chat" | "account" | "builtin"
     readonly lastN: "chat" | "account" | "builtin"
-    readonly direction: "chat" | "account" | "builtin"
   }
 }
 
 export const WORKSHOP_THINKING_BUILTIN: Omit<ResolvedThinkingPreservation, "from"> = {
   continuity: "persistent",
-  contextMode: "append_only",
   mode: "all",
-  lastN: 0,
-  direction: "ephemeral"
+  lastN: 0
 }
 
 export const RP_THINKING_BUILTIN: Omit<ResolvedThinkingPreservation, "from"> = {
   continuity: "per_turn",
-  contextMode: "constructed",
   mode: "off",
-  lastN: 0,
-  direction: "ephemeral"
+  lastN: 0
 }
 
 /**
@@ -108,10 +88,8 @@ export const resolveThinkingPreservation = (
     return { value: builtin[key], source: "builtin" }
   }
   const continuity = pick("continuity")
-  const contextMode = pick("contextMode")
   let mode = pick("mode")
   let lastN = pick("lastN")
-  const direction = pick("direction")
   // Preserve legacy preset `reasoning_replay` when neither chat nor account set an explicit mode.
   if (
     !isWorkshop &&
@@ -125,16 +103,12 @@ export const resolveThinkingPreservation = (
   }
   return {
     continuity: continuity.value,
-    contextMode: contextMode.value,
     mode: mode.value,
     lastN: lastN.value,
-    direction: direction.value,
     from: {
       continuity: continuity.source,
-      contextMode: contextMode.source,
       mode: mode.source,
-      lastN: lastN.source,
-      direction: direction.source
+      lastN: lastN.source
     }
   }
 }
@@ -153,6 +127,7 @@ export const TurnReminderKind = Schema.Literals([
   "stage_handoff",
   "turn_cue",
   "direction",
+  "ephemeral_tail",
   "custom"
 ])
 export type TurnReminderKind = typeof TurnReminderKind.Type

@@ -7,7 +7,10 @@ import type { FrozenValues, MacroLookup } from "@dreamspan/shared/macros/expand.
 import type { VariableEffect } from "@dreamspan/shared/macros/variables.ts"
 import type { NoteDoc } from "@dreamspan/shared/docs/note.ts"
 import type { NotFound } from "@dreamspan/shared/errors.ts"
-import type { ThinkingPreservationDefaults } from "@dreamspan/shared/thinkingPreservation.ts"
+import {
+  resolveThinkingPreservation,
+  type ThinkingPreservationDefaults
+} from "@dreamspan/shared/thinkingPreservation.ts"
 import { Context, Effect } from "effect"
 import type { SqlError } from "effect/sql"
 import { makeRegistry, type Registry } from "../registry.ts"
@@ -45,7 +48,8 @@ import type {
 } from "./types.ts"
 import { replySectionsOf } from "@dreamspan/shared/replySections.ts"
 import { ASSEMBLER_VERSION, AssemblyFailed, historyLeafOf } from "./types.ts"
-import type { LcmDefaults, ResolvedLcm } from "@dreamspan/shared/lcmSettings.ts"
+import { effectiveProviderCompaction, type LcmDefaults, type ResolvedLcm } from "@dreamspan/shared/lcmSettings.ts"
+import { nativeCompactionStrategy } from "../providers/compaction.ts"
 import type { CalibrationSample, ImageTokenRule } from "@dreamspan/shared/imageTokens.ts"
 
 export type SourceError = AssemblyFailed | NotFound | SqlError.SqlError
@@ -229,7 +233,6 @@ export interface AssemblyRequest {
   /** Stage-level thinking-preservation overrides for plain replies without an agent run. */
   readonly thinkingOverrides?: {
     readonly continuity?: "per_turn" | "persistent"
-    readonly contextMode?: "constructed" | "append_only"
     readonly mode?: "off" | "last_n" | "all"
     readonly lastN?: number
   }
@@ -439,6 +442,10 @@ export interface Assembly {
   endOfRequest?: StMessage
   /** The request's last message is the end-of-request message or its fallback (`messages`). */
   endsWithEnd?: boolean
+  /** Turn-scoped ephemeral tail text routed to OpenAI GPT-6.2+ top-level `instructions`. */
+  ephemeralTail?: string
+  /** Inspector pieces folded into `ephemeralTail`. */
+  ephemeralTailPieces?: ReadonlyArray<number>
   /** Local tokenizer prepared for this assembly, with a bounded fragment cache. */
   countText?: (text: string) => number
   composition?: Composition
@@ -554,6 +561,43 @@ export const assemble = (stages: StageRegistry, request: AssemblyRequest, transf
           cards.map((c) => c.entity)
         )
       : null
+    const viewer = assembly.knowledge?.viewer ?? null
+    const stretch = assembly.knowledge?.stretch
+    const hasRestrictedView =
+      viewer !== null || Boolean(stretch && (stretch.stored || (stretch.ranges !== undefined && stretch.ranges.length > 0)))
+    let inlineCompaction: AssembledRequest["inlineCompaction"]
+    if (
+      !request.summarizing &&
+      !request.rewrite &&
+      !hasRestrictedView &&
+      assembly.lcmSettings?.enabled &&
+      assembly.model &&
+      assembly.target
+    ) {
+      const leaf = historyLeafOf(assembly.target)
+      const thinkingMode = resolveThinkingPreservation(
+        Boolean(request.agent?.workshop),
+        assembly.state?.thinkingSettings,
+        assembly.thinkingDefaults
+      ).mode
+      const useNative = effectiveProviderCompaction(assembly.lcmSettings.providerCompaction, thinkingMode)
+      const strategy = useNative ? nativeCompactionStrategy(assembly.model) : null
+      if (strategy?.mode === "inline_threshold" && leaf !== null) {
+        const rawThreshold = assembly.lcmRecent?.maximum ?? assembly.lcmSettings.recentMax
+        const threshold = Math.max(strategy.minThreshold, rawThreshold)
+        const stageId = request.agent?.stageKind === "stage" ? (request.agent.stageId ?? "") : ""
+        inlineCompaction = {
+          format: strategy.format,
+          threshold,
+          ...(rawThreshold < strategy.minThreshold ? { clampedFrom: rawThreshold } : {}),
+          beforeSlotId: leaf,
+          stageId,
+          ...(assembly.providerCompaction && !assembly.providerCompaction.degraded
+            ? { parentCompactionId: assembly.providerCompaction.id }
+            : {})
+        }
+      }
+    }
     let snapshot: ContextSnapshot = {
       schema: 1,
       ...(assembly.contextBudget ? { contextBudget: assembly.contextBudget } : {}),
@@ -615,7 +659,8 @@ export const assemble = (stages: StageRegistry, request: AssemblyRequest, transf
         ...(request.summarySamplers
           ? { ...need(assembly, "result"), samplers: request.summarySamplers }
           : need(assembly, "result")),
-        ...(assembly.providerCompaction ? { providerCompaction: assembly.providerCompaction } : {})
+        ...(assembly.providerCompaction ? { providerCompaction: assembly.providerCompaction } : {}),
+        ...(inlineCompaction ? { inlineCompaction } : {})
       },
       pieces: assembly.pieces,
       issues: assembly.issues,

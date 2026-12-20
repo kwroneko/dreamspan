@@ -10,7 +10,6 @@ import {
 } from "@dreamspan/shared/docs/workflow.ts"
 import type {
   ContinuityMode,
-  ContextDiscipline,
   StageThinkingPreservation
 } from "@dreamspan/shared/thinkingPreservation.ts"
 import { STORY_HELPER } from "@dreamspan/shared/subagents.ts"
@@ -277,11 +276,11 @@ function StageFields({ doc, stage, store }: StageProps) {
         <legend className="px-1 text-xs font-medium text-muted">Continuity &amp; thinking</legend>
         <div className={grid}>
           <Field
-            label="Continuity"
+            label="Persistent Agent"
             description={
               (stage.continuity ?? (reply ? undefined : "per_turn")) === "persistent"
                 ? "Keeps this stage's own tool traces across turns without leaking into other stages."
-                : "Resets this stage's tool trace each turn."
+                : "Resets this stage's tool trace after each turn."
             }
           >
             <Select<ContinuityMode | "inherit">
@@ -289,29 +288,10 @@ function StageFields({ doc, stage, store }: StageProps) {
               value={stage.continuity ?? (reply ? "inherit" : "per_turn")}
               items={[
                 ...(reply ? [{ value: "inherit" as const, label: "Chat setting" }] : []),
-                { value: "per_turn" as const, label: "Per-turn reset" },
-                { value: "persistent" as const, label: "Persistent across turns" }
+                { value: "per_turn" as const, label: "Off (per-turn reset)" },
+                { value: "persistent" as const, label: "On (persistent across turns)" }
               ]}
               onValueChange={(v) => write("continuity", v === "inherit" ? undefined : v)}
-            />
-          </Field>
-          <Field
-            label="Context discipline"
-            description={
-              (stage.contextMode ?? (reply ? undefined : "constructed")) === "append_only"
-                ? "Append-only prefix: stage instructions sit once in the static prefix; briefs persist per turn."
-                : "Constructed: rebuilds context fresh each turn."
-            }
-          >
-            <Select<ContextDiscipline | "inherit">
-              disabled={!store}
-              value={stage.contextMode ?? (reply ? "inherit" : "constructed")}
-              items={[
-                ...(reply ? [{ value: "inherit" as const, label: "Chat setting" }] : []),
-                { value: "constructed" as const, label: "Constructed" },
-                { value: "append_only" as const, label: "Append-Only" }
-              ]}
-              onValueChange={(v) => write("contextMode", v === "inherit" ? undefined : v)}
             />
           </Field>
           <Field label="Thinking preservation">

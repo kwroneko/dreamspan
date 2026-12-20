@@ -7,6 +7,7 @@ import { createHash } from "node:crypto"
 import { Predicate } from "effect"
 import { REPLY_TOOL, replyTool, schemaPrefillBudget } from "./prefill.ts"
 import { reasoningDetails, type ReplayedReasoning } from "./reasoningReplay.ts"
+import { cleanClearAtText, CLEAR_AT_SENTINEL, supportsOpenAIEphemeralInstructions } from "../providers/ephemeralTail.ts"
 import { HISTORY_REPLAY } from "../providers/thinkingBinding.ts"
 import type { Api, AssistantMessage, Context, Message, Model } from "@earendil-works/pi-ai"
 import type { AssembledRequest, ModelInput, RequestImage, RequestMessage, WireContext } from "./types.ts"
@@ -219,7 +220,18 @@ const baseProviderRequest = (request: AssembledRequest, model: ModelInput): Prov
     (message): Message =>
       message.workshopMessage ??
       (message.role !== "assistant" || !!message.images?.length
-        ? { role: "user", content: [text(named(message, request.names)), ...imageBlocks(message)], timestamp: 0 }
+        ? {
+            role: "user",
+            content: [
+              text(
+                model.api === "anthropic-messages" && message.clearAt === "next_user_message"
+                  ? `${CLEAR_AT_SENTINEL}${named(message, request.names)}`
+                  : named(message, request.names)
+              ),
+              ...imageBlocks(message)
+            ],
+            timestamp: 0
+          }
         : ({
             role: "assistant",
             content: [text(named(message, request.names))],
@@ -385,12 +397,18 @@ export const providerRequest = (request: AssembledRequest, model: ModelInput): P
     isGlmThinking && model.api === "openai-completions" && preserveCrossTurn
       ? { thinking: { type: "enabled", clear_thinking: false } }
       : {}
+  const ephemeralInstructionsPayload =
+    request.ephemeralTail && supportsOpenAIEphemeralInstructions(model)
+      ? { instructions: request.ephemeralTail }
+      : {}
   if (!settings) {
-    if (!responsesContext && !Object.keys(glmThinkingPayload).length) return base
+    if (!responsesContext && !Object.keys(glmThinkingPayload).length && !Object.keys(ephemeralInstructionsPayload).length)
+      return base
     return {
       ...base,
       payload: {
         ...base.payload,
+        ...ephemeralInstructionsPayload,
         ...(responsesContext ? { reasoning: { context: responsesContext } } : {}),
         ...glmThinkingPayload
       }
@@ -413,6 +431,7 @@ export const providerRequest = (request: AssembledRequest, model: ModelInput): P
     ...(isReasoningEffort(effort) ? { reasoning: effort } : {}),
     payload: {
       ...wire.payload,
+      ...ephemeralInstructionsPayload,
       ...(settings.stop?.length
         ? model.api === "anthropic-messages"
           ? { stop_sequences: settings.stop }
@@ -504,16 +523,31 @@ export const wireContext = (request: AssembledRequest, model: ModelInput): WireC
     })
   }
   for (const [i, message] of wire.context.messages.entries()) {
-    const content =
+    const rawContent =
       typeof message.content === "string"
         ? message.content
         : message.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n")
+    const isClearAt = input[i + systemCount]?.clearAt === "next_user_message"
+    const content = isClearAt ? cleanClearAtText(rawContent) : rawContent
     const images = input[i + systemCount]?.images
     messages.push({
-      role: message.role === "toolResult" ? "tool" : message.role === "assistant" ? "assistant" : "user",
+      role: isClearAt
+        ? "system"
+        : message.role === "toolResult"
+          ? "tool"
+          : message.role === "assistant"
+            ? "assistant"
+            : "user",
       content: message.role === "assistant" ? displayParts(message.content) : content,
       ...(images?.length ? { images } : {}),
       inputs: [i + systemCount]
+    })
+  }
+  if (request.ephemeralTail && supportsOpenAIEphemeralInstructions(model)) {
+    messages.push({
+      role: "system",
+      content: request.ephemeralTail,
+      inputs: []
     })
   }
   const projected: WireContext = {

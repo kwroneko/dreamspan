@@ -212,7 +212,7 @@ export function makeSummarizer(pool: boolean) {
             !snapshot.summaryJob.workshopTranscript &&
             job.level === 1 &&
             job.audience === null &&
-            nativeCompactionFormat({ kind: model.kind, api: model.api }) !== null
+            nativeCompactionFormat({ kind: model.kind, provider: model.provider, api: model.api, key: model.key }) !== null
           ) {
             const targetScope = compactionScopeForModel(model)
             const precedingSlotId = snapshot.summaryJob.precedingSlotId ?? null

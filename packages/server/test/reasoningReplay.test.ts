@@ -331,12 +331,19 @@ describe("provider reasoning sent back in plain chats", () => {
     }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
   )
 
-  it.live("with the end-of-request text, a bound model gets none, and the panel and inspector say why", () =>
+  it.live("with the end-of-request text, a bound model without native clear_at gets none, and the panel and inspector say why", () =>
     Effect.gen(function* () {
       const fake = numbered()
       const mock = yield* mockOf(fake.handler)
       const api = yield* client()
-      const { chat, events } = yield* anthropic(api, mock.url, 2, 0, { endText: true })
+      // Use a prefix-bound model key without Anthropic 4.8/5.x `clear_at` support to verify the
+      // disappearing end-of-request ("end") fallback and inspector note.
+      const { chat, events } = yield* generateReply(api, {
+        connection: { kind: "anthropic", baseUrl: mock.url, apiKey: "sk-ant-made-up-for-tests-0000" },
+        modelKey: "claude-legacy-bound",
+        model: { thinkingBinding: "prefix_bound" },
+        ...presetWith(2, 0, true)
+      })
       yield* turn(api, chat, events, "The tide turns.")
       const sends = yield* nextSends(api, chat)
       assert.deepStrictEqual(
@@ -475,9 +482,9 @@ describe("provider reasoning sent back in plain chats", () => {
         for (const [i, version] of [first, second.version, third.version].entries())
           assert.strictEqual(said.has(version.id), went.has(`Thought ${i + 1}.`), `reply ${i + 1}`)
         assert.isTrue(clean(fake))
-        // A bound model never fits after the end text; an earlier one always takes the newest.
-        if (model === "bound, end text") assert.strictEqual(said.size, 0)
-        else if (n > 0 && (model === "earlier, end text" || change === "none")) assert.isAbove(said.size, 0)
+        // Both Claude 5.x (via automatic `clear_at` ephemeral tail routing) and earlier models
+        // preserve thinking cleanly with end-of-request text when nothing was edited.
+        if (n > 0 && (model === "earlier, end text" || change === "none")) assert.isAbove(said.size, 0)
       }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
     )
 })
@@ -659,7 +666,7 @@ describe("plain reasoning text", () => {
     }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
   )
 
-  it.live("gpt-6.2+ on OpenAI Responses binds reasoning to the unchanged prefix (B5)", () =>
+  it.live("gpt-6.2+ on OpenAI Responses routes end text via instructions and still binds reasoning to unchanged history (B5)", () =>
     Effect.gen(function* () {
       const mock = yield* mockOf(responsesHandler())
       const api = yield* client()
@@ -669,10 +676,25 @@ describe("plain reasoning text", () => {
         model: {},
         ...presetWith(2, 0, true)
       })
-      const sends = yield* nextSends(api, chat)
+      // With automatic ephemeral `instructions` routing, end-of-request text preserves Turn 1 reasoning!
+      const sendsOk = yield* nextSends(api, chat)
       assert.deepStrictEqual(
-        sends?.items.map((i) => [i.sent, i.reason]),
-        [[false, "end"]]
+        sendsOk?.items.map((i) => [i.sent, i.reason]),
+        [[true, "sent"]]
+      )
+      // Editing an earlier message still invalidates prefix-bound GPT-6.2+ reasoning (`changed`).
+      const path = yield* api.ReadPath({ chatId: chat.id, leafSlotId: null, range: { _tag: "Bottom" }, limit: 10 })
+      const u1 = path.entries.find((e) => e.side === "user")!
+      yield* api.EditVersion({
+        slotId: u1.slotId,
+        sourceVersionId: u1.version.id,
+        content: "Edited Turn 1 user prompt.",
+        expectedRowVersion: u1.rowVersion
+      })
+      const sendsAfterEdit = yield* nextSends(api, chat)
+      assert.deepStrictEqual(
+        sendsAfterEdit?.items.map((i) => [i.sent, i.reason]),
+        [[false, "changed"]]
       )
       yield* turn(api, chat, events, "The tide turns.")
       assert.deepStrictEqual(reasoningItems(mock.requests().at(-1)!.body), [])

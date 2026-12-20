@@ -988,7 +988,21 @@ export const makeEditorWriteHandlers = (steps: LibrarySteps, bin: Bin) => {
       }).pipe(
         chatNote ? inFork(sql, chatNote.chatId, chatNote.forkId, chatNote.slotId) : (effect) => effect,
         transaction(sql, "UnlinkNote")
-      )
+      ),
+
+    MoveNoteToTail: ({ userId, entityId }) =>
+      Effect.gen(function* () {
+        const [ref] = yield* sql<RefRow>`SELECT r.*, e.kind, e.owner_user_id, e.created_at
+          FROM entity_refs r JOIN entities e ON e.id = r.entity_id
+          WHERE e.id = ${entityId} AND e.owner_user_id = ${userId} AND e.kind = 'note' AND e.deleted_at IS NULL
+          LIMIT 1`
+        if (!ref) return yield* new NotFound({ entity: "note", id: entityId })
+        const doc = yield* lib.loadDoc(ref.head_revision_id)
+        const prevPlacement = doc.placement as { mode?: string; role?: string } | undefined
+        const role =
+          prevPlacement?.role === "user" || prevPlacement?.role === "assistant" ? prevPlacement.role : "system"
+        yield* userEdit(ref, { ...doc, placement: { mode: "tail", role } }, "Moved note to tail", null)
+      }).pipe(transaction(sql, "MoveNoteToTail"))
   } satisfies Partial<Parameters<typeof WriteOps.of>[0]>
   return handlers
 }

@@ -411,7 +411,7 @@ export function MergeChatDialog({
   const several = all.length > 1
   const thinkingHealth = view.history?.thinking?.health
   const layout =
-    cast?.mergeLayout ?? (thinkingHealth?.contextMode === "append_only" ? "join" : "parallel")
+    cast?.mergeLayout ?? (thinkingHealth && thinkingHealth.mode !== "off" ? "join" : "parallel")
   const parallelBreaksThinking =
     layout === "parallel" &&
     thinkingHealth !== undefined &&

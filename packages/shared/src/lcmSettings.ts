@@ -20,6 +20,29 @@ const Tokens = Schema.Int.check(Schema.isGreaterThan(0))
 export const LcmWhen = Schema.Literals(["after-reply", "next-reply"])
 export type LcmWhen = typeof LcmWhen.Type
 
+/**
+ * How conversation history is compacted:
+ * - `"auto"`: use provider-native compaction whenever Preserve thinking is on and the active model
+ *   supports it, otherwise use Dreamspan LCM.
+ * - `"native"`: always prefer provider-native compaction when the active model supports it.
+ * - `"lcm"`: always use Dreamspan LCM summaries (never provider-native compaction).
+ */
+export const CompactionMode = Schema.Literals(["auto", "native", "lcm"])
+export type CompactionMode = typeof CompactionMode.Type
+/** Legacy stored booleans remain readable without migrating chat state (`true` → `"native"`, `false` → `"lcm"`). */
+export const StoredCompactionMode = Schema.Union([CompactionMode, Schema.Boolean])
+export const compactionMode = (value: CompactionMode | boolean): CompactionMode =>
+  value === true ? "native" : value === false ? "lcm" : value
+
+/** Whether provider-native compaction is effectively enabled for this compaction mode + thinking mode. */
+export const effectiveProviderCompaction = (
+  mode: CompactionMode | boolean,
+  thinkingMode: "off" | "last_n" | "all"
+): boolean => {
+  const normalized = compactionMode(mode)
+  return normalized === "native" || (normalized === "auto" && thinkingMode !== "off")
+}
+
 /** The settings a chat and the account default share (DESIGN §8), all optional but `enabled` in a chat. */
 const sizes = {
   /** Choose the preset used by summary requests, or send only the instruction and messages. */
@@ -44,8 +67,8 @@ const sizes = {
   backlogInput: Schema.optionalKey(Tokens),
   /** Summary length, in tokens; the instruction asks for it in words (`summaryWords`). */
   leafTarget: Schema.optionalKey(Tokens),
-  /** Use provider-native signed/encrypted compaction when the active model supports it (LCM fallback otherwise). */
-  providerCompaction: Schema.optionalKey(Schema.Boolean)
+  /** How compaction runs (`"auto"` · `"native"` · `"lcm"`); legacy booleans decode cleanly. */
+  providerCompaction: Schema.optionalKey(StoredCompactionMode)
 }
 
 /** A target must be below its maximum when both are set in one place. */
@@ -132,7 +155,7 @@ export const LcmSettingsChange = Schema.Struct({
   leafInput: Schema.optionalKey(Schema.NullOr(Tokens)),
   backlogInput: Schema.optionalKey(Schema.NullOr(Tokens)),
   leafTarget: Schema.optionalKey(Schema.NullOr(Tokens)),
-  providerCompaction: Schema.optionalKey(Schema.NullOr(Schema.Boolean))
+  providerCompaction: Schema.optionalKey(Schema.NullOr(StoredCompactionMode))
 })
 export type LcmSettingsChange = typeof LcmSettingsChange.Type
 
@@ -155,7 +178,7 @@ export const LCM_BUILTIN = {
   style: "direct",
   backlogInput: 32_000,
   leafTarget: 600,
-  providerCompaction: false
+  providerCompaction: "auto" as CompactionMode
 } as const
 
 /** A summary length in tokens as the words an instruction asks for: about 0.75 words a token. */
@@ -204,8 +227,8 @@ export interface ResolvedLcm {
   /** The chunk size for older history that's already there, before it is fitted to the summary model. */
   readonly backlogInput: number
   readonly leafTarget: number
-  /** Whether to opportunistically use provider-native compaction (Anthropic / OpenAI) when supported. */
-  readonly providerCompaction: boolean
+  /** How compaction runs: `"auto"` (native when preserving thinking), `"native"`, or `"lcm"`. */
+  readonly providerCompaction: CompactionMode
   /** Where each field comes from. */
   readonly from: Readonly<Record<LcmField, "chat" | "account" | "builtin">>
 }
@@ -253,7 +276,9 @@ export const resolveLcm = (
     leafInput: pick("leafInput", null) as number | null,
     backlogInput: pick("backlogInput", LCM_BUILTIN.backlogInput) as number,
     leafTarget: pick("leafTarget", LCM_BUILTIN.leafTarget) as number,
-    providerCompaction: pick("providerCompaction", LCM_BUILTIN.providerCompaction) as boolean,
+    providerCompaction: compactionMode(
+      pick("providerCompaction", LCM_BUILTIN.providerCompaction) as CompactionMode | boolean
+    ),
     from
   }
 }

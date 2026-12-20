@@ -19,6 +19,11 @@ interface LeafPlanningInput {
   /** Trigger fraction within `[recent.target, recent.maximum]` (default `0.5`; workshops use `0.9`). */
   readonly triggerFraction?: number
   /**
+   * Keep `(human, model)` turn pairs intact across chunk boundaries so provider-native compaction
+   * never ends on an unanswered user message or splits a kept reply from its `clear_at` anchor.
+   */
+  readonly keepTurnPairs?: boolean
+  /**
    * Older history that's already there (DESIGN §8, 2026-11-29): while more than one `leafInput`
    * chunk lies before the kept part, chunks are cut at this size and ask for this length.
    */
@@ -41,12 +46,36 @@ export const slotCost = (s: LcmSlot) => tokensOf(s)
 
 export const defaultLeafPlanner: LeafPlanner = {
   id: "leaf",
-  plan: ({ raw, recent, leafInput, target, covered, held, cuts, limit, triggerFraction = 0.5, backlog }) => {
+  plan: ({
+    raw,
+    recent,
+    leafInput,
+    target,
+    covered,
+    held,
+    cuts,
+    limit,
+    triggerFraction = 0.5,
+    keepTurnPairs = false,
+    backlog
+  }) => {
     const trigger = recent.target + (recent.maximum - recent.target) * triggerFraction
     if (raw.reduce((n, s) => n + slotCost(s), 0) <= trigger) return []
     let keep = 0,
       end = raw.length
     while (end > 0 && keep < recent.target) keep += slotCost(raw[--end]!)
+    if (keepTurnPairs && end > 0 && end < raw.length && raw[end]?.writer === "model") {
+      let back = end
+      while (back > 0 && raw[back - 1]!.writer !== "model") back--
+      if (back > 0) {
+        end = back
+      } else if (end + 1 < raw.length) {
+        end = end + 1
+      } else {
+        end = 0
+      }
+    }
+    if (end <= 0) return []
     // The tokens still to summarize from each slot to the kept part.
     const left: Array<number> = new Array(end + 1).fill(0)
     for (let at = end - 1; at >= 0; at--)
@@ -80,10 +109,18 @@ export const defaultLeafPlanner: LeafPlanner = {
       if (!chunk.length) size = backlog && left[at]! > leafInput ? backlog : steady
       chunk.push(s)
       tokens += slotCost(s)
+      const next = raw[at + 1]
+      const splitsPair =
+        keepTurnPairs &&
+        s.writer !== "model" &&
+        at + 1 < end &&
+        next?.writer === "model" &&
+        !covered.has(next.id) &&
+        !held.has(next.id) &&
+        !cuts?.has(next.id)
       if (
         chunk.length >= MAX_CHUNK_SLOTS ||
-        tokens >= size.leafInput ||
-        (s.children >= 2 && tokens >= size.leafInput / 4)
+        (!splitsPair && (tokens >= size.leafInput || (s.children >= 2 && tokens >= size.leafInput / 4)))
       )
         flush()
     }

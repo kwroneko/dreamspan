@@ -16,7 +16,6 @@ import { canonicalDocHash } from "./docHash.ts"
 import { builtinIdOf, builtinRefOf } from "./slots.ts"
 
 export const DEFAULT_PRESET_REF = "builtin:default"
-export const APPEND_ONLY_RP_PRESET_REF = "builtin:append-only-rp"
 
 export interface BuiltinPreset {
   readonly id: string
@@ -228,14 +227,6 @@ export const BUILTIN_PRESETS: ReadonlyArray<BuiltinPreset> = [
     description: "Standard SillyTavern-compatible chat-completion prompt preset.",
     order: 10,
     doc: builtinDefaultPresetDoc
-  }),
-  definePreset({
-    id: "append-only-rp",
-    label: "Append-Only RP",
-    description:
-      "Clean append-only roleplay preset without volatile post-history prompts or prefill, keeping thinking signatures and KV cache intact across turns.",
-    order: 20,
-    doc: builtinAppendOnlyRpPresetDoc
   })
 ]
 
@@ -244,7 +235,9 @@ const presetById = new Map<string, BuiltinPreset>(BUILTIN_PRESETS.map((entry) =>
 /** Looks up a built-in preset by bare ID (`"default"`) or full ref (`"builtin:default"`). */
 export const getBuiltinPreset = (idOrRef: string): BuiltinPreset | undefined => {
   const id = builtinIdOf(idOrRef) ?? idOrRef
-  return presetById.get(id)
+  // Legacy `builtin:append-only-rp` resolves cleanly to `default` (standard presets now preserve
+  // thinking natively via ephemeral tail routing).
+  return presetById.get(id === "append-only-rp" ? "default" : id)
 }
 
 export const listBuiltinPresets = (): ReadonlyArray<BuiltinPreset> => BUILTIN_PRESETS

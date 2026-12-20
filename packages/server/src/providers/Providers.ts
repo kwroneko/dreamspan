@@ -5,6 +5,7 @@ import { Formats } from "../importer/Formats.ts"
 import { payloadText } from "./textPayload.ts"
 import { captureRequestTools } from "./requestTools.ts"
 import { sdkCapabilityDefaults } from "./sdkDefaults.ts"
+import { supportsOpenAIEphemeralInstructions } from "./ephemeralTail.ts"
 import { documentedCachePolicy } from "./cachePolicy.ts"
 import { hasImageBlocks, limitImages } from "./images.ts"
 import {
@@ -37,16 +38,19 @@ import type {
 } from "@earendil-works/pi-ai"
 import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript"
 import { estimateTextTokens } from "@earendil-works/pi-ai/utils/estimate"
-import { excludeRoutesForTarget, type ChatId, type VersionId } from "@dreamspan/shared/chat.ts"
+import { excludeRoutesForTarget, type ChatId, type ForkId, type SlotId, type VersionId } from "@dreamspan/shared/chat.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import { uuidv7 } from "@dreamspan/shared/id.ts"
 import {
-  baseProviderSlug,
   isOpenRouterTarget,
   mergeOpenRouterRouting,
   normalizeStOpenRouterProvider,
+  baseProviderSlug,
   type OpenRouterProviderCatalogEntry
 } from "@dreamspan/shared/openrouterRouting.ts"
+import { resolveEffectiveWireApi, wireBaseUrl } from "@dreamspan/shared/providerWire.ts"
+import { outputLimiters } from "./outputLimit.ts"
+import { anthropicMessagesApi, googleGenerativeAIApi, openAICompletionsApi, openAIResponsesApi } from "./sdk.ts"
 import {
   inferHubUpstreamPrefix,
   isInferHubTarget,
@@ -162,6 +166,7 @@ import {
   providerEffectiveReasoningContext,
   refusesSigned,
   replayTerms,
+  responsesBinding,
   signsReasoning,
   stampHistoryReplay,
   type ThinkingBinding,
@@ -169,11 +174,15 @@ import {
 } from "./thinkingBinding.ts"
 import {
   type ActiveProviderCompaction,
+  applyInlineThresholdCompaction,
   compactionRouteOf,
   compactionScopeKey,
   computeAnthropicCoveredPrefixHash,
+  computeCoveredPrefixHash,
+  createInlineCompactionCollector,
   injectNativeCompaction,
   nativeCompactionFormat,
+  nativeCompactionStrategy,
   parseAnthropicCompactionResponse,
   parseOpenAICompactionResponse
 } from "./compaction.ts"
@@ -284,8 +293,17 @@ export interface StreamRequest {
     /** Active provider-native compaction block to inject before kept turns prior to bindThinking. */
     readonly providerCompaction?: Pick<
       ActiveProviderCompaction,
-      "format" | "payloadJson" | "coveredPrefixHash" | "degraded"
+      "format" | "payloadJson" | "coveredPrefixHash" | "degraded" | "triggerKind"
     >
+    /** Inline threshold compaction config for routers that compact server-side during replies. */
+    readonly inlineCompaction?: {
+      readonly format: import("@dreamspan/shared/thinkingPreservation.ts").ProviderCompactionFormat
+      readonly threshold: number
+      readonly beforeSlotId: string
+      readonly stageId: string
+      readonly forkId?: ForkId | null | undefined
+      readonly parentCompactionId?: string | undefined
+    }
     readonly temperature?: number
     readonly sampling?: Readonly<Record<string, unknown>>
     readonly sessionId?: string
@@ -1388,6 +1406,82 @@ export const layer = (options: ProvidersOptions = {}) =>
           return prepared
         })
 
+      const streamsForApi = (api: string) => {
+        switch (api) {
+          case "anthropic-messages":
+            return anthropicMessagesApi()
+          case "openai-responses":
+            return openAIResponsesApi()
+          case "google-generative-ai":
+            return googleGenerativeAIApi()
+          default:
+            return openAICompletionsApi()
+        }
+      }
+
+      const openRouterAnthropicTransport: NonNullable<ProviderKindEntry["transport"]> =
+        (send, ctx) => async (input, init) => {
+          const headers = new Headers(init?.headers)
+          headers.delete("x-api-key")
+          if (ctx.apiKey && !headers.has("authorization")) {
+            headers.set("authorization", `Bearer ${ctx.apiKey}`)
+          }
+          return send(input, { ...init, headers })
+        }
+
+      /**
+       * Resolves a connection's effective wire dialect, base URL, stream adapter, and auth
+       * transport for one model on a multi-dialect router (OpenRouter, UnoRouter, InferHub, NagaAI).
+       */
+      const prepareForModel = (
+        prepared: Prepared,
+        model: Pick<Model, "key" | "upstream" | "overrides">
+      ): Prepared => {
+        const effectiveApi = resolveEffectiveWireApi({
+          provider: prepared.provider,
+          kind: prepared.kind.id,
+          api: prepared.api,
+          key: model.key,
+          wireApi: model.overrides.settings?.wireApi ?? model.upstream.settings?.wireApi
+        })
+        if (effectiveApi === prepared.api) return prepared
+        const nextBaseUrl = wireBaseUrl(prepared.baseUrl, effectiveApi, prepared.kind.api)
+        const piProvider =
+          effectiveApi === "anthropic-messages"
+            ? "anthropic"
+            : effectiveApi === "google-generative-ai"
+              ? "google"
+              : prepared.kind.piProvider
+        const needsOpenRouterBearer =
+          effectiveApi === "anthropic-messages" &&
+          isOpenRouterTarget({
+            provider: prepared.provider,
+            kind: prepared.kind.id,
+            baseUrl: prepared.baseUrl
+          })
+        const prevTransport = prepared.kind.transport
+        const transport: ProviderKindEntry["transport"] = needsOpenRouterBearer
+          ? prevTransport
+            ? (send, ctx) => openRouterAnthropicTransport(prevTransport(send, ctx), ctx)
+            : openRouterAnthropicTransport
+          : prevTransport
+        const limitOutput = outputLimiters[effectiveApi]
+        const nextKind: ProviderKindEntry = {
+          ...prepared.kind,
+          api: effectiveApi,
+          piProvider,
+          streams: streamsForApi(effectiveApi),
+          ...(limitOutput ? { limitOutput } : {}),
+          ...(transport ? { transport } : {})
+        }
+        return {
+          ...prepared,
+          kind: nextKind,
+          api: effectiveApi,
+          baseUrl: nextBaseUrl
+        }
+      }
+
       const scrubbed = (prepared: Prepared, error: ProviderError) =>
         providerError(error.reason, prepared.scrub(error.message), error)
 
@@ -1550,7 +1644,7 @@ export const layer = (options: ProvidersOptions = {}) =>
           if (providerId !== undefined && !named)
             return yield* providerError("bad_request", `unknown provider "${providerId}"`)
           const provider = named ?? findProvider(registry.providers.list(), null, kind, settings.baseUrl)
-          if (named && !named.apis.some((api) => api.id === kind)) {
+          if (named && !named.apis.some((api) => api.id === kind) && !(named.defaultFor?.includes(kind) ?? false)) {
             return yield* providerError("bad_request", `${named.label} doesn't offer the API type "${kind}"`)
           }
           const baseUrl = settings.baseUrl ?? defaultBaseUrl(provider, entry, settings.providerSettings)
@@ -2572,7 +2666,11 @@ export const layer = (options: ProvidersOptions = {}) =>
           /** Whether this request's cache prefix was already known warm before sending. */
           prefixWasWarm: false,
           /** Last computed local text token estimate (for RouteGuard passive billing checks). */
-          textEstimateForGuard: null as { readonly tokens: number; readonly exact: boolean } | null
+          textEstimateForGuard: null as { readonly tokens: number; readonly exact: boolean } | null,
+          /** Collector for provider-native inline threshold compaction blocks returned mid-turn. */
+          inlineCompactionCollector: createInlineCompactionCollector(prepared.api),
+          /** Compaction scope key computed for this request's resolved model/wire/route. */
+          streamScopeKey: null as string | null
         }
         if (unoRouter?.group) state.capture.upstream = unoRouter.group
         if (inferHub) {
@@ -3113,6 +3211,7 @@ export const layer = (options: ProvidersOptions = {}) =>
                 // Registered observers read the raw events (usage capture, PROVIDERS §9.2).
                 onProviderStreamEvent: (data) => {
                   toolArguments.observe(data)
+                  state.inlineCompactionCollector.observe(data)
                   // Sent thinking the provider says it left out (Anthropic binding beta or OpenAI Responses input_transformations — B5).
                   state.providerDropped = providerDroppedThinking(data) ?? state.providerDropped
                   state.effectiveReasoningContext =
@@ -3232,6 +3331,11 @@ export const layer = (options: ProvidersOptions = {}) =>
                   const limited = limitImages(shimmed.payload, effective.maxImages.value)
                   // Inject active native compaction block (Anthropic signed / OpenAI encrypted)
                   // before `bindThinking` so kept turns `k+1..N` verify against `coveredPrefixHash`.
+                  const isOpenRouter = isOpenRouterTarget({
+                    provider: prepared.provider,
+                    kind: prepared.kind.id,
+                    baseUrl: prepared.baseUrl
+                  })
                   const streamScopeKey = compactionScopeKey({
                     kind: prepared.kind.id,
                     provider: prepared.provider,
@@ -3241,9 +3345,30 @@ export const layer = (options: ProvidersOptions = {}) =>
                     key: model.key,
                     route: compactionRouteOf(effective.settings)
                   })
+                  state.streamScopeKey = streamScopeKey
                   const withCompaction = options.providerCompaction
-                    ? injectNativeCompaction(prepared.api, limited, options.providerCompaction, streamScopeKey)
+                    ? injectNativeCompaction(prepared.api, limited, options.providerCompaction, streamScopeKey, {
+                        isOpenRouter
+                      })
                     : { payload: limited }
+                  const inlineStrategy = options.inlineCompaction
+                    ? nativeCompactionStrategy({
+                        kind: prepared.kind.id,
+                        provider: prepared.provider,
+                        api: prepared.api,
+                        key: model.key
+                      })
+                    : null
+                  const withInline =
+                    options.inlineCompaction &&
+                    inlineStrategy?.mode === "inline_threshold" &&
+                    inlineStrategy.format === options.inlineCompaction.format
+                      ? applyInlineThresholdCompaction(withCompaction.payload, {
+                          format: inlineStrategy.format,
+                          threshold: options.inlineCompaction.threshold,
+                          isOpenRouter
+                        })
+                      : withCompaction.payload
                   const mergedCompactionPrefixes =
                     options.compactionPrefixes || withCompaction.compactionPrefixes
                       ? new Map([
@@ -3255,7 +3380,7 @@ export const layer = (options: ProvidersOptions = {}) =>
                   // Last: signed thinking the provider would refuse is left out (thinkingBinding.ts).
                   const binding = registry.thinkingBindings.list().find((b) => b.appliesTo(target))
                   const bound = binding
-                    ? bindThinking(binding, withCompaction.payload, {
+                    ? bindThinking(binding, withInline, {
                         context: request.context.messages,
                         connectionId: prepared.connection.id,
                         modelId: model.id,
@@ -3266,7 +3391,7 @@ export const layer = (options: ProvidersOptions = {}) =>
                         ...(mergedCompactionPrefixes ? { compactionPrefixes: mergedCompactionPrefixes } : {}),
                         ...(terms.prefix ? { run: true } : {})
                       })
-                    : { payload: withCompaction.payload, dropped: 0, reason: null }
+                    : { payload: withInline, dropped: 0, reason: null }
                   // Sending signed thinking to a bound-thinking model (earlier replies' reasoning,
                   // or a tool run's own) opts into the provider's own check, whatever the account's
                   // age: a block the check above let through wrongly is dropped (and reported), not
@@ -3695,28 +3820,75 @@ export const layer = (options: ProvidersOptions = {}) =>
           }
         ).pipe(
           Effect.flatMap(({ message, error }) =>
-            writeClose(message, error, request.context.messages).pipe(
-              Effect.map(({ counts, cost, outputReported }): AttemptOutcome =>
-                error
-                  ? { ok: false, error, signed: state.signed, consent: state.consent }
-                  : {
-                      ok: true,
-                      event: {
-                        type: "done",
-                        requestId,
-                        message: recordThinking(message),
-                        toolArguments: toolArguments.argumentsById,
-                        counts,
-                        outputReported: outputReported === true,
-                        cost,
-                        upstream: metadata(state.capture.upstream)
-                      },
-                      upstreamRequestId: state.capture.upstreamRequestId,
-                      textEstimate: state.textEstimateForGuard,
-                      prefixWasWarm: state.prefixWasWarm
-                    }
-              )
-            )
+            Effect.gen(function* () {
+              const { counts, cost, outputReported } = yield* writeClose(message, error, request.context.messages)
+              if (error) {
+                return { ok: false, error, signed: state.signed, consent: state.consent } as AttemptOutcome
+              }
+              const capturedInline = state.inlineCompactionCollector.finish()
+              if (capturedInline && request.options?.inlineCompaction && request.attribution.chatId) {
+                const ic = request.options.inlineCompaction
+                const coveredPrefixHash =
+                  state.binding && state.sent
+                    ? computeCoveredPrefixHash(
+                        state.binding,
+                        state.sent,
+                        { connectionId: prepared.connection.id, modelId: model.id, connectionStamp },
+                        state.compactionPrefixes
+                      )
+                    : null
+                const scopeKey =
+                  state.streamScopeKey ??
+                  compactionScopeKey({
+                    kind: prepared.kind.id,
+                    provider: prepared.provider,
+                    api: prepared.api,
+                    connectionId: prepared.connection.id,
+                    connectionRevision: prepared.connection.cacheRevision ?? null,
+                    key: model.key,
+                    route: compactionRouteOf(resolvedModel.settings)
+                  })
+                const inputTokens =
+                  counts.inputUncached !== null || counts.cacheRead !== null || counts.cacheWrite !== null
+                    ? (counts.inputUncached ?? 0) + (counts.cacheRead ?? 0) + (counts.cacheWrite ?? 0)
+                    : null
+                yield* writer
+                  .RecordInlineProviderCompaction({
+                    userId: request.userId,
+                    chatId: request.attribution.chatId,
+                    ...(ic.forkId !== undefined ? { forkId: ic.forkId } : {}),
+                    beforeSlotId: ic.beforeSlotId as SlotId,
+                    scopeKey,
+                    providerKind: prepared.kind.id,
+                    modelId: model.id,
+                    ...(ic.parentCompactionId ? { parentCompactionId: ic.parentCompactionId } : {}),
+                    format: capturedInline.format,
+                    contentText: capturedInline.contentText,
+                    payloadJson: capturedInline.payloadJson,
+                    coveredPrefixHash,
+                    tokenCount: capturedInline.tokenCount,
+                    inputTokens,
+                    stageId: ic.stageId
+                  })
+                  .pipe(Effect.catch((e) => Effect.logWarning("recording inline provider compaction failed", e)))
+              }
+              return {
+                ok: true,
+                event: {
+                  type: "done",
+                  requestId,
+                  message: recordThinking(message),
+                  toolArguments: toolArguments.argumentsById,
+                  counts,
+                  outputReported: outputReported === true,
+                  cost,
+                  upstream: metadata(state.capture.upstream)
+                },
+                upstreamRequestId: state.capture.upstreamRequestId,
+                textEstimate: state.textEstimateForGuard,
+                prefixWasWarm: state.prefixWasWarm
+              } as AttemptOutcome
+            })
           ),
           Effect.ensuring(Effect.sync(() => state.gate?.finish()))
         )
@@ -3726,24 +3898,24 @@ export const layer = (options: ProvidersOptions = {}) =>
         Stream.callback<ProviderEvent, ProviderError | ServerError>((queue) =>
           Effect.gen(function* () {
             const offer = (event: ProviderEvent) => void Queue.offerUnsafe(queue, event)
-            const prepared = yield* prepare(request.userId, request.connectionId)
-            if (prepared.connection.disabled)
+            const rawPrepared = yield* prepare(request.userId, request.connectionId)
+            if (rawPrepared.connection.disabled)
               return yield* providerError(
                 "unusable",
-                `${prepared.connection.name} is disabled; re-enable it in Settings → Connections or pick another model`
+                `${rawPrepared.connection.name} is disabled; re-enable it in Settings → Connections or pick another model`
               )
-            if (prepared.kind.decide)
+            if (rawPrepared.kind.decide)
               return yield* providerError(
                 "unusable",
-                `${prepared.connection.name} answers decision questions only; choose another connection for replies`
+                `${rawPrepared.connection.name} answers decision questions only; choose another connection for replies`
               )
-            if (prepared.kind.imageOnly)
+            if (rawPrepared.kind.imageOnly)
               return yield* providerError(
                 "unusable",
-                `${prepared.connection.name} generates images only; choose another connection for replies`
+                `${rawPrepared.connection.name} generates images only; choose another connection for replies`
               )
             const model = yield* fromStorage(reader.GetModel({ userId: request.userId, modelId: request.modelId }))
-            if (model.connectionId !== prepared.connection.id) {
+            if (model.connectionId !== rawPrepared.connection.id) {
               return yield* providerError("unusable", "that model belongs to another connection")
             }
             if (isImageOnlyModel(model)) {
@@ -3752,6 +3924,7 @@ export const layer = (options: ProvidersOptions = {}) =>
                 `${model.key} is an image-generation model and cannot write chat replies`
               )
             }
+            const prepared = prepareForModel(rawPrepared, model)
             const pricing = {
               settings: yield* fromStorage(reader.GetCostSettings({ userId: request.userId })),
               kind: prepared.kind.id,
@@ -4319,7 +4492,7 @@ export const layer = (options: ProvidersOptions = {}) =>
           if (providerId !== undefined && !named)
             return yield* providerError("bad_request", `unknown provider "${providerId}"`)
           const provider = named ?? findProvider(registry.providers.list(), null, kind, settings.baseUrl)
-          if (named && !named.apis.some((api) => api.id === kind)) {
+          if (named && !named.apis.some((api) => api.id === kind) && !(named.defaultFor?.includes(kind) ?? false)) {
             return yield* providerError("bad_request", `${named.label} doesn't offer the API type "${kind}"`)
           }
           const baseUrl = settings.baseUrl ?? defaultBaseUrl(provider, entry, settings.providerSettings)
@@ -4332,22 +4505,22 @@ export const layer = (options: ProvidersOptions = {}) =>
        * and shims, as a reply would be sent, but with no retries and nothing recorded (there is
        * no connection to record it on).
        */
-      const draftReply = (prepared: Prepared, key: string, listed: ReadonlyArray<ListedModel>) =>
+      const draftReply = (rawPrepared: Prepared, key: string, listed: ReadonlyArray<ListedModel>) =>
         Effect.gen(function* () {
           const started = Date.now()
           let route: string | null = null
           let text = ""
           const seen = { status: null as number | null, retryAfterMs: null as number | null }
-          const done = (error: ProviderError | null) => replyOf(prepared, key, started, route, text, error)
-          if (prepared.kind.decide)
+          const done = (error: ProviderError | null) => replyOf(rawPrepared, key, started, route, text, error)
+          if (rawPrepared.kind.decide)
             return done(providerError("unusable", "this API type answers decision questions only"))
-          if (prepared.kind.imageOnly) return done(providerError("unusable", "this API type generates images only"))
-          const [described] = yield* describeModels(prepared.kind, prepared.provider, [
+          if (rawPrepared.kind.imageOnly) return done(providerError("unusable", "this API type generates images only"))
+          const [described] = yield* describeModels(rawPrepared.kind, rawPrepared.provider, [
             listed.find((model) => model.key === key) ?? { key, upstream: {} }
           ])
           const model = new Model({
             id: uuidv7() as ModelId,
-            connectionId: prepared.connection.id,
+            connectionId: rawPrepared.connection.id,
             key,
             source: "fetched",
             upstream: described?.upstream ?? {},
@@ -4357,6 +4530,7 @@ export const layer = (options: ProvidersOptions = {}) =>
             missingSince: null,
             rowVersion: 0
           })
+          const prepared = prepareForModel(rawPrepared, model)
           if (isImageOnlyModel(model))
             return done(providerError("unusable", `${key} generates images only; choose a chat model to test replies`))
           const effective = resolveModel(key, model.upstream, {}, prepared.connection.compat, prepared.settings, {
@@ -5233,13 +5407,19 @@ export const layer = (options: ProvidersOptions = {}) =>
 
       const compact: ProvidersShape["compact"] = (req) =>
         Effect.gen(function* () {
-          const [prepared, model] = yield* Effect.all([
+          const [rawPrepared, model] = yield* Effect.all([
             prepare(req.userId, req.connectionId),
             fromStorage(reader.GetModel({ userId: req.userId, modelId: req.modelId }))
           ])
-          if (model.connectionId !== prepared.connection.id)
+          if (model.connectionId !== rawPrepared.connection.id)
             return yield* providerError("unusable", "That model belongs to a different connection.")
-          const format = nativeCompactionFormat({ kind: prepared.kind.id, api: prepared.api })
+          const prepared = prepareForModel(rawPrepared, model)
+          const format = nativeCompactionFormat({
+            kind: prepared.kind.id,
+            provider: prepared.provider,
+            api: prepared.api,
+            key: model.key
+          })
           if (!format)
             return yield* providerError(
               "bad_request",
@@ -5354,8 +5534,15 @@ export const layer = (options: ProvidersOptions = {}) =>
                     const shimmed = applyShims(registry.shims.list(), transformed, target, undefined)
                     serializedPayload = limitImages(shimmed.payload, effective.maxImages.value)
                   }
+                  const isCompactOpenRouter = isOpenRouterTarget({
+                    provider: prepared.provider,
+                    kind: prepared.kind.id,
+                    baseUrl: prepared.baseUrl
+                  })
                   const withPrior = req.priorCompaction
-                    ? injectNativeCompaction(prepared.api, serializedPayload, req.priorCompaction, scopeKey)
+                    ? injectNativeCompaction(prepared.api, serializedPayload, req.priorCompaction, scopeKey, {
+                        isOpenRouter: isCompactOpenRouter
+                      })
                     : { payload: serializedPayload }
                   const wirePayload = withPrior.payload
 
@@ -5415,10 +5602,21 @@ export const layer = (options: ProvidersOptions = {}) =>
                       }
                     }
                     headers["anthropic-version"] = "2023-06-01"
+                    const betaSet = new Set<string>()
                     const existingBeta = headers["anthropic-beta"]
-                    headers["anthropic-beta"] = existingBeta
-                      ? `${existingBeta},${ANTHROPIC_COMPACT_BETA}`
-                      : ANTHROPIC_COMPACT_BETA
+                    if (existingBeta) {
+                      for (const b of existingBeta.split(",")) {
+                        const trimmed = b.trim()
+                        if (trimmed) betaSet.add(trimmed)
+                      }
+                    }
+                    if (Array.isArray(wirePayload.betas)) {
+                      for (const b of wirePayload.betas) {
+                        if (typeof b === "string" && b.trim()) betaSet.add(b.trim())
+                      }
+                    }
+                    betaSet.add(ANTHROPIC_COMPACT_BETA)
+                    headers["anthropic-beta"] = [...betaSet].join(",")
                     if (!prepared.kind.transport && prepared.apiKey) {
                       if (prepared.settings.auth === "bearer") headers["authorization"] = `Bearer ${prepared.apiKey}`
                       else headers["x-api-key"] = prepared.apiKey
@@ -5426,12 +5624,30 @@ export const layer = (options: ProvidersOptions = {}) =>
                   } else {
                     url = base.endsWith("/responses") ? `${base}/compact` : `${base}/responses/compact`
                     const input = Array.isArray(wirePayload.input) ? wirePayload.input : []
-                    const combinedInstructions = [
-                      typeof wirePayload.instructions === "string" ? wirePayload.instructions.trim() : "",
-                      req.instructions.trim()
-                    ]
-                      .filter(Boolean)
-                      .join("\n\n")
+                    // Per OpenAI's keep-prefix-unchanged guide, GPT-6.2+ carries static system
+                    // instructions in `input[0]` and must omit top-level `instructions` on `/compact`.
+                    const omitInstructions = supportsOpenAIEphemeralInstructions({
+                      api: prepared.api,
+                      key: model.key
+                    })
+                    const combinedInstructions = omitInstructions
+                      ? ""
+                      : [
+                          typeof wirePayload.instructions === "string" ? wirePayload.instructions.trim() : "",
+                          req.instructions.trim()
+                        ]
+                          .filter(Boolean)
+                          .join("\n\n")
+                    coveredPrefixHash = computeCoveredPrefixHash(
+                      responsesBinding,
+                      wirePayload,
+                      {
+                        connectionId: prepared.connection.id,
+                        modelId: model.id,
+                        connectionStamp
+                      },
+                      withPrior.compactionPrefixes
+                    )
                     body = {
                       model: model.key,
                       input,

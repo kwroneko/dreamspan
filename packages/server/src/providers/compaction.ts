@@ -1,6 +1,8 @@
-// Provider-native compaction (Anthropic compact-2026-09-04 & OpenAI POST /v1/responses/compact),
-// scope isolation, cross-provider handoff, and switch-back selection (spec/THINKING-PRESERVATION.md §5).
+// Provider-native compaction (Anthropic compact-2026-09-04 / compact_20260112 & OpenAI Responses
+// /responses/compact / inline context_management), scope isolation, cross-provider handoff, and
+// switch-back selection.
 import { createHash } from "node:crypto"
+import { isOpenRouterTarget } from "@dreamspan/shared/openrouterRouting.ts"
 import type { ProviderCompactionFormat } from "@dreamspan/shared/thinkingPreservation.ts"
 import {
   ANTHROPIC_COMPACT_BETA,
@@ -8,8 +10,40 @@ import {
   encodeCoveredPrefixHash,
   headDigestOf,
   keyOf,
-  thinkingRecord
+  thinkingRecord,
+  type ThinkingBinding
 } from "./thinkingBinding.ts"
+
+/** Anthropic beta header for inline threshold compaction (`compact_20260112`). */
+export const ANTHROPIC_INLINE_COMPACT_BETA = "compact-2026-01-12"
+/** Minimum input-token trigger enforced by Anthropic's `compact_20260112` edit. */
+export const ANTHROPIC_INLINE_MIN_THRESHOLD = 50_000
+/** Minimum input-token trigger for OpenAI Responses inline `context_management` compaction. */
+export const OPENAI_INLINE_MIN_THRESHOLD = 1_000
+
+export type NativeCompactionStrategy =
+  | {
+      readonly mode: "on_demand"
+      readonly format: ProviderCompactionFormat
+    }
+  | {
+      readonly mode: "inline_threshold"
+      readonly format: ProviderCompactionFormat
+      readonly minThreshold: number
+    }
+
+const isClaudeModelKey = (key: string): boolean => {
+  const lower = key.trim().toLowerCase()
+  const bare = lower.includes("/") ? lower.slice(lower.lastIndexOf("/") + 1) : lower
+  return /(?:^|[./:_])claude-/.test(bare) || bare.startsWith("claude")
+}
+
+const isOpenAIResponsesModelKey = (key: string): boolean => {
+  const lower = key.trim().toLowerCase()
+  if (lower.startsWith("openai/") || lower.startsWith("~openai/")) return true
+  if (lower.includes("/")) return false
+  return /^(?:gpt-|o[134](?:$|[.-])|codex)/.test(lower)
+}
 
 export interface CompactionTarget {
   readonly kind: string
@@ -43,29 +77,71 @@ export const compactionRouteOf = (
 }
 
 /**
- * Which native compaction protocol this provider/model supports, or null when LCM should be used.
- * Live-verified:
- * - Anthropic Messages (`anthropic`, `anthropic-bedrock`, `anthropic-vertex`, etc.) -> `compact-2026-09-04`
- * - OpenAI Responses direct (`openai-responses`, `openai-responses-bedrock`) -> `POST /v1/responses/compact`
- *   (OpenRouter returns 404 on `/responses/compact`, so OpenRouter falls back to LCM.)
+ * Native compaction strategy supported by this provider/wire/model:
+ * - On-demand (`compact-2026-09-04` / `POST /v1/responses/compact`) on direct Anthropic, Bedrock,
+ *   Vertex, UnoRouter/InferHub/Naga Anthropic Messages, and direct OpenAI/Bedrock Responses.
+ * - Inline threshold (`compact_20260112` / OpenAI Responses `context_management`) on OpenRouter
+ *   Anthropic Messages (Claude, >= 50K trigger) and OpenRouter Responses (OpenAI models).
+ * - `null` otherwise (uses Dreamspan LCM).
  */
-export const nativeCompactionFormat = (target: Pick<CompactionTarget, "kind" | "api">): ProviderCompactionFormat | null => {
-  if (
-    target.api === "anthropic-messages" &&
-    (target.kind === "anthropic" ||
+export const nativeCompactionStrategy = (target: {
+  readonly kind: string
+  readonly provider?: string | undefined
+  readonly api: string
+  readonly key?: string | undefined
+}): NativeCompactionStrategy | null => {
+  const openRouter = isOpenRouterTarget({ kind: target.kind, provider: target.provider })
+  if (target.api === "anthropic-messages") {
+    if (openRouter) {
+      if (target.key !== undefined && !isClaudeModelKey(target.key)) return null
+      return {
+        mode: "inline_threshold",
+        format: "anthropic_compaction",
+        minThreshold: ANTHROPIC_INLINE_MIN_THRESHOLD
+      }
+    }
+    if (
+      target.kind === "anthropic" ||
       target.kind === "anthropic-bedrock" ||
       target.kind === "anthropic-vertex" ||
+      target.kind === "unorouter" ||
       target.kind === "unorouter-anthropic" ||
+      target.kind === "inferhub" ||
       target.kind === "inferhub-anthropic" ||
-      target.kind === "naga-anthropic")
-  )
-    return "anthropic_compaction"
-  if (
-    target.api === "openai-responses" &&
-    (target.kind === "openai-responses" || target.kind === "openai-responses-bedrock")
-  )
-    return "openai_encrypted"
+      target.kind === "naga" ||
+      target.kind === "naga-anthropic"
+    ) {
+      return { mode: "on_demand", format: "anthropic_compaction" }
+    }
+  }
+  if (target.api === "openai-responses") {
+    if (target.kind === "openai-responses" || target.kind === "openai-responses-bedrock") {
+      return { mode: "on_demand", format: "openai_encrypted" }
+    }
+    if (openRouter || target.kind === "openrouter-responses") {
+      if (target.key !== undefined && !isOpenAIResponsesModelKey(target.key)) return null
+      return {
+        mode: "inline_threshold",
+        format: "openai_encrypted",
+        minThreshold: OPENAI_INLINE_MIN_THRESHOLD
+      }
+    }
+  }
   return null
+}
+
+/**
+ * Which on-demand native compaction protocol this provider/model supports, or null when on-demand
+ * compaction is unavailable (inline-threshold routers use `nativeCompactionStrategy`).
+ */
+export const nativeCompactionFormat = (
+  target: Pick<CompactionTarget, "kind" | "api"> & {
+    readonly provider?: string | undefined
+    readonly key?: string | undefined
+  }
+): ProviderCompactionFormat | null => {
+  const strategy = nativeCompactionStrategy(target)
+  return strategy?.mode === "on_demand" ? strategy.format : null
 }
 
 /**
@@ -305,15 +381,199 @@ export const parseOpenAICompactionResponse = (body: unknown): ParsedCompaction |
   }
 }
 
+/** Compute the resumable head+step-chained prefix hash over an exact pre-compaction request. */
+export const computeCoveredPrefixHash = (
+  binding: ThinkingBinding,
+  preCompPayload: Record<string, unknown>,
+  written: { readonly connectionId: string; readonly modelId: string; readonly connectionStamp?: string },
+  priorCompactionPrefixes?: ReadonlyMap<string, string>
+): string => {
+  const head = headDigestOf(binding, preCompPayload)
+  const chain = thinkingRecord(binding, preCompPayload, written, undefined, priorCompactionPrefixes).chain!
+  return encodeCoveredPrefixHash(head, chain)
+}
+
 /** Compute the resumable head+step-chained prefix hash over the exact pre-compaction Anthropic request. */
 export const computeAnthropicCoveredPrefixHash = (
   preCompPayload: Record<string, unknown>,
   written: { readonly connectionId: string; readonly modelId: string; readonly connectionStamp?: string },
   priorCompactionPrefixes?: ReadonlyMap<string, string>
-): string => {
-  const head = headDigestOf(anthropicBinding, preCompPayload)
-  const chain = thinkingRecord(anthropicBinding, preCompPayload, written, undefined, priorCompactionPrefixes).chain!
-  return encodeCoveredPrefixHash(head, chain)
+): string => computeCoveredPrefixHash(anthropicBinding, preCompPayload, written, priorCompactionPrefixes)
+
+/**
+ * Attaches provider-native inline threshold compaction parameters (`compact_20260112` on Anthropic
+ * Messages, `context_management: [{ type: "compaction", compact_threshold }]` on OpenAI Responses).
+ */
+export const applyInlineThresholdCompaction = (
+  payload: Record<string, unknown>,
+  options: {
+    readonly format: ProviderCompactionFormat
+    readonly threshold: number
+    readonly isOpenRouter?: boolean
+  }
+): Record<string, unknown> => {
+  if (options.format === "anthropic_compaction") {
+    const value = Math.max(ANTHROPIC_INLINE_MIN_THRESHOLD, Math.floor(options.threshold))
+    const prevCm =
+      payload.context_management && typeof payload.context_management === "object" && !Array.isArray(payload.context_management)
+        ? (payload.context_management as Record<string, unknown>)
+        : {}
+    const existingEdits = Array.isArray(prevCm.edits)
+      ? prevCm.edits.filter(
+          (e) => !(e && typeof e === "object" && (e as Record<string, unknown>).type === "compact_20260112")
+        )
+      : []
+    const edit = {
+      type: "compact_20260112",
+      trigger: { type: "input_tokens", value },
+      pause_after_compaction: false
+    }
+    const existingBetas = Array.isArray(payload.betas)
+      ? payload.betas.filter((b): b is string => typeof b === "string" && b !== ANTHROPIC_INLINE_COMPACT_BETA)
+      : []
+    return {
+      ...payload,
+      context_management: { ...prevCm, edits: [...existingEdits, edit] },
+      ...(!options.isOpenRouter ? { betas: [...existingBetas, ANTHROPIC_INLINE_COMPACT_BETA] } : {})
+    }
+  }
+  if (options.format === "openai_encrypted") {
+    const compact_threshold = Math.max(OPENAI_INLINE_MIN_THRESHOLD, Math.floor(options.threshold))
+    const existing = Array.isArray(payload.context_management)
+      ? payload.context_management.filter(
+          (e) => !(e && typeof e === "object" && (e as Record<string, unknown>).type === "compaction")
+        )
+      : []
+    return {
+      ...payload,
+      context_management: [...existing, { type: "compaction", compact_threshold }]
+    }
+  }
+  return payload
+}
+
+export interface CapturedInlineCompaction {
+  readonly format: ProviderCompactionFormat
+  readonly contentText: string | null
+  readonly payloadJson: string
+  readonly tokenCount: number | null
+}
+
+/**
+ * Observes raw SSE events from Anthropic Messages (`compact_20260112`) or OpenAI Responses
+ * (`context_management` compaction) to capture any inline compaction block returned mid-turn.
+ */
+export const createInlineCompactionCollector = (api: string) => {
+  // Anthropic streaming accumulator keyed by content block index.
+  const anthropicBlocks = new Map<
+    number,
+    {
+      content: string
+      hasContent: boolean
+      encrypted_content?: string
+      signature?: string
+      tool_changes?: ReadonlyArray<unknown>
+    }
+  >()
+  let openaiCompactionItem: Record<string, unknown> | null = null
+
+  const observe = (raw: unknown) => {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return
+    const ev = raw as Record<string, unknown>
+    if (api === "anthropic-messages") {
+      if (ev.type === "content_block_start" && typeof ev.index === "number") {
+        const block = ev.content_block && typeof ev.content_block === "object" ? (ev.content_block as Record<string, unknown>) : null
+        if (block?.type === "compaction") {
+          anthropicBlocks.set(ev.index, {
+            content: typeof block.content === "string" ? block.content : "",
+            hasContent: typeof block.content === "string",
+            ...(typeof block.encrypted_content === "string" ? { encrypted_content: block.encrypted_content } : {}),
+            ...(typeof block.signature === "string" ? { signature: block.signature } : {}),
+            ...(Array.isArray(block.tool_changes) ? { tool_changes: block.tool_changes } : {})
+          })
+        }
+      } else if (ev.type === "content_block_delta" && typeof ev.index === "number") {
+        const acc = anthropicBlocks.get(ev.index)
+        const delta = ev.delta && typeof ev.delta === "object" ? (ev.delta as Record<string, unknown>) : null
+        if (acc && delta) {
+          if (delta.type === "compaction_delta") {
+            if (typeof delta.content === "string") {
+              acc.content += delta.content
+              acc.hasContent = true
+            }
+            if (typeof delta.encrypted_content === "string") {
+              acc.encrypted_content = (acc.encrypted_content ?? "") + delta.encrypted_content
+            }
+          } else if (delta.type === "signature_delta" && typeof delta.signature === "string") {
+            acc.signature = (acc.signature ?? "") + delta.signature
+          }
+        }
+      }
+      return
+    }
+    if (api === "openai-responses") {
+      if (ev.type === "response.output_item.done") {
+        const item = ev.item && typeof ev.item === "object" ? (ev.item as Record<string, unknown>) : null
+        if (item?.type === "compaction" && typeof item.encrypted_content === "string" && item.encrypted_content.length > 0) {
+          openaiCompactionItem = item
+        }
+      } else if (ev.type === "response.completed") {
+        const response = ev.response && typeof ev.response === "object" ? (ev.response as Record<string, unknown>) : null
+        const output = Array.isArray(response?.output) ? response.output : []
+        for (const entry of output) {
+          const item = entry && typeof entry === "object" ? (entry as Record<string, unknown>) : null
+          if (item?.type === "compaction" && typeof item.encrypted_content === "string" && item.encrypted_content.length > 0) {
+            openaiCompactionItem = item
+          }
+        }
+      }
+    }
+  }
+
+  const finish = (): CapturedInlineCompaction | null => {
+    if (api === "anthropic-messages") {
+      const blocks = [...anthropicBlocks.entries()]
+        .sort((a, b) => a[0] - b[0])
+        .map(([, b]) => b)
+      // Prefer the last valid compaction block (in case multiple occurred); null content means failed compaction.
+      const chosen = [...blocks]
+        .reverse()
+        .find((b) => (b.hasContent && b.content.trim().length > 0) || (b.encrypted_content && b.encrypted_content.length > 0))
+      if (!chosen) return null
+      const block: AnthropicCompactionBlock = {
+        type: "compaction",
+        content: chosen.content,
+        ...(chosen.encrypted_content ? { encrypted_content: chosen.encrypted_content } : {}),
+        ...(chosen.signature ? { signature: chosen.signature } : {}),
+        ...(chosen.tool_changes ? { tool_changes: chosen.tool_changes } : {})
+      }
+      return {
+        format: "anthropic_compaction",
+        contentText: chosen.content.trim().length > 0 ? chosen.content : null,
+        payloadJson: JSON.stringify(block),
+        tokenCount: chosen.content.length > 0 ? Math.ceil(chosen.content.length / 4) : null
+      }
+    }
+    if (api === "openai-responses" && openaiCompactionItem) {
+      return {
+        format: "openai_encrypted",
+        contentText: null,
+        payloadJson: JSON.stringify([openaiCompactionItem]),
+        tokenCount: null
+      }
+    }
+    return null
+  }
+
+  return { observe, finish }
+}
+
+const compactionPrefixKey = (block: AnthropicCompactionBlock): string | null => {
+  if (typeof block.signature === "string" && block.signature.length > 0) return keyOf(block.signature)
+  if (typeof block.encrypted_content === "string" && block.encrypted_content.length > 0)
+    return keyOf(block.encrypted_content)
+  if (typeof block.content === "string" && block.content.length > 0) return keyOf(block.content)
+  return null
 }
 
 export interface ActiveProviderCompaction {
@@ -328,6 +588,7 @@ export interface ActiveProviderCompaction {
   readonly payloadJson: string
   readonly coveredPrefixHash: string | null
   readonly tokenCount: number | null
+  readonly triggerKind?: "on_demand" | "inline" | undefined
   /** True when handing off an Anthropic compaction's readable text to a different provider/scope. */
   readonly degraded: boolean
 }
@@ -344,6 +605,7 @@ export interface CompactionCandidate {
   readonly payloadJson: string
   readonly coveredPrefixHash: string | null
   readonly tokenCount: number | null
+  readonly triggerKind?: "on_demand" | "inline" | undefined
   readonly createdAt: number
 }
 
@@ -359,6 +621,7 @@ const toActive = (c: CompactionCandidate, degraded: boolean): ActiveProviderComp
   payloadJson: c.payloadJson,
   coveredPrefixHash: c.coveredPrefixHash,
   tokenCount: c.tokenCount,
+  ...(c.triggerKind !== undefined ? { triggerKind: c.triggerKind } : {}),
   degraded
 })
 
@@ -458,8 +721,10 @@ export const injectNativeCompaction = (
   payload: Record<string, unknown>,
   compaction: Pick<ActiveProviderCompaction, "format" | "payloadJson" | "coveredPrefixHash" | "degraded"> & {
     readonly scopeKey?: string
+    readonly triggerKind?: "on_demand" | "inline" | undefined
   },
-  expectedScopeKey?: string
+  expectedScopeKey?: string,
+  options?: { readonly isOpenRouter?: boolean }
 ): {
   readonly payload: Record<string, unknown>
   readonly compactionPrefixes?: ReadonlyMap<string, string>
@@ -471,18 +736,39 @@ export const injectNativeCompaction = (
   if (api === "anthropic-messages" && compaction.format === "anthropic_compaction") {
     const block = JSON.parse(compaction.payloadJson) as AnthropicCompactionBlock
     const existing = Array.isArray(payload.messages) ? payload.messages : []
+    const isInline = compaction.triggerKind === "inline" || typeof block.signature !== "string"
+    const betaNeeded = isInline ? ANTHROPIC_INLINE_COMPACT_BETA : ANTHROPIC_COMPACT_BETA
     const betas = Array.isArray(payload.betas)
-      ? payload.betas.filter((b) => b !== ANTHROPIC_COMPACT_BETA)
+      ? payload.betas.filter((b) => b !== ANTHROPIC_COMPACT_BETA && b !== ANTHROPIC_INLINE_COMPACT_BETA)
       : []
+    const key = compactionPrefixKey(block)
     const prefixes =
-      typeof block.signature === "string" && compaction.coveredPrefixHash
-        ? new Map([[keyOf(block.signature), compaction.coveredPrefixHash]])
+      key !== null && compaction.coveredPrefixHash
+        ? new Map([[key, compaction.coveredPrefixHash]])
         : undefined
+    // For inline `compact_20260112`, the compaction block was emitted at the beginning of the
+    // assistant turn immediately following the compacted range — merge it into `existing[0]` when
+    // `existing[0]` is that assistant turn so there are never consecutive assistant messages.
+    let nextMessages: ReadonlyArray<unknown>
+    const firstExisting =
+      existing[0] && typeof existing[0] === "object" && !Array.isArray(existing[0])
+        ? (existing[0] as Record<string, unknown>)
+        : null
+    if (isInline && firstExisting?.role === "assistant") {
+      const prevContent = Array.isArray(firstExisting.content)
+        ? firstExisting.content
+        : typeof firstExisting.content === "string" && firstExisting.content.length > 0
+          ? [{ type: "text", text: firstExisting.content }]
+          : []
+      nextMessages = [{ ...firstExisting, content: [block, ...prevContent] }, ...existing.slice(1)]
+    } else {
+      nextMessages = [{ role: "assistant", content: [block] }, ...existing]
+    }
     return {
       payload: {
         ...payload,
-        betas: [...betas, ANTHROPIC_COMPACT_BETA],
-        messages: [{ role: "assistant", content: [block] }, ...existing]
+        ...(!options?.isOpenRouter ? { betas: [...betas, betaNeeded] } : {}),
+        messages: nextMessages
       },
       ...(prefixes ? { compactionPrefixes: prefixes } : {})
     }
@@ -490,11 +776,32 @@ export const injectNativeCompaction = (
   if (api === "openai-responses" && compaction.format === "openai_encrypted") {
     const items = JSON.parse(compaction.payloadJson) as ReadonlyArray<unknown>
     const existing = Array.isArray(payload.input) ? payload.input : []
+    const isSystemLike = (entry: unknown) => {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) return false
+      const role = (entry as Record<string, unknown>).role
+      return role === "developer" || role === "system"
+    }
+    // Keep any leading static `developer`/`system` item at `input[0]` unless `items` already carries one.
+    let leadingCount = 0
+    if (!items.some(isSystemLike)) {
+      while (leadingCount < existing.length && isSystemLike(existing[leadingCount])) leadingCount++
+    }
+    const prefixes = new Map<string, string>()
+    if (compaction.coveredPrefixHash) {
+      for (const item of items) {
+        if (!item || typeof item !== "object" || Array.isArray(item)) continue
+        const rec = item as Record<string, unknown>
+        if (rec.type === "compaction" && typeof rec.encrypted_content === "string" && rec.encrypted_content.length > 0) {
+          prefixes.set(keyOf(rec.encrypted_content), compaction.coveredPrefixHash)
+        }
+      }
+    }
     return {
       payload: {
         ...payload,
-        input: [...items, ...existing]
-      }
+        input: [...existing.slice(0, leadingCount), ...items, ...existing.slice(leadingCount)]
+      },
+      ...(prefixes.size > 0 ? { compactionPrefixes: prefixes } : {})
     }
   }
   return { payload }

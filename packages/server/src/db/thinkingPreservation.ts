@@ -144,6 +144,7 @@ interface CompactionRow {
   readonly input_tokens: number | null
   readonly stage_id: string
   readonly status: ProviderCompactionStatus
+  readonly trigger_kind: "on_demand" | "inline"
   readonly created_at: number
 }
 
@@ -574,6 +575,68 @@ export const makeThinkingPreservationWriteHandlers = (bin: Bin) =>
           const [row] = yield* sql<CompactionRow>`SELECT * FROM provider_compactions WHERE id = ${id}`
           return toCompactionView(row!)
         }).pipe(transaction(sql, "CompleteProviderCompactionJob")),
+
+      RecordInlineProviderCompaction: ({
+        userId,
+        chatId,
+        forkId,
+        beforeSlotId,
+        scopeKey,
+        providerKind,
+        modelId,
+        parentCompactionId,
+        format,
+        contentText,
+        payloadJson,
+        coveredPrefixHash,
+        tokenCount,
+        inputTokens,
+        stageId
+      }) =>
+        Effect.gen(function* () {
+          yield* ownedChat(sql, userId, chatId)
+          const path = yield* activePathSlots(sql, chatId, beforeSlotId).pipe(
+            inFork(sql, chatId, forkId ?? null, beforeSlotId)
+          )
+          const visible = path.filter(
+            (p): p is PathSlotInfo & { readonly visibleVersionId: string } => p.visibleVersionId !== null
+          )
+          if (visible.length === 0) return null
+          const id = uuidv7()
+          const now = Date.now()
+          yield* sql`INSERT INTO provider_compactions ${sql.insert({
+            id,
+            chat_id: chatId,
+            scope_key: scopeKey,
+            provider_kind: providerKind,
+            model_id: modelId ?? null,
+            first_slot_id: visible[0]!.slotId,
+            last_slot_id: visible.at(-1)!.slotId,
+            slot_count: visible.length,
+            parent_compaction_id: parentCompactionId ?? null,
+            format,
+            content_text: contentText ?? null,
+            payload_json: payloadJson,
+            covered_prefix_hash: coveredPrefixHash ?? null,
+            token_count: tokenCount ?? null,
+            input_tokens: inputTokens ?? null,
+            stage_id: stageId,
+            status: "active",
+            trigger_kind: "inline",
+            created_at: now
+          })}`
+          for (const [ordinal, slot] of visible.entries()) {
+            yield* sql`INSERT INTO provider_compaction_inputs ${sql.insert({
+              compaction_id: id,
+              ordinal,
+              slot_id: slot.slotId,
+              version_id: slot.visibleVersionId,
+              amend_count: slot.amendCount
+            })}`
+          }
+          const [row] = yield* sql<CompactionRow>`SELECT * FROM provider_compactions WHERE id = ${id}`
+          return toCompactionView(row!)
+        }).pipe(transaction(sql, "RecordInlineProviderCompaction")),
 
       ConvertProviderCompaction: ({ userId, chatId, compactionId }) =>
         Effect.gen(function* () {

@@ -4705,6 +4705,11 @@ const WriteOpsLibraryOwn = RpcGroup.make(
     success: Schema.Struct({ notes: Schema.Array(LibraryRef), editId: Schema.String }),
     error: Schema.Union([NotFound, StorageError, RefOperationRefused])
   }),
+  Rpc.make("MoveNoteToTail", {
+    payload: { userId: UserId, entityId: EntityId },
+    success: Schema.Void,
+    error: Schema.Union([NotFound, StorageError])
+  }),
   /** A new note on the card; with `link`, a slot showing that shared note of the user's. */
   Rpc.make("CreateCardNote", {
     payload: {
@@ -5574,6 +5579,27 @@ const ThinkingPreservationWriteOps = RpcGroup.make(
       )
     },
     success: ProviderCompactionView,
+    error: Schema.Union([NotFound, StorageError])
+  }),
+  Rpc.make("RecordInlineProviderCompaction", {
+    payload: {
+      userId: UserId,
+      chatId: ChatId,
+      forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
+      beforeSlotId: SlotId,
+      scopeKey: Schema.String,
+      providerKind: Schema.String,
+      modelId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      parentCompactionId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      format: ProviderCompactionFormat,
+      contentText: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      payloadJson: Schema.String,
+      coveredPrefixHash: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      tokenCount: Schema.optionalKey(Schema.NullOr(Schema.Int)),
+      inputTokens: Schema.optionalKey(Schema.NullOr(Schema.Int)),
+      stageId: Schema.String
+    },
+    success: Schema.NullOr(ProviderCompactionView),
     error: Schema.Union([NotFound, StorageError])
   }),
   Rpc.make("ConvertProviderCompaction", {
@@ -7020,7 +7046,6 @@ const ReadOpsOwn = RpcGroup.make(
       thinkingOverrides: Schema.optionalKey(
         Schema.Struct({
           continuity: Schema.optionalKey(Schema.Literals(["per_turn", "persistent"])),
-          contextMode: Schema.optionalKey(Schema.Literals(["constructed", "append_only"])),
           mode: Schema.optionalKey(Schema.Literals(["off", "last_n", "all"])),
           lastN: Schema.optionalKey(Schema.Int)
         })
@@ -7048,12 +7073,8 @@ const ReadOpsOwn = RpcGroup.make(
           splitPhase: Schema.optionalKey(Schema.Literals(["prep", "write", "post", "sidecar"])),
           stageId: Schema.optionalKey(Schema.String),
           stageContinuity: Schema.optionalKey(Schema.Literals(["per_turn", "persistent"])),
-          stageContextMode: Schema.optionalKey(Schema.Literals(["constructed", "append_only"])),
           stageThinkingMode: Schema.optionalKey(Schema.Literals(["off", "last_n", "all"])),
           stageThinkingLastN: Schema.optionalKey(Schema.Int),
-          targetEpochBriefs: Schema.optionalKey(
-            Schema.Array(Schema.Struct({ title: Schema.String, content: Schema.String }))
-          ),
           stageName: Schema.optionalKey(Schema.String),
           stageKind: Schema.optionalKey(WorkflowStageKind),
           stagePosition: Schema.optionalKey(

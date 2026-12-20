@@ -237,7 +237,8 @@ describe("OpenRouter helpers and deep providerChanges diffing", () => {
 
   it("diffs nested ProviderSettings.routing with deep equality in providerChanges", () => {
     const openrouter = builtinProviders.find((p) => p.id === "openrouter")!
-    assert.isTrue(openrouter.apis.some((a) => a.id === "openrouter-responses"))
+    assert.lengthOf(openrouter.apis, 1)
+    assert.strictEqual(openrouter.apis[0]!.id, "openrouter")
     const changes = providerChanges(openrouter, {
       ...openrouter.defaults,
       routing: { zdr: true, ignore: ["chutes"], max_price: { prompt: 2 } }

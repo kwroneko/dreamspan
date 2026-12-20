@@ -81,7 +81,18 @@ export const lcmStage: AssemblerStage = {
         // look up only their own stageId so Writer compactions are never misread by unrelated stages.
         const compStageId =
           assembly.request.agent?.stageKind === "stage" ? (assembly.request.agent.stageId ?? "") : ""
-        const { compactions, slotDepths, firstVisibleDepth = 0 } = yield* sources.providerCompactions(leaf, compStageId)
+        const { compactions: rawCompactions, slotDepths, firstVisibleDepth = 0 } = yield* sources.providerCompactions(
+          leaf,
+          compStageId
+        )
+        const leafDepth = leaf !== null ? (slotDepths.get(leaf) ?? -1) : -1
+        // Never select an inline compaction that covers all the way through `leaf` (that only
+        // occurs when swiping/regenerating the reply that triggered inline compaction — the swipe
+        // must see the pre-swipe history and trigger inline compaction fresh if still over threshold).
+        const compactions =
+          leafDepth >= 0
+            ? rawCompactions.filter((c) => c.triggerKind !== "inline" || (slotDepths.get(c.lastSlotId) ?? -1) < leafDepth)
+            : rawCompactions
         const chatId = need(assembly, "target").chatId
         const firstLcmFrom = layer.summaries[0]?.from
         const needsPredecessor =

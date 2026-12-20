@@ -1,10 +1,11 @@
 // Thinking controls, thinking-preservation settings, turn reminders, and provider-native
 // compactions (@dreamspan/shared/thinkingApi.ts).
 import { CurrentUser } from "@dreamspan/shared/api.ts"
-import type { ChatId, ForkId, SlotId, ThinkingPart, VersionId } from "@dreamspan/shared/chat.ts"
+import type { ChatId, EntityId, ForkId, SlotId, ThinkingPart, VersionId } from "@dreamspan/shared/chat.ts"
 import type { ThinkingPreservationChange } from "@dreamspan/shared/thinkingPreservation.ts"
 import { Effect } from "effect"
 import { ChatHub } from "../chat/ChatHub.ts"
+import { Notices } from "../chat/Notices.ts"
 import { Reader, Writer } from "../db/Database.ts"
 import { internal } from "./internal.ts"
 
@@ -12,6 +13,7 @@ export const makeThinkingHandlers = Effect.gen(function* () {
   const reader = yield* Reader
   const writer = yield* Writer
   const hub = yield* ChatHub
+  const notices = yield* Notices
   const userId = Effect.map(CurrentUser, (u) => u.id)
   return {
     SetThinkingHidden: ({
@@ -93,6 +95,13 @@ export const makeThinkingHandlers = Effect.gen(function* () {
         hub.publish(chatId, { _tag: "State" })
         hub.publish(chatId, { _tag: "Lcm" })
         return result
-      }).pipe(internal("ConvertProviderCompaction"))
+      }).pipe(internal("ConvertProviderCompaction")),
+    MoveNoteToTail: ({ chatId, entityId }: { readonly chatId: ChatId; readonly entityId: EntityId }) =>
+      Effect.gen(function* () {
+        const id = yield* userId
+        yield* writer.MoveNoteToTail({ userId: id, entityId })
+        hub.publish(chatId, { _tag: "State" })
+        notices.publish(id, { _tag: "LibraryChanged" })
+      }).pipe(internal("MoveNoteToTail"))
   }
 })

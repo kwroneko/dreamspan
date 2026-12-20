@@ -15,7 +15,7 @@ import { STRETCH_VIEW } from "@dreamspan/shared/knowledge.ts"
 import { Schema } from "effect"
 
 /** Bump whenever identical inputs would assemble differently. Missing means version 0. */
-export const ASSEMBLER_VERSION = 93
+export const ASSEMBLER_VERSION = 94
 
 export type Role = "system" | "user" | "assistant"
 
@@ -143,6 +143,8 @@ export interface RequestMessage {
   readonly content: string
   /** Chat Completions' `name`, which only some providers take. */
   readonly name?: string
+  /** Anthropic `clear_at: "next_user_message"` mid-conversation ephemeral system message. */
+  readonly clearAt?: "next_user_message"
 }
 
 /**
@@ -170,10 +172,28 @@ export interface AssembledRequest {
   readonly workshop?: true
   /** Active provider-native compaction (Anthropic signed or OpenAI encrypted) applied to this request. */
   readonly providerCompaction?: import("../providers/compaction.ts").ActiveProviderCompaction
+  /**
+   * Inline threshold compaction config attached for routers that execute server-side compaction
+   * during the reply call (OpenRouter Anthropic `compact_20260112`, OpenRouter OpenAI Responses
+   * `context_management`).
+   */
+  readonly inlineCompaction?: {
+    readonly format: import("@dreamspan/shared/thinkingPreservation.ts").ProviderCompactionFormat
+    readonly threshold: number
+    readonly clampedFrom?: number | undefined
+    readonly beforeSlotId: string
+    readonly stageId: string
+    readonly parentCompactionId?: string | undefined
+  }
   readonly summaryStart?: number
   /** Pinned lore starts outside the Messages system parameter, independently of cache markers. */
   readonly pinnedStart?: number
   readonly messages: ReadonlyArray<RequestMessage>
+  /**
+   * Turn-scoped ephemeral tail routed to OpenAI GPT-6.2+ top-level `instructions` (keeping
+   * static system instructions cached in `input[0]` and history immutable).
+   */
+  readonly ephemeralTail?: string
   /** Starts the model's reply, when the model can be prefilled; dropped and reported otherwise. */
   readonly prefill: string | null
   /**
@@ -378,13 +398,10 @@ export interface AgentAssembly {
     readonly title?: string | null
     readonly content: string
   }>
-  /** Per-stage thinking-preservation overrides (Phase 3 multi-stage workflow agents). */
+  /** Per-stage thinking-preservation overrides (multi-stage workflow agents). */
   readonly stageContinuity?: import("@dreamspan/shared/thinkingPreservation.ts").ContinuityMode
-  readonly stageContextMode?: import("@dreamspan/shared/thinkingPreservation.ts").ContextDiscipline
   readonly stageThinkingMode?: import("@dreamspan/shared/thinkingPreservation.ts").ThinkingPreservationMode
   readonly stageThinkingLastN?: number
-  /** Active persisted `<stage_handoff>` briefs for a `per_turn` stage feeding an `append_only` target. */
-  readonly targetEpochBriefs?: ReadonlyArray<{ readonly title: string; readonly content: string }>
   /** Compact read-only reference folder manifest for story chats (spec/AGENTIC-RP.md §5.2). */
   readonly referenceManifest?: string
   /** Compact reusable visual assets manifest for story chats (spec/IMAGE-MODELS-AND-SIDECAR.md §3.2). */

@@ -17,8 +17,6 @@ import { Cause, Effect, Exit, Layer, Option, Queue, Semaphore, Stream } from "ef
 import { type ContextSnapshot, type Generation, generationOf } from "../assembler/types.ts"
 import { Reader, Writer } from "../db/Database.ts"
 import { Providers } from "../providers/Providers.ts"
-import { compactionScopeForModel, selectActiveCompaction } from "../providers/compaction.ts"
-import { resolveModel } from "@dreamspan/shared/providers.ts"
 import { GenerationFailed, type GenerationChunk, type GenerationRequest, Generator } from "./Generator.ts"
 import { throughParse } from "./replySections.ts"
 import { ChatHub } from "./ChatHub.ts"
@@ -778,14 +776,11 @@ export const layer = Layer.effect(
                   return note?.text.trim() ? [{ ...note, id }] : []
                 })
               : []
-            const workshopThinking = plan.assembly?.workshop
-              ? resolveThinkingPreservation(true, state.thinkingSettings, accountDefaults?.thinkingDefaults)
-              : null
             let turnNotes: Array<string> = notes.map((note) => note.text)
             let pendingReminders:
               | Array<{ readonly kind: TurnReminderKind; readonly title?: string | null; readonly content: string }>
               | undefined
-            if (plan.assembly?.workshop && workshopThinking?.contextMode === "append_only") {
+            if (plan.assembly?.workshop) {
               // Persist dynamic turn notes into `turn_reminders` attached to the turn's user message
               // (or this assistant turn on Continue/Regenerate), deduplicating `Working folder:` along
               // the active branch so Turn T+1 replays Turn T's exact bytes.
@@ -818,14 +813,6 @@ export const layer = Layer.effect(
                 } else {
                   toPersist.push({ kind: "custom", dedupeKey: note.id, title: note.id, content: note.text })
                 }
-              }
-              if (workshopThinking.direction === "persisted" && slot.entry.version.direction?.trim()) {
-                toPersist.push({
-                  kind: "direction",
-                  dedupeKey: "direction",
-                  title: "Direction",
-                  content: slot.entry.version.direction.trim()
-                })
               }
               if (toPersist.length > 0) {
                 const WORKSHOP_REPLY_BOUND = new Set<TurnReminderKind>(["stage_handoff", "direction", "turn_cue"])
@@ -1192,20 +1179,8 @@ export const layer = Layer.effect(
             state.thinkingSettings,
             accountDefaults?.thinkingDefaults ?? null
           )
-          // Producer/consumer rule (spec/THINKING-PRESERVATION.md §8.1): `pin_context`/`unpin_context`
-          // remain offered whenever at least one active stage in the chat/workflow is `constructed`,
-          // and are omitted when ALL stages are `append_only`.
-          const hasAnyConstructedStage = effectiveDoc.stages
-            .filter((s) => s.enabled)
-            .some(
-              (s) =>
-                (s.contextMode ?? (s.kind === "reply" ? rpThinking.contextMode : "constructed")) ===
-                "constructed"
-            )
-          const stripPinTools = <T extends { readonly id: string }>(list: ReadonlyArray<T>): ReadonlyArray<T> =>
-            hasAnyConstructedStage ? list : list.filter((t) => t.id !== "pin_context" && t.id !== "unpin_context")
 
-          const REPLY_BOUND_REMINDER_KINDS = new Set<TurnReminderKind>(["stage_handoff", "direction", "turn_cue"])
+          const REPLY_BOUND_REMINDER_KINDS = new Set<TurnReminderKind>(["stage_handoff", "turn_cue", "ephemeral_tail"])
 
           const persistSnapshotReminders = (
             snap: ContextSnapshot,
@@ -1286,11 +1261,11 @@ export const layer = Layer.effect(
               return {
                 ...base,
                 availableImageModels: undefined as ReadonlyArray<BoundImageModel> | undefined,
-                tools: stripPinTools([
+                tools: [
                   ...base.tools,
                   ...mcpTools,
                   ...(mcpTools.length > 0 ? [readResultTool as unknown as RolloutTool<never>] : [])
-                ]),
+                ],
                 mcpServers,
                 mcpChoices: legacyMcpChoices,
                 // Legacy branch `ask_helper` reads `state.subagentModels` via SubagentModelsAt (no picksOverride).
@@ -1311,7 +1286,6 @@ export const layer = Layer.effect(
             })
             return {
               ...resolved,
-              tools: stripPinTools(resolved.tools),
               availableImageModels: resolved.availableImageModels as ReadonlyArray<BoundImageModel> | undefined
             }
           }
@@ -1371,8 +1345,6 @@ export const layer = Layer.effect(
 
           const stageContinuityOf = (stage: WorkflowStage): "per_turn" | "persistent" =>
             stage.continuity ?? (stage.kind === "reply" ? rpThinking.continuity : "per_turn")
-          const stageContextModeOf = (stage: WorkflowStage): "constructed" | "append_only" =>
-            stage.contextMode ?? (stage.kind === "reply" ? rpThinking.contextMode : "constructed")
           const stageThinkingOverrideOf = (
             stage: WorkflowStage
           ): { readonly mode?: "off" | "last_n" | "all"; readonly lastN?: number } => {
@@ -1381,15 +1353,12 @@ export const layer = Layer.effect(
             return { mode: pick, lastN: stage.thinkingLastN ?? rpThinking.lastN }
           }
           const replyStageContinuity = stageContinuityOf(replyStage)
-          const replyStageContextMode = stageContextModeOf(replyStage)
           const replyStageThinkingOverride = stageThinkingOverrideOf(replyStage)
           const replyPlainThinkingOverrides =
             replyStage.continuity !== undefined ||
-            replyStage.contextMode !== undefined ||
             replyStageThinkingOverride.mode !== undefined
               ? {
                   ...(replyStage.continuity !== undefined ? { continuity: replyStage.continuity } : {}),
-                  ...(replyStage.contextMode !== undefined ? { contextMode: replyStage.contextMode } : {}),
                   ...(replyStageThinkingOverride.mode !== undefined
                     ? { mode: replyStageThinkingOverride.mode, lastN: replyStageThinkingOverride.lastN! }
                     : {})
@@ -1515,7 +1484,6 @@ export const layer = Layer.effect(
                     stageKind: "reply",
                     stagePosition: "reply",
                     stageContinuity: replyStageContinuity,
-                    stageContextMode: replyStageContextMode,
                     ...(replyStageThinkingOverride.mode !== undefined
                       ? {
                           stageThinkingMode: replyStageThinkingOverride.mode,
@@ -1916,16 +1884,15 @@ export const layer = Layer.effect(
 
           /**
            * Persists outbound `<stage_handoff>` briefs into `turn_reminders` attached to this
-           * reply `(slotId, versionId)` for any target stage running in `append_only` mode so
-           * Turn T+1 replays the selected swipe's exact brief bytes until compaction and swiping
-           * never inherits stale briefs from an earlier swipe.
+           * reply `(slotId, versionId)` for any target stage running as a Persistent Agent so
+           * Turn T+1 replays the selected swipe's exact brief bytes until compaction.
            */
           const persistOutboundStageHandoffs = (res: CompletedStageResult): Effect.Effect<void> =>
             Effect.gen(function* () {
               for (const edge of res.outboundHandoffs) {
                 const targetPlanned = plan.byId[edge.to]
                 if (!targetPlanned) continue
-                if (stageContextModeOf(targetPlanned.stage) !== "append_only") continue
+                if (stageContinuityOf(targetPlanned.stage) !== "persistent") continue
                 const formatted = buildIncomingHandoffs(
                   targetPlanned,
                   new Map([[res.stageId, res]])
@@ -2031,7 +1998,6 @@ export const layer = Layer.effect(
                 const bgTools = resolveToolsForStage(bg, bgModel)
                 const bgHandoffs = buildIncomingHandoffs(bg, completed)
                 const bgContinuity = stageContinuityOf(bg.stage)
-                const bgContextMode = stageContextModeOf(bg.stage)
                 const bgThinkingOverride = stageThinkingOverrideOf(bg.stage)
                 const seesReply = dependsOnStage(plan, bg.stage.id, plan.reply.stage.id)
                 yield* sidecarRunner.launch({
@@ -2047,7 +2013,6 @@ export const layer = Layer.effect(
                   plannedStage: bg,
                   startsBeforeReply: bg.startsBeforeReply,
                   stageContinuity: bgContinuity,
-                  stageContextMode: bgContextMode,
                   ...(bgThinkingOverride.mode !== undefined
                     ? {
                         stageThinkingMode: bgThinkingOverride.mode,
@@ -2112,90 +2077,6 @@ export const layer = Layer.effect(
                 .pipe(Effect.ignore)
             })
 
-          const baseEpochSnapshot = JSON.parse(baseAssembled.snapshot) as ContextSnapshot
-          const baseLcmCursor = baseEpochSnapshot.lcm?.cursor ?? null
-          const baseSlotDepths = new Map(baseEpochSnapshot.sources?.slotDepths ?? [])
-
-          const activeTargetEpochBriefsFor = (
-            plannedStage: PlannedStage
-          ): Effect.Effect<ReadonlyArray<{ readonly title: string; readonly content: string }>> =>
-            Effect.gen(function* () {
-              if (stageContinuityOf(plannedStage.stage) === "persistent") return []
-              const out: Array<{ readonly title: string; readonly content: string }> = []
-              for (const edge of plannedStage.outboundHandoffs) {
-                const targetPlanned = plan.byId[edge.to]
-                if (!targetPlanned || stageContextModeOf(targetPlanned.stage) !== "append_only") continue
-                const scope = stageReminderScope(edge.to)
-                // Active persisted handoffs inside the target's current compaction epoch:
-                // use the exact same coverage selector (`selectActiveCompaction`) and LCM cursor
-                // logic as `assembler/lcm.ts` so briefs retire on the exact same boundary.
-                const activeComps = yield* reader
-                  .FindActiveProviderCompactions({
-                    userId,
-                    chatId,
-                    ...(forkId !== null ? { forkId } : {}),
-                    ...(parent !== null ? { leafSlotId: parent } : {}),
-                    stageId: scope
-                  })
-                  .pipe(Effect.orElseSucceed(() => []))
-                const targetModelChoice =
-                  resolvedSlots.models[targetPlanned.stage.modelSlot]?.models[0] ?? effectiveMainModel
-                let targetScopeKey = baseGen.model ? compactionScopeForModel(baseGen.model) : ""
-                if (
-                  targetModelChoice &&
-                  (!baseGen.model ||
-                    targetModelChoice.connection !== baseGen.model.connectionId ||
-                    targetModelChoice.model !== baseGen.model.modelId)
-                ) {
-                  const fetchedPair = yield* Effect.all([
-                    reader.GetConnection({ userId, connectionId: targetModelChoice.connection }),
-                    reader.GetModel({ userId, modelId: targetModelChoice.model })
-                  ]).pipe(Effect.orElseSucceed(() => null))
-                  if (fetchedPair) {
-                    const [conn, mdl] = fetchedPair
-                    const eff = resolveModel(mdl.key, mdl.upstream, mdl.overrides, conn.compat, conn.providerSettings, {
-                      ...conn,
-                      provider: conn.provider
-                    })
-                    targetScopeKey = compactionScopeForModel({
-                      kind: conn.kind,
-                      provider: conn.provider,
-                      api: conn.api,
-                      connectionId: conn.id,
-                      connectionRevision: conn.cacheRevision ?? null,
-                      key: mdl.key,
-                      settings: eff.settings
-                    })
-                  }
-                }
-                const lcmDepth = baseLcmCursor ? (baseSlotDepths.get(baseLcmCursor) ?? -1) : -1
-                const selectedComp =
-                  activeComps.length > 0 && targetScopeKey
-                    ? selectActiveCompaction(activeComps, targetScopeKey, baseSlotDepths, lcmDepth)
-                    : null
-                let afterSlotId: string | null = selectedComp?.lastSlotId ?? null
-                if (baseLcmCursor) {
-                  const compDepth = afterSlotId ? (baseSlotDepths.get(afterSlotId) ?? -1) : -1
-                  if (afterSlotId === null || lcmDepth > compDepth) afterSlotId = baseLcmCursor
-                }
-                const rems = yield* reader
-                  .ListTurnReminders({
-                    userId,
-                    chatId,
-                    ...(forkId !== null ? { forkId } : {}),
-                    ...(parent !== null ? { leafSlotId: parent } : {}),
-                    stageId: scope,
-                    ...(afterSlotId !== null ? { afterSlotId: afterSlotId as SlotId } : {})
-                  })
-                  .pipe(Effect.orElseSucceed(() => []))
-                for (const rem of rems) {
-                  if (rem.kind !== "stage_handoff") continue
-                  out.push({ title: rem.title ?? `Brief to ${targetPlanned.stage.name}`, content: rem.content })
-                }
-              }
-              return out
-            })
-
           /** Prepares and returns the Effect running one non-Reply blocking stage. */
           const executeBlockingStage = (opts: {
             readonly plannedStage: PlannedStage
@@ -2248,13 +2129,11 @@ export const layer = Layer.effect(
               const stagePhase = legacyPhaseForStage(plan, stage.id)
               const contract = stageContractText(plannedStage, allowPass)
               const stContinuity = stageContinuityOf(stage)
-              const stContextMode = stageContextModeOf(stage)
               const stThinkingOverride = stageThinkingOverrideOf(stage)
-              const targetEpochBriefs = yield* activeTargetEpochBriefsFor(plannedStage)
               const stagePendingHandoffs = pendingAssistantHandoffs.get(stage.id)
-              // When this stage is `append_only`, incoming handoffs from upstream stages were already
-              // persisted into `turn_reminders` for this stage — avoid sending a disappearing volatile duplicate.
-              const volatileStageHandoffs = stContextMode === "append_only" ? undefined : stageHandoffs
+              // When this stage is a Persistent Agent, incoming handoffs were already persisted in
+              // `turn_reminders` for this stage — avoid sending a disappearing volatile duplicate.
+              const volatileStageHandoffs = stContinuity === "persistent" ? undefined : stageHandoffs
 
               const assembled = yield* reader
                 .AssembleContext({
@@ -2279,11 +2158,9 @@ export const layer = Layer.effect(
                     stageKind: "stage",
                     stagePosition: position,
                     stageContinuity: stContinuity,
-                    stageContextMode: stContextMode,
                     ...(stThinkingOverride.mode !== undefined
                       ? { stageThinkingMode: stThinkingOverride.mode, stageThinkingLastN: stThinkingOverride.lastN! }
                       : {}),
-                    ...(targetEpochBriefs.length > 0 ? { targetEpochBriefs } : {}),
                     ...(stagePendingHandoffs && stagePendingHandoffs.length > 0
                       ? { pendingReminders: stagePendingHandoffs }
                       : {}),
@@ -2826,12 +2703,11 @@ export const layer = Layer.effect(
                     : undefined
 
                 const replyContinuity = stageContinuityOf(replyStage)
-                const replyContextMode = stageContextModeOf(replyStage)
                 const replyThinkingOverride = stageThinkingOverrideOf(replyStage)
                 const replyPendingHandoffs = pendingAssistantHandoffs.get(replyStage.id)
-                // When Reply runs in `append_only`, upstream handoffs were already persisted in
+                // When Reply runs as a Persistent Agent, upstream handoffs were already persisted in
                 // `turn_reminders` for `stageId: ""`, so omit the volatile tail duplicate.
-                const volatileReplyHandoffs = replyContextMode === "append_only" ? undefined : replyHandoffs
+                const volatileReplyHandoffs = replyContinuity === "persistent" ? undefined : replyHandoffs
 
                 const writerAssembled = yield* reader
                   .AssembleContext({
@@ -2856,7 +2732,6 @@ export const layer = Layer.effect(
                       stageKind: "reply",
                       stagePosition: "reply",
                       stageContinuity: replyContinuity,
-                      stageContextMode: replyContextMode,
                       ...(replyThinkingOverride.mode !== undefined
                         ? {
                             stageThinkingMode: replyThinkingOverride.mode,

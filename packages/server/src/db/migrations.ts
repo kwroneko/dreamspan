@@ -712,6 +712,95 @@ export const migrationDefinitions = {
       ) STRICT, WITHOUT ROWID`,
       `CREATE INDEX stage_rollouts_lookup ON stage_rollouts(chat_id, stage_id, slot_id)`
     ]
+  },
+  // Unify multi-API router connections (OpenRouter, UnoRouter, InferHub, NagaAI) into one
+  // connection per router with per-model wire dispatch, and extend `turn_reminders.kind` with
+  // `'ephemeral_tail'` for Anthropic `clear_at: "next_user_message"` replay.
+  "0053_unified_routers_and_ephemeral_tail": {
+    statements: [
+      // Preserve explicit wireApi on models belonging to migrated specialized router connections
+      // when that wire differs from the unified router's automatic per-model default.
+      `UPDATE models
+       SET overrides_json = json_set(
+         overrides_json,
+         '$.settings',
+         json_set(COALESCE(json_extract(overrides_json, '$.settings'), json('{}')), '$.wireApi', 'openai-responses')
+       )
+       WHERE connection_id IN (SELECT id FROM connections WHERE kind = 'openrouter-responses')
+         AND json_extract(overrides_json, '$.settings.wireApi') IS NULL
+         AND lower(model_key) NOT LIKE 'openai/%'
+         AND lower(model_key) NOT LIKE '~openai/%'`,
+      `UPDATE models
+       SET overrides_json = json_set(
+         overrides_json,
+         '$.settings',
+         json_set(COALESCE(json_extract(overrides_json, '$.settings'), json('{}')), '$.wireApi', 'anthropic-messages')
+       )
+       WHERE connection_id IN (SELECT id FROM connections WHERE kind IN ('unorouter-anthropic', 'inferhub-anthropic', 'naga-anthropic'))
+         AND json_extract(overrides_json, '$.settings.wireApi') IS NULL`,
+      `UPDATE models
+       SET overrides_json = json_set(
+         overrides_json,
+         '$.settings',
+         json_set(COALESCE(json_extract(overrides_json, '$.settings'), json('{}')), '$.wireApi', 'openai-responses')
+       )
+       WHERE connection_id IN (SELECT id FROM connections WHERE kind IN ('inferhub-responses', 'naga-responses'))
+         AND json_extract(overrides_json, '$.settings.wireApi') IS NULL`,
+      `UPDATE models
+       SET overrides_json = json_set(
+         overrides_json,
+         '$.settings',
+         json_set(COALESCE(json_extract(overrides_json, '$.settings'), json('{}')), '$.wireApi', 'google-generative-ai')
+       )
+       WHERE connection_id IN (SELECT id FROM connections WHERE kind = 'inferhub-google')
+         AND json_extract(overrides_json, '$.settings.wireApi') IS NULL`,
+      `UPDATE connections
+       SET kind = 'openrouter', api = 'openai-completions', provider = 'openrouter'
+       WHERE kind = 'openrouter-responses'`,
+      `UPDATE connections
+       SET kind = 'unorouter', api = 'openai-completions', provider = 'unorouter',
+           base_url = CASE
+             WHEN base_url = 'https://api.unorouter.com' THEN 'https://api.unorouter.com/v1'
+             ELSE base_url
+           END
+       WHERE kind = 'unorouter-anthropic'`,
+      `UPDATE connections
+       SET kind = 'inferhub', api = 'openai-completions', provider = 'inferhub',
+           base_url = CASE
+             WHEN base_url IN ('https://api.inferhub.dev', 'https://api.inferhub.dev/v1beta') THEN 'https://api.inferhub.dev/v1'
+             ELSE base_url
+           END
+       WHERE kind IN ('inferhub-responses', 'inferhub-anthropic', 'inferhub-google')`,
+      `UPDATE connections
+       SET kind = 'naga', api = 'openai-completions', provider = 'naga',
+           base_url = CASE
+             WHEN base_url = 'https://api.naga.ac' THEN 'https://api.naga.ac/v1'
+             ELSE base_url
+           END
+       WHERE kind IN ('naga-responses', 'naga-anthropic')`,
+      `CREATE TABLE turn_reminders_new (
+        id         TEXT PRIMARY KEY,
+        chat_id    TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+        slot_id    TEXT NOT NULL REFERENCES slots(id) ON DELETE CASCADE,
+        version_id TEXT NOT NULL REFERENCES versions(id) ON DELETE CASCADE,
+        stage_id   TEXT NOT NULL DEFAULT '',
+        kind       TEXT NOT NULL CHECK (kind IN (
+                     'working_folder', 'changed_in_view', 'reversal',
+                     'lore', 'note_snapshot', 'stage_handoff', 'turn_cue', 'direction', 'ephemeral_tail', 'custom'
+                   )),
+        dedupe_key TEXT,
+        title      TEXT,
+        content    TEXT NOT NULL,
+        meta_json  TEXT CHECK (meta_json IS NULL OR json_valid(meta_json)),
+        created_at INTEGER NOT NULL
+      ) STRICT`,
+      `INSERT INTO turn_reminders_new SELECT * FROM turn_reminders`,
+      `DROP TABLE turn_reminders`,
+      `ALTER TABLE turn_reminders_new RENAME TO turn_reminders`,
+      `CREATE INDEX turn_reminders_slot ON turn_reminders(chat_id, slot_id, version_id, stage_id)`,
+      `CREATE INDEX turn_reminders_dedupe ON turn_reminders(chat_id, stage_id, kind, dedupe_key)`,
+      `ALTER TABLE provider_compactions ADD COLUMN trigger_kind TEXT NOT NULL DEFAULT 'on_demand' CHECK (trigger_kind IN ('on_demand', 'inline'))`
+    ]
   }
 } satisfies Readonly<Record<string, MigrationDefinition>>
 

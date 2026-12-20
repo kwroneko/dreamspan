@@ -487,7 +487,6 @@ export const readWorkflowStageHealth = (
     const rows: Array<StageThinkingHealth> = []
     for (const stage of enabledStages) {
       const continuity = stage.continuity ?? (stage.kind === "reply" ? chatThinking.continuity : "per_turn")
-      const contextMode = stage.contextMode ?? (stage.kind === "reply" ? chatThinking.contextMode : "constructed")
       const pick = stage.thinkingPreservation ?? "inherit"
       const mode = pick === "inherit" ? chatThinking.mode : pick
       const modelChoice = resolved.resolvedSlots.models[stage.modelSlot]?.models[0] ?? null
@@ -518,20 +517,14 @@ export const readWorkflowStageHealth = (
       }
       let healthy = true
       let note: string | null = null
-      if (continuity === "persistent" && mode !== "off") {
-        if (binding === "prefix_bound" && contextMode === "constructed") {
-          healthy = false
-          note = "Prefix-bound model in Constructed mode will invalidate cross-turn thinking."
-        } else if (bindingSource === "unknown") {
-          healthy = false
-          note = "Prefix-binding unverified (assumed prefix-bound)."
-        }
+      if (continuity === "persistent" && mode !== "off" && bindingSource === "unknown") {
+        healthy = false
+        note = "Prefix-binding unverified (assumed prefix-locked)."
       }
       rows.push({
         stageId: stage.id,
         stageName: stage.name,
         continuity,
-        contextMode,
         mode,
         modelKey,
         binding,

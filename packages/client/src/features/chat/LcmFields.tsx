@@ -6,11 +6,13 @@ import { Tooltip } from "../../ui/Tooltip.tsx"
 // Enter is pressed, a choice when it's picked. The pairs and the fit problems are measured by
 // the server; this only shows them under the fields they are about.
 import {
+  type CompactionMode,
   LCM_BUILTIN,
   type LcmField,
   type LcmSettingsChange,
   type LcmWhen,
   chunkSize,
+  compactionMode,
   loweredTarget,
   summaryPreset,
   type SummaryPreset,
@@ -422,25 +424,46 @@ export function LcmFields({
   const errorFor = (field: LcmField) => (problem?.field === field ? problem.message : null)
   const chunk =
     fitted?.chunk ?? chunkSize(resolved.leafInput, { target: resolved.recentTarget, maximum: resolved.recentMax })
+  const fallbackCompaction = compactionMode(
+    (fallback.providerCompaction ?? LCM_BUILTIN.providerCompaction) as CompactionMode | boolean
+  )
+  const compactionLabel = (mode: CompactionMode) =>
+    mode === "auto" ? "auto" : mode === "native" ? "provider-native" : "Dreamspan LCM"
   return (
     <div className="flex flex-col gap-5">
       <Problems misfits={fit.filter((m) => m.field === "summaryModel")} />
       <Fieldset
-        legend="Provider-native compaction"
-        about="When on, supported models (Anthropic Claude compact-2026-09-04, OpenAI Responses /compact) use their own compaction endpoint so kept recent turns preserve signed thinking across compaction boundaries. Unsupported models fall back cleanly to Dreamspan LCM."
+        legend="Compaction mode"
+        about="Auto uses provider-native compaction whenever Preserve thinking is on and the active model supports it (Anthropic compact, OpenAI Responses compact, and OpenRouter inline threshold compaction — note Anthropic threshold compaction enforces a 50,000-token minimum), and Dreamspan LCM otherwise."
       >
-        <Switch
-          checked={resolved.providerCompaction}
-          disabled={disabled}
-          onCheckedChange={(providerCompaction) => void choose({ providerCompaction })}
-        >
-          Use provider-native compaction when supported
-        </Switch>
+        <Segmented<CompactionMode>
+          label="Compaction mode"
+          wrap
+          value={resolved.providerCompaction}
+          onValueChange={(providerCompaction) => void choose({ providerCompaction })}
+          options={[
+            {
+              value: "auto",
+              label: "Auto",
+              description: "Provider-native when Preserve thinking is on and supported; Dreamspan LCM otherwise."
+            },
+            {
+              value: "native",
+              label: "Provider-native",
+              description: "Always prefer provider-native compaction when the active model supports it."
+            },
+            {
+              value: "lcm",
+              label: "Dreamspan LCM",
+              description: "Always use Dreamspan LCM summaries (disables provider-native compaction)."
+            }
+          ]}
+        />
         <Origin
           scope={scope}
           from={resolved.from.providerCompaction ?? "builtin"}
-          same={resolved.providerCompaction === (fallback.providerCompaction ?? LCM_BUILTIN.providerCompaction)}
-          fallback={(fallback.providerCompaction ?? LCM_BUILTIN.providerCompaction) ? "on" : "off"}
+          same={resolved.providerCompaction === fallbackCompaction}
+          fallback={compactionLabel(fallbackCompaction)}
           onReset={() => void choose({ providerCompaction: null })}
           disabled={disabled}
         />

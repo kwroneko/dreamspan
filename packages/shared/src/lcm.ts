@@ -7,7 +7,15 @@ import { TextTooLong } from "./composerApi.ts"
 import { ObservedDeletion, Draft, DraftHistoryPolicy, DraftRestore, DraftState } from "./drafts.ts"
 import { NotFound, ServerError, StaleWrite } from "./errors.ts"
 import { idSchema } from "./id.ts"
-import { LcmDefaults, LcmSettings, LcmSettingsChange, LcmWhen, ModelChoice, SummaryPreset } from "./lcmSettings.ts"
+import {
+  CompactionMode,
+  LcmDefaults,
+  LcmSettings,
+  LcmSettingsChange,
+  LcmWhen,
+  ModelChoice,
+  SummaryPreset
+} from "./lcmSettings.ts"
 import { RefId } from "./library.ts"
 import { ConnectionId, ModelId } from "./providers.ts"
 
@@ -271,7 +279,7 @@ export const LcmSettingsView = Schema.Struct({
   /** What applies, each field from the chat, the account default or the built-in. */
   resolved: Schema.Struct({
     enabled: Schema.Boolean,
-    providerCompaction: Schema.Boolean,
+    providerCompaction: CompactionMode,
     withPreset: SummaryPreset,
     preset: Schema.NullOr(RefId),
     withNotes: Schema.Boolean,

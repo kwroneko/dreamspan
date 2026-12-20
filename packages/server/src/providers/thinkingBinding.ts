@@ -1,4 +1,5 @@
 import { claudeBoundThinking, claudeThinkingDefaults, claudeThinkingForm } from "./claudeThinking.ts"
+import { supportsOpenAIEphemeralInstructions } from "./ephemeralTail.ts"
 import { knownThinkingBinding, type ThinkingBindingCapability } from "@dreamspan/shared/providers.ts"
 import { sanitizeSurrogates } from "@earendil-works/pi-ai/utils/sanitize-unicode"
 // Signed thinking is replayed only with its original request prefix. This runs after every
@@ -207,6 +208,7 @@ export const anthropicBinding: ThinkingBinding = {
     if (!record) return message
     return {
       role: record.role,
+      ...(record.clear_at !== undefined ? { clear_at: record.clear_at } : {}),
       content:
         typeof content === "string"
           ? content
@@ -230,8 +232,8 @@ export const anthropicBinding: ThinkingBinding = {
     const before: Array<unknown> = []
     for (const value of blocksOf(message) ?? []) {
       const block = object(value)
-      if (block && SIGNED_BLOCKS.has(String(block.type))) {
-        const signature = anthropicSignature(block)
+      if (block && (SIGNED_BLOCKS.has(String(block.type)) || block.type === "compaction")) {
+        const signature = SIGNED_BLOCKS.has(String(block.type)) ? anthropicSignature(block) : undefined
         if (signature && keyOf(signature) === key) break
       } else before.push(unmarked(value))
     }
@@ -350,13 +352,22 @@ export const responsesBinding: ThinkingBinding = {
   appliesTo: (target) => target.api === "openai-responses",
   messages: (payload) => (Array.isArray(payload.input) ? payload.input : null),
   withMessages: (payload, messages) => ({ ...payload, input: [...messages] }),
-  head: (payload) => ({
-    model: payload.model,
-    instructions: payload.instructions ?? null,
-    tools: payload.tools ?? [],
-    text: payload.text ?? null,
-    reasoning: payload.reasoning ?? null
-  }),
+  head: (payload) => {
+    // On GPT-6.2+, static system prompt lives in `input[0]` (`role: "developer"`) and top-level
+    // `instructions` is a turn-scoped ephemeral tail appended after `input` — changing it never
+    // invalidates earlier reasoning blocks.
+    const ephemeralInstructions = supportsOpenAIEphemeralInstructions({
+      api: "openai-responses",
+      key: typeof payload.model === "string" ? payload.model : ""
+    })
+    return {
+      model: payload.model,
+      ...(ephemeralInstructions ? {} : { instructions: payload.instructions ?? null }),
+      tools: payload.tools ?? [],
+      text: payload.text ?? null,
+      reasoning: payload.reasoning ?? null
+    }
+  },
   signed: (item) => {
     const reasoning = reasoningItem(item)
     return reasoning ? [keyOf(reasoning.encrypted_content as string)] : []
@@ -492,6 +503,54 @@ export const stampHistoryReplay = (messages: ReadonlyArray<Message>, model: PiMo
     replayed(message) ? ({ ...message, provider: model.provider, api: model.api, model: model.id } as Message) : message
   )
 
+const compactionLookupKeys = (message: unknown): ReadonlyArray<string> => {
+  const rec = object(message)
+  if (!rec) return []
+  // OpenAI Responses top-level compaction item (`{ type: "compaction", encrypted_content, id }`)
+  if (rec.type === "compaction") {
+    const keys: Array<string> = []
+    if (typeof rec.encrypted_content === "string" && rec.encrypted_content.length > 0) {
+      keys.push(keyOf(rec.encrypted_content), rec.encrypted_content)
+    }
+    if (typeof rec.id === "string" && rec.id.length > 0) keys.push(keyOf(rec.id), rec.id)
+    return keys
+  }
+  // Anthropic Messages compaction block (`{ role: "assistant", content: [{ type: "compaction", ... }, ...] }`)
+  if (rec.role === "assistant") {
+    const comp = blocksOf(message)?.find((b) => object(b)?.type === "compaction")
+    const compObj = object(comp)
+    if (!compObj) return []
+    const keys: Array<string> = []
+    if (typeof compObj.signature === "string" && compObj.signature.length > 0) {
+      keys.push(keyOf(compObj.signature), compObj.signature)
+    }
+    if (typeof compObj.encrypted_content === "string" && compObj.encrypted_content.length > 0) {
+      keys.push(keyOf(compObj.encrypted_content), compObj.encrypted_content)
+    }
+    if (typeof compObj.content === "string" && compObj.content.length > 0) {
+      keys.push(keyOf(compObj.content), compObj.content)
+    }
+    return keys
+  }
+  return []
+}
+
+/**
+ * Comparable form of a compaction-bearing message with the `{ type: "compaction" }` block stripped
+ * out, or null for standalone compaction items/messages. Merged inline Anthropic compactions
+ * (`[compaction, thinking, text]`) advance `compChain` by the post-compaction assistant content.
+ */
+const comparableWithoutCompaction = (binding: ThinkingBinding, message: unknown): unknown => {
+  const rec = object(message)
+  if (!rec || rec.type === "compaction") return null
+  if (rec.role === "assistant" && Array.isArray(rec.content)) {
+    const nonComp = rec.content.filter((b) => object(b)?.type !== "compaction")
+    if (nonComp.length === 0) return null
+    return binding.comparable({ ...rec, content: nonComp })
+  }
+  return binding.comparable(message)
+}
+
 export interface BindResult {
   readonly payload: Record<string, unknown>
   /** Signed blocks left out. */
@@ -561,10 +620,9 @@ export const bindThinking = (
   const headStr = stable(binding.head(payload))
   const currentHeadDigest = createHash("sha256").update(headStr).digest("hex")
   const hash = createHash("sha256").update(headStr)
-  /** Secondary step-chained hash seeded from a signed Anthropic compaction block's covered prefix. */
+  /** Secondary step-chained hash seeded from a compaction block's covered prefix. */
   let compChain: string | null = null
   const out: Array<unknown> = []
-  let dropping = input.mode === "strip"
   let reason: DropReason | null = input.mode === "strip" ? "refused" : null
   let dropped = 0
   /** Each message with the blocks it leaves out, and the blocks kept so far, in order. */
@@ -572,19 +630,14 @@ export const bindThinking = (
   const kept: Array<{ readonly key: string; readonly prev: string | null; readonly leaving: Set<string> }> = []
   const effectiveTerms = input.terms ?? input.history ?? { prefix: true }
   for (const message of messages) {
-    // Check if this message carries a signed Anthropic compaction block with a known covered prefix hash.
-    const isCompactionMsg =
-      object(message)?.role === "assistant" &&
-      blocksOf(message)?.some((b) => object(b)?.type === "compaction") === true
+    // Check if this message/item carries a compaction block with a known covered prefix hash.
+    const compKeys = compactionLookupKeys(message)
+    const isCompactionMsg = compKeys.length > 0
     if (isCompactionMsg && input.compactionPrefixes?.size) {
-      const comp = blocksOf(message)?.find((b) => object(b)?.type === "compaction")
-      const compSig = comp ? object(comp)?.signature : undefined
-      if (typeof compSig === "string") {
-        const covered = input.compactionPrefixes.get(keyOf(compSig)) ?? input.compactionPrefixes.get(compSig)
-        if (covered !== undefined) {
-          const parsed = parseCoveredPrefixHash(covered)
-          if (parsed.head === null || parsed.head === currentHeadDigest) compChain = parsed.chain
-        }
+      const covered = compKeys.map((k) => input.compactionPrefixes!.get(k)).find((v) => v !== undefined)
+      if (covered !== undefined) {
+        const parsed = parseCoveredPrefixHash(covered)
+        if (parsed.head === null || parsed.head === currentHeadDigest) compChain = parsed.chain
       }
     }
     const keys = binding.signed(message)
@@ -624,18 +677,23 @@ export const bindThinking = (
           matched = expectedChain === alt
         }
       }
-      if (!dropping && !matched) {
-        dropping = true
-        reason = record !== undefined && !written ? "model" : "changed"
+      // Evaluate each block independently (never latch a one-way `dropping = true` flag) so
+      // newer post-reset turns with valid prefixes recover cleanly; the newest-unbroken-run
+      // filter below drops any older disconnected run before the break.
+      if (!matched) {
+        leaving.add(key)
+        reason ??= record !== undefined && !written ? "model" : "changed"
+      } else {
+        kept.push({ key, prev: bound!.prev, leaving })
       }
-      if (dropping) leaving.add(key)
-      else kept.push({ key, prev: bound!.prev, leaving })
     }
     const comparable = binding.comparable(message)
     if (comparable !== null) {
-      const s = stable(comparable)
-      hash.update(s)
-      if (compChain !== null && !isCompactionMsg) compChain = stepHash(compChain, s)
+      hash.update(stable(comparable))
+    }
+    if (compChain !== null) {
+      const compComparable = isCompactionMsg ? comparableWithoutCompaction(binding, message) : comparable
+      if (compComparable !== null) compChain = stepHash(compChain, stable(compComparable))
     }
     entries.push({ message, leaving })
   }
@@ -672,25 +730,22 @@ export const thinkingRecord = (
   let chain = currentHeadDigest
   let prev: string | null = null
   for (const message of messages) {
-    const isCompactionMsg =
-      object(message)?.role === "assistant" &&
-      blocksOf(message)?.some((b) => object(b)?.type === "compaction") === true
+    const compKeys = compactionLookupKeys(message)
+    const isCompactionMsg = compKeys.length > 0
     if (isCompactionMsg && compactionPrefixes?.size) {
-      const comp = blocksOf(message)?.find((b) => object(b)?.type === "compaction")
-      const compSig = comp ? object(comp)?.signature : undefined
-      if (typeof compSig === "string") {
-        const covered = compactionPrefixes.get(keyOf(compSig)) ?? compactionPrefixes.get(compSig)
-        if (covered !== undefined) {
-          const parsed = parseCoveredPrefixHash(covered)
-          if (parsed.head === null || parsed.head === currentHeadDigest) chain = parsed.chain
-        }
+      const covered = compKeys.map((k) => compactionPrefixes.get(k)).find((v) => v !== undefined)
+      if (covered !== undefined) {
+        const parsed = parseCoveredPrefixHash(covered)
+        if (parsed.head === null || parsed.head === currentHeadDigest) chain = parsed.chain
       }
     }
     const comparable = binding.comparable(message)
     if (comparable !== null) {
-      const s = stable(comparable)
-      hash.update(s)
-      if (!isCompactionMsg) chain = stepHash(chain, s)
+      hash.update(stable(comparable))
+    }
+    const compComparable = isCompactionMsg ? comparableWithoutCompaction(binding, message) : comparable
+    if (compComparable !== null) {
+      chain = stepHash(chain, stable(compComparable))
     }
     prev = binding.signed(message).at(-1) ?? prev
   }

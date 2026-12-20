@@ -224,7 +224,10 @@ export const BEDROCK_BETAS = new Set([
   "output-128k-2025-02-19",
   // Preserved thinking's controls (thinkingBinding.ts `dropOnMismatch`), which Bedrock documents.
   "thinking-binding-controls-2026-08-01",
-  // On-demand signed compaction (`compact-2026-09-04`).
+  // Mid-conversation ephemeral system messages (`clear_at: "next_user_message"`).
+  "mid-conversation-system-clear-at-2026-08-21",
+  // Threshold compaction (`compact_20260112`) and on-demand signed compaction (`compact-2026-09-04`).
+  "compact-2026-01-12",
   "compact-2026-09-04"
 ])
 

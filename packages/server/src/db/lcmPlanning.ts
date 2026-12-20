@@ -4,7 +4,12 @@ import { workshopText, workshopTranscript } from "./workshopTranscript.ts"
 import { chatKinds } from "@dreamspan/shared/chatKinds.ts"
 import { hydratePayloadValue } from "./rolloutPayloadCodec.ts"
 import { activePathSlots, validCompactionsOnPath } from "./thinkingPreservation.ts"
-import { compactionScopeForModel, selectActiveCompaction } from "../providers/compaction.ts"
+import {
+  compactionScopeForModel,
+  nativeCompactionStrategy,
+  selectActiveCompaction
+} from "../providers/compaction.ts"
+import { resolveThinkingPreservation } from "@dreamspan/shared/thinkingPreservation.ts"
 import type { FrozenTool } from "../agent/tools.ts"
 import { WORKSHOP_AFTER_REPLY_TRIGGER, WORKSHOP_SUMMARY_INSTRUCTION } from "@dreamspan/shared/workshopLcm.ts"
 import { chatAllows } from "./chatKindPolicy.ts"
@@ -18,7 +23,12 @@ import { completedCoverage, failedHold } from "./lcmCoverage.ts"
 import { maintain, MAX_JOBS_PER_PLAN } from "./lcmMaintain.ts"
 import { fitSummaryOutput } from "../lcm/requestBudget.ts"
 import { foldState } from "@dreamspan/shared/state.ts"
-import { BUILTIN_SUMMARY_INSTRUCTION, chunkSize, resolveLcm } from "@dreamspan/shared/lcmSettings.ts"
+import {
+  BUILTIN_SUMMARY_INSTRUCTION,
+  chunkSize,
+  effectiveProviderCompaction,
+  resolveLcm
+} from "@dreamspan/shared/lcmSettings.ts"
 import { Effect } from "effect"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import type { SlotId } from "@dreamspan/shared/chat.ts"
@@ -204,6 +214,7 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
                 payloadJson: row.payload_json,
                 coveredPrefixHash: row.covered_prefix_hash,
                 tokenCount: row.token_count,
+                triggerKind: row.trigger_kind,
                 createdAt: row.created_at
               })),
               scope,
@@ -355,20 +366,38 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
         )
         const [chatRow] = yield* sql<{ kind: string }>`SELECT kind FROM chats WHERE id = ${chatId}`
         const isWorkshop = chatKinds.get(chatRow?.kind ?? "")?.summaryTranscript === true
-        const chunks = [
-          ...leafPlanner.plan({
-            raw,
-            recent,
-            leafInput,
-            target: resolveLcm(state.lcm, defaults.lcm).leafTarget,
-            covered,
-            held,
-            ...(cuts.size ? { cuts } : {}),
-            limit: MAX_JOBS_PER_PLAN,
-            ...(isWorkshop ? { triggerFraction: WORKSHOP_AFTER_REPLY_TRIGGER } : {}),
-            ...(backlog ? { backlog } : {})
-          })
-        ].slice(0, MAX_JOBS_PER_PLAN)
+        const thinkingMode = resolveThinkingPreservation(
+          isWorkshop,
+          state.thinkingSettings,
+          defaults.thinkingDefaults
+        ).mode
+        const useNativeCompaction = effectiveProviderCompaction(settings.providerCompaction, thinkingMode)
+        const replyCompactionStrategy = replyModel ? nativeCompactionStrategy(replyModel) : null
+        // When the reply model runs server-side inline threshold compaction (e.g. OpenRouter
+        // Anthropic `compact_20260112` or OpenRouter OpenAI Responses `context_management`),
+        // let the server trigger compaction at threshold rather than queueing rolling text LCM
+        // jobs that would drop signed thinking prematurely. Still allow image-overflow fallback.
+        const deferToInlineCompaction =
+          audience === null && useNativeCompaction && replyCompactionStrategy?.mode === "inline_threshold"
+        const keepTurnPairs =
+          audience === null && useNativeCompaction && replyCompactionStrategy?.mode === "on_demand"
+        const chunks = deferToInlineCompaction
+          ? []
+          : [
+              ...leafPlanner.plan({
+                raw,
+                recent,
+                leafInput,
+                target: resolveLcm(state.lcm, defaults.lcm).leafTarget,
+                covered,
+                held,
+                ...(cuts.size ? { cuts } : {}),
+                limit: MAX_JOBS_PER_PLAN,
+                ...(isWorkshop ? { triggerFraction: WORKSHOP_AFTER_REPLY_TRIGGER } : {}),
+                ...(keepTurnPairs ? { keepTurnPairs: true } : {}),
+                ...(backlog ? { backlog } : {})
+              })
+            ].slice(0, MAX_JOBS_PER_PLAN)
         // Image-overflow compaction-first (spec/THINKING-PRESERVATION.md §6.3): when the active
         // history exceeds the model's `maxImages` limit and earlier turns carry images, compact
         // the oldest prefix needed to free image slots rather than silently dropping old images.
@@ -485,6 +514,12 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
         if (!state.lcm?.enabled)
           return yield* new AssemblyFailed({ reason: "invalid_document", message: "LCM is disabled." })
         const settings = resolveLcm(state.lcm, defaults.lcm)
+        const thinkingMode = resolveThinkingPreservation(
+          transcriptSummary,
+          state.thinkingSettings,
+          defaults.thinkingDefaults
+        ).mode
+        const useNativeCompaction = effectiveProviderCompaction(settings.providerCompaction, thinkingMode)
         const [replyModel, summaryModel] = yield* Effect.all([
           Effect.flatMap(AssemblySources, (base) => base.model(state.modelBindings[""] ?? null)).pipe(
             Effect.provide(baseSources.layer),
@@ -501,10 +536,13 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
           summaryModel !== null &&
           replyModel.modelId === summaryModel.modelId &&
           replyModel.connectionId === summaryModel.connectionId
+        const onDemandNativeSupported =
+          replyModel !== null && nativeCompactionStrategy(replyModel)?.mode === "on_demand"
         const liveCompactionPrefix =
           job.level === 1 && settings.withPreset !== "raw" && sameSummaryModel && !identities
         const liveWorkshopPrefix = transcriptSummary && liveCompactionPrefix
-        const liveReplyCompaction = !transcriptSummary && liveCompactionPrefix && settings.providerCompaction === true
+        const liveReplyCompaction =
+          !transcriptSummary && liveCompactionPrefix && useNativeCompaction && onDemandNativeSupported
         const sources =
           liveWorkshopPrefix || liveReplyCompaction
             ? sqlSources(sql, {
@@ -560,7 +598,7 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
           | undefined
         let liveReplyTools: ReadonlyArray<FrozenTool> = []
         let precedingSlotId: string | null = null
-        if (liveCompactionPrefix && settings.providerCompaction) {
+        if (liveCompactionPrefix && useNativeCompaction && onDemandNativeSupported) {
           const compPath = yield* activePathSlots(sql, job.chatId, job.lastSlotId)
           const firstIdx = compPath.findIndex((p) => p.slotId === job.firstSlotId)
           if (firstIdx > 0) {
@@ -666,7 +704,7 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
               tail: settings.tail ?? (transcriptSummary ? WORKSHOP_SUMMARY_INSTRUCTION : BUILTIN_SUMMARY_INSTRUCTION),
               ...(transcriptSummary ? { workshop: true } : {}),
               ...(sameSummaryModel ? { sameReplyModel: true } : {}),
-              ...(settings.providerCompaction && liveCompactionPrefix
+              ...(useNativeCompaction && onDemandNativeSupported && liveCompactionPrefix
                 ? { providerCompaction: true, precedingSlotId }
                 : {}),
               ...(liveWorkshopAgent?.tools.length

@@ -25,7 +25,6 @@ import { McpConnectionId } from "../mcp.ts"
 import { ConnectionId, ModelId } from "../providers.ts"
 import {
   ContinuityMode,
-  ContextDiscipline,
   StageThinkingPreservation
 } from "../thinkingPreservation.ts"
 
@@ -113,11 +112,9 @@ export const WorkflowStage = Schema.Struct({
   outputContract: Schema.optionalKey(WorkflowOutputContract),
   sendNudge: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(10_000))),
   requestCap: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: MAX_REQUEST_CAP }))),
-  /** Phase 3: per-stage continuity (`per_turn` reset vs `persistent` cross-turn rollout history). */
+  /** Per-stage continuity (`per_turn` reset vs `persistent` agent rollout history). */
   continuity: Schema.optionalKey(ContinuityMode),
-  /** Phase 3: per-stage context discipline (`constructed` vs `append_only`). */
-  contextMode: Schema.optionalKey(ContextDiscipline),
-  /** Phase 3: per-stage thinking preservation override (`inherit` follows the chat setting). */
+  /** Per-stage thinking preservation override (`inherit` follows the chat setting). */
   thinkingPreservation: Schema.optionalKey(StageThinkingPreservation),
   /** Number of recent turns to keep when `thinkingPreservation === "last_n"`. */
   thinkingLastN: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)))

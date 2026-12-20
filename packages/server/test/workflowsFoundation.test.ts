@@ -217,9 +217,9 @@ describe("built-in slots, presets, and workflows registries", () => {
 
   it("shares builtin:default preset as a single source of truth with assemblySources and updates placement markers", () => {
     assert.strictEqual(DEFAULT_PRESET_REF, "builtin:default")
-    assert.lengthOf(BUILTIN_PRESETS, 2)
+    assert.lengthOf(BUILTIN_PRESETS, 1)
     assert.strictEqual(getBuiltinPreset("default")?.ref, "builtin:default")
-    assert.strictEqual(getBuiltinPreset("append-only-rp")?.ref, "builtin:append-only-rp")
+    assert.strictEqual(getBuiltinPreset("append-only-rp")?.ref, "builtin:default")
     assert.strictEqual(getBuiltinPreset("builtin:default")?.id, "default")
     assert.strictEqual(builtinPreset, builtinDefaultLegacyPreset)
     assert.strictEqual(agentInstructionsPrompt.identifier, "agentInstructions")
@@ -953,7 +953,7 @@ layer(serverLayer(config), { excludeTestServices: true, timeout: "60 seconds" })
         assert.strictEqual(yield* outcome(alice.GetBuiltinWorkflow({ id: "does-not-exist" })), "NotFound")
 
         const builtinPresets = yield* alice.ListBuiltinPresets({})
-        assert.lengthOf(builtinPresets, 2)
+        assert.lengthOf(builtinPresets, 1)
         const defPreset = yield* alice.GetBuiltinPreset({ id: "builtin:default" })
         assert.strictEqual(defPreset.ref, "builtin:default")
         assert.strictEqual(yield* outcome(alice.GetBuiltinPreset({ id: "nope" })), "NotFound")

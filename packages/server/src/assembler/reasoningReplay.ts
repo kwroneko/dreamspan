@@ -9,8 +9,11 @@
 // thinkingBinding.ts) still runs on the payload as it goes out.
 import { createHash } from "node:crypto"
 import { Effect, Schema } from "effect"
+import { effectiveProviderCompaction } from "@dreamspan/shared/lcmSettings.ts"
 import { reasoningSendBack, replySectionsOf } from "@dreamspan/shared/replySections.ts"
+import type { EntityId } from "@dreamspan/shared/chat.ts"
 import type {
+  DepthNoteRef,
   ThinkingHealth,
   ThinkingHealthBlocker,
   ThinkingSend,
@@ -19,6 +22,8 @@ import type {
 import { inferHubUpstreamPrefix } from "@dreamspan/shared/inferhubRouting.ts"
 import { resolveThinkingPreservation } from "@dreamspan/shared/thinkingPreservation.ts"
 import type { ModelId } from "@dreamspan/shared/providers.ts"
+import { ANTHROPIC_INLINE_MIN_THRESHOLD, nativeCompactionStrategy } from "../providers/compaction.ts"
+import { supportsNativeEphemeralTail } from "../providers/ephemeralTail.ts"
 import { keyOf, replayTerms } from "../providers/thinkingBinding.ts"
 import { AssemblySources, need, type AssemblerStage, type Assembly } from "./pipeline.ts"
 import type { ModelInput, RequestMessage } from "./types.ts"
@@ -64,13 +69,14 @@ export interface ReplayedReasoning {
   readonly native: NativeReasoning
 }
 
-/** What a message contributes to a prefix: role, name, text and the images it sends. */
+/** What a message contributes to a prefix: role, name, text, images, and any `clearAt` marker. */
 const row = (message: RequestMessage) =>
   JSON.stringify([
     message.role,
     message.name ?? null,
     message.content,
-    (message.images ?? []).filter((image) => image.estimate?.sent !== false).map((i) => i.sha256 ?? i.mediaId)
+    (message.images ?? []).filter((image) => image.estimate?.sent !== false).map((i) => i.sha256 ?? i.mediaId),
+    ...(message.clearAt !== undefined ? [message.clearAt] : [])
   ])
 
 /** The digest of a request's messages, all of them: what a reply to it was written after. */
@@ -343,18 +349,96 @@ const unpinnedRouterMessage = (model: ModelInput): string | null => {
   return "This multi-upstream router selects providers dynamically and cannot hard-pin a single upstream; signed thinking may be dropped if requests hop providers between turns."
 }
 
+/**
+ * Partitions non-hidden thinking decisions (newest-first) around the newest unbroken preserved run
+ * at the tail so a clean post-reset chain resets the Thinking Health reference point instead of
+ * permanently nagging about older pre-reset turns.
+ */
+const partitionThinkingDecisions = (
+  newestFirst: ReadonlyArray<{ readonly versionId: string; readonly sent: boolean }>,
+  msgNumberByVersion: ReadonlyMap<string, number>
+): {
+  readonly preservedCount: number
+  readonly totalCount: number
+  readonly activeDroppedCount: number
+  readonly historicalDroppedCount: number
+  readonly preservedSinceNumber: number | null
+} => {
+  const totalCount = newestFirst.length
+  const preservedCount = newestFirst.filter((d) => d.sent).length
+  if (totalCount === 0) {
+    return {
+      preservedCount: 0,
+      totalCount: 0,
+      activeDroppedCount: 0,
+      historicalDroppedCount: 0,
+      preservedSinceNumber: null
+    }
+  }
+  let leadingPreserved = 0
+  while (leadingPreserved < newestFirst.length && newestFirst[leadingPreserved]!.sent) {
+    leadingPreserved++
+  }
+  if (leadingPreserved > 0) {
+    const historicalDroppedCount = newestFirst.slice(leadingPreserved).filter((d) => !d.sent).length
+    const oldestActive = newestFirst[leadingPreserved - 1]!
+    const preservedSinceNumber =
+      historicalDroppedCount > 0 ? (msgNumberByVersion.get(oldestActive.versionId) ?? null) : null
+    return {
+      preservedCount,
+      totalCount,
+      activeDroppedCount: 0,
+      historicalDroppedCount,
+      preservedSinceNumber
+    }
+  }
+  const activeDroppedCount = newestFirst.filter((d) => !d.sent).length
+  return {
+    preservedCount,
+    totalCount,
+    activeDroppedCount,
+    historicalDroppedCount: 0,
+    preservedSinceNumber: null
+  }
+}
+
 const buildThinkingHealth = (input: {
   readonly assembly: Assembly
+  readonly isWorkshop: boolean
   readonly resolved: ReturnType<typeof resolveThinkingPreservation>
   readonly model: ModelInput | null
   readonly preservedCount: number
   readonly totalCount: number
-  readonly droppedCount: number
+  readonly activeDroppedCount: number
+  readonly historicalDroppedCount: number
+  readonly preservedSinceNumber: number | null
 }): ThinkingHealth => {
-  const { assembly, resolved, model, preservedCount, totalCount, droppedCount } = input
+  const {
+    assembly,
+    isWorkshop,
+    resolved,
+    model,
+    preservedCount,
+    totalCount,
+    activeDroppedCount,
+    historicalDroppedCount,
+    preservedSinceNumber
+  } = input
   const binding = model?.thinkingBinding ?? "unbound"
   const bindingSource = model?.thinkingBindingSource ?? "unknown"
   const blockers: Array<ThinkingHealthBlocker> = []
+  const summariesEnabled = Boolean(assembly.state?.lcm?.enabled)
+  const loreBelowHistory = assembly.mode?.loreBelowHistory ?? assembly.state?.loreBelowHistory ?? true
+  const depthNotes: Array<DepthNoteRef> = (assembly.notes ?? [])
+    .filter((n): n is typeof n & { readonly doc: typeof n.doc & { readonly placement: { readonly mode: "depth"; readonly depth: number; readonly role?: "system" | "user" | "assistant" } } } =>
+      n.doc.placement.mode === "depth" && n.doc.placement.depth > 0
+    )
+    .map((n) => ({
+      entity: n.entity as EntityId,
+      title: n.doc.title.trim() || "Note",
+      depth: n.doc.placement.depth,
+      role: n.doc.placement.role ?? "system"
+    }))
 
   if (resolved.mode !== "off" && model) {
     if (bindingSource === "unknown") {
@@ -364,33 +448,57 @@ const buildThinkingHealth = (input: {
         message: `Assuming ${model.key} requires an unchanged prefix to preserve thinking (not yet verified for this model).`
       })
     }
+    const presetEffort = assembly.preset?.doc?.samplers?.reasoning_effort?.trim().toLowerCase()
+    const modelEffort = model.settings?.samplers?.reasoning_effort?.trim().toLowerCase()
+    const effectiveEffort = modelEffort ?? presetEffort
+    if (model.mapping?.reasoning === false || effectiveEffort === "off" || effectiveEffort === "none") {
+      blockers.push({
+        code: "reasoning_disabled",
+        severity: "warning",
+        message:
+          model.mapping?.reasoning === false
+            ? `Reasoning is disabled or unsupported for ${model.key}, so no thinking blocks will be generated.`
+            : `Reasoning effort is turned off (${effectiveEffort}) on the active preset or model, so no thinking blocks will be generated.`
+      })
+    }
     if (binding === "prefix_bound") {
-      // Detect sliding depth-injected notes in the active notes
-      const hasSlidingNote = (assembly.notes ?? []).some((n) => n.doc.placement.mode === "depth")
-      if (hasSlidingNote) {
+      // Only `depth > 0` notes slide across prior assistant turns (`depth: 0` rides in the ephemeral tail).
+      if (depthNotes.length > 0) {
         blockers.push({
           code: "sliding_note",
           severity: "warning",
           message:
-            "A depth-placed note slides on every turn, which invalidates prefix-locked thinking on this model."
+            depthNotes.length === 1
+              ? `Note “${depthNotes[0]!.title}” is placed at depth ${depthNotes[0]!.depth} and slides past earlier replies each turn, breaking prefix-locked thinking.`
+              : `${depthNotes.length} notes are placed at depth > 0 and slide past earlier replies each turn, breaking prefix-locked thinking.`
         })
       }
-      // Detect volatile tail prompts (post_history_instructions / disappearing end-of-request)
+      if (!loreBelowHistory && (assembly.lorebooks?.length ?? 0) > 0) {
+        blockers.push({
+          code: "lore_above_history",
+          severity: "warning",
+          message:
+            "Lorebooks are placed above history, so newly triggered entries shift the prefix and drop signed thinking."
+        })
+      }
+      // Volatile tail warnings apply only on prefix-bound models that lack native ephemeral tail routing
+      // (Anthropic Claude 4.8/5.x `clear_at` and OpenAI GPT-6.2+ `instructions` handle tails natively).
       const placedMessages = assembly.messages ?? []
       const hasVolatileTail = placedMessages.some(
         (m) =>
           m.kind === "volatile" &&
+          m.clearAt === undefined &&
           m.pieces.some((p) => {
             const src = assembly.pieces[p]?.source
             return src?.kind === "preset"
           })
       )
-      if (hasVolatileTail && resolved.contextMode === "append_only") {
+      if (hasVolatileTail && !supportsNativeEphemeralTail(model)) {
         blockers.push({
           code: "volatile_tail",
           severity: "warning",
           message:
-            "This preset appends a disappearing end-of-request prompt after history, which breaks prefix-locked thinking between turns."
+            "This preset appends a disappearing end-of-request prompt after history, which breaks prefix-locked thinking on models without native ephemeral tail support."
         })
       }
       const routerWarning = unpinnedRouterMessage(model)
@@ -402,6 +510,38 @@ const buildThinkingHealth = (input: {
         })
       }
     }
+    const strategy = nativeCompactionStrategy(model)
+    if (!isWorkshop && !summariesEnabled) {
+      blockers.push({
+        code: "summaries_off",
+        severity: "warning",
+        message:
+          "Summaries are off. Without compaction, long chats drop older turns or elide tool results, resetting signed thinking."
+      })
+    } else if (summariesEnabled && assembly.lcmSettings) {
+      if (assembly.lcmSettings.providerCompaction === "lcm" && strategy !== null && binding === "prefix_bound") {
+        blockers.push({
+          code: "lcm_forced",
+          severity: "info",
+          message:
+            "Compaction is forced to Dreamspan LCM. Switch Compaction mode to Auto or Provider-native in Summaries to preserve signed thinking across compaction."
+        })
+      }
+      const useNative = effectiveProviderCompaction(assembly.lcmSettings.providerCompaction, resolved.mode)
+      const rawThreshold = assembly.lcmRecent?.maximum ?? assembly.lcmSettings.recentMax
+      if (
+        useNative &&
+        strategy?.mode === "inline_threshold" &&
+        strategy.format === "anthropic_compaction" &&
+        rawThreshold < ANTHROPIC_INLINE_MIN_THRESHOLD
+      ) {
+        blockers.push({
+          code: "threshold_clamped_50k",
+          severity: "info",
+          message: `Anthropic threshold compaction on OpenRouter enforces a 50,000-token minimum trigger (your Recent maximum is ${rawThreshold.toLocaleString("en-US")}).`
+        })
+      }
+    }
     if (assembly.elidedToolResults) {
       blockers.push({
         code: "non_lcm_elision",
@@ -410,11 +550,17 @@ const buildThinkingHealth = (input: {
           "Older tool results were elided in place because Summaries are off, resetting earlier signed thinking."
       })
     }
-    if (droppedCount > 0) {
+    if (activeDroppedCount > 0) {
       blockers.push({
         code: "thinking_dropped",
         severity: "warning",
-        message: `${droppedCount === 1 ? "1 earlier reply's" : `${droppedCount} earlier replies'`} thinking cannot be sent to this model.`
+        message: `${activeDroppedCount === 1 ? "1 earlier reply's" : `${activeDroppedCount} earlier replies'`} thinking cannot be sent to this model. Undo the edit, fix the setting and swipe, or fork from before the break to recover.`
+      })
+    } else if (historicalDroppedCount > 0 && preservedCount > 0) {
+      blockers.push({
+        code: "thinking_reset_history",
+        severity: "info",
+        message: `${historicalDroppedCount === 1 ? "1 older turn" : `${historicalDroppedCount} older turns`} before a reset${preservedSinceNumber !== null ? ` at #${preservedSinceNumber}` : ""} ${historicalDroppedCount === 1 ? "is" : "are"} excluded.`
       })
     }
   }
@@ -446,10 +592,10 @@ const buildThinkingHealth = (input: {
     mode: resolved.mode,
     lastN: resolved.lastN,
     continuity: resolved.continuity,
-    contextMode: resolved.contextMode,
-    direction: resolved.direction,
     preservedCount,
     totalCount,
+    ...(preservedSinceNumber !== null ? { preservedSinceNumber } : {}),
+    ...(historicalDroppedCount > 0 ? { historicalDroppedCount } : {}),
     binding,
     bindingSource,
     modelId: (model?.modelId as ModelId | undefined) ?? null,
@@ -457,6 +603,9 @@ const buildThinkingHealth = (input: {
     providerKind: model?.kind ?? null,
     compactionActive,
     compactionNote,
+    summariesEnabled,
+    loreBelowHistory,
+    ...(depthNotes.length > 0 ? { depthNotes } : {}),
     blockers
   }
 }
@@ -481,11 +630,9 @@ export const reasoningReplayStage = (
       const resolved = {
         ...baseResolved,
         ...(plainOverrides?.continuity !== undefined ? { continuity: plainOverrides.continuity } : {}),
-        ...(plainOverrides?.contextMode !== undefined ? { contextMode: plainOverrides.contextMode } : {}),
         ...(plainOverrides?.mode !== undefined ? { mode: plainOverrides.mode } : {}),
         ...(plainOverrides?.lastN !== undefined ? { lastN: plainOverrides.lastN } : {}),
         ...(stageAgent?.stageContinuity !== undefined ? { continuity: stageAgent.stageContinuity } : {}),
-        ...(stageAgent?.stageContextMode !== undefined ? { contextMode: stageAgent.stageContextMode } : {}),
         ...(stageAgent?.stageThinkingMode !== undefined ? { mode: stageAgent.stageThinkingMode } : {}),
         ...(stageAgent?.stageThinkingLastN !== undefined ? { lastN: stageAgent.stageThinkingLastN } : {})
       }
@@ -501,12 +648,13 @@ export const reasoningReplayStage = (
       const sections = summary ? 0 : settings.send_back
       const items: Array<ThinkingSend> = [...(assembly.thinkingSent ?? [])]
       const model = assembly.model
+      const msgNumberByVersion = new Map<string, number>(
+        (assembly.resolved ?? []).map(({ entry }) => [entry.versionId, entry.depth + 1])
+      )
 
       // Workshop / persistent rollout thinking evaluation: thinking blocks for tool-run turns live
       // inside each assistant message's replayed `workshopHistory` trace rather than `version_texts.native_reasoning`.
-      let tracePreserved = 0
-      let traceTotal = 0
-      let traceDropped = 0
+      const traceDecisionsOldestFirst: Array<{ readonly versionId: string; readonly sent: boolean }> = []
       const traceVersions = new Set<string>()
       if (persistentTrace && !summary) {
         const result = need(assembly, "result")
@@ -549,7 +697,6 @@ export const reasoningReplayStage = (
           const rankFromEnd = rankFromEndByVersion.get(versionId) ?? 0
           const omittedByLastN = resolved.mode === "last_n" && rankFromEnd >= resolved.lastN
           if (omittedByLastN) continue
-          traceTotal++
           const hidden = Boolean(entry.thinkingHidden?.includes("reasoning"))
           const keptThinking = placedMessages.some(
             (m) => {
@@ -572,23 +719,23 @@ export const reasoningReplayStage = (
           if (hidden) {
             items.push({ versionId: versionId as ThinkingSend["versionId"], part: "reasoning", sent: false, reason: "hidden" })
           } else if (keptThinking && n > 0) {
-            tracePreserved++
+            traceDecisionsOldestFirst.push({ versionId, sent: true })
             items.push({ versionId: versionId as ThinkingSend["versionId"], part: "reasoning", sent: true, reason: "sent" })
           } else if (n > 0) {
-            traceDropped++
+            traceDecisionsOldestFirst.push({ versionId, sent: false })
             const reason: ThinkingSendReason =
               entry.workshopEdited && assembly.request.agent?.stageKind !== "stage" ? "unrecorded" : "model"
             items.push({ versionId: versionId as ThinkingSend["versionId"], part: "reasoning", sent: false, reason })
           }
         }
         if (isWorkshop) {
+          const stats = partitionThinkingDecisions([...traceDecisionsOldestFirst].reverse(), msgNumberByVersion)
           const health = buildThinkingHealth({
             assembly,
+            isWorkshop,
             resolved,
             model: model ?? null,
-            preservedCount: tracePreserved,
-            totalCount: traceTotal,
-            droppedCount: traceDropped
+            ...stats
           })
           assembly.thinkingSends = {
             sections,
@@ -603,19 +750,22 @@ export const reasoningReplayStage = (
       }
 
       const explicitThinking = Boolean(assembly.state?.thinkingSettings) || Boolean(assembly.providerCompaction)
-      const finish = (preservedCount = 0, totalCount = 0, droppedCount = 0) => {
-        const totalPreserved = tracePreserved + preservedCount
-        const totalAll = traceTotal + totalCount
-        const totalDropped = traceDropped + droppedCount
+      const finish = (
+        plainNewestFirst: ReadonlyArray<{ readonly versionId: string; readonly sent: boolean }> = []
+      ) => {
+        // Combine plain RP and persistent trace decisions ordered newest-first by path depth.
+        const combined = [...plainNewestFirst, ...[...traceDecisionsOldestFirst].reverse()].sort(
+          (a, b) => (msgNumberByVersion.get(b.versionId) ?? 0) - (msgNumberByVersion.get(a.versionId) ?? 0)
+        )
+        const stats = partitionThinkingDecisions(combined, msgNumberByVersion)
         if (n > 0 || sections > 0 || explicitThinking || traceVersions.size > 0) {
           const health = !summary
             ? buildThinkingHealth({
                 assembly,
+                isWorkshop,
                 resolved,
                 model: model ?? null,
-                preservedCount: totalPreserved,
-                totalCount: totalAll,
-                droppedCount: totalDropped
+                ...stats
               })
             : undefined
           assembly.thinkingSends = {
@@ -723,10 +873,8 @@ export const reasoningReplayStage = (
         d.reason = reason
         delete d.replay
       }
-      const activeNativeAnthropicCompaction =
-        assembly.providerCompaction !== undefined &&
-        !assembly.providerCompaction.degraded &&
-        assembly.providerCompaction.format === "anthropic_compaction"
+      const activeNativeCompaction =
+        assembly.providerCompaction !== undefined && !assembly.providerCompaction.degraded
       for (const d of boundReplays) {
         const before = digests.get(d.replay!.message)
         // Written with pi-ai's effort messages (before the chat sent reasoning back), which this
@@ -736,11 +884,11 @@ export const reasoningReplayStage = (
           continue
         }
         if (before === d.replay!.native.prefix) continue
-        // When a signed Anthropic compaction replaced earlier turns, `result.messages` does not
-        // yet contain the injected compaction block (`Providers.ts` injects it before `bindThinking`,
-        // which authoritatively verifies `headDigest` + `compChain`). Keep the block unless only
-        // the disappearing end-of-request tail differed.
-        if (activeNativeAnthropicCompaction && !(before !== undefined && before === d.replay!.native.bare)) continue
+        // When a native compaction (Anthropic signed/inline or OpenAI encrypted) replaced earlier
+        // turns, `result.messages` does not yet contain the injected compaction block (`Providers.ts`
+        // injects it before `bindThinking`, which authoritatively verifies `headDigest` + `compChain`).
+        // Keep the block unless only the disappearing end-of-request tail differed.
+        if (activeNativeCompaction && !(before !== undefined && before === d.replay!.native.bare)) continue
         // Only the end-of-request message it was written before is missing: the history never has it.
         leave(d, before !== undefined && before === d.replay!.native.bare ? "end" : "changed")
       }
@@ -769,9 +917,10 @@ export const reasoningReplayStage = (
         const message = LEFT_OUT[reason]?.(count)
         if (message) assembly.issues.push({ kind: "reasoning_left_out", message })
       }
-      const preservedCount = decided.filter((d) => !!d.replay).length
-      const droppedCount = decided.filter((d) => !d.replay && d.reason !== "hidden").length
-      finish(preservedCount, decided.length, droppedCount)
+      const plainNonHidden = decided
+        .filter((d) => d.reason !== "hidden")
+        .map((d) => ({ versionId: d.versionId, sent: !!d.replay }))
+      finish(plainNonHidden)
       return assembly
     })
 })

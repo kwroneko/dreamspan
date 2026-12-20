@@ -4,16 +4,11 @@
 // §7.2) so the sidebar Thinking section, next-reply warning chip, and Request Inspector all read
 // one canonical server-computed source of truth.
 import { Schema } from "effect"
-import { ThinkingPart, VersionId } from "./chat.ts"
+import { EntityId, ThinkingPart, VersionId } from "./chat.ts"
 import { ModelId, ThinkingBindingCapability } from "./providers.ts"
 
 const BindingSource = Schema.Literals(["user", "learned", "provider", "catalog", "upstream", "unknown"])
-import {
-  ContinuityMode,
-  ContextDiscipline,
-  DirectionMode,
-  ThinkingPreservationMode
-} from "./thinkingPreservation.ts"
+import { ContinuityMode, ThinkingPreservationMode } from "./thinkingPreservation.ts"
 
 /**
  * Why a reply's thinking is or isn't in the next request:
@@ -57,11 +52,17 @@ export type ThinkingSend = typeof ThinkingSend.Type
 export const ThinkingHealthBlockerCode = Schema.Literals([
   "ambiguous_binding",
   "sliding_note",
+  "lore_above_history",
   "volatile_tail",
   "unpinned_router",
   "compaction_handoff",
   "non_lcm_elision",
+  "summaries_off",
+  "lcm_forced",
+  "reasoning_disabled",
+  "threshold_clamped_50k",
   "thinking_dropped",
+  "thinking_reset_history",
   "incompatible_preset"
 ])
 export type ThinkingHealthBlockerCode = typeof ThinkingHealthBlockerCode.Type
@@ -73,11 +74,18 @@ export const ThinkingHealthBlocker = Schema.Struct({
 })
 export type ThinkingHealthBlocker = typeof ThinkingHealthBlocker.Type
 
+export const DepthNoteRef = Schema.Struct({
+  entity: EntityId,
+  title: Schema.String,
+  depth: Schema.Int,
+  role: Schema.Literals(["system", "user", "assistant"])
+})
+export type DepthNoteRef = typeof DepthNoteRef.Type
+
 export const StageThinkingHealth = Schema.Struct({
   stageId: Schema.String,
   stageName: Schema.String,
   continuity: ContinuityMode,
-  contextMode: ContextDiscipline,
   mode: ThinkingPreservationMode,
   modelKey: Schema.NullOr(Schema.String),
   binding: ThinkingBindingCapability,
@@ -91,10 +99,12 @@ export const ThinkingHealth = Schema.Struct({
   mode: ThinkingPreservationMode,
   lastN: Schema.Int,
   continuity: ContinuityMode,
-  contextMode: ContextDiscipline,
-  direction: DirectionMode,
   preservedCount: Schema.Int,
   totalCount: Schema.Int,
+  /** 1-based message number where the current unbroken preserved run starts after an earlier reset, if any. */
+  preservedSinceNumber: Schema.optionalKey(Schema.NullOr(Schema.Int)),
+  /** Older dropped turns strictly before the active preserved run (informational, not a live warning). */
+  historicalDroppedCount: Schema.optionalKey(Schema.Int),
   binding: ThinkingBindingCapability,
   bindingSource: BindingSource,
   modelId: Schema.NullOr(ModelId),
@@ -102,6 +112,12 @@ export const ThinkingHealth = Schema.Struct({
   providerKind: Schema.NullOr(Schema.String),
   compactionActive: Schema.Literals(["none", "native", "degraded", "lcm"]),
   compactionNote: Schema.NullOr(Schema.String),
+  /** Whether Summaries are currently enabled on this chat (for 1-click Enable CTA). */
+  summariesEnabled: Schema.optionalKey(Schema.Boolean),
+  /** Whether lorebook entries are kept below history (`loreBelowHistory`, for 1-click CTA). */
+  loreBelowHistory: Schema.optionalKey(Schema.Boolean),
+  /** Active `depth > 0` notes on this turn (for 1-click Move to tail CTA). */
+  depthNotes: Schema.optionalKey(Schema.Array(DepthNoteRef)),
   blockers: Schema.Array(ThinkingHealthBlocker),
   stages: Schema.optionalKey(Schema.Array(StageThinkingHealth))
 })

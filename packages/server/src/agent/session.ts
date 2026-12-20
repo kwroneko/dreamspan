@@ -105,8 +105,8 @@ import { contractAttempts, runOutcome } from "./contract.ts"
 import { loadedSet, loadPoints, selfLoaded, type Skill, type ToolLoadingWire } from "./toolLoading.ts"
 import { executionRegistry } from "../execution.ts"
 import { DEFAULT_MAX_IMAGES } from "../assembler/images.ts"
-import { claudeBoundThinking } from "../providers/claudeThinking.ts"
 import { compactionScopeForModel } from "../providers/compaction.ts"
+import { resolveEffectiveWireApi } from "@dreamspan/shared/providerWire.ts"
 
 /** What an agent turn needs beyond a plain reply's. */
 export interface AgentRun {
@@ -484,6 +484,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
         : basePrefix
       let activePrefix = prefix
       let activeProviderCompaction = generation.request.providerCompaction
+      let activeInlineCompaction = generation.request.inlineCompaction
 
       /** Switch and pin the rollout to the next attempt's model (sticky for the rest of this rollout). */
       const switchToRefusalAttempt = async (attempt: {
@@ -507,6 +508,13 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
             conn.providerSettings,
             { ...conn, provider: conn.provider }
           )
+          const nextApi = resolveEffectiveWireApi({
+            provider: conn.provider,
+            kind: conn.kind,
+            api: kindEntry?.api ?? conn.api ?? activeModel.api,
+            key: fetched.key,
+            wireApi: resolvedMeta.settings.wireApi
+          })
           const nextModel: ModelInput = {
             ...activeModel,
             connectionId: conn.id,
@@ -514,7 +522,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
             modelId: fetched.id,
             kind: conn.kind,
             provider: conn.provider,
-            api: kindEntry?.api ?? activeModel.api,
+            api: nextApi,
             key: fetched.key,
             maxImages: resolvedMeta.maxImages.value,
             thinkingBinding: resolvedMeta.thinkingBinding.value,
@@ -524,7 +532,15 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
             settings: resolvedMeta.settings
           }
           activeModel = nextModel
-          activeTarget = { ...nextModel, provider: kindEntry?.piProvider }
+          activeTarget = {
+            ...nextModel,
+            provider:
+              nextApi === "anthropic-messages"
+                ? "anthropic"
+                : nextApi === "google-generative-ai"
+                  ? "google"
+                  : kindEntry?.piProvider
+          }
           // Reconcile native provider compaction when refusal retry switches connection/model/scope:
           // never inject an artifact into a mismatched scope; degrade readable Anthropic compactions
           // inline or reassemble full history for opaque compactions so covered turns are never lost.
@@ -568,8 +584,9 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                 const reGen = JSON.parse(reassembled.generation) as Generation
                 resolvedForAttempt = await runPromise(input.resolveImages({ ...reGen.request, prefill: null }))
                 activeProviderCompaction = reGen.request.providerCompaction
+                activeInlineCompaction = reGen.request.inlineCompaction
               } catch {
-                // Keep resolvedForAttempt with activeProviderCompaction cleared if reassembly fails.
+                activeInlineCompaction = undefined
               }
             }
           } else {
@@ -1131,6 +1148,14 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                   ...(activePrefix.reasoning ? { reasoning: activePrefix.reasoning } : {}),
                   ...(generation.request.replayReasoning ? { replayReasoning: true } : {}),
                   ...(activeProviderCompaction ? { providerCompaction: activeProviderCompaction } : {}),
+                  ...(activeInlineCompaction
+                    ? {
+                        inlineCompaction: {
+                          ...activeInlineCompaction,
+                          ...(request.forkId !== undefined ? { forkId: request.forkId } : {})
+                        }
+                      }
+                    : {}),
                   sessionId: request.chatId,
                   payload: cappedWithTools ? { ...wire.payload, ...finalRequest } : wire.payload,
                   breakpoints: wire.breakpoints,

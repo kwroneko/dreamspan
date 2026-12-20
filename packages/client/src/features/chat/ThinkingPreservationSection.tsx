@@ -3,16 +3,14 @@
 // persisted between-turn reminder notices, and cross-provider handoff dividers
 // (spec/THINKING-PRESERVATION.md §4.2, §5.4, §6.2, §7).
 import { chatKinds } from "@dreamspan/shared/chatKinds.ts"
-import type { ChatId } from "@dreamspan/shared/chat.ts"
+import type { ChatId, EntityId } from "@dreamspan/shared/chat.ts"
 import type { ModelPatches } from "@dreamspan/shared/modelPatch.ts"
-import type { ThinkingHealth } from "@dreamspan/shared/thinkingSends.ts"
+import type { DepthNoteRef, ThinkingHealth } from "@dreamspan/shared/thinkingSends.ts"
 import {
   RP_THINKING_BUILTIN,
   THINKING_BINDING_HELP,
   WORKSHOP_THINKING_BUILTIN,
   type ContinuityMode,
-  type ContextDiscipline,
-  type DirectionMode,
   type ThinkingPreservationChange,
   type ThinkingPreservationMode,
   type TurnReminder
@@ -110,14 +108,7 @@ export function ThinkingPreservationSection({ session }: { session: ChatSession 
   const lastN = health?.lastN ?? (isWorkshop ? WORKSHOP_THINKING_BUILTIN.lastN : RP_THINKING_BUILTIN.lastN)
   const continuity: ContinuityMode =
     health?.continuity ?? (isWorkshop ? WORKSHOP_THINKING_BUILTIN.continuity : RP_THINKING_BUILTIN.continuity)
-  const contextMode: ContextDiscipline =
-    health?.contextMode ?? (isWorkshop ? WORKSHOP_THINKING_BUILTIN.contextMode : RP_THINKING_BUILTIN.contextMode)
-  const direction: DirectionMode =
-    health?.direction ?? (isWorkshop ? WORKSHOP_THINKING_BUILTIN.direction : RP_THINKING_BUILTIN.direction)
-  const [lastNText, setLastNText] = useState(String(lastN))
-  useEffect(() => {
-    setLastNText(String(lastN))
-  }, [lastN])
+  const [lastNText, setLastNText] = useState<string | null>(null)
 
   const write = async (change: ThinkingPreservationChange) => {
     setBusy(true)
@@ -134,6 +125,56 @@ export function ThinkingPreservationSection({ session }: { session: ChatSession 
       setError(result.error)
       return
     }
+    void session.ensureNextContext()
+  }
+
+  const enableNativeCompaction = async () => {
+    setBusy(true)
+    setError(null)
+    const result = await session.call((client) =>
+      client("ChangeLcmSettings", {
+        chatId: session.id,
+        forkId: view.forkId,
+        change: { enabled: true, providerCompaction: "auto" }
+      })
+    )
+    setBusy(false)
+    if (!result.ok) {
+      setError(result.error)
+      return
+    }
+    showToast({ title: "Summaries enabled", description: "Compaction mode set to Auto (provider-native when supported)." })
+    void session.ensureNextContext()
+  }
+
+  const keepLoreBelowHistory = async () => {
+    setBusy(true)
+    setError(null)
+    const result = await session.changeCast({ _tag: "LoreBelowHistory", on: true })
+    setBusy(false)
+    if (!result.ok) {
+      setError(result.error)
+      return
+    }
+    showToast({ title: "Lorebooks moved below history" })
+    void session.ensureNextContext()
+  }
+
+  const moveNoteToTail = async (note: DepthNoteRef) => {
+    setBusy(true)
+    setError(null)
+    const result = await session.call((client) =>
+      client("MoveNoteToTail", {
+        chatId: session.id,
+        entityId: note.entity as EntityId
+      })
+    )
+    setBusy(false)
+    if (!result.ok) {
+      setError(result.error)
+      return
+    }
+    showToast({ title: "Moved note to tail", description: `“${note.title}” now rides in the tail.` })
     void session.ensureNextContext()
   }
 
@@ -201,12 +242,12 @@ export function ThinkingPreservationSection({ session }: { session: ChatSession 
                 type="number"
                 min={1}
                 max={200}
-                value={lastNText}
+                value={lastNText ?? String(lastN)}
                 disabled={busy}
                 onChange={(e) => setLastNText(e.target.value)}
                 onBlur={() => {
-                  const parsed = Math.max(1, Math.min(200, Math.floor(Number(lastNText) || 1)))
-                  setLastNText(String(parsed))
+                  const parsed = Math.max(1, Math.min(200, Math.floor(Number(lastNText ?? lastN) || 1)))
+                  setLastNText(null)
                   if (parsed !== lastN) void write({ lastN: parsed })
                 }}
               />
@@ -215,76 +256,23 @@ export function ThinkingPreservationSection({ session }: { session: ChatSession 
         </Fieldset>
 
         {!isWorkshop && (
-          <>
-            <Fieldset
-              legend="Context discipline"
-              about="Constructed (ST) rebuilds context each turn with classic sliding notes and lorebooks. Append-Only keeps earlier turns byte-stable so frontier models retain signed thinking and KV cache."
-            >
-              <Segmented
-                label="Context discipline"
-                value={contextMode}
-                onValueChange={(next) => {
-                  if (!busy) void write({ contextMode: next })
-                }}
-                options={[
-                  { value: "constructed", label: "Constructed (ST)" },
-                  { value: "append_only", label: "Append-Only" }
-                ]}
-              />
-            </Fieldset>
-            <Fieldset
-              legend="Tool continuity"
-              about="Per-turn reset keeps story prose only between turns. Persistent preserves tool calls and results across turns."
-            >
-              <Segmented
-                label="Tool continuity"
-                value={continuity}
-                onValueChange={(next) => {
-                  if (!busy) void write({ continuity: next })
-                }}
-                options={[
-                  { value: "per_turn", label: "Per-turn reset" },
-                  { value: "persistent", label: "Persistent" }
-                ]}
-              />
-            </Fieldset>
-            {contextMode === "constructed" && (
-              <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  variant="ghost"
-                  disabled={busy}
-                  hint="Switches this chat to Append-Only context with Persistent tools and All-turns thinking preservation."
-                  onClick={() =>
-                    void write({
-                      contextMode: "append_only",
-                      continuity: "persistent",
-                      mode: "all"
-                    })
-                  }
-                >
-                  Enable Append-Only RP
-                </Button>
-              </div>
-            )}
-          </>
+          <Fieldset
+            legend="Persistent Agent"
+            about="Off resets tool traces between turns (keeping story prose only). On turns this chat into a persistent agent that carries its tool calls, results, and thinking across turns."
+          >
+            <Segmented
+              label="Persistent Agent"
+              value={continuity}
+              onValueChange={(next) => {
+                if (!busy) void write({ continuity: next })
+              }}
+              options={[
+                { value: "per_turn", label: "Off" },
+                { value: "persistent", label: "On" }
+              ]}
+            />
+          </Fieldset>
         )}
-
-        <Fieldset
-          legend="One-turn direction"
-          about="Ephemeral keeps one-turn direction out of permanent history (drops only that turn's thinking on prefix-locked models). Keep in history persists it inline so that turn's thinking stays valid."
-        >
-          <Segmented
-            label="One-turn direction"
-            value={direction}
-            onValueChange={(next) => {
-              if (!busy) void write({ direction: next })
-            }}
-            options={[
-              { value: "ephemeral", label: "Ephemeral" },
-              { value: "persisted", label: "Keep in history" }
-            ]}
-          />
-        </Fieldset>
 
         {health && (
           <div className="flex flex-col gap-2.5 rounded-md border border-border bg-surface p-3 text-sm">
@@ -299,7 +287,9 @@ export function ThinkingPreservationSection({ session }: { session: ChatSession 
                   ? "Off"
                   : health.totalCount === 0
                     ? "Ready (no thinking yet)"
-                    : `${health.preservedCount} / ${health.totalCount} ${health.totalCount === 1 ? "turn" : "turns"}`}
+                    : health.preservedSinceNumber != null
+                      ? `${health.preservedCount} ${health.preservedCount === 1 ? "turn" : "turns"} (since #${health.preservedSinceNumber})`
+                      : `${health.preservedCount} / ${health.totalCount} ${health.totalCount === 1 ? "turn" : "turns"}`}
               </dd>
               <dt className="text-muted">Prefix rule</dt>
               <dd className="text-text">
@@ -371,7 +361,7 @@ export function ThinkingPreservationSection({ session }: { session: ChatSession 
                 {otherBlockers.map((blocker, idx) => (
                   <li
                     key={`${blocker.code}-${idx}`}
-                    className={`rounded-sm border px-2 py-1.5 text-xs ${
+                    className={`flex flex-col gap-1.5 rounded-sm border px-2 py-1.5 text-xs ${
                       blocker.severity === "error"
                         ? "border-danger/40 bg-danger/5 text-danger"
                         : blocker.severity === "warning"
@@ -379,7 +369,48 @@ export function ThinkingPreservationSection({ session }: { session: ChatSession 
                           : "border-border bg-surface-raised text-muted"
                     }`}
                   >
-                    {blocker.message}
+                    <span>{blocker.message}</span>
+                    {blocker.code === "summaries_off" && (
+                      <div className="flex flex-wrap gap-1.5">
+                        <Button
+                          variant="ghost"
+                          className="h-7 px-2 text-xs"
+                          disabled={busy}
+                          onClick={() => void enableNativeCompaction()}
+                        >
+                          Enable native compaction
+                        </Button>
+                      </div>
+                    )}
+                    {blocker.code === "lore_above_history" && (
+                      <div className="flex flex-wrap gap-1.5">
+                        <Button
+                          variant="ghost"
+                          className="h-7 px-2 text-xs"
+                          disabled={busy}
+                          onClick={() => void keepLoreBelowHistory()}
+                        >
+                          Keep lore below history
+                        </Button>
+                      </div>
+                    )}
+                    {blocker.code === "sliding_note" && (health.depthNotes?.length ?? 0) > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {(health.depthNotes ?? []).map((note) => (
+                          <Button
+                            key={note.entity}
+                            variant="ghost"
+                            className="h-7 px-2 text-xs"
+                            disabled={busy}
+                            onClick={() => void moveNoteToTail(note)}
+                          >
+                            {(health.depthNotes?.length ?? 0) === 1
+                              ? "Move to tail"
+                              : `Move “${note.title}” to tail`}
+                          </Button>
+                        ))}
+                      </div>
+                    )}
                   </li>
                 ))}
               </ul>
@@ -398,9 +429,9 @@ export function ThinkingPreservationSection({ session }: { session: ChatSession 
                       <span className={st.healthy ? "shrink-0 text-muted" : "shrink-0 text-warning"}>
                         {st.mode === "off"
                           ? "Off"
-                          : `${st.continuity === "persistent" ? "Persistent" : "Per-turn"} · ${
-                              st.contextMode === "append_only" ? "Append-Only" : "Constructed"
-                            }`}
+                          : st.continuity === "persistent"
+                            ? "Persistent Agent"
+                            : "Per-turn"}
                         {st.note ? ` — ${st.note}` : ""}
                       </span>
                     </li>
@@ -450,7 +481,9 @@ export function ThinkingHealthChip({ view }: { view: ChatView }) {
       <div className="flex max-w-sm flex-col gap-2 text-sm">
         <p className="text-xs text-muted">
           {health.totalCount > 0
-            ? `${health.preservedCount} of ${health.totalCount} turns will send thinking to ${health.modelKey ?? "this model"}.`
+            ? health.preservedSinceNumber != null
+              ? `${health.preservedCount} ${health.preservedCount === 1 ? "turn" : "turns"} preserved since #${health.preservedSinceNumber} on ${health.modelKey ?? "this model"}.`
+              : `${health.preservedCount} of ${health.totalCount} turns will send thinking to ${health.modelKey ?? "this model"}.`
             : `Model: ${health.modelKey ?? "none"} (${health.binding === "prefix_bound" ? "prefix-locked" : "unrestricted"}).`}
         </p>
         <ul className="flex flex-col gap-1.5">
@@ -465,28 +498,17 @@ export function ThinkingHealthChip({ view }: { view: ChatView }) {
   )
 }
 
-/** Global defaults for Thinking preservation & context discipline (Settings → Chats). */
+/** Global defaults for Thinking preservation & Persistent Agent mode (Settings → Chats). */
 export function ThinkingDefaultsSection({ defaults, change, pending }: SummaryDefaultsProps) {
   const rp = defaults?.thinkingDefaults?.rp
   const ws = defaults?.thinkingDefaults?.workshop
   const rpMode = rp?.mode ?? RP_THINKING_BUILTIN.mode
   const rpLastN = rp?.lastN ?? RP_THINKING_BUILTIN.lastN
-  const rpContext = rp?.contextMode ?? RP_THINKING_BUILTIN.contextMode
   const rpContinuity = rp?.continuity ?? RP_THINKING_BUILTIN.continuity
-  const rpDirection = rp?.direction ?? RP_THINKING_BUILTIN.direction
   const wsMode = ws?.mode ?? WORKSHOP_THINKING_BUILTIN.mode
   const wsLastN = ws?.lastN ?? WORKSHOP_THINKING_BUILTIN.lastN
-  const wsDirection = ws?.direction ?? WORKSHOP_THINKING_BUILTIN.direction
-  const [rpLastNText, setRpLastNText] = useState(String(Math.max(1, rpLastN || 5)))
-  const [wsLastNText, setWsLastNText] = useState(String(Math.max(1, wsLastN || 5)))
-
-  useEffect(() => {
-    setRpLastNText(String(Math.max(1, rpLastN || 5)))
-  }, [rpLastN])
-
-  useEffect(() => {
-    setWsLastNText(String(Math.max(1, wsLastN || 5)))
-  }, [wsLastN])
+  const [rpLastNText, setRpLastNText] = useState<string | null>(null)
+  const [wsLastNText, setWsLastNText] = useState<string | null>(null)
 
   const updateRp = (patch: ThinkingPreservationChange) =>
     void change({
@@ -537,54 +559,28 @@ export function ThinkingDefaultsSection({ defaults, change, pending }: SummaryDe
                   type="number"
                   min={1}
                   max={200}
-                  value={rpLastNText}
+                  value={rpLastNText ?? String(Math.max(1, rpLastN || 5))}
                   disabled={!defaults || pending}
                   onChange={(e) => setRpLastNText(e.target.value)}
                   onBlur={() => {
-                    const parsed = Math.max(1, Math.min(200, Math.floor(Number(rpLastNText) || 5)))
-                    setRpLastNText(String(parsed))
+                    const parsed = Math.max(1, Math.min(200, Math.floor(Number(rpLastNText ?? rpLastN) || 5)))
+                    setRpLastNText(null)
                     if (defaults && !pending && parsed !== rpLastN) updateRp({ lastN: parsed })
                   }}
                 />
               </Field>
             )}
           </Fieldset>
-          <Fieldset legend="Context discipline">
+          <Fieldset legend="Persistent Agent">
             <Segmented
-              label="New roleplay context discipline"
-              value={rpContext}
-              onValueChange={(contextMode) => {
-                if (defaults && !pending) updateRp({ contextMode })
-              }}
-              options={[
-                { value: "constructed", label: "Constructed (ST)" },
-                { value: "append_only", label: "Append-Only" }
-              ]}
-            />
-          </Fieldset>
-          <Fieldset legend="Tool continuity">
-            <Segmented
-              label="New roleplay tool continuity"
+              label="New roleplay Persistent Agent mode"
               value={rpContinuity}
               onValueChange={(continuity) => {
                 if (defaults && !pending) updateRp({ continuity })
               }}
               options={[
-                { value: "per_turn", label: "Per-turn reset" },
-                { value: "persistent", label: "Persistent" }
-              ]}
-            />
-          </Fieldset>
-          <Fieldset legend="One-turn direction">
-            <Segmented
-              label="New roleplay direction mode"
-              value={rpDirection}
-              onValueChange={(direction) => {
-                if (defaults && !pending) updateRp({ direction })
-              }}
-              options={[
-                { value: "ephemeral", label: "Ephemeral" },
-                { value: "persisted", label: "Keep in history" }
+                { value: "per_turn", label: "Off" },
+                { value: "persistent", label: "On" }
               ]}
             />
           </Fieldset>
@@ -613,30 +609,17 @@ export function ThinkingDefaultsSection({ defaults, change, pending }: SummaryDe
                   type="number"
                   min={1}
                   max={200}
-                  value={wsLastNText}
+                  value={wsLastNText ?? String(Math.max(1, wsLastN || 5))}
                   disabled={!defaults || pending}
                   onChange={(e) => setWsLastNText(e.target.value)}
                   onBlur={() => {
-                    const parsed = Math.max(1, Math.min(200, Math.floor(Number(wsLastNText) || 5)))
-                    setWsLastNText(String(parsed))
+                    const parsed = Math.max(1, Math.min(200, Math.floor(Number(wsLastNText ?? wsLastN) || 5)))
+                    setWsLastNText(null)
                     if (defaults && !pending && parsed !== wsLastN) updateWs({ lastN: parsed })
                   }}
                 />
               </Field>
             )}
-          </Fieldset>
-          <Fieldset legend="One-turn direction">
-            <Segmented
-              label="New workshop direction mode"
-              value={wsDirection}
-              onValueChange={(direction) => {
-                if (defaults && !pending) updateWs({ direction })
-              }}
-              options={[
-                { value: "ephemeral", label: "Ephemeral" },
-                { value: "persisted", label: "Keep in history" }
-              ]}
-            />
           </Fieldset>
         </section>
       </div>
@@ -661,6 +644,7 @@ const REMINDER_LABELS: Record<TurnReminder["kind"], string> = {
   note_snapshot: "Note updated",
   turn_cue: "Turn cue",
   stage_handoff: "Stage handoff",
+  ephemeral_tail: "Ephemeral tail",
   custom: "Context note"
 }
 
@@ -762,7 +746,7 @@ export const thinkingTimelineTransform: TimelineTransform = {
     const chatId = context.view.chat?.id
     const branchKey = chatId ? reminderBranchKey(chatId, context.view.forkId, context.view.leafSlotId) : null
     const reminders = branchKey ? (remindersByBranch.get(branchKey) ?? []) : []
-    const visibleReminders = reminders.filter((r) => r.kind !== "turn_cue")
+    const visibleReminders = reminders.filter((r) => r.kind !== "turn_cue" && r.kind !== "ephemeral_tail")
     const bySlotVersion = new Map<string, Array<TurnReminder>>()
     for (const r of visibleReminders) {
       const svKey = `${r.slotId}:${r.versionId}`

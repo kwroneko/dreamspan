@@ -48,7 +48,15 @@ const runPlainReply = ({
 }: {
   readonly request: Pick<
     GenerationRequest,
-    "userId" | "chatId" | "onNotice" | "onWaitingCache" | "onUpstream" | "excludeRoutes" | "outputBudget" | "initial"
+    | "userId"
+    | "chatId"
+    | "forkId"
+    | "onNotice"
+    | "onWaitingCache"
+    | "onUpstream"
+    | "excludeRoutes"
+    | "outputBudget"
+    | "initial"
   >
   readonly target: GenerationTarget
   readonly generation: Generation
@@ -133,6 +141,14 @@ const runPlainReply = ({
             ...(generation.request.replayReasoning ? { replayReasoning: true } : {}),
             ...(generation.request.providerCompaction
               ? { providerCompaction: generation.request.providerCompaction }
+              : {}),
+            ...(generation.request.inlineCompaction
+              ? {
+                  inlineCompaction: {
+                    ...generation.request.inlineCompaction,
+                    ...(request.forkId !== undefined ? { forkId: request.forkId } : {})
+                  }
+                }
               : {}),
             ...(output.replyTool ? { replyTool: output.replyTool } : {}),
             ...(wire.temperature !== undefined ? { temperature: wire.temperature } : {}),

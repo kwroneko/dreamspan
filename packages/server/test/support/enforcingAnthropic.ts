@@ -16,7 +16,7 @@ import type { ServerResponse } from "node:http"
 import { anthropicSse, json, type Recorded } from "./mockProvider.ts"
 
 type Block = Record<string, unknown> & { type: string }
-type Message = { role: string; content: string | Array<Block> }
+type Message = { role: string; content: string | Array<Block>; clear_at?: string }
 export type AnthropicBody = {
   system?: unknown
   tools?: Array<{ name: string } & Record<string, unknown>>
@@ -91,6 +91,7 @@ const prefixData = (
     }),
     messages: expandLogicalMessages(body.messages, index, compactions).map((m) => ({
       role: m.role,
+      ...(m.clear_at !== undefined ? { clear_at: m.clear_at } : {}),
       content: typeof m.content === "string" ? m.content : m.content.filter((b) => !isSigned(b)).map(unmark)
     })),
     ...(within.length ? { within: within.map(unmark) } : {})
@@ -139,9 +140,26 @@ export const verify = (
     readonly chain?: boolean
     readonly dropBlocks?: boolean
     readonly compactBeta?: boolean
+    readonly clearAtBeta?: boolean
     readonly compactions?: ReadonlyMap<string, IssuedCompaction>
   } = {}
 ): Verdict => {
+  // Validate Anthropic `clear_at: "next_user_message"` mid-conversation system message rules.
+  for (const [index, message] of body.messages.entries()) {
+    if (message.clear_at === undefined) continue
+    if (options.clearAtBeta === false) {
+      return { ok: false, message: "clear_at requires anthropic-beta: mid-conversation-system-clear-at-2026-08-21" }
+    }
+    if (message.role !== "system" || message.clear_at !== "next_user_message") {
+      return { ok: false, message: `messages.${index}: clear_at requires role=system and clear_at=next_user_message` }
+    }
+    if (index === 0 || body.messages[index - 1]?.role !== "user") {
+      return { ok: false, message: `messages.${index}: clear_at system message must immediately follow a user message` }
+    }
+    if (blocks(message).some((b) => b.cache_control !== undefined)) {
+      return { ok: false, message: `messages.${index}: cache_control is not permitted on clear_at system messages` }
+    }
+  }
   // Validate Anthropic compaction block placement & signature rules.
   for (const [index, message] of body.messages.entries()) {
     for (const [at, block] of blocks(message).entries()) {
@@ -292,6 +310,7 @@ export const enforcingAnthropic = (options: {
       .filter(Boolean)
     const beta = betas.includes(BINDING_BETA)
     const compactBeta = betas.includes(COMPACT_BETA)
+    const clearAtBeta = betas.includes("mid-conversation-system-clear-at-2026-08-21")
     // On-demand compaction request (`compact-2026-09-04`).
     if (body.compaction) {
       if (!compactBeta)
@@ -314,6 +333,7 @@ export const enforcingAnthropic = (options: {
         relaxed: options.relaxed ?? false,
         chain: options.chain ?? false,
         compactBeta,
+        clearAtBeta,
         compactions
       })
       verdicts.push({ body, verdict })
@@ -369,6 +389,7 @@ export const enforcingAnthropic = (options: {
       chain: options.chain ?? false,
       dropBlocks: binding?.prefix_mismatch_behavior === "drop_block",
       compactBeta,
+      clearAtBeta,
       compactions
     })
     verdicts.push({ body, verdict })

@@ -10,6 +10,7 @@
 // replaceable by id like every entry there. The database workers also resolve a chat's model
 // (assemblySources.ts), using the active definitions sent with each private worker request.
 import { canonicalJson } from "./editing.ts"
+import { LEGACY_ROUTER_KIND_MAP, wireBaseUrl } from "./providerWire.ts"
 import type { ProviderSettings } from "./providers.ts"
 import { parseUrl } from "./url.ts"
 
@@ -281,13 +282,12 @@ export const builtinProviders: ReadonlyArray<ProviderDefinition> = [
   {
     id: "openrouter",
     label: "OpenRouter",
-    about: "Many providers’ models through one key.",
+    about: "Many providers’ models through one key. Automatically uses each model’s native wire API (Messages for Claude, Responses for OpenAI reasoning models, Chat Completions otherwise).",
     apis: [
-      { ...chatCompletions, id: "openrouter" },
       {
-        id: "openrouter-responses",
-        label: "Responses",
-        about: "OpenAI’s Responses API through OpenRouter. Stateless; keeps reasoning while tools are used."
+        id: "openrouter",
+        label: "OpenRouter",
+        about: "Unified OpenRouter connection: routes Claude via Messages, OpenAI GPT-5/6+/o-series via Responses, and other models via Chat Completions (overridable per model)."
       }
     ],
     baseUrl: "https://openrouter.ai/api/v1",
@@ -312,16 +312,9 @@ export const builtinProviders: ReadonlyArray<ProviderDefinition> = [
     apis: [
       {
         id: "unorouter",
-        label: "Chat Completions",
+        label: "UnoRouter",
         about:
-          "Recommended: supports nearly all UnoRouter models and reports cache reads and writes inline without requiring an Account Access Token."
-      },
-      {
-        id: "unorouter-anthropic",
-        label: "Messages (Anthropic)",
-        baseUrl: "https://api.unorouter.com",
-        about:
-          "Anthropic Messages wire for Claude models on UnoRouter. Note: UnoRouter often omits cache-write counts inline on Messages; add an optional Account Access Token for exact write and cost reconciliation."
+          "Unified UnoRouter connection: defaults to Chat Completions for inline cache-write reporting, with per-model Messages (Anthropic) override in Model Settings."
       }
     ],
     baseUrl: "https://api.unorouter.com/v1",
@@ -346,26 +339,9 @@ export const builtinProviders: ReadonlyArray<ProviderDefinition> = [
     apis: [
       {
         id: "inferhub",
-        label: "Chat Completions",
+        label: "InferHub",
         about:
-          "Recommended: supports every InferHub model/alias and reports exact consumer USD cost inline as usage.cost."
-      },
-      {
-        id: "inferhub-responses",
-        label: "Responses",
-        about: "OpenAI’s Responses API through InferHub (Codex & agentic models)."
-      },
-      {
-        id: "inferhub-anthropic",
-        label: "Messages (Anthropic)",
-        baseUrl: "https://api.inferhub.dev",
-        about: "Anthropic Messages wire through InferHub (native SSE event stream)."
-      },
-      {
-        id: "inferhub-google",
-        label: "Gemini API",
-        baseUrl: "https://api.inferhub.dev/v1beta",
-        about: "Native Gemini generateContent wire through InferHub (works with any InferHub model or alias)."
+          "Unified InferHub connection: automatically routes Claude via Messages, OpenAI GPT-5/6+/Codex via Responses, and other models via Chat Completions (overridable per model, including Gemini API)."
       }
     ],
     baseUrl: "https://api.inferhub.dev/v1",
@@ -390,21 +366,9 @@ export const builtinProviders: ReadonlyArray<ProviderDefinition> = [
     apis: [
       {
         id: "naga",
-        label: "Chat Completions",
+        label: "NagaAI",
         about:
-          "Recommended: cross-supports all chat models with cache_control breakpoints, routing preferences, and exact inline usage.charge.cost."
-      },
-      {
-        id: "naga-responses",
-        label: "Responses",
-        about: "OpenAI’s Responses API through NagaAI with routing preferences and exact inline usage.charge.cost."
-      },
-      {
-        id: "naga-anthropic",
-        label: "Messages (Anthropic)",
-        baseUrl: "https://api.naga.ac",
-        about:
-          "Anthropic Messages wire through NagaAI with cache_control, routing preferences, and exact inline usage.charge.cost."
+          "Unified NagaAI connection: automatically routes Claude via Messages, OpenAI GPT-5/6+/o-series via Responses, and other models via Chat Completions (overridable per model)."
       }
     ],
     baseUrl: "https://api.naga.ac/v1",
@@ -615,6 +579,10 @@ export const providerBaseUrl = (
 ): string | null => {
   const apiUrl = apiId ? provider.apis?.find((a) => a.id === apiId)?.baseUrl : undefined
   if (apiUrl) return apiUrl
+  const legacy = apiId ? LEGACY_ROUTER_KIND_MAP[apiId] : undefined
+  if (legacy && provider.baseUrl) {
+    return wireBaseUrl(provider.baseUrl, legacy.wireApi, "openai-completions")
+  }
   const region = settings.region ?? provider.defaults?.region
   if (!provider.regionUrl || !region) return provider.baseUrl
   return provider.regionUrls?.[region] ?? provider.regionUrl.replace("{region}", region)

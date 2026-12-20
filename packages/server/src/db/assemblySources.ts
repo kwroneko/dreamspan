@@ -29,6 +29,7 @@ import { readSummary } from "./lcmReads.ts"
 // rebuild reads again (ARCHITECTURE §15).
 import { documentedCachePolicy } from "../providers/cachePolicy.ts"
 import { findProvider, resolveProviderSettings, isOpenRouterEndpoint } from "@dreamspan/shared/providerDefinitions.ts"
+import { resolveEffectiveWireApi } from "@dreamspan/shared/providerWire.ts"
 import { CurrentProviderDefinitions } from "../providers/definitions.ts"
 import { prefillUnavailable } from "../assembler/prefill.ts"
 import { mappingCapabilities } from "../providers/mapping.ts"
@@ -1232,8 +1233,15 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
           ...c,
           provider: provider?.id ?? c.provider
         })
+        const effectiveApi = resolveEffectiveWireApi({
+          provider: provider?.id ?? c.provider,
+          kind: c.kind,
+          api: c.api,
+          key: m.key,
+          wireApi: effective.settings.wireApi
+        })
         resolvedModel = {
-          openRouterResponses: c.api === "openai-responses" && isOpenRouterEndpoint(c.baseUrl),
+          openRouterResponses: effectiveApi === "openai-responses" && isOpenRouterEndpoint(c.baseUrl),
           connectionId: c.id,
           connectionRevision: connection.cache_revision,
           mapping: mappingCapabilities(effective),
@@ -1246,18 +1254,18 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
                 effective.cacheTtlS.value ??
                 (cacheContract === null
                   ? null
-                  : documentedCachePolicy({ provider: cacheContract, api: c.api, model: m.key })?.ttlS) ??
+                  : documentedCachePolicy({ provider: cacheContract, api: effectiveApi, model: m.key })?.ttlS) ??
                 null),
           cacheContract,
           modelId: m.id,
           kind: c.kind,
           provider: provider?.id ?? c.provider,
-          api: c.api,
+          api: effectiveApi,
           key: m.key,
           ...(effective.catalog ? { catalogKey: effective.catalog.match } : {}),
           prefill: effective.prefill.value,
           continueUnavailable: prefillUnavailable(
-            { kind: c.kind, api: c.api, key: m.key, prefill: effective.prefill.value },
+            { kind: c.kind, api: effectiveApi, key: m.key, prefill: effective.prefill.value },
             c.baseUrl,
             { ...(m.upstream.fixed ? { fixed: m.upstream.fixed } : {}), route: effective.route }
           ),
@@ -1321,6 +1329,7 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
           payloadJson: row.payload_json,
           coveredPrefixHash: row.covered_prefix_hash,
           tokenCount: row.token_count,
+          triggerKind: row.trigger_kind,
           createdAt: row.created_at
         }))
         pins.providerCompactions = compactions

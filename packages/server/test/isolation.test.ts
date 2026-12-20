@@ -2321,6 +2321,13 @@ const matrix: { readonly [Tag in Rpc.Tag<AppRpcs>]: Entry } = {
         "NotFound"
       )
   },
+  MoveNoteToTail: {
+    probe: (actor, owner) =>
+      refused(
+        actor.api.MoveNoteToTail({ chatId: owner.chat.chatId, entityId: owner.editor.noteEntityId }),
+        "NotFound"
+      )
+  },
   SelectVersion: {
     probe: (actor, owner) =>
       Effect.gen(function* () {

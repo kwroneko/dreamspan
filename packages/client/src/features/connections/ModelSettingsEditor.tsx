@@ -46,6 +46,12 @@ import { Field, Fieldset, Input } from "../../ui/Field.tsx"
 import { Popover } from "../../ui/Popover.tsx"
 import { Tabs } from "../../ui/Tabs.tsx"
 import { THINKING_BINDING_HELP } from "@dreamspan/shared/thinkingPreservation.ts"
+import {
+  defaultRouterWireApi,
+  routerWireOptions,
+  WIRE_API_LABELS,
+  type RouterWireApi
+} from "@dreamspan/shared/providerWire.ts"
 import { Segmented } from "../../ui/Segmented.tsx"
 import { Select } from "../../ui/Select.tsx"
 import { Alert, Disclosure } from "../../ui/Surface.tsx"
@@ -1356,6 +1362,56 @@ export function ModelFields({
               />
             </Field>
           )}
+          {(() => {
+            const firstWire = knownWires[0]
+            const sameRouter =
+              firstWire !== undefined &&
+              knownWires.every((w) => w.provider === firstWire.provider && w.kind === firstWire.kind)
+            const wireOptions = sameRouter ? routerWireOptions(firstWire.provider, firstWire.kind) : null
+            if (!wireOptions || !firstWire) return null
+            const rawWire = getAt(values.settings, ["wireApi"])
+            const currentWire =
+              typeof rawWire === "string" && (wireOptions as ReadonlyArray<string>).includes(rawWire)
+                ? (rawWire as RouterWireApi)
+                : ("auto" as const)
+            const autoWire = one
+              ? (defaultRouterWireApi({
+                  provider: firstWire.provider,
+                  kind: firstWire.kind,
+                  api: firstWire.api,
+                  key: one.key
+                }) as RouterWireApi)
+              : null
+            const wireItems = [
+              {
+                value: "auto" as const,
+                label: autoWire ? `Auto (${WIRE_API_LABELS[autoWire] ?? autoWire})` : "Auto (per model)",
+                description: "Automatically uses the model’s native wire API on this router."
+              },
+              ...wireOptions.map((api) => ({
+                value: api,
+                label: WIRE_API_LABELS[api] ?? api
+              }))
+            ]
+            return wrap(
+              "wireApi",
+              <Field
+                label="Wire API"
+                about="Which endpoint dialect to use for this model on this router. Auto picks each model’s best native wire (e.g. Anthropic Messages for Claude, Responses for OpenAI GPT-5/6+)."
+              >
+                <Select
+                  items={wireItems}
+                  value={currentWire}
+                  onValueChange={(next: "auto" | RouterWireApi) =>
+                    update({
+                      ...values,
+                      settings: setAt(values.settings, ["wireApi"], next === "auto" ? undefined : next)
+                    })
+                  }
+                />
+              </Field>
+            )
+          })()}
         </div>
         {(rules.length > 0 || unpinned.length > 0 || note !== null) && (
           <section aria-label="Provider rules" data-provider-rules="" className="flex flex-col gap-1">

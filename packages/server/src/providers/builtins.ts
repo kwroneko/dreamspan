@@ -6,6 +6,7 @@ import { openAICompletionsApi, openAIResponsesApi, anthropicMessagesApi, googleG
 // 2026-10-10).
 import { Effect, Layer } from "effect"
 import { defaultCacheRelease } from "./cacheStagger.ts"
+import { applyAnthropicEphemeralClearAt } from "./ephemeralTail.ts"
 import {
   applyAnthropicBreakpoints,
   applyAnthropicStableEndpoint,
@@ -251,6 +252,17 @@ export const layer = Layer.effectDiscard(
     for (const shim of builtinShims) yield* registry.shims.register(shim)
     // Signed reasoning goes back only into the conversation that wrote it (thinkingBinding.ts).
     for (const binding of builtinThinkingBindings) yield* registry.thinkingBindings.register(binding)
+    // Split Anthropic `clear_at: "next_user_message"` ephemeral system tails before block-content
+    // normalization and cache breakpoint placement.
+    yield* registry.transforms.register({
+      id: "anthropic-ephemeral-clear-at",
+      appliesTo: (target) => target.api === "anthropic-messages",
+      transform: (payload, request) =>
+        applyAnthropicEphemeralClearAt(payload, {
+          target: request.target,
+          cacheRetention: request.cacheRetention
+        })
+    })
     // Message content always as blocks, first: a message keeps one shape in every later request
     // whether or not it carried a cache marker (thinkingBinding.ts `anthropicBlockContent`).
     yield* registry.transforms.register({

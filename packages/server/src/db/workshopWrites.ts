@@ -213,7 +213,7 @@ export const makeWorkshopWriteHandlers = (steps: LibrarySteps, bin: Bin) => {
               ...workshopLcmSizes(resolved?.context.value, resolved?.maxOutput.value ?? undefined),
               enabled: true,
               withPreset: "current" as const,
-              providerCompaction: true,
+              providerCompaction: "auto" as const,
               withNotes: false,
               tail: WORKSHOP_SUMMARY_INSTRUCTION
             }

@@ -90,7 +90,7 @@ export const workshopCompactor: RunCompactor = {
         target: number
         enabled: boolean
         withPreset?: string
-        providerCompaction?: boolean
+        providerCompaction?: import("@dreamspan/shared/lcmSettings.ts").CompactionMode | boolean
         changes: string
         tail: string | null
         recentTarget?: number

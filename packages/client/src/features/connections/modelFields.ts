@@ -112,6 +112,7 @@ export const MODEL_FIELDS = {
   tools: { label: "Tools", paths: [["tools"]] },
   prefill: { label: "Prefill", paths: [["prefill"]] },
   thinkingBinding: { label: "Thinking prefix rule", paths: [["thinkingBinding"]] },
+  wireApi: { label: "Wire API", paths: [settingsPath("wireApi")] },
   names_behavior: { label: "Speaker names", paths: [settingsPath("names_behavior")] },
   postprocess: { label: "Prompt post-processing", paths: [settingsPath("postprocess")] },
   midChatSystem: { label: "System messages mid-chat", paths: [["midChatSystem"]] },

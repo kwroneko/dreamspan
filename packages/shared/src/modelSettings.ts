@@ -5,6 +5,7 @@ import { LegacyPresetDoc, type PresetSamplers } from "./docs/preset.ts"
 import { ModelInferHubRouting } from "./inferhubRouting.ts"
 import { ModelNagaRouting } from "./nagaRouting.ts"
 import { ModelUnoRouterRouting } from "./unorouterRouting.ts"
+import { RouterWireApi } from "./providerWire.ts"
 
 export const DEFAULT_SAMPLERS: PresetSamplers = {
   temperature: 1,
@@ -46,7 +47,9 @@ export const ModelSettings = Schema.Struct({
   routing: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
   unorouter: Schema.optionalKey(ModelUnoRouterRouting),
   inferhub: Schema.optionalKey(ModelInferHubRouting),
-  naga: Schema.optionalKey(ModelNagaRouting)
+  naga: Schema.optionalKey(ModelNagaRouting),
+  /** Per-model wire API override for multi-dialect routers (absent = Auto). */
+  wireApi: Schema.optionalKey(RouterWireApi)
 })
 export type ModelSettings = typeof ModelSettings.Type
 

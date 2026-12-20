@@ -144,8 +144,7 @@ export const mergeLayoutStage: AssemblerStage = {
         assembly.thinkingDefaults,
         assembly.preset ? reasoningSendBack(replySectionsOf(assembly.preset.doc)) : 0
       )
-      const effectiveContextMode = assembly.request.agent?.stageContextMode ?? thinking.contextMode
-      const defaultLayout = effectiveContextMode === "append_only" ? "join" : MERGE_LAYOUT_DEFAULT
+      const defaultLayout = thinking.mode !== "off" ? "join" : MERGE_LAYOUT_DEFAULT
       const chosen = need(assembly, "state").mergeLayout ?? defaultLayout
       const found = layouts.get(chosen)
       if (!found)
