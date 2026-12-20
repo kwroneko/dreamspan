@@ -95,7 +95,7 @@ export const registerPanels = () => [
     id: "chat",
     default: true,
     label: "This chat",
-    description: "This chat's name, who you play, summaries on or off, and more.",
+    description: "Who you play, replies, summaries and what the model can see and change.",
     order: 10,
     icon: "chat",
     component: lazyPanel(

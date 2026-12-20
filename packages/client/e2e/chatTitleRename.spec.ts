@@ -166,6 +166,6 @@ test("a phone chat title matching a switch label leaves its controls visible", a
   const summaries = tab.getByRole("region", { name: "Summaries", exact: true })
   await expect(summaries.getByRole("switch", { name: label })).toBeVisible()
   await expect(summaries.locator(".sr-only")).toHaveCount(0)
-  await summaries.getByRole("button", { name: "Summaries", exact: true }).click()
+  await summaries.getByRole("button", { name: "View summaries and settings", exact: true }).click()
   await expect(page.getByRole("tabpanel", { name: "Summaries", exact: true })).toBeVisible()
 })

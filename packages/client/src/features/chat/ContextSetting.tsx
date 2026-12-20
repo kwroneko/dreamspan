@@ -3,8 +3,6 @@
 // only what it was present for). The choices are the server's registered context views, so a
 // plugin's own view is offered too. It applies from the latest message on, on this branch, as
 // every chat setting does.
-import { ReferenceFolder } from "./agent/ReferenceFolder.tsx"
-import { useActiveWorkflowSlots } from "../pickers/workflowSelection.ts"
 import { useState, useSyncExternalStore } from "react"
 import type { AppError } from "../../errors.ts"
 import { RadioGroup } from "../../ui/Choice.tsx"
@@ -27,7 +25,6 @@ export function ContextSetting({ session }: { session: ChatSession }) {
   const cast = useSyncExternalStore(session.subscribe, () => session.snapshot().cast)
   const [pending, setPending] = useState<string | null>(null)
   const [error, setError] = useState<AppError | null>(null)
-  const { usesReferences } = useActiveWorkflowSlots(session)
   const changePresence = async (mode: SendPresence) => {
     setPending("presence")
     const outcome = await session.changeCast({ _tag: "SendPresence", mode })
@@ -77,7 +74,6 @@ export function ContextSetting({ session }: { session: ChatSession }) {
           />
         </Fieldset>
       )}
-      {usesReferences && <ReferenceFolder session={session} />}
       {error && (
         <p role="alert" className="text-sm text-danger">
           Context wasn't changed: {error.message}

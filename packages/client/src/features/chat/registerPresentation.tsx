@@ -187,7 +187,7 @@ export const registerPresentation = () => [
   // The same sections in a chat not made yet: who answers the first message, Add characters.
   pendingCastSections.register({ id: "cast.reply-order", order: 5, component: PendingReplyFrom }),
   pendingCastSections.register({ id: "cast.add-characters", order: 10, component: PendingCastAddSection }),
-  // This chat leads with what a person touches; what few need comes after, collapsed.
+  // ThisChatTab groups these entries by id and retains additional contributions in order.
   chatSettingSections.register({ id: "settings.chat", order: 1, component: ChatIdentity }),
   chatSettingSections.register({ id: "settings.picture", order: 2, component: ChatPictureSetting }),
   chatSettingSections.register({ id: "settings.summaries", order: 10, component: SummariesSwitch }),

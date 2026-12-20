@@ -1,6 +1,6 @@
 // This chat's own cover image (DESIGN §2.1; ARCHITECTURE §12 "A chat's own picture"): optional,
 // shown wherever the chat is listed or headed in place of its characters' portraits. A registered
-// section of This chat (`chatSettingSections`), under who you play. The image is the chat's,
+// section of This chat (`chatSettingSections`), beside the name. The image is the chat's,
 // as its name is: every branch of the chat shows it, and a chat split off has its own.
 import type { ChatId } from "@dreamspan/shared/chat.ts"
 import { useRef, useState, useSyncExternalStore } from "react"
@@ -10,6 +10,9 @@ import { Icon } from "../../ui/Icon.tsx"
 import { PICTURE_ACCEPT } from "../../ui/portraitParts.ts"
 import { showToast } from "../../ui/Toast.tsx"
 import { castCharacters, chatDisplayName } from "./chatTitle.ts"
+import { KindBadge } from "./KindBadge.tsx"
+import { kindTitle } from "./kindLooks.ts"
+import { useTitledAbove } from "../../ui/titledContainer.tsx"
 import type { ChatSession } from "./session.ts"
 import { useSplitChats } from "./splitChats.ts"
 
@@ -35,6 +38,7 @@ export function ChatPictureSetting({ session }: { session: ChatSession }) {
   const chatId = (split?.group.id ?? null) as ChatId | null
   const picture = split?.group.picture ?? null
   const name = chatDisplayName(view)
+  const named = useTitledAbove(kindTitle(name, view.chat?.kind))
   // The owner's wording: "The character's portraits", plural when the chat has several.
   const portraits = castCharacters(view).length === 1 ? "character’s portraits" : "characters’ portraits"
 
@@ -68,11 +72,7 @@ export function ChatPictureSetting({ session }: { session: ChatSession }) {
   }
   return (
     <section aria-label="Chat cover image" className="@container flex flex-col gap-2">
-      <div
-        role="group"
-        aria-label="Chat cover image"
-        className="grid max-w-controls grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-2 @min-[24rem]:grid-cols-[auto_minmax(0,1fr)_10rem]"
-      >
+      <div role="group" aria-label="Chat cover image" className="flex items-center gap-3">
         {picture !== null && chatId !== null ? (
           <Avatar id={chatId} name={name} mediaId={picture} size="lg" preview />
         ) : (
@@ -85,34 +85,43 @@ export function ChatPictureSetting({ session }: { session: ChatSession }) {
           </span>
         )}
         <div className="flex min-w-0 flex-col">
-          <span className="text-xs text-muted">Cover Image for this chat</span>
-          <span className="leading-5 font-medium [overflow-wrap:anywhere]">
+          <h2
+            title={name}
+            className={named ? "sr-only" : "line-clamp-2 text-lg leading-snug font-semibold [overflow-wrap:anywhere]"}
+          >
+            {name} <KindBadge kind={view.chat?.kind} />
+          </h2>
+          <span className={named ? "text-sm text-muted" : "sr-only"}>
             {picture !== null ? "Custom image" : `The ${portraits}`}
           </span>
-        </div>
-        <div className="col-span-2 flex h-9 justify-end gap-1 @min-[24rem]:col-span-1">
-          <Button
-            hint={
-              picture !== null
-                ? "Picks another cover image for this chat. PNG, JPEG, GIF or WebP, up to 16 MB."
-                : `Picks a cover image shown for this chat in lists and its header, on every branch, in place of the ${portraits}. PNG, JPEG, GIF or WebP, up to 16 MB.`
-            }
-            disabled={chatId === null}
-            pending={pending}
-            onClick={() => picker.current?.click()}
-          >
-            {picture !== null ? "Change" : "Pick custom image"}
-          </Button>
-          {picture !== null && (
+          <div className="flex flex-wrap items-center gap-x-2">
             <Button
+              size="chip"
               variant="ghost"
-              hint={`Goes back to the ${portraits}. The image stays in the chat’s messages if it was used there.`}
-              disabled={pending}
-              onClick={() => void set(null, true)}
+              className="text-accent!"
+              hint={
+                picture !== null
+                  ? "Picks another cover image for this chat. PNG, JPEG, GIF or WebP, up to 16 MB."
+                  : `Picks a cover image shown for this chat in lists and its header, on every branch, in place of the ${portraits}. PNG, JPEG, GIF or WebP, up to 16 MB.`
+              }
+              disabled={chatId === null}
+              pending={pending}
+              onClick={() => picker.current?.click()}
             >
-              Remove
+              {picture !== null ? "Change cover" : "Add cover"}
             </Button>
-          )}
+            {picture !== null && (
+              <Button
+                size="chip"
+                variant="ghost"
+                hint={`Goes back to the ${portraits}. The image stays in the chat’s messages if it was used there.`}
+                disabled={pending}
+                onClick={() => void set(null, true)}
+              >
+                Remove
+              </Button>
+            )}
+          </div>
         </div>
         <input
           ref={picker}

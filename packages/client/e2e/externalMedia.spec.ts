@@ -231,7 +231,7 @@ for (const width of [1440])
         .toBe(80)
       expect([...attempts.values()].every((count) => count >= 2)).toBe(true)
       const settings = await openPanel(page, "This chat")
-      const chatChoice = settings.getByRole("combobox", { name: "Images from other sites in this chat" })
+      const chatChoice = settings.getByRole("combobox", { name: "External media" })
       await chatChoice.click()
       await page.getByRole("option", { name: "Block", exact: true }).click()
       await expect(article.getByText("Images from other sites are blocked.", { exact: true })).toBeAttached()
@@ -239,9 +239,9 @@ for (const width of [1440])
         scope: '[role="tabpanel"][aria-label="This chat"]'
       })
       await page.reload()
-      await expect(
-        (await openPanel(page, "This chat")).getByRole("combobox", { name: "Images from other sites in this chat" })
-      ).toHaveText("Block")
+      await expect((await openPanel(page, "This chat")).getByRole("combobox", { name: "External media" })).toHaveText(
+        "Block"
+      )
       const iface = await openPanel(page, "Display")
       await expandDisplaySection(page, "Formatting & media")
       const account = iface.getByRole("switch", { name: "Images from other sites", exact: true })

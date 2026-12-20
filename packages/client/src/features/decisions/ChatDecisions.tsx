@@ -14,7 +14,8 @@ import type { AppError } from "../../errors.ts"
 import { Switch } from "../../ui/Choice.tsx"
 import { Fieldset } from "../../ui/Field.tsx"
 import { Tooltip } from "../../ui/Tooltip.tsx"
-import type { ChatSession } from "../chat/session.ts"
+import type { ChatSettingProps } from "../chat/presentation.tsx"
+import { ChatSettingRow } from "../chat/ChatSettingRow.tsx"
 import { pointsAtom, settingsAtom } from "./data.ts"
 
 /** What the setting does, when, and what the model sees: one example, no internals. */
@@ -55,7 +56,7 @@ export const withDecision = (
   ...off.filter((other) => !points.some((point) => point.id === other) && other !== id)
 ]
 
-export function ChatDecisions({ session }: { session: ChatSession }) {
+export function ChatDecisions({ session, openDetail }: ChatSettingProps) {
   const cast: Cast | null = useSyncExternalStore(session.subscribe, () => session.snapshot().cast)
   const points = useAtomValue(pointsAtom)
   const settings = useAtomValue(settingsAtom)
@@ -64,7 +65,38 @@ export function ChatDecisions({ session }: { session: ChatSession }) {
   if (cast === null || !AsyncResult.isSuccess(points) || !AsyncResult.isSuccess(settings)) return null
   const off = cast.decisionsOff ?? []
   const rows = chatDecisionRows(points.value, settings.value, off)
-  if (rows.length === 0) return null
+  if (rows.length === 0)
+    return openDetail ? (
+      <Link
+        to="/settings/connections"
+        className="flex min-h-10 items-center px-2 text-sm text-accent hover:underline focus-visible:ring-2 focus-visible:ring-focus"
+      >
+        Set up decision models
+      </Link>
+    ) : (
+      <p className="text-sm text-muted">
+        No decision models are enabled.{" "}
+        <Link className="text-accent hover:underline" to="/settings/connections">
+          Decision connections
+        </Link>
+      </p>
+    )
+  if (openDetail) {
+    const enabled = rows.filter((row) => row.on)
+    return (
+      <ChatSettingRow
+        detail="decisions"
+        open={openDetail}
+        summary={
+          enabled.length === 0
+            ? "Off for this branch"
+            : enabled.length === 1
+              ? enabled[0]!.point.label
+              : `${enabled.length} decisions enabled`
+        }
+      />
+    )
+  }
   const change = async (id: string, on: boolean) => {
     setPending(true)
     const outcome = await session.changeCast({ _tag: "DecisionPoints", off: withDecision(points.value, off, id, on) })

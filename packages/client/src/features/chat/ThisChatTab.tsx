@@ -4,16 +4,14 @@ import { PersonaBadge } from "../../ui/PersonaBadge.tsx"
 import { useUserDraft, UserDraftNotices, UserDraftUndo } from "../editor/userDraft.tsx"
 import { SlotOutlet } from "../../slots.tsx"
 import { chatSettingSections, summarySettingFields } from "./presentation.tsx"
-// The side panel's "This chat" tab (DESIGN §5.4, §8; DATA-MODEL §5.3, §5.4): first what a
-// person touches (the chat's name, who they play, summaries on or off), then what few need,
-// collapsed. Each section is registered (`chatSettingSections`), so a plugin can add or replace one.
-// A change is a state event at the leaf shown, so from there on, on this branch.
-// The context assembler reads them; this only writes them.
+import { Icon } from "../../ui/Icon.tsx"
+import { ChatSettingRow, chatDetails, type ChatDetail } from "./ChatSettingRow.tsx"
+import { contextChoices } from "./contextChoices.ts"
 import type { CastChange } from "@dreamspan/shared/chatSetupApi.ts"
 import type { ForkId } from "@dreamspan/shared/chat.ts"
 import { BUILTIN_SUMMARY_INSTRUCTION, resolveLcm } from "@dreamspan/shared/lcmSettings.ts"
 import type { LcmSettingsView } from "@dreamspan/shared/lcm.ts"
-import { type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from "react"
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react"
 import { useAction } from "../../actions.tsx"
 import type { AppError } from "../../errors.ts"
 import { Button } from "../../ui/Button.tsx"
@@ -25,18 +23,15 @@ import { INSTRUCTION_FIELD, instructionTarget } from "./instructionDraft.ts"
 import { Avatar } from "../../ui/Avatar.tsx"
 import { Field, Fieldset } from "../../ui/Field.tsx"
 import { Disclosure } from "../../ui/Surface.tsx"
-import { useOpenPlace } from "../editor/durable.tsx"
+import { useOpenChoice, useOpenPlace } from "../editor/durable.tsx"
 import { Loading } from "../../ui/Spinner.tsx"
 import { useCast } from "./cast.ts"
-import { chatDisplayName } from "./chatTitle.ts"
 import { EnableLcmDialog } from "./EnableLcmDialog.tsx"
 import { type Write } from "./LcmFields.tsx"
 import { useShowPanel } from "./panels.tsx"
 import { PersonaSwitch } from "./PersonaSwitch.tsx"
 import type { ChatSession } from "./session.ts"
-import { kindTitle, summarizes, useChatKindLook } from "./kindLooks.ts"
-import { useTitledAbove } from "../../ui/titledContainer.tsx"
-import { KindBadge } from "./KindBadge.tsx"
+import { summarizes, useChatKindLook } from "./kindLooks.ts"
 import { ModelSelect } from "../pickers/ModelPicker.tsx"
 import { modelValue, parseModelValue, useModelChoices } from "./modelChoices.ts"
 
@@ -180,7 +175,7 @@ function PanelLink({ panel, children }: { panel: string; children: ReactNode }) 
 }
 
 /**
- * The chat's name, and who you play in it (`{{user}}`): what a chat is, before how it's sent.
+ * Who you play in this chat (`{{user}}`).
  * Renaming stays with the name at the top of the chat, which also asks about the chat's group.
  */
 export function ChatIdentity({ session }: { session: ChatSession }) {
@@ -188,16 +183,8 @@ export function ChatIdentity({ session }: { session: ChatSession }) {
   const cast = view.cast
   const personaId = cast?.playedByMe[0] ?? null
   const persona = personaId === null ? undefined : cast?.cards.find((card) => card.entityId === personaId)
-  // The phone's sheet is titled with the chat's name already (kindTitle): not shown twice there.
-  const named = useTitledAbove(kindTitle(chatDisplayName(view), view.chat?.kind))
   return (
-    <section aria-label="This chat" className="flex flex-col gap-4">
-      <h2
-        title={chatDisplayName(view)}
-        className={named ? "sr-only" : "line-clamp-2 text-lg leading-snug font-semibold [overflow-wrap:anywhere]"}
-      >
-        {chatDisplayName(view)} <KindBadge kind={view.chat?.kind} />
-      </h2>
+    <section aria-label="This chat" className="py-2">
       <div
         role="group"
         aria-label="Your persona"
@@ -209,12 +196,14 @@ export function ChatIdentity({ session }: { session: ChatSession }) {
             name={persona.name}
             mediaId={persona.avatarMediaId}
             crop={persona.avatarCrop}
-            size="lg"
+            size="sm"
           />
         )}
         <div className="flex min-w-0 flex-1 flex-col">
           {persona ? <PersonaBadge played /> : <span className="text-xs text-muted">You play</span>}
-          <span className="font-medium [overflow-wrap:anywhere]">{persona?.name ?? (cast ? "No persona" : "…")}</span>
+          <span className="text-sm font-medium [overflow-wrap:anywhere]">
+            {persona?.name ?? (cast ? "No persona" : "…")}
+          </span>
         </div>
         <PersonaSwitch session={session} trigger="Switch persona" place="this-chat" />
       </div>
@@ -234,8 +223,9 @@ export function SummariesSwitch({ session }: { session: ChatSession }) {
   // A kind whose summaries stay off (a workshop) has no switch to offer.
   if (!summarizes(view.chat)) return null
   return (
-    <section aria-label="Summaries" className="flex flex-col gap-2">
+    <section aria-label="Summaries" className="flex flex-col gap-2 border-t border-border py-2">
       <Switch
+        trailing
         checked={enabled}
         onCheckedChange={(on) => {
           if (on && view.leafSlotId !== null) return setEnabling(true)
@@ -249,7 +239,7 @@ export function SummariesSwitch({ session }: { session: ChatSession }) {
             })
         }}
         about="Keep the story in context as the chat grows."
-        description={<PanelLink panel="summaries">Summaries</PanelLink>}
+        description={<PanelLink panel="summaries">View summaries and settings</PanelLink>}
       >
         Summarize older messages
       </Switch>
@@ -371,7 +361,7 @@ export function RolesSetting({ session }: { session: ChatSession }) {
     setError(outcome.ok ? null : outcome.error)
   }
   return (
-    <Disclosure title="Advanced: message roles">
+    <Disclosure title="Message roles">
       <section aria-label="Roles" className="flex flex-col gap-2">
         <RadioGroup
           aria-label="Message roles"
@@ -439,13 +429,131 @@ export function MergeLayoutSetting({ session }: { session: ChatSession }) {
   )
 }
 
-export function ThisChatTab({ session }: { session: ChatSession; active: boolean }) {
-  // A kind leaves out the sections it doesn't use (kindLooks.ts): a workshop's tools aren't the story's.
-  const kind = useSyncExternalStore(session.subscribe, () => session.snapshot().chat?.kind)
-  const look = useChatKindLook(kind)
+// The same registered sections own the editors and their writes. Unclassified
+// contributions stay on the overview, in registration order.
+const groups: Record<ChatDetail, string[]> = {
+  context: ["settings.context", "settings.merge-layout"],
+  thinking: ["settings.thinking-preservation"],
+  access: ["settings.agent-permissions"],
+  prompt: ["settings.card-layout", "settings.html-depth", "settings.macro-bindings", "settings.roles"],
+  decisions: ["settings.decisions"]
+}
+const quick = ["settings.picture", "settings.chat", "settings.who-replies", "settings.summaries"]
+const media = "settings.external-media"
+const builtins = [...quick, ...Object.values(groups).flat(), media]
+const caption = "mt-4 mb-1 text-xs font-semibold tracking-wide text-muted uppercase"
+
+function promptSummary(cast: NonNullable<ReturnType<ChatSession["snapshot"]>["cast"]>) {
+  const role = cast.rolesProjection ?? "by_writer"
+  const html = cast.htmlDepth
   return (
-    <div className="flex flex-col gap-6">
-      <SlotOutlet slot={chatSettingSections} props={{ session }} except={look?.hides ?? []} />
+    [
+      cast.cardsRotation && "Card swap",
+      html &&
+        html.mode !== "as_written" &&
+        `${html.mode === "text" ? "Text only" : "No panels"} after ${html.n} ${html.n === 1 ? "message" : "messages"}`,
+      (cast.macroBindings.user !== undefined || cast.macroBindings.char !== undefined) && "Pinned names",
+      role !== "by_writer" &&
+        (cast.roleProjections?.find((item) => item.id === role)?.label ?? `${role} (not installed)`)
+    ]
+      .filter(Boolean)
+      .join(" · ") || "Cards, names, message roles and HTML"
+  )
+}
+
+export function ThisChatTab({ session, active }: { session: ChatSession; active: boolean }) {
+  const { chat, cast } = useSyncExternalStore(session.subscribe, session.snapshot)
+  const hidden = useChatKindLook(chat?.kind)?.hides ?? []
+  const registry = useSyncExternalStore(chatSettingSections.subscribe, chatSettingSections.snapshot)
+  const visible = (id: string) => !hidden.includes(id) && registry.entries.some((entry) => entry.id === id)
+  const [selected, select] = useOpenChoice(`chat-settings:${session.id}:`)
+  const detail = (Object.keys(groups) as ChatDetail[]).find((key) => key === selected && groups[key].some(visible))
+  const root = useRef<HTMLDivElement>(null)
+  const previous = useRef(detail)
+  const scroll = useRef(0)
+  useLayoutEffect(() => {
+    const from = previous.current
+    previous.current = detail
+    if (!active || from === detail) return
+    const panel = root.current?.closest('[role="tabpanel"]')
+    if (panel) panel.scrollTop = detail ? 0 : scroll.current
+    root.current
+      ?.querySelector<HTMLElement>(detail ? "[data-chat-back]" : `[data-chat-detail="${from}"]`)
+      ?.focus({ preventScroll: true })
+  }, [active, detail])
+  const open = (key: ChatDetail) => {
+    scroll.current = root.current?.closest('[role="tabpanel"]')?.scrollTop ?? 0
+    select(key)
+  }
+  const section = (id: string, key?: ChatDetail) =>
+    visible(id) ? (
+      <SlotOutlet
+        key={id}
+        slot={chatSettingSections}
+        only={id}
+        props={key ? { session, openDetail: () => open(key) } : { session }}
+      />
+    ) : null
+  const context = cast && contextChoices(cast)
+  const contextLabel = context?.options.find((option) => option.value === context.value)?.label
+  return (
+    <div ref={root}>
+      {detail ? (
+        <div className="flex flex-col gap-4">
+          <div className="flex flex-col gap-1">
+            <button
+              type="button"
+              data-chat-back
+              onClick={() => select(null)}
+              className="flex min-h-9 items-center gap-1 self-start rounded-sm text-sm font-medium text-accent outline-none hover:underline focus-visible:ring-2 focus-visible:ring-focus"
+            >
+              <Icon name="left" size={16} />
+              This chat
+            </button>
+            <h2 className="text-lg font-semibold">{chatDetails[detail].title}</h2>
+          </div>
+          {groups[detail].map((id) => section(id))}
+        </div>
+      ) : (
+        <>
+          <div className="max-w-controls">
+            {quick.map((id) => section(id))}
+            <h3 className={caption}>On this branch</h3>
+            <div className="flex flex-col divide-y divide-border">
+              {groups.context.some(visible) && (
+                <ChatSettingRow
+                  detail="context"
+                  open={() => open("context")}
+                  summary={
+                    context?.value === "separate"
+                      ? "Each character sees their own scenes"
+                      : (contextLabel ?? "Chat history and scene presence")
+                  }
+                />
+              )}
+              {section("settings.thinking-preservation", "thinking")}
+              {section("settings.agent-permissions", "access")}
+              {groups.prompt.some(visible) && (
+                <ChatSettingRow
+                  detail="prompt"
+                  open={() => open("prompt")}
+                  summary={cast ? promptSummary(cast) : "Loading…"}
+                />
+              )}
+              {section("settings.decisions", "decisions")}
+            </div>
+            {visible(media) && (
+              <>
+                <h3 className={caption}>All branches</h3>
+                {section(media)}
+              </>
+            )}
+          </div>
+          <div className="flex flex-col gap-4 not-empty:mt-4">
+            <SlotOutlet slot={chatSettingSections} props={{ session }} except={[...hidden, ...builtins]} />
+          </div>
+        </>
+      )}
     </div>
   )
 }

@@ -1405,7 +1405,7 @@ test.describe("synthetic library and every app surface", () => {
           await row.getByRole("button", { name: /^Merged “/ }).click()
           await expect(row.getByRole("list", { name: /^Messages of / })).toBeVisible()
           await audit("chatmerge-timeline", "article[data-merge]")
-          await openPanel(page, "This chat")
+          await (await openPanel(page, "This chat")).getByRole("button", { name: /^Who sees what/ }).click()
           await expect(page.getByRole("radiogroup", { name: "Merged chats" })).toBeVisible()
           await audit("chatmerge-setting", 'section[aria-label="Merged chats"]')
           return
@@ -1924,10 +1924,9 @@ test.describe("synthetic library and every app surface", () => {
           await go("group-chat-header", `/chats/${chatId}`)
           const settings = await openPanel(page, "This chat")
           await audit("panel-This chat")
-          await settings.getByRole("switch", { name: "Tools", exact: true }).click()
-          await expect(settings.getByRole("group", { name: "Allowed tools" })).toBeVisible()
+          await settings.getByRole("button", { name: /^Prompt details/ }).click()
           await settings.getByRole("switch", { name: /^Card swap/ }).click()
-          await audit("panel-This chat-tools")
+          await audit("panel-This chat-prompt")
           return
         }
         if (process.env.LAYOUT_AUDIT_REPLY_SETTINGS_ONLY === "1") {

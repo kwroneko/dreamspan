@@ -146,6 +146,7 @@ for (const [width, theme] of [
 
     // The chat's settings offer the layout now.
     const panel = await openPanel(page, "This chat")
+    await panel.getByRole("button", { name: /^Who sees what/ }).click()
     const layouts = panel.getByRole("radiogroup", { name: "Merged chats" })
     await expect(layouts.getByRole("radio", { name: /^Parallel span/ })).toBeChecked()
     await layouts.getByRole("radio", { name: /^Block at the join/ }).click()

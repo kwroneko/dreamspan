@@ -1,11 +1,18 @@
 // Links to the existing reply controls; turn picking is not duplicated in chat settings.
-import { Link, useNavigate } from "@tanstack/react-router"
+import { useNavigate } from "@tanstack/react-router"
 import { Button } from "../../ui/Button.tsx"
-import { Fieldset } from "../../ui/Field.tsx"
-import { Tooltip } from "../../ui/Tooltip.tsx"
+import { Icon } from "../../ui/Icon.tsx"
+import { defaultSpeaker, nameOf, replyFaces, useCast } from "./cast.ts"
+import { useComposerChoice } from "./speaker.ts"
+import type { ChatSession } from "./session.ts"
 import { useWorkbenchTab } from "../workbench/tab.tsx"
 
-export function ReplyChoicesSetting() {
+export function ReplyChoicesSetting({ session }: { session: ChatSession }) {
+  const view = useCast()
+  const choice = useComposerChoice(session)
+  const faces = replyFaces(view.cast, choice.speaker ?? defaultSpeaker(view.cast))
+  const picked = choice.replyFrom && faces.includes(choice.replyFrom) ? nameOf(view, choice.replyFrom) : null
+  const label = !choice.loaded ? "…" : (picked ?? (choice.noReplies ? "No one" : "Auto"))
   const navigate = useNavigate()
   const tab = useWorkbenchTab()
   const choose = async () => {
@@ -26,25 +33,23 @@ export function ReplyChoicesSetting() {
     }, 250)
   }
   return (
-    <section aria-label="Who replies">
-      <Fieldset
-        legend="Who replies"
-        about="Choose Auto, No one or a character under Next in the composer. Decision connections can help Auto choose who replies."
+    <div
+      role="group"
+      aria-label="Who replies"
+      className="flex min-h-11 items-center justify-between gap-2 border-t border-border py-2 text-sm"
+    >
+      <span className="shrink-0">Next reply</span>
+      <Button
+        variant="ghost"
+        className="min-w-0 shrink! text-accent!"
+        aria-label="Choose next reply"
+        disabled={!choice.loaded || (!faces.length && !choice.noReplies)}
+        hint={`Next reply: ${label}. Opens the next-reply picker in the composer.`}
+        onClick={() => void choose()}
       >
-        <div className="flex flex-wrap items-center gap-2">
-          <Button variant="ghost" hint="Opens the next-reply picker in the composer." onClick={() => void choose()}>
-            Choose next reply
-          </Button>
-          <Tooltip label="Opens connections, where decision models and their decision points are set.">
-            <Link
-              to="/settings/connections"
-              className="text-sm text-accent hover:underline focus-visible:ring-2 focus-visible:ring-focus"
-            >
-              Decision connections
-            </Link>
-          </Tooltip>
-        </div>
-      </Fieldset>
-    </section>
+        <span className="truncate">{label}</span>
+        <Icon name="down" size={14} className="shrink-0" />
+      </Button>
+    </div>
   )
 }

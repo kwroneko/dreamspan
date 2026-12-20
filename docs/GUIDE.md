@@ -33,6 +33,18 @@ Your model provider receives the context needed to answer, which may include mes
 - **On a computer**, open **Import → Import a SillyTavern folder → Choose the folder**. Select your SillyTavern profile folder and review the import. This brings over supported characters, personas, chats, groups, lorebooks and chat-completion presets. Set up the provider key separately.
 - **On a phone**, use **Import → Import files** for individual character cards (PNG, JSON or CHARX), lorebooks and chat-completion presets. To bring over existing chat history, use the folder importer from a desktop browser.
 
+## Change settings for a story
+
+Open **This chat** in the side panel to switch personas, choose the next reply or turn summaries on or off. Select a row to change its settings, then use **← This chat** to return.
+
+- **Who sees what** controls whether characters share the whole conversation or only see scenes they were in. Merged chats also have a layout choice here.
+- **Thinking across turns** controls how much prior reasoning goes back to the model. Open it to review any warnings.
+- **Model access** appears for workflows with applicable tools. Check what the model can edit, restore individual permissions with **Reset**, or choose a read-only reference folder when supported.
+- **Prompt details** controls card swap, HTML in older messages, names in prompts and message roles.
+- **Decision models** lets you turn configured decisions off for this branch. Set up new ones in **Settings → Connections**.
+
+The cover image and **External media** setting apply across branches. Allowing external media means that loading images or audio contacts other sites.
+
 ## Automatic summaries and costs
 
 Dreamspan uses layered summaries, sometimes called LCM, to fit long stories into a model's context. Older messages are summarized, and groups of older summaries can be condensed again. You can still read the original messages in the chat. The model can miss details that a summary leaves out.

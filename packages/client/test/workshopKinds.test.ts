@@ -79,6 +79,7 @@ describe("chat kind looks", () => {
       "composer.tools",
       "composer.context",
       "composer.cache",
+      "composer.thinking-health",
       "composer.next"
     ])
     expect(strip("workshop")).toEqual([
@@ -88,6 +89,7 @@ describe("chat kind looks", () => {
       "composer.preset",
       "composer.context",
       "composer.cache",
+      "composer.thinking-health",
       "workshop.capabilities",
       "workshop.folder"
     ])
@@ -222,6 +224,7 @@ describe("chat kind looks", () => {
               "composer.refusalRetry",
               "composer.preset",
               "composer.context",
+              "composer.thinking-health",
               "composer.next",
               "workshop.capabilities"
             ])

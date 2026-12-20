@@ -583,7 +583,8 @@ for (const theme of ["dark"] as const)
         await drag(page, grip, -1000)
         expect(await now(grip)).toBeGreaterThan(viewport === 2560 ? 1400 : 640)
       }
-      await chat.getByText("Advanced: names in prompts", { exact: true }).click()
+      await chat.getByRole("button", { name: /^Prompt details/ }).click()
+      await chat.getByText("Names in prompts", { exact: true }).click()
       await capture("names", chat.getByRole("textbox", { name: "Your name in prompts" }))
 
       const card = await openTab(page, "Mira")

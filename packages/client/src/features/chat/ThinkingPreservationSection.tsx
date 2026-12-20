@@ -18,9 +18,10 @@ import { Button } from "../../ui/Button.tsx"
 import { Field, Fieldset, Input } from "../../ui/Field.tsx"
 import { Popover } from "../../ui/Popover.tsx"
 import { Segmented } from "../../ui/Segmented.tsx"
-import { Card, CardHeader, Disclosure } from "../../ui/Surface.tsx"
+import { Card, CardHeader } from "../../ui/Surface.tsx"
 import { showToast } from "../../ui/Toast.tsx"
-import { useOpenPlace } from "../editor/durable.tsx"
+import { ChatSettingRow } from "./ChatSettingRow.tsx"
+import type { ChatSettingProps } from "./presentation.tsx"
 import type { SummaryDefaultsProps } from "./ChatDefaults.tsx"
 import { chipClass } from "./nextReplyStrip.tsx"
 import type { ChatSession, ChatView } from "./session.ts"
@@ -70,11 +71,10 @@ function BindingHelpPopover({ trigger = "What’s this?" }: { trigger?: string }
  * Sidebar Thinking preservation & Thinking Health section in `This chat`.
  * Also synchronizes between-turn persisted `turn_reminders` into the timeline store.
  */
-export function ThinkingPreservationSection({ session }: { session: ChatSession }) {
+export function ThinkingPreservationSection({ session, openDetail }: ChatSettingProps) {
   const view = useSyncExternalStore(session.subscribe, session.snapshot)
   const isWorkshop = chatKinds.get(view.chat?.kind ?? "")?.summaryTranscript === true
   const health = view.history?.thinking?.health ?? null
-  const [open, setOpen] = useOpenPlace(`thinking-preservation:${session.id}`)
   const [error, setError] = useState<AppError | null>(null)
   const [busy, setBusy] = useState(false)
 
@@ -116,7 +116,10 @@ export function ThinkingPreservationSection({ session }: { session: ChatSession 
       setError(result.error)
       return
     }
-    showToast({ title: "Summaries enabled", description: "Compaction mode set to Auto (provider-native when supported)." })
+    showToast({
+      title: "Summaries enabled",
+      description: "Compaction mode set to Auto (provider-native when supported)."
+    })
     void session.ensureNextContext()
   }
 
@@ -153,178 +156,183 @@ export function ThinkingPreservationSection({ session }: { session: ChatSession 
 
   const otherBlockers = (health?.blockers ?? []).filter((b) => b.code !== "ambiguous_binding")
 
+  if (openDetail) {
+    const issues =
+      mode === "off"
+        ? 0
+        : (health?.blockers.filter((b) => b.severity === "warning" || b.severity === "error").length ?? 0)
+    return (
+      <ChatSettingRow
+        detail="thinking"
+        open={openDetail}
+        summary={
+          mode === "off" ? "Off" : mode === "all" ? "All turns" : `Last ${lastN} ${lastN === 1 ? "reply" : "replies"}`
+        }
+        warning={issues ? `${issues} thinking health ${issues === 1 ? "issue" : "issues"}` : undefined}
+      />
+    )
+  }
   return (
-    <Disclosure title="Thinking & context" open={open} onOpenChange={setOpen}>
-      <section aria-label="Thinking preservation" className="flex flex-col gap-4">
-        <Fieldset
-          legend="Preserve thinking across turns"
-          about="Send prior replies' provider reasoning back to the model across turns when supported."
-        >
-          <Segmented
-            label="Preserve thinking across turns"
-            value={mode}
-            onValueChange={(next) => {
-              if (!busy) {
-                void write(next === "last_n" && lastN < 1 ? { mode: next, lastN: 5 } : { mode: next })
-              }
-            }}
-            options={[
-              { value: "off", label: "Off" },
-              { value: "last_n", label: "Last N" },
-              { value: "all", label: "All turns" }
-            ]}
-          />
-          {mode === "last_n" && (
-            <Field label="Number of recent replies">
-              <Input
-                type="number"
-                min={1}
-                max={200}
-                value={lastNText ?? String(lastN)}
-                disabled={busy}
-                onChange={(e) => setLastNText(e.target.value)}
-                onBlur={() => {
-                  const parsed = Math.max(1, Math.min(200, Math.floor(Number(lastNText ?? lastN) || 1)))
-                  setLastNText(null)
-                  if (parsed !== lastN) void write({ lastN: parsed })
-                }}
-              />
-            </Field>
+    <section aria-label="Thinking preservation" className="flex flex-col gap-4">
+      <Fieldset
+        legend="Preserve thinking across turns"
+        about="Send prior replies' provider reasoning back to the model across turns when supported."
+      >
+        <Segmented
+          label="Preserve thinking across turns"
+          value={mode}
+          onValueChange={(next) => {
+            if (!busy) {
+              void write(next === "last_n" && lastN < 1 ? { mode: next, lastN: 5 } : { mode: next })
+            }
+          }}
+          options={[
+            { value: "off", label: "Off" },
+            { value: "last_n", label: "Last N" },
+            { value: "all", label: "All turns" }
+          ]}
+        />
+        {mode === "last_n" && (
+          <Field label="Number of recent replies">
+            <Input
+              type="number"
+              min={1}
+              max={200}
+              value={lastNText ?? String(lastN)}
+              disabled={busy}
+              onChange={(e) => setLastNText(e.target.value)}
+              onBlur={() => {
+                const parsed = Math.max(1, Math.min(200, Math.floor(Number(lastNText ?? lastN) || 1)))
+                setLastNText(null)
+                if (parsed !== lastN) void write({ lastN: parsed })
+              }}
+            />
+          </Field>
+        )}
+      </Fieldset>
+
+      {health && (
+        <div className="flex flex-col gap-2.5 rounded-md border border-border bg-surface p-3 text-sm">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-medium text-text">Thinking health</span>
+            <BindingHelpPopover />
+          </div>
+          <dl className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
+            <dt className="text-muted">Preserved</dt>
+            <dd className="text-text">
+              {health.mode === "off"
+                ? "Off"
+                : health.totalCount === 0
+                  ? "Ready (no thinking yet)"
+                  : health.preservedSinceNumber != null
+                    ? `${health.preservedCount} ${health.preservedCount === 1 ? "turn" : "turns"} (since #${health.preservedSinceNumber})`
+                    : `${health.preservedCount} / ${health.totalCount} ${health.totalCount === 1 ? "turn" : "turns"}`}
+            </dd>
+            <dt className="text-muted">Prefix rule</dt>
+            <dd className="text-text">
+              {health.binding === "prefix_bound" ? "Prefix-locked" : "Unrestricted"}
+              <span className="ml-1 text-muted">
+                ({health.bindingSource === "unknown" ? "auto" : health.bindingSource})
+              </span>
+            </dd>
+            {health.compactionActive !== "none" && (
+              <>
+                <dt className="text-muted">Compaction</dt>
+                <dd className="text-text">
+                  {health.compactionActive === "native"
+                    ? "Provider native"
+                    : health.compactionActive === "degraded"
+                      ? "Handoff (readable)"
+                      : "LCM"}
+                </dd>
+              </>
+            )}
+          </dl>
+          {health.compactionNote && <p className="text-xs text-muted">{health.compactionNote}</p>}
+
+          {otherBlockers.length > 0 && (
+            <ul aria-label="Thinking health notes" className="flex flex-col gap-1.5">
+              {otherBlockers.map((blocker, idx) => (
+                <li
+                  key={`${blocker.code}-${idx}`}
+                  className={`flex flex-col gap-1.5 rounded-sm border px-2 py-1.5 text-xs ${
+                    blocker.severity === "error"
+                      ? "border-danger/40 bg-danger/5 text-danger"
+                      : blocker.severity === "warning"
+                        ? "border-warning/40 bg-warning/5 text-warning"
+                        : "border-border bg-surface-raised text-muted"
+                  }`}
+                >
+                  <span>{blocker.message}</span>
+                  {blocker.code === "summaries_off" && (
+                    <div className="flex flex-wrap gap-1.5">
+                      <Button
+                        variant="ghost"
+                        className="h-7 px-2 text-xs"
+                        disabled={busy}
+                        onClick={() => void enableNativeCompaction()}
+                      >
+                        Enable native compaction
+                      </Button>
+                    </div>
+                  )}
+                  {blocker.code === "lore_above_history" && (
+                    <div className="flex flex-wrap gap-1.5">
+                      <Button
+                        variant="ghost"
+                        className="h-7 px-2 text-xs"
+                        disabled={busy}
+                        onClick={() => void keepLoreBelowHistory()}
+                      >
+                        Keep lore below history
+                      </Button>
+                    </div>
+                  )}
+                  {blocker.code === "sliding_note" && (health.depthNotes?.length ?? 0) > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {(health.depthNotes ?? []).map((note) => (
+                        <Button
+                          key={note.entity}
+                          variant="ghost"
+                          className="h-7 px-2 text-xs"
+                          disabled={busy}
+                          onClick={() => void moveNoteToTail(note)}
+                        >
+                          {(health.depthNotes?.length ?? 0) === 1 ? "Move to tail" : `Move “${note.title}” to tail`}
+                        </Button>
+                      ))}
+                    </div>
+                  )}
+                </li>
+              ))}
+            </ul>
           )}
-        </Fieldset>
 
-        {health && (
-          <div className="flex flex-col gap-2.5 rounded-md border border-border bg-surface p-3 text-sm">
-            <div className="flex items-center justify-between gap-2">
-              <span className="font-medium text-text">Thinking health</span>
-              <BindingHelpPopover />
-            </div>
-            <dl className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
-              <dt className="text-muted">Preserved</dt>
-              <dd className="text-text">
-                {health.mode === "off"
-                  ? "Off"
-                  : health.totalCount === 0
-                    ? "Ready (no thinking yet)"
-                    : health.preservedSinceNumber != null
-                      ? `${health.preservedCount} ${health.preservedCount === 1 ? "turn" : "turns"} (since #${health.preservedSinceNumber})`
-                      : `${health.preservedCount} / ${health.totalCount} ${health.totalCount === 1 ? "turn" : "turns"}`}
-              </dd>
-              <dt className="text-muted">Prefix rule</dt>
-              <dd className="text-text">
-                {health.binding === "prefix_bound" ? "Prefix-locked" : "Unrestricted"}
-                <span className="ml-1 text-muted">
-                  ({health.bindingSource === "unknown" ? "auto" : health.bindingSource})
-                </span>
-              </dd>
-              {health.compactionActive !== "none" && (
-                <>
-                  <dt className="text-muted">Compaction</dt>
-                  <dd className="text-text">
-                    {health.compactionActive === "native"
-                      ? "Provider native"
-                      : health.compactionActive === "degraded"
-                        ? "Handoff (readable)"
-                        : "LCM"}
-                  </dd>
-                </>
-              )}
-            </dl>
-            {health.compactionNote && <p className="text-xs text-muted">{health.compactionNote}</p>}
-
-            {otherBlockers.length > 0 && (
-              <ul aria-label="Thinking health notes" className="flex flex-col gap-1.5">
-                {otherBlockers.map((blocker, idx) => (
-                  <li
-                    key={`${blocker.code}-${idx}`}
-                    className={`flex flex-col gap-1.5 rounded-sm border px-2 py-1.5 text-xs ${
-                      blocker.severity === "error"
-                        ? "border-danger/40 bg-danger/5 text-danger"
-                        : blocker.severity === "warning"
-                          ? "border-warning/40 bg-warning/5 text-warning"
-                          : "border-border bg-surface-raised text-muted"
-                    }`}
-                  >
-                    <span>{blocker.message}</span>
-                    {blocker.code === "summaries_off" && (
-                      <div className="flex flex-wrap gap-1.5">
-                        <Button
-                          variant="ghost"
-                          className="h-7 px-2 text-xs"
-                          disabled={busy}
-                          onClick={() => void enableNativeCompaction()}
-                        >
-                          Enable native compaction
-                        </Button>
-                      </div>
-                    )}
-                    {blocker.code === "lore_above_history" && (
-                      <div className="flex flex-wrap gap-1.5">
-                        <Button
-                          variant="ghost"
-                          className="h-7 px-2 text-xs"
-                          disabled={busy}
-                          onClick={() => void keepLoreBelowHistory()}
-                        >
-                          Keep lore below history
-                        </Button>
-                      </div>
-                    )}
-                    {blocker.code === "sliding_note" && (health.depthNotes?.length ?? 0) > 0 && (
-                      <div className="flex flex-wrap gap-1.5">
-                        {(health.depthNotes ?? []).map((note) => (
-                          <Button
-                            key={note.entity}
-                            variant="ghost"
-                            className="h-7 px-2 text-xs"
-                            disabled={busy}
-                            onClick={() => void moveNoteToTail(note)}
-                          >
-                            {(health.depthNotes?.length ?? 0) === 1
-                              ? "Move to tail"
-                              : `Move “${note.title}” to tail`}
-                          </Button>
-                        ))}
-                      </div>
-                    )}
+          {health.stages && health.stages.length > 1 && (
+            <div className="mt-1 flex flex-col gap-1 border-t border-border pt-2">
+              <span className="text-xs font-medium text-muted">Workflow stages</span>
+              <ul className="flex flex-col gap-1">
+                {health.stages.map((st) => (
+                  <li key={st.stageId} className="flex items-start justify-between gap-2 text-xs">
+                    <span className="min-w-0 truncate font-medium text-text">{st.stageName}</span>
+                    <span className={st.healthy ? "shrink-0 text-muted" : "shrink-0 text-warning"}>
+                      {st.mode === "off" ? "Off" : st.continuity === "persistent" ? "Persistent Agent" : "Per-turn"}
+                      {st.note ? ` — ${st.note}` : ""}
+                    </span>
                   </li>
                 ))}
               </ul>
-            )}
+            </div>
+          )}
+        </div>
+      )}
 
-            {health.stages && health.stages.length > 1 && (
-              <div className="mt-1 flex flex-col gap-1 border-t border-border pt-2">
-                <span className="text-xs font-medium text-muted">Workflow stages</span>
-                <ul className="flex flex-col gap-1">
-                  {health.stages.map((st) => (
-                    <li
-                      key={st.stageId}
-                      className="flex items-start justify-between gap-2 text-xs"
-                    >
-                      <span className="min-w-0 truncate font-medium text-text">{st.stageName}</span>
-                      <span className={st.healthy ? "shrink-0 text-muted" : "shrink-0 text-warning"}>
-                        {st.mode === "off"
-                          ? "Off"
-                          : st.continuity === "persistent"
-                            ? "Persistent Agent"
-                            : "Per-turn"}
-                        {st.note ? ` — ${st.note}` : ""}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
-          </div>
-        )}
-
-        {error && (
-          <p role="alert" className="text-sm text-danger">
-            {error.message}
-          </p>
-        )}
-      </section>
-    </Disclosure>
+      {error && (
+        <p role="alert" className="text-sm text-danger">
+          {error.message}
+        </p>
+      )}
+    </section>
   )
 }
 
@@ -364,7 +372,10 @@ export function ThinkingHealthChip({ view }: { view: ChatView }) {
         </p>
         <ul className="flex flex-col gap-1.5">
           {warnings.map((w, i) => (
-            <li key={`${w.code}-${i}`} className="rounded-sm border border-warning/40 bg-warning/5 px-2 py-1.5 text-xs text-warning">
+            <li
+              key={`${w.code}-${i}`}
+              className="rounded-sm border border-warning/40 bg-warning/5 px-2 py-1.5 text-xs text-warning"
+            >
               {w.message}
             </li>
           ))}
@@ -586,10 +597,7 @@ function TurnReminderNotice({ reminders }: { reminders: ReadonlyArray<TurnRemind
 
 function CompactionHandoffDivider({ note }: { note: string }) {
   return (
-    <div
-      role="status"
-      className="mx-auto my-2 flex w-full max-w-3xl items-center gap-3 px-4 text-xs text-muted"
-    >
+    <div role="status" className="mx-auto my-2 flex w-full max-w-3xl items-center gap-3 px-4 text-xs text-muted">
       <span className="h-px flex-1 bg-border" />
       <span className="rounded-md border border-border bg-surface px-2.5 py-1 text-text">{note}</span>
       <span className="h-px flex-1 bg-border" />

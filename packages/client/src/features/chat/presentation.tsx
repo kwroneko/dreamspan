@@ -22,7 +22,12 @@ export const castMemberNavigation = defineSlot<{
 export function ChatCardActions(props: ChatCardActionProps) {
   return <SlotOutlet slot={chatCardActions} props={props} />
 }
-export const chatSettingSections = defineSlot<{ session: ChatSession }>("chat.setting-sections")
+/** Optional sections can summarize their own live data on the overview. */
+export interface ChatSettingProps {
+  session: ChatSession
+  openDetail?: () => void
+}
+export const chatSettingSections = defineSlot<ChatSettingProps>("chat.setting-sections")
 /**
  * Sections of the request inspector above the sent messages, with its other facts about the
  * request (ContextPage.tsx): whose context it was (ContextViewSection.tsx), an agent reply's

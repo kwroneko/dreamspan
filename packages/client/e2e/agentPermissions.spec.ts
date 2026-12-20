@@ -1,6 +1,6 @@
 // What the model may change (spec/AGENTIC.md §4.3) in the browser: the card editor's Model may
 // change list (side panel and full editor), saved with the card; the chat's Model may change
-// section under Tools, starting from the card's and note's own settings, overriding them and
+// section under Model access, starting from the card's and note's own settings, overriding them and
 // Reset back to them; and a note the model wrote, listed in Notes only where the reply that wrote
 // it is shown, and never in the library's note list (the note editor's switcher). A
 // scripted loopback provider writes one note per reply. Layout audit on each surface, at 1440 and
@@ -194,14 +194,7 @@ for (const width of [1440, 390])
           const chatId = started.chat.id
           // A note of the user's own, which the library lists beside the model's, which it doesn't.
           yield* api.CreateChatNote({ chatId, title: `Lamp oil ${width} ${theme}`, content: "The lamp needs oil." })
-          const modes = yield* api.ListReplyTools({})
-          const defaultTools = modes.defaultTools
-          yield* api.ChangeCast({ chatId, slotId: null, change: { _tag: "AgentEnabled", on: true } })
-          yield* api.ChangeCast({
-            chatId,
-            slotId: null,
-            change: { _tag: "AgentTools", tools: [...defaultTools, "write_note", "edit_note", "edit_card"] }
-          })
+          yield* api.ChangeCast({ chatId, slotId: null, change: { _tag: "Workflow", ref: "builtin:story-tools" } })
           const path = yield* api.ReadPath({ chatId, leafSlotId: null, range: { _tag: "Bottom" }, limit: 5 })
           const reply = yield* api.Generate({ chatId, parentSlotId: path.entries.at(-1)!.slotId, branch: false })
           if (reply._tag !== "Posted") return yield* Effect.die("unexpected queue")
@@ -235,6 +228,7 @@ for (const width of [1440, 390])
 
       // The chat's section: the card's choice, the note the shown reply wrote, and a change of its own.
       const settings = await openPanel(page, "This chat")
+      await settings.getByRole("button", { name: /^Model access/ }).click()
       const chat = settings.getByRole("group", { name: "Model may change" })
       const fields = chat.getByRole("group", { name: `${name}'s card` })
       await expect(fields.getByRole("checkbox", { name: "Scenario" })).toBeChecked()
@@ -325,6 +319,8 @@ for (const width of [1440, 390])
       })
       // Keep it linked so the Notes panel's layout audit also checks its shared banner.
       // Card swap, the chat's card layout: a switch of its own, with or without tools.
+      await settings.getByRole("button", { name: "This chat", exact: true }).click()
+      await settings.getByRole("button", { name: /^Prompt details/ }).click()
       const swap = settings.getByRole("region", { name: "Cards" })
       await expect(swap.getByRole("switch", { name: "Card swap" })).not.toBeChecked()
       await swap.getByRole("switch", { name: "Card swap" }).click()

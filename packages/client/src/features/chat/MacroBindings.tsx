@@ -94,7 +94,7 @@ export function MacroBindings({ session }: { session: ChatSession }) {
   const [open, setOpen] = useOpenPlace(`macro-names:${session.id}`)
   if (!cast) return null
   return (
-    <Disclosure title="Advanced: names in prompts" open={open} onOpenChange={setOpen}>
+    <Disclosure title="Names in prompts" open={open} onOpenChange={setOpen}>
       <section aria-label="Names in prompts" className="flex flex-col gap-4">
         {(["user", "char"] as const).map((name) => (
           <Binding

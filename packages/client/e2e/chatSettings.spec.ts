@@ -12,8 +12,8 @@ import { ADMIN, apiLogin, serverPerFile, withAdmin } from "./support/server.ts"
 
 const server = serverPerFile(withAdmin)
 
-for (const width of [1440])
-  for (const theme of ["light"] as const) {
+for (const width of [1440, 390])
+  for (const theme of [width === 390 ? "dark" : "light"] as const) {
     test(`chat settings at ${width} ${theme}`, async ({ page }, info) => {
       test.setTimeout(120_000)
       await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
@@ -44,13 +44,10 @@ for (const width of [1440])
       await page.goto(`${server().url}/chats/${chat.id}`)
       let settings = await openPanel(page, "This chat")
       await expect(settings.getByRole("combobox", { name: "Reply mode" })).toHaveCount(0)
-      await expect(
-        settings.getByRole("radiogroup", { name: "Context" }).getByRole("radio", { name: /^One shared context/ })
-      ).toBeChecked()
-      const tools = () => settings.getByRole("switch", { name: "Tools", exact: true })
+      const back = () => settings.getByRole("button", { name: "This chat", exact: true }).click()
+      const prompt = () => settings.getByRole("button", { name: /^Prompt details/ })
+      const context = () => settings.getByRole("button", { name: /^Who sees what/ })
       const swap = () => settings.getByRole("switch", { name: /^Card swap/ })
-      await expect(tools()).not.toBeChecked()
-      await expect(swap()).not.toBeChecked()
       const audit = async (name: string) => {
         await expectLayout(page, info, name, { scope: '[role="tabpanel"][aria-label="This chat"]' })
         if (process.env.SCREENSHOT_DIR) {
@@ -59,33 +56,52 @@ for (const width of [1440])
         }
       }
       await audit("settings-default")
-      // Card swap without tools; tools with Card swap; tools without Card swap.
+      await expect(context()).toContainText("One shared context")
+      await expect(settings.getByRole("button", { name: /^Model access/ })).toHaveCount(0)
+      await context().click()
+      await expect(settings.getByRole("radio", { name: /^One shared context/ })).toBeChecked()
+      await settings.getByRole("radio", { name: /^Separate contexts/ }).click()
+      await expect(settings.getByRole("radiogroup", { name: "Who's in the scene" })).toBeVisible()
+      await back()
+      await expect(context()).toBeFocused()
+      await expect(context()).toContainText("Each character sees their own scenes")
+      await settings.getByRole("button", { name: /^Thinking across turns/ }).click()
+      await expect(settings.getByRole("region", { name: "Thinking preservation" })).toBeVisible()
+      await audit("thinking")
+      await back()
+      await prompt().click()
+      await expect(swap()).not.toBeChecked()
       await swap().click()
       await expect.poll(async () => (await read()).cardsRotation).toBe(true)
-      await expect(tools()).not.toBeChecked()
-      await tools().click()
-      const search = () => settings.getByRole("checkbox", { name: "Search the chat's earlier messages", exact: true })
-      await expect(search()).toBeChecked()
-      await search().click()
-      await expect(search()).not.toBeChecked()
-      await expect.poll(async () => (await read()).agentTools?.includes("search_chat")).toBe(false)
-      await audit("settings-tools-swap")
-      await swap().click()
-      await expect.poll(async () => (await read()).cardsRotation ?? false).toBe(false)
-      await expect(tools()).toBeChecked()
-      // Turning tools off keeps the allowed list, and the choices survive a reload.
-      await tools().click()
-      await expect.poll(async () => (await read()).agentEnabled).toBe(false)
       await page.reload()
       settings = await openPanel(page, "This chat")
-      await expect(tools()).not.toBeChecked()
-      await expect(swap()).not.toBeChecked()
-      await tools().click()
-      await expect(search()).not.toBeChecked()
-      await expect(settings.getByRole("link", { name: "Decision connections" })).toHaveAttribute(
-        "href",
-        "/settings/connections"
+      await expect(swap()).toBeChecked()
+      await back()
+      await expect(prompt()).toContainText("Card swap")
+      await withCookie(server(), cookie, (api) =>
+        api.ChangeCast({
+          chatId: chat.id,
+          slotId,
+          forkId: chat.currentForkId,
+          change: { _tag: "Workflow", ref: "builtin:story-tools" }
+        })
       )
+      const access = settings.getByRole("button", { name: /^Model access/ })
+      await access.click()
+      const description = settings.getByRole("checkbox", { name: "Description", exact: true }).first()
+      await description.click()
+      await expect(description).toBeChecked()
+      await expect(settings.getByRole("button", { name: "Reset", exact: true }).first()).toBeVisible()
+      await audit("model-access")
+      await back()
+      await expect(access).toContainText("Extra edits allowed")
+      await expect(access).toContainText("1 card field")
+      await access.click()
+      await settings.getByRole("button", { name: "Reset", exact: true }).first().click()
+      await expect(description).not.toBeChecked()
+      await back()
+      await expect(access).not.toContainText("Extra edits allowed")
+      await audit("settings-story-tools")
       await settings.getByRole("button", { name: "Choose next reply", exact: true }).click()
       const picker = page.getByRole("dialog", { name: "Who replies next", exact: true })
       await expect(picker).toBeVisible()
@@ -96,7 +112,7 @@ for (const width of [1440])
       ).toBeVisible()
       await page.keyboard.press("Escape")
       settings = await openPanel(page, "This chat")
-      await settings.getByRole("link", { name: "Decision connections" }).click()
+      await settings.getByRole("link", { name: "Set up decision models" }).click()
       await expect(page).toHaveURL(/\/settings\/connections/)
     })
   }

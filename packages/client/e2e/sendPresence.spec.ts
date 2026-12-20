@@ -1,4 +1,4 @@
-// This chat's "Who's in the scene" setting under Tools (DESIGN §3.5): whether a reply says who
+// This chat's "Who's in the scene" setting under Who sees what (DESIGN §3.5): whether a reply says who
 // is there for it. It is offered only while Tools are on, keeps its choice over a reload, and
 // belongs to the chat it was set in. At 1440 and 390, light and dark, with the layout audit.
 // Nothing is generated here; every card is made up.
@@ -76,18 +76,17 @@ for (const width of [1440])
       const other = await groupChat()
       await page.goto(`${server().url}/chats/${chatId}`)
       let settings = await openPanel(page, "This chat")
+      await settings.getByRole("button", { name: /^Who sees what/ }).click()
       const scene = () => settings.getByRole("radiogroup", { name: "Who's in the scene" })
-      // Only with Tools on: the reply says it through its send tool.
+      // Presence tracking requires separate contexts.
       await expect(scene()).toHaveCount(0)
-      const tools = settings.getByRole("switch", { name: "Tools", exact: true })
-      await tools.scrollIntoViewIfNeeded()
-      await tools.click()
+      await settings.getByRole("radio", { name: /^Separate contexts/ }).click()
       await expect(scene().getByRole("radio", { name: /^Replies don't say/ })).toBeChecked()
       const must = scene().getByRole("radio", { name: /^Replies must say/ })
       await must.scrollIntoViewIfNeeded()
       await must.click()
       await expect(must).toBeChecked()
-      await expect(settings.getByRole("alert")).toContainText("Choose Separate contexts")
+      await expect(settings.getByRole("alert")).toHaveCount(0)
       await page.mouse.move(0, 0)
       if (shots) await settings.screenshot({ path: `${shots}/setting-${width}-${colorScheme}.png` })
       await expectLayout(page, test.info(), `send-presence-${width}-${colorScheme}`, { scope: PANEL })

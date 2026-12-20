@@ -319,7 +319,8 @@ export const chatPlaces = [
     open: async (page, { chatId }, ctx) => {
       await goChat(page, ctx, chatId)
       const panel = await openPanel(page, "This chat")
-      const toggle = panel.getByText("Advanced: names in prompts", { exact: true })
+      await panel.getByRole("button", { name: /^Prompt details/ }).click()
+      const toggle = panel.getByText("Names in prompts", { exact: true })
       await toggle.waitFor()
       if (!(await macroName(page).isVisible())) await toggle.click()
       return macroName(page)

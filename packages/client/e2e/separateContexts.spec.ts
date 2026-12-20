@@ -141,6 +141,7 @@ for (const width of [1440])
       const read = () => admin((api) => api.GetCast({ chatId, slotId }))
       await page.goto(`${server().url}/chats/${chatId}`)
       let settings = await openPanel(page, "This chat")
+      await settings.getByRole("button", { name: /^Who sees what/ }).click()
       const context = () => settings.getByRole("radiogroup", { name: "Context" })
       await expect(
         settings.getByText("One shared context also shares earlier messages", { exact: false })

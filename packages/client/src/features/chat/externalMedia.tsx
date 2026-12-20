@@ -129,9 +129,13 @@ export function ExternalMediaChoice({
     <div className="flex flex-col gap-2">
       <Field
         label={label}
+        className={
+          target._tag === "Chat" ? "@min-[19rem]:flex-row @min-[19rem]:items-center @min-[19rem]:justify-between" : ""
+        }
         about="Images and audio load through this app. Loading them contacts the other site. A chat's choice takes priority over a card's."
       >
         <Select<string>
+          className={target._tag === "Chat" ? "@min-[19rem]:w-40" : ""}
           value={choice === undefined ? "default" : choice ? "allow" : "block"}
           disabled={!media.ready || media.pending}
           onValueChange={(value) => void media.change(target, value === "default" ? null : value === "allow")}
@@ -147,7 +151,5 @@ export function ExternalMediaChoice({
   )
 }
 export function ChatExternalMedia({ session }: { session: ChatSession }) {
-  return (
-    <ExternalMediaChoice target={{ _tag: "Chat", id: session.chatId }} label="Images from other sites in this chat" />
-  )
+  return <ExternalMediaChoice target={{ _tag: "Chat", id: session.chatId }} label="External media" />
 }

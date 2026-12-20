@@ -40,7 +40,7 @@ for (const width of [1440, 390])
         const section = tab.getByRole("region", { name: "Chat cover image", exact: true })
         const scope = '[role="tabpanel"][aria-label="This chat"]'
         await expect(section.getByText("The characters’ portraits", { exact: true })).toBeVisible()
-        const choose = section.getByRole("button", { name: "Pick custom image", exact: true })
+        const choose = section.getByRole("button", { name: "Add cover", exact: true })
         await choose.hover()
         await expect(
           page

@@ -16,6 +16,9 @@ import { Checkbox } from "../../../ui/Choice.tsx"
 import { Fieldset } from "../../../ui/Field.tsx"
 import { CARD_FIELD_LABELS } from "../../editor/noteTargets.ts"
 import type { ChatSession } from "../session.ts"
+import { ChatSettingRow } from "../ChatSettingRow.tsx"
+import type { ChatSettingProps } from "../presentation.tsx"
+import { ReferenceFolder } from "./ReferenceFolder.tsx"
 import { useReplyTools } from "./replyTools.ts"
 
 type Target = Extract<CastChange, { readonly _tag: "AgentPermission" }>["target"]
@@ -56,45 +59,63 @@ function Row({ children, reset }: { children: ReactNode; reset: ReactNode }) {
   )
 }
 
-export function AgentPermissionsSection({ session }: { session: ChatSession }) {
+export function AgentPermissionsSection({ session, openDetail }: ChatSettingProps) {
   const view = useSyncExternalStore(session.subscribe, session.snapshot)
-  const { tools: available } = useReplyTools(session)
-  const { workflow, resolved } = useActiveWorkflowSlots(session)
-  const tools = workflow.doc?.stages
-    .filter((s) => s.enabled)
-    .flatMap((s) => [
-      ...s.builtinTools,
-      ...s.toolSlots.flatMap(
-        (id) => resolved.tools[id]?.items.flatMap((t) => (t.kind === "builtin" ? [t.toolId] : [])) ?? []
-      )
-    ])
-  if (!available || !tools?.length) return null
+  const { tools: available, error } = useReplyTools(session)
+  const { workflow, resolved, usesReferences, ready } = useActiveWorkflowSlots(session)
+  const tools =
+    workflow.doc?.stages
+      .filter((s) => s.enabled)
+      .flatMap((s) => [
+        ...s.builtinTools,
+        ...s.toolSlots.flatMap(
+          (id) => resolved.tools[id]?.items.flatMap((t) => (t.kind === "builtin" ? [t.toolId] : [])) ?? []
+        )
+      ]) ?? []
+  if (!tools.length && !usesReferences)
+    return openDetail || !ready ? null : (
+      <p className="text-sm text-muted">This workflow has no tools for changing notes or cards.</p>
+    )
+  if (error)
+    return (
+      <p role="alert" className="text-sm text-danger">
+        {error}
+      </p>
+    )
+  if (!available || !ready) return null
+  const path = usesReferences ? view.cast?.storyReferenceFolder?.path : undefined
   const offered = (ids: ReadonlyArray<string>) => ids.some((id) => tools.includes(id))
   const cardTool = available.tools.find((t) => t.id === CARD_TOOL)
   return (
-    <Permissions
-      session={session}
-      forkId={view.forkId}
-      leafSlotId={view.leafSlotId}
-      notesOff={offered(NOTE_TOOLS) ? null : "Enable a tool that changes notes in the workflow first."}
-      cardsOff={
-        offered([CARD_TOOL])
-          ? null
-          : cardTool
-            ? `Enable “${cardTool.explanation}” in the workflow first.`
-            : "No tool that changes cards is installed."
-      }
-    />
+    <>
+      {!openDetail && usesReferences && <ReferenceFolder session={session} />}
+      <Permissions
+        overview={openDetail ? { open: openDetail, folder: usesReferences ? (path ?? null) : undefined } : undefined}
+        session={session}
+        forkId={view.forkId}
+        leafSlotId={view.leafSlotId}
+        notesOff={offered(NOTE_TOOLS) ? null : "Enable a tool that changes notes in the workflow first."}
+        cardsOff={
+          offered([CARD_TOOL])
+            ? null
+            : cardTool
+              ? `Enable “${cardTool.explanation}” in the workflow first.`
+              : "No tool that changes cards is installed."
+        }
+      />
+    </>
   )
 }
 
 function Permissions({
+  overview,
   session,
   forkId,
   leafSlotId,
   notesOff,
   cardsOff
 }: {
+  overview: { open: () => void; folder: string | null | undefined } | undefined
   session: ChatSession
   forkId: ReturnType<ChatSession["snapshot"]>["forkId"]
   leafSlotId: ReturnType<ChatSession["snapshot"]>["leafSlotId"]
@@ -125,6 +146,34 @@ function Permissions({
       </p>
     ) : null
   const value = result.value
+  if (overview) {
+    const notes = notesOff ? 0 : value.notes.filter((n) => n.on && !n.linked).length
+    const fields = cardsOff ? 0 : value.cards.reduce((total, c) => total + c.fields.filter((f) => f.on).length, 0)
+    const edits = [
+      notes && `${notes} ${notes === 1 ? "note" : "notes"}`,
+      fields && `${fields} card ${fields === 1 ? "field" : "fields"}`
+    ]
+      .filter(Boolean)
+      .join(" and ")
+    const folder = overview.folder
+    const summary = [
+      edits ? `Can edit ${edits}` : "No note or card edits",
+      folder === null ? "No reference folder" : folder && `Reads ${folder}`
+    ]
+      .filter(Boolean)
+      .join(" · ")
+    const overrides =
+      (!notesOff && value.notes.some((n) => n.chosen && n.on && !n.own && !n.linked)) ||
+      (!cardsOff && value.cards.some((c) => c.fields.some((f) => f.chosen && f.on && !f.own)))
+    return (
+      <ChatSettingRow
+        detail="access"
+        open={overview.open}
+        summary={summary}
+        warning={overrides ? "Extra edits allowed on this branch" : undefined}
+      />
+    )
+  }
 
   const write = async (key: string, target: Target, on: boolean | null) => {
     setPending(key)
