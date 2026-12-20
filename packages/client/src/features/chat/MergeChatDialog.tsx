@@ -409,7 +409,14 @@ export function MergeChatDialog({
   const preview = complete ? (previews[0] ?? null) : null
   const all = complete ? previews : []
   const several = all.length > 1
-  const layout = cast?.mergeLayout ?? "parallel"
+  const thinkingHealth = view.history?.thinking?.health
+  const layout =
+    cast?.mergeLayout ?? (thinkingHealth?.contextMode === "append_only" ? "join" : "parallel")
+  const parallelBreaksThinking =
+    layout === "parallel" &&
+    thinkingHealth !== undefined &&
+    thinkingHealth.mode !== "off" &&
+    thinkingHealth.binding === "prefix_bound"
   const shownTitle = title?.trim() || preview?.sourceTitle || ""
   const defaultFraming = preview
     ? fillMergeTemplate(
@@ -652,6 +659,13 @@ export function MergeChatDialog({
                 >
                   Include them as written
                 </Switch>
+              )}
+              {parallelBreaksThinking && (
+                <Alert tone="warning">
+                  Parallel layout inserts merged messages earlier in history, which will reset prefix-locked thinking
+                  after the merge start on {thinkingHealth?.modelKey ?? "this model"}. Switch Merged chats to “Block at
+                  the join” in This chat to keep thinking intact.
+                </Alert>
               )}
               {preview.rewrites && (
                 <p className="text-sm text-muted">

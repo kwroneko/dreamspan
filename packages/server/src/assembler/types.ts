@@ -378,6 +378,13 @@ export interface AgentAssembly {
     readonly title?: string | null
     readonly content: string
   }>
+  /** Per-stage thinking-preservation overrides (Phase 3 multi-stage workflow agents). */
+  readonly stageContinuity?: import("@dreamspan/shared/thinkingPreservation.ts").ContinuityMode
+  readonly stageContextMode?: import("@dreamspan/shared/thinkingPreservation.ts").ContextDiscipline
+  readonly stageThinkingMode?: import("@dreamspan/shared/thinkingPreservation.ts").ThinkingPreservationMode
+  readonly stageThinkingLastN?: number
+  /** Active persisted `<stage_handoff>` briefs for a `per_turn` stage feeding an `append_only` target. */
+  readonly targetEpochBriefs?: ReadonlyArray<{ readonly title: string; readonly content: string }>
   /** Compact read-only reference folder manifest for story chats (spec/AGENTIC-RP.md §5.2). */
   readonly referenceManifest?: string
   /** Compact reusable visual assets manifest for story chats (spec/IMAGE-MODELS-AND-SIDECAR.md §3.2). */
@@ -590,11 +597,21 @@ export interface ContextSnapshot {
   readonly imagesLeftOut?: import("@dreamspan/shared/inspectorApi.ts").ImagesLeftOut
   /** Which replies' thinking the request sends back and why not (`reasoning-replay`); absent when the preset sends none. */
   readonly thinkingSends?: import("@dreamspan/shared/thinkingSends.ts").ThinkingSends
+  /** Newly computed append-only reminders (lore, note updates, turn cues, direction) to persist. */
+  readonly pendingPersistReminders?: ReadonlyArray<PendingPersistReminder>
   /** What the sources read, by id and revision, so the context can be read again exactly. */
   readonly wire?: WireContext
   readonly sources?: SourcePins
   /** Variable writes of template messages expanded for the first time, to record at their positions. */
   readonly templateWrites?: ReadonlyArray<{ readonly version: string; readonly writes: ReadonlyArray<VariableEffect> }>
+}
+
+/** A reminder computed during append-only assembly that ContextGenerator persists into `turn_reminders`. */
+export interface PendingPersistReminder {
+  readonly kind: import("@dreamspan/shared/thinkingPreservation.ts").TurnReminderKind
+  readonly dedupeKey: string | null
+  readonly title: string | null
+  readonly content: string
 }
 
 /** History pins keep message and attachment identities. Older pins may have embedded documents. */

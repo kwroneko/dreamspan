@@ -342,6 +342,8 @@ export interface Assembly {
   lcmSettings?: ResolvedLcm
   /** Active provider-native compaction selected for this turn (same-scope or Anthropic handoff). */
   providerCompaction?: import("../providers/compaction.ts").ActiveProviderCompaction
+  /** Newly computed append-only reminders (lore, note updates, turn cues, direction) to persist. */
+  pendingPersistReminders?: Array<import("./types.ts").PendingPersistReminder>
   summaryFill?: ContextSnapshot["summaryFill"]
   lcmRecent?: { readonly target: number; readonly maximum: number }
   lcmMeasure?: NonNullable<ContextSnapshot["lcm"]>["measure"]
@@ -615,6 +617,9 @@ export const assemble = (stages: StageRegistry, request: AssemblyRequest, transf
       ...(assembly.skippedPrompts?.length ? { skippedPrompts: assembly.skippedPrompts } : {}),
       ...(assembly.imagesLeftOut ? { imagesLeftOut: assembly.imagesLeftOut } : {}),
       ...(assembly.thinkingSends ? { thinkingSends: assembly.thinkingSends } : {}),
+      ...(assembly.pendingPersistReminders?.length
+        ? { pendingPersistReminders: assembly.pendingPersistReminders }
+        : {}),
       templateWrites: assembly.templateWrites,
       ...(assembly.lcm
         ? {

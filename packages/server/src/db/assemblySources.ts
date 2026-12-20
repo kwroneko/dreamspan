@@ -195,6 +195,7 @@ interface HistoryRow {
  */
 type Settings = {
   readonly workshopHistory?: true
+  readonly persistentHistory?: true
   readonly cut?: string
   readonly summaryBefore?: { readonly slot: string | null; readonly depth: number }
   readonly partialBatch?: boolean
@@ -779,11 +780,15 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
                   floor: from === null ? 0 : from + 1
                 }
               })
-        const workshopTranscript = settings.workshopHistory
+        const workshopTranscript = settings.persistentHistory
           ? sql`(SELECT p.transcript_json FROM rollout_payloads p JOIN rollouts r ON r.id = p.rollout_id
               WHERE p.rollout_id = v.rollout_id AND r.status NOT IN ('created', 'running')
-                AND json_extract(${sql.literal(sqlSnapshotMeta("p"))}, '$.agentAssembly.workshop') = 1)`
-          : sql`NULL`
+                AND p.transcript_json IS NOT NULL)`
+          : settings.workshopHistory
+            ? sql`(SELECT p.transcript_json FROM rollout_payloads p JOIN rollouts r ON r.id = p.rollout_id
+                WHERE p.rollout_id = v.rollout_id AND r.status NOT IN ('created', 'running')
+                  AND json_extract(${sql.literal(sqlSnapshotMeta("p"))}, '$.agentAssembly.workshop') = 1)`
+            : sql`NULL`
         const columns = sql`${workshopTranscript} AS workshop_transcript, s.id AS slot_id, s.parent_slot_id, ${sql.literal(window === null ? "s.depth" : "path.position AS depth, s.inserted")}, ${contextExcludedIn(sql, fork)} AS context_excluded,
             ${slotDeletedIn(sql, fork, "s")} AS slot_deleted, v.id AS version_id, o.ordinal, v.status,
             (SELECT count(*) FROM versions c WHERE c.slot_id=s.id AND c.fork_id IS NULL

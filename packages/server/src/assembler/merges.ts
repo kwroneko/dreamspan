@@ -14,6 +14,8 @@ import {
   fillMergeTemplate
 } from "@dreamspan/shared/mergeApi.ts"
 import { makeRegistry, type Registry } from "../registry.ts"
+import { resolveThinkingPreservation } from "@dreamspan/shared/thinkingPreservation.ts"
+import { reasoningSendBack, replySectionsOf } from "@dreamspan/shared/replySections.ts"
 import { need, type Assembly, type AssemblerStage, type AssemblyTransform, type ProjectedEntry } from "./pipeline.ts"
 import type { HistoryEntry, HistoryMerge } from "./types.ts"
 
@@ -136,7 +138,15 @@ export const mergeLayoutStage: AssemblerStage = {
       const projected = [...need(assembly, "projected")]
       if (!projected.some(isJoin)) return assembly
       const layouts = assembly.request.mergeLayouts ?? fallbackLayouts
-      const chosen = need(assembly, "state").mergeLayout ?? MERGE_LAYOUT_DEFAULT
+      const thinking = resolveThinkingPreservation(
+        Boolean(assembly.request.agent?.workshop || assembly.request.summaryJob?.workshop),
+        assembly.state?.thinkingSettings,
+        assembly.thinkingDefaults,
+        assembly.preset ? reasoningSendBack(replySectionsOf(assembly.preset.doc)) : 0
+      )
+      const effectiveContextMode = assembly.request.agent?.stageContextMode ?? thinking.contextMode
+      const defaultLayout = effectiveContextMode === "append_only" ? "join" : MERGE_LAYOUT_DEFAULT
+      const chosen = need(assembly, "state").mergeLayout ?? defaultLayout
       const found = layouts.get(chosen)
       if (!found)
         assembly.issues.push({

@@ -1111,6 +1111,56 @@ export const layer = Layer.effect(
                 .pipe(Effect.catchTag(["StorageError", "RpcClientError"], serverFailure("McpStoryConnections")))
             : []
 
+          const rpThinking = resolveThinkingPreservation(
+            false,
+            state.thinkingSettings,
+            accountDefaults?.thinkingDefaults ?? null
+          )
+          // Producer/consumer rule (spec/THINKING-PRESERVATION.md §8.1): `pin_context`/`unpin_context`
+          // remain offered whenever at least one active stage in the chat/workflow is `constructed`,
+          // and are omitted when ALL stages are `append_only`.
+          const hasAnyConstructedStage = effectiveDoc.stages
+            .filter((s) => s.enabled)
+            .some(
+              (s) =>
+                ((s as { readonly contextMode?: "constructed" | "append_only" }).contextMode ??
+                  rpThinking.contextMode) === "constructed"
+            )
+          const stripPinTools = <T extends { readonly id: string }>(list: ReadonlyArray<T>): ReadonlyArray<T> =>
+            hasAnyConstructedStage ? list : list.filter((t) => t.id !== "pin_context" && t.id !== "unpin_context")
+
+          const persistSnapshotReminders = (
+            snap: ContextSnapshot,
+            stageId = ""
+          ): Effect.Effect<void> =>
+            Effect.gen(function* () {
+              const items = snap.pendingPersistReminders
+              if (!items || items.length === 0) return
+              const parentSlot = parent
+                ? yield* reader
+                    .GetSlot({ userId, slotId: parent, forkId })
+                    .pipe(Effect.orElseSucceed(() => null))
+                : null
+              const attachToParent = parentSlot !== null && parentSlot.entry.side === "user"
+              const targetSlot = attachToParent ? parentSlot.entry.slotId : slotId
+              const targetVersion = attachToParent ? parentSlot.entry.version.id : versionId
+              yield* writer
+                .RecordTurnReminders({
+                  userId,
+                  chatId,
+                  slotId: targetSlot,
+                  versionId: targetVersion,
+                  stageId,
+                  reminders: items.map((r) => ({
+                    kind: r.kind,
+                    dedupeKey: r.dedupeKey,
+                    title: r.title,
+                    content: r.content
+                  }))
+                })
+                .pipe(Effect.ignore)
+            })
+
           const resolveToolsForStage = (
             plannedStage: PlannedStage,
             stageModelChoice: { readonly connection: ConnectionId; readonly model: ModelId } | null
@@ -1139,11 +1189,11 @@ export const layer = Layer.effect(
               return {
                 ...base,
                 availableImageModels: undefined as ReadonlyArray<BoundImageModel> | undefined,
-                tools: [
+                tools: stripPinTools([
                   ...base.tools,
                   ...mcpTools,
                   ...(mcpTools.length > 0 ? [readResultTool as unknown as RolloutTool<never>] : [])
-                ],
+                ]),
                 mcpServers,
                 mcpChoices: legacyMcpChoices,
                 // Legacy branch `ask_helper` reads `state.subagentModels` via SubagentModelsAt (no picksOverride).
@@ -1164,6 +1214,7 @@ export const layer = Layer.effect(
             })
             return {
               ...resolved,
+              tools: stripPinTools(resolved.tools),
               availableImageModels: resolved.availableImageModels as ReadonlyArray<BoundImageModel> | undefined
             }
           }
@@ -1268,6 +1319,7 @@ export const layer = Layer.effect(
                   Effect.catchTag(["StorageError", "RpcClientError"], serverFailure("AssembleContext"))
                 )
             const { assembled, generation, decisionsOff } = yield* checkpointAndDecideLore(assemblePlain)
+            yield* persistSnapshotReminders(JSON.parse(assembled.snapshot) as ContextSnapshot, "")
             const { model } = generation
             if (model === null)
               return yield* new GenerationFailed({
@@ -1361,6 +1413,7 @@ export const layer = Layer.effect(
             const { assembled, generation: initGen, decisionsOff } = yield* checkpointAndDecideLore(assembleSingle)
             let generation = initGen
             let snapshot: ContinuousSnapshot = JSON.parse(assembled.snapshot) as ContinuousSnapshot
+            yield* persistSnapshotReminders(snapshot, "")
             const { model } = generation
             if (model === null)
               return yield* new GenerationFailed({

@@ -7038,6 +7038,13 @@ const ReadOpsOwn = RpcGroup.make(
           assetsManifest: Schema.optionalKey(Schema.String),
           splitPhase: Schema.optionalKey(Schema.Literals(["prep", "write", "post", "sidecar"])),
           stageId: Schema.optionalKey(Schema.String),
+          stageContinuity: Schema.optionalKey(Schema.Literals(["per_turn", "persistent"])),
+          stageContextMode: Schema.optionalKey(Schema.Literals(["constructed", "append_only"])),
+          stageThinkingMode: Schema.optionalKey(Schema.Literals(["off", "last_n", "all"])),
+          stageThinkingLastN: Schema.optionalKey(Schema.Int),
+          targetEpochBriefs: Schema.optionalKey(
+            Schema.Array(Schema.Struct({ title: Schema.String, content: Schema.String }))
+          ),
           stageName: Schema.optionalKey(Schema.String),
           stageKind: Schema.optionalKey(WorkflowStageKind),
           stagePosition: Schema.optionalKey(

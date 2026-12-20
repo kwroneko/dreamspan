@@ -20,6 +20,8 @@ import { withAssemblyModules } from "../assembler/modules.ts"
 import { type PreparedRewrite, WorkerAssembler } from "../assembler/assembler.ts"
 import type { ChatId, EntityId, ForkId } from "@dreamspan/shared/chat.ts"
 import { chatKinds } from "@dreamspan/shared/chatKinds.ts"
+import { resolveThinkingPreservation } from "@dreamspan/shared/thinkingPreservation.ts"
+import { eventApplies, forkAt } from "./forkState.ts"
 import type { ConnectionId, ModelId } from "@dreamspan/shared/providers.ts"
 import { DEFAULT_MAX_IMAGES } from "../assembler/images.ts"
 import type { RefId } from "@dreamspan/shared/library.ts"
@@ -214,7 +216,19 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
       agent,
       decisions
     }) =>
-      Effect.suspend(() => {
+      Effect.gen(function* () {
+        const [thinkingRow] = yield* sql<{ value_json: string }>`
+          SELECT value_json FROM state_events e
+          WHERE chat_id = ${chatId} AND slot_id IS NULL AND scope IS NULL AND key = 'thinking.settings'
+            AND ${eventApplies(sql, forkId ?? (yield* forkAt(sql, chatId, slotId)), "e")}
+          ORDER BY seq DESC LIMIT 1`
+        const thinkingChat = thinkingRow ? JSON.parse(thinkingRow.value_json) : null
+        const thinkingDefs = (yield* readDefaults(sql, userId)).thinkingDefaults ?? null
+        const resolvedMode = resolveThinkingPreservation(Boolean(agent?.workshop), thinkingChat, thinkingDefs)
+        const persistent =
+          agent?.stageContinuity !== undefined
+            ? agent.stageContinuity === "persistent"
+            : resolvedMode.continuity === "persistent"
         const sources = sqlSources(sql, {
           userId,
           chatId,
@@ -223,11 +237,12 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
           ...(partialBatch === undefined ? {} : { partialBatch }),
           ...(includeVersionState ? { includeVersionState: true } : {}),
           ...(agent?.workshop ? { workshopHistory: true } : {}),
+          ...(persistent ? { persistentHistory: true } : {}),
           ...(agent?.stageId ? { stageId: agent.stageId } : {}),
           ...(model === undefined ? {} : { modelOverride: model }),
           ...(preset === undefined ? {} : { presetOverride: preset })
         })
-        return assembler
+        return yield* assembler
           .assemble({
             now,
             timeZone,
@@ -380,6 +395,16 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
           SELECT id, kind FROM chats WHERE id = ${chatId} AND owner_user_id = ${userId} AND deleted_at IS NULL`
         if (!chat) return yield* new NotFound({ entity: "chat", id: chatId })
         const isWorkshop = chatKinds.get(chat.kind)?.summaryTranscript === true
+        const [warmThinkingRow] = yield* sql<{ value_json: string }>`
+          SELECT value_json FROM state_events e
+          WHERE chat_id = ${chatId} AND slot_id IS NULL AND scope IS NULL AND key = 'thinking.settings'
+            AND ${eventApplies(sql, forkId ?? (yield* forkAt(sql, chatId, leafSlotId ?? null)), "e")}
+          ORDER BY seq DESC LIMIT 1`
+        const warmThinking = resolveThinkingPreservation(
+          isWorkshop,
+          warmThinkingRow ? JSON.parse(warmThinkingRow.value_json) : null,
+          (yield* readDefaults(sql, userId)).thinkingDefaults ?? null
+        )
         const [last] = yield* sql<{
           started_at: number
           cache_read: number | null
@@ -406,7 +431,8 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
           chatId,
           next: true,
           leafSlotId: leafSlotId ?? null,
-          ...(isWorkshop ? { workshopHistory: true } : {})
+          ...(isWorkshop ? { workshopHistory: true } : {}),
+          ...(warmThinking.continuity === "persistent" ? { persistentHistory: true } : {})
         })
         const next = yield* assembler
           .assemble({
@@ -715,12 +741,23 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
           SELECT id, kind FROM chats WHERE id = ${chatId} AND owner_user_id = ${userId} AND deleted_at IS NULL`
         if (!chat) return yield* new NotFound({ entity: "chat", id: chatId })
         const isWorkshop = chatKinds.get(chat.kind)?.summaryTranscript === true
+        const [nextThinkingRow] = yield* sql<{ value_json: string }>`
+          SELECT value_json FROM state_events e
+          WHERE chat_id = ${chatId} AND slot_id IS NULL AND scope IS NULL AND key = 'thinking.settings'
+            AND ${eventApplies(sql, forkId ?? (yield* forkAt(sql, chatId, leafSlotId ?? null)), "e")}
+          ORDER BY seq DESC LIMIT 1`
+        const nextThinking = resolveThinkingPreservation(
+          isWorkshop,
+          nextThinkingRow ? JSON.parse(nextThinkingRow.value_json) : null,
+          (yield* readDefaults(sql, userId)).thinkingDefaults ?? null
+        )
         const sources = sqlSources(sql, {
           userId,
           chatId,
           next: true,
           leafSlotId: leafSlotId ?? null,
-          ...(isWorkshop ? { workshopHistory: true } : {})
+          ...(isWorkshop ? { workshopHistory: true } : {}),
+          ...(nextThinking.continuity === "persistent" ? { persistentHistory: true } : {})
         })
         const next = yield* assembler
           .assemble({

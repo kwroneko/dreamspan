@@ -16,6 +16,7 @@ import { canonicalDocHash } from "./docHash.ts"
 import { builtinIdOf, builtinRefOf } from "./slots.ts"
 
 export const DEFAULT_PRESET_REF = "builtin:default"
+export const APPEND_ONLY_RP_PRESET_REF = "builtin:append-only-rp"
 
 export interface BuiltinPreset {
   readonly id: string
@@ -150,6 +151,60 @@ export const builtinDefaultLegacyPreset: LegacyPresetDoc = {
 /** Portable prompt-only document for `builtin:default`. */
 export const builtinDefaultPresetDoc: PresetDoc = promptPreset(builtinDefaultLegacyPreset)
 
+const APPEND_ONLY_RP_PROMPTS: ReadonlyArray<PresetPrompt> = [
+  stPrompt({
+    identifier: "main",
+    name: "Main Prompt",
+    content:
+      "Write {{char}}'s next reply in a fictional chat between {{charIfNotGroup}} and {{user}}. Lore entries, note updates, and speaker cues may appear inline in <system-reminder> blocks; each cue applies only to the immediately following response.",
+    forbid_overrides: true
+  }),
+  stPrompt({ identifier: "dialogueExamples", name: "Chat Examples", marker: true }),
+  stPrompt({ identifier: "chatHistory", name: "Chat History", marker: true }),
+  stPrompt({ identifier: "charDescription", name: "Char Description", marker: true }),
+  stPrompt({ identifier: "charPersonality", name: "Char Personality", marker: true }),
+  stPrompt({ identifier: "scenario", name: "Scenario", marker: true }),
+  stPrompt({ identifier: "personaDescription", name: "Persona Description", marker: true })
+]
+
+const APPEND_ONLY_RP_ORDER: ReadonlyArray<PromptOrderEntry> = [
+  "main",
+  "personaDescription",
+  "charDescription",
+  "charPersonality",
+  "scenario",
+  "dialogueExamples",
+  "chatHistory"
+].map((identifier) => ({ identifier, enabled: true }))
+
+const appendOnlyRpLegacyPreset: LegacyPresetDoc = withEndOfRequest<LegacyPresetDoc>({
+  schema_version: PRESET_SCHEMA_VERSION,
+  prompts: [...APPEND_ONLY_RP_PROMPTS, agentInstructionsPrompt],
+  order: [...APPEND_ONLY_RP_ORDER, { identifier: agentInstructionsPrompt.identifier, enabled: true }],
+  samplers: defaultBaseWithEndOfRequest.samplers,
+  utility_prompts: {
+    ...defaultBaseWithEndOfRequest.utility_prompts,
+    group_nudge_prompt: "[Next speaker: {{char}}]"
+  },
+  names_behavior: "default",
+  squash: false,
+  postprocess: "none",
+  use_sysprompt: false,
+  prefill: {
+    assistant: "",
+    impersonation: "",
+    continue: false,
+    continue_postfix: " "
+  },
+  regex: [],
+  regex_approved: false,
+  extensions: {},
+  unsupported: {}
+}).doc
+
+/** Portable prompt-only document for `builtin:append-only-rp`. */
+export const builtinAppendOnlyRpPresetDoc: PresetDoc = promptPreset(appendOnlyRpLegacyPreset)
+
 const definePreset = (entry: {
   readonly id: string
   readonly label: string
@@ -173,6 +228,14 @@ export const BUILTIN_PRESETS: ReadonlyArray<BuiltinPreset> = [
     description: "Standard SillyTavern-compatible chat-completion prompt preset.",
     order: 10,
     doc: builtinDefaultPresetDoc
+  }),
+  definePreset({
+    id: "append-only-rp",
+    label: "Append-Only RP",
+    description:
+      "Clean append-only roleplay preset without volatile post-history prompts or prefill, keeping thinking signatures and KV cache intact across turns.",
+    order: 20,
+    doc: builtinAppendOnlyRpPresetDoc
   })
 ]
 

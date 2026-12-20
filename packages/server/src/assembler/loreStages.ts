@@ -4,6 +4,8 @@ import { canonicalJson } from "@dreamspan/shared/editing.ts"
 import { createHash } from "node:crypto"
 // Lorebook reads and keyword activation, in the reader worker's registered pipeline.
 import { Effect } from "effect"
+import { resolveThinkingPreservation } from "@dreamspan/shared/thinkingPreservation.ts"
+import { reasoningSendBack, replySectionsOf } from "@dreamspan/shared/replySections.ts"
 import { loreIdentity, loreEntryKey } from "./loreTiming.ts"
 import { characterFilterPasses } from "@dreamspan/shared/lorebookFilters.ts"
 import { matchLorebooks } from "./lorebook.ts"
@@ -487,7 +489,44 @@ export const loreActivationStage: AssemblerStage = {
       )
       const rankOf = (e: (typeof lore)[number]) => rank.get(`${e.book}:${e.entry.uid}`) ?? rank.size
       if (pinnedOnlyKeys.size > 0) lore.sort((a, b) => rankOf(a) - rankOf(b))
-      assembly.lore = lore
+
+      // Append-on-trigger Lorebooks (spec/THINKING-PRESERVATION.md §8.1): in `append_only` mode,
+      // lore entries are never injected into Turn 0 (`worldInfoBefore`/`worldInfoAfter`) or sliding
+      // depths. Instead, newly activated entries are appended once as `<lore>` reminders on Turn T
+      // and suppressed from re-triggering until Turn T is compacted out of the active epoch.
+      const thinking = resolveThinkingPreservation(
+        Boolean(assembly.request.agent?.workshop || assembly.request.summaryJob?.workshop),
+        assembly.state?.thinkingSettings,
+        assembly.thinkingDefaults,
+        assembly.preset ? reasoningSendBack(replySectionsOf(assembly.preset.doc)) : 0
+      )
+      const effectiveContextMode = assembly.request.agent?.stageContextMode ?? thinking.contextMode
+      if (effectiveContextMode === "append_only" && !assembly.request.summarizing && lore.length > 0) {
+        const epochLoreKeys = new Set<string>()
+        for (const h of assembly.history ?? []) {
+          for (const rem of h.reminders ?? []) {
+            if (rem.kind === "lore" && rem.dedupeKey) epochLoreKeys.add(rem.dedupeKey)
+          }
+        }
+        const pending = (assembly.pendingPersistReminders ??= [])
+        for (const item of lore) {
+          const identity = loreIdentity(item.book, item.entry)
+          if (epochLoreKeys.has(identity)) continue
+          epochLoreKeys.add(identity)
+          const title = item.entry.comment?.trim() || item.entry.keys[0]?.trim() || "Lore"
+          const text = item.entry.content.trim()
+          if (!text) continue
+          pending.push({
+            kind: "lore",
+            dedupeKey: identity,
+            title,
+            content: `<lore name="${title.replaceAll('"', "'")}">\n${text}\n</lore>`
+          })
+        }
+        assembly.lore = []
+      } else {
+        assembly.lore = lore
+      }
       for (const s of result.skipped)
         if (!pinnedOnlyKeys.has(`${s.book}:${s.entry.uid}`))
           record(s.book, s.entry.uid, { status: "skipped", step: s.step, reason: s.reason }, "")
