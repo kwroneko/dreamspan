@@ -2,7 +2,7 @@
 // turned off for one chat. Off, the composer names Auto's pick again, a send asks the decision
 // model nothing, and the reply's request view says the decision was off and what decided
 // instead; it survives a reload, another chat keeps asking, and turning it back on asks again.
-// With no decision on anywhere, the section isn't shown. At 1440 and 390, light and dark, with
+// With no decision on anywhere, the row opens setup. At 1440 and 390, light and dark, with
 // the layout audit on the section and its hover. A fake decision endpoint and a fake chat model
 // on loopback; every card is made up.
 import { createServer, type Server } from "node:http"
@@ -173,13 +173,22 @@ const send = async (page: Page, text: string, messages: number) => {
   await expect(page.locator("article[data-slot]").last().getByText("The tide is turning.")).toBeVisible()
 }
 
-test("with no decision on for any connection, a chat shows no Decisions setting", async ({ page }) => {
+test("with no decisions enabled, the same sidebar row opens setup", async ({ page }) => {
   await setPoint(false)
   const chatId = await groupChat()
   await page.goto(`${server().url}/chats/${chatId}`)
   const settings = await openPanel(page, "This chat")
   await expect(settings.getByRole("group", { name: "Who replies" })).toBeVisible()
+  const row = settings.getByRole("button", { name: /^Decision models/ })
+  await expect(row).toContainText("None enabled")
+  await row.click()
+  await expect(settings.getByRole("link", { name: "Set up decision models" })).toHaveAttribute(
+    "href",
+    "/settings/connections"
+  )
   await expect(settings.getByRole("group", { name: "Decisions" })).toHaveCount(0)
+  await settings.getByRole("button", { name: "This chat", exact: true }).click()
+  await expect(row).toBeFocused()
 })
 
 for (const width of [1440])

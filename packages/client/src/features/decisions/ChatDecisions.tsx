@@ -2,8 +2,7 @@
 // on, with a switch that turns it off for this chat only, from the latest message on, on this
 // branch, as every chat setting does. A chat can only turn off what a connection has on:
 // turning a decision on for the first time stays with its connection (nothing is sent to a
-// provider the user didn't turn it on for). Shown only once a decision is on somewhere, or
-// while this chat still has one off.
+// provider the user didn't turn it on for). The same row leads to setup when none are enabled.
 import { useAtomValue } from "@effect/atom-react"
 import type { Cast } from "@dreamspan/shared/chatSetupApi.ts"
 import type { ConnectionDecisions, DecisionPointInfo } from "@dreamspan/shared/decisions.ts"
@@ -32,7 +31,7 @@ export interface ChatDecisionRow {
 
 /**
  * The rows the setting shows: every registered point a connection has on, and any this chat
- * still lists as off (so it can be cleared after its connection turned it off). None: no section.
+ * still lists as off (so it can be cleared after its connection turned it off).
  */
 export const chatDecisionRows = (
   points: ReadonlyArray<DecisionPointInfo>,
@@ -67,19 +66,20 @@ export function ChatDecisions({ session, openDetail }: ChatSettingProps) {
   const rows = chatDecisionRows(points.value, settings.value, off)
   if (rows.length === 0)
     return openDetail ? (
-      <Link
-        to="/settings/connections"
-        className="flex min-h-10 items-center px-2 text-sm text-accent hover:underline focus-visible:ring-2 focus-visible:ring-focus"
-      >
-        Set up decision models
-      </Link>
+      <ChatSettingRow detail="decisions" open={openDetail} summary="None enabled" />
     ) : (
-      <p className="text-sm text-muted">
-        No decision models are enabled.{" "}
-        <Link className="text-accent hover:underline" to="/settings/connections">
-          Decision connections
+      <div className="flex flex-col gap-2 text-sm">
+        <p>A decision model can choose who replies when Next reply is set to Auto.</p>
+        <p className="text-muted">
+          Enable decisions in Connections first. You can then turn them off for this branch here.
+        </p>
+        <Link
+          className="self-start text-accent hover:underline focus-visible:ring-2 focus-visible:ring-focus"
+          to="/settings/connections"
+        >
+          Set up decision models
         </Link>
-      </p>
+      </div>
     )
   if (openDetail) {
     const enabled = rows.filter((row) => row.on)

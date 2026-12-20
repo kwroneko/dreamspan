@@ -94,7 +94,7 @@ export function ChatPictureSetting({ session }: { session: ChatSession }) {
           <span className={named ? "text-sm text-muted" : "sr-only"}>
             {picture !== null ? "Custom image" : `The ${portraits}`}
           </span>
-          <div className="flex flex-wrap items-center gap-x-2">
+          <div className="-ml-1.5 flex flex-wrap items-center gap-x-2">
             <Button
               size="chip"
               variant="ghost"

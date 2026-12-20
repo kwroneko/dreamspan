@@ -41,6 +41,18 @@ for (const width of [1440, 390])
         const scope = '[role="tabpanel"][aria-label="This chat"]'
         await expect(section.getByText("The characters’ portraits", { exact: true })).toBeVisible()
         const choose = section.getByRole("button", { name: "Add cover", exact: true })
+        // Compare the text itself, since the cover button has a padded hit target.
+        const expectAligned = async (label: string) => {
+          const heading = width === 390 ? section.getByText(label, { exact: true }) : section.getByRole("heading")
+          const left = await heading.evaluate((el) => el.getBoundingClientRect().left)
+          const actionLeft = await section.getByRole("button", { name: /^(Add|Change) cover$/ }).evaluate((el) => {
+            const range = document.createRange()
+            range.selectNodeContents(el)
+            return range.getBoundingClientRect().left
+          })
+          expect(Math.abs(left - actionLeft)).toBeLessThanOrEqual(1)
+        }
+        await expectAligned("The characters’ portraits")
         await choose.hover()
         await expect(
           page
@@ -64,6 +76,7 @@ for (const width of [1440, 390])
         await expect(section.getByRole("alert")).toContainText("PNG, JPEG, GIF or WebP")
         await picker.setInputFiles({ name: "lighthouse.png", mimeType: "image/png", buffer: portraitPng() })
         await expect(section.getByText("Custom image", { exact: true })).toBeVisible()
+        await expectAligned("Custom image")
         await expect(section.getByRole("alert")).toHaveCount(0)
         await expect(toast("Cover image set")).toBeVisible()
         const first = await shownSrc()
