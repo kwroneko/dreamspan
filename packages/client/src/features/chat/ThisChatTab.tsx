@@ -397,7 +397,6 @@ const groups: Record<ChatDetail, string[]> = {
 const quick = ["settings.picture", "settings.who-replies", "settings.card-layout", "settings.summaries"]
 const media = "settings.external-media"
 const builtins = [...quick, ...Object.values(groups).flat(), media]
-const caption = "mt-4 mb-1 text-xs font-semibold tracking-wide text-muted uppercase"
 
 export function ThisChatTab({ session, active }: { session: ChatSession; active: boolean }) {
   const { chat, cast } = useSyncExternalStore(session.subscribe, session.snapshot)
@@ -470,8 +469,7 @@ export function ThisChatTab({ session, active }: { session: ChatSession; active:
         <>
           <div className="max-w-controls">
             {quick.map((id) => section(id))}
-            <h3 className={caption}>On this branch</h3>
-            <div className="flex flex-col divide-y divide-border">
+            <div className="flex flex-col divide-y divide-border border-t border-border empty:hidden">
               {groups.context.some(visible) && (
                 <ChatSettingRow
                   detail="context"
@@ -496,7 +494,7 @@ export function ThisChatTab({ session, active }: { session: ChatSession; active:
             </div>
             {visible(media) && (
               <>
-                <h3 className={caption}>All branches</h3>
+                <h3 className="mt-4 mb-1 text-xs font-semibold tracking-wide text-muted uppercase">All branches</h3>
                 {section(media)}
               </>
             )}
