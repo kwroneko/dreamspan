@@ -291,11 +291,18 @@ const thinkingParts = (replay: ReplayedReasoning) =>
 const withReplay = (request: AssembledRequest, model: ModelInput, wire: ProviderRequest): ProviderRequest => {
   const replay = request.replay
   if (!replay?.length) return wire
-  const replayed = (content: AssistantMessage["content"], r: ReplayedReasoning): Message =>
-    Object.assign(
+  const replayed = (content: AssistantMessage["content"], r: ReplayedReasoning): Message => {
+    const textSig = model.api === "google-generative-ai" ? r.native.textSignature : undefined
+    const withTextSig =
+      textSig !== undefined
+        ? content.map((part, i) =>
+            part.type === "text" && i === content.length - 1 ? { ...part, textSignature: textSig } : part
+          )
+        : content
+    return Object.assign(
       {
         role: "assistant" as const,
-        content: [...thinkingParts(r), ...content],
+        content: [...thinkingParts(r), ...withTextSig],
         api: model.api as Api,
         provider: model.kind,
         model: model.key,
@@ -309,6 +316,7 @@ const withReplay = (request: AssembledRequest, model: ModelInput, wire: Provider
       { [HISTORY_REPLAY]: true },
       r.native.record === undefined ? {} : { thinkingRecord: r.native.record }
     )
+  }
   if (model.api === "openai-completions") {
     const sent = Array.isArray(wire.payload.messages)
       ? [...(wire.payload.messages as Array<Record<string, unknown>>)]
@@ -318,9 +326,16 @@ const withReplay = (request: AssembledRequest, model: ModelInput, wire: Provider
       const message = sent[r.message]
       if (message?.role !== "assistant") continue
       const details = r.form === "signed" ? reasoningDetails(r.native) : undefined
+      const textField =
+        model.kind === "openrouter"
+          ? "reasoning"
+          : (r.native.field ??
+            (model.kind === "deepseek" || (model.kind === "openai-chat" && model.provider !== "openai")
+              ? "reasoning_content"
+              : "reasoning"))
       sent[r.message] = details
         ? { ...message, reasoning_details: details }
-        : { ...message, reasoning: r.native.parts.map((part) => part.text).join("\n") }
+        : { ...message, [textField]: r.native.parts.map((part) => part.text).join("\n") }
       // The context only feeds the usage estimate, and the final check's record.
       if (details && context[r.message])
         context[r.message] = replayed([text(typeof message.content === "string" ? message.content : "")], r)
@@ -352,10 +367,39 @@ export const providerRequest = (request: AssembledRequest, model: ModelInput): P
     : request
   const base = withReplay(native, model, baseProviderRequest(native, model))
   const settings = model.settings
-  if (!settings) return base
+  const preserveCrossTurn = request.replayReasoning === true || request.workshop === true
+  const isGlmThinking = /(?:^|[./:_])glm-(?:4\.7|5)/i.test(model.key)
+  const responsesContext =
+    model.api === "openai-responses" && model.mapping?.reasoning !== false
+      ? preserveCrossTurn
+        ? ("all_turns" as const)
+        : ("current_turn" as const)
+      : undefined
+  const glmThinkingPayload =
+    isGlmThinking && model.api === "openai-completions" && preserveCrossTurn
+      ? { thinking: { type: "enabled", clear_thinking: false } }
+      : {}
+  if (!settings) {
+    if (!responsesContext && !Object.keys(glmThinkingPayload).length) return base
+    return {
+      ...base,
+      payload: {
+        ...base.payload,
+        ...(responsesContext ? { reasoning: { context: responsesContext } } : {}),
+        ...glmThinkingPayload
+      }
+    }
+  }
   const { stable, ...wire } = base
   const effort = model.mapping?.reasoning === false ? undefined : settings.samplers?.reasoning_effort
   const verbosity = settings.samplers?.verbosity
+  const responsesReasoning =
+    model.api === "openai-responses"
+      ? {
+          ...(effort && effort !== "auto" ? { effort } : {}),
+          ...(responsesContext && effort !== "off" && effort !== "none" ? { context: responsesContext } : {})
+        }
+      : undefined
   return {
     ...wire,
     ...(settings.cacheRetention ? { cacheRetention: settings.cacheRetention } : {}),
@@ -371,13 +415,12 @@ export const providerRequest = (request: AssembledRequest, model: ModelInput): P
             : { stop: settings.stop }
         : {}),
       ...(settings.logit_bias && model.api === "openai-completions" ? { logit_bias: settings.logit_bias } : {}),
-      ...(effort && effort !== "auto"
-        ? model.api === "openai-responses"
-          ? { reasoning: { effort } }
-          : model.api === "openai-completions"
-            ? { reasoning_effort: effort }
-            : {}
-        : {}),
+      ...(responsesReasoning && Object.keys(responsesReasoning).length > 0
+        ? { reasoning: responsesReasoning }
+        : effort && effort !== "auto" && model.api === "openai-completions"
+          ? { reasoning_effort: effort }
+          : {}),
+      ...glmThinkingPayload,
       ...(verbosity && verbosity !== "auto"
         ? model.api === "openai-responses"
           ? { text: { verbosity } }

@@ -535,6 +535,7 @@ describe("encrypted reasoning on OpenAI Responses", () => {
       const api = yield* client()
       const { chat, events, version } = yield* generateReply(api, {
         connection: { kind: "openai-responses", baseUrl: mock.url, apiKey: "synthetic-key" },
+        modelKey: "gpt-6.1-sol",
         model: {},
         ...presetWith(1)
       })
@@ -550,6 +551,7 @@ describe("encrypted reasoning on OpenAI Responses", () => {
       const api = yield* client()
       const { chat, events, version } = yield* generateReply(api, {
         connection: { kind: "openai-responses", baseUrl: mock.url, apiKey: "synthetic-key" },
+        modelKey: "gpt-6.1-sol",
         model: {},
         ...presetWith(2)
       })
@@ -571,6 +573,7 @@ describe("encrypted reasoning on OpenAI Responses", () => {
       const api = yield* client()
       const { chat, events } = yield* generateReply(api, {
         connection: { kind: "openai-responses", baseUrl: mock.url, apiKey: "synthetic-key" },
+        modelKey: "gpt-6.1-sol",
         model: {},
         ...presetWith(2, 0, true)
       })
@@ -655,26 +658,93 @@ describe("plain reasoning text", () => {
     }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
   )
 
-  for (const kind of ["deepseek", "openai-chat"] as const)
-    it.live(`${kind} gets no earlier reasoning, and the indicator says why`, () =>
-      Effect.gen(function* () {
-        const mock = yield* mockOf(completionsWithReasoning("reasoning_content"))
-        const api = yield* client()
-        const { chat, events, version } = yield* generateReply(api, {
-          connection: { kind, baseUrl: `${mock.url}/v1`, apiKey: "synthetic-key" },
-          model: {},
-          ...presetWith(1)
-        })
-        assert.strictEqual(version.reasoning, "Musing 1.")
-        const sends = yield* nextSends(api, chat)
-        assert.deepStrictEqual(
-          sends?.items.map((i) => [i.sent, i.reason]),
-          [[false, kind === "deepseek" ? "ignored" : "provider"]]
-        )
-        yield* turn(api, chat, events, "The tide turns.")
-        assert.notInclude(JSON.stringify(mock.requests().at(-1)!.body), "Musing 1.")
-      }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
-    )
+  it.live("gpt-6.2+ on OpenAI Responses binds reasoning to the unchanged prefix (B5)", () =>
+    Effect.gen(function* () {
+      const mock = yield* mockOf(responsesHandler())
+      const api = yield* client()
+      const { chat, events } = yield* generateReply(api, {
+        connection: { kind: "openai-responses", baseUrl: mock.url, apiKey: "synthetic-key" },
+        modelKey: "gpt-6.2-sol",
+        model: {},
+        ...presetWith(2, 0, true)
+      })
+      const sends = yield* nextSends(api, chat)
+      assert.deepStrictEqual(
+        sends?.items.map((i) => [i.sent, i.reason]),
+        [[false, "end"]]
+      )
+      yield* turn(api, chat, events, "The tide turns.")
+      assert.deepStrictEqual(reasoningItems(mock.requests().at(-1)!.body), [])
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+
+  it.live("deepseek sends reasoning_content back when cross-turn replay is enabled (B8)", () =>
+    Effect.gen(function* () {
+      const mock = yield* mockOf(completionsWithReasoning("reasoning_content"))
+      const api = yield* client()
+      const { chat, events, version } = yield* generateReply(api, {
+        connection: { kind: "deepseek", baseUrl: `${mock.url}/v1`, apiKey: "synthetic-key" },
+        modelKey: "deepseek-v4-flash",
+        model: {},
+        ...presetWith(1)
+      })
+      assert.strictEqual(version.reasoning, "Musing 1.")
+      const sends = yield* nextSends(api, chat)
+      assert.deepStrictEqual(
+        sends?.items.map((i) => [i.sent, i.reason]),
+        [[true, "sent"]]
+      )
+      yield* turn(api, chat, events, "The tide turns.")
+      const replies = assistantsOf(mock.requests().at(-1)!.body)
+      const reply = replies.find((m) => m.content === "Reply 1.")!
+      assert.strictEqual(reply.reasoning_content, "Musing 1.")
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+
+  it.live("openai-compatible sends reasoning_content back when cross-turn replay is enabled (B8)", () =>
+    Effect.gen(function* () {
+      const mock = yield* mockOf(completionsWithReasoning("reasoning_content"))
+      const api = yield* client()
+      const { chat, events, version } = yield* generateReply(api, {
+        connection: { provider: "openai-compatible", kind: "openai-chat", baseUrl: `${mock.url}/v1`, apiKey: "synthetic-key" },
+        modelKey: "glm-5.4",
+        model: {},
+        ...presetWith(1)
+      })
+      assert.strictEqual(version.reasoning, "Musing 1.")
+      const sends = yield* nextSends(api, chat)
+      assert.deepStrictEqual(
+        sends?.items.map((i) => [i.sent, i.reason]),
+        [[true, "sent"]]
+      )
+      yield* turn(api, chat, events, "The tide turns.")
+      const body = mock.requests().at(-1)!.body as Record<string, unknown>
+      const replies = assistantsOf(body)
+      const reply = replies.find((m) => m.content === "Reply 1.")!
+      assert.strictEqual(reply.reasoning_content, "Musing 1.")
+      assert.deepStrictEqual(body.thinking, { type: "enabled", clear_thinking: false })
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+
+  it.live("openai-chat gets no earlier reasoning, and the indicator says why", () =>
+    Effect.gen(function* () {
+      const mock = yield* mockOf(completionsWithReasoning("reasoning_content"))
+      const api = yield* client()
+      const { chat, events, version } = yield* generateReply(api, {
+        connection: { provider: "openai", kind: "openai-chat", baseUrl: `${mock.url}/v1`, apiKey: "synthetic-key" },
+        model: {},
+        ...presetWith(1)
+      })
+      assert.strictEqual(version.reasoning, "Musing 1.")
+      const sends = yield* nextSends(api, chat)
+      assert.deepStrictEqual(
+        sends?.items.map((i) => [i.sent, i.reason]),
+        [[false, "provider"]]
+      )
+      yield* turn(api, chat, events, "The tide turns.")
+      assert.notInclude(JSON.stringify(mock.requests().at(-1)!.body), "Musing 1.")
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
 })
 
 // --- Tool runs keep their thinking whatever the setting

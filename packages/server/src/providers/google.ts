@@ -187,7 +187,20 @@ export const stream: StreamFunction<"google-generative-ai", RestGoogleOptions> =
             }
           : {})
       }
-      const original = { model: model.id, contents: convertMessages(model, normalized), config }
+      const contents = convertMessages(model, normalized)
+      // Google Gemini 3/4 rejects historical `functionCall` parts that lack a `thoughtSignature`
+      // (e.g., after switching from Claude/OpenAI/DeepSeek mid-chat) unless Google's documented
+      // bypass sentinel is attached. Injected post-`convertMessages` because pi-ai validates
+      // strict base64 on `block.thoughtSignature` (B6).
+      for (const turn of contents) {
+        if (turn.role !== "model" || !Array.isArray(turn.parts)) continue
+        for (const part of turn.parts as Array<Record<string, unknown>>) {
+          if (part.functionCall && typeof part.thoughtSignature !== "string") {
+            part.thoughtSignature = "skip_thought_signature_validator"
+          }
+        }
+      }
+      const original = { model: model.id, contents, config }
       const payload = ((await options.onPayload?.(original, model)) ?? original) as typeof original
       const { model: resource, body } = googleRequest(payload)
       const url = `${model.baseUrl.replace(/\/$/, "")}/${resource}:streamGenerateContent?alt=sse`

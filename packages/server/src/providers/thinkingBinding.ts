@@ -1,4 +1,5 @@
 import { claudeBoundThinking, claudeThinkingDefaults, claudeThinkingForm } from "./claudeThinking.ts"
+import { knownThinkingBinding, type ThinkingBindingCapability } from "@dreamspan/shared/providers.ts"
 import { sanitizeSurrogates } from "@earendil-works/pi-ai/utils/sanitize-unicode"
 // Signed thinking is replayed only with its original request prefix. This runs after every
 // wire transform, so compaction, loading, Resume and plugin definitions share one guard.
@@ -18,6 +19,8 @@ import type { RequestTarget } from "./registry.ts"
 export interface ThinkingRecord {
   /** Digest of the request it answered: system, tools and messages, thinking and cache markers left out. */
   readonly prefix: string
+  /** Step-chained digest over `[head, ...messages]`, resumable across signed Anthropic compactions. */
+  readonly chain?: string
   /** Key of the last signed block that request carried; null when it carried none. */
   readonly prev: string | null
   readonly connectionId: string
@@ -26,6 +29,8 @@ export interface ThinkingRecord {
   readonly connectionStamp?: string
   /** Per-block prefixes, in the order the serialized reply carried its signed blocks. */
   readonly prefixes?: Readonly<Record<string, string>>
+  /** Per-block step-chained prefixes matching `chain`. */
+  readonly chains?: Readonly<Record<string, string>>
 }
 
 /** An assistant turn as the provider layer returns it: with its record when it carries signed blocks. */
@@ -84,17 +89,26 @@ export interface ReplayTerms {
 
 export const replayTerms = (target: {
   readonly api: string
+  readonly kind?: string
   readonly key: string
   readonly catalogKey?: string
-}): ReplayTerms => ({
-  prefix:
-    target.api === "anthropic-messages"
-      ? claudeBoundThinking(target.key, target.catalogKey)
-      : target.api !== "openai-responses"
-})
+  readonly thinkingBinding?: ThinkingBindingCapability
+}): ReplayTerms => {
+  if (target.thinkingBinding !== undefined) return { prefix: target.thinkingBinding === "prefix_bound" }
+  if (target.api === "anthropic-messages") return { prefix: claudeBoundThinking(target.key, target.catalogKey) }
+  const known = knownThinkingBinding(
+    { kind: target.kind ?? "", api: target.api },
+    target.key,
+    target.catalogKey
+  )
+  if (known !== null) return { prefix: known.value === "prefix_bound" }
+  return { prefix: target.api !== "openai-responses" }
+}
 
 /** The beta that `thinking.block_binding` needs on Anthropic Messages. */
 export const THINKING_BINDING_BETA = "thinking-binding-controls-2026-08-01"
+/** The beta for Anthropic on-demand signed compaction (`compact-2026-09-04`). */
+export const ANTHROPIC_COMPACT_BETA = "compact-2026-09-04"
 
 const object = (value: unknown): Record<string, unknown> | undefined =>
   value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined
@@ -104,6 +118,10 @@ const stable = (value: unknown): string => JSON.stringify(value) ?? "null"
 
 /** A short identity for a signature (signatures run to kilobytes). */
 export const keyOf = (signature: string) => createHash("sha256").update(signature).digest("hex").slice(0, 32)
+
+/** Step-chained hash so a signed compaction can persist a resumable prefix digest. */
+const stepHash = (prev: string, chunk: string) =>
+  createHash("sha256").update(prev).update("\0").update(chunk).digest("hex")
 
 /** Remove a marker only on a content block, retaining identically named tool arguments. */
 const unmarked = (value: unknown): unknown => {
@@ -405,22 +423,41 @@ export const anthropicBlockContent = (payload: Record<string, unknown>): Record<
 }
 
 /**
- * How many sent thinking blocks the provider says it dropped, from a raw Anthropic stream event:
- * the `input_transformations` the binding beta adds (`thinking_dropped` entries, for
- * `prefix_binding_mismatch`, `model_binding_mismatch` or `organization_binding_mismatch`), on
- * `message_start`'s message, or on the final `message_delta` after a mid-stream fallback, which
- * then counts. Undefined when the event doesn't carry them.
+ * How many sent thinking/reasoning blocks the provider says it dropped, from a raw Anthropic or
+ * OpenAI Responses stream event:
+ * - Anthropic: `input_transformations` (`thinking_dropped`) on `message_start` or `message_delta`.
+ * - OpenAI Responses: `response.input_transformations` (`prefix_mismatch` / `reasoning_dropped`)
+ *   on `response.created`, `response.completed`, or `response.incomplete`.
+ * Undefined when the event doesn't carry `input_transformations`.
  */
 export const providerDroppedThinking = (event: unknown): number | undefined => {
   const data = object(event)
+  const response = object(data?.response)
   const list =
     data?.type === "message_start"
       ? object(data.message)?.input_transformations
       : data?.type === "message_delta"
         ? (data.input_transformations ?? object(data.delta)?.input_transformations)
-        : undefined
+        : response?.input_transformations ?? data?.input_transformations
   if (!Array.isArray(list)) return undefined
-  return list.filter((entry) => object(entry)?.type === "thinking_dropped").length
+  return list.filter((entry) => {
+    const rec = object(entry)
+    return (
+      rec?.type === "thinking_dropped" ||
+      rec?.type === "reasoning_dropped" ||
+      rec?.type === "prefix_mismatch" ||
+      rec?.reason === "prefix_mismatch" ||
+      rec?.reason === "prefix_binding_mismatch"
+    )
+  }).length
+}
+
+/** OpenAI Responses echoed effective `reasoning.context` (`"all_turns"` or `"current_turn"`). */
+export const providerEffectiveReasoningContext = (event: unknown): "all_turns" | "current_turn" | undefined => {
+  const data = object(event)
+  const reasoning = object(object(data?.response)?.reasoning) ?? object(data?.reasoning)
+  const ctx = reasoning?.context
+  return ctx === "all_turns" || ctx === "current_turn" ? ctx : undefined
 }
 
 /**
@@ -470,6 +507,17 @@ export const bindThinking = (
      */
     readonly history?: ReplayTerms
     /**
+     * Effective prefix-binding terms for this model/provider (honored for tool runs and Workshops
+     * too, not just plain chats — B9). Falls back to `history`, else `{ prefix: true }`.
+     */
+    readonly terms?: ReplayTerms
+    /**
+     * Map of signed Anthropic compaction block signature key (`keyOf(signature)`) → the original
+     * rolling prefix hash (`coveredPrefixHash`) of the messages that compaction replaced, so kept
+     * recent turns after a signed compaction pass client-side prefix verification.
+     */
+    readonly compactionPrefixes?: ReadonlyMap<string, string>
+    /**
      * The provider also checks that the blocks sent are an unbroken run (a bound-thinking Claude
      * model, `replayTerms` `prefix`): each block but the first must follow the block sent before
      * it, as it did when it was written (its record's `prev`). Leaving out a leading run is
@@ -498,6 +546,8 @@ export const bindThinking = (
     }
   }
   const hash = createHash("sha256").update(stable(binding.head(payload)))
+  /** Secondary step-chained hash seeded from a signed Anthropic compaction block's covered prefix. */
+  let compChain: string | null = null
   const out: Array<unknown> = []
   let dropping = input.mode === "strip"
   let reason: DropReason | null = input.mode === "strip" ? "refused" : null
@@ -505,7 +555,20 @@ export const bindThinking = (
   /** Each message with the blocks it leaves out, and the blocks kept so far, in order. */
   const entries: Array<{ readonly message: unknown; readonly leaving: Set<string> }> = []
   const kept: Array<{ readonly key: string; readonly prev: string | null; readonly leaving: Set<string> }> = []
+  const effectiveTerms = input.terms ?? input.history ?? { prefix: true }
   for (const message of messages) {
+    // Check if this message carries a signed Anthropic compaction block with a known covered prefix hash.
+    const isCompactionMsg =
+      object(message)?.role === "assistant" &&
+      blocksOf(message)?.some((b) => object(b)?.type === "compaction") === true
+    if (isCompactionMsg && input.compactionPrefixes?.size) {
+      const comp = blocksOf(message)?.find((b) => object(b)?.type === "compaction")
+      const compSig = comp ? object(comp)?.signature : undefined
+      if (typeof compSig === "string") {
+        const covered = input.compactionPrefixes.get(keyOf(compSig)) ?? input.compactionPrefixes.get(compSig)
+        if (covered !== undefined) compChain = covered
+      }
+    }
     const keys = binding.signed(message)
     if (input.mode === "strip") {
       const stripped = binding.strip(message)
@@ -514,7 +577,7 @@ export const bindThinking = (
       continue
     }
     const leaving = new Set<string>()
-    const terms = input.history ?? { prefix: true }
+    const terms = effectiveTerms
     for (const key of keys) {
       const bound = records.get(key)
       const record = bound?.record
@@ -534,7 +597,16 @@ export const bindThinking = (
       const prefix = hash.copy()
       const before = binding.before?.(message, key)
       if (before != null) prefix.update(stable(before))
-      if (!dropping && (!written || (record.prefixes?.[key] ?? record.prefix) !== prefix.digest("hex"))) {
+      const expected = record?.prefixes?.[key] ?? record?.prefix
+      let matched = written && expected === prefix.digest("hex")
+      if (!matched && written && compChain !== null) {
+        const expectedChain = record?.chains?.[key] ?? record?.chain
+        if (expectedChain !== undefined) {
+          const alt = before != null ? stepHash(compChain, stable(before)) : compChain
+          matched = expectedChain === alt
+        }
+      }
+      if (!dropping && !matched) {
         dropping = true
         reason = record !== undefined && !written ? "model" : "changed"
       }
@@ -542,11 +614,15 @@ export const bindThinking = (
       else kept.push({ key, prev: bound!.prev, leaving })
     }
     const comparable = binding.comparable(message)
-    if (comparable !== null) hash.update(stable(comparable))
+    if (comparable !== null) {
+      const s = stable(comparable)
+      hash.update(s)
+      if (compChain !== null && !isCompactionMsg) compChain = stepHash(compChain, s)
+    }
     entries.push({ message, leaving })
   }
   // The newest unbroken run of the blocks kept: older ones the next didn't follow are left out.
-  if (input.run && input.mode === "check") {
+  if (input.run && effectiveTerms.prefix && input.mode === "check") {
     const start = kept.findLastIndex((block, at) => at > 0 && block.prev !== kept[at - 1]!.key)
     for (const block of kept.slice(0, Math.max(0, start))) block.leaving.add(block.key)
     if (start > 0) reason ??= "chain"
@@ -571,26 +647,38 @@ export const thinkingRecord = (
   reply?: ReadonlyArray<unknown>
 ): ThinkingRecord => {
   const messages = binding.messages(sent) ?? []
-  const hash = createHash("sha256").update(stable(binding.head(sent)))
+  const headStr = stable(binding.head(sent))
+  const hash = createHash("sha256").update(headStr)
+  let chain = createHash("sha256").update(headStr).digest("hex")
   let prev: string | null = null
   for (const message of messages) {
     const comparable = binding.comparable(message)
-    if (comparable !== null) hash.update(stable(comparable))
+    if (comparable !== null) {
+      const s = stable(comparable)
+      hash.update(s)
+      chain = stepHash(chain, s)
+    }
     prev = binding.signed(message).at(-1) ?? prev
   }
   const prefix = hash.copy().digest("hex")
   const prefixes: Record<string, string> = {}
+  const chains: Record<string, string> = {}
   for (const item of reply ?? []) {
     for (const key of binding.signed(item)) {
       const prefix = hash.copy()
       const before = binding.before?.(item, key)
       if (before != null) prefix.update(stable(before))
       prefixes[key] = prefix.digest("hex")
+      chains[key] = before != null ? stepHash(chain, stable(before)) : chain
     }
     const comparable = binding.comparable(item)
-    if (comparable !== null) hash.update(stable(comparable))
+    if (comparable !== null) {
+      const s = stable(comparable)
+      hash.update(s)
+      chain = stepHash(chain, s)
+    }
   }
-  return { prefix, prev, ...written, ...(reply ? { prefixes } : {}) }
+  return { prefix, chain, prev, ...written, ...(reply ? { prefixes, chains } : {}) }
 }
 
 /** Whether a turn came back with signed reasoning this wire sends back. */

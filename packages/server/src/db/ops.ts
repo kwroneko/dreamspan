@@ -2423,6 +2423,17 @@ const WriteOpsChatOwn = RpcGroup.make(
     success: Model,
     error: Schema.Union([NotFound, StorageError])
   }),
+  /** Sets or clears the prefix-binding restriction learned from a provider mismatch/drop or 400. */
+  Rpc.make("SetLearnedThinkingBinding", {
+    payload: {
+      userId: UserId,
+      modelId: ModelId,
+      binding: Schema.NullOr(Schema.Literals(["prefix_bound", "unbound"])),
+      at: Schema.Number
+    },
+    success: Model,
+    error: Schema.Union([NotFound, StorageError])
+  }),
   /** Stores the endpoint list fetched for a model (a price per provider), replacing an older one. */
   Rpc.make("SetModelEndpoints", {
     payload: { userId: UserId, modelId: ModelId, endpoints: ModelEndpoints },

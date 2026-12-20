@@ -1205,6 +1205,7 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
           cacheContract,
           modelId: m.id,
           kind: c.kind,
+          provider: c.provider,
           api: c.api,
           key: m.key,
           ...(effective.catalog ? { catalogKey: effective.catalog.match } : {}),
@@ -1219,6 +1220,8 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
           cacheLayout: effective.cacheLayout.value,
           vision: effective.vision.value,
           maxImages: effective.maxImages.value,
+          thinkingBinding: effective.thinkingBinding.value,
+          thinkingBindingSource: effective.thinkingBinding.source,
           context: effective.context.source === "unknown" ? null : effective.context.value,
           contextSource: effective.context.source,
           ...(effective.context.source === "catalog" && effective.catalog

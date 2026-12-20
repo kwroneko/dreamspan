@@ -1022,6 +1022,8 @@ export interface ModelInput {
   readonly vision?: boolean
   readonly maxImages?: number
   readonly maxOutput?: number | null
+  readonly thinkingBinding?: import("@dreamspan/shared/providers.ts").ThinkingBindingCapability
+  readonly thinkingBindingSource?: import("@dreamspan/shared/providers.ts").FieldSource
   /** The model's own generation settings; absent on older snapshots. */
   readonly settings?: import("@dreamspan/shared/modelSettings.ts").ModelSettings
   /** The connection's one-way preset override (DESIGN §9). */

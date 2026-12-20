@@ -13,6 +13,7 @@ const {
   cacheLayout,
   learned: _learned,
   learnedOutput: _learnedOutput,
+  learnedThinkingBinding: _learnedThinkingBinding,
   ...overrideFields
 } = ModelOverrides.fields
 const { samplers: _samplers, ...settingFields } = settings.schema.fields

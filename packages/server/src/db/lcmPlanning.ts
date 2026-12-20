@@ -3,7 +3,7 @@ import { resolveSummaryModel } from "../assembler/summaryModel.ts"
 import { workshopText, workshopTranscript } from "./workshopTranscript.ts"
 import { chatKinds } from "@dreamspan/shared/chatKinds.ts"
 import { summarySafeText } from "../agent/compaction.ts"
-import { WORKSHOP_SUMMARY_INSTRUCTION } from "@dreamspan/shared/workshopLcm.ts"
+import { WORKSHOP_AFTER_REPLY_TRIGGER, WORKSHOP_SUMMARY_INSTRUCTION } from "@dreamspan/shared/workshopLcm.ts"
 import { chatAllows } from "./chatKindPolicy.ts"
 import { inJobFork } from "./lcmFork.ts"
 import { viewAt } from "./forkState.ts"
@@ -285,6 +285,8 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
         const cuts = new Set(
           audience === null ? path.filter((s) => views.some((v) => v.unknownFrom === s.position)).map((s) => s.id) : []
         )
+        const [chatRow] = yield* sql<{ kind: string }>`SELECT kind FROM chats WHERE id = ${chatId}`
+        const isWorkshop = chatKinds.get(chatRow?.kind ?? "")?.summaryTranscript === true
         const chunks = [
           ...leafPlanner.plan({
             raw,
@@ -295,6 +297,7 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
             held,
             ...(cuts.size ? { cuts } : {}),
             limit: MAX_JOBS_PER_PLAN,
+            ...(isWorkshop ? { triggerFraction: WORKSHOP_AFTER_REPLY_TRIGGER } : {}),
             ...(backlog ? { backlog } : {})
           })
         ].slice(0, MAX_JOBS_PER_PLAN)

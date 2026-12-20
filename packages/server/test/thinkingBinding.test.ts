@@ -9,11 +9,16 @@ import {
   anthropicBinding,
   bindThinking,
   openRouterClaudeBinding,
+  providerDroppedThinking,
+  providerEffectiveReasoningContext,
   refusesSigned,
+  replayTerms,
   responsesBinding,
   thinkingRecord,
   type ThinkingRecord
 } from "../src/providers/thinkingBinding.ts"
+import { knownThinkingBinding, resolveModel } from "@dreamspan/shared/providers.ts"
+import { upstreamFromCatalog } from "../src/providers/catalog.ts"
 import { applyAnthropicToolLoading } from "../src/providers/toolLoading.ts"
 import { type AnthropicBody, type Issued, prefixOf, verify } from "./support/enforcingAnthropic.ts"
 
@@ -670,4 +675,139 @@ it("review: Bedrock Responses checkpoints do not change a reasoning prefix", () 
   ] as unknown as Array<Message>
   const moved = { ...first, input: [{ role: "user", content: [{ type: "input_text", text: "Hello" }] }, item] }
   expect(bindThinking(responsesBinding, moved, { ...written, context, mode: "check" }).dropped).toBe(0)
+})
+
+describe("thinkingBinding capability, B5/B9, compactionPrefixes, and catalog maxImages", () => {
+  it("classifies known prefix-bound, known unbound, and ambiguous models accurately", () => {
+    const ant = { kind: "anthropic", api: "anthropic-messages", provider: "anthropic" }
+    const oai = { kind: "openai-responses", api: "openai-responses", provider: "openai" }
+    const ggl = { kind: "google", api: "google-generative-ai", provider: "google" }
+    const or = { kind: "openrouter", api: "openai-completions", provider: "openrouter" }
+    // Known prefix-bound
+    expect(knownThinkingBinding(ant, "claude-opus-5-5")).toEqual({ value: "prefix_bound", source: "catalog" })
+    expect(knownThinkingBinding(ant, "claude-fable-5-2")).toEqual({ value: "prefix_bound", source: "catalog" })
+    expect(knownThinkingBinding(ant, "claude-mythos-5-1")).toEqual({ value: "prefix_bound", source: "catalog" })
+    expect(knownThinkingBinding(oai, "gpt-6.2-sol")).toEqual({ value: "prefix_bound", source: "catalog" })
+    // Known unbound
+    expect(knownThinkingBinding(ant, "claude-sonnet-4-6")).toEqual({ value: "unbound", source: "catalog" })
+    expect(knownThinkingBinding(ant, "claude-opus-5-4")).toEqual({ value: "unbound", source: "catalog" })
+    expect(knownThinkingBinding(oai, "gpt-6.1-sol")).toEqual({ value: "unbound", source: "catalog" })
+    expect(knownThinkingBinding(oai, "o3-mini")).toEqual({ value: "unbound", source: "catalog" })
+    expect(knownThinkingBinding(ggl, "gemini-4-neon")).toEqual({ value: "unbound", source: "catalog" })
+    expect(knownThinkingBinding(or, "deepseek/deepseek-r1")).toEqual({ value: "unbound", source: "catalog" })
+    expect(knownThinkingBinding(or, "z-ai/glm-5.4")).toEqual({ value: "unbound", source: "catalog" })
+    // Ambiguous -> null (resolveModel leans safe: prefix_bound with source "unknown")
+    expect(knownThinkingBinding(ant, "mystery-frontier-model")).toBeNull()
+    const resolved = resolveModel("mystery-frontier-model", {}, {}, {}, {}, ant)
+    expect(resolved.thinkingBinding).toEqual({ value: "prefix_bound", source: "unknown" })
+    // User override and learned binding take precedence
+    const overridden = resolveModel("mystery-frontier-model", {}, { thinkingBinding: "unbound" }, {}, {}, ant)
+    expect(overridden.thinkingBinding).toEqual({ value: "unbound", source: "user" })
+    const learned = resolveModel(
+      "mystery-frontier-model",
+      {},
+      { learnedThinkingBinding: { binding: "unbound", at: 1 } },
+      {},
+      {},
+      ant
+    )
+    expect(learned.thinkingBinding).toEqual({ value: "unbound", source: "learned" })
+  })
+
+  it("B9: bindThinking honors terms.prefix === false on tool runs (unbound models keep thinking across prefix edits)", () => {
+    const c = run(2)
+    c.wire[0] = { role: "user", content: "Edited earlier user turn." }
+    const unboundTerms = replayTerms({ api: "anthropic-messages", key: "claude-sonnet-4-6", thinkingBinding: "unbound" })
+    expect(unboundTerms.prefix).toBe(false)
+    const bound = bindThinking(anthropicBinding, payloadOf(c), {
+      context: c.pi,
+      ...written,
+      mode: "check",
+      terms: unboundTerms
+    })
+    expect(bound.dropped).toBe(0)
+    expect(signed(bound.payload)).toHaveLength(2)
+  })
+
+  it("validates kept turns after a signed Anthropic compaction block via compactionPrefixes", () => {
+    const c = run(2)
+    // Turn 2's thinkingRecord was computed over [system, tools, wire[0..4]].
+    // Replace wire[0..2] with a signed Anthropic compaction block covering wire[0..2].
+    const preCompPayload = {
+      model: "claude-test",
+      system: [{ type: "text", text: c.system }],
+      tools: c.tools,
+      messages: c.wire.slice(0, 3)
+    }
+    const coveredPrefixHash = thinkingRecord(anthropicBinding, preCompPayload, written).chain!
+    const compBlock = {
+      type: "compaction",
+      content: "Summary of turn 1.",
+      encrypted_content: "enc-comp-1",
+      signature: "comp-sig-1"
+    }
+    const compactedPayload = {
+      model: "claude-test",
+      system: [{ type: "text", text: c.system }],
+      tools: c.tools,
+      messages: [{ role: "assistant", content: [compBlock] }, ...c.wire.slice(3)]
+    }
+    const withoutMap = bindThinking(anthropicBinding, compactedPayload, {
+      context: c.pi,
+      ...written,
+      mode: "check"
+    })
+    expect(withoutMap.dropped).toBeGreaterThan(0)
+    const withMap = bindThinking(anthropicBinding, compactedPayload, {
+      context: c.pi,
+      ...written,
+      mode: "check",
+      compactionPrefixes: new Map([["comp-sig-1", coveredPrefixHash]])
+    })
+    expect(withMap.dropped).toBe(0)
+    expect(signed(withMap.payload)).toHaveLength(2)
+  })
+
+  it("B5: parses OpenAI Responses input_transformations drops and effective reasoning.context", () => {
+    expect(
+      providerDroppedThinking({
+        type: "response.completed",
+        response: {
+          input_transformations: [
+            { type: "reasoning_dropped", reason: "prefix_mismatch" },
+            { type: "other" }
+          ]
+        }
+      })
+    ).toBe(1)
+    expect(
+      providerEffectiveReasoningContext({
+        type: "response.completed",
+        response: { reasoning: { effort: "high", context: "current_turn" } }
+      })
+    ).toBe("current_turn")
+  })
+
+  it("wires real catalog inputLimits.images.maxPerRequest and provider defaults into maxImages", () => {
+    const upstream = upstreamFromCatalog(
+      {
+        id: "claude-opus-5-5",
+        name: "Claude Opus 5.5",
+        provider: "anthropic",
+        api: "anthropic-messages",
+        contextWindow: 200_000,
+        maxTokens: 32_000,
+        input: ["text", "image"],
+        reasoning: true,
+        cost: { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 },
+        inputLimits: { images: { maxPerRequest: 100 } }
+      } as never,
+      true
+    )
+    expect(upstream.maxImages).toBe(100)
+    const fallbackAnt = resolveModel("claude-custom", {}, {}, {}, {}, { kind: "anthropic", api: "anthropic-messages" })
+    expect(fallbackAnt.maxImages.value).toBe(100)
+    const fallbackOai = resolveModel("gpt-6.2", {}, {}, {}, {}, { kind: "openai-responses", api: "openai-responses" })
+    expect(fallbackOai.maxImages.value).toBe(500)
+  })
 })

@@ -1065,6 +1065,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                   ...(activePrefix.maxTokens !== undefined ? { maxTokens: activePrefix.maxTokens } : {}),
                   ...(replyRoom !== undefined ? { replyRoom } : {}),
                   ...(activePrefix.reasoning ? { reasoning: activePrefix.reasoning } : {}),
+                  ...(generation.request.replayReasoning || workshop ? { replayReasoning: true } : {}),
                   sessionId: request.chatId,
                   payload: cappedWithTools ? { ...wire.payload, ...finalRequest } : wire.payload,
                   breakpoints: wire.breakpoints,

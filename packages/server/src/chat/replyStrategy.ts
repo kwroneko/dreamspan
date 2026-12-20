@@ -83,7 +83,15 @@ const runPlainReply = ({
               ]
             : []
         )
-        if (parts.length === 0) return
+        const textSignature = message.content.find(
+          (part): part is Extract<AssistantMessage["content"][number], { type: "text" }> =>
+            part.type === "text" && typeof part.textSignature === "string" && part.textSignature.trim() !== ""
+        )?.textSignature
+        if (parts.length === 0 && !textSignature) return
+        const firstField = parts.find(
+          (part) =>
+            part.signature === "reasoning_content" || part.signature === "reasoning" || part.signature === "reasoning_text"
+        )?.signature
         native = {
           api: model.api,
           kind: model.kind,
@@ -95,6 +103,8 @@ const runPlainReply = ({
           // Without the end-of-request message, which the history never repeats.
           ...(generation.request.endMessage ? { bare: requestDigest(generation.request.messages.slice(0, -1)) } : {}),
           parts,
+          ...(textSignature !== undefined ? { textSignature } : {}),
+          ...(firstField !== undefined ? { field: firstField } : {}),
           ...(message.providerThinkingLevel !== undefined ? { level: message.providerThinkingLevel } : {}),
           ...(message.thinkingRecord !== undefined ? { record: message.thinkingRecord } : {})
         }

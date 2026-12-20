@@ -216,14 +216,16 @@ export const bedrockSecretsOf = (key: string) => key.split(":").filter((part) =>
 // --- The transport ------------------------------------------------------------------------
 
 /** Betas Bedrock documents for Claude; it refuses unknown ones, so the rest are left out. */
-const BEDROCK_BETAS = new Set([
+export const BEDROCK_BETAS = new Set([
   "interleaved-thinking-2025-05-14",
   "fine-grained-tool-streaming-2025-05-14",
   "context-1m-2025-08-07",
   "token-efficient-tools-2025-02-19",
   "output-128k-2025-02-19",
   // Preserved thinking's controls (thinkingBinding.ts `dropOnMismatch`), which Bedrock documents.
-  "thinking-binding-controls-2026-08-01"
+  "thinking-binding-controls-2026-08-01",
+  // On-demand signed compaction (`compact-2026-09-04`).
+  "compact-2026-09-04"
 ])
 
 /** Bedrock's exception names as Anthropic's error types, so errors read as Anthropic's do. */

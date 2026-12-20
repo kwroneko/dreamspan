@@ -12,6 +12,7 @@ export const mappingCapabilities = (model: EffectiveModel): NonNullable<ModelInp
     .update(
       canonicalJson({
         reasoning: model.reasoning.value,
+        thinkingBinding: model.thinkingBinding.value,
         vision: model.vision.value,
         maxImages: model.maxImages.value,
         midChatSystem: model.midChatSystem,

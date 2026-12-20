@@ -406,6 +406,17 @@ export const makeProviderWriteHandlers = Effect.gen(function* () {
         return yield* reloadModel(modelId)
       }).pipe(transaction(sql, "SetLearnedOutput")),
 
+    SetLearnedThinkingBinding: ({ userId, modelId, binding, at }) =>
+      Effect.gen(function* () {
+        const row = yield* ownedModel(userId, modelId)
+        const { learnedThinkingBinding: _, ...overrides } = JSON.parse(row.overrides_json) as Record<string, unknown>
+        void _
+        const next = binding === null ? overrides : { ...overrides, learnedThinkingBinding: { binding, at } }
+        yield* sql`UPDATE models SET overrides_json = ${JSON.stringify(next)}, row_version = row_version + 1
+                   WHERE id = ${modelId}`
+        return yield* reloadModel(modelId)
+      }).pipe(transaction(sql, "SetLearnedThinkingBinding")),
+
     SetModelEndpoints: ({ userId, modelId, endpoints }) =>
       Effect.gen(function* () {
         yield* ownedModel(userId, modelId)

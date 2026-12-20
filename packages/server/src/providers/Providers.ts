@@ -158,6 +158,7 @@ import {
   PROVIDER_RUN_DROP_NOTE,
   providerDropNote,
   providerDroppedThinking,
+  providerEffectiveReasoningContext,
   refusesSigned,
   replayTerms,
   signsReasoning,
@@ -267,6 +268,8 @@ export interface StreamRequest {
      * couldn't repeat as they were; the effort goes as the request's own setting.
      */
     readonly replayReasoning?: boolean
+    /** Map of Anthropic compaction signature key → covered rolling prefix hash for bindThinking. */
+    readonly compactionPrefixes?: ReadonlyMap<string, string>
     readonly temperature?: number
     readonly sampling?: Readonly<Record<string, unknown>>
     readonly sessionId?: string
@@ -2418,12 +2421,22 @@ export const layer = (options: ProvidersOptions = {}) =>
         // A plain chat's earlier replies sending their reasoning back are this model's turns
         // (thinkingBinding.ts HISTORY_REPLAY); the binding below decides whether they may go.
         const history = carriesHistoryReplay(incoming.context.messages)
+        const resolvedModel = resolveModel(
+          model.key,
+          model.upstream,
+          model.overrides,
+          prepared.connection.compat,
+          prepared.settings,
+          { kind: prepared.kind.id, api: prepared.api, provider: prepared.provider }
+        )
         // What this provider checks of signed blocks sent back (thinkingBinding.ts `replayTerms`):
-        // with `prefix`, everything before each and the unbroken run, in tool runs too.
+        // honors model thinkingBinding overrides/learned/catalog for BOTH plain chats AND tool runs (B5, B9).
         const terms = replayTerms({
           api: prepared.api,
+          kind: prepared.kind.id,
           key: model.key,
-          ...(model.upstream.catalog ? { catalogKey: model.upstream.catalog.match } : {})
+          ...(model.upstream.catalog ? { catalogKey: model.upstream.catalog.match } : {}),
+          thinkingBinding: resolvedModel.thinkingBinding.value
         })
         const replay = history ? terms : undefined
         const request: StreamRequest = history
@@ -2441,7 +2454,15 @@ export const layer = (options: ProvidersOptions = {}) =>
               prepared.baseUrl,
               prepared.apiKey,
               prepared.headers,
-              prepared.settings
+              prepared.settings,
+              model.overrides.settings?.routing ?? null,
+              model.overrides.settings?.unorouter ?? null,
+              model.overrides.settings?.inferhub ?? null,
+              model.overrides.settings?.naga ?? null,
+              incoming.options?.excludeRoutes ?? null,
+              unoRouter?.group ?? null,
+              inferHub?.routing ?? null,
+              naga?.routing ?? null
             ])
           )
           .digest("hex")
@@ -2473,6 +2494,8 @@ export const layer = (options: ProvidersOptions = {}) =>
           release: undefined as "first-chunk" | "complete" | "timeout" | "leader-ended" | undefined,
           /** Sent earlier replies' thinking blocks the provider reports it dropped. */
           providerDropped: 0,
+          /** Echoed OpenAI Responses effective `reasoning.context` (`all_turns` vs `current_turn`). */
+          effectiveReasoningContext: undefined as "all_turns" | "current_turn" | undefined,
           /** The images the final payload sent, for image token calibration. */
           textPayload: null as ReturnType<typeof payloadText> | null,
           sentImages: null as ReturnType<typeof payloadImages> | null,
@@ -3039,8 +3062,10 @@ export const layer = (options: ProvidersOptions = {}) =>
                 // Registered observers read the raw events (usage capture, PROVIDERS §9.2).
                 onProviderStreamEvent: (data) => {
                   toolArguments.observe(data)
-                  // Sent thinking the provider says it left out (the binding beta's report).
-                  if (terms.prefix) state.providerDropped = providerDroppedThinking(data) ?? state.providerDropped
+                  // Sent thinking the provider says it left out (Anthropic binding beta or OpenAI Responses input_transformations — B5).
+                  state.providerDropped = providerDroppedThinking(data) ?? state.providerDropped
+                  state.effectiveReasoningContext =
+                    providerEffectiveReasoningContext(data) ?? state.effectiveReasoningContext
                   if (unoRouter) {
                     const sseErr = isUnoRouterErrorEvent(data)
                     if (sseErr) state.unoRouterSseError = sseErr
@@ -3161,7 +3186,9 @@ export const layer = (options: ProvidersOptions = {}) =>
                         modelId: model.id,
                         connectionStamp,
                         mode: bindingMode,
+                        terms,
                         ...(replay ? { history: replay } : {}),
+                        ...(options.compactionPrefixes ? { compactionPrefixes: options.compactionPrefixes } : {}),
                         ...(terms.prefix ? { run: true } : {})
                       })
                     : { payload: limited, dropped: 0, reason: null }
@@ -3404,6 +3431,33 @@ export const layer = (options: ProvidersOptions = {}) =>
                   postIssues.push({
                     kind: "reasoning_left_out",
                     message: history ? providerDropNote(state.providerDropped) : PROVIDER_RUN_DROP_NOTE
+                  })
+                  // Auto-learn prefix-binding restriction when not user-overridden.
+                  if (
+                    model.overrides.thinkingBinding === undefined &&
+                    resolvedModel.thinkingBinding.source !== "learned"
+                  ) {
+                    void runProviderEffect(
+                      fromStorage(
+                        writer.SetLearnedThinkingBinding({
+                          userId: request.userId,
+                          modelId: model.id,
+                          binding: "prefix_bound",
+                          at: Date.now()
+                        })
+                      ).pipe(Effect.ignore)
+                    )
+                  }
+                }
+                if (
+                  prepared.api === "openai-responses" &&
+                  (history || options.replayReasoning) &&
+                  state.effectiveReasoningContext === "current_turn"
+                ) {
+                  postIssues.push({
+                    kind: "reasoning_left_out",
+                    message:
+                      'OpenAI Responses used reasoning.context="current_turn" for this model, so earlier turns’ encrypted reasoning was ignored.'
                   })
                 }
                 if (state.nagaDroppedTools.length > 0) {
@@ -3997,6 +4051,16 @@ export const layer = (options: ProvidersOptions = {}) =>
               // check is stricter than ours), and a model that needs the thinking of the turn
               // being continued gets what was left out (thinkingBinding.ts).
               if (bindingMode === "check" && outcome.signed?.sent && refusesSigned(error)) {
+                if (model.overrides.thinkingBinding === undefined) {
+                  yield* fromStorage(
+                    writer.SetLearnedThinkingBinding({
+                      userId: request.userId,
+                      modelId: model.id,
+                      binding: "prefix_bound",
+                      at: Date.now()
+                    })
+                  ).pipe(Effect.ignore)
+                }
                 bindingMode = "strip"
                 offer({
                   type: "retrying",
@@ -4043,7 +4107,7 @@ export const layer = (options: ProvidersOptions = {}) =>
               const failure = Cause.findErrorOption(cause)
               if (failure._tag === "Some") return Queue.fail(queue, failure.value)
               if (Cause.hasInterruptsOnly(cause)) return Effect.failCause(cause)
-              return Effect.logError("provider stream defect", cause).pipe(
+              return Effect.logError("provider stream defect", Cause.pretty(cause)).pipe(
                 Effect.andThen(Queue.fail(queue, providerError("unknown", "the request failed unexpectedly")))
               )
             })

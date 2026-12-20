@@ -16,6 +16,8 @@ interface LeafPlanningInput {
   /** Slots a chunk ends before: where a separate context's view diverges (unit C7). */
   readonly cuts?: ReadonlySet<string>
   readonly limit: number
+  /** Trigger fraction within `[recent.target, recent.maximum]` (default `0.5`; workshops use `0.9`). */
+  readonly triggerFraction?: number
   /**
    * Older history that's already there (DESIGN §8, 2026-11-29): while more than one `leafInput`
    * chunk lies before the kept part, chunks are cut at this size and ask for this length.
@@ -39,8 +41,9 @@ export const slotCost = (s: LcmSlot) => tokensOf(s)
 
 export const defaultLeafPlanner: LeafPlanner = {
   id: "leaf",
-  plan: ({ raw, recent, leafInput, target, covered, held, cuts, limit, backlog }) => {
-    if (raw.reduce((n, s) => n + slotCost(s), 0) <= (recent.target + recent.maximum) / 2) return []
+  plan: ({ raw, recent, leafInput, target, covered, held, cuts, limit, triggerFraction = 0.5, backlog }) => {
+    const trigger = recent.target + (recent.maximum - recent.target) * triggerFraction
+    if (raw.reduce((n, s) => n + slotCost(s), 0) <= trigger) return []
     let keep = 0,
       end = raw.length
     while (end > 0 && keep < recent.target) keep += slotCost(raw[--end]!)

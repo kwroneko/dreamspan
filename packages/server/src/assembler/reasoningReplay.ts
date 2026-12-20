@@ -37,6 +37,10 @@ export const NativeReasoning = Schema.Struct({
   /** The effort pi-ai recorded it was written at (`providerThinkingLevel`), part of its prefix where sent. */
   level: Schema.optionalKey(Schema.String),
   parts: Schema.Array(NativeReasoningPart),
+  /** Google Gemini `thoughtSignature` attached to the assistant's text part (B6). */
+  textSignature: Schema.optionalKey(Schema.String),
+  /** Plain-text OpenAI-compatible field name (`reasoning_content` vs `reasoning`) recorded from the reply (B8). */
+  field: Schema.optionalKey(Schema.String),
   /** The provider layer's record of the payload it answered (thinkingBinding.ts `ThinkingRecord`). */
   record: Schema.optionalKey(Schema.Unknown)
 })
@@ -181,9 +185,29 @@ const builtinReplayRules: ReadonlyArray<ReasoningReplayRule> = [
             : { form: "none", reason: "provider" }
   },
   {
+    id: "google-generative-ai",
+    appliesTo: (model) => model.api === "google-generative-ai",
+    accepts: (native, model) =>
+      signed(native) || (native.textSignature !== undefined && native.textSignature.trim() !== "")
+        ? signedTerms(native, model)
+        : { form: "none", reason: "provider" }
+  },
+  {
     id: "deepseek",
     appliesTo: (model) => model.kind === "deepseek",
-    accepts: () => ({ form: "none", reason: "ignored" })
+    accepts: (native) =>
+      native.parts.some((part) => part.text.trim() !== "")
+        ? { form: "text" }
+        : { form: "none", reason: "provider" }
+  },
+  {
+    id: "openai-compatible",
+    appliesTo: (model) =>
+      model.kind === "openai-chat" && model.provider !== "openai" && model.api === "openai-completions",
+    accepts: (native) =>
+      native.parts.some((part) => part.text.trim() !== "")
+        ? { form: "text" }
+        : { form: "none", reason: "provider" }
   }
 ]
 

@@ -47,13 +47,16 @@ export const catalogEntry = async (kind: ProviderKindEntry, key: string) => {
 }
 
 /** What the catalog knows about a model, in the shape users see and can override. */
-const upstreamFromCatalog = (entry: Model<Api>, sameApi: boolean): ModelUpstream => {
+export const upstreamFromCatalog = (entry: Model<Api>, sameApi: boolean): ModelUpstream => {
   const cache = documentedCachePolicy({ provider: entry.provider, api: entry.api, model: entry.id })
+  const maxImages = (entry as { readonly inputLimits?: { readonly images?: { readonly maxPerRequest?: number } } })
+    .inputLimits?.images?.maxPerRequest
   return {
     name: entry.name,
     context: entry.contextWindow,
     maxOutput: entry.maxTokens,
     vision: entry.input.includes("image"),
+    ...(typeof maxImages === "number" && Number.isInteger(maxImages) && maxImages > 0 ? { maxImages } : {}),
     reasoning: entry.reasoning,
     ...(entry.thinkingLevelMap ? { thinkingLevels: { ...entry.thinkingLevelMap } } : {}),
     ...(cache ? { cacheTtlS: cache.ttlS } : {}),

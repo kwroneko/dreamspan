@@ -307,6 +307,9 @@ export const Price = Schema.Struct({
 })
 export type Price = typeof Price.Type
 
+export const ThinkingBindingCapability = Schema.Literals(["prefix_bound", "unbound"])
+export type ThinkingBindingCapability = typeof ThinkingBindingCapability.Type
+
 /** The capability fields a user can edit (PROVIDERS §3.2). Every field may be unknown. */
 const capabilityFields = {
   settings: Schema.optionalKey(ModelSettings),
@@ -317,6 +320,8 @@ const capabilityFields = {
   maxImages: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   midChatSystem: Schema.optionalKey(Schema.Boolean),
   reasoning: Schema.optionalKey(Schema.Boolean),
+  /** Whether the provider cryptographically binds signed thinking blocks to the preceding prefix. */
+  thinkingBinding: Schema.optionalKey(ThinkingBindingCapability),
   /** pi thinking level → provider value; null marks a level unsupported. */
   thinkingLevels: Schema.optionalKey(Schema.Record(Schema.String, Schema.NullOr(Schema.String))),
   tools: Schema.optionalKey(Schema.Boolean),
@@ -352,11 +357,18 @@ const LearnedOutput = Schema.Struct({
   at: Schema.Number
 })
 
+/** Prefix-binding restriction learned automatically from a provider mismatch/drop event or 400. */
+const LearnedThinkingBinding = Schema.Struct({
+  binding: ThinkingBindingCapability,
+  at: Schema.Number
+})
+
 /** What the user changed. Always wins over the upstream (DATA-MODEL §11). */
 export const ModelOverrides = Schema.Struct({
   ...capabilityFields,
   learned: Schema.optionalKey(LearnedContext),
-  learnedOutput: Schema.optionalKey(LearnedOutput)
+  learnedOutput: Schema.optionalKey(LearnedOutput),
+  learnedThinkingBinding: Schema.optionalKey(LearnedThinkingBinding)
 })
 export type ModelOverrides = typeof ModelOverrides.Type
 
@@ -710,6 +722,7 @@ export interface EffectiveModel {
   readonly maxImages: Resolved<number>
   readonly midChatSystem: Resolved<boolean>
   readonly reasoning: Resolved<boolean>
+  readonly thinkingBinding: Resolved<ThinkingBindingCapability>
   readonly thinkingLevels: Resolved<Readonly<Record<string, string | null>> | null>
   readonly tools: Resolved<boolean>
   readonly prefill: Resolved<typeof Prefill.Type>
@@ -762,6 +775,71 @@ const providerPrefill = (connection: ModelConnection | undefined, key: string): 
     return "tool_schema"
 }
 
+/** Open-weight and local families that never enforce cryptographic prefix-bound thinking. */
+const OPEN_WEIGHT_MODEL =
+  /(?:^|[./:_])(?:deepseek|glm-[45]|qwen|kimi|moonshot|minimax|llama|mistral|mixtral|mimo|intellect|gemma|phi-|nemotron|command-r|gpt-oss)(?:$|[-.@:_/])/i
+
+const claudeBindingForKey = (key: string): ThinkingBindingCapability | null => {
+  const m = /claude-(opus|sonnet|haiku|fable|mythos)-(\d{1,2})(?:[-.](\d{1,2})(?!\d))?/i.exec(key)
+  if (!m) return /claude-(?:[123](?:[-.]|$)|instant)/i.test(key) ? "unbound" : null
+  const family = m[1]!.toLowerCase()
+  const major = Number(m[2])
+  const minor = Number(m[3] ?? 0)
+  const atLeast = (maj: number, min: number) => major > maj || (major === maj && minor >= min)
+  const bound = family === "fable" || family === "mythos" ? atLeast(5, 1) : atLeast(5, 5)
+  return bound ? "prefix_bound" : "unbound"
+}
+
+const openAIBindingForKey = (key: string): ThinkingBindingCapability | null => {
+  if (/(?:^|[./:])gpt-oss-/i.test(key)) return "unbound"
+  const gpt = /(?:^|[./:])gpt-(\d{1,2})(?:\.(\d{1,2}))?(?:$|[-.@:])/i.exec(key)
+  if (gpt) {
+    const major = Number(gpt[1])
+    const minor = Number(gpt[2] ?? 0)
+    if (major > 6 || (major === 6 && minor >= 2)) return "prefix_bound"
+    return "unbound"
+  }
+  if (/(?:^|[./:])o[134](?:$|[-.@:])/i.test(key)) return "unbound"
+  return null
+}
+
+/**
+ * Known thinking prefix-binding behavior for a model/connection, or null when genuinely ambiguous
+ * (in which case callers lean safe and assume `"prefix_bound"` with `source: "unknown"`).
+ */
+export const knownThinkingBinding = (
+  connection: ModelConnection | undefined,
+  key: string,
+  catalogKey?: string
+): { readonly value: ThinkingBindingCapability; readonly source: "catalog" | "provider" } | null => {
+  if (connection?.kind === "deepseek")
+    return { value: "unbound", source: "provider" }
+  if (OPEN_WEIGHT_MODEL.test(key) || (catalogKey !== undefined && OPEN_WEIGHT_MODEL.test(catalogKey)))
+    return { value: "unbound", source: "catalog" }
+  const claude = claudeBindingForKey(key) ?? (catalogKey !== undefined ? claudeBindingForKey(catalogKey) : null)
+  if (claude !== null) return { value: claude, source: "catalog" }
+  if (connection?.api === "openai-completions" && (connection.kind === "openai-chat" || connection.kind === "openai-chat-bedrock"))
+    return { value: "unbound", source: "provider" }
+  const openai = openAIBindingForKey(key) ?? (catalogKey !== undefined ? openAIBindingForKey(catalogKey) : null)
+  if (openai !== null) return { value: openai, source: "catalog" }
+  // Verified live on Gemini 3/4 (L5): editing an earlier user turn does not invalidate thoughtSignature.
+  if (
+    connection?.api === "google-generative-ai" ||
+    /(?:^|[./:_])gemini-(?:2\.5|[34](?:\.\d+)?)(?:$|[-.@:_])/i.test(key) ||
+    (catalogKey !== undefined && /(?:^|[./:_])gemini-(?:2\.5|[34](?:\.\d+)?)(?:$|[-.@:_])/i.test(catalogKey))
+  )
+    return { value: "unbound", source: "catalog" }
+  return null
+}
+
+const providerMaxImages = (connection: ModelConnection | undefined): number | undefined => {
+  if (!connection) return undefined
+  if (connection.api === "anthropic-messages") return 100
+  if (connection.api === "openai-responses") return 500
+  if (connection.api === "google-generative-ai") return 500
+  return undefined
+}
+
 /** A versioned family can declare vision even when a list supplies only its ID. */
 const providerVision = (connection: ModelConnection | undefined, key: string): boolean =>
   !!connection &&
@@ -796,7 +874,7 @@ export const resolveModel = (
   const routing = mergeOpenRouterRouting(provider.routing, rawRouting).wire
   const { upstream, ...route } = routedUpstream(listed, routing)
   const priced = routedPrice(upstream, routing)
-  const pick = <K extends Exclude<keyof ModelOverrides, "learned" | "learnedOutput">, A>(
+  const pick = <K extends Exclude<keyof ModelOverrides, "learned" | "learnedOutput" | "learnedThinkingBinding">, A>(
     field: K,
     fallback: A
   ): Resolved<NonNullable<ModelOverrides[K]> | A> => {
@@ -805,6 +883,8 @@ export const resolveModel = (
     if (field === "context" && overrides.learned) return { value: overrides.learned.context as A, source: "learned" }
     if (field === "maxOutput" && overrides.learnedOutput)
       return { value: overrides.learnedOutput.maxOutput as A, source: "learned" }
+    if (field === "thinkingBinding" && overrides.learnedThinkingBinding)
+      return { value: overrides.learnedThinkingBinding.binding as A, source: "learned" }
     if (upstream[field] !== undefined)
       return { value: upstream[field]!, source: upstream.catalog?.fields.includes(field) ? "catalog" : "upstream" }
     return { value: fallback, source: "unknown" }
@@ -864,15 +944,26 @@ export const resolveModel = (
           void _dropped
           return rest
         })()
+  const pickedMaxImages = pick("maxImages", 4)
+  const defaultMaxImages = pickedMaxImages.source === "unknown" ? providerMaxImages(connection) : undefined
+  const maxImages: Resolved<number> =
+    defaultMaxImages === undefined ? pickedMaxImages : { value: defaultMaxImages, source: "provider" }
+  const pickedThinkingBinding = pick("thinkingBinding", "prefix_bound" as const)
+  const knownBinding =
+    pickedThinkingBinding.source === "unknown"
+      ? knownThinkingBinding(connection, key, upstream.catalog?.match)
+      : null
+  const thinkingBinding: Resolved<ThinkingBindingCapability> = knownBinding ?? pickedThinkingBinding
   return {
     name: pick("name", key),
     context,
     maxOutput,
     vision:
       vision.source === "unknown" && providerVision(connection, key) ? { value: true, source: "provider" } : vision,
-    maxImages: pick("maxImages", 4),
+    maxImages,
     midChatSystem: pick("midChatSystem", false),
     reasoning,
+    thinkingBinding,
     thinkingLevels:
       assumed && levels.value?.off === undefined ? { ...levels, value: { ...levels.value, off: null } } : levels,
     tools: pick("tools", false),

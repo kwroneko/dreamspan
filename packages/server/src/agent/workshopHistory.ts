@@ -1,9 +1,10 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import type { AssistantMessage, ToolResultMessage, UserMessage } from "@earendil-works/pi-ai"
+import type { RecordedAssistant } from "../providers/thinkingBinding.ts"
 import { isNudge } from "./messages.ts"
 import { messageBounds, NO_REPLY, SEND_MESSAGE } from "./steps.ts"
 
-export type WorkshopMessage = AssistantMessage | ToolResultMessage | UserMessage
+export type WorkshopMessage = RecordedAssistant | ToolResultMessage | UserMessage
 
 /** A selected reply's own trace, including legacy versions posted by a multi-message run. */
 export const workshopHistory = (
@@ -25,13 +26,9 @@ export const workshopHistory = (
       if (result.role !== "toolResult") break
       if (next > after) results.set(result.toolCallId, result)
     }
-    const boundary = turn.content.some(
-      (part) => part.type === "toolCall" && (part.name === SEND_MESSAGE || part.name === NO_REPLY)
-    )
     const calls = new Set<string>()
     const content = turn.content.flatMap((part): AssistantMessage["content"] => {
-      if (part.type === "thinking" && (boundary || (turn.api !== "openai-completions" && !part.thinkingSignature)))
-        return []
+      if (part.type === "thinking" && turn.api !== "openai-completions" && !part.thinkingSignature) return []
       if (part.type !== "toolCall") return i > after ? [part] : []
       const result = results.get(part.id)
       if (part.name === SEND_MESSAGE || part.name === NO_REPLY) {
@@ -44,6 +41,7 @@ export const workshopHistory = (
       return [part]
     })
     if (content.length === 0) continue
+    const recorded = turn as RecordedAssistant
     output.push({
       role: "assistant",
       api: turn.api,
@@ -54,7 +52,8 @@ export const workshopHistory = (
       // pi-ai skips failed turns, which can still contain a text step or tool call worth replaying.
       stopReason: calls.size ? "toolUse" : "stop",
       timestamp: 0,
-      ...(turn.providerThinkingLevel === undefined ? {} : { providerThinkingLevel: turn.providerThinkingLevel })
+      ...(turn.providerThinkingLevel === undefined ? {} : { providerThinkingLevel: turn.providerThinkingLevel }),
+      ...(recorded.thinkingRecord === undefined ? {} : { thinkingRecord: recorded.thinkingRecord })
     })
     for (const result of results.values()) {
       if (!calls.has(result.toolCallId)) continue
