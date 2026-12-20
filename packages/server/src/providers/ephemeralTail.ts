@@ -19,20 +19,18 @@ export const CLEAR_AT_SENTINEL = "\uE000__ds_clear_at_next_user__\uE001"
 const isClaudeClearAtKey = (key: string): boolean => {
   const lower = key.trim().toLowerCase()
   const bare = lower.includes("/") ? lower.slice(lower.lastIndexOf("/") + 1) : lower
-  // Strip Bedrock regional prefixes (`us.anthropic.`, `global.anthropic.`, etc.)
-  const cleaned = bare.replace(/^(?:[a-z]{2}|global)\.(?:anthropic\.)?/, "").replace(/^anthropic\./, "")
-  // Claude Opus 4.8 (`claude-opus-4-8` / `claude-opus-4.8`)
-  if (/^claude-opus-4[.-]8(?:$|[-.@:_])/.test(cleaned)) return true
+  // Claude Opus 4.8 (`claude-opus-4-8` / `claude-opus-4.8`) including Bedrock/proxy prefixes (`us.anthropic.`, `or-`, `uno.`)
+  if (/(?:^|[-./:_])claude-opus-4[.-]8(?:$|[-.@:_])/.test(bare)) return true
   // Claude 5.x+ (Opus 5/5.5, Sonnet 5/5.5, Haiku 5.5, Fable 5/5.1/5.2, Mythos 5/5.1/5.2, etc.)
-  if (/^claude-(?:opus|sonnet|haiku|fable|mythos)-[5-9](?:$|[-.@:_])/.test(cleaned)) return true
-  if (/^claude-[5-9](?:$|[-.@:_])/.test(cleaned)) return true
+  if (/(?:^|[-./:_])claude-(?:opus|sonnet|haiku|fable|mythos)-[5-9](?:$|[-.@:_])/.test(bare)) return true
+  if (/(?:^|[-./:_])claude-[5-9](?:$|[-.@:_])/.test(bare)) return true
   return false
 }
 
 const isGpt62PlusKey = (key: string): boolean => {
   const lower = key.trim().toLowerCase()
   const bare = lower.includes("/") ? lower.slice(lower.lastIndexOf("/") + 1) : lower
-  return /(?:^|[./:_])gpt-(?:6\.[2-9]|[7-9](?:\.\d+)?)(?:$|[-.@:_])/.test(bare)
+  return /(?:^|[-./:_])gpt-(?:6\.[2-9]|[7-9](?:\.\d+)?)(?:$|[-.@:_])/.test(bare)
 }
 
 /**
@@ -48,20 +46,33 @@ export const supportsAnthropicClearAt = (
   (isClaudeClearAtKey(model.key) || (model.catalogKey !== undefined && isClaudeClearAtKey(model.catalogKey)))
 
 /**
- * Whether this model/wire supports OpenAI GPT-6.2+ top-level `instructions` as a turn-scoped
- * ephemeral tail slot (while the static system prompt stays cached in `input[0]` as `developer`).
+ * Whether this model/wire supports OpenAI GPT-6.2+ (or any prefix-locked Responses model)
+ * top-level `instructions` as a turn-scoped ephemeral tail slot (while the static system prompt
+ * stays cached in `input[0]` as `developer`).
  */
 export const supportsOpenAIEphemeralInstructions = (
-  model: { readonly api: string; readonly key: string; readonly catalogKey?: string } | null | undefined
+  model: {
+    readonly api: string
+    readonly key: string
+    readonly catalogKey?: string
+    readonly thinkingBinding?: "prefix_bound" | "unbound"
+  } | null | undefined
 ): boolean =>
   model !== null &&
   model !== undefined &&
   model.api === "openai-responses" &&
-  (isGpt62PlusKey(model.key) || (model.catalogKey !== undefined && isGpt62PlusKey(model.catalogKey)))
+  (model.thinkingBinding === "prefix_bound" ||
+    isGpt62PlusKey(model.key) ||
+    (model.catalogKey !== undefined && isGpt62PlusKey(model.catalogKey)))
 
 /** Whether this model/wire natively routes turn-scoped volatile tails without mutating history. */
 export const supportsNativeEphemeralTail = (
-  model: { readonly api: string; readonly key: string; readonly catalogKey?: string } | null | undefined
+  model: {
+    readonly api: string
+    readonly key: string
+    readonly catalogKey?: string
+    readonly thinkingBinding?: "prefix_bound" | "unbound"
+  } | null | undefined
 ): boolean => supportsAnthropicClearAt(model) || supportsOpenAIEphemeralInstructions(model)
 
 const asObj = (value: unknown): Record<string, unknown> | undefined =>

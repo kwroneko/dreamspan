@@ -1,28 +1,24 @@
-// Thinking preservation controls, sidebar Thinking Health (with actionable dismissable CTA for
-// unverified/ambiguous models), quiet-when-healthy composer warning chip, account defaults,
-// persisted between-turn reminder notices, and cross-provider handoff dividers
-// (spec/THINKING-PRESERVATION.md §4.2, §5.4, §6.2, §7).
+// Thinking preservation controls, sidebar Thinking Health, quiet-when-healthy composer warning
+// chip, account defaults, persisted between-turn reminder notices, and cross-provider handoff
+// dividers (spec/THINKING-PRESERVATION.md §4.2, §5.4, §6.2, §7).
 import { chatKinds } from "@dreamspan/shared/chatKinds.ts"
 import type { ChatId, EntityId } from "@dreamspan/shared/chat.ts"
-import type { ModelPatches } from "@dreamspan/shared/modelPatch.ts"
 import type { DepthNoteRef, ThinkingHealth } from "@dreamspan/shared/thinkingSends.ts"
 import {
   RP_THINKING_BUILTIN,
   THINKING_BINDING_HELP,
   WORKSHOP_THINKING_BUILTIN,
-  type ContinuityMode,
   type ThinkingPreservationChange,
   type ThinkingPreservationMode,
   type TurnReminder
 } from "@dreamspan/shared/thinkingPreservation.ts"
 import { useEffect, useState, useSyncExternalStore } from "react"
-import { useAction } from "../../actions.tsx"
 import type { AppError } from "../../errors.ts"
 import { Button } from "../../ui/Button.tsx"
 import { Field, Fieldset, Input } from "../../ui/Field.tsx"
 import { Popover } from "../../ui/Popover.tsx"
 import { Segmented } from "../../ui/Segmented.tsx"
-import { Alert, Card, CardHeader, Disclosure } from "../../ui/Surface.tsx"
+import { Card, CardHeader, Disclosure } from "../../ui/Surface.tsx"
 import { showToast } from "../../ui/Toast.tsx"
 import { useOpenPlace } from "../editor/durable.tsx"
 import type { SummaryDefaultsProps } from "./ChatDefaults.tsx"
@@ -34,25 +30,6 @@ import {
   type TimelineRow,
   type TimelineTransform
 } from "./timelineContributions.tsx"
-
-const DISMISS_PREFIX = "dreamspan.dismissThinkingBinding:"
-
-const isBindingNoticeDismissed = (modelId: string | null) => {
-  if (!modelId) return true
-  try {
-    return localStorage.getItem(DISMISS_PREFIX + modelId) === "1"
-  } catch {
-    return false
-  }
-}
-
-const dismissBindingNotice = (modelId: string) => {
-  try {
-    localStorage.setItem(DISMISS_PREFIX + modelId, "1")
-  } catch {
-    /* ignore storage failures */
-  }
-}
 
 function BindingHelpPopover({ trigger = "What’s this?" }: { trigger?: string }) {
   const [open, setOpen] = useState(false)
@@ -100,14 +77,10 @@ export function ThinkingPreservationSection({ session }: { session: ChatSession 
   const [open, setOpen] = useOpenPlace(`thinking-preservation:${session.id}`)
   const [error, setError] = useState<AppError | null>(null)
   const [busy, setBusy] = useState(false)
-  const [dismissedId, setDismissedId] = useState<string | null>(null)
-  const editModelAction = useAction()
 
   const mode: ThinkingPreservationMode =
     health?.mode ?? (isWorkshop ? WORKSHOP_THINKING_BUILTIN.mode : RP_THINKING_BUILTIN.mode)
   const lastN = health?.lastN ?? (isWorkshop ? WORKSHOP_THINKING_BUILTIN.lastN : RP_THINKING_BUILTIN.lastN)
-  const continuity: ContinuityMode =
-    health?.continuity ?? (isWorkshop ? WORKSHOP_THINKING_BUILTIN.continuity : RP_THINKING_BUILTIN.continuity)
   const [lastNText, setLastNText] = useState<string | null>(null)
 
   const write = async (change: ThinkingPreservationChange) => {
@@ -178,41 +151,6 @@ export function ThinkingPreservationSection({ session }: { session: ChatSession 
     void session.ensureNextContext()
   }
 
-  const markModelBinding = async (binding: "unbound" | "prefix_bound") => {
-    const modelId = health?.modelId
-    if (!modelId) return
-    const result = await editModelAction.run(
-      (client) =>
-        client("EditModels", {
-          patches: [
-            {
-              modelIds: [modelId],
-              paths: [["thinkingBinding"]],
-              values: { thinkingBinding: binding }
-            }
-          ] as unknown as ModelPatches
-        }),
-      ["models"]
-    )
-    if (!result.ok) {
-      setError(result.error)
-      return
-    }
-    showToast({
-      title: binding === "unbound" ? "Marked as unrestricted" : "Confirmed prefix-locked",
-      description: `Saved for ${health.modelKey ?? "this model"}.`
-    })
-    void session.ensureNextContext()
-  }
-
-  const showAmbiguousNotice =
-    health !== null &&
-    health.mode !== "off" &&
-    health.bindingSource === "unknown" &&
-    health.modelId !== null &&
-    dismissedId !== health.modelId &&
-    !isBindingNoticeDismissed(health.modelId)
-
   const otherBlockers = (health?.blockers ?? []).filter((b) => b.code !== "ambiguous_binding")
 
   return (
@@ -255,25 +193,6 @@ export function ThinkingPreservationSection({ session }: { session: ChatSession 
           )}
         </Fieldset>
 
-        {!isWorkshop && (
-          <Fieldset
-            legend="Persistent Agent"
-            about="Off resets tool traces between turns (keeping story prose only). On turns this chat into a persistent agent that carries its tool calls, results, and thinking across turns."
-          >
-            <Segmented
-              label="Persistent Agent"
-              value={continuity}
-              onValueChange={(next) => {
-                if (!busy) void write({ continuity: next })
-              }}
-              options={[
-                { value: "per_turn", label: "Off" },
-                { value: "persistent", label: "On" }
-              ]}
-            />
-          </Fieldset>
-        )}
-
         {health && (
           <div className="flex flex-col gap-2.5 rounded-md border border-border bg-surface p-3 text-sm">
             <div className="flex items-center justify-between gap-2">
@@ -295,7 +214,7 @@ export function ThinkingPreservationSection({ session }: { session: ChatSession 
               <dd className="text-text">
                 {health.binding === "prefix_bound" ? "Prefix-locked" : "Unrestricted"}
                 <span className="ml-1 text-muted">
-                  ({health.bindingSource === "unknown" ? "assumed" : health.bindingSource})
+                  ({health.bindingSource === "unknown" ? "auto" : health.bindingSource})
                 </span>
               </dd>
               {health.compactionActive !== "none" && (
@@ -312,49 +231,6 @@ export function ThinkingPreservationSection({ session }: { session: ChatSession 
               )}
             </dl>
             {health.compactionNote && <p className="text-xs text-muted">{health.compactionNote}</p>}
-
-            {showAmbiguousNotice && (
-              <Alert tone="neutral">
-                <div className="flex flex-col gap-2">
-                  <p className="text-xs">
-                    Dreamspan hasn’t verified whether{" "}
-                    <span className="font-medium">{health.modelKey ?? "this model"}</span> enforces prefix-locked
-                    thinking and is assuming it does to avoid dropped signatures.
-                  </p>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <Button
-                      variant="primary"
-                      className="h-7 px-2 text-xs"
-                      disabled={editModelAction.pending}
-                      onClick={() => void markModelBinding("unbound")}
-                    >
-                      Mark as unrestricted
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      className="h-7 px-2 text-xs"
-                      disabled={editModelAction.pending}
-                      onClick={() => void markModelBinding("prefix_bound")}
-                    >
-                      Confirm prefix-locked
-                    </Button>
-                    <BindingHelpPopover />
-                    <Button
-                      variant="ghost"
-                      className="ml-auto h-7 px-2 text-xs text-muted"
-                      onClick={() => {
-                        if (health.modelId) {
-                          dismissBindingNotice(health.modelId)
-                          setDismissedId(health.modelId)
-                        }
-                      }}
-                    >
-                      Dismiss
-                    </Button>
-                  </div>
-                </div>
-              </Alert>
-            )}
 
             {otherBlockers.length > 0 && (
               <ul aria-label="Thinking health notes" className="flex flex-col gap-1.5">
@@ -498,13 +374,12 @@ export function ThinkingHealthChip({ view }: { view: ChatView }) {
   )
 }
 
-/** Global defaults for Thinking preservation & Persistent Agent mode (Settings → Chats). */
+/** Global defaults for Thinking preservation (Settings → Chats). */
 export function ThinkingDefaultsSection({ defaults, change, pending }: SummaryDefaultsProps) {
   const rp = defaults?.thinkingDefaults?.rp
   const ws = defaults?.thinkingDefaults?.workshop
   const rpMode = rp?.mode ?? RP_THINKING_BUILTIN.mode
   const rpLastN = rp?.lastN ?? RP_THINKING_BUILTIN.lastN
-  const rpContinuity = rp?.continuity ?? RP_THINKING_BUILTIN.continuity
   const wsMode = ws?.mode ?? WORKSHOP_THINKING_BUILTIN.mode
   const wsLastN = ws?.lastN ?? WORKSHOP_THINKING_BUILTIN.lastN
   const [rpLastNText, setRpLastNText] = useState<string | null>(null)
@@ -570,19 +445,6 @@ export function ThinkingDefaultsSection({ defaults, change, pending }: SummaryDe
                 />
               </Field>
             )}
-          </Fieldset>
-          <Fieldset legend="Persistent Agent">
-            <Segmented
-              label="New roleplay Persistent Agent mode"
-              value={rpContinuity}
-              onValueChange={(continuity) => {
-                if (defaults && !pending) updateRp({ continuity })
-              }}
-              options={[
-                { value: "per_turn", label: "Off" },
-                { value: "persistent", label: "On" }
-              ]}
-            />
           </Fieldset>
         </section>
 

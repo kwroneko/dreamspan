@@ -87,7 +87,11 @@ export const resolveThinkingPreservation = (
     if (def !== undefined) return { value: def, source: "account" }
     return { value: builtin[key], source: "builtin" }
   }
-  const continuity = pick("continuity")
+  // Persistent Agent continuity is a workflow-stage (or workshop) property, never a chat-level toggle.
+  const continuity: { readonly value: ContinuityMode; readonly source: "builtin" } = {
+    value: builtin.continuity,
+    source: "builtin"
+  }
   let mode = pick("mode")
   let lastN = pick("lastN")
   // Preserve legacy preset `reasoning_replay` when neither chat nor account set an explicit mode.
@@ -192,5 +196,5 @@ export const THINKING_BINDING_HELP = {
     "Older Claude (4.x–5.4) and older OpenAI (GPT-4.x–6.1, o1 / o3 / o4)"
   ],
   ambiguousNote:
-    "When Dreamspan hasn't verified a model yet, it leans safe and assumes prefix-locked behavior until you override it or the provider tells us otherwise."
+    "When Dreamspan hasn't verified a model yet, it sends thinking optimistically as unrestricted and automatically learns prefix-locked behavior if the provider rejects or drops signatures."
 } as const

@@ -16,10 +16,25 @@ const piProviders: Readonly<Record<string, string>> = {
   deepseek: "deepseek",
   google: "google",
   openrouter: "openrouter",
-  "openrouter-responses": "openrouter"
+  "openrouter-responses": "openrouter",
+  unorouter: "openai",
+  inferhub: "openai",
+  naga: "openai"
 }
 
 type ReasoningTarget = Pick<ModelInput, "api" | "kind" | "key"> & { readonly provider?: string | undefined }
+
+const piProviderOf = (target: {
+  readonly api?: string
+  readonly kind?: string
+  readonly provider?: string | undefined
+}): string | undefined => {
+  if (target.provider) return target.provider
+  if (target.kind === "anthropic-bedrock" || target.kind === "anthropic-vertex") return piProviders[target.kind]
+  if (target.api === "anthropic-messages") return "anthropic"
+  if (target.api === "google-generative-ai") return "google"
+  return target.kind ? piProviders[target.kind] : undefined
+}
 
 /** A suffix message as Chat Completions takes it: assistant `tool_calls`, `role: "tool"` results. */
 const signedDetails = (signature: string | undefined): ReadonlyArray<unknown> | undefined => {
@@ -53,7 +68,7 @@ export const completionsMessage = (
       .join("")
     // pi-ai stores OpenRouter's opaque reasoning_details in thinkingSignature.
     // Replaying only visible thinking loses encrypted reasoning required by Claude/Gemini.
-    const provider = target?.provider ?? (target ? piProviders[target.kind] : undefined)
+    const provider = target ? piProviderOf(target) : undefined
     const sameModel = !target || (m.api === target.api && m.model === target.key && m.provider === provider)
     const details =
       replayReasoning && sameModel
@@ -124,7 +139,7 @@ export const forTarget = (
   target: Pick<ModelInput, "api" | "key"> & { readonly kind?: string; readonly provider?: string | undefined },
   strip = false
 ): Array<Message> => {
-  const provider = target.provider ?? (target.kind ? piProviders[target.kind] : undefined)
+  const provider = piProviderOf(target)
   return suffix.map((m) => {
     if (
       m.role !== "assistant" ||

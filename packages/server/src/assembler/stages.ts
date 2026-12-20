@@ -1684,7 +1684,7 @@ const chatLine = (
       ? (forTarget(
           projected.entry.workshopHistory,
           { api: model.api, key: model.key, kind: model.kind },
-          editedForStage || !!projected.entry.thinkingHidden || stripByPolicy
+          editedForStage || Boolean(projected.entry.thinkingHidden?.includes("reasoning")) || stripByPolicy
         ) as Array<WorkshopMessage>)
       : undefined
   // Only replace the final assistant message on edit for Reply/Workshop traces — never clobber a

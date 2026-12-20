@@ -234,7 +234,7 @@ describe("Automatic ephemeral tail routing & RP thinking preservation", () => {
       const chatId = first.chat.id
       const branch = yield* api.ReadPath({ chatId, leafSlotId: null, range: { _tag: "Bottom" }, limit: 10 })
       const leaf = branch.entries.at(-1)!
-      yield* api.ChangeThinkingSettings({ chatId, change: { mode: "all", continuity: "persistent" } })
+      yield* api.ChangeThinkingSettings({ chatId, change: { mode: "all" } })
       yield* writer.AddStateEvent({
         userId: user.id,
         chatId,

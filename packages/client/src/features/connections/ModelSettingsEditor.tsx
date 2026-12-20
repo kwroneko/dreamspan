@@ -235,15 +235,15 @@ const thinkingBindingItems = (
         value: "auto" as const,
         label:
           resolved === undefined
-            ? "Auto (assumed prefix-locked)"
+            ? "Auto (unrestricted — auto-learns if locked)"
             : resolved.source === "unknown"
-              ? "Auto (assumed prefix-locked — not verified)"
+              ? "Auto (unrestricted — auto-learns if locked)"
               : resolved.value === "prefix_bound"
                 ? `Auto (prefix-locked · ${resolved.source})`
                 : `Auto (unrestricted · ${resolved.source})`,
         description:
           resolved === undefined || resolved.source === "unknown"
-            ? "Dreamspan has not verified this model yet and assumes prefix-locked thinking to stay safe."
+            ? "Not verified yet — sends thinking optimistically and auto-learns prefix-locked if the provider rejects or drops it."
             : resolved.value === "prefix_bound"
               ? "Known to reject signed thinking when earlier turns change."
               : "Known to accept thinking without locking it to an unchanged prefix."

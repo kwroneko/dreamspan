@@ -780,7 +780,7 @@ const providerPrefill = (connection: ModelConnection | undefined, key: string): 
 
 /** Open-weight and local families that never enforce cryptographic prefix-bound thinking. */
 const OPEN_WEIGHT_MODEL =
-  /(?:^|[./:_])(?:deepseek|glm-[45]|qwen|kimi|moonshot|minimax|llama|mistral|mixtral|mimo|intellect|gemma|phi-|nemotron|command-r|gpt-oss)(?:$|[-.@:_/])/i
+  /(?:^|[-./:_])(?:deepseek|glm-[45]|qwen|kimi|moonshot|minimax|llama|mistral|mixtral|mimo|intellect|gemma|phi-|nemotron|command-r|gpt-oss)(?:$|[-.@:_/])/i
 
 const claudeBindingForKey = (key: string): ThinkingBindingCapability | null => {
   const m = /claude-(opus|sonnet|haiku|fable|mythos)-(\d{1,2})(?:[-.](\d{1,2})(?!\d))?/i.exec(key)
@@ -794,21 +794,22 @@ const claudeBindingForKey = (key: string): ThinkingBindingCapability | null => {
 }
 
 const openAIBindingForKey = (key: string): ThinkingBindingCapability | null => {
-  if (/(?:^|[./:])gpt-oss-/i.test(key)) return "unbound"
-  const gpt = /(?:^|[./:])gpt-(\d{1,2})(?:\.(\d{1,2}))?(?:$|[-.@:])/i.exec(key)
+  if (/(?:^|[-./:_])gpt-oss-/i.test(key)) return "unbound"
+  const gpt = /(?:^|[-./:_])gpt-(\d{1,2})(?:\.(\d{1,2}))?(?:$|[-.@:_])/i.exec(key)
   if (gpt) {
     const major = Number(gpt[1])
     const minor = Number(gpt[2] ?? 0)
     if (major > 6 || (major === 6 && minor >= 2)) return "prefix_bound"
     return "unbound"
   }
-  if (/(?:^|[./:])o[134](?:$|[-.@:])/i.test(key)) return "unbound"
+  if (/(?:^|[-./:_])o[134](?:$|[-.@:_])/i.test(key)) return "unbound"
   return null
 }
 
 /**
- * Known thinking prefix-binding behavior for a model/connection, or null when genuinely ambiguous
- * (in which case callers lean safe and assume `"prefix_bound"` with `source: "unknown"`).
+ * Known thinking prefix-binding behavior for a model/connection, or null when unverified
+ * (in which case callers start optimistic `"unbound"` with `source: "unknown"` and auto-learn
+ * `"prefix_bound"` if a provider ever rejects or drops signed thinking).
  */
 export const knownThinkingBinding = (
   connection: ModelConnection | undefined,
@@ -828,8 +829,8 @@ export const knownThinkingBinding = (
   // Verified live on Gemini 3/4 (L5): editing an earlier user turn does not invalidate thoughtSignature.
   if (
     connection?.api === "google-generative-ai" ||
-    /(?:^|[./:_])gemini-(?:2\.5|[34](?:\.\d+)?)(?:$|[-.@:_])/i.test(key) ||
-    (catalogKey !== undefined && /(?:^|[./:_])gemini-(?:2\.5|[34](?:\.\d+)?)(?:$|[-.@:_])/i.test(catalogKey))
+    /(?:^|[-./:_])gemini-(?:2\.5|[34](?:\.\d+)?)(?:$|[-.@:_])/i.test(key) ||
+    (catalogKey !== undefined && /(?:^|[-./:_])gemini-(?:2\.5|[34](?:\.\d+)?)(?:$|[-.@:_])/i.test(catalogKey))
   )
     return { value: "unbound", source: "catalog" }
   return null
@@ -963,7 +964,7 @@ export const resolveModel = (
   const defaultMaxImages = pickedMaxImages.source === "unknown" ? providerMaxImages(effectiveConnection) : undefined
   const maxImages: Resolved<number> =
     defaultMaxImages === undefined ? pickedMaxImages : { value: defaultMaxImages, source: "provider" }
-  const pickedThinkingBinding = pick("thinkingBinding", "prefix_bound" as const)
+  const pickedThinkingBinding = pick("thinkingBinding", "unbound" as const)
   const knownBinding =
     pickedThinkingBinding.source === "unknown"
       ? knownThinkingBinding(effectiveConnection, key, upstream.catalog?.match)

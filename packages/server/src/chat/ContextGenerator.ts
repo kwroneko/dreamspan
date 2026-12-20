@@ -1344,7 +1344,7 @@ export const layer = Layer.effect(
               : null
 
           const stageContinuityOf = (stage: WorkflowStage): "per_turn" | "persistent" =>
-            stage.continuity ?? (stage.kind === "reply" ? rpThinking.continuity : "per_turn")
+            stage.continuity ?? "per_turn"
           const stageThinkingOverrideOf = (
             stage: WorkflowStage
           ): { readonly mode?: "off" | "last_n" | "all"; readonly lastN?: number } => {
@@ -1355,10 +1355,10 @@ export const layer = Layer.effect(
           const replyStageContinuity = stageContinuityOf(replyStage)
           const replyStageThinkingOverride = stageThinkingOverrideOf(replyStage)
           const replyPlainThinkingOverrides =
-            replyStage.continuity !== undefined ||
+            replyStageContinuity !== "per_turn" ||
             replyStageThinkingOverride.mode !== undefined
               ? {
-                  ...(replyStage.continuity !== undefined ? { continuity: replyStage.continuity } : {}),
+                  ...(replyStageContinuity !== "per_turn" ? { continuity: replyStageContinuity } : {}),
                   ...(replyStageThinkingOverride.mode !== undefined
                     ? { mode: replyStageThinkingOverride.mode, lastN: replyStageThinkingOverride.lastN! }
                     : {})

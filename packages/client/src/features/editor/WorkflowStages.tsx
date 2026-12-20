@@ -278,20 +278,19 @@ function StageFields({ doc, stage, store }: StageProps) {
           <Field
             label="Persistent Agent"
             description={
-              (stage.continuity ?? (reply ? undefined : "per_turn")) === "persistent"
+              (stage.continuity ?? "per_turn") === "persistent"
                 ? "Keeps this stage's own tool traces across turns without leaking into other stages."
                 : "Resets this stage's tool trace after each turn."
             }
           >
-            <Select<ContinuityMode | "inherit">
+            <Select<ContinuityMode>
               disabled={!store}
-              value={stage.continuity ?? (reply ? "inherit" : "per_turn")}
+              value={stage.continuity ?? "per_turn"}
               items={[
-                ...(reply ? [{ value: "inherit" as const, label: "Chat setting" }] : []),
-                { value: "per_turn" as const, label: "Off (per-turn reset)" },
-                { value: "persistent" as const, label: "On (persistent across turns)" }
+                { value: "per_turn", label: "Off (per-turn reset)" },
+                { value: "persistent", label: "On (persistent across turns)" }
               ]}
-              onValueChange={(v) => write("continuity", v === "inherit" ? undefined : v)}
+              onValueChange={(v) => write("continuity", v)}
             />
           </Field>
           <Field label="Thinking preservation">

@@ -15,7 +15,11 @@ import type { RevisionId } from "@dreamspan/shared/library.ts"
 import { resolveModel, type ConnectionId, type ModelId } from "@dreamspan/shared/providers.ts"
 import { findProvider, resolveProviderSettings } from "@dreamspan/shared/providerDefinitions.ts"
 import type { StageThinkingHealth } from "@dreamspan/shared/thinkingSends.ts"
-import type { ResolvedThinkingPreservation } from "@dreamspan/shared/thinkingPreservation.ts"
+import type {
+  ContinuityMode,
+  ResolvedThinkingPreservation,
+  ThinkingPreservationMode
+} from "@dreamspan/shared/thinkingPreservation.ts"
 import { foldState, FoldableEvent } from "@dreamspan/shared/state.ts"
 import { CurrentProviderDefinitions } from "../providers/definitions.ts"
 import { eventApplies } from "./forkState.ts"
@@ -409,19 +413,29 @@ const WORKFLOW_HEALTH_KEYS = [
 
 const decodeFoldableEvent = Schema.decodeUnknownResult(FoldableEvent)
 
+export interface WorkflowThinkingInfo {
+  readonly replyContinuity: ContinuityMode
+  readonly replyHasTools: boolean
+  readonly replyStageName: string | null
+  readonly replyThinkingMode: ThinkingPreservationMode
+  readonly replyThinkingLastN: number
+  readonly stages: ReadonlyArray<StageThinkingHealth> | undefined
+}
+
 /**
- * Computes per-stage Thinking Health rows for multi-stage workflows (>1 enabled stage) so the
- * sidebar Thinking Health section surfaces every stage's continuity, context discipline, binding,
- * and health status accurately (spec/THINKING-PRESERVATION.md §9).
+ * Resolves the active story workflow's thinking & Persistent Agent state for `CacheWarmth` /
+ * `NextRequest`: reports the reply stage's explicit continuity and tool presence (so Thinking
+ * Health can warn when a non-persistent tool-using reply stage breaks prefix-locked thinking),
+ * and computes per-stage Thinking Health rows for multi-stage workflows (>1 enabled stage).
  */
-export const readWorkflowStageHealth = (
+export const readWorkflowThinkingInfo = (
   sql: SqlClient.SqlClient,
   userId: UserId,
   chatId: string,
   leafSlotId: string | null,
   forkId: string | null,
   chatThinking: ResolvedThinkingPreservation
-): Effect.Effect<ReadonlyArray<StageThinkingHealth> | undefined, SqlError.SqlError> =>
+): Effect.Effect<WorkflowThinkingInfo | undefined, SqlError.SqlError> =>
   Effect.gen(function* () {
     const path = yield* activePathSlots(sql, chatId, leafSlotId)
     const pathSlotIds = path.map((p) => p.slotId)
@@ -437,7 +451,6 @@ export const readWorkflowStageHealth = (
         AND e.key IN ${sql.in(WORKFLOW_HEALTH_KEYS)}
         AND ${eventApplies(sql, forkId, "e")}
       ORDER BY e.seq ASC, e.id ASC`
-    if (eventRows.length === 0) return undefined
     const events: Array<FoldableEvent> = []
     for (const row of eventRows) {
       try {
@@ -448,15 +461,18 @@ export const readWorkflowStageHealth = (
       }
     }
     const state = foldState(events)
-    if (!state.workflowBinding) return undefined
     const mainPresetBinding = state.presetBindings[""]
     const mainModelBinding = state.modelBindings[""]
     const resolved = yield* resolveStoryWorkflow(sql, {
       userId,
-      workflowBinding: {
-        ref: state.workflowBinding.ref,
-        ...(state.workflowBinding.revision ? { revision: state.workflowBinding.revision as RevisionId } : {})
-      },
+      ...(state.workflowBinding
+        ? {
+            workflowBinding: {
+              ref: state.workflowBinding.ref,
+              ...(state.workflowBinding.revision ? { revision: state.workflowBinding.revision as RevisionId } : {})
+            }
+          }
+        : {}),
       ...(state.slotModelBindings ? { slotModelBindings: state.slotModelBindings } : {}),
       ...(state.slotPresetBindings
         ? {
@@ -481,14 +497,35 @@ export const readWorkflowStageHealth = (
     }).pipe(Effect.catchTag("NotFound", () => Effect.succeed(null)))
     if (!resolved) return undefined
     const enabledStages = resolved.doc.stages.filter((s) => s.enabled)
-    if (enabledStages.length <= 1) return undefined
+    const stageHasTools = (stage: (typeof enabledStages)[number]) =>
+      stage.builtinTools.length > 0 ||
+      stage.toolSlots.some((slotId) => (resolved.resolvedSlots.tools[slotId]?.items.length ?? 0) > 0)
+    const replyStage = enabledStages.find((s) => s.kind === "reply")
+    const replyContinuity: ContinuityMode = replyStage?.continuity ?? "per_turn"
+    const replyHasTools = replyStage ? stageHasTools(replyStage) : false
+    const replyPick = replyStage?.thinkingPreservation ?? "inherit"
+    const replyThinkingMode: ThinkingPreservationMode = replyPick === "inherit" ? chatThinking.mode : replyPick
+    const replyThinkingLastN =
+      replyPick === "inherit" ? chatThinking.lastN : (replyStage?.thinkingLastN ?? chatThinking.lastN)
+
+    if (enabledStages.length <= 1) {
+      return {
+        replyContinuity,
+        replyHasTools,
+        replyStageName: replyStage?.name ?? null,
+        replyThinkingMode,
+        replyThinkingLastN,
+        stages: undefined
+      }
+    }
 
     const providers = yield* CurrentProviderDefinitions
     const rows: Array<StageThinkingHealth> = []
     for (const stage of enabledStages) {
-      const continuity = stage.continuity ?? (stage.kind === "reply" ? chatThinking.continuity : "per_turn")
+      const continuity: ContinuityMode = stage.continuity ?? "per_turn"
       const pick = stage.thinkingPreservation ?? "inherit"
       const mode = pick === "inherit" ? chatThinking.mode : pick
+      const hasTools = stageHasTools(stage)
       const modelChoice = resolved.resolvedSlots.models[stage.modelSlot]?.models[0] ?? null
       let modelKey: string | null = null
       let binding: StageThinkingHealth["binding"] = "prefix_bound"
@@ -517,9 +554,9 @@ export const readWorkflowStageHealth = (
       }
       let healthy = true
       let note: string | null = null
-      if (continuity === "persistent" && mode !== "off" && bindingSource === "unknown") {
+      if (hasTools && continuity === "per_turn" && mode !== "off" && binding === "prefix_bound") {
         healthy = false
-        note = "Prefix-binding unverified (assumed prefix-locked)."
+        note = "Tools reset between turns (enable Persistent Agent in workflow to keep thinking)."
       }
       rows.push({
         stageId: stage.id,
@@ -533,7 +570,14 @@ export const readWorkflowStageHealth = (
         note
       })
     }
-    return rows
+    return {
+      replyContinuity,
+      replyHasTools,
+      replyStageName: replyStage?.name ?? null,
+      replyThinkingMode,
+      replyThinkingLastN,
+      stages: rows
+    }
   })
 
 export const makeWorkflowReadHandlers = Effect.gen(function* () {

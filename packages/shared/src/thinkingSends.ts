@@ -61,6 +61,7 @@ export const ThinkingHealthBlockerCode = Schema.Literals([
   "lcm_forced",
   "reasoning_disabled",
   "threshold_clamped_50k",
+  "non_persistent_tool_stage",
   "thinking_dropped",
   "thinking_reset_history",
   "incompatible_preset"

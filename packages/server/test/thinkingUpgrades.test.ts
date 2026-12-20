@@ -8,8 +8,10 @@ import { SqliteClient } from "@effect/sql-sqlite-node"
 import { SqlClient } from "effect/sql"
 import type { ServerResponse } from "node:http"
 import type { AssistantMessage, Message } from "@earendil-works/pi-ai"
+import { builtinModelSlot, builtinPresetSlot } from "@dreamspan/shared/builtins/slots.ts"
 import { LOREBOOK_SCHEMA_VERSION, newLorebookEntry, type LorebookDoc } from "@dreamspan/shared/docs/lorebook.ts"
 import { NOTE_SCHEMA_VERSION, type NoteDoc } from "@dreamspan/shared/docs/note.ts"
+import { WORKFLOW_SCHEMA_VERSION, type WorkflowDoc } from "@dreamspan/shared/docs/workflow.ts"
 import {
   compactionMode,
   effectiveProviderCompaction,
@@ -1022,4 +1024,212 @@ describe("4. Thinking recovery, post-reset latch fix, reference-point reset & Th
     assert.lengthOf(pairChunks, 1)
     assert.strictEqual(pairChunks[0]!.inputs.at(-1)!.slotId, "s2", "chunk must end on completed model turn s2, not user turn s3")
   })
+
+  it.live(
+    "warns in Thinking Health when a tool-using reply stage has Persistent Agent off on a prefix-locked model, and clears when enabled on the stage",
+    () =>
+      Effect.gen(function* () {
+        const fake = enforcingAnthropic({
+          reply: () => ({ thinking: "Think.", text: "Reply." })
+        })
+        const mock = yield* Effect.acquireRelease(
+          Effect.promise(() => startMockProvider(fake.handler)),
+          (m) => Effect.promise(() => m.close())
+        )
+        const api = yield* client()
+        const writer = yield* Writer
+        const user = yield* api.Whoami()
+
+        const makeWorkflowDoc = (continuity: "per_turn" | "persistent"): WorkflowDoc => ({
+          schema_version: WORKFLOW_SCHEMA_VERSION,
+          slots: {
+            models: [builtinModelSlot("main")],
+            presets: [builtinPresetSlot("main")],
+            tools: []
+          },
+          stages: [
+            {
+              id: "reply",
+              name: "Story Writer",
+              enabled: true,
+              kind: "reply",
+              after: [],
+              blocking: true,
+              modelSlot: "main",
+              presetSlot: "main",
+              builtinTools: ["search_history"],
+              toolSlots: [],
+              instructions: "",
+              handoffs: [],
+              continuity
+            }
+          ]
+        })
+
+        const perTurnWf = yield* writer.CreateEntity({
+          userId: user.id,
+          kind: "workflow",
+          label: "Per-turn Tool Writer",
+          subtitle: "",
+          schemaVersion: WORKFLOW_SCHEMA_VERSION,
+          origin: "user",
+          sourcePath: null,
+          doc: makeWorkflowDoc("per_turn")
+        })
+        const persistentWf = yield* writer.CreateEntity({
+          userId: user.id,
+          kind: "workflow",
+          label: "Persistent Tool Writer",
+          subtitle: "",
+          schemaVersion: WORKFLOW_SCHEMA_VERSION,
+          origin: "user",
+          sourcePath: null,
+          doc: makeWorkflowDoc("persistent")
+        })
+
+        const first = yield* generateReply(api, {
+          connection: { kind: "anthropic", baseUrl: mock.url, apiKey: "sk-ant-made-up-for-tests-0000" },
+          modelKey: "claude-opus-5-5",
+          model: {},
+          before: (c) => api.ChangeThinkingSettings({ chatId: c.id, change: { mode: "all" } })
+        })
+        const chatId = first.chat.id
+        const branch = yield* api.ReadPath({ chatId, leafSlotId: null, range: { _tag: "Bottom" }, limit: 10 })
+        const leaf = branch.entries.at(-1)!
+
+        // Plain chat (no tool workflow): no non_persistent_tool_stage warning
+        const plainHealth = (yield* api.GetNextContext({ chatId, leafSlotId: leaf.slotId })).thinking?.health
+        assert.isDefined(plainHealth)
+        assert.isFalse(plainHealth!.blockers.some((b) => b.code === "non_persistent_tool_stage"))
+
+        // Attach tool-using reply workflow with Persistent Agent OFF -> surfaces warning
+        yield* api.ChangeCast({
+          chatId,
+          slotId: leaf.slotId,
+          change: { _tag: "Workflow", ref: perTurnWf.ref.id }
+        })
+        const perTurnHealth = (yield* api.GetNextContext({ chatId, leafSlotId: leaf.slotId })).thinking?.health
+        assert.isDefined(perTurnHealth)
+        assert.strictEqual(perTurnHealth!.continuity, "per_turn")
+        assert.isTrue(
+          perTurnHealth!.blockers.some((b) => b.code === "non_persistent_tool_stage" && b.severity === "warning"),
+          `expected non_persistent_tool_stage warning, got ${JSON.stringify(perTurnHealth!.blockers)}`
+        )
+
+        // Switch to Persistent Agent ON on the workflow stage -> warning clears and continuity reflects persistent
+        yield* api.ChangeCast({
+          chatId,
+          slotId: leaf.slotId,
+          change: { _tag: "Workflow", ref: persistentWf.ref.id }
+        })
+        const persistentHealth = (yield* api.GetNextContext({ chatId, leafSlotId: leaf.slotId })).thinking?.health
+        assert.isDefined(persistentHealth)
+        assert.strictEqual(persistentHealth!.continuity, "persistent")
+        assert.isFalse(
+          persistentHealth!.blockers.some((b) => b.code === "non_persistent_tool_stage"),
+          "warning clears once Persistent Agent is enabled on the workflow stage"
+        )
+      }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+
+  it.live(
+    "replays OpenRouter Gemini reasoning_details as unrestricted across edits and connection setting changes",
+    () =>
+      Effect.gen(function* () {
+        let turn = 0
+        const seenBodies: Array<Record<string, unknown>> = []
+        const mock = yield* Effect.acquireRelease(
+          Effect.promise(() =>
+            startMockProvider((req, res) => {
+              if (req.path.endsWith("/chat/completions")) {
+                seenBodies.push(structuredClone((req.body ?? {}) as Record<string, unknown>))
+                turn++
+                res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" })
+                const chunk1 = {
+                  id: `chatcmpl-${turn}`,
+                  object: "chat.completion.chunk",
+                  created: 1,
+                  model: "google/gemini-4-neon",
+                  choices: [
+                    {
+                      index: 0,
+                      delta: {
+                        role: "assistant",
+                        reasoning_details: [
+                          { type: "reasoning.summary", summary: `Gemini summary ${turn}.` },
+                          { type: "reasoning.encrypted", data: `enc-gem-${turn}`, id: `rs_${turn}` }
+                        ]
+                      },
+                      finish_reason: null
+                    }
+                  ]
+                }
+                const chunk2 = {
+                  id: `chatcmpl-${turn}`,
+                  object: "chat.completion.chunk",
+                  created: 1,
+                  model: "google/gemini-4-neon",
+                  choices: [{ index: 0, delta: { content: `Gemini reply ${turn}.` }, finish_reason: "stop" }],
+                  usage: { prompt_tokens: 20, completion_tokens: 10, total_tokens: 30 }
+                }
+                res.write(`data: ${JSON.stringify(chunk1)}\n\ndata: ${JSON.stringify(chunk2)}\n\ndata: [DONE]\n\n`)
+                res.end()
+                return
+              }
+              json(res, 404, {})
+            })
+          ),
+          (m) => Effect.promise(() => m.close())
+        )
+        const api = yield* client()
+        const first = yield* generateReply(api, {
+          connection: { kind: "openrouter", baseUrl: `${mock.url}/v1`, apiKey: "sk-or-test-0000" },
+          modelKey: "google/gemini-4-neon",
+          model: { reasoning: true },
+          content: "First question for Gemini.",
+          before: (c) => api.ChangeThinkingSettings({ chatId: c.id, change: { mode: "all" } })
+        })
+        const chatId = first.chat.id
+        const path1 = yield* api.ReadPath({ chatId, leafSlotId: null, range: { _tag: "Bottom" }, limit: 10 })
+        const u1 = path1.entries.find((e) => e.side === "user")!
+        const r1 = path1.entries.at(-1)!
+
+        // Edit Turn 1 user message AND edit OpenRouter connection settings (bumping cache_revision):
+        // Gemini 4 Neon is unrestricted -> reasoning_details MUST still be replayed cleanly!
+        yield* api.EditVersion({
+          slotId: u1.slotId,
+          sourceVersionId: u1.version.id,
+          expectedRowVersion: u1.version.rowVersion,
+          content: "First question for Gemini (edited)."
+        })
+        const conns = yield* api.ListConnections()
+        const orConn = conns.find((c) => c.id === first.connection.id)!
+        yield* api.UpdateConnection({
+          connectionId: orConn.id,
+          expectedRowVersion: orConn.rowVersion,
+          settings: {
+            name: orConn.name,
+            baseUrl: orConn.baseUrl,
+            compat: { ...orConn.compat, supportsStore: false },
+            cacheTtlS: orConn.cacheTtlS,
+            maxConcurrent: orConn.maxConcurrent,
+            presetOverrideRefId: orConn.presetOverrideRefId
+          }
+        })
+
+        const next = yield* api.GetNextContext({ chatId, leafSlotId: r1.slotId })
+        assert.strictEqual(next.thinking?.health?.binding, "unbound")
+        assert.isTrue(
+          (next.thinking?.items ?? []).some((i) => i.versionId === r1.version.id && i.sent === true),
+          `expected Gemini reasoning_details to be sent despite edit + cache_revision bump, got ${JSON.stringify(next.thinking)}`
+        )
+
+        const m2 = yield* posted(api.SendMessage({ chatId, parentSlotId: r1.slotId, branch: false, content: "Second question." }))
+        const r2 = yield* posted(api.Generate({ chatId, parentSlotId: m2.entry.slotId, branch: false }))
+        yield* eventually(() => finished(first.events, r2.entry.version.id) !== undefined)
+        const sentMessages = (seenBodies.at(-1)?.messages ?? []) as Array<Record<string, unknown>>
+        const replayedAssistant = sentMessages.find((m) => m.role === "assistant" && m.content === "Gemini reply 1.")
+        assert.isDefined(replayedAssistant?.reasoning_details, "OpenRouter Gemini Turn 2 carries Turn 1 reasoning_details")
+      }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
 })

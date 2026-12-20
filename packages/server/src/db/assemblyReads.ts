@@ -21,6 +21,7 @@ import { type PreparedRewrite, WorkerAssembler } from "../assembler/assembler.ts
 import type { ChatId, EntityId, ForkId } from "@dreamspan/shared/chat.ts"
 import { chatKinds } from "@dreamspan/shared/chatKinds.ts"
 import { resolveThinkingPreservation } from "@dreamspan/shared/thinkingPreservation.ts"
+import type { ThinkingHealth } from "@dreamspan/shared/thinkingSends.ts"
 import { eventApplies, forkAt } from "./forkState.ts"
 import type { ConnectionId, ModelId } from "@dreamspan/shared/providers.ts"
 import { DEFAULT_MAX_IMAGES } from "../assembler/images.ts"
@@ -59,7 +60,7 @@ import { previousStartIn } from "./historyStart.ts"
 import { historyGap, sentSummaryNotes } from "./historyGap.ts"
 import { displayThrough } from "./displayPath.ts"
 import { readDefaults, readGlobalRegex } from "./generationSettings.ts"
-import { readWorkflowStageHealth } from "./workflowReads.ts"
+import { readWorkflowThinkingInfo } from "./workflowReads.ts"
 import { readCardPromptUse, readLorebookPresets } from "./lorebookSettings.ts"
 import { makeDisplayPrefsReadHandlers } from "./displayPrefs.ts"
 import { makeSourcePrefsReadHandlers } from "./sourcePrefs.ts"
@@ -398,16 +399,31 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
           SELECT id, kind FROM chats WHERE id = ${chatId} AND owner_user_id = ${userId} AND deleted_at IS NULL`
         if (!chat) return yield* new NotFound({ entity: "chat", id: chatId })
         const isWorkshop = chatKinds.get(chat.kind)?.summaryTranscript === true
+        const warmFork = forkId ?? (yield* forkAt(sql, chatId, leafSlotId ?? null))
         const [warmThinkingRow] = yield* sql<{ value_json: string }>`
           SELECT value_json FROM state_events e
           WHERE chat_id = ${chatId} AND slot_id IS NULL AND scope IS NULL AND key = 'thinking.settings'
-            AND ${eventApplies(sql, forkId ?? (yield* forkAt(sql, chatId, leafSlotId ?? null)), "e")}
+            AND ${eventApplies(sql, warmFork, "e")}
           ORDER BY seq DESC LIMIT 1`
         const warmThinking = resolveThinkingPreservation(
           isWorkshop,
           warmThinkingRow ? JSON.parse(warmThinkingRow.value_json) : null,
           (yield* readDefaults(sql, userId)).thinkingDefaults ?? null
         )
+        const warmWorkflowInfo = !isWorkshop
+          ? yield* readWorkflowThinkingInfo(sql, userId, chatId, leafSlotId ?? null, warmFork, warmThinking)
+          : undefined
+        const warmContinuity = isWorkshop ? "persistent" : (warmWorkflowInfo?.replyContinuity ?? "per_turn")
+        const warmOverrides =
+          !isWorkshop && warmWorkflowInfo
+            ? {
+                ...(warmContinuity === "persistent" ? { continuity: warmContinuity } : {}),
+                ...(warmWorkflowInfo.replyThinkingMode !== warmThinking.mode ||
+                warmWorkflowInfo.replyThinkingLastN !== warmThinking.lastN
+                  ? { mode: warmWorkflowInfo.replyThinkingMode, lastN: warmWorkflowInfo.replyThinkingLastN }
+                  : {})
+              }
+            : undefined
         const [last] = yield* sql<{
           started_at: number
           cache_read: number | null
@@ -435,7 +451,7 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
           next: true,
           leafSlotId: leafSlotId ?? null,
           ...(isWorkshop ? { workshopHistory: true } : {}),
-          ...(warmThinking.continuity === "persistent" ? { persistentHistory: true } : {})
+          ...(warmContinuity === "persistent" ? { persistentHistory: true } : {})
         })
         const next = yield* assembler
           .assemble({
@@ -443,6 +459,7 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
             timeZone: "UTC",
             frozen: {},
             random: Math.random,
+            ...(warmOverrides && Object.keys(warmOverrides).length > 0 ? { thinkingOverrides: warmOverrides } : {}),
             ...(isWorkshop ? { agent: { instructions: "", speakerCardOnly: false, workshop: true } } : {})
           })
           .pipe(
@@ -536,47 +553,70 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
           next instanceof AssemblyFailed || view === null
             ? {}
             : { size: requestSize(next, view.request, sources.pins().target.depth) }
-        const stageHealth =
+        const workflowInfo =
           !isWorkshop && !(next instanceof AssemblyFailed)
-            ? yield* readWorkflowStageHealth(sql, userId, chatId, leaf, nextFork, warmThinking)
+            ? (warmWorkflowInfo ??
+              (yield* readWorkflowThinkingInfo(sql, userId, chatId, leaf, nextFork, warmThinking)))
             : undefined
-        const fallbackHealth = {
+        const stageHealth = workflowInfo?.stages
+        const fallbackHealth: ThinkingHealth = {
           modelId: (resolved?.modelId as ModelId | undefined) ?? null,
           modelKey: resolved?.key ?? null,
           providerKind: resolved?.kind ?? null,
-          lastN: warmThinking.lastN,
-          mode: warmThinking.mode,
-          continuity: warmThinking.continuity,
+          lastN: workflowInfo?.replyThinkingLastN ?? warmThinking.lastN,
+          mode: workflowInfo?.replyThinkingMode ?? warmThinking.mode,
+          continuity: warmContinuity,
           binding: resolved?.thinkingBinding ?? "unbound",
           bindingSource: resolved?.thinkingBindingSource ?? "unknown",
           preservedCount: 0,
           totalCount: 0,
-          compactionActive: "none" as const,
+          compactionActive: "none",
           compactionNote: null,
           blockers: []
         }
+        const decorateHealth = (base: ThinkingHealth): ThinkingHealth => {
+          const needsToolStageWarning =
+            !isWorkshop &&
+            Boolean(workflowInfo?.replyHasTools) &&
+            workflowInfo?.replyContinuity !== "persistent" &&
+            base.mode !== "off" &&
+            base.binding === "prefix_bound"
+          const extraBlocker = needsToolStageWarning
+            ? [
+                {
+                  code: "non_persistent_tool_stage" as const,
+                  severity: "warning" as const,
+                  message: `Workflow stage “${workflowInfo?.replyStageName ?? "Reply"}” uses tools with Persistent Agent off — tool calls reset between turns, which breaks cross-turn thinking on prefix-locked models. Enable Persistent Agent on that stage in the workflow editor.`
+                }
+              ]
+            : []
+          const mergedBlockers = extraBlocker.length > 0 ? [...base.blockers, ...extraBlocker] : base.blockers
+          return {
+            ...base,
+            ...(stageHealth?.length ? { stages: stageHealth } : {}),
+            blockers: mergedBlockers
+          }
+        }
+        const baseHealth =
+          next instanceof AssemblyFailed
+            ? undefined
+            : (next.thinkingSends?.health ?? (stageHealth?.length ? fallbackHealth : undefined))
+        const decoratedHealth = baseHealth ? decorateHealth(baseHealth) : undefined
         const thinkingWithStages =
           next instanceof AssemblyFailed
             ? undefined
             : next.thinkingSends
-              ? stageHealth?.length && next.thinkingSends.health
-                ? {
-                    ...next.thinkingSends,
-                    health: { ...next.thinkingSends.health, stages: stageHealth }
-                  }
-                : stageHealth?.length
-                  ? {
-                      ...next.thinkingSends,
-                      health: { ...fallbackHealth, stages: stageHealth }
-                    }
-                  : next.thinkingSends
-              : stageHealth?.length
+              ? {
+                  ...next.thinkingSends,
+                  ...(decoratedHealth ? { health: decoratedHealth } : {})
+                }
+              : decoratedHealth
                 ? {
                     sections: 0,
                     reasoning: 0,
-                    mode: warmThinking.mode,
+                    mode: workflowInfo?.replyThinkingMode ?? warmThinking.mode,
                     items: [],
-                    health: { ...fallbackHealth, stages: stageHealth }
+                    health: decoratedHealth
                   }
                 : undefined
         const boundary = {
@@ -787,23 +827,38 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
           SELECT id, kind FROM chats WHERE id = ${chatId} AND owner_user_id = ${userId} AND deleted_at IS NULL`
         if (!chat) return yield* new NotFound({ entity: "chat", id: chatId })
         const isWorkshop = chatKinds.get(chat.kind)?.summaryTranscript === true
+        const nextForkId = forkId ?? (yield* forkAt(sql, chatId, leafSlotId ?? null))
         const [nextThinkingRow] = yield* sql<{ value_json: string }>`
           SELECT value_json FROM state_events e
           WHERE chat_id = ${chatId} AND slot_id IS NULL AND scope IS NULL AND key = 'thinking.settings'
-            AND ${eventApplies(sql, forkId ?? (yield* forkAt(sql, chatId, leafSlotId ?? null)), "e")}
+            AND ${eventApplies(sql, nextForkId, "e")}
           ORDER BY seq DESC LIMIT 1`
         const nextThinking = resolveThinkingPreservation(
           isWorkshop,
           nextThinkingRow ? JSON.parse(nextThinkingRow.value_json) : null,
           (yield* readDefaults(sql, userId)).thinkingDefaults ?? null
         )
+        const nextWorkflowInfo = !isWorkshop
+          ? yield* readWorkflowThinkingInfo(sql, userId, chatId, leafSlotId ?? null, nextForkId, nextThinking)
+          : undefined
+        const nextContinuity = isWorkshop ? "persistent" : (nextWorkflowInfo?.replyContinuity ?? "per_turn")
+        const nextOverrides =
+          !isWorkshop && nextWorkflowInfo
+            ? {
+                ...(nextContinuity === "persistent" ? { continuity: nextContinuity } : {}),
+                ...(nextWorkflowInfo.replyThinkingMode !== nextThinking.mode ||
+                nextWorkflowInfo.replyThinkingLastN !== nextThinking.lastN
+                  ? { mode: nextWorkflowInfo.replyThinkingMode, lastN: nextWorkflowInfo.replyThinkingLastN }
+                  : {})
+              }
+            : undefined
         const sources = sqlSources(sql, {
           userId,
           chatId,
           next: true,
           leafSlotId: leafSlotId ?? null,
           ...(isWorkshop ? { workshopHistory: true } : {}),
-          ...(nextThinking.continuity === "persistent" ? { persistentHistory: true } : {})
+          ...(nextContinuity === "persistent" ? { persistentHistory: true } : {})
         })
         const next = yield* assembler
           .assemble({
@@ -811,6 +866,7 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
             timeZone: "UTC",
             frozen: {},
             random: Math.random,
+            ...(nextOverrides && Object.keys(nextOverrides).length > 0 ? { thinkingOverrides: nextOverrides } : {}),
             ...(isWorkshop ? { agent: { instructions: "", speakerCardOnly: false, workshop: true } } : {})
           })
           .pipe(

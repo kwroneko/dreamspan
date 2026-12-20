@@ -103,7 +103,7 @@ export const replayTerms = (target: {
     target.catalogKey
   )
   if (known !== null) return { prefix: known.value === "prefix_bound" }
-  return { prefix: target.api !== "openai-responses" }
+  return { prefix: false }
 }
 
 /** The beta that `thinking.block_binding` needs on Anthropic Messages. */

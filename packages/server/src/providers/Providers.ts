@@ -5628,7 +5628,8 @@ export const layer = (options: ProvidersOptions = {}) =>
                     // instructions in `input[0]` and must omit top-level `instructions` on `/compact`.
                     const omitInstructions = supportsOpenAIEphemeralInstructions({
                       api: prepared.api,
-                      key: model.key
+                      key: model.key,
+                      thinkingBinding: effective.thinkingBinding.value
                     })
                     const combinedInstructions = omitInstructions
                       ? ""

@@ -195,7 +195,7 @@ describe("Phase 3: Multi-Stage Persistent Workflow Agents", () => {
               })
               yield* api.ChangeThinkingSettings({
                 chatId: c.id,
-                change: { continuity: "persistent", mode: "all" }
+                change: { mode: "all" }
               })
               yield* api.ChangeCast({
                 chatId: c.id,
@@ -377,7 +377,7 @@ describe("Phase 3: Multi-Stage Persistent Workflow Agents", () => {
               })
               yield* api.ChangeThinkingSettings({
                 chatId: c.id,
-                change: { continuity: "persistent", mode: "all" }
+                change: { mode: "all" }
               })
               yield* api.ChangeCast({
                 chatId: c.id,
@@ -541,7 +541,7 @@ describe("Phase 3: Multi-Stage Persistent Workflow Agents", () => {
               })
               yield* api.ChangeThinkingSettings({
                 chatId: c.id,
-                change: { continuity: "persistent", mode: "all" }
+                change: { mode: "all" }
               })
               yield* api.ChangeCast({
                 chatId: c.id,

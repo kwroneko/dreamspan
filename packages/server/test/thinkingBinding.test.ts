@@ -696,24 +696,28 @@ describe("thinkingBinding capability, B5/B9, compactionPrefixes, and catalog max
     expect(knownThinkingBinding(oai, "gpt-6.1-sol")).toEqual({ value: "unbound", source: "catalog" })
     expect(knownThinkingBinding(oai, "o3-mini")).toEqual({ value: "unbound", source: "catalog" })
     expect(knownThinkingBinding(ggl, "gemini-4-neon")).toEqual({ value: "unbound", source: "catalog" })
+    expect(knownThinkingBinding(or, "or-gemini-4-neon")).toEqual({ value: "unbound", source: "catalog" })
+    expect(knownThinkingBinding(oai, "or-gpt-6.2")).toEqual({ value: "prefix_bound", source: "catalog" })
+    expect(knownThinkingBinding(ant, "or-claude-opus-5-5")).toEqual({ value: "prefix_bound", source: "catalog" })
     expect(knownThinkingBinding(or, "deepseek/deepseek-r1")).toEqual({ value: "unbound", source: "catalog" })
+    expect(knownThinkingBinding(or, "or-deepseek-r1")).toEqual({ value: "unbound", source: "catalog" })
     expect(knownThinkingBinding(or, "z-ai/glm-5.4")).toEqual({ value: "unbound", source: "catalog" })
-    // Ambiguous -> null (resolveModel leans safe: prefix_bound with source "unknown")
+    // Unverified -> null (resolveModel starts optimistic unbound with source "unknown" and auto-learns on refusal/drop)
     expect(knownThinkingBinding(ant, "mystery-frontier-model")).toBeNull()
     const resolved = resolveModel("mystery-frontier-model", {}, {}, {}, {}, ant)
-    expect(resolved.thinkingBinding).toEqual({ value: "prefix_bound", source: "unknown" })
+    expect(resolved.thinkingBinding).toEqual({ value: "unbound", source: "unknown" })
     // User override and learned binding take precedence
-    const overridden = resolveModel("mystery-frontier-model", {}, { thinkingBinding: "unbound" }, {}, {}, ant)
-    expect(overridden.thinkingBinding).toEqual({ value: "unbound", source: "user" })
+    const overridden = resolveModel("mystery-frontier-model", {}, { thinkingBinding: "prefix_bound" }, {}, {}, ant)
+    expect(overridden.thinkingBinding).toEqual({ value: "prefix_bound", source: "user" })
     const learned = resolveModel(
       "mystery-frontier-model",
       {},
-      { learnedThinkingBinding: { binding: "unbound", at: 1 } },
+      { learnedThinkingBinding: { binding: "prefix_bound", at: 1 } },
       {},
       {},
       ant
     )
-    expect(learned.thinkingBinding).toEqual({ value: "unbound", source: "learned" })
+    expect(learned.thinkingBinding).toEqual({ value: "prefix_bound", source: "learned" })
   })
 
   it("B9: bindThinking honors terms.prefix === false on tool runs (unbound models keep thinking across prefix edits)", () => {

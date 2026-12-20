@@ -115,13 +115,12 @@ export interface ReasoningReplayRule {
     | { readonly form: "none"; readonly reason: ThinkingSendReason }
 }
 
-/** Written by the model it goes to, on that connection as it is now: a signature is the account's and model's. */
+/** Written by the model it goes to, on that connection: a signature is the account's and model's. */
 const sameWriter = (native: NativeReasoning, model: ModelInput) =>
   native.connectionId === model.connectionId &&
   native.api === model.api &&
   native.modelId === model.modelId &&
-  native.key === model.key &&
-  (native.connectionRevision ?? null) === (model.connectionRevision ?? null)
+  native.key === model.key
 
 /** Signed reasoning from the same writer, bound to its prefix where the provider binds it. */
 const signedTerms = (native: NativeReasoning, model: ModelInput) =>
@@ -188,12 +187,17 @@ const builtinReplayRules: ReadonlyArray<ReasoningReplayRule> = [
   },
   {
     id: "openrouter",
-    appliesTo: (model) => model.kind === "openrouter" && model.api === "openai-completions",
+    appliesTo: (model) =>
+      (model.kind === "openrouter" ||
+        model.kind === "unorouter" ||
+        model.kind === "inferhub" ||
+        model.kind === "naga") &&
+      model.api === "openai-completions",
     accepts: (native, model) =>
       !sameWriter(native, model)
         ? { form: "none", reason: "model" }
         : reasoningDetails(native)
-          ? { form: "signed", bound: true }
+          ? { form: "signed", bound: replayTerms(model).prefix }
           : native.parts.some((part) => part.text.trim() !== "")
             ? { form: "text" }
             : { form: "none", reason: "provider" }
@@ -441,13 +445,6 @@ const buildThinkingHealth = (input: {
     }))
 
   if (resolved.mode !== "off" && model) {
-    if (bindingSource === "unknown") {
-      blockers.push({
-        code: "ambiguous_binding",
-        severity: "info",
-        message: `Assuming ${model.key} requires an unchanged prefix to preserve thinking (not yet verified for this model).`
-      })
-    }
     const presetEffort = assembly.preset?.doc?.samplers?.reasoning_effort?.trim().toLowerCase()
     const modelEffort = model.settings?.samplers?.reasoning_effort?.trim().toLowerCase()
     const effectiveEffort = modelEffort ?? presetEffort
