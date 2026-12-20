@@ -343,6 +343,29 @@ const landsUnderBar = async (page: Page, target: Locator) => {
   expect(Math.abs((await box(bar(page))).y - (await box(list(page))).y)).toBeLessThanOrEqual(1)
   await still(page, target)
 }
+// The first message is outside the 60-message window loaded at the end.
+for (const mode of ["originals", "summaries"])
+  test(`one range click from the loaded end in ${mode}`, async ({ page }) => {
+    const chat = await fixture("Range click", { messages: 80, per: 27, count: 1 })
+    const first = chat.entries[0]!.slotId
+    await open(page, chat, `timeline=${mode}&panel=summaries`)
+    const panel = page.getByRole("tabpanel", { name: "Summaries" })
+    const heading = panel.getByRole("button", { name: "Messages 1–27: show the first message" })
+    await expect(heading).toBeVisible()
+    await expect(article(page, chat.entries[79]!.slotId)).toBeInViewport()
+    await settle(page)
+    await heading.click()
+    await expect(page).toHaveURL(new RegExp(`slot=${first}`))
+    if (mode === "summaries") {
+      await landsUnderBar(page, summary(page, chat.summaries[0]!.id))
+      await expect(article(page, first)).toHaveCount(0)
+    } else {
+      await expect(article(page, first)).toBeInViewport({ ratio: 1 })
+      await settle(page)
+      await still(page, article(page, first))
+    }
+  })
+
 /** A summary's group line over its first message in the Messages view, "↓ Summarized in …". */
 const groupLine = (page: Page, summaryId: string) =>
   list(page).locator(`[data-summary-group="start"][data-summary-id="${summaryId}"]`)

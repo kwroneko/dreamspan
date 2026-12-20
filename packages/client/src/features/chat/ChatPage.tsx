@@ -617,11 +617,14 @@ export function MessageList({
     positioned.current = view.opened
     settled.current = false
     placing.current = requestedRow >= 0 ? rows[requestedRow]!.key : null
-    if (requestedRow >= 0)
+    if (requestedRow >= 0) {
       virtualizer.scrollToIndex(requestedRow, {
         align: rows[requestedRow]?.lastSlotId !== undefined ? "start" : "center"
       })
-    else virtualizer.scrollToEnd()
+      // Measurements can arrive before the scroll event. Apply their corrections
+      // relative to the destination, not the offset of the previous window.
+      syncOffset()
+    } else virtualizer.scrollToEnd()
     requestAnimationFrame(() =>
       requestAnimationFrame(() => {
         settled.current = true
@@ -699,6 +702,7 @@ export function MessageList({
     })
   }, [flashes])
 
+  const coveringSummary = rows[requestedRow]?.lastSlotId !== undefined ? rows[requestedRow]!.key : null
   // Row contributions and summary expansions load asynchronously. Position the linked
   // article each time a new one mounts, after the virtualizer measures its row:
   // the uncovered original can render first, before the selected layer replaces it.
@@ -746,10 +750,16 @@ export function MessageList({
     }
     let shownLine: Element | null = null
     const reveal = () => {
-      // A switch into the summaries opens at a summary (SummaryBar.tsx `Arrival`).
-      const article = list.querySelector(
+      // A folded summary has no article to reveal. Land below the sticky bar
+      // until the linked message itself mounts in an open expansion.
+      const linked = list.querySelector(
         `article[data-slot="${CSS.escape(anchor)}"], [data-timeline-summary="${CSS.escape(anchor)}"]`
       )
+      const article =
+        linked ??
+        (coveringSummary === null
+          ? null
+          : list.querySelector(`[data-timeline-summary="${CSS.escape(coveringSummary)}"]`))
       if (!article) return
       const line = lineOver(article)
       if (article === shown && line === shownLine) return
@@ -761,9 +771,11 @@ export function MessageList({
           // Replace the pending summary-row scroll with an offset inside that row.
           // Otherwise its measurement pass can scroll back to the summary's edge.
           const above = line?.isConnected ? article.getBoundingClientRect().top - line.getBoundingClientRect().top : 0
-          const inset = restored
-            ? restore!.offset + above
-            : (list.clientHeight - article.getBoundingClientRect().height) / 2
+          const inset = !linked
+            ? (bar.current?.offsetHeight ?? 0)
+            : restored
+              ? restore!.offset + above
+              : (list.clientHeight - article.getBoundingClientRect().height) / 2
           const offset = list.scrollTop + article.getBoundingClientRect().top - list.getBoundingClientRect().top - inset
           virtualizer.scrollToOffset(Math.max(0, offset))
         })
@@ -784,7 +796,7 @@ export function MessageList({
     observer.observe(list, { childList: true, subtree: true })
     reveal()
     return stop
-  }, [anchor, restore, summaries, view.opened, virtualizer])
+  }, [anchor, coveringSummary, restore, summaries, view.opened, virtualizer])
 
   // An end scroll remains pending by row index while the virtualizer measures it.
   // Appending or inserting the summary divider can move the last message to another
