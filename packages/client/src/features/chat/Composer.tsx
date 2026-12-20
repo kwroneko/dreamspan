@@ -48,7 +48,7 @@ import { HistoryIcon } from "./icons.tsx"
 import { composerChoice, useComposerChoice } from "./speaker.ts"
 import { useComposerTurn } from "./composerTurn.ts"
 import { StripRow } from "./nextReplyStrip.tsx"
-import { NO_ONE } from "./ReplyFrom.tsx"
+import { replyChange } from "./ReplyFrom.tsx"
 import { ReplayNotice } from "../editor/ReplayNotice.tsx"
 import { type ComposerDraft, type ComposerSource, type Sent } from "./composerDraft.ts"
 import { composerGuidance, editStillShown, guidanceEditor, useGuidanceEdit } from "./guidanceEdit.tsx"
@@ -798,17 +798,7 @@ export function Composer({
       loading: turnEntries === null,
       decides,
       ...(lastPick ? { lastPick } : {}),
-      // Auto and No one stay until another choice; a character is picked for one reply on top.
-      onPick: (pick) =>
-        void choices
-          .change(
-            pick === NO_ONE
-              ? { replyFrom: null, noReplies: true }
-              : pick === null
-                ? { replyFrom: null, noReplies: false }
-                : { replyFrom: pick }
-          )
-          .then(report)
+      onPick: (pick) => void choices.change(replyChange(pick)).then(report)
     },
     leaf,
     leafGenerating,

@@ -122,6 +122,7 @@ export function ChoiceChip<Value>({
   label,
   title,
   chip,
+  triggerClassName = chipClass(),
   hint,
   choices,
   value,
@@ -133,6 +134,7 @@ export function ChoiceChip<Value>({
   label: string
   title: string
   chip: ReactNode
+  triggerClassName?: string
   hint?: ReactNode
   disabled?: boolean
   choices: ReadonlyArray<StripChoice<Value>>
@@ -160,7 +162,7 @@ export function ChoiceChip<Value>({
       triggerDisabled={disabled}
       hint={hint}
       title={title}
-      triggerClassName={chipClass()}
+      triggerClassName={triggerClassName}
       {...(searchable ? { initialFocus: search } : {})}
     >
       {searchable && (
@@ -187,9 +189,8 @@ export function ChoiceChip<Value>({
         {shown.map((choice) => {
           const checked = Object.is(choice.value, value)
           return (
-            <Tooltip label={choice.hint ?? "Selects this option for the next reply."}>
+            <Tooltip key={String(choice.value)} label={choice.hint ?? "Selects this option for the next reply."}>
               <button
-                key={String(choice.value)}
                 type="button"
                 role="radio"
                 aria-checked={checked}
