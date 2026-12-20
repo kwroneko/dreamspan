@@ -492,12 +492,7 @@ export function ThisChatTab({ session, active }: { session: ChatSession; active:
               )}
               {section("settings.decisions", "decisions")}
             </div>
-            {visible(media) && (
-              <>
-                <h3 className="mt-4 mb-1 text-xs font-semibold tracking-wide text-muted uppercase">All branches</h3>
-                {section(media)}
-              </>
-            )}
+            {section(media)}
           </div>
           <div className="flex flex-col gap-4 not-empty:mt-4">
             <SlotOutlet slot={chatSettingSections} props={{ session }} except={[...hidden, ...builtins]} />

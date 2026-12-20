@@ -124,18 +124,24 @@ export function ExternalMediaChoice({
   label: string
 }) {
   const media = useExternalMedia()
-  const choice = media.prefs[target._tag === "Card" ? "cards" : "chats"][target.id]
+  const chat = target._tag === "Chat"
+  const choice = media.prefs[chat ? "chats" : "cards"][target.id]
   return (
     <div className="flex flex-col gap-2">
       <Field
         label={label}
+        description={chat && <span className="block text-xs italic">Applies to all branches of this chat</span>}
         className={
-          target._tag === "Chat" ? "@min-[19rem]:flex-row @min-[19rem]:items-center @min-[19rem]:justify-between" : ""
+          chat ? "border-t border-border py-3 gap-y-0! @min-[19rem]:grid! @min-[19rem]:grid-cols-[1fr_auto]" : ""
         }
         about="Images and audio load through this app. Loading them contacts the other site. A chat's choice takes priority over a card's."
       >
         <Select<string>
-          className={target._tag === "Chat" ? "@min-[19rem]:w-40" : ""}
+          className={
+            chat
+              ? "order-last mt-1.5 @min-[19rem]:col-start-2 @min-[19rem]:row-span-2 @min-[19rem]:row-start-1 @min-[19rem]:mt-0 @min-[19rem]:w-40 @min-[19rem]:self-center"
+              : ""
+          }
           value={choice === undefined ? "default" : choice ? "allow" : "block"}
           disabled={!media.ready || media.pending}
           onValueChange={(value) => void media.change(target, value === "default" ? null : value === "allow")}
