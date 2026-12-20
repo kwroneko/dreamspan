@@ -560,6 +560,7 @@ export function SummaryPanel({
   const [compactionError, setCompactionError] = useState<AppError | null>(null)
   useEffect(() => {
     let live = true
+    setCompactions([])
     void session
       .call((client) =>
         client("ListProviderCompactions", {
@@ -569,7 +570,8 @@ export function SummaryPanel({
         })
       )
       .then((res) => {
-        if (live && res.ok) setCompactions(res.value.filter((c) => c.status === "active"))
+        if (!live) return
+        setCompactions(res.ok ? res.value.filter((c) => c.status === "active") : [])
       })
     return () => {
       live = false

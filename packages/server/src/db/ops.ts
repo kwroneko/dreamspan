@@ -7016,6 +7016,15 @@ const ReadOpsOwn = RpcGroup.make(
       frozen: Schema.NullOr(Schema.Record(Schema.String, Schema.Record(Schema.String, Schema.String))),
       /** Include state events attached to this generating version (multi-stage workflows). */
       includeVersionState: Schema.optionalKey(Schema.Boolean),
+      /** Stage-level thinking-preservation overrides for plain single-stage replies (without an agent run). */
+      thinkingOverrides: Schema.optionalKey(
+        Schema.Struct({
+          continuity: Schema.optionalKey(Schema.Literals(["per_turn", "persistent"])),
+          contextMode: Schema.optionalKey(Schema.Literals(["constructed", "append_only"])),
+          mode: Schema.optionalKey(Schema.Literals(["off", "last_n", "all"])),
+          lastN: Schema.optionalKey(Schema.Int)
+        })
+      ),
       /** An agent reply's assembly (spec/AGENTIC.md §6, spec/WORKFLOWS.md §5–§6). */
       agent: Schema.optionalKey(
         Schema.Struct({

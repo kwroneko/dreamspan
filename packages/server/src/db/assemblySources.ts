@@ -596,7 +596,7 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
   const history = noteHistory(sql, userId, chatId)
   const live = AssemblySources.of({
     viewLayers: true,
-    summaryLayer: (leaf, asked) =>
+    summaryLayer: (leaf, asked, compactionScope) =>
       // A stretch view (db/knowers.ts) only where a separate join is on the path; elsewhere the shared layer.
       Effect.gen(function* () {
         // A private summary's continuity belongs to the planning fork, including when its
@@ -623,7 +623,8 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
           settings.summaryBefore ? settings.summaryBefore.slot : leaf,
           settings.partialBatch,
           view,
-          true
+          true,
+          compactionScope
         ).pipe(
           Effect.map((layer) =>
             settings.condense
@@ -1233,7 +1234,6 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
         })
         resolvedModel = {
           openRouterResponses: c.api === "openai-responses" && isOpenRouterEndpoint(c.baseUrl),
-          ...(provider ? { provider: provider.id } : {}),
           connectionId: c.id,
           connectionRevision: connection.cache_revision,
           mapping: mappingCapabilities(effective),
@@ -1251,7 +1251,7 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
           cacheContract,
           modelId: m.id,
           kind: c.kind,
-          provider: c.provider,
+          provider: provider?.id ?? c.provider,
           api: c.api,
           key: m.key,
           ...(effective.catalog ? { catalogKey: effective.catalog.match } : {}),
@@ -1303,7 +1303,8 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
       Effect.gen(function* () {
         const path = yield* activePathSlots(sql, chatId, leaf)
         // 0-based display-path positions matching `lcmLayer.ts` `cursorDepth` and `lcmPlanning.ts`.
-        const slotDepths = new Map(path.map((p, idx) => [p.slotId, idx]))
+        const slotDepths = new Map(path.map((p) => [p.slotId, p.position]))
+        const firstVisibleDepth = path.find((p) => p.visibleVersionId !== null)?.position ?? 0
         const rows = yield* validCompactionsOnPath(sql, chatId, path, {
           stageId: stageId ?? settings.stageId ?? "",
           activeOnly: true
@@ -1324,7 +1325,7 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
         }))
         pins.providerCompactions = compactions
         pins.slotDepths = [...slotDepths.entries()]
-        return { compactions, slotDepths }
+        return { compactions, slotDepths, firstVisibleDepth }
       }),
     preset: (chain) =>
       Effect.gen(function* () {

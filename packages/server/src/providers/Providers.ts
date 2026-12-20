@@ -169,6 +169,7 @@ import {
 } from "./thinkingBinding.ts"
 import {
   type ActiveProviderCompaction,
+  compactionRouteOf,
   compactionScopeKey,
   computeAnthropicCoveredPrefixHash,
   injectNativeCompaction,
@@ -936,6 +937,8 @@ export interface ProvidersShape {
     readonly context?: PiContext
     /** Optional pre-serialized payload overrides (merged on top of captured context payload, or used directly if context is omitted). */
     readonly payload?: Readonly<Record<string, unknown>>
+    /** Deferred tool loading layout, matching live generation's wire tool declarations. */
+    readonly toolLoading?: import("./toolLoading.ts").ToolLoadingRequest
     /** Prior active native compaction to prepend when chaining a second/subsequent native compaction. */
     readonly priorCompaction?: import("./compaction.ts").ActiveProviderCompaction
     readonly instructions: string
@@ -2878,7 +2881,8 @@ export const layer = (options: ProvidersOptions = {}) =>
                     model.upstream,
                     model.overrides,
                     prepared.connection.compat,
-                    prepared.settings
+                    prepared.settings,
+                    { ...prepared.connection, provider: prepared.provider }
                   ).maxImages.value
                 )
               ),
@@ -3033,7 +3037,8 @@ export const layer = (options: ProvidersOptions = {}) =>
                 model.upstream,
                 model.overrides,
                 prepared.connection.compat,
-                prepared.settings
+                prepared.settings,
+                { ...prepared.connection, provider: prepared.provider }
               ).cacheBreakpoints.value
               // An empty breakpoint list alone leaves the SDK's automatic markers enabled.
               const options =
@@ -3145,7 +3150,8 @@ export const layer = (options: ProvidersOptions = {}) =>
                             model.upstream,
                             model.overrides,
                             prepared.connection.compat,
-                            prepared.settings
+                            prepared.settings,
+                            { ...prepared.connection, provider: prepared.provider }
                           )
                         )
                       })
@@ -3226,8 +3232,17 @@ export const layer = (options: ProvidersOptions = {}) =>
                   const limited = limitImages(shimmed.payload, effective.maxImages.value)
                   // Inject active native compaction block (Anthropic signed / OpenAI encrypted)
                   // before `bindThinking` so kept turns `k+1..N` verify against `coveredPrefixHash`.
+                  const streamScopeKey = compactionScopeKey({
+                    kind: prepared.kind.id,
+                    provider: prepared.provider,
+                    api: prepared.api,
+                    connectionId: prepared.connection.id,
+                    connectionRevision: prepared.connection.cacheRevision ?? null,
+                    key: model.key,
+                    route: compactionRouteOf(effective.settings)
+                  })
                   const withCompaction = options.providerCompaction
-                    ? injectNativeCompaction(prepared.api, limited, options.providerCompaction)
+                    ? injectNativeCompaction(prepared.api, limited, options.providerCompaction, streamScopeKey)
                     : { payload: limited }
                   const mergedCompactionPrefixes =
                     options.compactionPrefixes || withCompaction.compactionPrefixes
@@ -5230,12 +5245,22 @@ export const layer = (options: ProvidersOptions = {}) =>
               "bad_request",
               `Provider kind ${prepared.kind.id} (${prepared.api}) does not support native compaction.`
             )
+          const effective = resolveModel(
+            model.key,
+            model.upstream,
+            model.overrides,
+            prepared.connection.compat,
+            prepared.settings,
+            { ...prepared.connection, provider: prepared.provider }
+          )
           const scopeKey = compactionScopeKey({
             kind: prepared.kind.id,
             provider: prepared.provider,
             api: prepared.api,
             connectionId: prepared.connection.id,
-            key: model.key
+            connectionRevision: prepared.connection.cacheRevision ?? null,
+            key: model.key,
+            route: compactionRouteOf(effective.settings)
           })
           const connectionStamp = createHash("sha256")
             .update(
@@ -5258,6 +5283,18 @@ export const layer = (options: ProvidersOptions = {}) =>
               ])
             )
             .digest("hex")
+          const pricing = {
+            settings: yield* fromStorage(reader.GetCostSettings({ userId: req.userId })),
+            kind: prepared.kind.id,
+            connectionId: prepared.connection.id,
+            model: model.key
+          }
+          const target = {
+            kind: prepared.kind.id,
+            api: prepared.api,
+            provider: prepared.provider,
+            model: model.key
+          } satisfies RequestTarget & { readonly model: string }
           const requestId = uuidv7() as LlmRequestId
           return yield* limiter
             .withSlot(
@@ -5265,112 +5302,60 @@ export const layer = (options: ProvidersOptions = {}) =>
               limitsOf(prepared),
               () =>
                 Effect.gen(function* () {
-                  const allowed = yield* fromStorage(
-                    writer.OpenLlmRequest({
-                      userId: req.userId,
-                      request: {
-                        id: requestId,
-                        connectionId: prepared.connection.id,
-                        modelId: model.id,
-                        chatId: req.attribution.chatId,
-                        rolloutId: req.attribution.rolloutId,
-                        versionId: null,
-                        purpose: "summarize",
-                        api: prepared.api,
-                        provider: prepared.kind.piProvider,
-                        modelKey: model.key,
-                        startedAt: Date.now(),
-                        reservation: { tokens: 1024, cost: null, currency: null }
-                      }
-                    })
-                  )
-                  if (!allowed)
-                    return yield* providerError("budget_held", "The compaction request is held at its limit.")
-                  const closeFailed = (err: ProviderError) =>
-                    fromStorage(
-                      writer.CloseLlmRequest({
-                        userId: req.userId,
-                        request: {
-                          id: requestId,
-                          status: "failed",
-                          firstTokenAt: null,
-                          endedAt: Date.now(),
-                          responseModel: null,
-                          upstream: null,
-                          counts: {
-                            inputUncached: null,
-                            cacheRead: null,
-                            cacheWrite: null,
-                            cacheWriteLong: null,
-                            output: null,
-                            reasoning: null
-                          },
-                          usageSource: "none",
-                          rawUsage: null,
-                          reportedCost: null,
-                          cost: null,
-                          error: { class: err.reason, message: err.message }
-                        }
-                      })
-                    ).pipe(Effect.ignore, Effect.andThen(Effect.fail(err)))
-
-                  const effective = resolveModel(
-                    model.key,
-                    model.upstream,
-                    model.overrides,
-                    prepared.connection.compat,
-                    prepared.settings,
-                    { ...prepared.connection, provider: prepared.provider }
-                  )
-                  const target: RequestTarget = {
-                    kind: prepared.kind.id,
-                    api: prepared.api,
-                    provider: prepared.provider,
-                    model: model.key
-                  }
                   let serializedPayload: Record<string, unknown> = { ...(req.payload ?? {}) }
                   if (req.context) {
                     const piModel = yield* Effect.tryPromise({
                       try: () =>
                         buildPiModel(prepared, model, effective, registry.thinkingBindings.list(), false),
                       catch: (error) => providerError("unknown", `could not prepare compaction model: ${String(error)}`)
-                    }).pipe(Effect.catch((err) => closeFailed(err)))
+                    })
                     const CAPTURE_SENTINEL = Symbol("compact-payload-capture")
                     let captured: Record<string, unknown> | undefined
-                    yield* Effect.promise(async () => {
-                      const events = prepared.kind.streams.streamSimple(piModel, normalizeContext(req.context!), {
-                        apiKey: TRANSPORT_AUTH,
-                        env: {},
-                        maxRetries: 0,
-                        headers: prepared.headers,
-                        onPayload: (payload: unknown) => {
-                          captured = structuredClone(payload) as Record<string, unknown>
-                          throw CAPTURE_SENTINEL
-                        },
-                        fetch: () => Promise.reject(CAPTURE_SENTINEL)
-                      })
-                      await events.result().catch(() => undefined)
+                    yield* Effect.tryPromise({
+                      try: async () => {
+                        const events = prepared.kind.streams.streamSimple(piModel, normalizeContext(req.context!), {
+                          apiKey: TRANSPORT_AUTH,
+                          env: {},
+                          maxRetries: 0,
+                          headers: prepared.headers,
+                          onPayload: (payload: unknown) => {
+                            captured = structuredClone(payload) as Record<string, unknown>
+                            throw CAPTURE_SENTINEL
+                          },
+                          fetch: () => Promise.reject(CAPTURE_SENTINEL)
+                        })
+                        await events.result().catch((err: unknown) => {
+                          if (err !== CAPTURE_SENTINEL && !captured) throw err
+                        })
+                      },
+                      catch: (error) =>
+                        providerError("bad_request", `Could not serialize compaction request: ${String(error)}`)
                     })
-                    if (captured) {
-                      const initialBase = req.payload ? merged(captured, req.payload) : captured
-                      const transforms = registry.transforms.list().filter((t) => t.appliesTo(target))
-                      const transformed = transforms.reduce(
-                        (current, t) =>
-                          t.transform(current, {
-                            target,
-                            messages: req.context!.messages,
-                            breakpoints: [],
-                            cacheLayout: effective.cacheLayout.value,
-                            settings: prepared.settings
-                          }),
-                        initialBase
+                    if (!captured) {
+                      return yield* providerError(
+                        "bad_request",
+                        "Compaction request payload capture produced no wire body."
                       )
-                      const shimmed = applyShims(registry.shims.list(), transformed, target, undefined)
-                      serializedPayload = limitImages(shimmed.payload, effective.maxImages.value)
                     }
+                    const initialBase = req.payload ? merged(captured, req.payload) : captured
+                    const transforms = registry.transforms.list().filter((t) => t.appliesTo(target))
+                    const transformed = transforms.reduce(
+                      (current, t) =>
+                        t.transform(current, {
+                          target,
+                          messages: req.context!.messages,
+                          breakpoints: [],
+                          cacheLayout: effective.cacheLayout.value,
+                          ...(req.toolLoading ? { toolLoading: req.toolLoading } : {}),
+                          settings: prepared.settings
+                        }),
+                      initialBase
+                    )
+                    const shimmed = applyShims(registry.shims.list(), transformed, target, undefined)
+                    serializedPayload = limitImages(shimmed.payload, effective.maxImages.value)
                   }
                   const withPrior = req.priorCompaction
-                    ? injectNativeCompaction(prepared.api, serializedPayload, req.priorCompaction)
+                    ? injectNativeCompaction(prepared.api, serializedPayload, req.priorCompaction, scopeKey)
                     : { payload: serializedPayload }
                   const wirePayload = withPrior.payload
 
@@ -5393,13 +5378,20 @@ export const layer = (options: ProvidersOptions = {}) =>
                   }
                   if (format === "anthropic_compaction") {
                     url = base.endsWith("/v1") ? `${base}/messages` : `${base}/v1/messages`
-                    const { stream: _s, betas: _b, thinking: _t, ...rest } = wirePayload
-                    void _s
-                    void _b
-                    void _t
+                    // Explicit supported-field allowlist: never forward generation-only fields
+                    // (e.g. `stop_sequences`, `temperature`, `top_p`, `top_k`, `thinking`, `betas`).
                     const preCompPayload: Record<string, unknown> = {
-                      ...rest,
-                      model: model.key
+                      model: model.key,
+                      ...(wirePayload.system !== undefined ? { system: wirePayload.system } : {}),
+                      ...(Array.isArray(wirePayload.tools) && wirePayload.tools.length > 0
+                        ? { tools: wirePayload.tools }
+                        : {}),
+                      ...(wirePayload.tool_choice !== undefined &&
+                      Array.isArray(wirePayload.tools) &&
+                      wirePayload.tools.length > 0
+                        ? { tool_choice: wirePayload.tool_choice }
+                        : {}),
+                      messages: Array.isArray(wirePayload.messages) ? wirePayload.messages : []
                     }
                     coveredPrefixHash = computeAnthropicCoveredPrefixHash(
                       preCompPayload,
@@ -5412,7 +5404,10 @@ export const layer = (options: ProvidersOptions = {}) =>
                     )
                     body = {
                       ...preCompPayload,
-                      max_tokens: typeof rest.max_tokens === "number" ? rest.max_tokens : 4096,
+                      max_tokens:
+                        typeof wirePayload.max_tokens === "number" && wirePayload.max_tokens > 0
+                          ? wirePayload.max_tokens
+                          : 4096,
                       stream: false,
                       compaction: {
                         type: "summarize",
@@ -5446,8 +5441,76 @@ export const layer = (options: ProvidersOptions = {}) =>
                       headers["authorization"] = `Bearer ${prepared.apiKey}`
                     }
                   }
+                  const bodyJson = JSON.stringify(body)
+                  const inputTokensEst = Math.min(Number.MAX_SAFE_INTEGER, Buffer.byteLength(bodyJson, "utf8") + 256)
+                  const outputTokensEst =
+                    typeof body.max_tokens === "number" && Number.isFinite(body.max_tokens) && body.max_tokens > 0
+                      ? body.max_tokens
+                      : 4096
+                  const costSources = sourcesOf(prepared, model)
+                  const bounding = admissionBound(
+                    registry.costs.list(),
+                    target,
+                    { pricing, price: firstPrice(costSources), sources: costSources },
+                    { inputTokens: inputTokensEst, outputTokens: outputTokensEst }
+                  )
+                  const bound = bounding?.(inputTokensEst, outputTokensEst) ?? null
+                  const allowed = yield* fromStorage(
+                    writer.OpenLlmRequest({
+                      userId: req.userId,
+                      request: {
+                        id: requestId,
+                        connectionId: prepared.connection.id,
+                        modelId: model.id,
+                        chatId: req.attribution.chatId,
+                        rolloutId: req.attribution.rolloutId,
+                        versionId: null,
+                        purpose: "summarize",
+                        api: prepared.api,
+                        provider: prepared.kind.piProvider,
+                        modelKey: model.key,
+                        startedAt: Date.now(),
+                        reservation: {
+                          tokens: Math.min(Number.MAX_SAFE_INTEGER, inputTokensEst + outputTokensEst),
+                          cost: bound?.amount ?? null,
+                          currency: bound?.currency ?? null,
+                          rates: boundRates(bounding)
+                        }
+                      }
+                    })
+                  )
+                  if (!allowed)
+                    return yield* providerError("budget_held", "The compaction request is held at its limit.")
+                  const closeFailed = (err: ProviderError) =>
+                    fromStorage(
+                      writer.CloseLlmRequest({
+                        userId: req.userId,
+                        request: {
+                          id: requestId,
+                          status: "failed",
+                          firstTokenAt: null,
+                          endedAt: Date.now(),
+                          responseModel: null,
+                          upstream: null,
+                          counts: {
+                            inputUncached: null,
+                            cacheRead: null,
+                            cacheWrite: null,
+                            cacheWriteLong: null,
+                            output: null,
+                            reasoning: null
+                          },
+                          usageSource: "none",
+                          rawUsage: null,
+                          reportedCost: null,
+                          cost: null,
+                          error: { class: err.reason, message: err.message }
+                        }
+                      })
+                    ).pipe(Effect.ignore, Effect.andThen(Effect.fail(err)))
+
                   const response = yield* Effect.tryPromise({
-                    try: () => transportFetch(url, { method: "POST", headers, body: JSON.stringify(body) }),
+                    try: () => transportFetch(url, { method: "POST", headers, body: bodyJson }),
                     catch: (error) =>
                       providerError("network", prepared.scrub(error instanceof Error ? error.message : String(error)))
                   }).pipe(Effect.catch((err) => closeFailed(err)))
@@ -5480,9 +5543,16 @@ export const layer = (options: ProvidersOptions = {}) =>
                       : parseOpenAICompactionResponse(parsedJson)
                   if (!parsed) {
                     return yield* closeFailed(
-                      providerError("bad_request", `Provider response did not include a ${format} block.`)
+                      providerError("bad_request", `Provider response did not include a valid ${format} block.`)
                     )
                   }
+                  const settledCost = costOf(registry.costs.list(), target, {
+                    counts: parsed.counts,
+                    pricing,
+                    capture: { ...emptyCapture(), rawUsage: parsed.rawUsage },
+                    price: firstPrice(costSources),
+                    sources: costSources
+                  })
                   const nowTs = Date.now()
                   yield* fromStorage(
                     writer.CloseLlmRequest({
@@ -5494,18 +5564,12 @@ export const layer = (options: ProvidersOptions = {}) =>
                         endedAt: nowTs,
                         responseModel: model.key,
                         upstream: null,
-                        counts: {
-                          inputUncached: parsed.inputTokens,
-                          cacheRead: null,
-                          cacheWrite: null,
-                          cacheWriteLong: null,
-                          output: parsed.tokenCount,
-                          reasoning: null
-                        },
-                        usageSource: parsed.inputTokens !== null ? "reported" : "none",
-                        rawUsage: null,
+                        counts: parsed.counts,
+                        usageSource:
+                          parsed.counts.inputUncached !== null || parsed.counts.output !== null ? "reported" : "none",
+                        rawUsage: parsed.rawUsage,
                         reportedCost: null,
-                        cost: null,
+                        cost: settledCost,
                         error: null
                       }
                     })

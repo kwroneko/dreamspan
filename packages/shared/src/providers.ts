@@ -244,6 +244,8 @@ export class Connection extends Schema.Class<Connection>("Connection")({
   presetOverrideRefId: Schema.NullOr(RefId),
   /** Disabled connections stay saved with their settings and models, but their models are hidden and unusable until re-enabled. */
   disabled: Schema.Boolean,
+  /** Monotonic counter bumped by DB triggers on credential/URL/proxy/header changes. */
+  cacheRevision: Schema.optionalKey(Schema.Int),
   rowVersion: Schema.Int,
   createdAt: Schema.Number,
   updatedAt: Schema.Number

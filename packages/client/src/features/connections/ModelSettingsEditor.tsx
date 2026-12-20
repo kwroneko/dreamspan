@@ -806,7 +806,12 @@ export function ModelFields({
     ? resolveModel(
         one.key,
         one.upstream,
-        { settings: settings as ModelSettings },
+        {
+          ...(one.overrides.learnedThinkingBinding
+            ? { learnedThinkingBinding: one.overrides.learnedThinkingBinding }
+            : {}),
+          settings: settings as ModelSettings
+        },
         {},
         wires[0]?.providerSettings ?? {},
         wires[0] ?? undefined

@@ -17,6 +17,8 @@ import { Cause, Effect, Exit, Layer, Option, Queue, Semaphore, Stream } from "ef
 import { type ContextSnapshot, type Generation, generationOf } from "../assembler/types.ts"
 import { Reader, Writer } from "../db/Database.ts"
 import { Providers } from "../providers/Providers.ts"
+import { compactionScopeForModel, selectActiveCompaction } from "../providers/compaction.ts"
+import { resolveModel } from "@dreamspan/shared/providers.ts"
 import { GenerationFailed, type GenerationChunk, type GenerationRequest, Generator } from "./Generator.ts"
 import { throughParse } from "./replySections.ts"
 import { ChatHub } from "./ChatHub.ts"
@@ -826,27 +828,55 @@ export const layer = Layer.effect(
                 })
               }
               if (toPersist.length > 0) {
-                const parentSlot = parent
-                  ? yield* reader
-                      .GetSlot({ userId, slotId: parent, forkId })
-                      .pipe(Effect.orElseSucceed(() => null))
-                  : null
-                const attachToParent = parentSlot !== null && parentSlot.entry.side === "user"
-                const targetSlot = attachToParent ? parentSlot.entry.slotId : slotId
-                const targetVersion = attachToParent ? parentSlot.entry.version.id : versionId
-                yield* writer
-                  .RecordTurnReminders({
-                    userId,
-                    chatId,
-                    slotId: targetSlot,
-                    versionId: targetVersion,
-                    stageId: "",
-                    reminders: toPersist
-                  })
-                  .pipe(Effect.ignore)
-                if (!attachToParent) {
-                  pendingReminders = toPersist.map(({ kind, title, content }) => ({ kind, ...(title !== undefined ? { title } : {}), content }))
+                const WORKSHOP_REPLY_BOUND = new Set<TurnReminderKind>(["stage_handoff", "direction", "turn_cue"])
+                const userBound = toPersist.filter((r) => !WORKSHOP_REPLY_BOUND.has(r.kind))
+                const replyBound = toPersist.filter((r) => WORKSHOP_REPLY_BOUND.has(r.kind))
+                const pendingList: Array<{
+                  readonly kind: TurnReminderKind
+                  readonly title?: string | null
+                  readonly content: string
+                }> = []
+                if (userBound.length > 0) {
+                  const parentSlot = parent
+                    ? yield* reader
+                        .GetSlot({ userId, slotId: parent, forkId })
+                        .pipe(Effect.orElseSucceed(() => null))
+                    : null
+                  const attachToParent = parentSlot !== null && parentSlot.entry.side === "user"
+                  const targetSlot = attachToParent ? parentSlot.entry.slotId : slotId
+                  const targetVersion = attachToParent ? parentSlot.entry.version.id : versionId
+                  yield* writer
+                    .RecordTurnReminders({
+                      userId,
+                      chatId,
+                      slotId: targetSlot,
+                      versionId: targetVersion,
+                      stageId: "",
+                      reminders: userBound
+                    })
+                    .pipe(Effect.ignore)
+                  if (!attachToParent) {
+                    for (const { kind, title, content } of userBound) {
+                      pendingList.push({ kind, ...(title !== undefined ? { title } : {}), content })
+                    }
+                  }
                 }
+                if (replyBound.length > 0) {
+                  yield* writer
+                    .RecordTurnReminders({
+                      userId,
+                      chatId,
+                      slotId,
+                      versionId,
+                      stageId: "",
+                      reminders: replyBound
+                    })
+                    .pipe(Effect.ignore)
+                  for (const { kind, title, content } of replyBound) {
+                    pendingList.push({ kind, ...(title !== undefined ? { title } : {}), content })
+                  }
+                }
+                if (pendingList.length > 0) pendingReminders = pendingList
               }
               // In append-only mode, reminders live in `turn_reminders` (or `pendingReminders`), never volatile `turnNotes`.
               turnNotes = []
@@ -898,6 +928,52 @@ export const layer = Layer.effect(
             const { assembled, generation: initGen, decisionsOff } = yield* checkpointAndDecideLore(assembleWith)
             let generation = initGen
             let snapshot: ContinuousSnapshot = JSON.parse(assembled.snapshot) as ContinuousSnapshot
+            // Persist assembler-generated Workshop reminders (append-on-trigger lore / mid-epoch note updates).
+            if (snapshot.pendingPersistReminders?.length) {
+              const WORKSHOP_REPLY_BOUND = new Set<TurnReminderKind>(["stage_handoff", "direction", "turn_cue"])
+              const userBound = snapshot.pendingPersistReminders.filter((r) => !WORKSHOP_REPLY_BOUND.has(r.kind))
+              const replyBound = snapshot.pendingPersistReminders.filter((r) => WORKSHOP_REPLY_BOUND.has(r.kind))
+              if (userBound.length > 0) {
+                const parentSlot = parent
+                  ? yield* reader
+                      .GetSlot({ userId, slotId: parent, forkId })
+                      .pipe(Effect.orElseSucceed(() => null))
+                  : null
+                const attachToParent = parentSlot !== null && parentSlot.entry.side === "user"
+                yield* writer
+                  .RecordTurnReminders({
+                    userId,
+                    chatId,
+                    slotId: attachToParent ? parentSlot.entry.slotId : slotId,
+                    versionId: attachToParent ? parentSlot.entry.version.id : versionId,
+                    stageId: "",
+                    reminders: userBound.map((r) => ({
+                      kind: r.kind,
+                      dedupeKey: r.dedupeKey,
+                      title: r.title,
+                      content: r.content
+                    }))
+                  })
+                  .pipe(Effect.ignore)
+              }
+              if (replyBound.length > 0) {
+                yield* writer
+                  .RecordTurnReminders({
+                    userId,
+                    chatId,
+                    slotId,
+                    versionId,
+                    stageId: "",
+                    reminders: replyBound.map((r) => ({
+                      kind: r.kind,
+                      dedupeKey: r.dedupeKey,
+                      title: r.title,
+                      content: r.content
+                    }))
+                  })
+                  .pipe(Effect.ignore)
+              }
+            }
             if (request.storyAt)
               snapshot = {
                 ...snapshot,
@@ -1293,6 +1369,33 @@ export const layer = Layer.effect(
                   .pipe(Effect.orElseSucceed(() => null))
               : null
 
+          const stageContinuityOf = (stage: WorkflowStage): "per_turn" | "persistent" =>
+            stage.continuity ?? (stage.kind === "reply" ? rpThinking.continuity : "per_turn")
+          const stageContextModeOf = (stage: WorkflowStage): "constructed" | "append_only" =>
+            stage.contextMode ?? (stage.kind === "reply" ? rpThinking.contextMode : "constructed")
+          const stageThinkingOverrideOf = (
+            stage: WorkflowStage
+          ): { readonly mode?: "off" | "last_n" | "all"; readonly lastN?: number } => {
+            const pick = stage.thinkingPreservation
+            if (!pick || pick === "inherit") return {}
+            return { mode: pick, lastN: stage.thinkingLastN ?? rpThinking.lastN }
+          }
+          const replyStageContinuity = stageContinuityOf(replyStage)
+          const replyStageContextMode = stageContextModeOf(replyStage)
+          const replyStageThinkingOverride = stageThinkingOverrideOf(replyStage)
+          const replyPlainThinkingOverrides =
+            replyStage.continuity !== undefined ||
+            replyStage.contextMode !== undefined ||
+            replyStageThinkingOverride.mode !== undefined
+              ? {
+                  ...(replyStage.continuity !== undefined ? { continuity: replyStage.continuity } : {}),
+                  ...(replyStage.contextMode !== undefined ? { contextMode: replyStage.contextMode } : {}),
+                  ...(replyStageThinkingOverride.mode !== undefined
+                    ? { mode: replyStageThinkingOverride.mode, lastN: replyStageThinkingOverride.lastN! }
+                    : {})
+                }
+              : undefined
+
           const isMultiStage =
             request.splitSwipe !== undefined ||
             plan.upstreamWaves.length > 0 ||
@@ -1324,6 +1427,7 @@ export const layer = Layer.effect(
                   timeZone: "UTC",
                   frozen: null,
                   partialBatch,
+                  ...(replyPlainThinkingOverrides ? { thinkingOverrides: replyPlainThinkingOverrides } : {}),
                   ...(replyModelChoice ? { model: replyModelChoice } : {}),
                   ...(replyPresetChoice ? { preset: toPresetArg(replyPresetChoice) } : {}),
                   ...(admitted ? { decisions: admitted } : {})
@@ -1410,6 +1514,14 @@ export const layer = Layer.effect(
                     stageName: replyStage.name,
                     stageKind: "reply",
                     stagePosition: "reply",
+                    stageContinuity: replyStageContinuity,
+                    stageContextMode: replyStageContextMode,
+                    ...(replyStageThinkingOverride.mode !== undefined
+                      ? {
+                          stageThinkingMode: replyStageThinkingOverride.mode,
+                          stageThinkingLastN: replyStageThinkingOverride.lastN!
+                        }
+                      : {}),
                     allowPrefill: !replyHasTools,
                     ...(effectiveDoc.working_budget !== undefined
                       ? { workingBudget: effectiveDoc.working_budget }
@@ -1796,135 +1908,6 @@ export const layer = Layer.effect(
           let aborted = false
           const tracker = createWriteTracker(request.initial)
 
-          if (request.splitSwipe) {
-            const sw = request.splitSwipe
-            accumulatedMessages = [...(sw.keptMessages as ReadonlyArray<AgentMessage>)]
-            accumulatedSteps = [...sw.keptSteps]
-            const keptTools = sw.keptTools as ReadonlyArray<FrozenTool>
-            const keptSegments = sliceTranscriptStages(accumulatedMessages)
-            const replySegIdx = keptSegments.findIndex((s) => s.kind === "reply")
-            for (let i = 0; i < keptSegments.length; i++) {
-              const seg = keptSegments[i]!
-              const planned = plan.byId[seg.stageId] ?? null
-              const pos: VersionStage["position"] =
-                seg.kind === "reply"
-                  ? "reply"
-                  : planned
-                    ? legacyPhaseForStage(plan, seg.stageId) === "post"
-                      ? "downstream"
-                      : "upstream"
-                    : replySegIdx >= 0 && i > replySegIdx
-                      ? "downstream"
-                      : "upstream"
-              const segStepsCount = accumulatedSteps.filter((st) => st.stage?.id === seg.stageId).length
-              setLiveStage({
-                id: seg.stageId,
-                name: planned?.stage.name ?? seg.stageName,
-                kind: seg.kind,
-                position: pos,
-                status: "done",
-                stepCount: segStepsCount,
-                ...(planned && planned.effectiveAfter.length > 0 ? { after: [...planned.effectiveAfter] } : {}),
-                hasContext: true
-              })
-              completed.set(seg.stageId, {
-                stageId: seg.stageId,
-                stageName: planned?.stage.name ?? seg.stageName,
-                stageKind: seg.kind,
-                includeAutoSummary: planned?.stage.includeAutoSummary !== false,
-                handoff: reconstructStageHandoff(planned, seg.messages),
-                messages: seg.messages,
-                tools: keptTools,
-                steps: [],
-                outboundHandoffs: planned?.outboundHandoffs ?? []
-              })
-            }
-          }
-
-          const cancelBeforeReplyBackgrounds = (): Effect.Effect<void> =>
-            Effect.gen(function* () {
-              aborted = true
-              if (!sidecarRunner) return
-              for (const bgId of startedBeforeReply) {
-                yield* sidecarRunner.cancelInternal(versionId, bgId)
-              }
-            })
-
-          const skippedManualBackgrounds = manualSkippedBackgroundIds(plan, state.stageTriggers)
-
-          const launchReadyBackgroundStages = (): Effect.Effect<void> =>
-            Effect.gen(function* () {
-              if (!sidecarRunner || turnPassed || aborted) return
-              for (const bg of plan.backgroundStages) {
-                if (launchedBackground.has(bg.stage.id)) continue
-                if (skippedManualBackgrounds.has(bg.stage.id)) continue
-                if (!bg.startsBeforeReply && (!replyCompleted || tracker.text().trim() === "")) continue
-                const ready = bg.effectiveAfter.every((depId) =>
-                  depId === plan.reply.stage.id ? replyCompleted : completed.has(depId)
-                )
-                if (!ready) continue
-                launchedBackground.add(bg.stage.id)
-                if (bg.startsBeforeReply && !replyCompleted) startedBeforeReply.add(bg.stage.id)
-                const bgModel = resolvedSlots.models[bg.stage.modelSlot]?.models[0] ?? effectiveMainModel
-                const bgPreset = resolvedSlots.presets[bg.stage.presetSlot]?.preset
-                const bgTools = resolveToolsForStage(bg, bgModel)
-                const bgHandoffs = buildIncomingHandoffs(bg, completed)
-                const seesReply = dependsOnStage(plan, bg.stage.id, plan.reply.stage.id)
-                yield* sidecarRunner.launch({
-                  userId,
-                  chatId,
-                  forkId,
-                  slotId,
-                  versionId,
-                  parentRolloutId: rolloutId,
-                  leafSlotId: baseGen.leafSlotId as SlotId | null,
-                  stageId: bg.stage.id,
-                  stageName: bg.stage.name,
-                  plannedStage: bg,
-                  startsBeforeReply: bg.startsBeforeReply,
-                  model: bgModel,
-                  ...(bgPreset ? { preset: bgPreset } : {}),
-                  defaultImageModel: null,
-                  availableImageModels: bgTools.availableImageModels ?? [],
-                  tools: bgTools.tools,
-                  mcpServers: bgTools.mcpServers,
-                  mcpChoices: bgTools.mcpChoices,
-                  ...(bgTools.subagentModelPicks ? { subagentModelPicks: bgTools.subagentModelPicks } : {}),
-                  ...(effectiveDoc.working_budget !== undefined ? { workingBudget: effectiveDoc.working_budget } : {}),
-                  ...(bgTools.hasRefTools && referenceManifest ? { referenceManifest } : {}),
-                  ...(bgHandoffs ? { stageHandoffs: bgHandoffs } : {}),
-                  ...(seesReply ? { writtenReply: tracker.text() } : {}),
-                  ...(seesReply && bg.stage.receiveReplyReasoning !== false && tracker.writtenReasoning()
-                    ? { writtenReasoning: tracker.writtenReasoning() }
-                    : {}),
-                  speakerCardOnly: state.cardsRotation === true,
-                  ...(bg.stage.requestCap !== undefined ? { turnCap: bg.stage.requestCap } : {}),
-                  assemblyNow,
-                  ...(partialBatch ? { partialBatch } : {}),
-                  ...(admittedLore ? { admittedLore } : {}),
-                  chatStateMutex,
-                  request,
-                  onComplete: (outcome) =>
-                    Effect.gen(function* () {
-                      if (aborted || turnPassed) return
-                      completed.set(bg.stage.id, outcome)
-                      yield* launchReadyBackgroundStages()
-                    })
-                })
-              }
-            })
-
-          const stageContinuityOf = (stage: WorkflowStage): "per_turn" | "persistent" =>
-            stage.continuity ?? (stage.kind === "reply" ? rpThinking.continuity : "per_turn")
-          const stageContextModeOf = (stage: WorkflowStage): "constructed" | "append_only" =>
-            stage.contextMode ?? (stage.kind === "reply" ? rpThinking.contextMode : "constructed")
-          const stageThinkingModeOf = (
-            stage: WorkflowStage
-          ): { readonly mode: "off" | "last_n" | "all"; readonly lastN: number } => {
-            const pick = stage.thinkingPreservation ?? "inherit"
-            if (pick === "inherit") return { mode: rpThinking.mode, lastN: rpThinking.lastN }
-            return { mode: pick, lastN: stage.thinkingLastN ?? rpThinking.lastN }
-          }
           const stageReminderScope = (stageId: string): string => (stageId === replyStage.id ? "" : stageId)
           const pendingAssistantHandoffs = new Map<
             string,
@@ -1972,6 +1955,137 @@ export const layer = Layer.effect(
               }
             })
 
+          if (request.splitSwipe) {
+            const sw = request.splitSwipe
+            accumulatedMessages = [...(sw.keptMessages as ReadonlyArray<AgentMessage>)]
+            accumulatedSteps = [...sw.keptSteps]
+            const keptTools = sw.keptTools as ReadonlyArray<FrozenTool>
+            const keptSegments = sliceTranscriptStages(accumulatedMessages)
+            const replySegIdx = keptSegments.findIndex((s) => s.kind === "reply")
+            for (let i = 0; i < keptSegments.length; i++) {
+              const seg = keptSegments[i]!
+              const planned = plan.byId[seg.stageId] ?? null
+              const pos: VersionStage["position"] =
+                seg.kind === "reply"
+                  ? "reply"
+                  : planned
+                    ? legacyPhaseForStage(plan, seg.stageId) === "post"
+                      ? "downstream"
+                      : "upstream"
+                    : replySegIdx >= 0 && i > replySegIdx
+                      ? "downstream"
+                      : "upstream"
+              const segStepsCount = accumulatedSteps.filter((st) => st.stage?.id === seg.stageId).length
+              setLiveStage({
+                id: seg.stageId,
+                name: planned?.stage.name ?? seg.stageName,
+                kind: seg.kind,
+                position: pos,
+                status: "done",
+                stepCount: segStepsCount,
+                ...(planned && planned.effectiveAfter.length > 0 ? { after: [...planned.effectiveAfter] } : {}),
+                hasContext: true
+              })
+              const keptResult: CompletedStageResult = {
+                stageId: seg.stageId,
+                stageName: planned?.stage.name ?? seg.stageName,
+                stageKind: seg.kind,
+                includeAutoSummary: planned?.stage.includeAutoSummary !== false,
+                handoff: reconstructStageHandoff(planned, seg.messages),
+                messages: seg.messages,
+                tools: keptTools,
+                steps: [],
+                outboundHandoffs: planned?.outboundHandoffs ?? []
+              }
+              completed.set(seg.stageId, keptResult)
+              yield* persistOutboundStageHandoffs(keptResult)
+            }
+          }
+
+          const cancelBeforeReplyBackgrounds = (): Effect.Effect<void> =>
+            Effect.gen(function* () {
+              aborted = true
+              if (!sidecarRunner) return
+              for (const bgId of startedBeforeReply) {
+                yield* sidecarRunner.cancelInternal(versionId, bgId)
+              }
+            })
+
+          const skippedManualBackgrounds = manualSkippedBackgroundIds(plan, state.stageTriggers)
+
+          const launchReadyBackgroundStages = (): Effect.Effect<void> =>
+            Effect.gen(function* () {
+              if (!sidecarRunner || turnPassed || aborted) return
+              for (const bg of plan.backgroundStages) {
+                if (launchedBackground.has(bg.stage.id)) continue
+                if (skippedManualBackgrounds.has(bg.stage.id)) continue
+                if (!bg.startsBeforeReply && (!replyCompleted || tracker.text().trim() === "")) continue
+                const ready = bg.effectiveAfter.every((depId) =>
+                  depId === plan.reply.stage.id ? replyCompleted : completed.has(depId)
+                )
+                if (!ready) continue
+                launchedBackground.add(bg.stage.id)
+                if (bg.startsBeforeReply && !replyCompleted) startedBeforeReply.add(bg.stage.id)
+                const bgModel = resolvedSlots.models[bg.stage.modelSlot]?.models[0] ?? effectiveMainModel
+                const bgPreset = resolvedSlots.presets[bg.stage.presetSlot]?.preset
+                const bgTools = resolveToolsForStage(bg, bgModel)
+                const bgHandoffs = buildIncomingHandoffs(bg, completed)
+                const bgContinuity = stageContinuityOf(bg.stage)
+                const bgContextMode = stageContextModeOf(bg.stage)
+                const bgThinkingOverride = stageThinkingOverrideOf(bg.stage)
+                const seesReply = dependsOnStage(plan, bg.stage.id, plan.reply.stage.id)
+                yield* sidecarRunner.launch({
+                  userId,
+                  chatId,
+                  forkId,
+                  slotId,
+                  versionId,
+                  parentRolloutId: rolloutId,
+                  leafSlotId: baseGen.leafSlotId as SlotId | null,
+                  stageId: bg.stage.id,
+                  stageName: bg.stage.name,
+                  plannedStage: bg,
+                  startsBeforeReply: bg.startsBeforeReply,
+                  stageContinuity: bgContinuity,
+                  stageContextMode: bgContextMode,
+                  ...(bgThinkingOverride.mode !== undefined
+                    ? {
+                        stageThinkingMode: bgThinkingOverride.mode,
+                        stageThinkingLastN: bgThinkingOverride.lastN!
+                      }
+                    : {}),
+                  model: bgModel,
+                  ...(bgPreset ? { preset: bgPreset } : {}),
+                  defaultImageModel: null,
+                  availableImageModels: bgTools.availableImageModels ?? [],
+                  tools: bgTools.tools,
+                  mcpServers: bgTools.mcpServers,
+                  mcpChoices: bgTools.mcpChoices,
+                  ...(bgTools.subagentModelPicks ? { subagentModelPicks: bgTools.subagentModelPicks } : {}),
+                  ...(effectiveDoc.working_budget !== undefined ? { workingBudget: effectiveDoc.working_budget } : {}),
+                  ...(bgTools.hasRefTools && referenceManifest ? { referenceManifest } : {}),
+                  ...(bgHandoffs ? { stageHandoffs: bgHandoffs } : {}),
+                  ...(seesReply ? { writtenReply: tracker.text() } : {}),
+                  ...(seesReply && bg.stage.receiveReplyReasoning !== false && tracker.writtenReasoning()
+                    ? { writtenReasoning: tracker.writtenReasoning() }
+                    : {}),
+                  speakerCardOnly: state.cardsRotation === true,
+                  ...(bg.stage.requestCap !== undefined ? { turnCap: bg.stage.requestCap } : {}),
+                  assemblyNow,
+                  ...(partialBatch ? { partialBatch } : {}),
+                  ...(admittedLore ? { admittedLore } : {}),
+                  chatStateMutex,
+                  request,
+                  onComplete: (outcome) =>
+                    Effect.gen(function* () {
+                      if (aborted || turnPassed) return
+                      completed.set(bg.stage.id, outcome)
+                      yield* launchReadyBackgroundStages()
+                    })
+                })
+              }
+            })
+
           const recordPersistentStageRollout = (stage: WorkflowStage): Effect.Effect<void> =>
             Effect.gen(function* () {
               if (stage.kind !== "stage" || stageContinuityOf(stage) !== "persistent") return
@@ -2013,7 +2127,8 @@ export const layer = Layer.effect(
                 if (!targetPlanned || stageContextModeOf(targetPlanned.stage) !== "append_only") continue
                 const scope = stageReminderScope(edge.to)
                 // Active persisted handoffs inside the target's current compaction epoch:
-                // honor BOTH LCM summary cursors (for reply/main scope) AND usable native compactions.
+                // use the exact same coverage selector (`selectActiveCompaction`) and LCM cursor
+                // logic as `assembler/lcm.ts` so briefs retire on the exact same boundary.
                 const activeComps = yield* reader
                   .FindActiveProviderCompactions({
                     userId,
@@ -2023,23 +2138,43 @@ export const layer = Layer.effect(
                     stageId: scope
                   })
                   .pipe(Effect.orElseSucceed(() => []))
-                // Prefer readable Anthropic or active compaction covering the deepest path position,
-                // never allowing an opaque foreign-model compaction to mask uncompacted turns.
                 const targetModelChoice =
                   resolvedSlots.models[targetPlanned.stage.modelSlot]?.models[0] ?? effectiveMainModel
-                const usableComps = activeComps.filter(
-                  (c) =>
-                    c.contentText !== null ||
-                    (targetModelChoice !== null && c.modelId === targetModelChoice.model)
-                )
-                const deepestComp = usableComps.sort(
-                  (a, b) =>
-                    (baseSlotDepths.get(b.lastSlotId) ?? -1) - (baseSlotDepths.get(a.lastSlotId) ?? -1) ||
-                    b.createdAt - a.createdAt
-                )[0]
-                let afterSlotId: string | null = deepestComp?.lastSlotId ?? null
-                if (scope === "" && baseLcmCursor) {
-                  const lcmDepth = baseSlotDepths.get(baseLcmCursor) ?? -1
+                let targetScopeKey = baseGen.model ? compactionScopeForModel(baseGen.model) : ""
+                if (
+                  targetModelChoice &&
+                  (!baseGen.model ||
+                    targetModelChoice.connection !== baseGen.model.connectionId ||
+                    targetModelChoice.model !== baseGen.model.modelId)
+                ) {
+                  const fetchedPair = yield* Effect.all([
+                    reader.GetConnection({ userId, connectionId: targetModelChoice.connection }),
+                    reader.GetModel({ userId, modelId: targetModelChoice.model })
+                  ]).pipe(Effect.orElseSucceed(() => null))
+                  if (fetchedPair) {
+                    const [conn, mdl] = fetchedPair
+                    const eff = resolveModel(mdl.key, mdl.upstream, mdl.overrides, conn.compat, conn.providerSettings, {
+                      ...conn,
+                      provider: conn.provider
+                    })
+                    targetScopeKey = compactionScopeForModel({
+                      kind: conn.kind,
+                      provider: conn.provider,
+                      api: conn.api,
+                      connectionId: conn.id,
+                      connectionRevision: conn.cacheRevision ?? null,
+                      key: mdl.key,
+                      settings: eff.settings
+                    })
+                  }
+                }
+                const lcmDepth = baseLcmCursor ? (baseSlotDepths.get(baseLcmCursor) ?? -1) : -1
+                const selectedComp =
+                  activeComps.length > 0 && targetScopeKey
+                    ? selectActiveCompaction(activeComps, targetScopeKey, baseSlotDepths, lcmDepth)
+                    : null
+                let afterSlotId: string | null = selectedComp?.lastSlotId ?? null
+                if (baseLcmCursor) {
                   const compDepth = afterSlotId ? (baseSlotDepths.get(afterSlotId) ?? -1) : -1
                   if (afterSlotId === null || lcmDepth > compDepth) afterSlotId = baseLcmCursor
                 }
@@ -2114,7 +2249,7 @@ export const layer = Layer.effect(
               const contract = stageContractText(plannedStage, allowPass)
               const stContinuity = stageContinuityOf(stage)
               const stContextMode = stageContextModeOf(stage)
-              const stThinking = stageThinkingModeOf(stage)
+              const stThinkingOverride = stageThinkingOverrideOf(stage)
               const targetEpochBriefs = yield* activeTargetEpochBriefsFor(plannedStage)
               const stagePendingHandoffs = pendingAssistantHandoffs.get(stage.id)
               // When this stage is `append_only`, incoming handoffs from upstream stages were already
@@ -2145,8 +2280,9 @@ export const layer = Layer.effect(
                     stagePosition: position,
                     stageContinuity: stContinuity,
                     stageContextMode: stContextMode,
-                    stageThinkingMode: stThinking.mode,
-                    stageThinkingLastN: stThinking.lastN,
+                    ...(stThinkingOverride.mode !== undefined
+                      ? { stageThinkingMode: stThinkingOverride.mode, stageThinkingLastN: stThinkingOverride.lastN! }
+                      : {}),
                     ...(targetEpochBriefs.length > 0 ? { targetEpochBriefs } : {}),
                     ...(stagePendingHandoffs && stagePendingHandoffs.length > 0
                       ? { pendingReminders: stagePendingHandoffs }
@@ -2691,7 +2827,7 @@ export const layer = Layer.effect(
 
                 const replyContinuity = stageContinuityOf(replyStage)
                 const replyContextMode = stageContextModeOf(replyStage)
-                const replyThinking = stageThinkingModeOf(replyStage)
+                const replyThinkingOverride = stageThinkingOverrideOf(replyStage)
                 const replyPendingHandoffs = pendingAssistantHandoffs.get(replyStage.id)
                 // When Reply runs in `append_only`, upstream handoffs were already persisted in
                 // `turn_reminders` for `stageId: ""`, so omit the volatile tail duplicate.
@@ -2721,8 +2857,12 @@ export const layer = Layer.effect(
                       stagePosition: "reply",
                       stageContinuity: replyContinuity,
                       stageContextMode: replyContextMode,
-                      stageThinkingMode: replyThinking.mode,
-                      stageThinkingLastN: replyThinking.lastN,
+                      ...(replyThinkingOverride.mode !== undefined
+                        ? {
+                            stageThinkingMode: replyThinkingOverride.mode,
+                            stageThinkingLastN: replyThinkingOverride.lastN!
+                          }
+                        : {}),
                       ...(replyPendingHandoffs && replyPendingHandoffs.length > 0
                         ? { pendingReminders: replyPendingHandoffs }
                         : {}),

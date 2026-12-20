@@ -219,7 +219,8 @@ const selectLayer = (
   leaf: string | null,
   partialBatch = false,
   view?: LayerView,
-  excludeDeletedInputs = false
+  excludeDeletedInputs = false,
+  compactionScope?: string | null
 ) =>
   Effect.gen(function* () {
     const [any] = yield* sql<{
@@ -375,15 +376,27 @@ const selectLayer = (
       expected = summary.from - 1
     }
     if (expected !== 0) {
-      // Allow an LCM layer to seamlessly continue right after an active provider-native
-      // compaction covering [1..expected] (e.g. after switching models or falling back to LCM).
+      // Allow an LCM layer to seamlessly continue right after an active, usable root
+      // provider-native compaction covering [1..expected] (never in speaker-restricted views).
       let coveredByCompaction = false
-      if (expected !== undefined && expected > 0 && leaf !== null) {
+      if (expected !== undefined && expected > 0 && leaf !== null && view === undefined) {
         const compPath = yield* activePathSlots(sql, chatId, leaf)
         const comps = yield* validCompactionsOnPath(sql, chatId, compPath, { stageId: "", activeOnly: true })
         if (comps.length > 0) {
-          const depthBySlot = new Map(compPath.map((p, idx) => [p.slotId, idx + 1]))
-          coveredByCompaction = comps.some((c) => depthBySlot.get(c.last_slot_id) === expected)
+          const posBySlot = new Map(compPath.map((p) => [p.slotId, p.position]))
+          const firstVisiblePos = compPath.find((p) => p.visibleVersionId !== null)?.position ?? 0
+          coveredByCompaction = comps.some((c) => {
+            const cFirst = posBySlot.get(c.first_slot_id)
+            const cLast = posBySlot.get(c.last_slot_id)
+            if (cFirst === undefined || cLast === undefined) return false
+            if (cFirst > firstVisiblePos) return false
+            if (cLast + 1 !== expected) return false
+            if (compactionScope !== undefined) {
+              const readable = c.format === "anthropic_compaction" && Boolean(c.content_text?.trim())
+              return readable || (compactionScope !== null && c.scope_key === compactionScope)
+            }
+            return true
+          })
         }
       }
       if (!coveredByCompaction) selected = []
@@ -411,13 +424,15 @@ const selectLayer = (
 export const selectSummaryLayer: typeof selectLayer = (...args) =>
   Effect.gen(function* () {
     const kept = yield* SummaryReads
-    const [, userId, chatId, leaf, partial = false, view] = args
+    const [, userId, chatId, leaf, partial = false, view, , compactionScope] = args
     const fork = yield* viewAt(args[0], chatId, leaf)
-    const key = JSON.stringify([userId, chatId, leaf, fork, partial, view ?? null])
+    const key = JSON.stringify([userId, chatId, leaf, fork, partial, view ?? null, compactionScope ?? null])
     const hit = kept?.layers.get(key)
     if (hit) return hit
     if (partial && kept?.facts.some((f) => f.fork === fork && [...f.rows.values()].every((r) => r.batch_id === null))) {
-      const shared = kept.layers.get(JSON.stringify([userId, chatId, leaf, fork, false, view ?? null]))
+      const shared = kept.layers.get(
+        JSON.stringify([userId, chatId, leaf, fork, false, view ?? null, compactionScope ?? null])
+      )
       if (shared) return shared
     }
     const layer = yield* selectLayer(...args)

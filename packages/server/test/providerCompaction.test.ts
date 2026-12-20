@@ -11,6 +11,7 @@ import {
   parseAnthropicCompactionResponse,
   parseOpenAICompactionResponse,
   selectActiveCompaction,
+  selectPredecessorCompaction,
   type CompactionCandidate
 } from "../src/providers/compaction.ts"
 import { Reader, Writer } from "../src/db/Database.ts"
@@ -58,10 +59,41 @@ describe("provider-native compaction unit helpers", () => {
     assert.notStrictEqual(directAnt, bedrockAnt)
     assert.notStrictEqual(directAnt, vertexAnt)
     assert.notStrictEqual(bedrockAnt, vertexAnt)
+
+    // Scope key also isolates distinct models, credential revisions, and routing pins.
+    const sonnetAnt = compactionScopeKey({
+      kind: "anthropic",
+      provider: "anthropic",
+      api: "anthropic-messages",
+      connectionId: "conn-1",
+      connectionRevision: 0,
+      key: "claude-sonnet-5-5"
+    })
+    const opusRev1 = compactionScopeKey({
+      kind: "anthropic",
+      provider: "anthropic",
+      api: "anthropic-messages",
+      connectionId: "conn-1",
+      connectionRevision: 1,
+      key: "claude-opus-5-5"
+    })
+    const opusPinned = compactionScopeKey({
+      kind: "anthropic",
+      provider: "anthropic",
+      api: "anthropic-messages",
+      connectionId: "conn-1",
+      connectionRevision: 0,
+      key: "claude-opus-5-5",
+      route: JSON.stringify({ routing: { only: ["anthropic"], allow_fallbacks: false } })
+    })
+    assert.notStrictEqual(directAnt, sonnetAnt)
+    assert.notStrictEqual(directAnt, opusRev1)
+    assert.notStrictEqual(directAnt, opusPinned)
   })
 
-  it("parses Anthropic compact-2026-09-04 and OpenAI /responses/compact payloads", () => {
+  it("parses Anthropic compact-2026-09-04 (including usage.iterations) and OpenAI full output windows", () => {
     const ant = parseAnthropicCompactionResponse({
+      stop_reason: "compaction",
       content: [
         {
           type: "compaction",
@@ -70,7 +102,13 @@ describe("provider-native compaction unit helpers", () => {
           signature: "sig-comp-1"
         }
       ],
-      usage: { input_tokens: 1200, cache_read_input_tokens: 800, output_tokens: 150 }
+      usage: {
+        input_tokens: 0,
+        output_tokens: 0,
+        iterations: [
+          { type: "compaction", input_tokens: 1200, cache_read_input_tokens: 800, output_tokens: 150 }
+        ]
+      }
     })
     assert.isNotNull(ant)
     assert.strictEqual(ant!.format, "anthropic_compaction")
@@ -78,9 +116,32 @@ describe("provider-native compaction unit helpers", () => {
     assert.strictEqual(ant!.signature, "sig-comp-1")
     assert.strictEqual(ant!.inputTokens, 2000)
     assert.strictEqual(ant!.tokenCount, 150)
+    assert.strictEqual(ant!.counts.inputUncached, 1200)
+    assert.strictEqual(ant!.counts.cacheRead, 800)
+    assert.strictEqual(ant!.counts.output, 150)
+    assert.isNotNull(ant!.rawUsage)
 
+    // Rejects unsigned blocks and incomplete stop reasons (e.g. max_tokens).
+    assert.isNull(
+      parseAnthropicCompactionResponse({
+        stop_reason: "compaction",
+        content: [{ type: "compaction", content: "Unsigned." }]
+      })
+    )
+    assert.isNull(
+      parseAnthropicCompactionResponse({
+        stop_reason: "max_tokens",
+        content: [{ type: "compaction", content: "Truncated.", signature: "sig-1" }]
+      })
+    )
+
+    // OpenAI /responses/compact preserves the ENTIRE ordered output array including retained user/tool items.
+    const oaiOutput = [
+      { type: "message", role: "user", content: [{ type: "input_text", text: "Retained user note" }] },
+      { type: "compaction", id: "cmp_1", encrypted_content: "enc-oai-1" }
+    ]
     const oai = parseOpenAICompactionResponse({
-      output: [{ type: "compaction", id: "cmp_1", encrypted_content: "enc-oai-1" }],
+      output: oaiOutput,
       usage: { input_tokens: 3000, output_tokens: 200 }
     })
     assert.isNotNull(oai)
@@ -88,6 +149,7 @@ describe("provider-native compaction unit helpers", () => {
     assert.isNull(oai!.contentText)
     assert.strictEqual(oai!.inputTokens, 3000)
     assert.strictEqual(oai!.tokenCount, 200)
+    assert.deepStrictEqual(JSON.parse(oai!.payloadJson), oaiOutput)
   })
 
   it("handles same-scope resume, Anthropic cross-provider handoff, OpenAI raw fallback, and switch-back", () => {
@@ -155,20 +217,36 @@ describe("provider-native compaction unit helpers", () => {
     const staleSwitchBack = selectActiveCompaction([antComp], "scope-ant-direct", depths, 49)
     assert.isNull(staleSwitchBack)
 
-    // 6. Wire injection prepends user bridge + compaction block + beta + compactionPrefixes
+    // 5b. Predecessor selection for cross-provider readable handoff (1..4) followed by LCM (5..6)
+    const pred = selectPredecessorCompaction([antComp], "scope-deepseek", depths, 3)
+    assert.strictEqual(pred?.id, "c-ant")
+    assert.strictEqual(pred?.degraded, true)
+
+    // 6. Wire injection places Anthropic compaction block directly at messages[0] (assistant role, no synthetic user bridge)
     const injected = injectNativeCompaction(
       "anthropic-messages",
       { model: "claude-fable-5-2", messages: [{ role: "user", content: "Next" }] },
-      sameAnt!
+      sameAnt!,
+      "scope-ant-direct"
     )
     assert.include(injected.payload.betas as Array<string>, "compact-2026-09-04")
-    const injectedMsgs = injected.payload.messages as Array<{ role: string }>
-    assert.lengthOf(injectedMsgs, 3)
-    assert.strictEqual(injectedMsgs[0]!.role, "user", "Anthropic compaction starts with a user role")
-    assert.strictEqual(injectedMsgs[1]!.role, "assistant", "Compaction block is in the assistant message")
-    assert.strictEqual(injectedMsgs[2]!.role, "user", "Existing turns follow cleanly")
+    const injectedMsgs = injected.payload.messages as Array<{ role: string; content: unknown }>
+    assert.lengthOf(injectedMsgs, 2)
+    assert.strictEqual(injectedMsgs[0]!.role, "assistant", "Compaction block MUST be messages[0] with role assistant")
+    assert.strictEqual((injectedMsgs[0]!.content as Array<{ type: string }>)[0]!.type, "compaction")
+    assert.strictEqual(injectedMsgs[1]!.role, "user", "Uncovered turns follow directly without synthetic bridges")
     assert.isDefined(injected.compactionPrefixes)
     assert.strictEqual(injected.compactionPrefixes!.size, 1)
+
+    // 7. Scope-mismatch guard refuses to inject a compaction into a different scope
+    const mismatch = injectNativeCompaction(
+      "anthropic-messages",
+      { model: "claude-fable-5-2", messages: [{ role: "user", content: "Next" }] },
+      sameAnt!,
+      "scope-different-org"
+    )
+    assert.lengthOf(mismatch.payload.messages as Array<unknown>, 1)
+    assert.isUndefined(mismatch.compactionPrefixes)
   })
 })
 
@@ -589,6 +667,272 @@ describe("provider-native compaction end-to-end DB & Summarizer", () => {
         const lcmState = yield* api.GetLcmState({ chatId: workshop.id, leafSlotId: m4.entry.slotId })
         assert.isAbove(lcmState.layer.length, 0, "falls back to standard LCM summary when native compaction refuses")
         assert.isFalse(seenCompactionBlockInReply)
+      }).pipe(Effect.scoped, Effect.provide(server.layer))
+    }
+  )
+
+  it.live(
+    "preserves parent compaction on sibling branches after chaining, invalidates on context_excluded, skips native compaction when summary model differs from reply model, and keeps readable handoff before follow-up LCM",
+    () => {
+      const server = lcmServer()
+      return Effect.gen(function* () {
+        let nativeCompactionCalls = 0
+        const fake = enforcingAnthropic({
+          reply: () => ({ thinking: "Think.", text: "Summary text from LCM." }),
+          compactReply: () => {
+            nativeCompactionCalls++
+            return `Compaction #${nativeCompactionCalls} summary.`
+          }
+        })
+        const mock = yield* Effect.acquireRelease(
+          Effect.promise(() => startMockProvider(fake.handler)),
+          (m) => Effect.promise(() => m.close())
+        )
+        const api = yield* client()
+        const reader = yield* Reader
+        const writer = yield* Writer
+        const user = yield* api.Whoami()
+        const antConn = yield* api.CreateConnection({
+          kind: "anthropic",
+          provider: "anthropic",
+          settings: {
+            name: "AntChain",
+            baseUrl: mock.url,
+            compat: {},
+            cacheTtlS: null,
+            maxConcurrent: null,
+            presetOverrideRefId: null
+          },
+          apiKey: "sk-ant-made-up-for-tests-0000"
+        })
+        const antModel = yield* api.AddUserModel({
+          connectionId: antConn.id,
+          key: "claude-opus-5-5",
+          overrides: { context: 16_384, maxOutput: 2048 }
+        })
+        const oaiConn = yield* api.CreateConnection({
+          kind: "openai-responses",
+          provider: "openai",
+          settings: {
+            name: "OaiSummary",
+            baseUrl: `${mock.url}/v1`,
+            compat: {},
+            cacheTtlS: null,
+            maxConcurrent: null,
+            presetOverrideRefId: null
+          },
+          apiKey: "sk-oai-test"
+        })
+        const oaiModel = yield* api.AddUserModel({
+          connectionId: oaiConn.id,
+          key: "gpt-6.2",
+          overrides: { context: 16_384, maxOutput: 2048 }
+        })
+        yield* api.ChangeGenerationDefaults({
+          change: { model: { connection: antConn.id, model: antModel.id } }
+        })
+        const workshop = yield* api.CreateWorkshop({ grants: OPEN_LIBRARY })
+        const m1 = yield* posted(
+          api.SendMessage({
+            chatId: workshop.id,
+            parentSlotId: workshop.activeLeafSlotId,
+            branch: false,
+            content: "Stem 1. " + "alpha ".repeat(220)
+          })
+        )
+        const m2 = yield* posted(
+          api.SendMessage({
+            chatId: workshop.id,
+            parentSlotId: m1.entry.slotId,
+            branch: false,
+            content: "Stem 2. " + "beta ".repeat(220)
+          })
+        )
+        yield* api.ChangeLcmSettings({
+          chatId: workshop.id,
+          change: {
+            enabled: true,
+            providerCompaction: true,
+            recentTarget: 100,
+            recentMax: 350,
+            leafInput: 200,
+            leafTarget: 80,
+            when: "next-reply"
+          }
+        })
+        // 1. Compact stem (m1) -> C1 active
+        const p1 = yield* reader.PlanSummaries({
+          userId: user.id,
+          chatId: workshop.id,
+          leafSlotId: m2.entry.slotId,
+          reason: "reply"
+        })
+        assert.isAbove(p1.chunks.length, 0)
+        yield* writer.EnqueueSummaries({
+          userId: user.id,
+          chatId: workshop.id,
+          leafSlotId: m2.entry.slotId,
+          chunks: p1.chunks,
+          requestClass: "interactive"
+        })
+        const j1 = yield* writer.ClaimSummaryJob({ userId: user.id })
+        assert.isNotNull(j1)
+        yield* server.summarizer().runJob(j1!)
+        const compsAfterC1 = yield* api.ListProviderCompactions({
+          chatId: workshop.id,
+          leafSlotId: m2.entry.slotId
+        })
+        assert.lengthOf(compsAfterC1, 1)
+        const c1Id = compsAfterC1[0]!.id
+
+        // 2. Fork Branch A off m2 BEFORE chaining C2 on Branch B!
+        const branchA = yield* posted(
+          api.SendMessage({
+            chatId: workshop.id,
+            parentSlotId: m2.entry.slotId,
+            branch: true,
+            content: "Branch A continuation."
+          })
+        )
+        const m3 = yield* posted(
+          api.SendMessage({
+            chatId: workshop.id,
+            parentSlotId: m2.entry.slotId,
+            branch: true,
+            content: "Branch B turn 3. " + "gamma ".repeat(220)
+          })
+        )
+        const m4 = yield* posted(
+          api.SendMessage({
+            chatId: workshop.id,
+            parentSlotId: m3.entry.slotId,
+            branch: false,
+            content: "Branch B turn 4. " + "delta ".repeat(220)
+          })
+        )
+        // Chain C2 on Branch B
+        const p2 = yield* reader.PlanSummaries({
+          userId: user.id,
+          chatId: workshop.id,
+          leafSlotId: m4.entry.slotId,
+          reason: "reply"
+        })
+        assert.isAbove(p2.chunks.length, 0)
+        yield* writer.EnqueueSummaries({
+          userId: user.id,
+          chatId: workshop.id,
+          leafSlotId: m4.entry.slotId,
+          chunks: p2.chunks,
+          requestClass: "interactive"
+        })
+        const j2 = yield* writer.ClaimSummaryJob({ userId: user.id })
+        assert.isNotNull(j2)
+        yield* server.summarizer().runJob(j2!)
+
+        // Sibling Branch A STILL sees C1 as active (never superseded!)
+        const onBranchA = yield* reader.FindActiveProviderCompactions({
+          userId: user.id,
+          chatId: workshop.id,
+          forkId: branchA.chat.currentForkId,
+          leafSlotId: branchA.entry.slotId
+        })
+        assert.isTrue(
+          onBranchA.some((c) => c.id === c1Id && c.status === "active"),
+          "chaining on Branch B must NOT supersede parent C1 on sibling Branch A"
+        )
+
+        // 3. Excluding a compacted slot (`context_excluded`) immediately invalidates C1 on Branch A!
+        yield* writer.SetSlotHidden({
+          userId: user.id,
+          slotId: m1.entry.slotId,
+          forkId: branchA.chat.currentForkId,
+          hidden: true
+        })
+        const onBranchAAfterExclude = yield* reader.FindActiveProviderCompactions({
+          userId: user.id,
+          chatId: workshop.id,
+          forkId: branchA.chat.currentForkId,
+          leafSlotId: branchA.entry.slotId
+        })
+        assert.lengthOf(onBranchAAfterExclude, 0, "excluding a compacted message invalidates the compaction")
+
+        // 4. Cross-provider handoff (C1 on Branch B) followed by LCM when summary model !== reply model:
+        //    switch reply model to other (OpenAI) while keeping Anthropic readable C1/C2 ->
+        //    plan & summarize a new chunk with different summary model -> ZERO native calls,
+        //    and assembled context contains BOTH the readable Anthropic handoff AND the follow-up LCM!
+        const callsBeforeDiffModel = nativeCompactionCalls
+        yield* writer.AddStateEvent({
+          userId: user.id,
+          chatId: workshop.id,
+          slotId: null,
+          versionId: null,
+          scope: null,
+          data: { key: "model.binding", value: { connection: oaiConn.id, model: oaiModel.id } }
+        })
+        // Bind summary model back to Anthropic while reply model is OpenAI (mismatched models!).
+        yield* writer.AddStateEvent({
+          userId: user.id,
+          chatId: workshop.id,
+          slotId: null,
+          versionId: null,
+          scope: "summarizer",
+          data: { key: "model.binding", value: { connection: antConn.id, model: antModel.id } }
+        })
+        const m5 = yield* posted(
+          api.SendMessage({
+            chatId: workshop.id,
+            parentSlotId: m4.entry.slotId,
+            branch: false,
+            content: "Branch B turn 5. " + "epsilon ".repeat(220)
+          })
+        )
+        const m6 = yield* posted(
+          api.SendMessage({
+            chatId: workshop.id,
+            parentSlotId: m5.entry.slotId,
+            branch: false,
+            content: "Branch B turn 6. " + "zeta ".repeat(220)
+          })
+        )
+        const p3 = yield* reader.PlanSummaries({
+          userId: user.id,
+          chatId: workshop.id,
+          leafSlotId: m6.entry.slotId,
+          reason: "reply"
+        })
+        assert.isAbove(p3.chunks.length, 0)
+        yield* writer.EnqueueSummaries({
+          userId: user.id,
+          chatId: workshop.id,
+          leafSlotId: m6.entry.slotId,
+          chunks: p3.chunks,
+          requestClass: "interactive"
+        })
+        const j3 = yield* writer.ClaimSummaryJob({ userId: user.id })
+        assert.isNotNull(j3)
+        yield* server.summarizer().runJob(j3!)
+        assert.strictEqual(
+          nativeCompactionCalls,
+          callsBeforeDiffModel,
+          "mismatched summary model vs reply model skips native compaction (preventing infinite loop)"
+        )
+        // Assembling on OpenAI (reply model) includes BOTH Anthropic's readable handoff (early turns)
+        // AND the follow-up LCM summary (later turns) — earlier turns are NEVER dropped!
+        const assembledCross = yield* reader.AssembleContext({
+          userId: user.id,
+          chatId: workshop.id,
+          slotId: m6.entry.slotId,
+          versionId: m6.entry.version.id,
+          now: Date.now(),
+          timeZone: "UTC",
+          frozen: {}
+        })
+        const crossGen = JSON.parse(assembledCross.generation) as {
+          request: { messages: ReadonlyArray<{ content: string }> }
+        }
+        const joinedCross = crossGen.request.messages.map((m) => m.content).join("\n")
+        assert.include(joinedCross, "Compaction #2 summary.", "readable predecessor compaction is retained before LCM")
+        assert.include(joinedCross, "Summary text from LCM.", "follow-up LCM summary is included after predecessor")
       }).pipe(Effect.scoped, Effect.provide(server.layer))
     }
   )

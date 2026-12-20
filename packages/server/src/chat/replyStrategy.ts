@@ -83,10 +83,15 @@ const runPlainReply = ({
               ]
             : []
         )
-        const textSignature = message.content.find(
-          (part): part is Extract<AssistantMessage["content"][number], { type: "text" }> =>
-            part.type === "text" && typeof part.textSignature === "string" && part.textSignature.trim() !== ""
-        )?.textSignature
+        // Only Google Gemini attaches `thoughtSignature` to the text part as reasoning provenance;
+        // OpenAI Responses uses `textSignature` for message item id/phase even without reasoning.
+        const textSignature =
+          model.api === "google-generative-ai"
+            ? message.content.find(
+                (part): part is Extract<AssistantMessage["content"][number], { type: "text" }> =>
+                  part.type === "text" && typeof part.textSignature === "string" && part.textSignature.trim() !== ""
+              )?.textSignature
+            : undefined
         if (parts.length === 0 && !textSignature) return
         const firstField = parts.find(
           (part) =>

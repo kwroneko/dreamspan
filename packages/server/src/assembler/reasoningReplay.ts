@@ -16,6 +16,7 @@ import type {
   ThinkingSend,
   ThinkingSendReason
 } from "@dreamspan/shared/thinkingSends.ts"
+import { inferHubUpstreamPrefix } from "@dreamspan/shared/inferhubRouting.ts"
 import { resolveThinkingPreservation } from "@dreamspan/shared/thinkingPreservation.ts"
 import type { ModelId } from "@dreamspan/shared/providers.ts"
 import { keyOf, replayTerms } from "../providers/thinkingBinding.ts"
@@ -202,19 +203,23 @@ const builtinReplayRules: ReadonlyArray<ReasoningReplayRule> = [
   {
     id: "deepseek",
     appliesTo: (model) => model.kind === "deepseek",
-    accepts: (native) =>
-      native.parts.some((part) => part.text.trim() !== "")
-        ? { form: "text" }
-        : { form: "none", reason: "provider" }
+    accepts: (native, model) =>
+      native.key !== model.key || native.connectionId !== model.connectionId
+        ? { form: "none", reason: "model" }
+        : native.parts.some((part) => part.text.trim() !== "")
+          ? { form: "text" }
+          : { form: "none", reason: "provider" }
   },
   {
     id: "openai-compatible",
     appliesTo: (model) =>
       model.kind === "openai-chat" && model.provider !== "openai" && model.api === "openai-completions",
-    accepts: (native) =>
-      native.parts.some((part) => part.text.trim() !== "")
-        ? { form: "text" }
-        : { form: "none", reason: "provider" }
+    accepts: (native, model) =>
+      native.key !== model.key || native.connectionId !== model.connectionId
+        ? { form: "none", reason: "model" }
+        : native.parts.some((part) => part.text.trim() !== "")
+          ? { form: "text" }
+          : { form: "none", reason: "provider" }
   }
 ]
 
@@ -239,6 +244,21 @@ const messageOf = (assembly: Assembly) => {
 /** How many versions a read asks about at once, newest first, until the last N are found. */
 const BATCH = 64
 
+/** Extract the provider-canonical key for a stored signature (matching `thinkingBinding.ts`). */
+const signatureKeyOf = (signature: string, api: string): string => {
+  if (api === "openai-responses") {
+    try {
+      const parsed = JSON.parse(signature) as { readonly encrypted_content?: unknown }
+      if (typeof parsed?.encrypted_content === "string" && parsed.encrypted_content.length > 0) {
+        return keyOf(parsed.encrypted_content)
+      }
+    } catch {
+      // Fall through to raw signature hashing.
+    }
+  }
+  return keyOf(signature)
+}
+
 /**
  * A reply's last signed block as the provider layer keys it (thinkingBinding.ts `signed`), and
  * the last one its request carried (its record's `prev`): the block it followed.
@@ -247,7 +267,7 @@ const chainOf = (native: NativeReasoning) => {
   const details = native.api === "openai-completions" ? reasoningDetails(native) : undefined
   const last = details
     ? keyOf(JSON.stringify(details))
-    : native.parts.flatMap((part) => (part.signature ? [keyOf(part.signature)] : [])).at(-1)
+    : native.parts.flatMap((part) => (part.signature ? [signatureKeyOf(part.signature, native.api)] : [])).at(-1)
   const prev = (native.record as { readonly prev?: unknown } | undefined)?.prev
   return { last, prev: typeof prev === "string" ? prev : null }
 }
@@ -295,21 +315,32 @@ const MULTI_UPSTREAM_ROUTERS = new Set([
   "naga-responses"
 ])
 
-const isUnpinnedRouter = (model: ModelInput): boolean => {
-  if (!MULTI_UPSTREAM_ROUTERS.has(model.kind)) return false
+const unpinnedRouterMessage = (model: ModelInput): string | null => {
+  if (!MULTI_UPSTREAM_ROUTERS.has(model.kind)) return null
   if (model.kind === "openrouter" || model.kind === "openrouter-responses") {
     const routing = model.settings?.routing as
       | { readonly only?: ReadonlyArray<string>; readonly allow_fallbacks?: boolean }
       | undefined
-    return !(routing?.only?.length === 1 && routing.allow_fallbacks === false)
+    if (routing?.only?.length === 1 && routing.allow_fallbacks === false) return null
+    return "Unpinned OpenRouter routing can hop upstream providers between turns and drop signed thinking blocks. Pin a single upstream provider with fallbacks disabled in Model Settings for consistent preservation."
   }
   if (model.kind === "unorouter" || model.kind === "unorouter-anthropic") {
     const uno = model.settings?.unorouter as
       | { readonly routingMode?: string; readonly only?: ReadonlyArray<string> }
       | undefined
-    return !(uno?.routingMode !== "auto" && uno?.only?.length === 1)
+    if (uno?.routingMode !== "auto" && uno?.only?.length === 1) return null
+    return "Unpinned UnoRouter routing can hop upstream groups between turns and drop signed thinking blocks. Pin a single group in Model Settings for consistent preservation."
   }
-  return true
+  if (
+    model.kind === "inferhub" ||
+    model.kind === "inferhub-anthropic" ||
+    model.kind === "inferhub-responses" ||
+    model.kind === "inferhub-google"
+  ) {
+    if (inferHubUpstreamPrefix(model.key) !== null) return null
+    return "This bare InferHub alias routes dynamically across marketplace upstreams and may drop signed thinking when providers switch. Use a prefixed upstream model ID (e.g. `cc/...`) to pin a single upstream."
+  }
+  return "This multi-upstream router selects providers dynamically and cannot hard-pin a single upstream; signed thinking may be dropped if requests hop providers between turns."
 }
 
 const buildThinkingHealth = (input: {
@@ -362,12 +393,12 @@ const buildThinkingHealth = (input: {
             "This preset appends a disappearing end-of-request prompt after history, which breaks prefix-locked thinking between turns."
         })
       }
-      if (isUnpinnedRouter(model)) {
+      const routerWarning = unpinnedRouterMessage(model)
+      if (routerWarning) {
         blockers.push({
           code: "unpinned_router",
           severity: "warning",
-          message:
-            "Unpinned multi-upstream routing can hop providers between turns and drop signed thinking blocks. Pin a single upstream provider in Model Settings for consistent preservation."
+          message: routerWarning
         })
       }
     }
@@ -446,15 +477,18 @@ export const reasoningReplayStage = (
         reasoningSendBack(settings)
       )
       const stageAgent = assembly.request.agent
-      const resolved = stageAgent
-        ? {
-            ...baseResolved,
-            ...(stageAgent.stageContinuity !== undefined ? { continuity: stageAgent.stageContinuity } : {}),
-            ...(stageAgent.stageContextMode !== undefined ? { contextMode: stageAgent.stageContextMode } : {}),
-            ...(stageAgent.stageThinkingMode !== undefined ? { mode: stageAgent.stageThinkingMode } : {}),
-            ...(stageAgent.stageThinkingLastN !== undefined ? { lastN: stageAgent.stageThinkingLastN } : {})
-          }
-        : baseResolved
+      const plainOverrides = assembly.request.thinkingOverrides
+      const resolved = {
+        ...baseResolved,
+        ...(plainOverrides?.continuity !== undefined ? { continuity: plainOverrides.continuity } : {}),
+        ...(plainOverrides?.contextMode !== undefined ? { contextMode: plainOverrides.contextMode } : {}),
+        ...(plainOverrides?.mode !== undefined ? { mode: plainOverrides.mode } : {}),
+        ...(plainOverrides?.lastN !== undefined ? { lastN: plainOverrides.lastN } : {}),
+        ...(stageAgent?.stageContinuity !== undefined ? { continuity: stageAgent.stageContinuity } : {}),
+        ...(stageAgent?.stageContextMode !== undefined ? { contextMode: stageAgent.stageContextMode } : {}),
+        ...(stageAgent?.stageThinkingMode !== undefined ? { mode: stageAgent.stageThinkingMode } : {}),
+        ...(stageAgent?.stageThinkingLastN !== undefined ? { lastN: stageAgent.stageThinkingLastN } : {})
+      }
       const persistentTrace = isWorkshop || resolved.continuity === "persistent"
       const toolRun = !!assembly.request.agent && assembly.request.agent.allowPrefill !== true && !persistentTrace
       const n = summary
@@ -479,6 +513,23 @@ export const reasoningReplayStage = (
         const placedMessages = need(assembly, "messages")
         const resolvedEntries = need(assembly, "resolved")
         const entriesByVersion = new Map(resolvedEntries.map(({ entry }) => [entry.versionId, entry]))
+        const orderedAssistantVersions: Array<string> = []
+        const seenOrder = new Set<string>()
+        for (const msg of placedMessages) {
+          if (msg.role !== "assistant") continue
+          const vid = msg.pieces
+            .map((p) => assembly.pieces[p]?.source)
+            .find((s): s is { readonly kind: "message"; readonly version: string; readonly slot: string } => s?.kind === "message")
+            ?.version
+          if (vid && !seenOrder.has(vid)) {
+            seenOrder.add(vid)
+            orderedAssistantVersions.push(vid)
+          }
+        }
+        const rankFromEndByVersion = new Map<string, number>()
+        orderedAssistantVersions.forEach((vid, idx) =>
+          rankFromEndByVersion.set(vid, orderedAssistantVersions.length - 1 - idx)
+        )
         const assistantVersionsSeen = new Set<string>()
         for (const msg of placedMessages) {
           if (msg.role !== "assistant") continue
@@ -495,6 +546,9 @@ export const reasoningReplayStage = (
             (m) => m.role === "assistant" && m.content.some((p) => p.type === "thinking")
           )
           if (!rawHadThinking) continue
+          const rankFromEnd = rankFromEndByVersion.get(versionId) ?? 0
+          const omittedByLastN = resolved.mode === "last_n" && rankFromEnd >= resolved.lastN
+          if (omittedByLastN) continue
           traceTotal++
           const hidden = Boolean(entry.thinkingHidden?.includes("reasoning"))
           const keptThinking = placedMessages.some(
@@ -522,7 +576,8 @@ export const reasoningReplayStage = (
             items.push({ versionId: versionId as ThinkingSend["versionId"], part: "reasoning", sent: true, reason: "sent" })
           } else if (n > 0) {
             traceDropped++
-            const reason: ThinkingSendReason = entry.workshopEdited ? "unrecorded" : "model"
+            const reason: ThinkingSendReason =
+              entry.workshopEdited && assembly.request.agent?.stageKind !== "stage" ? "unrecorded" : "model"
             items.push({ versionId: versionId as ThinkingSend["versionId"], part: "reasoning", sent: false, reason })
           }
         }
@@ -576,7 +631,15 @@ export const reasoningReplayStage = (
       // Every request of a chat that sends reasoning back is built so a later one can repeat it.
       if (n > 0 && !toolRun) assembly.result = { ...need(assembly, "result"), replayReasoning: true }
       const sources = yield* AssemblySources
-      if (n === 0 || toolRun || !model || !sources.nativeReasoning) return (finish(), assembly)
+      // Non-reply workflow stages never read `version_texts.native_reasoning` (which belongs to Writer).
+      if (
+        n === 0 ||
+        toolRun ||
+        !model ||
+        !sources.nativeReasoning ||
+        assembly.request.agent?.stageKind === "stage"
+      )
+        return (finish(), assembly)
       const speaker = need(assembly, "cast").speaker?.entity ?? null
       // Newest first, the card being written's own (both known), as `reply-sections` counts.
       const candidates = need(assembly, "resolved")
@@ -593,6 +656,22 @@ export const reasoningReplayStage = (
         for (const entry of batch) {
           const found = read.get(entry.versionId)
           if (!found || (!found.reasoning && found.native === null)) continue
+          // Ignore legacy/non-Google native rows that recorded only a non-reasoning `textSignature`
+          // with empty `parts` and empty visible reasoning text so they don't eat a `last_n` slot
+          // or emit a false "this provider doesn't take it" warning.
+          if (!found.reasoning && found.native !== null) {
+            const decoded = decodeNative(found.native)
+            if (
+              decoded._tag === "Some" &&
+              decoded.value.parts.length === 0 &&
+              !(
+                model.api === "google-generative-ai" &&
+                decoded.value.textSignature !== undefined &&
+                decoded.value.textSignature.trim() !== ""
+              )
+            )
+              continue
+          }
           chosen.push({ entry, native: found.native })
           if (chosen.length === n) break
         }

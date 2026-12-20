@@ -4,7 +4,7 @@ import { workshopText, workshopTranscript } from "./workshopTranscript.ts"
 import { chatKinds } from "@dreamspan/shared/chatKinds.ts"
 import { hydratePayloadValue } from "./rolloutPayloadCodec.ts"
 import { activePathSlots, validCompactionsOnPath } from "./thinkingPreservation.ts"
-import { compactionScopeKey, selectActiveCompaction } from "../providers/compaction.ts"
+import { compactionScopeForModel, selectActiveCompaction } from "../providers/compaction.ts"
 import type { FrozenTool } from "../agent/tools.ts"
 import { WORKSHOP_AFTER_REPLY_TRIGGER, WORKSHOP_SUMMARY_INSTRUCTION } from "@dreamspan/shared/workshopLcm.ts"
 import { chatAllows } from "./chatKindPolicy.ts"
@@ -169,51 +169,54 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
         )
         const own = audience === null ? undefined : views.find((v) => v.audience === audience)
         if (audience !== null && own === undefined) return empty
-        let layer = yield* selectSummaryLayer(sql, userId, chatId, leafSlotId, false, view)
-        // Account for valid active provider-native compactions so LCM does not re-summarize turns
+        const replyModel = yield* Effect.flatMap(AssemblySources, (s) =>
+          s.model(state.modelBindings[""] ?? null)
+        ).pipe(
+          Effect.provide(sources.layer),
+          Effect.catchTag("AssemblyFailed", () => Effect.succeed(null))
+        )
+        const scopeModel = replyModel ?? usable
+        const scope = compactionScopeForModel(scopeModel)
+        let layer = yield* selectSummaryLayer(sql, userId, chatId, leafSlotId, false, view, false, scope)
+        // Account for valid active root provider-native compactions so LCM does not re-summarize turns
         // already covered by an active Anthropic signed or OpenAI encrypted compaction.
-        const fullPath = yield* activePathSlots(sql, chatId, leafSlotId)
-        const activeCompactions = yield* validCompactionsOnPath(sql, chatId, fullPath, { stageId: "", activeOnly: true })
-        if (activeCompactions.length > 0) {
-          const replyModel = yield* Effect.flatMap(AssemblySources, (s) =>
-            s.model(state.modelBindings[""] ?? null)
-          ).pipe(
-            Effect.provide(sources.layer),
-            Effect.catchTag("AssemblyFailed", () => Effect.succeed(null))
-          )
-          const scopeModel = replyModel ?? usable
-          // Use 0-based display-path positions matching `layer.cursorDepth` (`newest.to - 1`).
-          const slotDepths = new Map(fullPath.map((p, idx) => [p.slotId, idx]))
-          const scope = compactionScopeKey({
-            kind: scopeModel.kind,
-            provider: scopeModel.provider,
-            api: scopeModel.api,
-            connectionId: scopeModel.connectionId,
-            key: scopeModel.key
+        // Disabled for speaker-restricted separate-context views (`audience !== null`).
+        if (audience === null) {
+          const fullPath = yield* activePathSlots(sql, chatId, leafSlotId)
+          const activeCompactions = yield* validCompactionsOnPath(sql, chatId, fullPath, {
+            stageId: "",
+            activeOnly: true
           })
-          const selectedComp = selectActiveCompaction(
-            activeCompactions.map((row) => ({
-              id: row.id,
-              scopeKey: row.scope_key,
-              providerKind: row.provider_kind,
-              format: row.format,
-              firstSlotId: row.first_slot_id,
-              lastSlotId: row.last_slot_id,
-              slotCount: row.slot_count,
-              contentText: row.content_text,
-              payloadJson: row.payload_json,
-              coveredPrefixHash: row.covered_prefix_hash,
-              tokenCount: row.token_count,
-              createdAt: row.created_at
-            })),
-            scope,
-            slotDepths,
-            layer.cursorDepth
-          )
-          if (selectedComp) {
-            const compDepth = slotDepths.get(selectedComp.lastSlotId) ?? layer.cursorDepth
-            if (compDepth > layer.cursorDepth) {
-              layer = { ...layer, cursor: selectedComp.lastSlotId as SlotId, cursorDepth: compDepth }
+          if (activeCompactions.length > 0) {
+            // Use 0-based display-path positions matching `layer.cursorDepth` (`newest.to - 1`).
+            const slotDepths = new Map(fullPath.map((p) => [p.slotId, p.position]))
+            const firstVisibleDepth = fullPath.find((p) => p.visibleVersionId !== null)?.position ?? 0
+            const selectedComp = selectActiveCompaction(
+              activeCompactions.map((row) => ({
+                id: row.id,
+                scopeKey: row.scope_key,
+                providerKind: row.provider_kind,
+                format: row.format,
+                firstSlotId: row.first_slot_id,
+                lastSlotId: row.last_slot_id,
+                slotCount: row.slot_count,
+                contentText: row.content_text,
+                payloadJson: row.payload_json,
+                coveredPrefixHash: row.covered_prefix_hash,
+                tokenCount: row.token_count,
+                createdAt: row.created_at
+              })),
+              scope,
+              slotDepths,
+              layer.cursorDepth,
+              40,
+              firstVisibleDepth
+            )
+            if (selectedComp) {
+              const compDepth = slotDepths.get(selectedComp.lastSlotId) ?? layer.cursorDepth
+              if (compDepth > layer.cursorDepth) {
+                layer = { ...layer, cursor: selectedComp.lastSlotId as SlotId, cursorDepth: compDepth }
+              }
             }
           }
         }
@@ -482,40 +485,41 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
         if (!state.lcm?.enabled)
           return yield* new AssemblyFailed({ reason: "invalid_document", message: "LCM is disabled." })
         const settings = resolveLcm(state.lcm, defaults.lcm)
-        const [replyModel, summaryModel] = transcriptSummary
-          ? yield* Effect.all([
-              Effect.flatMap(AssemblySources, (base) => base.model(state.modelBindings[""] ?? null)).pipe(
-                Effect.provide(baseSources.layer),
-                Effect.orElseSucceed(() => null)
-              ),
-              Effect.flatMap(AssemblySources, (base) => resolveSummaryModel(base, state.modelBindings)).pipe(
-                Effect.provide(baseSources.layer),
-                Effect.map((r) => r.model),
-                Effect.orElseSucceed(() => null)
-              )
-            ])
-          : [null, null]
+        const [replyModel, summaryModel] = yield* Effect.all([
+          Effect.flatMap(AssemblySources, (base) => base.model(state.modelBindings[""] ?? null)).pipe(
+            Effect.provide(baseSources.layer),
+            Effect.orElseSucceed(() => null)
+          ),
+          Effect.flatMap(AssemblySources, (base) => resolveSummaryModel(base, state.modelBindings)).pipe(
+            Effect.provide(baseSources.layer),
+            Effect.map((r) => r.model),
+            Effect.orElseSucceed(() => null)
+          )
+        ])
         const sameSummaryModel =
           replyModel !== null &&
           summaryModel !== null &&
           replyModel.modelId === summaryModel.modelId &&
           replyModel.connectionId === summaryModel.connectionId
-        const liveWorkshopPrefix =
-          transcriptSummary && settings.withPreset !== "raw" && job.level === 1 && sameSummaryModel
-        const sources = liveWorkshopPrefix
-          ? sqlSources(sql, {
-              userId,
-              chatId: job.chatId,
-              next: true,
-              cut: job.lastSlotId,
-              summaryBefore: { slot: chain[0]!.previous, depth: chain[0]!.position - 1 },
-              partialBatch: true,
-              workshopHistory: true,
-              ...(job.modelJson
-                ? { modelOverride: JSON.parse(job.modelJson) as { connection: string; model: string } }
-                : {})
-            })
-          : baseSources
+        const liveCompactionPrefix =
+          job.level === 1 && settings.withPreset !== "raw" && sameSummaryModel && !identities
+        const liveWorkshopPrefix = transcriptSummary && liveCompactionPrefix
+        const liveReplyCompaction = !transcriptSummary && liveCompactionPrefix && settings.providerCompaction === true
+        const sources =
+          liveWorkshopPrefix || liveReplyCompaction
+            ? sqlSources(sql, {
+                userId,
+                chatId: job.chatId,
+                next: true,
+                cut: job.lastSlotId,
+                summaryBefore: { slot: chain[0]!.previous, depth: chain[0]!.position - 1 },
+                partialBatch: true,
+                workshopHistory: true,
+                ...(job.modelJson
+                  ? { modelOverride: JSON.parse(job.modelJson) as { connection: string; model: string } }
+                  : {})
+              })
+            : baseSources
         // Who the range's messages were written with, not the chat's cast now (ARCHITECTURE §16).
         const cast = yield* rangeCast(sql, userId, job.chatId, chain, events)
         // What it compacts, as the planner counts it, recorded with the summary (Summaries tab).
@@ -554,14 +558,29 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
         let liveWorkshopAgent:
           | { readonly instructions: string; readonly tools: ReadonlyArray<FrozenTool> }
           | undefined
-        if (liveWorkshopPrefix) {
+        let liveReplyTools: ReadonlyArray<FrozenTool> = []
+        let precedingSlotId: string | null = null
+        if (liveCompactionPrefix && settings.providerCompaction) {
+          const compPath = yield* activePathSlots(sql, job.chatId, job.lastSlotId)
+          const firstIdx = compPath.findIndex((p) => p.slotId === job.firstSlotId)
+          if (firstIdx > 0) {
+            for (let i = firstIdx - 1; i >= 0; i--) {
+              if (compPath[i]!.visibleVersionId !== null) {
+                precedingSlotId = compPath[i]!.slotId
+                break
+              }
+            }
+          }
+        }
+        if (liveWorkshopPrefix || liveReplyCompaction) {
+          const rolloutKind = liveWorkshopPrefix ? "workshop" : "generation"
           const [latestRollout] = yield* sql<{
             context_snapshot_json: string | null
             context_snapshot_blob: Uint8Array | null
           }>`
             SELECT p.context_snapshot_json, p.context_snapshot_blob
             FROM rollouts r JOIN rollout_payloads p ON p.rollout_id = r.id
-            WHERE r.chat_id = ${job.chatId} AND r.kind = 'workshop' AND r.status NOT IN ('created', 'running')
+            WHERE r.chat_id = ${job.chatId} AND r.kind = ${rolloutKind} AND r.status NOT IN ('created', 'running')
             ORDER BY r.started_at DESC, r.id DESC LIMIT 1`
           const prevSnap = latestRollout
             ? yield* hydratePayloadValue<{
@@ -571,9 +590,13 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
                 Effect.orElseSucceed(() => null)
               )
             : null
-          liveWorkshopAgent = {
-            instructions: prevSnap?.request?.agent?.instructions ?? "",
-            tools: prevSnap?.agent?.tools ?? []
+          if (liveWorkshopPrefix) {
+            liveWorkshopAgent = {
+              instructions: prevSnap?.request?.agent?.instructions ?? "",
+              tools: prevSnap?.agent?.tools ?? []
+            }
+          } else {
+            liveReplyTools = prevSnap?.agent?.tools ?? []
           }
         }
         const transcript =
@@ -642,8 +665,15 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
                 : {}),
               tail: settings.tail ?? (transcriptSummary ? WORKSHOP_SUMMARY_INSTRUCTION : BUILTIN_SUMMARY_INSTRUCTION),
               ...(transcriptSummary ? { workshop: true } : {}),
-              ...(settings.providerCompaction ? { providerCompaction: true } : {}),
-              ...(liveWorkshopAgent?.tools.length ? { workshopTools: liveWorkshopAgent.tools } : {}),
+              ...(sameSummaryModel ? { sameReplyModel: true } : {}),
+              ...(settings.providerCompaction && liveCompactionPrefix
+                ? { providerCompaction: true, precedingSlotId }
+                : {}),
+              ...(liveWorkshopAgent?.tools.length
+                ? { workshopTools: liveWorkshopAgent.tools }
+                : liveReplyTools.length
+                  ? { workshopTools: liveReplyTools }
+                  : {}),
               ...(transcript ? { workshopTranscript: transcript } : {}),
               style,
               ...(settings.withPreset === "raw" ? { withPreset: false } : {}),

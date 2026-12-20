@@ -329,10 +329,10 @@ const withReplay = (request: AssembledRequest, model: ModelInput, wire: Provider
       const textField =
         model.kind === "openrouter"
           ? "reasoning"
-          : (r.native.field ??
-            (model.kind === "deepseek" || (model.kind === "openai-chat" && model.provider !== "openai")
-              ? "reasoning_content"
-              : "reasoning"))
+          : model.kind === "deepseek"
+            ? "reasoning_content"
+            : (r.native.field ??
+              (model.kind === "openai-chat" && model.provider !== "openai" ? "reasoning_content" : "reasoning"))
       sent[r.message] = details
         ? { ...message, reasoning_details: details }
         : { ...message, [textField]: r.native.parts.map((part) => part.text).join("\n") }
@@ -369,14 +369,13 @@ export const providerRequest = (request: AssembledRequest, model: ModelInput): P
   const settings = model.settings
   const preserveCrossTurn = request.replayReasoning === true
   const isGlmThinking = /(?:^|[./:_])glm-(?:4\.7|5)/i.test(model.key)
-  // Only emit OpenAI Responses `reasoning.context` on direct OpenAI endpoints with GPT-5.6+/6+
-  // models (or when cross-turn preservation is explicitly active) so older models and proxies
-  // never receive an unsupported `reasoning.context` parameter when thinking is off.
+  // Emit OpenAI Responses `reasoning.context` on GPT-5.4+/6+ across OpenAI Responses APIs
+  // (direct OpenAI, OpenRouter Responses, Bedrock Responses — live-verified: gpt-5.4/5.4-mini+
+  // accept `"all_turns"` and echo it back, whereas gpt-5.2 rejects `"all_turns"` with 400).
   const supportsResponsesContext =
     model.api === "openai-responses" &&
-    model.kind === "openai-responses" &&
     model.mapping?.reasoning !== false &&
-    /(?:^|[./:_])gpt-(?:5\.[6-9]|[6-9])/.test(model.key)
+    /(?:^|[./:_])gpt-(?:5\.[4-9]|[6-9])/.test(model.key)
   const responsesContext = supportsResponsesContext
     ? preserveCrossTurn
       ? ("all_turns" as const)

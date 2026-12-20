@@ -15,10 +15,11 @@ import { Reader, Writer } from "../db/Database.ts"
 import type { SummaryJob } from "../db/lcmJobs.ts"
 import { ProviderError, Providers } from "../providers/Providers.ts"
 import {
-  compactionScopeKey,
+  compactionScopeForModel,
   nativeCompactionFormat,
   type ActiveProviderCompaction
 } from "../providers/compaction.ts"
+import { loadPoints } from "../agent/toolLoading.ts"
 import { JudgeUnavailable } from "../decision/RefusalJudge.ts"
 import { SummaryChecks } from "./OutputChecks.ts"
 import { clipSummary } from "./summaryTool.ts"
@@ -202,35 +203,19 @@ export function makeSummarizer(pool: boolean) {
             parameters: t.parameters as import("@earendil-works/pi-ai").Tool["parameters"]
           }))
           // Opportunistic provider-native compaction (Anthropic compact-2026-09-04 / OpenAI /responses/compact):
-          // when enabled and supported by the active model/provider on a level-1 job, run native compaction
-          // first and fall back seamlessly to standard LCM if unsupported or refused.
+          // only runs when enabled, summary model === reply model, level-1 shared job (no audience),
+          // live-prefix assembly (never raw workshopTranscript), and either root coverage or strict
+          // display-path adjacency to an active same-scope predecessor compaction.
           if (
             snapshot.summaryJob?.providerCompaction &&
+            snapshot.summaryJob.sameReplyModel &&
+            !snapshot.summaryJob.workshopTranscript &&
             job.level === 1 &&
+            job.audience === null &&
             nativeCompactionFormat({ kind: model.kind, api: model.api }) !== null
           ) {
-            // Strip the trailing LCM summary instruction message before native compaction so
-            // `coveredPrefixHash` matches the exact real pre-compaction messages `[0..k]`.
-            const rawForCompact =
-              hydrated.messages.length > 1
-                ? { ...hydrated, messages: hydrated.messages.slice(0, -1) }
-                : hydrated
-            const compactWire = providerRequest(rawForCompact, model)
-            const compactReq = rolloutRequest(
-              compactWire,
-              model.api,
-              [],
-              workshopPiTools.length ? workshopPiTools : undefined
-            )
-            // If an active same-scope native compaction immediately precedes this chunk, chain from
-            // it so earlier turns [1..k] are preserved inside the cumulative compaction instead of dropped.
-            const targetScope = compactionScopeKey({
-              kind: model.kind,
-              provider: model.provider,
-              api: model.api,
-              connectionId: model.connectionId,
-              key: model.key
-            })
+            const targetScope = compactionScopeForModel(model)
+            const precedingSlotId = snapshot.summaryJob.precedingSlotId ?? null
             const priorRows = yield* reader
               .FindActiveProviderCompactions({
                 userId: job.userId,
@@ -241,63 +226,116 @@ export function makeSummarizer(pool: boolean) {
                 scopeKey: targetScope
               })
               .pipe(Effect.orElseSucceed(() => []))
-            const priorRow = priorRows.find((r) => r.lastSlotId !== job.lastSlotId)
-            const priorCompaction: ActiveProviderCompaction | undefined = priorRow
-              ? {
-                  id: priorRow.id,
-                  scopeKey: priorRow.scopeKey,
-                  providerKind: priorRow.providerKind,
-                  format: priorRow.format,
-                  firstSlotId: priorRow.firstSlotId,
-                  lastSlotId: priorRow.lastSlotId,
-                  slotCount: priorRow.slotCount,
-                  contentText: priorRow.contentText,
-                  payloadJson: priorRow.payloadJson,
-                  coveredPrefixHash: priorRow.coveredPrefixHash,
-                  tokenCount: priorRow.tokenCount,
-                  degraded: false
-                }
-              : undefined
-            const compacted = yield* providers
-              .compact({
-                userId: job.userId,
-                connectionId: model.connectionId as ConnectionId,
-                modelId: model.modelId as ModelId,
-                context: compactReq.context,
-                payload: compactReq.payload,
-                ...(priorCompaction ? { priorCompaction } : {}),
-                instructions: snapshot.summaryJob.tail,
-                attribution: { chatId: job.chatId, rolloutId: id }
-              })
-              .pipe(
-                Effect.tapError((error) =>
-                  Effect.logWarning(
-                    `Provider-native compaction unavailable for ${model.key} (${model.kind}); falling back to LCM`,
-                    error.message
-                  )
-                ),
-                Effect.option
+            // Standalone native compaction must start at root (precedingSlotId === null);
+            // chained native compaction must directly follow an active same-scope predecessor.
+            const priorRow =
+              precedingSlotId === null ? undefined : priorRows.find((r) => r.lastSlotId === precedingSlotId)
+            const canCompact = precedingSlotId === null || priorRow !== undefined
+            if (canCompact) {
+              // Remove only the explicit LCM summary instruction message by its piece identity,
+              // never blindly slicing off a real transcript message.
+              const instructionIndices = new Set(
+                snapshot.pieces.find((p) => p.id === "lcm:instruction")?.messages ?? []
               )
-            if (compacted._tag === "Some") {
-              yield* writer.CompleteProviderCompactionJob({
-                userId: job.userId,
-                jobId: job.id,
-                rolloutId: id,
-                scopeKey: compacted.value.scopeKey,
-                providerKind: compacted.value.providerKind,
-                modelId: model.modelId,
-                ...(priorCompaction ? { parentCompactionId: priorCompaction.id } : {}),
-                format: compacted.value.format,
-                contentText: compacted.value.contentText,
-                payloadJson: compacted.value.payloadJson,
-                coveredPrefixHash: compacted.value.coveredPrefixHash,
-                tokenCount: compacted.value.tokenCount,
-                inputTokens: compacted.value.inputTokens,
-                stageId: "",
-                inputs: snapshot.summaryJob.inputs
-              })
-              hub.publish(job.chatId, { _tag: "Reload" })
-              return
+              const rawForCompact =
+                instructionIndices.size > 0
+                  ? {
+                      ...hydrated,
+                      messages: hydrated.messages.filter((_m, idx) => !instructionIndices.has(idx))
+                    }
+                  : hydrated
+              const compactWire = providerRequest(rawForCompact, model)
+              const compactReq = rolloutRequest(
+                compactWire,
+                model.api,
+                [],
+                workshopPiTools.length ? workshopPiTools : undefined
+              )
+              const deferredTools = (snapshot.summaryJob.workshopTools ?? []).filter((t) => t.deferred === true)
+              const deferredLoads =
+                deferredTools.length > 0
+                  ? loadPoints(compactReq.context.messages, new Set(deferredTools.map((d) => d.name)))
+                  : []
+              const loaderByCall = new Map(
+                deferredLoads.length === 0
+                  ? []
+                  : compactReq.context.messages.flatMap((m) =>
+                      m.role === "toolResult" ? [[m.toolCallId, m.toolName] as const] : []
+                    )
+              )
+              const compactToolLoading =
+                deferredTools.length > 0
+                  ? {
+                      api: model.api,
+                      deferred: deferredTools.map(({ name, description, parameters }) => ({
+                        name,
+                        description,
+                        parameters
+                      })),
+                      loads: deferredLoads.map((point) => ({
+                        ...point,
+                        loader: loaderByCall.get(point.toolCallId) ?? "a loading call"
+                      }))
+                    }
+                  : undefined
+              const priorCompaction: ActiveProviderCompaction | undefined = priorRow
+                ? {
+                    id: priorRow.id,
+                    scopeKey: priorRow.scopeKey,
+                    providerKind: priorRow.providerKind,
+                    format: priorRow.format,
+                    firstSlotId: priorRow.firstSlotId,
+                    lastSlotId: priorRow.lastSlotId,
+                    slotCount: priorRow.slotCount,
+                    contentText: priorRow.contentText,
+                    payloadJson: priorRow.payloadJson,
+                    coveredPrefixHash: priorRow.coveredPrefixHash,
+                    tokenCount: priorRow.tokenCount,
+                    degraded: false
+                  }
+                : undefined
+              const compacted = yield* providers
+                .compact({
+                  userId: job.userId,
+                  connectionId: model.connectionId as ConnectionId,
+                  modelId: model.modelId as ModelId,
+                  context: compactReq.context,
+                  payload: compactReq.payload,
+                  ...(compactToolLoading ? { toolLoading: compactToolLoading } : {}),
+                  ...(priorCompaction ? { priorCompaction } : {}),
+                  instructions: snapshot.summaryJob.tail,
+                  attribution: { chatId: job.chatId, rolloutId: id }
+                })
+                .pipe(
+                  Effect.tapError((error) =>
+                    Effect.logWarning(
+                      `Provider-native compaction unavailable for ${model.key} (${model.kind}); falling back to LCM`,
+                      error.message
+                    )
+                  ),
+                  Effect.option
+                )
+              if (compacted._tag === "Some") {
+                yield* writer.CompleteProviderCompactionJob({
+                  userId: job.userId,
+                  jobId: job.id,
+                  rolloutId: id,
+                  scopeKey: compacted.value.scopeKey,
+                  providerKind: compacted.value.providerKind,
+                  modelId: model.modelId,
+                  ...(priorCompaction ? { parentCompactionId: priorCompaction.id } : {}),
+                  format: compacted.value.format,
+                  contentText: compacted.value.contentText,
+                  payloadJson: compacted.value.payloadJson,
+                  coveredPrefixHash: compacted.value.coveredPrefixHash,
+                  tokenCount: compacted.value.tokenCount,
+                  inputTokens: compacted.value.inputTokens,
+                  stageId: "",
+                  inputs: snapshot.summaryJob.inputs
+                })
+                hub.publish(job.chatId, { _tag: "Reload" })
+                return
+              }
             }
           }
           const summaryTools =

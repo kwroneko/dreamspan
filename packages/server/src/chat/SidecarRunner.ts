@@ -66,6 +66,10 @@ export interface SidecarLaunchInput {
   readonly stageName: string
   readonly plannedStage: PlannedStage
   readonly startsBeforeReply: boolean
+  readonly stageContinuity?: "per_turn" | "persistent"
+  readonly stageContextMode?: "constructed" | "append_only"
+  readonly stageThinkingMode?: "off" | "last_n" | "all"
+  readonly stageThinkingLastN?: number
   readonly model: { readonly connection: ConnectionId; readonly model: ModelId }
   readonly preset?: PresetSlotChoice | undefined
   readonly defaultImageModel?: { readonly connection: ConnectionId; readonly model: ModelId } | null
@@ -299,6 +303,10 @@ export class SidecarRunner extends Context.Service<
                   stageName: input.stageName,
                   stageKind: "stage",
                   stagePosition: input.startsBeforeReply ? "background_pre" : "background_post",
+                  ...(input.stageContinuity !== undefined ? { stageContinuity: input.stageContinuity } : {}),
+                  ...(input.stageContextMode !== undefined ? { stageContextMode: input.stageContextMode } : {}),
+                  ...(input.stageThinkingMode !== undefined ? { stageThinkingMode: input.stageThinkingMode } : {}),
+                  ...(input.stageThinkingLastN !== undefined ? { stageThinkingLastN: input.stageThinkingLastN } : {}),
                   allowPrefill: false,
                   speakerCardOnly: input.speakerCardOnly,
                   splitPhase: "sidecar",

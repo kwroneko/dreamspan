@@ -467,4 +467,178 @@ describe("Phase 3: Multi-Stage Persistent Workflow Agents", () => {
         )
       }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
   )
+
+  it.live(
+    "preserves reply-bound reminder ordering (direction + handoff) across turns and keeps persistent Research trace intact when Writer prose is edited",
+    () =>
+      Effect.gen(function* () {
+        const researchBodies: Array<AnthropicBody> = []
+        const writerBodies: Array<AnthropicBody> = []
+        let calls = 0
+        const fake = enforcingAnthropic({
+          reply: (body) => {
+            calls++
+            const isResearch = JSON.stringify(body).includes("RESEARCH_GUARD_PROMPT")
+            if (isResearch) {
+              researchBodies.push(structuredClone(body))
+              const hasFinish = body.messages.some(
+                (m) => Array.isArray(m.content) && JSON.stringify(m.content).includes("tool_result")
+              )
+              return hasFinish
+                ? { thinking: `Research finish ${calls}.`, text: "Research complete." }
+                : {
+                    thinking: `Research plan ${calls}.`,
+                    call: { name: "finish_stage", input: { brief: `BRIEF_ROUND_${researchBodies.length}` } }
+                  }
+            }
+            writerBodies.push(structuredClone(body))
+            return { thinking: `Writer plan ${calls}.`, text: `Writer prose ${writerBodies.length}.` }
+          }
+        })
+        const mock = yield* Effect.acquireRelease(
+          Effect.promise(() => startMockProvider(fake.handler)),
+          (m) => Effect.promise(() => m.close())
+        )
+        const api = yield* client()
+        const writer = yield* Writer
+        const user = yield* api.Whoami()
+        const wfDoc: WorkflowDoc = {
+          schema_version: WORKFLOW_SCHEMA_VERSION,
+          slots: {
+            models: [builtinModelSlot("main"), builtinModelSlot("agent")],
+            presets: [builtinPresetSlot("main"), builtinPresetSlot("agent")],
+            tools: []
+          },
+          stages: [
+            makeStage({
+              id: "research",
+              name: "Research",
+              continuity: "persistent",
+              contextMode: "append_only",
+              thinkingPreservation: "all",
+              instructions: "RESEARCH_GUARD_PROMPT",
+              handoffs: [{ to: "reply", mode: "required" }]
+            }),
+            makeReplyStage({
+              after: ["research"],
+              continuity: "persistent",
+              contextMode: "append_only",
+              thinkingPreservation: "all"
+            })
+          ]
+        }
+        const wf = yield* api.CreateWorkflow({ label: "Persist Guard WF", doc: wfDoc })
+        const presetEntity = yield* writer.CreateEntity({
+          userId: user.id,
+          kind: "preset",
+          label: "Append-Only Guard Preset",
+          subtitle: "",
+          schemaVersion: 1,
+          origin: "user",
+          sourcePath: null,
+          doc: builtinAppendOnlyRpPresetDoc
+        })
+
+        // Turn 1 with an OOC direction AND upstream handoff brief!
+        const first = yield* generateReply(api, {
+          connection: { kind: "anthropic", baseUrl: mock.url, apiKey: "sk-ant-made-up-for-tests-0000" },
+          modelKey: "claude-opus-5-5",
+          model: { tools: true },
+          content: "Explore the lighthouse.",
+          before: (c) =>
+            Effect.gen(function* () {
+              const conns = yield* api.ListConnections()
+              const connId = conns[0]!.id
+              const models = yield* api.ListModels({ connectionId: connId, includeHidden: false })
+              yield* api.SetSlotModelBinding({
+                scopeKey: slotScopeKey(wf.id, "builtin", "model", "agent"),
+                picks: [formatModelSlotPick({ connection: connId, model: models[0]!.id })]
+              })
+              yield* writer.AddStateEvent({
+                userId: user.id,
+                chatId: c.id,
+                slotId: null,
+                versionId: null,
+                scope: null,
+                data: { key: "preset.binding", value: { ref: presetEntity.ref.id } }
+              })
+              yield* api.ChangeThinkingSettings({
+                chatId: c.id,
+                change: { continuity: "persistent", contextMode: "append_only", mode: "all", direction: "persisted" }
+              })
+              yield* api.ChangeCast({
+                chatId: c.id,
+                forkId: c.currentForkId,
+                slotId: c.activeLeafSlotId,
+                change: { _tag: "Workflow", ref: wf.id }
+              })
+            })
+        })
+        const chatId = first.chat.id
+        const path1 = yield* api.ReadPath({ chatId, leafSlotId: null, range: { _tag: "Bottom" }, limit: 10 })
+        const reply1 = path1.entries.at(-1)!
+
+        // Turn 2 with a persisted direction + upstream handoff on Turn 2, then Turn 3 to verify
+        // Turn 2's [handoff + direction] pre-assistant reminder replays in identical order!
+        const u2 = yield* posted(
+          api.SendMessage({ chatId, parentSlotId: reply1.slotId, branch: false, content: "Climb the stairs." })
+        )
+        const r2 = yield* posted(
+          api.Generate({
+            chatId,
+            parentSlotId: u2.entry.slotId,
+            branch: false,
+            direction: "Keep tension high."
+          })
+        )
+        yield* eventually(() => finished(first.events, r2.entry.version.id) !== undefined)
+
+        const u3 = yield* posted(
+          api.SendMessage({ chatId, parentSlotId: r2.entry.slotId, branch: false, content: "Open the lantern door." })
+        )
+        const r3 = yield* posted(api.Generate({ chatId, parentSlotId: u3.entry.slotId, branch: false }))
+        yield* eventually(() => finished(first.events, r3.entry.version.id) !== undefined)
+
+        // All Writer turns passed enforcingAnthropic with zero dropped thinking (proves Turn 2's
+        // combined [stage_handoff + direction] reminder replayed in identical byte order on Turn 3!).
+        assert.isTrue(
+          fake.verdicts.every((v) => v.verdict.ok && !(v.verdict.dropped?.length ?? 0)),
+          JSON.stringify(fake.verdicts.map((v) => v.verdict))
+        )
+        const writerT3Thinking = writerBodies.at(-1)!.messages.flatMap((m) =>
+          m.role === "assistant" && Array.isArray(m.content)
+            ? (m.content as Array<{ type: string; thinking?: string }>).flatMap((b) =>
+                b.type === "thinking" ? [b.thinking ?? ""] : []
+              )
+            : []
+        )
+        assert.isAtLeast(writerT3Thinking.length, 2, "Writer kept Turn 1 + Turn 2 thinking across direction + handoff")
+
+        // Now edit Writer's prose on Turn 1 -> Research on Turn 4 MUST still keep its own Turn 1 tool
+        // trace (`BRIEF_ROUND_1`), NOT have its own assistant turn overwritten with edited Writer prose!
+        yield* api.EditVersion({
+          slotId: reply1.slotId,
+          sourceVersionId: reply1.version.id,
+          content: "EDITED_WRITER_PROSE_1",
+          expectedRowVersion: reply1.rowVersion
+        })
+        const u4 = yield* posted(
+          api.SendMessage({ chatId, parentSlotId: r3.entry.slotId, branch: false, content: "Inspect the lens." })
+        )
+        const r4 = yield* posted(api.Generate({ chatId, parentSlotId: u4.entry.slotId, branch: false }))
+        yield* eventually(() => finished(first.events, r4.entry.version.id) !== undefined)
+
+        const researchT4Json = JSON.stringify(researchBodies.at(-1)!)
+        assert.include(
+          researchT4Json,
+          "BRIEF_ROUND_1",
+          "editing Writer prose must NOT erase persistent Research stage's own Turn 1 trace"
+        )
+        assert.include(
+          researchT4Json,
+          "<story_reply>\\nEDITED_WRITER_PROSE_1\\n</story_reply>",
+          "Research still sees the updated Writer prose in <story_reply>"
+        )
+      }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
 })

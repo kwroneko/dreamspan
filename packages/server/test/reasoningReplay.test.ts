@@ -16,10 +16,11 @@ import { DEFAULT_SECTION_PAIRS } from "@dreamspan/shared/replySections.ts"
 import { Effect } from "effect"
 import type { ServerResponse } from "node:http"
 import type { RolloutTool } from "../src/agent/tools.ts"
-import { Reader } from "../src/db/Database.ts"
+import { Reader, Writer } from "../src/db/Database.ts"
 import { ExecutionRegistry } from "../src/execution.ts"
 import { importStPreset } from "../src/formats/preset.ts"
 import { client, posted, serverLayer, testConfig } from "./support/config.ts"
+import { OPEN_LIBRARY } from "./support/libraryGrants.ts"
 import { type AnthropicBody, enforcingAnthropic } from "./support/enforcingAnthropic.ts"
 import { eventually, finished, generateReply } from "./support/generation.ts"
 import { type Recorded, sse, startMockProvider } from "./support/mockProvider.ts"
@@ -790,4 +791,163 @@ describe("tool runs", () => {
         assert.deepStrictEqual(thinkingIn(fake.verdicts.at(-1)!.body), ["I should check the keeper."])
       }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
     )
+})
+
+describe("adversarial hardening regressions", () => {
+  it.live("OpenAI Responses 3-turn prefix-bound replay preserves Turn 1 + Turn 2 without false chain break", () =>
+    Effect.gen(function* () {
+      const mock = yield* mockOf(responsesHandler())
+      const api = yield* client()
+      const { chat, events } = yield* generateReply(api, {
+        connection: { kind: "openai-responses", baseUrl: mock.url, apiKey: "synthetic-key" },
+        modelKey: "gpt-6.2",
+        model: { thinkingBinding: "prefix_bound" },
+        ...presetWith(3)
+      })
+      yield* turn(api, chat, events, "Turn 2 user.")
+      yield* turn(api, chat, events, "Turn 3 user.")
+      // On Turn 3, BOTH opaque-1 and opaque-2 must be sent (not falsely dropped as `chain`!).
+      assert.deepStrictEqual(reasoningItems(mock.requests().at(-1)!.body), ["opaque-1", "opaque-2"])
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+
+  it.live("DeepSeek refuses to replay another model's private reasoning text", () =>
+    Effect.gen(function* () {
+      const fake = enforcingAnthropic({
+        reply: () => ({ thinking: "Claude private thoughts.", text: "Claude reply." })
+      })
+      const mockAnt = yield* mockOf(fake.handler)
+      const dsBodies: Array<Record<string, unknown>> = []
+      const mockDs = yield* mockOf((req, res) => {
+        dsBodies.push(req.body ?? {})
+        res.writeHead(200, { "content-type": "text/event-stream" })
+        res.end(
+          `data: ${JSON.stringify({
+            id: "cmpl-1",
+            object: "chat.completion.chunk",
+            choices: [{ index: 0, delta: { role: "assistant", reasoning_content: "DS thought.", content: "DS reply." }, finish_reason: "stop" }]
+          })}\n\ndata: [DONE]\n\n`
+        )
+      })
+      const api = yield* client()
+      const writer = yield* Writer
+      const user = yield* api.Whoami()
+      const { chat, events } = yield* generateReply(api, {
+        connection: { kind: "anthropic", baseUrl: mockAnt.url, apiKey: "sk-ant-made-up-for-tests-0000" },
+        modelKey: "claude-opus-5-5",
+        model: {},
+        ...presetWith(2)
+      })
+      const dsConn = yield* api.CreateConnection({
+        kind: "deepseek",
+        provider: "deepseek",
+        settings: {
+          name: "DS",
+          baseUrl: `${mockDs.url}/v1`,
+          compat: {},
+          cacheTtlS: null,
+          maxConcurrent: null,
+          presetOverrideRefId: null
+        },
+        apiKey: "sk-ds-test"
+      })
+      const dsModel = yield* api.AddUserModel({ connectionId: dsConn.id, key: "deepseek-reasoner", overrides: {} })
+      yield* writer.AddStateEvent({
+        userId: user.id,
+        chatId: chat.id,
+        slotId: null,
+        versionId: null,
+        scope: null,
+        data: { key: "model.binding", value: { connection: dsConn.id, model: dsModel.id } }
+      })
+      yield* turn(api, chat, events, "Switch to DeepSeek.")
+      assert.notInclude(
+        JSON.stringify(dsBodies[0]),
+        "Claude private thoughts.",
+        "DeepSeek must never forward another model's private reasoning"
+      )
+      // Turn 3 on DeepSeek sends DeepSeek's OWN reasoning via `reasoning_content`.
+      yield* turn(api, chat, events, "Second DeepSeek turn.")
+      const dsMsgs = (dsBodies[1]?.messages ?? []) as Array<Record<string, unknown>>
+      const dsAsst = dsMsgs.find((m) => m.role === "assistant" && String(m.content).includes("DS reply."))
+      assert.strictEqual(dsAsst?.reasoning_content, "DS thought.")
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+
+  it.live("non-thinking OpenAI Responses replies with textSignature never emit false provider warnings, and gpt-5.4+ sends reasoning.context all_turns", () =>
+    Effect.gen(function* () {
+      let turnNum = 0
+      const bodies: Array<Record<string, unknown>> = []
+      const mock = yield* mockOf((req, res) => {
+        turnNum++
+        bodies.push(req.body ?? {})
+        const msgId = `msg_${turnNum}`
+        res.writeHead(200, { "content-type": "text/event-stream" })
+        const events = [
+          { type: "response.output_item.added", output_index: 0, item: { type: "message", id: msgId, role: "assistant", content: [] } },
+          { type: "response.output_text.delta", output_index: 0, content_index: 0, delta: `Answer ${turnNum}.` },
+          {
+            type: "response.output_item.done",
+            output_index: 0,
+            item: { type: "message", id: msgId, role: "assistant", content: [{ type: "output_text", text: `Answer ${turnNum}.` }] }
+          },
+          {
+            type: "response.completed",
+            response: {
+              id: `resp_${turnNum}`,
+              status: "completed",
+              reasoning: { effort: "low", context: "all_turns" },
+              usage: { input_tokens: 100, output_tokens: 10, total_tokens: 110 }
+            }
+          }
+        ]
+        res.end(events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(""))
+      })
+      const api = yield* client()
+      const { chat, events } = yield* generateReply(api, {
+        connection: { provider: "openrouter", kind: "openrouter-responses", baseUrl: `${mock.url}/v1`, apiKey: "sk-or-test" },
+        modelKey: "openai/gpt-5.4-mini",
+        model: { reasoning: true, settings: { samplers: { reasoning_effort: "low" } } },
+        ...presetWith(2)
+      })
+      const t2 = yield* turn(api, chat, events, "Second turn.")
+      const issues = yield* issuesOf(api, t2.version.id)
+      assert.notInclude(issues, "reasoning_left_out", "non-thinking textSignature-only reply must not emit false provider warning")
+      const next = yield* nextSends(api, chat)
+      assert.strictEqual(next?.items.length ?? 0, 0, "no fake reasoning items should be recorded for non-thinking replies")
+      const sentReasoning = bodies[0]?.reasoning as Record<string, unknown> | undefined
+      assert.strictEqual(sentReasoning?.context, "all_turns", "gpt-5.4-mini on openrouter-responses sends reasoning.context=all_turns")
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+
+  it.live("idle Workshops never emit a false volatile_tail blocker in Thinking Health", () =>
+    Effect.gen(function* () {
+      const fake = numbered()
+      const mock = yield* mockOf(fake.handler)
+      const api = yield* client()
+      const conn = yield* api.CreateConnection({
+        kind: "anthropic",
+        provider: "anthropic",
+        settings: {
+          name: "AntWs",
+          baseUrl: mock.url,
+          compat: {},
+          cacheTtlS: null,
+          maxConcurrent: null,
+          presetOverrideRefId: null
+        },
+        apiKey: "sk-ant-made-up-for-tests-0000"
+      })
+      const model = yield* api.AddUserModel({
+        connectionId: conn.id,
+        key: "claude-fable-5-2",
+        overrides: { context: 64_000, maxOutput: 2048, reasoning: true }
+      })
+      yield* api.ChangeGenerationDefaults({ change: { model: { connection: conn.id, model: model.id } } })
+      const workshop = yield* api.CreateWorkshop({ grants: OPEN_LIBRARY })
+      const next = yield* nextSends(api, workshop)
+      const blockers = (next?.health?.blockers ?? []).map((b) => b.code)
+      assert.notInclude(blockers, "volatile_tail", "Workshops must not emit RP GROUP_NUDGE volatile_tail blocker")
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
 })

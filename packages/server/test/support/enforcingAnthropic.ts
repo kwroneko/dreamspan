@@ -1,12 +1,15 @@
 // A fake Anthropic Messages endpoint that enforces signed thinking the way the API documents
-// it (preserved thinking's prefix check): a thinking or redacted_thinking block is valid only
-// while system, ordered tools and preceding non-thinking content match the request that
-// produced it, and each sent block but the first follows the same block it followed then.
-// Signatures themselves are not part of later blocks' prefixes. `relaxed` plays an earlier
-// model, which checks only that the signature is its own. With
-// `thinking.block_binding.prefix_mismatch_behavior: "drop_block"` and its beta, a failing block
-// is dropped and listed in `input_transformations` instead of refused.
-// It also plays an older model on request: a continued tool turn must start with its thinking.
+// it (preserved thinking's prefix check) AND Anthropic on-demand compaction (`compact-2026-09-04`):
+// - A thinking or redacted_thinking block is valid only while system, ordered tools and preceding
+//   non-thinking content match the request that produced it, and each sent block follows the same
+//   block it followed then. Signatures themselves are not part of later blocks' prefixes.
+// - On-demand compaction (`compaction: { type: "summarize", instructions }`) requires the
+//   `compact-2026-09-04` beta, rejects incompatible generation parameters (`stop_sequences`,
+//   `temperature`, `top_p`, `top_k`), returns `stop_reason: "compaction"` with `usage.iterations`
+//   and a signed `{ type: "compaction", content, signature, encrypted_content }` block.
+// - Resuming a compaction block requires it at `messages[0].content[0]` with `role: "assistant"`
+//   (any preceding user message returns HTTP 400 `compaction_block_misplaced`), and expands the
+//   compaction's covered history when validating post-compaction kept thinking blocks.
 // Its own canonical form is written independently of the app's (src/providers/thinkingBinding.ts).
 import { createHash, randomUUID } from "node:crypto"
 import type { ServerResponse } from "node:http"
@@ -19,6 +22,11 @@ export type AnthropicBody = {
   tools?: Array<{ name: string } & Record<string, unknown>>
   messages: Array<Message>
   model: string
+  compaction?: { type?: string; instructions?: string }
+  stop_sequences?: unknown
+  temperature?: unknown
+  top_p?: unknown
+  top_k?: unknown
 }
 
 const canonical = (value: unknown): unknown => {
@@ -36,12 +44,44 @@ const unmark = (block: Block): Block => {
     : rest
 }
 const isSigned = (block: Block) => block.type === "thinking" || block.type === "redacted_thinking"
+const isCompaction = (block: Block) => block.type === "compaction"
 const signatureOf = (block: Block) => String(block.type === "redacted_thinking" ? block.data : block.signature)
 const blocks = (message: Message): Array<Block> =>
   typeof message.content === "string" ? [{ type: "text", text: message.content }] : message.content
 
+export interface IssuedCompaction {
+  readonly sourceMessages: Array<Message>
+  readonly model: string
+  readonly system: unknown
+  readonly tools: unknown
+}
+
+/** Expand a valid leading compaction block at `messages[0]` back to the logical messages it compacted. */
+const expandLogicalMessages = (
+  messages: ReadonlyArray<Message>,
+  index: number,
+  compactions?: ReadonlyMap<string, IssuedCompaction>
+): Array<Message> => {
+  const slice = messages.slice(0, index)
+  if (slice.length === 0 || !compactions?.size) return [...slice]
+  const firstBlocks = blocks(slice[0]!)
+  if (slice[0]!.role === "assistant" && firstBlocks[0] && isCompaction(firstBlocks[0])) {
+    const sig = typeof firstBlocks[0].signature === "string" ? firstBlocks[0].signature : ""
+    const issued = compactions.get(sig)
+    if (issued) {
+      return [...expandLogicalMessages(issued.sourceMessages, issued.sourceMessages.length, compactions), ...slice.slice(1)]
+    }
+  }
+  return [...slice]
+}
+
 /** The independent fake compares the actual JSON data, with only API cache markers removed. */
-const prefixData = (body: AnthropicBody, index: number, within: Array<Block> = []) =>
+const prefixData = (
+  body: AnthropicBody,
+  index: number,
+  within: Array<Block> = [],
+  compactions?: ReadonlyMap<string, IssuedCompaction>
+) =>
   canonical({
     model: body.model,
     system: Array.isArray(body.system) ? (body.system as Array<Block>).map(unmark) : (body.system ?? null),
@@ -49,16 +89,21 @@ const prefixData = (body: AnthropicBody, index: number, within: Array<Block> = [
       const { cache_control: _marker, ...rest } = t
       return rest
     }),
-    messages: body.messages.slice(0, index).map((m) => ({
+    messages: expandLogicalMessages(body.messages, index, compactions).map((m) => ({
       role: m.role,
       content: typeof m.content === "string" ? m.content : m.content.filter((b) => !isSigned(b)).map(unmark)
     })),
     ...(within.length ? { within: within.map(unmark) } : {})
   })
 
-export const prefixOf = (body: AnthropicBody, index: number, within: Array<Block> = []) =>
+export const prefixOf = (
+  body: AnthropicBody,
+  index: number,
+  within: Array<Block> = [],
+  compactions?: ReadonlyMap<string, IssuedCompaction>
+) =>
   createHash("sha256")
-    .update(JSON.stringify(prefixData(body, index, within)))
+    .update(JSON.stringify(prefixData(body, index, within, compactions)))
     .digest("hex")
 
 const firstDifference = (before: unknown, now: unknown, path = ""): string | null => {
@@ -93,8 +138,33 @@ export const verify = (
     readonly relaxed?: boolean
     readonly chain?: boolean
     readonly dropBlocks?: boolean
+    readonly compactBeta?: boolean
+    readonly compactions?: ReadonlyMap<string, IssuedCompaction>
   } = {}
 ): Verdict => {
+  // Validate Anthropic compaction block placement & signature rules.
+  for (const [index, message] of body.messages.entries()) {
+    for (const [at, block] of blocks(message).entries()) {
+      if (!isCompaction(block)) continue
+      if (options.compactBeta === false) {
+        return { ok: false, message: "compaction block requires anthropic-beta: compact-2026-09-04" }
+      }
+      if (index !== 0 || at !== 0 || message.role !== "assistant") {
+        return {
+          ok: false,
+          message: `compaction_block_misplaced: messages.${index}.content.${at} must be the first block of messages[0] with role assistant.`
+        }
+      }
+      if (options.compactions) {
+        const sig = typeof block.signature === "string" ? block.signature : ""
+        const knownComp = options.compactions.get(sig)
+        if (!knownComp) {
+          return { ok: false, message: "Invalid `signature` in `compaction` block." }
+        }
+      }
+    }
+  }
+
   const dropped: Array<string> = []
   // The last signed block sent before this one, and whether one was.
   let previous: string | null = null
@@ -125,7 +195,8 @@ export const verify = (
           index,
           blocks(message)
             .slice(0, at)
-            .filter((b) => !isSigned(b))
+            .filter((b) => !isSigned(b)),
+          options.compactions
         )
       ) {
         if (options.dropBlocks) {
@@ -137,13 +208,14 @@ export const verify = (
           message: `${where}: Invalid \`signature\` in \`thinking\` block. The block is bound to a different conversation. Content before this block differs from when it was created, first at ${
             known.source
               ? firstDifference(
-                  prefixData(known.source, known.source.messages.length, known.within),
+                  prefixData(known.source, known.source.messages.length, known.within, options.compactions),
                   prefixData(
                     body,
                     index,
                     blocks(message)
                       .slice(0, at)
-                      .filter((b) => !isSigned(b))
+                      .filter((b) => !isSigned(b)),
+                    options.compactions
                   )
                 )
               : "request"
@@ -190,6 +262,7 @@ const start = (model: string, transformations?: ReadonlyArray<string>) => ({
 })
 
 const BINDING_BETA = "thinking-binding-controls-2026-08-01"
+const COMPACT_BETA = "compact-2026-09-04"
 
 /** The endpoint: what to answer is the test's (`reply`), the check and the signatures are its own. */
 export const enforcingAnthropic = (options: {
@@ -198,6 +271,7 @@ export const enforcingAnthropic = (options: {
     readonly call?: { name: string; input: unknown }
     readonly text?: string
   }
+  readonly compactReply?: (body: AnthropicBody) => string
   readonly needsTurnThinking?: () => boolean
   /** An earlier model: only the signature is checked. */
   readonly relaxed?: boolean
@@ -207,14 +281,81 @@ export const enforcingAnthropic = (options: {
   readonly reportDropped?: (body: AnthropicBody) => ReadonlyArray<string>
 }) => {
   const issued = new Map<string, Issued>()
+  const compactions = new Map<string, IssuedCompaction>()
   const verdicts: Array<{ readonly body: AnthropicBody; readonly verdict: Verdict }> = []
   const handler = (request: Recorded, res: ServerResponse) => {
     if (!request.path.startsWith("/v1/messages")) return json(res, 404, {})
     const body = request.body as unknown as AnthropicBody
-    const beta = String(request.headers["anthropic-beta"] ?? "")
+    const betas = String(request.headers["anthropic-beta"] ?? "")
       .split(",")
       .map((b) => b.trim())
-      .includes(BINDING_BETA)
+      .filter(Boolean)
+    const beta = betas.includes(BINDING_BETA)
+    const compactBeta = betas.includes(COMPACT_BETA)
+    // On-demand compaction request (`compact-2026-09-04`).
+    if (body.compaction) {
+      if (!compactBeta)
+        return json(res, 400, {
+          type: "error",
+          error: { type: "invalid_request_error", message: "compaction requires anthropic-beta: compact-2026-09-04" }
+        })
+      const forbidden = ["stop_sequences", "temperature", "top_p", "top_k"].filter(
+        (k) => (body as Record<string, unknown>)[k] !== undefined
+      )
+      if (forbidden.length > 0)
+        return json(res, 400, {
+          type: "error",
+          error: {
+            type: "invalid_request_error",
+            message: `Incompatible parameters with compaction: ${forbidden.join(", ")}`
+          }
+        })
+      const verdict = verify(body, issued, {
+        relaxed: options.relaxed ?? false,
+        chain: options.chain ?? false,
+        compactBeta,
+        compactions
+      })
+      verdicts.push({ body, verdict })
+      if (!verdict.ok)
+        return json(res, 400, { type: "error", error: { type: "invalid_request_error", message: verdict.message } })
+      const compSig = `csig-${randomUUID()}`
+      compactions.set(compSig, {
+        sourceMessages: structuredClone(body.messages),
+        model: body.model,
+        system: structuredClone(body.system),
+        tools: structuredClone(body.tools)
+      })
+      const text = options.compactReply?.(body) ?? `Compacted ${body.messages.length} messages.`
+      return json(res, 200, {
+        id: `msg_${randomUUID()}`,
+        type: "message",
+        role: "assistant",
+        model: body.model,
+        content: [
+          {
+            type: "compaction",
+            content: text,
+            signature: compSig,
+            encrypted_content: `cenc-${randomUUID()}`
+          }
+        ],
+        stop_reason: "compaction",
+        usage: {
+          input_tokens: 0,
+          output_tokens: 0,
+          iterations: [
+            {
+              type: "compaction",
+              input_tokens: Math.max(10, JSON.stringify(body.messages).length),
+              cache_read_input_tokens: 0,
+              cache_creation_input_tokens: 0,
+              output_tokens: Math.max(5, Math.ceil(text.length / 4))
+            }
+          ]
+        }
+      })
+    }
     const binding = (body as { thinking?: { block_binding?: { prefix_mismatch_behavior?: string } } }).thinking
       ?.block_binding
     if (binding && !beta)
@@ -226,7 +367,9 @@ export const enforcingAnthropic = (options: {
       needsTurnThinking: options.needsTurnThinking?.() ?? false,
       relaxed: options.relaxed ?? false,
       chain: options.chain ?? false,
-      dropBlocks: binding?.prefix_mismatch_behavior === "drop_block"
+      dropBlocks: binding?.prefix_mismatch_behavior === "drop_block",
+      compactBeta,
+      compactions
     })
     verdicts.push({ body, verdict })
     if (!verdict.ok)
@@ -238,7 +381,11 @@ export const enforcingAnthropic = (options: {
       body.messages
         .flatMap((m) => (m.role === "assistant" ? blocks(m).filter(isSigned).map(signatureOf) : []))
         .at(-1) ?? null
-    issued.set(signature, { prefix: prefixOf(body, body.messages.length), prev, source: structuredClone(body) })
+    issued.set(signature, {
+      prefix: prefixOf(body, body.messages.length, [], compactions),
+      prev,
+      source: structuredClone(body)
+    })
     const events: Array<{ type: string } & Record<string, unknown>> = [
       start(body.model, beta ? [...(verdict.dropped ?? []), ...(options.reportDropped?.(body) ?? [])] : undefined),
       { type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "" } },
@@ -277,5 +424,5 @@ export const enforcingAnthropic = (options: {
       )
     anthropicSse(res, events)
   }
-  return { handler, issued, verdicts }
+  return { handler, issued, compactions, verdicts }
 }

@@ -3,7 +3,7 @@
 // persisted between-turn reminder notices, and cross-provider handoff dividers
 // (spec/THINKING-PRESERVATION.md §4.2, §5.4, §6.2, §7).
 import { chatKinds } from "@dreamspan/shared/chatKinds.ts"
-import type { ChatId, SlotId } from "@dreamspan/shared/chat.ts"
+import type { ChatId } from "@dreamspan/shared/chat.ts"
 import type { ModelPatches } from "@dreamspan/shared/modelPatch.ts"
 import type { ThinkingHealth } from "@dreamspan/shared/thinkingSends.ts"
 import {
@@ -646,8 +646,11 @@ export function ThinkingDefaultsSection({ defaults, change, pending }: SummaryDe
 
 // --- Between-turn persisted reminder notices & cross-provider handoff divider in chat timeline ---
 
-const remindersByChat = new Map<string, ReadonlyArray<TurnReminder>>()
-const remindersKeyByChat = new Map<string, string>()
+const remindersByBranch = new Map<string, ReadonlyArray<TurnReminder>>()
+const remindersKeyByBranch = new Map<string, string>()
+
+const reminderBranchKey = (chatId: string, forkId: string | null | undefined, leafSlotId: string | null | undefined) =>
+  `${chatId}:${forkId ?? ""}:${leafSlotId ?? ""}`
 
 const REMINDER_LABELS: Record<TurnReminder["kind"], string> = {
   working_folder: "Working folder",
@@ -665,9 +668,10 @@ const REMINDER_LABELS: Record<TurnReminder["kind"], string> = {
 export function TurnRemindersSync({ session, view }: { session: ChatSession; view: ChatView }) {
   const versionStamp = view.entries.map((e) => `${e.version.id}:${e.version.status}`).join(",")
   const key = `${view.forkId ?? ""}:${view.leafSlotId ?? ""}:${versionStamp}`
+  const branchKey = reminderBranchKey(session.id, view.forkId, view.leafSlotId)
   useEffect(() => {
     if (!view.chat || !view.leafSlotId) return
-    if (remindersKeyByChat.get(session.id) === key) return
+    if (remindersKeyByBranch.get(branchKey) === key) return
     let live = true
     void session
       .call((client) =>
@@ -678,18 +682,25 @@ export function TurnRemindersSync({ session, view }: { session: ChatSession; vie
         })
       )
       .then((res) => {
-        if (!live || !res.ok) return
-        remindersKeyByChat.set(session.id, key)
-        const prev = remindersByChat.get(session.id)
+        if (!live) return
+        if (!res.ok) {
+          if (remindersByBranch.delete(branchKey)) {
+            remindersKeyByBranch.delete(branchKey)
+            timelineInputsChanged()
+          }
+          return
+        }
+        remindersKeyByBranch.set(branchKey, key)
+        const prev = remindersByBranch.get(branchKey)
         if (JSON.stringify(prev) !== JSON.stringify(res.value)) {
-          remindersByChat.set(session.id, res.value)
+          remindersByBranch.set(branchKey, res.value)
           timelineInputsChanged()
         }
       })
     return () => {
       live = false
     }
-  }, [session, view.chat, view.forkId, view.leafSlotId, key])
+  }, [session, view.chat, view.forkId, view.leafSlotId, branchKey, key])
   return null
 }
 
@@ -749,24 +760,27 @@ export const thinkingTimelineTransform: TimelineTransform = {
   order: 45,
   transform: (rows: ReadonlyArray<TimelineRow>, context: TimelineContext): ReadonlyArray<TimelineRow> => {
     const chatId = context.view.chat?.id
-    const reminders = chatId ? (remindersByChat.get(chatId) ?? []) : []
+    const branchKey = chatId ? reminderBranchKey(chatId, context.view.forkId, context.view.leafSlotId) : null
+    const reminders = branchKey ? (remindersByBranch.get(branchKey) ?? []) : []
     const visibleReminders = reminders.filter((r) => r.kind !== "turn_cue")
-    const bySlot = new Map<SlotId, Array<TurnReminder>>()
+    const bySlotVersion = new Map<string, Array<TurnReminder>>()
     for (const r of visibleReminders) {
-      const list = bySlot.get(r.slotId)
+      const svKey = `${r.slotId}:${r.versionId}`
+      const list = bySlotVersion.get(svKey)
       if (list) list.push(r)
-      else bySlot.set(r.slotId, [r])
+      else bySlotVersion.set(svKey, [r])
     }
     const health = context.view.history?.thinking?.health
     const handoffNote = health?.compactionActive === "degraded" ? health.compactionNote : null
-    if (bySlot.size === 0 && !handoffNote) return rows
+    if (bySlotVersion.size === 0 && !handoffNote) return rows
 
     const out: Array<TimelineRow> = []
     for (const row of rows) {
       const slotId = row.entry?.slotId
-      const attached = slotId ? bySlot.get(slotId) : undefined
+      const versionId = row.entry?.version?.id
+      const attached = slotId && versionId ? bySlotVersion.get(`${slotId}:${versionId}`) : undefined
       const renderNotice = () => ({
-        key: `reminders:${slotId}`,
+        key: `reminders:${slotId}:${versionId}`,
         estimate: 36,
         from: row.from,
         to: row.from,

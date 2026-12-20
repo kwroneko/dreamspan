@@ -87,7 +87,8 @@ export class AssemblySources extends Context.Service<
      */
     readonly summaryLayer: (
       leaf: string | null,
-      identities?: ReadonlyArray<string>
+      identities?: ReadonlyArray<string>,
+      compactionScope?: string | null
     ) => Effect.Effect<SummaryLayer, SourceError>
     /** The source reads each view's own summaries (`summaryLayer` with identities). */
     readonly viewLayers?: true
@@ -146,6 +147,7 @@ export class AssemblySources extends Context.Service<
       {
         readonly compactions: ReadonlyArray<import("../providers/compaction.ts").CompactionCandidate>
         readonly slotDepths: ReadonlyMap<string, number>
+        readonly firstVisibleDepth?: number
       },
       SourceError
     >
@@ -224,6 +226,13 @@ export interface AssemblyRequest {
   readonly loreFallback?: ContextSnapshot["loreFallback"]
   /** An agent reply's assembly (spec/AGENTIC.md §6): frozen in the snapshot, so a rebuild matches. */
   readonly agent?: AgentAssembly
+  /** Stage-level thinking-preservation overrides for plain replies without an agent run. */
+  readonly thinkingOverrides?: {
+    readonly continuity?: "per_turn" | "persistent"
+    readonly contextMode?: "constructed" | "append_only"
+    readonly mode?: "off" | "last_n" | "all"
+    readonly lastN?: number
+  }
   /** What decision models decided (spec/AGENTIC.md §7): frozen in the snapshot, so a rebuild matches. */
   readonly decisions?: DecisionAssembly
   readonly macros: MacroLookup

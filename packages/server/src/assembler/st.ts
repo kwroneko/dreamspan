@@ -40,6 +40,10 @@ export interface StMessage {
   readonly images?: ReadonlyArray<RequestImage>
   /** Persisted `<system-reminder>` block attached to an assistant turn (emitted right before it). */
   readonly preAssistantReminder?: { readonly content: string; readonly piece: number }
+  /** Keeps a persisted turn reminder or `<story_reply>` as its own message boundary during `postProcess`. */
+  readonly separateReminder?: true
+  /** Persistent non-reply stage turns also expand `<story_reply>` prose alongside `workshopHistory`. */
+  readonly stageStoryReply?: true
 }
 
 /**
@@ -107,6 +111,10 @@ export interface ChatLine {
   readonly images?: ReadonlyArray<RequestImage>
   /** Persisted `<system-reminder>` block attached to an assistant turn (emitted right before it). */
   readonly preAssistantReminder?: { readonly content: string; readonly piece: number }
+  /** Keeps a persisted turn reminder or `<story_reply>` as its own message boundary during `postProcess`. */
+  readonly separateReminder?: true
+  /** Persistent non-reply stage turns also expand `<story_reply>` prose alongside `workshopHistory`. */
+  readonly stageStoryReply?: true
 }
 
 /**
@@ -183,6 +191,8 @@ export const tokensOf = (
     /** Character length when prose was omitted (`lcmPath(..., includeContent = false)`). */
     readonly contentLength?: number | undefined
     readonly workshopHistory?: NonNullable<StMessage["workshopHistory"]>
+    readonly preAssistantReminder?: StMessage["preAssistantReminder"]
+    readonly stageStoryReply?: boolean | undefined
     readonly name?: string | undefined
     /** Images count what their estimate says (`image-tokens` stage); unsent ones count nothing. */
     readonly images?: ReadonlyArray<{ readonly estimate?: ImageEstimate | undefined }> | undefined
@@ -190,12 +200,16 @@ export const tokensOf = (
   countText: (text: string) => number = estimateTokens
 ) =>
   (message.workshopHistory?.length
-    ? message.workshopHistory.reduce((n, m) => n + workshopMessageCost(m, countText), 0)
+    ? message.workshopHistory.reduce((n, m) => n + workshopMessageCost(m, countText), 0) +
+      (message.stageStoryReply && message.content.trim().length > 0
+        ? countText(`<story_reply>\n${message.content}\n</story_reply>`) + 3
+        : 0)
     : message.content.length === 0
       ? message.contentLength && message.contentLength > 0 && countText === estimateTokens
         ? Math.ceil((message.contentLength + (message.name?.length ?? 0)) / 4) + 3
         : 0
       : countText(message.content + (message.name ?? "")) + 3) +
+  (message.preAssistantReminder?.content ? countText(message.preAssistantReminder.content) + 3 : 0) +
   (message.images ?? []).reduce((n, image) => n + budgetTokens(image.estimate), 0)
 
 /** ST's parseExampleIntoIndividual: one example block into user and character lines. */
@@ -552,6 +566,8 @@ const mergeMessages = (
       last &&
       !last.workshopMessage &&
       !message.workshopMessage &&
+      !last.separateReminder &&
+      !message.separateReminder &&
       last.role === message.role &&
       message.content &&
       Boolean(last.summary) === Boolean(message.summary)

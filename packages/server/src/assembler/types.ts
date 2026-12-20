@@ -503,10 +503,14 @@ export interface ContextSnapshot {
     readonly workshopTranscript?: ReadonlyArray<RequestMessage>
     /** True when summarizing a workshop chat (selects the `"workshop"` policy even in live-prefix mode). */
     readonly workshop?: boolean
-    /** Live tool declarations carried on a KV-cached workshop summary request (`tool_choice: none`). */
+    /** Live tool declarations carried on a KV-cached workshop/reply summary request (`tool_choice: none`). */
     readonly workshopTools?: ReadonlyArray<import("../agent/tools.ts").FrozenTool>
     /** Whether to opportunistically execute provider-native compaction (Anthropic / OpenAI) for this job. */
     readonly providerCompaction?: boolean
+    /** True when the summary model matches the chat's active reply model/connection. */
+    readonly sameReplyModel?: boolean
+    /** Last visible display-path slot immediately before this chunk's firstSlotId, or null at root. */
+    readonly precedingSlotId?: string | null
     readonly id: string
     readonly clipTokens: number
     readonly inputs: ReadonlyArray<import("@dreamspan/shared/lcm.ts").Summary["inputs"][number]>

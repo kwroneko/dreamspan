@@ -214,6 +214,7 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
       model,
       preset,
       includeVersionState,
+      thinkingOverrides,
       agent,
       decisions
     }) =>
@@ -226,10 +227,9 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
         const thinkingChat = thinkingRow ? JSON.parse(thinkingRow.value_json) : null
         const thinkingDefs = (yield* readDefaults(sql, userId)).thinkingDefaults ?? null
         const resolvedMode = resolveThinkingPreservation(Boolean(agent?.workshop), thinkingChat, thinkingDefs)
-        const persistent =
-          agent?.stageContinuity !== undefined
-            ? agent.stageContinuity === "persistent"
-            : resolvedMode.continuity === "persistent"
+        const effectiveContinuity =
+          agent?.stageContinuity ?? thinkingOverrides?.continuity ?? resolvedMode.continuity
+        const persistent = effectiveContinuity === "persistent"
         const sources = sqlSources(sql, {
           userId,
           chatId,
@@ -250,6 +250,7 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
             timeZone,
             frozen: frozen ?? {},
             random: Math.random,
+            ...(thinkingOverrides ? { thinkingOverrides } : {}),
             ...(agent ? { agent } : {}),
             ...(decisions ? { decisions } : {})
           })
@@ -536,18 +537,51 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
             ? {}
             : { size: requestSize(next, view.request, sources.pins().target.depth) }
         const stageHealth =
-          !isWorkshop && !(next instanceof AssemblyFailed) && next.thinkingSends?.health
+          !isWorkshop && !(next instanceof AssemblyFailed)
             ? yield* readWorkflowStageHealth(sql, userId, chatId, leaf, nextFork, warmThinking)
             : undefined
+        const fallbackHealth = {
+          modelId: (resolved?.modelId as ModelId | undefined) ?? null,
+          modelKey: resolved?.key ?? null,
+          providerKind: resolved?.kind ?? null,
+          direction: warmThinking.direction,
+          lastN: warmThinking.lastN,
+          mode: warmThinking.mode,
+          contextMode: warmThinking.contextMode,
+          continuity: warmThinking.continuity,
+          binding: resolved?.thinkingBinding ?? "unbound",
+          bindingSource: resolved?.thinkingBindingSource ?? "unknown",
+          preservedCount: 0,
+          totalCount: 0,
+          droppedCount: 0,
+          compactionActive: "none" as const,
+          compactionNote: null,
+          blockers: []
+        }
         const thinkingWithStages =
-          next instanceof AssemblyFailed || !next.thinkingSends
+          next instanceof AssemblyFailed
             ? undefined
-            : stageHealth?.length && next.thinkingSends.health
-              ? {
-                  ...next.thinkingSends,
-                  health: { ...next.thinkingSends.health, stages: stageHealth }
-                }
-              : next.thinkingSends
+            : next.thinkingSends
+              ? stageHealth?.length && next.thinkingSends.health
+                ? {
+                    ...next.thinkingSends,
+                    health: { ...next.thinkingSends.health, stages: stageHealth }
+                  }
+                : stageHealth?.length
+                  ? {
+                      ...next.thinkingSends,
+                      health: { ...fallbackHealth, stages: stageHealth }
+                    }
+                  : next.thinkingSends
+              : stageHealth?.length
+                ? {
+                    sections: 0,
+                    reasoning: 0,
+                    mode: warmThinking.mode,
+                    items: [],
+                    health: { ...fallbackHealth, stages: stageHealth }
+                  }
+                : undefined
         const boundary = {
           ...estimate,
           ...size,

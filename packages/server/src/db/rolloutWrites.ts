@@ -424,6 +424,69 @@ export const makeRolloutWriteHandlers = (addSelectedVersion: AddSelectedVersion)
                 FROM rollout_media WHERE rollout_id = ${sc.id}`
             }
           }
+          // Preserve retained persistent-stage rollout links and turn reminders (excluding stages
+          // dropped or being re-run by this SplitSwipe action) so `rerun_stage` and `delete_stage`
+          // keep unaffected stages' persisted briefs and rollout history intact.
+          const droppedStageIds = new Set(
+            (dropOriginPrefixes ?? [])
+              .filter((p) => p.startsWith("stage:"))
+              .map((p) => p.slice("stage:".length).replace(/:$/, ""))
+              .filter(Boolean)
+          )
+          const srcStageRollouts = yield* sql<{
+            readonly chat_id: string
+            readonly slot_id: string
+            readonly stage_id: string
+            readonly rollout_id: string
+            readonly parent_stage_rollout_id: string | null
+          }>`
+            SELECT chat_id, slot_id, stage_id, rollout_id, parent_stage_rollout_id
+            FROM stage_rollouts WHERE version_id = ${sourceVersionId}`
+          for (const sr of srcStageRollouts) {
+            if (droppedStageIds.has(sr.stage_id)) continue
+            const mappedRollout =
+              sr.rollout_id === source.rollout_id ? rolloutId : (sidecarRemap.get(sr.rollout_id) ?? rolloutId)
+            yield* sql`INSERT OR IGNORE INTO stage_rollouts (
+                chat_id, slot_id, version_id, stage_id, rollout_id, parent_stage_rollout_id, created_at
+              ) VALUES (
+                ${sr.chat_id}, ${sr.slot_id}, ${added.version.id}, ${sr.stage_id},
+                ${mappedRollout}, ${sr.parent_stage_rollout_id}, ${now}
+              )`
+          }
+          const srcReminders = yield* sql<{
+            readonly chat_id: string
+            readonly slot_id: string
+            readonly stage_id: string
+            readonly kind: string
+            readonly dedupe_key: string | null
+            readonly title: string | null
+            readonly content: string
+            readonly meta_json: string | null
+          }>`
+            SELECT chat_id, slot_id, stage_id, kind, dedupe_key, title, content, meta_json
+            FROM turn_reminders WHERE version_id = ${sourceVersionId}
+            ORDER BY created_at ASC, id ASC`
+          for (const rem of srcReminders) {
+            if (rem.stage_id && droppedStageIds.has(rem.stage_id)) continue
+            if (rem.kind === "stage_handoff" && rem.dedupe_key?.startsWith("handoff:")) {
+              const arrow = rem.dedupe_key.indexOf("->")
+              const fromStage = arrow > "handoff:".length ? rem.dedupe_key.slice("handoff:".length, arrow) : ""
+              if (fromStage && droppedStageIds.has(fromStage)) continue
+            }
+            yield* sql`INSERT INTO turn_reminders ${sql.insert({
+              id: uuidv7(),
+              chat_id: rem.chat_id,
+              slot_id: rem.slot_id,
+              version_id: added.version.id,
+              stage_id: rem.stage_id,
+              kind: rem.kind,
+              dedupe_key: rem.dedupe_key,
+              title: rem.title,
+              content: rem.content,
+              meta_json: rem.meta_json,
+              created_at: now
+            })}`
+          }
 
           // Copy active causal state events attached to the source version EXCEPT those produced by
           // dropped stages (blocking or background child rollouts). Never copy llm_requests rows!

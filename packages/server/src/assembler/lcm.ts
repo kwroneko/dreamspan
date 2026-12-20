@@ -5,13 +5,46 @@ import { AssemblySources, need, type AssemblerStage } from "./pipeline.ts"
 import { historyLeafOf } from "./types.ts"
 import { layerKnown } from "./knowledge.ts"
 import { STRETCH_VIEW } from "@dreamspan/shared/knowledge.ts"
-import { compactionScopeKey, selectActiveCompaction } from "../providers/compaction.ts"
+import {
+  compactionScopeForModel,
+  selectActiveCompaction,
+  selectPredecessorCompaction,
+  type ActiveProviderCompaction
+} from "../providers/compaction.ts"
 import type { SummaryId, SummaryRevisionId } from "@dreamspan/shared/lcm.ts"
 import type { ChatId, SlotId } from "@dreamspan/shared/chat.ts"
 
 /** One summary as its own message's text (DESIGN §8: separate blocks placed like the history). */
 export const summaryBlock = (s: Pick<Summary, "level" | "from" | "to" | "content">) =>
   `<summary level="${s.level}" from="${s.from}" to="${s.to}">\n${s.content}\n</summary>`
+
+const makeHandoffSummary = (
+  chatId: string,
+  active: ActiveProviderCompaction,
+  compDepth: number
+): Summary =>
+  ({
+    id: active.id as typeof SummaryId.Type,
+    chatId: chatId as ChatId,
+    level: 1,
+    from: 1,
+    to: compDepth + 1,
+    firstSlotId: active.firstSlotId as SlotId,
+    lastSlotId: active.lastSlotId as SlotId,
+    slotCount: active.slotCount,
+    status: "complete",
+    revisionId: active.id as typeof SummaryRevisionId.Type,
+    revisionNumber: 1,
+    origin: "generated",
+    content: active.contentText!,
+    tokenCount: active.tokenCount ?? Math.ceil(active.contentText!.length / 4),
+    inputTokenCount: null,
+    fresh: true,
+    rowVersion: 1,
+    createdAt: 0,
+    inputs: [],
+    children: []
+  }) as unknown as Summary
 
 export const lcmStage: AssemblerStage = {
   id: "lcm",
@@ -30,52 +63,87 @@ export const lcmStage: AssemblerStage = {
       // the shared layer where no separate join is on the path.
       const viewer = assembly.knowledge?.viewer ?? null
       const stretch = assembly.knowledge?.stretch
+      const hasRestrictedView =
+        viewer !== null || Boolean(stretch && (stretch.stored || (stretch.ranges !== undefined && stretch.ranges.length > 0)))
       const identities =
         viewer !== null
           ? (assembly.knowledge?.aliases ?? [viewer])
           : stretch
             ? [...new Set([...(stretch.aliases ?? [stretch.viewer]), STRETCH_VIEW])]
             : undefined
-      let layer = yield* sources.summaryLayer(leaf, identities)
+      const scopeKey = assembly.model ? compactionScopeForModel(assembly.model) : null
+      let layer = yield* sources.summaryLayer(leaf, identities, scopeKey)
       // Provider-native compaction (Anthropic signed / OpenAI encrypted) + cross-provider handoff & switch-back.
-      if (!assembly.request.summarizing && sources.providerCompactions && assembly.model) {
-        const { compactions, slotDepths } = yield* sources.providerCompactions(leaf, assembly.request.agent?.stageId)
-        if (compactions.length > 0) {
-          const scopeKey = compactionScopeKey({
-            kind: assembly.model.kind,
-            provider: assembly.model.provider,
-            api: assembly.model.api,
-            connectionId: assembly.model.connectionId,
-            key: assembly.model.key
-          })
-          const active = selectActiveCompaction(compactions, scopeKey, slotDepths, layer.cursorDepth)
+      // Disabled whenever speaker-specific visibility (`hasRestrictedView`) is active so a shared compaction
+      // can never disclose messages a character was excluded from.
+      if (!assembly.request.summarizing && !hasRestrictedView && sources.providerCompactions && assembly.model) {
+        // Reply stages (plain, tool-using, and multi-stage Writer) share scope `""`; non-reply stages
+        // look up only their own stageId so Writer compactions are never misread by unrelated stages.
+        const compStageId =
+          assembly.request.agent?.stageKind === "stage" ? (assembly.request.agent.stageId ?? "") : ""
+        const { compactions, slotDepths, firstVisibleDepth = 0 } = yield* sources.providerCompactions(leaf, compStageId)
+        const chatId = need(assembly, "target").chatId
+        const firstLcmFrom = layer.summaries[0]?.from
+        const needsPredecessor =
+          firstLcmFrom !== undefined && firstLcmFrom > firstVisibleDepth + 1
+        if (needsPredecessor) {
+          // LCM layer continued past an earlier compaction covering [1 .. firstLcmFrom - 1].
+          // First see if a deeper same-scope native compaction supersedes some or all of the LCM layer;
+          // otherwise attach the exact predecessor compaction so turns 1..k are never lost.
+          const targetLastDepth = firstLcmFrom - 2
+          const candidate = selectActiveCompaction(
+            compactions,
+            scopeKey!,
+            slotDepths,
+            layer.cursorDepth,
+            40,
+            firstVisibleDepth
+          )
+          const active =
+            candidate && (slotDepths.get(candidate.lastSlotId) ?? -1) >= targetLastDepth
+              ? candidate
+              : selectPredecessorCompaction(compactions, scopeKey!, slotDepths, targetLastDepth, firstVisibleDepth)
+          const activeDepth = active ? (slotDepths.get(active.lastSlotId) ?? -1) : -1
+          if (active && activeDepth >= targetLastDepth) {
+            assembly.providerCompaction = active
+            const remainingSummaries = layer.summaries.filter(
+              (s) => (slotDepths.get(s.firstSlotId) ?? -1) > activeDepth
+            )
+            if (active.degraded && active.contentText) {
+              const handoffSummary = makeHandoffSummary(chatId, active, activeDepth)
+              layer = {
+                ...layer,
+                summaries: [handoffSummary, ...remainingSummaries],
+                cursor: activeDepth >= layer.cursorDepth ? active.lastSlotId : layer.cursor,
+                cursorDepth: Math.max(layer.cursorDepth, activeDepth)
+              }
+            } else {
+              layer = {
+                ...layer,
+                summaries: remainingSummaries,
+                cursor: activeDepth >= layer.cursorDepth ? active.lastSlotId : layer.cursor,
+                cursorDepth: Math.max(layer.cursorDepth, activeDepth)
+              }
+            }
+          } else {
+            // Defensive guard: never emit an orphaned LCM layer starting past slot 1 with no usable predecessor.
+            layer = { ...layer, summaries: [], cursor: null, cursorDepth: -1 }
+          }
+        } else if (compactions.length > 0) {
+          const active = selectActiveCompaction(
+            compactions,
+            scopeKey!,
+            slotDepths,
+            layer.cursorDepth,
+            40,
+            firstVisibleDepth
+          )
           if (active) {
             const compDepth = slotDepths.get(active.lastSlotId) ?? layer.cursorDepth
             assembly.providerCompaction = active
             if (active.degraded && active.contentText) {
               // Cross-provider Anthropic handoff: inject readable summary text directly (zero extra call).
-              const handoffSummary: Summary = {
-                id: active.id as typeof SummaryId.Type,
-                chatId: need(assembly, "target").chatId as ChatId,
-                level: 1,
-                from: 1,
-                to: compDepth + 1,
-                firstSlotId: active.firstSlotId as SlotId,
-                lastSlotId: active.lastSlotId as SlotId,
-                slotCount: active.slotCount,
-                status: "complete",
-                revisionId: active.id as typeof SummaryRevisionId.Type,
-                revisionNumber: 1,
-                origin: "generated",
-                content: active.contentText,
-                tokenCount: active.tokenCount ?? Math.ceil(active.contentText.length / 4),
-                inputTokenCount: null,
-                fresh: true,
-                rowVersion: 1,
-                createdAt: 0,
-                inputs: [],
-                children: []
-              } as unknown as Summary
+              const handoffSummary = makeHandoffSummary(chatId, active, compDepth)
               layer = {
                 ...layer,
                 summaries: [
@@ -97,6 +165,14 @@ export const lcmStage: AssemblerStage = {
             }
           }
         }
+      } else if (
+        !assembly.request.summarizing &&
+        layer.summaries.length > 0 &&
+        layer.summaries[0]!.from > 1 &&
+        !hasRestrictedView
+      ) {
+        // Without a providerCompactions source (e.g. legacy fixture), never emit an orphaned layer starting > 1.
+        layer = { ...layer, summaries: [], cursor: null, cursorDepth: -1 }
       }
       // A source without views (a fixture) gives the shared layer: withheld where it covers what
       // the speaker missed.

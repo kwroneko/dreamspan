@@ -232,20 +232,50 @@ const resolvedThinking = (assembly: Assembly) => {
     assembly.preset ? reasoningSendBack(replySectionsOf(assembly.preset.doc)) : 0
   )
   const agent = assembly.request.agent
-  if (!agent) return base
+  const plainOverrides = assembly.request.thinkingOverrides
   return {
     ...base,
-    ...(agent.stageContinuity !== undefined ? { continuity: agent.stageContinuity } : {}),
-    ...(agent.stageContextMode !== undefined ? { contextMode: agent.stageContextMode } : {}),
-    ...(agent.stageThinkingMode !== undefined ? { mode: agent.stageThinkingMode } : {}),
-    ...(agent.stageThinkingLastN !== undefined ? { lastN: agent.stageThinkingLastN } : {})
+    ...(plainOverrides?.continuity !== undefined ? { continuity: plainOverrides.continuity } : {}),
+    ...(plainOverrides?.contextMode !== undefined ? { contextMode: plainOverrides.contextMode } : {}),
+    ...(plainOverrides?.mode !== undefined ? { mode: plainOverrides.mode } : {}),
+    ...(plainOverrides?.lastN !== undefined ? { lastN: plainOverrides.lastN } : {}),
+    ...(agent?.stageContinuity !== undefined ? { continuity: agent.stageContinuity } : {}),
+    ...(agent?.stageContextMode !== undefined ? { contextMode: agent.stageContextMode } : {}),
+    ...(agent?.stageThinkingMode !== undefined ? { mode: agent.stageThinkingMode } : {}),
+    ...(agent?.stageThinkingLastN !== undefined ? { lastN: agent.stageThinkingLastN } : {})
   }
 }
 
 const REPLY_BOUND_REMINDERS = new Set(["stage_handoff", "direction", "turn_cue"])
 
-const formatReminders = (reminders: ReadonlyArray<{ readonly content: string }>) =>
-  reminders.map((r) => `<system-reminder>\n${r.content}\n</system-reminder>`).join("\n")
+const REMINDER_KIND_ORDER: Readonly<Record<string, number>> = {
+  stage_handoff: 0,
+  turn_cue: 1,
+  direction: 2,
+  working_folder: 3,
+  changed_in_view: 4,
+  reversal: 5,
+  lore: 6,
+  note_snapshot: 7,
+  custom: 8
+}
+
+/**
+ * Canonical deterministic ordering for persisted and live `<system-reminder>` blocks so
+ * Turn T's tail and Turn T+1's replayed pre-assistant reminder match byte for byte.
+ */
+const formatReminders = (
+  reminders: ReadonlyArray<{ readonly kind?: string; readonly title?: string | null; readonly content: string }>
+) =>
+  [...reminders]
+    .sort(
+      (a, b) =>
+        (REMINDER_KIND_ORDER[a.kind ?? "custom"] ?? 99) - (REMINDER_KIND_ORDER[b.kind ?? "custom"] ?? 99) ||
+        (a.title ?? "").localeCompare(b.title ?? "") ||
+        a.content.localeCompare(b.content)
+    )
+    .map((r) => `<system-reminder>\n${r.content}\n</system-reminder>`)
+    .join("\n")
 
 /** The cast a state names, its cards through their layers; `speaker` speaks, when it's known. */
 const castOf = (state: ChatState, speakerId: string | null, ordinal: number) =>
@@ -1619,22 +1649,32 @@ const chatLine = (
     (!assembly.request.summarizing || assembly.request.summaryJob?.withPreset !== false)
   const model = assembly.model
   const thinking = resolvedThinking(assembly)
+  const liveCompactionSummary =
+    Boolean(assembly.request.summarizing) &&
+    Boolean(assembly.request.summaryJob?.providerCompaction) &&
+    Boolean(assembly.request.summaryJob?.sameReplyModel) &&
+    assembly.request.summaryJob?.withPreset !== false
   const persistentTrace =
-    Boolean(workshop) || (thinking.continuity === "persistent" && !assembly.request.summarizing)
+    Boolean(workshop) ||
+    (thinking.continuity === "persistent" && (!assembly.request.summarizing || liveCompactionSummary))
+  const isNonReplyStage = assembly.request.agent?.stageKind === "stage"
   const stripByPolicy =
     thinking.mode === "off" ||
     (thinking.mode === "last_n" &&
       assistantRankFromEnd !== undefined &&
       assistantRankFromEnd >= thinking.lastN)
+  const editedForStage = !isNonReplyStage && Boolean(projected.entry.workshopEdited)
   const trace =
     persistentTrace && projected.role === "assistant" && model && projected.entry.workshopHistory?.length
       ? (forTarget(
           projected.entry.workshopHistory,
           { api: model.api, key: model.key, kind: model.kind },
-          projected.entry.workshopEdited || !!projected.entry.thinkingHidden || stripByPolicy
+          editedForStage || !!projected.entry.thinkingHidden || stripByPolicy
         ) as Array<WorkshopMessage>)
       : undefined
-  if (trace && projected.entry.workshopEdited) {
+  // Only replace the final assistant message on edit for Reply/Workshop traces — never clobber a
+  // persistent non-reply stage's (e.g. Research's) own trace when the Writer's prose is amended.
+  if (trace && editedForStage) {
     const final = trace.findLastIndex((m) => m.role === "assistant" && !m.content.some((p) => p.type === "toolCall"))
     const own = trace[final]
     if (own?.role === "assistant") trace[final] = { ...own, content: [{ type: "text", text }] }
@@ -1651,6 +1691,7 @@ const chatLine = (
     // A depth-bounded regex script changes it as the chat grows: it isn't part of the stable prefix.
     kind: !workshop && scripted.volatile ? "volatile" : "history",
     ...(trace?.length ? { workshopHistory: trace } : {}),
+    ...(isNonReplyStage && trace?.length && text.trim().length > 0 ? { stageStoryReply: true as const } : {}),
     ...(preAssistantReminder ? { preAssistantReminder } : {})
   })
   switch (behavior) {
@@ -3201,10 +3242,11 @@ const endOfRequestStage = sync("end-of-request", (assembly) => {
     const lastHistoryRole = assembly.projected?.at(-1)?.role
     const suppressTailNudge =
       appendOnly &&
-      ((turn === GROUP_NUDGE &&
-        characters.length <= 1 &&
-        lastHistoryRole === "user" &&
-        need(assembly, "target").continues === undefined) ||
+      (Boolean(agent?.workshop) ||
+        (turn === GROUP_NUDGE &&
+          characters.length <= 1 &&
+          lastHistoryRole === "user" &&
+          need(assembly, "target").continues === undefined) ||
         Boolean(assembly.pendingPersistReminders?.some((r) => r.kind === "turn_cue")))
     const hasDirection = Boolean(need(assembly, "target").direction?.trim())
     const direction =
@@ -3232,7 +3274,7 @@ const endOfRequestStage = sync("end-of-request", (assembly) => {
       (assembly.projected?.length ?? 0) > 0 &&
       assembly.projected!.at(-1)!.role === "user" &&
       !assembly.projected!.at(-1)!.system
-    const extraAssistantReminders = !agent?.workshop ? (agent?.pendingReminders ?? []) : []
+    const extraAssistantReminders = agent?.pendingReminders ?? []
     const tailReminders = [
       ...(assembly.pendingPersistReminders ?? []).filter(
         (r) => REPLY_BOUND_REMINDERS.has(r.kind) || !lastProjectedIsUser
@@ -3407,15 +3449,6 @@ const workshopInstructionsStage = sync("workshop-instructions", (assembly) => {
       const text = env.text(piece)
       if (text.trim()) own.push({ text, piece })
     }
-    // Persisted reminders attached to an assistant turn with no preceding user message (Continue/Regenerate).
-    const pending = assembly.request.agent!.pendingReminders ?? []
-    if (pending.length) {
-      const text = formatReminders(pending)
-      own.push({
-        text,
-        piece: env.verbatim("workshop:pending-reminders", { kind: "assembler", what: "Turn reminders" }, text)
-      })
-    }
     // Volatile turn notes (used in constructed mode or direct callers without persisted turn_reminders).
     const notes = (assembly.request.agent!.turnNotes ?? []).map((line, i) => ({
       text: line,
@@ -3461,6 +3494,11 @@ const messagesStage = sync("messages", (assembly) => {
     }
   })
   messages = messages.filter((m) => m.content || m.workshopHistory?.length || m.preAssistantReminder)
+  const isDownstreamStage =
+    assembly.request.agent?.stageKind === "stage" &&
+    (assembly.request.agent.stagePosition === "downstream" ||
+      assembly.request.agent.stagePosition === "background_post")
+  const isPersistentStage = resolvedThinking(assembly).continuity === "persistent"
   const expandPreReminder = (m: StMessage): Array<StMessage> => {
     const pre: Array<StMessage> = m.preAssistantReminder
       ? [
@@ -3468,33 +3506,36 @@ const messagesStage = sync("messages", (assembly) => {
             role: "user",
             content: m.preAssistantReminder.content,
             pieces: [m.preAssistantReminder.piece],
-            kind: "history"
+            kind: "history",
+            separateReminder: true
           }
         ]
       : []
     if (m.workshopHistory?.length) {
-      const stageReplyFollowup: Array<StMessage> =
+      const stageReplyMsg: Array<StMessage> =
         assembly.request.agent?.stageKind === "stage" && m.content.trim()
           ? [
               {
                 role: "user",
                 content: `<story_reply>\n${m.content}\n</story_reply>`,
                 pieces: m.pieces,
-                kind: "history"
+                kind: "history",
+                separateReminder: true
               }
             ]
           : []
-      return [
-        ...pre,
-        ...m.workshopHistory.map((workshopMessage): StMessage => ({
-          role: workshopMessage.role === "assistant" ? "assistant" : "user",
-          content: workshopMessageText(workshopMessage),
-          pieces: m.pieces,
-          kind: "history",
-          workshopMessage
-        })),
-        ...stageReplyFollowup
-      ]
+      const traceMsgs = m.workshopHistory.map((workshopMessage): StMessage => ({
+        role: workshopMessage.role === "assistant" ? "assistant" : "user",
+        content: workshopMessageText(workshopMessage),
+        pieces: m.pieces,
+        kind: "history",
+        workshopMessage
+      }))
+      // Downstream/post persistent stages receive the completed Writer prose BEFORE running;
+      // upstream persistent stages run BEFORE Writer so they see `<story_reply>` AFTER their trace.
+      return isDownstreamStage
+        ? [...stageReplyMsg, ...pre, ...traceMsgs]
+        : [...pre, ...traceMsgs, ...stageReplyMsg]
     }
     return [...pre, m]
   }
@@ -3522,12 +3563,18 @@ const messagesStage = sync("messages", (assembly) => {
     messages.push({ role: "assistant", content: continuation.text, pieces: [continuation.piece], kind: "volatile" })
   const writtenReply = assembly.request.agent?.writtenReply
   if (writtenReply) {
+    const formattedWritten =
+      isDownstreamStage && isPersistentStage ? `<story_reply>\n${writtenReply}\n</story_reply>` : writtenReply
     const piece = need(assembly, "macros").verbatim(
       "story:written-reply",
       { kind: "assembler", what: "Written reply" },
-      writtenReply
+      formattedWritten
     )
-    messages.push({ role: "assistant", content: writtenReply, pieces: [piece], kind: "volatile" })
+    messages.push(
+      isDownstreamStage && isPersistentStage
+        ? { role: "user", content: formattedWritten, pieces: [piece], kind: "volatile", separateReminder: true }
+        : { role: "assistant", content: formattedWritten, pieces: [piece], kind: "volatile" }
+    )
   }
   if (end) messages.push({ ...end, kind: "volatile" })
   assembly.endsWithEnd = !!end
@@ -3573,6 +3620,9 @@ const requestStage = sync("request", (assembly) => {
       message: "This preset has no enabled placement for its summaries."
     })
   const workshop = assembly.request.agent?.workshop && !assembly.request.summarizing
+  const liveWorkshopPrefix =
+    Boolean(assembly.request.agent?.workshop) &&
+    (!assembly.request.summarizing || assembly.request.summaryJob?.withPreset !== false)
   assembly.result = {
     ...(workshop ? { workshop: true as const } : {}),
     ...(firstSummary >= 0 ? { summaryStart: firstSummary } : {}),
@@ -3609,7 +3659,7 @@ const requestStage = sync("request", (assembly) => {
     ...(messages.some((m) => m.kind === "pinned")
       ? { pinnedStart: messages.findIndex((m) => m.kind === "pinned") }
       : {}),
-    useSystemPrompt: workshop || doc.use_sysprompt,
+    useSystemPrompt: liveWorkshopPrefix || doc.use_sysprompt,
     breakpoints: assembly.breakpoints ?? [],
     ...(assembly.cacheHistoryCandidate ? { cacheHistoryCandidate: assembly.cacheHistoryCandidate } : {}),
     names: assembly.postNames ?? { user: "", char: "", group: [] },
@@ -3767,150 +3817,175 @@ const nameLabelStage = sync("names.label", (assembly) => {
  * Queues persisted group turn cues and persisted OOC directions in `append_only` mode right
  * before `composeStage` builds `ChatLine`s so Turn T's exact bytes match Turn T+1's replay.
  */
-const appendOnlyRemindersStage = sync("append-only-reminders", (assembly) => {
-  if (assembly.request.summarizing || assembly.request.rewrite) return
-  const thinking = resolvedThinking(assembly)
-  if (thinking.contextMode !== "append_only") return
-  const agent = assembly.request.agent
-  const pos = agent?.stagePosition
-  const split = agent?.splitPhase
-  const isDownstreamOrPostBg =
-    pos === "downstream" || pos === "background_post" || split === "post" || split === "sidecar"
-  const isUpstreamOrPreBg = pos === "upstream" || pos === "background_pre" || split === "prep"
-  const { speaker, personas, characters } = need(assembly, "cast")
-  const doc = need(assembly, "preset").doc
-  const target = need(assembly, "target")
-  const lastHistoryRole = assembly.projected?.at(-1)?.role
-  const trailingReminders =
-    assembly.projected?.length && assembly.projected.at(-1)!.role === "user"
-      ? (assembly.projected.at(-1)!.entry.reminders ?? [])
-      : []
-  const pending = (assembly.pendingPersistReminders ??= [])
-  if (!isDownstreamOrPostBg && !isUpstreamOrPreBg && !agent?.workshop) {
-    const turn = continuesWithoutPrefill(assembly)
-      ? CONTINUE_NUDGE
-      : speaker !== null && personas.includes(speaker)
-        ? IMPERSONATION_PROMPT
-        : GROUP_NUDGE
-    const needsPersistedCue =
-      characters.length > 1 || lastHistoryRole !== "user" || target.continues !== undefined
-    if (needsPersistedCue) {
-      const content = doc.prompts.find((p) => p.identifier === turn)?.content ?? ""
-      if (content.trim() !== "") {
-        const rendered = presetText(assembly, turn, content).text.trim()
-        const dedupeKey = `turn_cue:${speaker ?? "next"}`
-        if (
-          rendered &&
-          !trailingReminders.some((r) => r.kind === "turn_cue" && r.dedupeKey === dedupeKey) &&
-          !pending.some((r) => r.kind === "turn_cue" && r.dedupeKey === dedupeKey)
-        ) {
-          pending.push({ kind: "turn_cue", dedupeKey, title: "Turn cue", content: rendered })
-        }
-      }
-    }
-  }
-  if (
-    !agent?.workshop &&
-    agent?.stageKind === "stage" &&
-    thinking.continuity === "persistent"
-  ) {
-    const label = agent.stageName?.trim() || agent.stageId || "stage"
-    const dedupeKey = `stage_cue:${agent.stageId ?? label}`
-    if (
-      !trailingReminders.some((r) => r.kind === "turn_cue" && r.dedupeKey === dedupeKey) &&
-      !pending.some((r) => r.kind === "turn_cue" && r.dedupeKey === dedupeKey)
-    ) {
-      pending.push({
-        kind: "turn_cue",
-        dedupeKey,
-        title: "Stage turn cue",
-        content: `Run stage: ${label}.`
-      })
-    }
-  }
-  if (!isDownstreamOrPostBg && !agent?.workshop && thinking.direction === "persisted" && target.direction?.trim()) {
-    const dirText = target.direction.trim()
-    if (
-      !trailingReminders.some((r) => r.kind === "direction" && r.content === dirText) &&
-      !pending.some((r) => r.kind === "direction" && r.content === dirText)
-    ) {
-      pending.push({ kind: "direction", dedupeKey: "direction", title: "Direction", content: dirText })
-    }
-  }
-  // Append-only mid-epoch Note updates (spec/THINKING-PRESERVATION.md §8.1): when a non-depth
-  // note is created, edited, or toggled after Turn 0 in an append-only chat/stage, append its full
-  // updated text (or deactivation notice) as a persisted reminder instead of mutating Turn 0.
-  const assistantDepths = (assembly.history ?? []).filter((h) => h.side === "assistant").map((h) => h.depth)
-  if (assistantDepths.length > 0) {
-    const firstAssistantDepth = Math.min(...assistantDepths)
-    const epochSnapshotKeys = new Set<string>()
-    for (const h of assembly.history ?? []) {
-      for (const rem of h.reminders ?? []) {
-        if (rem.kind === "note_snapshot" && rem.dedupeKey) epochSnapshotKeys.add(rem.dedupeKey)
-      }
-    }
-    const earliestNoteEventDepth = new Map<string, number>()
-    const midEpochNoteIds = new Set<string>()
-    const midEpochDeactivated = new Map<string, number>()
-    for (const ev of assembly.events ?? []) {
-      const data = ev.event.data
-      if (data.key === "note.binding" || data.key === "note.activate" || data.key === "note.deactivate") {
-        const noteId = data.value.note
-        const depth = ev.depth ?? -1
-        const prev = earliestNoteEventDepth.get(noteId)
-        if (prev === undefined || depth < prev) earliestNoteEventDepth.set(noteId, depth)
-        if (ev.depth !== null && ev.depth >= firstAssistantDepth) {
-          if (data.key === "note.deactivate") {
-            midEpochDeactivated.set(noteId, ev.depth)
-            midEpochNoteIds.delete(noteId)
-          } else {
-            midEpochNoteIds.add(noteId)
-            midEpochDeactivated.delete(noteId)
+const appendOnlyRemindersStage: AssemblerStage = {
+  id: "append-only-reminders",
+  run: (assembly) =>
+    Effect.gen(function* () {
+      if (assembly.request.summarizing || assembly.request.rewrite) return assembly
+      const thinking = resolvedThinking(assembly)
+      if (thinking.contextMode !== "append_only") return assembly
+      const agent = assembly.request.agent
+      const pos = agent?.stagePosition
+      const split = agent?.splitPhase
+      const isDownstreamOrPostBg =
+        pos === "downstream" || pos === "background_post" || split === "post" || split === "sidecar"
+      const isUpstreamOrPreBg = pos === "upstream" || pos === "background_pre" || split === "prep"
+      const cast = need(assembly, "cast")
+      const { speaker, personas, characters } = cast
+      const doc = need(assembly, "preset").doc
+      const target = need(assembly, "target")
+      const lastHistoryRole = assembly.projected?.at(-1)?.role
+      const trailingReminders =
+        assembly.projected?.length && assembly.projected.at(-1)!.role === "user"
+          ? (assembly.projected.at(-1)!.entry.reminders ?? [])
+          : []
+      const pending = (assembly.pendingPersistReminders ??= [])
+      if (!isDownstreamOrPostBg && !isUpstreamOrPreBg && !agent?.workshop) {
+        const turn = continuesWithoutPrefill(assembly)
+          ? CONTINUE_NUDGE
+          : speaker !== null && personas.includes(speaker)
+            ? IMPERSONATION_PROMPT
+            : GROUP_NUDGE
+        const needsPersistedCue =
+          characters.length > 1 || lastHistoryRole !== "user" || target.continues !== undefined
+        if (needsPersistedCue) {
+          const content = doc.prompts.find((p) => p.identifier === turn)?.content ?? ""
+          if (content.trim() !== "") {
+            const rendered = presetText(assembly, turn, content).text.trim()
+            const dedupeKey = `turn_cue:${speaker ?? "next"}`
+            if (
+              rendered &&
+              !trailingReminders.some((r) => r.kind === "turn_cue" && r.dedupeKey === dedupeKey) &&
+              !pending.some((r) => r.kind === "turn_cue" && r.dedupeKey === dedupeKey)
+            ) {
+              pending.push({ kind: "turn_cue", dedupeKey, title: "Turn cue", content: rendered })
+            }
           }
         }
       }
-    }
-    // Notes first created/activated mid-epoch must NOT be injected into Turn 0 (`prefix`),
-    // keeping Turn 0 immutable for KV cache and prefix-locked thinking.
-    const midEpochOnlyNotes = new Set<string>()
-    for (const [noteId, firstDepth] of earliestNoteEventDepth) {
-      if (firstDepth >= firstAssistantDepth) midEpochOnlyNotes.add(noteId)
-    }
-    for (const note of assembly.notes ?? []) {
-      if (note.doc.placement.mode === "depth") continue
-      if (!midEpochNoteIds.has(note.entity)) continue
-      const dedupeKey = `${note.entity}:${note.revision}`
-      if (epochSnapshotKeys.has(dedupeKey)) continue
-      epochSnapshotKeys.add(dedupeKey)
-      const title = note.doc.title || "Note"
-      const label = title.replaceAll('"', "'")
-      const content = (note.doc.content ?? "").trim()
-      if (!content) continue
-      pending.push({
-        kind: "note_snapshot",
-        dedupeKey,
-        title,
-        content: `<note name="${label}" updated="true">\n${content}\n</note>`
-      })
-    }
-    for (const [noteId, depth] of midEpochDeactivated) {
-      const dedupeKey = `${noteId}:deactivated:${depth}`
-      if (epochSnapshotKeys.has(dedupeKey)) continue
-      epochSnapshotKeys.add(dedupeKey)
-      pending.push({
-        kind: "note_snapshot",
-        dedupeKey,
-        title: "Note removed",
-        content: `<note id="${noteId}" removed="true">This note is no longer active.</note>`
-      })
-    }
-    if (midEpochOnlyNotes.size > 0 && assembly.notes) {
-      assembly.notes = assembly.notes.filter(
-        (n) => n.doc.placement.mode === "depth" || !midEpochOnlyNotes.has(n.entity)
-      )
-    }
-  }
-})
+      if (!agent?.workshop && agent?.stageKind === "stage" && thinking.continuity === "persistent") {
+        const label = agent.stageName?.trim() || agent.stageId || "stage"
+        const dedupeKey = `stage_cue:${agent.stageId ?? label}`
+        if (
+          !trailingReminders.some((r) => r.kind === "turn_cue" && r.dedupeKey === dedupeKey) &&
+          !pending.some((r) => r.kind === "turn_cue" && r.dedupeKey === dedupeKey)
+        ) {
+          pending.push({
+            kind: "turn_cue",
+            dedupeKey,
+            title: "Stage turn cue",
+            content: `Run stage: ${label}.`
+          })
+        }
+      }
+      if (!isDownstreamOrPostBg && !agent?.workshop && thinking.direction === "persisted" && target.direction?.trim()) {
+        const dirText = target.direction.trim()
+        if (
+          !trailingReminders.some((r) => r.kind === "direction" && r.content === dirText) &&
+          !pending.some((r) => r.kind === "direction" && r.content === dirText)
+        ) {
+          pending.push({ kind: "direction", dedupeKey: "direction", title: "Direction", content: dirText })
+        }
+      }
+      // Append-only mid-epoch Note updates (spec/THINKING-PRESERVATION.md §8.1): when a non-depth
+      // note is created, edited, or toggled after Turn 0 in an append-only chat/stage, freeze Turn 0
+      // at the epoch-start note revisions & active set and represent every mid-epoch change solely
+      // via persisted `<system-reminder><note ...>` entries until the next compaction epoch.
+      const assistantDepths = (assembly.history ?? []).filter((h) => h.side === "assistant").map((h) => h.depth)
+      if (assistantDepths.length > 0) {
+        const firstAssistantDepth = Math.min(...assistantDepths)
+        const epochSnapshotKeys = new Set<string>()
+        for (const h of assembly.history ?? []) {
+          for (const rem of h.reminders ?? []) {
+            if (rem.kind === "note_snapshot" && rem.dedupeKey) epochSnapshotKeys.add(rem.dedupeKey)
+          }
+        }
+        const earliestNoteEventDepth = new Map<string, number>()
+        const midEpochNoteIds = new Set<string>()
+        const midEpochDeactivated = new Map<string, number>()
+        for (const ev of assembly.events ?? []) {
+          const data = ev.event.data
+          if (data.key === "note.binding" || data.key === "note.activate" || data.key === "note.deactivate") {
+            const noteId = data.value.note
+            const depth = ev.depth ?? -1
+            const prev = earliestNoteEventDepth.get(noteId)
+            if (prev === undefined || depth < prev) earliestNoteEventDepth.set(noteId, depth)
+            if (ev.depth !== null && ev.depth >= firstAssistantDepth) {
+              if (data.key === "note.deactivate") {
+                midEpochDeactivated.set(noteId, ev.depth)
+                midEpochNoteIds.delete(noteId)
+              } else {
+                midEpochNoteIds.add(noteId)
+                midEpochDeactivated.delete(noteId)
+              }
+            }
+          }
+        }
+        for (const note of assembly.notes ?? []) {
+          if (note.doc.placement.mode === "depth") continue
+          if (!midEpochNoteIds.has(note.entity)) continue
+          const dedupeKey = `${note.entity}:${note.revision}`
+          if (epochSnapshotKeys.has(dedupeKey)) continue
+          epochSnapshotKeys.add(dedupeKey)
+          const title = note.doc.title || "Note"
+          const label = title.replaceAll('"', "'")
+          const content = (note.doc.content ?? "").trim()
+          if (!content) continue
+          pending.push({
+            kind: "note_snapshot",
+            dedupeKey,
+            title,
+            content: `<note name="${label}" updated="true">\n${content}\n</note>`
+          })
+        }
+        for (const [noteId, depth] of midEpochDeactivated) {
+          const dedupeKey = `${noteId}:deactivated:${depth}`
+          if (epochSnapshotKeys.has(dedupeKey)) continue
+          epochSnapshotKeys.add(dedupeKey)
+          pending.push({
+            kind: "note_snapshot",
+            dedupeKey,
+            title: "Note removed",
+            content: `<note id="${noteId}" removed="true">This note is no longer active.</note>`
+          })
+        }
+        if (midEpochNoteIds.size > 0 || midEpochDeactivated.size > 0) {
+          const sources = yield* AssemblySources
+          const epochStartEvents = (assembly.events ?? []).filter(
+            (ev) => ev.depth === null || ev.depth < firstAssistantDepth
+          )
+          const epochStartState = foldState(epochStartEvents.map((e) => e.event))
+          const epochRawNotes = yield* sources.notes(
+            [...cast.characters, ...cast.personas].map((c) => c.entity),
+            epochStartState.noteRevisions
+          )
+          const epochActive = yield* summaryOnPath(activeNotes(epochStartEvents, epochRawNotes), target)
+          const epochSwitches = switchesOf(epochStartEvents, epochActive)
+          const epochDueNonDepth = epochActive.filter(
+            (n) => n.doc.placement.mode !== "depth" && noteConditionHolds(n, cast, epochStartEvents)
+          )
+          const depthNotes = (assembly.notes ?? []).filter((n) => n.doc.placement.mode === "depth")
+          assembly.notes = [...epochDueNonDepth, ...depthNotes]
+          const decisions = new Map(assembly.noteDecisions)
+          for (const n of epochDueNonDepth) {
+            if (!decisions.has(n.entity)) {
+              const condition = conditionText(n, cast, epochStartEvents)
+              decisions.set(n.entity, {
+                kind: "note" as const,
+                activation: epochSwitches.get(n.entity) === true ? ("explicit" as const) : ("default" as const),
+                interval: null,
+                userMessages: null,
+                ...(condition === undefined ? {} : { condition }),
+                due: true
+              })
+            }
+          }
+          assembly.noteDecisions = decisions
+        }
+      }
+      return assembly
+    })
+}
 
 const builtinStages: ReadonlyArray<AssemblerStage> = [
   pathStage,

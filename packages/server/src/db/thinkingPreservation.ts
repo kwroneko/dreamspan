@@ -14,9 +14,15 @@ import type {
   TurnReminderKind
 } from "@dreamspan/shared/thinkingPreservation.ts"
 import { tokensOf } from "../assembler/st.ts"
-import { eventApplies, forkAt, inFork, shownIn, slotDeletedIn, viewAt } from "./forkState.ts"
+import type { ContextSnapshot } from "../assembler/types.ts"
+import { windowPieces } from "./displayPath.ts"
+import { eventApplies, forkAt, inFork, shownIn, shownVersionDeletedIn, slotDeletedIn, viewAt } from "./forkState.ts"
+import { lcmView, placesOf, positionIn } from "./lcmDisplay.ts"
+import { contextExcludedIn } from "./lcmVisibility.ts"
+import { hasVersionPayload } from "./libraryAttachments.ts"
 import { NotFound, StorageError, type ReadOps, type WriteOps } from "./ops.ts"
 import { pathSegments } from "./pathSegments.ts"
+import { hydratePayloadValue } from "./rolloutPayloadCodec.ts"
 import { query, transaction } from "./tx.ts"
 import type { Bin } from "./bin.ts"
 import { makeGraphWrites } from "./graphWrites.ts"
@@ -26,14 +32,23 @@ const ownedChat = (sql: SqlClient.SqlClient, userId: UserId, chatId: string) =>
     Effect.flatMap(([row]) => (row ? Effect.succeed(row) : Effect.fail(new NotFound({ entity: "chat", id: chatId }))))
   )
 
-interface PathSlotInfo {
+export interface PathSlotInfo {
   readonly slotId: string
   readonly depth: number
-  readonly versionId: string
+  /** 0-based position on the fork's display path (equals `depth` without insertions). */
+  readonly position: number
+  /** Shown version when the slot is visible (not deleted, not context_excluded, valid payload); else null. */
+  readonly visibleVersionId: string | null
+  /** Shown version for any non-deleted slot (for timeline reminders and stage rollout chains). */
+  readonly shownVersionId: string | null
   readonly amendCount: number
 }
 
-/** Active non-deleted slots along the branch path up to `leafSlotId`, in root→leaf order. */
+/**
+ * Slots along the fork's display path up to `leafSlotId` in root→leaf order, honoring display-path
+ * insertions (`lcmView` / `windowPieces`) and visibility (`slotDeletedIn`, `contextExcludedIn`,
+ * `shownVersionDeletedIn`, payload presence) identically to `lcmPath.ts`.
+ */
 export const activePathSlots = (
   sql: SqlClient.SqlClient,
   chatId: string,
@@ -50,25 +65,64 @@ export const activePathSlots = (
     }
     if (leaf === null) return [] as ReadonlyArray<PathSlotInfo>
     const selected = shownIn(sql, fork, "s")
-    const rows = yield* sql<{
-      slot_id: string
-      depth: number
-      version_id: string
-      amend_count: number
-    }>`
-      ${pathSegments(sql, chatId, leaf, null)}
-      SELECT s.id AS slot_id, s.depth, v.id AS version_id,
-        (SELECT count(*) FROM version_history h WHERE h.version_id = v.id) AS amend_count
-      FROM segments g
-      CROSS JOIN slots s ON s.chain_id = g.chain_id AND s.depth BETWEEN g.lo AND g.hi
-      JOIN versions v ON v.id = ${selected}
-      WHERE NOT ${slotDeletedIn(sql, fork, "s")}
-      ORDER BY s.depth ASC`
+    const slotDeleted = slotDeletedIn(sql, fork, "s")
+    const versionDeleted = shownVersionDeletedIn(sql, fork, "v")
+    const excluded = contextExcludedIn(sql, fork)
+    const { pieces } = yield* lcmView(sql, chatId, fork)
+    const end = pieces === null ? null : positionIn(pieces, (yield* placesOf(sql, chatId, [leaf])).get(leaf))
+    const selectCols = sql`
+      p.id AS slot_id,
+      s.depth,
+      p.position,
+      CASE WHEN NOT ${slotDeleted} AND ${excluded} = 0 AND NOT ${versionDeleted}
+        AND v.status NOT IN ('generating', 'failed') AND ${hasVersionPayload(sql)}
+        THEN v.id END AS visible_version_id,
+      CASE WHEN NOT ${slotDeleted} THEN v.id END AS shown_version_id,
+      (SELECT count(*) FROM version_history h WHERE h.version_id = v.id) AS amend_count
+      FROM path p
+      JOIN slots s ON s.id = p.id
+      LEFT JOIN versions v ON v.id = ${selected}
+      ORDER BY p.position ASC`
+    const rows =
+      pieces !== null && end !== null
+        ? yield* sql<{
+            slot_id: string
+            depth: number
+            position: number
+            visible_version_id: string | null
+            shown_version_id: string | null
+            amend_count: number
+          }>`WITH w(chain_id, lo, hi, slot_id, start) AS (
+              SELECT value ->> 0, value ->> 1, value ->> 2, value ->> 3, value ->> 4
+              FROM json_each(${windowPieces(pieces, 0, end)})
+            ), path(id, position) AS (
+              SELECT s.id, w.start + s.depth - w.lo
+              FROM w CROSS JOIN slots s ON s.chain_id = w.chain_id AND s.depth BETWEEN w.lo AND w.hi
+              WHERE w.slot_id IS NULL
+              UNION ALL SELECT w.slot_id, w.start FROM w WHERE w.slot_id IS NOT NULL
+            )
+            SELECT ${selectCols}`
+        : yield* sql<{
+            slot_id: string
+            depth: number
+            position: number
+            visible_version_id: string | null
+            shown_version_id: string | null
+            amend_count: number
+          }>`${pathSegments(sql, chatId, leaf, null)},
+            path(id, position) AS (
+              SELECT s.id, s.depth
+              FROM segments g
+              CROSS JOIN slots s ON s.chain_id = g.chain_id AND s.depth BETWEEN g.lo AND g.hi
+            )
+            SELECT ${selectCols}`
     return rows.map((r) => ({
       slotId: r.slot_id,
       depth: r.depth,
-      versionId: r.version_id,
-      amendCount: r.amend_count
+      position: r.position,
+      visibleVersionId: r.visible_version_id,
+      shownVersionId: r.shown_version_id,
+      amendCount: r.visible_version_id !== null ? r.amend_count : 0
     }))
   })
 
@@ -113,8 +167,9 @@ const toCompactionView = (row: CompactionRow): ProviderCompactionView => ({
 })
 
 /**
- * Validates that every recorded input of a `provider_compactions` row matches the active branch
- * path's exact slot order, selected version, and amend count (mirroring `lcmLayer.ts`).
+ * Validates that every recorded input of a `provider_compactions` row matches the active display
+ * path's exact visible slots, selected versions, and amend counts (invalidating on edits, swipes,
+ * exclusions/un-exclusions, deletions, or display-path insertions inside the covered span).
  */
 export const validCompactionsOnPath = (
   sql: SqlClient.SqlClient,
@@ -148,16 +203,16 @@ export const validCompactionsOnPath = (
         FROM provider_compaction_inputs
         WHERE compaction_id = ${row.id}
         ORDER BY ordinal ASC`
-      const expectedSpan = last.index - first.index + 1
-      if (inputs.length === 0 || inputs.length !== expectedSpan) continue
+      const visibleSpan = path.slice(first.index, last.index + 1).filter((p) => p.visibleVersionId !== null)
+      if (inputs.length === 0 || inputs.length !== visibleSpan.length) continue
       let ok = true
       for (let i = 0; i < inputs.length; i++) {
         const inp = inputs[i]!
-        const expectedSlot = path[first.index + i]
+        const expectedSlot = visibleSpan[i]
         if (
           !expectedSlot ||
           expectedSlot.slotId !== inp.slot_id ||
-          expectedSlot.versionId !== inp.version_id ||
+          expectedSlot.visibleVersionId !== inp.version_id ||
           expectedSlot.amendCount !== inp.amend_count
         ) {
           ok = false
@@ -183,9 +238,9 @@ export const readPathTurnReminders = (
       const at = path.findIndex((p) => p.slotId === options.afterSlotId)
       if (at >= 0) startIdx = at + 1
     }
-    const slice = path.slice(startIdx)
+    const slice = path.slice(startIdx).filter((p) => p.shownVersionId !== null)
     if (slice.length === 0) return [] as ReadonlyArray<TurnReminder>
-    const versionSet = new Set(slice.map((p) => p.versionId))
+    const versionSet = new Set(slice.map((p) => p.shownVersionId!))
     const order = new Map(slice.map((p, idx) => [p.slotId, idx]))
     const rows = yield* sql<{
       id: string
@@ -378,51 +433,113 @@ export const makeThinkingPreservationWriteHandlers = (bin: Bin) =>
         inputs
       }) =>
         Effect.gen(function* () {
+          const refused = (message: string) =>
+            new StorageError({ operation: "CompleteProviderCompactionJob", reason: "constraint", message })
           const [job] = yield* sql<{
             chat_id: string
+            fork_id: string | null
+            level: number
+            rollout_id: string | null
             first_slot_id: string
             last_slot_id: string
+            audience_json: string | null
           }>`
-            SELECT j.chat_id, j.first_slot_id, j.last_slot_id
+            SELECT j.chat_id, j.fork_id, j.level, j.rollout_id, j.first_slot_id, j.last_slot_id, j.audience_json
             FROM summarization_jobs j JOIN chats c ON c.id = j.chat_id
             WHERE j.id = ${jobId} AND c.owner_user_id = ${userId} AND c.deleted_at IS NULL AND j.status = 'processing'`
           if (!job) return yield* new NotFound({ entity: "summary job", id: jobId })
-          const id = uuidv7()
-          const now = Date.now()
+          if (job.level !== 1 || job.audience_json !== null)
+            return yield* refused("Provider compaction is only valid for shared level-1 summary jobs")
+          const [rollout] = yield* sql`
+            SELECT id FROM rollouts
+            WHERE id = ${rolloutId} AND chat_id = ${job.chat_id} AND status = 'running' AND kind = 'summarize'`
+          if (!rollout) return yield* new NotFound({ entity: "summary rollout", id: rolloutId })
+          if (job.rollout_id !== null) {
+            const [payload] = yield* sql<{
+              context_snapshot_json: string | null
+              context_snapshot_blob: Uint8Array | null
+            }>`SELECT context_snapshot_json, context_snapshot_blob FROM rollout_payloads WHERE rollout_id = ${rolloutId}`
+            const request = payload
+              ? ((yield* hydratePayloadValue<ContextSnapshot>(
+                  sql,
+                  payload.context_snapshot_json,
+                  payload.context_snapshot_blob
+                )) ?? undefined)
+              : undefined
+            const frozen = request?.summaryJob
+            if (
+              job.rollout_id !== rolloutId ||
+              frozen?.id !== jobId ||
+              JSON.stringify(frozen.inputs) !== JSON.stringify(inputs)
+            )
+              return yield* refused("Completion must use the inputs frozen for this job's active request")
+          }
+          // Validate display-path root coverage or strict adjacency to an active same-scope parent.
+          // Never mutate the parent compaction's status so sibling forks and rollback remain intact.
+          const path = yield* activePathSlots(sql, job.chat_id, job.last_slot_id).pipe(
+            inFork(sql, job.chat_id, job.fork_id, job.last_slot_id)
+          )
+          const bySlot = new Map<string, number>()
+          path.forEach((p, idx) => bySlot.set(p.slotId, idx))
+          const jFirstIdx = bySlot.get(job.first_slot_id)
+          const jLastIdx = bySlot.get(job.last_slot_id)
+          if (jFirstIdx === undefined || jLastIdx === undefined || jLastIdx < jFirstIdx)
+            return yield* refused("Compaction job range is not on the active display path")
           const validInputs = inputs.filter((i): i is { slotId: SlotId; versionId: VersionId; amendCount: number } =>
             i.versionId !== null
           )
+          if (validInputs.length === 0) return yield* refused("Compaction job has no visible message inputs")
           let effectiveFirstSlotId: string = job.first_slot_id
-          let combinedInputs: ReadonlyArray<{ readonly slotId: string; readonly versionId: string; readonly amendCount: number }> =
-            validInputs
+          let combinedInputs: ReadonlyArray<{
+            readonly slotId: string
+            readonly versionId: string
+            readonly amendCount: number
+          }> = validInputs
           if (parentCompactionId) {
-            const [parentRow] = yield* sql<CompactionRow>`
-              SELECT * FROM provider_compactions WHERE id = ${parentCompactionId} AND chat_id = ${job.chat_id}`
-            if (parentRow) {
-              const parentInputs = yield* sql<{
-                slot_id: string
-                version_id: string
-                amend_count: number
-              }>`
-                SELECT slot_id, version_id, amend_count
-                FROM provider_compaction_inputs
-                WHERE compaction_id = ${parentCompactionId}
-                ORDER BY ordinal ASC`
-              if (parentInputs.length > 0) {
-                effectiveFirstSlotId = parentRow.first_slot_id
-                const seen = new Set(parentInputs.map((p) => p.slot_id))
-                combinedInputs = [
-                  ...parentInputs.map((p) => ({
-                    slotId: p.slot_id,
-                    versionId: p.version_id,
-                    amendCount: p.amend_count
-                  })),
-                  ...validInputs.filter((v) => !seen.has(v.slotId))
-                ]
-              }
-              yield* sql`UPDATE provider_compactions SET status = 'superseded' WHERE id = ${parentCompactionId}`
-            }
+            const validParents = yield* validCompactionsOnPath(sql, job.chat_id, path, {
+              stageId,
+              scopeKey,
+              activeOnly: true
+            })
+            const parentRow = validParents.find((r) => r.id === parentCompactionId)
+            if (!parentRow)
+              return yield* refused("Parent provider compaction is not active and valid on this branch path")
+            const pFirstIdx = bySlot.get(parentRow.first_slot_id)
+            const pLastIdx = bySlot.get(parentRow.last_slot_id)
+            if (pFirstIdx === undefined || pLastIdx === undefined || pLastIdx >= jFirstIdx)
+              return yield* refused("Parent provider compaction does not precede this chunk")
+            // Parent must start at root (no uncovered visible slot before it) and be adjacent to this chunk.
+            const uncoveredBeforeParent = path.slice(0, pFirstIdx).some((p) => p.visibleVersionId !== null)
+            const uncoveredGap = path.slice(pLastIdx + 1, jFirstIdx).some((p) => p.visibleVersionId !== null)
+            if (uncoveredBeforeParent || uncoveredGap)
+              return yield* refused("Chained provider compaction requires contiguous root coverage with no gap")
+            const parentInputs = yield* sql<{
+              slot_id: string
+              version_id: string
+              amend_count: number
+            }>`
+              SELECT slot_id, version_id, amend_count
+              FROM provider_compaction_inputs
+              WHERE compaction_id = ${parentCompactionId}
+              ORDER BY ordinal ASC`
+            effectiveFirstSlotId = parentRow.first_slot_id
+            const seen = new Set(parentInputs.map((p) => p.slot_id))
+            combinedInputs = [
+              ...parentInputs.map((p) => ({
+                slotId: p.slot_id,
+                versionId: p.version_id,
+                amendCount: p.amend_count
+              })),
+              ...validInputs.filter((v) => !seen.has(v.slotId))
+            ]
+          } else {
+            // Standalone native compaction must cover from the beginning of visible history.
+            const uncoveredBefore = path.slice(0, jFirstIdx).some((p) => p.visibleVersionId !== null)
+            if (uncoveredBefore)
+              return yield* refused("Standalone provider compaction must cover from the start of history")
           }
+          const id = uuidv7()
+          const now = Date.now()
           yield* sql`INSERT INTO provider_compactions ${sql.insert({
             id,
             chat_id: job.chat_id,
@@ -476,25 +593,18 @@ export const makeThinkingPreservationWriteHandlers = (bin: Bin) =>
               reason: "constraint",
               message: "Opaque encrypted compactions have no readable summary text to convert."
             })
-          const inputs = yield* sql<{
-            ordinal: number
-            slot_id: string
-            version_id: string
-            amend_count: number
-          }>`
-            SELECT ordinal, slot_id, version_id, amend_count
-            FROM provider_compaction_inputs
-            WHERE compaction_id = ${compactionId}
-            ORDER BY ordinal ASC`
-          const [chainCount] = yield* sql<{ n: number }>`
-            WITH RECURSIVE chain(id, parent_slot_id, n) AS (
-              SELECT id, parent_slot_id, 1 FROM slots WHERE id = ${row.last_slot_id} AND chat_id = ${chatId}
-              UNION ALL
-              SELECT s.id, s.parent_slot_id, c.n + 1 FROM slots s JOIN chain c ON s.id = c.parent_slot_id
-              WHERE c.id <> ${row.first_slot_id} AND s.chat_id = ${chatId} AND c.n < 10000
-            )
-            SELECT n FROM chain WHERE id = ${row.first_slot_id} LIMIT 1`
-          const summarySlotCount = chainCount?.n ?? Math.max(1, row.slot_count)
+          const path = yield* activePathSlots(sql, chatId, row.last_slot_id)
+          const validRows = yield* validCompactionsOnPath(sql, chatId, path, { activeOnly: true })
+          if (!validRows.some((r) => r.id === compactionId))
+            return yield* new StorageError({
+              operation: "ConvertProviderCompaction",
+              reason: "constraint",
+              message: "This compaction no longer matches the current branch path and cannot be converted."
+            })
+          const firstIdx = path.findIndex((p) => p.slotId === row.first_slot_id)
+          const lastIdx = path.findIndex((p) => p.slotId === row.last_slot_id)
+          const displaySpan = firstIdx >= 0 && lastIdx >= firstIdx ? path.slice(firstIdx, lastIdx + 1) : []
+          const summarySlotCount = Math.max(1, displaySpan.length || row.slot_count)
           const summaryId = uuidv7()
           const revisionId = uuidv7()
           const now = Date.now()
@@ -526,13 +636,13 @@ export const makeThinkingPreservationWriteHandlers = (bin: Bin) =>
             swipe_of: null,
             swipe_pinned: 0
           })}`
-          for (const input of inputs) {
+          for (const [ordinal, slot] of displaySpan.entries()) {
             yield* sql`INSERT INTO summary_inputs ${sql.insert({
               summary_id: summaryId,
-              ordinal: input.ordinal,
-              slot_id: input.slot_id,
-              version_id: input.version_id,
-              amend_count: input.amend_count
+              ordinal,
+              slot_id: slot.slotId,
+              version_id: slot.visibleVersionId,
+              amend_count: slot.visibleVersionId !== null ? slot.amendCount : 0
             })}`
           }
           yield* sql`UPDATE summaries SET sealed = 1 WHERE id = ${summaryId}`
@@ -599,8 +709,9 @@ export const makeThinkingPreservationReadHandlers = Effect.gen(function* () {
       Effect.gen(function* () {
         yield* ownedChat(sql, userId, chatId)
         const path = yield* activePathSlots(sql, chatId, leafSlotId ?? null)
-        if (path.length === 0) return []
-        const bySlot = new Map(path.map((p, idx) => [p.slotId, { idx, versionId: p.versionId }]))
+        const live = path.filter((p) => p.shownVersionId !== null)
+        if (live.length === 0) return []
+        const bySlot = new Map(live.map((p, idx) => [p.slotId, { idx, versionId: p.shownVersionId! }]))
         const rows = yield* sql<{
           slot_id: string
           version_id: string
@@ -614,7 +725,7 @@ export const makeThinkingPreservationReadHandlers = Effect.gen(function* () {
           FROM stage_rollouts sr
           LEFT JOIN rollout_payloads p ON p.rollout_id = sr.rollout_id
           WHERE sr.chat_id = ${chatId} AND sr.stage_id = ${stageId}
-            AND sr.slot_id IN ${sql.in(path.map((p) => p.slotId))}`
+            AND sr.slot_id IN ${sql.in(live.map((p) => p.slotId))}`
         return rows
           .filter((r) => bySlot.get(r.slot_id)?.versionId === r.version_id)
           .sort((a, b) => (bySlot.get(a.slot_id)?.idx ?? 0) - (bySlot.get(b.slot_id)?.idx ?? 0))

@@ -106,6 +106,7 @@ import { loadedSet, loadPoints, selfLoaded, type Skill, type ToolLoadingWire } f
 import { executionRegistry } from "../execution.ts"
 import { DEFAULT_MAX_IMAGES } from "../assembler/images.ts"
 import { claudeBoundThinking } from "../providers/claudeThinking.ts"
+import { compactionScopeForModel } from "../providers/compaction.ts"
 
 /** What an agent turn needs beyond a plain reply's. */
 export interface AgentRun {
@@ -482,6 +483,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
         ? { ...basePrefix, breakpoints: [...new Set([...basePrefix.breakpoints, ...run.checkpoints])] }
         : basePrefix
       let activePrefix = prefix
+      let activeProviderCompaction = generation.request.providerCompaction
 
       /** Switch and pin the rollout to the next attempt's model (sticky for the rest of this rollout). */
       const switchToRefusalAttempt = async (attempt: {
@@ -497,21 +499,83 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
             runPromise(run.reader.GetModel({ userId: request.userId, modelId: attempt.model }))
           ])
           const kindEntry = Option.isSome(registry) ? registry.value.kinds.get(conn.kind) : undefined
-          const resolvedMeta = resolveModel(fetched.key, fetched.upstream, fetched.overrides)
+          const resolvedMeta = resolveModel(
+            fetched.key,
+            fetched.upstream,
+            fetched.overrides,
+            conn.compat,
+            conn.providerSettings,
+            { ...conn, provider: conn.provider }
+          )
           const nextModel: ModelInput = {
             ...activeModel,
             connectionId: conn.id,
+            ...(conn.cacheRevision !== undefined ? { connectionRevision: conn.cacheRevision } : {}),
             modelId: fetched.id,
             kind: conn.kind,
+            provider: conn.provider,
             api: kindEntry?.api ?? activeModel.api,
             key: fetched.key,
+            maxImages: resolvedMeta.maxImages.value,
+            thinkingBinding: resolvedMeta.thinkingBinding.value,
+            thinkingBindingSource: resolvedMeta.thinkingBinding.source,
             context: resolvedMeta.context.value,
             maxOutput: resolvedMeta.maxOutput.value,
             settings: resolvedMeta.settings
           }
           activeModel = nextModel
           activeTarget = { ...nextModel, provider: kindEntry?.piProvider }
-          const nextBase = providerRequest(resolved, nextModel)
+          // Reconcile native provider compaction when refusal retry switches connection/model/scope:
+          // never inject an artifact into a mismatched scope; degrade readable Anthropic compactions
+          // inline or reassemble full history for opaque compactions so covered turns are never lost.
+          let resolvedForAttempt = resolved
+          const origComp = generation.request.providerCompaction
+          const nextScope = compactionScopeForModel(nextModel)
+          if (origComp && !origComp.degraded && origComp.scopeKey !== nextScope) {
+            activeProviderCompaction = undefined
+            if (origComp.contentText?.trim()) {
+              const firstNonSystem = resolved.messages.findIndex((m) => m.role !== "system")
+              const insertAt = firstNonSystem < 0 ? resolved.messages.length : firstNonSystem
+              const handoffMsg = {
+                role: "user" as const,
+                content: `<summary level="1" from="1" to="${origComp.slotCount}">\n${origComp.contentText}\n</summary>`
+              }
+              resolvedForAttempt = {
+                ...resolved,
+                messages: [
+                  ...resolved.messages.slice(0, insertAt),
+                  handoffMsg,
+                  ...resolved.messages.slice(insertAt)
+                ]
+              }
+            } else {
+              // Opaque compaction (e.g. OpenAI encrypted) cannot cross connections: reassemble
+              // context for the target model so uncovered raw history is restored.
+              try {
+                const reassembled = await runPromise(
+                  run.reader.AssembleContext({
+                    userId: request.userId,
+                    chatId: request.chatId,
+                    slotId: request.slotId,
+                    versionId: working.versionId,
+                    ...(request.forkId !== undefined ? { forkId: request.forkId } : {}),
+                    model: { connection: attempt.connection, model: attempt.model },
+                    now: Date.now(),
+                    timeZone: "UTC",
+                    frozen: null
+                  })
+                )
+                const reGen = JSON.parse(reassembled.generation) as Generation
+                resolvedForAttempt = await runPromise(input.resolveImages({ ...reGen.request, prefill: null }))
+                activeProviderCompaction = reGen.request.providerCompaction
+              } catch {
+                // Keep resolvedForAttempt with activeProviderCompaction cleared if reassembly fails.
+              }
+            }
+          } else {
+            activeProviderCompaction = origComp
+          }
+          const nextBase = providerRequest(resolvedForAttempt, nextModel)
           activePrefix = run.checkpoints?.length
             ? { ...nextBase, breakpoints: [...new Set([...nextBase.breakpoints, ...run.checkpoints])] }
             : nextBase
@@ -1066,9 +1130,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                   ...(replyRoom !== undefined ? { replyRoom } : {}),
                   ...(activePrefix.reasoning ? { reasoning: activePrefix.reasoning } : {}),
                   ...(generation.request.replayReasoning ? { replayReasoning: true } : {}),
-                  ...(generation.request.providerCompaction
-                    ? { providerCompaction: generation.request.providerCompaction }
-                    : {}),
+                  ...(activeProviderCompaction ? { providerCompaction: activeProviderCompaction } : {}),
                   sessionId: request.chatId,
                   payload: cappedWithTools ? { ...wire.payload, ...finalRequest } : wire.payload,
                   breakpoints: wire.breakpoints,
