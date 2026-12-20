@@ -1,9 +1,14 @@
-// Hiding a version's thinking from the model (SetThinkingHidden), in a group of its own:
-// AppCoreApi is at TypeScript's instantiation depth (TS2589).
+// Thinking controls, thinking-preservation settings, turn reminders, and provider-native
+// compactions, in a group of their own: AppCoreApi is at TypeScript's instantiation depth (TS2589).
 import { Schema } from "effect"
 import { Rpc, RpcGroup } from "effect/rpc"
-import { ForkId, PathEntry, ThinkingPart, VersionId } from "./chat.ts"
+import { ChatId, ForkId, PathEntry, SlotId, ThinkingPart, VersionId } from "./chat.ts"
 import { NotFound, ServerError } from "./errors.ts"
+import {
+  ProviderCompactionView,
+  ThinkingPreservationChange,
+  TurnReminder
+} from "./thinkingPreservation.ts"
 
 export class ThinkingApi extends RpcGroup.make(
   /**
@@ -21,6 +26,40 @@ export class ThinkingApi extends RpcGroup.make(
       hidden: Schema.Boolean
     },
     success: PathEntry,
+    error: Schema.Union([NotFound, ServerError])
+  }),
+  /** Updates this chat's thinking-preservation & context-discipline settings (`thinking.settings`). */
+  Rpc.make("ChangeThinkingSettings", {
+    payload: { chatId: ChatId, forkId: Schema.optionalKey(Schema.NullOr(ForkId)), change: ThinkingPreservationChange },
+    success: Schema.Void,
+    error: Schema.Union([NotFound, ServerError])
+  }),
+  /** Lists immutable per-turn reminders persisted along the active branch path. */
+  Rpc.make("ListTurnReminders", {
+    payload: {
+      chatId: ChatId,
+      forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
+      leafSlotId: Schema.optionalKey(Schema.NullOr(SlotId)),
+      stageId: Schema.optionalKey(Schema.String)
+    },
+    success: Schema.Array(TurnReminder),
+    error: Schema.Union([NotFound, ServerError])
+  }),
+  /** Lists valid provider-native compactions along the active branch path (Summaries UI). */
+  Rpc.make("ListProviderCompactions", {
+    payload: {
+      chatId: ChatId,
+      forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
+      leafSlotId: Schema.optionalKey(Schema.NullOr(SlotId)),
+      stageId: Schema.optionalKey(Schema.String)
+    },
+    success: Schema.Array(ProviderCompactionView),
+    error: Schema.Union([NotFound, ServerError])
+  }),
+  /** Converts a readable signed provider compaction into a normal editable LCM summary (strips signature). */
+  Rpc.make("ConvertProviderCompaction", {
+    payload: { chatId: ChatId, compactionId: Schema.String },
+    success: Schema.Struct({ summaryId: Schema.String, revisionId: Schema.String }),
     error: Schema.Union([NotFound, ServerError])
   })
 ) {}

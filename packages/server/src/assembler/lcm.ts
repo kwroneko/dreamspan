@@ -5,6 +5,9 @@ import { AssemblySources, need, type AssemblerStage } from "./pipeline.ts"
 import { historyLeafOf } from "./types.ts"
 import { layerKnown } from "./knowledge.ts"
 import { STRETCH_VIEW } from "@dreamspan/shared/knowledge.ts"
+import { compactionScopeKey, selectActiveCompaction } from "../providers/compaction.ts"
+import type { SummaryId, SummaryRevisionId } from "@dreamspan/shared/lcm.ts"
+import type { ChatId, SlotId } from "@dreamspan/shared/chat.ts"
 
 /** One summary as its own message's text (DESIGN §8: separate blocks placed like the history). */
 export const summaryBlock = (s: Pick<Summary, "level" | "from" | "to" | "content">) =>
@@ -33,7 +36,68 @@ export const lcmStage: AssemblerStage = {
           : stretch
             ? [...new Set([...(stretch.aliases ?? [stretch.viewer]), STRETCH_VIEW])]
             : undefined
-      const layer = yield* sources.summaryLayer(leaf, identities)
+      let layer = yield* sources.summaryLayer(leaf, identities)
+      // Provider-native compaction (Anthropic signed / OpenAI encrypted) + cross-provider handoff & switch-back.
+      if (!assembly.request.summarizing && sources.providerCompactions && assembly.model) {
+        const { compactions, slotDepths } = yield* sources.providerCompactions(leaf, assembly.request.agent?.stageId)
+        if (compactions.length > 0) {
+          const scopeKey = compactionScopeKey({
+            kind: assembly.model.kind,
+            provider: assembly.model.provider,
+            api: assembly.model.api,
+            connectionId: assembly.model.connectionId,
+            key: assembly.model.key
+          })
+          const active = selectActiveCompaction(compactions, scopeKey, slotDepths, layer.cursorDepth)
+          if (active) {
+            const compDepth = slotDepths.get(active.lastSlotId) ?? layer.cursorDepth
+            assembly.providerCompaction = active
+            if (active.degraded && active.contentText) {
+              // Cross-provider Anthropic handoff: inject readable summary text directly (zero extra call).
+              const handoffSummary: Summary = {
+                id: active.id as typeof SummaryId.Type,
+                chatId: need(assembly, "target").chatId as ChatId,
+                level: 1,
+                from: 1,
+                to: compDepth + 1,
+                firstSlotId: active.firstSlotId as SlotId,
+                lastSlotId: active.lastSlotId as SlotId,
+                slotCount: active.slotCount,
+                status: "complete",
+                revisionId: active.id as typeof SummaryRevisionId.Type,
+                revisionNumber: 1,
+                origin: "generated",
+                content: active.contentText,
+                tokenCount: active.tokenCount ?? Math.ceil(active.contentText.length / 4),
+                inputTokenCount: null,
+                fresh: true,
+                rowVersion: 1,
+                createdAt: 0,
+                inputs: [],
+                children: []
+              } as unknown as Summary
+              layer = {
+                ...layer,
+                summaries: [
+                  handoffSummary,
+                  ...layer.summaries.filter((s) => (slotDepths.get(s.firstSlotId) ?? -1) > compDepth)
+                ],
+                cursor: compDepth >= layer.cursorDepth ? active.lastSlotId : layer.cursor,
+                cursorDepth: Math.max(layer.cursorDepth, compDepth)
+              }
+            } else {
+              // Same-provider native compaction: advance cursor past compacted turns so kept turns
+              // k+1..N follow the signed/encrypted compaction block with their signatures intact.
+              layer = {
+                ...layer,
+                summaries: layer.summaries.filter((s) => (slotDepths.get(s.firstSlotId) ?? -1) > compDepth),
+                cursor: compDepth >= layer.cursorDepth ? active.lastSlotId : layer.cursor,
+                cursorDepth: Math.max(layer.cursorDepth, compDepth)
+              }
+            }
+          }
+        }
+      }
       // A source without views (a fixture) gives the shared layer: withheld where it covers what
       // the speaker missed.
       if (

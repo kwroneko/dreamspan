@@ -14,6 +14,7 @@ import { ChatHub } from "../chat/ChatHub.ts"
 import { Reader, Writer } from "../db/Database.ts"
 import type { SummaryJob } from "../db/lcmJobs.ts"
 import { ProviderError, Providers } from "../providers/Providers.ts"
+import { nativeCompactionFormat } from "../providers/compaction.ts"
 import { JudgeUnavailable } from "../decision/RefusalJudge.ts"
 import { SummaryChecks } from "./OutputChecks.ts"
 import { clipSummary } from "./summaryTool.ts"
@@ -196,6 +197,66 @@ export function makeSummarizer(pool: boolean) {
             description: t.description,
             parameters: t.parameters as import("@earendil-works/pi-ai").Tool["parameters"]
           }))
+          // Opportunistic provider-native compaction (Anthropic compact-2026-09-04 / OpenAI /responses/compact):
+          // when enabled and supported by the active model/provider on a level-1 job, run native compaction
+          // first and fall back seamlessly to standard LCM if unsupported or refused.
+          if (
+            snapshot.summaryJob?.providerCompaction &&
+            job.level === 1 &&
+            nativeCompactionFormat({ kind: model.kind, api: model.api }) !== null
+          ) {
+            // Strip the trailing LCM summary instruction message before native compaction so
+            // `coveredPrefixHash` matches the exact real pre-compaction messages `[0..k]`.
+            const rawForCompact =
+              hydrated.messages.length > 1
+                ? { ...hydrated, messages: hydrated.messages.slice(0, -1) }
+                : hydrated
+            const compactWire = providerRequest(rawForCompact, model)
+            const compactReq = rolloutRequest(
+              compactWire,
+              model.api,
+              [],
+              workshopPiTools.length ? workshopPiTools : undefined
+            )
+            const compacted = yield* providers
+              .compact({
+                userId: job.userId,
+                connectionId: model.connectionId as ConnectionId,
+                modelId: model.modelId as ModelId,
+                payload: compactReq.payload,
+                instructions: snapshot.summaryJob.tail,
+                attribution: { chatId: job.chatId, rolloutId: id }
+              })
+              .pipe(
+                Effect.tapError((error) =>
+                  Effect.logWarning(
+                    `Provider-native compaction unavailable for ${model.key} (${model.kind}); falling back to LCM`,
+                    error.message
+                  )
+                ),
+                Effect.option
+              )
+            if (compacted._tag === "Some") {
+              yield* writer.CompleteProviderCompactionJob({
+                userId: job.userId,
+                jobId: job.id,
+                rolloutId: id,
+                scopeKey: compacted.value.scopeKey,
+                providerKind: compacted.value.providerKind,
+                modelId: model.modelId,
+                format: compacted.value.format,
+                contentText: compacted.value.contentText,
+                payloadJson: compacted.value.payloadJson,
+                coveredPrefixHash: compacted.value.coveredPrefixHash,
+                tokenCount: compacted.value.tokenCount,
+                inputTokens: compacted.value.inputTokens,
+                stageId: "",
+                inputs: snapshot.summaryJob.inputs
+              })
+              hub.publish(job.chatId, { _tag: "Reload" })
+              return
+            }
+          }
           const summaryTools =
             workshopPiTools.length > 0
               ? [

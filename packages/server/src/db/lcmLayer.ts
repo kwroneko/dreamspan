@@ -7,6 +7,7 @@ import type { SqlClient } from "effect/sql"
 import { readSummary, SummaryReads, primeSummaryReads } from "./lcmReads.ts"
 import { audienceScope, firstUnknownPosition, inputsKnown } from "./lcmAudience.ts"
 import { slotDeletedIn, viewAt } from "./forkState.ts"
+import { activePathSlots, validCompactionsOnPath } from "./thinkingPreservation.ts"
 
 import {
   followsInDisplay,
@@ -373,7 +374,20 @@ const selectLayer = (
       selected.unshift(summary)
       expected = summary.from - 1
     }
-    if (expected !== 0) selected = []
+    if (expected !== 0) {
+      // Allow an LCM layer to seamlessly continue right after an active provider-native
+      // compaction covering [1..expected] (e.g. after switching models or falling back to LCM).
+      let coveredByCompaction = false
+      if (expected !== undefined && expected > 0 && leaf !== null) {
+        const compPath = yield* activePathSlots(sql, chatId, leaf)
+        const comps = yield* validCompactionsOnPath(sql, chatId, compPath, { stageId: "", activeOnly: true })
+        if (comps.length > 0) {
+          const depthBySlot = new Map(compPath.map((p, idx) => [p.slotId, idx + 1]))
+          coveredByCompaction = comps.some((c) => depthBySlot.get(c.last_slot_id) === expected)
+        }
+      }
+      if (!coveredByCompaction) selected = []
+    }
     // Candidate projections omit L1 inputs; expose only complete summary DTOs to consumers.
     selected = yield* Effect.forEach(selected, (s) =>
       Effect.map(readSummary(sql, userId, s.id, undefined, undefined, shown ?? undefined), (full) =>

@@ -5549,6 +5549,33 @@ const ThinkingPreservationWriteOps = RpcGroup.make(
     success: ProviderCompactionView,
     error: Schema.Union([NotFound, StorageError])
   }),
+  Rpc.make("CompleteProviderCompactionJob", {
+    payload: {
+      userId: UserId,
+      jobId: Schema.String,
+      rolloutId: Schema.String,
+      scopeKey: Schema.String,
+      providerKind: Schema.String,
+      modelId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      parentCompactionId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      format: ProviderCompactionFormat,
+      contentText: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      payloadJson: Schema.String,
+      coveredPrefixHash: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      tokenCount: Schema.optionalKey(Schema.NullOr(Schema.Int)),
+      inputTokens: Schema.optionalKey(Schema.NullOr(Schema.Int)),
+      stageId: Schema.String,
+      inputs: Schema.Array(
+        Schema.Struct({
+          slotId: SlotId,
+          versionId: Schema.NullOr(VersionId),
+          amendCount: Schema.Int
+        })
+      )
+    },
+    success: ProviderCompactionView,
+    error: Schema.Union([NotFound, StorageError])
+  }),
   Rpc.make("ConvertProviderCompaction", {
     payload: {
       userId: UserId,

@@ -101,9 +101,9 @@ export const resolveThinkingPreservation = (
     readonly value: Omit<ResolvedThinkingPreservation, "from">[K]
     readonly source: "chat" | "account" | "builtin"
   } => {
-    const own = chat?.[key]
+    const own = chat?.[key] as Omit<ResolvedThinkingPreservation, "from">[K] | undefined
     if (own !== undefined) return { value: own, source: "chat" }
-    const def = account?.[key]
+    const def = account?.[key] as Omit<ResolvedThinkingPreservation, "from">[K] | undefined
     if (def !== undefined) return { value: def, source: "account" }
     return { value: builtin[key], source: "builtin" }
   }

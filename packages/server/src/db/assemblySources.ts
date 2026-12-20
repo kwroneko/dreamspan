@@ -92,6 +92,7 @@ import {
   slotPlace
 } from "./displayPath.ts"
 import { noteHistory } from "./noteHistory.ts"
+import { activePathSlots, validCompactionsOnPath } from "./thinkingPreservation.ts"
 import { withoutOrphanNoteActivations } from "./agentNotes.ts"
 import { withoutPurged } from "./stateRefs.ts"
 
@@ -496,6 +497,8 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
     messageCount: [] as Array<NonNullable<SourcePins["messageCount"]>[number]>,
     lcmDefaults: undefined as SourcePins["lcmDefaults"],
     thinkingDefaults: undefined as SourcePins["thinkingDefaults"],
+    providerCompactions: undefined as SourcePins["providerCompactions"],
+    slotDepths: undefined as SourcePins["slotDepths"],
     imageTokenFacts: undefined as SourcePins["imageTokenFacts"]
   }
 
@@ -1264,6 +1267,32 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
         pins.thinkingDefaults = read.thinkingDefaults ?? null
         return pins.thinkingDefaults
       }),
+    providerCompactions: (leaf, stageId) =>
+      Effect.gen(function* () {
+        const path = yield* activePathSlots(sql, chatId, leaf)
+        const slotDepths = new Map(path.map((p) => [p.slotId, p.depth]))
+        const rows = yield* validCompactionsOnPath(sql, chatId, path, {
+          stageId: stageId ?? settings.stageId ?? "",
+          activeOnly: true
+        })
+        const compactions = rows.map((row) => ({
+          id: row.id,
+          scopeKey: row.scope_key,
+          providerKind: row.provider_kind,
+          format: row.format,
+          firstSlotId: row.first_slot_id,
+          lastSlotId: row.last_slot_id,
+          slotCount: row.slot_count,
+          contentText: row.content_text,
+          payloadJson: row.payload_json,
+          coveredPrefixHash: row.covered_prefix_hash,
+          tokenCount: row.token_count,
+          createdAt: row.created_at
+        }))
+        pins.providerCompactions = compactions
+        pins.slotDepths = [...slotDepths.entries()]
+        return { compactions, slotDepths }
+      }),
     preset: (chain) =>
       Effect.gen(function* () {
         if (settings.presetOverride) {
@@ -1435,6 +1464,11 @@ const replaySources = (
     historyStart: () => Effect.succeed(pins.historyStart ?? null),
     lcmDefaults: () => Effect.succeed(pins.lcmDefaults ?? null),
     thinkingDefaults: () => Effect.succeed(pins.thinkingDefaults ?? null),
+    providerCompactions: () =>
+      Effect.succeed({
+        compactions: pins.providerCompactions ?? [],
+        slotDepths: new Map(pins.slotDepths ?? [])
+      }),
     // A replay estimates images as the snapshot did; one from before this was pinned, by formula.
     imageTokenFacts: () => Effect.succeed(pins.imageTokenFacts ?? { counts: [], samples: [] }),
     historyRevision: (leaf, before) => Effect.succeed(pins.historyRevisions?.[keyOf(leaf, before)] ?? 0),

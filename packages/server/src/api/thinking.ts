@@ -1,7 +1,8 @@
-// Hiding a version's thinking from the model (@dreamspan/shared/thinkingApi.ts). Like hiding a
-// message, it's an edit: it changes what's sent next and starts nothing.
+// Thinking controls, thinking-preservation settings, turn reminders, and provider-native
+// compactions (@dreamspan/shared/thinkingApi.ts).
 import { CurrentUser } from "@dreamspan/shared/api.ts"
-import type { ForkId, ThinkingPart, VersionId } from "@dreamspan/shared/chat.ts"
+import type { ChatId, ForkId, SlotId, ThinkingPart, VersionId } from "@dreamspan/shared/chat.ts"
+import type { ThinkingPreservationChange } from "@dreamspan/shared/thinkingPreservation.ts"
 import { Effect } from "effect"
 import { ChatHub } from "../chat/ChatHub.ts"
 import { Reader, Writer } from "../db/Database.ts"
@@ -11,6 +12,7 @@ export const makeThinkingHandlers = Effect.gen(function* () {
   const reader = yield* Reader
   const writer = yield* Writer
   const hub = yield* ChatHub
+  const userId = Effect.map(CurrentUser, (u) => u.id)
   return {
     SetThinkingHidden: ({
       versionId,
@@ -24,11 +26,73 @@ export const makeThinkingHandlers = Effect.gen(function* () {
       readonly hidden: boolean
     }) =>
       Effect.gen(function* () {
-        const userId = (yield* CurrentUser).id
-        const written = yield* writer.SetThinkingHidden({ userId, versionId, part, forkId: forkId ?? null, hidden })
-        const { chatId, entry } = yield* reader.GetSlot({ userId, slotId: written.slotId, forkId: written.forkId })
+        const id = yield* userId
+        const written = yield* writer.SetThinkingHidden({ userId: id, versionId, part, forkId: forkId ?? null, hidden })
+        const { chatId, entry } = yield* reader.GetSlot({ userId: id, slotId: written.slotId, forkId: written.forkId })
         hub.publish(chatId, { _tag: "Slot", entry })
         return entry
-      }).pipe(Effect.uninterruptible, internal("SetThinkingHidden"))
+      }).pipe(Effect.uninterruptible, internal("SetThinkingHidden")),
+    ChangeThinkingSettings: ({
+      chatId,
+      change,
+      forkId
+    }: {
+      readonly chatId: ChatId
+      readonly change: ThinkingPreservationChange
+      readonly forkId?: ForkId | null
+    }) =>
+      Effect.gen(function* () {
+        const id = yield* userId
+        yield* writer.ChangeThinkingSettings({ userId: id, chatId, change, forkId: forkId ?? null })
+        hub.publish(chatId, { _tag: "State" })
+      }).pipe(internal("ChangeThinkingSettings")),
+    ListTurnReminders: ({
+      chatId,
+      forkId,
+      leafSlotId,
+      stageId
+    }: {
+      readonly chatId: ChatId
+      readonly forkId?: ForkId | null
+      readonly leafSlotId?: SlotId | null
+      readonly stageId?: string
+    }) =>
+      Effect.flatMap(userId, (id) =>
+        reader.ListTurnReminders({
+          userId: id,
+          chatId,
+          ...(forkId !== undefined ? { forkId } : {}),
+          ...(leafSlotId !== undefined ? { leafSlotId } : {}),
+          ...(stageId !== undefined ? { stageId } : {})
+        })
+      ).pipe(internal("ListTurnReminders")),
+    ListProviderCompactions: ({
+      chatId,
+      forkId,
+      leafSlotId,
+      stageId
+    }: {
+      readonly chatId: ChatId
+      readonly forkId?: ForkId | null
+      readonly leafSlotId?: SlotId | null
+      readonly stageId?: string
+    }) =>
+      Effect.flatMap(userId, (id) =>
+        reader.ListProviderCompactions({
+          userId: id,
+          chatId,
+          ...(forkId !== undefined ? { forkId } : {}),
+          ...(leafSlotId !== undefined ? { leafSlotId } : {}),
+          ...(stageId !== undefined ? { stageId } : {})
+        })
+      ).pipe(internal("ListProviderCompactions")),
+    ConvertProviderCompaction: ({ chatId, compactionId }: { readonly chatId: ChatId; readonly compactionId: string }) =>
+      Effect.gen(function* () {
+        const id = yield* userId
+        const result = yield* writer.ConvertProviderCompaction({ userId: id, chatId, compactionId })
+        hub.publish(chatId, { _tag: "State" })
+        hub.publish(chatId, { _tag: "Lcm" })
+        return result
+      }).pipe(internal("ConvertProviderCompaction"))
   }
 })

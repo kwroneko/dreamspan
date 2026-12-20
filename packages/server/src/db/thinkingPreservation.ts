@@ -18,7 +18,8 @@ import { eventApplies, forkAt, inFork, shownIn, slotDeletedIn, viewAt } from "./
 import { NotFound, StorageError, type ReadOps, type WriteOps } from "./ops.ts"
 import { pathSegments } from "./pathSegments.ts"
 import { query, transaction } from "./tx.ts"
-import { makeWriteHandlers } from "./writes.ts"
+import type { Bin } from "./bin.ts"
+import { makeGraphWrites } from "./graphWrites.ts"
 
 const ownedChat = (sql: SqlClient.SqlClient, userId: UserId, chatId: string) =>
   sql<{ id: string }>`SELECT id FROM chats WHERE id = ${chatId} AND owner_user_id = ${userId} AND deleted_at IS NULL`.pipe(
@@ -230,11 +231,10 @@ export const readPathTurnReminders = (
       )
   })
 
-export const makeThinkingPreservationWriteHandlers = (
-  graph: Pick<Effect.Success<ReturnType<typeof makeWriteHandlers>>, "insertStateEvent">
-) =>
+export const makeThinkingPreservationWriteHandlers = (bin: Bin) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
+    const graph = makeGraphWrites(sql, bin.drafts)
     return {
       ChangeThinkingSettings: ({ userId, chatId, forkId, change }) =>
         Effect.gen(function* () {
@@ -353,6 +353,73 @@ export const makeThinkingPreservationWriteHandlers = (
           return toCompactionView(row!)
         }).pipe(transaction(sql, "SaveProviderCompaction")),
 
+      CompleteProviderCompactionJob: ({
+        userId,
+        jobId,
+        rolloutId,
+        scopeKey,
+        providerKind,
+        modelId,
+        parentCompactionId,
+        format,
+        contentText,
+        payloadJson,
+        coveredPrefixHash,
+        tokenCount,
+        inputTokens,
+        stageId,
+        inputs
+      }) =>
+        Effect.gen(function* () {
+          const [job] = yield* sql<{
+            chat_id: string
+            first_slot_id: string
+            last_slot_id: string
+          }>`
+            SELECT j.chat_id, j.first_slot_id, j.last_slot_id
+            FROM summarization_jobs j JOIN chats c ON c.id = j.chat_id
+            WHERE j.id = ${jobId} AND c.owner_user_id = ${userId} AND c.deleted_at IS NULL AND j.status = 'processing'`
+          if (!job) return yield* new NotFound({ entity: "summary job", id: jobId })
+          const id = uuidv7()
+          const now = Date.now()
+          const validInputs = inputs.filter((i): i is { slotId: SlotId; versionId: VersionId; amendCount: number } =>
+            i.versionId !== null
+          )
+          yield* sql`INSERT INTO provider_compactions ${sql.insert({
+            id,
+            chat_id: job.chat_id,
+            scope_key: scopeKey,
+            provider_kind: providerKind,
+            model_id: modelId ?? null,
+            first_slot_id: job.first_slot_id,
+            last_slot_id: job.last_slot_id,
+            slot_count: Math.max(1, inputs.length),
+            parent_compaction_id: parentCompactionId ?? null,
+            format,
+            content_text: contentText ?? null,
+            payload_json: payloadJson,
+            covered_prefix_hash: coveredPrefixHash ?? null,
+            token_count: tokenCount ?? null,
+            input_tokens: inputTokens ?? null,
+            stage_id: stageId,
+            status: "active",
+            created_at: now
+          })}`
+          for (const [ordinal, input] of validInputs.entries()) {
+            yield* sql`INSERT INTO provider_compaction_inputs ${sql.insert({
+              compaction_id: id,
+              ordinal,
+              slot_id: input.slotId,
+              version_id: input.versionId,
+              amend_count: input.amendCount
+            })}`
+          }
+          yield* sql`UPDATE rollouts SET status = 'completed', updated_at = ${now}, completed_at = ${now} WHERE id = ${rolloutId}`
+          yield* sql`UPDATE summarization_jobs SET status = 'complete', updated_at = ${now} WHERE id = ${jobId}`
+          const [row] = yield* sql<CompactionRow>`SELECT * FROM provider_compactions WHERE id = ${id}`
+          return toCompactionView(row!)
+        }).pipe(transaction(sql, "CompleteProviderCompactionJob")),
+
       ConvertProviderCompaction: ({ userId, chatId, compactionId }) =>
         Effect.gen(function* () {
           yield* ownedChat(sql, userId, chatId)
@@ -375,6 +442,15 @@ export const makeThinkingPreservationWriteHandlers = (
             FROM provider_compaction_inputs
             WHERE compaction_id = ${compactionId}
             ORDER BY ordinal ASC`
+          const [chainCount] = yield* sql<{ n: number }>`
+            WITH RECURSIVE chain(id, parent_slot_id, n) AS (
+              SELECT id, parent_slot_id, 1 FROM slots WHERE id = ${row.last_slot_id} AND chat_id = ${chatId}
+              UNION ALL
+              SELECT s.id, s.parent_slot_id, c.n + 1 FROM slots s JOIN chain c ON s.id = c.parent_slot_id
+              WHERE c.id <> ${row.first_slot_id} AND s.chat_id = ${chatId} AND c.n < 10000
+            )
+            SELECT n FROM chain WHERE id = ${row.first_slot_id} LIMIT 1`
+          const summarySlotCount = chainCount?.n ?? Math.max(1, row.slot_count)
           const summaryId = uuidv7()
           const revisionId = uuidv7()
           const now = Date.now()
@@ -395,7 +471,7 @@ export const makeThinkingPreservationWriteHandlers = (
             selected_revision_id: revisionId,
             first_slot_id: row.first_slot_id,
             last_slot_id: row.last_slot_id,
-            slot_count: row.slot_count,
+            slot_count: summarySlotCount,
             status: "complete",
             rollout_id: null,
             batch_id: null,

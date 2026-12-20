@@ -149,6 +149,7 @@ import {
 } from "./modelLists.ts"
 import { type ProviderKindEntry, ProviderRegistry, type RequestTarget, type StableEndpoint } from "./registry.ts"
 import {
+  ANTHROPIC_COMPACT_BETA,
   bindThinking,
   carriesHistoryReplay,
   carriesSigned,
@@ -166,6 +167,15 @@ import {
   type ThinkingBinding,
   thinkingRecord
 } from "./thinkingBinding.ts"
+import {
+  type ActiveProviderCompaction,
+  compactionScopeKey,
+  computeAnthropicCoveredPrefixHash,
+  injectNativeCompaction,
+  nativeCompactionFormat,
+  parseAnthropicCompactionResponse,
+  parseOpenAICompactionResponse
+} from "./compaction.ts"
 import { TokenCountError, type TextCountRequest } from "./textCounters.ts"
 import { countingModelKey } from "./countingModel.ts"
 import { parseServiceAccount } from "./vertex.ts"
@@ -270,6 +280,11 @@ export interface StreamRequest {
     readonly replayReasoning?: boolean
     /** Map of Anthropic compaction signature key → covered rolling prefix hash for bindThinking. */
     readonly compactionPrefixes?: ReadonlyMap<string, string>
+    /** Active provider-native compaction block to inject before kept turns prior to bindThinking. */
+    readonly providerCompaction?: Pick<
+      ActiveProviderCompaction,
+      "format" | "payloadJson" | "coveredPrefixHash" | "degraded"
+    >
     readonly temperature?: number
     readonly sampling?: Readonly<Record<string, unknown>>
     readonly sessionId?: string
@@ -912,6 +927,30 @@ export interface ProvidersShape {
     readonly model?: string | null | undefined
   }) => Effect.Effect<TestResult, ProviderError | ServerError>
   readonly stream: (request: StreamRequest) => Stream.Stream<ProviderEvent, ProviderError | ServerError>
+  /** Executes provider-native compaction (Anthropic `compact-2026-09-04` or OpenAI `/responses/compact`). */
+  readonly compact: (request: {
+    readonly userId: UserId
+    readonly connectionId: ConnectionId
+    readonly modelId: ModelId
+    readonly payload: Readonly<Record<string, unknown>>
+    readonly instructions: string
+    readonly attribution: {
+      readonly chatId: ChatId | null
+      readonly rolloutId: string | null
+    }
+  }) => Effect.Effect<
+    {
+      readonly format: import("@dreamspan/shared/thinkingPreservation.ts").ProviderCompactionFormat
+      readonly scopeKey: string
+      readonly providerKind: string
+      readonly contentText: string | null
+      readonly payloadJson: string
+      readonly coveredPrefixHash: string | null
+      readonly tokenCount: number | null
+      readonly inputTokens: number | null
+    },
+    ProviderError | ServerError
+  >
   /**
    * One decision request (spec/AGENTIC.md §7) on a connection whose kind answers decisions:
    * sent once, with the connection's key, headers and route, and recorded in the ledger whether
@@ -3177,10 +3216,22 @@ export const layer = (options: ProvidersOptions = {}) =>
                   // Then what the provider refuses or needs for this model (compatibility shims).
                   const shimmed = applyShims(registry.shims.list(), transformed, target, retryError)
                   const limited = limitImages(shimmed.payload, effective.maxImages.value)
+                  // Inject active native compaction block (Anthropic signed / OpenAI encrypted)
+                  // before `bindThinking` so kept turns `k+1..N` verify against `coveredPrefixHash`.
+                  const withCompaction = options.providerCompaction
+                    ? injectNativeCompaction(prepared.api, limited, options.providerCompaction)
+                    : { payload: limited }
+                  const mergedCompactionPrefixes =
+                    options.compactionPrefixes || withCompaction.compactionPrefixes
+                      ? new Map([
+                          ...(options.compactionPrefixes ?? []),
+                          ...(withCompaction.compactionPrefixes ?? [])
+                        ])
+                      : undefined
                   // Last: signed thinking the provider would refuse is left out (thinkingBinding.ts).
                   const binding = registry.thinkingBindings.list().find((b) => b.appliesTo(target))
                   const bound = binding
-                    ? bindThinking(binding, limited, {
+                    ? bindThinking(binding, withCompaction.payload, {
                         context: request.context.messages,
                         connectionId: prepared.connection.id,
                         modelId: model.id,
@@ -3188,10 +3239,10 @@ export const layer = (options: ProvidersOptions = {}) =>
                         mode: bindingMode,
                         terms,
                         ...(replay ? { history: replay } : {}),
-                        ...(options.compactionPrefixes ? { compactionPrefixes: options.compactionPrefixes } : {}),
+                        ...(mergedCompactionPrefixes ? { compactionPrefixes: mergedCompactionPrefixes } : {}),
                         ...(terms.prefix ? { run: true } : {})
                       })
-                    : { payload: limited, dropped: 0, reason: null }
+                    : { payload: withCompaction.payload, dropped: 0, reason: null }
                   // Sending signed thinking to a bound-thinking model (earlier replies' reasoning,
                   // or a tool run's own) opts into the provider's own check, whatever the account's
                   // age: a block the check above let through wrongly is dropped (and reported), not
@@ -5156,6 +5207,235 @@ export const layer = (options: ProvidersOptions = {}) =>
             )
         })
 
+      const compact: ProvidersShape["compact"] = (req) =>
+        Effect.gen(function* () {
+          const [prepared, model] = yield* Effect.all([
+            prepare(req.userId, req.connectionId),
+            fromStorage(reader.GetModel({ userId: req.userId, modelId: req.modelId }))
+          ])
+          if (model.connectionId !== prepared.connection.id)
+            return yield* providerError("unusable", "That model belongs to a different connection.")
+          const format = nativeCompactionFormat({ kind: prepared.kind.id, api: prepared.api })
+          if (!format)
+            return yield* providerError(
+              "bad_request",
+              `Provider kind ${prepared.kind.id} (${prepared.api}) does not support native compaction.`
+            )
+          const scopeKey = compactionScopeKey({
+            kind: prepared.kind.id,
+            provider: prepared.provider,
+            api: prepared.api,
+            connectionId: prepared.connection.id,
+            key: model.key
+          })
+          const connectionStamp = createHash("sha256")
+            .update(
+              JSON.stringify([
+                prepared.kind.id,
+                prepared.provider,
+                prepared.api,
+                prepared.baseUrl,
+                prepared.apiKey,
+                prepared.headers,
+                prepared.settings,
+                model.overrides.settings?.routing ?? null,
+                model.overrides.settings?.unorouter ?? null,
+                model.overrides.settings?.inferhub ?? null,
+                model.overrides.settings?.naga ?? null,
+                null,
+                null,
+                null,
+                null
+              ])
+            )
+            .digest("hex")
+          const requestId = uuidv7() as LlmRequestId
+          return yield* limiter
+            .withSlot(
+              prepared.connection.id,
+              limitsOf(prepared),
+              () =>
+                Effect.gen(function* () {
+                  const allowed = yield* fromStorage(
+                    writer.OpenLlmRequest({
+                      userId: req.userId,
+                      request: {
+                        id: requestId,
+                        connectionId: prepared.connection.id,
+                        modelId: model.id,
+                        chatId: req.attribution.chatId,
+                        rolloutId: req.attribution.rolloutId,
+                        versionId: null,
+                        purpose: "summarize",
+                        api: prepared.api,
+                        provider: prepared.kind.piProvider,
+                        modelKey: model.key,
+                        startedAt: Date.now(),
+                        reservation: { tokens: 1024, cost: null, currency: null }
+                      }
+                    })
+                  )
+                  if (!allowed)
+                    return yield* providerError("budget_held", "The compaction request is held at its limit.")
+                  const doFetch = fetchFor(prepared, () => {})
+                  const base = prepared.baseUrl.replace(/\/+$/, "")
+                  let url: string
+                  let body: Record<string, unknown>
+                  let coveredPrefixHash: string | null = null
+                  const headers: Record<string, string> = {
+                    ...prepared.headers,
+                    "content-type": "application/json"
+                  }
+                  if (format === "anthropic_compaction") {
+                    url = base.endsWith("/v1") ? `${base}/messages` : `${base}/v1/messages`
+                    const { stream: _s, betas: _b, thinking: _t, ...rest } = req.payload
+                    void _s
+                    void _b
+                    void _t
+                    const preCompPayload: Record<string, unknown> = {
+                      ...rest,
+                      model: model.key
+                    }
+                    coveredPrefixHash = computeAnthropicCoveredPrefixHash(preCompPayload, {
+                      connectionId: prepared.connection.id,
+                      modelId: model.id,
+                      connectionStamp
+                    })
+                    body = {
+                      ...preCompPayload,
+                      max_tokens: typeof rest.max_tokens === "number" ? rest.max_tokens : 4096,
+                      stream: false,
+                      compaction: {
+                        type: "summarize",
+                        instructions: req.instructions
+                      }
+                    }
+                    headers["anthropic-version"] = "2023-06-01"
+                    const existingBeta = headers["anthropic-beta"]
+                    headers["anthropic-beta"] = existingBeta
+                      ? `${existingBeta},${ANTHROPIC_COMPACT_BETA}`
+                      : ANTHROPIC_COMPACT_BETA
+                    if (prepared.apiKey) {
+                      if (prepared.settings.auth === "bearer") headers["authorization"] = `Bearer ${prepared.apiKey}`
+                      else headers["x-api-key"] = prepared.apiKey
+                    }
+                  } else {
+                    url = base.endsWith("/responses") ? `${base}/compact` : `${base}/responses/compact`
+                    const input = Array.isArray(req.payload.input) ? req.payload.input : []
+                    body = {
+                      model: model.key,
+                      input,
+                      ...(req.instructions ? { instructions: req.instructions } : {})
+                    }
+                    if (prepared.apiKey) headers["authorization"] = `Bearer ${prepared.apiKey}`
+                  }
+                  const response = yield* Effect.tryPromise({
+                    try: () => doFetch(url, { method: "POST", headers, body: JSON.stringify(body) }),
+                    catch: (error) =>
+                      providerError("network", prepared.scrub(error instanceof Error ? error.message : String(error)))
+                  })
+                  const rawText = yield* Effect.tryPromise({
+                    try: () => response.text(),
+                    catch: (error) =>
+                      providerError("network", prepared.scrub(error instanceof Error ? error.message : String(error)))
+                  })
+                  if (!response.ok) {
+                    const err = providerError(
+                      response.status === 401 || response.status === 403
+                        ? "auth"
+                        : response.status === 429
+                          ? "rate_limited"
+                          : "bad_request",
+                      prepared.scrub(`Compaction failed (${response.status}): ${rawText.slice(0, 400)}`),
+                      { status: response.status }
+                    )
+                    yield* fromStorage(
+                      writer.CloseLlmRequest({
+                        userId: req.userId,
+                        request: {
+                          id: requestId,
+                          status: "failed",
+                          firstTokenAt: null,
+                          endedAt: Date.now(),
+                          responseModel: null,
+                          upstream: null,
+                          counts: {
+                            inputUncached: null,
+                            cacheRead: null,
+                            cacheWrite: null,
+                            cacheWriteLong: null,
+                            output: null,
+                            reasoning: null
+                          },
+                          usageSource: "none",
+                          rawUsage: null,
+                          reportedCost: null,
+                          cost: null,
+                          error: { class: err.reason, message: err.message }
+                        }
+                      })
+                    ).pipe(Effect.ignore)
+                    return yield* err
+                  }
+                  let parsedJson: unknown
+                  try {
+                    parsedJson = JSON.parse(rawText)
+                  } catch {
+                    return yield* providerError("unknown", "Compaction response was not valid JSON.")
+                  }
+                  const parsed =
+                    format === "anthropic_compaction"
+                      ? parseAnthropicCompactionResponse(parsedJson)
+                      : parseOpenAICompactionResponse(parsedJson)
+                  if (!parsed) {
+                    return yield* providerError(
+                      "bad_request",
+                      `Provider response did not include a ${format} block.`
+                    )
+                  }
+                  const nowTs = Date.now()
+                  yield* fromStorage(
+                    writer.CloseLlmRequest({
+                      userId: req.userId,
+                      request: {
+                        id: requestId,
+                        status: "complete",
+                        firstTokenAt: nowTs,
+                        endedAt: nowTs,
+                        responseModel: model.key,
+                        upstream: null,
+                        counts: {
+                          inputUncached: parsed.inputTokens,
+                          cacheRead: null,
+                          cacheWrite: null,
+                          cacheWriteLong: null,
+                          output: parsed.tokenCount,
+                          reasoning: null
+                        },
+                        usageSource: parsed.inputTokens !== null ? "reported" : "none",
+                        rawUsage: null,
+                        reportedCost: null,
+                        cost: null,
+                        error: null
+                      }
+                    })
+                  ).pipe(Effect.ignore)
+                  return {
+                    format: parsed.format,
+                    scopeKey,
+                    providerKind: prepared.kind.id,
+                    contentText: parsed.contentText,
+                    payloadJson: parsed.payloadJson,
+                    coveredPrefixHash,
+                    tokenCount: parsed.tokenCount,
+                    inputTokens: parsed.inputTokens
+                  }
+                }),
+              { kind: "inference", maxPauseMs: policy.maxDelayMs }
+            )
+            .pipe(Effect.mapError((error) => (error._tag === "ConnectionPausedError" ? pauseError(error) : error)))
+        })
+
       return Providers.of({
         estimateCost,
         estimateNextCost,
@@ -5164,6 +5444,7 @@ export const layer = (options: ProvidersOptions = {}) =>
         countTextTokens,
         decide,
         generateImage,
+        compact,
         kinds: () =>
           registry.kinds.list().map(
             (entry) =>

@@ -8,11 +8,6 @@ import { ObservedDeletion, Draft, DraftHistoryPolicy, DraftRestore, DraftState }
 import { NotFound, ServerError, StaleWrite } from "./errors.ts"
 import { idSchema } from "./id.ts"
 import { LcmDefaults, LcmSettings, LcmSettingsChange, LcmWhen, ModelChoice, SummaryPreset } from "./lcmSettings.ts"
-import {
-  ProviderCompactionView,
-  ThinkingPreservationChange,
-  TurnReminder
-} from "./thinkingPreservation.ts"
 import { RefId } from "./library.ts"
 import { ConnectionId, ModelId } from "./providers.ts"
 
@@ -276,6 +271,7 @@ export const LcmSettingsView = Schema.Struct({
   /** What applies, each field from the chat, the account default or the built-in. */
   resolved: Schema.Struct({
     enabled: Schema.Boolean,
+    providerCompaction: Schema.Boolean,
     withPreset: SummaryPreset,
     preset: Schema.NullOr(RefId),
     withNotes: Schema.Boolean,
@@ -678,40 +674,6 @@ export class LcmApi extends RpcGroup.make(
   Rpc.make("SetLcmEnabled", {
     payload: { chatId: ChatId, forkId: Schema.optionalKey(Schema.NullOr(ForkId)), enabled: Schema.Boolean },
     success: Schema.Void,
-    error: Schema.Union([NotFound, ServerError])
-  }),
-  /** Updates this chat's thinking-preservation & context-discipline settings (`thinking.settings`). */
-  Rpc.make("ChangeThinkingSettings", {
-    payload: { chatId: ChatId, forkId: Schema.optionalKey(Schema.NullOr(ForkId)), change: ThinkingPreservationChange },
-    success: Schema.Void,
-    error: Schema.Union([NotFound, ServerError])
-  }),
-  /** Lists immutable per-turn reminders persisted along the active branch path. */
-  Rpc.make("ListTurnReminders", {
-    payload: {
-      chatId: ChatId,
-      forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
-      leafSlotId: Schema.optionalKey(Schema.NullOr(SlotId)),
-      stageId: Schema.optionalKey(Schema.String)
-    },
-    success: Schema.Array(TurnReminder),
-    error: Schema.Union([NotFound, ServerError])
-  }),
-  /** Lists valid provider-native compactions along the active branch path (Summaries UI). */
-  Rpc.make("ListProviderCompactions", {
-    payload: {
-      chatId: ChatId,
-      forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
-      leafSlotId: Schema.optionalKey(Schema.NullOr(SlotId)),
-      stageId: Schema.optionalKey(Schema.String)
-    },
-    success: Schema.Array(ProviderCompactionView),
-    error: Schema.Union([NotFound, ServerError])
-  }),
-  /** Converts a readable signed provider compaction into a normal editable LCM summary (strips signature). */
-  Rpc.make("ConvertProviderCompaction", {
-    payload: { chatId: ChatId, compactionId: Schema.String },
-    success: Schema.Struct({ summaryId: Schema.String, revisionId: Schema.String }),
     error: Schema.Union([NotFound, ServerError])
   }),
   // --- The edit of a summary goes through a draft like any text field (ARCHITECTURE §3.10).

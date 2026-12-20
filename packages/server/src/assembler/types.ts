@@ -168,6 +168,8 @@ type BreakpointReason = "prefix" | "summary" | "history" | "pinned"
 
 export interface AssembledRequest {
   readonly workshop?: true
+  /** Active provider-native compaction (Anthropic signed or OpenAI encrypted) applied to this request. */
+  readonly providerCompaction?: import("../providers/compaction.ts").ActiveProviderCompaction
   readonly summaryStart?: number
   /** Pinned lore starts outside the Messages system parameter, independently of cache markers. */
   readonly pinnedStart?: number
@@ -496,6 +498,8 @@ export interface ContextSnapshot {
     readonly workshop?: boolean
     /** Live tool declarations carried on a KV-cached workshop summary request (`tool_choice: none`). */
     readonly workshopTools?: ReadonlyArray<import("../agent/tools.ts").FrozenTool>
+    /** Whether to opportunistically execute provider-native compaction (Anthropic / OpenAI) for this job. */
+    readonly providerCompaction?: boolean
     readonly id: string
     readonly clipTokens: number
     readonly inputs: ReadonlyArray<import("@dreamspan/shared/lcm.ts").Summary["inputs"][number]>
@@ -622,6 +626,9 @@ export interface SourcePins {
   readonly lcmDefaults?: import("@dreamspan/shared/lcmSettings.ts").LcmDefaults | null | undefined
   /** The account's thinking-preservation defaults as the assembly read them. */
   readonly thinkingDefaults?: import("@dreamspan/shared/thinkingPreservation.ts").ThinkingPreservationDefaults | null | undefined
+  /** Active provider compactions read for this assembly. */
+  readonly providerCompactions?: ReadonlyArray<import("../providers/compaction.ts").CompactionCandidate> | undefined
+  readonly slotDepths?: ReadonlyArray<readonly [string, number]> | undefined
   readonly lcm?: {
     readonly failures?: ReadonlyArray<FailedSummaryRange>
     readonly cursor: string | null

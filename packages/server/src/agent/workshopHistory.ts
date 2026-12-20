@@ -19,7 +19,7 @@ export const workshopHistory = (
   for (let i = Math.max(0, after); i <= through && i < transcript.length; i++) {
     const compacted = summaryAt.get(i)
     if (compacted) {
-      output.push(runSummaryMessage(compacted))
+      output.push(runSummaryMessage(compacted) as WorkshopMessage)
       i = compacted.through - 1
       continue
     }

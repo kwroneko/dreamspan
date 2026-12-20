@@ -171,7 +171,7 @@ const makeHandlers = (binLimits: BinLimits, draftClock: SharedArrayBuffer | null
                 ...(yield* makeLcmQueueHandlers),
                 ...(yield* makeLcmUiWriteHandlers),
                 ...(yield* makeLcmEnableWriteHandlers(bin)),
-                ...(yield* makeThinkingPreservationWriteHandlers(graph)),
+                ...(yield* makeThinkingPreservationWriteHandlers(bin)),
                 ...(yield* makeRolloutWriteHandlers(graph.AddSelectedVersion)),
                 ...(yield* makeRolloutMaintenanceWriteHandlers),
                 // --- Subagents (spec/SUBAGENTS.md §11)

@@ -138,6 +138,17 @@ export class AssemblySources extends Context.Service<
     readonly lcmDefaults?: () => Effect.Effect<LcmDefaults | null, SourceError>
     /** The account's thinking-preservation defaults (new RP & Workshop defaults). */
     readonly thinkingDefaults?: () => Effect.Effect<ThinkingPreservationDefaults | null, SourceError>
+    /** Active valid provider-native compactions on the branch path up to `leaf`, plus slot depths. */
+    readonly providerCompactions?: (
+      leaf: string | null,
+      stageId?: string
+    ) => Effect.Effect<
+      {
+        readonly compactions: ReadonlyArray<import("../providers/compaction.ts").CompactionCandidate>
+        readonly slotDepths: ReadonlyMap<string, number>
+      },
+      SourceError
+    >
     /**
      * What the ledger and the counting endpoints know about these images for this model
      * (ARCHITECTURE §15, image tokens). Fixtures without it estimate by formula alone.
@@ -329,6 +340,8 @@ export interface Assembly {
   lcmBudget?: { readonly target: number; readonly maximum: number }
   /** The chat's summarization settings as they resolve (DESIGN §8), read by the lcm stage. */
   lcmSettings?: ResolvedLcm
+  /** Active provider-native compaction selected for this turn (same-scope or Anthropic handoff). */
+  providerCompaction?: import("../providers/compaction.ts").ActiveProviderCompaction
   summaryFill?: ContextSnapshot["summaryFill"]
   lcmRecent?: { readonly target: number; readonly maximum: number }
   lcmMeasure?: NonNullable<ContextSnapshot["lcm"]>["measure"]
@@ -585,9 +598,12 @@ export const assemble = (stages: StageRegistry, request: AssemblyRequest, transf
             }
           }
         : {}),
-      request: request.summarySamplers
-        ? { ...need(assembly, "result"), samplers: request.summarySamplers }
-        : need(assembly, "result"),
+      request: {
+        ...(request.summarySamplers
+          ? { ...need(assembly, "result"), samplers: request.summarySamplers }
+          : need(assembly, "result")),
+        ...(assembly.providerCompaction ? { providerCompaction: assembly.providerCompaction } : {})
+      },
       pieces: assembly.pieces,
       issues: assembly.issues,
       frozen: assembly.frozen,

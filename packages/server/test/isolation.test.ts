@@ -2302,6 +2302,25 @@ const matrix: { readonly [Tag in Rpc.Tag<AppRpcs>]: Entry } = {
         )
       ]).pipe(Effect.asVoid)
   },
+  ChangeThinkingSettings: {
+    probe: (actor, owner) =>
+      refused(actor.api.ChangeThinkingSettings({ chatId: owner.chat.chatId, change: { mode: "all" } }), "NotFound")
+  },
+  ListTurnReminders: {
+    probe: (actor, owner) =>
+      refused(actor.api.ListTurnReminders({ chatId: owner.chat.chatId }), "NotFound")
+  },
+  ListProviderCompactions: {
+    probe: (actor, owner) =>
+      refused(actor.api.ListProviderCompactions({ chatId: owner.chat.chatId }), "NotFound")
+  },
+  ConvertProviderCompaction: {
+    probe: (actor, owner) =>
+      refused(
+        actor.api.ConvertProviderCompaction({ chatId: owner.chat.chatId, compactionId: "missing" }),
+        "NotFound"
+      )
+  },
   SelectVersion: {
     probe: (actor, owner) =>
       Effect.gen(function* () {

@@ -8,7 +8,7 @@ import { mergeLayoutStage } from "./merges.ts"
 import { gapLinesStage } from "./gapLines.ts"
 import { budgetTokens } from "@dreamspan/shared/imageTokens.ts"
 import { FINISH_POST, FINISH_PREP, FINISH_SIDECAR } from "@dreamspan/shared/agentInstructions.ts"
-import { replySectionsOf, sectionsPrefix } from "@dreamspan/shared/replySections.ts"
+import { reasoningSendBack, replySectionsOf, sectionsPrefix } from "@dreamspan/shared/replySections.ts"
 import { modelName } from "@dreamspan/shared/cardNames.ts"
 import { nameBlock, speakerLabel, speakerLabelOnce } from "./contextMarkup.ts"
 import { ASSUMED_MAX_OUTPUT, DEFAULT_RESPONSE, withModelSettings } from "@dreamspan/shared/modelSettings.ts"
@@ -229,7 +229,7 @@ const resolvedThinking = (assembly: Assembly) =>
     Boolean(assembly.request.agent?.workshop || assembly.request.summaryJob?.workshop),
     need(assembly, "state").thinkingSettings,
     assembly.thinkingDefaults,
-    assembly.preset?.doc.reasoning_replay
+    assembly.preset ? reasoningSendBack(replySectionsOf(assembly.preset.doc)) : 0
   )
 
 const formatReminders = (reminders: ReadonlyArray<{ readonly content: string }>) =>

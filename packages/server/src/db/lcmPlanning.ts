@@ -3,6 +3,8 @@ import { resolveSummaryModel } from "../assembler/summaryModel.ts"
 import { workshopText, workshopTranscript } from "./workshopTranscript.ts"
 import { chatKinds } from "@dreamspan/shared/chatKinds.ts"
 import { hydratePayloadValue } from "./rolloutPayloadCodec.ts"
+import { activePathSlots, validCompactionsOnPath } from "./thinkingPreservation.ts"
+import { compactionScopeKey, selectActiveCompaction } from "../providers/compaction.ts"
 import type { FrozenTool } from "../agent/tools.ts"
 import { WORKSHOP_AFTER_REPLY_TRIGGER, WORKSHOP_SUMMARY_INSTRUCTION } from "@dreamspan/shared/workshopLcm.ts"
 import { chatAllows } from "./chatKindPolicy.ts"
@@ -19,6 +21,7 @@ import { foldState } from "@dreamspan/shared/state.ts"
 import { BUILTIN_SUMMARY_INSTRUCTION, chunkSize, resolveLcm } from "@dreamspan/shared/lcmSettings.ts"
 import { Effect } from "effect"
 import type { UserId } from "@dreamspan/shared/domain.ts"
+import type { SlotId } from "@dreamspan/shared/chat.ts"
 import { SqlClient } from "effect/sql"
 import { AssemblySources } from "../assembler/pipeline.ts"
 import { WorkerAssembler } from "../assembler/assembler.ts"
@@ -166,7 +169,46 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
         )
         const own = audience === null ? undefined : views.find((v) => v.audience === audience)
         if (audience !== null && own === undefined) return empty
-        const layer = yield* selectSummaryLayer(sql, userId, chatId, leafSlotId, false, view)
+        let layer = yield* selectSummaryLayer(sql, userId, chatId, leafSlotId, false, view)
+        // Account for valid active provider-native compactions so LCM does not re-summarize turns
+        // already covered by an active Anthropic signed or OpenAI encrypted compaction.
+        const fullPath = yield* activePathSlots(sql, chatId, leafSlotId)
+        const activeCompactions = yield* validCompactionsOnPath(sql, chatId, fullPath, { stageId: "", activeOnly: true })
+        if (activeCompactions.length > 0) {
+          const slotDepths = new Map(fullPath.map((p) => [p.slotId, p.depth]))
+          const scope = compactionScopeKey({
+            kind: usable.kind,
+            provider: usable.provider,
+            api: usable.api,
+            connectionId: usable.connectionId,
+            key: usable.key
+          })
+          const selectedComp = selectActiveCompaction(
+            activeCompactions.map((row) => ({
+              id: row.id,
+              scopeKey: row.scope_key,
+              providerKind: row.provider_kind,
+              format: row.format,
+              firstSlotId: row.first_slot_id,
+              lastSlotId: row.last_slot_id,
+              slotCount: row.slot_count,
+              contentText: row.content_text,
+              payloadJson: row.payload_json,
+              coveredPrefixHash: row.covered_prefix_hash,
+              tokenCount: row.token_count,
+              createdAt: row.created_at
+            })),
+            scope,
+            slotDepths,
+            layer.cursorDepth
+          )
+          if (selectedComp) {
+            const compDepth = slotDepths.get(selectedComp.lastSlotId) ?? layer.cursorDepth
+            if (compDepth > layer.cursorDepth) {
+              layer = { ...layer, cursor: selectedComp.lastSlotId as SlotId, cursorDepth: compDepth }
+            }
+          }
+        }
         const readPath = yield* lcmPath(
           sql,
           userId,
@@ -260,13 +302,27 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
             ...progress,
             settled: active.length === 0 && !r.chunks.length && !r.refresh.length && !r.condensations.length
           }
+        const replyMaxImages = built.inputs.model?.maxImages ?? usable.maxImages
+        const rawImageCount = raw.reduce((n, s) => n + (s.images?.length ?? 0), 0)
+        const imageOverflow =
+          typeof replyMaxImages === "number" &&
+          replyMaxImages > 0 &&
+          rawImageCount > replyMaxImages &&
+          raw.length >= 2 &&
+          raw.slice(0, -1).some((s) => (s.images?.length ?? 0) > 0)
+        const remainingImageOverflow =
+          typeof replyMaxImages === "number" &&
+          replyMaxImages > 0 &&
+          remaining.reduce((n, s) => n + (s.images?.length ?? 0), 0) > replyMaxImages &&
+          remaining.length >= 2 &&
+          remaining.slice(0, -1).some((s) => (s.images?.length ?? 0) > 0)
         const result = {
           ...empty,
           ...maintenance,
           liveJobs: active.length,
           windowMax,
           partialBatch,
-          over: remaining.reduce((n, s) => n + cost(s), 0) > windowMax,
+          over: remaining.reduce((n, s) => n + cost(s), 0) > windowMax || remainingImageOverflow,
           jobs: active.filter((j) => j.firstSlotId === remaining[0]?.id),
           ...(audience === null && views.length ? { views: views.map((v) => v.audience) } : {})
         }
@@ -302,6 +358,28 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
             ...(backlog ? { backlog } : {})
           })
         ].slice(0, MAX_JOBS_PER_PLAN)
+        // Image-overflow compaction-first (spec/THINKING-PRESERVATION.md §6.3): when the active
+        // history exceeds the model's `maxImages` limit and earlier turns carry images, compact
+        // the oldest prefix needed to free image slots rather than silently dropping old images.
+        if (chunks.length === 0 && imageOverflow && typeof replyMaxImages === "number") {
+          const neededToDrop = rawImageCount - replyMaxImages
+          const chunk: Array<LcmSlot> = []
+          let freed = 0
+          for (const s of raw.slice(0, -1)) {
+            if (s.generating || covered.has(s.id) || held.has(s.id)) break
+            if (cuts.has(s.id) && chunk.length > 0 && freed >= neededToDrop) break
+            chunk.push(s)
+            freed += s.images?.length ?? 0
+            if (freed >= neededToDrop) break
+          }
+          if (chunk.length > 0 && freed > 0) {
+            chunks.push({
+              inputs: chunk.map(slotInput),
+              target: resolveLcm(state.lcm, defaults.lcm).leafTarget,
+              clipTokens: Math.max(1, Math.floor(leafInput * 1.5))
+            })
+          }
+        }
         return { ...result, chunks, backfill: settled({ ...result, chunks }) }
       }).pipe(readingOnce, inFork(sql, chatId, forkId, leafSlotId), query("PlanSummaries"), (effect) =>
         withAssemblyModules(assembler, effect)
@@ -556,6 +634,7 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
                 : {}),
               tail: settings.tail ?? (transcriptSummary ? WORKSHOP_SUMMARY_INSTRUCTION : BUILTIN_SUMMARY_INSTRUCTION),
               ...(transcriptSummary ? { workshop: true } : {}),
+              ...(settings.providerCompaction ? { providerCompaction: true } : {}),
               ...(liveWorkshopAgent?.tools.length ? { workshopTools: liveWorkshopAgent.tools } : {}),
               ...(transcript ? { workshopTranscript: transcript } : {}),
               style,
