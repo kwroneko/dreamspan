@@ -461,7 +461,7 @@ export function workshopChatTests() {
           await expect(settings.getByRole("switch", { name: "Tools", exact: true })).toHaveCount(0)
           // Workshops summarize like stories (spec/WORKSHOP-CONTEXT.md §2.4).
           await expect(settings.getByRole("region", { name: "Summaries" })).toBeVisible()
-          await expect(settings.getByRole("group", { name: "Who replies" })).toHaveCount(0)
+          await expect(settings.getByRole("region", { name: "Who replies", exact: true })).toHaveCount(0)
           await expect(settings.getByRole("switch", { name: "Card swap", exact: true })).toBeVisible()
           await shot("this-chat")
           await expectLayout(page, info, `workshop-this-chat-${width}-${theme}`, {

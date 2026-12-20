@@ -1,6 +1,5 @@
 import { chatKinds } from "@dreamspan/shared/chatKinds.ts"
 import { Tooltip } from "../../ui/Tooltip.tsx"
-import { PersonaBadge } from "../../ui/PersonaBadge.tsx"
 import { useUserDraft, UserDraftNotices, UserDraftUndo } from "../editor/userDraft.tsx"
 import { SlotOutlet } from "../../slots.tsx"
 import { chatSettingSections, summarySettingFields } from "./presentation.tsx"
@@ -20,7 +19,6 @@ import { CodeEditor } from "../../ui/CodeEditor.tsx"
 import { type InstructionTabTarget, instructionTabHref } from "../editor/fieldTab.ts"
 import { useFieldTabLink } from "../editor/openFieldTab.ts"
 import { INSTRUCTION_FIELD, instructionTarget } from "./instructionDraft.ts"
-import { Avatar } from "../../ui/Avatar.tsx"
 import { Field, Fieldset } from "../../ui/Field.tsx"
 import { Disclosure } from "../../ui/Surface.tsx"
 import { useOpenChoice, useOpenPlace } from "../editor/durable.tsx"
@@ -29,7 +27,6 @@ import { useCast } from "./cast.ts"
 import { EnableLcmDialog } from "./EnableLcmDialog.tsx"
 import { type Write } from "./LcmFields.tsx"
 import { useShowPanel } from "./panels.tsx"
-import { PersonaSwitch } from "./PersonaSwitch.tsx"
 import type { ChatSession } from "./session.ts"
 import { summarizes, useChatKindLook } from "./kindLooks.ts"
 import { ModelSelect } from "../pickers/ModelPicker.tsx"
@@ -171,43 +168,6 @@ function PanelLink({ panel, children }: { panel: string; children: ReactNode }) 
         {children}
       </button>
     </Tooltip>
-  )
-}
-
-/**
- * Who you play in this chat (`{{user}}`).
- * Renaming stays with the name at the top of the chat, which also asks about the chat's group.
- */
-export function ChatIdentity({ session }: { session: ChatSession }) {
-  const view = useSyncExternalStore(session.subscribe, session.snapshot)
-  const cast = view.cast
-  const personaId = cast?.playedByMe[0] ?? null
-  const persona = personaId === null ? undefined : cast?.cards.find((card) => card.entityId === personaId)
-  return (
-    <section aria-label="This chat" className="py-2">
-      <div
-        role="group"
-        aria-label="Your persona"
-        className="flex max-w-controls flex-wrap items-center gap-x-3 gap-y-2"
-      >
-        {persona && (
-          <Avatar
-            id={persona.entityId}
-            name={persona.name}
-            mediaId={persona.avatarMediaId}
-            crop={persona.avatarCrop}
-            size="sm"
-          />
-        )}
-        <div className="flex min-w-0 flex-1 flex-col">
-          {persona ? <PersonaBadge played /> : <span className="text-xs text-muted">You play</span>}
-          <span className="text-sm font-medium [overflow-wrap:anywhere]">
-            {persona?.name ?? (cast ? "No persona" : "…")}
-          </span>
-        </div>
-        <PersonaSwitch session={session} trigger="Switch persona" place="this-chat" />
-      </div>
-    </section>
   )
 }
 
@@ -434,13 +394,7 @@ const groups: Record<ChatDetail, string[]> = {
   prompt: promptGroups.flatMap(({ ids }) => ids),
   decisions: ["settings.decisions"]
 }
-const quick = [
-  "settings.picture",
-  "settings.chat",
-  "settings.who-replies",
-  "settings.card-layout",
-  "settings.summaries"
-]
+const quick = ["settings.picture", "settings.who-replies", "settings.card-layout", "settings.summaries"]
 const media = "settings.external-media"
 const builtins = [...quick, ...Object.values(groups).flat(), media]
 const caption = "mt-4 mb-1 text-xs font-semibold tracking-wide text-muted uppercase"

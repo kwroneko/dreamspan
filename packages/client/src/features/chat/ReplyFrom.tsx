@@ -1,6 +1,6 @@
 import { cardChoiceLabel } from "./CardVersion.tsx"
 // Who replies next (ST-GRIPES E4): the strip's "Next: Aria ▾" chip, Auto (the chat's
-// reply order, ST's natural order unless the Cast tab says otherwise: replyPolicy.ts), No one (what
+// reply order, ST's natural order unless This chat says otherwise: replyPolicy.ts), No one (what
 // you send gets no reply, until you choose otherwise; DESIGN §2.3) or one of the cast for one
 // reply, after which Auto or No one is back. Beside it, ▶ makes them reply at once, as ST's force
 // talk does. The chip stays disabled with no one to choose; ▶, with fewer than two.

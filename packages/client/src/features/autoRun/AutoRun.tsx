@@ -1,4 +1,4 @@
-// Auto replies (run.ts): Auto replies in the Cast tab opens a dialog that asks how many replies
+// Auto replies (run.ts): Auto replies in This chat opens a dialog that asks how many replies
 // and says what will be sent; while a run is on, a row above the composer's box counts them, with
 // Stop. The row is also the run's driver: it is the only thing that starts a reply, and it only
 // does while it is on screen in the tab that started the run.
@@ -11,6 +11,7 @@ import { usePlaceParam } from "../../usePlaceParam.ts"
 import { useChatPlaceKey } from "../chat/chatPlace.ts"
 import { CloseChatPanelSheet } from "../chat/panels.tsx"
 import { Button } from "../../ui/Button.tsx"
+import { Icon } from "../../ui/Icon.tsx"
 import { Dialog, DialogActions } from "../../ui/Dialog.tsx"
 import { Field, Input } from "../../ui/Field.tsx"
 import { Badge } from "../../ui/Surface.tsx"
@@ -117,7 +118,7 @@ const readUsage = async (session: ChatSession, versionId: VersionId) => {
 }
 
 /**
- * The chat's composer as it is now, published by its row (`AutoRunRow`): what the Cast tab's
+ * The chat's composer as it is now, published by its row (`AutoRunRow`): what the reply panel’s
  * dialog checks Start against (who can reply, what's typed, the tip). Null while none is shown.
  */
 const composers = new WeakMap<object, ReturnType<typeof makeComposerStore>>()
@@ -144,7 +145,7 @@ const composerOf = (session: object) => {
 }
 
 /**
- * The Cast tab's way in (owner, 2026-11-17: out of the composer), beside One reply at a time, and
+ * The entry in This chat (owner, 2026-11-17: out of the composer), beside One reply at a time, and
  * the dialog it opens. Only where two or more characters could take turns, or while a run is shown.
  */
 export function AutoRunEntry({ session }: { session: ChatSession }) {
@@ -165,7 +166,7 @@ export function AutoRunEntry({ session }: { session: ChatSession }) {
   return (
     <div className="flex min-h-9 shrink-0 items-center">
       <Button
-        variant="ghost"
+        variant="secondary"
         type="button"
         focusableWhenDisabled
         disabled={running || context === null}
@@ -178,6 +179,7 @@ export function AutoRunEntry({ session }: { session: ChatSession }) {
               : "Let the characters reply to each other for a set number of replies, with nothing sent from you. You choose how many before anything is sent."
         }
       >
+        <Icon name="play" size={14} />
         Auto replies
       </Button>
       {place !== "" && context !== null && (
@@ -299,7 +301,7 @@ const count = (value: number) => value.toLocaleString("en-US")
 export function AutoRunRow(context: ComposerControlContext) {
   const { session, report } = context
   const [run, store] = useRun(session)
-  // What the Cast tab's dialog checks Start against: this composer, as it is now.
+  // What the reply panel’s dialog checks Start against: this composer, as it is now.
   useEffect(() => composerOf(session).set(context))
   useEffect(() => () => composerOf(session).set(null), [session])
   const steps = useAtomValue(liveSteps(run?.waiting?.versionId ?? NO_VERSION))

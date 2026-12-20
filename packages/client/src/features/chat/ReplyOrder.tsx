@@ -1,9 +1,6 @@
 import { cardChoiceLabel } from "./CardVersion.tsx"
-// Who replies when nobody is picked, per chat (ST's group "Group reply strategy",
-// `activation_strategy`): the Cast tab's `cast.reply-order` section (a `castSections` entry, so
-// a plugin can replace or remove it), in Cast's reply settings row. The choices are the reply policies that have a label
-// (`replyPolicy.ts`), each explained beside it; a plugin's policy with a label is offered too.
-// The choice is a `reply.order` state event at the leaf shown, imported from ST's group.
+// This chat's reply order and round limit are independent branch settings. The composer
+// applies them when Next reply is Auto (replyPolicy.ts), unless a decision model picks.
 import { useState, useSyncExternalStore } from "react"
 import { Switch } from "../../ui/Choice.tsx"
 import { Field } from "../../ui/Field.tsx"
@@ -30,17 +27,19 @@ export function ReplyOrderSection({ session }: { session: ChatSession }) {
     setPending(null)
     setError(outcome.ok ? null : `Couldn't change who replies: ${outcome.error.message}`)
   }
-  // One item of Cast's reply settings row (`ReplySettingsRow`, CastTab.tsx); One reply at a time
-  // and Auto replies are registered apart and stay beside it when this is replaced. The error
-  // takes a line of its own under the row.
   return (
     <>
       <Field
         label="Who replies"
-        about="Who replies to what you send when you haven't picked anyone under Next, with two or more characters here."
-        className="w-72 max-w-full shrink-0"
+        about="Auto uses this order. A decision model can choose the speaker when enabled. Pick a character under Next reply to override both for one reply."
+        className="max-w-full grow basis-36"
       >
-        <Select items={items} value={current} onValueChange={(order) => void choose(order)} />
+        <Select
+          items={items}
+          value={current}
+          disabled={pending !== null}
+          onValueChange={(order) => void choose(order)}
+        />
       </Field>
       {error && (
         <p role="alert" className="order-last basis-full text-sm text-danger">
@@ -51,10 +50,7 @@ export function ReplyOrderSection({ session }: { session: ChatSession }) {
   )
 }
 
-// One reply per user action (owner, 2026-11-02), the Cast tab's `cast.one-reply` section, beside
-// Who replies and apart from it: off (the default, and ST's), everyone the reply order picks
-// replies in turn after a send or an empty Send (a round); on, only the first does. A `reply.single`
-// state event at the leaf shown.
+// Limit Auto to the first reply of a round. Explicit picks already request one reply.
 export function OneReplySection({ session }: { session: ChatSession }) {
   const cast = useSyncExternalStore(session.subscribe, () => session.snapshot().cast)
   const [pending, setPending] = useState<boolean | null>(null)
@@ -70,13 +66,14 @@ export function OneReplySection({ session }: { session: ChatSession }) {
   return (
     <section
       aria-label="One reply at a time"
-      className="flex min-h-9 shrink-0 flex-col justify-center gap-2 [&_[role=switch]]:mt-0"
+      className="flex min-h-9 max-w-full grow basis-56 flex-col justify-center gap-2"
     >
       <Switch
+        trailing
         checked={on}
         disabled={pending !== null}
         onCheckedChange={(next) => void change(next)}
-        about="Each message you send, or Send with nothing typed, gets one reply, so you can read or edit it before the next. Off: everyone Who replies picks answers, one after another."
+        about="When Auto picks several characters, only the first replies. Turn this off to let them reply in turn."
       >
         One reply at a time
       </Switch>
@@ -91,7 +88,7 @@ export function OneReplySection({ session }: { session: ChatSession }) {
 
 /**
  * In a chat not made yet with two or more characters: who answers the first message you send
- * (the first character unless picked), in the same place (`pendingCastSections`).
+ * (the first character unless picked), in the new-chat Cast tab, which has no This chat panel.
  */
 export function PendingReplyFrom({ pending }: { pending: PendingChat }) {
   const state = useSyncExternalStore(pending.subscribe, pending.snapshot)

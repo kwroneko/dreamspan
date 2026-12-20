@@ -43,7 +43,9 @@ export const runInspectorSections = defineSlot<{
 export const runInspectorTranscript = defineSlot<{
   readonly run: import("@dreamspan/shared/inspectorApi.ts").RunContext
 }>("inspector.run-transcript")
-/** Sections of the Cast tab under the cast itself: Add characters (CastAdd.tsx). */
+/** These existing cast contributions appear together in This chat. Keep their IDs for plugins. */
+export const replySettingIds = ["cast.reply-order", "cast.auto-replies", "cast.one-reply"]
+/** Other contributions appear below the cast itself, including Add characters. */
 export const castSections = defineSlot<{ session: ChatSession }>("chat.cast-sections")
 /** The same sections in a chat not made yet: who answers first, Add characters. */
 export const pendingCastSections = defineSlot<{ pending: import("./pendingChat.ts").PendingChat }>(

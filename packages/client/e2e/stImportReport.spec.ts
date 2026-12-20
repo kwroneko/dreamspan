@@ -1,7 +1,7 @@
 // An ST import's report and what it leads to (importreport, 2026-11-02): the same warning on
 // many chats said once, with every chat listed and linked, a rarer one above it; the latest
 // chat named by its cast and its start, not an old ST file stamp; and a group's reply strategy
-// in the Cast tab, chosen there. Every file here is made up.
+// in This chat, chosen there. Every file here is made up.
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -80,15 +80,15 @@ test("the report says a repeated warning once, lists and links every chat, and t
   await expect(page).toHaveURL(/\/chats\//)
   await expect(page.getByText("Dax's turn 0.").first()).toBeVisible()
 
-  // The group's chat replies in list order, as ST's group did; the Cast tab says so and changes it.
+  // The group's chat replies in list order, as ST's group did; This chat says so and changes it.
   const group = await asUser(server(), ADMIN.handle, ADMIN.password, (api) =>
     api
       .ListChats({ limit: 50, before: null })
       .pipe(Effect.map((chats) => chats.find((c) => c.title.startsWith("Both"))!))
   )
   await page.goto(`${server().url}/chats/${group.id}`)
-  const cast = await openPanel(page, "Cast")
-  const order = cast.getByRole("combobox", { name: "Who replies" })
+  const settings = await openPanel(page, "This chat")
+  const order = settings.getByRole("combobox", { name: "Who replies" })
   await expect(order).toHaveText(/List order/)
   await order.click()
   const options = page.getByRole("option")
@@ -101,10 +101,10 @@ test("the report says a repeated warning once, lists and links every chat, and t
   await options.filter({ hasText: "Pooled order" }).click()
   await expect(order).toHaveText(/Pooled order/)
   await page.reload()
-  const again = await openPanel(page, "Cast")
+  const again = await openPanel(page, "This chat")
   await expect(again.getByRole("combobox", { name: "Who replies" })).toHaveText(/Pooled order/)
   await shoot(page, "cast-reply-order", async () => {
-    const tab = await openPanel(page, "Cast")
+    const tab = await openPanel(page, "This chat")
     await expect(tab.getByRole("combobox", { name: "Who replies" })).toHaveText(/Pooled order/)
   })
 })

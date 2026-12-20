@@ -17,7 +17,7 @@ export const workshopLook: ChatKindLook = {
     // Who replies next: the assistant always does (§2.5).
     "composer.next",
     // Workshop capabilities replace story tools and their write permissions.
-    // Who replies only links to the hidden Next picker.
+    // The assistant always replies, so the reply order and next pick are hidden too.
     "workflow",
     "settings.tools",
     "settings.agent-permissions",

@@ -1,5 +1,5 @@
 // The side panel's tabs leading with what a person touches (night/ftabs): This chat's name,
-// persona and summaries before the advanced, collapsed parts; the persona's tab as its
+// replies and summaries before the detailed settings; the persona's tab as its
 // description edited in place, with persona switching under the composer; History edits before a search (the Model
 // tab's form is models.spec.ts's). Every card here is made up.
 import { expect, type Page, test } from "@playwright/test"
@@ -66,21 +66,24 @@ const open = async (page: Page, panel?: string) => {
   await page.goto(`${server().url}/chats/${chat}${panel ? `?panel=${encodeURIComponent(panel)}` : ""}`)
 }
 
-test("This chat leads with the chat's name, your persona and summaries and opens prompt controls together", async ({
-  page
-}) => {
+test("This chat leads with reply settings and Cast owns the persona switch", async ({ page }) => {
   await open(page)
+  const cast = await openPanel(page, "Cast")
+  await expect(cast.getByRole("button", { name: /^Playing as Juniper Ashgrove/ })).toHaveText("Switch")
+  await expect(cast.getByRole("combobox", { name: "Who replies" })).toHaveCount(0)
+  await expect(cast.getByRole("switch", { name: "One reply at a time" })).toHaveCount(0)
   const tab = await openPanel(page, "This chat")
   await expect(tab.getByRole("heading", { level: 2 })).toContainText("Mira")
-  const you = tab.getByRole("group", { name: "Your persona", exact: true })
-  await expect(you).toContainText("Juniper Ashgrove")
-  await expect(you.getByRole("button", { name: /^Playing as Juniper Ashgrove/ })).toHaveText("Switch persona")
+  await expect(tab.getByRole("group", { name: "Your persona" })).toHaveCount(0)
+  await expect(tab.getByRole("combobox", { name: "Who replies" })).toBeVisible()
   await expect(tab.getByRole("switch", { name: /Summarize older messages/ })).toBeVisible()
   // In this order, before anything about macros.
   const text = (await tab.innerText()).replace(/\s+/g, " ")
   const at = (part: string) => text.indexOf(part)
-  expect(at("You")).toBeGreaterThan(-1)
-  expect(at("You")).toBeLessThan(at("Summarize older messages"))
+  expect(at("Who replies")).toBeGreaterThan(-1)
+  expect(at("Who replies")).toBeLessThan(at("One reply at a time"))
+  expect(at("One reply at a time")).toBeLessThan(at("Next reply"))
+  expect(at("Next reply")).toBeLessThan(at("Summarize older messages"))
   expect(at("Summarize older messages")).toBeLessThan(at("Who sees what"))
   expect(at("Who sees what")).toBeLessThan(at("Prompt details"))
   await expect(tab.getByRole("radiogroup")).toHaveCount(0)

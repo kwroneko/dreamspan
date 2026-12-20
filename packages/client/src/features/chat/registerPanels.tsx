@@ -72,7 +72,7 @@ export const registerPanels = () => [
   chatPanels.register({
     id: "cast",
     label: "Cast",
-    description: "Who's in this chat: add or remove characters, mute them or make one speak.",
+    description: "Switch your persona, add or remove characters, mute them or make one speak.",
     order: 10,
     icon: "people",
     placement: "cast",
@@ -95,7 +95,7 @@ export const registerPanels = () => [
     id: "chat",
     default: true,
     label: "This chat",
-    description: "Who you play, replies, summaries and what the model can see and change.",
+    description: "Who replies, summaries and what the model can see and change.",
     order: 10,
     icon: "chat",
     component: lazyPanel(

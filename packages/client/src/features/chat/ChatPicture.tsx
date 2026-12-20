@@ -71,7 +71,7 @@ export function ChatPictureSetting({ session }: { session: ChatSession }) {
     setPending(false)
   }
   return (
-    <section aria-label="Chat cover image" className="@container flex flex-col gap-2">
+    <section aria-label="Chat cover image" className="@container flex flex-col gap-2 pb-3">
       <div role="group" aria-label="Chat cover image" className="flex items-center gap-3">
         {picture !== null && chatId !== null ? (
           <Avatar id={chatId} name={name} mediaId={picture} size="lg" preview />

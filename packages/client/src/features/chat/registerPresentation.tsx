@@ -114,9 +114,6 @@ const Summary = lazy(() => import("./TimelineSummary.tsx").then((m) => ({ defaul
 const ChatPictureSetting = deferred<Parameters<typeof import("./ChatPicture.tsx").ChatPictureSetting>[0]>(() =>
   import("./ChatPicture.tsx").then((m) => ({ default: m.ChatPictureSetting }))
 )
-const ChatIdentity = deferred<Parameters<typeof import("./ThisChatTab.tsx").ChatIdentity>[0]>(() =>
-  import("./ThisChatTab.tsx").then((m) => ({ default: m.ChatIdentity }))
-)
 const SummariesSwitch = deferred<Parameters<typeof import("./ThisChatTab.tsx").SummariesSwitch>[0]>(() =>
   import("./ThisChatTab.tsx").then((m) => ({ default: m.SummariesSwitch }))
 )
@@ -188,7 +185,6 @@ export const registerPresentation = () => [
   pendingCastSections.register({ id: "cast.reply-order", order: 5, component: PendingReplyFrom }),
   pendingCastSections.register({ id: "cast.add-characters", order: 10, component: PendingCastAddSection }),
   // ThisChatTab groups these entries by id and retains additional contributions in order.
-  chatSettingSections.register({ id: "settings.chat", order: 1, component: ChatIdentity }),
   chatSettingSections.register({ id: "settings.picture", order: 2, component: ChatPictureSetting }),
   chatSettingSections.register({ id: "settings.summaries", order: 10, component: SummariesSwitch }),
   chatSettingSections.register({

@@ -35,7 +35,13 @@ import type { ChatSession } from "./session.ts"
 import type { ChatCardInfo } from "./CardForkDialogs.tsx"
 import type { PendingChat } from "./pendingChat.ts"
 import { usePendingCardInfo } from "./pendingCardInfo.ts"
-import { castSections, castMemberNavigation, ChatCardActions, pendingCastSections } from "./presentation.tsx"
+import {
+  castSections,
+  replySettingIds,
+  castMemberNavigation,
+  ChatCardActions,
+  pendingCastSections
+} from "./presentation.tsx"
 import { type ReactNode } from "react"
 import { writeAs } from "./speaker.ts"
 
@@ -414,29 +420,6 @@ function You({
   )
 }
 
-/** The `castSections` entries Cast lays out in its reply settings row, in this order. */
-const REPLY_SETTINGS = ["cast.reply-order", "cast.one-reply", "cast.auto-replies"]
-
-/**
- * Cast's reply settings row (owner, 2026-11-03): Who replies, One reply at a time and Auto
- * replies side by side, wrapping below when they don't fit. Cast owns the row and mounts each
- * entry itself, so a plugin can replace or remove any of them and the others stay. Each entry
- * is a flex item here (an error takes a line of its own with `order-last basis-full`); with none
- * shown, the row is hidden.
- */
-function ReplySettingsRow({ session }: { session: ChatSession }) {
-  return (
-    <section
-      aria-label="Who replies"
-      className="flex flex-wrap items-end gap-x-4 gap-y-2 border-t border-border pt-3 empty:hidden"
-    >
-      {REPLY_SETTINGS.map((id) => (
-        <SlotOutlet key={id} slot={castSections} only={id} props={{ session }} />
-      ))}
-    </section>
-  )
-}
-
 export function CastTab({ session }: { session: ChatSession }) {
   // Only the cast: the tab doesn't re-render as messages arrive.
   const cast = useSyncExternalStore(session.subscribe, () => session.snapshot().cast)
@@ -565,12 +548,7 @@ export function CastTab({ session }: { session: ChatSession }) {
           </ul>
         </section>
       )}
-      <SlotOutlet
-        slot={castSections}
-        except={REPLY_SETTINGS}
-        props={{ session }}
-        insert={{ order: 5, element: <ReplySettingsRow session={session} /> }}
-      />
+      <SlotOutlet slot={castSections} except={replySettingIds} props={{ session }} />
       {AsyncResult.isFailure(infoResult) && (
         <p className="text-sm text-muted">The cards' details couldn't be read; editing them may not work.</p>
       )}

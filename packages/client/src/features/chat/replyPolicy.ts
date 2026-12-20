@@ -35,7 +35,7 @@ export interface NextInTurn {
   readonly then?: ReadonlyArray<EntityId>
 }
 
-/** Whether the chat takes one reply per user action instead of ST's rounds (the Cast tab's switch). */
+/** Whether the chat takes one reply per user action instead of ST's rounds (the reply panel’s switch). */
 export const oneReplyAtATime = (cast: Cast | null) => cast?.replySingle === true
 
 /** The character who spoke last on the path (null: none has). */
@@ -184,7 +184,7 @@ const manual = (
 
 export interface ReplyPolicy {
   readonly id: string
-  /** Its name in the Cast tab's choice of who replies; a policy without one isn't offered there. */
+  /** Its name in the reply panel’s choice of who replies; a policy without one isn't offered there. */
   readonly label?: string
   /** What choosing it means, as the choice's explanation. */
   readonly description?: string
@@ -207,7 +207,7 @@ const noCharacters = (cast: Cast | null) => !(cast?.participants.some((id) => !c
 
 export const replyPolicies = makeRegistry<ReplyPolicy>()
 replyPolicies.register({ id: "round-robin", next: roundRobin, unnamedReply: noCharacters })
-// ST's four reply strategies (`group_activation_strategy`), in its order, chosen per chat in the Cast tab.
+// ST's four reply strategies (`group_activation_strategy`), in its order, chosen per chat in This chat.
 replyPolicies.register({
   id: "natural",
   label: "Natural order",
@@ -245,7 +245,7 @@ replyPolicies.register({
   unnamedReply: noCharacters
 })
 
-/** The default policy (DESIGN §2.3), ST's default too; a chat picks another in its Cast tab (`reply.order`). */
+/** The default policy (DESIGN §2.3), ST's default too; a chat picks another in This chat (`reply.order`). */
 export const AUTO_POLICY = "natural"
 
 /** The chat's policy: its `reply.order`, else the default (an order no policy has is the default too). */

@@ -1932,12 +1932,12 @@ test.describe("synthetic library and every app surface", () => {
         }
         if (process.env.LAYOUT_AUDIT_REPLY_SETTINGS_ONLY === "1") {
           await go("group-chat-header", `/chats/${chatId}`)
-          const cast = await openPanel(page, "Cast")
+          const settings = await openPanel(page, "This chat")
           if (width === 1440) await page.getByRole("separator", { name: "Resize chat panel" }).press("End")
-          const replies = cast.getByRole("region", { name: "Who replies", exact: true })
+          const replies = settings.getByRole("region", { name: "Who replies", exact: true })
           await expect(replies.getByRole("switch", { name: "One reply at a time" })).toBeVisible()
           await replies.screenshot({ path: join(work, `${width}-${theme}-reply-settings.png`), animations: "disabled" })
-          await audit("panel-Cast")
+          await audit("panel-This chat")
           return
         }
         if (process.env.LAYOUT_AUDIT_IMAGES_ONLY === "1") {

@@ -178,7 +178,7 @@ test("with no decisions enabled, the same sidebar row opens setup", async ({ pag
   const chatId = await groupChat()
   await page.goto(`${server().url}/chats/${chatId}`)
   const settings = await openPanel(page, "This chat")
-  await expect(settings.getByRole("group", { name: "Who replies" })).toBeVisible()
+  await expect(settings.getByRole("region", { name: "Who replies", exact: true })).toBeVisible()
   const row = settings.getByRole("button", { name: /^Decision models/ })
   await expect(row).toContainText("None enabled")
   await row.click()

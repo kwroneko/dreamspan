@@ -1,7 +1,7 @@
 // Rounds of replies (owner, 2026-11-02; DESIGN §2.3): after a send, everyone the chat's reply
 // order activates replies in turn, as ST's group chats do, the Next chip naming the whole round
 // first; Stop ends the reply and holds the rest, which Continue round goes on with (or End round
-// drops); the Cast tab's "One reply at a time" limits it to one reply a send. Every card here is
+// drops); This chat’s "One reply at a time" limits it to one reply a send. Every card here is
 // made up.
 import { mkdirSync } from "node:fs"
 import { join } from "node:path"
@@ -124,12 +124,12 @@ test("Stop ends the reply and holds the round; Continue round goes on, End round
   await expect(messages(page)).toHaveCount(5)
 })
 
-test("One reply at a time, in the Cast tab: a send gets one reply, and no round follows", async ({ page }) => {
+test("One reply at a time, in This chat: a send gets one reply, and no round follows", async ({ page }) => {
   const chatId = await groupChat("One at a time")
   await page.goto(`${server().url}/chats/${chatId}`)
   await plannedRound(page)
-  const cast = await openPanel(page, "Cast")
-  const toggle = cast.getByRole("switch", { name: "One reply at a time" })
+  const settings = await openPanel(page, "This chat")
+  const toggle = settings.getByRole("switch", { name: "One reply at a time" })
   // Off by default, as ST's groups reply.
   await expect(toggle).not.toBeChecked()
   await toggle.click()
@@ -137,8 +137,9 @@ test("One reply at a time, in the Cast tab: a send gets one reply, and no round 
   await expect(nextChip(page)).toHaveAccessibleName(/^Next: (Mira|Wren)\. Choose who replies next$/)
   await page.reload()
   await expect(nextChip(page)).toHaveAccessibleName(/^Next: (Mira|Wren)\. Choose who replies next$/)
+  await expect(toggle).toBeChecked()
   await composer(page).fill("Just one of you.")
-  await page.keyboard.press("Enter")
+  await page.getByRole("button", { name: "Send as Ana", exact: true }).click()
   await expect(messages(page)).toHaveCount(2)
   await expect(round(page)).toHaveCount(0)
   await expect(generating(page)).toHaveCount(0, { timeout: 30_000 })
@@ -148,7 +149,7 @@ test("One reply at a time, in the Cast tab: a send gets one reply, and no round 
 
 for (const width of [1440, 390]) {
   for (const theme of [width === 390 ? "dark" : "light"] as const) {
-    test(`round controls and Cast stay usable at ${width}px in ${theme}`, async ({ page }) => {
+    test(`round controls and This chat stay usable at ${width}px in ${theme}`, async ({ page }) => {
       await page.setViewportSize({ width, height: 900 })
       await page.emulateMedia({ colorScheme: theme })
       await page.addInitScript((value) => localStorage.setItem("dreamspan.theme", value), theme)
@@ -162,9 +163,9 @@ for (const width of [1440, 390]) {
       await page.goto(`${server().url}/chats/${chatId}`)
       await plannedRound(page)
       await shoot("next")
-      const cast = await openPanel(page, "Cast")
-      await expect(cast.getByRole("switch", { name: "One reply at a time" })).toBeVisible()
-      await shoot("cast")
+      const settings = await openPanel(page, "This chat")
+      await expect(settings.getByRole("switch", { name: "One reply at a time" })).toBeVisible()
+      await shoot("reply-settings")
       await closePanel(page)
       await composer(page).fill("Mira Wren, answer me.")
       await page.keyboard.press("Enter")
@@ -245,25 +246,35 @@ for (const width of [1440, 1024, 390]) {
       await page.addInitScript((value) => localStorage.setItem("dreamspan.theme", value), theme)
       const chatId = await groupChat(`Reply layout ${width} ${theme}`)
       await page.goto(`${server().url}/chats/${chatId}`)
-      const cast = await openPanel(page, "Cast")
+      const settings = await openPanel(page, "This chat")
       // Panels are resizable: exercise room for both controls, rather than a viewport breakpoint.
       if (width === 1440) await page.getByRole("separator", { name: "Resize chat panel" }).press("End")
-      const select = cast.getByRole("combobox", { name: "Who replies", exact: true })
-      const toggle = cast.getByRole("switch", { name: "One reply at a time" })
+      const select = settings.getByRole("combobox", { name: "Who replies", exact: true })
+      const toggle = settings.getByRole("switch", { name: "One reply at a time" })
       await expect(select).toBeVisible()
       await expect(toggle).toBeVisible()
       const picker = (await select.boundingBox())!
       const switchBox = (await toggle.boundingBox())!
+      const action = settings.getByRole("button", { name: "Auto replies", exact: true })
+      await expect(action).toBeVisible()
+      const actionBox = (await action.boundingBox())!
+      const replies = settings.getByRole("region", { name: "Who replies", exact: true })
+      const bounds = (await replies.boundingBox())!
+      if (bounds.width >= 144 + 16 + actionBox.width) {
+        expect(Math.abs(actionBox.y - picker.y)).toBeLessThan(1)
+      } else {
+        expect(actionBox.y).toBeGreaterThanOrEqual(picker.y + picker.height + 8)
+      }
       if (width === 1440) {
         expect(switchBox.x).toBeGreaterThanOrEqual(picker.x + picker.width + 16)
         expect(Math.abs(switchBox.y + switchBox.height / 2 - picker.y - picker.height / 2)).toBeLessThan(1)
       } else {
         expect(switchBox.y).toBeGreaterThanOrEqual(picker.y + picker.height + 8)
-        expect(Math.abs(switchBox.x - picker.x)).toBeLessThan(1)
+        expect(Math.abs(switchBox.x + switchBox.width - bounds.x - bounds.width)).toBeLessThan(1)
       }
       if (process.env.RP_SCREENS) {
         mkdirSync(process.env.RP_SCREENS, { recursive: true })
-        await cast.getByRole("region", { name: "Who replies", exact: true }).screenshot({
+        await replies.screenshot({
           path: join(process.env.RP_SCREENS, `${width}-${theme}-reply-settings.png`)
         })
       }

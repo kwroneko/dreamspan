@@ -1,5 +1,4 @@
-// Who you play in this chat (`{{user}}`, DESIGN §2.2), switched from the This chat, Cast and
-// persona tabs alike: one persona, in one write, from the latest message on, on this branch.
+// Who you play in this chat (`{{user}}`, DESIGN §2.2), switched from Cast: one persona, in one write, from the latest message on, on this branch.
 // A card not in the chat joins; a persona-folder card played until now leaves.
 import type { CastCard } from "@dreamspan/shared/chat.ts"
 import { type ReactNode, useCallback, useMemo, useState, useSyncExternalStore } from "react"
@@ -52,7 +51,7 @@ export function PersonaSwitch({
 }: {
   session: ChatSession
   trigger?: ReactNode
-  /** Where on the page it is ("cast", "this-chat"), as SpeakerSwitcher's `place`. */
+  /** The picker’s location on the page, as SpeakerSwitcher’s `place`. */
   place: string
 }) {
   const cast = useSyncExternalStore(session.subscribe, () => session.snapshot().cast)

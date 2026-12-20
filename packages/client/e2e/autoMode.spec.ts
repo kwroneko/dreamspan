@@ -1,4 +1,4 @@
-// Auto replies (DESIGN §2.3): the Cast tab's "Auto replies" asks how many replies and says what
+// Auto replies (DESIGN §2.3): This chat’s "Auto replies" asks how many replies and says what
 // will be sent; then the characters reply in turn with nothing sent from you, counted in a row above
 // the box with Stop. It ends at its bounds (replies, tokens written), when you type, when you
 // press Stop, and with the tab (a reload). At 1440 and 390, light and dark, with the layout
@@ -96,14 +96,14 @@ const chatOf = (names: ReadonlyArray<string>) =>
   )
 
 const tooltip = (page: Page) => page.locator('[data-layout-overlay="Tooltip floats above the page"]')
-/** The Cast tab's Auto replies, the panel opened on that tab (a phone's sheet included). */
+/** This chat’s Auto replies, the panel opened on that tab (a phone's sheet included). */
 const chip = (page: Page) =>
-  page.getByRole("tabpanel", { name: "Cast" }).getByRole("button", { name: "Auto replies", exact: true })
+  page.getByRole("tabpanel", { name: "This chat" }).getByRole("button", { name: "Auto replies", exact: true })
 const openChip = async (page: Page) => {
-  await openPanel(page, "Cast")
+  await openPanel(page, "This chat")
   return chip(page)
 }
-const castSheet = (page: Page) =>
+const panelSheet = (page: Page) =>
   page.getByRole("dialog").filter({ has: page.getByRole("tablist", { name: "Chat panel" }) })
 const row = (page: Page) => page.getByRole("group", { name: "Auto replies", exact: true })
 const dialog = (page: Page) => page.getByRole("dialog", { name: "Auto replies" })
@@ -117,7 +117,7 @@ const start = async (page: Page, replies: number, tokens?: number) => {
     await dialog(page).getByLabel("Token limit (optional)", { exact: true }).fill(String(tokens))
   await dialog(page).getByRole("button", { name: "Start", exact: true }).click()
   await expect(dialog(page)).toHaveCount(0)
-  await expect(castSheet(page)).toHaveCount(0)
+  await expect(panelSheet(page)).toHaveCount(0)
 }
 
 /** Nothing more is sent: the count of requests stays where it is for a while. */
@@ -131,9 +131,9 @@ test("a chat with one character has no Auto replies, and the composer never has 
   await page.goto(`${server().url}/chats/${chatId}`)
   await expect(box(page)).toBeVisible()
   await expect(nextReply(page)).toBeVisible()
-  await openPanel(page, "Cast")
+  await openPanel(page, "This chat")
   await expect(
-    page.getByRole("tabpanel", { name: "Cast" }).getByRole("switch", { name: /One reply at a time/ })
+    page.getByRole("tabpanel", { name: "This chat" }).getByRole("switch", { name: /One reply at a time/ })
   ).toBeVisible()
   await expect(chip(page)).toHaveCount(0)
   const group = await chatOf(["Mira", "Wren"])
@@ -196,7 +196,7 @@ for (const width of [1440])
       await dialog(page).getByRole("button", { name: "Start", exact: true }).click()
       await expect(dialog(page)).toHaveCount(0)
       if (width === 1440) await expect(chip(page)).toBeDisabled()
-      await expect(castSheet(page)).toHaveCount(0)
+      await expect(panelSheet(page)).toHaveCount(0)
       await expect(row(page)).toContainText("Reply 1 of 2.")
       await expect(row(page).getByRole("button", { name: "Stop", exact: true })).toBeVisible()
       if (width === 390) {
@@ -386,7 +386,7 @@ test("a draft blocks Start and two tabs cannot queue auto replies", async ({ pag
   await expect(dialog(page).getByRole("button", { name: "Start", exact: true })).toBeDisabled()
   expect(provider.completions.length).toBe(before)
   await dialog(page).getByRole("button", { name: "Cancel", exact: true }).click()
-  const sheet = castSheet(page)
+  const sheet = panelSheet(page)
   if (await sheet.isVisible()) await sheet.getByRole("button", { name: "Close", exact: true }).click()
   await expect(sheet).toHaveCount(0)
   await box(page).fill("")
