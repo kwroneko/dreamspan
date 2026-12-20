@@ -351,15 +351,22 @@ for (const width of [390, 1440])
   })
 
 for (const [width, colorScheme] of [
+  [390, "dark"],
   [1250, "dark"],
   [1920, "light"],
   [1920, "dark"]
 ] as const)
-  test(`Summary size lays out both chunk sizes at ${width} ${colorScheme}`, async ({ page }, info) => {
+  test(`Summary size keeps help next to each label at ${width} ${colorScheme}`, async ({ page }, info) => {
     await open(page, width, colorScheme)
     const section = await summaries(page)
-    const older = section.getByLabel("Older history", { exact: true })
-    await older.scrollIntoViewIfNeeded()
+    for (const name of ["Chunk size", "Older history", "Summary length"]) {
+      const label = section.getByText(name, { exact: true })
+      const help = section.getByRole("button", { name: `About ${name}`, exact: true })
+      await help.scrollIntoViewIfNeeded()
+      const text = await label.boundingBox()
+      const icon = await help.boundingBox()
+      expect(Math.abs(text!.y + text!.height / 2 - icon!.y - icon!.height / 2)).toBeLessThan(6)
+    }
     await expect(section).toContainText(/(Older history now|Made smaller for the summary model): [\d,]+ tokens/)
     await expectLayout(page, info, `summary-advanced-${width}-${colorScheme}`, {
       scope: 'section[aria-label="Summary settings"]'

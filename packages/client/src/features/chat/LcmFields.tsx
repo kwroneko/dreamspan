@@ -123,7 +123,8 @@ function TokensInput({
   disabled,
   invalid,
   optional = false,
-  about
+  about,
+  beside
 }: {
   /** The settings it's in ("chat:<id>", "account"): the key what's typed is kept under, with the label. */
   place: string
@@ -134,6 +135,8 @@ function TokensInput({
   invalid: boolean
   optional?: boolean
   about?: string
+  /** Keep the estimate beside the number, leaving the full row for the label and help. */
+  beside?: ReactNode
 }) {
   // Kept as typed until it's written; until then a new value from the server shows.
   const saved = value === null ? "" : String(value)
@@ -160,21 +163,31 @@ function TokensInput({
     if (n === value) return written(null)
     written(await onCommit(n))
   }
+  const input = (
+    <Input
+      inputMode="numeric"
+      value={text}
+      disabled={disabled}
+      placeholder={optional ? "Automatic" : undefined}
+      aria-invalid={invalid || problem !== null || undefined}
+      readOnly={!typed.ready}
+      onValueChange={typed.setText}
+      onBlur={() => void commit()}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") void commit()
+      }}
+    />
+  )
   return (
-    <Field label={label} about={about} error={problem} className="w-full max-w-36">
-      <Input
-        inputMode="numeric"
-        value={text}
-        disabled={disabled}
-        placeholder={optional ? "Automatic" : undefined}
-        aria-invalid={invalid || problem !== null || undefined}
-        readOnly={!typed.ready}
-        onValueChange={typed.setText}
-        onBlur={() => void commit()}
-        onKeyDown={(event) => {
-          if (event.key === "Enter") void commit()
-        }}
-      />
+    <Field label={label} about={about} error={problem} className={beside ? "w-full" : "w-full max-w-36"}>
+      {beside ? (
+        <div className="grid grid-cols-[8rem_1fr] items-center gap-4">
+          {input}
+          <p className="text-sm text-muted">{beside}</p>
+        </div>
+      ) : (
+        input
+      )}
     </Field>
   )
 }
@@ -723,13 +736,15 @@ export function LcmFields({
       {errorFor("when") && <p className="text-sm text-danger">{errorFor("when")}</p>}
     </Fieldset>
   )
-  const sizeRow =
-    scope === "chat"
-      ? "grid grid-cols-[8rem_1fr] items-center gap-x-4 gap-y-1 [&>span]:col-span-full [&>[role=alert]]:col-span-full"
-      : "flex flex-col gap-1"
+  const backlogEstimate = fitted && (
+    <>
+      {fitted.backlog.clamped ? "Made smaller for the summary model: " : "Older history now: "}
+      {tokens(fitted.backlog.chunk)} tokens, each summary up to {tokens(summaryWords(fitted.backlog.length))} words.
+    </>
+  )
   const sizes = (
     <div className="flex flex-col gap-4">
-      <div className={sizeRow}>
+      <div className="flex flex-col gap-1">
         <TokensInput
           place={place}
           label="Chunk size"
@@ -739,14 +754,9 @@ export function LcmFields({
           disabled={disabled}
           invalid={fit.some((m) => m.field === "leafInput")}
           onCommit={(value) => write({ leafInput: value })}
+          beside={scope === "chat" && <>{tokens(chunk)} tokens of messages per summary</>}
         />
-        <p className="text-sm text-muted">
-          {scope === "chat" ? (
-            <>{tokens(chunk)} tokens of messages per summary</>
-          ) : (
-            <>Chunk size now: {tokens(chunk)} tokens.</>
-          )}
-        </p>
+        {scope === "account" && <p className="text-sm text-muted">Chunk size now: {tokens(chunk)} tokens.</p>}
         <Origin
           scope={scope}
           from={resolved.from.leafInput ?? "builtin"}
@@ -757,7 +767,7 @@ export function LcmFields({
         />
         <Problems misfits={fit.filter((m) => m.field === "leafInput")} />
       </div>
-      <div className={sizeRow}>
+      <div className="flex flex-col gap-1">
         <TokensInput
           place={place}
           label="Older history"
@@ -766,14 +776,9 @@ export function LcmFields({
           disabled={disabled}
           invalid={false}
           onCommit={(value) => write({ backlogInput: value })}
+          beside={scope === "chat" && backlogEstimate}
         />
-        {fitted && (
-          <p className="text-sm text-muted">
-            {fitted.backlog.clamped ? "Made smaller for the summary model: " : "Older history now: "}
-            {tokens(fitted.backlog.chunk)} tokens, each summary up to {tokens(summaryWords(fitted.backlog.length))}{" "}
-            words.
-          </p>
-        )}
+        {scope === "account" && backlogEstimate && <p className="text-sm text-muted">{backlogEstimate}</p>}
         <Origin
           scope={scope}
           from={resolved.from.backlogInput ?? "builtin"}
@@ -783,7 +788,7 @@ export function LcmFields({
           onReset={() => void write({ backlogInput: null })}
         />
       </div>
-      <div className={sizeRow}>
+      <div className="flex flex-col gap-1">
         <TokensInput
           place={place}
           label="Summary length"
@@ -792,16 +797,13 @@ export function LcmFields({
           disabled={disabled}
           invalid={false}
           onCommit={(value) => write({ leafTarget: value })}
+          beside={scope === "chat" && <>About {tokens(summaryWords(resolved.leafTarget))} words per summary</>}
         />
-        <p className="text-sm text-muted">
-          {scope === "chat" ? (
-            <>About {tokens(summaryWords(resolved.leafTarget))} words per summary</>
-          ) : (
-            <>
-              {"{{words}}"} now: {tokens(summaryWords(resolved.leafTarget))}.
-            </>
-          )}
-        </p>
+        {scope === "account" && (
+          <p className="text-sm text-muted">
+            {"{{words}}"} now: {tokens(summaryWords(resolved.leafTarget))}.
+          </p>
+        )}
         <Origin
           scope={scope}
           from={resolved.from.leafTarget ?? "builtin"}
