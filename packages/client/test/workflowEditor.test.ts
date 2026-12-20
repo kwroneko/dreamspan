@@ -18,6 +18,7 @@ import { searchable } from "../src/features/editor/fields.ts"
 import { addStage, bypass, descendants, toggled, workflowRows } from "../src/features/editor/workflowGraph.ts"
 import { placeholderHelp, promptKind } from "../src/features/editor/promptKinds.tsx"
 import { LibraryPicker } from "../src/features/pickers/PresetPicker.tsx"
+import { visibleToolKinds } from "../src/features/pickers/ToolsPicker.tsx"
 import { BackgroundTriggersStrip } from "../src/features/pickers/WorkflowPicker.tsx"
 import type { WorkflowSelection } from "../src/features/pickers/workflowSelection.ts"
 import { SessionContext } from "../src/session.ts"
@@ -429,5 +430,20 @@ describe("Workflow editor", () => {
       expect(html).toContain("Auto")
       expect(html).toContain("On demand")
     }
+  })
+
+  it("scopes ToolsPicker sections to each slot's suggestedKinds while preserving already-bound kinds", () => {
+    expect(visibleToolKinds(["mcp", "builtin"], [])).toEqual(["mcp", "builtin"])
+    expect(visibleToolKinds(["image_model", "mcp"], [])).toEqual(["image_model", "mcp"])
+    expect(visibleToolKinds(["mcp", "builtin", "image_model"], [])).toEqual(["mcp", "builtin", "image_model"])
+    expect(visibleToolKinds(undefined, [])).toEqual(["mcp", "image_model", "builtin"])
+    expect(visibleToolKinds([], [])).toEqual(["mcp", "image_model", "builtin"])
+    // Existing bound items of a non-suggested kind stay visible so they can be removed
+    expect(
+      visibleToolKinds(
+        ["mcp", "builtin"],
+        [{ kind: "image_model", connection: "conn-1" as never, model: "mod-1" as never }]
+      )
+    ).toEqual(["mcp", "builtin", "image_model"])
   })
 })
