@@ -361,7 +361,9 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
           })
           .pipe(Effect.provide(sources.layer))
         const { loreDecision: _asked, ...assembled } = built
-        const rebuilt = taken.summaryJob ? yield* fitSummaryOutput(assembled) : assembled
+        const rebuilt = taken.summaryJob
+          ? yield* fitSummaryOutput(assembled, taken.request.samplers.max_tokens)
+          : assembled
         return {
           _tag: "Rebuilt" as const,
           snapshot: JSON.stringify({

@@ -102,7 +102,7 @@ lcmTest("the running chat's last stretch keeps the band's chunk, after the backl
 lcmTest("a backlog chunk is fitted to a small summary model, and its requests still assemble", (server) =>
   Effect.gen(function* () {
     // 32,000-token models: after the preset, the summary block at its maximum (1,920) and the
-    // output with the model's thinking room (9,192), 32,000 can't fit, so it is made smaller.
+    // model's reply length (512), 32,000 can't fit, so it is made smaller.
     const h = yield* lcmHarness(server, {
       messages: 40,
       message: long,
@@ -113,7 +113,7 @@ lcmTest("a backlog chunk is fitted to a small summary model, and its requests st
     const view = yield* h.api.GetLcmSettings({ chatId: h.chat.id, leafSlotId: leaf })
     const backlog = view.fitted!.backlog
     assert.isTrue(backlog.clamped)
-    assert.isBelow(backlog.chunk, (32_000 - 1920 - 9192) / 1.5)
+    assert.isBelow(backlog.chunk, (32_000 - 1920 - 512) / 1.5)
     assert.isAbove(backlog.chunk, 10_000)
     // A smaller chunk asks for a shorter summary (100 is the harness's length: 100 per 8,000 tokens, in hundreds).
     assert.strictEqual(backlog.length, Math.max(100, Math.round((100 * backlog.chunk) / 8000 / 100) * 100))

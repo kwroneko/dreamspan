@@ -1,12 +1,9 @@
-// A summary's output limit leaves room for the model's thinking as its provider counts it
-// (lcm/request.ts `thinkingAllowance`, ARCHITECTURE §16 "Output limit"): effort-based models
-// count reasoning inside the limit, so the request's level sizes the room; budget-based Claude
-// models get pi-ai's own budget added, so nothing more; a model that doesn't reason gets none.
+import { Effect } from "effect"
 import { assert, describe, it } from "@effect/vitest"
 import type { ReasoningEffort } from "@dreamspan/shared/modelSettings.ts"
 import type { ContextSnapshot } from "../src/assembler/types.ts"
-import { expectedThinking, summaryOutput, THINKING_TOKENS, thinkingAllowance } from "../src/lcm/request.ts"
-import { fittedSummaryOutput, plannedSummaryOutput } from "../src/lcm/requestBudget.ts"
+import { expectedThinking, THINKING_TOKENS, thinkingAllowance } from "../src/lcm/request.ts"
+import { fitSummaryOutput } from "../src/lcm/requestBudget.ts"
 
 type Model = NonNullable<ContextSnapshot["inputs"]["model"]>
 
@@ -31,21 +28,13 @@ const model = (
     ...(effort === null ? {} : { settings: { samplers: { reasoning_effort: effort } } })
   }) as unknown as Model
 
-describe("a summary's thinking allowance", () => {
+describe("thinking estimates for backfill", () => {
   it("Anthropic adaptive models: the effort level's tokens, high when none is set", () => {
     for (const key of ["claude-opus-5-5", "claude-opus-4-7", "claude-fable-5-2", "claude-mythos-5-1"]) {
       assert.strictEqual(thinkingAllowance(model("anthropic-messages", key, "max")), THINKING_TOKENS.max)
       assert.strictEqual(thinkingAllowance(model("anthropic-messages", key, "high")), 16384)
       assert.strictEqual(thinkingAllowance(model("anthropic-messages", key, "auto")), 16384)
     }
-    // Opus 5.x at max effort, which hit the limit with the reply length on top.
-    assert.strictEqual(
-      summaryOutput(
-        { inputs: { model: model("anthropic-messages", "claude-opus-5-5", "max") } } as ContextSnapshot,
-        600
-      ),
-      1500 + 65536
-    )
   })
 
   it("budget-based Claude models: pi-ai adds its budget itself, so nothing is added", () => {
@@ -58,13 +47,6 @@ describe("a summary's thinking allowance", () => {
     assert.strictEqual(
       thinkingAllowance(model("bedrock-converse-stream", "us.anthropic.claude-opus-5-v1:0", "xhigh")),
       THINKING_TOKENS.xhigh
-    )
-    assert.strictEqual(
-      summaryOutput(
-        { inputs: { model: model("anthropic-messages", "claude-sonnet-4-5", "high") } } as ContextSnapshot,
-        600
-      ),
-      1500
     )
   })
 
@@ -90,7 +72,7 @@ describe("a summary's thinking allowance", () => {
   it("leaves room for Gemini 4 reasoning on summary requests through routers", () => {
     for (const key of ["google/gemini-4-neon", "or-gemini-4-neon"]) {
       const routed = (effort: ReasoningEffort | "auto") => model("openai-completions", key, effort)
-      assert.strictEqual(summaryOutput({ inputs: { model: routed("minimal") } } as ContextSnapshot, 600), 1500 + 8192)
+      assert.strictEqual(thinkingAllowance(routed("minimal")), 8192)
       assert.strictEqual(thinkingAllowance(routed("low")), 8192)
       assert.strictEqual(thinkingAllowance(routed("auto")), 16384)
       assert.strictEqual(thinkingAllowance(routed("xhigh")), 32768)
@@ -98,27 +80,11 @@ describe("a summary's thinking allowance", () => {
     assert.strictEqual(thinkingAllowance(model("google-generative-ai", "google/gemini-4-neon", null)), 16384)
   })
 
-  it("a model that doesn't reason gets none; the room stays within the model's output limit", () => {
+  it("a model that doesn't reason gets none", () => {
     assert.strictEqual(thinkingAllowance(model("openai-completions", "plain", "high", { reasoning: false })), 0)
-    assert.strictEqual(
-      summaryOutput(
-        { inputs: { model: model("openai-completions", "plain", "high", { reasoning: false }) } } as ContextSnapshot,
-        600
-      ),
-      1500
-    )
     // Older snapshots without the mapping: reasoning only with a level set.
     const { mapping: _mapping, ...unmapped } = model("openai-completions", "old", null)
     assert.strictEqual(thinkingAllowance(unmapped as Model), 0)
-    assert.strictEqual(
-      summaryOutput(
-        {
-          inputs: { model: model("anthropic-messages", "claude-opus-5-5", "max", { maxOutput: 32000 }) }
-        } as ContextSnapshot,
-        600
-      ),
-      32000
-    )
   })
 
   it("the estimate expects a measured average of thinking, else an eighth of the room, never more than the room", () => {
@@ -145,23 +111,23 @@ describe("a summary's thinking allowance", () => {
   })
 })
 
-describe("a summary's output fitted to a small context", () => {
-  it("planning reserves what the request is fitted to, thinking giving way before the summary", () => {
-    const full = 1500 + THINKING_TOKENS.high
-    // A large context keeps the whole limit.
-    assert.strictEqual(plannedSummaryOutput({ full, minimum: 1500, space: 100_000, chunk: 2000 }), full)
-    // A small one: thinking keeps what the chunk leaves, or half the rest when the chunk wants more.
-    assert.strictEqual(plannedSummaryOutput({ full, minimum: 1500, space: 9000, chunk: 2000 }), 6000)
-    assert.strictEqual(plannedSummaryOutput({ full, minimum: 1500, space: 3800, chunk: 2000 }), 1500 + 1150)
-    // The summary's own allowance always stays, even where it leaves no chunk.
-    assert.strictEqual(plannedSummaryOutput({ full, minimum: 1500, space: 1400, chunk: 2000 }), 1500)
-    // Whatever chunk the room then allows, the request's fitted limit is at least the reserve.
-    for (const space of [1600, 3800, 9000, 40_000])
-      for (const chunk of [1, 500, 2000, 30_000]) {
-        const reserved = plannedSummaryOutput({ full, minimum: 1500, space, chunk })
-        const room = Math.max(0, Math.floor((space - reserved) / 1.5))
-        const sent = Math.ceil(Math.min(chunk, room) * 1.5)
-        assert.isAtLeast(fittedSummaryOutput(full, space - sent), Math.min(reserved, space))
-      }
+describe("summary generation uses the model's reply length", () => {
+  const fit = (limit: number, context: number, maxOutput: number, recorded?: number) => {
+    const snapshot = {
+      inputs: { model: { ...model("openai-completions", "google/gemini-4-neon", "minimal", { maxOutput }), context } },
+      request: { messages: [{ role: "user", content: "Test" }], samplers: { max_tokens: limit } }
+    } as unknown as ContextSnapshot
+    return Effect.runSync(fitSummaryOutput(snapshot, recorded)).request.samplers.max_tokens
+  }
+
+  it("uses the configured length up to the model's output limit and remaining context", () => {
+    assert.strictEqual(fit(65536, 1048576, 65536), 65536)
+    assert.strictEqual(fit(512, 1048576, 65536), 512)
+    assert.strictEqual(fit(65536, 1048576, 32000), 32000)
+    assert.strictEqual(fit(65536, 4096, 65536), 4096 - 4)
+  })
+
+  it("keeps the original limit on a historical summary request", () => {
+    assert.strictEqual(fit(65536, 1048576, 65536, 2524), 2524)
   })
 })

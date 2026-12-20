@@ -353,13 +353,9 @@ export interface LcmMisfit {
 
 const n = (value: number) => Math.round(value).toLocaleString("en-US")
 
-/**
- * The summary model's context can't take a summary of the set length with any messages (its
- * output room is 2.5 times the length), so nothing is summarized: shown above the settings.
- */
 export const summaryModelMisfit = (tooSmall: { readonly context: number; readonly output: number }): LcmMisfit => ({
   field: "summaryModel",
-  message: `Nothing is summarized: the summary model’s context (${n(tooSmall.context)} tokens) has no room for messages beside a summary of this length (up to ${n(tooSmall.output)} tokens). Choose a summary model with a larger context or a shorter summary length.`
+  message: `The summary model has no room for messages with its current context (${n(tooSmall.context)} tokens) and reply length (${n(tooSmall.output)} tokens). Increase the context or reduce the model’s reply length.`
 })
 
 /**

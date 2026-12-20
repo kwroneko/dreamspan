@@ -202,7 +202,7 @@ const chunkScope = (snapshot: ContextSnapshot) => {
 }
 
 /**
- * The thinking tokens each reasoning level is given room for: pi-ai's thinking budgets for the
+ * Reference thinking budgets for backfill cost estimates only: pi-ai's thinking budgets for the
  * levels it has budgets for (`DEFAULT_THINKING_BUDGETS`, what the provider layer sends a
  * budget-based model for them), doubling for each level above. Effort-based models have no
  * budget to read, so they get the budget of the same level.
@@ -217,7 +217,7 @@ export const THINKING_TOKENS: Readonly<Record<ReasoningEffort, number>> = {
 }
 
 /**
- * How many tokens a summary request's thinking may take inside its output limit, from the
+ * Reference tokens for estimating thinking costs, based on the
  * reasoning the provider layer sends (assembler/wire.ts `providerRequest`; providers/*):
  * - none for a model known not to reason (or, on a snapshot without the mapping, with no level);
  * - none for a budget-based model on Anthropic Messages (`claudeThinkingForm` null: older Claude
@@ -239,8 +239,7 @@ export const thinkingAllowance = (model: ContextSnapshot["inputs"]["model"]): nu
   const set = isReasoningEffort(level) ? level : null
   if (model.mapping ? !model.mapping.reasoning : set === null) return 0
   const key = model.catalogKey ?? model.key
-  // A Gemini 4 summary hit the 2,524-token limit with only ~96 visible tokens.
-  // Reserve room for that on native and routed requests without changing the effort sent.
+  // Account for Gemini 4 reasoning on native and routed requests.
   if ([model.key, key].some((id) => /(?:^|[-./:_])gemini-4-/i.test(id)))
     return Math.max(THINKING_TOKENS.medium, THINKING_TOKENS[set ?? "high"])
   // pi-ai sends Anthropic Messages adaptive thinking only where the model takes it (the forms
@@ -262,7 +261,7 @@ export const thinkingAllowance = (model: ContextSnapshot["inputs"]["model"]): nu
 /**
  * The thinking a summary request is expected to use when nothing has been measured yet, as a
  * share of its room: an eighth of each level's tokens (256 at low, 2,048 at high, 8,192 at max).
- * A summary takes far less thinking than its room allows; the room is the worst case.
+ * This estimate never sets the request’s output limit.
  */
 const EXPECTED_THINKING_SHARE = 1 / 8
 
@@ -283,25 +282,6 @@ export const expectedThinking = (model: ContextSnapshot["inputs"]["model"], meas
   if (measured !== null && Number.isFinite(measured) && measured >= 0)
     return { tokens: Math.min(room, Math.round(measured)), measured: true }
   return { tokens: Math.round(room * EXPECTED_THINKING_SHARE), measured: false }
-}
-
-/** The output a summary of `target` tokens is given for itself, thinking aside: 2.5 times the target. */
-export const summaryAllowance = (target: number) => Math.ceil(target * 2.5)
-
-/**
- * The output a summary may use: its own allowance (`summaryAllowance`), and room for the
- * model's thinking on top (`thinkingAllowance`), since providers count reasoning in the same
- * limit (with the allowance alone, thinking used it up and every summary stopped at the limit,
- * cut short); within the model's output limit. Fitted to the context afterwards
- * (`fitSummaryOutput`), as planning fits it (`plannedSummaryOutput`). A reply text longer than
- * the allowance is still clipped and kept as cut short by the summarizer.
- */
-export const summaryOutput = (snapshot: ContextSnapshot, target: number) => {
-  const allowance = summaryAllowance(target)
-  const model = snapshot.inputs.model
-  const thinking = thinkingAllowance(model)
-  if (!model || thinking === 0) return allowance
-  return Math.max(allowance, Math.min(allowance + thinking, model.maxOutput ?? Infinity))
 }
 
 /** The registered default owns instruction rendering, prefix reuse and raw/full shaping. */
@@ -332,10 +312,6 @@ export const makeSummaryRequestTransform = (instructions: Registry<SummaryInstru
               text.replace(/\{\{words\}\}/gi, String(summaryWords(instruction.target))) +
               (id === "leaf" ? chunkScope(snapshot) : "") +
               (instruction.output ?? (job.style === "tool" ? TOOL_INSTRUCTION : DIRECT_INSTRUCTION))
-          },
-          request: {
-            ...snapshot.request,
-            samplers: { ...snapshot.request.samplers, max_tokens: summaryOutput(snapshot, instruction.target) }
           }
         }
       }

@@ -29,7 +29,7 @@ for (const style of ["direct", "tool"] as const) {
     })
   )
   it.live(
-    `${style} summary keeps the triggering examples when the larger output allowance would evict them`,
+    `${style} summary keeps the triggering examples and the model’s reply length`,
     () =>
       Effect.gen(function* () {
         const mock = yield* Effect.acquireRelease(
@@ -104,7 +104,7 @@ for (const style of ["direct", "tool"] as const) {
         assert.isAbove(end, 0)
         assert.strictEqual(JSON.stringify(sent.slice(0, end)), JSON.stringify(normal.slice(0, end)))
         assert.isTrue(sent.some((m) => m.content.includes("EXAMPLE_REPLY")))
-        assert.isAtMost(snapshot.request.samplers.max_tokens, 1500)
+        assert.strictEqual(snapshot.request.samplers.max_tokens, 512)
         const rebuilt = yield* reader.RebuildContext({ userId: user.id, snapshot: assembled.snapshot })
         assert.strictEqual(rebuilt._tag, "Rebuilt")
         if (rebuilt._tag === "Rebuilt") assert.deepStrictEqual(JSON.parse(rebuilt.snapshot).request, snapshot.request)

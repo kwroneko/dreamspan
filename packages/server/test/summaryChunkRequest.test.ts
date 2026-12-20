@@ -1,6 +1,6 @@
 // A long chat with a card and a greeting, summarized from scratch: each level-1 request says
-// which messages it covers (the cards and earlier summaries are reference only), and a reasoning
-// summary model gets room for its thinking on top of the summary's own allowance.
+// which messages it covers (the cards and earlier summaries are reference only), and the summary
+// model's own reply length controls generation regardless of the requested summary length.
 import { assert } from "@effect/vitest"
 import { newCardDoc } from "@dreamspan/shared/editing.ts"
 import { Effect } from "effect"
@@ -35,16 +35,16 @@ const longChat = (server: Parameters<typeof lcmHarness>[0], reasoning: boolean) 
     // The summary model: one that reasons (with an effort set), or one known not to.
     const model = yield* h.api.AddUserModel({
       connectionId: h.connection.id,
-      key: reasoning ? "reasoning-model" : "plain-model",
+      key: reasoning ? "google/gemini-4-neon" : "plain-model",
       overrides: {
-        context: 8192,
+        context: reasoning ? 1_048_576 : 8192,
         tools: true,
         reasoning,
         settings: {
           samplers: {
             openai_max_context: 8192,
-            openai_max_tokens: 512,
-            ...(reasoning ? { reasoning_effort: "low" as const } : {})
+            openai_max_tokens: reasoning ? 65_536 : 512,
+            ...(reasoning ? { reasoning_effort: "minimal" as const } : {})
           }
         }
       }
@@ -69,7 +69,7 @@ const longChat = (server: Parameters<typeof lcmHarness>[0], reasoning: boolean) 
       data: { key: "participant.join", value: { entity: card.entityId } }
     })
     yield* h.settle
-    const sent = requestsTo(h.mock, reasoning ? "reasoning-model" : "plain-model").filter((r) =>
+    const sent = requestsTo(h.mock, reasoning ? "google/gemini-4-neon" : "plain-model").filter((r) =>
       text(((r.body?.messages ?? []) as Array<{ content: unknown }>).at(-1)?.content).startsWith("Pause the roleplay")
     )
     return { h, sent }
@@ -104,8 +104,8 @@ lcmTest(
           assert.notInclude(chunk.join("\n"), "GREETING")
           assert.isTrue(all.some((m) => m.includes(`<summary level="1"`)))
         }
-        // A plain model: the summary's own allowance, 2.5 times the 150-token target.
-        assert.strictEqual(r.body?.max_tokens, 375)
+        // A plain model keeps its configured length even for a 150-token target.
+        assert.strictEqual(r.body?.max_tokens, 512)
       }
       // The replies ended normally: none is cut short.
       const [rows] = yield* fixtureSql(h.dataDir, [
@@ -118,7 +118,7 @@ lcmTest(
 )
 
 lcmTest(
-  "a reasoning summary model gets room for its effort's thinking on top of the summary's allowance",
+  "a reasoning summary model also keeps its configured reply length",
   (server) =>
     Effect.gen(function* () {
       const { h, sent } = yield* longChat(server, true)
@@ -129,8 +129,7 @@ lcmTest(
       ])
       assert.isAbove(rows!.length, 3)
       for (const row of rows!) assert.strictEqual(row.status, "complete")
-      // 375 for the summary, and 2,048 for thinking at low effort (lcm/request.ts THINKING_TOKENS).
-      for (const r of sent) assert.strictEqual(r.body?.max_tokens, 375 + 2048)
+      for (const r of sent) assert.strictEqual(r.body?.max_tokens, 65_536)
     }),
   { timeout: 120_000 }
 )

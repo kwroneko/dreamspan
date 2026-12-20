@@ -40,7 +40,7 @@ lcmTest("a high-effort backfill that thinks 1,000 tokens a request is held only 
           context: 200_000,
           maxOutput: 64_000,
           reasoning: true,
-          settings: { samplers: { openai_max_context: 200_000, openai_max_tokens: 512, reasoning_effort: "high" } }
+          settings: { samplers: { openai_max_context: 200_000, openai_max_tokens: 64_000, reasoning_effort: "high" } }
         },
         knobs: PAIRS_8K
       }
@@ -90,7 +90,7 @@ lcmTest("a high-effort backfill that thinks 1,000 tokens a request is held only 
     let wouldHold = false
     for (const row of rows!) {
       const reserved = Number(row["reserved"])
-      assert.isAbove(reserved, THINKING_TOKENS.high, "each request reserves the high-effort thinking room")
+      assert.isAbove(reserved, 64_000, "each request reserves the configured reply length")
       if (spent + reserved > cap) wouldHold = true
       spent += Number(row["used"])
     }

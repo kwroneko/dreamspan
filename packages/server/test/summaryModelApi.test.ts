@@ -112,7 +112,7 @@ it.live("planning uses the account summary model without a reply model, and fits
     const withReply = yield* reader.PlanSummaries(args)
     assert.isAbove(withReply.windowMax, withoutReply.windowMax)
     assert.isAbove(withReply.chunks.length, 0)
-    for (const chunk of withReply.chunks) assert.isAtMost(chunk.clipTokens ?? 0, 4096 - 1500)
+    for (const chunk of withReply.chunks) assert.isAtMost(chunk.clipTokens ?? 0, 4096 - 1024)
 
     const root = chat.currentForkId!
     const at = leaf
@@ -161,11 +161,6 @@ it.live("planning uses the account summary model without a reply model, and fits
   }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig(), Generator.none)))
 )
 
-// A thinking summary model's output limit is its summary's allowance (1,500 tokens at the
-// built-in 600) plus the thinking room of its level (16,384 at high), more than a small context.
-// Planning fits it as the request does (lcm/requestBudget.ts): thinking room gives way to the
-// chunk, never the summary's own allowance; when not even that leaves a message room, planning
-// says why and the Summaries section shows it.
 it.live("a small-context thinking summary model still plans, and one too small says so", () =>
   Effect.gen(function* () {
     const api = yield* client(),
@@ -182,14 +177,18 @@ it.live("a small-context thinking summary model still plans, and one too small s
         presetOverrideRefId: null
       }
     })
-    const thinking = (key: string, context: number) =>
+    const thinking = (key: string, context: number, reply: number) =>
       api.AddUserModel({
         connectionId: conn.id,
         key,
-        overrides: { context, reasoning: true, settings: { samplers: { reasoning_effort: "high" } } }
+        overrides: {
+          context,
+          reasoning: true,
+          settings: { samplers: { reasoning_effort: "high", openai_max_tokens: reply } }
+        }
       })
-    const small = yield* thinking("small-thinker", 4096)
-    const tiny = yield* thinking("tiny-thinker", 1200)
+    const small = yield* thinking("small-thinker", 4096, 1024)
+    const tiny = yield* thinking("tiny-thinker", 1200, 1136)
     const large = yield* api.AddUserModel({ connectionId: conn.id, key: "large", overrides: { context: 32000 } })
     const choice = (model: typeof small) => ({ connection: conn.id, model: model.id })
     yield* api.ChangeGenerationDefaults({ change: { summarizer: choice(small) } })
@@ -217,15 +216,15 @@ it.live("a small-context thinking summary model still plans, and one too small s
     const plan = yield* reader.PlanSummaries(args)
     assert.isNull(plan.blocked)
     assert.isAbove(plan.chunks.length, 0)
-    // Each chunk at its clipped size leaves the summary's allowance in the context.
+    // Each chunk at its clipped size leaves the configured reply length in the context.
     for (const chunk of plan.chunks) {
       assert.isAbove(chunk.clipTokens ?? 0, 0)
-      assert.isAtMost(chunk.clipTokens ?? 0, 4096 - 1500)
+      assert.isAtMost(chunk.clipTokens ?? 0, 4096 - 1024)
     }
     const fits = yield* api.GetLcmSettings({ chatId: chat.id, leafSlotId: leaf })
     assert.isFalse(fits.fit.some((m) => m.field === "summaryModel"))
 
-    // 1,200 tokens can't take a 1,500-token summary: nothing is planned, and the settings say why.
+    // The reply reserve leaves too little room for the instruction and messages.
     yield* api.ChangeGenerationDefaults({ change: { summarizer: choice(tiny) } })
     const none = yield* reader.PlanSummaries(args)
     assert.strictEqual(none.blocked, "no_room")
@@ -234,6 +233,6 @@ it.live("a small-context thinking summary model still plans, and one too small s
     const misfit = view.fit.find((m) => m.field === "summaryModel")
     assert.isDefined(misfit)
     assert.include(misfit!.message, "1,200 tokens")
-    assert.include(misfit!.message, "1,500 tokens")
+    assert.include(misfit!.message, "1,136 tokens")
   }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig(), Generator.none)))
 )

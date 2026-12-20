@@ -1,6 +1,6 @@
 // How Gemini models take thinking, without the Google SDK (google.ts loads it lazily): Gemini 4
-// takes thinking levels, Gemini 2.5 a token budget per level. Also read when sizing a summary's
-// output limit (lcm/request.ts `thinkingAllowance`).
+// takes thinking levels, Gemini 2.5 a token budget per level. Also used for backfill
+// cost estimates (lcm/request.ts `thinkingAllowance`).
 
 export const gemini4 = (id: string) => /^(?:models\/)?gemini-4-/i.test(id)
 

@@ -127,7 +127,7 @@ export const makeLcmEnableReadHandlers = Effect.gen(function* () {
           )
         const built = snapshot?.lcm ?? null
         const measure = built?.measure
-        // The summary model's fit, as planning measures it: whether a summary of the set length
+        // The summary model's fit, as planning measures it: whether the configured reply length
         // leaves it room for any messages, and the chunk for older history.
         const summaryFitOf = (chunk: number) =>
           Effect.gen(function* () {
@@ -143,7 +143,7 @@ export const makeLcmEnableReadHandlers = Effect.gen(function* () {
               configuredStyle: state.lcm?.style ?? account?.style,
               chatId
             }
-            const { tooSmall } = yield* summaryChunkBudget({ ...input, chunk })
+            const { tooSmall } = yield* summaryChunkBudget(input)
             const wide = yield* backlogChunk({ ...input, leafInput: chunk, layerMax: built?.layerBudget?.maximum ?? 0 })
             return { wide, tooSmall }
           }).pipe(Effect.catchTag("AssemblyFailed", () => Effect.succeed(null)))
@@ -338,8 +338,7 @@ export const makeLcmEnableReadHandlers = Effect.gen(function* () {
           settings,
           configuredStyle: state.lcm?.style ?? defaults.lcm?.style,
           chatId,
-          countPrefix: settings.withPreset === "specific",
-          chunk: chunkSize(settings.leafInput, recent)
+          countPrefix: settings.withPreset === "specific"
         })
         const leafInput = Math.min(chunkSize(settings.leafInput, recent), summaryBudget.room)
         if (leafInput < 1 || leafInput > recent.maximum - recent.target) {

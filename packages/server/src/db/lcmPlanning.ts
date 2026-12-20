@@ -265,7 +265,7 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
           configuredStyle: state.lcm?.style ?? defaults.lcm?.style,
           chatId
         }
-        const { room, tooSmall } = yield* summaryChunkBudget({ ...budgetInput, chunk: configured })
+        const { room, tooSmall } = yield* summaryChunkBudget(budgetInput)
         const leafInput = Math.min(configured, room)
         // The summary model's context can't take a summary with any messages: the Summaries
         // section says so (GetLcmSettings), and the state is the caller's to show.
