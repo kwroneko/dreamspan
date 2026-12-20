@@ -111,6 +111,7 @@ export const MODEL_FIELDS = {
   vision: { label: "Vision", paths: [["vision"]] },
   tools: { label: "Tools", paths: [["tools"]] },
   prefill: { label: "Prefill", paths: [["prefill"]] },
+  thinkingBinding: { label: "Thinking prefix rule", paths: [["thinkingBinding"]] },
   names_behavior: { label: "Speaker names", paths: [settingsPath("names_behavior")] },
   postprocess: { label: "Prompt post-processing", paths: [settingsPath("postprocess")] },
   midChatSystem: { label: "System messages mid-chat", paths: [["midChatSystem"]] },
@@ -223,8 +224,16 @@ const looseOverrides = (values: Draft): Json =>
       vision: flagOf(values.vision),
       reasoning: flagOf(values.reasoning),
       tools: flagOf(values.tools),
-      prefill: values.prefill === "auto" ? undefined : values.prefill
-    }).filter(([key, value]) => value !== undefined && key !== "learned" && key !== "learnedOutput" && key !== "name")
+      prefill: values.prefill === "auto" ? undefined : values.prefill,
+      thinkingBinding: values.thinkingBinding === "auto" ? undefined : values.thinkingBinding
+    }).filter(
+      ([key, value]) =>
+        value !== undefined &&
+        key !== "learned" &&
+        key !== "learnedOutput" &&
+        key !== "learnedThinkingBinding" &&
+        key !== "name"
+    )
   )
 
 /** The fields whose value, or text as typed, differs between two drafts. */
@@ -265,6 +274,8 @@ const withPath = (values: Draft, path: Path, value: unknown): Draft => {
       return { ...base, [head]: triOf(typeof value === "boolean" ? value : undefined) }
     case "prefill":
       return { ...base, prefill: (value as Draft["prefill"] | undefined) ?? "auto" }
+    case "thinkingBinding":
+      return { ...base, thinkingBinding: (value as Draft["thinkingBinding"] | undefined) ?? "auto" }
     case "context":
     case "maxOutput":
       return { ...base, [head]: typeof value === "number" ? String(value) : "" }

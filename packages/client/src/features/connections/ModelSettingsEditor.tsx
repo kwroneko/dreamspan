@@ -43,7 +43,9 @@ import { AboutHint, LabelWithHelp } from "../../ui/AboutHint.tsx"
 import { Button } from "../../ui/Button.tsx"
 import { Switch } from "../../ui/Choice.tsx"
 import { Field, Fieldset, Input } from "../../ui/Field.tsx"
+import { Popover } from "../../ui/Popover.tsx"
 import { Tabs } from "../../ui/Tabs.tsx"
+import { THINKING_BINDING_HELP } from "@dreamspan/shared/thinkingPreservation.ts"
 import { Segmented } from "../../ui/Segmented.tsx"
 import { Select } from "../../ui/Select.tsx"
 import { Alert, Disclosure } from "../../ui/Surface.tsx"
@@ -71,6 +73,7 @@ import {
   getAt,
   isScalar,
   type PrefillChoice,
+  type ThinkingBindingChoice,
   readDraft,
   recordOf,
   type Row,
@@ -179,6 +182,78 @@ const prefillItems = (upstream: ModelOverrides["prefill"] | "each") => [
   }
 ]
 
+function ThinkingBindingHelpPopover() {
+  const [open, setOpen] = useState(false)
+  return (
+    <Popover
+      open={open}
+      onOpenChange={setOpen}
+      title={THINKING_BINDING_HELP.title}
+      trigger="What’s this?"
+      triggerLabel="Explain thinking prefix rules"
+      triggerClassName="rounded-sm text-xs text-accent underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-focus"
+    >
+      <div className="flex max-w-sm flex-col gap-2.5 text-sm text-text">
+        <p>{THINKING_BINDING_HELP.summary}</p>
+        <div>
+          <p className="font-medium">Known prefix-locked models</p>
+          <ul className="mt-1 list-disc pl-4 text-xs text-muted">
+            {THINKING_BINDING_HELP.knownLocked.map((ex) => (
+              <li key={ex}>{ex}</li>
+            ))}
+          </ul>
+        </div>
+        <div>
+          <p className="font-medium">Known unrestricted models</p>
+          <ul className="mt-1 list-disc pl-4 text-xs text-muted">
+            {THINKING_BINDING_HELP.knownUnrestricted.map((ex) => (
+              <li key={ex}>{ex}</li>
+            ))}
+          </ul>
+        </div>
+        <p className="text-xs text-muted">{THINKING_BINDING_HELP.ambiguousNote}</p>
+      </div>
+    </Popover>
+  )
+}
+
+const thinkingBindingItems = (
+  resolved:
+    | { readonly value: "prefix_bound" | "unbound"; readonly source: FieldSource }
+    | "each"
+    | undefined
+) => [
+  resolved === "each"
+    ? { value: "auto" as const, ...EACH }
+    : {
+        value: "auto" as const,
+        label:
+          resolved === undefined
+            ? "Auto (assumed prefix-locked)"
+            : resolved.source === "unknown"
+              ? "Auto (assumed prefix-locked — not verified)"
+              : resolved.value === "prefix_bound"
+                ? `Auto (prefix-locked · ${resolved.source})`
+                : `Auto (unrestricted · ${resolved.source})`,
+        description:
+          resolved === undefined || resolved.source === "unknown"
+            ? "Dreamspan has not verified this model yet and assumes prefix-locked thinking to stay safe."
+            : resolved.value === "prefix_bound"
+              ? "Known to reject signed thinking when earlier turns change."
+              : "Known to accept thinking without locking it to an unchanged prefix."
+      },
+  {
+    value: "prefix_bound" as const,
+    label: "Prefix-locked",
+    description: "Provider binds thinking signatures to the exact preceding context."
+  },
+  {
+    value: "unbound" as const,
+    label: "Unrestricted",
+    description: "Provider accepts thinking across turns even if earlier context shifts."
+  }
+]
+
 const NAMES_ITEMS = [
   { value: "default", label: "Default", description: "“Name: ” before characters’ messages, in group chats only." },
   { value: "none", label: "None", description: "No names." },
@@ -279,6 +354,7 @@ const buildOverrides = (
           // Learned limits are saved and forgotten by their own buttons, never by a draft's stale copy.
           learned: savedModel.overrides.learned,
           learnedOutput: savedModel.overrides.learnedOutput,
+          learnedThinkingBinding: savedModel.overrides.learnedThinkingBinding,
           settings: settingsValue,
           name: values.name.trim() || undefined,
           context: contextLimit.value ?? undefined,
@@ -286,7 +362,8 @@ const buildOverrides = (
           vision: flagOf(values.vision),
           reasoning: flagOf(values.reasoning),
           tools: flagOf(values.tools),
-          prefill: values.prefill === "auto" ? undefined : values.prefill
+          prefill: values.prefill === "auto" ? undefined : values.prefill,
+          thinkingBinding: values.thinkingBinding === "auto" ? undefined : values.thinkingBinding
         }).filter(([, value]) => value !== undefined)
       )
     )
@@ -736,6 +813,7 @@ export function ModelFields({
       )
     : undefined
   const prefillDefault = providerDefaults?.prefill
+  const thinkingBindingDefault = providerDefaults?.thinkingBinding
   const rules = routed?.upstream.shims ?? []
   const unpinned = routed?.unpinned ?? []
   const note = one ? priceNote(routedPrice(one.upstream, routing).source) : null
@@ -1256,6 +1334,20 @@ export function ModelFields({
                 value={prefillFixed ? "auto" : values.prefill}
                 onValueChange={(prefill: PrefillChoice) => update({ ...values, prefill })}
                 disabled={prefillFixed}
+              />
+            </Field>
+          )}
+          {wrap(
+            "thinkingBinding",
+            <Field
+              label="Thinking prefix rule"
+              about="Whether this model requires an unchanged context prefix to preserve thinking across turns."
+              labelEnd={<ThinkingBindingHelpPopover />}
+            >
+              <Select
+                items={thinkingBindingItems(one ? thinkingBindingDefault : "each")}
+                value={values.thinkingBinding}
+                onValueChange={(thinkingBinding: ThinkingBindingChoice) => update({ ...values, thinkingBinding })}
               />
             </Field>
           )}

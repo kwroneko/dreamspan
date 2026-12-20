@@ -334,7 +334,7 @@ export function SummarySettings({ session }: { session: ChatSession }) {
               props={{
                 place: `chat:${session.id}`,
                 scope: "chat",
-                transcriptOnly: chatKinds.get(view.chat?.kind ?? "")?.summaryTranscript === true,
+                transcriptOnly: false,
                 view: settings,
                 fallback: resolveLcm(null, settings.account),
                 write,

@@ -8,7 +8,13 @@ import { ContextViewSection } from "./ContextViewSection.tsx"
 import { messageStream, runInspectorSections } from "./presentation.tsx"
 import { MacroBindings } from "./MacroBindings.tsx"
 import { registerImages } from "./images.tsx"
-import { registerTimelineTransforms } from "./timelineContributions.tsx"
+import {
+  ThinkingDefaultsSection,
+  ThinkingPreservationSection,
+  thinkingTimelineTransform,
+  TurnRemindersSync
+} from "./ThinkingPreservationSection.tsx"
+import { registerTimelineTransforms, timelineTransforms } from "./timelineContributions.tsx"
 import { NextImagesNote } from "./imageTokens.tsx"
 import { ReplyChoicesSetting } from "./ReplyChoicesSetting.tsx"
 import { ContextSetting } from "./ContextSetting.tsx"
@@ -134,10 +140,17 @@ export const registerPresentation = () => [
   // In the request inspector: whose view a separate context was written from, and what it left out (CU5).
   runInspectorSections.register({ id: "inspector.context-view", order: 5, component: ContextViewSection }),
   ...registerTimelineTransforms(),
+  timelineTransforms.register(thinkingTimelineTransform),
   chatBranchControls.register({ id: "chat.branches", order: 10, component: BranchControl }),
   messagePreviews.register({ id: "history.message-preview", order: 10, component: HistoryMessagePreview }),
   summaryPreviews.register({ id: "history.summary-preview", order: 10, component: HistorySummaryPreview }),
   accountSettingSections.register({ id: "settings.summary-defaults", order: 10, component: SummaryDefaults }),
+  accountSettingSections.register({ id: "settings.thinking-defaults", order: 12, component: ThinkingDefaultsSection }),
+  chatComposerNotes.register({
+    id: "composer.turn-reminders-sync",
+    order: 1,
+    component: ({ session, view }) => <TurnRemindersSync session={session} view={view} />
+  }),
   chatComposerNotes.register({
     id: "composer.assembly-error",
     order: 5,
@@ -178,6 +191,11 @@ export const registerPresentation = () => [
   chatSettingSections.register({ id: "settings.chat", order: 1, component: ChatIdentity }),
   chatSettingSections.register({ id: "settings.picture", order: 2, component: ChatPictureSetting }),
   chatSettingSections.register({ id: "settings.summaries", order: 10, component: SummariesSwitch }),
+  chatSettingSections.register({
+    id: "settings.thinking-preservation",
+    order: 12,
+    component: ThinkingPreservationSection
+  }),
   chatSettingSections.register({ id: "settings.context", order: 15, component: ContextSetting }),
   chatSettingSections.register({ id: "settings.external-media", order: 17, component: ChatExternalMedia }),
   chatSettingSections.register({ id: "settings.html-depth", order: 16, component: HtmlDepthSetting }),

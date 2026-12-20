@@ -425,6 +425,26 @@ export function LcmFields({
   return (
     <div className="flex flex-col gap-5">
       <Problems misfits={fit.filter((m) => m.field === "summaryModel")} />
+      <Fieldset
+        legend="Provider-native compaction"
+        about="When on, supported models (Anthropic Claude compact-2026-09-04, OpenAI Responses /compact) use their own compaction endpoint so kept recent turns preserve signed thinking across compaction boundaries. Unsupported models fall back cleanly to Dreamspan LCM."
+      >
+        <Switch
+          checked={resolved.providerCompaction}
+          disabled={disabled}
+          onCheckedChange={(providerCompaction) => void choose({ providerCompaction })}
+        >
+          Use provider-native compaction when supported
+        </Switch>
+        <Origin
+          scope={scope}
+          from={resolved.from.providerCompaction ?? "builtin"}
+          same={resolved.providerCompaction === (fallback.providerCompaction ?? LCM_BUILTIN.providerCompaction)}
+          fallback={(fallback.providerCompaction ?? LCM_BUILTIN.providerCompaction) ? "on" : "off"}
+          onReset={() => void choose({ providerCompaction: null })}
+          disabled={disabled}
+        />
+      </Fieldset>
       <Fieldset legend="Send with">
         {transcriptOnly ? (
           <Tooltip label="Presets and notes aren’t sent to the summary model.">

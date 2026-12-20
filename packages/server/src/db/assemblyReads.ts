@@ -19,7 +19,9 @@ import { SqlClient } from "effect/sql"
 import { withAssemblyModules } from "../assembler/modules.ts"
 import { type PreparedRewrite, WorkerAssembler } from "../assembler/assembler.ts"
 import type { ChatId, EntityId, ForkId } from "@dreamspan/shared/chat.ts"
+import { chatKinds } from "@dreamspan/shared/chatKinds.ts"
 import type { ConnectionId, ModelId } from "@dreamspan/shared/providers.ts"
+import { DEFAULT_MAX_IMAGES } from "../assembler/images.ts"
 import type { RefId } from "@dreamspan/shared/library.ts"
 import { applyDrafts, newCardDoc } from "@dreamspan/shared/editing.ts"
 import type { CardDoc } from "@dreamspan/shared/docs/card.ts"
@@ -374,9 +376,10 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
     // compared up to its last breakpoint. Null when there's nothing to estimate.
     CacheWarmth: ({ userId, chatId, leafSlotId, forkId }) =>
       Effect.gen(function* () {
-        const [chat] = yield* sql<{ id: string }>`
-          SELECT id FROM chats WHERE id = ${chatId} AND owner_user_id = ${userId} AND deleted_at IS NULL`
+        const [chat] = yield* sql<{ id: string; kind: string }>`
+          SELECT id, kind FROM chats WHERE id = ${chatId} AND owner_user_id = ${userId} AND deleted_at IS NULL`
         if (!chat) return yield* new NotFound({ entity: "chat", id: chatId })
+        const isWorkshop = chatKinds.get(chat.kind)?.summaryTranscript === true
         const [last] = yield* sql<{
           started_at: number
           cache_read: number | null
@@ -398,9 +401,21 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
           WHERE q.chat_id = ${chatId} AND q.owner_user_id = ${userId}
             AND (q.status IN ('running', 'complete') OR q.first_token_at IS NOT NULL)
           ORDER BY q.started_at DESC, q.id DESC LIMIT 1`
-        const sources = sqlSources(sql, { userId, chatId, next: true, leafSlotId: leafSlotId ?? null })
+        const sources = sqlSources(sql, {
+          userId,
+          chatId,
+          next: true,
+          leafSlotId: leafSlotId ?? null,
+          ...(isWorkshop ? { workshopHistory: true } : {})
+        })
         const next = yield* assembler
-          .assemble({ now: Date.now(), timeZone: "UTC", frozen: {}, random: Math.random })
+          .assemble({
+            now: Date.now(),
+            timeZone: "UTC",
+            frozen: {},
+            random: Math.random,
+            ...(isWorkshop ? { agent: { instructions: "", speakerCardOnly: false, workshop: true } } : {})
+          })
           .pipe(
             Effect.provide(sources.layer),
             Effect.map((built): ContextSnapshot => ({ ...built, sources: sources.pins() })),
@@ -440,7 +455,7 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
           )
           const target = { kind: resolved.kind, api: resolved.api, model: resolved.key }
           const history = next instanceof AssemblyFailed ? [] : next.request.messages
-          let remaining = resolved.maxImages ?? 4
+          let remaining = resolved.maxImages ?? DEFAULT_MAX_IMAGES
           const messages = [
             ...history,
             {
@@ -696,12 +711,25 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
     // it can't be assembled (`GetNextContext` says why).
     NextRequest: ({ userId, chatId, leafSlotId, forkId }) =>
       Effect.gen(function* () {
-        const [chat] = yield* sql<{ id: string }>`
-          SELECT id FROM chats WHERE id = ${chatId} AND owner_user_id = ${userId} AND deleted_at IS NULL`
+        const [chat] = yield* sql<{ id: string; kind: string }>`
+          SELECT id, kind FROM chats WHERE id = ${chatId} AND owner_user_id = ${userId} AND deleted_at IS NULL`
         if (!chat) return yield* new NotFound({ entity: "chat", id: chatId })
-        const sources = sqlSources(sql, { userId, chatId, next: true, leafSlotId: leafSlotId ?? null })
+        const isWorkshop = chatKinds.get(chat.kind)?.summaryTranscript === true
+        const sources = sqlSources(sql, {
+          userId,
+          chatId,
+          next: true,
+          leafSlotId: leafSlotId ?? null,
+          ...(isWorkshop ? { workshopHistory: true } : {})
+        })
         const next = yield* assembler
-          .assemble({ now: Date.now(), timeZone: "UTC", frozen: {}, random: Math.random })
+          .assemble({
+            now: Date.now(),
+            timeZone: "UTC",
+            frozen: {},
+            random: Math.random,
+            ...(isWorkshop ? { agent: { instructions: "", speakerCardOnly: false, workshop: true } } : {})
+          })
           .pipe(
             Effect.provide(sources.layer),
             Effect.map((built): ContextSnapshot => ({ ...built, sources: sources.pins() })),

@@ -9,6 +9,7 @@ export const triOf = (value: boolean | undefined): Tri => (value === undefined ?
 export const flagOf = (tri: Tri) => (tri === "auto" ? undefined : tri === "yes")
 
 export type PrefillChoice = "auto" | NonNullable<ModelOverrides["prefill"]>
+export type ThinkingBindingChoice = "auto" | NonNullable<ModelOverrides["thinkingBinding"]>
 
 type Json = Readonly<Record<string, unknown>>
 
@@ -27,9 +28,11 @@ const OWN = [
   "reasoning",
   "tools",
   "prefill",
+  "thinkingBinding",
   "settings",
   "learned",
-  "learnedOutput"
+  "learnedOutput",
+  "learnedThinkingBinding"
 ] as const
 
 export interface Draft {
@@ -41,6 +44,7 @@ export interface Draft {
   readonly reasoning: Tri
   readonly tools: Tri
   readonly prefill: PrefillChoice
+  readonly thinkingBinding: ThinkingBindingChoice
   /** Every other capability override, whole (`maxImages`, `compat`, `sampling`, …). */
   readonly overrides: Json
   /** The model's settings (`ModelSettings`), whole. */
@@ -70,6 +74,7 @@ export const draftOf = (overrides: ModelOverrides, rowVersion: number): Draft =>
     reasoning: triOf(overrides.reasoning),
     tools: triOf(overrides.tools),
     prefill: overrides.prefill ?? "auto",
+    thinkingBinding: overrides.thinkingBinding ?? "auto",
     overrides: rest,
     settings: (overrides.settings ?? {}) as Json,
     drafts: {},

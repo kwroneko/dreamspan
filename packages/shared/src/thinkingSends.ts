@@ -1,9 +1,19 @@
 // Which replies' thinking the next request sends back (owner, 2026-11-23): the assembler's own
 // decision, recorded as it builds the request, so a thinking panel's "Sent to the model" can
-// never disagree with what is sent. Only the replies within the preset's last N are listed;
-// one not listed is outside them (or the preset sends none).
+// never disagree with what is sent. Also carries `ThinkingHealth` (spec/THINKING-PRESERVATION.md
+// §7.2) so the sidebar Thinking section, next-reply warning chip, and Request Inspector all read
+// one canonical server-computed source of truth.
 import { Schema } from "effect"
 import { ThinkingPart, VersionId } from "./chat.ts"
+import { ModelId, ThinkingBindingCapability } from "./providers.ts"
+
+const BindingSource = Schema.Literals(["user", "learned", "provider", "catalog", "unknown"])
+import {
+  ContinuityMode,
+  ContextDiscipline,
+  DirectionMode,
+  ThinkingPreservationMode
+} from "./thinkingPreservation.ts"
 
 /**
  * Why a reply's thinking is or isn't in the next request:
@@ -44,12 +54,69 @@ export const ThinkingSend = Schema.Struct({
 })
 export type ThinkingSend = typeof ThinkingSend.Type
 
+export const ThinkingHealthBlockerCode = Schema.Literals([
+  "ambiguous_binding",
+  "sliding_note",
+  "volatile_tail",
+  "unpinned_router",
+  "compaction_handoff",
+  "non_lcm_elision",
+  "thinking_dropped",
+  "incompatible_preset"
+])
+export type ThinkingHealthBlockerCode = typeof ThinkingHealthBlockerCode.Type
+
+export const ThinkingHealthBlocker = Schema.Struct({
+  code: ThinkingHealthBlockerCode,
+  severity: Schema.Literals(["info", "warning", "error"]),
+  message: Schema.String
+})
+export type ThinkingHealthBlocker = typeof ThinkingHealthBlocker.Type
+
+export const StageThinkingHealth = Schema.Struct({
+  stageId: Schema.String,
+  stageName: Schema.String,
+  continuity: ContinuityMode,
+  contextMode: ContextDiscipline,
+  mode: ThinkingPreservationMode,
+  modelKey: Schema.NullOr(Schema.String),
+  binding: ThinkingBindingCapability,
+  bindingSource: BindingSource,
+  healthy: Schema.Boolean,
+  note: Schema.NullOr(Schema.String)
+})
+export type StageThinkingHealth = typeof StageThinkingHealth.Type
+
+export const ThinkingHealth = Schema.Struct({
+  mode: ThinkingPreservationMode,
+  lastN: Schema.Int,
+  continuity: ContinuityMode,
+  contextMode: ContextDiscipline,
+  direction: DirectionMode,
+  preservedCount: Schema.Int,
+  totalCount: Schema.Int,
+  binding: ThinkingBindingCapability,
+  bindingSource: BindingSource,
+  modelId: Schema.NullOr(ModelId),
+  modelKey: Schema.NullOr(Schema.String),
+  providerKind: Schema.NullOr(Schema.String),
+  compactionActive: Schema.Literals(["none", "native", "degraded", "lcm"]),
+  compactionNote: Schema.NullOr(Schema.String),
+  blockers: Schema.Array(ThinkingHealthBlocker),
+  stages: Schema.optionalKey(Schema.Array(StageThinkingHealth))
+})
+export type ThinkingHealth = typeof ThinkingHealth.Type
+
 export const ThinkingSends = Schema.Struct({
   /** The preset's last N for tagged thinking and for the provider's reasoning, as this request used them. */
   sections: Schema.Int,
   reasoning: Schema.Int,
+  /** Resolved thinking-preservation mode (`"off" | "last_n" | "all"`). */
+  mode: Schema.optionalKey(ThinkingPreservationMode),
   /** The next reply is a tool run: it starts from the replies' text, so no reasoning is sent back. */
   toolRun: Schema.optionalKey(Schema.Boolean),
-  items: Schema.Array(ThinkingSend)
+  items: Schema.Array(ThinkingSend),
+  /** Server-computed Thinking Health summary (spec/THINKING-PRESERVATION.md §7.2). */
+  health: Schema.optionalKey(ThinkingHealth)
 })
 export type ThinkingSends = typeof ThinkingSends.Type

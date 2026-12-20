@@ -7,6 +7,7 @@ import { Button } from "../../ui/Button.tsx"
 import { Icon } from "../../ui/Icon.tsx"
 import { SquareIconButton, Tooltip } from "../../ui/Tooltip.tsx"
 import { CacheChip } from "./CacheIndicator.tsx"
+import { ThinkingHealthChip } from "./ThinkingPreservationSection.tsx"
 import { ContextChip } from "./ContextChip.tsx"
 import { DraftContextChip } from "./draftRequest.tsx"
 import { ModelChip, PresetChip, WorkflowChip } from "./GenerationControls.tsx"
@@ -265,6 +266,12 @@ export const registerComposerControls = () => [
     order: 85,
     placement: "strip",
     component: ({ session, view }) => <CacheChip session={session} view={view} />
+  }),
+  composerControls.register({
+    id: "composer.thinking-health",
+    order: 86,
+    placement: "strip",
+    component: ({ view }) => <ThinkingHealthChip view={view} />
   }),
   composerControls.register({
     id: "composer.history",

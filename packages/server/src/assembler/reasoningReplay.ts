@@ -10,7 +10,14 @@
 import { createHash } from "node:crypto"
 import { Effect, Schema } from "effect"
 import { reasoningSendBack, replySectionsOf } from "@dreamspan/shared/replySections.ts"
-import type { ThinkingSend, ThinkingSendReason } from "@dreamspan/shared/thinkingSends.ts"
+import type {
+  ThinkingHealth,
+  ThinkingHealthBlocker,
+  ThinkingSend,
+  ThinkingSendReason
+} from "@dreamspan/shared/thinkingSends.ts"
+import { resolveThinkingPreservation } from "@dreamspan/shared/thinkingPreservation.ts"
+import type { ModelId } from "@dreamspan/shared/providers.ts"
 import { keyOf, replayTerms } from "../providers/thinkingBinding.ts"
 import { AssemblySources, need, type AssemblerStage, type Assembly } from "./pipeline.ts"
 import type { ModelInput, RequestMessage } from "./types.ts"
@@ -274,6 +281,139 @@ const LEFT_OUT: Partial<Record<ThinkingSendReason, (n: number) => string>> = {
  * run starts from the replies' text, and a summary sees their text only. Records the
  * tagged-thinking decisions of `reply-sections` beside its own.
  */
+const MULTI_UPSTREAM_ROUTERS = new Set(["openrouter", "openrouter-responses", "unorouter", "inferhub", "naga"])
+
+const isUnpinnedRouter = (model: ModelInput): boolean => {
+  if (!MULTI_UPSTREAM_ROUTERS.has(model.kind)) return false
+  const routing = model.settings?.routing as { readonly only?: ReadonlyArray<string> } | undefined
+  if (routing?.only && routing.only.length === 1) return false
+  const uno = model.settings?.unorouter as { readonly only?: ReadonlyArray<string> } | undefined
+  if (uno?.only && uno.only.length === 1) return false
+  const inferhub = model.settings?.inferhub as { readonly only?: ReadonlyArray<string> } | undefined
+  if (inferhub?.only && inferhub.only.length === 1) return false
+  const naga = model.settings?.naga as { readonly only?: ReadonlyArray<string> } | undefined
+  if (naga?.only && naga.only.length === 1) return false
+  return true
+}
+
+const buildThinkingHealth = (input: {
+  readonly assembly: Assembly
+  readonly resolved: ReturnType<typeof resolveThinkingPreservation>
+  readonly model: ModelInput | null
+  readonly preservedCount: number
+  readonly totalCount: number
+  readonly droppedCount: number
+}): ThinkingHealth => {
+  const { assembly, resolved, model, preservedCount, totalCount, droppedCount } = input
+  const binding = model?.thinkingBinding ?? "unbound"
+  const bindingSource = model?.thinkingBindingSource ?? "unknown"
+  const blockers: Array<ThinkingHealthBlocker> = []
+
+  if (resolved.mode !== "off" && model) {
+    if (bindingSource === "unknown") {
+      blockers.push({
+        code: "ambiguous_binding",
+        severity: "info",
+        message: `Assuming ${model.key} requires an unchanged prefix to preserve thinking (not yet verified for this model).`
+      })
+    }
+    if (binding === "prefix_bound") {
+      // Detect sliding depth-injected notes in the active notes
+      const hasSlidingNote = (assembly.notes ?? []).some((n) => n.doc.placement.mode === "depth")
+      if (hasSlidingNote) {
+        blockers.push({
+          code: "sliding_note",
+          severity: "warning",
+          message:
+            "A depth-placed note slides on every turn, which invalidates prefix-locked thinking on this model."
+        })
+      }
+      // Detect volatile tail prompts (post_history_instructions / disappearing end-of-request)
+      const placedMessages = assembly.messages ?? []
+      const hasVolatileTail = placedMessages.some(
+        (m) =>
+          m.kind === "volatile" &&
+          m.pieces.some((p) => {
+            const src = assembly.pieces[p]?.source
+            return src?.kind === "prompt"
+          })
+      )
+      if (hasVolatileTail && resolved.contextMode === "append_only") {
+        blockers.push({
+          code: "volatile_tail",
+          severity: "warning",
+          message:
+            "This preset appends a disappearing end-of-request prompt after history, which breaks prefix-locked thinking between turns."
+        })
+      }
+      if (isUnpinnedRouter(model)) {
+        blockers.push({
+          code: "unpinned_router",
+          severity: "warning",
+          message:
+            "Unpinned multi-upstream routing can hop providers between turns and drop signed thinking blocks. Pin a single upstream provider in Model Settings for consistent preservation."
+        })
+      }
+    }
+    if (assembly.issues.some((i) => i.kind === "elided")) {
+      blockers.push({
+        code: "non_lcm_elision",
+        severity: "warning",
+        message:
+          "Older tool results were elided in place because Summaries are off, resetting earlier signed thinking."
+      })
+    }
+    if (droppedCount > 0) {
+      blockers.push({
+        code: "thinking_dropped",
+        severity: "warning",
+        message: `${droppedCount === 1 ? "1 earlier reply's" : `${droppedCount} earlier replies'`} thinking cannot be sent to this model.`
+      })
+    }
+  }
+
+  let compactionActive: ThinkingHealth["compactionActive"] = "none"
+  let compactionNote: string | null = null
+  if (assembly.providerCompaction) {
+    if (assembly.providerCompaction.degraded) {
+      compactionActive = "degraded"
+      compactionNote = `Using readable text from an earlier ${assembly.providerCompaction.providerKind} compaction on ${model?.key ?? "this model"}.`
+      blockers.push({
+        code: "compaction_handoff",
+        severity: "info",
+        message: compactionNote
+      })
+    } else {
+      compactionActive = "native"
+      compactionNote =
+        assembly.providerCompaction.format === "anthropic_compaction"
+          ? "Anthropic signed compaction active — kept-turn thinking stays valid."
+          : "OpenAI encrypted compaction active."
+    }
+  } else if ((assembly.lcm?.summaries.length ?? 0) > 0) {
+    compactionActive = "lcm"
+    compactionNote = "Dreamspan LCM summaries active."
+  }
+
+  return {
+    mode: resolved.mode,
+    lastN: resolved.lastN,
+    continuity: resolved.continuity,
+    contextMode: resolved.contextMode,
+    direction: resolved.direction,
+    preservedCount,
+    totalCount,
+    binding,
+    bindingSource,
+    modelId: (model?.modelId as ModelId | undefined) ?? null,
+    modelKey: model?.key ?? null,
+    providerKind: model?.kind ?? null,
+    compactionActive,
+    compactionNote,
+    blockers
+  }
+}
+
 export const reasoningReplayStage = (
   rules: ReadonlyArray<ReasoningReplayRule> = builtinReplayRules
 ): AssemblerStage => ({
@@ -282,15 +422,104 @@ export const reasoningReplayStage = (
     Effect.gen(function* () {
       const settings = replySectionsOf(need(assembly, "preset").doc)
       const summary = !!assembly.request.summaryJob || !!assembly.request.summarizing
-      const toolRun = !!assembly.request.agent && assembly.request.agent.allowPrefill !== true
-      const n = summary ? 0 : reasoningSendBack(settings)
+      const isWorkshop = Boolean(assembly.request.agent?.workshop || assembly.request.summaryJob?.workshop)
+      const resolved = resolveThinkingPreservation(
+        isWorkshop,
+        assembly.state?.thinkingSettings,
+        assembly.thinkingDefaults,
+        reasoningSendBack(settings)
+      )
+      const persistentTrace = isWorkshop || resolved.continuity === "persistent"
+      const toolRun = !!assembly.request.agent && assembly.request.agent.allowPrefill !== true && !persistentTrace
+      const n = summary
+        ? 0
+        : resolved.mode === "off"
+          ? 0
+          : resolved.mode === "all"
+            ? 10_000
+            : Math.max(0, resolved.lastN)
       const sections = summary ? 0 : settings.send_back
       const items: Array<ThinkingSend> = [...(assembly.thinkingSent ?? [])]
-      const finish = () => {
-        if (n > 0 || sections > 0)
-          assembly.thinkingSends = { sections, reasoning: n, ...(toolRun && n > 0 ? { toolRun: true } : {}), items }
-      }
       const model = assembly.model
+
+      // Workshop / persistent rollout thinking evaluation: thinking blocks live inside each
+      // assistant message's replayed `workshopHistory` trace rather than `version_texts.native_reasoning`.
+      if (persistentTrace && !summary) {
+        const result = need(assembly, "result")
+        const placedMessages = need(assembly, "messages")
+        const resolvedEntries = need(assembly, "resolved")
+        const entriesByVersion = new Map(resolvedEntries.map(({ entry }) => [entry.versionId, entry]))
+        let preservedCount = 0
+        let totalCount = 0
+        let droppedCount = 0
+        const assistantVersionsSeen = new Set<string>()
+        for (const msg of placedMessages) {
+          if (msg.role !== "assistant") continue
+          const versionId = msg.pieces
+            .map((p) => assembly.pieces[p]?.source)
+            .find((s): s is { readonly kind: "message"; readonly version: string; readonly slot: string } => s?.kind === "message")
+            ?.version
+          if (!versionId || assistantVersionsSeen.has(versionId)) continue
+          assistantVersionsSeen.add(versionId)
+          const entry = entriesByVersion.get(versionId)
+          if (!entry?.workshopHistory?.length) continue
+          const rawHadThinking = entry.workshopHistory.some(
+            (m) => m.role === "assistant" && m.content.some((p) => p.type === "thinking")
+          )
+          if (!rawHadThinking) continue
+          totalCount++
+          const hidden = Boolean(entry.thinkingHidden?.includes("reasoning"))
+          const keptThinking = Boolean(
+            msg.workshopHistory?.some(
+              (m) => m.role === "assistant" && m.content.some((p) => p.type === "thinking")
+            )
+          )
+          if (hidden) {
+            items.push({ versionId: versionId as ThinkingSend["versionId"], part: "reasoning", sent: false, reason: "hidden" })
+          } else if (keptThinking && n > 0) {
+            preservedCount++
+            items.push({ versionId: versionId as ThinkingSend["versionId"], part: "reasoning", sent: true, reason: "sent" })
+          } else if (n > 0) {
+            droppedCount++
+            const reason: ThinkingSendReason = entry.workshopEdited ? "unrecorded" : "model"
+            items.push({ versionId: versionId as ThinkingSend["versionId"], part: "reasoning", sent: false, reason })
+          }
+        }
+        const health = buildThinkingHealth({
+          assembly,
+          resolved,
+          model,
+          preservedCount,
+          totalCount,
+          droppedCount
+        })
+        assembly.thinkingSends = {
+          sections,
+          reasoning: n,
+          mode: resolved.mode,
+          items,
+          health
+        }
+        if (n > 0) assembly.result = { ...result, replayReasoning: true }
+        return assembly
+      }
+
+      const explicitThinking = Boolean(assembly.state?.thinkingSettings) || Boolean(assembly.providerCompaction)
+      const finish = (preservedCount = 0, totalCount = 0, droppedCount = 0) => {
+        if (n > 0 || sections > 0 || explicitThinking) {
+          const health = !summary
+            ? buildThinkingHealth({ assembly, resolved, model, preservedCount, totalCount, droppedCount })
+            : undefined
+          assembly.thinkingSends = {
+            sections,
+            reasoning: n,
+            mode: resolved.mode,
+            ...(toolRun && n > 0 ? { toolRun: true } : {}),
+            items,
+            ...(health ? { health } : {})
+          }
+        }
+      }
       // Every request of a chat that sends reasoning back is built so a later one can repeat it.
       if (n > 0 && !toolRun) assembly.result = { ...need(assembly, "result"), replayReasoning: true }
       const sources = yield* AssemblySources
@@ -398,7 +627,9 @@ export const reasoningReplayStage = (
         const message = LEFT_OUT[reason]?.(count)
         if (message) assembly.issues.push({ kind: "reasoning_left_out", message })
       }
-      finish()
+      const preservedCount = decided.filter((d) => !!d.replay).length
+      const droppedCount = decided.filter((d) => !d.replay && d.reason !== "hidden").length
+      finish(preservedCount, decided.length, droppedCount)
       return assembly
     })
 })

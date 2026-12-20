@@ -8,6 +8,7 @@ import { SlotOutlet } from "../../slots.tsx"
 import { useSyncExternalStore, useEffect, useMemo, useRef, useState } from "react"
 import type { SlotId } from "@dreamspan/shared/chat.ts"
 import type { LcmBackfill, LcmJob, LcmState, LcmSummary, RerunTarget } from "@dreamspan/shared/lcm.ts"
+import type { ProviderCompactionView } from "@dreamspan/shared/thinkingPreservation.ts"
 import type { AppError } from "../../errors.ts"
 import { Button } from "../../ui/Button.tsx"
 import { Switch } from "../../ui/Choice.tsx"
@@ -551,6 +552,47 @@ export function SummaryPanel({
   const [resetting, setResetting] = useState(false)
   const inUse = useMemo(() => new Set<string>(lcm.layer.map((s) => s.id)), [lcm.layer])
   const version = useSyncExternalStore(session.subscribe, session.snapshot).lcmVersion
+  const leafSlotId = useSyncExternalStore(session.subscribe, session.snapshot).leafSlotId
+  const forkId = useSyncExternalStore(session.subscribe, session.snapshot).forkId
+  const [compactions, setCompactions] = useState<ReadonlyArray<ProviderCompactionView>>([])
+  const [convertingId, setConvertingId] = useState<string | null>(null)
+  const [confirmConvertId, setConfirmConvertId] = useState<string | null>(null)
+  const [compactionError, setCompactionError] = useState<AppError | null>(null)
+  useEffect(() => {
+    let live = true
+    void session
+      .call((client) =>
+        client("ListProviderCompactions", {
+          chatId: session.id,
+          forkId,
+          leafSlotId
+        })
+      )
+      .then((res) => {
+        if (live && res.ok) setCompactions(res.value.filter((c) => c.status === "active"))
+      })
+    return () => {
+      live = false
+    }
+  }, [session, version, forkId, leafSlotId])
+  const convertCompaction = async (compactionId: string) => {
+    setConvertingId(compactionId)
+    setCompactionError(null)
+    const result = await session.call((client) =>
+      client("ConvertProviderCompaction", { chatId: session.id, compactionId })
+    )
+    setConvertingId(null)
+    setConfirmConvertId(null)
+    if (!result.ok) {
+      setCompactionError(result.error)
+      return
+    }
+    setCompactions((prev) => prev.filter((c) => c.id !== compactionId))
+    showToast({
+      title: "Converted to editable summary",
+      description: "The provider signature was stripped and a normal LCM summary was created."
+    })
+  }
   const [fetched, setFetched] = useState<LcmSummary | null>(null)
   const known = focus === null ? undefined : lcm.failed.find((s) => s.id === focus)
   const wanted = focus !== null && !inUse.has(focus) && known === undefined ? focus : null
@@ -700,6 +742,96 @@ export function SummaryPanel({
               <p className="whitespace-pre-wrap break-words text-sm">{summary.content}</p>
             </Disclosure>
           ))}
+        </section>
+      )}
+      {compactions.length > 0 && (
+        <section aria-label="Provider compactions" className="flex flex-col gap-2">
+          {heading(
+            "Provider compactions",
+            "Signed or encrypted compactions written by the provider's native compaction API. Originals remain intact beneath them."
+          )}
+          <ul className="flex flex-col gap-2">
+            {compactions.map((comp) => {
+              const isAnthropic = comp.format === "anthropic_compaction"
+              return (
+                <li
+                  key={comp.id}
+                  className="flex flex-col gap-2 rounded-md border border-border bg-surface px-3 py-2 text-sm"
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <HintBadge
+                      hint={
+                        isAnthropic
+                          ? "Signed by Anthropic's compaction API so kept recent turns preserve thinking."
+                          : "Opaque encrypted compaction item from OpenAI Responses."
+                      }
+                    >
+                      {isAnthropic ? "Provider compaction (signed)" : "OpenAI encrypted compaction (opaque)"}
+                    </HintBadge>
+                    <button
+                      type="button"
+                      className="rounded-sm text-xs font-medium text-accent underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-focus"
+                      onClick={() => onJump(comp.firstSlotId)}
+                    >
+                      {comp.slotCount} {comp.slotCount === 1 ? "message" : "messages"} · jump to originals
+                    </button>
+                    {comp.tokenCount !== null && (
+                      <span className="text-xs text-muted">~{comp.tokenCount.toLocaleString()} tokens</span>
+                    )}
+                  </div>
+                  {isAnthropic && comp.contentText ? (
+                    <>
+                      <p className="whitespace-pre-wrap break-words text-sm text-text">{comp.contentText}</p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {confirmConvertId === comp.id ? (
+                          <div className="flex flex-col gap-1.5 rounded-md border border-warning/40 bg-warning/5 p-2 text-xs text-warning">
+                            <span>
+                              Converting strips Anthropic’s cryptographic signature and creates a normal editable LCM
+                              summary. On prefix-locked models, kept turns’ signed thinking before the next reply will
+                              reset.
+                            </span>
+                            <div className="flex items-center gap-2">
+                              <Button
+                                variant="primary"
+                                className="h-7 px-2 text-xs"
+                                pending={convertingId === comp.id}
+                                onClick={() => void convertCompaction(comp.id)}
+                              >
+                                Confirm convert
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                className="h-7 px-2 text-xs"
+                                disabled={convertingId === comp.id}
+                                onClick={() => setConfirmConvertId(null)}
+                              >
+                                Cancel
+                              </Button>
+                            </div>
+                          </div>
+                        ) : (
+                          <Button
+                            variant="ghost"
+                            className="h-7 px-2 text-xs"
+                            hint="Strips the provider signature and converts this into a normal editable LCM summary."
+                            onClick={() => setConfirmConvertId(comp.id)}
+                          >
+                            Convert to editable summary
+                          </Button>
+                        )}
+                      </div>
+                    </>
+                  ) : (
+                    <p className="text-xs text-muted">
+                      Encrypted reasoning state ({comp.slotCount} covered messages). Click “jump to originals” above to
+                      inspect raw messages underneath.
+                    </p>
+                  )}
+                </li>
+              )
+            })}
+          </ul>
+          {compactionError && <Problem error={compactionError} />}
         </section>
       )}
       {lcm.layer.length > 0 ? (
