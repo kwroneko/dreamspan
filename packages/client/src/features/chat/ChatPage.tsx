@@ -1,7 +1,7 @@
 import { WorkflowTurnProvider } from "./workflowTurn.tsx"
 import { SlowSubmit } from "./SlowSubmit.tsx"
 import { ChatBackdrop } from "./ChatBackdrop.tsx"
-import { useCoverageRail, useSummariesInChat } from "./chatViewParams.ts"
+import { useCoverageRail, useSummariesInChat, useSummarySettingsView } from "./chatViewParams.ts"
 import { usePlaceParam, usePlaceNotice } from "../../usePlaceParam.ts"
 import { useSummariesOfUrl } from "./SummaryViewer.tsx"
 import { useTransformedRows, useTimelineInputs, useTimelineTransforms } from "./timelineContributions.tsx"
@@ -1314,13 +1314,15 @@ function ChatSurface({
     },
     [show, setNoteFocus]
   )
+  const [, showSummarySettings] = useSummarySettingsView(session.id)
   const openSummaries = useCallback(
     (summaryId: string | null) => {
+      showSummarySettings(false)
       setFocus(summaryId)
       show("summaries")
       if (summaryId !== null) flashSummaryRow(summaryId)
     },
-    [show, setFocus]
+    [show, setFocus, showSummarySettings]
   )
   // Another branch (DESIGN §3.2): the window opens the fork through it, at the message
   // switched to, which the URL then names, with the fork unless it's the current one.

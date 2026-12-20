@@ -95,7 +95,7 @@ test("This chat leads with reply settings and Cast owns the persona switch", asy
   await tab.getByRole("button", { name: "This chat", exact: true }).click()
   await tab.getByRole("button", { name: "View summaries and settings", exact: true }).click()
   const summaries = page.getByRole("tabpanel", { name: "Summaries" })
-  await summaries.getByText("Summary settings", { exact: true }).click()
+  await summaries.getByRole("button", { name: "Settings", exact: true }).click()
   await expect(summaries.getByRole("group", { name: "Recent messages kept as written" })).toBeVisible()
 })
 

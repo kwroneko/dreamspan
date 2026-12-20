@@ -50,7 +50,7 @@ test.beforeAll(async ({ browser }) => {
     await expect(warm.getByRole("textbox", { name: "Message", exact: true })).toBeEditable({ timeout: 0 })
     // The Summaries tab is loaded when first opened.
     const summaries = await openPanel(warm, "Summaries")
-    await expect(summaries.getByText("Summary settings", { exact: true })).toBeVisible({ timeout: 0 })
+    await expect(summaries.getByRole("button", { name: "Settings", exact: true })).toBeVisible({ timeout: 0 })
     await warm.goto(`${url}/cards/${card.entityId}`, { timeout: 0 })
     await expect(warm.getByRole("button", { name: "Compare with family", exact: true })).toBeVisible({ timeout: 0 })
   } finally {

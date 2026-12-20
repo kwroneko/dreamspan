@@ -95,10 +95,11 @@ export function workshopSummaryTests() {
           await expect(summaries.getByRole("button", { name: "Enable summaries", exact: true })).toHaveCount(0)
           const settings = await openSummarySettings(page)
           await expect(settings).toContainText("When on, they use this chat’s summary model and add token costs")
-          await expect(settings.getByRole("button", { name: "The current preset", exact: true })).toHaveCount(0)
+          // A workshop can also reuse its live prompt. Exercise transcript-only summaries here.
+          await settings.getByRole("combobox", { name: "Send with" }).click()
+          await page.getByRole("option", { name: "Instruction and messages only", exact: true }).click()
           await expect(settings.getByRole("switch", { name: "Include notes in summary requests" })).toHaveCount(0)
           await expect(settings).toContainText("This workshop’s messages and tool steps only.")
-          await settings.getByText("Advanced", { exact: true }).click()
           const set = async (field: import("@playwright/test").Locator, value: string) => {
             await field.fill(value)
             await field.press("Enter")
@@ -112,7 +113,7 @@ export function workshopSummaryTests() {
           await set(recent.getByRole("textbox", { name: "Maximum", exact: true }), "2200")
           await expect(recent.getByRole("status").filter({ hasText: "Target lowered to" })).toBeVisible()
           await set(recent.getByRole("textbox", { name: "Target", exact: true }), "1000")
-          await expect(settings).toContainText("Chunk size now: 500 tokens.")
+          await expect(settings).toContainText("500 tokens of messages per summary")
           await expect
             .poll(
               async () => {

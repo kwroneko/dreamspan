@@ -21,10 +21,13 @@ import { boundaryText, countText, failureText, healthOf, moneyText, rangeText, s
 import { SummarySwipes } from "./SummarySwipes.tsx"
 import { ClampedText, HintBadge, LevelBadge, SummaryBadges, SummarySize } from "./summaryParts.tsx"
 import type { ChatSession } from "./session.ts"
-import { useCoverageRail } from "./chatViewParams.ts"
+import type { PanelProps } from "./panels.tsx"
+import { Segmented } from "../../ui/Segmented.tsx"
+import { Loading } from "../../ui/Spinner.tsx"
+import { useCoverageRail, useSummarySettingsView } from "./chatViewParams.ts"
 import { useViewPrefs } from "../../ui/viewPrefs.ts"
 import { audienceName, SummaryViewer } from "./SummaryViewer.tsx"
-import { summaryPreviews } from "./presentation.tsx"
+import { summaryPanelSections, summaryPreviews } from "./presentation.tsx"
 import { Problem, SummaryEditor } from "./SummaryEditor.tsx"
 import { useSummaryReveal } from "./summaryReveal.ts"
 
@@ -531,6 +534,68 @@ function Backfill({ session, lcm }: { session: ChatSession; lcm: LcmState }) {
   )
 }
 
+/** Each view keeps its own scroll position and any in-progress edits while switching. */
+export function SummariesTab({ session, view, focus, onJump, onEnable }: PanelProps) {
+  const sections = useSyncExternalStore(summaryPanelSections.subscribe, summaryPanelSections.snapshot)
+  const hasSettings = sections.entries.some((entry) => entry.id === "summaries.settings")
+  const [open, setOpen] = useSummarySettingsView(session.id)
+  const settings = hasSettings && open
+  const [visited, setVisited] = useState(settings)
+  if (settings && !visited) setVisited(true)
+  return (
+    <>
+      {hasSettings && (
+        <div className="shrink-0 px-4 pt-3 pb-2">
+          <Segmented
+            label="Summary view"
+            className="w-full max-w-controls [&>button]:flex-1 [&>button]:justify-center"
+            inlineDescription={false}
+            value={settings ? "settings" : "list"}
+            onValueChange={(value) => setOpen(value === "settings")}
+            options={[
+              {
+                value: "list",
+                label: (
+                  <>
+                    <Icon name="summary" size={16} />
+                    Summaries
+                  </>
+                ),
+                description: "Read and edit the summaries on this branch."
+              },
+              {
+                value: "settings",
+                label: (
+                  <>
+                    <Icon name="sliders" size={16} />
+                    Settings
+                  </>
+                ),
+                description: "Choose how and when summaries are written."
+              }
+            ]}
+          />
+        </div>
+      )}
+      <div hidden={settings} className="min-h-0 flex-1 overflow-y-auto px-4 pt-2 pb-4">
+        <div className="flex flex-col gap-4">
+          {view.lcm === null ? (
+            <Loading label="Loading the summaries…" />
+          ) : (
+            <SummaryPanel session={session} lcm={view.lcm} focus={focus} onJump={onJump} onEnable={onEnable} />
+          )}
+          <SlotOutlet slot={summaryPanelSections} except={["summaries.settings"]} props={{ session }} />
+        </div>
+      </div>
+      {visited && hasSettings && (
+        <div hidden={!settings} className="min-h-0 flex-1 overflow-y-auto px-4 pt-2 pb-4">
+          <SlotOutlet slot={summaryPanelSections} only="summaries.settings" props={{ session }} />
+        </div>
+      )}
+    </>
+  )
+}
+
 /** The side panel's Summaries tab: the summaries on this branch, opened from the divider, the rail or the header. */
 export function SummaryPanel({
   session,
@@ -551,32 +616,34 @@ export function SummaryPanel({
   const [rail, setRail] = useCoverageRail()
   const [resetting, setResetting] = useState(false)
   const inUse = useMemo(() => new Set<string>(lcm.layer.map((s) => s.id)), [lcm.layer])
-  const version = useSyncExternalStore(session.subscribe, session.snapshot).lcmVersion
-  const leafSlotId = useSyncExternalStore(session.subscribe, session.snapshot).leafSlotId
-  const forkId = useSyncExternalStore(session.subscribe, session.snapshot).forkId
-  const [compactions, setCompactions] = useState<ReadonlyArray<ProviderCompactionView>>([])
+  const { lcmVersion: version, leafSlotId, forkId } = useSyncExternalStore(session.subscribe, session.snapshot)
+  // Never show a previous branch's compactions while the current request loads.
+  const source = useMemo(() => ({ session, version, forkId, leafSlotId }), [session, version, forkId, leafSlotId])
+  const [loaded, setLoaded] = useState<{ source: typeof source; rows: ReadonlyArray<ProviderCompactionView> } | null>(
+    null
+  )
+  const compactions = loaded?.source === source ? loaded.rows : []
   const [convertingId, setConvertingId] = useState<string | null>(null)
   const [confirmConvertId, setConfirmConvertId] = useState<string | null>(null)
   const [compactionError, setCompactionError] = useState<AppError | null>(null)
   useEffect(() => {
     let live = true
-    setCompactions([])
-    void session
+    void source.session
       .call((client) =>
         client("ListProviderCompactions", {
-          chatId: session.id,
-          forkId,
-          leafSlotId
+          chatId: source.session.id,
+          forkId: source.forkId,
+          leafSlotId: source.leafSlotId
         })
       )
       .then((res) => {
         if (!live) return
-        setCompactions(res.ok ? res.value.filter((c) => c.status === "active") : [])
+        setLoaded({ source, rows: res.ok ? res.value.filter((c) => c.status === "active") : [] })
       })
     return () => {
       live = false
     }
-  }, [session, version, forkId, leafSlotId])
+  }, [source])
   const convertCompaction = async (compactionId: string) => {
     setConvertingId(compactionId)
     setCompactionError(null)
@@ -589,7 +656,9 @@ export function SummaryPanel({
       setCompactionError(result.error)
       return
     }
-    setCompactions((prev) => prev.filter((c) => c.id !== compactionId))
+    setLoaded((prev) =>
+      prev?.source === source ? { source, rows: prev.rows.filter((c) => c.id !== compactionId) } : prev
+    )
     showToast({
       title: "Converted to editable summary",
       description: "The provider signature was stripped and a normal LCM summary was created."

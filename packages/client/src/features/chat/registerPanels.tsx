@@ -1,5 +1,4 @@
 import { Loading } from "../../ui/Spinner.tsx"
-import { SlotOutlet } from "../../slots.tsx"
 import { chatPanels, lazyPanel, type PanelProps, type PendingPanelProps } from "./panels.tsx"
 import { lazy, Suspense, type ComponentType } from "react"
 
@@ -12,7 +11,6 @@ const lazyPending = (load: () => Promise<{ default: ComponentType<PendingPanelPr
     </Suspense>
   )
 }
-import { summaryPanelSections } from "./presentation.tsx"
 import { summarizes } from "./kindLooks.ts"
 import { NOTE_FOCUS, workspaceViews, type WorkspaceViewProps } from "../editor/workspaceViews.ts"
 
@@ -142,29 +140,13 @@ export const registerPanels = () => [
   }),
   chatPanels.register({
     id: "summaries",
-    // A kind whose summaries stay off (a workshop) has no Summaries tab.
     available: (view) => summarizes(view.chat),
     label: "Summaries",
     description: "The summaries that stand in for older messages, and how they're written.",
     order: 60,
     icon: "summary",
-    component: lazyPanel(
-      () =>
-        import("./SummaryPanel.tsx").then((m) => ({
-          // The summaries, then what's registered after them (their settings), shown before they load too.
-          default: ({ session, view, focus, onJump, onEnable }: PanelProps) => (
-            <div className="flex flex-col gap-4">
-              {view.lcm === null ? (
-                <Loading label="Loading the summaries…" />
-              ) : (
-                <m.SummaryPanel session={session} lcm={view.lcm} focus={focus} onJump={onJump} onEnable={onEnable} />
-              )}
-              <SlotOutlet slot={summaryPanelSections} props={{ session }} />
-            </div>
-          )
-        })),
-      "summaries"
-    )
+    fill: true,
+    component: lazyPanel(() => import("./SummaryPanel.tsx").then((m) => ({ default: m.SummariesTab })), "summaries")
   }),
   chatPanels.register({
     id: "history",

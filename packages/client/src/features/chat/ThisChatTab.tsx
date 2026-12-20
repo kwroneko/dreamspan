@@ -20,8 +20,7 @@ import { type InstructionTabTarget, instructionTabHref } from "../editor/fieldTa
 import { useFieldTabLink } from "../editor/openFieldTab.ts"
 import { INSTRUCTION_FIELD, instructionTarget } from "./instructionDraft.ts"
 import { Field, Fieldset } from "../../ui/Field.tsx"
-import { Disclosure } from "../../ui/Surface.tsx"
-import { useOpenChoice, useOpenPlace } from "../editor/durable.tsx"
+import { useOpenChoice } from "../editor/durable.tsx"
 import { Loading } from "../../ui/Spinner.tsx"
 import { useCast } from "./cast.ts"
 import { EnableLcmDialog } from "./EnableLcmDialog.tsx"
@@ -74,7 +73,7 @@ function Instruction({
     return message === null
   }
   return (
-    <Fieldset legend="Instruction" about="{{words}} is the summary length, set under Advanced.">
+    <Fieldset legend="Instruction" about="{{words}} is the approximate word count calculated from Summary length.">
       <CodeEditor
         label="This chat's summarization instruction"
         value={text}
@@ -180,7 +179,6 @@ export function SummariesSwitch({ session }: { session: ChatSession }) {
   const { view, settings, error, setError, reread } = useLcmSettings(session)
   const [enabling, setEnabling] = useState(false)
   const enabled = settings?.resolved.enabled ?? view.lcm?.enabled ?? false
-  // A kind whose summaries stay off (a workshop) has no switch to offer.
   if (!summarizes(view.chat)) return null
   return (
     <section aria-label="Summaries" className="flex flex-col gap-2 border-t border-border py-2">
@@ -262,50 +260,47 @@ function SummaryModel({ session, account }: { session: ChatSession; account: Lcm
 /** How this chat's summaries are written and sent, each the chat's own or the account default's. */
 export function SummarySettings({ session }: { session: ChatSession }) {
   const { view, settings, error, write } = useLcmSettings(session)
-  const [open, setOpen] = useOpenPlace(`summary-settings:${session.id}`)
   return (
-    <Disclosure title="Summary settings" open={open} onOpenChange={setOpen}>
-      <section aria-label="Summary settings" className="flex flex-col gap-4">
-        {chatKinds.get(view.chat?.kind ?? "")?.summaryTranscript && (
-          <Tooltip label="New workshops start with summaries on. Summarizing sends only this workshop’s conversation and tool steps to the summary connection. Token use and cost appear in Activity.">
-            <p tabIndex={0} className="text-sm text-muted">
-              Summaries keep earlier messages and tool steps. When on, they use this chat’s summary model and add token
-              costs, including during long runs.
-            </p>
-          </Tooltip>
-        )}
-        {settings === null ? (
-          <Loading />
-        ) : (
-          <>
-            <SummaryModel session={session} account={settings.account} />
-            <SlotOutlet
-              slot={summarySettingFields}
-              props={{
-                place: `chat:${session.id}`,
-                scope: "chat",
-                transcriptOnly: false,
-                view: settings,
-                fallback: resolveLcm(null, settings.account),
-                write,
-                disabled: false,
-                instruction: (
-                  <Instruction
-                    key={view.forkId}
-                    targetId={instructionTarget(session.id, view.forkId)}
-                    tab={{ chatId: session.id, forkId: view.forkId, leafSlotId: view.leafSlotId }}
-                    view={settings}
-                    write={write}
-                    disabled={false}
-                  />
-                )
-              }}
-            />
-          </>
-        )}
-        <Problem error={error} />
-      </section>
-    </Disclosure>
+    <section aria-label="Summary settings" className="flex max-w-controls flex-col gap-4">
+      {chatKinds.get(view.chat?.kind ?? "")?.summaryTranscript && (
+        <Tooltip label="New workshops start with summaries on. Choose Instruction and messages only to summarize the conversation and tool steps without a preset. Token use and cost appear in Activity.">
+          <p tabIndex={0} className="text-sm text-muted">
+            Summaries keep earlier messages and tool steps. When on, they use this chat’s summary model and add token
+            costs, including during long runs.
+          </p>
+        </Tooltip>
+      )}
+      {settings === null ? (
+        <Loading />
+      ) : (
+        <>
+          <SummaryModel session={session} account={settings.account} />
+          <SlotOutlet
+            slot={summarySettingFields}
+            props={{
+              place: `chat:${session.id}`,
+              scope: "chat",
+              workshop: chatKinds.get(view.chat?.kind ?? "")?.summaryTranscript === true,
+              view: settings,
+              fallback: resolveLcm(null, settings.account),
+              write,
+              disabled: false,
+              instruction: (
+                <Instruction
+                  key={view.forkId}
+                  targetId={instructionTarget(session.id, view.forkId)}
+                  tab={{ chatId: session.id, forkId: view.forkId, leafSlotId: view.leafSlotId }}
+                  view={settings}
+                  write={write}
+                  disabled={false}
+                />
+              )
+            }}
+          />
+        </>
+      )}
+      <Problem error={error} />
+    </section>
   )
 }
 

@@ -74,7 +74,7 @@ export const chatCharacterRows = defineSlot<{
 export const chatNoteActions = defineSlot<{ note: ChatNote; session: ChatSession; onChanged: () => void }>(
   "chat.note-actions"
 )
-/** Sections of the Summaries tab after the summaries themselves: their settings, say. */
+/** The Summaries tab shows summaries.settings in its own view and other sections below the list. */
 export const summaryPanelSections = defineSlot<{ session: ChatSession }>("chat.summary-panel-sections")
 export const summarySettingFields = defineSlot<ComponentProps<typeof LcmFields>>("chat.summary-setting-fields")
 export const timelineBoundaries = defineSlot<ComponentProps<typeof LcmBoundary>>("chat.timeline-boundaries")

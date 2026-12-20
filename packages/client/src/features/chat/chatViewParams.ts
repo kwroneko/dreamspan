@@ -11,6 +11,7 @@
 // flipping the switch sets the pane's and the account's default together.
 import { useParams, useRouter } from "@tanstack/react-router"
 import { useEffect } from "react"
+import { useOpenPlace } from "../editor/durable.tsx"
 import { usePlaceValue } from "../../usePlaceParam.ts"
 import { useViewPrefs } from "../../ui/viewPrefs.ts"
 
@@ -87,3 +88,6 @@ export const useCoverageRail = (seed = false) => {
     if (viewer.prefs.coverageRail !== on) void viewer.change({ coverageRail: on })
   })
 }
+
+/** Keep the former disclosure's URL so links to settings and unfinished drafts still work. */
+export const useSummarySettingsView = (chatId: string) => useOpenPlace(`summary-settings:${chatId}`)

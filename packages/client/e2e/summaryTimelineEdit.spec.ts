@@ -619,9 +619,12 @@ test("a summary in the Summaries view opens its request, and shows in the Summar
   const panelRow = panel.locator(`[data-summary="${chat.fifth.id}"]`)
   await expect(panelRow).toBeInViewport()
   await expect.poll(flashed).toEqual([chat.fifth.id])
-  // Asked again with the tab open at it, once that flash is over, it flashes again.
+  // A repeated jump from the timeline returns from Settings and flashes the same summary again.
   await expect(panelRow).not.toHaveAttribute("data-flashing", { timeout: 10_000 })
+  await panel.getByRole("button", { name: "Settings", exact: true }).click()
+  await expect(panelRow).toBeHidden()
   await row.getByRole("button", { name: /^Open the summary of messages 5–6 in the Summaries tab/ }).click()
+  await expect(panelRow).toBeInViewport()
   await expect.poll(flashed).toEqual([chat.fifth.id, chat.fifth.id])
   await shoot(page, "timeline-summary-shown-in-tab-1440-dark")
   // Details, from the summary in the chat, lead to the request it was written from.

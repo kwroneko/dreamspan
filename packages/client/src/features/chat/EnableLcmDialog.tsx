@@ -50,7 +50,7 @@ export function EstimateList({
     return (
       <Alert tone="warning">
         Two summary chunks don't fit between the recent messages' target and maximum. Move them further apart, or make
-        the chunk size smaller, in Summary settings at the end of the Summaries tab.
+        the chunk size smaller, in Summaries → Settings.
       </Alert>
     )
   if (jobs === 0)

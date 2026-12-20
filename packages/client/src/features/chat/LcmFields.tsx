@@ -1,6 +1,6 @@
 import { useDurableText, useOpenPlace } from "../editor/durable.tsx"
 import { Tooltip } from "../../ui/Tooltip.tsx"
-// The summarization settings (DESIGN §8), shared by the side panel's This chat tab (a chat's own,
+// The summarization settings (DESIGN §8), shared by the side panel's Summaries tab (a chat's own,
 // each falling back to the account default) and Settings → Chats (the account default for new
 // chats, each falling back to the built-in). Each field is one write: a number when it's left or
 // Enter is pressed, a choice when it's picked. The pairs and the fit problems are measured by
@@ -29,6 +29,7 @@ import { PresetPickerPopover } from "../pickers/PresetPicker.tsx"
 import { usePresetWorkspace } from "../editor/PresetWorkspace.tsx"
 import { Icon } from "../../ui/Icon.tsx"
 import { IconButton } from "../../ui/Tooltip.tsx"
+import { Select } from "../../ui/Select.tsx"
 import { Segmented } from "../../ui/Segmented.tsx"
 import { useAtomValue } from "@effect/atom-react"
 import { AsyncResult, Atom } from "effect/reactivity"
@@ -135,8 +136,17 @@ function TokensInput({
   about?: string
 }) {
   // Kept as typed until it's written; until then a new value from the server shows.
-  const typed = useDurableText(`lcm:${place}`, label, value === null ? "" : String(value))
+  const saved = value === null ? "" : String(value)
+  const typed = useDurableText(`lcm:${place}`, label, saved)
   const text = typed.text
+  // A reload between the settings write and the end of its draft can recover the
+  // already-saved number. Let Reset (or an adjusted target) replace that copy.
+  const previous = useRef(saved)
+  useEffect(() => {
+    if (!typed.ready) return
+    if (previous.current !== saved && text === previous.current) void typed.commit(async () => true)
+    previous.current = saved
+  }, [saved, text, typed])
   const [problem, setProblem] = useState<string | null>(null)
   const written = (next: string | null) => {
     setProblem(next)
@@ -151,7 +161,7 @@ function TokensInput({
     written(await onCommit(n))
   }
   return (
-    <Field label={label} about={about} error={problem} className="w-36">
+    <Field label={label} about={about} error={problem} className="w-full max-w-36">
       <Input
         inputMode="numeric"
         value={text}
@@ -291,7 +301,11 @@ function Pair({
   }
   return (
     <Fieldset legend={legend} about={about}>
-      <div className="flex flex-wrap items-end gap-3">
+      <div
+        className={
+          scope === "chat" ? "grid grid-cols-[1fr_1fr_auto] items-start gap-3" : "flex flex-wrap items-end gap-3"
+        }
+      >
         {([target, maximum] as const).map((field) => (
           <TokensInput
             place={`${place}:${field}`}
@@ -304,8 +318,20 @@ function Pair({
           />
         ))}
         {now !== null && (
-          <p className="pb-2 text-sm text-muted" aria-label={`${legend} now`}>
-            now {tokens(now)}
+          <p
+            className={
+              scope === "chat" ? "flex min-w-16 flex-col gap-1.5 text-sm text-muted" : "pb-2 text-sm text-muted"
+            }
+            aria-label={`${legend} now`}
+          >
+            {scope === "chat" ? (
+              <>
+                <span>Current</span>
+                <span className="flex h-9 items-center tabular-nums">{tokens(now)}</span>
+              </>
+            ) : (
+              <>now {tokens(now)}</>
+            )}
           </p>
         )}
       </div>
@@ -333,20 +359,50 @@ function Pair({
         maximum={maximum}
         fallback={[Number(fallback[target] ?? LCM_BUILTIN[target]), Number(fallback[maximum] ?? LCM_BUILTIN[maximum])]}
         disabled={disabled}
-        onReset={async () => {
-          await write({ [target]: null })
-          await write({ [maximum]: null })
-        }}
+        onReset={() => write({ [target]: null, [maximum]: null })}
       />
       <Problems misfits={shown} />
     </Fieldset>
   )
 }
 
-/**
- * The fields other than the switch and the instruction: how the request is sent, the two pairs,
- * when it runs, and under Advanced the chunk size and summary length.
- */
+/** Long choices wrap into uneven rows in a sidebar. Keep the account page's existing controls. */
+function SummaryChoice<Value extends string>({
+  scope,
+  label,
+  value,
+  options,
+  onValueChange,
+  disabled,
+  radios = false
+}: {
+  scope: "chat" | "account"
+  label: string
+  value: Value
+  options: ReadonlyArray<{ value: Value; label: string; description: string }>
+  onValueChange: (value: Value) => void
+  disabled: boolean
+  radios?: boolean
+}) {
+  if (scope === "chat")
+    return <Select ariaLabel={label} items={options} value={value} onValueChange={onValueChange} disabled={disabled} />
+  return radios ? (
+    <RadioGroup options={options} value={value} onValueChange={onValueChange} disabled={disabled} />
+  ) : (
+    <Segmented label={label} wrap options={options} value={value} onValueChange={onValueChange} />
+  )
+}
+
+function SettingsGroup({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <section className="flex flex-col gap-4 border-t border-border pt-4">
+      <h3 className="text-xs font-semibold tracking-wide text-muted uppercase">{title}</h3>
+      {children}
+    </section>
+  )
+}
+
+/** The shared controls, grouped by task in the sidebar. */
 export function LcmFields({
   place,
   scope,
@@ -355,7 +411,7 @@ export function LcmFields({
   write,
   disabled,
   instruction,
-  transcriptOnly = false
+  workshop = false
 }: {
   /** Whose settings ("chat:<id>", "account"): what's typed in its number fields is kept under it. */
   place: string
@@ -368,8 +424,8 @@ export function LcmFields({
   disabled: boolean
   /** The instruction's editor, placed after how the request is sent. */
   instruction?: ReactNode
-  /** This kind always summarizes its own conversation and tool steps, without a preset or notes. */
-  transcriptOnly?: boolean
+  /** A workshop can reuse its live prompt or summarize only its transcript. */
+  workshop?: boolean
 }) {
   const { resolved, fit, now, fitted } = view
   // Advanced open is URL state: a reload shows its fields again, with what was typed in them.
@@ -429,155 +485,156 @@ export function LcmFields({
   )
   const compactionLabel = (mode: CompactionMode) =>
     mode === "auto" ? "auto" : mode === "native" ? "provider-native" : "Dreamspan LCM"
-  return (
-    <div className="flex flex-col gap-5">
-      <Problems misfits={fit.filter((m) => m.field === "summaryModel")} />
-      <Fieldset
-        legend="Compaction mode"
-        about="Auto uses provider-native compaction whenever Preserve thinking is on and the active model supports it (Anthropic compact, OpenAI Responses compact, and OpenRouter inline threshold compaction — note Anthropic threshold compaction enforces a 50,000-token minimum), and Dreamspan LCM otherwise."
-      >
-        <Segmented<CompactionMode>
-          label="Compaction mode"
-          wrap
-          value={resolved.providerCompaction}
-          onValueChange={(providerCompaction) => void choose({ providerCompaction })}
-          options={[
-            {
-              value: "auto",
-              label: "Auto",
-              description: "Provider-native when Preserve thinking is on and supported; Dreamspan LCM otherwise."
-            },
-            {
-              value: "native",
-              label: "Provider-native",
-              description: "Always prefer provider-native compaction when the active model supports it."
-            },
-            {
-              value: "lcm",
-              label: "Dreamspan LCM",
-              description: "Always use Dreamspan LCM summaries (disables provider-native compaction)."
+  const modelProblems = <Problems misfits={fit.filter((m) => m.field === "summaryModel")} />
+  const compaction = (
+    <Fieldset
+      legend="Compaction mode"
+      about="Auto uses provider-native compaction whenever Preserve thinking is on and the active model supports it (Anthropic compact, OpenAI Responses compact, and OpenRouter inline threshold compaction — note Anthropic threshold compaction enforces a 50,000-token minimum), and Dreamspan LCM otherwise."
+    >
+      <SummaryChoice<CompactionMode>
+        scope={scope}
+        disabled={disabled}
+        label="Compaction mode"
+        value={resolved.providerCompaction}
+        onValueChange={(providerCompaction) => void choose({ providerCompaction })}
+        options={[
+          {
+            value: "auto",
+            label: "Auto",
+            description: "Provider-native when Preserve thinking is on and supported; Dreamspan LCM otherwise."
+          },
+          {
+            value: "native",
+            label: "Provider-native",
+            description: "Always prefer provider-native compaction when the active model supports it."
+          },
+          {
+            value: "lcm",
+            label: "Dreamspan LCM",
+            description: "Always use Dreamspan LCM summaries (disables provider-native compaction)."
+          }
+        ]}
+      />
+      <Origin
+        scope={scope}
+        from={resolved.from.providerCompaction ?? "builtin"}
+        same={resolved.providerCompaction === fallbackCompaction}
+        fallback={compactionLabel(fallbackCompaction)}
+        onReset={() => void choose({ providerCompaction: null })}
+        disabled={disabled}
+      />
+      {errorFor("providerCompaction") && <p className="text-sm text-danger">{errorFor("providerCompaction")}</p>}
+    </Fieldset>
+  )
+  const request = (
+    <Fieldset legend="Send with">
+      <SummaryChoice<SummaryPreset>
+        scope={scope}
+        disabled={disabled}
+        label="Send with"
+        value={resolved.withPreset}
+        onValueChange={(value) => void choose({ withPreset: value })}
+        options={[
+          {
+            value: "current",
+            label: "The current preset",
+            description: "Summary requests use your current preset, so they can reuse the chat's cached prompt."
+          },
+          {
+            value: "specific",
+            label: "A specific preset",
+            description:
+              "Summary requests use this preset. Its prompt differs from the chat's, so the chat's cached prompt can't be reused."
+          },
+          {
+            value: "raw",
+            label: "Instruction and messages only",
+            description: "Only the instruction, the earlier summaries and the messages."
+          }
+        ]}
+      />
+      {specific && (
+        <div className="flex min-w-0 items-center gap-2">
+          <PresetPickerPopover
+            place="summary"
+            selection={{
+              ...presets,
+              usage: "summary",
+              value: chosen ?? "",
+              current,
+              label: current?.label ?? "Choose a preset",
+              choose: async (value) => (await choose({ withPreset: "specific", preset: value as RefId })) === null
+            }}
+            side="bottom"
+            triggerLabel="Preset for summaries"
+            hint="Choose the preset summary requests use."
+            triggerClassName="flex h-9 min-w-0 flex-1 items-center justify-between gap-2 rounded-md border border-border bg-surface px-3 text-left text-sm text-text hover:bg-surface-raised"
+            trigger={
+              <>
+                <span data-layout-name className="min-w-0 truncate">
+                  {current?.label ?? "Choose a preset"}
+                </span>
+                <Icon name="down" size={14} />
+              </>
             }
-          ]}
-        />
-        <Origin
-          scope={scope}
-          from={resolved.from.providerCompaction ?? "builtin"}
-          same={resolved.providerCompaction === fallbackCompaction}
-          fallback={compactionLabel(fallbackCompaction)}
-          onReset={() => void choose({ providerCompaction: null })}
-          disabled={disabled}
-        />
-      </Fieldset>
-      <Fieldset legend="Send with">
-        {transcriptOnly ? (
-          <Tooltip label="Presets and notes aren’t sent to the summary model.">
-            <p tabIndex={0} className="text-sm text-muted">
-              This workshop’s messages and tool steps only.
-            </p>
-          </Tooltip>
-        ) : (
-          <>
-            <Segmented
-              label="Send with"
-              wrap
-              value={resolved.withPreset}
-              onValueChange={(value) => void choose({ withPreset: value })}
-              options={[
-                {
-                  value: "current",
-                  label: "The current preset",
-                  description: "Summary requests use your current preset, so they can reuse the chat's cached prompt."
-                },
-                {
-                  value: "specific",
-                  label: "A specific preset",
-                  description:
-                    "Summary requests use this preset. Its prompt differs from the chat's, so the chat's cached prompt can't be reused."
-                },
-                {
-                  value: "raw",
-                  label: "Instruction and messages only",
-                  description: "Only the instruction, the earlier summaries and the messages."
-                }
-              ]}
-            />
-            {specific && (
-              <div className="flex min-w-0 items-center gap-2">
-                <PresetPickerPopover
-                  place="summary"
-                  selection={{
-                    ...presets,
-                    usage: "summary",
-                    value: chosen ?? "",
-                    current,
-                    label: current?.label ?? "Choose a preset",
-                    choose: async (value) => (await choose({ withPreset: "specific", preset: value as RefId })) === null
-                  }}
-                  side="bottom"
-                  triggerLabel="Preset for summaries"
-                  hint="Choose the preset summary requests use."
-                  triggerClassName="flex h-9 min-w-0 flex-1 items-center justify-between gap-2 rounded-md border border-border bg-surface px-3 text-left text-sm text-text hover:bg-surface-raised"
-                  trigger={
-                    <>
-                      <span data-layout-name className="min-w-0 truncate">
-                        {current?.label ?? "Choose a preset"}
-                      </span>
-                      <Icon name="down" size={14} />
-                    </>
-                  }
-                />
-                <IconButton
-                  label="Open this preset in the large editor"
-                  hint={
-                    chosen && !unavailable
-                      ? "Open this preset in the large editor"
-                      : "Choose an available preset to open in the large editor"
-                  }
-                  icon="expand"
-                  disabled={disabled || !chosen || unavailable}
-                  onClick={() => {
-                    if (chosen) workspace?.open(chosen)
-                  }}
-                />
-              </div>
-            )}
-            {unavailable && (
-              <p role="status" className="text-sm text-warning">
-                The chosen preset is no longer available; summaries use your current preset.
-              </p>
-            )}
-            <Origin
-              scope={scope}
-              from={resolved.from.withPreset ?? "builtin"}
-              same={
-                resolved.withPreset === fallbackPreset && (!specific || resolved.preset === (fallback.preset ?? null))
-              }
-              fallback={presetLabel(fallbackPreset)}
-              disabled={disabled}
-              onReset={() => void choose({ withPreset: null, preset: null })}
-            />
-            {errorFor("withPreset") && <p className="text-sm text-danger">{errorFor("withPreset")}</p>}
-            <Switch
-              checked={resolved.withNotes}
-              disabled={disabled}
-              onCheckedChange={(withNotes) => void choose({ withNotes })}
-              about="Send the chat’s notes when summarizing too. Leave off if they describe events after the messages being summarized."
-            >
-              Include notes in summary requests
-            </Switch>
-            <Origin
-              scope={scope}
-              from={resolved.from.withNotes ?? "builtin"}
-              same={resolved.withNotes === (fallback.withNotes ?? LCM_BUILTIN.withNotes)}
-              fallback={(fallback.withNotes ?? LCM_BUILTIN.withNotes) ? "on" : "off"}
-              disabled={disabled}
-              onReset={() => void choose({ withNotes: null })}
-            />
-            {errorFor("withNotes") && <p className="text-sm text-danger">{errorFor("withNotes")}</p>}
-          </>
-        )}
-      </Fieldset>
-      {instruction}
+          />
+          <IconButton
+            label="Open this preset in the large editor"
+            hint={
+              chosen && !unavailable
+                ? "Open this preset in the large editor"
+                : "Choose an available preset to open in the large editor"
+            }
+            icon="expand"
+            disabled={disabled || !chosen || unavailable}
+            onClick={() => {
+              if (chosen) workspace?.open(chosen)
+            }}
+          />
+        </div>
+      )}
+      {unavailable && (
+        <p role="status" className="text-sm text-warning">
+          The chosen preset is no longer available; summaries use your current preset.
+        </p>
+      )}
+      <Origin
+        scope={scope}
+        from={resolved.from.withPreset ?? "builtin"}
+        same={resolved.withPreset === fallbackPreset && (!specific || resolved.preset === (fallback.preset ?? null))}
+        fallback={presetLabel(fallbackPreset)}
+        disabled={disabled}
+        onReset={() => void choose({ withPreset: null, preset: null })}
+      />
+      {errorFor("withPreset") && <p className="text-sm text-danger">{errorFor("withPreset")}</p>}
+      {workshop && resolved.withPreset === "raw" ? (
+        <p className="text-sm text-muted">This workshop’s messages and tool steps only.</p>
+      ) : (
+        <>
+          <Switch
+            trailing={scope === "chat"}
+            checked={resolved.withNotes}
+            disabled={disabled}
+            onCheckedChange={(withNotes) => void choose({ withNotes })}
+            about="Send the chat’s notes when summarizing too. Leave off if they describe events after the messages being summarized."
+          >
+            Include notes in summary requests
+          </Switch>
+          <Origin
+            scope={scope}
+            from={resolved.from.withNotes ?? "builtin"}
+            same={resolved.withNotes === (fallback.withNotes ?? LCM_BUILTIN.withNotes)}
+            fallback={(fallback.withNotes ?? LCM_BUILTIN.withNotes) ? "on" : "off"}
+            disabled={disabled}
+            onReset={() => void choose({ withNotes: null })}
+          />
+          {errorFor("withNotes") && <p className="text-sm text-danger">{errorFor("withNotes")}</p>}
+        </>
+      )}
+    </Fieldset>
+  )
+  const limits = (
+    <>
       <Pair
         place={place}
         legend="Recent messages kept as written"
@@ -589,10 +646,7 @@ export function LcmFields({
         maximum="recentMax"
         now={now?.recent ?? null}
         pendingSummary={
-          transcriptOnly &&
-          resolved.enabled &&
-          now !== null &&
-          now.recent > (fitted?.recent.maximum ?? resolved.recentMax)
+          workshop && resolved.enabled && now !== null && now.recent > (fitted?.recent.maximum ?? resolved.recentMax)
         }
         scaled={fitted?.recent ?? null}
         misfits={fit}
@@ -614,129 +668,188 @@ export function LcmFields({
         write={write}
         disabled={disabled}
       />
-      <Fieldset legend="Written as">
-        <Segmented
-          label="Written as"
-          wrap
-          value={resolved.style}
-          onValueChange={(style) => void choose({ style })}
-          options={[...BUILTIN_STYLES, ...customStyles.map(styleOption)]}
-        />
-        <Origin
-          scope={scope}
-          from={resolved.from.style ?? "builtin"}
-          same={resolved.style === fallbackStyle}
-          fallback={styleName(fallbackStyle)}
-          disabled={disabled}
-          onReset={() => void choose({ style: null })}
-        />
-        {errorFor("style") && <p className="text-sm text-danger">{errorFor("style")}</p>}
-      </Fieldset>
-      <Fieldset legend="When it runs">
-        <RadioGroup<LcmWhen>
-          value={resolved.when}
-          onValueChange={(when) => void choose({ when })}
-          options={[
-            {
-              value: "after-reply",
-              label: "Right after a reply",
-              description: "Right after a reply, while its cache is still cheap to read."
-            },
-            {
-              value: "next-reply",
-              label: "With the next reply",
-              description: "Nothing is sent until you send again."
-            }
-          ]}
-        />
-        <Origin
-          scope={scope}
-          from={resolved.from.when ?? "builtin"}
-          same={resolved.when === (fallback.when ?? LCM_BUILTIN.when)}
-          fallback={
-            (fallback.when ?? LCM_BUILTIN.when) === "next-reply" ? "with the next reply" : "right after a reply"
+    </>
+  )
+  const format = (
+    <Fieldset legend="Written as">
+      <Segmented
+        label="Written as"
+        wrap
+        value={resolved.style}
+        onValueChange={(style) => void choose({ style })}
+        options={[...BUILTIN_STYLES, ...customStyles.map(styleOption)]}
+      />
+      <Origin
+        scope={scope}
+        from={resolved.from.style ?? "builtin"}
+        same={resolved.style === fallbackStyle}
+        fallback={styleName(fallbackStyle)}
+        disabled={disabled}
+        onReset={() => void choose({ style: null })}
+      />
+      {errorFor("style") && <p className="text-sm text-danger">{errorFor("style")}</p>}
+    </Fieldset>
+  )
+  const timing = (
+    <Fieldset legend="When it runs">
+      <SummaryChoice<LcmWhen>
+        scope={scope}
+        disabled={disabled}
+        label="When it runs"
+        radios
+        value={resolved.when}
+        onValueChange={(when) => void choose({ when })}
+        options={[
+          {
+            value: "after-reply",
+            label: "Right after a reply",
+            description: "Right after a reply, while its cache is still cheap to read."
+          },
+          {
+            value: "next-reply",
+            label: "With the next reply",
+            description: "Nothing is sent until you send again."
           }
+        ]}
+      />
+      <Origin
+        scope={scope}
+        from={resolved.from.when ?? "builtin"}
+        same={resolved.when === (fallback.when ?? LCM_BUILTIN.when)}
+        fallback={(fallback.when ?? LCM_BUILTIN.when) === "next-reply" ? "with the next reply" : "right after a reply"}
+        disabled={disabled}
+        onReset={() => void choose({ when: null })}
+      />
+      {errorFor("when") && <p className="text-sm text-danger">{errorFor("when")}</p>}
+    </Fieldset>
+  )
+  const sizeRow =
+    scope === "chat"
+      ? "grid grid-cols-[8rem_1fr] items-center gap-x-4 gap-y-1 [&>span]:col-span-full [&>[role=alert]]:col-span-full"
+      : "flex flex-col gap-1"
+  const sizes = (
+    <div className="flex flex-col gap-4">
+      <div className={sizeRow}>
+        <TokensInput
+          place={place}
+          label="Chunk size"
+          about="Choose how many tokens of messages one summary covers. Empty chooses automatically."
+          value={resolved.leafInput}
+          optional
           disabled={disabled}
-          onReset={() => void choose({ when: null })}
+          invalid={fit.some((m) => m.field === "leafInput")}
+          onCommit={(value) => write({ leafInput: value })}
         />
-        {errorFor("when") && <p className="text-sm text-danger">{errorFor("when")}</p>}
-      </Fieldset>
+        <p className="text-sm text-muted">
+          {scope === "chat" ? (
+            <>{tokens(chunk)} tokens of messages per summary</>
+          ) : (
+            <>Chunk size now: {tokens(chunk)} tokens.</>
+          )}
+        </p>
+        <Origin
+          scope={scope}
+          from={resolved.from.leafInput ?? "builtin"}
+          same={resolved.leafInput === (fallback.leafInput ?? null)}
+          fallback={fallback.leafInput == null ? "automatic" : tokens(Number(fallback.leafInput))}
+          disabled={disabled}
+          onReset={() => void write({ leafInput: null })}
+        />
+        <Problems misfits={fit.filter((m) => m.field === "leafInput")} />
+      </div>
+      <div className={sizeRow}>
+        <TokensInput
+          place={place}
+          label="Older history"
+          about="Choose how many tokens of messages one summary covers when the messages are already there, such as when summaries are turned on in a long chat."
+          value={resolved.backlogInput}
+          disabled={disabled}
+          invalid={false}
+          onCommit={(value) => write({ backlogInput: value })}
+        />
+        {fitted && (
+          <p className="text-sm text-muted">
+            {fitted.backlog.clamped ? "Made smaller for the summary model: " : "Older history now: "}
+            {tokens(fitted.backlog.chunk)} tokens, each summary up to {tokens(summaryWords(fitted.backlog.length))}{" "}
+            words.
+          </p>
+        )}
+        <Origin
+          scope={scope}
+          from={resolved.from.backlogInput ?? "builtin"}
+          same={resolved.backlogInput === Number(fallback.backlogInput ?? LCM_BUILTIN.backlogInput)}
+          fallback={tokens(Number(fallback.backlogInput ?? LCM_BUILTIN.backlogInput))}
+          disabled={disabled}
+          onReset={() => void write({ backlogInput: null })}
+        />
+      </div>
+      <div className={sizeRow}>
+        <TokensInput
+          place={place}
+          label="Summary length"
+          about="Choose the length to ask for, in tokens. The instruction uses an approximate word count through {{words}}."
+          value={resolved.leafTarget}
+          disabled={disabled}
+          invalid={false}
+          onCommit={(value) => write({ leafTarget: value })}
+        />
+        <p className="text-sm text-muted">
+          {scope === "chat" ? (
+            <>About {tokens(summaryWords(resolved.leafTarget))} words per summary</>
+          ) : (
+            <>
+              {"{{words}}"} now: {tokens(summaryWords(resolved.leafTarget))}.
+            </>
+          )}
+        </p>
+        <Origin
+          scope={scope}
+          from={resolved.from.leafTarget ?? "builtin"}
+          same={resolved.leafTarget === Number(fallback.leafTarget ?? LCM_BUILTIN.leafTarget)}
+          fallback={tokens(Number(fallback.leafTarget ?? LCM_BUILTIN.leafTarget))}
+          disabled={disabled}
+          onReset={() => void write({ leafTarget: null })}
+        />
+      </div>
+    </div>
+  )
+  if (scope === "chat")
+    return (
+      <div className="flex flex-col gap-5">
+        {modelProblems}
+        <div className="grid gap-4 @min-[26rem]:grid-cols-2">
+          {compaction}
+          {timing}
+        </div>
+        <SettingsGroup title="Context limits">
+          <p className="text-sm text-muted">
+            When a maximum is reached, the oldest messages or summaries are condensed to bring the total back to the
+            target. Values are in tokens.
+          </p>
+          {limits}
+        </SettingsGroup>
+        <SettingsGroup title="Summary size">{sizes}</SettingsGroup>
+        <SettingsGroup title="Prompt and output">
+          {request}
+          {format}
+          {instruction}
+        </SettingsGroup>
+      </div>
+    )
+  return (
+    <div className="flex flex-col gap-5">
+      {modelProblems}
+      {compaction}
+      {request}
+      {instruction}
+      {limits}
+      {format}
+      {timing}
       <details className="group" open={advanced} onToggle={(event) => setAdvanced(event.currentTarget.open)}>
         <Tooltip label="Shows the chunk sizes and the summary length.">
           <summary className="cursor-pointer text-sm font-medium text-text">Advanced</summary>
         </Tooltip>
-        <div className="mt-3 flex flex-col gap-4">
-          <div className="flex flex-col gap-1">
-            <TokensInput
-              place={place}
-              label="Chunk size"
-              about="Choose how many tokens of messages one summary covers. Empty chooses automatically."
-              value={resolved.leafInput}
-              optional
-              disabled={disabled}
-              invalid={fit.some((m) => m.field === "leafInput")}
-              onCommit={(value) => write({ leafInput: value })}
-            />
-            <p className="text-sm text-muted">Chunk size now: {tokens(chunk)} tokens.</p>
-            <Origin
-              scope={scope}
-              from={resolved.from.leafInput ?? "builtin"}
-              same={resolved.leafInput === (fallback.leafInput ?? null)}
-              fallback={fallback.leafInput == null ? "automatic" : tokens(Number(fallback.leafInput))}
-              disabled={disabled}
-              onReset={() => void write({ leafInput: null })}
-            />
-            <Problems misfits={fit.filter((m) => m.field === "leafInput")} />
-          </div>
-          <div className="flex flex-col gap-1">
-            <TokensInput
-              place={place}
-              label="Older history"
-              about="Choose how many tokens of messages one summary covers when the messages are already there, such as when summaries are turned on in a long chat."
-              value={resolved.backlogInput}
-              disabled={disabled}
-              invalid={false}
-              onCommit={(value) => write({ backlogInput: value })}
-            />
-            {fitted && (
-              <p className="text-sm text-muted">
-                {fitted.backlog.clamped ? "Made smaller for the summary model: " : "Older history now: "}
-                {tokens(fitted.backlog.chunk)} tokens, each summary up to {tokens(summaryWords(fitted.backlog.length))}{" "}
-                words.
-              </p>
-            )}
-            <Origin
-              scope={scope}
-              from={resolved.from.backlogInput ?? "builtin"}
-              same={resolved.backlogInput === Number(fallback.backlogInput ?? LCM_BUILTIN.backlogInput)}
-              fallback={tokens(Number(fallback.backlogInput ?? LCM_BUILTIN.backlogInput))}
-              disabled={disabled}
-              onReset={() => void write({ backlogInput: null })}
-            />
-          </div>
-          <div className="flex flex-col gap-1">
-            <TokensInput
-              place={place}
-              label="Summary length"
-              about="Choose the length to ask for, in tokens. The instruction uses an approximate word count through {{words}}."
-              value={resolved.leafTarget}
-              disabled={disabled}
-              invalid={false}
-              onCommit={(value) => write({ leafTarget: value })}
-            />
-            <p className="text-sm text-muted">
-              {"{{words}}"} now: {tokens(summaryWords(resolved.leafTarget))}.
-            </p>
-            <Origin
-              scope={scope}
-              from={resolved.from.leafTarget ?? "builtin"}
-              same={resolved.leafTarget === Number(fallback.leafTarget ?? LCM_BUILTIN.leafTarget)}
-              fallback={tokens(Number(fallback.leafTarget ?? LCM_BUILTIN.leafTarget))}
-              disabled={disabled}
-              onReset={() => void write({ leafTarget: null })}
-            />
-          </div>
-        </div>
+        <div className="mt-3">{sizes}</div>
       </details>
     </div>
   )

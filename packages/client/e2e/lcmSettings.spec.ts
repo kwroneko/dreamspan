@@ -1,5 +1,5 @@
 // The summarization settings (DESIGN §8) in the browser: the Summaries tab's settings (each field saved
-// and read back, reset to the account default, the fit problems, Advanced), Settings → Chats →
+// and read back, reset to the account default, the fit problems, summary sizes), Settings → Chats →
 // the defaults for new chats, the enable dialog switching the imported summary off, the Notes
 // tab's summary note and the preset editor's `{{summary}}` badge. The realistic synthetic ST
 // folder is imported by path, with ST sending its summary through `{{summary}}` in the preset.
@@ -129,7 +129,30 @@ const setNumber = async (field: Locator, value: string) => {
 }
 
 for (const width of [1440, 390])
-  test(`the Summaries tab saves each field, resets, shows misfits and Advanced at ${width}`, async ({ page }) => {
+  test(`settings stay reachable and preserve the instruction draft at ${width}`, async ({ page }) => {
+    await open(page, width)
+    const panel = await openPanel(page, "Summaries")
+    const settings = panel.getByRole("button", { name: "Settings", exact: true })
+    const list = panel.getByRole("button", { name: "Summaries", exact: true })
+    await expect(panel.getByTestId("summary-panel-heading")).toBeVisible()
+    await expect(settings).toBeInViewport()
+    await settings.click()
+    await expect(panel.getByTestId("summary-panel-heading")).toBeHidden()
+    const instruction = panel.getByRole("textbox", { name: "This chat's summarization instruction", exact: true })
+    await instruction.fill("A new unsaved instruction.")
+    await expect(list).toBeInViewport()
+    await list.click()
+    await expect(panel.getByTestId("summary-panel-heading")).toBeInViewport()
+    await settings.click()
+    await expect(instruction).toBeInViewport()
+    await expect(instruction).toHaveText("A new unsaved instruction.")
+    await page.reload()
+    await expect(settings).toHaveAttribute("aria-pressed", "true")
+    await expect(instruction).toHaveText("A new unsaved instruction.")
+  })
+
+for (const width of [1440, 390])
+  test(`the Summaries tab saves each field, resets, shows misfits and summary sizes at ${width}`, async ({ page }) => {
     await open(page, width)
     // An imported chat: off, with the account default copied.
     await expect(await summarySwitch(page)).not.toBeChecked()
@@ -139,7 +162,7 @@ for (const width of [1440, 390])
     await expect(recent.getByLabel("Maximum")).toHaveValue("20000")
     // Copied unchanged (the first viewport), or following it after that viewport's reset.
     await expect(recent.getByText(/^(Same as|Follows) the account default\.$/)).toBeVisible()
-    await expect(recent).toContainText(/now [\d,]+/)
+    await expect(recent).toContainText(/Current[\d,]+/)
     // One field, written and read back after a reload.
     await setNumber(recent.getByLabel("Maximum"), "30000")
     await expect(recent).toContainText("This chat's own; the account default is 12,000 and 20,000.")
@@ -179,23 +202,24 @@ for (const width of [1440, 390])
     await withNotes.click()
     await expect(section).toContainText("the account default is off.")
     // Without the preset, and with the next reply; both read back.
-    await section.getByRole("button", { name: "Instruction and messages only" }).click()
+    await section.getByRole("combobox", { name: "Send with" }).click()
+    await page.getByRole("option", { name: "Instruction and messages only", exact: true }).click()
     await expect(section).toContainText("the account default is the current preset.")
-    await section.getByRole("radio", { name: "With the next reply" }).click()
+    await section.getByRole("combobox", { name: "When it runs" }).click()
+    await page.getByRole("option", { name: "With the next reply", exact: true }).click()
     await expect(section).toContainText("the account default is right after a reply.")
     // How a summary is written: the reply (default) or through tools.
     await expect(section.getByRole("button", { name: "A reply" })).toHaveAttribute("aria-pressed", "true")
     await section.getByRole("button", { name: "With tools" }).click()
     await expect(section).toContainText("the account default is a reply.")
-    // Advanced: closed, then the chunk size and the summary length.
-    await expect(section.getByLabel("Chunk size", { exact: true })).toBeHidden()
-    await section.getByText("Advanced", { exact: true }).click()
+    // Sizes are visible without a second disclosure.
+    await expect(section.getByLabel("Chunk size", { exact: true })).toBeVisible()
     await setNumber(section.getByLabel("Chunk size", { exact: true }), "3000")
     await expect(section).toContainText("This chat's own; the account default is automatic.")
     await setNumber(section.getByLabel("Summary length", { exact: true }), "500")
     await expect(section).toContainText("This chat's own; the account default is 600.")
     // The instruction asks for the length in words.
-    await expect(section).toContainText("{{words}} now: 375.")
+    await expect(section).toContainText("About 375 words per summary")
     // Older history: its own chunk size, 32,000 built in, with the size and length it comes to.
     const older = section.getByLabel("Older history", { exact: true })
     await expect(older).toHaveValue("32000")
@@ -204,14 +228,10 @@ for (const width of [1440, 390])
     await expect(section).toContainText("This chat's own; the account default is 32,000.")
     await page.reload()
     section = await summaries(page)
-    await expect(section.getByRole("button", { name: "Instruction and messages only" })).toHaveAttribute(
-      "aria-pressed",
-      "true"
-    )
-    await expect(section.getByRole("radio", { name: "With the next reply" })).toBeChecked()
+    await expect(section.getByRole("combobox", { name: "Send with" })).toContainText("Instruction and messages only")
+    await expect(section.getByRole("combobox", { name: "When it runs" })).toContainText("With the next reply")
     await expect(section.getByRole("button", { name: "With tools" })).toHaveAttribute("aria-pressed", "true")
     await expect(section.getByRole("switch", { name: "Include notes in summary requests" })).toBeChecked()
-    // Advanced stays open through the reload.
     await expect(section.getByLabel("Chunk size", { exact: true })).toHaveValue("3000")
     await expect(section.getByLabel("Summary length", { exact: true })).toHaveValue("500")
     await expect(section.getByLabel("Older history", { exact: true })).toHaveValue("20000")
@@ -242,7 +262,7 @@ test("Settings → Chats sets the defaults a new chat copies", async ({ page }) 
   await page.goto(`${server().url}/chats/${made.id}`)
   const section = await summaries(page)
   await expect(pair(section, "Recent messages kept as written").getByLabel("Maximum")).toHaveValue("25000")
-  await expect(section.getByRole("radio", { name: "With the next reply" })).toBeChecked()
+  await expect(section.getByRole("combobox", { name: "When it runs" })).toContainText("With the next reply")
   await expect(await summarySwitch(page)).toBeChecked()
   // A later change of the default leaves the chat as it was made.
   await admin((api) => api.ChangeGenerationDefaults({ change: { lcm: { recentMax: null, when: null } } }))
@@ -335,11 +355,9 @@ for (const [width, colorScheme] of [
   [1920, "light"],
   [1920, "dark"]
 ] as const)
-  test(`Advanced lays out both chunk sizes at ${width} ${colorScheme}`, async ({ page }, info) => {
+  test(`Summary size lays out both chunk sizes at ${width} ${colorScheme}`, async ({ page }, info) => {
     await open(page, width, colorScheme)
     const section = await summaries(page)
-    const advanced = section.getByText("Advanced", { exact: true })
-    if (!(await section.getByLabel("Older history", { exact: true }).isVisible())) await advanced.click()
     const older = section.getByLabel("Older history", { exact: true })
     await older.scrollIntoViewIfNeeded()
     await expect(section).toContainText(/(Older history now|Made smaller for the summary model): [\d,]+ tokens/)
@@ -369,7 +387,6 @@ for (const width of [1440, 390])
       await setNumber(pair(section, "Summary block").getByLabel("Maximum"), "10000")
       await pair(section, "Summary block").getByRole("status").scrollIntoViewIfNeeded()
       await shoot(page, `summaries-lowered-${width}-${colorScheme}`)
-      await section.getByText("Advanced", { exact: true }).click()
       await section.getByLabel("Summary length", { exact: true }).scrollIntoViewIfNeeded()
       await shoot(page, `summaries-advanced-${width}-${colorScheme}`)
       await resetAll(section)
