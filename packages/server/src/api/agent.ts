@@ -384,7 +384,11 @@ const agentVersionResumer = Effect.gen(function* () {
           if (!done) hasUnfinishedStage = true
         }
         if (!chosen && !pending.size && !hasUnfinishedStage)
-          return yield* refuse(staleBackground.length ? "The background inputs changed. Run the stage again." : "It finished. Run a stage again instead.")
+          return yield* refuse(
+            staleBackground.length
+              ? "The background inputs changed. Run the stage again."
+              : "It finished. Run a stage again instead."
+          )
       }
       // A restored ending may complete without sending a new request. Keep the request that
       // produced the call for the inspector, independently of whether the stage needs to run.

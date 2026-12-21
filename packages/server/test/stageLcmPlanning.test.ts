@@ -118,25 +118,27 @@ lcmTest("revoking a cue's note screens replay, a stage summary and its descendan
       ]
     })
     const replay = () =>
-      h.reader.AssembleContext({
-        ...position,
-        slotId: position.leafSlotId,
-        versionId: rows.at(-1)!.version.id,
-        includeVersionState: true,
-        workflowKey: String(runs![0]!.workflow_key),
-        noteAgent: `${ref}/research`,
-        now: 1,
-        timeZone: "UTC",
-        frozen: null,
-        agent: {
-          workflowRef: ref,
-          stageId: "research",
-          stageKind: "stage",
-          stageContinuity: "persistent",
-          instructions: "",
-          speakerCardOnly: false
-        }
-      }).pipe(Effect.map(({ snapshot }) => JSON.parse(snapshot) as ContextSnapshot))
+      h.reader
+        .AssembleContext({
+          ...position,
+          slotId: position.leafSlotId,
+          versionId: rows.at(-1)!.version.id,
+          includeVersionState: true,
+          workflowKey: String(runs![0]!.workflow_key),
+          noteAgent: `${ref}/research`,
+          now: 1,
+          timeZone: "UTC",
+          frozen: null,
+          agent: {
+            workflowRef: ref,
+            stageId: "research",
+            stageKind: "stage",
+            stageContinuity: "persistent",
+            instructions: "",
+            speakerCardOnly: false
+          }
+        })
+        .pipe(Effect.map(({ snapshot }) => JSON.parse(snapshot) as ContextSnapshot))
     const inputs = rows.map((r) => ({ slotId: r.slotId, versionId: r.version.id, amendCount: 0 }))
     const enqueue = (start: number) =>
       h.writer.EnqueueSummaries({

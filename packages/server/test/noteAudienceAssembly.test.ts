@@ -92,7 +92,8 @@ describe("a restricted note", () => {
 describe("indirect effects of an excluded note", () => {
   it("records the notes behind a consecutive turn cue and an Anthropic cleared tail", async () => {
     const fixture = chat({
-      preset: importStPreset(JSON.stringify({ frequency_penalty: 0, group_nudge_prompt: "Recall {{summary}}" })).document!,
+      preset: importStPreset(JSON.stringify({ frequency_penalty: 0, group_nudge_prompt: "Recall {{summary}}" }))
+        .document!,
       notes: [note("ledger", "THE LEDGER", { kind: "imported_summary", placement: { mode: "none" } })],
       events: [on("ledger"), audience("ledger", ["main"])]
     })
@@ -101,21 +102,27 @@ describe("indirect effects of an excluded note", () => {
       agent: { instructions: "", speakerCardOnly: false, stageThinkingMode: "all" as const }
     }
     const consecutive = await build({ ...fixture, messages: fixture.messages.slice(0, 1) }, request)
-    const tail = await build({
-      ...fixture,
-      model: {
-        connectionId: "fixture",
-        modelId: "model",
-        kind: "anthropic",
-        api: "anthropic-messages",
-        key: "claude-opus-5-5",
-        prefill: "none",
-        cacheBreakpoints: "auto",
-        context: null,
-        presetOverride: null
-      }
-    }, request)
-    for (const [snapshot, kind] of [[consecutive, "turn_cue"], [tail, "ephemeral_tail"]] as const) {
+    const tail = await build(
+      {
+        ...fixture,
+        model: {
+          connectionId: "fixture",
+          modelId: "model",
+          kind: "anthropic",
+          api: "anthropic-messages",
+          key: "claude-opus-5-5",
+          prefill: "none",
+          cacheBreakpoints: "auto",
+          context: null,
+          presetOverride: null
+        }
+      },
+      request
+    )
+    for (const [snapshot, kind] of [
+      [consecutive, "turn_cue"],
+      [tail, "ephemeral_tail"]
+    ] as const) {
       const saved = snapshot.pendingPersistReminders?.find((r) => r.kind === kind)
       expect(saved?.content).toContain("Recall THE LEDGER")
       expect(JSON.parse(saved!.metaJson!)).toEqual({ noteInputs: ["ledger"] })

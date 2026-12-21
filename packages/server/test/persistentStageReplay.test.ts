@@ -229,7 +229,8 @@ const setup = (doc: WorkflowDoc, receive?: (body: AnthropicBody) => Promise<void
     }
     const fake = enforcingAnthropic({
       reply: (body) => {
-          if (receive && JSON.stringify(body).includes(RECEIVER)) return { thinking:"Read the brief.", call: {name:"finish_stage",input:{}} }
+        if (receive && JSON.stringify(body).includes(RECEIVER))
+          return { thinking: "Read the brief.", call: { name: "finish_stage", input: {} } }
         const prompt = JSON.stringify(body)
         if (prompt.includes(SCRIBE) || prompt.includes(FINISH)) {
           postRequests.push(body)
@@ -1053,7 +1054,10 @@ describe("persistent stage replay", () => {
         forkId: first.chat.currentForkId,
         slotId: first.version.slotId
       })
-      assert.deepEqual(cast.hudNotes?.map((n) => n.summary), ["Crossed"])
+      assert.deepEqual(
+        cast.hudNotes?.map((n) => n.summary),
+        ["Crossed"]
+      )
       const done = yield* reader.GetSlot({ userId, slotId: first.version.slotId })
       assert.strictEqual(done.entry.version.stages?.find((s) => s.id === "scribe")?.status, "done")
       const again = yield* Effect.flip(
