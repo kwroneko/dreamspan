@@ -255,10 +255,10 @@ const builtinReplayRules: ReadonlyArray<ReasoningReplayRule> = [
   }
 ]
 
-/** Each version's message in the request, when it's a message of its own (the model's). */
+/** Each version's message in the request, when it's a standalone assistant message. */
 const messageOf = (assembly: Assembly) => {
   const messages = need(assembly, "messages")
-  const at = new Map<string, number | "merged">()
+  const at = new Map<string, number | "merged" | "user_role">()
   messages.forEach((message, i) => {
     const versions = new Set<string>()
     let other = false
@@ -267,8 +267,10 @@ const messageOf = (assembly: Assembly) => {
       if (source?.kind === "message") versions.add(source.version)
       else other = true
     }
-    for (const version of versions)
-      at.set(version, at.has(version) || versions.size > 1 || other || message.role !== "assistant" ? "merged" : i)
+    for (const version of versions) {
+      const multi = at.has(version) || versions.size > 1
+      at.set(version, multi ? "merged" : message.role !== "assistant" ? "user_role" : other ? "merged" : i)
+    }
   })
   return at
 }
@@ -761,12 +763,12 @@ export const reasoningReplayStage = (
             traceDecisionsOldestFirst.push({ versionId, sent: true })
             items.push({ versionId: versionId as ThinkingSend["versionId"], part: "reasoning", sent: true, reason: "sent" })
           } else if (n > 0) {
-            traceDecisionsOldestFirst.push({ versionId, sent: false })
             const reason: ThinkingSendReason = !isAssistantPlaced
-              ? "merged"
+              ? "user_role"
               : entry.workshopEdited && assembly.request.agent?.stageKind !== "stage"
                 ? "unrecorded"
                 : "model"
+            if (reason !== "user_role") traceDecisionsOldestFirst.push({ versionId, sent: false })
             items.push({ versionId: versionId as ThinkingSend["versionId"], part: "reasoning", sent: false, reason })
           }
         }
@@ -872,18 +874,14 @@ export const reasoningReplayStage = (
         assembly.request.agent?.stageKind === "stage"
       )
         return (finish(), assembly)
-      const speaker = need(assembly, "cast").speaker?.entity ?? null
       const at = messageOf(assembly)
       const placedPlain = need(assembly, "resolved")
         .map(({ entry }) => entry)
         .filter((entry) => !traceVersions.has(entry.versionId) && at.has(entry.versionId))
-      // Newest first, the card being written's own (both known), as `reply-sections` counts.
-      const candidates = placedPlain
-        .filter((entry) => !(speaker !== null && entry.speaker !== null && entry.speaker !== speaker))
-        .reverse()
-      const otherSpeaker = placedPlain.filter(
-        (entry) => speaker !== null && entry.speaker !== null && entry.speaker !== speaker
-      )
+      // Newest first across every assistant-role message in the request (never split by speaker, so
+      // group chats and persona impersonation preserve continuous prefix-bound thinking chains).
+      const candidates = placedPlain.filter((entry) => at.get(entry.versionId) !== "user_role").reverse()
+      const userRoleEntries = placedPlain.filter((entry) => at.get(entry.versionId) === "user_role")
       const chosen: Array<{ entry: (typeof candidates)[number]; native: string | null }> = []
       for (let from = 0; from < candidates.length && chosen.length < n; from += BATCH) {
         const batch = candidates.slice(from, from + BATCH)
@@ -913,10 +911,11 @@ export const reasoningReplayStage = (
           if (chosen.length === n) break
         }
       }
-      // Record other speakers' in-window reasoning with reason `speaker` (or `unrecorded` on user
-      // turns) without consuming the active speaker's `last_n` slots or inflating Thinking Health drops.
-      for (let from = 0; from < otherSpeaker.length; from += BATCH) {
-        const batch = otherSpeaker.slice(from, from + BATCH)
+      // Messages projected as `user` / non-assistant (e.g. generated persona turns under `by_writer`,
+      // or other speakers under `perspective`) cannot carry provider thinking on any LLM API. Record
+      // `user_role` without consuming `last_n` slots or inflating Thinking Health drop counts.
+      for (let from = 0; from < userRoleEntries.length; from += BATCH) {
+        const batch = userRoleEntries.slice(from, from + BATCH)
         const read = new Map(
           (yield* sources.nativeReasoning(batch.map((entry) => entry.versionId))).map((row) => [row.versionId, row])
         )
@@ -927,11 +926,7 @@ export const reasoningReplayStage = (
             versionId: entry.versionId as ThinkingSend["versionId"],
             part: "reasoning",
             sent: false,
-            reason: entry.thinkingHidden?.includes("reasoning")
-              ? "hidden"
-              : entry.side === "user"
-                ? "unrecorded"
-                : "speaker"
+            reason: entry.thinkingHidden?.includes("reasoning") ? "hidden" : "user_role"
           })
         }
       }
@@ -960,8 +955,8 @@ export const reasoningReplayStage = (
           continue
         }
         const message = at.get(versionId)
-        if (message === undefined || message === "merged") {
-          decided.push({ versionId, reason: "merged" })
+        if (message === undefined || message === "merged" || message === "user_role") {
+          decided.push({ versionId, reason: message === "user_role" ? "user_role" : "merged" })
           continue
         }
         decided.push({

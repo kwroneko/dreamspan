@@ -24,6 +24,7 @@ const WHY: Record<Exclude<ThinkingSendReason, "sent" | "hidden">, string> = {
   ignored: "this provider ignores earlier replies' reasoning",
   unrecorded: "there's nothing from the provider to send: it was edited, continued, imported or written in a tool run",
   merged: "its message is joined with others in the request",
+  user_role: "this message is sent as a user turn, which can't carry thinking",
   speaker: "another character wrote it, so it isn't sent on this character's turn"
 }
 

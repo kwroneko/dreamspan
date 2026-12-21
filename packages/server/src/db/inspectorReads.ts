@@ -407,13 +407,24 @@ export const contextMessages = (
   wire: WireContext,
   images: ReadonlyArray<ReadonlyArray<RequestImage> | undefined>,
   counts: ReadonlyArray<number>,
-  sourceOf: (source: ContextSource) => ContextSource = (source) => source
+  sourceOf: (source: ContextSource) => ContextSource = (source) => source,
+  thinkingCounts?: ReadonlyMap<number, number>
 ): Array<ContextMessage> =>
   wire.messages.map((message, at) => ({
     role: message.role,
     ...(message.prefill ? { prefill: message.prefill } : {}),
     name: message.name ?? null,
     content: message.content,
+    ...(message.thinking
+      ? {
+          thinking: {
+            text: message.thinking.text,
+            ...(message.thinking.signed ? { signed: true } : {}),
+            ...(message.thinking.redacted ? { redacted: true } : {}),
+            tokens: message.thinking.text.trim() ? (thinkingCounts?.get(at) ?? null) : null
+          }
+        }
+      : {}),
     tokens: (counts[at] ?? 0) + tokensOf({ content: "", images: images[at] }) + (message.content ? 3 : 0),
     ...(images[at]?.length ? { images: images[at].map(contextImage) } : {}),
     sources: (message.sources ?? []).map(sourceOf),
@@ -1046,14 +1057,22 @@ export const makeInspectorReadHandlers = Effect.gen(function* () {
       // Captured wire messages are text; their images are the snapshot's, with its estimates.
       const images = wire && activeSnapshot ? wireImages(wire.messages, activeSnapshot.request) : []
       const texts = (wire?.messages ?? []).map((m) => m.content + (m.name ?? ""))
+      const extraTexts = wire?.extraMessageText ?? []
+      const thinkingEntries = (wire?.messages ?? []).flatMap((m, idx) =>
+        m.thinking?.text.trim() ? [{ idx, text: m.thinking.text }] : []
+      )
       const builtAt = activeSnapshot?.inputs.now ?? activeStartedAt ?? 0
       const textCounts = yield* textDisplay(
         sql,
         userId,
         model,
         assembler,
-        [...texts, ...(wire?.extraMessageText ?? [])],
+        [...texts, ...extraTexts, ...thinkingEntries.map((t) => t.text)],
         builtAt
+      )
+      const thinkingOffset = texts.length + extraTexts.length
+      const thinkingCounts = new Map<number, number>(
+        thinkingEntries.map((t, i) => [t.idx, textCounts.counts[thinkingOffset + i] ?? 0])
       )
       const current = new Map<string, { readonly revisionId: string; readonly fresh: boolean }>()
       if (activeSnapshot?.lcm?.selected.length)
@@ -1069,24 +1088,30 @@ export const makeInspectorReadHandlers = Effect.gen(function* () {
         }).pipe(inFork(sql, chatId, row.fork_id, activeSnapshot.inputs.leafSlotId))
       const separateContext = activeSnapshot ? yield* separateContextOf(sql, activeSnapshot) : undefined
       const messages = display
-        ? contextMessages(wire!, images, textCounts.counts, (source) => {
-            if (!source.summary) return source
-            const now = current.get(source.summary.id)
-            return {
-              ...source,
-              summary: {
-                ...source.summary,
-                changed: !now || now.revisionId !== source.summary.revision || (!source.summary.stale && !now.fresh)
+        ? contextMessages(
+            wire!,
+            images,
+            textCounts.counts,
+            (source) => {
+              if (!source.summary) return source
+              const now = current.get(source.summary.id)
+              return {
+                ...source,
+                summary: {
+                  ...source.summary,
+                  changed: !now || now.revisionId !== source.summary.revision || (!source.summary.stale && !now.fresh)
+                }
               }
-            }
-          })
+            },
+            thinkingCounts
+          )
         : []
       const messageTokens =
         messages.reduce(
           (n, message) =>
             n + (wire?.toolDeclarations && message.prefill?.protocol === "tool_schema" ? 0 : message.tokens),
           0
-        ) + textCounts.counts.slice(texts.length).reduce((n, count) => n + count, 0)
+        ) + textCounts.counts.slice(texts.length, thinkingOffset).reduce((n, count) => n + count, 0)
       return {
         request: {
           chatId,

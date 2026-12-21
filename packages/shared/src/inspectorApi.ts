@@ -129,6 +129,15 @@ export const ContextMessage = Schema.Struct({
     })
   ),
   content: Schema.String,
+  /** Earlier reply thinking/reasoning replayed on this message, when present on the wire. */
+  thinking: Schema.optionalKey(
+    Schema.Struct({
+      text: Schema.String,
+      signed: Schema.optionalKey(Schema.Boolean),
+      redacted: Schema.optionalKey(Schema.Boolean),
+      tokens: Schema.optionalKey(Schema.NullOr(Schema.Int))
+    })
+  ),
   /** The assembler's estimate: a token per four characters, plus three per message, plus its images. */
   tokens: Schema.Int,
   /** The message's images and their token estimates; absent without images. */

@@ -296,6 +296,11 @@ export interface WireContext {
   readonly messages: ReadonlyArray<
     Omit<RequestMessage, "role"> & {
       readonly role: Role | "developer" | "model" | "tool"
+      readonly thinking?: {
+        readonly text: string
+        readonly signed?: boolean
+        readonly redacted?: boolean
+      }
       readonly prefill?: ContextMessage["prefill"]
       readonly sources?: ContextMessage["sources"]
       readonly parts?: ContextMessage["parts"]

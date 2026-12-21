@@ -515,6 +515,18 @@ function Message({
                     : "Forced tool schema prefill"}
                 </Badge>
               )}
+              {message.thinking && (
+                <Badge>
+                  {message.thinking.redacted && !message.thinking.text.trim()
+                    ? "Encrypted thinking"
+                    : message.thinking.signed
+                      ? "Signed thinking"
+                      : "Thinking sent"}
+                  {message.thinking.tokens !== undefined && message.thinking.tokens !== null && message.thinking.tokens > 0
+                    ? ` · ~${counted(message.thinking.tokens, "token")}`
+                    : ""}
+                </Badge>
+              )}
               <span className="text-muted tabular-nums">~{counted(message.tokens, "token")}</span>
             </span>
             {message.images && (
@@ -552,6 +564,34 @@ function Message({
         )}
         {open && (
           <div className="flex flex-col gap-2 border-t border-border px-3 py-2.5">
+            {message.thinking && (
+              <details className="rounded-md border border-border bg-canvas">
+                <summary className="flex cursor-pointer flex-wrap items-center gap-x-2 gap-y-1 px-2.5 py-1.5 text-xs text-muted">
+                  <span className="font-medium text-text">Replayed thinking</span>
+                  <Badge>
+                    {message.thinking.redacted && !message.thinking.text.trim()
+                      ? "Encrypted"
+                      : message.thinking.signed
+                        ? "Signed"
+                        : "Plain text"}
+                  </Badge>
+                  {message.thinking.tokens !== undefined &&
+                    message.thinking.tokens !== null &&
+                    message.thinking.tokens > 0 && (
+                      <span className="tabular-nums">~{counted(message.thinking.tokens, "token")}</span>
+                    )}
+                </summary>
+                <div className="border-t border-border px-2.5 py-2">
+                  {message.thinking.text.trim() ? (
+                    <PromptText text={message.thinking.text} />
+                  ) : (
+                    <p className="text-xs text-muted">
+                      Encrypted or redacted thinking block sent to the provider (no readable summary text).
+                    </p>
+                  )}
+                </div>
+              </details>
+            )}
             <SentImagesScope message={message} raw={raw}>
               {raw ? (
                 <div className="rounded-md border border-border bg-canvas px-2.5 py-2">

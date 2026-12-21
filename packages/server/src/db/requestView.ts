@@ -46,13 +46,32 @@ export const requestViewCounted = (
     const inspection = yield* inspectionInputs(sql, userId, built, assembler)
     const wire = inspectWire(wireContext(built.request, model), built.request, inspection, (text) => text)
     const texts = wire.messages.map((m) => m.content + (m.name ?? ""))
-    const counts = yield* textDisplay(sql, userId, model, assembler, texts, now)
+    const thinkingEntries = wire.messages.flatMap((m, idx) =>
+      m.thinking?.text.trim() ? [{ idx, text: m.thinking.text }] : []
+    )
+    const counts = yield* textDisplay(
+      sql,
+      userId,
+      model,
+      assembler,
+      [...texts, ...thinkingEntries.map((t) => t.text)],
+      now
+    )
+    const thinkingCounts = new Map<number, number>(
+      thinkingEntries.map((t, i) => [t.idx, counts.counts[texts.length + i] ?? 0])
+    )
     const request: DraftRequest = {
       builtAt: now,
       type: built.inputs.type,
       mode: built.inputs.mode,
       tokenizer: counts.tokenizer,
-      messages: contextMessages(wire, wireImages(wire.messages, built.request), counts.counts, link),
+      messages: contextMessages(
+        wire,
+        wireImages(wire.messages, built.request),
+        counts.counts,
+        link,
+        thinkingCounts
+      ),
       samplers: { ...wire.samplers },
       ...wire.display!,
       ...(wire.display?.notSent ? { notSent: wire.display.notSent.map(link) } : {})

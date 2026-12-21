@@ -26,13 +26,16 @@ describe("thinking status", () => {
   })
 
   it("for each reason the settings keep it out: not sent, says why, and isn't clickable", () => {
-    for (const reason of ["changed", "model", "provider", "ignored", "unrecorded", "merged", "speaker"] as const) {
+    for (const reason of ["changed", "model", "provider", "ignored", "unrecorded", "merged", "user_role", "speaker"] as const) {
       const status = of({ sends: sends(reason) })
       expect(status.sent).toBe(false)
       expect(status.toggles).toBe(false)
       expect(status.hint).toMatch(/^Not sent: .+\.$/)
       expect(status.hint).not.toContain("Click")
     }
+    expect(of({ sends: sends("user_role") }).hint).toBe(
+      "Not sent: this message is sent as a user turn, which can't carry thinking."
+    )
   })
 
   it("in all-turns mode, only blames the uncompacted history window when the reply is actually outside it", () => {

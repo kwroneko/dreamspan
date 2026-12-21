@@ -506,8 +506,21 @@ export const wireContext = (request: AssembledRequest, model: ModelInput): WireC
   }
   if (wire.temperature !== undefined) samplers.temperature = wire.temperature
   if (wire.maxTokens !== undefined) samplers.max_tokens = wire.maxTokens
-  if (model.api === "openai-completions") {
+  const attachPreviewThinking = (result: WireContext): WireContext => {
+    const byInput = previewThinkingOf(request)
+    if (byInput.size === 0) return result
     return {
+      ...result,
+      messages: result.messages.map((message) => {
+        if (message.role !== "assistant" && message.role !== "model") return message
+        let thinking: WireThinking | undefined
+        for (const idx of message.inputs) thinking = mergeWireThinking(thinking, byInput.get(idx))
+        return thinking ? { ...message, thinking } : message
+      })
+    }
+  }
+  if (model.api === "openai-completions") {
+    return attachPreviewThinking({
       ...(request.workshop ? { workshop: true as const } : {}),
       messages: input.map(({ role, content, name, images, workshopMessage }, i) => ({
         role: workshopMessage?.role === "toolResult" ? ("tool" as const) : images?.length ? ("user" as const) : role,
@@ -518,7 +531,7 @@ export const wireContext = (request: AssembledRequest, model: ModelInput): WireC
       })),
       samplers,
       mapping: model.mapping
-    }
+    })
   }
   // Only messages actually consumed into the system parameter leave the transcript.
   // A system-role image stays in the transcript, as do pinned lore and summaries.
@@ -588,26 +601,177 @@ export const wireContext = (request: AssembledRequest, model: ModelInput): WireC
     }
     markWireSources(payload, converted)
     const captured = sentWire(payload, projected)
-    return {
+    return attachPreviewThinking({
       ...captured,
       samplers,
       messages: captured.messages.map((message) => {
         const images = message.inputs.flatMap((i) => input[i]?.images ?? [])
         return { ...message, images, digest: wireDigest({ ...message, images }) }
       })
-    }
+    })
   }
   if (model.api === "google-generative-ai") {
-    return {
+    return attachPreviewThinking({
       ...projected,
       messages: messages.map((m) => (m.role === "assistant" ? { ...m, role: "model" as const } : m))
-    }
+    })
   }
-  return projected
+  return attachPreviewThinking(projected)
 }
 
 type WireMessage = WireContext["messages"][number]
-type TextMessage = Pick<WireMessage, "role" | "content" | "name" | "prefill" | "images">
+type WireThinking = NonNullable<WireMessage["thinking"]>
+type TextMessage = Pick<WireMessage, "role" | "content" | "name" | "prefill" | "images" | "thinking">
+
+const mergeWireThinking = (a: WireThinking | undefined, b: WireThinking | undefined): WireThinking | undefined => {
+  if (!a) return b
+  if (!b) return a
+  const text = [a.text, b.text].filter((t) => t.length > 0).join("\n\n")
+  const signed = Boolean(a.signed || b.signed)
+  const redacted = Boolean(a.redacted || b.redacted)
+  return {
+    text,
+    ...(signed ? { signed: true } : {}),
+    ...(redacted ? { redacted: true } : {})
+  }
+}
+
+const previewThinkingOf = (request: AssembledRequest): Map<number, WireThinking> => {
+  const byInput = new Map<number, WireThinking>()
+  for (const r of request.replay ?? []) {
+    const text = r.native.parts
+      .map((part) => part.text)
+      .filter((t) => t.length > 0)
+      .join("\n\n")
+    const signed = r.form === "signed"
+    const redacted = r.native.parts.some((part) => part.redacted) || (signed && text.trim() === "")
+    byInput.set(
+      r.message,
+      mergeWireThinking(byInput.get(r.message), {
+        text,
+        ...(signed ? { signed: true } : {}),
+        ...(redacted ? { redacted: true } : {})
+      })!
+    )
+  }
+  request.messages.forEach((msg, index) => {
+    const wm = msg.workshopMessage
+    if (wm?.role !== "assistant") return
+    const texts: Array<string> = []
+    let signed = false
+    let redacted = false
+    for (const part of wm.content) {
+      if (part.type === "thinking") {
+        if (part.thinking.length > 0) texts.push(part.thinking)
+        if (part.redacted) {
+          signed = true
+          redacted = true
+        } else if (
+          part.thinkingSignature &&
+          part.thinkingSignature !== "reasoning" &&
+          part.thinkingSignature !== "reasoning_content" &&
+          part.thinkingSignature !== "reasoning_text"
+        ) {
+          signed = true
+        }
+      } else if (
+        wm.api === "google-generative-ai" &&
+        ((part.type === "text" && typeof part.textSignature === "string" && part.textSignature.trim() !== "") ||
+          (part.type === "toolCall" && typeof part.thoughtSignature === "string" && part.thoughtSignature.trim() !== ""))
+      ) {
+        signed = true
+      }
+    }
+    const text = texts.join("\n\n")
+    if (!text && !signed && !redacted) return
+    byInput.set(
+      index,
+      mergeWireThinking(byInput.get(index), {
+        text,
+        ...(signed ? { signed: true } : {}),
+        ...(redacted || (signed && text.trim() === "") ? { redacted: true } : {})
+      })!
+    )
+  })
+  return byInput
+}
+
+const extractResponsesReasoning = (item: Record<string, unknown>): WireThinking | undefined => {
+  const texts: Array<string> = []
+  if (Array.isArray(item.summary)) {
+    for (const part of item.summary) {
+      if (Predicate.isObject(part) && typeof part.text === "string" && part.text.length > 0) texts.push(part.text)
+    }
+  }
+  const text = texts.join("\n\n")
+  const signed = typeof item.encrypted_content === "string" && item.encrypted_content.length > 0
+  if (!text && !signed) return undefined
+  return {
+    text,
+    ...(signed ? { signed: true } : {}),
+    ...(signed && text.trim() === "" ? { redacted: true } : {})
+  }
+}
+
+const extractWireThinking = (message: Record<string, unknown>, parts: unknown): WireThinking | undefined => {
+  const texts: Array<string> = []
+  let signed = false
+  let redacted = false
+  if (Array.isArray(parts)) {
+    for (const part of parts) {
+      if (!Predicate.isObject(part)) continue
+      if (part.type === "thinking") {
+        if (typeof part.thinking === "string" && part.thinking.length > 0) texts.push(part.thinking)
+        if (part.redacted === true) {
+          signed = true
+          redacted = true
+        } else if (
+          (typeof part.signature === "string" && part.signature.length > 0) ||
+          (typeof part.thinkingSignature === "string" &&
+            part.thinkingSignature.length > 0 &&
+            part.thinkingSignature !== "reasoning" &&
+            part.thinkingSignature !== "reasoning_content" &&
+            part.thinkingSignature !== "reasoning_text")
+        ) {
+          signed = true
+        }
+      } else if (part.type === "redacted_thinking") {
+        signed = true
+        redacted = true
+      } else if (part.thought === true) {
+        if (typeof part.text === "string" && part.text.length > 0) texts.push(part.text)
+        if (typeof part.thoughtSignature === "string" && part.thoughtSignature.length > 0) signed = true
+      } else if (
+        typeof part.thoughtSignature === "string" &&
+        part.thoughtSignature.length > 0 &&
+        part.thoughtSignature !== "skip_thought_signature_validator"
+      ) {
+        signed = true
+      }
+    }
+  }
+  if (Array.isArray(message.reasoning_details) && message.reasoning_details.length > 0) {
+    signed = true
+    for (const detail of message.reasoning_details) {
+      if (!Predicate.isObject(detail)) continue
+      if (typeof detail.text === "string" && detail.text.length > 0) texts.push(detail.text)
+      else if (typeof detail.summary === "string" && detail.summary.length > 0) texts.push(detail.summary)
+      else if (detail.type === "reasoning.encrypted") redacted = true
+    }
+  }
+  if (texts.length === 0) {
+    if (typeof message.reasoning === "string" && message.reasoning.length > 0) texts.push(message.reasoning)
+    else if (typeof message.reasoning_content === "string" && message.reasoning_content.length > 0)
+      texts.push(message.reasoning_content)
+  }
+  const text = texts.join("\n\n")
+  if (!text && !signed && !redacted) return undefined
+  return {
+    text,
+    ...(signed ? { signed: true } : {}),
+    ...(redacted || (signed && text.trim() === "") ? { redacted: true } : {})
+  }
+}
 
 /** Only stored server-side; display redaction must not change cache identity. */
 export const wireDigest = (message: TextMessage): string =>
@@ -642,7 +806,9 @@ const textContent = (value: unknown): string =>
     ? value
     : Array.isArray(value)
       ? value
-          .flatMap((block) => (Predicate.isObject(block) && typeof block.text === "string" ? [block.text] : []))
+          .flatMap((block) =>
+            Predicate.isObject(block) && block.thought !== true && typeof block.text === "string" ? [block.text] : []
+          )
           .join("\n")
       : ""
 
@@ -692,7 +858,7 @@ const displayParts = (parts: ReadonlyArray<unknown>): string =>
   parts
     .flatMap((part) => {
       if (!Predicate.isObject(part)) return []
-      if (typeof part.text === "string") return [part.text]
+      if (part.thought !== true && typeof part.text === "string") return [part.text]
       if (part.type === "toolCall" || part.type === "tool_use")
         return [displayCall(part.name, part.arguments ?? part.input)]
       if (Predicate.isObject(part.functionCall)) return [displayCall(part.functionCall.name, part.functionCall.args)]
@@ -709,15 +875,26 @@ const wireRows = (payload: Record<string, unknown>, workshop?: true) => {
   const system = textContent(payload.system ?? config.systemInstruction)
   if (system) rows.push({ row: { role: "system", content: system }, carrier: payload, system: true })
   const messages = payload.messages ?? payload.input ?? payload.contents
+  let pendingReasoning: WireThinking | undefined
   if (Array.isArray(messages))
     for (const message of messages) {
       if (!Predicate.isObject(message) || message.type === "additional_tools") continue
+      if (message.type === "reasoning") {
+        pendingReasoning = mergeWireThinking(pendingReasoning, extractResponsesReasoning(message))
+        continue
+      }
       const parts = message.content ?? message.parts
       if (workshop && (message.type === "function_call" || message.type === "function_call_output")) {
+        const thinking = message.type === "function_call" ? pendingReasoning : undefined
+        pendingReasoning = undefined
         rows.push({
           row:
             message.type === "function_call"
-              ? { role: "assistant", content: displayCall(message.name, message.arguments) }
+              ? {
+                  role: "assistant",
+                  content: displayCall(message.name, message.arguments),
+                  ...(thinking ? { thinking } : {})
+                }
               : { role: "tool", content: resultOutput(message.output), images: capturedImages(message.output) },
           carrier: message
         })
@@ -729,6 +906,7 @@ const wireRows = (payload: Record<string, unknown>, workshop?: true) => {
             Predicate.isObject(part) && (part.type === "tool_result" || Predicate.isObject(part.functionResponse))
         )
         if (results.length) {
+          pendingReasoning = undefined
           for (const part of results) {
             const response = Predicate.isObject(part.functionResponse) ? part.functionResponse.response : part.content
             rows.push({
@@ -749,6 +927,11 @@ const wireRows = (payload: Record<string, unknown>, workshop?: true) => {
         role !== "model"
       )
         continue
+      const isAssistant = role === "assistant" || role === "model"
+      const thinking = isAssistant
+        ? mergeWireThinking(pendingReasoning, extractWireThinking(message, parts))
+        : undefined
+      pendingReasoning = undefined
       rows.push({
         row: {
           role,
@@ -764,6 +947,7 @@ const wireRows = (payload: Record<string, unknown>, workshop?: true) => {
           ]
             .filter(Boolean)
             .join("\n"),
+          ...(thinking ? { thinking } : {}),
           images: capturedImages(message.content ?? message.parts),
           ...(typeof message.name === "string" ? { name: message.name } : {}),
           ...(message.prefix === true && role === "assistant"
@@ -871,10 +1055,11 @@ export const sentWire = (
       ? { historyCheckpointSent: { digest: historyCheckpoint.digest, viewer: historyCheckpoint.viewer } }
       : {}),
     samplers,
-    messages: wireRows(payload, sources.workshop).map(({ row: { images, ...row }, carrier, system }) => ({
+    messages: wireRows(payload, sources.workshop).map(({ row: { images, thinking, ...row }, carrier, system }) => ({
       ...row,
       digest: wireDigest({ ...row, images: images ?? [] }),
       content: scrub(row.content),
+      ...(thinking ? { thinking: { ...thinking, text: scrub(thinking.text) } } : {}),
       ...(row.prefill
         ? { prefill: { ...row.prefill, ...(row.prefill.schema ? { schema: scrub(row.prefill.schema) } : {}) } }
         : {}),

@@ -973,51 +973,156 @@ describe("adversarial hardening regressions", () => {
     }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
   )
 
-  it.live("group chat replies by another speaker emit reason 'speaker' instead of being omitted from thinkingSends", () =>
+  it.live("group chat on prefix-bound Claude preserves an unbroken thinking chain across speakers and shows replayed thinking in Request Inspector", () =>
     Effect.gen(function* () {
-      const fake = numbered({ relaxed: true })
+      const fake = numbered()
       const mock = yield* mockOf(fake.handler)
       const api = yield* client()
       const { chat, events, version: miraFirst, characters } = yield* generateReply(api, {
         connection: { kind: "anthropic", baseUrl: mock.url, apiKey: "sk-ant-made-up-for-tests-0000" },
-        modelKey: EARLIER,
+        modelKey: BOUND,
         model: {},
         characters: ["Ansel"],
         state: [{ key: "thinking.settings" as const, value: { mode: "all" as const, lastN: 10 } }],
-        ...presetWith(3)
+        ...presetWith(3, 0, true)
       })
       const ansel = characters[0]!
-      const current = yield* api.GetChat({ chatId: chat.id })
-      const reply = yield* posted(
+      const afterFirst = yield* api.GetChat({ chatId: chat.id })
+      const anselPost = yield* posted(
         api.Generate({
           chatId: chat.id,
-          parentSlotId: current.activeLeafSlotId,
+          parentSlotId: afterFirst.activeLeafSlotId,
           branch: false,
           speakerEntityId: ansel.entityId
         })
       )
-      yield* eventually(() => finished(events, reply.entry.version.id) !== undefined)
-      const anselVersion = finished(events, reply.entry.version.id)!
-      assert.strictEqual(anselVersion.status, "complete")
-      // Next default speaker is Mira (first character): Mira's reply is sent, Ansel's is marked `speaker`.
+      yield* eventually(() => finished(events, anselPost.entry.version.id) !== undefined)
+      const anselVersion = finished(events, anselPost.entry.version.id)!
+      assert.strictEqual(anselVersion.status, "complete", JSON.stringify(anselVersion.error))
+      // Ansel's generation MUST receive Mira's Turn 1 thinking!
+      assert.deepStrictEqual(thinkingIn(fake.verdicts.at(-1)!.body), ["Thought 1."])
+      // Request Inspector for Ansel's reply shows Mira's replayed thinking on the assistant turn.
+      const anselInspector = yield* api.GetRunContext({ versionId: anselVersion.id })
+      assert.deepStrictEqual(
+        anselInspector.messages.flatMap((m) => (m.thinking ? [{ role: m.role, text: m.thinking.text, signed: m.thinking.signed }] : [])),
+        [{ role: "assistant", text: "Thought 1.", signed: true }]
+      )
+      // Next Request preview shows BOTH Mira's and Ansel's replayed thinking for Mira's upcoming turn!
+      const nextPreview = yield* api.GetNextRequest({ chatId: chat.id, leafSlotId: null })
+      assert.isNotNull(nextPreview)
+      assert.deepStrictEqual(
+        nextPreview!.messages.flatMap((m) => (m.thinking ? [m.thinking.text] : [])),
+        ["Thought 1.", "Thought 2."]
+      )
+      // Next turn (Mira) sends BOTH Mira's Turn 1 and Ansel's Turn 2 thinking cleanly!
+      const miraSecond = yield* turn(api, chat, events, "The lantern flickers.")
+      assert.deepStrictEqual(thinkingIn(fake.verdicts.at(-1)!.body), ["Thought 1.", "Thought 2."])
+      assert.isTrue(clean(fake), JSON.stringify(fake.verdicts.map((v) => v.verdict)))
       const sends = yield* nextSends(api, chat)
       const byVersion = new Map(
         (sends?.items ?? []).filter((i) => i.part === "reasoning").map((i) => [i.versionId, i])
       )
-      assert.deepStrictEqual(byVersion.get(miraFirst.id), {
-        versionId: miraFirst.id,
-        part: "reasoning",
-        sent: true,
-        reason: "sent"
+      assert.strictEqual(byVersion.get(miraFirst.id)?.sent, true)
+      assert.strictEqual(byVersion.get(anselVersion.id)?.sent, true)
+      assert.strictEqual(byVersion.get(miraSecond.version.id)?.sent, true)
+      assert.strictEqual(sends?.health?.preservedCount, 3)
+      assert.strictEqual(sends?.health?.totalCount, 3)
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+
+  it.live("generated persona turn receives prior card thinking under by_writer, then reports user_role without breaking the card's thinking chain", () =>
+    Effect.gen(function* () {
+      const fake = numbered()
+      const mock = yield* mockOf(fake.handler)
+      const api = yield* client()
+      const { chat, events, version: miraFirst } = yield* generateReply(api, {
+        connection: { kind: "anthropic", baseUrl: mock.url, apiKey: "sk-ant-made-up-for-tests-0000" },
+        modelKey: BOUND,
+        model: {},
+        state: [{ key: "thinking.settings" as const, value: { mode: "all" as const, lastN: 10 } }],
+        ...presetWith(3, 0, true)
       })
-      assert.deepStrictEqual(byVersion.get(anselVersion.id), {
-        versionId: anselVersion.id,
+      const cast = yield* api.GetCast({ chatId: chat.id, slotId: null })
+      const personaId = cast.playedByMe[0]!
+      const afterFirst = yield* api.GetChat({ chatId: chat.id })
+      // Generate a turn as the user's persona (impersonation).
+      const personaPost = yield* posted(
+        api.Generate({
+          chatId: chat.id,
+          parentSlotId: afterFirst.activeLeafSlotId,
+          branch: false,
+          speakerEntityId: personaId
+        })
+      )
+      yield* eventually(() => finished(events, personaPost.entry.version.id) !== undefined)
+      const personaVersion = finished(events, personaPost.entry.version.id)!
+      assert.strictEqual(personaVersion.status, "complete", JSON.stringify(personaVersion.error))
+      // While generating the persona turn, Mira's earlier thinking IS sent!
+      assert.deepStrictEqual(thinkingIn(fake.verdicts.at(-1)!.body), ["Thought 1."])
+      const personaInspector = yield* api.GetRunContext({ versionId: personaVersion.id })
+      assert.deepStrictEqual(
+        personaInspector.messages.flatMap((m) => (m.thinking ? [m.thinking.text] : [])),
+        ["Thought 1."]
+      )
+      // On the next card turn, the persona turn is projected as `role: "user"` (reports `user_role`),
+      // while Mira's turn before it stays `sent: true` and Thinking Health stays 100% healthy.
+      const beforeSecondCard = yield* nextSends(api, chat)
+      const mapBefore = new Map(
+        (beforeSecondCard?.items ?? []).filter((i) => i.part === "reasoning").map((i) => [i.versionId, i])
+      )
+      assert.strictEqual(mapBefore.get(miraFirst.id)?.sent, true)
+      assert.deepStrictEqual(mapBefore.get(personaVersion.id), {
+        versionId: personaVersion.id,
         part: "reasoning",
         sent: false,
-        reason: "speaker"
+        reason: "user_role"
       })
-      assert.strictEqual(sends?.health?.preservedCount, 1)
-      assert.strictEqual(sends?.health?.totalCount, 1)
+      assert.strictEqual(beforeSecondCard?.health?.preservedCount, 1)
+      assert.strictEqual(beforeSecondCard?.health?.totalCount, 1)
+      // Now generate Mira's next turn directly after the generated persona turn!
+      const afterPersona = yield* api.GetChat({ chatId: chat.id })
+      const miraSecondPost = yield* posted(
+        api.Generate({ chatId: chat.id, parentSlotId: afterPersona.activeLeafSlotId, branch: false })
+      )
+      yield* eventually(() => finished(events, miraSecondPost.entry.version.id) !== undefined)
+      const miraSecond = finished(events, miraSecondPost.entry.version.id)!
+      assert.strictEqual(miraSecond.status, "complete", JSON.stringify(miraSecond.error))
+      assert.deepStrictEqual(thinkingIn(fake.verdicts.at(-1)!.body), ["Thought 1."])
+      assert.isTrue(clean(fake), JSON.stringify(fake.verdicts.map((v) => v.verdict)))
+      const afterSecondCard = yield* nextSends(api, chat)
+      const mapAfter = new Map(
+        (afterSecondCard?.items ?? []).filter((i) => i.part === "reasoning").map((i) => [i.versionId, i])
+      )
+      assert.strictEqual(mapAfter.get(miraFirst.id)?.sent, true)
+      assert.strictEqual(mapAfter.get(personaVersion.id)?.reason, "user_role")
+      assert.strictEqual(mapAfter.get(miraSecond.id)?.sent, true)
+      assert.strictEqual(afterSecondCard?.health?.preservedCount, 2)
+      assert.strictEqual(afterSecondCard?.health?.totalCount, 2)
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+
+  it.live("Request Inspector shows OpenAI Responses replayed reasoning (both summary and encrypted-only)", () =>
+    Effect.gen(function* () {
+      const mock = yield* mockOf(responsesHandler(false))
+      const api = yield* client()
+      const { chat, events } = yield* generateReply(api, {
+        connection: { kind: "openai-responses", baseUrl: mock.url, apiKey: "synthetic-key" },
+        modelKey: "gpt-6.1-sol",
+        model: {},
+        ...presetWith(2)
+      })
+      const second = yield* turn(api, chat, events, "The tide turns.")
+      const inspected = yield* api.GetRunContext({ versionId: second.version.id })
+      const replayed = inspected.messages.flatMap((m) => (m.thinking ? [m.thinking] : []))
+      assert.strictEqual(replayed.length, 1)
+      assert.strictEqual(replayed[0]!.signed, true)
+      assert.strictEqual(replayed[0]!.redacted, true)
+      assert.strictEqual(replayed[0]!.text, "")
+      const nextPreview = yield* api.GetNextRequest({ chatId: chat.id, leafSlotId: null })
+      assert.isNotNull(nextPreview)
+      const previewReplayed = nextPreview!.messages.flatMap((m) => (m.thinking ? [m.thinking] : []))
+      assert.strictEqual(previewReplayed.length, 2)
+      assert.isTrue(previewReplayed.every((t) => t.signed === true && t.redacted === true))
     }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
   )
 

@@ -26,7 +26,8 @@ import { ContinuityMode, ThinkingPreservationMode } from "./thinkingPreservation
  * - `ignored`: this provider takes it but ignores it, so it isn't sent;
  * - `unrecorded`: no provider record to send: edited, continued, imported or written in a tool run;
  * - `merged`: its message is joined with others in the request, so it can't carry it;
- * - `speaker`: another character wrote it, so it isn't sent on this character's turn.
+ * - `user_role`: its message is sent as a user/non-assistant turn, which can't carry thinking on any provider API;
+ * - `speaker`: another character wrote it (used by ST tagged `<think>` reply sections).
  */
 export const ThinkingSendReason = Schema.Literals([
   "sent",
@@ -39,6 +40,7 @@ export const ThinkingSendReason = Schema.Literals([
   "ignored",
   "unrecorded",
   "merged",
+  "user_role",
   "speaker"
 ])
 export type ThinkingSendReason = typeof ThinkingSendReason.Type
