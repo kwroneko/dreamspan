@@ -109,6 +109,9 @@ lcmTest("pausing, driving, resetting and finishing affect only one workflow hist
         ]
       })
     }
+    const activity=yield* h.reader.GetLcmState(position)
+    assert.deepEqual(activity.agentWork?.map(i=>i.stageId).sort(),["research","review"])
+    assert.isTrue(activity.agentWork!.every(i=>i.active && !i.failed))
     yield* h.writer.SetBackfill({ ...key, action: "drive", stageId: "research" })
     yield* h.writer.SetBackfill({ ...key, action: "pause", stageId: "research" })
     assert.isNull(yield* h.writer.ClaimSummaryJob({ userId }))

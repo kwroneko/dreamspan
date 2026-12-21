@@ -10,7 +10,7 @@ import { fixtureSql } from "./support/lcmFixtures.ts"
 import { builtinModelSlot, builtinPresetSlot, slotScopeKey } from "@dreamspan/shared/builtins/slots.ts"
 import { WORKFLOW_SCHEMA_VERSION, type WorkflowDoc, type WorkflowStage } from "@dreamspan/shared/docs/workflow.ts"
 import { formatModelSlotPick } from "@dreamspan/shared/workflowResolution.ts"
-import { withoutRunRequests, withRunRequest } from "../src/agent/compaction.ts"
+import { activeRunSummaries, validatedStageTranscript, withoutRunRequests, withRunRequest } from "../src/agent/compaction.ts"
 import { StepNotResumable } from "../src/agent/resume.ts"
 import { backgroundCheckpoint, planStagedResume, stagedStep } from "../src/agent/stageResume.ts"
 import { stageBoundaryMessage } from "../src/agent/workflowEngine.ts"
@@ -43,6 +43,16 @@ const boundary = (stageId: string, kind: "reply" | "stage" = "stage") =>
   stageBoundaryMessage({ stageId, stageName: stageId, kind })
 
 describe("a stage's part of a turn's transcript", () => {
+  it("replays original work when text compaction used private notes or the live prefix",()=>{
+    const summary={role:"rpCompaction",story:true,from:1,through:2,content:"summary",timestamp:0} as const
+    for(const dependencies of [{noteInputs:["note"]},{prefixBound:true as const,noteInputs:[]},{}]){
+      const raw:AgentMessage[]=[{role:"rpRequest",timestamp:0},said("original"),{...summary,id:"s",...dependencies}]
+      const checked=validatedStageTranscript(raw,undefined)
+      assert.isEmpty(activeRunSummaries(checked))
+      assert.strictEqual(checked[1],raw[1])
+    }
+    assert.lengthOf(activeRunSummaries(validatedStageTranscript([{...summary,id:"safe",noteInputs:[]}],undefined)),1)
+  })
   it("moves a summary's span with the request it's kept without", () => {
     const request = { role: "rpRequest", timestamp: 0 } as const
     const summary = { role: "rpCompaction", id: "s", from: 1, through: 3, content: "x", timestamp: 0 }

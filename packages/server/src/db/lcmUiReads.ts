@@ -1,3 +1,4 @@
+import { pathSegments } from "./pathSegments.ts"
 import { blockedSummaries, noteAccessAt } from "./lcmNotes.ts"
 import { inSummaryFork, summaryChoices } from "./lcmFork.ts"
 import { effectiveOverride, eventApplies, inFork, viewAt } from "./forkState.ts"
@@ -32,7 +33,7 @@ import {
   knownVersions,
   viewerAudience
 } from "./lcmAudience.ts"
-import { agentToken } from "@dreamspan/shared/agentAudience.ts"
+import { agentToken, stageToken, tokenStage } from "@dreamspan/shared/agentAudience.ts"
 import { stageLcmState } from "@dreamspan/shared/stageLcm.ts"
 import { stageStateAt } from "./stageAudience.ts"
 import { agentRows, ownedBy, requireReadable, stageScope } from "./lcmStage.ts"
@@ -397,8 +398,41 @@ export const makeLcmUiReadHandlers = Effect.gen(function* () {
             : settings?.enabled === 1
         // Characters with summaries of their own in a shared context (spec/THREADS.md §7.3).
         const stretchViews = (yield* stretchOnPath(sql, chatId, leafSlotId)) ? { stretchViews: true } : {}
+        // A disabled Writer can have busy followers. Use job states without assembling
+        // every other agent or reading its text on each refresh of the story.
+        const work=new Map<string,{stageId:string;active:boolean;failed:boolean}>()
+        if (!stageId) {
+          const selectedFork=yield* viewAt(sql,chatId,leafSlotId)
+          const rows=yield* sql<{audience_json:string;status:string}>`${pathSegments(sql,chatId,leafSlotId,null)}
+            SELECT DISTINCT j.audience_json, j.status FROM summarization_jobs j
+            JOIN slots s ON s.id=j.last_slot_id
+            WHERE j.chat_id=${chatId} AND (j.fork_id IS NULL OR j.fork_id=${selectedFork})
+              AND j.status IN ('pending','processing','failed') AND j.audience_json LIKE '%@agent:%'
+              AND EXISTS(SELECT 1 FROM segments g WHERE g.chain_id=s.chain_id AND s.depth BETWEEN g.lo AND g.hi)
+              AND (j.status<>'failed' OR NOT EXISTS (
+                 SELECT 1 FROM summaries fixed WHERE fixed.chat_id=j.chat_id AND fixed.last_slot_id=j.last_slot_id
+                 AND fixed.first_slot_id=j.first_slot_id AND fixed.audience_json=j.audience_json
+                 AND fixed.status IN ('complete','truncated') AND fixed.sealed=1 AND fixed.created_at>=j.updated_at
+              ))`
+          if(rows.length){
+            const state=yield* stageStateAt(sql,chatId,leafSlotId)
+            for(const row of rows){
+              const ids=audienceIds(row.audience_json)
+              const owner=agentToken(ids)
+              if(!owner || !state.workflowBinding)continue
+              const id=tokenStage(owner)
+              if(!id || stageToken(state.workflowBinding.ref,id)!==owner || !stageLcmState(state,id).lcm?.enabled)continue
+              if(characterIds(ids)?.some(c=>!identities?.includes(c)))continue
+              const item=work.get(id)??{stageId:id,active:false,failed:false}
+              if(row.status==="failed")item.failed=true
+              else item.active=true
+              work.set(id,item)
+            }
+          }
+        }
+        const activity=work.size?{agentWork:[...work.values()]}:{}
         if (!enabled)
-          return new LcmState({
+          return new LcmState({...activity,
             chatId,
             leafSlotId,
             enabled,
@@ -570,7 +604,7 @@ export const makeLcmUiReadHandlers = Effect.gen(function* () {
               )
             : []
         }
-        return new LcmState({
+        return new LcmState({...activity,
           chatId,
           leafSlotId,
           enabled,

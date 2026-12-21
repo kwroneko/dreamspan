@@ -144,6 +144,10 @@ export class LcmState extends Schema.Class<LcmState>("LcmState")({
   leafSlotId: SlotId,
   enabled: Schema.Boolean,
   layer: Schema.Array(LcmSummary),
+  /** Status only. No private ranges, prompts, model output or errors cross tabs. */
+  agentWork: Schema.optionalKey(Schema.Array(Schema.Struct({
+    stageId:Schema.String,active:Schema.Boolean,failed:Schema.Boolean
+  }))),
   /** Partial story turns never participate in layer substitution or cursor movement. */
   turnCompactions: Schema.optionalKey(Schema.Array(TurnCompaction)),
   /** Workshop in-run summaries on this path; read-only, originals remain in the run inspector. */
