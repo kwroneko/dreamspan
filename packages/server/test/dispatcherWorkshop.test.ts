@@ -1,3 +1,4 @@
+import { SUBAGENT_CONTROLS } from "@dreamspan/shared/subagents.ts"
 import { TOOL_DATA_NOTICE } from "../src/agent/toolData.ts"
 // Real loop, canonical persistence/consent/receipt/Undo and transport switches. Fake provider only.
 import { assert, it } from "@effect/vitest"
@@ -149,6 +150,7 @@ it.live("dispatches through canonical approvals, receipts, step edits, capabilit
         "list_library",
         "agent",
         "message_agent",
+        ...SUBAGENT_CONTROLS,
         "ask_user",
         "read_file",
         "list_files",

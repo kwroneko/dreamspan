@@ -1,3 +1,4 @@
+import { SUBAGENT_CONTROLS } from "@dreamspan/shared/subagents.ts"
 import { TOOL_DATA_NOTICE } from "../src/agent/toolData.ts"
 // A workshop run on Anthropic's API with deferred tools (spec/TOOL-LOADING.md): a tool called before
 // it was loaded loads itself and runs, and every request declares the same tools with the same bytes.
@@ -118,6 +119,7 @@ it.live("loads a deferred tool mid-run without changing the declared tools", () 
         "list_library",
         "agent",
         "message_agent",
+        ...SUBAGENT_CONTROLS,
         "ask_user",
         // A workshop works in a folder (FILES §2): the file and command tools are immediate.
         "read_file",

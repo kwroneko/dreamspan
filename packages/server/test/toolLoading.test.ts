@@ -1,5 +1,6 @@
 // Dynamic tool loading (spec/TOOL-LOADING.md): the split, the transcript-derived loaded set, card
 // skills, and the wire: the requests before and after a load share their prefix byte for byte.
+import { SUBAGENT_CONTROLS } from "@dreamspan/shared/subagents.ts"
 import { assert, describe, it } from "@effect/vitest"
 import { Effect } from "effect"
 import { writeFileSync } from "node:fs"
@@ -273,12 +274,13 @@ describe("the split", () => {
       const { registry, tools } = yield* workshopTools
       const offer = split(registry, tools, "workshop", claude)
       assert.deepStrictEqual(
-        offer.tools.slice(0, 14).map((t) => t.id),
+        offer.tools.map((t) => t.id),
         // The file tools are callable from the start (spec/FILES-AND-ENVIRONMENT.md §2).
         [
           "list_library",
           "agent",
           "message_agent",
+          ...SUBAGENT_CONTROLS,
           "ask_user",
           "read_file",
           "list_files",
@@ -735,6 +737,7 @@ describe("the wire", () => {
           "list_library",
           "agent",
           "message_agent",
+          ...SUBAGENT_CONTROLS,
           "ask_user",
           "read_file",
           "list_files",

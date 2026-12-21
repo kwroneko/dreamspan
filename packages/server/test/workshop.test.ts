@@ -1,3 +1,4 @@
+import { SUBAGENT_CONTROLS } from "@dreamspan/shared/subagents.ts"
 import { rewriteTools } from "../src/agent/tools/rewrite.ts"
 import { builtinOperationExposures } from "../src/agent/exposures/builtins.ts"
 import { parityTools } from "../src/agent/exposures/parity.ts"
@@ -303,6 +304,7 @@ describe("workshop", () => {
           "attach_image",
           "agent",
           "message_agent",
+          ...SUBAGENT_CONTROLS,
           "ask_user",
           ...WORKSHOP_HISTORY_TOOLS,
           ...PLUGIN_TOOLS,
@@ -609,6 +611,7 @@ describe("workshop", () => {
           "attach_image",
           "agent",
           "message_agent",
+          ...SUBAGENT_CONTROLS,
           "ask_user",
           ...WORKSHOP_HISTORY_TOOLS,
           ...PLUGIN_TOOLS,
