@@ -2719,7 +2719,7 @@ const composeStage = sync("compose", (assembly) => {
           role: "system",
           content: text,
           piece,
-          system_prompt: true,
+          system_prompt: false,
           injection_position: "relative",
           injection_depth: 0,
           injection_order: 100,

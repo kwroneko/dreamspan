@@ -9,6 +9,7 @@ import { contextChoices } from "./contextChoices.ts"
 import type { CastChange } from "@dreamspan/shared/chatSetupApi.ts"
 import type { ForkId } from "@dreamspan/shared/chat.ts"
 import { BUILTIN_SUMMARY_INSTRUCTION, resolveLcm } from "@dreamspan/shared/lcmSettings.ts"
+import { WORKSHOP_SUMMARY_INSTRUCTION, workshopLcmSizes } from "@dreamspan/shared/workshopLcm.ts"
 import type { LcmSettingsView } from "@dreamspan/shared/lcm.ts"
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react"
 import { Select } from "../../ui/Select.tsx"
@@ -47,7 +48,8 @@ function Instruction({
   write,
   disabled,
   targetId,
-  tab
+  tab,
+  workshop = false
 }: {
   view: LcmSettingsView
   write: Write
@@ -55,6 +57,7 @@ function Instruction({
   targetId: string
   /** The instruction's own tab (textTabs.tsx), the same draft. */
   tab: InstructionTabTarget
+  workshop?: boolean
 }) {
   const resolved = view.resolved.tail ?? BUILTIN_SUMMARY_INSTRUCTION
   const draft = useUserDraft(targetId, INSTRUCTION_FIELD, resolved)
@@ -63,7 +66,8 @@ function Instruction({
   useEffect(() => setSaved(resolved), [resolved, setSaved])
   const [problem, setProblem] = useState<string | null>(null)
   const [pending, setPending] = useState(false)
-  const own = view.resolved.from.tail === "chat"
+  const isWorkshopDefault = workshop && saved === WORKSHOP_SUMMARY_INSTRUCTION
+  const own = workshop ? !isWorkshopDefault : view.resolved.from.tail === "chat"
   const save = async (tail: string | null) => {
     setPending(true)
     const message = await write({ tail })
@@ -96,18 +100,20 @@ function Instruction({
           <Button
             variant="ghost"
             disabled={disabled || pending}
-            hint="Go back to your default instruction."
-            onClick={() => void draft.discard(() => save(null))}
+            hint={workshop ? "Go back to the workshop default instruction." : "Go back to your default instruction."}
+            onClick={() => void draft.discard(() => save(workshop ? WORKSHOP_SUMMARY_INSTRUCTION : null))}
           >
-            Use account default
+            {workshop ? "Use workshop default" : "Use account default"}
           </Button>
         )}
         <span className="text-xs text-muted">
-          {own
-            ? "This chat's own."
-            : view.resolved.from.tail === "account"
-              ? "The account default."
-              : "The built-in instruction."}
+          {isWorkshopDefault
+            ? "The workshop default."
+            : own
+              ? "This chat's own."
+              : view.resolved.from.tail === "account"
+                ? "The account default."
+                : "The built-in instruction."}
           {text !== saved && " Not saved yet."}
         </span>
       </div>
@@ -260,9 +266,19 @@ function SummaryModel({ session, account }: { session: ChatSession; account: Lcm
 /** How this chat's summaries are written and sent, each the chat's own or the account default's. */
 export function SummarySettings({ session }: { session: ChatSession }) {
   const { view, settings, error, write } = useLcmSettings(session)
+  const isWorkshop = chatKinds.get(view.chat?.kind ?? "")?.summaryTranscript === true
+  const workshopFallback =
+    isWorkshop && settings !== null
+      ? {
+          ...workshopLcmSizes(settings.room?.context, settings.room?.reply),
+          withPreset: "current" as const,
+          withNotes: false,
+          providerCompaction: "auto" as const
+        }
+      : null
   return (
     <section aria-label="Summary settings" className="flex max-w-controls flex-col gap-4">
-      {chatKinds.get(view.chat?.kind ?? "")?.summaryTranscript && (
+      {isWorkshop && (
         <Tooltip label="New workshops start with summaries on. Choose Instruction and messages only to summarize the conversation and tool steps without a preset. Token use and cost appear in Activity.">
           <p tabIndex={0} className="text-sm text-muted">
             Summaries keep earlier messages and tool steps. When on, they use this chat’s summary model and add token
@@ -280,9 +296,11 @@ export function SummarySettings({ session }: { session: ChatSession }) {
             props={{
               place: `chat:${session.id}`,
               scope: "chat",
-              workshop: chatKinds.get(view.chat?.kind ?? "")?.summaryTranscript === true,
+              workshop: isWorkshop,
               view: settings,
-              fallback: resolveLcm(null, settings.account),
+              fallback: workshopFallback
+                ? { ...resolveLcm(null, settings.account), ...workshopFallback }
+                : resolveLcm(null, settings.account),
               write,
               disabled: false,
               instruction: (
@@ -293,6 +311,7 @@ export function SummarySettings({ session }: { session: ChatSession }) {
                   view={settings}
                   write={write}
                   disabled={false}
+                  workshop={isWorkshop}
                 />
               )
             }}

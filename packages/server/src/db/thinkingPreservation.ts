@@ -21,6 +21,7 @@ import type { ContextSnapshot } from "../assembler/types.ts"
 import { windowPieces } from "./displayPath.ts"
 import { eventApplies, forkAt, inFork, shownIn, shownVersionDeletedIn, slotDeletedIn, viewAt } from "./forkState.ts"
 import { lcmView, placesOf, positionIn } from "./lcmDisplay.ts"
+import { selectSummaryLayer } from "./lcmLayer.ts"
 import { contextExcludedIn } from "./lcmVisibility.ts"
 import { hasVersionPayload } from "./libraryAttachments.ts"
 import { NotFound, StorageError, type ReadOps, type WriteOps } from "./ops.ts"
@@ -808,13 +809,44 @@ export const makeThinkingPreservationWriteHandlers = (bin: Bin) =>
 export const makeThinkingPreservationReadHandlers = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
   return {
-    ListTurnReminders: ({ userId, chatId, forkId, leafSlotId, stageId, afterSlotId }) =>
+    ListTurnReminders: ({ userId, chatId, forkId, leafSlotId, stageId, afterSlotId, afterCompaction }) =>
       Effect.gen(function* () {
         yield* ownedChat(sql, userId, chatId)
         const path = yield* activePathSlots(sql, chatId, leafSlotId ?? null)
+        let effectiveAfter = afterSlotId ?? null
+        if (afterCompaction && path.length > 0) {
+          const leaf = leafSlotId ?? path.at(-1)!.slotId
+          let cutPos = -1
+          if (effectiveAfter) {
+            const idx = path.findIndex((p) => p.slotId === effectiveAfter)
+            if (idx >= 0) cutPos = Math.max(cutPos, idx)
+          }
+          const layer = yield* selectSummaryLayer(sql, userId, chatId, leaf, false, undefined, false).pipe(
+            Effect.orElseSucceed(() => ({ summaries: [], cursor: null, cursorDepth: -1 }))
+          )
+          if (layer.cursor) {
+            const idx = path.findIndex((p) => p.slotId === layer.cursor)
+            if (idx >= 0) cutPos = Math.max(cutPos, idx)
+          }
+          const compRows = yield* validCompactionsOnPath(sql, chatId, path, {
+            stageId: stageId ?? "",
+            activeOnly: true
+          })
+          for (const row of compRows) {
+            const idx = path.findIndex((p) => p.slotId === row.last_slot_id)
+            if (idx >= 0) cutPos = Math.max(cutPos, idx)
+          }
+          const midRun = yield* findValidMidRunCompactionOnPath(sql, path, "", cutPos)
+          if (midRun && midRun.precedingPosition >= 0) {
+            cutPos = Math.max(cutPos, midRun.precedingPosition)
+          }
+          if (cutPos >= 0 && cutPos < path.length) {
+            effectiveAfter = path[cutPos]!.slotId
+          }
+        }
         return yield* readPathTurnReminders(sql, chatId, path, {
           ...(stageId !== undefined ? { stageId } : {}),
-          ...(afterSlotId !== undefined ? { afterSlotId } : {})
+          ...(effectiveAfter !== null ? { afterSlotId: effectiveAfter } : {})
         })
       }).pipe(inFork(sql, chatId, forkId ?? null, leafSlotId ?? null), query("ListTurnReminders")),
 

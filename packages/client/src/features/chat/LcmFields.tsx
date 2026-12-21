@@ -78,7 +78,8 @@ function Origin({
   same,
   fallback,
   onReset,
-  disabled
+  disabled,
+  baseline
 }: {
   scope: "chat" | "account"
   from: Source
@@ -87,9 +88,10 @@ function Origin({
   fallback: string
   onReset: () => void
   disabled: boolean
+  baseline?: string | undefined
 }) {
   const own = scope === "chat" ? from === "chat" : from === "account"
-  const other = scope === "chat" ? "account default" : "built-in"
+  const other = baseline ?? (scope === "chat" ? "account default" : "built-in")
   // On the account page the built-in is the natural state: only a value of the user's says where it's from.
   if (!own) return scope === "chat" ? <span className="text-xs text-muted">Follows the {other}.</span> : null
   if (same) return <span className="text-xs text-muted">Same as the {other}.</span>
@@ -102,7 +104,7 @@ function Origin({
         variant="ghost"
         className="h-7 px-2 text-xs"
         disabled={disabled}
-        hint={resetHint(scope)}
+        hint={baseline ? `Resets this field to the ${baseline}.` : resetHint(scope)}
         onClick={onReset}
       >
         Reset to {other}
@@ -212,7 +214,8 @@ function PairOrigin({
   maximum,
   fallback,
   disabled,
-  onReset
+  onReset,
+  baseline
 }: {
   scope: "chat" | "account"
   resolved: Resolved
@@ -221,10 +224,11 @@ function PairOrigin({
   fallback: readonly [number, number]
   disabled: boolean
   onReset: () => Promise<unknown>
+  baseline?: string | undefined
 }) {
   const ownSource = scope === "chat" ? "chat" : "account"
   const own = resolved.from[target] === ownSource || resolved.from[maximum] === ownSource
-  const other = scope === "chat" ? "account default" : "built-in"
+  const other = baseline ?? (scope === "chat" ? "account default" : "built-in")
   if (!own) return scope === "chat" ? <span className="text-xs text-muted">Follows the {other}.</span> : null
   if (resolved[target] === fallback[0] && resolved[maximum] === fallback[1])
     return <span className="text-xs text-muted">Same as the {other}.</span>
@@ -238,7 +242,7 @@ function PairOrigin({
         variant="ghost"
         className="h-7 px-2 text-xs"
         disabled={disabled}
-        hint={resetHint(scope)}
+        hint={baseline ? `Resets these limits to the ${baseline}.` : resetHint(scope)}
         onClick={() => void onReset()}
       >
         Reset to {other}
@@ -262,7 +266,8 @@ function Pair({
   pendingSummary = false,
   misfits,
   write,
-  disabled
+  disabled,
+  workshop = false
 }: {
   place: string
   legend: string
@@ -278,6 +283,7 @@ function Pair({
   misfits: ReadonlyArray<Misfit>
   write: Write
   disabled: boolean
+  workshop?: boolean
 }) {
   const shown = misfits.filter((m) => m.field === target || m.field === maximum)
   // A maximum lowered to the target or below takes the target with it, and says so.
@@ -372,7 +378,17 @@ function Pair({
         maximum={maximum}
         fallback={[Number(fallback[target] ?? LCM_BUILTIN[target]), Number(fallback[maximum] ?? LCM_BUILTIN[maximum])]}
         disabled={disabled}
-        onReset={() => write({ [target]: null, [maximum]: null })}
+        baseline={workshop ? "workshop default" : undefined}
+        onReset={() =>
+          write(
+            workshop
+              ? {
+                  [target]: Number(fallback[target] ?? LCM_BUILTIN[target]),
+                  [maximum]: Number(fallback[maximum] ?? LCM_BUILTIN[maximum])
+                }
+              : { [target]: null, [maximum]: null }
+          )
+        }
       />
       <Problems misfits={shown} />
     </Fieldset>
@@ -533,7 +549,8 @@ export function LcmFields({
         from={resolved.from.providerCompaction ?? "builtin"}
         same={resolved.providerCompaction === fallbackCompaction}
         fallback={compactionLabel(fallbackCompaction)}
-        onReset={() => void choose({ providerCompaction: null })}
+        baseline={workshop ? "workshop default" : undefined}
+        onReset={() => void choose({ providerCompaction: workshop ? fallbackCompaction : null })}
         disabled={disabled}
       />
       {errorFor("providerCompaction") && <p className="text-sm text-danger">{errorFor("providerCompaction")}</p>}
@@ -616,8 +633,9 @@ export function LcmFields({
         from={resolved.from.withPreset ?? "builtin"}
         same={resolved.withPreset === fallbackPreset && (!specific || resolved.preset === (fallback.preset ?? null))}
         fallback={presetLabel(fallbackPreset)}
+        baseline={workshop ? "workshop default" : undefined}
         disabled={disabled}
-        onReset={() => void choose({ withPreset: null, preset: null })}
+        onReset={() => void choose(workshop ? { withPreset: fallbackPreset, preset: null } : { withPreset: null, preset: null })}
       />
       {errorFor("withPreset") && <p className="text-sm text-danger">{errorFor("withPreset")}</p>}
       {workshop && resolved.withPreset === "raw" ? (
@@ -638,8 +656,9 @@ export function LcmFields({
             from={resolved.from.withNotes ?? "builtin"}
             same={resolved.withNotes === (fallback.withNotes ?? LCM_BUILTIN.withNotes)}
             fallback={(fallback.withNotes ?? LCM_BUILTIN.withNotes) ? "on" : "off"}
+            baseline={workshop ? "workshop default" : undefined}
             disabled={disabled}
-            onReset={() => void choose({ withNotes: null })}
+            onReset={() => void choose({ withNotes: workshop ? Boolean(fallback.withNotes ?? false) : null })}
           />
           {errorFor("withNotes") && <p className="text-sm text-danger">{errorFor("withNotes")}</p>}
         </>
@@ -665,6 +684,7 @@ export function LcmFields({
         misfits={fit}
         write={write}
         disabled={disabled}
+        workshop={workshop}
       />
       <Pair
         place={place}
@@ -680,6 +700,7 @@ export function LcmFields({
         misfits={fit}
         write={write}
         disabled={disabled}
+        workshop={workshop}
       />
     </>
   )
@@ -809,8 +830,11 @@ export function LcmFields({
           from={resolved.from.leafTarget ?? "builtin"}
           same={resolved.leafTarget === Number(fallback.leafTarget ?? LCM_BUILTIN.leafTarget)}
           fallback={tokens(Number(fallback.leafTarget ?? LCM_BUILTIN.leafTarget))}
+          baseline={workshop ? "workshop default" : undefined}
           disabled={disabled}
-          onReset={() => void write({ leafTarget: null })}
+          onReset={() =>
+            void write({ leafTarget: workshop ? Number(fallback.leafTarget ?? LCM_BUILTIN.leafTarget) : null })
+          }
         />
       </div>
     </div>

@@ -616,7 +616,18 @@ export const thinkingTimelineTransform: TimelineTransform = {
     const chatId = context.view.chat?.id
     const branchKey = chatId ? reminderBranchKey(chatId, context.view.forkId, context.view.leafSlotId) : null
     const reminders = branchKey ? (remindersByBranch.get(branchKey) ?? []) : []
-    const visibleReminders = reminders.filter((r) => r.kind !== "turn_cue" && r.kind !== "ephemeral_tail")
+    // Hide internal anchors (`turn_cue`, `ephemeral_tail`), Turn-1 initial working folder, and
+    // unchanged post-compaction working-folder re-emissions so the timeline only shows actual changes.
+    let prevWorkingFolder: string | null = null
+    const visibleReminders = reminders.filter((r) => {
+      if (r.kind === "turn_cue" || r.kind === "ephemeral_tail") return false
+      if (r.kind === "working_folder") {
+        const unchanged = prevWorkingFolder === null || prevWorkingFolder === r.content
+        prevWorkingFolder = r.content
+        return !unchanged
+      }
+      return true
+    })
     const bySlotVersion = new Map<string, Array<TurnReminder>>()
     for (const r of visibleReminders) {
       const svKey = `${r.slotId}:${r.versionId}`

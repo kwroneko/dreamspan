@@ -8423,7 +8423,8 @@ const ThinkingPreservationReadOps = RpcGroup.make(
       forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
       leafSlotId: Schema.optionalKey(Schema.NullOr(SlotId)),
       stageId: Schema.optionalKey(Schema.String),
-      afterSlotId: Schema.optionalKey(Schema.NullOr(SlotId))
+      afterSlotId: Schema.optionalKey(Schema.NullOr(SlotId)),
+      afterCompaction: Schema.optionalKey(Schema.Boolean)
     },
     success: Schema.Array(TurnReminder),
     error: Schema.Union([NotFound, StorageError])

@@ -141,7 +141,7 @@ describe("workshop", () => {
         yield* reader.StateEventsAt({ userId: user.id, chatId: story.id, slotId: story.activeLeafSlotId })
       )
       assert.strictEqual(state.lcm?.enabled, true)
-      assert.strictEqual(state.lcm?.withPreset, "raw")
+      assert.strictEqual(state.lcm?.withPreset, "current")
       assert.strictEqual(storyState.lcm?.enabled, false)
       assert.notStrictEqual(state.lcm?.recentMax, storyState.lcm?.recentMax)
       yield* edit(api, card.id, "first_mes", "An edited greeting.")
@@ -276,7 +276,7 @@ describe("workshop", () => {
         const user = text.indexOf("Read the Assistant card.")
         const instructions = text.indexOf("Use the tools to look things up")
         assert.isTrue(
-          0 <= main && main < definition && definition < greeting && greeting < user && user < instructions,
+          0 <= main && main < definition && definition < instructions && instructions < greeting && greeting < user,
           text
         )
         assert.notInclude(text, "{{user}}")
@@ -297,6 +297,9 @@ describe("workshop", () => {
           "revert_change",
           "start_chat",
           "set_background",
+          "generate_image",
+          "inspect_image",
+          "attach_image",
           "agent",
           "message_agent",
           ...WORKSHOP_HISTORY_TOOLS,
@@ -593,6 +596,9 @@ describe("workshop", () => {
           "revert_change",
           "start_chat",
           "set_background",
+          "generate_image",
+          "inspect_image",
+          "attach_image",
           "agent",
           "message_agent",
           ...WORKSHOP_HISTORY_TOOLS,

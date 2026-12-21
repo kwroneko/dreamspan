@@ -783,10 +783,18 @@ export const layer = Layer.effect(
             if (plan.assembly?.workshop) {
               // Persist dynamic turn notes into `turn_reminders` attached to the turn's user message
               // (or this assistant turn on Continue/Regenerate), deduplicating `Working folder:` along
-              // the active branch so Turn T+1 replays Turn T's exact bytes.
+              // the active uncompacted suffix so Turn T+1 replays Turn T's exact bytes and re-emits
+              // once after compaction so the model never loses track of the current folder.
               const priorReminders = parent
                 ? yield* reader
-                    .ListTurnReminders({ userId, chatId, forkId, leafSlotId: parent, stageId: "" })
+                    .ListTurnReminders({
+                      userId,
+                      chatId,
+                      forkId,
+                      leafSlotId: parent,
+                      stageId: "",
+                      afterCompaction: true
+                    })
                     .pipe(Effect.orElseSucceed(() => []))
                 : []
               const lastFolder = priorReminders.findLast((r) => r.kind === "working_folder")?.content

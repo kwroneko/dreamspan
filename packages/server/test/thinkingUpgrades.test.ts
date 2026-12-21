@@ -1647,6 +1647,32 @@ describe("4. Thinking recovery, post-reset latch fix, reference-point reset & Th
           )
         }
 
+        // ListTurnReminders({ afterCompaction: true }) excludes Turn-1 working_folder folded into compaction
+        // so the next turn re-emits Working folder: cleanly after compaction.
+        const remindersFull = yield* reader.ListTurnReminders({
+          userId: user.id,
+          chatId,
+          forkId: null,
+          leafSlotId: m3.entry.slotId,
+          stageId: ""
+        })
+        assert.isTrue(
+          remindersFull.some((r) => r.kind === "working_folder"),
+          "Turn 1 working_folder exists on full branch path"
+        )
+        const remindersPostComp = yield* reader.ListTurnReminders({
+          userId: user.id,
+          chatId,
+          forkId: null,
+          leafSlotId: m3.entry.slotId,
+          stageId: "",
+          afterCompaction: true
+        })
+        assert.isFalse(
+          remindersPostComp.some((r) => r.kind === "working_folder"),
+          "afterCompaction excludes pre-compaction working_folder so Turn 3 re-emits it once"
+        )
+
         // Cross-model readable handoff (switching to Sonnet 4.6): degrades readable Anthropic compaction without losing context.
         const crossAsm = yield* reader.AssembleContext({
           userId: user.id,

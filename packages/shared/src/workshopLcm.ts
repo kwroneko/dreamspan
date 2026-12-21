@@ -4,6 +4,9 @@ import { ASSUMED_CONTEXT } from "./modelSettings.ts"
 export const WORKSHOP_DEFAULT_MAX_CAP = 160_000
 /** Cap default workshop small verbatim tail (~last 1–2 turns). */
 export const WORKSHOP_DEFAULT_TARGET_CAP = 18_000
+/** Cap default workshop summary-block target/max on 1M+ windows proportionally to `WORKSHOP_DEFAULT_MAX_CAP`. */
+export const WORKSHOP_DEFAULT_LAYER_TARGET_CAP = 16_000
+export const WORKSHOP_DEFAULT_LAYER_MAX_CAP = 24_000
 /** Workshop `"after-reply"` background summary trigger fraction within `[recentTarget, recentMax]`. */
 export const WORKSHOP_AFTER_REPLY_TRIGGER = 0.9
 
@@ -18,8 +21,8 @@ export const workshopLcmSizes = (window = ASSUMED_CONTEXT, output = window / 4) 
   return {
     recentTarget,
     recentMax,
-    layerTarget: Math.max(32, Math.floor(room / 12)),
-    layerMax: Math.max(64, Math.floor(room / 8)),
+    layerTarget: Math.max(32, Math.min(WORKSHOP_DEFAULT_LAYER_TARGET_CAP, Math.floor(room / 12))),
+    layerMax: Math.max(64, Math.min(WORKSHOP_DEFAULT_LAYER_MAX_CAP, Math.floor(room / 8))),
     leafTarget: Math.max(64, Math.min(1200, Math.floor(room / 24)))
   }
 }

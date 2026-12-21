@@ -226,7 +226,7 @@ for (const [kind, api, key, cacheBreakpoints, lookback] of cases) {
               ? {
                   agent: {
                     workshop: true,
-                    instructions: tailOf(n),
+                    instructions: "WORKSHOP_STATIC_INSTRUCTIONS",
                     speakerCardOnly: false,
                     turnNotes: [`TURN_NOTE_${n}`]
                   }
@@ -245,7 +245,11 @@ for (const [kind, api, key, cacheBreakpoints, lookback] of cases) {
         const rp = yield* build(2, twoPath, undefined, model, false)
         expect(rp.request.messages.every((m) => !m.workshopMessage)).toBe(true)
         expect(switched.request.messages.filter((m) => m.workshopMessage?.role === "toolResult")).toHaveLength(2)
-        expect(JSON.stringify(switched.request.messages)).not.toContain("thinkingSignature")
+        if (kind === "deepseek") {
+          expect(JSON.stringify(switched.request.messages)).toContain('"thinkingSignature":"reasoning_content"')
+        } else {
+          expect(JSON.stringify(switched.request.messages)).not.toContain("thinkingSignature")
+        }
 
         const capture = (snapshot: typeof one, suffix: Array<AssistantMessage | ToolResultMessage> = []) =>
           Effect.promise(async () => {
@@ -273,10 +277,17 @@ for (const [kind, api, key, cacheBreakpoints, lookback] of cases) {
                   sessionId: "workshop-matrix",
                   settings: { promptCacheKey: true }
                 }
+                const mergedBody = {
+                  ...body,
+                  ...wire.payload,
+                  ...(body.config && wire.payload.config
+                    ? { config: { ...(body.config as object), ...(wire.payload.config as object) } }
+                    : {})
+                }
                 const transformed = registry.transforms
                   .list()
                   .filter((t) => t.appliesTo(target))
-                  .reduce((payload, t) => t.transform(payload, request), { ...body, ...wire.payload })
+                  .reduce((payload, t) => t.transform(payload, request), mergedBody)
                 final = applyShims(registry.shims.list(), transformed, target).payload
                 throw new Error("Captured before transport")
               }
@@ -296,9 +307,9 @@ for (const [kind, api, key, cacheBreakpoints, lookback] of cases) {
         expect(swipe).toEqual(a2)
         expect(through(a1, "USER_MESSAGE_1")).toEqual(through(a2, "USER_MESSAGE_1"))
         expect(through(a2, "USER_MESSAGE_2")).toEqual(through(a3, "USER_MESSAGE_2"))
-        expect(through(a1, tailOf(1))).toEqual(through(b1, tailOf(1)))
+        expect(through(a1, "TURN_NOTE_1")).toEqual(through(b1, "TURN_NOTE_1"))
         expect(through(b1, read(1))).toEqual(through(c1, read(1)))
-        expect(through(a2, tailOf(2))).toEqual(through(b2, tailOf(2)))
+        expect(through(a2, "TURN_NOTE_2")).toEqual(through(b2, "TURN_NOTE_2"))
         expect(through(a2, "USER_MESSAGE_2")).toEqual(through(b2, "USER_MESSAGE_2"))
 
         for (const [payload, n] of [
@@ -311,18 +322,19 @@ for (const [kind, api, key, cacheBreakpoints, lookback] of cases) {
         ] as const) {
           const rows = rowsOf(payload)
           const wireText = JSON.stringify(rows)
+          expect(JSON.stringify(payload)).toContain("WORKSHOP_STATIC_INSTRUCTIONS")
           if (withSummary) {
             expect(wireText).toContain("ACTIVE_LCM_SUMMARY")
             expect(wireText).not.toContain("SUMMARIZED_USER")
             expect(wireText).not.toContain("SUMMARIZED_REPLY")
             expect(wireText.indexOf("ACTIVE_LCM_SUMMARY")).toBeLessThan(wireText.indexOf("USER_MESSAGE_1"))
           }
-          for (const part of [tailOf(n), `DEPTH_ZERO_${n}`, `GUIDANCE_${n}`, `TURN_NOTE_${n}`, `AUTHOR_NOTE_${n}`]) {
+          for (const part of [`DEPTH_ZERO_${n}`, `GUIDANCE_${n}`, `TURN_NOTE_${n}`, `AUTHOR_NOTE_${n}`]) {
             expect(wireText.split(part)).toHaveLength(2)
             expect(wireText.indexOf(part)).toBeGreaterThan(wireText.indexOf(`USER_MESSAGE_${n}`))
           }
           for (let earlier = 1; earlier < n; earlier++) {
-            expect(wireText).not.toContain(tailOf(earlier))
+            expect(wireText).not.toContain(`TURN_NOTE_${earlier}`)
             expect(wireText).not.toContain(`AUTHOR_NOTE_${earlier}`)
           }
           if (n >= 2) {
@@ -344,21 +356,21 @@ for (const [kind, api, key, cacheBreakpoints, lookback] of cases) {
         }
         if (anthropic || claudeRouter) {
           const field = "cache_control"
-          check(a1, field, [...(withSummary ? ["ACTIVE_LCM_SUMMARY"] : []), "USER_MESSAGE_1", tailOf(1)], claudeRouter)
+          check(a1, field, [...(withSummary ? ["ACTIVE_LCM_SUMMARY"] : []), "USER_MESSAGE_1", "TURN_NOTE_1"], claudeRouter)
           check(
             a2,
             field,
             [
               ...(lookback ? (withSummary ? ["ACTIVE_LCM_SUMMARY"] : []) : ["USER_MESSAGE_1"]),
               "USER_MESSAGE_2",
-              tailOf(2)
+              "TURN_NOTE_2"
             ],
             claudeRouter
           )
           check(
             b1,
             field,
-            ["USER_MESSAGE_1", ...(lookback ? (withSummary ? ["ACTIVE_LCM_SUMMARY"] : []) : [tailOf(1)]), read(1)],
+            ["USER_MESSAGE_1", ...(lookback ? (withSummary ? ["ACTIVE_LCM_SUMMARY"] : []) : ["TURN_NOTE_1"]), read(1)],
             claudeRouter
           )
           check(
@@ -370,12 +382,12 @@ for (const [kind, api, key, cacheBreakpoints, lookback] of cases) {
           check(
             b2,
             field,
-            ["USER_MESSAGE_2", ...(lookback ? (withSummary ? ["ACTIVE_LCM_SUMMARY"] : []) : [tailOf(2)]), read(3)],
+            ["USER_MESSAGE_2", ...(lookback ? (withSummary ? ["ACTIVE_LCM_SUMMARY"] : []) : ["TURN_NOTE_2"]), read(3)],
             claudeRouter
           )
         } else if (newerResponses) {
           check(a2, "prompt_cache_breakpoint", ["ACTIVE_LCM_SUMMARY", "USER_MESSAGE_1", "USER_MESSAGE_2"])
-          check(b2, "prompt_cache_breakpoint", ["ACTIVE_LCM_SUMMARY", "USER_MESSAGE_2", tailOf(2)])
+          check(b2, "prompt_cache_breakpoint", ["ACTIVE_LCM_SUMMARY", "USER_MESSAGE_2", "TURN_NOTE_2"])
           expect(countField(b2, "prompt_cache_breakpoint")).toBe(3)
           expect(
             marked(b2, "prompt_cache_breakpoint").every((i) => rowsOf(b2)[i]!.type !== "function_call_output")

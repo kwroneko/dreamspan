@@ -354,9 +354,10 @@ export const compose = (input: {
     .map((p) => p.identifier)
   for (const id of ["nsfw", "jailbreak", ...userRelative]) relative(id)
   if (has("enhanceDefinitions")) relative("enhanceDefinitions")
-  // Stage handoffs and Workflow / stage instructions markers, where the order places them.
+  // Stage handoffs, Workflow / stage instructions, and Workshop static instructions markers.
   relative("stageHandoffs")
   relative("agentInstructions")
+  relative("workshop:instructions")
   const main = slots.get(index("main"))
   for (const { message, at } of input.beside) {
     if (at === "start") main!.unshift(message)
