@@ -1991,7 +1991,7 @@ export const makeFileTools = (deps: FileToolDeps) => {
       "Available: bash and the usual command-line tools, git, python3, node and npm, and rg where the server has them; no system package manager (apt) and no root.",
       "The working directory carries over between calls in this run (cd works); each new message starts in the working folder. timeout_ms defaults to 120000 (at most 600000); then the command and everything it started are stopped.",
       "run_in_background: true starts it and returns at once with its id; read what it writes with bash_output and stop it with bash_stop (it's stopped after 2 hours). Writable jobs block writes and other writable commands until they finish. For concurrent watchers, use read_only: true. It mounts persistent folders read-only, omits shares and allows scratch files in private /tmp. Each command has separate loopback. Run a server and its client in the same command. At most 4 run in the background at once.",
-      "interactive: true starts a background session with stdin; tty: true requests a real terminal instead. Use bash_input to send text or request EOF and bash_output to read prompts. Finish writable sessions before other writes. Sessions stop at reply end or timeout_ms. Job completions are announced during the reply.",
+      "interactive: true starts a background session with stdin; tty: true requests a real terminal instead. Use bash_input to send text or request EOF and bash_output to read prompts. Finish writable sessions before other writes. Sessions stop at reply end or timeout_ms. Background completions are announced at the next request on this workshop branch.",
       "Network: when Internet from commands is on, HTTP and HTTPS reach public internet addresses through a proxy (curl, git clone https://…, pip, npm work); this server, the local network and other machines can't be reached, and raw TCP, UDP and SSH don't work.",
       "The result has the exit code, the directory after the call and the output (long output keeps its start and end; the whole output is kept, and bash_output pages through it). Files the command changed are listed; they can't be undone, so be careful with rm."
     ].join(" "),
@@ -2279,7 +2279,7 @@ export const makeFileTools = (deps: FileToolDeps) => {
                     leave(env.userId)
                     await Effect.runPromise(Scope.close(treeScope, Exit.void))
                     untrack?.()
-                    session?.finished(job.id, job.status!)
+                    session?.finished(job.id, job.status!, !!input)
                     deps.onCommandFinished?.(env.userId, job.id, job.status!)
                   }
                 })

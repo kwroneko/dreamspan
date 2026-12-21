@@ -731,6 +731,8 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
         !splitPhase &&
         !stageRun &&
         (plan.assembly?.workshop === true || generation.request.workshop === true || run.kind === "workshop")
+      if (workshop && tools.some((tool) => tool.id === "bash_output"))
+        commandSession.bind(execution, request.userId, request.chatId, request.forkId ?? null)
       const background = several || workshop
       let working = { slotId: request.slotId, versionId: request.versionId }
       const historical = run.resume?.historical ?? 0
@@ -2080,6 +2082,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
           // Stopped at one: its request is never sent, so its mail stays where its sender learns of it.
           if (run.subagent?.stopping?.()) return undefined
           // What arrived meanwhile (reports, progress, the parent's messages) goes in first (§3.2, §4).
+          commandSession.deliver()
           const mail = mailbox.drain()
           const withMail = (messages: Array<AgentMessage>) =>
             mail.length + messages.length === 0 ? undefined : { messages: [...mail, ...messages] }
@@ -2492,6 +2495,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
       }
       /** What arrived for the run: into its transcript, before the next request. */
       const deliver = () => {
+        commandSession.deliver()
         const mail = mailbox.drain()
         if (mail.length > 0) agent.state.messages = [...agent.state.messages, ...mail]
         return mail.length > 0

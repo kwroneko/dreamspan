@@ -17,6 +17,8 @@ import { completionChunks, sse, startMockProvider, type Recorded } from "./suppo
 import { eventually, finished, generateReply } from "./support/generation.ts"
 import { unquoteToolData } from "./support/toolData.ts"
 import { fixtureSql } from "./support/lcmFixtures.ts"
+import { CommandSession } from "../src/agent/commandSession.ts"
+import { Mailbox } from "../src/agent/mailbox.ts"
 import { linuxBwrap } from "../src/sandbox/linuxBwrap.ts"
 
 interface Body {
@@ -225,3 +227,35 @@ it.live.skipIf(!commands)(
   },
   180_000
 )
+
+it("delivers late ordinary completions once on the same server, account, workshop and fork", async () => {
+  const instance = {}
+  const start = (server = instance, user = "ben", chat = "work", fork: string | null = "a") => {
+    const mailbox = new Mailbox()
+    const session = new CommandSession(mailbox)
+    session.bind(server, user, chat, fork)
+    return {
+      session,
+      read: () => {
+        session.deliver()
+        return mailbox.drain()
+      }
+    }
+  }
+  const first = start()
+  await first.session.close()
+  first.session.finished("late", "exit: 0", false)
+  first.session.finished("private", "stopped", true)
+  for (const other of [
+    start({}),
+    start(instance, "mara"),
+    start(instance, "ben", "other"),
+    start(instance, "ben", "work", null)
+  ])
+    assert.isEmpty(other.read())
+  const next = start()
+  const messages = next.read()
+  assert.lengthOf(messages, 1)
+  assert.include(JSON.stringify(messages), "Command late finished")
+  assert.isEmpty(next.read())
+})
