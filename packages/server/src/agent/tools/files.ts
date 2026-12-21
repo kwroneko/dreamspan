@@ -1912,6 +1912,7 @@ export const makeFileTools = (deps: FileToolDeps) => {
     readonly rolloutId: string
     readonly forkId: ToolContext["forkId"]
     readonly input: {
+      lineBytes: number
       mode: CommandInput
       stream: import("node:stream").Writable | null
       ready: PromiseWithResolvers<void>
@@ -1982,7 +1983,7 @@ export const makeFileTools = (deps: FileToolDeps) => {
       "Available: bash and the usual command-line tools, git, python3, node and npm, and rg where the server has them; no system package manager (apt) and no root.",
       "The working directory carries over between calls in this run (cd works); each new message starts in the working folder. timeout_ms defaults to 120000 (at most 600000); then the command and everything it started are stopped.",
       "run_in_background: true starts it and returns at once with its id; read what it writes with bash_output and stop it with bash_stop (it's stopped after 2 hours). Writable jobs block file writes and other commands on all writable trees until they finish. At most 4 run in the background at once.",
-      "interactive: true starts a background session with stdin; tty: true requests a real terminal instead. Use bash_input to send exact text or close stdin and bash_output to read prompts. Finish before other commands or file writes. Sessions stop at reply end or timeout_ms. Job completions are announced during the reply.",
+      "interactive: true starts a background session with stdin; tty: true requests a real terminal instead. Use bash_input to send text or request EOF and bash_output to read prompts. Finish before other commands or file writes. Sessions stop at reply end or timeout_ms. Job completions are announced during the reply.",
       "Network: when Internet from commands is on, HTTP and HTTPS reach public internet addresses through a proxy (curl, git clone https://…, pip, npm work); this server, the local network and other machines can't be reached, and raw TCP, UDP and SSH don't work.",
       "The result has the exit code, the directory after the call and the output (long output keeps its start and end; the whole output is kept, and bash_output pages through it). Files the command changed are listed; they can't be undone, so be careful with rm."
     ].join(" "),
@@ -2031,7 +2032,9 @@ export const makeFileTools = (deps: FileToolDeps) => {
             isError: true,
             text: "This sandbox does not support the requested input mode. No command was started."
           }
-        const input: Job["input"] = mode ? { mode, stream: null, ready: Promise.withResolvers<void>() } : null
+        const input: Job["input"] = mode
+          ? { mode, lineBytes: 0, stream: null, ready: Promise.withResolvers<void>() }
+          : null
         const background = args.run_in_background === true || !!mode
         if (background && !deps.outputs)
           return { isError: true, text: "Commands can't run in the background here. Run it in the foreground." }
@@ -2454,7 +2457,7 @@ export const makeFileTools = (deps: FileToolDeps) => {
     storyRead: "account",
     titleField: "id",
     description:
-      "Send exact text to an interactive bash job started in this reply. Include a newline to submit a line. eof closes stdin after the text. Use bash_output for prompts and results. Input is recorded in tool history. Never send secrets.",
+      "Send text to an interactive bash job started in this reply. Include a newline to submit a line. eof closes a pipe. Terminals can echo or transform input. Limit each terminal line to 4095 UTF-8 bytes before newline, even across calls. Request terminal EOF only between lines. A program can ignore it. Use bash_output for prompts and results. Input is recorded in tool history. Never send secrets.",
     parameters: Type.Object(
       {
         id: Type.String({ maxLength: 64 }),
@@ -2469,8 +2472,8 @@ export const makeFileTools = (deps: FileToolDeps) => {
         title: "Send this input to a running command?",
         rows: [
           { label: "Command id", value: String(args.id) },
-          { label: "Exact input", value: JSON.stringify(args.text ?? "") },
-          { label: "Close stdin", value: args.eof === true ? "Yes" : "No" }
+          { label: "Input", value: JSON.stringify(args.text ?? "") },
+          { label: "Request EOF", value: args.eof === true ? "Yes" : "No" }
         ]
       }),
     execute: wrap("commands", (ctx, args, env) =>
@@ -2505,16 +2508,33 @@ export const makeFileTools = (deps: FileToolDeps) => {
           return { isError: true, text: "The command or its input has closed." }
         if (!stream || stream.writableLength + bytes > 65536)
           return { isError: true, text: "The command is not ready for more input. Nothing sent." }
+        // Linux canonical terminals discard bytes after the 4095th until newline.
+        // Count conservatively across writes and reject the whole call before sending.
+        let lineBytes = input.lineBytes
+        if (input.mode === "tty") {
+          for (const byte of Buffer.from(text)) {
+            lineBytes = byte === 10 ? 0 : lineBytes + 1
+            if (lineBytes > 4095)
+              return {
+                isError: true,
+                text: "Terminal lines are limited to 4095 bytes before newline. Nothing sent. Use a pipe for longer lines."
+              }
+          }
+          if (eof && lineBytes)
+            return { isError: true, text: "End the terminal line with a newline before requesting EOF. Nothing sent." }
+        }
         if (eof) stream.end(text)
         else stream.write(text)
+        input.lineBytes = lineBytes
+        const ending = eof ? (input.mode === "tty" ? " and requested terminal EOF" : " and closed stdin") : ""
         return {
-          text: `Queued ${bytes} bytes for ${job.id}${eof ? " and closed stdin" : ""}. Check bash_output for the result.`,
+          text: `Queued ${bytes} bytes for ${job.id}${ending}. Check bash_output for the result.`,
           effects: [
             {
               kind: "shell.run",
               targetKind: job.kind,
               targetId: job.cwd,
-              title: `Sent ${bytes} bytes to ${job.id}${eof ? " and closed stdin" : ""}`,
+              title: `Sent ${bytes} bytes to ${job.id}${ending}`,
               undo: null
             }
           ]

@@ -817,7 +817,7 @@ it.live.skipIf(!commands || !linuxBwrap.inputModes?.includes("tty"))(
       w.state.grants.set("commands.network", "off")
       const started = yield* w.run("ben", "bash", {
         command:
-          '[[ -t 0 && -t 1 && -z "$HTTPS_PROXY" ]] || exit 3; echo waiting; read -r line; printf "got %s" "$line" | tee answer.txt',
+          '[[ -t 0 && -t 1 && -z "$HTTPS_PROXY" ]] || exit 3; stty size; echo waiting; read -r line; printf "got %s" "$line" | tee answer.txt',
         tty: true
       })
       const id = w.idOf(started.text)
@@ -833,6 +833,13 @@ it.live.skipIf(!commands || !linuxBwrap.inputModes?.includes("tty"))(
       assert.isTrue((yield* w.run("ben", "write_file", { path: "other", content: "x" })).isError)
       const prompt = yield* w.run("ben", "bash_output", { id })
       assert.include(prompt.text, "waiting")
+      assert.include(prompt.text, "24 80")
+      const send = (text: string, eof = false) => w.run("ben", "bash_input", { id, text, eof })
+      assert.include((yield* send("語".repeat(1366))).text, "4095")
+      assert.include((yield* send("wrong", true)).text, "Nothing sent")
+      assert.include((yield* send("prefix ")).text, "Queued")
+      assert.include((yield* send("x".repeat(4090))).text, "4095")
+      assert.include((yield* send("", true)).text, "Nothing sent")
       w.state.overQuota.add("ben")
       assert.isTrue((yield* w.run("ben", "bash_input", input)).isError)
       w.state.overQuota.delete("ben")
@@ -843,7 +850,7 @@ it.live.skipIf(!commands || !linuxBwrap.inputModes?.includes("tty"))(
       assert.include(output, "created /files/answer.txt")
       assert.strictEqual(
         yield* Effect.promise(() => readFile(join(w.root("ben"), "answer.txt"), "utf8")),
-        "got hello $(false)"
+        "got prefix hello $(false)"
       )
       assert.isTrue((yield* w.run("ben", "bash_input", input)).isError)
       assert.isTrue(w.versions.some((v) => v.rolloutId === "run-ben" && v.paths.includes("/files/answer.txt")))
@@ -960,7 +967,7 @@ it.each([true, false])(
       sandbox: {
         ...heldSandbox().sandbox,
         run: async (spec) => {
-          const output = Buffer.from("ran once")
+          const output = Buffer.from("\x1b[31mran once\x1b[0m\x07")
           spec.onOutput?.(output)
           await writeFile(join(spec.mounts[0]!.source, spec.command), "yes")
           return {
@@ -990,6 +997,10 @@ it.each([true, false])(
         const result = background ? await Effect.runPromise(w.ended("ben", w.idOf(start.text))) : start.text
         assert.include(result, "exit: 0")
         assert.include(result, "ran once")
+        const [row] = w.files.inspectCommands("ben", [
+          { kind: "shell.run", rolloutId: "run-ben", toolCallId: "call-1" } as never
+        ])
+        assert.strictEqual(row?.commandReview?.output, "ran once")
         assert.include(result, version ? "versions could not be saved" : "File scan")
         assert.notInclude(result, "couldn't run")
         assert.include(w.quotaCalls, "after ben")

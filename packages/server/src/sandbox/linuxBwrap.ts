@@ -151,14 +151,16 @@ const prelude = (spec: RunSpec) =>
     ...limitPreludeLines(spec.limits),
     spec.input ? "exec 2>&1" : "exec 2>&1 </dev/null",
     spec.network === "public"
-      ? `exec 3< <(${shellQuote(process.execPath)} ${RUNTIME}/bridge.mjs ${RUNTIME}/proxy.sock ${PROXY_PORT} 2>/dev/null); read -r -t 10 __rp_ready <&3; exec 3<&-; unset __rp_ready`
+      ? `exec 3< <(${shellQuote(process.execPath)} ${RUNTIME}/bridge.mjs ${RUNTIME}/proxy.sock ${PROXY_PORT} </dev/null 2>/dev/null); read -r -t 10 __rp_ready <&3; exec 3<&-; unset __rp_ready`
       : ":",
     `trap "printf '\\n%s %s\\n' $RP_END \\"\\$PWD\\"" EXIT`,
     "unset RP_END",
     `cd -- ${shellQuote(spec.cwd)} || exit 1`,
     // util-linux script allocates a private /dev/pts terminal *after* entering the sandbox
     // and setting limits. Keep the outer shell's exit marker off the terminal (no CRLF).
-    spec.input?.mode === "tty" ? 'SHELL=/bin/bash TERM=xterm /usr/bin/script -qef -c "$1" /dev/null' : 'eval "$1"'
+    spec.input?.mode === "tty"
+      ? 'SHELL=/bin/bash TERM=xterm /usr/bin/script -qef -c "stty rows 24 cols 80 || exit 125; $1" /dev/null'
+      : 'eval "$1"'
   ].join("\n")
 
 const proxyEnv = (network: RunSpec["network"]): Record<string, string> => {
