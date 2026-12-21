@@ -36,6 +36,7 @@ import {
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import { defaultMode, planTurn, type OutputContract } from "../agent/modes.ts"
 import { countSteps } from "../agent/steps.ts"
+import { TASKS_NOTE } from "../agent/taskNote.ts"
 import { makeRolloutMediaHost } from "../agent/mediaHost.ts"
 import { buildStoryAssetsManifest } from "../agent/visualAssetsManifest.ts"
 import {
@@ -814,6 +815,12 @@ export const layer = Layer.effect(
                       content: note.text
                     })
                   }
+                } else if (note.id === TASKS_NOTE) {
+                  // On the reply itself, never the message it answers: another swipe or branch from
+                  // that message may have another list.
+                  const last = priorReminders.findLast((r) => r.dedupeKey === TASKS_NOTE)?.content
+                  if (note.text !== last)
+                    toPersist.push({ kind: "custom", dedupeKey: TASKS_NOTE, title: "Task list", content: note.text })
                 } else if (note.id.includes("changed")) {
                   toPersist.push({ kind: "changed_in_view", dedupeKey: null, title: "Changed in view", content: note.text })
                 } else if (note.id.includes("reversal")) {
@@ -823,9 +830,16 @@ export const layer = Layer.effect(
                 }
               }
               if (toPersist.length > 0) {
-                const WORKSHOP_REPLY_BOUND = new Set<TurnReminderKind>(["stage_handoff", "direction", "turn_cue", "ephemeral_tail"])
-                const userBound = toPersist.filter((r) => !WORKSHOP_REPLY_BOUND.has(r.kind))
-                const replyBound = toPersist.filter((r) => WORKSHOP_REPLY_BOUND.has(r.kind))
+                const WORKSHOP_REPLY_BOUND = new Set<TurnReminderKind>([
+                  "stage_handoff",
+                  "direction",
+                  "turn_cue",
+                  "ephemeral_tail"
+                ])
+                const onReply = (r: (typeof toPersist)[number]) =>
+                  WORKSHOP_REPLY_BOUND.has(r.kind) || r.dedupeKey === TASKS_NOTE
+                const userBound = toPersist.filter((r) => !onReply(r))
+                const replyBound = toPersist.filter(onReply)
                 const pendingList: Array<{
                   readonly kind: TurnReminderKind
                   readonly title?: string | null

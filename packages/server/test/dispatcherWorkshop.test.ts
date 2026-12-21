@@ -149,6 +149,7 @@ it.live("dispatches through canonical approvals, receipts, step edits, capabilit
         "list_library",
         "agent",
         "message_agent",
+        "update_tasks",
         "read_file",
         "list_files",
         "search_files",

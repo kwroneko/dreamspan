@@ -302,6 +302,7 @@ describe("workshop", () => {
           "attach_image",
           "agent",
           "message_agent",
+          "update_tasks",
           ...WORKSHOP_HISTORY_TOOLS,
           ...PLUGIN_TOOLS,
           // The account's files and commands (FILES §5), as far as registered.
@@ -601,6 +602,7 @@ describe("workshop", () => {
           "attach_image",
           "agent",
           "message_agent",
+          "update_tasks",
           ...WORKSHOP_HISTORY_TOOLS,
           ...PLUGIN_TOOLS,
           // The account's files and commands (FILES §5), as far as registered.

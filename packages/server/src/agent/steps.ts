@@ -1,5 +1,5 @@
 import { FINISH_POST } from "@dreamspan/shared/agentInstructions.ts"
-import { forkStart, isNudge } from "./messages.ts"
+import { asksForText, forkStart, isNudge } from "./messages.ts"
 // A transcript as the steps a version shows (spec/AGENTIC.md §5.1): the same projection live,
 // as the loop runs, and afterwards from the stored transcript.
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
@@ -168,7 +168,7 @@ export const placedSteps = (
   // plain turn is the message, nudged or not (one stopped or failed before any nudge too), but the
   // answer to the cap's "write now".
   const sendOnly = (messages.find((m) => m.role === "rpRequest") as { contract?: string } | undefined)?.contract
-  const writeNowAnswer = messages[plain - 1]?.role === "rpApp" && !isNudge(messages[plain - 1])
+  const writeNowAnswer = asksForText(messages[plain - 1])
   const lastStageBeforePlain =
     plain >= 0
       ? (messages.slice(0, plain).findLast((m) => (m as { readonly role?: unknown }).role === "rpStage") as

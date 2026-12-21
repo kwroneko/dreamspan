@@ -91,7 +91,8 @@ describe("chat kind looks", () => {
       "composer.cache",
       "composer.thinking-health",
       "workshop.capabilities",
-      "workshop.folder"
+      "workshop.folder",
+      "workshop.tasks"
     ])
   })
 

@@ -182,6 +182,7 @@ export const builtinCopy = (registry: string, id: string) =>
 export const missingBuiltinAdapter = (id: string): string => {
   if (["search_story", "read_story", "open_story_summary", "search_story_summaries"].includes(id))
     return "Not yet: needs support for choosing the story position and asking before reading it."
+  if (id === "update_tasks") return "Not yet: needs support for changing the task list from a plugin."
   if (id === "read_run") return "Not yet: needs support for reading earlier assistant steps."
   if (["write_note", "edit_note"].includes(id))
     return "Not yet: needs support for safely creating, editing and undoing note changes."

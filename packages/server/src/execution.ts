@@ -22,6 +22,8 @@ import { editCard } from "./agent/tools/cardEdit.ts"
 import { rollDice } from "./agent/tools/dice.ts"
 import { editNote, listNotes, switchNote, writeNote } from "./agent/tools/notes.ts"
 import { pinContext, unpinContext } from "./agent/tools/workingContext.ts"
+import { updateTasks } from "./agent/tools/tasks.ts"
+import { tasksNote } from "./agent/taskNote.ts"
 import { lookupLore } from "./agent/tools/lore.ts"
 import { setPresence } from "./agent/tools/presence.ts"
 import {
@@ -193,6 +195,8 @@ export class ExecutionRegistry extends Context.Service<
         rollDice,
         pinContext,
         unpinContext,
+        // A workshop's task list; no story plan offers it.
+        updateTasks,
         { ...editCard, kindOverrides: ["workshop"] }
       ] as ReadonlyArray<RolloutTool<never>>)
         yield* rolloutTools.register(tool)
@@ -252,7 +256,7 @@ export class ExecutionRegistry extends Context.Service<
         toolLoadingWires,
         skills,
         toolLoaders,
-        turnNotes: makeRegistry<TurnNote>(),
+        turnNotes: makeRegistry<TurnNote>([tasksNote]),
         subagentTypes,
         subagentWorkspaces: makeRegistry<SubagentWorkspaces>(),
         pluginWorkingCopies: makeRegistry<PluginWorkingCopy>(),

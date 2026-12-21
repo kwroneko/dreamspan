@@ -21,7 +21,8 @@ import { replyGuards } from "../chat/replyGuards.ts"
 import { appTools } from "../shell.tsx"
 import { CapabilityChip } from "./CapabilityChip.tsx"
 import { CHANGES } from "./effects.ts"
-import { CAPABILITY_CHIP, workshopLook } from "./kinds.ts"
+import { CAPABILITY_CHIP, TASK_CHIP, workshopLook } from "./kinds.ts"
+import { TaskChip } from "./TaskChip.tsx"
 import { SubagentLimitsSection, SubagentModelsSection } from "./SubagentSettings.tsx"
 import { SubagentTypesSection } from "./SubagentTypes.tsx"
 import { CardLibraryGrants, LibraryGrantsSection } from "./LibraryGrants.tsx"
@@ -141,6 +142,14 @@ export const register = () => [
     placement: "strip",
     available: ({ view }) => kindShows(view.chat?.kind, CAPABILITY_CHIP),
     component: CapabilityChip
+  }),
+  // The branch's task list, after its working folder.
+  composerControls.register({
+    id: TASK_CHIP,
+    order: 125,
+    placement: "strip",
+    available: ({ view }) => kindShows(view.chat?.kind, TASK_CHIP),
+    component: TaskChip
   }),
   chatPanels.register({
     id: CHANGES,

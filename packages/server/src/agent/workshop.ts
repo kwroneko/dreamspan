@@ -1,6 +1,7 @@
 import { PLUGIN_TOOLS } from "./tools/plugins.ts"
 import { FILE_TOOLS } from "./tools/files.ts"
 import type { OrchestrationMode } from "./modes.ts"
+import { UPDATE_TASKS } from "./taskNote.ts"
 import { STORY_TOOLS } from "./tools/history.ts"
 import { WORKSHOP_HISTORY_TOOLS } from "./tools/runs.ts"
 
@@ -52,6 +53,8 @@ export const workshopMode: OrchestrationMode = {
       "agent",
       // Messages to its subagents, running or finished (§4).
       "message_agent",
+      // The task list and working notes, on this branch.
+      UPDATE_TASKS,
       // The conversation's own history (spec/WORKSHOP-CONTEXT.md §3.3).
       ...WORKSHOP_HISTORY_TOOLS,
       ...(state.workshopAttached === undefined ? PLUGIN_TOOLS : []),

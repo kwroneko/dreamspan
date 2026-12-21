@@ -621,6 +621,8 @@ export const thinkingTimelineTransform: TimelineTransform = {
     let prevWorkingFolder: string | null = null
     const visibleReminders = reminders.filter((r) => {
       if (r.kind === "turn_cue" || r.kind === "ephemeral_tail") return false
+      // The task list has its own chip; each step that changed it is in the reply.
+      if (r.dedupeKey === "workshop.tasks") return false
       if (r.kind === "working_folder") {
         const unchanged = prevWorkingFolder === null || prevWorkingFolder === r.content
         prevWorkingFolder = r.content

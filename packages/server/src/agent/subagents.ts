@@ -125,7 +125,9 @@ export const NEVER = new Set([
   "call_tool",
   "tool_search",
   "load_skill",
-  "read_result"
+  "read_result",
+  // The list is the reply's own: a child reports, and the reply records it.
+  "update_tasks"
 ])
 
 const HELPER_INSTRUCTIONS = `You are a subagent: the story helper. The assistant writing the next reply of a story handed you one task, written below: to look something up in the story, attached reference files, or allowed read-only MCP servers, or to check a draft of its reply against the story. You can only read — never change anything, and never write the reply.

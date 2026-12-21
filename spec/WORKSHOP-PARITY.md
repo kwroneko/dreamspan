@@ -36,7 +36,7 @@ Offer Steer now alongside the existing Queue and Stop actions. Target the active
 
 ## F. Long tasks and verification
 
-F1. Expose a compact structured task list with pending, active, blocked and done items plus bounded working notes and references. Show it to the user, persist through compaction and Resume, scope to the active branch and allow revision or clearing. Test stale state, rollback and isolation.
+F1. (**Implemented** 2026-12-21; obsolete as a proposal: ARCHITECTURE.md §18 "Task list".) Expose a compact structured task list with pending, active, blocked and done items plus bounded working notes and references. Show it to the user, persist through compaction and Resume, scope to the active branch and allow revision or clearing. Test stale state, rollback and isolation.
 
 F2. Discover project instructions scoped to the working folder and applicable ancestors within the authorized root. Permit explicit trust bound to the exact file contents. Respect revocation and changes. Expose active sources to users. No silent execution of imported instructions.
 

@@ -216,6 +216,7 @@ export const builtinToolLoadingProfiles: ReadonlyArray<ToolLoadingProfile> = [
       "list_library",
       "agent",
       "message_agent",
+      "update_tasks",
       "search_story",
       "read_story",
       "open_story_summary",
