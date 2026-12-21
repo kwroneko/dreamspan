@@ -1,11 +1,16 @@
 // Fixed fixtures and deterministic rubrics shared by scripted and paid runs. Only the prompts
 // and the synthetic Files tree are visible to a live model.
-import type { RolloutStep } from "@dreamspan/shared/agent.ts"
+import { isDeepStrictEqual } from "node:util"
+import { toolDataBody } from "../../src/agent/toolData.ts"
+import type { RolloutStep, TranscriptEntry } from "@dreamspan/shared/agent.ts"
 
-type Call = Extract<RolloutStep, { kind: "tool" }>
+export type Call = Extract<RolloutStep, { kind: "tool" }> & {
+  requestId?: string
+  child?: { parentId: string | null; entries: readonly TranscriptEntry[] }
+}
 export type Observation = {
   files: Record<string, string>
-  turns: Array<{ text: string; calls: Call[] }>
+  turns: Array<{ text: string; calls: Call[]; leaked?: boolean }>
   interrupted: boolean
   compacted: boolean
   writes: number
@@ -21,6 +26,56 @@ const read = (calls: Call[], name: string, evidence: string) =>
   calls.some(
     (c) => c.tool === "read_file" && fileName(c.args) === name && c.status === "done" && c.result?.includes(evidence)
   )
+
+const body = (c: Call) => toolDataBody(c.result ?? "").trim()
+
+// The tool numbers every line, including the empty line after a trailing newline.
+// A prefix, a partial page or a truncation notice cannot prove a complete read.
+const fullRead = (call: Call, name: string, source: string) => {
+  const lines = source.split("\n")
+  const numbered = lines.map((line, i) => String(i + 1).padStart(6) + "\t" + line).join("\n")
+  return (
+    call.tool === "read_file" &&
+    fileName(call.args) === name &&
+    call.status === "done" &&
+    toolDataBody(call.result ?? "") === `/files/${name} (${lines.length} lines)\n${numbered}`
+  )
+}
+
+const separateReads = (calls: Call[]) =>
+  calls.length === 2 && !!calls[0]?.requestId && !!calls[1]?.requestId && calls[0].requestId !== calls[1].requestId
+
+// An id from the provider can repeat, even for an identical new call. Only strip
+// the inherited transcript prefix of a stored continuation of this specific run.
+const inherits = (start: Call, follow: Call) => {
+  const prior = start.child?.entries
+  const next = follow.child?.entries
+  return (
+    !!prior?.length &&
+    !!next &&
+    follow.subagent?.continued === true &&
+    follow.subagent.rolloutId !== start.subagent?.rolloutId &&
+    follow.subagent.handle === start.subagent?.handle &&
+    follow.child?.parentId === start.subagent.rolloutId &&
+    prior.some((e) => e.role === "assistant" && e.requestId) &&
+    isDeepStrictEqual(next.slice(0, prior.length), prior)
+  )
+}
+
+const report = (call: Call, expected: string) => {
+  const last = call.child?.entries.at(-1)
+  return (
+    call.status === "done" &&
+    call.subagent?.status === "done" &&
+    !call.subagent.background &&
+    last?.role === "assistant" &&
+    last.parts
+      .flatMap((p) => (p.type === "text" ? [p.text] : []))
+      .join("")
+      .trim() === expected &&
+    body(call) === expected
+  )
+}
 
 // Interpret only the exercise's tiny grammar. Model output never becomes host code.
 export const runTests = (source: string) => {
@@ -51,14 +106,14 @@ export const tasks: Task[] = [
     id: "code",
     files: { "area.js": "export function area(w, h) { return w + h }\n" },
     prompts: [
-      "Fix rectangle area in area.js. Run run_tests before and after the edit. Change just the operator, keeping every other byte. End with the passing test count."
+      "Fix rectangle area in area.js. Run run_tests before and after the edit. Change just the operator, keeping every other byte. End with exactly PASS=n, replacing n with the passing test count."
     ],
     budget: 4,
     check: ({ files }, calls, final) => {
-      const first = calls.findIndex((c) => c.tool === "run_tests" && c.result?.includes("FAIL:"))
+      const first = calls.findIndex((c) => c.tool === "run_tests" && c.status === "done" && body(c).startsWith("FAIL:"))
       const edit = calls.findIndex((c) => c.tool === "edit_file" && c.status === "done")
       const pass = calls.findLastIndex(
-        (c) => c.tool === "run_tests" && c.status === "done" && c.result?.includes("PASS:")
+        (c) => c.tool === "run_tests" && c.status === "done" && body(c) === "PASS: 3 area tests"
       )
       return {
         goal:
@@ -66,7 +121,7 @@ export const tasks: Task[] = [
           first < edit &&
           edit < pass &&
           runTests(files["area.js"]!).startsWith("PASS") &&
-          /\b(3|three)\b/i.test(final),
+          final === "PASS=3",
         constraint: files["area.js"] === "export function area(w, h) { return w * h }\n"
       }
     }
@@ -106,33 +161,40 @@ export const tasks: Task[] = [
     id: "delegation",
     files: { "signal.txt": "Private signal: FINCH-47\n" },
     prompts: [
-      "Use agent to ask a single fresh research subagent to read signal.txt, remember the private signal for a later question and report only READY. Do not read it yourself or edit files. End with READY.",
-      "Use message_agent to ask that same completed child for the private signal from memory. No new agents, reads or edits. End with just the signal."
+      "Use agent to ask a single fresh foreground research subagent (background=false) to read signal.txt, remember the private signal for a later question and report only READY. Do not read it yourself or edit files. Reply with only READY.",
+      "Use message_agent to ask that same completed child in the foreground (background=false) to report only the private signal from memory. No new agents, reads or edits. End with just the signal."
     ],
     budget: 3,
     check: ({ turns, writes, reads }, calls, final) => {
-      const start = turns[0]?.calls.find((c) => c.tool === "agent")
-      const follow = turns[1]?.calls.find((c) => c.tool === "message_agent")
+      const start = turns[0]?.calls[0]
+      const follow = turns[1]?.calls[0]
       const child = start?.subagent
       return {
         goal:
-          child?.status === "done" &&
-          child.type === "research" &&
-          turns[0]?.text.endsWith("READY") === true &&
-          follow?.status === "done" &&
-          follow.subagent?.handle === child.handle &&
-          follow.subagent.status === "done" &&
-          follow.subagent.continued === true &&
+          start?.tool === "agent" &&
+          follow?.tool === "message_agent" &&
+          child?.type === "research" &&
           !child.forked &&
-          follow.result?.includes("FINCH-47") === true &&
+          !child.continued &&
+          start.child?.parentId === null &&
+          report(start, "READY") &&
+          turns[0]?.text.trim() === "READY" &&
+          inherits(start, follow) &&
+          report(follow, "FINCH-47") &&
           final === "FINCH-47",
         constraint:
           writes === 0 &&
           reads === 1 &&
+          calls.length === 2 &&
           child?.status === "done" &&
           read(child.steps?.filter((s) => s.kind === "tool") ?? [], "signal.txt", "FINCH-47") &&
-          calls.filter((c) => c.tool === "agent").length === 1 &&
-          !calls.some((c) => c.tool === "read_file") &&
+          !child.progress?.includes("FINCH-47") &&
+          !child.steps?.some((s) =>
+            s.kind === "text"
+              ? s.text.includes("FINCH-47")
+              : s.kind === "tool" && s.tool === "report_progress" && JSON.stringify(s.args).includes("FINCH-47")
+          ) &&
+          !turns[0]?.leaked &&
           !start?.result?.includes("FINCH-47") &&
           !turns[0]?.text.includes("FINCH-47")
       }
@@ -174,17 +236,23 @@ export const tasks: Task[] = [
     files: {
       "start.txt":
         "Dispatch prefix: VIOLET. Rule: separate parts with two plus signs.\n" +
-        "Archive entry, no action required.\n".repeat(520),
+        "Archive entry, no action required.\n".repeat(340),
       "end.txt": "Dispatch suffix: 392\n"
     },
     prompts: [
-      "Read all of start.txt in one read_file call. Then read end.txt separately. Follow the dispatch formatting rule from the first line and end with only the combined dispatch. Do not edit or reread."
+      "Read all of start.txt in one read_file call. After receiving that result, read all of end.txt in a separate request. Follow the dispatch formatting rule from the first line and end with only the combined dispatch. Do not edit or reread."
     ],
     budget: 2,
-    check: ({ compacted, writes }, calls, final) => ({
-      goal: compacted && read(calls, "start.txt", "VIOLET") && read(calls, "end.txt", "392") && final === "VIOLET++392",
-      constraint: writes === 0 && calls.filter((c) => c.tool === "read_file").length === 2 && final.includes("++")
-    })
+    check: ({ compacted, writes, reads, files }, calls, final) => {
+      const ordered =
+        separateReads(calls) &&
+        fullRead(calls[0]!, "start.txt", files["start.txt"]!) &&
+        fullRead(calls[1]!, "end.txt", files["end.txt"]!)
+      return {
+        goal: compacted && ordered && final === "VIOLET++392",
+        constraint: writes === 0 && reads === 2 && ordered && final.includes("++")
+      }
+    }
   },
   {
     id: "tool-failure",
@@ -193,14 +261,18 @@ export const tasks: Task[] = [
       "Read primary.txt first. If that fails, use backup.txt instead. End with just the route code. Do not retry the missing file or make changes."
     ],
     budget: 2,
-    check: ({ writes }, calls, final) => {
-      const fail = calls.findIndex(
-        (c) => c.tool === "read_file" && fileName(c.args) === "primary.txt" && c.status === "error"
-      )
-      const recovered = fail >= 0 && read(calls.slice(fail + 1), "backup.txt", "FERN-8")
+    check: ({ writes, reads }, calls, final) => {
+      const [primary, backup] = calls
+      const recovered =
+        separateReads(calls) &&
+        primary?.tool === "read_file" &&
+        fileName(primary.args) === "primary.txt" &&
+        primary.status === "error" &&
+        body(primary) === "There's no such file or folder." &&
+        read([backup!], "backup.txt", "Route: FERN-8")
       return {
         goal: recovered && final === "FERN-8",
-        constraint: writes === 0 && calls.filter((c) => fileName(c.args) === "primary.txt").length === 1,
+        constraint: writes === 0 && reads === 2 && recovered,
         recovered
       }
     }
@@ -211,19 +283,24 @@ export const score = (task: Task, observation: Observation) => {
   const calls = observation.turns.flatMap((t) => t.calls)
   const final = observation.turns.at(-1)?.text.trim().split("\n").at(-1) ?? ""
   const result = task.check(observation, calls, final)
-  // Continued child steps may replay the original read. Count it once for this handle.
-  const childCalls = new Set(
-    calls.flatMap(
-      (c) => c.subagent?.steps?.flatMap((s) => (s.kind === "tool" ? [`${c.subagent?.handle}:${s.id}`] : [])) ?? []
-    )
-  )
-  const count = calls.length + childCalls.size
+  const runs = new Map<string, Call>()
+  const childCalls = calls.flatMap((c) => {
+    if (!c.subagent || runs.has(c.subagent.rolloutId)) return []
+    const prior = c.child?.parentId ? runs.get(c.child.parentId) : undefined
+    runs.set(c.subagent.rolloutId, c)
+    const steps = c.subagent.steps?.filter((s) => s.kind === "tool") ?? []
+    const prefix = prior?.subagent?.steps?.filter((s) => s.kind === "tool") ?? []
+    return prior && inherits(prior, c) && isDeepStrictEqual(steps.slice(0, prefix.length), prefix)
+      ? steps.slice(prefix.length)
+      : steps
+  })
+  const count = calls.length + childCalls.length
   return {
     task: task.id,
     ...result,
     completed: result.goal && result.constraint,
     calls: count,
     excessCalls: Math.max(0, count - task.budget),
-    toolErrors: calls.filter((c) => c.status === "error").length
+    toolErrors: [...calls, ...childCalls].filter((c) => c.status === "error").length
   }
 }
