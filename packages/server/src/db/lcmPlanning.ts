@@ -679,7 +679,7 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
         const useNativeCompaction = effectiveProviderCompaction(settings.providerCompaction, thinkingMode)
         const [replyModel, summaryModel] = yield* Effect.all([
           Effect.flatMap(AssemblySources, (base) => base.model(state.modelBindings[""] ?? null)).pipe(
-            Effect.provide(baseSources.layer),
+            Effect.provide(job.modelJson?sqlSources(sql,{userId,chatId:job.chatId,next:true,cut:job.lastSlotId}).layer:baseSources.layer),
             Effect.orElseSucceed(() => null)
           ),
           Effect.flatMap(AssemblySources, (base) => resolveSummaryModel(base, state.modelBindings)).pipe(

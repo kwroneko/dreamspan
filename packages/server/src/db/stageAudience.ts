@@ -7,6 +7,7 @@ import { foldState, type ChatState, type FoldableEvent } from "@dreamspan/shared
 import { planWorkflowStages } from "@dreamspan/shared/workflowResolution.ts"
 import { stageLcmState } from "@dreamspan/shared/stageLcm.ts"
 import type { AgentAssembly } from "../assembler/types.ts"
+import { NotFound } from "./ops.ts"
 import { viewAt } from "./forkState.ts"
 import type { LayerView } from "./lcmLayer.ts"
 import { stateEventsThrough } from "./stateRead.ts"
@@ -85,7 +86,7 @@ export const stageView = (
   view?: LayerView
 ) =>
   Effect.gen(function* () {
-    if (agentToken(view?.identities)) return view
+    if (agentToken(view?.identities)) return yield* new NotFound({ entity: "viewer", id: "reserved" })
     const state = yield* stageStateAt(sql, chatId, leaf)
     const ctx = (yield* stageContexts(sql, userId, state)).find((c) => c.stageId === stageId)
     if (ctx?.stage.continuity !== "persistent") return view

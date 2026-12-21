@@ -11,6 +11,7 @@ import { uuidv7 } from "@dreamspan/shared/id.ts"
 import type { RevisionId } from "@dreamspan/shared/library.ts"
 import type { ConnectionId, ModelId } from "@dreamspan/shared/providers.ts"
 import { foldState, type FoldableEvent } from "@dreamspan/shared/state.ts"
+import { resolveThinkingPreservation } from "@dreamspan/shared/thinkingPreservation.ts"
 import {
   cascadeAutoBackgroundStages,
   planWorkflowStages,
@@ -47,6 +48,8 @@ import { Reader, Writer } from "../db/Database.ts"
 import { executionRegistry } from "../execution.ts"
 import { WorkshopFiles } from "../files/WorkshopFiles.ts"
 import { MediaHolds } from "../importer/MediaHolds.ts"
+import { replySpeaker, type StageAgent } from "../lcm/stageAgents.ts"
+import { Summarizer } from "../lcm/Summarizer.ts"
 import { McpConnections } from "../mcp/McpConnections.ts"
 import { Providers } from "../providers/Providers.ts"
 import { ChatHub } from "./ChatHub.ts"
@@ -79,7 +82,13 @@ export interface SidecarLaunchInput {
   readonly subagentModelPicks?: ReadonlyArray<string> | undefined
   readonly workingBudget?: number | undefined
   readonly assemblyNow?: number
+  /** Whether the history was over its window when the reply waited for its summaries. */
   readonly partialBatch?: boolean
+  /**
+   * Whose summaries the stage waits for itself, before it is assembled: its own as a persistent stage,
+   * else the story's. A persistent stage's history is planned again once it completes.
+   */
+  readonly summaries?: StageAgent | "story"
   readonly admittedLore?: {
     readonly stamp: string
     readonly lore: ReadonlyArray<{ readonly entry: string; readonly probability: number }>
@@ -158,6 +167,7 @@ export class SidecarRunner extends Context.Service<
       const mcpOpt = yield* Effect.serviceOption(McpConnections)
       const workshopFilesOpt = yield* Effect.serviceOption(WorkshopFiles)
       const holdsOpt = yield* Effect.serviceOption(MediaHolds)
+      const summarizer = yield* Summarizer
       const scope = yield* Effect.scope
 
       const active = new Map<string, ActiveSidecar>()
@@ -196,6 +206,28 @@ export class SidecarRunner extends Context.Service<
           for (const entry of matching) {
             if (entry.fiber) yield* Fiber.interrupt(entry.fiber)
           }
+        })
+
+      /**
+       * Plans a persistent stage's summaries once its run is saved, at its branch's newest message: a
+       * late or manual run may end after the story has gone on.
+       */
+      const planStage = (input: SidecarLaunchInput) =>
+        Effect.gen(function* () {
+          const stage = input.summaries
+          if (!stage || stage === "story") return
+          const forks = input.forkId
+            ? yield* reader
+                .ListForks({ userId: input.userId, chatId: input.chatId })
+                .pipe(Effect.orElseSucceed(() => []))
+            : []
+          yield* summarizer.afterReply({
+            userId: input.userId,
+            chatId: input.chatId,
+            leafSlotId: forks.find((f) => f.id === input.forkId)?.tipSlotId ?? input.slotId,
+            ...(input.forkId ? { forkId: input.forkId } : {}),
+            stage
+          })
         })
 
       const launch = (input: SidecarLaunchInput): Effect.Effect<void> =>
@@ -273,6 +305,16 @@ export class SidecarRunner extends Context.Service<
               : undefined
 
             const contract = stageContractText(input.plannedStage, false)
+            const partialBatch =
+              input.summaries && input.leafSlotId
+                ? yield* summarizer.beforeReply({
+                    userId: input.userId,
+                    chatId: input.chatId,
+                    leafSlotId: input.leafSlotId,
+                    ...(input.forkId ? { forkId: input.forkId } : {}),
+                    stage: input.summaries
+                  })
+                : input.partialBatch
             const assembled = yield* reader
               .AssembleContext({
                 userId: input.userId,
@@ -283,7 +325,7 @@ export class SidecarRunner extends Context.Service<
                 now: input.assemblyNow ?? Date.now(),
                 timeZone: "UTC",
                 frozen: null,
-                ...(input.partialBatch ? { partialBatch: input.partialBatch } : {}),
+                ...(partialBatch ? { partialBatch } : {}),
                 includeVersionState: true,
                 model: input.model,
                 ...(input.preset
@@ -549,6 +591,7 @@ export class SidecarRunner extends Context.Service<
               steps: stageResult?.steps ?? entry.steps,
               outboundHandoffs: input.plannedStage.outboundHandoffs
             }
+            yield* planStage(input)
           }).pipe(
             Effect.tap(() =>
               completedResult && input.onComplete
@@ -852,6 +895,11 @@ export class SidecarRunner extends Context.Service<
             for (const tid of targetSet) completed.delete(tid)
           }
           const launched = new Set<string>()
+          const rpThinking = resolveThinkingPreservation(
+            false,
+            state.thinkingSettings,
+            defaults?.thinkingDefaults ?? null
+          )
           const manualMutex = getVersionMutex(versionId)
 
           const launchReady = (): Effect.Effect<boolean> =>
@@ -877,6 +925,8 @@ export class SidecarRunner extends Context.Service<
                   mainModelChoice: mainModel
                 })
                 const handoffs = buildIncomingHandoffs(bg, completed)
+                const persistent = bg.stage.continuity === "persistent"
+                const thinking = bg.stage.thinkingPreservation
                 const seesReply = dependsOnStage(plan, bg.stage.id, plan.reply.stage.id)
                 yield* launch({
                   userId,
@@ -890,6 +940,18 @@ export class SidecarRunner extends Context.Service<
                   stageName: bg.stage.name,
                   plannedStage: bg,
                   startsBeforeReply: bg.startsBeforeReply,
+                  // As in the turn itself (ContextGenerator): a persistent stage run by hand continues its history.
+                  ...(persistent ? { stageContinuity: "persistent" as const } : {}),
+                  ...(thinking && thinking !== "inherit"
+                    ? { stageThinkingMode: thinking, stageThinkingLastN: bg.stage.thinkingLastN ?? rpThinking.lastN }
+                    : {}),
+                  summaries: persistent
+                    ? {
+                        workflowKey: workflowData.workflowRef,
+                        stageId: bg.stage.id,
+                        speaker: replySpeaker(state, version.speakerEntityId)
+                      }
+                    : "story",
                   model: stageModel,
                   ...(stagePreset ? { preset: stagePreset } : {}),
                   defaultImageModel: null,

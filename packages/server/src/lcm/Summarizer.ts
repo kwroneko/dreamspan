@@ -24,6 +24,14 @@ import { JudgeUnavailable } from "../decision/RefusalJudge.ts"
 import { SummaryChecks } from "./OutputChecks.ts"
 import { clipSummary } from "./summaryTool.ts"
 import { DIRECT_INSTRUCTION } from "./instructions.ts"
+import {
+  audienceAgent,
+  isWriterToken,
+  nativeStageOf,
+  stageAgentToken,
+  stageAudience,
+  type StageAgent
+} from "./stageAgents.ts"
 
 /** A check refused the output; it is not saved, and the attempt fails. */
 class SummaryRefused {
@@ -63,11 +71,33 @@ type Position = {
   readonly forkId?: ForkId
   readonly triggerVersionId?: VersionId
 }
+
+/**
+ * Whose history a pass is for (spec/PERSISTENT-AGENTS.md §4). `story`: the ordinary history and the
+ * characters' views, with the agents named (`all`: every one). `agent`: that persistent stage alone.
+ */
+type Targets =
+  | { readonly _tag: "Story"; readonly agents: ReadonlySet<string> | "all" }
+  | { readonly _tag: "Agent"; readonly token: string }
+
+/** What `beforeReply` waits for: see there. */
+export type StageReads = StageAgent | "story"
+
 export class Summarizer extends Context.Service<
   Summarizer,
   {
-    readonly afterReply: (position: Position) => Effect.Effect<void>
-    readonly beforeReply: (position: Position) => Effect.Effect<boolean>
+    /**
+     * Plans once the reply is done: the story, the Writer and the persistent stages that ran for it. With
+     * `stage`, that persistent stage alone, when its own work ends after the reply (a background stage).
+     */
+    readonly afterReply: (position: Position & { readonly stage?: StageAgent }) => Effect.Effect<void>
+    /**
+     * Waits for the summaries a request can't fit without; whether its history was over its window.
+     * `stage` names whose they are: a persistent stage's own, or "story" for one that reads the
+     * ordinary history. Without it, the turn's wait: the story's, but nothing in a workflow with
+     * persistent agents, whose stages each wait for their own just before they start.
+     */
+    readonly beforeReply: (position: Position & { readonly stage?: StageReads }) => Effect.Effect<boolean>
     /** Runs a job this caller claimed to its outcome: completed, retried, failed or released. */
     readonly runJob: (job: SummaryJob) => Effect.Effect<void>
     /** Plans and enqueues now, as after a reply; the jobs it made. */
@@ -114,7 +144,11 @@ export function makeSummarizer(pool: boolean) {
     const attempts = new Map<string, Fiber.Fiber<void>>()
     let planning = false
     const users = new Set<UserId>(),
-      due = new Map<string, { position: Position; at: number; reason: PlanReason | undefined }>()
+      due = new Map<string, { position: Position; at: number; reason: PlanReason | undefined; targets: Targets }>()
+    /** The persistent stages started for a branch's latest reply: a dormant stage isn't planned after it. */
+    const started = new Map<string, Set<string>>()
+    const branchKey = (position: Position) => `${position.chatId}:${position.forkId ?? ""}`
+    const startedAgents = (position: Position): ReadonlySet<string> => started.get(branchKey(position)) ?? new Set()
     /** Open chats read their summaries again (ChatEvent `Lcm`). */
     const changed = (chatId: ChatId) => Effect.sync(() => hub.publish(chatId, { _tag: "Lcm" }))
     const safe = <A, E>(effect: Effect.Effect<A, E>) =>
@@ -206,15 +240,17 @@ export function makeSummarizer(pool: boolean) {
             parameters: t.parameters as import("@earendil-works/pi-ai").Tool["parameters"]
           }))
           // Opportunistic provider-native compaction (Anthropic compact-2026-09-04 / OpenAI /responses/compact):
-          // only runs when enabled, summary model === reply model, level-1 shared job (no audience),
+          // only runs when enabled, summary model === the history's own model, a level-1 job over a whole
+          // history (the story's or a persistent stage's; never a character's view),
           // live-prefix assembly (never raw workshopTranscript), and either root coverage or strict
-          // display-path adjacency to an active same-scope predecessor compaction.
+          // display-path adjacency to an active same-scope predecessor compaction of the same history.
+          const stageId = nativeStageOf(job.audience)
           if (
             snapshot.summaryJob?.providerCompaction &&
             snapshot.summaryJob.sameReplyModel &&
             !snapshot.summaryJob.workshopTranscript &&
             job.level === 1 &&
-            job.audience === null &&
+            stageId !== null &&
             nativeCompactionFormat({ kind: model.kind, provider: model.provider, api: model.api, key: model.key }) !==
               null
           ) {
@@ -226,7 +262,7 @@ export function makeSummarizer(pool: boolean) {
                 chatId: job.chatId,
                 ...(job.forkId ? { forkId: job.forkId } : {}),
                 leafSlotId: job.lastSlotId,
-                stageId: "",
+                stageId,
                 scopeKey: targetScope
               })
               .pipe(Effect.orElseSucceed(() => []))
@@ -235,7 +271,10 @@ export function makeSummarizer(pool: boolean) {
             // (either a DB `provider_compactions` row or a valid mid-run native compaction on `firstSlotId`).
             const priorRow =
               precedingSlotId === null ? undefined : priorRows.find((r) => r.lastSlotId === precedingSlotId)
+            // A mid-run compaction is found through the version's own rollout, which can't be told to be
+            // this stage's, so only the story's history continues one.
             const midRunPrior =
+              stageId === "" &&
               priorRow === undefined &&
               precedingSlotId !== null &&
               generation.request.providerCompaction &&
@@ -344,7 +383,7 @@ export function makeSummarizer(pool: boolean) {
                   coveredPrefixHash: compacted.value.coveredPrefixHash,
                   tokenCount: compacted.value.tokenCount,
                   inputTokens: compacted.value.inputTokens,
-                  stageId: "",
+                  stageId,
                   inputs: snapshot.summaryJob.inputs
                 })
                 hub.publish(job.chatId, { _tag: "Reload" })
@@ -494,28 +533,43 @@ export function makeSummarizer(pool: boolean) {
                     })
                   )
               }
-              if (pool && !(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)))
+              if (pool && !(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause))) {
+                // A later reply or a delayed sidecar may already have advanced the branch while
+                // this job occupied its audience's single planning slot.
+                const forks = job.forkId
+                  ? yield* reader
+                      .ListForks({ userId: job.userId, chatId: job.chatId })
+                      .pipe(Effect.orElseSucceed(() => []))
+                  : []
+                const tip = forks.find((f) => f.id === job.forkId)?.tipSlotId
                 schedule(
                   {
                     userId: job.userId,
                     chatId: job.chatId,
-                    leafSlotId: job.leafSlotId,
+                    leafSlotId: tip ?? job.leafSlotId,
                     ...(job.forkId ? { forkId: job.forkId } : {})
                   },
-                  "completion"
+                  "completion",
+                  agentOf(job)
                 )
+              }
             })
           )
         )
       })
+    /** The pass a finished job continues: its agent's alone, else the story's with the stages of its turn. */
+    const agentOf = (job: SummaryJob): Targets | undefined => {
+      const token = audienceAgent(job.audience)
+      return token === undefined ? undefined : { _tag: "Agent", token }
+    }
     /** Plans what a reply (or, continuing its work, a finished job) should start, and enqueues it. */
-    const plan = (position: Position, interactive = false, reason?: PlanReason) =>
+    const plan = (position: Position, reason: PlanReason | undefined, targets: Targets) =>
       Effect.gen(function* () {
         users.add(position.userId)
-        const p = yield* reader.PlanSummaries({ ...position, ...(reason ? { reason } : {}) })
-        if (p.enabled && p.maintenancePins && reason === "reply")
-          yield* writer.SaveLcmMaintenance({ ...position, pins: p.maintenancePins })
-        // The chat's backfill (spec/LCM.md §2.11): a reply begins it, and it is over when nothing is left.
+        const when = reason ? { reason } : {}
+        const p = yield* reader.PlanSummaries({ ...position, ...when })
+        // The chat's backfill (spec/LCM.md §2.11): a reply begins it, and it is over when nothing is left
+        // in any history it covers, so while one runs every pass looks at all of them.
         const backfill = (action: "begin" | "finish") =>
           writer
             .SetBackfill({ userId: position.userId, chatId: position.chatId, forkId: position.forkId ?? null, action })
@@ -523,73 +577,99 @@ export function makeSummarizer(pool: boolean) {
               Effect.catch(() => Effect.void),
               Effect.andThen(changed(position.chatId))
             )
+        const everything = p.backfill !== null
+        const story = targets._tag === "Story" || everything
+        if (story && p.enabled && p.maintenancePins && reason === "reply")
+          yield* writer.SaveLcmMaintenance({ ...position, pins: p.maintenancePins })
         if (p.backfill?.armed && reason === "reply") yield* backfill("begin")
         if (p.backfill?.settled && !p.views?.length) yield* backfill("finish")
+        if (!p.enabled) return p
         const held = p.backfill?.held === true
-        if (p.enabled && !interactive && !held) {
-          const explicitChunks = p.refresh.filter((c) => c.explicitRequested || c.rerunIds?.length)
-          const explicitCondensations = p.condensations.filter((c) => c.explicitRequested || c.rerunIds?.length)
-          const chunks = p.spendAhead || p.backfill?.drive === true ? [...p.chunks, ...p.refresh] : explicitChunks
-          const jobs = p.spendAhead || p.backfill?.drive === true ? p.condensations : explicitCondensations
-          const made = chunks.length
-            ? yield* writer.EnqueueSummaries({ ...position, chunks, requestClass: "idle" })
-            : []
-          const condensed = jobs.length
-            ? yield* writer.EnqueueCondensations({ ...position, jobs, requestClass: "idle" })
-            : []
-          // Then each separate context's own summaries (db/lcmAudience.ts), by the same rules: one
-          // pass per character that missed something, after the shared one.
-          const viewJobs: Array<(typeof made)[number]> = []
-          let viewsSettled = p.backfill?.settled === true
-          for (const audience of p.views ?? []) {
-            const v = yield* reader.PlanSummaries({ ...position, ...(reason ? { reason } : {}), audience })
-            if (!v.enabled) continue
-            viewsSettled &&= v.backfill?.settled === true
+
+        /** Enqueues what one history's plan has due: all of it, or only what was asked for. */
+        const enqueue = (due: typeof p, ahead: boolean, audience?: string) =>
+          Effect.gen(function* () {
+            const asked = (c: { readonly explicitRequested?: boolean; readonly rerunIds?: ReadonlyArray<string> }) =>
+              c.explicitRequested === true || (c.rerunIds?.length ?? 0) > 0
+            const chunks = ahead ? [...due.chunks, ...due.refresh] : due.refresh.filter(asked)
+            const jobs = ahead ? due.condensations : due.condensations.filter(asked)
+            const scope = {
+              ...position,
+              requestClass: "idle" as const,
+              ...(audience === undefined ? {} : { audience })
+            }
+            const made = chunks.length ? yield* writer.EnqueueSummaries({ ...scope, chunks }) : []
+            const condensed = jobs.length ? yield* writer.EnqueueCondensations({ ...scope, jobs }) : []
+            return [...made, ...condensed]
+          })
+        const made = story && !held ? yield* enqueue(p, p.spendAhead || p.backfill?.drive === true) : []
+
+        // Then each history with summaries of its own (db/lcmAudience.ts), by the same rules: one pass
+        // per character that missed something, after the shared one, and per persistent stage with work
+        // to plan for. A stage's settings, timing and backfill are its own plan's: the story's may be off.
+        const planned = (token: string) =>
+          everything ||
+          (targets._tag === "Agent"
+            ? token === targets.token
+            : targets.agents === "all" || targets.agents.has(token) || isWriterToken(token))
+        const viewJobs: Array<(typeof made)[number]> = []
+        let settled = p.backfill?.settled === true
+        const planView = (audience: string, agent: boolean) =>
+          Effect.gen(function* () {
+            const v = yield* reader.PlanSummaries({ ...position, ...when, audience })
+            if (!v.enabled || (agent && v.backfill?.held)) {
+              if (v.enabled) settled = false
+              return
+            }
+            // A stage outside the backfill has nothing of it left to do.
+            settled &&= agent && v.backfill === null ? true : v.backfill?.settled === true
             if (v.maintenancePins && reason === "reply")
               yield* writer.SaveLcmMaintenance({ ...position, pins: v.maintenancePins, audience })
-            const ahead = v.spendAhead || p.backfill?.drive === true
-            const viewChunks = ahead
-              ? [...v.chunks, ...v.refresh]
-              : v.refresh.filter((c) => c.explicitRequested || c.rerunIds?.length)
-            const viewCondensations = ahead
-              ? v.condensations
-              : v.condensations.filter((c) => c.explicitRequested || c.rerunIds?.length)
-            if (viewChunks.length)
-              viewJobs.push(
-                ...(yield* writer.EnqueueSummaries({ ...position, chunks: viewChunks, requestClass: "idle", audience }))
-              )
-            if (viewCondensations.length)
-              viewJobs.push(
-                ...(yield* writer.EnqueueCondensations({
-                  ...position,
-                  jobs: viewCondensations,
-                  requestClass: "idle",
-                  audience
-                }))
-              )
-          }
-          if (p.views?.length && viewsSettled && !viewJobs.length) yield* backfill("finish")
-          if (made.length || condensed.length || viewJobs.length) yield* changed(position.chatId)
-          if (pool && [...made, ...condensed, ...viewJobs].some((j) => j.status === "complete"))
-            schedule(position, "completion")
-          return { ...p, jobs: [...p.jobs, ...made, ...condensed, ...viewJobs] }
+            const drive = (agent ? v : p).backfill?.drive === true
+            viewJobs.push(...(yield* enqueue(v, v.spendAhead || drive, audience)))
+          })
+        for (const audience of p.views ?? []) {
+          const token = audienceAgent(audience)
+          if (token === undefined) {
+            if (story && !held) yield* planView(audience, false)
+          } else if (planned(token))
+            // One stage's missing model or preset is its own problem: the others are still planned.
+            yield* planView(audience, true).pipe(
+              Effect.catchTag(["AssemblyFailed", "NotFound"], (error) => {
+                settled = false
+                return Effect.logWarning("LCM planning failed for a workflow stage", error)
+              })
+            )
         }
-        if (p.enabled && p.chunks.length && interactive && p.over && !held) {
-          const jobs = yield* writer.EnqueueSummaries({ ...position, chunks: p.chunks, requestClass: "interactive" })
-          if (jobs.length) yield* changed(position.chatId)
-          return { ...p, jobs: [...p.jobs, ...jobs] }
-        }
-        return p
+        if (p.views?.length && !held && settled && !viewJobs.length) yield* backfill("finish")
+        const jobs = [...made, ...viewJobs]
+        if (jobs.length) yield* changed(position.chatId)
+        if (pool && jobs.some((j) => j.status === "complete")) schedule(position, "completion", targets)
+        return { ...p, jobs: [...p.jobs, ...jobs] }
       })
-    /** Plans for a chat after a delay that lets triggers coalesce; a reply's pass is not weakened by a job's. */
-    const schedule = (position: Position, reason: PlanReason | undefined) => {
-      const key = `${position.chatId}:${position.forkId ?? ""}`
+    /**
+     * Plans for a chat after a delay that lets triggers coalesce; a reply's pass is not weakened by a
+     * job's. A stage's own pass is kept apart from the story's, so neither moves the other's.
+     */
+    const schedule = (position: Position, reason: PlanReason | undefined, given?: Targets) => {
+      const targets: Targets = given ?? { _tag: "Story", agents: startedAgents(position) }
+      const key = `${branchKey(position)}${targets._tag === "Agent" ? `:${targets.token}` : ""}`
       const prior = due.get(key)
       const kept = prior?.reason === "reply"
       due.set(key, {
         position: kept && reason !== "reply" ? prior.position : position,
         at: Date.now() + 250,
-        reason: kept ? "reply" : reason
+        reason: kept ? "reply" : reason,
+        targets:
+          targets._tag === "Story" && prior?.targets._tag === "Story"
+            ? {
+                _tag: "Story",
+                agents:
+                  targets.agents === "all" || prior.targets.agents === "all"
+                    ? "all"
+                    : new Set([...prior.targets.agents, ...targets.agents])
+              }
+            : targets
       })
     }
     const startup = yield* writer.ResetSummaryJobs()
@@ -612,12 +692,12 @@ export function makeSummarizer(pool: boolean) {
                 due.delete(key)
                 planning = true
                 yield* Effect.forkIn(
-                  plan(p.position, false, p.reason).pipe(
+                  plan(p.position, p.reason, p.targets).pipe(
                     Effect.catchCause((cause) => {
                       if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt
                       const error = Cause.findErrorOption(cause)
                       if (error._tag === "Some" && error.value._tag === "StorageError")
-                        schedule(p.position, "completion")
+                        schedule(p.position, "completion", p.targets)
                       return Effect.logWarning("LCM planning failed", cause)
                     }),
                     Effect.ensuring(
@@ -680,17 +760,45 @@ export function makeSummarizer(pool: boolean) {
         }).pipe(Effect.catchCause((c) => Effect.logError("LCM pool stopped", c))),
         scope
       )
-    const waitForRunway = (position: Position) =>
+    const waitForRunway = ({ stage, ...position }: Position & { readonly stage?: StageReads }) =>
       Effect.gen(function* () {
         const deadline = Date.now() + 120_000
-        let p = yield* plan(position, true)
+        users.add(position.userId)
+        let story = yield* reader.PlanSummaries(position)
+        // A workflow with persistent agents: each stage waits for its own history when it starts, so a
+        // job one of them needs never holds up another.
+        if (stage === undefined && story.views?.some((view) => audienceAgent(view) !== undefined))
+          return story.partialBatch
+        const audience = stage === undefined || stage === "story" ? undefined : stageAudience(story.views, stage)
+        // A stage the plan keeps no summaries for has none to wait for.
+        if (stage !== undefined && stage !== "story" && audience === undefined) return false
+        const read = () => reader.PlanSummaries({ ...position, ...(audience === undefined ? {} : { audience }) })
+        const start = (p: typeof story) =>
+          Effect.gen(function* () {
+            if (!p.enabled || !p.over || !p.chunks.length || p.backfill?.held) return p
+            const jobs = yield* writer.EnqueueSummaries({
+              ...position,
+              chunks: p.chunks,
+              requestClass: "interactive",
+              ...(audience === undefined ? {} : { audience })
+            })
+            if (jobs.length) yield* changed(position.chatId)
+            return { ...p, jobs: [...p.jobs, ...jobs] }
+          })
+        let p = yield* start(audience === undefined ? story : yield* read())
         const over = p.partialBatch
+        // A stage with nothing of its own to plan yet may be waiting for the story's summaries it reuses.
+        const needed = () => (p.jobs.length || audience === undefined || p.chunks.length ? p.jobs : story.jobs)
         // A paused or capped backfill starts nothing: the send goes on with what is left out reported.
-        if (p.backfill?.held) return over
-        while (p.over && p.jobs.length && !p.backfill?.held && Date.now() < deadline) {
-          for (const job of p.jobs) yield* writer.EscalateSummaryJob({ userId: position.userId, jobId: job.id })
+        while (p.over && !p.backfill?.held && needed().length && Date.now() < deadline) {
+          for (const job of needed()) yield* writer.EscalateSummaryJob({ userId: position.userId, jobId: job.id })
           yield* Effect.sleep(250)
-          p = yield* reader.PlanSummaries(position)
+          p = yield* read()
+          if (audience === undefined) continue
+          if (p.jobs.length === 0) {
+            p = yield* start(p)
+            if (p.jobs.length === 0) story = yield* reader.PlanSummaries(position)
+          }
         }
         return over
       }).pipe(
@@ -700,10 +808,17 @@ export function makeSummarizer(pool: boolean) {
             : Effect.logWarning("LCM planning failed; retaining available originals", c).pipe(Effect.as(false))
         )
       )
+    /** Notes a persistent stage as started for the branch's reply, whether or not it waits. */
+    const noteStarted = (position: Position, stage: StageReads | undefined) => {
+      const key = branchKey(position)
+      // The turn's own wait comes first: no stage of this reply has started yet.
+      if (stage === undefined) started.delete(key)
+      else if (stage !== "story") started.set(key, (started.get(key) ?? new Set()).add(stageAgentToken(stage)))
+    }
     return Summarizer.of({
       runJob: (job) => safe(run(job)),
       planNow: (position, reason = "reply") =>
-        plan(position, false, reason).pipe(
+        plan(position, reason, { _tag: "Story", agents: "all" }).pipe(
           Effect.map((p) => p.jobs),
           Effect.orDie
         ),
@@ -716,11 +831,18 @@ export function makeSummarizer(pool: boolean) {
             c.rerunIds?.includes(request) === true
           const shared = yield* reader.PlanSummaries({ ...position, reason: "reply" })
           if (!shared.enabled) return "none" as const
-          if (shared.blocked) return shared.blocked
-          if (shared.backfill?.held) return "held" as const
+          // A stage's own model and backfill decide its requests; the story's decide the rest.
+          const refusal = shared.blocked ?? (shared.backfill?.held ? ("held" as const) : null)
+          let stageRefusal: typeof refusal = null
           for (const audience of [undefined, ...(shared.views ?? [])]) {
+            const agent = audience !== undefined && audienceAgent(audience) !== undefined
+            if (refusal !== null && !agent) continue
             const p =
               audience === undefined ? shared : yield* reader.PlanSummaries({ ...position, reason: "reply", audience })
+            if (agent && (p.blocked || p.backfill?.held)) {
+              stageRefusal ??= p.blocked ?? "held"
+              continue
+            }
             const chunks = p.refresh.filter(answers),
               condensations = p.condensations.filter(answers)
             if (!chunks.length && !condensations.length) continue
@@ -742,13 +864,17 @@ export function makeSummarizer(pool: boolean) {
             if (pool && made.some((j) => j.status === "complete")) schedule(position, "completion")
             return made.length ? ("started" as const) : ("none" as const)
           }
-          return "none" as const
+          return refusal ?? stageRefusal ?? ("none" as const)
         }).pipe(Effect.orDie),
-      afterReply: (position) =>
+      afterReply: ({ stage, ...position }) =>
         Effect.sync(() => {
-          if (pool) schedule(position, "reply")
+          if (pool) schedule(position, "reply", stage ? { _tag: "Agent", token: stageAgentToken(stage) } : undefined)
         }),
-      beforeReply: pool ? waitForRunway : () => Effect.succeed(false),
+      beforeReply: (position) =>
+        Effect.suspend(() => {
+          noteStarted(position, position.stage)
+          return pool ? waitForRunway(position) : Effect.succeed(false)
+        }),
       stop: (jobIds) =>
         Effect.forEach(
           jobIds.flatMap((id) => attempts.get(id) ?? []),

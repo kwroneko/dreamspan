@@ -5,6 +5,7 @@ import { storyReadStamp, type ContinuousSnapshot } from "../agent/continuity.ts"
 import { AppConfig } from "../config.ts"
 import { hydrateMessageImages } from "./messageImages.ts"
 import { executionRegistry } from "../execution.ts"
+import { replySpeaker, type StageAgent } from "../lcm/stageAgents.ts"
 import { Summarizer } from "../lcm/Summarizer.ts"
 // The real generator: assembly, rollout, provider stream, and Story Workflow DAG scheduler
 // (ARCHITECTURE §15, spec/WORKFLOWS.md §5).
@@ -416,6 +417,8 @@ export const layer = Layer.effect(
             .GetSlot({ userId, slotId, forkId })
             .pipe(Effect.catchTag(["StorageError", "RpcClientError", "NotFound"], serverFailure("GetSlot")))
           const parent = slot.entry.parentSlotId
+          // In a workflow with persistent stages this waits for nothing: each stage waits for the history
+          // it reads (`stagePartialBatch`).
           const partialBatch =
             parent && !request.replyOnly
               ? yield* summaries.beforeReply({
@@ -1392,6 +1395,38 @@ export const layer = Layer.effect(
             if (!pick || pick === "inherit") return {}
             return { mode: pick, lastN: stage.thinkingLastN ?? rpThinking.lastN }
           }
+          const persistentStages = [
+            ...plan.upstreamWaves.flat(),
+            plan.reply,
+            ...plan.downstreamWaves.flat(),
+            ...plan.backgroundStages
+          ].some((planned) => stageContinuityOf(planned.stage) === "persistent")
+          /** A persistent stage as the summarizer knows it; "story" for one that reads the ordinary history. */
+          const summariesReadBy = (stage: WorkflowStage): StageAgent | "story" =>
+            stageContinuityOf(stage) === "persistent"
+              ? {
+                  workflowKey: wfData.workflowRef,
+                  stageId: stage.kind === "reply" ? "" : stage.id,
+                  speaker: replySpeaker(state, slot.entry.version.speakerEntityId)
+                }
+              : "story"
+          const waitForSummaries = (stage: StageAgent | "story") =>
+            parent && !request.replyOnly
+              ? summaries.beforeReply({
+                  userId,
+                  chatId,
+                  leafSlotId: parent,
+                  ...(forkId === null ? {} : { forkId }),
+                  stage
+                })
+              : Effect.succeed(false)
+          // The turn's per-turn stages read one history: the first of them to start waits for it.
+          const storyWait = yield* Effect.cached(waitForSummaries("story"))
+          /** Waits, before a stage is assembled, for the summaries of its own history alone. */
+          const stagePartialBatch = (stage: WorkflowStage) => {
+            const reads = summariesReadBy(stage)
+            return reads !== "story" ? waitForSummaries(reads) : persistentStages ? storyWait : Effect.succeed(partialBatch)
+          }
           const replyStageContinuity = stageContinuityOf(replyStage)
           const replyStageThinkingOverride = stageThinkingOverrideOf(replyStage)
           const replyPlainThinkingOverrides =
@@ -1421,6 +1456,7 @@ export const layer = Layer.effect(
           // B1. Fast 1-Request Plain Path (`builtin:plain` / 0 tools / 0 other stages)
           // -------------------------------------------------------------------------
           if (!isMultiStage && !replyHasTools && replyStage.instructions.trim() === "") {
+            const plainPartialBatch = yield* stagePartialBatch(replyStage)
             const assemblePlain = (admitted?: {
               readonly stamp: string
               readonly lore: ReadonlyArray<LoreAdmission>
@@ -1435,7 +1471,7 @@ export const layer = Layer.effect(
                   now: assemblyNow,
                   timeZone: "UTC",
                   frozen: null,
-                  partialBatch,
+                  partialBatch:plainPartialBatch,
                   ...(replyPlainThinkingOverrides ? { thinkingOverrides: replyPlainThinkingOverrides } : {}),
                   ...(replyModelChoice ? { model: replyModelChoice } : {}),
                   ...(replyPresetChoice ? { preset: toPresetArg(replyPresetChoice) } : {}),
@@ -1498,6 +1534,7 @@ export const layer = Layer.effect(
                     yield* offerableTools({ reader, userId }, replyToolsResolved.tools)
                   )
                 : undefined
+            const singlePartialBatch = yield* stagePartialBatch(replyStage)
             const assembleSingle = (admitted?: {
               readonly stamp: string
               readonly lore: ReadonlyArray<LoreAdmission>
@@ -1512,7 +1549,7 @@ export const layer = Layer.effect(
                   now: assemblyNow,
                   timeZone: "UTC",
                   frozen: null,
-                  partialBatch,
+                  partialBatch: singlePartialBatch,
                   ...(replyModelChoice ? { model: replyModelChoice } : {}),
                   ...(replyPresetChoice ? { preset: toPresetArg(replyPresetChoice) } : {}),
                   ...(admitted ? { decisions: admitted } : {}),
@@ -2077,7 +2114,11 @@ export const layer = Layer.effect(
                   speakerCardOnly: state.cardsRotation === true,
                   ...(bg.stage.requestCap !== undefined ? { turnCap: bg.stage.requestCap } : {}),
                   assemblyNow,
-                  ...(partialBatch ? { partialBatch } : {}),
+                  ...(persistentStages && !request.replyOnly
+                    ? { summaries: summariesReadBy(bg.stage) }
+                    : partialBatch
+                      ? { partialBatch }
+                      : {}),
                   ...(admittedLore ? { admittedLore } : {}),
                   chatStateMutex,
                   request,
@@ -2175,6 +2216,7 @@ export const layer = Layer.effect(
               // `turn_reminders` for this stage — avoid sending a disappearing volatile duplicate.
               const volatileStageHandoffs = stContinuity === "persistent" ? undefined : stageHandoffs
 
+              const waitedPartialBatch = yield* stagePartialBatch(stage)
               const assembled = yield* reader
                 .AssembleContext({
                   userId,
@@ -2185,7 +2227,7 @@ export const layer = Layer.effect(
                   now: assemblyNow,
                   timeZone: "UTC",
                   frozen: null,
-                  partialBatch,
+                  partialBatch: waitedPartialBatch,
                   includeVersionState: true,
                   model: stageModelChoice,
                   ...(stagePresetChoice ? { preset: toPresetArg(stagePresetChoice) } : {}),
@@ -2749,6 +2791,7 @@ export const layer = Layer.effect(
                 // `turn_reminders` for `stageId: ""`, so omit the volatile tail duplicate.
                 const volatileReplyHandoffs = replyContinuity === "persistent" ? undefined : replyHandoffs
 
+                const writerPartialBatch = yield* stagePartialBatch(replyStage)
                 const writerAssembled = yield* reader
                   .AssembleContext({
                     userId,
@@ -2759,7 +2802,7 @@ export const layer = Layer.effect(
                     now: assemblyNow,
                     timeZone: "UTC",
                     frozen: null,
-                    partialBatch,
+                    partialBatch: writerPartialBatch,
                     includeVersionState: true,
                     model: effectiveMainModel,
                     ...(replyPresetChoice ? { preset: toPresetArg(replyPresetChoice) } : {}),

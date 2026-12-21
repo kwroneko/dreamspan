@@ -24,6 +24,7 @@ import { lcmView, placesOf, positionIn } from "./lcmDisplay.ts"
 import { selectSummaryLayer } from "./lcmLayer.ts"
 import { contextExcludedIn } from "./lcmVisibility.ts"
 import { hasVersionPayload } from "./libraryAttachments.ts"
+import { agentToken, audienceIds, characterIds } from "./lcmAudience.ts"
 import { NotFound, StorageError, type ReadOps, type WriteOps } from "./ops.ts"
 import { pathSegments } from "./pathSegments.ts"
 import { hydratePayloadValue } from "./rolloutPayloadCodec.ts"
@@ -516,8 +517,13 @@ export const makeThinkingPreservationWriteHandlers = (bin: Bin) =>
             FROM summarization_jobs j JOIN chats c ON c.id = j.chat_id
             WHERE j.id = ${jobId} AND c.owner_user_id = ${userId} AND c.deleted_at IS NULL AND j.status = 'processing'`
           if (!job) return yield* new NotFound({ entity: "summary job", id: jobId })
-          if (job.level !== 1 || job.audience_json !== null)
-            return yield* refused("Provider compaction is only valid for shared level-1 summary jobs")
+          // The story's own history, or one persistent stage's over the whole path: a character's view
+          // leaves out messages a native compaction can't.
+          const audience = job.audience_json === null ? undefined : audienceIds(job.audience_json)
+          if (job.level !== 1 || characterIds(audience) !== undefined)
+            return yield* refused("Provider compaction is only valid for level-1 jobs over a whole history")
+          if (stageId !== (agentToken(audience) ?? ""))
+            return yield* refused("Provider compaction must be saved for the history its job summarizes")
           const [rollout] = yield* sql`
             SELECT id FROM rollouts
             WHERE id = ${rolloutId} AND chat_id = ${job.chat_id} AND status = 'running' AND kind = 'summarize'`
@@ -606,6 +612,9 @@ export const makeThinkingPreservationWriteHandlers = (bin: Bin) =>
             // that already folded all earlier visible slots on the path.
             const uncoveredBefore = path.slice(0, jFirstIdx).some((p) => p.visibleVersionId !== null)
             if (uncoveredBefore) {
+              // A version's rollout holds every stage's work: what was compacted there may be another's.
+              if (stageId !== "")
+                return yield* refused("A stage's provider compaction must continue that stage's own")
               const midRun = yield* findValidMidRunCompactionOnPath(sql, path, scopeKey, -1, {
                 sameScopeOnly: true,
                 slotId: job.first_slot_id

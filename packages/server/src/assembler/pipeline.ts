@@ -344,7 +344,6 @@ export const withLibraryText = (entry: ProjectedEntry, text: string) =>
  * misregistered plugin stage can cause.
  */
 export interface Assembly {
-  agentScope?: string
   contextBudget?: ContextSnapshot["contextBudget"]
   /** The chat's context view and whose knowledge filters the history (`knowledge` stage). */
   knowledge?: Knowledge
@@ -366,6 +365,11 @@ export interface Assembly {
   lcmSettings?: ResolvedLcm
   /** Active provider-native compaction selected for this turn (same-scope or Anthropic handoff). */
   providerCompaction?: import("../providers/compaction.ts").ActiveProviderCompaction
+  /**
+   * The persistent workflow stage this context is for (its Writer included), as the audience of its
+   * summaries names it (`agentToken`, db/lcmAudience.ts). Absent: it reads the story's history.
+   */
+  agentScope?: string
   /** Newly computed append-only reminders (lore, note updates, turn cues, direction) to persist. */
   pendingPersistReminders?: Array<import("./types.ts").PendingPersistReminder>
   /** True when non-LCM tool-result elision ran during budget fitting (Summaries off). */
@@ -490,6 +494,16 @@ export const need = <K extends keyof Assembly>(assembly: Assembly, key: K): NonN
   return value as NonNullable<Assembly[K]>
 }
 
+/**
+ * Whose native compactions a context reads and writes (`provider_compactions.stage_id`): a persistent
+ * stage's own, or the story's `""`, which every reply without a persistent Writer shares. A per-turn
+ * stage has its bare id, so what it triggers inline never becomes the Writer's or a persistent stage's.
+ */
+export const nativeStageId = (assembly: Pick<Assembly, "agentScope" | "request">): string => {
+  const agent = assembly.request.agent
+  return assembly.agentScope ?? (agent?.stageKind === "stage" ? (agent.stageId ?? "") : "")
+}
+
 export interface AssemblerStage {
   readonly id: string
   readonly run: (assembly: Assembly) => Effect.Effect<Assembly, SourceError, AssemblySources>
@@ -588,23 +602,26 @@ export const assemble = (stages: StageRegistry, request: AssemblyRequest, transf
       assembly.target
     ) {
       const leaf = historyLeafOf(assembly.target)
-      const thinkingMode = resolveThinkingPreservation(
-        Boolean(request.agent?.workshop),
-        assembly.state?.thinkingSettings,
-        assembly.thinkingDefaults
-      ).mode
+      // The stage's own choice decides (Auto is native only with thinking kept), as `reasoning-replay` reads it.
+      const thinkingMode =
+        request.agent?.stageThinkingMode ??
+        request.thinkingOverrides?.mode ??
+        resolveThinkingPreservation(
+          Boolean(request.agent?.workshop),
+          assembly.state?.thinkingSettings,
+          assembly.thinkingDefaults
+        ).mode
       const useNative = effectiveProviderCompaction(assembly.lcmSettings.providerCompaction, thinkingMode)
       const strategy = useNative ? nativeCompactionStrategy(assembly.model) : null
       if (strategy?.mode === "inline_threshold" && leaf !== null) {
         const rawThreshold = assembly.lcmRecent?.maximum ?? assembly.lcmSettings.recentMax
         const threshold = Math.max(strategy.minThreshold, rawThreshold)
-        const stageId = request.agent?.stageKind === "stage" ? (request.agent.stageId ?? "") : ""
         inlineCompaction = {
           format: strategy.format,
           threshold,
           ...(rawThreshold < strategy.minThreshold ? { clampedFrom: rawThreshold } : {}),
           beforeSlotId: leaf,
-          stageId,
+          stageId: nativeStageId(assembly),
           ...(assembly.providerCompaction && !assembly.providerCompaction.degraded
             ? { parentCompactionId: assembly.providerCompaction.id }
             : {})
