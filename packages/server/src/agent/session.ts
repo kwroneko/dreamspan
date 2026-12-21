@@ -1043,7 +1043,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
       /** Whether this turn streamed any output into the body. */
       const body = { text: false }
       let partialSavedAt = Date.now()
-      const instructionTail =
+      const projectSources =
         !run.subagent && tools.some((t) => t.id === "read_file") ? run.projectInstructions : undefined
       const streamFn: StreamFn = (piModel, transcript, options) => {
         const events = createAssistantMessageEventStream()
@@ -1134,8 +1134,10 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
           }
           let saveTimer: ReturnType<typeof setTimeout> | undefined
           const withInstructions = (instructions: string | null) => {
+            // Keep an unchanged source at the same prefix position for every tool round.
+            // Appending it after the results would change earlier signed/cacheable inputs.
             const tail: ReadonlyArray<Message> = instructions
-              ? [...requestSuffix, { role: "user", content: instructions, timestamp: 0 }]
+              ? [{ role: "user", content: instructions, timestamp: 0 }, ...requestSuffix]
               : requestSuffix
             const wire = rolloutRequest(
               effectivePrefix,
@@ -1207,8 +1209,8 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
               }
             })
           }
-          const response = instructionTail
-            ? Stream.unwrap(Effect.map(instructionTail, withInstructions))
+          const response = projectSources
+            ? Stream.unwrap(Effect.map(projectSources, withInstructions))
             : withInstructions(null)
           const fiber = runFork(
             response
@@ -1951,7 +1953,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
           try {
             // Count the live text as fixed overhead only. Revalidate it after
             // compaction, which may take a long time or involve another model.
-            const instructions = instructionTail ? await runPromise(instructionTail, { signal }) : null
+            const instructions = projectSources ? await runPromise(projectSources, { signal }) : null
             const compacted = await runPromise(
               compactor.compact({
                 ...(instructions ? { instructions } : {}),

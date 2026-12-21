@@ -193,6 +193,7 @@ it.live(
       assert.isBelow(requests[0]!.indexOf("TRUSTED ROOT"), requests[0]!.indexOf("TRUSTED PROJECT"))
       assert.include(requests[1]!, "TRUSTED ROOT")
       assert.notInclude(requests[1]!, "TRUSTED PROJECT")
+      assert.isBelow(requests[1]!.indexOf("TRUSTED ROOT"), requests[1]!.indexOf("tool_calls"))
       yield* api.StopGeneration({ versionId: entry.version.id })
       yield* eventually(() => !!finished(events, entry.version.id))
       const { revision } = yield* api.ListProjectInstructions(at)

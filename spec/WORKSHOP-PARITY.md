@@ -1,6 +1,6 @@
 # Workshop agent sessions and shared agent execution
 
-**Status** Proposed implementation details, 2026-12-21. The owner approved the direction, requested parallel tool calls in RP as well, and wants configurable prompting. Each implemented section becomes obsolete as a proposal when recorded in ARCHITECTURE.md. F2 is implemented and obsolete as a proposal (see ARCHITECTURE.md §18).
+**Status** Proposed implementation details, 2026-12-21. The owner approved the direction, requested parallel tool calls in RP as well, and wants configurable prompting. Each implemented section becomes obsolete as a proposal when recorded in ARCHITECTURE.md.
 
 ## Goal
 
@@ -40,7 +40,7 @@ Offer Steer now alongside the existing Queue and Stop actions. Target the active
 
 F1. Expose a compact structured task list with pending, active, blocked and done items plus bounded working notes and references. Show it to the user, persist through compaction and Resume, scope to the active branch and allow revision or clearing. Test stale state, rollback and isolation.
 
-F2. Discover project instructions scoped to the working folder and applicable ancestors within the authorized root. Permit explicit trust bound to the exact file contents. Respect revocation and changes. Expose active sources to users. No silent execution of imported instructions.
+F2. **Implemented. Obsolete as a proposal. See ARCHITECTURE.md §18.** Discover project instructions scoped to the working folder and applicable ancestors within the authorized root. Permit explicit trust bound to the exact file contents. Respect revocation and changes. Expose active sources to users. No silent execution of imported instructions.
 
 F3. Support interactive command input and terminals where the sandbox supports them, bounded output, job completion notifications, stop, timeout and cleanup. Respect command grants, network policy and account isolation. Provide concise review of changed files and verification evidence. Use existing changes, command output and version tools where possible.
 
