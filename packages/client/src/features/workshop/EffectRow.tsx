@@ -176,6 +176,21 @@ export function EffectRow({
           )}
         </span>
       </div>
+      {current.commandReview && (
+        <details className="min-w-0 [overflow-wrap:anywhere]">
+          <summary
+            className={current.commandReview.failed ? "cursor-pointer text-danger" : "cursor-pointer text-muted"}
+          >
+            {current.commandReview.status} · {current.commandReview.id}
+          </summary>
+          {current.commandReview.changes && <p className="mt-1 whitespace-pre-wrap">{current.commandReview.changes}</p>}
+          {current.commandReview.output && (
+            <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap rounded bg-surface p-2">
+              {current.commandReview.output}
+            </pre>
+          )}
+        </details>
+      )}
       {action.error && !ask && (
         <p role="alert" className="text-danger [overflow-wrap:anywhere]">
           Not {revertable(current) ? "reverted" : "undone"}: {action.error.message}

@@ -23,6 +23,7 @@ import { routes } from "../routes.tsx"
 import { invalidateKeys } from "../actions.tsx"
 import { kindTitle } from "./chat/kindLooks.ts"
 import { AppClient } from "../rpc.ts"
+import { showToast } from "../ui/Toast.tsx"
 import { Switch } from "../ui/Choice.tsx"
 import { Alert, Card, CardHeader } from "../ui/Surface.tsx"
 
@@ -109,6 +110,14 @@ export const useNotices = () => {
     const receive = (notice: Notice, client: AppClient["Service"]) =>
       Effect.gen(function* () {
         receiveUserNotice(notice)
+        if (notice._tag === "CommandFinished") {
+          invalidateKeys(registry, ["rollout-effects"])
+          showToast({
+            title: `Command ${notice.id} finished`,
+            description: `${notice.status}. See Changes for details.`
+          })
+          return
+        }
         if (notice._tag === "LibraryChanged") {
           invalidateKeys(registry, ["library", "rollout-effects"])
           return

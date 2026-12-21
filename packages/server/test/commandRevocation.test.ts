@@ -317,7 +317,7 @@ const world = (
       }
       return "still running"
     })
-  return { files, state, versions, changed, quotaCalls, run, context, root, share, idOf, ended, dataDir }
+  return { files, state, versions, changed, quotaCalls, run, tool, context, root, share, idOf, ended, dataDir }
 }
 
 it("does not attribute a second workshop's write to a command already running", async () => {
@@ -804,3 +804,81 @@ it.live.skipIf(!commands)(
     }),
   120_000
 )
+
+it.live.skipIf(!commands || !linuxBwrap.inputModes?.includes("tty"))(
+  "a sandbox terminal keeps its private TTY, owner, branch and input limits",
+  () =>
+    Effect.gen(function* () {
+      const w = world()
+      w.state.grants.set("commands.network", "off")
+      const started = yield* w.run("ben", "bash", {
+        command:
+          '[[ -t 0 && -t 1 && -z "$HTTPS_PROXY" ]] || exit 3; echo waiting; read -r line; printf "got %s" "$line" | tee answer.txt',
+        tty: true
+      })
+      const id = w.idOf(started.text)
+      const input = { id, text: "hello $(false)\n" }
+      for (const name of ["bash_input", "bash_stop", "bash_output"])
+        assert.isTrue((yield* w.run("mara", name, input)).isError)
+      for (const change of [{ chatId: "another" }, { rolloutId: "another" }, { forkId: "another" }]) {
+        const wrong = yield* w.tool("bash_input").execute({ ...w.context("ben"), ...change } as ToolContext, input)
+        assert.isTrue(wrong.isError)
+      }
+      assert.isTrue((yield* w.run("ben", "bash_input", { id, text: "語".repeat(8192) })).isError)
+      assert.isTrue((yield* w.run("ben", "bash", { command: "true" })).isError)
+      assert.isTrue((yield* w.run("ben", "write_file", { path: "other", content: "x" })).isError)
+      const prompt = yield* w.run("ben", "bash_output", { id })
+      assert.include(prompt.text, "waiting")
+      w.state.overQuota.add("ben")
+      assert.isTrue((yield* w.run("ben", "bash_input", input)).isError)
+      w.state.overQuota.delete("ben")
+      const sent = yield* w.run("ben", "bash_input", input)
+      assert.include(sent.text, "Queued")
+      const output = yield* w.ended("ben", id)
+      assert.include(output, "exit: 0")
+      assert.include(output, "created /files/answer.txt")
+      assert.strictEqual(
+        yield* Effect.promise(() => readFile(join(w.root("ben"), "answer.txt"), "utf8")),
+        "got hello $(false)"
+      )
+      assert.isTrue((yield* w.run("ben", "bash_input", input)).isError)
+      assert.isTrue(w.versions.some((v) => v.rolloutId === "run-ben" && v.paths.includes("/files/answer.txt")))
+    }),
+  30000
+)
+
+it.live.skipIf(!commands)(
+  "interactive jobs obey timeout, EOF, stop and live network revocation",
+  () =>
+    Effect.gen(function* () {
+      const w = world()
+      const start = (command: string, timeout_ms = 30000) =>
+        w.run("ben", "bash", { command, interactive: true, timeout_ms }).pipe(Effect.map((out) => w.idOf(out.text)))
+      const timeout = yield* start("read -r x", 1000)
+      assert.include(yield* w.ended("ben", timeout), "timeout")
+      const eof = yield* start("cat; echo done")
+      yield* w.run("ben", "bash_input", { id: eof, text: "one" })
+      yield* w.run("ben", "bash_input", { id: eof, text: "two", eof: true })
+      assert.include(yield* w.ended("ben", eof), "onetwodone")
+      const stopped = yield* start("sleep 300")
+      yield* w.run("ben", "bash_stop", { id: stopped })
+      assert.include(yield* w.ended("ben", stopped), "stopped with bash_stop")
+      w.state.grants.set("commands.network", "allow")
+      const revoked = yield* start("read -r x; echo bad > bad.txt")
+      w.state.grants.set("commands.network", "off")
+      const refused = yield* w.run("ben", "bash_input", { id: revoked, text: "go\n" })
+      assert.isTrue(refused.isError)
+      assert.include(yield* w.ended("ben", revoked), "Internet from commands was turned off")
+      assert.isFalse(existsSync(join(w.root("ben"), "bad.txt")))
+      yield* w.files.resetHome("ben")
+    }),
+  30000
+)
+
+it("never falls back from an unsupported terminal to an ordinary command", async () => {
+  const held = heldSandbox()
+  const w = world({ sandbox: { ...held.sandbox, inputModes: ["pipe"] } })
+  const refused = await Effect.runPromise(w.run("ben", "bash", { command: "true", tty: true }))
+  assert.isTrue(refused.isError)
+  assert.strictEqual(held.runs(), 0)
+})

@@ -156,6 +156,7 @@ it.live("dispatches through canonical approvals, receipts, step edits, capabilit
         "edit_file",
         "bash",
         "bash_output",
+        "bash_input",
         "bash_stop",
         "tool_search",
         "load_skill",
@@ -284,7 +285,9 @@ it.live("dispatches through canonical approvals, receipts, step edits, capabilit
       const model = yield* api.AddUserModel({
         connectionId: connection.id,
         key: "anthropic/claude-sonnet-4.5",
-        overrides: { settings: { routing: { only: ["anthropic"], allow_fallbacks: false } } }
+        overrides: {
+          settings: { wireApi: "openai-completions", routing: { only: ["anthropic"], allow_fallbacks: false } }
+        }
       })
       const slot = yield* reader.GetSlot({ userId: me.id, slotId: reply.entry.slotId })
       const from = mock.requests().length

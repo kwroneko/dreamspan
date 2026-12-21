@@ -47,7 +47,14 @@ export interface RunLimits {
   readonly reserve?: { readonly bytes: number; readonly inodes: number }
 }
 
+export type CommandInput = "pipe" | "tty"
+
 export interface RunSpec {
+  /** Requested only for an explicitly interactive command. The terminal must be inside the sandbox. */
+  readonly input?: {
+    readonly mode: CommandInput
+    readonly ready: (stream: import("node:stream").Writable) => void
+  }
   /** Shell text, run by the sandbox's shell in `cwd`. */
   readonly command: string
   /** A directory inside the sandbox. */
@@ -136,6 +143,8 @@ export interface CommandSandbox {
   readonly explanation: string
   readonly platforms: ReadonlyArray<NodeJS.Platform>
   readonly available: () => Promise<Availability>
+  /** Opt-in only. Never fall back to a host terminal. */
+  readonly inputModes?: ReadonlyArray<CommandInput>
   /** Runs one command; aborting `signal` kills its whole process tree. */
   readonly run: (spec: RunSpec, signal: AbortSignal) => Promise<RunResult>
   /** Starts a long-running program with pipes; absent where the sandbox can't. */

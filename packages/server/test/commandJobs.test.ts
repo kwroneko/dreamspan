@@ -10,6 +10,7 @@ import { existsSync } from "node:fs"
 import { join } from "node:path"
 import { assert, it } from "@effect/vitest"
 import { Effect, Stream } from "effect"
+import type { Notice } from "@dreamspan/shared/noticeApi.ts"
 import type { ChatEvent } from "@dreamspan/shared/chatApi.ts"
 import { client, posted, serverLayer, testConfig } from "./support/config.ts"
 import { completionChunks, sse, startMockProvider, type Recorded } from "./support/mockProvider.ts"
@@ -85,6 +86,15 @@ it.live.skipIf(!commands)(
         ["bash", { command: "ls /files/Shared/mara/notes 2>&1; cat /files/Shared/mara/notes/passwd 2>&1 | head -1" }]
       ]
       const linkAt = steps.length - 1
+      steps.push(
+        [
+          "bash",
+          { command: 'read -r value; printf "%s" "$value" > proof.txt; echo verified; exit 7', interactive: true }
+        ],
+        ["bash_input", (r: string[]) => ({ id: idIn(r[12]!), text: "literal $(false)\n", eof: true })],
+        ["bash_output", (r: string[]) => ({ id: idIn(r[12]!) })],
+        ["bash", { command: "sleep 300", interactive: true }]
+      )
       const mock = yield* Effect.acquireRelease(
         Effect.promise(() =>
           startMockProvider(async (r: Recorded, res) => {
@@ -132,6 +142,11 @@ it.live.skipIf(!commands)(
       ])
       const chat = yield* api.CreateWorkshop({ title: "Jobs" })
       yield* api.SetWorkshopGrant({ chatId: chat.id, capability: "commands.network", mode: "off" })
+      const notices: Notice[] = []
+      yield* api.SubscribeNotices().pipe(
+        Stream.runForEach((batch) => Effect.sync(() => notices.push(...batch))),
+        Effect.forkScoped
+      )
       const events: Array<ChatEvent> = []
       yield* api.SubscribeChat({ chatId: chat.id }).pipe(
         Stream.runForEach((batch) => Effect.sync(() => events.push(...batch))),
@@ -173,6 +188,30 @@ it.live.skipIf(!commands)(
       assert.include(results[10], "refused-write")
       assert.notInclude(results[11], "root:")
       const root = join(config.dataDir, "files", me.id)
+      assert.include(results[12], "bash_input")
+      assert.include(results[13], "Queued")
+      assert.include(results[14], "exit: 7")
+      assert.include(results[14], "verified")
+      const proofId = idIn(results[12]!)
+      const orphan = idIn(results[15]!)
+      assert.notStrictEqual(orphan, "cmd_0000000000000000")
+      yield* eventually(() =>
+        notices.some((n) => n._tag === "CommandFinished" && n.id === orphan && n.status.includes("reply ended"))
+      )
+      assert.strictEqual(notices.filter((n) => n._tag === "CommandFinished" && n.id === proofId).length, 1)
+      const modelMail = JSON.stringify(requests.at(-1)!.messages)
+      assert.include(modelMail, `Command ${proofId} finished (exit: 7)`)
+      const effects = yield* api.ListRolloutEffects({ chatId: chat.id, limit: 50 })
+      const review = effects.find((e) => e.commandReview?.id === proofId)?.commandReview
+      assert.isTrue(review?.failed)
+      assert.include(review?.changes, "created /files/proof.txt")
+      assert.include(review?.output, "verified")
+      assert.isTrue(effects.some((e) => e.title.includes("Sent 17 bytes")))
+      const step = (yield* api.ListVersionEffects({ versionId: id })).find((e) => e.commandReview?.id === proofId)
+      assert.deepStrictEqual(step?.commandReview, review)
+      assert.isTrue(
+        effects.some((e) => e.commandReview?.output.includes("40000") && e.commandReview.output.length < 1800)
+      )
       assert.isFalse(existsSync(join(root, "Shared")))
       assert.isFalse(existsSync(join(owner, "notes.real/new.txt")))
       // Reset empties the home folder; the files stay.
