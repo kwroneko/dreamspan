@@ -788,8 +788,9 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
           const [capture] = yield* sql<{ sent_context_json: string | null; sent_context_blob: Uint8Array | null }>`
             SELECT p.sent_context_json,p.sent_context_blob FROM json_each(${JSON.stringify(versions)}) j
             JOIN versions v ON v.id=j.value
-            LEFT JOIN stage_rollouts sr ON sr.version_id=v.id AND sr.stage_id=${context.stageId}
-            JOIN rollout_payloads p ON p.rollout_id=CASE WHEN ${context.stageId}='' THEN v.rollout_id ELSE sr.rollout_id END
+            JOIN stage_rollouts sr ON sr.version_id=v.id AND sr.stage_id=${context.stageId}
+              AND sr.workflow_key=${context.workflowKey} AND sr.continuity='persistent'
+            JOIN rollout_payloads p ON p.rollout_id=sr.rollout_id
             ORDER BY j.key DESC LIMIT 1`
           if (capture) {
             const wire = yield* hydratePayloadValue<import("../assembler/types.ts").WireContext>(

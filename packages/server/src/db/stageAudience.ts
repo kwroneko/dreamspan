@@ -15,7 +15,8 @@ import type { LayerView } from "./lcmLayer.ts"
 import { stateEventsThrough } from "./stateRead.ts"
 import { activePathSlots } from "./thinkingPreservation.ts"
 import { resolveStateWorkflow } from "./workflowReads.ts"
-import { sqlSnapshotMeta } from "./rolloutPayloadCodec.ts"
+import {recordedWorkflow} from "./stageInputs.ts"
+import {originalSql} from "./forkState.ts"
 
 export const stageStateAt = (sql: SqlClient.SqlClient, chatId: string, leaf: string | null) =>
   Effect.gen(function* () {
@@ -104,12 +105,13 @@ export const firstStagePosition = (sql: SqlClient.SqlClient, chatId: string, lea
     const ids = path.flatMap((row) => (row.visibleVersionId ? [row.visibleVersionId] : []))
     if (!ids.length) return null
     const stageId = tokenStage(token)
+    const workflow=recordedWorkflow(sql,token)
     const [row] = yield* sql<{ id: string }>`SELECT v.id FROM json_each(${JSON.stringify(ids)}) AS chosen
       CROSS JOIN versions v ON v.id=chosen.value
-      WHERE EXISTS (SELECT 1 FROM turn_reminders t WHERE t.chat_id=${chatId} AND t.slot_id=v.slot_id AND t.version_id=v.id AND t.stage_id=${stageId})
-      OR EXISTS (SELECT 1 FROM stage_rollouts r WHERE r.version_id=v.id AND r.stage_id=${stageId})
-      OR (${stageId}='' AND EXISTS (SELECT 1 FROM rollout_payloads p WHERE p.rollout_id=v.rollout_id
-        AND json_extract(${sql.literal(sqlSnapshotMeta("p"))},'$.agentAssembly.stageContinuity')='persistent'))
+      WHERE EXISTS (SELECT 1 FROM turn_reminders t WHERE t.chat_id=${chatId} AND t.slot_id=v.slot_id AND t.version_id=v.id AND t.stage_id=${stageId}
+        AND NOT EXISTS(SELECT 1 FROM stage_rollouts other WHERE other.version_id=v.id AND other.stage_id=${stageId}))
+      OR EXISTS (SELECT 1 FROM stage_rollouts r WHERE r.version_id IN (v.id,${sql.literal(originalSql("v"))}) AND r.stage_id=${stageId}
+        AND r.continuity='persistent' AND (r.workflow_key IS NULL OR r.workflow_key=${workflow}))
       ORDER BY chosen.key LIMIT 1`
     return row ? (path.find((p) => p.visibleVersionId === row.id)?.position ?? null) : null
   })

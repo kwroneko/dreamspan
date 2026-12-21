@@ -91,7 +91,7 @@ for (const width of [1440, 390])
       await expect(picker).toBeHidden()
 
       await expect(block.getByText("Removed from Researcher. Stays here until collapsed.")).toBeVisible()
-      await expect(text).toHaveValue("The lift is on the east wall.")
+      await expect(text).toHaveText("The lift is on the east wall.")
       await shoot(page, `removed-${width}`)
       await block.getByRole("button", { name: "Undo", exact: true }).click()
       await expect.poll(() => agentsOf(notes[1]!)).toBeNull()
