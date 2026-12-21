@@ -1,3 +1,4 @@
+import { noteAccessAt } from "./lcmNotes.ts"
 import { firstStagePosition } from "./stageAudience.ts"
 import { agentToken, characterIds } from "@dreamspan/shared/agentAudience.ts"
 import {displacedByOwn} from "./lcmStage.ts"
@@ -225,7 +226,8 @@ const selectLayer = (
   partialBatch = false,
   view?: LayerView,
   excludeDeletedInputs = false,
-  compactionScope?: string | null
+  compactionScope?: string | null,
+  noteLeaf = leaf
 ) =>
   Effect.gen(function* () {
     const [any] = yield* sql<{
@@ -235,9 +237,9 @@ const selectLayer = (
     if (leaf !== null) yield* primeSummaryReads(sql, userId, chatId, leaf)
     // In a fork that shows inserted slots, the path is its display path, and the numbers are positions.
     const shown = yield* pathView(sql, chatId, leaf)
-    const candidates = yield* sql<{ id: string }>`${pathSegments(sql, chatId, leaf, null)}, path(id) AS MATERIALIZED (
+    const candidates = yield* sql<{ id: string; note_ids_json: string | null }>`${pathSegments(sql, chatId, leaf, null)}, path(id) AS MATERIALIZED (
       SELECT p.id FROM segments g CROSS JOIN slots p ON p.chain_id=g.chain_id AND p.depth BETWEEN g.lo AND g.hi ORDER BY p.depth DESC
-    ) SELECT s.id FROM ${shown ? sql`(SELECT id FROM path UNION SELECT value FROM json_each(${insertedOnPath(shown)})) path` : sql`path`}
+    ) SELECT s.id, s.note_ids_json FROM ${shown ? sql`(SELECT id FROM path UNION SELECT value FROM json_each(${insertedOnPath(shown)})) path` : sql`path`}
       CROSS JOIN summaries s INDEXED BY summaries_last_slot ON s.last_slot_id = path.id
       WHERE s.chat_id = ${chatId} AND s.sealed = 1 AND s.status IN ('complete', 'truncated')
         AND (${partialBatch ? 1 : 0} OR s.batch_id IS NULL OR NOT EXISTS (SELECT 1 FROM summarization_jobs j INDEXED BY summarization_jobs_batch
@@ -290,7 +292,9 @@ const selectLayer = (
         AND json_type(v.value,'$.inherited')='array' ORDER BY path.depth DESC LIMIT 1`
       if (pin) inherited = new Map(JSON.parse(pin.parts) as [string, string][])
     }
+    const allowed = yield* noteAccessAt(sql, chatId, noteLeaf, view?.identities)
     for (const candidate of candidates) {
+      if (!allowed(candidate.note_ids_json)) continue
       if (sharedEnds !== null && (sharedEnds.get(candidate.id) ?? -1) >= unknownFrom!) continue
       const checked = shown ? undefined : kept?.valid.get(candidate.id)
       if (!(checked ?? (yield* valid(candidate.id)))) continue
@@ -414,7 +418,7 @@ const selectLayer = (
       let coveredByCompaction = false
       if (expected !== undefined && expected > 0 && leaf !== null && !characterIds(view?.identities)) {
         const compPath = yield* activePathSlots(sql, chatId, leaf)
-        const comps = yield* validCompactionsOnPath(sql, chatId, compPath, { stageId: token ?? "", activeOnly: true })
+        const comps = yield* validCompactionsOnPath(sql, chatId, compPath, { stageId: token ?? "", activeOnly: true, noteLeaf })
         if (comps.length > 0) {
           const posBySlot = new Map(compPath.map((p) => [p.slotId, p.position]))
           const firstVisiblePos = compPath.find((p) => p.visibleVersionId !== null)?.position ?? 0
@@ -457,7 +461,7 @@ const selectLayer = (
 export const selectSummaryLayer: typeof selectLayer = (...args) =>
   Effect.gen(function* () {
     const kept = yield* SummaryReads
-    const [, userId, chatId, leaf, partial = false, view, excludeDeleted = false, compactionScope] = args
+    const [, userId, chatId, leaf, partial = false, view, excludeDeleted = false, compactionScope, noteLeaf = leaf] = args
     const fork = yield* viewAt(args[0], chatId, leaf)
     const key = JSON.stringify([
       userId,
@@ -467,13 +471,14 @@ export const selectSummaryLayer: typeof selectLayer = (...args) =>
       partial,
       view ?? null,
       excludeDeleted,
-      compactionScope ?? null
+      compactionScope ?? null,
+      noteLeaf
     ])
     const hit = kept?.layers.get(key)
     if (hit) return hit
     if (partial && kept?.facts.some((f) => f.fork === fork && [...f.rows.values()].every((r) => r.batch_id === null))) {
       const shared = kept.layers.get(
-        JSON.stringify([userId, chatId, leaf, fork, false, view ?? null, excludeDeleted, compactionScope ?? null])
+        JSON.stringify([userId, chatId, leaf, fork, false, view ?? null, excludeDeleted, compactionScope ?? null, noteLeaf])
       )
       if (shared) return shared
     }

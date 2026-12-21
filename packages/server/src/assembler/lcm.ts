@@ -87,7 +87,8 @@ export const lcmStage: AssemblerStage = {
         const compStageId = nativeStageId(assembly)
         const { compactions: rawCompactions, slotDepths, firstVisibleDepth = 0 } = yield* sources.providerCompactions(
           leaf,
-          compStageId
+          compStageId,
+          assembly.request.noteAgent
         )
         const leafDepth = leaf !== null ? (slotDepths.get(leaf) ?? -1) : -1
         // Never select an inline compaction that covers all the way through `leaf` (that only

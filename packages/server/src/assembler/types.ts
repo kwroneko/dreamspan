@@ -182,6 +182,11 @@ export interface AssembledRequest {
     readonly threshold: number
     readonly clampedFrom?: number | undefined
     readonly beforeSlotId: string
+    readonly noteSources?: {
+      readonly notes: readonly string[]
+      readonly summaries: readonly string[]
+      readonly compaction?: string
+    }
     readonly stageId: string
     /** Persistent stage inputs as seen by this request, including summaries actually sent. */
     readonly stagePrefix?: {
@@ -501,6 +506,8 @@ export interface ContextSnapshot {
   readonly agentToolState?: Readonly<Record<string, unknown>>
   /** The workflow stage the context is for (spec/NOTE-AUDIENCES.md): its tools read the notes it receives. */
   readonly noteAgent?: string
+  /** Active note inputs before replacement and placement, including historical macro reads. */
+  readonly noteInputs?: ReadonlyArray<string>
   /** The chat's notes for other agents only, left out of this context entirely. */
   readonly notesWithheld?: ReadonlyArray<string>
   /** An agent reply's assembly options, for a rebuild. */
@@ -544,6 +551,10 @@ export interface ContextSnapshot {
     readonly samplers: AssembledRequest["samplers"]
   }
   readonly summaryJob?: {
+    /** Additional exclusions at the planning leaf when the request cuts history earlier. */
+    readonly excludedNotes?: readonly string[]
+    /** Transitive dependencies, null when a legacy prefix lacks provenance. */
+    readonly noteInputs?: readonly string[] | null
     readonly stageInputs?: string
     readonly stagePrior?: ReadonlyArray<{ readonly id: string; readonly revision: string }>
     /** Literal, own-workshop material frozen for summary replay; no preset or other chat. */

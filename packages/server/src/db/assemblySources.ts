@@ -213,7 +213,7 @@ type Settings = {
   /** The stage runs after the reply, so its runs were sent the reply's text. */
   readonly afterReply?: boolean
   readonly cut?: string
-  readonly summaryBefore?: { readonly slot: string | null; readonly depth: number }
+  readonly summaryBefore?: { readonly slot: string | null; readonly depth: number; readonly noteLeaf: string }
   readonly partialBatch?: boolean
   /** A condensation's request: the layer before `summaryBefore`, then exactly these parts, ending at `cursor`. */
   readonly condense?: {
@@ -641,7 +641,8 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
           settings.partialBatch,
           view,
           true,
-          compactionScope
+          compactionScope,
+          settings.summaryBefore?.noteLeaf ?? leaf
         ).pipe(
           Effect.map((layer) =>
             settings.condense
@@ -1434,7 +1435,7 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
         pins.inlineStageStamp = yield* inlineStageStamp(sql, token, path)
         return pins.inlineStageStamp
       }),
-    providerCompactions: (leaf, stageId) =>
+    providerCompactions: (leaf, stageId, noteAgent) =>
       Effect.gen(function* () {
         const path = yield* activePathSlots(sql, chatId, leaf)
         // 0-based display-path positions matching `lcmLayer.ts` `cursorDepth` and `lcmPlanning.ts`.
@@ -1442,6 +1443,7 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
         const firstVisibleDepth = path.find((p) => p.visibleVersionId !== null)?.position ?? 0
         const rows = yield* validCompactionsOnPath(sql, chatId, path, {
           stageId: stageId ?? settings.stageId ?? "",
+          ...(noteAgent ? { noteAgent } : {}),
           activeOnly: true
         })
         const compactions = rows.map((row) => ({

@@ -158,7 +158,8 @@ export class AssemblySources extends Context.Service<
     /** Active valid provider-native compactions on the branch path up to `leaf`, plus slot depths. */
     readonly providerCompactions?: (
       leaf: string | null,
-      stageId?: string
+      stageId?: string,
+      noteAgent?: string
     ) => Effect.Effect<
       {
         readonly compactions: ReadonlyArray<import("../providers/compaction.ts").CompactionCandidate>
@@ -424,6 +425,8 @@ export interface Assembly {
   skippedNotes?: ReadonlyArray<NoteInput>
   /** Notes for other agents, by entity, on or off: nothing of them is in the context. */
   notesWithheld?: ReadonlyArray<string>
+  noteInputs?: Set<string>
+  omitNotes?: boolean
   /** Notes on for other agents only, enabled preset prompts left out by their condition, and cards card-swap left out, this turn, for the request inspector. */
   skippedPrompts?: Array<Source>
   noteDecisions?: ReadonlyMap<string, Extract<SourceActivation, { kind: "note" }>>
@@ -650,6 +653,13 @@ export const assemble = (stages: StageRegistry, request: AssemblyRequest, transf
               }
             : {}),
           beforeSlotId: leaf,
+          noteSources: {
+            notes: [...(assembly.noteInputs ?? [])],
+            summaries: assembly.pieces.flatMap(({ messages, source }) =>
+              messages.length && source.kind === "summary" && source.id !== handoff ? [source.id] : []
+            ),
+            ...(assembly.providerCompaction ? { compaction: assembly.providerCompaction.id } : {})
+          },
           stageId: nativeStageId(assembly),
           ...(assembly.providerCompaction && !assembly.providerCompaction.degraded
             ? { parentCompactionId: assembly.providerCompaction.id }
@@ -669,6 +679,7 @@ export const assemble = (stages: StageRegistry, request: AssemblyRequest, transf
       // How the reply's leading tagged sections are parsed (spec/REPLY-SECTIONS.md).
       ...(request.summaryJob ? {} : { replySections: replySectionsOf(preset.doc) }),
       ...(request.noteAgent === undefined ? {} : { noteAgent: request.noteAgent }),
+      ...(assembly.noteInputs ? { noteInputs: [...assembly.noteInputs].sort() } : {}),
       ...(assembly.notesWithheld?.length ? { notesWithheld: assembly.notesWithheld } : {}),
       ...(request.agent ? { agentAssembly: request.agent } : {}),
       // The workflow Reply stage's own nudge (spec/WORKFLOWS.md §6.1), macros expanded.

@@ -104,3 +104,35 @@ it.effect("a {{summary}} prompt reading a conditioned summary note stays out of 
     assert.isFalse(conditioned.request.breakpoints.some((b) => b.message >= holder(conditioned)))
   })
 )
+
+it.effect("a historical template records the replacement it read even after the note went off", () =>
+  Effect.gen(function* () {
+    const run = (withNotes: boolean, excludedNotes: string[]) =>
+      assembleFixture({
+        ...fixture({ withNotes }),
+        messages: [
+          { side: "assistant", content: "Earlier: {{description}}", speaker: "mira", macroMode: "template" },
+          { side: "user", content: "Later." }
+        ],
+        notes: [note("cover", {
+          owner: { card: "mira" as never },
+          replaces: { kind: "card_field", field: "description" }
+        })],
+        events: [
+          lcm({ withNotes }),
+          on("cover"),
+          { depth: 1, event: { scope: null, data: { key: "note.deactivate", value: { note: "cover" as never } } } }
+        ]
+      }, {
+        summarizing: true,
+        summaryJob: { id: "job", inputs: [], clipTokens: 512, style: "direct", tail: "Summarize.", excludedNotes }
+      })
+    const included = yield* run(true, [])
+    assert.include(JSON.stringify(included.request.messages), "Earlier: COVER TEXT")
+    assert.deepEqual(included.noteInputs, ["cover"])
+    for (const omitted of [yield* run(true, ["cover"]), yield* run(false, [])]) {
+      assert.notInclude(JSON.stringify(omitted.request.messages), "COVER TEXT")
+      assert.isEmpty(omitted.noteInputs ?? [])
+    }
+  })
+)

@@ -851,6 +851,12 @@ export const migrationDefinitions = {
         WHERE history_depth IS NOT NULL`,
       `CREATE INDEX stage_rollouts_rollout ON stage_rollouts(rollout_id, stage_id)`
     ]
+  },
+  "0057_lcm_note_inputs": {
+    statements: [
+      `ALTER TABLE summaries ADD COLUMN note_ids_json TEXT CHECK (note_ids_json IS NULL OR json_valid(note_ids_json))`,
+      `ALTER TABLE provider_compactions ADD COLUMN note_ids_json TEXT CHECK (note_ids_json IS NULL OR json_valid(note_ids_json))`
+    ]
   }
 } satisfies Readonly<Record<string, MigrationDefinition>>
 

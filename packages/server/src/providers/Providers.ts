@@ -3876,6 +3876,7 @@ export const layer = (options: ProvidersOptions = {}) =>
                     coveredPrefixHash,
                     tokenCount: capturedInline.tokenCount,
                     inputTokens,
+                    ...(ic.noteSources ? { noteSources: ic.noteSources } : {}),
                     ...(ic.stagePrefix ? { stagePrefix: ic.stagePrefix } : {}),
                     stageId: ic.stageId
                   })

@@ -236,7 +236,8 @@ export const makeLcmEnableWriteHandlers = (bin: Bin) =>
               slot_count: source.slotCount,
               status: "complete",
               created_at: now,
-              images_json: run.images_json
+              images_json: run.images_json,
+              note_ids_json: JSON.stringify([source.noteEntity])
             })}`
           } else if (run.phase === "copy") {
             yield* sql`INSERT INTO summary_inputs(summary_id, ordinal, slot_id, version_id, amend_count)

@@ -49,6 +49,7 @@ export const inlineRequests = (h: Effect.Success<ReturnType<typeof lcmHarness>>)
         return {
           stageId: inline!.stageId,
           beforeSlotId: inline!.beforeSlotId as SlotId,
+          ...(inline!.noteSources ? { noteSources: inline!.noteSources } : {}),
           stagePrefix: inline!.stagePrefix!
         }
       })

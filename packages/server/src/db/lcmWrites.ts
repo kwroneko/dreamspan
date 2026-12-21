@@ -351,6 +351,7 @@ export const makeLcmWriteHandlers = (bin: Bin) =>
             created_at: now,
             images_json: images,
             audience_json: job.audience_json,
+            note_ids_json: request?.summaryJob?.noteInputs ? JSON.stringify(request.summaryJob.noteInputs) : null,
             input_token_count: compacted?.n ?? null,
             swipe_of: swipeOf,
             swipe_pinned: swipeOf === null ? 0 : 1

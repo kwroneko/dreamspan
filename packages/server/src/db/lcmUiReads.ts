@@ -1,3 +1,4 @@
+import { blockedSummaries, noteAccessAt } from "./lcmNotes.ts"
 import { inSummaryFork, summaryChoices } from "./lcmFork.ts"
 import { effectiveOverride, eventApplies, inFork, viewAt } from "./forkState.ts"
 // What the summary UI reads (ARCHITECTURE §16): the layer in use with the failures and
@@ -92,19 +93,21 @@ export const makeLcmUiReadHandlers = Effect.gen(function* () {
     leaf: string,
     identities?: ReadonlyArray<string>
   ) {
-    if (identities === undefined) return summaries
+    const token = agentToken(identities)
+    const own = token && identities ? yield* agentOwn(userId, chatId, leaf, token, identities) : []
+    const blocked = yield* blockedSummaries(sql, [...summaries, ...own], yield* noteAccessAt(sql, chatId, leaf, identities))
+    if (identities === undefined) return summaries.filter((s) => !blocked.has(s.id))
     const firstMissed = yield* firstUnknownPosition(sql, chatId, leaf, identities)
     const fork = yield* viewAt(sql, chatId, leaf)
     const kept: Array<S> = []
     for (const summary of summaries) {
+      if (blocked.has(summary.id)) continue
       if (!characterIds(summary.audience) && firstMissed !== null && summary.to - 1 >= firstMissed) continue
       if (!summary.fresh && !(yield* inputsKnown(sql, summary.id, identities, fork))) continue
       kept.push(summary)
     }
-    const token = agentToken(identities)
     if (token === undefined) return kept
-    const own = yield* agentOwn(userId, chatId, leaf, token, identities)
-    return yield* agentRows(sql, chatId, leaf, token, kept, own)
+    return yield* agentRows(sql, chatId, leaf, token, kept, own.filter((s) => !blocked.has(s.id)))
   })
 
   /**

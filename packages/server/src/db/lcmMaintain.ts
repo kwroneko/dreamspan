@@ -1,3 +1,4 @@
+import { noteAccessAt } from "./lcmNotes.ts"
 import type { MaintenancePlanner } from "../lcm/planning.ts"
 import { rerunRequests, summaryChoices } from "./lcmFork.ts"
 import { viewAt } from "./forkState.ts"
@@ -76,8 +77,9 @@ export const maintain = (
         WHERE chat_id = ${chatId} AND (fork_id IS NULL OR fork_id=${fork}) AND status IN ('pending', 'processing') AND batch_id IS NOT NULL
           AND audience_json IS ${audience}`).map((r) => r.batch_id)
     )
-    const rows = yield* sql<{ id: string; status: string }>`${onPath}
-      SELECT s.id, s.status FROM path CROSS JOIN summaries s INDEXED BY summaries_last_slot ON s.last_slot_id = path.id
+    const allowed = yield* noteAccessAt(sql, chatId, leaf, identities)
+    const rows = yield* sql<{ id: string; status: string; note_ids_json: string | null }>`${onPath}
+      SELECT s.id, s.status, s.note_ids_json FROM path CROSS JOIN summaries s INDEXED BY summaries_last_slot ON s.last_slot_id = path.id
       WHERE s.chat_id = ${chatId} AND s.sealed = 1 AND s.status IN ('complete', 'truncated', 'superseded', 'failed')
         AND s.audience_json IS ${audience}
       ORDER BY s.last_slot_id,s.rowid`
@@ -94,7 +96,7 @@ export const maintain = (
         rows.map((r) => r.id)
       )
     for (const row of rows) {
-      if (!(yield* valid(row.id))) continue
+      if ((row.status !== "failed" && !allowed(row.note_ids_json)) || !(yield* valid(row.id))) continue
       const summary = yield* readSummary(sql, userId, row.id, undefined, memo, shown ?? undefined)
       if (
         shown ? summary.to - summary.from + 1 < summary.slotCount : summary.to - summary.from + 1 !== summary.slotCount

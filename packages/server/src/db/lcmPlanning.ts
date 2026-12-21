@@ -1,4 +1,5 @@
 import {isStretchView} from "./knowers.ts"
+import { blockedSummaries, combinedNotes, excludedNotes, noteAccess } from "./lcmNotes.ts"
 import { agentToken, characterIds } from "@dreamspan/shared/agentAudience.ts"
 import { stageInputStamp } from "./stageInputs.ts"
 import { firstStagePosition, stageContexts, stageStateAt } from "./stageAudience.ts"
@@ -481,7 +482,7 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
         }
         const shown = (yield* pathView(sql, chatId, leafSlotId)) ?? undefined
         const held = yield* failedHold(sql, userId, chatId, path, shown, audience)
-        const covered = yield* completedCoverage(sql, userId, chatId, path, shown, audience)
+        const covered = yield* completedCoverage(sql, userId, chatId, path, leafSlotId, shown, audience)
         // The shared plan ends a chunk before each view's first message it didn't know.
         const cuts = new Set(
           !identities ? path.filter((s) => characters.some((v) => v.unknownFrom === s.position)).map((s) => s.id) : []
@@ -556,8 +557,9 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
         const allIds = job.audience === null ? undefined : audienceIds(job.audience)
         const token = agentToken(allIds)
         const identities = characterIds(allIds)
+        const atLeaf = yield* stageStateAt(sql, job.chatId, job.leafSlotId)
         const context = token
-          ? (yield* stageContexts(sql, userId, yield* stageStateAt(sql, job.chatId, job.leafSlotId))).find(
+          ? (yield* stageContexts(sql, userId, atLeaf)).find(
               (c) => c.token === token && c.stage.continuity === "persistent"
             )
           : undefined
@@ -566,6 +568,8 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
             reason: "invalid_document",
             message: "This persistent agent is no longer active."
           })
+        const excluded = excludedNotes(atLeaf.noteAudiences, context?.noteAgent)
+        const allowed = noteAccess(excluded)
         const stageOptions = context
           ? {
               stageKind: context.stage.kind,
@@ -613,6 +617,13 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
                 )
               )
             )
+          // A queued condensation may predate a routing change. Even an edited or copied
+          // child must be safe before any part of its text enters this request.
+          if ((yield* blockedSummaries(sql, children, allowed)).size)
+            return yield* new AssemblyFailed({
+              reason: "invalid_document",
+              message: "The audience for a condensation input changed."
+            })
           if (token) {
             const privateFrom = yield* firstStagePosition(sql, job.chatId, job.lastSlotId, token)
             if (
@@ -660,7 +671,7 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
           chatId: job.chatId,
           next: true,
           cut: job.lastSlotId,
-          summaryBefore: { slot: chain[0]!.previous, depth: chain[0]!.position - 1 },
+          summaryBefore: { slot: chain[0]!.previous, depth: chain[0]!.position - 1, noteLeaf: job.leafSlotId },
           partialBatch: true,
           ...(job.level > 1
             ? { condense: { children, cursor: job.lastSlotId, cursorDepth: chain.at(-1)!.position } }
@@ -704,7 +715,7 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
         const ordinaryStoryOnly =
           !token &&
           !transcriptSummary &&
-          (yield* stageContexts(sql, userId, yield* stageStateAt(sql, job.chatId, job.leafSlotId))).some(
+          (yield* stageContexts(sql, userId, atLeaf)).some(
             (c) => c.stage.kind === "reply" && c.stage.continuity === "persistent"
           )
         const liveCompactionPrefix =
@@ -720,7 +731,7 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
                 chatId: job.chatId,
                 next: true,
                 cut: job.lastSlotId,
-                summaryBefore: { slot: chain[0]!.previous, depth: chain[0]!.position - 1 },
+                summaryBefore: { slot: chain[0]!.previous, depth: chain[0]!.position - 1, noteLeaf: job.leafSlotId },
                 partialBatch: true,
                 ...(context ? stageOptions : { workshopHistory: true as const }),
                 ...(job.modelJson
@@ -751,7 +762,11 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
         const [pinned] = yield* sql<{
           prefix_json: string | null
         }>`SELECT prefix_json FROM summarization_jobs WHERE id=${jobId}`
-        const prefix = !context && pinned?.prefix_json ? (JSON.parse(pinned.prefix_json) as SummaryPrefix) : undefined
+        const saved = !context && pinned?.prefix_json ? (JSON.parse(pinned.prefix_json) as SummaryPrefix) : undefined
+        const prefix =
+          saved && (!excluded.length || (saved.noteInputs && !saved.noteInputs.some((id) => excluded.includes(id))))
+            ? saved
+            : undefined
         const selector = assembler.summaryStyles.get("settings")
         if (!selector)
           return yield* new AssemblyFailed({
@@ -923,6 +938,7 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
             },
             summaryJob: {
               id: jobId,
+              ...(excluded.length ? { excludedNotes: excluded } : {}),
               ...(token
                 ? {
                     stageInputs: yield* stageInputStamp(
@@ -999,10 +1015,22 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
                 : []
             )
           : []
+        const noteInputs = yield* combinedNotes(sql, built.noteInputs ?? [], [
+          ...new Set([
+            ...children.map((s) => s.id),
+            ...built.pieces.flatMap(({ messages, source }) =>
+              messages.length && source.kind === "summary" ? [source.id] : []
+            )
+          ])
+        ])
+        const dependencies = { noteInputs, ...(stagePrior.length ? { stagePrior } : {}) }
         const snapshot: ContextSnapshot = {
           ...built,
           sources: sources.pins(),
-          ...(stagePrior.length && built.summaryJob ? { summaryJob: { ...built.summaryJob, stagePrior } } : {})
+          summaryJob: { ...built.summaryJob!, ...dependencies },
+          ...(built.summaryAssembly
+            ? { summaryAssembly: { ...built.summaryAssembly, job: { ...built.summaryAssembly.job, ...dependencies } } }
+            : {})
         }
         const taken = yield* fitSummaryOutput(snapshot)
         const wire = taken.inputs.model ? wireContext(taken.request, taken.inputs.model) : undefined

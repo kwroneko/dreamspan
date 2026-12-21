@@ -35,7 +35,8 @@ export const completeEmpty = (
       status: "complete",
       batch_id: batchId,
       created_at: now,
-      audience_json: job?.audience_json ?? null
+      audience_json: job?.audience_json ?? null,
+      note_ids_json: "[]"
     })}`
     for (const [ordinal, input] of inputs.entries())
       yield* sql`INSERT INTO summary_inputs ${sql.insert({ summary_id: id, ordinal, slot_id: input.slotId, version_id: input.versionId, amend_count: input.amendCount })}`

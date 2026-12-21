@@ -263,7 +263,7 @@ export function makeSummarizer(pool: boolean) {
                 userId: job.userId,
                 chatId: job.chatId,
                 ...(job.forkId ? { forkId: job.forkId } : {}),
-                leafSlotId: job.lastSlotId,
+                leafSlotId: job.leafSlotId,
                 stageId,
                 scopeKey: targetScope
               })

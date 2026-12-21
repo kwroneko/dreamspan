@@ -7,6 +7,7 @@ export interface SummaryPrefix {
   readonly pieces: readonly Piece[]
   /** Notes the reply's agent didn't receive (`ContextSnapshot.notesWithheld`). */
   readonly notesWithheld?: ContextSnapshot["notesWithheld"]
+  readonly noteInputs?: readonly string[]
 }
 
 const boundary = (snapshot: Pick<ContextSnapshot, "pieces" | "request">) =>
@@ -23,6 +24,9 @@ export const takeSummaryPrefix = (snapshot: ContextSnapshot): SummaryPrefix => {
   return {
     inputs: snapshot.inputs,
     frozen: snapshot.frozen,
+    // Older replies did not distinguish a read from a lookup. Keep their source ids as
+    // conservative dependencies, including historical card lookups.
+    noteInputs: snapshot.noteInputs ?? snapshot.sources?.notes?.flatMap((read) => read.found.map((n) => n.entity)) ?? [],
     ...(snapshot.notesWithheld ? { notesWithheld: snapshot.notesWithheld } : {}),
     request: {
       ...request,
@@ -45,6 +49,7 @@ export const applySummaryPrefix = (snapshot: ContextSnapshot, prefix?: SummaryPr
     JSON.stringify(prefix.inputs.preset) !== JSON.stringify(snapshot.inputs.preset) ||
     // A note kept from the summary may have shaped the reply's prefix, through a macro or lore as
     // well as by its own text (spec/NOTE-AUDIENCES.md): then the reply must not have had it either.
+    prefix.noteInputs?.some((id) => !snapshot.noteInputs?.includes(id)) ||
     (snapshot.notesWithheld ?? []).some((note) => !prefix.notesWithheld?.includes(note)) ||
     // The reply's names are the chat's cast now; a summary's are its range's (db/lcmRangeCast.ts).
     JSON.stringify(prefix.request.names) !== JSON.stringify(snapshot.request.names)

@@ -233,10 +233,10 @@ export const copyToAgent = Effect.fnUntraced(function* (
       revisions.set(text_id, revision)
     }
     yield* sql`INSERT INTO summaries (id, chat_id, level, selected_revision_id, first_slot_id, last_slot_id, slot_count,
-        status, rollout_id, batch_id, created_at, images_json, audience_json, input_token_count, swipe_of, swipe_pinned)
+        status, rollout_id, batch_id, created_at, images_json, audience_json, input_token_count, swipe_of, swipe_pinned, note_ids_json)
       SELECT ${id}, chat_id, level, ${revisions.get(member.shown_revision)!}, first_slot_id, last_slot_id, slot_count,
         CASE status WHEN 'superseded' THEN 'complete' ELSE status END, rollout_id, NULL, ${now}, images_json,
-        ${audience}, input_token_count, ${member.id === target.root ? null : ids.get(target.root)!}, 1
+        ${audience}, input_token_count, ${member.id === target.root ? null : ids.get(target.root)!}, 1, note_ids_json
       FROM summaries WHERE id=${member.id}`
     yield* sql`INSERT INTO summary_inputs (summary_id, ordinal, slot_id, version_id, amend_count)
       SELECT ${id}, ordinal, slot_id, version_id, amend_count FROM summary_inputs WHERE summary_id=${member.id}`

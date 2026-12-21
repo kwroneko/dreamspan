@@ -56,7 +56,7 @@ import { assemblyBudget, contextBudget, contextLimit, loreAllowance, loreBudget 
 import type { ChatMessage } from "@dreamspan/shared/macros/context.ts"
 import type { CardFields } from "@dreamspan/shared/macros/context.ts"
 import type { VariableEffect } from "@dreamspan/shared/macros/variables.ts"
-import { receivesNote } from "@dreamspan/shared/noteAudience.ts"
+import { isMoveCompanion, receivesNote } from "@dreamspan/shared/noteAudience.ts"
 import {
   branchOwned,
   type ChatState,
@@ -578,7 +578,11 @@ const notesStage: AssemblerStage = {
       )
       // Before anything reads a note: macros, replacements, lore and placement see only its own agent's.
       const agent = assembly.request.noteAgent
-      const received = notes.filter((note) => receivesNote(state.noteAudiences, note, agent))
+      const excluded = assembly.request.summaryJob?.excludedNotes
+      const received = notes.filter(
+        (note) =>
+          isMoveCompanion(note.doc) || (!excluded?.includes(note.entity) && receivesNote(state.noteAudiences, note, agent))
+      )
       const withheld = notes.filter((note) => !received.includes(note))
       const switches = switchesOf(need(assembly, "events"), notes)
       if (withheld.length > 0) {
@@ -607,9 +611,8 @@ const notesStage: AssemblerStage = {
       ) {
         // Moving a passage changes the shared definition, even when a summary omits
         // notes. Dropping its replacement would restore the private original field.
-        assembly.notes = active.filter(
-          (note) => typeof note.doc.move_group === "string" && note.doc.replaces !== undefined
-        )
+        assembly.omitNotes = true
+        assembly.notes = active.filter((note) => isMoveCompanion(note.doc))
         return assembly
       }
       assembly.notes = active
@@ -670,6 +673,10 @@ const noteGateStage = sync("note-gate", (assembly) => {
       need(assembly, "macros").verbatim(`note:${note.entity}`, noteSource(assembly, note), "")
   }
   assembly.notes = active.filter((note) => holds.get(note.entity))
+  // Capture before replacements consume notes and before lore and macros can move their
+  // effects into pieces with completely different sources.
+  if (assembly.request.summaryJob?.withPreset !== false)
+    for (const note of assembly.notes) (assembly.noteInputs ??= new Set<string>()).add(note.entity)
 })
 
 const modeOf = (state: ChatState): Mode => ({
@@ -720,15 +727,26 @@ const namesFor = (state: ChatState, cast: Cast): Names => {
 const macroCard = (
   cast: Cast,
   notes: ReadonlyArray<NoteInput> | undefined,
-  events: ReadonlyArray<PositionedEvent> = []
+  events: ReadonlyArray<PositionedEvent> = [],
+  inputs?: Set<string>
 ) => {
   const card = cast.characters[0]
-  return cardFields(
+  const fields = cardFields(
     card,
     cast.personas,
     characterNoteText(notes, card?.entity),
-    notes?.filter((note) => noteConditionHolds(note, cast, events))
+    notes?.filter((note) => noteConditionHolds(note, cast, events)),
+    inputs
   )
+  if (!inputs || !card || !fields.depthPrompt) return fields
+  const text = fields.depthPrompt
+  Object.defineProperty(fields, "depthPrompt", {
+    get() {
+      for (const note of notes ?? []) if (characterNoteText([note], card.entity)) inputs.add(note.entity)
+      return text
+    }
+  })
+  return fields
 }
 
 const macrosStage = sync("macros", (assembly) => {
@@ -748,7 +766,7 @@ const macrosStage = sync("macros", (assembly) => {
   }
   assembly.macros = makeMacroEnvironment(assembly, {
     names: namesFor(need(assembly, "state"), cast),
-    card: macroCard(cast, assembly.notes, events),
+    card: macroCard(cast, assembly.notes, events, (assembly.noteInputs ??= new Set<string>())),
     collapseNewlines: preset.collapse_newlines === true,
     messages: [],
     model: assembly.model?.key ?? "",
@@ -761,6 +779,7 @@ const macrosStage = sync("macros", (assembly) => {
     // path that are due by their condition, in note order, never the summaries; a note that is off
     // sends nothing anywhere. A condition can change from turn to turn, so then it's never cached.
     summary: filled,
+    summaryNotes: switchedOn.map((note) => note.entity),
     summaryVolatile: written.some((note) => noteCondition(note.doc).when !== "always"),
     // Who the model writes as, and the direction (DESIGN §2.2); a summary has neither.
     ...(assembly.request.summarizing
@@ -1052,7 +1071,7 @@ const positionOf = (
   state: ChatState,
   events: ReadonlyArray<PositionedEvent>,
   received: (state: ChatState, note: NoteInput) => boolean,
-  current: ChatState["noteAudiences"]
+  current: ChatState["noteAudiences"], inputs:Set<string>
 ) =>
   Effect.gen(function* () {
     const sources = yield* AssemblySources
@@ -1063,7 +1082,7 @@ const positionOf = (
     const position: Position = {
       cast,
       names: namesFor(state, cast),
-      card: macroCard(cast, notes, events),
+      card: macroCard(cast, notes, events,inputs),
       restrictedCard: notes.some(
         (note) => !receivesNote(state.noteAudiences, note, undefined) || !receivesNote(current, note, undefined)
       )
@@ -1084,12 +1103,16 @@ const resolveStage: AssemblerStage = {
       const events = need(assembly, "events")
       // A note taken from this agent since doesn't come back through an older message's macros.
       const current = need(assembly, "state").noteAudiences
+      const inputs = (assembly.noteInputs ??= new Set<string>())
       const received = (then: ChatState, note: NoteInput) =>
-        [then.noteAudiences, current].every((audiences) => receivesNote(audiences, note, assembly.request.noteAgent))
+        isMoveCompanion(note.doc) ||
+        (!assembly.omitNotes &&
+          !assembly.request.summaryJob?.excludedNotes?.includes(note.entity) &&
+          [then.noteAudiences, current].every((audiences) => receivesNote(audiences, note, assembly.request.noteAgent)))
       const positions = new Map<string, Position>([
         [
           positionKey(need(assembly, "state"), events),
-          { cast, names: env.names, card: macroCard(cast, assembly.notes, events) }
+          { cast, names: env.names, card: macroCard(cast, assembly.notes, events, inputs) }
         ]
       ])
       // Older messages that weren't read still count for the macros that number messages.
@@ -1119,7 +1142,7 @@ const resolveStage: AssemblerStage = {
           const before = withWritten().filter((e) => e.depth === null || e.depth < entry.depth)
           const state = foldState(before.map((e) => e.event))
           const key = positionKey(state, before)
-          const position = positions.get(key) ?? (yield* positionOf(state, before, received, current))
+          const position = positions.get(key) ?? (yield* positionOf(state, before, received, current, inputs))
           positions.set(key, position)
           const speaker = speakerOf(entry, position.cast)
           const own = speaker && !position.cast.personas.includes(speaker) ? { char: modelName(speaker.doc) } : {}

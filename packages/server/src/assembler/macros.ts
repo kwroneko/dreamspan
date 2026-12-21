@@ -86,8 +86,10 @@ export const cardFields = (
   /** The persona, or a summary's personas (each it was written with), `{{persona}}` covering each. */
   persona: CardInput | ReadonlyArray<CardInput> | undefined,
   depthPrompt?: string,
-  notes: ReadonlyArray<NoteInput> = []
+  notes: ReadonlyArray<NoteInput> = [],
+  inputs?: Set<string>
 ) => {
+  const dependencies = new Map<string, string[]>()
   const effective = (value: CardInput | undefined) => {
     if (!value) return value
     const doc = { ...value.doc }
@@ -101,6 +103,10 @@ export const cardFields = (
       )
         continue
       seen.add(target.field)
+      if (inputs) {
+        const key = value === card ? target.field : "persona"
+        dependencies.set(key, [...(dependencies.get(key) ?? []), note.entity])
+      }
       doc[target.field] = note.doc.own_position
         ? ""
         : note.doc.content.replace(/\{\{\s*original\s*\}\}/gi, () => value.doc[target.field])
@@ -136,6 +142,24 @@ export const cardFields = (
         }
       : {})
   }
+  // Historical templates read card fields lazily. Merely loading an old card is not a read
+  // of every replacement in its definition.
+  if (inputs)
+    for (const [field, ids] of dependencies) {
+      const names: Record<string, keyof CardFields> = {
+        mes_example: "mesExamples",
+        system_prompt: "systemPrompt",
+        post_history_instructions: "postHistoryInstructions"
+      }
+      const key = names[field] ?? field
+      const text = fields[key as keyof CardFields]
+      Object.defineProperty(fields, key, {
+        get() {
+          for (const id of ids) inputs.add(id)
+          return text
+        }
+      })
+    }
   return fields
 }
 
@@ -153,6 +177,7 @@ export const makeMacroEnvironment = (
     readonly chatId: string
     readonly variables: Readonly<Record<string, unknown>>
     readonly summary: string
+    readonly summaryNotes?: readonly string[]
     /** Whether `{{summary}}` can change from turn to turn: a summary note with a condition. */
     readonly summaryVolatile?: boolean
     /** `{{speaker}}` and `{{direction}}` (DESIGN §2.2); absent, they stay as written. */
@@ -222,6 +247,15 @@ export const makeMacroEnvironment = (
     if (sharedWork?.remaining === 0) return { text: "", readsVariables: false, readsVolatile: false }
     let readsVariables = false
     let readsVolatile = false
+    if (setup.summaryNotes?.length && context.summary) {
+      const summary = context.summary
+      Object.defineProperty(context, "summary", {
+        get() {
+          for (const id of setup.summaryNotes ?? []) (assembly.noteInputs ??= new Set<string>()).add(id)
+          return summary
+        }
+      })
+    }
     // A public note can read a private variable and independently write a public one.
     // Keep only the dependent expression's writes local, including copies of those writes.
     const observe =

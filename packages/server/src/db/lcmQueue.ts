@@ -1,3 +1,4 @@
+import { blockedSummaries, noteAccessAt } from "./lcmNotes.ts"
 import { agentToken } from "@dreamspan/shared/agentAudience.ts"
 import { selectSummaryLayer } from "./lcmLayer.ts"
 import { listed, listedSql } from "./listedChats.ts"
@@ -108,16 +109,19 @@ export const makeLcmQueueHandlers = Effect.gen(function* () {
       readonly sourceRevisionId?: string | undefined
       readonly rerunIds?: ReadonlyArray<string> | undefined
     },
+    allowed: (json: string | null) => boolean,
     view: Parameters<typeof readSummary>[5]
   ) =>
     Effect.gen(function* () {
       if (work.rerunIds?.length || !work.sourceSummaryId || !work.sourceRevisionId) return false
-      const done = yield* sql<{ result: string }>`SELECT result_summary_id AS result FROM summarization_jobs
+      const done = yield* sql<{ result: string; notes: string | null }>`SELECT result_summary_id AS result,
+          (SELECT note_ids_json FROM summaries WHERE id=result_summary_id) AS notes FROM summarization_jobs
         WHERE chat_id=${chatId} AND (fork_id IS NULL OR fork_id=${fork}) AND audience_json IS ${audience}
           AND source_summary_id=${work.sourceSummaryId} AND source_revision_id=${work.sourceRevisionId}
           AND level=${work.level} AND first_slot_id=${work.first} AND last_slot_id=${work.last}
           AND status='complete' AND result_summary_id IS NOT NULL`
       for (const row of done) {
+        if (!allowed(row.notes)) continue
         const result = yield* readSummary(sql, userId, row.result, undefined, undefined, view).pipe(
           Effect.catchTag("NotFound", () => Effect.succeed(null))
         )
@@ -173,6 +177,7 @@ export const makeLcmQueueHandlers = Effect.gen(function* () {
         // A fork that shows inserted slots compares positions on its display path (spec/MESSAGE-INSERT.md §3.4).
         const shown = yield* pathView(sql, chatId, leafSlotId)
         const valid = lineageValidator(sql, userId, shown ?? undefined)
+        const allowed = yield* noteAccessAt(sql, chatId, leafSlotId, identities)
         const batchId = uuidv7(),
           now = Date.now(),
           result: SummaryJob[] = []
@@ -202,6 +207,7 @@ export const makeLcmQueueHandlers = Effect.gen(function* () {
               fork,
               audience,
               { ...chunk, level: 1, first: chain[0]!.id, last: chain.at(-1)!.id },
+              allowed,
               shown ?? undefined
             )
           )
@@ -209,8 +215,8 @@ export const makeLcmQueueHandlers = Effect.gen(function* () {
           // Already summarized: a fresh level-1 summary over any of these slots. A rewrite of a stale
           // summary is its own range's business, so overlapping fresh ones don't make it redundant.
           if (!chunk.refresh) {
-            const owners = yield* sql<{ id: string; last_slot_id: string }>`
-              SELECT DISTINCT s.id,s.last_slot_id FROM summary_inputs i JOIN summaries s ON s.id = i.summary_id
+            const owners = yield* sql<{ id: string; last_slot_id: string; notes: string | null }>`
+              SELECT DISTINCT s.id,s.last_slot_id,s.note_ids_json AS notes FROM summary_inputs i JOIN summaries s ON s.id = i.summary_id
               WHERE i.slot_id IN ${
                 shown
                   ? sql.in(chain.map((c) => c.id))
@@ -234,6 +240,7 @@ export const makeLcmQueueHandlers = Effect.gen(function* () {
             let covered = false
             for (const owner of owners)
               if (
+                allowed(owner.notes) &&
                 (yield* ownerShown(owner.last_slot_id)) &&
                 (yield* valid(owner.id)) &&
                 (yield* readSummary(sql, userId, owner.id, undefined, undefined, shown ?? undefined)).fresh
@@ -323,6 +330,7 @@ export const makeLcmQueueHandlers = Effect.gen(function* () {
         // Agent parents may include inherited revisions from the selected layer.
         const audience = key ?? null
         const ids = audience ? audienceIds(audience) : undefined
+        const allowed = yield* noteAccessAt(sql, chatId, leafSlotId, ids)
         const inherited =
           ids && agentToken(ids)
             ? (yield* selectSummaryLayer(sql, userId, chatId, leafSlotId, true, { identities: ids })).summaries
@@ -356,6 +364,8 @@ export const makeLcmQueueHandlers = Effect.gen(function* () {
           const children: Array<Summary> = []
           for (const id of job.children)
             children.push(inherited.find((s) => s.id === id) ?? (yield* readSummary(sql, userId, id)))
+          if ((yield* blockedSummaries(sql, children, allowed)).size)
+            return yield* reject("EnqueueCondensations", "The audience for a condensation input changed.")
           const first = children[0],
             last = children.at(-1)
           if (!first || !last || children.length < 2)
@@ -405,6 +415,7 @@ export const makeLcmQueueHandlers = Effect.gen(function* () {
               fork,
               audience,
               { ...job, first: first.firstSlotId, last: last.lastSlotId },
+              allowed,
               shown ?? undefined
             )
           )

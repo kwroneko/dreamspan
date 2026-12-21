@@ -213,7 +213,7 @@ describe("0002_files", () => {
           "unified_routers_and_ephemeral_tail",
           "workshop_inputs",
           "summary_sources",
-          "stage_provenance"
+          "stage_provenance", "lcm_note_inputs"
         ]
       )
       // The existing row is kept, an image by default.
@@ -633,7 +633,7 @@ it.effect("fresh defaults include composer guidance, branch additions and global
       "0053_unified_routers_and_ephemeral_tail",
       "0054_workshop_inputs",
       "0055_summary_sources",
-      "0056_stage_provenance"
+      "0056_stage_provenance", "0057_lcm_note_inputs"
     ])
   }).pipe(Effect.provide(layer()))
 )

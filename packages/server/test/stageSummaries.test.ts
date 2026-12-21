@@ -6,6 +6,7 @@ import { assert } from "@effect/vitest"
 import { Effect } from "effect"
 import type { ForkId } from "@dreamspan/shared/chat.ts"
 import { builtinModelSlot, builtinPresetSlot } from "@dreamspan/shared/builtins/slots.ts"
+import { newChatNote } from "@dreamspan/shared/editing.ts"
 import { stageToken } from "@dreamspan/shared/agentAudience.ts"
 import { WORKFLOW_SCHEMA_VERSION, type WorkflowStage } from "@dreamspan/shared/docs/workflow.ts"
 import { cardDoc } from "./support/docs.ts"
@@ -30,9 +31,9 @@ const stage = (id: string, extra: Partial<WorkflowStage> = {}): WorkflowStage =>
 })
 
 /** Eight messages, the first two summarized for the chat; Research and Critic keep histories, Prep doesn't. */
-const setup = (server: Parameters<typeof lcmHarness>[0], persistentWriter = false) =>
+const setup = (server: Parameters<typeof lcmHarness>[0], persistentWriter = false, withNotes = false) =>
   Effect.gen(function* () {
-    const h = yield* lcmHarness(server, { messages: 8, summarizer: () => ({ text: "The road runs on." }) })
+    const h = yield* lcmHarness(server, { messages: 8, settings: { withNotes }, summarizer: () => ({ text: "The road runs on." }) })
     const workflow = yield* h.api.CreateWorkflow({
       label: "Agents",
       doc: {
@@ -514,5 +515,116 @@ lcmTest("copies follow the exact source group and character even over identical 
       coverage.summaries.map((s) => s.id),
       [shared!.id]
     )
+  })
+)
+
+const withSummaryNote = (server: Parameters<typeof lcmHarness>[0]) =>
+  Effect.gen(function* () {
+    const setupResult = yield* setup(server, false, true)
+    const { h, main, leafSlotId } = setupResult
+    const base = { userId: h.userId, chatId: h.chat.id, forkId: main }
+    const { ref } = yield* h.writer.CreateEntity({
+      userId: h.userId,
+      kind: "note",
+      label: "Ledger",
+      subtitle: "",
+      doc: { ...newChatNote(h.chat.id, "Ledger"), content: "THE HIDDEN LEDGER" } as never,
+      schemaVersion: 1,
+      origin: "user",
+      sourcePath: null
+    })
+    const note = ref.entityId
+    const route = (agents: readonly string[] | null) =>
+      h.writer.SetNoteAudience({ ...base, slotId: leafSlotId, note, agents })
+    const toggle = (index: number, active: boolean) =>
+      h.writer.AddStateEvent({
+        ...base,
+        slotId: h.rows[index]!.slotId,
+        versionId: null,
+        scope: null,
+        data: active ? { key: "note.activate", value: { note } } : { key: "note.deactivate", value: { note } }
+      })
+    yield* toggle(2, true)
+    return { ...setupResult, base, note, route, toggle }
+  })
+
+lcmTest("retargeting a note removes only dependent coverage and rebuilds an earlier chunk without it", (server) =>
+  Effect.gen(function* () {
+    const { h, route, note, layer, ref, main, leafSlotId, base, toggle } = yield* withSummaryNote(server)
+    const [clean] = yield* layer()
+    yield* h.enqueue(2, 3)
+    yield* h.runNext
+    assert.include(JSON.stringify(h.mock.requests().at(-1)!.body), "THE HIDDEN LEDGER")
+    const [, affected] = yield* layer("research")
+    const { summary: copy } = yield* h.api.EditSummary({
+      summaryId: affected!.id,
+      forkId: main,
+      stageId: "research",
+      content: "Research's edited ledger.",
+      expectedRowVersion: affected!.rowVersion,
+      commitDraft: null
+    })
+    yield* toggle(4, false)
+    yield* h.enqueue(4, 5)
+    yield* h.runNext
+    const children = (yield* layer()).slice(1).map((s) => s.id)
+    assert.lengthOf(children, 2)
+    yield* h.writer.EnqueueCondensations({
+      ...base,
+      leafSlotId,
+      requestClass: "interactive",
+      jobs: [{ level: 2, children, target: 100, eager: false }]
+    })
+    yield* h.runNext
+    assert.strictEqual((yield* layer()).at(-1)!.level, 2)
+    // The third leaf got the note only through continuity. The parent and copy retain it too.
+    const [inputs] = yield* fixtureSql(h.dataDir, [
+      {
+        sql: `SELECT s.id, s.note_ids_json, json_extract(p.snapshot_meta_json, '$.summaryJob.noteInputs') AS notes
+          FROM summaries s JOIN rollout_payloads p ON p.rollout_id=s.rollout_id WHERE s.chat_id=? AND s.sealed=1`,
+        params: [h.chat.id]
+      }
+    ])
+    assert.isTrue(inputs!.some((r) => r.id === copy.id))
+    assert.lengthOf(inputs!, 5)
+    for (const row of inputs!) {
+      assert.strictEqual(row.note_ids_json, JSON.stringify(row.id === clean!.id ? [] : [note]))
+      assert.strictEqual(row.notes, row.note_ids_json)
+    }
+    yield* route([`${ref}/critic`])
+    for (const stage of [undefined, "research"])
+      assert.deepEqual((yield* layer(stage)).map((s) => s.id), [clean!.id])
+    assert.strictEqual((yield* layer("critic")).at(-1)!.level, 2)
+    // The old leaf is still fresh by message lineage. It must not block a replacement job.
+    const retry = yield* h.enqueue(2, 3)
+    assert.isDefined(retry)
+    yield* h.runNext
+    assert.notInclude(JSON.stringify(h.mock.requests().at(-1)!.body), "THE HIDDEN LEDGER")
+    assert.strictEqual((yield* layer()).at(-1)!.to, 4)
+  })
+)
+
+lcmTest("native compactions and their converted text follow the same note audience", (server) =>
+  Effect.gen(function* () {
+    const { h, main, base, leafSlotId, layer, route, ref, note } = yield* withSummaryNote(server)
+    const pins = yield* (yield* inlineRequests(h))("research")
+    assert.include(pins.noteSources!.notes, note)
+    const native = yield* h.writer.RecordInlineProviderCompaction({
+      ...base,
+      ...pins,
+      scopeKey: "synthetic",
+      providerKind: "anthropic",
+      format: "anthropic_compaction",
+      contentText: "The ledger was hidden.",
+      payloadJson: "{}"
+    })
+    const at = { chatId: h.chat.id, forkId: main, leafSlotId, stageId: "research" }
+    const converted = yield* h.api.ConvertProviderCompaction({ ...at, compactionId: native!.id })
+    yield* route([`${ref}/research`])
+    assert.strictEqual((yield* layer("research"))[0]!.id, converted.summaryId)
+    assert.lengthOf(yield* h.api.ListProviderCompactions(at), 1)
+    yield* route(["main"])
+    assert.isEmpty(yield* h.api.ListProviderCompactions(at))
+    assert.deepEqual((yield* layer("research")).map((s) => s.id), (yield* layer()).map((s) => s.id))
   })
 )

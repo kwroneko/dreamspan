@@ -1,3 +1,4 @@
+import { combinedNotes, noteAccessAt } from "./lcmNotes.ts"
 // Storage operations for Thinking Preservation, immutable per-turn reminders, provider-native
 // compactions, and per-stage persistent workflow rollout chains (spec/THINKING-PRESERVATION.md).
 // Runs inside the database writer/reader workers; never touches SQLite on the main thread.
@@ -204,6 +205,7 @@ const validPrior = (sql: SqlClient.SqlClient, chatId: string, token: string, pri
   }).pipe(Effect.catchTag("NotFound", () => Effect.succeed(false)))
 
 interface CompactionRow {
+  readonly note_ids_json: string | null
   readonly prior?: Prior
   readonly id: string
   readonly chat_id: string
@@ -254,7 +256,13 @@ export const validCompactionsOnPath = (
   sql: SqlClient.SqlClient,
   chatId: string,
   path: ReadonlyArray<PathSlotInfo>,
-  options: { readonly stageId?: string; readonly scopeKey?: string; readonly activeOnly?: boolean } = {}
+  options: {
+    readonly stageId?: string
+    readonly scopeKey?: string
+    readonly activeOnly?: boolean
+    readonly noteLeaf?: string | null
+    readonly noteAgent?: string
+  } = {}
 ) =>
   Effect.gen(function* () {
     if (path.length === 0) return [] as ReadonlyArray<CompactionRow>
@@ -271,9 +279,17 @@ export const validCompactionsOnPath = (
         AND (${options.scopeKey ?? null} IS NULL OR scope_key = ${options.scopeKey ?? ""})
         AND (${options.activeOnly ? 1 : 0} = 0 OR status = 'active')
       ORDER BY created_at DESC, id DESC`
+    if (!rows.length) return []
+    const allowed = yield* noteAccessAt(
+      sql,
+      chatId,
+      options.noteLeaf ?? path.at(-1)!.slotId,
+      [options.stageId ?? ""],
+      options.noteAgent
+    )
     const valid: Array<CompactionRow> = []
     for (const row of rows) {
-      if (row.converted_here && options.activeOnly) continue
+      if (!allowed(row.note_ids_json) || (row.converted_here && options.activeOnly)) continue
       const first = bySlot.get(row.first_slot_id)
       const last = bySlot.get(row.last_slot_id)
       if (!first || !last || last.index < first.index) continue
@@ -597,12 +613,13 @@ export const makeThinkingPreservationWriteHandlers = (bin: Bin) =>
             fork_id: string | null
             level: number
             claim_epoch: number
+            leaf_slot_id: string
             rollout_id: string | null
             first_slot_id: string
             last_slot_id: string
             audience_json: string | null
           }>`
-            SELECT j.chat_id, j.fork_id, j.level, j.claim_epoch, j.rollout_id, j.first_slot_id, j.last_slot_id, j.audience_json
+            SELECT j.chat_id, j.fork_id, j.level, coalesce(j.leaf_slot_id, j.last_slot_id) AS leaf_slot_id, j.claim_epoch, j.rollout_id, j.first_slot_id, j.last_slot_id, j.audience_json
             FROM summarization_jobs j JOIN chats c ON c.id = j.chat_id
             WHERE j.id = ${jobId} AND c.owner_user_id = ${userId} AND c.deleted_at IS NULL AND j.status = 'processing'`
           if (!job) return yield* new NotFound({ entity: "summary job", id: jobId })
@@ -685,6 +702,7 @@ export const makeThinkingPreservationWriteHandlers = (bin: Bin) =>
           }> = validInputs
           if (parentCompactionId) {
             const validParents = yield* validCompactionsOnPath(sql, job.chat_id, path, {
+              noteLeaf: job.leaf_slot_id,
               stageId,
               scopeKey,
               activeOnly: true
@@ -743,9 +761,11 @@ export const makeThinkingPreservationWriteHandlers = (bin: Bin) =>
           }
           const id = uuidv7()
           const now = Date.now()
+          const notes = yield* combinedNotes(sql, frozen?.noteInputs ?? null, [], parentCompactionId)
           yield* sql`INSERT INTO provider_compactions ${sql.insert({
             id,
             chat_id: job.chat_id,
+            note_ids_json: notes ? JSON.stringify(notes) : null,
             scope_key: scopeKey,
             provider_kind: providerKind,
             model_id: modelId ?? null,
@@ -785,6 +805,7 @@ export const makeThinkingPreservationWriteHandlers = (bin: Bin) =>
         chatId,
         forkId,
         beforeSlotId,
+        noteSources,
         stagePrefix,
         scopeKey,
         providerKind,
@@ -801,6 +822,12 @@ export const makeThinkingPreservationWriteHandlers = (bin: Bin) =>
         Effect.gen(function* () {
           yield* ownedChat(sql, userId, chatId)
           const path = yield* activePathSlots(sql, chatId, beforeSlotId)
+          const notes = yield* combinedNotes(
+            sql,
+            noteSources?.notes ?? null,
+            noteSources?.summaries ?? [],
+            parentCompactionId ?? stagePrefix?.handoff ?? noteSources?.compaction
+          )
           let hash = coveredPrefixHash ?? null
           const token = persistentToken([stageId])
           if (stagePrefix && !token) return null
@@ -841,6 +868,7 @@ export const makeThinkingPreservationWriteHandlers = (bin: Bin) =>
             content_text: contentText ?? null,
             payload_json: payloadJson,
             covered_prefix_hash: hash,
+            note_ids_json: notes ? JSON.stringify(notes) : null,
             token_count: tokenCount ?? null,
             input_tokens: inputTokens ?? null,
             stage_id: stageId,
@@ -937,6 +965,7 @@ export const makeThinkingPreservationWriteHandlers = (bin: Bin) =>
             // What an agent's compaction read is the agent's: its summary is never the chat's.
             audience_json: token === undefined ? null : audienceKey([token]),
             input_token_count: row.input_tokens ?? null,
+            note_ids_json: row.note_ids_json,
             swipe_of: null,
             swipe_pinned: 1
           })}`
