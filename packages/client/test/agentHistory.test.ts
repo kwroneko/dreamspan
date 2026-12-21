@@ -265,6 +265,13 @@ describe("rows", () => {
     ])
   })
 
+  it("labels another workflow or viewer's recorded runs as past work even under a current summary", () => {
+    const past = turn(0, { run: { ...turn(0).run!, historicalOnly: true }, providerCovered: true })
+    expect(labels(historyRows([past], { continuity: "persistent", persistentFrom: null, through: 2 }))).toEqual([
+      "historical"
+    ])
+  })
+
   it("uses active provider coverage even outside the window, independent of historical markers", () => {
     const compacted = turn(1, {
       events: [{ ...event("native:1", "compaction", ""), compaction: { scope: "provider", opaque: true, model: null } }]

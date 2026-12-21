@@ -2,7 +2,7 @@
 // did along a branch, a page of story turns at a time. Read-only, in a group of its own:
 // AppCoreApi is at TypeScript's instantiation depth (TS2589).
 //
-// An agent is a workflow stage's id, or "" for Reply. Excerpts travel with a page; a long text, a
+// A stage id selects an agent in the current workflow, or "" for Reply. Excerpts travel with a page; a long text, a
 // call's arguments and its whole result are read when their row is opened. Signatures and encrypted
 // payloads are never sent.
 import { Schema } from "effect"
@@ -27,7 +27,7 @@ export const HistoryAgent = Schema.Struct({
   continuity: Schema.NullOr(HistoryContinuity),
   /** The first turn of this branch recorded as one persistent agent's; null: none. */
   persistentFrom: Schema.NullOr(Schema.Struct({ slotId: SlotId, position: Schema.Int })),
-  /** Its latest recorded turn on this branch; null: it never ran here. */
+  /** Its latest visible turn in this workflow and audience, if known. */
   last: Schema.NullOr(Schema.Struct({ slotId: SlotId, position: Schema.Int }))
 })
 export type HistoryAgent = typeof HistoryAgent.Type
@@ -57,9 +57,9 @@ export const HistoryEvent = Schema.Struct({
   status: Schema.optionalKey(Schema.Literals(["running", "waiting", "done", "error"])),
   /** A handoff's other end; absent when the record doesn't say. */
   stageId: Schema.optionalKey(Schema.String),
-  /** A later compaction in the same run stands in for it. */
+  /** An eligible compaction in the same run stands in for it. */
   compacted: Schema.optionalKey(Schema.Boolean),
-  /** A compaction's kind; `opaque`: the provider keeps its text unreadable. */
+  /** A compaction's kind; `opaque`: its text is unavailable in this view. */
   compaction: Schema.optionalKey(
     Schema.Struct({
       scope: Schema.Literals(["run", "provider"]),
@@ -77,6 +77,8 @@ export const HistoryRun = Schema.Struct({
   model: Schema.NullOr(Schema.String),
   /** Null: the run didn't record it. */
   continuity: Schema.NullOr(HistoryContinuity),
+  /** Its recorded workflow or audience does not establish membership in the current history. */
+  historicalOnly: Schema.optionalKey(Schema.Boolean),
   /** The inspector's stage for its saved request; null: a reply with one request of its own. */
   requestStageId: Schema.NullOr(Schema.String),
   background: Schema.Boolean,
@@ -143,7 +145,12 @@ export const HistoryEventDetail = Schema.Struct({
 })
 export type HistoryEventDetail = typeof HistoryEventDetail.Type
 
-const branch = { chatId: ChatId, forkId: Schema.optionalKey(Schema.NullOr(ForkId)) }
+const branch = {
+  chatId: ChatId,
+  forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
+  /** As in GetLcmState, the character whose private history is being reviewed. */
+  viewer: Schema.optionalKey(EntityId)
+}
 export const historyAttemptFields = {
   stageId: HistoryStageId,
   slotId: SlotId,

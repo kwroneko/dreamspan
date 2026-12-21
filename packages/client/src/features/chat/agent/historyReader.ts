@@ -267,7 +267,7 @@ const replayOf = (turn: HistoryTurn, continuity: "persistent" | "per_turn" | nul
   const { run } = turn
   if (run === null) return null
   const attempt = turn.attempts.find((a) => a.versionId === turn.versionId && a.rolloutId === run.rolloutId)
-  if (turn.excluded || attempt?.selected === false) return "historical"
+  if (run.historicalOnly || turn.excluded || attempt?.selected === false) return "historical"
   if (run.status === "running" || continuity === null) return null
   if (continuity === "per_turn" || run.continuity === "per_turn") return "historical"
   if (turn.position <= through || turn.providerCovered) return "summarized"
