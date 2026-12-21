@@ -1,3 +1,4 @@
+import type { ChatId } from "@dreamspan/shared/chat.ts"
 import { assert, it } from "@effect/vitest"
 import { stageToken } from "@dreamspan/shared/agentAudience.ts"
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
@@ -290,7 +291,7 @@ it.effect("every text chunk of the persistent Writer uses its workflow's summary
     for (const request of sent)
       assert.deepStrictEqual(request.attribution, {
         purpose: "summarize",
-        chatId: "workshop",
+        chatId: "workshop" as ChatId,
         rolloutId: "synthetic-run",
         summaryStageToken: stageToken("workflow", "")
       })
@@ -564,11 +565,11 @@ it.effect("uses on-demand native compaction mid-run, preserves post-cut steps, a
       reserve: 2048
     })
     assert.deepStrictEqual(compactCalls[0]?.attribution, {
-      chatId: "workshop",
+      chatId: "workshop" as ChatId,
       rolloutId: "run-native"
     })
     assert.deepStrictEqual(compactCalls.at(-1)?.attribution, {
-      chatId: "story",
+      chatId: "story" as ChatId,
       rolloutId: "run-story",
       summaryStageToken: stageToken("workflow", "scout")
     })
