@@ -496,7 +496,7 @@ export const makeGenerationWriteHandlers = Effect.gen(function* () {
             (yield* commitStageRun(sql, { userId, rolloutId, versionId, stage }, true)))
         // A rejected result is neither a completed fallback nor a recoverable stop. Keep the
         // distinction on the child itself so it survives restarts and split swipe copies.
-        const outcome = selected ? status : "stale"
+        const outcome = selected ? status : "discarded"
         const [usage] = yield* sql<{
           requests: number
           input: number | null

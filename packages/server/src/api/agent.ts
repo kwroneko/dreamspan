@@ -322,7 +322,7 @@ const agentVersionResumer = Effect.gen(function* () {
       // older checkpoint could repeat its tools. Don't auto-launch these stages on a sibling's resume.
       const staleBackground: string[] = []
       for (const [id, attempt] of pending) {
-        if (attempt.status !== "stale") continue
+        if (attempt.status !== "discarded") continue
         staleBackground.push(id)
         pending.delete(id)
       }

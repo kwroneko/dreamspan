@@ -918,7 +918,7 @@ describe("persistent stage replay", () => {
         const material = yield* reader.SplitSwipeMaterial({ userId, versionId })
         const rejected = material.sidecars!.find((s) => s.stageId === "ledger")!
         assert.include(rejected.transcript!, "finish_stage")
-        assert.strictEqual(rejected.status, "stale")
+        assert.strictEqual(rejected.status, "discarded")
         assert.isFalse(rejected.selected)
         assert.deepEqual(yield* chainAt(chatId, slotId, "ledger"), [])
         const { entry } = yield* reader.GetSlot({ userId, slotId })
