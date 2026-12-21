@@ -834,6 +834,7 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
               model,
               enabled: settings.enabled,
               withPreset: settings.withPreset,
+              withNotes: settings.withNotes,
               providerCompaction: settings.providerCompaction,
               thinkingMode,
               pathInputs,

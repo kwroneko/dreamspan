@@ -67,7 +67,7 @@ describe("a stage's part of a turn's transcript", () => {
       result("c", "read_messages")
     ]
     assert.deepEqual(backgroundCheckpoint(JSON.stringify([...run, said("partial", "aborted")])), run)
-    const withSystem = [{role:"system",content:"Setup",timestamp:0}, ...run]
+    const withSystem = [{role:"system",content:"Setup",timestamp:0}, ...run] as AgentMessage[]
     assert.deepEqual(backgroundCheckpoint(JSON.stringify(withSystem)),withSystem)
     assert.instanceOf(backgroundCheckpoint(JSON.stringify(run.slice(1))), StepNotResumable)
     assert.instanceOf(backgroundCheckpoint(JSON.stringify([...run, call("a", "edit_note")])), StepNotResumable)
@@ -443,7 +443,9 @@ describe("persistent stage replay", () => {
           assert.deepEqual(reminders.filter((r) => r.versionId === versionId).map((r) => r.content), briefs)
           const page = yield* api.ReadAgentHistory({ chatId, stageId, range: { _tag: "Bottom" } })
           const turn = page.turns.at(-1)!
-          assert.strictEqual(turn.run?.rolloutId, expected)
+          // A rerun appears live without taking over the selected result.
+          const running = turn.attempts.filter(a=>a.status==="running").at(-1)
+          assert.strictEqual(turn.run?.rolloutId, running?.rolloutId ?? expected)
           assert.deepEqual(turn.attempts.filter((a) => a.selected).map((a) => a.rolloutId), [expected])
         })
 

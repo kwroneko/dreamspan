@@ -1,3 +1,4 @@
+import { validatedStageTranscript } from "../agent/compaction.ts"
 import { agentToken } from "@dreamspan/shared/agentAudience.ts"
 import { latestNativeRunCompaction, workshopHistory } from "../agent/workshopHistory.ts"
 import { nativeRunCompactionMatchesPath } from "../agent/compaction.ts"
@@ -646,7 +647,7 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
           view,
           true,
           compactionScope,
-          settings.summaryBefore?.noteAudiences ?? noteAudiences ?? leaf
+          settings.summaryBefore?.noteAudiences ?? noteAudiences ?? leaf, leaf
         ).pipe(
           Effect.map((layer) =>
             settings.condense
@@ -1014,7 +1015,8 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
                     }
                   }
                 }
-                const trace = workshopHistory(stageTranscript, posted, {
+                const replay = storyAgent ? validatedStageTranscript(stageTranscript,undefined) : stageTranscript
+                const trace = workshopHistory(replay, posted, {
                   ...(nativeScopeKey !== undefined ? { nativeScopeKey } : {}),
                   ...(!validNative ? { ignoreNativeCompaction: true } : {})
                 })
@@ -1022,7 +1024,7 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
                   ? {
                       ...(trace.length > 0 ? { workshopHistory: trace } : {}),
                       ...(validNative ? { nativeRunCompaction: validNative } : {}),
-                      ...(storyAgent && stageTranscript.some((m) => m.role === "rpCompaction")
+                      ...(storyAgent && replay.some((m) => m.role === "rpCompaction" && !m.invalidated)
                         ? { compactedTrace: true as const }
                         : {}),
                       ...(edited ? { workshopEdited: true as const } : {})

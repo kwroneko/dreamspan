@@ -137,6 +137,7 @@ export const workshopCompactor: RunCompactor = {
         target: number
         enabled: boolean
         withPreset?: string
+        withNotes?: boolean
         providerCompaction?: import("@dreamspan/shared/lcmSettings.ts").CompactionMode | boolean
         thinkingMode?: "off" | "last_n" | "all"
         pathInputs?: ReadonlyArray<NativeCompactionInputStamp>
@@ -293,6 +294,7 @@ export const workshopCompactor: RunCompactor = {
       // A fork must summarize just its own work. Sending the live prefix here would
       // include the parent's conversation and the delegation itself in the summary input.
       const canReuseLivePrefix =
+        (!input.stage || settings.withNotes === true) &&
         forkAt < 0 &&
         summaryModel.modelId === model.modelId &&
         summaryModel.connectionId === model.connectionId &&
@@ -659,6 +661,7 @@ export const workshopCompactor: RunCompactor = {
             model: settings.model.key,
             changes: settings.changes,
             ...story,
+            ...(input.stage && (liveFits || active.some(s=>s.prefixBound || s.nativeCompaction)) ? {prefixBound:true as const} : {}),
             timestamp: Date.now()
           }
         }

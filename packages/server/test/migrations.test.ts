@@ -213,7 +213,7 @@ describe("0002_files", () => {
           "unified_routers_and_ephemeral_tail",
           "workshop_inputs",
           "summary_sources",
-          "stage_provenance", "lcm_note_inputs"
+          "stage_provenance", "lcm_note_inputs","run_boundaries"
         ]
       )
       // The existing row is kept, an image by default.

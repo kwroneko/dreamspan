@@ -723,7 +723,7 @@ export const layer = Layer.effect(
           )
             return yield* new GenerationFailed({
               class: "unavailable",
-              message: "The workflow changed before Resume started. Restore the original workflow and try again."
+              message: "The workflow changed before the run started. Restore the original workflow and try again."
             })
 
           if (profile.allowsOutside || (isCustomStoryPlanner && !storyWorkflowData?.explicit)) {

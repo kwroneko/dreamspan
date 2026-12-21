@@ -447,7 +447,7 @@ export const makeRolloutWriteHandlers = (addSelectedVersion: AddSelectedVersion)
               yield* cloneRolloutPayload(sql, {
                 sourceRolloutId: sc.id,
                 targetRolloutId: clonedScId,
-                ...(checkpoint ? { transcriptOverride: checkpoint.transcript } : {}),
+                ...(checkpoint ? { transcriptOverride: checkpoint.transcript, deferSnapshot:true } : {}),
                 mutateSnapshot: (snap) =>
                   snap.sidecar !== null && typeof snap.sidecar === "object" && !Array.isArray(snap.sidecar)
                     ? {

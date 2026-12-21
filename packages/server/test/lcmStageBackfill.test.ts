@@ -206,7 +206,8 @@ lcmTest("a stage's character views and judge share its cap through retries and C
 
 lcmTest("Follow the Writer previews and approves the inherited model and sizes before removing overrides", (server) =>
   Effect.gen(function* () {
-    const { h, at, status } = yield* setup(server)
+    const { h, at, status,ref } = yield* setup(server)
+    yield* recordResearch(h.dataDir,at.chatId,ref,h.rows)
     const stageId = "research"
     const agent = { ...at, stageId }
     yield* addCues(h, stageId, 150)
@@ -241,7 +242,8 @@ lcmTest("Follow the Writer previews and approves the inherited model and sizes b
 
 lcmTest("Main revalidates each follower's price and atomically arms independent allowances", (server) =>
   Effect.gen(function* () {
-    const { h, at, position, status, token, approved } = yield* setup(server)
+    const { h, at, position, status, token, approved,ref } = yield* setup(server)
+    for (const stage of ["research","review"]) yield* recordResearch(h.dataDir,at.chatId,ref,h.rows,stage)
     const { chatId } = at
     yield* h.api.ChangeLcmSettings({ chatId, change: { enabled: false } })
     yield* h.api.ChangeLcmSettings({ chatId, stageId: "research", change: { summarizer: h.fallback } })

@@ -1,3 +1,4 @@
+import { combinedNotes } from "./lcmNotes.ts"
 import { createHash } from "node:crypto"
 import { stageToken } from "@dreamspan/shared/agentAudience.ts"
 import { nativeCompactionStrategy } from "../providers/compaction.ts"
@@ -326,6 +327,9 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
                 }
                 const inspection = yield* inspectionInputs(sql, userId, snapshot, assembler)
                 const stageId = agent?.stageKind === "stage" ? agent.stageId : ""
+                const noteInputs = persistent && agent && !agent.workshop
+                  ? yield* combinedNotes(sql,snapshot.noteInputs??[],snapshot.lcm?.selected.map(s=>s.id)??[],snapshot.request.providerCompaction?.id)
+                  : snapshot.noteInputs
                 const prefix =
                   persistent &&
                   workflowKey &&
@@ -338,7 +342,7 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
                     : undefined
                 return {
                   snapshot: JSON.stringify(snapshot),
-                  generation: JSON.stringify({ ...generationOf(snapshot), inspection, stageNativePrefix: prefix }),
+                  generation: JSON.stringify({ ...generationOf(snapshot), inspection, stageNativePrefix: prefix, noteInputs: noteInputs??undefined }),
                   used: usedEntries(snapshot),
                   message: (snapshot.sources?.target.depth ?? 0) + 1,
                   ...(loreDecision ? { loreDecision } : {})

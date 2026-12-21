@@ -589,6 +589,8 @@ export const cloneRolloutPayload = (
     readonly sourceRolloutId: string
     readonly targetRolloutId: string
     readonly snapshotOverride?: string | null
+    /** A resumed child freezes its new snapshot at StartSidecarRollout. */
+    readonly deferSnapshot?: boolean
     readonly transcriptOverride?: string | null
     readonly keepTranscript?: boolean
     readonly sentContextOverride?: string | null
@@ -601,7 +603,7 @@ export const cloneRolloutPayload = (
     const keepSent = input.keepSentContext ?? input.sentContextOverride === undefined
 
     if (
-      input.snapshotOverride === undefined &&
+      !input.deferSnapshot && input.snapshotOverride === undefined &&
       input.mutateSnapshot === undefined &&
       (keepSent || input.sentContextOverride == null)
     ) {
@@ -637,7 +639,11 @@ export const cloneRolloutPayload = (
     let snapMeta: string | null = source.snapshot_meta_json
     const newChunks: Array<RawChunkEntry> = []
 
-    if (input.snapshotOverride !== undefined && input.snapshotOverride !== null) {
+    if(input.deferSnapshot){
+      snapJson=null
+      snapBlob=null
+      snapMeta=null
+    } else if (input.snapshotOverride !== undefined && input.snapshotOverride !== null) {
       const encoded = encodePayloadJson(input.snapshotOverride)
       newChunks.push(...encoded.chunks)
       snapJson = null

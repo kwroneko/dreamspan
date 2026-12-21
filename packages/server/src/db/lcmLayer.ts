@@ -227,7 +227,8 @@ const selectLayer = (
   view?: LayerView,
   excludeDeletedInputs = false,
   compactionScope?: string | null,
-  noteSource: NoteSource = leaf
+  noteSource: NoteSource = leaf,
+  pinLeaf: string|null=leaf
 ) =>
   Effect.gen(function* () {
     const [any] = yield* sql<{
@@ -284,7 +285,7 @@ const selectLayer = (
     // A summary job reads a shorter prefix, but its pins and note access come from the planning leaf.
     let inherited: Map<string, string> | undefined
     if (token && view && !view.adoptShared && leaf && candidates.length) {
-      const [pin] = yield* sql<{ parts: string }>`${pathSegments(sql, chatId, noteLeaf, null)},
+      const [pin] = yield* sql<{ parts: string }>`${pathSegments(sql, chatId, pinLeaf, null)},
         path AS (SELECT p.id,p.depth FROM segments g CROSS JOIN slots p ON p.chain_id=g.chain_id AND p.depth BETWEEN g.lo AND g.hi)
         SELECT json_extract(v.value,'$.inherited') AS parts FROM path
         JOIN lcm_reply_maintenance m ON m.leaf_slot_id=path.id JOIN json_each(m.pins_json,'$.views') v
@@ -460,7 +461,7 @@ const selectLayer = (
 export const selectSummaryLayer: typeof selectLayer = (...args) =>
   Effect.gen(function* () {
     const kept = yield* SummaryReads
-    const [, userId, chatId, leaf, partial = false, view, excludeDeleted = false, compactionScope, noteSource = leaf] = args
+    const [, userId, chatId, leaf, partial = false, view, excludeDeleted = false, compactionScope, noteSource = leaf, pinLeaf=leaf] = args
     const fork = yield* viewAt(args[0], chatId, leaf)
     const key = JSON.stringify([
       userId,
@@ -471,7 +472,7 @@ export const selectSummaryLayer: typeof selectLayer = (...args) =>
       view ?? null,
       excludeDeleted,
       compactionScope ?? null,
-      noteSource
+      noteSource, pinLeaf
     ])
     const hit = kept?.layers.get(key)
     if (hit) return hit

@@ -43,6 +43,8 @@ export interface RunSummary {
   readonly story?: true
   /** An unverified resume marker keeps its index but cannot replace messages. */
   readonly invalidated?: true
+  /** The summary saw a live prefix. Reuse requires the exact original run. */
+  readonly prefixBound?: true
   readonly noteInputs?: ReadonlyArray<string>
   readonly timestamp: number
 }
@@ -252,7 +254,10 @@ export const stageNativeBinding = (stamp: string, messages: readonly AgentMessag
  * indices of other summaries, receipts and step edits do not move. */
 export const validatedStageTranscript = (messages: readonly AgentMessage[], stamp: string | undefined) =>
   messages.map((m, index): AgentMessage => {
-    if (m.role !== "rpCompaction" || !m.nativeCompaction || m.invalidated) return m
+    if (m.role !== "rpCompaction" || m.invalidated) return m
+    // Text made from the assembled prompt, or influenced by notes, is local to this run.
+    // After a restart or audience edit, fall back to the original exchanges at the same indexes.
+    if (!m.nativeCompaction) return m.story && (m.prefixBound || m.noteInputs?.length !== 0) ? {...m,invalidated:true} : m
     if (
       stamp &&
       m.story &&

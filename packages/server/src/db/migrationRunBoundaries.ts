@@ -8,7 +8,9 @@ const project = (source: string) => `INSERT INTO run_boundaries
     m.id, m.notes, m.excerpt
   FROM (
     SELECT p.rollout_id, j.key AS ordinal, j.value->>'role' AS role, j.value->>'id' AS id,
-      j.value->'noteInputs' AS notes, substr(trim(j.value->>'content'), 1, 241) AS excerpt,
+      j.value->'noteInputs' AS notes,
+      CASE WHEN j.value->>'prefixBound' IS NOT 1 AND j.value->'nativeCompaction' IS NULL
+        THEN substr(trim(j.value->>'content'), 1, 241) END AS excerpt,
       max(CASE WHEN j.value->>'role'='rpStage' THEN j.key END)
         OVER (PARTITION BY p.rollout_id ORDER BY j.key) AS marker
     FROM (${source}) wanted
