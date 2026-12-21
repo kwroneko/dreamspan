@@ -55,7 +55,14 @@ import {
   sendNudgeText
 } from "@dreamspan/shared/agentInstructions.ts"
 import { danglingCalls } from "./resume.ts"
-import { answersDue, humanMessage, questionOf, waitForAnswer, rememberQuestion } from "./workshopInputs.ts"
+import {
+  answersDue,
+  humanMessage,
+  questionBatchRefusal,
+  questionOf,
+  waitForAnswer,
+  rememberQuestion
+} from "./workshopInputs.ts"
 import type { Clarification, ApprovalPrompt, RolloutStep, SubagentRow } from "@dreamspan/shared/agent.ts"
 import type { VersionStage } from "@dreamspan/shared/chat.ts"
 import type { PermitInput, PermitResult } from "./approvals.ts"
@@ -1208,7 +1215,13 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                     else if (event.type === "attempt") requestId = event.requestId
                     else if (event.type === "done") {
                       if (event.upstream) request.onUpstream?.(event.upstream)
-                      done = { ...event.message, inspectionRequestId: event.requestId } as AssistantMessage
+                      done = {
+                        ...event.message,
+                        inspectionRequestId: event.requestId,
+                        ...(workshop && event.duplicateToolCallIds?.length
+                          ? { workshopDuplicateCalls: event.duplicateToolCallIds }
+                          : {})
+                      } as AssistantMessage
                       rawArguments = event.toolArguments
                     } else if (event.type === "toolcall") {
                       const sending = sends && (event.name === SEND_MESSAGE || event.name === NO_REPLY) && !last
@@ -1935,8 +1948,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
               const messages = [...context.messages, ...inputs.map(humanMessage)]
               agent.state.messages = messages.slice()
               context.messages = messages
-              const ids = inputs.map((input) => input.id)
-              if (!(await flush(false, ids))) throw new Error("Could not save your input.")
+              if (!(await flush())) throw new Error("Could not save your input.")
               showSteps(false)
             }
           }
@@ -2061,7 +2073,9 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
         },
         streamFn,
         toolExecution: "sequential",
-        beforeToolCall: async ({ toolCall }) => {
+        beforeToolCall: async ({ assistantMessage, toolCall }) => {
+          const blocked = workshop && questionBatchRefusal(assistantMessage, toolCall)
+          if (blocked) return { block: true, reason: blocked }
           const refusal = dispatchRefusal(toolCall)
           if (refusal && (!dispatch || refusal !== BAD_ARGS || toolCall.name === SEND_MESSAGE))
             return { block: true, reason: refusal }
@@ -2218,7 +2232,16 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
               ]
             : [...ownMessages]
       }
-      const flush = (final = false, deliveredInputs?: string[]) => {
+      // A failed delivery write can be followed by an agent_end, partial or finalizer save.
+      // Every snapshot that persists the append must settle the same inputs atomically.
+      const deliveries = (messages: ReadonlyArray<AgentMessage>) => {
+        if (!workshop) return {}
+        const deliveredInputs = messages
+          .slice(historical)
+          .flatMap((m) => (m.role === "rpApp" && m.humanInput ? [m.humanInput.id] : []))
+        return deliveredInputs.length ? { deliveredInputs } : {}
+      }
+      const flush = (final = false) => {
         if (stageRun?.role === "stage" && stageRun.deferTranscriptSave) return Promise.resolve(true)
         const ownMessages = agent.state.messages.slice()
         const messages = combineMessages(ownMessages)
@@ -2234,7 +2257,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                 userId: request.userId,
                 rolloutId,
                 transcript: JSON.stringify(messages),
-                ...(deliveredInputs ? { deliveredInputs } : {}),
+                ...deliveries(messages),
                 steps: countSteps(messages),
                 ...(record && outcome ? { contract: { outcome, nudges: record.nudges } } : {})
               })
@@ -2263,6 +2286,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                 userId: request.userId,
                 rolloutId,
                 transcript: JSON.stringify(messages),
+                ...deliveries(messages),
                 steps: countSteps(agent.state.messages)
               })
               .pipe(
@@ -2413,6 +2437,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
             if (
               part.type === "toolCall" &&
               part.name === SEND_MESSAGE &&
+              !(workshop && questionBatchRefusal(message, part)) &&
               delivered.has(part.id) &&
               typeof part.arguments.message === "string"
             )
@@ -2462,12 +2487,14 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
       if (dangling.length > 0) {
         const signal = new AbortController()
         yield* Effect.addFinalizer(() => Effect.sync(() => signal.abort()))
+        const turn = agent.state.messages.findLast((m) => m.role === "assistant")
         for (const call of dangling) {
+          const blocked = workshop && turn?.role === "assistant" && questionBatchRefusal(turn, call)
           const tool = agentTools.find((t) => t.name === call.name)
           // A completed write is evidence even after its tool was removed. Reading its
           // receipt never grants permission to execute a new call.
           const receipt =
-            call.name === SEND_MESSAGE
+            blocked || call.name === SEND_MESSAGE || call.name === "ask_user"
               ? null
               : yield* run.reader
                   .RolloutToolReceipt({
@@ -2486,7 +2513,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                   )
           const mcpReceipt = receipt !== null && !workshopData && frozen.some((t) => t.name === call.name && t.mcp)
           const receiptPage = mcpReceipt && receipt.text.length > TOOL_RESULT_CHARS ? toolDataParts(receipt.text) : null
-          const refusal = dispatchRefusal(call)
+          const refusal = blocked || dispatchRefusal(call)
           const result = receipt
             ? {
                 content: [

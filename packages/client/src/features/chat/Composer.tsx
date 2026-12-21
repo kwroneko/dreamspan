@@ -573,17 +573,24 @@ export function Composer({
     const versionId = leaf.version.id
     return submit("Send", async (from) => {
       if (!from.fork) return { sent: false }
-      const result = await session.call((client) =>
-        client("SubmitWorkshopInput", {
-          chatId: session.chatId,
-          versionId,
-          text: from.text,
-          input: { kind: "steer", forkId: from.fork!, draftId: from.draftId, session: from.session }
-        })
-      )
+      const attempt = () =>
+        session.call((client) =>
+          client("SubmitWorkshopInput", {
+            chatId: session.chatId,
+            versionId,
+            text: from.text,
+            input: { kind: "steer", forkId: from.fork!, draftId: from.draftId, session: from.session }
+          })
+        )
+      // An exact retry is a receipt even if the request has already consumed the steer.
+      const uncertain = (result: Outcome<unknown>) =>
+        !result.ok && !["ApprovalRefused", "NotFound", "Unauthorized"].includes(result.error.tag)
+      const first = await attempt()
+      const result = uncertain(first) ? await attempt() : first
       setInputRevision((n) => n + 1)
       report(result)
-      return result.ok ? { sent: true, ...result.value } : { sent: false }
+      if (result.ok) return { sent: true, ...result.value }
+      return { sent: false, unconfirmed: uncertain(result) }
     })
   }
   const send = () => {

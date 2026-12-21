@@ -357,6 +357,7 @@ export type ProviderEvent =
       readonly requestId: LlmRequestId
       readonly message: AssistantMessage
       readonly toolArguments: Readonly<Record<string, string>>
+      readonly duplicateToolCallIds?: ReadonlyArray<string>
       readonly counts: TokenCounts
       readonly outputReported?: boolean
       readonly cost: Cost | null
@@ -3879,6 +3880,7 @@ export const layer = (options: ProvidersOptions = {}) =>
                   requestId,
                   message: recordThinking(message),
                   toolArguments: toolArguments.argumentsById,
+                  duplicateToolCallIds: toolArguments.duplicateToolCallIds,
                   counts,
                   outputReported: outputReported === true,
                   cost,

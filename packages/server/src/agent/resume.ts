@@ -13,6 +13,7 @@ import {
 } from "@earendil-works/pi-ai"
 import { isDeepStrictEqual } from "node:util"
 import { isNudge } from "./messages.ts"
+import { keepQuestions } from "./workshopInputs.ts"
 import { placedSteps } from "./steps.ts"
 import type { FrozenTool } from "./tools.ts"
 
@@ -253,7 +254,11 @@ export const planStepResume = (
         delete (edited as ToolCall & { dispatchRefusal?: string }).dispatchRefusal
         return edited
       })
-      kept = [...messages.slice(0, at), { ...turn, content }, ...resultsAfter((id) => before.has(id))]
+      kept = [
+        ...messages.slice(0, at),
+        { ...keepQuestions(turn, before), content },
+        ...resultsAfter((id) => before.has(id))
+      ]
     } else if (edit === undefined || edit.kind === "result") {
       const results = resultsAfter((id) => before.has(id) || id === part.id).map((m) =>
         m.toolCallId === part.id && edit !== undefined
@@ -262,7 +267,7 @@ export const planStepResume = (
       )
       if (!results.some((m) => m.toolCallId === part.id))
         return new StepNotResumable("That tool call has no result to carry on from.")
-      kept = [...messages.slice(0, at), turn, ...results]
+      kept = [...messages.slice(0, at), keepQuestions(turn, new Set([...before, part.id])), ...results]
       // Later calls remain in the assistant turn to be run again. Their old results,
       // receipts and effects belong to the cut tail, even though their call ids are retained.
       replayedCalls = new Set(calls.slice(index + 1))
@@ -308,7 +313,7 @@ export const planMessageResume = (
     const calls = new Set(content.flatMap((p) => (p.type === "toolCall" ? [p.id] : [])))
     if (calls.size)
       kept.push(
-        { ...turn, content },
+        { ...keepQuestions(turn, calls), content },
         ...messages.slice(at + 1, resultIndex).filter((m) => m.role === "toolResult" && calls.has(m.toolCallId))
       )
   }

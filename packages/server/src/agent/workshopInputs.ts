@@ -1,5 +1,5 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
-import { Type } from "@earendil-works/pi-ai"
+import { Type, type ToolCall } from "@earendil-works/pi-ai"
 import type { Clarification } from "@dreamspan/shared/agent.ts"
 import type { WorkshopInput } from "@dreamspan/shared/workshopApi.ts"
 import { Deferred, Effect } from "effect"
@@ -60,8 +60,25 @@ export const waitForAnswer = (
   })
 
 type Assistant = Extract<AgentMessage, { role: "assistant" }> & {
+  workshopDuplicateCalls?: ReadonlyArray<string>
   workshopQuestions?: ReadonlyArray<{ call: string; id: string }>
 }
+// Only bindings with retained results survive a step rewind. Never mutate the archived turn.
+export const keepQuestions = (turn: Assistant, kept: ReadonlySet<string>): Assistant =>
+  turn.workshopQuestions ? { ...turn, workshopQuestions: turn.workshopQuestions.filter((q) => kept.has(q.call)) } : turn
+
+export const questionBatchRefusal = (turn: Assistant, call: ToolCall) => {
+  const calls = turn.content.filter((part) => part.type === "toolCall")
+  if (!calls.some((part) => part.name === "ask_user")) return
+  if (call.name === "send_message" || call.name === "no_reply")
+    return "Wait for the user's answer before ending the reply."
+  if (
+    calls.some((part) => part.id === call.id && part.name === "ask_user") &&
+    (turn.workshopDuplicateCalls?.includes(call.id) || calls.filter((part) => part.id === call.id).length > 1)
+  )
+    return "Each question needs a unique tool call ID. Ask again with a fresh ID."
+}
+
 export const questionOf = (turn: Assistant, call: string) => turn.workshopQuestions?.find((q) => q.call === call)?.id
 
 export const rememberQuestion = (turn: Assistant, call: string, id: string) => {

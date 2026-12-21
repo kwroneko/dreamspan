@@ -69,7 +69,8 @@ export interface ComposerSource {
 
 /** A send's outcome as the composer needs it: not sent, or the draft as the send left it. */
 export type Sent =
-  { readonly sent: false } | { readonly sent: true; readonly draft: SendResult["draft"]; readonly recovered: number }
+  | { readonly sent: false; readonly unconfirmed?: boolean }
+  | { readonly sent: true; readonly draft: SendResult["draft"]; readonly recovered: number }
 
 /** What this browser's copies (backup.ts) file a chat's composer under. */
 const COPIES = "composer:"
@@ -743,6 +744,18 @@ export class ComposerDraft {
       }
       const outcome = await run({ fork: forkOf(saved), draftId: saved.id, session: saved.session, text })
       trace?.mark("Settle draft")
+      if (!outcome.sent && outcome.unconfirmed) {
+        // Both replies were lost. The submitted text was saved before sending. Read the
+        // actual composer on reconnect, without prepending a possibly committed steer.
+        if (this.pending !== null || this.text !== "") return this.settleSend(null)
+        this.held = false
+        this.sending = null
+        this.ready = false
+        this.base = null
+        this.emit()
+        if (this.requested !== undefined) await this.goTo(this.requested, false)
+        return
+      }
       if (!outcome.sent) return this.giveBack(text, saved)
       const after = outcome.draft
       if (after !== null && after.id === saved.id && after.session !== saved.session && shown(after) === "") {

@@ -19,6 +19,17 @@ export const captureToolArguments = () => {
   }
   return {
     argumentsById,
+    // pi-ai may merge Chat Completions blocks by ID even when their stream indices
+    // differ. Repeated deltas at a single index are one call.
+    get duplicateToolCallIds() {
+      const seen = new Set<string>()
+      const duplicate = new Set<string>()
+      for (const id of chatIds.values()) {
+        if (seen.has(id)) duplicate.add(id)
+        seen.add(id)
+      }
+      return [...duplicate]
+    },
     observe: (value: unknown) => {
       const event = record(value)
       if (!event) return

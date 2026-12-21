@@ -3,6 +3,7 @@ import { ErrorAlert, useAction } from "../../../actions.tsx"
 import { Button } from "../../../ui/Button.tsx"
 import { Field, Textarea } from "../../../ui/Field.tsx"
 import { useDurableText } from "../../editor/durable.tsx"
+import { UserDraftNotices } from "../../editor/userDraft.tsx"
 import type { StepActionProps } from "./stepActions.ts"
 
 export function ClarificationPanel(props: StepActionProps) {
@@ -63,6 +64,7 @@ function Question({ prompt, version, session }: StepActionProps & { prompt: Clar
           onChange={(event) => draft.setText(event.target.value)}
         />
       </Field>
+      <UserDraftNotices draft={draft.draft} />
       <ErrorAlert error={action.error} title="Your answer wasn’t sent" />
       <Button
         variant="primary"
