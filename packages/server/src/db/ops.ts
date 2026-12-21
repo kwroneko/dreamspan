@@ -7275,6 +7275,7 @@ const ReadOpsOwn = RpcGroup.make(
           assetsManifest: Schema.optionalKey(Schema.String),
           splitPhase: Schema.optionalKey(Schema.Literals(["prep", "write", "post", "sidecar"])),
           stageId: Schema.optionalKey(Schema.String),
+          workflowRef: Schema.optionalKey(Schema.String),
           stageContinuity: Schema.optionalKey(Schema.Literals(["per_turn", "persistent"])),
           stageThinkingMode: Schema.optionalKey(Schema.Literals(["off", "last_n", "all"])),
           stageThinkingLastN: Schema.optionalKey(Schema.Int),

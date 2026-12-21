@@ -1,3 +1,4 @@
+import {recordResearch} from "./support/stageFixture.ts"
 import { assert } from "@effect/vitest"
 import { Effect } from "effect"
 import { stageToken } from "@dreamspan/shared/agentAudience.ts"
@@ -50,12 +51,13 @@ const setup = (server: Parameters<typeof lcmHarness>[0]) =>
     const status = (stageId: string) =>
       h.reader.GetBackfill({ userId, chatId: chat.id, forkId: at.forkId, stageId })
     const enable = (stageId: string) => h.writer.EnableLcm({ ...position, stageId, choice: "scratch", approved })
-    return { h, at, position, status, token, approved, enable }
+    return { h, at, position, status, token, approved, enable,ref:wf.id }
   })
 
 lcmTest("offers count only the selected history's cues and approval cannot move between stages", (server) =>
   Effect.gen(function* () {
-    const { h, at, status, token } = yield* setup(server)
+    const { h, at, status, token,ref } = yield* setup(server)
+    yield* recordResearch(h.dataDir,at.chatId,ref,h.rows)
     assert.isNull(yield* h.api.GetLcmBackfill(at))
     yield* fixtureSql(
       h.dataDir,

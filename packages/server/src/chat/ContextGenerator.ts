@@ -2185,6 +2185,7 @@ export const layer = Layer.effect(
                   stageId: bg.stage.id,
                   stageName: bg.stage.name,
                   noteAgent: noteAgentId(wfData.workflowRef, bg.stage),
+                  workflowRef: wfData.workflowRef,
                   plannedStage: bg,
                   startsBeforeReply: bg.startsBeforeReply,
                   stageContinuity: bgContinuity,

@@ -54,7 +54,7 @@ describe("a stage's part of a turn's transcript", () => {
   })
 
   it("keeps both compaction spans and the last exchange in a standalone background checkpoint", () => {
-    const run = [
+    const run:AgentMessage[] = [
       { role: "rpRequest", timestamp: 0, contract: "sidecar" },
       call("a", "edit_note"),
       result("a", "edit_note"),

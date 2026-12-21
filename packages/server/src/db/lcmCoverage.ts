@@ -34,7 +34,8 @@ export const completedCoverage = (
       if (!allowed(row.note_ids_json) || first < 0 || !(yield* valid(row.id))) continue
       const chain = path.slice(first, first + row.slot_count)
       if (chain.length !== row.slot_count || chain.at(-1)?.id !== row.last_slot_id) continue
-      if ((yield* readSummary(sql, userId, row.id, undefined, undefined, view)).fresh)
+      const summary=yield* readSummary(sql,userId,row.id,undefined,undefined,view)
+      if(summary.fresh && summary.status!=="superseded")
         for (const slot of chain) covered.add(slot.id)
     }
     return covered

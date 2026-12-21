@@ -1,3 +1,4 @@
+import {recordResearch} from "./support/stageFixture.ts"
 import { assert } from "@effect/vitest"
 import { Effect } from "effect"
 import { builtinModelSlot, builtinPresetSlot } from "@dreamspan/shared/builtins/slots.ts"
@@ -42,12 +43,13 @@ const setup = (server: Parameters<typeof lcmHarness>[0]) =>
     const audience = JSON.stringify([stageToken(wf.id, "research")])
     const plan = yield* h.reader.PlanSummaries({ ...position, reason: "reply" })
     assert.include(plan.views ?? [], audience)
-    return { h, position, audience, rows, chat, userId }
+    return { h, position, audience, rows, chat, userId,ref:wf.id }
   })
 lcmTest("a stage plans separately and its summary sees its own cues even when the job predates the binding", (server) =>
   Effect.gen(function* () {
-    const { h, position, audience, rows, chat, userId } = yield* setup(server)
+    const { h, position, audience, rows, chat, userId,ref } = yield* setup(server)
     const source = rows[1]!
+    yield* recordResearch(h.dataDir,chat.id,ref,[source])
     yield* fixtureSql(
       h.dataDir,
       ["research", "other"].map((stage) => ({

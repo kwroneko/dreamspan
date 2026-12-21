@@ -165,7 +165,7 @@ const HISTORY_WINDOW = 200
 
 const clipForSummary = (assembly: Assembly, text: string) => {
   const cap = assembly.request.summaryClipTokens
-  if (cap === undefined || text.length <= cap * 4) return text
+  if (assembly.agentScope || cap === undefined || text.length <= cap * 4) return text
   const marker = "\n[Message clipped for summarization.]"
   return text.slice(0, Math.max(0, cap * 4 - marker.length)) + marker
 }
@@ -233,6 +233,7 @@ const stateStage: AssemblerStage = {
       assembly.events = events
       const state = { ...foldState(events.map((e) => e.event)), ...assembly.request.stageSummaryState }
       const agent = assembly.request.agent
+      if(agent?.workflowRef && agent.workflowRef!==state.workflowBinding?.ref) state.workflowBinding={ref:agent.workflowRef}
       const stageId = agent?.stageKind === "stage" ? (agent.stageId ?? "") : ""
       const persistent =
         !agent?.workshop && (agent?.stageContinuity ?? assembly.request.thinkingOverrides?.continuity) === "persistent"
@@ -503,6 +504,16 @@ const noteConditionHolds = (note: NoteInput, cast: Cast, events: ReadonlyArray<P
     : named.some((card) => !isMuted(cast, card.entity))
 }
 
+/** Placement and every macro, including historical card macros, use the same test. */
+const noteDue = (assembly:Assembly,note:NoteInput,cast:Cast,events:ReadonlyArray<PositionedEvent>) => {
+  const own=note.doc.condition?.when==="own_turn" ||
+    (note.doc.placement.mode==="section" && note.doc.placement.section==="own_turn")
+  if(!assembly.request.summarizing || !own) return noteConditionHolds(note,cast,events)
+  const owner=noteCard(note.doc)
+  const audience=assembly.request.summaryJob?.audience
+  return owner!==null && audience!==undefined && audience.length>0 && audience.every(id=>id===owner)
+}
+
 /** The cards of `cards` in the cast at the leaf, in their order, following branch swaps (`card.swap`). */
 const inCastOf = (cards: ReadonlyArray<string>, cast: Cast, events: ReadonlyArray<PositionedEvent> = []) => {
   const members = [...cast.characters, ...cast.personas]
@@ -633,21 +644,7 @@ const noteGateStage = sync("note-gate", (assembly) => {
   const events = need(assembly, "events")
   const active = assembly.notes ?? []
   const switches = switchesOf(events, active)
-  const holds = new Map(
-    active.map((note) => {
-      const own =
-        note.doc.condition?.when === "own_turn" ||
-        (note.doc.placement.mode === "section" && note.doc.placement.section === "own_turn")
-      const owner = noteCard(note.doc)
-      const audience = assembly.request.summaryJob?.audience
-      // Summaries are written for their audience, never for the arbitrary fallback speaker.
-      const due =
-        assembly.request.summarizing && own
-          ? owner !== null && audience !== undefined && audience.length > 0 && audience.every((id) => id === owner)
-          : noteConditionHolds(note, cast, events)
-      return [note.entity, due]
-    })
-  )
+  const holds = new Map(active.map(note=>[note.entity, noteDue(assembly,note,cast,events)]))
   assembly.noteDecisions = new Map(
     active.map((note) => {
       const condition = conditionText(note, cast, events)
@@ -725,17 +722,19 @@ const namesFor = (state: ChatState, cast: Cast): Names => {
  * same from turn to turn, with its in-chat notes that are on as ST's Character's Note.
  */
 const macroCard = (
+  assembly: Assembly,
   cast: Cast,
-  notes: ReadonlyArray<NoteInput> | undefined,
+  candidates: ReadonlyArray<NoteInput> | undefined,
   events: ReadonlyArray<PositionedEvent> = [],
   inputs?: Set<string>
 ) => {
   const card = cast.characters[0]
+  const notes=candidates?.filter(note=>noteDue(assembly,note,cast,events))
   const fields = cardFields(
     card,
     cast.personas,
     characterNoteText(notes, card?.entity),
-    notes?.filter((note) => noteConditionHolds(note, cast, events)),
+    notes,
     inputs
   )
   if (!inputs || !card || !fields.depthPrompt) return fields
@@ -755,7 +754,7 @@ const macrosStage = sync("macros", (assembly) => {
   const preset = need(assembly, "preset").doc
   const written = summaryNotes(assembly).filter((note) => note.doc.content.trim() !== "")
   // The note gate comes later; a summary note not due by its condition fills nothing, as it sends nothing.
-  const switchedOn = written.filter((note) => noteConditionHolds(note, cast, events))
+  const switchedOn = written.filter((note) => noteDue(assembly,note, cast, events))
   const filled = switchedOn.map((note) => note.doc.content.trim()).join("\n\n")
   assembly.summaryFill = {
     prompts: summaryMacroPrompts(preset),
@@ -766,7 +765,7 @@ const macrosStage = sync("macros", (assembly) => {
   }
   assembly.macros = makeMacroEnvironment(assembly, {
     names: namesFor(need(assembly, "state"), cast),
-    card: macroCard(cast, assembly.notes, events, (assembly.noteInputs ??= new Set<string>())),
+    card: macroCard(assembly,cast, assembly.notes, events, (assembly.noteInputs ??= new Set<string>())),
     collapseNewlines: preset.collapse_newlines === true,
     messages: [],
     model: assembly.model?.key ?? "",
@@ -1068,6 +1067,7 @@ const positionKey = (state: ChatState, events: ReadonlyArray<PositionedEvent>) =
 
 /** `received`: whether the agent this is assembled for gets a note, there and now. */
 const positionOf = (
+  assembly:Assembly,
   state: ChatState,
   events: ReadonlyArray<PositionedEvent>,
   received: (state: ChatState, note: NoteInput) => boolean,
@@ -1082,7 +1082,7 @@ const positionOf = (
     const position: Position = {
       cast,
       names: namesFor(state, cast),
-      card: macroCard(cast, notes, events,inputs),
+      card: macroCard(assembly,cast, notes, events,inputs),
       restrictedCard: notes.some(
         (note) => !receivesNote(state.noteAudiences, note, undefined) || !receivesNote(current, note, undefined)
       )
@@ -1112,7 +1112,7 @@ const resolveStage: AssemblerStage = {
       const positions = new Map<string, Position>([
         [
           positionKey(need(assembly, "state"), events),
-          { cast, names: env.names, card: macroCard(cast, assembly.notes, events, inputs) }
+          { cast, names: env.names, card: macroCard(assembly,cast, assembly.notes, events, inputs) }
         ]
       ])
       // Older messages that weren't read still count for the macros that number messages.
@@ -1142,7 +1142,7 @@ const resolveStage: AssemblerStage = {
           const before = withWritten().filter((e) => e.depth === null || e.depth < entry.depth)
           const state = foldState(before.map((e) => e.event))
           const key = positionKey(state, before)
-          const position = positions.get(key) ?? (yield* positionOf(state, before, received, current, inputs))
+          const position = positions.get(key) ?? (yield* positionOf(assembly,state, before, received, current, inputs))
           positions.set(key, position)
           const speaker = speakerOf(entry, position.cast)
           const own = speaker && !position.cast.personas.includes(speaker) ? { char: modelName(speaker.doc) } : {}
@@ -2389,7 +2389,7 @@ const composeStage = sync("compose", (assembly) => {
   }
   env.setCard({
     ...macroCard(
-      cast,
+      assembly,cast,
       [
         ...(assembly.notes ?? []),
         ...[...(assembly.replacements?.values() ?? [])]

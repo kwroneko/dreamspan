@@ -238,14 +238,14 @@ export const makeLcmQueueHandlers = Effect.gen(function* () {
                 ? Effect.succeed((positionIn(shown.pieces, ownerPlaces.get(slot)) ?? Infinity) <= shown.end)
                 : slotOnPath(sql, chatId, leafSlotId, slot)
             let covered = false
-            for (const owner of owners)
-              if (
-                allowed(owner.notes) &&
-                (yield* ownerShown(owner.last_slot_id)) &&
-                (yield* valid(owner.id)) &&
-                (yield* readSummary(sql, userId, owner.id, undefined, undefined, shown ?? undefined)).fresh
-              )
-                covered = true
+            for (const owner of owners) {
+              if(!allowed(owner.notes) || !(yield* ownerShown(owner.last_slot_id)) || !(yield* valid(owner.id))) continue
+              const summary=yield* readSummary(sql,userId,owner.id,undefined,undefined,shown??undefined)
+              if(summary.fresh && summary.status!=="superseded"){
+                covered=true
+                break
+              }
+            }
             if (covered) {
               yield* withdraw(chunk.rerunIds)
               continue

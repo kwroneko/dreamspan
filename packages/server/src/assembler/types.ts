@@ -407,6 +407,8 @@ export interface WorkshopFacts {
 
 /** What an agent reply mode changes in its context (spec/AGENTIC.md §6). */
 export interface AgentAssembly {
+  /** Workflow chosen for this invocation, even when the history ends before its binding. */
+  readonly workflowRef?: string
   /** Told the model with the end of the request: its tools, and how to give its reply. */
   readonly instructions: string
   /**

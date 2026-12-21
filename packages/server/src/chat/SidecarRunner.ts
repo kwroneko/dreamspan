@@ -81,6 +81,7 @@ export interface SidecarLaunchInput {
   readonly stageContinuity?: "per_turn" | "persistent"
   /** The workflow it runs under: with its stage id, which agent it is. */
   readonly workflowKey: string
+  readonly workflowRef: string
   /** A persistent stage's briefs, kept in its history (a per-turn one's go in `stageHandoffs`). */
   readonly briefs?: ReadonlyArray<StageBrief>
   readonly stageThinkingMode?: "off" | "last_n" | "all"
@@ -390,6 +391,7 @@ export class SidecarRunner extends Context.Service<
               agent: {
                 instructions: input.plannedStage.stage.instructions,
                 splitContract: contract,
+                workflowRef: input.workflowRef,
                 stageId: input.stageId,
                 stageName: input.stageName,
                 stageKind: "stage",
@@ -1041,6 +1043,7 @@ export class SidecarRunner extends Context.Service<
                   stageId: bg.stage.id,
                   stageName: bg.stage.name,
                   noteAgent: noteAgentId(workflowData.workflowRef, bg.stage),
+                  workflowRef: workflowData.workflowRef,
                   plannedStage: bg,
                   startsBeforeReply: bg.startsBeforeReply,
                   stageContinuity: persistent ? "persistent" : "per_turn",
