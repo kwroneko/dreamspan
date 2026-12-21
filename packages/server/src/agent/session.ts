@@ -54,12 +54,14 @@ import {
   SEND_NUDGES,
   sendNudgeText
 } from "@dreamspan/shared/agentInstructions.ts"
+import { orderedTools, type SessionTool } from "./parallelReads.ts"
 import { danglingCalls } from "./resume.ts"
 import type { ApprovalPrompt, RolloutStep, SubagentRow } from "@dreamspan/shared/agent.ts"
 import type { VersionStage } from "@dreamspan/shared/chat.ts"
 import type { PermitInput, PermitResult } from "./approvals.ts"
 import {
   budgetResult,
+  parallelRead,
   finishPostDefinition,
   finishPrepDefinition,
   finishSidecarDefinition,
@@ -1018,8 +1020,9 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
         replyTokens: generation.request.samplers.max_tokens,
         contextTarget: model.settings?.context_target
       }).maxInput
-      let resultTurn = -1
+      let resultTurn: AgentMessage | undefined
       let resultTokens = 0
+      let chargedThrough = 0
       const textTokens = (text: string) =>
         runPromise(
           run.reader.CountRolloutContext({
@@ -1528,7 +1531,13 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
         else waiting.delete(toolCallId)
         showSteps(false)
       }
-      const agentTools: Array<AgentTool> = tools.map((tool) => ({
+      // Even independent reads can have a live Ask grant or share a snapshot hook.
+      const preparation = Semaphore.makeUnsafe(1)
+      let resuming = false
+      const receipts = new Map<string, { readonly text: string; readonly isError: boolean }>()
+      const sessionTools: Array<SessionTool> = tools.map((tool) => ({
+        independent:
+          tool[parallelRead] === true && tool.effect === "read" && !tool.mcp && !tool.gatedBy && !tool.subagents,
         name: tool.id,
         label: tool.label,
         description: tool.description,
@@ -1558,7 +1567,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
           // the load point, so the model has its definition from there on, also when these
           // arguments don't fit. Loading grants nothing, so everything below applies to it exactly
           // as to a tool sent from the start.
-          const autoLoad = deferred.has(tool.id) && !loadedSet(agent.state.messages, deferred).has(tool.id)
+          const autoLoad = () => deferred.has(tool.id) && !loadedSet(agent.state.messages, deferred).has(tool.id)
           let params = rawParams
           // Without the dispatcher a deferred tool's arguments are checked here, not by pi-agent,
           // so a call the model made without the definition still reaches its load point.
@@ -1573,15 +1582,15 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                 content: [
                   {
                     type: "text",
-                    text: `${error instanceof Error ? error.message : BAD_ARGS}${autoLoad ? `\n\n${selfLoaded(tool.id)}` : ""}`
+                    text: `${error instanceof Error ? error.message : BAD_ARGS}${autoLoad() ? `\n\n${selfLoaded(tool.id)}` : ""}`
                   }
                 ],
-                details: autoLoad ? { loaded: [tool.id] } : null,
+                details: autoLoad() ? { loaded: [tool.id] } : null,
                 isError: true
               }
             }
           }
-          const dangling = seed !== undefined && danglingCalls(seed).some((call) => call.id === toolCallId)
+          const dangling = resuming
           const validate = () => {
             if (offered && (refusal === BAD_ARGS || !fitsTool(offered, params))) return BAD_ARGS
             // The provider validator clones and coerces direct calls. The transcript still has the original.
@@ -1610,6 +1619,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                   onWaiting: (prompt) => waitingChanged(toolCallId, prompt)
                 })
                 .pipe(
+                  preparation.withPermits(1),
                   Effect.flatMap((permit) =>
                     permit.run
                       ? tool.execute(
@@ -1642,7 +1652,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                   )
               : permitted
           // A stop interrupts the tool; its result says so, and a resume runs the call again.
-          const runToolEffect = prepareTool(tool, toolCallId).pipe(Effect.andThen(execute))
+          const runToolEffect = prepareTool(tool, toolCallId).pipe(preparation.withPermits(1), Effect.andThen(execute))
           const guardedToolEffect =
             tool.effect === "chat_state" && run.chatStateMutex
               ? run.chatStateMutex.withPermits(1)(runToolEffect)
@@ -1656,123 +1666,141 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
               details: signal?.aborted ? INTERRUPTED : null,
               isError: true
             }
-          const own = exit.value
-          // A capability turned Off answers as an unknown tool: that call loads nothing.
-          const selfLoads = autoLoad && own.text !== missingTool(tool.id)
-          const raw = selfLoads && own.isError ? { ...own, text: `${own.text}\n\n${selfLoaded(tool.id)}` } : own
-          // Skills are the intentionally approved instruction channel; loading returns app-owned
-          // frozen definitions. Every other fresh workshop result crosses the same data boundary.
-          // An MCP server's result is quoted data in a story too (spec/MCP.md §9).
-          const serverData = workshopData || tool.mcp !== undefined
-          const quote =
-            serverData &&
-            !(["tool_search", "load_skill"].includes(tool.id) && !raw.isError && !raw.dataOnly) &&
-            !raw.replayed &&
-            ![BAD_ARGS, missingTool(tool.id)].includes(own.text)
-          const result =
-            quote && !raw.dataOnly && cache.get(`tool-data:${toolCallId}`) !== raw.text
-              ? { ...raw, text: toolData(raw.text, raw.frame), dataOnly: true as const }
-              : raw
-          // A story's MCP call keeps its receipt too, so Resume answers from it (spec/MCP.md §8.2).
-          if (tool.effect !== "read" && (run.allowsOutside === true || tool.mcp !== undefined)) {
-            await runPromise(
-              writer.RecordRolloutEffects({
-                userId: request.userId,
-                rolloutId,
-                toolCallId: scopedCallId(toolCallId),
-                result: result.text,
-                isError: result.isError === true,
-                ...(result.effects ? { effects: result.effects } : {})
-              })
-            )
-          }
-          if (tool.effect === "chat_state" && !result.isError) run.onState?.()
-          if (tool.effect === "library" && !result.isError && !raw.replayed) run.onLibraryChanged?.()
-          // Keep the complete original in the transcript. Only its model projection is bounded.
-          const fullText = serverData ? result.text : budgetResult(result.text)
-          const stepNumber =
-            stepsOf(agent.state.messages, frozen, false)
-              .filter((step) => step.kind === "tool")
-              .findLastIndex((step) => step.id === toolCallId) + 1
-          const recovery = `[Result shortened. read_run with message 0 and from_step=${Math.max(1, stepNumber)} recovers it; follow its page cursors for the rest.]`
-          // Page the original, not the envelope this wrapped it in: paging the envelope quoted it twice.
-          const pageSource = result !== raw ? raw.text : fullText
-          let sentText =
-            quote && fullText.length > TOOL_RESULT_CHARS
-              ? workshopData
-                ? toolDataPage(pageSource, { frame: raw.frame, more: () => recovery }).text || recovery
-                : storyMcpResultPage(pageSource, toolCallId, raw.frame)
-              : fullText
-          if (execution.chatKinds.get(run.kind ?? "")?.summaryTranscript && !raw.replayed) {
-            const turn = agent.state.messages.findLastIndex((m) => m.role === "assistant")
-            if (turn !== resultTurn) {
-              resultTurn = turn
-              resultTokens = 0
+          // Only the read itself overlaps. Publish and charge results in provider order.
+          return async () => {
+            const own = exit.value
+            // A capability turned Off answers as an unknown tool: that call loads nothing.
+            const selfLoads = autoLoad() && own.text !== missingTool(tool.id)
+            const raw = selfLoads && own.isError ? { ...own, text: `${own.text}\n\n${selfLoaded(tool.id)}` } : own
+            // Skills are the intentionally approved instruction channel; loading returns app-owned
+            // frozen definitions. Every other fresh workshop result crosses the same data boundary.
+            // An MCP server's result is quoted data in a story too (spec/MCP.md §9).
+            const serverData = workshopData || tool.mcp !== undefined
+            const quote =
+              serverData &&
+              !(["tool_search", "load_skill"].includes(tool.id) && !raw.isError && !raw.dataOnly) &&
+              !raw.replayed &&
+              ![BAD_ARGS, missingTool(tool.id)].includes(own.text)
+            const result =
+              quote && !raw.dataOnly && cache.get(`tool-data:${toolCallId}`) !== raw.text
+                ? { ...raw, text: toolData(raw.text, raw.frame), dataOnly: true as const }
+                : raw
+            // A story's MCP call keeps its receipt too, so Resume answers from it (spec/MCP.md §8.2).
+            if (tool.effect !== "read" && (run.allowsOutside === true || tool.mcp !== undefined)) {
+              await runPromise(
+                writer.RecordRolloutEffects({
+                  userId: request.userId,
+                  rolloutId,
+                  toolCallId: scopedCallId(toolCallId),
+                  result: result.text,
+                  isError: result.isError === true,
+                  ...(result.effects ? { effects: result.effects } : {})
+                })
+              )
             }
-            const quota = Math.max(128, Math.floor(room / 4))
-            const remaining = Math.max(0, quota - resultTokens)
-            if ((await textTokens(sentText)) > remaining) {
-              let marker = `\n${recovery}`
-              if ((await textTokens(marker)) > remaining) marker = ""
-              const page =
-                raw.renderPage ??
-                ((limit: number) =>
-                  quote
-                    ? toolDataPage(pageSource, { limit, frame: raw.frame, more: () => recovery }).text
-                    : fullText.slice(0, limit) + marker)
-              let lo = 0,
-                hi = Math.min(TOOL_RESULT_CHARS, sentText.length)
-              while (lo < hi) {
-                const mid = Math.ceil((lo + hi) / 2)
-                if ((await textTokens(page(mid))) <= remaining) lo = mid
-                else hi = mid - 1
+            if (tool.effect === "chat_state" && !result.isError) run.onState?.()
+            if (tool.effect === "library" && !result.isError && !raw.replayed) run.onLibraryChanged?.()
+            // Keep the complete original in the transcript. Only its model projection is bounded.
+            const fullText = serverData ? result.text : budgetResult(result.text)
+            const stepNumber =
+              stepsOf(agent.state.messages, frozen, false)
+                .filter((step) => step.kind === "tool")
+                .findLastIndex((step) => step.id === toolCallId) + 1
+            const recovery = `[Result shortened. read_run with message 0 and from_step=${Math.max(1, stepNumber)} recovers it; follow its page cursors for the rest.]`
+            // Page the original, not the envelope this wrapped it in: paging the envelope quoted it twice.
+            const pageSource = result !== raw ? raw.text : fullText
+            let sentText =
+              quote && fullText.length > TOOL_RESULT_CHARS
+                ? workshopData
+                  ? toolDataPage(pageSource, { frame: raw.frame, more: () => recovery }).text || recovery
+                  : storyMcpResultPage(pageSource, toolCallId, raw.frame)
+                : fullText
+            if (execution.chatKinds.get(run.kind ?? "")?.summaryTranscript && !raw.replayed) {
+              const turn = agent.state.messages.findLastIndex((m) => m.role === "assistant")
+              if (agent.state.messages[turn] !== resultTurn) {
+                resultTurn = agent.state.messages[turn]
+                resultTokens = 0
+                chargedThrough = turn
               }
-              // Always retain the recovery direction, even when the payload quota is spent.
-              // This small app-owned framing cost may exceed the aggregate payload quota.
-              sentText = page(lo) || recovery
+              // Charge each prior model page once, including a durable prefix on
+              // Resume, receipt replays and errors produced by the engine itself.
+              for (const earlier of agent.state.messages.slice(chargedThrough + 1)) {
+                if (earlier.role !== "toolResult") continue
+                const page = (earlier.details as { sentText?: string } | null)?.sentText
+                resultTokens += await textTokens(
+                  page ?? earlier.content.flatMap((p) => (p.type === "text" ? [p.text] : [])).join("")
+                )
+              }
+              chargedThrough = agent.state.messages.length - 1
+              const quota = Math.max(128, Math.floor(room / 4))
+              const remaining = Math.max(0, quota - resultTokens)
+              if ((await textTokens(sentText)) > remaining) {
+                let marker = `\n${recovery}`
+                if ((await textTokens(marker)) > remaining) marker = ""
+                const page =
+                  raw.renderPage ??
+                  ((limit: number) =>
+                    quote
+                      ? toolDataPage(pageSource, { limit, frame: raw.frame, more: () => recovery }).text
+                      : fullText.slice(0, limit) + marker)
+                let lo = 0,
+                  hi = Math.min(TOOL_RESULT_CHARS, sentText.length)
+                while (lo < hi) {
+                  const mid = Math.ceil((lo + hi) / 2)
+                  if ((await textTokens(page(mid))) <= remaining) lo = mid
+                  else hi = mid - 1
+                }
+                // Always retain the recovery direction, even when the payload quota is spent.
+                // This small app-owned framing cost may exceed the aggregate payload quota.
+                sentText = page(lo) || recovery
+              }
             }
-            resultTokens += await textTokens(sentText)
-          }
-          // A server's images, for a model that takes them (spec/MCP.md §9). Past the model's
-          // image limit the provider layer sends the newest, leaving out the oldest: an edit to
-          // an earlier turn, which a model that binds its thinking to what came before refuses.
-          // There the run keeps the images it has sent and leaves out what no longer fits, here.
-          const images = result.images ?? []
-          const fits = appendOnlyImages && images.length > 0 ? takeImages(images.length) : images.length
-          const content: Array<{ type: "text"; text: string } | { type: "image"; data: string; mimeType: string }> = [
-            { type: "text" as const, text: fullText },
-            ...images.slice(0, fits).map((image) => ({ type: "image" as const, ...image })),
-            ...(fits < images.length ? [{ type: "text" as const, text: imagesLeftOut(images.length - fits) }] : [])
-          ]
-          deliveredContent.add(content)
-          return {
-            content,
-            // What a loading call loaded is part of the transcript: replay derives the loaded set from it.
-            details:
-              sentText !== fullText ||
-              selfLoads ||
-              result.loaded?.length ||
-              result.presentation ||
-              result.subagent ||
-              result.background
-                ? {
-                    ...(sentText !== fullText ? { sentText } : {}),
-                    ...(selfLoads
-                      ? { loaded: [tool.id] }
-                      : result.loaded?.length && !result.isError
-                        ? { loaded: [...result.loaded] }
-                        : {}),
-                    ...(result.presentation ? { presentation: result.presentation } : {}),
-                    // The subagent this call started, kept with its result (never sent to a model).
-                    ...(result.subagent ? { subagent: result.subagent } : {}),
-                    // Its work goes on and reports later: a resumed run carries it on (§8).
-                    ...(result.background && !result.isError ? { background: true } : {})
-                  }
-                : null,
-            ...(result.isError ? { isError: true } : {})
+            // A server's images, for a model that takes them (spec/MCP.md §9). Past the model's
+            // image limit the provider layer sends the newest, leaving out the oldest: an edit to
+            // an earlier turn, which a model that binds its thinking to what came before refuses.
+            // There the run keeps the images it has sent and leaves out what no longer fits, here.
+            const images = result.images ?? []
+            const fits = appendOnlyImages && images.length > 0 ? takeImages(images.length) : images.length
+            const content: Array<{ type: "text"; text: string } | { type: "image"; data: string; mimeType: string }> = [
+              { type: "text" as const, text: fullText },
+              ...images.slice(0, fits).map((image) => ({ type: "image" as const, ...image })),
+              ...(fits < images.length ? [{ type: "text" as const, text: imagesLeftOut(images.length - fits) }] : [])
+            ]
+            deliveredContent.add(content)
+            return {
+              content,
+              // What a loading call loaded is part of the transcript: replay derives the loaded set from it.
+              details:
+                sentText !== fullText ||
+                selfLoads ||
+                result.loaded?.length ||
+                result.presentation ||
+                result.subagent ||
+                result.background
+                  ? {
+                      ...(sentText !== fullText ? { sentText } : {}),
+                      ...(selfLoads
+                        ? { loaded: [tool.id] }
+                        : result.loaded?.length && !result.isError
+                          ? { loaded: [...result.loaded] }
+                          : {}),
+                      ...(result.presentation ? { presentation: result.presentation } : {}),
+                      // The subagent this call started, kept with its result (never sent to a model).
+                      ...(result.subagent ? { subagent: result.subagent } : {}),
+                      // Its work goes on and reports later: a resumed run carries it on (§8).
+                      ...(result.background && !result.isError ? { background: true } : {})
+                    }
+                  : null,
+              ...(result.isError ? { isError: true } : {})
+            }
           }
         }
       }))
+      const agentTools = orderedTools(
+        sessionTools,
+        () => agent.state.messages,
+        (id) => receipts.has(id)
+      )
 
       // Invalid envelopes have no executor. Kept only to return the same refusal as an unknown tool.
       if (dispatch)
@@ -1840,6 +1868,11 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
         )
       /** The asks to send so far: counted from the transcript, so a resumed run goes on with the count (§3.3). */
       let nudges = nudgesIn(seed?.slice(historical) ?? [])
+      const terminalRefusal = () => {
+        if (stageHandoff !== undefined || prepHandoff !== undefined || postDone || sidecarDone)
+          return "This stage has already finished."
+        if (!several && (sent !== undefined || passed)) return "The reply has already been sent."
+      }
       const agent: Agent = new Agent({
         initialState: {
           model: {
@@ -2022,10 +2055,8 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
           if (requests >= cap) return { block: true, reason: "The last model request of this reply can't use tools." }
           if (workshop && toolCall.name === SEND_MESSAGE && (mailbox.waitingFor > 0 || mailbox.hasMail))
             return { block: true, reason: "Wait for your subagents to report before sending the reply." }
-          if (stageHandoff !== undefined || prepHandoff !== undefined || postDone || sidecarDone)
-            return { block: true, reason: "This stage has already finished." }
-          if (!several && (sent !== undefined || passed))
-            return { block: true, reason: "The reply has already been sent." }
+          const terminal = terminalRefusal()
+          if (terminal) return { block: true, reason: terminal }
           // A process kill after an effect commits must leave its call ID durable,
           // so recovery can replay the receipt instead of sampling a duplicate call.
           const saved = await flush()
@@ -2407,10 +2438,10 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
       }
       const dangling = sent === undefined && !passed ? danglingCalls(agent.state.messages) : []
       if (dangling.length > 0) {
-        const signal = new AbortController()
-        yield* Effect.addFinalizer(() => Effect.sync(() => signal.abort()))
+        resuming = true
         for (const call of dangling) {
-          const tool = agentTools.find((t) => t.name === call.name)
+          // Resolve receipts before scheduling any read peers, even if a replacement
+          // now classifies a former write as an independent read.
           // A completed write is evidence even after its tool was removed. Reading its
           // receipt never grants permission to execute a new call.
           const receipt =
@@ -2431,9 +2462,14 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                         })
                     )
                   )
+          if (receipt) receipts.set(call.id, receipt)
+        }
+        for (const call of dangling) {
+          const tool = agentTools.find((t) => t.name === call.name)
+          const receipt = receipts.get(call.id) ?? null
           const mcpReceipt = receipt !== null && !workshopData && frozen.some((t) => t.name === call.name && t.mcp)
           const receiptPage = mcpReceipt && receipt.text.length > TOOL_RESULT_CHARS ? toolDataParts(receipt.text) : null
-          const refusal = dispatchRefusal(call)
+          const refusal = terminalRefusal() ?? dispatchRefusal(call)
           const result = receipt
             ? {
                 content: [
@@ -2450,8 +2486,8 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
             : refusal && (!dispatch || refusal !== BAD_ARGS)
               ? { content: [{ type: "text" as const, text: refusal }], details: null, isError: true }
               : tool
-                ? yield* Effect.promise(() =>
-                    tool.execute(call.id, call.arguments as never, signal.signal).catch((error: unknown) => ({
+                ? yield* Effect.promise((signal) =>
+                    tool.execute(call.id, call.arguments as never, signal).catch((error: unknown) => ({
                       content: [
                         { type: "text" as const, text: error instanceof Error ? error.message : String(error) }
                       ],
@@ -2478,6 +2514,8 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
             }
           ]
         }
+        resuming = false
+        receipts.clear()
         yield* Effect.promise(() => flush())
       }
       Deferred.doneUnsafe(dangled, Effect.void)

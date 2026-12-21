@@ -11,7 +11,7 @@ import { NOTE_SCHEMA_VERSION, readNoteCondition } from "@dreamspan/shared/docs/n
 import type { Doc, RevisionId } from "@dreamspan/shared/library.ts"
 import { type ChatState, foldState, noteSwitches, permissionKey } from "@dreamspan/shared/state.ts"
 import { Effect } from "effect"
-import type { RolloutTool, ToolContext } from "../tools.ts"
+import { parallelRead, type RolloutTool, type ToolContext } from "../tools.ts"
 import { safely } from "./history.ts"
 
 export interface NoteView {
@@ -223,7 +223,7 @@ const wrapNotes = <A>(part: import("../../../../plugin-api/src/server.ts").NoteT
         : part.execute(notesContextV1(context), args)
     )
 })
-export const listNotes = wrapNotes(listNotesPart)
+export const listNotes = { ...wrapNotes(listNotesPart), [parallelRead]: true as const }
 export const switchNote = wrapNotes(switchNotePart)
 
 /** The card named `character` among the chat's cast, by its in-chat name. */
