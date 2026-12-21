@@ -867,6 +867,13 @@ export const readSummary = (
                   false
                 )).flatMap((i) => (i.versionId ? [i.versionId] : []))
           fresh = dependency.stageInputs === (yield* stageInputStamp(sql, token, versions))
+        } else {
+          // A copied swipe keeps the story rollout (possibly none). Its evidence ends at the
+          // first private input, just like the original. A later agent generation in the same
+          // group has its own stamp and takes the branch above.
+          const [copy] = yield* sql`SELECT 1 FROM summary_sources
+            WHERE root_id=${row.swipe_of ?? row.id} AND copied_from IS NOT NULL`
+          if (copy) fresh = (yield* firstStagePosition(sql, row.chat_id, row.last_slot_id, token)) === null
         }
         let privateFrom: number | null | undefined
         for (const pin of dependency?.stagePrior ?? []) {

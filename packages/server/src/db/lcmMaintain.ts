@@ -27,6 +27,9 @@ const MAX_RANGE_READS = 32
 const DEFAULT_FANOUT = 5
 const DEFAULT_CONDENSE_TARGET = 800
 
+export const inheritedSummaries = (summaries: readonly Summary[], audience: string | null) =>
+  summaries.filter((s) => s.fresh && (!s.audience || audienceKey(s.audience) !== audience))
+
 /**
  * What a reply (or a finished job) should start for the summaries on a path (spec/LCM.md §2.2):
  * condensations, stale level-1 summaries to write again, and the stale ones left to the user.
@@ -161,7 +164,9 @@ export const maintain = (
       explicit: Array<string>
     }
     const recorded = episode ? (JSON.parse(episode.pins_json) as Pins & { views?: Record<string, Pins> }) : undefined
-    const previous = audience === null ? (recorded?.signatures ? recorded : undefined) : recorded?.views?.[audience]
+    // An interactive wait can pin only the inherited layer, without authorizing any maintenance.
+    const episodePins = audience === null ? recorded : recorded?.views?.[audience]
+    const previous = episodePins?.signatures ? episodePins : undefined
     const askModels: Record<string, string | null> = {}
     if (options.reason === "reply" || previous) {
       const requests = yield* rerunRequests(sql, chatId)
@@ -348,9 +353,7 @@ export const maintain = (
         if (s.fresh && s.origin === "generated" && previous?.signatures[s.id] === undefined) authorized.add(s.id)
     // Selected common parts can participate in fanout and eager condensation. Keep them out of
     // refresh, rerun and supersession bookkeeping, which belongs to their original audience.
-    const inherited = agentToken(identities)
-      ? layer.summaries.filter((s) => s.fresh && (!s.audience || audienceKey(s.audience) !== audience))
-      : []
+    const inherited = agentToken(identities) ? inheritedSummaries(layer.summaries, audience) : []
     for (const s of inherited) authorized?.add(s.id)
     const layerCost = layer.summaries.reduce(
       (n, summary) => n + (summary.content === "" ? 0 : tokensOf({ content: summaryBlock(summary) })),

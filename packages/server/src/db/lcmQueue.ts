@@ -1,6 +1,4 @@
 import { blockedSummaries, noteAccessAt } from "./lcmNotes.ts"
-import { agentToken } from "@dreamspan/shared/agentAudience.ts"
-import { selectSummaryLayer } from "./lcmLayer.ts"
 import { listed, listedSql } from "./listedChats.ts"
 import { requireSummaries } from "./chatKindPolicy.ts"
 import { inJobFork, withdrawReruns } from "./lcmFork.ts"
@@ -11,7 +9,7 @@ import { completeEmpty } from "./lcmEmpty.ts"
 import { summaryIsWarm } from "./lcmWarmth.ts"
 import { inFork } from "./forkState.ts"
 import type { SummaryPrefix } from "../lcm/prefix.ts"
-import { lineageValidator } from "./lcmLayer.ts"
+import { condensationParts, lineageValidator } from "./lcmLayer.ts"
 import { uuidv7 } from "@dreamspan/shared/id.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import { Effect } from "effect"
@@ -22,7 +20,6 @@ import { ownedModel } from "./generationSettings.ts"
 import { drivenSql, enforceCaps, heldSql } from "./lcmBackfill.ts"
 import { fallbackModel, type JobError, prefixAt, recordFailedSummary } from "./lcmFailures.ts"
 import { readSummary } from "./lcmReads.ts"
-import type { Summary } from "@dreamspan/shared/lcm.ts"
 import { jobColumns, type SummaryJob } from "./lcmJobs.ts"
 import { MAX_CHUNK_SLOTS } from "./lcmLimits.ts"
 import { audienceIds, audienceKey } from "./lcmAudience.ts"
@@ -141,7 +138,12 @@ export const makeLcmQueueHandlers = Effect.gen(function* () {
             pins_json: string
           }>`SELECT pins_json FROM lcm_reply_maintenance WHERE chat_id=${chatId} AND fork_id=${fork} AND leaf_slot_id=${leafSlotId}`
           const record = existing ? JSON.parse(existing.pins_json) : {}
-          record.views = { ...record.views, [audience]: JSON.parse(pins) }
+          // A wait advances only the shared prefix. Preserve any reply's authorized work at this leaf.
+          const update = JSON.parse(pins)
+          record.views = {
+            ...record.views,
+            [audience]: update.signatures ? update : { ...record.views?.[audience], ...update }
+          }
           saved = JSON.stringify(record)
         }
         yield* sql`INSERT INTO lcm_reply_maintenance(chat_id,fork_id,leaf_slot_id,pins_json) VALUES (${chatId},${fork},${leafSlotId},${saved})
@@ -331,10 +333,6 @@ export const makeLcmQueueHandlers = Effect.gen(function* () {
         const audience = key ?? null
         const ids = audience ? audienceIds(audience) : undefined
         const allowed = yield* noteAccessAt(sql, chatId, leafSlotId, ids)
-        const inherited =
-          ids && agentToken(ids)
-            ? (yield* selectSummaryLayer(sql, userId, chatId, leafSlotId, true, { identities: ids })).summaries
-            : []
         yield* lcmPath(sql, userId, chatId, leafSlotId, leafSlotId)
         yield* requireSummaries(sql, chatId)
         const onPath = (slotId: string) =>
@@ -361,9 +359,8 @@ export const makeLcmQueueHandlers = Effect.gen(function* () {
             if (source.chatId !== chatId) return yield* new NotFound({ entity: "summary", id: source.id })
             if (source.revisionId !== job.sourceRevisionId) continue
           }
-          const children: Array<Summary> = []
-          for (const id of job.children)
-            children.push(inherited.find((s) => s.id === id) ?? (yield* readSummary(sql, userId, id)))
+          const children = yield* condensationParts(sql, userId, chatId, leafSlotId, audience, job.children)
+          if (!children) return yield* reject("EnqueueCondensations", "Parts must be summaries of the same view.")
           if ((yield* blockedSummaries(sql, children, allowed)).size)
             return yield* reject("EnqueueCondensations", "The audience for a condensation input changed.")
           const first = children[0],
@@ -374,11 +371,6 @@ export const makeLcmQueueHandlers = Effect.gen(function* () {
           for (const [n, child] of children.entries()) {
             if (child.chatId !== chatId || child.status === "failed" || child.level >= job.level)
               return yield* reject("EnqueueCondensations", "Parts must be this chat's summaries below the new level.")
-            if (
-              (child.audience ? audienceKey(child.audience) : null) !== audience &&
-              !inherited.some((s) => s.id === child.id && s.revisionId === child.revisionId)
-            )
-              return yield* reject("EnqueueCondensations", "Parts must be summaries of the same view.")
             if (n > 0 && shown) {
               const previous = at(children[n - 1]!.lastSlotId)
               if (previous === null || at(child.firstSlotId) !== previous + 1)

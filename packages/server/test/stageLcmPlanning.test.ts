@@ -152,3 +152,94 @@ lcmTest("activation alone never condenses inherited leaves at fanout when the la
     assert.isEmpty(plan.chunks)
   })
 )
+
+lcmTest("a forced rerun under a selected parent uses its inherited grandchildren at the pinned revisions", (server) =>
+  Effect.gen(function* () {
+    const { h, position, audience, rows, chat, userId } = yield* setup(server)
+    const inputs = rows.map((r) => ({ slotId: r.slotId, versionId: r.version.id, amendCount: 0 }))
+    const a = yield* completeFixture(h.dataDir, h.writer, userId, chat.id, inputs.slice(0, 2))
+    const b = yield* completeFixture(h.dataDir, h.writer, userId, chat.id, inputs.slice(2, 4))
+    const c = yield* completeFixture(h.dataDir, h.writer, userId, chat.id, inputs.slice(4, 6))
+    const condense = (level: number, children: (typeof a.id)[]) =>
+      Effect.gen(function* () {
+        yield* h.writer.EnqueueCondensations({
+          ...position,
+          audience,
+          requestClass: "interactive",
+          jobs: [{ level, children, target: 100, eager: false }]
+        })
+        yield* h.runNext
+        const state = yield* h.reader.GetLcmState({ ...position, stageId: "research" })
+        assert.strictEqual(state.layer[0]?.level, level)
+        return state.layer[0]!.id
+      })
+    const lower = yield* condense(2, [a.id, b.id])
+    yield* condense(3, [lower, c.id])
+    const plan = yield* h.reader.PlanSummaries({ ...position, reason: "reply", audience })
+    assert.deepStrictEqual(JSON.parse(plan.maintenancePins!).inherited, [])
+    yield* h.writer.SaveLcmMaintenance({ ...position, pins: plan.maintenancePins!, audience })
+    yield* h.api.EditSummary({
+      summaryId: a.id,
+      forkId: position.forkId,
+      expectedRowVersion: a.rowVersion,
+      content: "A newer story revision.",
+      commitDraft: null
+    })
+    const request = yield* h.writer.AskSummaryNow({
+      ...position,
+      stageId: "research",
+      target: { _tag: "Summary", summaryId: lower }
+    })
+    assert.strictEqual(yield* h.summarizer.startRequest(position, request!), "started")
+    const job = yield* h.writer.ClaimSummaryJob({ userId })
+    assert.strictEqual(job?.level, 2)
+    const assemble = () => h.reader.AssembleSummary({ userId, jobId: job!.id, attempt: job!.epoch })
+    const snapshot = JSON.parse((yield* assemble()).snapshot)
+    assert.deepStrictEqual(
+      snapshot.summaryJob.children,
+      [a, b].map((s) => ({ summaryId: s.id, revisionId: s.revisionId }))
+    )
+    yield* h.writer.RecordTurnReminders({
+      userId,
+      chatId: chat.id,
+      slotId: rows[0]!.slotId,
+      versionId: rows[0]!.version.id,
+      stageId: "research",
+      reminders: [{ kind: "stage_handoff", content: "New work since enqueue." }]
+    })
+    assert.strictEqual((yield* Effect.flip(assemble()))._tag, "AssemblyFailed")
+  })
+)
+
+lcmTest(
+  "an interactive wait pins newly available coverage even when it removes the need for any job",
+  (server) =>
+    Effect.gen(function* () {
+      const { h, position, audience, rows, chat, userId, ref:workflowKey } = yield* setup(server)
+      const first = yield* h.reader.PlanSummaries({ ...position, reason: "reply", audience })
+      yield* h.writer.SaveLcmMaintenance({ ...position, audience, pins: first.maintenancePins! })
+      for (let n = 0; n < 24; n++) yield* h.append("The moon shone. ".repeat(85))
+      const at = { ...position, leafSlotId: rows.at(-1)!.slotId }
+      const shared = yield* completeFixture(
+        h.dataDir,
+        h.writer,
+        userId,
+        chat.id,
+        rows.slice(0, -2).map((r) => ({ slotId: r.slotId, versionId: r.version.id, amendCount: 0 }))
+      )
+      const before = yield* h.reader.PlanSummaries({ ...at, audience })
+      assert.isTrue(before.over)
+      assert.isNotEmpty(before.chunks)
+      yield* h.summarizer.beforeReply({ ...at, stage: { workflowKey, stageId: "research" } })
+      const state = yield* h.reader.GetLcmState({ ...at, stageId: "research" })
+      assert.deepStrictEqual(state.layer.map((s) => [s.id, s.revisionId]), [[shared.id, shared.revisionId]])
+      const [paid] = yield* fixtureSql(h.dataDir, [
+        { sql: "SELECT id FROM summarization_jobs WHERE chat_id=? AND audience_json=?", params: [chat.id, audience] }
+      ])
+      assert.isEmpty(paid!)
+      const after = yield* h.reader.PlanSummaries({ ...at, audience, reason: "completion" })
+      assert.isFalse(after.over)
+      assert.isEmpty(after.chunks)
+    }),
+  { pool: true }
+)

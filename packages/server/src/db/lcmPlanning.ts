@@ -3,7 +3,7 @@ import { blockedSummaries, combinedNotes, excludedNotes, noteAccess, noteAudienc
 import { summaryTip } from "./lcmStage.ts"
 import { agentToken, characterIds } from "@dreamspan/shared/agentAudience.ts"
 import { stageInputStamp } from "./stageInputs.ts"
-import { firstStagePosition, stageContexts, stageStateAt } from "./stageAudience.ts"
+import { stageContexts, stageStateAt } from "./stageAudience.ts"
 import { workshopMessageCost } from "../agent/workshopHistory.ts"
 import { backlogChunk, planningContext, summaryChunkBudget } from "./lcmModelBudget.ts"
 import { resolveSummaryModel } from "../assembler/summaryModel.ts"
@@ -24,7 +24,7 @@ import { withAssemblyModules } from "../assembler/modules.ts"
 import type { SummaryPrefix } from "../lcm/prefix.ts"
 import { inFork } from "./forkState.ts"
 import { completedCoverage, failedHold } from "./lcmCoverage.ts"
-import { maintain, MAX_JOBS_PER_PLAN } from "./lcmMaintain.ts"
+import { inheritedSummaries, maintain, MAX_JOBS_PER_PLAN } from "./lcmMaintain.ts"
 import { fitSummaryOutput } from "../lcm/requestBudget.ts"
 import { foldState } from "@dreamspan/shared/state.ts"
 import {
@@ -51,9 +51,9 @@ import { jobColumns, type SummaryJob } from "./lcmJobs.ts"
 import { lcmPath, slotInput, type LcmSlot } from "./lcmPath.ts"
 import { rangeCast } from "./lcmRangeCast.ts"
 import { pathView } from "./lcmDisplay.ts"
-import { readingOnce, readSummary } from "./lcmReads.ts"
+import { readingOnce } from "./lcmReads.ts"
 import type { Summary } from "@dreamspan/shared/lcm.ts"
-import { selectSummaryLayer } from "./lcmLayer.ts"
+import { condensationParts, selectSummaryLayer } from "./lcmLayer.ts"
 import { activeViews, audienceIds, audienceKey } from "./lcmAudience.ts"
 import { NotFound, type ReadOps } from "./ops.ts"
 import { query } from "./tx.ts"
@@ -384,12 +384,21 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
             reason: "invalid_document",
             message: "Summary planning strategy is unavailable."
           })
+        const replyMaxImages = built.inputs.model?.maxImages ?? usable.maxImages
+        const tooManyImages = (slots: readonly LcmSlot[]) =>
+          typeof replyMaxImages === "number" &&
+          replyMaxImages > 0 &&
+          slots.reduce((n, s) => n + (s.images?.length ?? 0), 0) > replyMaxImages &&
+          slots.length >= 2 &&
+          slots.slice(0, -1).some((s) => (s.images?.length ?? 0) > 0)
+        let raw = path.filter((s) => s.position > layer.cursorDepth)
+        let adopted: string | undefined
         if (
           token &&
           view &&
-          reason === "reply" &&
-          path.reduce((n, s) => n + (s.position > layer.cursorDepth ? slotCost(s) : 0), 0) >=
-            leafThresholds(recent.target, recent.maximum, leafInput).start
+          (reason === "reply" || reason === "interactive") &&
+          (raw.reduce((n, s) => n + slotCost(s), 0) >= leafThresholds(recent.target, recent.maximum, leafInput).start ||
+            tooManyImages(raw))
         ) {
           const reusable = yield* selectSummaryLayer(
             sql,
@@ -401,14 +410,21 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
             true,
             scope
           )
-          if (reusable.cursorDepth > layer.cursorDepth) layer = reusable
+          if (reusable.cursorDepth > layer.cursorDepth) {
+            layer = reusable
+            raw = raw.filter((s) => s.position > layer.cursorDepth)
+            if (reason === "interactive")
+              adopted = JSON.stringify({
+                inherited: inheritedSummaries(layer.summaries, audience).map((s) => [s.id, s.revisionId])
+              })
+          }
         }
         // A view maintains its own summaries; the shared ones in its layer are the shared plan's.
         const ownLayer =
           audience === null || token
             ? layer
             : { summaries: layer.summaries.filter((s) => (s.audience ? audienceKey(s.audience) : null) === audience) }
-        const maintenance = reason
+        const maintenance = reason === "reply" || reason === "completion"
           ? yield* maintain(sql, userId, chatId, leafSlotId, ownLayer, {
               ...(audience === null ? {} : { audience }),
               planner: maintenancePlanner,
@@ -420,7 +436,6 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
               budget: built.lcm?.layerBudget ?? { target: Number.MAX_SAFE_INTEGER, maximum: Number.MAX_SAFE_INTEGER }
             })
           : { condensations: [], refresh: [], flagged: [] }
-        const raw = path.filter((s) => s.position > layer.cursorDepth)
         const cost = slotCost
         const total = raw.reduce((n, s) => n + cost(s), 0)
         const triggerFraction = isWorkshop ? WORKSHOP_AFTER_REPLY_TRIGGER : undefined
@@ -449,23 +464,12 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
             ...progress,
             settled: active.length === 0 && !r.chunks.length && !r.refresh.length && !r.condensations.length
           }
-        const replyMaxImages = built.inputs.model?.maxImages ?? usable.maxImages
-        const rawImageCount = raw.reduce((n, s) => n + (s.images?.length ?? 0), 0)
-        const imageOverflow =
-          typeof replyMaxImages === "number" &&
-          replyMaxImages > 0 &&
-          rawImageCount > replyMaxImages &&
-          raw.length >= 2 &&
-          raw.slice(0, -1).some((s) => (s.images?.length ?? 0) > 0)
-        const remainingImageOverflow =
-          typeof replyMaxImages === "number" &&
-          replyMaxImages > 0 &&
-          remaining.reduce((n, s) => n + (s.images?.length ?? 0), 0) > replyMaxImages &&
-          remaining.length >= 2 &&
-          remaining.slice(0, -1).some((s) => (s.images?.length ?? 0) > 0)
+        const imageOverflow = tooManyImages(raw)
+        const remainingImageOverflow = tooManyImages(remaining)
         const result = {
           ...empty,
           ...maintenance,
+          ...(adopted ? { maintenancePins: adopted } : {}),
           liveJobs: active.length,
           windowMax,
           partialBatch,
@@ -525,7 +529,7 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
         // history exceeds the model's `maxImages` limit and earlier turns carry images, compact
         // the oldest prefix needed to free image slots rather than silently dropping old images.
         if (chunks.length === 0 && imageOverflow && typeof replyMaxImages === "number") {
-          const neededToDrop = rawImageCount - replyMaxImages
+          const neededToDrop = raw.reduce((n, s) => n + (s.images?.length ?? 0), 0) - replyMaxImages
           const chunk: Array<LcmSlot> = []
           let freed = 0
           for (const s of raw.slice(0, -1)) {
@@ -606,30 +610,20 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
         if (job.level > 1) {
           const [declared] = yield* sql<{ input_child_ids: string | null }>`
             SELECT input_child_ids FROM summarization_jobs WHERE id = ${jobId}`
-          const selected =
-            token && allIds
-              ? (yield* selectSummaryLayer(
-                  sql,
-                  userId,
-                  job.chatId,
-                  job.leafSlotId,
-                  true,
-                  { identities: allIds },
-                  true,
-                  undefined,
-                  noteAudiences
-                )).summaries
-              : []
-          for (const id of JSON.parse(declared?.input_child_ids ?? "[]") as Array<string>)
-            children.push(
-              yield* readSummary(sql, userId, id, selected.find((s) => s.id === id)?.revisionId).pipe(
-                Effect.catchTag("NotFound", () =>
-                  Effect.fail(
-                    new AssemblyFailed({ reason: "invalid_document", message: "A part of the condensation is gone." })
-                  )
-                )
-              )
-            )
+          const parts = yield* condensationParts(
+            sql,
+            userId,
+            job.chatId,
+            job.leafSlotId,
+            job.audience,
+            JSON.parse(declared?.input_child_ids ?? "[]")
+          ).pipe(Effect.catchTag("NotFound", () => Effect.succeed(null)))
+          if (!parts)
+            return yield* new AssemblyFailed({
+              reason: "invalid_document",
+              message: "The condensation's parts changed or are no longer available to this view."
+            })
+          children.push(...parts)
           // A queued condensation may predate a routing change. Even an edited or copied
           // child must be safe before any part of its text enters this request.
           if ((yield* blockedSummaries(sql, children, allowed)).size)
@@ -637,22 +631,6 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
               reason: "invalid_document",
               message: "The audience for a condensation input changed."
             })
-          if (token) {
-            const privateFrom = yield* firstStagePosition(sql, job.chatId, job.lastSlotId, token)
-            if (
-              children.some(
-                (s) =>
-                  !s.fresh ||
-                  ((s.audience ? audienceKey(s.audience) : null) !== job.audience &&
-                    !selected.some((part) => part.id === s.id && part.revisionId === s.revisionId)) ||
-                  (!agentToken(s.audience) && privateFrom !== null && s.to > privateFrom)
-              )
-            )
-              return yield* new AssemblyFailed({
-                reason: "invalid_document",
-                message: "This agent's summary inputs changed before condensation."
-              })
-          }
           // In a fork that shows inserted slots, parts may have only inserted slots between them: a
           // job claimed before such an insertion still condenses its parts (spec/MESSAGE-INSERT.md §3.4).
           const shown = (yield* pathView(sql, job.chatId, job.lastSlotId)) !== null

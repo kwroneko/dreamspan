@@ -9,7 +9,7 @@ import type { Summary } from "@dreamspan/shared/lcm.ts"
 import { Effect } from "effect"
 import type { SqlClient } from "effect/sql"
 import { readSummary, SummaryReads, primeSummaryReads } from "./lcmReads.ts"
-import { audienceKey, audienceScope, firstUnknownPosition, inputsKnown } from "./lcmAudience.ts"
+import { audienceIds, audienceKey, audienceScope, firstUnknownPosition, inputsKnown } from "./lcmAudience.ts"
 import { slotDeletedIn, viewAt } from "./forkState.ts"
 import { activePathSlots, validCompactionsOnPath } from "./thinkingPreservation.ts"
 
@@ -281,10 +281,10 @@ const selectLayer = (
     const kept = yield* SummaryReads
     const fork = yield* viewAt(sql, chatId, leaf)
     // Keep the last accepted common prefix until this context, independently, needs to compact.
-    // These are reference pins on the display path, not copies of summary text.
+    // A summary job reads a shorter prefix, but its pins and note access come from the planning leaf.
     let inherited: Map<string, string> | undefined
     if (token && view && !view.adoptShared && leaf && candidates.length) {
-      const [pin] = yield* sql<{ parts: string }>`${pathSegments(sql, chatId, leaf, null)},
+      const [pin] = yield* sql<{ parts: string }>`${pathSegments(sql, chatId, noteLeaf, null)},
         path AS (SELECT p.id,p.depth FROM segments g CROSS JOIN slots p ON p.chain_id=g.chain_id AND p.depth BETWEEN g.lo AND g.hi)
         SELECT json_extract(v.value,'$.inherited') AS parts FROM path
         JOIN lcm_reply_maintenance m ON m.leaf_slot_id=path.id JOIN json_each(m.pins_json,'$.views') v
@@ -306,10 +306,9 @@ const selectLayer = (
       if (token) {
         if (inherited && !agentToken(summary.audience) && !pinned) continue
         // A shared summary cannot replace a private exchange, even when its story version is identical.
-        if (!agentToken(summary.audience) && ((privateFrom !== null && summary.to > privateFrom) || !summary.fresh))
+        if (!summary.fresh || (!agentToken(summary.audience) && privateFrom !== null && summary.to > privateFrom))
           continue
         if (unknownFrom !== null && !characterIds(summary.audience) && summary.to > unknownFrom) continue
-        if (excludeDeletedInputs && !summary.fresh) continue
       }
       memo.set(candidate.id, summary)
       if (
@@ -346,7 +345,7 @@ const selectLayer = (
     const displaced = agentToken(view?.identities) ? yield* displacedByOwn(sql, found) : new Set<string>()
     const usable = displaced.size ? found.filter((s) => !displaced.has(s.id)) : found
     for (const summary of shown ? seamStale(usable, shown.pieces, shown.end + 1, extend) : usable) {
-      if(token&&excludeDeletedInputs&&!summary.fresh)continue
+      if (token && !summary.fresh) continue
       const options = ending.get(summary.to) ?? []
       options.push(summary)
       ending.set(summary.to, options)
@@ -486,6 +485,55 @@ export const selectSummaryLayer: typeof selectLayer = (...args) =>
     kept?.layers.set(key, layer)
     return layer
   })
+
+/**
+ * A rerun or absorption can name parts below the selected layer. Only the selected hierarchy
+ * grants access to another audience's parts, at the exact revisions its edges pin. Resolve
+ * again before assembly in case a pick, a visibility change or a new attempt displaced it.
+ */
+export const condensationParts = Effect.fnUntraced(function* (
+  sql: SqlClient.SqlClient,
+  userId: UserId,
+  chatId: string,
+  leaf: string,
+  audience: string | null,
+  ids: readonly string[]
+) {
+  const identities = audience === null ? undefined : audienceIds(audience)
+  const token = agentToken(identities)
+  const pins = new Map<string, string>()
+  if (token && identities) {
+    const layer = yield* selectSummaryLayer(sql, userId, chatId, leaf, true, { identities }, true)
+    for (const s of layer.summaries) pins.set(s.id, s.revisionId)
+    if (ids.some((id) => !pins.has(id)) && layer.summaries.some((s) => s.children.length)) {
+      const descendants = yield* sql<{ id: string; revision: string }>`WITH RECURSIVE parts(id,revision) AS (
+          SELECT p.parent_id,p.parent_revision_id FROM json_each(${JSON.stringify([...pins.keys()])}) root
+            JOIN summary_parents p ON p.summary_id=root.value
+          UNION SELECT p.parent_id,p.parent_revision_id FROM parts JOIN summary_parents p ON p.summary_id=parts.id
+        ) SELECT parts.* FROM parts JOIN summaries s ON s.id=parts.id
+          WHERE parts.id IN (SELECT value FROM json_each(${JSON.stringify(ids)}))
+            AND s.chat_id=${chatId} AND ${audienceScope(sql, "s", identities)}`
+      for (const part of descendants) pins.set(part.id, part.revision)
+    }
+  }
+  const children: Summary[] = []
+  let privateFrom: number | null | undefined
+  for (const id of ids) {
+    const pin = pins.get(id)
+    const child = yield* readSummary(sql, userId, id, pin)
+    if (token && !child.fresh) return null
+    if ((child.audience ? audienceKey(child.audience) : null) !== audience) {
+      if (!token || !identities || pin !== child.revisionId) return null
+      if (!agentToken(child.audience)) {
+        if (privateFrom === undefined) privateFrom = yield* firstStagePosition(sql, chatId, leaf, token)
+        if (privateFrom !== null && child.to > privateFrom) return null
+      }
+      if (!(yield* inputsKnown(sql, child.id, identities, yield* viewAt(sql, chatId, leaf)))) return null
+    }
+    children.push(child)
+  }
+  return children
+})
 
 /** Failures only stand while their declared inputs still match the viewed path. */
 export const selectFailedRanges = (

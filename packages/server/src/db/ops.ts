@@ -7193,8 +7193,8 @@ const ReadOpsOwn = RpcGroup.make(
       /** The fork it plans in (absent or null: the fork through the leaf, the current one first). */
       forkId: Schema.optionalKey(Schema.NullOr(ForkId)),
       stageId: Schema.optionalKey(LcmStageId),
-      /** Without one, only new chunks are planned. A reply may start re-summarizing; a finished job only continues it. */
-      reason: Schema.optionalKey(Schema.Literals(["reply", "completion"])),
+      /** Interactive waits can adopt shared coverage. Only replies start maintenance and completions continue it. */
+      reason: Schema.optionalKey(Schema.Literals(["reply", "completion", "interactive"])),
       /** A separate context's view (db/lcmAudience.ts): its audience key. Absent: the shared summaries. */
       audience: Schema.optionalKey(Schema.String)
     },

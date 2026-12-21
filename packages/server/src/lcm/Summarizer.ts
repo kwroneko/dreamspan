@@ -767,7 +767,17 @@ export function makeSummarizer(pool: boolean) {
         const audience = stage === undefined || stage === "story" ? undefined : stageAudience(story.views, stage)
         // A stage the plan keeps no summaries for has none to wait for.
         if (stage !== undefined && stage !== "story" && audience === undefined) return false
-        const read = () => reader.PlanSummaries({ ...position, ...(audience === undefined ? {} : { audience }) })
+        const read = () =>
+          Effect.gen(function* () {
+            if (audience === undefined) return yield* reader.PlanSummaries(position)
+            const plan = yield* reader.PlanSummaries({ ...position, audience, reason: "interactive" })
+            // Save even when the new prefix removes all pressure. Assembly must see the same revisions.
+            if (plan.maintenancePins) {
+              yield* writer.SaveLcmMaintenance({ ...position, audience, pins: plan.maintenancePins })
+              yield* changed(position.chatId)
+            }
+            return plan
+          })
         const start = (p: typeof story) =>
           Effect.gen(function* () {
             if (!p.enabled || !p.over || !p.chunks.length || p.backfill?.held) return p

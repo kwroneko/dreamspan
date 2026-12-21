@@ -6,6 +6,7 @@ import { assert } from "@effect/vitest"
 import { Effect } from "effect"
 import { type ForkId, NewVersion } from "@dreamspan/shared/chat.ts"
 import { builtinModelSlot, builtinPresetSlot } from "@dreamspan/shared/builtins/slots.ts"
+import { uuidv7 } from "@dreamspan/shared/id.ts"
 import { newChatNote } from "@dreamspan/shared/editing.ts"
 import { stageToken } from "@dreamspan/shared/agentAudience.ts"
 import { WORKFLOW_SCHEMA_VERSION, type WorkflowStage } from "@dreamspan/shared/docs/workflow.ts"
@@ -361,6 +362,42 @@ lcmTest("search and replace, coverage and converted compactions keep to one hist
       "NotFound"
     )
     assert.deepEqual(yield* text(), ["The road runs on."])
+  })
+)
+
+lcmTest("a late manual attempt exposes the originals under an edited story copy", (server) =>
+  Effect.gen(function* () {
+    const { h, main, layer } = yield* setup(server)
+    const [shared] = yield* layer("research")
+    const { summary } = yield* h.api.EditSummary({
+      summaryId: shared!.id,
+      forkId: main,
+      stageId: "research",
+      expectedRowVersion: shared!.rowVersion,
+      content: "Research's edit.",
+      commitDraft: null
+    })
+    assert.deepEqual((yield* layer("research")).map((s) => s.id), [summary.id])
+    const rolloutId = uuidv7()
+    yield* fixtureSql(h.dataDir, [
+      {
+        sql: `INSERT INTO rollouts(id,chat_id,kind,status,role,request_class,created_at,updated_at)
+          VALUES(?,?,'generation','completed','assistant','interactive',1,1)`,
+        params: [rolloutId, h.chat.id]
+      }
+    ])
+    yield* h.writer.RecordStageRollout({
+      userId: h.userId,
+      chatId: h.chat.id,
+      slotId: h.rows[1]!.slotId,
+      versionId: h.rows[1]!.version.id,
+      stageId: "research",
+      rolloutId
+    })
+    const stale = yield* h.api.GetSummary({ summaryId: summary.id, forkId: main, stageId: "research" })
+    assert.isFalse(stale.fresh)
+    assert.isEmpty(yield* layer("research"))
+    for (const stage of [undefined, "critic"]) assert.strictEqual((yield* layer(stage))[0]!.id, shared!.id)
   })
 )
 
