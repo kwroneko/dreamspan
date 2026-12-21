@@ -172,7 +172,7 @@ test("an agent's summary tab and history browser share the branch and agent acro
   await panel.getByRole("button", { name: "Settings", exact: true }).click()
   const follows = panel.getByTestId("agent-follows")
   await expect(follows).toContainText("Follows the Writer")
-  await panel.getByRole("combobox", { name: "This agent's summary model" }).click()
+  await panel.getByRole("combobox", { name: /summary model/i }).click()
   await page.getByRole("option", { name: "This agent's model", exact: true }).click()
   await expect(follows).toContainText("1 setting of its own")
   const stages = panel.getByTestId("summary-stages")
