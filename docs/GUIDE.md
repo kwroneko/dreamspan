@@ -63,6 +63,7 @@ Workshops are an experimental space for asking an assistant to work on cards, lo
 - **Answer a question.** Choose a suggestion or write your own answer in the waiting step. This continues the reply. You still decide separately whether to grant access to tools.
 - **Return to a helper.** Ask the assistant to give a helper a name, then refer to that name in a later message. A helper remembers its work on the selected conversation branch. You can ask the assistant to list helpers, check progress, wait for one or cancel it.
 - **Allow work after a reply.** This is off by default. Allow both **Start subagents** and **Let subagents finish after the reply** to make it available. A detached helper can keep using model credits after the reply ends. You can stop it in Steps. Its report goes to a later reply on the branch. Finishing a task does not start another reply.
+- **Track progress.** Open **Tasks** in the composer to add or edit tasks and working notes. You and the assistant can mark tasks pending, active, blocked or done. Each branch keeps its own list. Use references for the files or messages a task depends on.
 - **Check the work.** Open Steps for command output and Changes for the files affected. Interactive commands close when their reply ends.
 
 ### Customizing the assistant

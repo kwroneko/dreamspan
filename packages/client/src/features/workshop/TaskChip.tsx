@@ -218,7 +218,7 @@ export function TaskChip({ session }: ComposerControlContext) {
             </p>
           )}
           {tasks.length > 0 && (
-            <Section title="Tasks">
+            <Section title={`${done} of ${total} done`}>
               {tasks.map((entry) => (
                 <EntryRow key={entry.id} chatId={session.chatId} entry={entry} busy={busy} change={change} />
               ))}
