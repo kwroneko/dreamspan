@@ -77,6 +77,10 @@ import { personaInStory, workshopDefaultsOf, workshopSpeaker } from "./workshopD
 import { defaultSeed } from "./workshopSeeds.ts"
 import { unchanged } from "../assembler/scriptSources.ts"
 
+// Estimate and inspect the same inherited sections as dispatch. The tool offer and its
+// capability facts are only known at dispatch, so leave that part empty in the preview.
+const workshopPreview = { instructions: "", speakerCardOnly: false, workshop: true, facts: { capabilities: "" } }
+
 /** How many generating replies' prepared rewrites a worker keeps, and for how long unused. */
 const LIVE_MAX = 32
 const LIVE_IDLE_MS = 10 * 60_000
@@ -462,7 +466,7 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
             frozen: {},
             random: Math.random,
             ...(warmOverrides && Object.keys(warmOverrides).length > 0 ? { thinkingOverrides: warmOverrides } : {}),
-            ...(isWorkshop ? { agent: { instructions: "", speakerCardOnly: false, workshop: true } } : {})
+            ...(isWorkshop ? { agent: workshopPreview } : {})
           })
           .pipe(
             Effect.provide(sources.layer),
@@ -869,7 +873,7 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
             frozen: {},
             random: Math.random,
             ...(nextOverrides && Object.keys(nextOverrides).length > 0 ? { thinkingOverrides: nextOverrides } : {}),
-            ...(isWorkshop ? { agent: { instructions: "", speakerCardOnly: false, workshop: true } } : {})
+            ...(isWorkshop ? { agent: workshopPreview } : {})
           })
           .pipe(
             Effect.provide(sources.layer),

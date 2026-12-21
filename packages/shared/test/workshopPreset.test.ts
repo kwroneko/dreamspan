@@ -7,12 +7,13 @@ import {
   convertToWorkshop,
   hasWorkshopSections,
   WORKSHOP_PIECE_IDS,
+  WORKSHOP_PURPOSE,
   WORKSHOP_TURN,
   workshopSectionsAt,
   workshopSectionsFor
 } from "../src/workshopPreset.ts"
 
-const SECTIONS = ["workshopAutonomy", "workshopTools", "workshopDelegation", "workshopCommunication"]
+const SECTIONS = ["workshopPurpose", "workshopAutonomy", "workshopTools", "workshopDelegation", "workshopCommunication"]
 
 const prompt = (identifier: string, content = "", marker = false): PresetPrompt => ({
   identifier,
@@ -131,6 +132,15 @@ describe("workshop preset conversion", () => {
     expect(workshopSectionsFor(one)).toEqual([])
   })
 
+  it("only skips copying the purpose when Main already sends it, and respects pending deletions", () => {
+    const prompts = [prompt("main", WORKSHOP_PURPOSE)]
+    const ids = (enabled: boolean) =>
+      workshopSectionsFor(prompts, [{ identifier: "main", enabled }], ["workshopTools"]).map((s) => s.prompt.identifier)
+    expect(ids(true)).not.toContain("workshopPurpose")
+    expect(ids(false)).toContain("workshopPurpose")
+    expect(ids(true)).toContain("workshopTools-2")
+  })
+
   it("keeps ordinary names and switches when adding sections or converting", () => {
     const ids = ["workshopTools", "workshopTools-2", "workshopFacts"]
     const old = {
@@ -158,7 +168,7 @@ describe("workshop preset conversion", () => {
     }
     expect(workshopSectionsAt(doc.order)).toBe(2)
     const converted = convertToWorkshop(doc, []).order.map((e) => e.identifier)
-    expect(converted.slice(0, 6)).toEqual(["main", "charDefinitions", ...SECTIONS])
+    expect(converted.slice(0, 2 + SECTIONS.length)).toEqual(["main", "charDefinitions", ...SECTIONS])
     expect(converted.indexOf("workshopFacts")).toBeLessThan(converted.indexOf("chatHistory"))
   })
 

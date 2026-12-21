@@ -31,13 +31,8 @@ import {
   perFieldMarkers,
   presetOrder
 } from "@dreamspan/shared/presetOrder.ts"
-import {
-  hasWorkshopSections,
-  isWorkshopPiece,
-  WORKSHOP_TURN,
-  workshopSectionsAt,
-  workshopSectionsFor
-} from "@dreamspan/shared/workshopPreset.ts"
+import { isWorkshopPiece, WORKSHOP_TURN } from "@dreamspan/shared/workshopPreset.ts"
+import { WorkshopInstructions } from "./WorkshopInstructions.tsx"
 import { CONDITION_LABELS, conditionOf, presetWarnings, TRIGGERS } from "@dreamspan/shared/presetConditions.ts"
 import { DIRECTION_PROMPT } from "@dreamspan/shared/endOfRequest.ts"
 import { type FieldPath, textField } from "@dreamspan/shared/editing.ts"
@@ -710,6 +705,9 @@ function PromptBlock({
               {first}
             </div>
           )}
+          {prompt.dreamspan_workshop === "section-v1" && (
+            <p className="px-1 text-xs leading-5 text-muted">Workshop only</p>
+          )}
           {legacy && (
             <p className="px-1 text-xs leading-5 text-muted">
               Always sent in workshops when filled. Clear or delete this prompt to remove the override.
@@ -1047,26 +1045,8 @@ export function PromptDocument({
       forbid_overrides: true
     })
   }
-  const turnText = useText(store, [...at(WORKSHOP_TURN), "content"])
-  const workshopTurn = prompts.some((p) => p.identifier === WORKSHOP_TURN) && turnText.trim() !== ""
   const forWorkshop = prompts.some((p) => p.identifier === WORKSHOP_TURN || isWorkshopPiece(p))
   const factsId = prompts.find((p) => p.dreamspan_workshop === "facts-v1")?.identifier
-  /** Adds the workshop sections together, after the card, behind the unsaved bar like any prompt. */
-  const addWorkshopSections = () => {
-    const sections = workshopSectionsFor(
-      prompts.map((p) => (p.identifier === WORKSHOP_TURN ? { ...p, content: turnText } : p))
-    )
-    const at = workshopSectionsAt(order)
-    sections.forEach(({ prompt }, i) =>
-      addPresetPrompt(store, prompt, [
-        ...order.slice(0, at),
-        ...sections.slice(0, i + 1).map((s) => ({ identifier: s.prompt.identifier, enabled: s.enabled })),
-        ...order.slice(at)
-      ])
-    )
-    const first = sections[0]?.prompt.identifier
-    if (first) jump(first, true)
-  }
   const hasOwnTurn = order.some((e) => e.identifier === ownTurnNotes.identifier)
   const hasDefinitions = order.some((e) => e.identifier === charDefinitions.identifier)
   const definitionsOn = order.some((e) => e.identifier === charDefinitions.identifier && e.enabled)
@@ -1348,37 +1328,7 @@ export function PromptDocument({
       </SortableList>
       {history >= 0 && afterHistory >= order.length && tailStarts}
       {!newestAfterTail && slot("Notes at the very end", (p) => p.mode === "section" && p.section === "tail_end")}
-      {/* The first Workshop seed has no distinguishing pieces. Any preset can be used in a workshop. */}
-      {!hasWorkshopSections(prompts) && (
-        <Block
-          data-workshop-sections
-          data-prompt-type="placeholder"
-          className="prompt-placeholder my-1 flex min-h-10 flex-wrap items-center gap-2 px-3 py-2 text-sm"
-        >
-          <div className="min-w-0 flex-1 basis-44">
-            <span className="font-medium">Workshop sections</span>
-            <p className="text-xs leading-5 text-muted">
-              {workshopTurn
-                ? "The Workshop turn prompt replaces the app's instructions."
-                : forWorkshop
-                  ? "The app's default workshop instructions are sent."
-                  : "If you use this preset in a workshop, you can edit the default instructions here."}
-            </p>
-          </div>
-          <Button
-            className="h-8! px-2!"
-            hint={
-              workshopTurn
-                ? "Adds the editable sections switched off, and the workshop's capabilities. Your Workshop turn prompt stays."
-                : "Replaces the default instructions with sections you can edit: autonomy, tool use, delegation and communication."
-            }
-            onClick={addWorkshopSections}
-          >
-            <Icon name="plus" />
-            Add sections
-          </Button>
-        </Block>
-      )}
+      <WorkshopInstructions store={store} prompts={prompts} order={order} reveal={(id) => jump(id, true)} />
       {!forWorkshop &&
         workflowMarkers.map((marker) => {
           if (order.some((e) => e.identifier === marker.identifier)) return null

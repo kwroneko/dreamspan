@@ -68,7 +68,11 @@ Workshops are an experimental space for asking an assistant to work on cards, lo
 
 ### Customizing the assistant
 
-Choose **Make a variant** on the built-in Workshop prompt preset to edit its instructions. You can change how the assistant verifies work, uses tools, delegates and communicates. Use **Workspace instructions** for your own preferences. Existing presets keep their saved text. Use **Add sections** to bring the editable sections into an older preset. For a story preset, **Replies → Tool guidance** controls the default advice for RP agents.
+You can use a story preset in a workshop. Its Main prompt and writing instructions stay in place. Workshop adds its default purpose, autonomy and verification, tool use, delegation and communication before the chat history. These defaults follow updates automatically. Open **View request** to see each source labeled **Inherited from Workshop**.
+
+In the preset editor, expand any item under **Workshop instructions** to read it. Choose **Customize instructions** to copy the defaults into the prompt order, then edit, move or disable them and save. Your copies stay as you saved them. Choose **Restore inherited defaults** to remove those copies and follow updates again. Review the confirmation before saving, especially if you have an older **Workshop turn** override. Main and **Workspace instructions** stay in place.
+
+Choose **Make a variant** on the built-in Workshop preset to start with a dedicated assistant. For story replies, **Replies → Tool guidance** controls the default advice for RP agents. Workshop sections only apply in workshops.
 
 For folder-specific instructions, open the working folder menu and choose **Project instructions…**. Read each `AGENTS.md` before choosing **Trust this version**. Trust applies to the exact contents at that path in this workshop, including other branches that use the same folder. Changes need fresh approval. Choose **Revoke trust** to stop including a file in future requests. These instructions cannot grant tool permissions.
 

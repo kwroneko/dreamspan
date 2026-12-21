@@ -38,6 +38,8 @@ All agent sessions including Workshop, children, RP helpers and workflow stages 
 
 Ship a forkable Workshop preset with visible editable sections covering purpose, autonomy and verification, tool use, delegation, communication and personal workspace preferences. Preserve existing customized presets and legacy workshopTurn overrides. Separate generated capability facts, side-chat scope and working directory from prose. Correct the blanket undo promise. Make generated behavioral defaults editable for RP while retaining workflow-owned stage text and placement markers. Preserve imported preset behavior and the static prefix. Permission enforcement and protocol validation remain in code.
 
+Inheritance follow-up implemented. Presets without Workshop customization inherit the shipped purpose and behavior at assembly time. The editor supports preview, customization and a confirmed return to inheritance. The inspector identifies each inherited source. A partial set of sections remains under the preset’s control. Story requests exclude Workshop sections.
+
 ## E. User input during work
 
 Offer Steer now alongside the existing Queue and Stop actions. Target the active Workshop reply and deliver at the next safe model boundary. Persist intent, delivery and visible provenance. Avoid breaking call/result groups. A race with completion, cancellation or reconnect must leave a visible recoverable message. Add a clarification tool for free-form input and optional choices, independent of approval grants. Pause while awaiting an answer, resume exactly once and keep Stop functional.

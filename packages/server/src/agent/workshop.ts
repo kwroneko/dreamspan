@@ -13,13 +13,6 @@ import { WORKSHOP_HISTORY_TOOLS } from "./tools/runs.ts"
 const IN_VIEW =
   "Cards, lorebooks and presets {{user}} attaches, and those you make here, are yours to read and change. For access to other library items or chats, the app asks {{user}} first. They may decline."
 
-/**
- * The default prose, for a preset without the workshop sections (shared/workshopPreset.ts) or a
- * `workshopTurn` prompt of its own.
- */
-const WORKSHOP_INSTRUCTIONS =
-  "Use the tools to look things up and to make changes. Before a long piece of work, briefly tell {{user}} what you'll do. Some tools ask {{user}} first: call them anyway; if {{user}} declines, say so and carry on."
-
 // The app's own facts, whatever the preset says. A capability turned off in this workshop
 // (spec/WORKSHOP.md §3.4) is named here.
 const workshopFacts = (off: ReadonlyArray<string>) =>
@@ -79,7 +72,8 @@ export const workshopMode: OrchestrationMode = {
     // No request cap (owner, 2026-11-17): the run goes on until the model ends it or the user
     // stops it; the long-run compaction and elision keep its context in bounds.
     assembly: {
-      instructions: () => WORKSHOP_INSTRUCTIONS,
+      // With facts and no planner override the assembler inherits the shipped sections.
+      instructions: () => "",
       facts: (offered, off) => ({
         capabilities: workshopFacts(off),
         ...(STORY_TOOLS.some((tool) => offered.includes(tool)) ? { sideChat: SIDE_CHAT } : {})

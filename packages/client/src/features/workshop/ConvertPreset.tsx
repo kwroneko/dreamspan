@@ -55,7 +55,7 @@ function ConvertDialog({
   const navigate = useNavigate()
   const action = useAction()
   const items = useMemo(() => conversionItems(doc), [doc])
-  const added = workshopAdditions(doc.prompts).filter((p) => p.prompt.identifier !== "workspaceInstructions")
+  const added = workshopAdditions(doc.prompts, doc.order).filter((p) => p.prompt.identifier !== "workspaceInstructions")
   const draft = useUserDraft(
     `workshop-convert:${refId}`,
     "Workshop preset",

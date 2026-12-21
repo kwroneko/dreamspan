@@ -6,7 +6,7 @@ import { newCardDoc } from "@dreamspan/shared/editing.ts"
 import { promptPreset, type PresetDoc } from "@dreamspan/shared/docs/preset.ts"
 import { charDefinitions, mainPrompt, newestMessage } from "@dreamspan/shared/presetOrder.ts"
 import { makeRegistry } from "@dreamspan/shared/registry.ts"
-import { workshopPieces } from "@dreamspan/shared/workshopPreset.ts"
+import { WORKSHOP_PURPOSE, workshopPieces } from "@dreamspan/shared/workshopPreset.ts"
 import { builtinPreset } from "./assemblySources.ts"
 
 export interface WorkshopSeed {
@@ -33,15 +33,11 @@ const assistant = {
 /** The Workshop preset as shipped: what a first workshop seeds and New preset can start from. */
 export const workshopPreset = (): PresetDoc => {
   const base = promptPreset(builtinPreset)
-  const pieces = workshopPieces()
+  const pieces = workshopPieces(true)
   return {
     ...base,
     prompts: [
-      {
-        ...mainPrompt,
-        content:
-          "You are the workshop assistant in a roleplay app. You help {{user}} with the app itself: characters, chats, prompt presets, lorebooks, settings, and plugins that change how the app works. You don't roleplay here."
-      },
+      { ...mainPrompt, content: WORKSHOP_PURPOSE },
       charDefinitions,
       { ...newestMessage, identifier: "chatHistory", name: "Chat history" },
       newestMessage,

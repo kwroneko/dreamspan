@@ -1,7 +1,7 @@
 // Synthetic ST files through import, export and the same composition path as a real turn.
 import { replyContractText, toolGuidance } from "@dreamspan/shared/agentInstructions.ts"
 import type { LegacyPresetDoc } from "@dreamspan/shared/docs/preset.ts"
-import { convertToWorkshop, hasWorkshopSections } from "@dreamspan/shared/workshopPreset.ts"
+import { convertToWorkshop, hasWorkshopSections, workshopDefaults } from "@dreamspan/shared/workshopPreset.ts"
 import { Effect } from "effect"
 import { expect, test } from "vitest"
 import { agentTool } from "../src/agent/subagents.ts"
@@ -37,8 +37,8 @@ const imported = (ids: string[], enabled: boolean, condition?: string) =>
   ).document!
 
 const roundTrip = (doc: LegacyPresetDoc) => importStPreset(JSON.stringify(exportStPreset(doc))).document!
-const sent = async (preset: LegacyPresetDoc, agent: AgentAssembly) => {
-  const snapshot = await Effect.runPromise(
+const assembled = (preset: LegacyPresetDoc, agent: AgentAssembly) =>
+  Effect.runPromise(
     assembleFixture(
       {
         preset,
@@ -49,6 +49,9 @@ const sent = async (preset: LegacyPresetDoc, agent: AgentAssembly) => {
       { agent }
     )
   )
+
+const sent = async (preset: LegacyPresetDoc, agent: AgentAssembly) => {
+  const snapshot = await assembled(preset, agent)
   return snapshot.request.messages.map((m) => m.content).join("\n")
 }
 
@@ -66,7 +69,11 @@ const workshop = {
 const once = (text: string, part: string) => expect(text.split(part), part).toHaveLength(2)
 
 test("an ordinary toolGuidance keeps its order, condition and role and never replaces advice", async () => {
-  for (const [enabled, condition] of [[false, "always"], [true, "with_direction"], [true, "always"]] as const) {
+  for (const [enabled, condition] of [
+    [false, "always"],
+    [true, "with_direction"],
+    [true, "always"]
+  ] as const) {
     const doc = roundTrip(imported(["toolGuidance"], enabled, condition))
     expect(doc.order[1]).toEqual({ identifier: "toolGuidance", enabled })
     expect(doc.prompts.find((p) => p.identifier === "toolGuidance")?.role).toBe("user")
@@ -94,7 +101,11 @@ test("disabled placement cannot remove persistent guidance or its contract, even
 
 test("ordinary Workshop names never suppress generated text, even beside a blank legacy override", async () => {
   const ids = ["workshopTools", "workshopFacts", "workshop:instructions", "workshop:facts", "workshop:side-chat"]
-  for (const [enabled, condition] of [[false, "always"], [true, "with_direction"], [true, "always"]] as const) {
+  for (const [enabled, condition] of [
+    [false, "always"],
+    [true, "with_direction"],
+    [true, "always"]
+  ] as const) {
     const doc = roundTrip(imported([...ids, "workshopTurn"], enabled, condition))
     expect(hasWorkshopSections(doc.prompts)).toBe(false)
     const text = await sent(doc, workshop)
@@ -122,4 +133,44 @@ test("tool descriptions leave discretionary advice to the preset", () => {
   expect(rollDice.description).not.toContain("inventing numbers")
   expect(agentTool.description).not.toContain("Use it for searches")
   expect(agentTool.description).not.toContain("single lookup")
+})
+
+test("an imported preset inherits the shipped sections with inspectable sources only in Workshop", async () => {
+  const doc = roundTrip(imported(["style", "workshopPurpose", "workshop:inherited:workshopTools"], true))
+  const before = structuredClone(doc)
+  const snapshot = await assembled(doc, { ...workshop, instructions: "" })
+  const text = snapshot.request.messages.map((m) => m.content).join("\n")
+  const sources = snapshot.pieces.filter((p) => p.id.startsWith("workshop:inherited:") && p.messages.length)
+  expect(sources.map((p) => p.source)).toEqual(
+    workshopDefaults().map(({ prompt }) => ({ kind: "assembler", what: `Inherited from Workshop · ${prompt.name}` }))
+  )
+  const order = [
+    "CUSTOM_style!",
+    "CUSTOM_workshopPurpose!",
+    "CUSTOM_workshop:inherited:workshopTools!",
+    ...sources.map((p) => p.text),
+    ...Object.values(workshop.facts),
+    "HISTORY_SENTINEL"
+  ]
+  for (const part of order) once(text, part)
+  const positions = order.map((part) => text.indexOf(part))
+  expect(positions).toEqual(positions.toSorted((a, b) => a - b))
+  expect(text).not.toContain("{{user}}")
+  expect(doc).toEqual(before)
+  const rp = await sent(doc, story)
+  expect(rp).toContain("CUSTOM_workshopPurpose!")
+  expect(rp).not.toContain("You are the workshop assistant")
+})
+
+test("materialized Workshop sections stay out of stories and partial sets never inherit", async () => {
+  const doc = roundTrip(convertToWorkshop(imported(["style"], true), []))
+  const rp = await sent(doc, story)
+  expect(rp).toContain("CUSTOM_style!")
+  expect(rp).not.toContain("You are the workshop assistant")
+  expect(rp).not.toContain("Read an item before you change it.")
+  const partial = { ...doc, prompts: doc.prompts.filter((p) => p.dreamspan_workshop !== "section-v1") }
+  const text = await sent(partial, { ...workshop, instructions: "" })
+  once(text, workshop.facts.capabilities)
+  expect(text).not.toContain("You are the workshop assistant")
+  expect(text).not.toContain("Read an item before you change it.")
 })

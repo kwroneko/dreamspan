@@ -15,7 +15,7 @@ import { STRETCH_VIEW } from "@dreamspan/shared/knowledge.ts"
 import { Schema } from "effect"
 
 /** Bump whenever identical inputs would assemble differently. Missing means version 0. */
-export const ASSEMBLER_VERSION = 96
+export const ASSEMBLER_VERSION = 97
 
 export type Role = "system" | "user" | "assistant"
 
@@ -398,7 +398,7 @@ export interface AgentAssembly {
    * own. Absent: the stage's instructions are the workflow's, sent as they are.
    */
   readonly guidance?: string
-  /** A workshop's generated facts; absent: `instructions` holds everything. */
+  /** With facts, empty `instructions` selects the shipped Workshop defaults. Without facts the planner supplies everything. */
   readonly facts?: WorkshopFacts
   /** Card-swap: the preset's card places hold only the speaker's card (DESIGN §5.2). */
   readonly speakerCardOnly: boolean

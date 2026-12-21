@@ -38,7 +38,17 @@ const section = (identifier: string, name: string, content: string): PresetPromp
   dreamspan_workshop: "section-v1"
 })
 
-const workshopSections = (): ReadonlyArray<WorkshopPiece> => [
+export const WORKSHOP_PURPOSE =
+  "You are the workshop assistant in a roleplay app. You help {{user}} with the app itself: characters, chats, prompt presets, lorebooks, settings, and plugins that change how the app works. You don't roleplay here."
+
+const purpose: WorkshopPiece = {
+  prompt: section("workshopPurpose", "Workshop purpose", WORKSHOP_PURPOSE),
+  explanation: "What the assistant is here to do, outside a story."
+}
+
+/** The shipped preset already puts the purpose in Main. Keep any other Main intact. */
+export const workshopDefaults = (purposeInMain = false): ReadonlyArray<WorkshopPiece> => [
+  ...(purposeInMain ? [] : [purpose]),
   {
     prompt: section(
       "workshopAutonomy",
@@ -84,8 +94,8 @@ export const workshopFactsPrompt: PresetPrompt = {
 }
 
 /** The pieces a workshop preset has beside the main prompt, the card and the history. */
-export const workshopPieces = (): ReadonlyArray<WorkshopPiece> => [
-  ...workshopSections(),
+export const workshopPieces = (purposeInMain = false): ReadonlyArray<WorkshopPiece> => [
+  ...workshopDefaults(purposeInMain),
   {
     prompt: piece("workspaceInstructions", "Workspace instructions", false),
     explanation: "Your standing instructions for the assistant, such as how you like cards written."
@@ -128,10 +138,17 @@ export const workshopOverride = (prompts: ReadonlyArray<PresetPrompt>) =>
   prompts.find((p) => p.identifier === WORKSHOP_TURN && p.content.trim() !== "")
 
 /** Use fresh identifiers beside unrelated imported prompts. Never restore individual deleted sections. */
-export const workshopAdditions = (prompts: ReadonlyArray<PresetPrompt>): ReadonlyArray<WorkshopPiece> => {
-  const taken = new Set(prompts.map((p) => p.identifier))
+export const workshopAdditions = (
+  prompts: ReadonlyArray<PresetPrompt>,
+  order: ReadonlyArray<PromptOrderEntry> = [],
+  reserved: ReadonlyArray<string> = []
+): ReadonlyArray<WorkshopPiece> => {
+  const taken = new Set([...prompts.map((p) => p.identifier), ...reserved])
+  const purposeInMain =
+    prompts.some((p) => p.identifier === "main" && p.content.trim() === WORKSHOP_PURPOSE) &&
+    order.some((e) => e.identifier === "main" && e.enabled)
   const sections = hasWorkshopSections(prompts)
-  return workshopPieces().flatMap((item) => {
+  return workshopPieces(purposeInMain).flatMap((item) => {
     const { prompt } = item
     if (!prompt.dreamspan_workshop) return taken.has(prompt.identifier) ? [] : [item]
     if (sections) return []
@@ -145,9 +162,13 @@ export const workshopAdditions = (prompts: ReadonlyArray<PresetPrompt>): Readonl
 const sectionEnabled = (prompt: PresetPrompt, override: PresetPrompt | undefined) =>
   prompt.dreamspan_workshop === "facts-v1" || (prompt.dreamspan_workshop === "section-v1" && !override)
 
-export const workshopSectionsFor = (prompts: ReadonlyArray<PresetPrompt>) => {
+export const workshopSectionsFor = (
+  prompts: ReadonlyArray<PresetPrompt>,
+  order: ReadonlyArray<PromptOrderEntry> = [],
+  reserved: ReadonlyArray<string> = []
+) => {
   const replaced = workshopOverride(prompts)
-  return workshopAdditions(prompts)
+  return workshopAdditions(prompts, order, reserved)
     .filter(({ prompt }) => prompt.dreamspan_workshop)
     .map(({ prompt }) => ({ prompt, enabled: sectionEnabled(prompt, replaced) }))
 }
@@ -277,7 +298,7 @@ export const convertToWorkshop = <D extends Pick<PresetDoc, "prompts" | "order">
         ? { ...e, enabled: instructions.trim() !== "" }
         : e
     )
-  const added = workshopAdditions(prompts)
+  const added = workshopAdditions(prompts, order)
   const replaced = workshopOverride(prompts)
   order.splice(
     workshopSectionsAt(order),

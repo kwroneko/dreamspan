@@ -3,7 +3,7 @@ import { textField } from "@dreamspan/shared/editing.ts"
 import type { Chat, SlotId } from "@dreamspan/shared/chat.ts"
 import type { ChatEvent } from "@dreamspan/shared/chatApi.ts"
 import type { PresetDoc } from "@dreamspan/shared/docs/preset.ts"
-import { hasWorkshopSections } from "@dreamspan/shared/workshopPreset.ts"
+import { hasWorkshopSections, workshopDefaults } from "@dreamspan/shared/workshopPreset.ts"
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Stream } from "effect"
 import { Writer } from "../src/db/Database.ts"
@@ -63,6 +63,7 @@ const fixture = Effect.gen(function* () {
       yield* eventually(() => events.length > 0)
       let leaf: SlotId = chat.activeLeafSlotId!
       return {
+        preview: () => api.GetNextRequest({ chatId: chat.id, leafSlotId: leaf }),
         turn: (content: string) =>
           Effect.gen(function* () {
             const before = mock.requests().length
@@ -155,19 +156,44 @@ describe("workshop sections", () => {
     }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
   })
 
-  it.live("a preset made before the sections keeps the default prose, with the undo promise corrected", () => {
+  it.live("a preset made before the sections inherits the shipped behavior without duplicating Main", () => {
     const config = testConfig()
     return Effect.gen(function* () {
       const { workshop } = yield* fixture
       const shipped = workshopPreset()
       const older = without(shipped, (id) => shipped.prompts.some((p) => p.identifier === id && !!p.dreamspan_workshop))
       const text = joined(yield* (yield* workshop(older)).turn("A question."))
-      once(text, DEFAULT_PROSE)
+      assert.notInclude(text, DEFAULT_PROSE)
+      once(text, "You are the workshop assistant")
       once(text, FACTS)
       once(text, "What a command changes")
-      assert.isBelow(text.indexOf(DEFAULT_PROSE), text.indexOf(FACTS))
+      assert.isBelow(text.indexOf(SECTION_TEXT.workshopCommunication), text.indexOf(FACTS))
       assert.isBelow(text.indexOf(FACTS), text.indexOf("A question."))
-      for (const part of Object.values(SECTION_TEXT)) assert.notInclude(text, part)
+      for (const part of Object.values(SECTION_TEXT)) once(text, part)
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
+  })
+
+  it.live("a story preset shows the inherited sources in the next request and sends them in that order", () => {
+    const config = testConfig()
+    return Effect.gen(function* () {
+      const { workshop, api } = yield* fixture
+      const story = yield* api.CreatePreset({ label: "Test story" })
+      const preset = (yield* api.OpenEditor({ refId: story.id })).doc as unknown as PresetDoc
+      const { turn, preview } = yield* workshop(preset)
+      const next = yield* preview()
+      const sources = next?.messages.flatMap((m) => m.sources.map((s) => s.label)) ?? []
+      assert.deepStrictEqual(
+        sources.filter((s) => s.startsWith("Inherited from Workshop")),
+        workshopDefaults().map(({ prompt }) => `Inherited from Workshop · ${prompt.name}`)
+      )
+      const text = joined(yield* turn("A question."))
+      const parts = ["You are the workshop assistant", ...Object.values(SECTION_TEXT), FACTS, "A question."]
+      for (const part of parts) once(text, part)
+      const places = parts.map((part) => text.indexOf(part))
+      assert.deepStrictEqual(
+        places,
+        places.toSorted((a, b) => a - b)
+      )
     }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
   })
 

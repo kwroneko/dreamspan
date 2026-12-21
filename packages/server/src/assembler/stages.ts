@@ -13,7 +13,13 @@ import { mergeLayoutStage } from "./merges.ts"
 import { gapLinesStage } from "./gapLines.ts"
 import { budgetTokens } from "@dreamspan/shared/imageTokens.ts"
 import { FINISH_POST, FINISH_PREP, FINISH_SIDECAR, ownToolGuidance } from "@dreamspan/shared/agentInstructions.ts"
-import { hasWorkshopSections, WORKSHOP_TURN, workshopOverride } from "@dreamspan/shared/workshopPreset.ts"
+import {
+  hasWorkshopSections,
+  WORKSHOP_PURPOSE,
+  WORKSHOP_TURN,
+  workshopDefaults,
+  workshopOverride
+} from "@dreamspan/shared/workshopPreset.ts"
 import { reasoningSendBack, replySectionsOf, sectionsPrefix } from "@dreamspan/shared/replySections.ts"
 import { modelName } from "@dreamspan/shared/cardNames.ts"
 import { nameBlock, speakerLabel, speakerLabelOnce } from "./contextMarkup.ts"
@@ -405,6 +411,24 @@ const presetStage: AssemblerStage = {
       assembly.preset = {
         ...assembly.preset,
         doc: withModelSettings(assembly.preset.doc, model?.settings ?? {}, model?.context, model?.maxOutput)
+      }
+      // A story can share a preset with a workshop. Exclude its marked sections before
+      // computing placement, conditions or macros, including in workflow stages.
+      const doc = assembly.preset.doc
+      if (
+        !assembly.request.agent?.workshop &&
+        !assembly.request.summaryJob?.workshop &&
+        hasWorkshopSections(doc.prompts)
+      ) {
+        const ids = new Set(doc.prompts.filter((p) => p.dreamspan_workshop).map((p) => p.identifier))
+        assembly.preset = {
+          ...assembly.preset,
+          doc: {
+            ...doc,
+            prompts: doc.prompts.filter((p) => !ids.has(p.identifier)),
+            order: doc.order.filter((e) => !ids.has(e.identifier))
+          }
+        }
       }
       // A planner that sizes its turns' replies from the model (spec/WORKSHOP-CONTEXT.md §1.2):
       // the model's max output within a quarter of the context size; its own setting still wins.
@@ -2739,15 +2763,32 @@ const composeStage = sync("compose", (assembly) => {
         const history = collection.findIndex((p) => p.identifier === "chatHistory")
         return history < 0 ? collection.length : history
       }
-      // The preset's sections stand in for the default prose; its older `workshopTurn` always sends.
-      const prose = override?.content ?? (sections ? "" : instructions)
-      let at = insert(beforeHistory(), "workshop:instructions", "Workshop instructions", prose)
+      let at = beforeHistory()
+      if (override || (!sections && instructions)) {
+        at = insert(at, "workshop:instructions", "Workshop instructions", override?.content ?? instructions)
+      } else if (facts && !sections) {
+        // Keep each inherited source inspectable. An older Workshop seed may already
+        // supply the purpose in Main, unless it was disabled or replaced for this turn.
+        const purposeInMain =
+          doc.prompts.some((p) => p.identifier === "main" && p.content.trim() === WORKSHOP_PURPOSE) &&
+          collection.some(
+            (p) => p.identifier === "main" && p.piece !== null && assembly.pieces[p.piece]?.id === "preset:main"
+          )
+        for (const { prompt } of workshopDefaults(purposeInMain)) {
+          at = insert(
+            at,
+            `workshop:inherited:${prompt.identifier}`,
+            `Inherited from Workshop · ${prompt.name}`,
+            prompt.content
+          )
+        }
+      }
       // A preset with only `workshopTurn` replaces everything, as it did before the facts were apart.
       if (facts && (sections || !override)) {
         const id = doc.prompts.find((p) => p.dreamspan_workshop === "facts-v1" && p.marker)?.identifier
         const marker = collection.findIndex((p) => !p.generated && p.identifier === id)
         if (marker >= 0 && marker < beforeHistory()) at = marker + 1
-        at = insert(at, "workshop:facts", "Workshop capabilities", facts.capabilities)
+        if (facts.capabilities) at = insert(at, "workshop:facts", "Workshop capabilities", facts.capabilities)
         if (facts.sideChat) insert(at, "workshop:side-chat", "Side chat", facts.sideChat)
       }
     }
