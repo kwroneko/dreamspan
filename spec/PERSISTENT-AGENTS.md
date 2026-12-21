@@ -2,12 +2,13 @@
 
 **Status** — Design draft, 2026-12-21. Unimplemented. This is the follow-up to [Thinking preservation §8.2](THINKING-PRESERVATION.md#82-phase-3--multi-stage-persistent-workflow-agents-dedicated-follow-up-design-p--o) and [Workflows](WORKFLOWS.md). It covers story workflows. [ARCHITECTURE.md](../ARCHITECTURE.md) records the current implementation.
 
-**[D] Decided** records what the owner stated or confirmed on 2026-12-21. **[P] Proposed** covers implementation and interaction details. **[O] Open** identifies remaining choices. A heading's status applies to its section unless a paragraph has its own marker.
+**[D] Decided** records what the owner stated or confirmed on 2026-12-21. **[P] Proposed** covers implementation and interaction details. A heading's status applies to its section unless a paragraph has its own marker.
 
 ## 1. What the user can rely on [D]
 
 - Each persistent agent manages its **entire** context independently, including the story it sees and its own work together. This includes a persistent Writer, upstream and downstream stages and background agents. Two agents using the same model, preset and tools still have independent histories.
-- There is one story. Messages, edits, swipes and branches remain the common reference points. Each persistent agent owns a complete summary hierarchy over its own experience. Combining a common story summary with separately summarized private work would lose the relationship between the work and the events that prompted it.
+- There is one story. Messages, edits, swipes and branches remain the common reference points. A newly persistent agent starts with the same history a per-turn agent would receive, including the chat's applicable LCM summaries and verbatim remainder. Enabling persistence alone triggers no backfill and adds no earlier per-turn tool traces.
+- Each agent decides when and how far to compact under its own budget. Agents can reuse the same summary wherever their underlying history is identical. Once their histories diverge, each agent summarizes the story and its private work together over the divergent range.
 - A busy agent can compact several times while the Writer keeps every message verbatim. Compaction of one agent alone must leave other agents' context, summary boundaries, cache prefixes and preserved thinking unchanged.
 - The sidebar offers agent tabs for summaries and settings. Secondary agents follow Main's **policy** by default. Each resolves it with its own model and thinking settings.
 - The story remains readable as it is today. The reader chooses whose summary coverage to display. The agent history browser is a separate, first-class part of this feature. A workflow author can watch one agent work across turns, see what it received and handed off, and investigate a particular request.
@@ -26,9 +27,36 @@ Suppose Researcher compacts through message 32 while Writer has summarized throu
 - [Provider compaction listing and conversion](../packages/server/src/db/thinkingPreservation.ts) allow an unfiltered list and conversion to an ordinary shared summary. [The panel](../packages/client/src/features/chat/SummaryPanel.tsx) currently requests that list without a stage filter. A private signed summary could become shared through conversion.
 - [The timeline](../packages/client/src/features/chat/timelineParts.ts) already substitutes summaries for ranges of messages. [Summaries of](../packages/client/src/features/chat/SummaryViewer.tsx) already changes the character whose coverage is shown. Neither the per-turn rollout display nor the Request Inspector supplies a continuous history of one agent.
 
-## 3. What belongs to an agent [P]
+## 3. What belongs to an agent
 
-### Identity, visibility and lineage
+### Starting with the chat's LCM [D]
+
+Suppose Researcher first becomes persistent after message 100.
+
+| Range | What Researcher receives |
+|---|---|
+| 1–80 | The existing chat summaries that a per-turn stage would read on this branch and in this character view. |
+| 81–100 | The same verbatim story messages. If the chat later summarizes exactly these inputs, Researcher can reuse that summary when it needs to compact. |
+| 101–120 | Researcher now has private tool calls and results interleaved with the story. Its summary must cover both. A prose-only chat summary of these messages cannot replace them. |
+
+Researcher can later condense inherited summaries and its own summaries together. The resulting parent belongs to Researcher. The original shared children remain available to the chat. Creating a chat summary never forces Researcher's boundary to move.
+
+The agent measures the inherited history against its own available room. If it fits, starting persistence needs no new summary calls. If it is too large, use the normal compaction rules for that agent, reusing valid coverage and doing only the work needed to fit. Ordinary planning continues on subsequent turns.
+
+### Reuse and divergence [P]
+
+Use the [existing per-character summary selection](../packages/server/src/db/lcmLayer.ts) as a precedent. Let several histories reference the same immutable summary revision. Keep each agent's selected revisions, cursor, jobs and budget independent.
+
+- Validate the ordered visible inputs, versions, amendments, relevant prior context and child revisions. Matching message numbers alone cannot establish equivalence. A retained handoff, cue or tool exchange can be the first difference, even inside a turn. Require the same visibility and exclude any summary informed by another agent's private context.
+- If the chat summarizes messages 81–110 across the first private exchange, keep the valid prefix through 80. Reuse an eligible child covering 81–100 if available. Otherwise retain those messages verbatim until the agent needs to summarize them. Never slice summary text or let the chat's cursor skip the exchange.
+- An agent editing, regenerating or swiping an inherited summary selects its own revision. Other histories keep their selections. Revalidate affected references when the underlying story changes. A private parent cannot become shared merely because it has shared children.
+- This reuse rule applies to LCM. Signed and opaque provider artifacts still require their own scope, prefix and visibility checks.
+
+### Re-enabling persistence [P]
+
+Resume the same agent's valid persistent history on the selected branch. Include eligible story events from the intervening per-turn period and apply the same reuse checks. Keep per-turn tool traces available for inspection only. Record continuity at execution time so changing today's setting cannot retroactively make those traces persistent. Turning persistence off leaves the saved history intact.
+
+### Identity, visibility and lineage [P]
 
 Use a stable identity within a chat for each persistent workflow stage. Distinguish the workflow and the stage's durable identity. A display name, model slot, execution order or bare stage slug reused in another workflow cannot identify an agent. Preserve identity on rename, reorder, model and preset changes. Keep the historical name and workflow revision with the run. A duplicate starts independently. A retired agent remains inspectable on paths where it ran.
 
@@ -46,7 +74,7 @@ Preserve the current speaker and thread visibility rules within each agent. Vali
 
 Plain stories and per-turn stages continue to use ordinary story history. A persistent Writer's private summaries cannot serve as the ordinary prose summaries for per-turn stages. Maintain ordinary story coverage when a consumer needs it, without scheduling a duplicate prose pass for every persistent agent. Workshops retain their existing single-context behaviour. A spawned helper remains subject to its own isolation rules. Only information returned to the parent enters the parent's history.
 
-### One ordered history for assembly, planning and inspection
+### One ordered history for assembly, planning and inspection [P]
 
 Build a shared server-side reader over existing version, stage, reminder, rollout and summary records. Reference the selected story messages and immutable transcript segments. Avoid copying a chat or concatenating successive request snapshots, which repeat the same prefix. Preserve the order in which the agent encountered items, even when parallel agents finished out of order.
 
@@ -55,7 +83,7 @@ Build a shared server-side reader over existing version, stage, reminder, rollou
 - Read a blocking stage's own segment of a combined rollout and a background stage's own independently persisted rollout. Track the selected attempt even when a manual rerun changes no message text or version ID. Preserve failed, cancelled and superseded attempts for inspection under existing retention rules. Only selected, replayable work enters future context.
 - Distinguish the original record, what was actually sent on a particular request, and the projection for a future request. Volatile instructions, filtered thinking and expired handoffs can be historically visible without entering future replay. Use recorded requests for exact wire details. Never infer that a stage saw something merely because it appears on the final story path.
 
-### Exact coverage
+### Exact coverage [P]
 
 An agent's history can grow by more than a model window inside one story message. Give every covered interval stable endpoints within the sequence, including the rollout, stage segment and item boundary when necessary. Record the ordered inputs, selected versions and amendments, actual attempt, reminders, visibility and child revisions needed to validate it. Message numbers are for navigation.
 
@@ -65,7 +93,7 @@ For every active context, account for each eligible item once through a selected
 
 ## 4. Compaction lifecycle
 
-### Inheritance [D]
+### Settings inheritance [D]
 
 Use the existing **Summaries / Settings** control under tabs for Main and each persistent secondary agent. The tabs follow the Model and Prompt preset interaction, keyed by agent even when slots coincide. Main is the Writer's settings source. Following Main inherits the configured values before any model-specific choice, fitting or threshold clamping.
 
@@ -86,7 +114,7 @@ Use the existing **Summaries / Settings** control under tabs for Main and each p
 
 - Measure the effective request for the agent about to run. Include the fixed prefix, tools, images, replayable thinking, summaries, handoffs, actual private trace, story, volatile tail, reply reserve and safety margin. Use the same token accounting as assembly. Distinguish measured provider usage from estimates. Recheck on model switches, refusal retries and resume.
 - Run the existing recent target/maximum and summary-layer maintenance logic independently. Plan after that stage's committed work when configured for after-reply, including late background completion. Recheck before its next invocation, including manual runs. Avoid charging dormant stages for every story turn. A pending job blocks only a stage that needs its result and dependants already waiting on that stage.
-- L1 summarizes that agent's complete eligible sequence over the chosen range. Condensation reads only its own ordered children. Include the relationship between story events, tool findings, decisions and outstanding work. Use the live prefix and tool declarations when eligible for cache reuse. Respect raw or alternate summarizer choices and the existing handling of untrusted data, secrets, revocable sources and thinking. Summary generation must not execute recorded actions.
+- Check for eligible existing coverage before scheduling paid work. A new L1 summarizes the agent's complete eligible sequence over the chosen range. Condensation reads the agent's selected children in order, including inherited revisions. Include the relationship between story events, tool findings, decisions and outstanding work. Use the live prefix and tool declarations when eligible for cache reuse. Respect raw or alternate summarizer choices and the existing handling of untrusted data, secrets, revocable sources and thinking. Summary generation must not execute recorded actions.
 - Generalize the [Workshop compactor](../packages/server/src/agent/workshopCompactor.ts) to persistent story runs. Check before each subsequent model request, including after a large result, on image pressure and on resume. Cut at complete exchanges. Preserve the unfinished task and newest needed inputs. Fit or split oversized material for the summarizer without claiming coverage of unseen input. Persist the result and checkpoint before continuing. Integrate it into later turns and ordinary maintenance.
 - Apply the same identity and input validation to inline, on-demand and in-run native compaction. Honour provider minima and compatibility. Never wait for an inline threshold beyond the safe request budget. Use eligible LCM fallback when necessary. On a model change, use compatible readable handoff, eligible LCM or reconstruct from originals. Preserve switch-back. An opaque artifact stays opaque. Converting a readable artifact keeps the same agent, visibility and exact interval, or is refused if those cannot be represented.
 - Keep established use/wait/omit behaviour explicit for each agent. Report pending, failed, stale and omitted ranges. With summaries disabled show the actual history cut or elision. If an indivisible input or required prefix cannot fit, report the responsible stage and cause. Preserve recoverable work and offer the existing retry/resume paths where safe. Never report a truncation as successful compaction or rerun a completed side effect to make room.
@@ -107,6 +135,7 @@ Use the existing **Summaries / Settings** control under tabs for Main and each p
 
 ### Interaction details [P]
 
+- Mark inherited summaries **Shared with chat** and explain that edits here affect the selected agent only. Count inherited text against the agent's context budget without charging the original summary request again.
 - Hide the extra controls when there is only one ordinary context. With several agents, the sidebar selector remains available even when the selected agent has no summaries, summaries are off or the sticky bar has scrolled away. Label the displayed agent on the boundary and any private summary outside the panel. Keep the existing character **Summaries of** choice independent where applicable.
 - Keep the agent choice in each pane's URL alongside the timeline mode, rail and character choice. Opening beside carries the current selection initially. Subsequent choices stay local. Keep in-progress edits keyed to their original summary. Reject late responses from the previous selection. A link to an unavailable agent reports that condition rather than silently presenting Writer's data as its history.
 - Extend [reading position preservation](../packages/client/src/features/chat/SummaryBar.tsx). Anchor the switch to the story message being read, or the first message of the summary being read. Locate it in the new agent's coverage. Keep the same message if uncovered and the corresponding summary if covered in Summaries mode. Preserve the screen position of unaffected messages. With no coverage show originals and retain the user's chosen mode for the next switch.
@@ -133,6 +162,7 @@ Open it from **Open agent history** on the agent's Summaries tab or from a stage
 
 ### Reading and diagnosis [P]
 
+- Mark where persistent replay began. Expanding inherited summaries reveals the common story inputs. Keep earlier per-turn attempts distinguishable from the agent's retained history, even when the ordinary story view lets the user inspect every stage.
 - Use **History / Summaries** in the browser. History preserves the original chronological record with compaction markers. Summaries shows the agent's active representation and verbatim remainder. Expanding a leaf reveals the covered agent events, including partial turns. Expanding the same leaf in the story reveals story messages. Navigation between the two preserves the relevant turn.
 - Give tool activity and handoffs their own rows. Keep long results and reasoning collapsible. Label sender, recipient, tool, status and source turn. Distinguish an actually empty handoff from a skipped, pending or failed one. Show streaming, waiting, compacting, completed, failed, stopped, resumed and superseded attempts as appropriate. Separate the selected path from historical attempts.
 - Show what is currently retained, summarized, omitted or historical only. For a request-specific “sent” indication use the saved request and existing thinking visibility rules. Label next-request estimates as estimates. Do not expose hidden reasoning, signatures, encrypted payloads or unrecorded text. Where a legacy run lacks evidence, show what is unavailable.
@@ -147,7 +177,7 @@ Open it from **Open agent history** on the agent's Summaries tab or from a stage
 - Extend the existing path and audience reads with explicit agent identity. Include it in history checkpoints, summary inputs and parents, coverage, jobs, backfill, failures, maintenance, provider records, conversion, reminder selection, cache keys and invalidation. An omitted legacy selector resolves to the safe ordinary scope. An unrestricted query must never power a model or a single-agent list.
 - Have the server enumerate available agents, including historical ones, with lightweight status and effective policy. Page events by stable position within a selected branch and agent. Include event ID, source version, stage attempt, request reference when known, ordering, status and coverage. Pin the selection revision on reads so a swipe between pages forces a refresh at the reader's anchor. Fetch full tool payloads only on demand.
 - Restrict model-facing search, drill-down, expansion handles and summary tools to the executing agent and permitted viewer, even for an explicitly supplied ID. Authorize every browser read against the owner, chat and path. The user's ability to inspect all stages never grants one stage access to another.
-- Preserve existing ordinary summaries, imports and Workshops. Reuse legacy private records only when identity, visibility and lineage are provable. Mark ambiguous records inspectable with limited provenance and exclude them from automatic replay. Never assign shared summaries to every persistent stage as if they covered its tools. Estimate and disclose any needed backfill before spending.
+- Preserve existing ordinary summaries, imports and Workshops. Resolve the initial layer through the per-turn history reader. Reuse eligible summaries by revision reference. Reuse legacy private records only when persistent continuity, identity, visibility and lineage are provable. Mark ambiguous records inspectable with limited provenance and exclude them from automatic replay. Apply existing estimates and spending controls if the inherited context needs additional compaction.
 - Keep database reads and writes in the existing workers. Add typed operations in [ops.ts](../packages/server/src/db/ops.ts). Validate the pinned inputs and commit each result, lineage and job transition atomically. Keep provider calls and other non-database work outside transactions.
 
 ### B. Planning, execution and recovery
@@ -167,6 +197,10 @@ Use synthetic stories and recorded synthetic provider responses. Exercise the fo
 
 | Scenario | Required observation |
 |---|---|
+| Enable Researcher after message 100 with room to spare | Same summary revisions through 80 and verbatim messages 81–100 as per-turn. No replay of earlier tools, duplicate summaries, backfill jobs or summary calls. |
+| Same activation with a smaller window | Count inherited text and stage overhead. Compact only as needed for this agent. The chat's coverage and other agents' budgets stay unchanged. |
+| Later shared coverage and private condensation | Reuse an eligible 81–100 summary when due. Reject a prose-only 81–110 summary across private work. Condense shared and private children together, then expand to the correct originals. Editing an inherited child in Researcher leaves the chat's revision unchanged. |
+| Persistent, then per-turn, then persistent again | Resume valid earlier persistent work and the intervening story. No private replay of the per-turn interval. The browser distinguishes all three periods. |
 | Same model and preset slots, very different tool volumes | Researcher compacts twice while Writer remains verbatim. Writer's assembled prefix, thinking, cache and history start remain unchanged. Writer later compacts without advancing Researcher. |
 | Distinct private sentinel strings and one explicit handoff | Each L1 and condensation retains its own relevant work. Only the addressed brief crosses agents. Search, expansion by ID, native conversion and per-turn prompts respect that boundary. |
 | Auto inherited across different models, thinking modes and window sizes | Each stage shows the correct method, effective thresholds and reserve. Change Main, override one agent, restore inheritance, then switch model and switch back. |
@@ -177,8 +211,3 @@ Use synthetic stories and recorded synthetic provider responses. Exercise the fo
 | Message 24 in the worked example | Switch agents in both modes, expand recursively, edit a scoped summary, follow rail and divider links, open beside and reload. Keep reading position, original all-stage rollouts and independent pane selections. |
 | Live browser on desktop and phone | Open mid-call, scroll away, reconnect, follow new work, inspect an earlier attempt and return to the same story turn. No duplicate events, accidental sends or unbounded transcript loads. |
 | Existing chats and workflow changes | Plain RP and Workshops retain their current behaviour. Old histories remain accessible. Renaming a stage preserves identity. Copying a workflow or reusing a slug cannot inherit another agent's private work. |
-
-## 9. Remaining choices [O]
-
-- When persistence is switched off and later restored, should the same stage resume its earlier private history or begin fresh? **[P]** Preserve the old history for inspection and offer an explicit resume or fresh start when re-enabling it. Never silently mix a per-turn interval into a private trace.
-- When a persistent agent is first enabled far into a story, how much historical work should run immediately? **[P]** Show a per-agent estimate using the existing backfill controls. Start from the eligible story history and verifiable stage records. Never fabricate past tool activity or silently initiate an unlimited paid catch-up.
