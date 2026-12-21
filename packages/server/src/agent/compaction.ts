@@ -344,7 +344,13 @@ export const compactedTranscript = (
       message.role === "toolResult" &&
       typeof (message.details as { sentText?: unknown } | null)?.sentText === "string"
     )
-      output.push({ ...message, content: [{ type: "text", text: (message.details as { sentText: string }).sentText }] })
+      output.push({
+        ...message,
+        content: [
+          { type: "text", text: (message.details as { sentText: string }).sentText },
+          ...message.content.filter((part) => part.type === "image")
+        ]
+      })
     else if (message.role !== "rpCompaction") output.push(message)
   }
   return output

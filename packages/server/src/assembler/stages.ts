@@ -1,4 +1,4 @@
-import { forTarget, withResultImages } from "../agent/wire.ts"
+import { forTarget } from "../agent/wire.ts"
 import {
   supportsAnthropicClearAt,
   supportsOpenAIEphemeralInstructions
@@ -3549,8 +3549,7 @@ const messagesStage = sync("messages", (assembly) => {
               }
             ]
           : []
-      const trace = withResultImages(m.workshopHistory, assembly.model ?? { api: "" })
-      const traceMsgs = trace.map((workshopMessage): StMessage => ({
+      const traceMsgs = m.workshopHistory.map((workshopMessage): StMessage => ({
         role: workshopMessage.role === "assistant" ? "assistant" : "user",
         content: workshopMessageText(workshopMessage),
         pieces: m.pieces,

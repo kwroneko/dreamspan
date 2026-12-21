@@ -13,7 +13,7 @@ import { continuityEffectsReason, toRolloutEffect } from "./workshopEffects.ts"
 import { budgetTokens } from "@dreamspan/shared/imageTokens.ts"
 import { WorkerAssembler } from "../assembler/assembler.ts"
 import { prepareTextTokens } from "../assembler/textTokens.ts"
-import { providerRequest } from "../assembler/wire.ts"
+import { rolloutPrefix } from "../assembler/wire.ts"
 import type { AssembledRequest, ModelInput, StageWire, WireContext } from "../assembler/types.ts"
 import { sliceTranscriptStages, stageBoundaryMessage } from "../agent/workflowEngine.ts"
 import { activeNativeRunCompaction, prefixWithoutHistory } from "../agent/compaction.ts"
@@ -859,7 +859,7 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
         const imageTokens = images.reduce((n, image) => n + budgetTokens(image.estimate), 0)
         const suffixOpts = nativeActive ? { nativeScopeKey: scopeKey } : undefined
         const wire = rolloutRequest(
-          providerRequest(effectiveAssembled, target),
+          rolloutPrefix(effectiveAssembled, target),
           target.api,
           forTarget(
             dispatch
@@ -877,7 +877,7 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
             target
           ),
           declared as ReadonlyArray<Tool>,
-          { replayReasoning: true, reasoningTarget: target, vision: target.vision }
+          { ...target, replayReasoning: true, reasoningTarget: target }
         )
         const messages =
           target.api === "openai-completions"

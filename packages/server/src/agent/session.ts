@@ -19,7 +19,6 @@ import {
   createAssistantMessageEventStream,
   type Api,
   type AssistantMessage,
-  type Message,
   type Model,
   type Tool,
   type ToolCall,
@@ -30,7 +29,7 @@ import type { ConnectionId, ModelId } from "@dreamspan/shared/providers.ts"
 import { resolveModel } from "@dreamspan/shared/providers.ts"
 import { Cause, Deferred, Effect, Exit, Fiber, Option, Queue, Result, Semaphore, Stream } from "effect"
 import type { AssembledRequest, Generation, ModelInput } from "../assembler/types.ts"
-import { providerRequest } from "../assembler/wire.ts"
+import { providerRequest, rolloutPrefix } from "../assembler/wire.ts"
 import type { Reader, Writer } from "../db/Database.ts"
 import { GenerationFailed, type GenerationChunk, type GenerationRequest } from "../chat/Generator.ts"
 import type { ReplyOutputStrategy } from "../chat/replyOutput.ts"
@@ -105,7 +104,6 @@ import { activeNativeRunCompaction, prefixWithoutHistory } from "./compaction.ts
 import { contractAttempts, runOutcome } from "./contract.ts"
 import { loadedSet, loadPoints, selfLoaded, type Skill, type ToolLoadingWire } from "./toolLoading.ts"
 import { executionRegistry } from "../execution.ts"
-import { DEFAULT_MAX_IMAGES } from "../assembler/images.ts"
 import { compactionScopeForModel, type ActiveProviderCompaction } from "../providers/compaction.ts"
 import { resolveEffectiveWireApi } from "@dreamspan/shared/providerWire.ts"
 
@@ -292,18 +290,9 @@ export interface AgentStrategyInput {
   readonly agent?: AgentRun
 }
 
+export { imagesLeftOut } from "./wire.ts"
+
 export const WRITE_NOW = "Write the reply now."
-
-/** The image parts in these messages' content. */
-const imageParts = (messages: ReadonlyArray<Message>) =>
-  messages.reduce(
-    (sum, m) => sum + (Array.isArray(m.content) ? m.content.filter((p) => p.type === "image").length : 0),
-    0
-  )
-
-/** What a tool result says in place of the images the model's limit left out. */
-export const imagesLeftOut = (n: number) =>
-  `[${n === 1 ? "An image" : `${n} images`} left out: this request already has as many images as the model takes.]`
 
 /**
  * What a reply that never sent fails with (spec/REPLY-CONTRACT.md §3.4): `times` plain turns,
@@ -479,7 +468,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
       let waitingFor = 0
       // A turn that may call tools can't be prefilled (spec/AGENTIC.md §3.2).
       const resolved = yield* input.resolveImages({ ...generation.request, prefill: null })
-      const basePrefix = providerRequest(resolved, model)
+      const basePrefix = rolloutPrefix(resolved, model)
       const prefix = run.checkpoints?.length
         ? { ...basePrefix, breakpoints: [...new Set([...basePrefix.breakpoints, ...run.checkpoints])] }
         : basePrefix
@@ -596,7 +585,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
             activeProviderCompaction = origComp
           }
           activeResolved = resolvedForAttempt
-          const nextBase = providerRequest(resolvedForAttempt, nextModel)
+          const nextBase = rolloutPrefix(resolvedForAttempt, nextModel)
           activePrefix = run.checkpoints?.length
             ? { ...nextBase, breakpoints: [...new Set([...nextBase.breakpoints, ...run.checkpoints])] }
             : nextBase
@@ -657,24 +646,6 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
       }
       /** The most requests this reply makes (`AgentPlan.turnCap`); a workshop has no cap. */
       const cap = plan.turnCap ?? Number.POSITIVE_INFINITY
-      /**
-       * Tool results' images on a model that binds its thinking to everything before it
-       * (claudeThinking.ts `claudeBoundThinking`): each image the run sends stays sent, and one
-       * past the model's image limit is left out where it arrives (`takeImages`), never later.
-       */
-      const appendOnlyImages = model.thinkingBinding === "prefix_bound"
-      /** Images the run's requests carry: the frozen request's and its transcript's, counted at the first. */
-      let imagesSent: number | undefined
-      /** How many of `n` new images fit under the model's limit; those are counted as sent. */
-      const takeImages = (n: number) => {
-        imagesSent ??=
-          imageParts(prefix.context.messages) +
-          imageParts(liveSuffix(agent.state.messages)) +
-          agent.state.messages.reduce((sum, m) => sum + (m.role === "rpUser" ? (m.message.images?.length ?? 0) : 0), 0)
-        const fits = Math.max(0, Math.min(n, (model.maxImages ?? DEFAULT_MAX_IMAGES) - imagesSent))
-        imagesSent += fits
-        return fits
-      }
       const splitPhase = run.splitPhase
       const stageRun = run.stageRun
       const receiptScope =
@@ -1024,7 +995,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
       const textTokens = (text: string) =>
         runPromise(
           run.reader.CountRolloutContext({
-            model: JSON.stringify(model),
+            model: JSON.stringify(activeModel),
             request: JSON.stringify(generation.request),
             transcript: "[]",
             tools: "[]",
@@ -1074,7 +1045,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
           const activeScopeKey = compactionScopeForModel(activeModel)
           const midRunNative = activeNativeRunCompaction(transcript.messages, activeScopeKey)
           const effectivePrefix = midRunNative
-            ? providerRequest(prefixWithoutHistory(activeResolved), activeModel)
+            ? rolloutPrefix(prefixWithoutHistory(activeResolved), activeModel)
             : activePrefix
           const effectiveProviderCompaction: ActiveProviderCompaction | undefined = midRunNative
             ? {
@@ -1129,6 +1100,8 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
               replayReasoning: background,
               reasoningTarget: activeTarget,
               vision: activeModel.vision,
+              maxImages: activeModel.maxImages,
+              thinkingBinding: activeModel.thinkingBinding,
               ...(dispatch &&
               (activeModel.kind === "deepseek" ||
                 (activeModel.kind === "openrouter" && activeModel.key.startsWith("deepseek/")))
@@ -1482,10 +1455,10 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
           else progressOf.set(toolCallId, text)
           showProgress()
         },
-        vision: (generation.model as { readonly vision?: boolean } | null)?.vision !== false,
+        vision: activeModel.vision !== false,
         countTokens: (text: string) =>
           run.reader.CountRolloutContext({
-            model: JSON.stringify(model),
+            model: JSON.stringify(activeModel),
             request: JSON.stringify(generation.request),
             transcript: "[]",
             tools: "[]",
@@ -1735,16 +1708,10 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
             }
             resultTokens += await textTokens(sentText)
           }
-          // A server's images, for a model that takes them (spec/MCP.md §9). Past the model's
-          // image limit the provider layer sends the newest, leaving out the oldest: an edit to
-          // an earlier turn, which a model that binds its thinking to what came before refuses.
-          // There the run keeps the images it has sent and leaves out what no longer fits, here.
-          const images = result.images ?? []
-          const fits = appendOnlyImages && images.length > 0 ? takeImages(images.length) : images.length
-          const content: Array<{ type: "text"; text: string } | { type: "image"; data: string; mimeType: string }> = [
+          // Keep the result intact for Resume and refusal fallbacks on another model.
+          const content = [
             { type: "text" as const, text: fullText },
-            ...images.slice(0, fits).map((image) => ({ type: "image" as const, ...image })),
-            ...(fits < images.length ? [{ type: "text" as const, text: imagesLeftOut(images.length - fits) }] : [])
+            ...(result.images ?? []).map((image) => ({ type: "image" as const, ...image }))
           ]
           deliveredContent.add(content)
           return {
@@ -1920,7 +1887,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
               replyRoom = await runPromise(
                 replyRoomFor({
                   reader: run.reader,
-                  model,
+                  model: activeModel,
                   request: generation.request,
                   messages: context.messages,
                   tools,
@@ -1944,7 +1911,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                 providers,
                 request,
                 rolloutId,
-                model,
+                model: activeModel,
                 prefix: generation.request,
                 recentPrefix: run.recentPrefix,
                 messages: context.messages,

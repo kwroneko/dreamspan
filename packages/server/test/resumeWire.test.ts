@@ -3,7 +3,9 @@
 // carries `reasoning_content` (a 400 otherwise). Synthetic; no provider is contacted.
 import { describe, expect, it } from "vitest"
 import type { AssistantMessage, Message } from "@earendil-works/pi-ai"
-import type { ProviderRequest } from "../src/assembler/wire.ts"
+import type { AssembledRequest, ModelInput } from "../src/assembler/types.ts"
+import { providerRequest, rolloutPrefix, type ProviderRequest } from "../src/assembler/wire.ts"
+import { liveSuffix } from "../src/agent/messages.ts"
 import { forTarget, rolloutRequest } from "../src/agent/wire.ts"
 
 const prefix = {
@@ -151,11 +153,84 @@ describe("tool results' images", () => {
     expect(wire.context.messages).toHaveLength(sent.length)
     expect(wire.context.messages[5]!.role).toBe("user")
     expect(sent[5]!.content).toMatchObject([
-      { type: "text" },
+      { type: "text", text: expect.stringContaining('call "a"') },
       { type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } },
+      { type: "text", text: expect.stringContaining('call "c"') },
       { type: "image_url", image_url: { url: "data:image/png;base64,CCCC" } }
     ])
     expect(wire.breakpoints).toEqual([sent.length - 1])
+  })
+
+  const saved = {
+    workshop: true,
+    messages: [
+      { role: "assistant", content: "", workshopMessage: turn },
+      { role: "user", content: "", workshopMessage: shot("one", "AAAA") },
+      { role: "user", content: "Again." }
+    ],
+    names: { user: "", char: "", group: [] },
+    samplers: { seed: -1 },
+    breakpoints: [
+      { message: 2, reason: "history" },
+      { message: 1, reason: "history" },
+      { message: 0, reason: "prefix" }
+    ]
+  } as unknown as AssembledRequest
+  const model = { ...deepseek, cacheBreakpoints: "explicit", vision: true } as ModelInput
+
+  it("projects frozen history for each new target and remaps explicit and stable endpoints", () => {
+    const chat = providerRequest(saved, model)
+    expect(chat.breakpoints).toEqual([3, 2, 0])
+    expect(chat.stable).toMatchObject({ message: 3, end: 4, workshop: { previous: 2, prefix: 0 } })
+    expect(chat.context.messages.map((m) => m.role)).toEqual(["assistant", "toolResult", "user", "user"])
+    expect(JSON.stringify(chat.payload)).toContain("AAAA")
+    for (const api of ["openai-completions", "anthropic-messages"]) {
+      const blind = { ...model, api, vision: false }
+      const wire = rolloutRequest(rolloutPrefix(saved, blind), api, suffix, undefined, blind)
+      expect(JSON.stringify(wire)).not.toContain("AAAA")
+      expect(JSON.stringify(wire)).not.toContain("CCCC")
+      expect(JSON.stringify(wire.context)).toContain("not shown")
+      expect(wire.breakpoints).toEqual([2, 1, 0])
+    }
+    const native = providerRequest(saved, { ...model, api: "anthropic-messages" })
+    expect(native.context.messages[1]).toEqual(shot("one", "AAAA"))
+    expect(native.context.messages).toHaveLength(3)
+  })
+
+  it("shares the image limit across history and new results and removes stale attachment claims", () => {
+    const earlier = {
+      ...result,
+      content: [{ type: "text" as const, text: "[image 1, attached: image/png]" }, image("BBBB")]
+    } as Message
+    const wire = rolloutRequest(rolloutPrefix(saved, model), model.api, [turn, earlier, shot("last", "CCCC")], undefined, {
+      maxImages: 1,
+      explicitTail: true
+    })
+    expect(JSON.stringify(wire)).not.toContain("AAAA")
+    expect(JSON.stringify(wire)).not.toContain("BBBB")
+    expect(JSON.stringify(wire)).not.toContain("attached:")
+    expect(JSON.stringify(wire.payload)).toContain("image limit")
+    expect(JSON.stringify(wire.payload)).toContain("CCCC")
+    expect(wire.breakpoints).toEqual([2, 1, 0, 6])
+    expect(wire.stable?.workshop?.previousTail).toBe(2)
+  })
+
+  it("keeps earlier images on bound models without changing the saved results", () => {
+    const wire = rolloutRequest(prefix, "anthropic-messages", suffix, undefined, {
+      thinkingBinding: "prefix_bound",
+      maxImages: 1
+    })
+    expect(JSON.stringify(wire.context)).toContain("AAAA")
+    expect(JSON.stringify(wire.context)).not.toContain("CCCC")
+    expect(JSON.stringify(wire.context)).toContain("left out")
+    expect(JSON.stringify(suffix)).toContain("CCCC")
+  })
+
+  it("keeps image blocks when the model gets a shorter version of the result text", () => {
+    const message = shot("short", "AAAA")
+    if (message.role !== "toolResult") throw new Error("expected a tool result")
+    const [short] = liveSuffix([{ ...message, details: { sentText: "shorter" } }])
+    expect(short?.content).toEqual([{ type: "text", text: "shorter" }, image("AAAA")])
   })
 
   it("are left out for a model that can't see them, and stay in the result on other APIs", () => {
