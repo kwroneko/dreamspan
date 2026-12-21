@@ -1,7 +1,7 @@
 import { escapeToolData } from "./toolData.ts"
 import { decodeToolData } from "@dreamspan/shared/toolData.ts"
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
-import type { Message } from "@earendil-works/pi-ai"
+import type { Message, ToolResultMessage } from "@earendil-works/pi-ai"
 import type { ProviderCompactionFormat } from "@dreamspan/shared/thinkingPreservation.ts"
 import type { AssembledRequest } from "../assembler/types.ts"
 import { loadedBy } from "./toolLoading.ts"
@@ -268,6 +268,17 @@ export const prefixWithoutHistory = (request: AssembledRequest): AssembledReques
   }
 }
 
+/**
+ * A result keeps its full first text block for read_run and the inspector. Only that block
+ * is paged by the executor. Keep the accompanying images and image-limit notice in order.
+ */
+export const visibleToolResult = (result: ToolResultMessage): ToolResultMessage => {
+  const page = (result.details as { readonly sentText?: unknown } | null)?.sentText
+  if (typeof page !== "string") return result
+  const rest = result.content[0]?.type === "text" ? result.content.slice(1) : result.content
+  return { ...result, content: [{ type: "text", text: page }, ...rest] }
+}
+
 /** Model projection only. Tools, Undo, replay and step editing read the full transcript. */
 export const compactedTranscript = (
   messages: ReadonlyArray<AgentMessage>,
@@ -306,7 +317,7 @@ export const compactedTranscript = (
                   ...assistant,
                   content: assistant.content.filter((p) => p.type === "toolCall" && p.id === result.toolCallId)
                 },
-                result
+                visibleToolResult(result)
               )
           }
           at = summary.through - 1
@@ -324,7 +335,8 @@ export const compactedTranscript = (
           const assistant = range
             .slice(0, n)
             .findLast(
-              (m) => m.role === "assistant" && m.content.some((p) => p.type === "toolCall" && p.id === result.toolCallId)
+              (m) =>
+                m.role === "assistant" && m.content.some((p) => p.type === "toolCall" && p.id === result.toolCallId)
             )
           if (assistant?.role === "assistant")
             output.push(
@@ -332,7 +344,7 @@ export const compactedTranscript = (
                 ...assistant,
                 content: assistant.content.filter((p) => p.type === "toolCall" && p.id === result.toolCallId)
               },
-              result
+              visibleToolResult(result)
             )
         }
         at = summary.through - 1
@@ -340,11 +352,7 @@ export const compactedTranscript = (
       }
     }
     const message = messages[at]!
-    if (
-      message.role === "toolResult" &&
-      typeof (message.details as { sentText?: unknown } | null)?.sentText === "string"
-    )
-      output.push({ ...message, content: [{ type: "text", text: (message.details as { sentText: string }).sentText }] })
+    if (message.role === "toolResult") output.push(visibleToolResult(message))
     else if (message.role !== "rpCompaction") output.push(message)
   }
   return output

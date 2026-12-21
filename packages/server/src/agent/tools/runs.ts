@@ -70,7 +70,7 @@ const readRun: RolloutTool<{
   explanation: "Read the tool calls and results behind an earlier message",
   effect: "read",
   description:
-    "Reads the tool calls an earlier message of yours made, with their arguments and results, from the run that wrote it. Use it when a result was left out to save room, or to check what an earlier lookup returned, instead of looking it up again. Give the message's number; a call id or words narrow it.",
+    "Reads the tool calls an earlier message of yours made, with their arguments and results, from the run that wrote it. Use it when a result was left out to save room, or to check what an earlier lookup returned, instead of looking it up again. Give the message's number and optionally a call id or search words. In an older reply's shortening notice, replace message 0 with that reply's number.",
   parameters: Type.Object({
     message: Type.Integer({
       minimum: 0,

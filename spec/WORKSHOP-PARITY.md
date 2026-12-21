@@ -12,6 +12,8 @@ The selected conversation path defines what happened. Stop, Resume, edits, retri
 
 ## A. Conversation fidelity
 
+**Implemented.** Obsolete as a proposal. See ARCHITECTURE.md, “Tool result replay”.
+
 On an unchanged path, a previous tool exchange must have the same model-visible contents during the run, after Resume and in the next reply. Use the saved shortened page when present. Keep the complete result available to the inspector and retrieval tools. Do not lose attachments or leak internal details. Test oversized results and multi-call ordering at the provider boundary. Cover GPT Responses commentary/final phases and reasoning, Claude signed thinking and grouped results, and Gemini part signatures. Test after reconstruction and compaction, including provider switches. Mid-run native compaction already exists for eligible sessions. Preserve its validation, readable fallback and opaque restore paths.
 
 ## B. Persistent delegation

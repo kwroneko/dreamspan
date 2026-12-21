@@ -157,7 +157,7 @@ describe("workshop seed lifecycle", () => {
             apiKey: "synthetic-connection-secret",
             providerSettings: { toolLoading: "every" }
           },
-          model: {}
+          model: { context: 200_000, settings: { samplers: { openai_max_context: 200_000 } } }
         })
         const user = yield* api.Whoami()
         yield* (yield* Writer).CreateEntity({
@@ -171,6 +171,7 @@ describe("workshop seed lifecycle", () => {
           sourcePath: null
         })
         const chat = yield* api.CreateWorkshop({ grants: OPEN_LIBRARY })
+        yield* api.ChangeLcmSettings({ chatId: chat.id, change: { enabled: false } })
         const events: Array<ChatEvent> = []
         yield* api.SubscribeChat({ chatId: chat.id }).pipe(
           Stream.runForEach((batch) => Effect.sync(() => events.push(...batch))),
@@ -204,6 +205,23 @@ describe("workshop seed lifecycle", () => {
         assert.notInclude(stored.details.sentText, "<system>")
         assert.match(stored.details.sentText, /from_step=\d+/)
         assert.notInclude(JSON.stringify(transcript), "synthetic-connection-secret")
+        if (frameMode === "ordinary") {
+          const prior = mock.requests().at(-1)!.body!.messages as Array<{ role: string; content: string }>
+          assert.strictEqual(prior.at(-1)!.content, stored.details.sentText)
+          const start = mock.requests().length
+          const next = yield* posted(
+            api.SendMessage({
+              chatId: chat.id,
+              parentSlotId: generated.entry.slotId,
+              branch: false,
+              content: "Check it again."
+            })
+          )
+          const reply = yield* posted(api.Generate({ chatId: chat.id, parentSlotId: next.entry.slotId, branch: false }))
+          yield* eventually(() => finished(events, reply.entry.version.id) !== undefined)
+          const rebuilt = mock.requests()[start]!.body!.messages as typeof prior
+          assert.strictEqual(rebuilt.find((m) => m.role === "tool")?.content, stored.details.sentText)
+        }
       }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
     })
 })

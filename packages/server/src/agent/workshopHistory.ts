@@ -1,7 +1,13 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import type { AssistantMessage, ToolResultMessage, UserMessage } from "@earendil-works/pi-ai"
 import type { RecordedAssistant } from "../providers/thinkingBinding.ts"
-import { activeRunSummaries, runSummaryMessage, type NativeRunCompaction, type RunSummary } from "./compaction.ts"
+import {
+  activeRunSummaries,
+  runSummaryMessage,
+  visibleToolResult,
+  type NativeRunCompaction,
+  type RunSummary
+} from "./compaction.ts"
 import { isNudge } from "./messages.ts"
 import { messageBounds, NO_REPLY, SEND_MESSAGE } from "./steps.ts"
 
@@ -96,7 +102,7 @@ export const workshopHistory = (
     })
     for (const result of results.values()) {
       if (!calls.has(result.toolCallId)) continue
-      const { details: _details, ...message } = result
+      const { details: _details, ...message } = visibleToolResult(result)
       output.push({ ...message, timestamp: 0 })
     }
     for (const part of content) {

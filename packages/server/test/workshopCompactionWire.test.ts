@@ -1,4 +1,5 @@
 // Exercise pi's actual provider serializers; onPayload stops every request before transport.
+import { workshopHistory } from "../src/agent/workshopHistory.ts"
 import { assert, it } from "@effect/vitest"
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import { normalizeContext, type Api, type Model, type Tool } from "@earendil-works/pi-ai"
@@ -150,3 +151,137 @@ for (const api of ["openai-completions", "openai-responses", "anthropic-messages
         assert.strictEqual(turns[1]!.reasoning_content, "Check the saved result.")
       }
     })
+
+for (const [api, provider, id] of [
+  ["openai-responses", "openai", "gpt-5.4"],
+  ["anthropic-messages", "anthropic", "claude-sonnet-4-6"],
+  ["google-generative-ai", "google", "gemini-3-pro-preview"]
+] as const)
+  it(`${api} keeps signed parallel exchanges and their pages across reconstruction`, async () => {
+    const model: Model<Api> = {
+      api,
+      provider,
+      id,
+      name: "Synthetic",
+      baseUrl: "http://127.0.0.1:1",
+      input: ["text"],
+      reasoning: true,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      contextWindow: 32768,
+      maxTokens: 1024
+    }
+    const meta = { role: "assistant", api, provider, model: id, usage, timestamp: 0 } as const
+    const signed = "c2lnbmVkLWNhbGw="
+    const reasoning = { type: "reasoning", id: "rs_1", summary: [], encrypted_content: "opaque_reasoning" }
+    const prose = (text: string, phase: string) => ({
+      type: "text" as const,
+      text,
+      ...(provider === "openai" ? { textSignature: JSON.stringify({ v: 1, id: "msg_" + phase, phase }) } : {})
+    })
+    const messages: AgentMessage[] = [
+      { role: "rpRequest", timestamp: 0 },
+      {
+        ...meta,
+        stopReason: "toolUse",
+        content: [
+          {
+            type: "thinking",
+            thinking: "Inspect both.",
+            thinkingSignature: provider === "openai" ? JSON.stringify(reasoning) : signed
+          },
+          prose("Checking.", "commentary"),
+          {
+            type: "toolCall",
+            id: "a",
+            name: "read_card",
+            arguments: {},
+            ...(provider === "google" ? { thoughtSignature: signed } : {})
+          },
+          { type: "toolCall", id: "b", name: "edit_card", arguments: {} }
+        ]
+      },
+      ...["a", "b"].map((call, i): AgentMessage => ({
+        role: "toolResult",
+        toolCallId: call,
+        toolName: i ? "edit_card" : "read_card",
+        isError: i === 1,
+        timestamp: 0,
+        content: [{ type: "text", text: "archived-only" }],
+        details: { sentText: "page_" + call, internal: "out-of-band" }
+      })),
+      { ...meta, stopReason: "stop", content: [prose("Complete.", "final_answer")] }
+    ]
+    const saved = structuredClone(messages)
+    const trace = workshopHistory(saved, "version")
+    assert.notInclude(JSON.stringify(trace), "out-of-band")
+    const adapter = await import(`@earendil-works/pi-ai/api/${api}`)
+    const serialize = async (history: ReturnType<typeof liveSuffix>) => {
+      let payload: unknown
+      const stream = adapter.streamSimple(
+        model,
+        normalizeContext({ messages: [{ role: "user", content: "Check", timestamp: 0 }, ...history], tools }),
+        {
+          apiKey: "synthetic",
+          onPayload: (body: unknown) => {
+            payload = body
+            throw new Error("Captured before transport")
+          },
+          ...(provider === "google"
+            ? {}
+            : {
+                fetch: () => {
+                  throw new Error("Must not send")
+                }
+              })
+        }
+      )
+      await stream.result()
+      assert.isDefined(payload)
+      return payload
+    }
+    const rebuilt = await serialize([...trace])
+    assert.deepStrictEqual(rebuilt, await serialize(liveSuffix(messages)))
+    const sent = JSON.stringify(rebuilt)
+    assert.notInclude(sent, "archived-only")
+    assert.match(sent, /page_a.*page_b/)
+    if (provider === "openai") assert.match(sent, /opaque_reasoning.*commentary.*page_b.*final_answer/)
+    if (provider === "google") assert.match(sent, /functionCall.*c2lnbmVkLWNhbGw=.*functionCall/)
+    if (provider === "anthropic") {
+      assert.include(sent, signed)
+      const turns = (rebuilt as { messages: { role: string; content: { type: string }[] }[] }).messages
+      assert.deepStrictEqual(
+        turns.find((m) => m.role === "user" && m.content[0]?.type === "tool_result")?.content.map((p) => p.type),
+        ["tool_result", "tool_result"]
+      )
+    }
+    assert.deepStrictEqual(saved, messages)
+  })
+
+it("pages only the first text block and keeps accompanying images and notices", () => {
+  const attachment = { type: "image" as const, data: "AA==", mimeType: "image/png" }
+  const notice = { type: "text" as const, text: "One more image omitted." }
+  const messages: AgentMessage[] = [
+    { role: "rpRequest", timestamp: 0 },
+    {
+      role: "assistant",
+      api: "openai-responses",
+      provider: "openai",
+      model: "synthetic",
+      stopReason: "toolUse",
+      usage,
+      timestamp: 0,
+      content: [{ type: "toolCall", id: "x", name: "inspect_image", arguments: {} }]
+    },
+    {
+      role: "toolResult",
+      toolCallId: "x",
+      toolName: "inspect_image",
+      timestamp: 0,
+      isError: false,
+      content: [{ type: "text", text: "archived" }, attachment, notice],
+      details: { sentText: "short" }
+    }
+  ]
+  for (const trace of [liveSuffix(messages), workshopHistory(messages, "version")])
+    assert.deepStrictEqual(trace.at(-1)?.content, [{ type: "text", text: "short" }, attachment, notice])
+})
