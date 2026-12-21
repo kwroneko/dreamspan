@@ -1690,4 +1690,239 @@ describe("4. Thinking recovery, post-reset latch fix, reference-point reset & Th
         assert.include(invJson, "EARLY_STEP_RESULT", "raw in-run steps are restored when mid-run compaction is invalidated")
       }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
   )
+
+  it.live(
+    "routes edited tail notes into Anthropic clear_at with preserved thinking, and never swallows chat history into GPT-6.2+ instructions when a depth > 0 note sets barrier",
+    () =>
+      Effect.gen(function* () {
+        // Part A: Anthropic Claude 5.5 — editing a `mode: "tail"` note between Turn 1 and Turn 2
+        // routes both versions via `clear_at: "next_user_message"` and preserves Turn 1's signed thinking.
+        let antTurn = 0
+        const antBodies: Array<AnthropicBody> = []
+        const fakeAnt = enforcingAnthropic({
+          reply: (body) => {
+            antBodies.push(structuredClone(body))
+            antTurn++
+            return { thinking: `Anthropic note turn ${antTurn}.`, text: `Story beat ${antTurn}.` }
+          }
+        })
+        const mockAnt = yield* Effect.acquireRelease(
+          Effect.promise(() => startMockProvider(fakeAnt.handler)),
+          (m) => Effect.promise(() => m.close())
+        )
+        const api = yield* client()
+        const writer = yield* Writer
+        const user = yield* api.Whoami()
+
+        let tailNoteRefId = ""
+        let tailNoteRowVersion = 0
+        const antFirst = yield* generateReply(api, {
+          connection: { kind: "anthropic", baseUrl: mockAnt.url, apiKey: "sk-ant-made-up-for-tests-0000" },
+          modelKey: "claude-opus-5-5",
+          model: { reasoning: true },
+          content: "Enter the tavern.",
+          before: (chat) =>
+            Effect.gen(function* () {
+              yield* api.ChangeThinkingSettings({ chatId: chat.id, change: { mode: "all" } })
+              const created = yield* writer.CreateEntity({
+                userId: user.id,
+                kind: "note",
+                label: "HUD",
+                subtitle: "",
+                schemaVersion: NOTE_SCHEMA_VERSION,
+                origin: "user",
+                sourcePath: null,
+                doc: {
+                  schema_version: NOTE_SCHEMA_VERSION,
+                  owner: { chat: chat.id },
+                  title: "HUD",
+                  content: "HP: 100, Location: Tavern",
+                  placement: { mode: "tail", role: "system" },
+                  exportable: true
+                } satisfies NoteDoc
+              })
+              tailNoteRefId = created.ref.id
+              tailNoteRowVersion = created.ref.rowVersion
+              yield* writer.AddStateEvent({
+                userId: user.id,
+                chatId: chat.id,
+                slotId: null,
+                versionId: null,
+                scope: null,
+                data: { key: "note.activate", value: { note: created.ref.entityId } }
+              })
+            })
+        })
+        assert.strictEqual(antBodies.length, 1)
+        const turn1ClearAt = (antBodies[0]!.messages as Array<Record<string, unknown>>).find(
+          (m) => m.role === "system" && m.clear_at === "next_user_message"
+        )
+        assert.isDefined(turn1ClearAt)
+        assert.include(JSON.stringify(turn1ClearAt), "HP: 100, Location: Tavern")
+
+        // Edit the tail note between turns (like updating an RP HUD) and send Turn 2!
+        yield* writer.EditRef({
+          userId: user.id,
+          refId: tailNoteRefId as never,
+          expectedRowVersion: tailNoteRowVersion,
+          doc: {
+            schema_version: NOTE_SCHEMA_VERSION,
+            owner: { chat: antFirst.chat.id },
+            title: "HUD",
+            content: "HP: 85, Location: Cellar",
+            placement: { mode: "tail", role: "system" },
+            exportable: true
+          } satisfies NoteDoc,
+          message: "Updated HUD",
+          commitDraft: null
+        })
+        const antBranch = yield* api.ReadPath({
+          chatId: antFirst.chat.id,
+          leafSlotId: null,
+          range: { _tag: "Bottom" },
+          limit: 10
+        })
+        const m2 = yield* posted(
+          api.SendMessage({
+            chatId: antFirst.chat.id,
+            parentSlotId: antBranch.entries.at(-1)!.slotId,
+            branch: false,
+            content: "Descend into the cellar."
+          })
+        )
+        const r2 = yield* posted(api.Generate({ chatId: antFirst.chat.id, parentSlotId: m2.entry.slotId, branch: false }))
+        yield* eventually(() => finished(antFirst.events, r2.entry.version.id) !== undefined)
+
+        assert.strictEqual(antBodies.length, 2)
+        const turn2Msgs = antBodies[1]!.messages as Array<Record<string, unknown>>
+        const turn2ClearAtList = turn2Msgs.filter((m) => m.role === "system" && m.clear_at === "next_user_message")
+        assert.lengthOf(turn2ClearAtList, 2, "Turn 2 carries Turn 1's replayed cleared tail AND Turn 2's updated tail note")
+        assert.include(JSON.stringify(turn2ClearAtList[0]), "HP: 100, Location: Tavern")
+        assert.include(JSON.stringify(turn2ClearAtList[1]), "HP: 85, Location: Cellar")
+        assert.isTrue(
+          turn2Msgs.some(
+            (m) =>
+              m.role === "assistant" &&
+              Array.isArray(m.content) &&
+              (m.content as Array<Record<string, unknown>>).some((b) => b.type === "thinking")
+          ),
+          "Turn 1's signed thinking survives unchanged when a tail note is edited mid-chat"
+        )
+
+        // Part B: OpenAI GPT-6.2 with a depth-2 sliding note + a tail note — chat history turns
+        // after the depth-2 note must NEVER be swallowed into top-level `instructions`.
+        const oaiBodies: Array<Record<string, unknown>> = []
+        const mockOai = yield* Effect.acquireRelease(
+          Effect.promise(() =>
+            startMockProvider((req, res) => {
+              if (req.path.endsWith("/responses")) {
+                oaiBodies.push(structuredClone((req.body ?? {}) as Record<string, unknown>))
+                res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" })
+                const item = {
+                  id: `msg_${oaiBodies.length}`,
+                  type: "message",
+                  role: "assistant",
+                  status: "completed",
+                  content: [{ type: "output_text", text: `GPT reply ${oaiBodies.length}.`, annotations: [] }]
+                }
+                res.write(`event: response.output_item.added\ndata: ${JSON.stringify({ type: "response.output_item.added", output_index: 0, item: { ...item, status: "in_progress", content: [] } })}\n\n`)
+                res.write(`event: response.output_text.delta\ndata: ${JSON.stringify({ type: "response.output_text.delta", output_index: 0, content_index: 0, delta: `GPT reply ${oaiBodies.length}.` })}\n\n`)
+                res.write(`event: response.output_item.done\ndata: ${JSON.stringify({ type: "response.output_item.done", output_index: 0, item })}\n\n`)
+                res.write(`event: response.completed\ndata: ${JSON.stringify({ type: "response.completed", response: { id: `resp_${oaiBodies.length}`, status: "completed", output: [item], usage: { input_tokens: 50, output_tokens: 10, total_tokens: 60 } } })}\n\n`)
+                res.end()
+                return
+              }
+              res.writeHead(404).end()
+            })
+          ),
+          (m) => Effect.promise(() => m.close())
+        )
+        const oaiFirst = yield* generateReply(api, {
+          connection: { kind: "openai-responses", baseUrl: `${mockOai.url}/v1`, apiKey: "sk-oai-test-0000" },
+          modelKey: "gpt-6.2",
+          model: {},
+          content: "USER_TURN_ONE_TEXT",
+          before: (chat) =>
+            Effect.gen(function* () {
+              const depthNote = yield* writer.CreateEntity({
+                userId: user.id,
+                kind: "note",
+                label: "Sliding Depth Note",
+                subtitle: "",
+                schemaVersion: NOTE_SCHEMA_VERSION,
+                origin: "user",
+                sourcePath: null,
+                doc: {
+                  schema_version: NOTE_SCHEMA_VERSION,
+                  owner: { chat: chat.id },
+                  title: "Sliding Depth Note",
+                  content: "SLIDING_DEPTH_2_CONTENT",
+                  placement: { mode: "depth", depth: 2, role: "system" },
+                  exportable: true
+                } satisfies NoteDoc
+              })
+              const tailNote2 = yield* writer.CreateEntity({
+                userId: user.id,
+                kind: "note",
+                label: "Tail Note",
+                subtitle: "",
+                schemaVersion: NOTE_SCHEMA_VERSION,
+                origin: "user",
+                sourcePath: null,
+                doc: {
+                  schema_version: NOTE_SCHEMA_VERSION,
+                  owner: { chat: chat.id },
+                  title: "Tail Note",
+                  content: "TAIL_ONLY_EPHEMERAL_CONTENT",
+                  placement: { mode: "tail", role: "system" },
+                  exportable: true
+                } satisfies NoteDoc
+              })
+              yield* writer.AddStateEvent({
+                userId: user.id,
+                chatId: chat.id,
+                slotId: null,
+                versionId: null,
+                scope: null,
+                data: { key: "note.activate", value: { note: depthNote.ref.entityId } }
+              })
+              yield* writer.AddStateEvent({
+                userId: user.id,
+                chatId: chat.id,
+                slotId: null,
+                versionId: null,
+                scope: null,
+                data: { key: "note.activate", value: { note: tailNote2.ref.entityId } }
+              })
+            })
+        })
+        const oaiBranch = yield* api.ReadPath({
+          chatId: oaiFirst.chat.id,
+          leafSlotId: null,
+          range: { _tag: "Bottom" },
+          limit: 10
+        })
+        const om2 = yield* posted(
+          api.SendMessage({
+            chatId: oaiFirst.chat.id,
+            parentSlotId: oaiBranch.entries.at(-1)!.slotId,
+            branch: false,
+            content: "USER_TURN_TWO_TEXT"
+          })
+        )
+        const or2 = yield* posted(api.Generate({ chatId: oaiFirst.chat.id, parentSlotId: om2.entry.slotId, branch: false }))
+        yield* eventually(() => finished(oaiFirst.events, or2.entry.version.id) !== undefined)
+
+        assert.strictEqual(oaiBodies.length, 2)
+        const body2 = oaiBodies[1]!
+        const inputJson = JSON.stringify(body2.input ?? [])
+        const instructionsStr = String(body2.instructions ?? "")
+        assert.include(inputJson, "USER_TURN_TWO_TEXT", "newest user turn stays in input[], never swallowed into instructions")
+        assert.include(inputJson, "GPT reply 1.", "prior assistant turn stays in input[], never swallowed into instructions")
+        assert.include(inputJson, "SLIDING_DEPTH_2_CONTENT", "depth-2 sliding note stays in input[] at its depth")
+        assert.notInclude(instructionsStr, "USER_TURN_TWO_TEXT", "chat history must not leak into top-level instructions")
+        assert.notInclude(instructionsStr, "SLIDING_DEPTH_2_CONTENT", "depth > 0 sliding note must not move into instructions")
+        assert.include(instructionsStr, "TAIL_ONLY_EPHEMERAL_CONTENT", "tail note routes cleanly into top-level instructions")
+      }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
 })

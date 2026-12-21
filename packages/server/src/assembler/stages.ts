@@ -3469,24 +3469,27 @@ const messagesStage = sync("messages", (assembly) => {
   let barrier = false
   // After the first place pinned lore can go, the prefix holds only until the history's start moves.
   let pinned = false
-  let messages: Array<StMessage> = need(assembly, "composition").messages.map((message) => {
-    if (message.kind === "volatile" || message.pieces.some(need(assembly, "macros").isVolatile)) barrier = true
-    if (message.kind === "pinned") pinned = true
-    const summary = message.pieces.some((p) => hasSummary(assembly, p))
-    return {
-      ...message,
-      ...(workshop
-        ? { kind: summary ? ("summary" as const) : message.kind === "pinned" ? ("prefix" as const) : message.kind }
-        : barrier
-          ? { kind: "volatile" as const }
-          : pinned && message.kind !== "history"
-            ? { kind: "pinned" as const }
-            : summary
-              ? { kind: "summary" as const }
-              : {}),
-      summary
+  let messages: Array<StMessage & { readonly fromHistory?: boolean }> = need(assembly, "composition").messages.map(
+    (message) => {
+      if (message.kind === "volatile" || message.pieces.some(need(assembly, "macros").isVolatile)) barrier = true
+      if (message.kind === "pinned") pinned = true
+      const summary = message.pieces.some((p) => hasSummary(assembly, p))
+      return {
+        ...message,
+        ...(message.kind === "history" ? { fromHistory: true } : {}),
+        ...(workshop
+          ? { kind: summary ? ("summary" as const) : message.kind === "pinned" ? ("prefix" as const) : message.kind }
+          : barrier
+            ? { kind: "volatile" as const }
+            : pinned && message.kind !== "history"
+              ? { kind: "pinned" as const }
+              : summary
+                ? { kind: "summary" as const }
+                : {}),
+        summary
+      }
     }
-  })
+  )
   messages = messages.filter(
     (m) => m.content || m.workshopHistory?.length || m.preAssistantReminder || m.ephemeralTailReminder
   )
@@ -3564,14 +3567,18 @@ const messagesStage = sync("messages", (assembly) => {
   // On providers supporting native ephemeral tails (Anthropic 4.8/5.x `clear_at` or OpenAI
   // GPT-6.2+ top-level `instructions`), extract trailing post-history volatile messages BEFORE
   // `postProcess` so volatile lore/tail notes/post-history instructions never mutate `U_T`.
+  // Never extract actual chat history messages even when an earlier sliding note (`depth > 0`)
+  // or conditional prefix note set `barrier = true` and marked later messages `"volatile"`.
   const trailingVolatile: Array<StMessage> = []
   if (useNativeEphemeralTail) {
-    const lastStable = messages.findLastIndex((m) => m.kind !== "volatile")
-    if (lastStable >= 0 && lastStable < messages.length - 1) {
+    const lastHistory = messages.findLastIndex((m) => m.fromHistory)
+    const lastStable = Math.max(lastHistory, messages.findLastIndex((m) => m.kind !== "volatile"))
+    if (lastHistory >= 0 && lastStable < messages.length - 1) {
       const tailSlice = messages.slice(lastStable + 1)
       const allExtractable = tailSlice.every(
         (m) =>
           m.kind === "volatile" &&
+          !m.fromHistory &&
           !m.images?.length &&
           !m.workshopHistory?.length &&
           !m.preAssistantReminder &&
