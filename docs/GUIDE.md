@@ -57,6 +57,20 @@ Summarizing and condensing make separate model requests, which can add cost, esp
 
 Workshops are an experimental space for asking an assistant to work on cards, lore, prompts, stories or files. Review its changes and any permission requests. MCP lets you connect external tool servers. Only connect servers you trust with the data you allow them to receive. Plugins can change how Dreamspan works, and server plugins run trusted code. An admin reviews and approves the exact plugin version before turning it on.
 
+### Working through a longer request
+
+- **Change direction while the assistant works.** Type a correction and choose **Steer now**. The assistant sees it at its next model request, after the current group of tool calls. Use **Queue** for a separate turn or for attachments. If the reply finishes first, you can recover the unsent correction. **Stop** interrupts the reply. Check any changes already made before resuming.
+- **Answer a question.** Choose a suggestion or write your own answer in the waiting step. This continues the reply. You still decide separately whether to grant access to tools.
+- **Return to a helper.** Ask the assistant to give a helper a name, then refer to that name in a later message. A helper remembers its work on the selected conversation branch. You can ask the assistant to list helpers, check progress, wait for one or cancel it.
+- **Allow work after a reply.** This is off by default. Allow both **Start subagents** and **Let subagents finish after the reply** to make it available. A detached helper can keep using model credits after the reply ends. You can stop it in Steps. Its report goes to a later reply on the branch. Finishing a task does not start another reply.
+- **Check the work.** Open Steps for command output and Changes for the files affected. Interactive commands close when their reply ends.
+
+### Customizing the assistant
+
+Choose **Make a variant** on the built-in Workshop prompt preset to edit its instructions. You can change how the assistant verifies work, uses tools, delegates and communicates. Use **Workspace instructions** for your own preferences. Existing presets keep their saved text. Use **Add sections** to bring the editable sections into an older preset. For a story preset, **Replies → Tool guidance** controls the default advice for RP agents.
+
+For folder-specific instructions, open the working folder menu and choose **Project instructions…**. Read each `AGENTS.md` before choosing **Trust this version**. Trust applies to the exact contents at that path in this workshop, including other branches that use the same folder. Changes need fresh approval. Choose **Revoke trust** to stop including a file in future requests. These instructions cannot grant tool permissions.
+
 ## Web research and browsing
 
 Dreamspan has no search engine or browser of its own. A workshop uses the ones you connect as MCP servers, and only while you keep them on. A **web** skill tells the assistant how to research with sources, work a page step by step and check it by eye.
