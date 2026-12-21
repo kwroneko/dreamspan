@@ -163,11 +163,10 @@ export const forTarget = (
   const provider = piProviderOf(target)
   const targetTakesUnsigned = !strip && acceptsUnsignedThinkingTarget(target)
   return suffix.map((m) => {
-    if (
-      m.role !== "assistant" ||
-      (!strip && m.api === target.api && m.model === target.key && (provider === undefined || m.provider === provider))
-    )
-      return m
+    if (m.role !== "assistant") return m
+    const sameTarget =
+      m.api === target.api && m.model === target.key && (provider === undefined || m.provider === provider)
+    if (!strip && sameTarget) return m
     const canKeepUnsigned =
       targetTakesUnsigned &&
       m.api === "openai-completions" &&
@@ -200,7 +199,9 @@ export const forTarget = (
         const { thoughtSignature: _signature, ...call } = p
         content.push(call)
       } else if (p.type === "text" && p.textSignature) {
-        content.push({ type: "text", text: p.text })
+        // Responses stores assistant message ID and phase here, independently of reasoning.
+        // On Gemini the same field holds an opaque thought signature, which must be stripped.
+        content.push(sameTarget && m.api === "openai-responses" ? p : { type: "text", text: p.text })
       } else content.push(p)
     }
     const { providerThinkingLevel: _effort, ...rest } = m

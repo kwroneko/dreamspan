@@ -254,6 +254,10 @@ for (const [api, provider, id] of [
         ["tool_result", "tool_result"]
       )
     }
+    const stripped = JSON.stringify(await serialize(forTarget(trace, { api, provider, key: id }, true)))
+    assert.notInclude(stripped, "opaque_reasoning")
+    assert.notInclude(stripped, signed)
+    if (provider === "openai") assert.match(stripped, /commentary.*page_b.*final_answer/)
     assert.deepStrictEqual(saved, messages)
   })
 
