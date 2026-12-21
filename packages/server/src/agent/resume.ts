@@ -7,6 +7,7 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import {
   validateToolArguments,
   type AssistantMessage,
+  type JsonValue,
   type Tool,
   type ToolCall,
   type ToolResultMessage
@@ -47,7 +48,7 @@ export type StepEdit =
 
 // A replacement invalidates the old projection, but not side effects such as loaded tools.
 const editedResult = (message: ToolResultMessage, text: string): ToolResultMessage => {
-  const details = { ...(message.details as Record<string, ToolResultMessage["details"]> | null) }
+  const details = { ...(message.details as Record<string, JsonValue> | null) }
   delete details.sentText
   if (text.length > TOOL_RESULT_CHARS)
     details.sentText = toolDataPage(text, {
