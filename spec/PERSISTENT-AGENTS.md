@@ -47,6 +47,7 @@ The agent measures the inherited history against its own available room. If it f
 
 Use the [existing per-character summary selection](../packages/server/src/db/lcmLayer.ts) as a precedent. Let several histories reference the same immutable summary revision. Keep each agent's selected revisions, cursor, jobs and budget independent.
 
+- Apply [note audiences](NOTE-AUDIENCES.md) to per-turn and persistent stages alike. Check the notes that actually influenced a summary, including through macros and replacements, before sharing it. A change to an unrelated note leaves eligible history reusable.
 - Validate the ordered visible inputs, versions, amendments, relevant prior context and child revisions. Matching message numbers alone cannot establish equivalence. A retained handoff, cue or tool exchange can be the first difference, even inside a turn. Require the same visibility and exclude any summary informed by another agent's private context.
 - If the chat summarizes messages 81–110 across the first private exchange, keep the valid prefix through 80. Reuse an eligible child covering 81–100 if available. Otherwise retain those messages verbatim until the agent needs to summarize them. Never slice summary text or let the chat's cursor skip the exchange.
 - An agent editing, regenerating or swiping an inherited summary selects its own revision. Other histories keep their selections. Revalidate affected references when the underlying story changes. A private parent cannot become shared merely because it has shared children.

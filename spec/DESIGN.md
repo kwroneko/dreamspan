@@ -680,6 +680,9 @@ Design: [CHAT-MERGE.md](CHAT-MERGE.md).
 - **[P]** (gallery, 2026-11-03): keep gallery membership and order in the existing revisioned CCv3 `assets` array and its media mapping; use card-asset bin entries to restore removed membership without reverting unrelated edits. **Built** (ARCHITECTURE §14.5d).
 
 ### 4.1 Card modules and character notes
+
+**Note audiences (2026-12-21).** [Note audiences in story workflows](NOTE-AUDIENCES.md) records the owner's decisions and proposed implementation. Notes reach all eligible agents by default. A branch can route a note to selected agents while keeping one text and revision history. The Notes panel opens on All and also offers a view for each agent.
+
 - **[D]** (owner brief, 2026-11-06) “New note (a library note, not tied to a chat): from the Library and the note switcher's list end.” **Built** (newflows, ARCHITECTURE §14).
 
 - **[D]** (owner, 2026-11-03): A note the user creates new starts expanded, with its settings (placement, depth, role, conditions and other options) expanded too, then scrolls into view and flashes. “The user must be able to discover these options exist.” Existing and reopened notes retain their remembered state; copies made by Fork for this chat are excluded. Collapsing a newly created note or its settings is remembered normally. **Built; obsolete as an implementation requirement** (ARCHITECTURE §12).
