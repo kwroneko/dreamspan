@@ -1198,4 +1198,175 @@ describe("adversarial hardening regressions", () => {
       })
     }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
   )
+
+  it.live("separate contexts isolate thinking per character across divergences without leaking thoughts or breaking prefix-locked chains", () =>
+    Effect.gen(function* () {
+      const fake = numbered()
+      const mock = yield* mockOf(fake.handler)
+      const api = yield* client()
+      const { chat, events, version: mira1, characters } = yield* generateReply(api, {
+        connection: { kind: "anthropic", baseUrl: mock.url, apiKey: "sk-ant-made-up-for-tests-0000" },
+        modelKey: BOUND,
+        model: {},
+        characters: ["Wren"],
+        state: [
+          { key: "thinking.settings" as const, value: { mode: "all" as const, lastN: 10 } },
+          { key: "context.per_speaker" as const, value: "separate" }
+        ],
+        ...presetWith(3, 0, true)
+      })
+      const wren = characters[0]!
+      const cast = yield* api.GetCast({ chatId: chat.id, slotId: null })
+      const miraId = cast.participants.find((id) => id !== wren.entityId && !cast.playedByMe.includes(id))!
+
+      const replyAs = (speakerEntityId: typeof miraId, userText: string) =>
+        Effect.gen(function* () {
+          const cur = yield* api.GetChat({ chatId: chat.id })
+          const u = yield* posted(
+            api.SendMessage({ chatId: chat.id, parentSlotId: cur.activeLeafSlotId, branch: false, content: userText })
+          )
+          const g = yield* posted(
+            api.Generate({ chatId: chat.id, parentSlotId: u.entry.slotId, branch: false, speakerEntityId })
+          )
+          yield* eventually(() => finished(events, g.entry.version.id) !== undefined)
+          const done = finished(events, g.entry.version.id)!
+          assert.strictEqual(done.status, "complete", JSON.stringify(done.error))
+          return { slotId: g.entry.slotId, version: done }
+        })
+
+      // Mark Wren away for Turn 2, then bring Wren back before Turn 3 (Mira speaks Turn 3 knowing Turn 2).
+      const after1 = yield* api.GetChat({ chatId: chat.id })
+      yield* api.ChangeCast({
+        chatId: chat.id,
+        slotId: after1.activeLeafSlotId,
+        change: { _tag: "Away", entityId: wren.entityId, away: true }
+      })
+      const mira2 = yield* replyAs(miraId, "Secret message while Wren is away.")
+      assert.deepStrictEqual(thinkingIn(fake.verdicts.at(-1)!.body), ["Thought 1."])
+
+      yield* api.ChangeCast({
+        chatId: chat.id,
+        slotId: mira2.slotId,
+        change: { _tag: "Away", entityId: wren.entityId, away: false }
+      })
+      const mira3 = yield* replyAs(miraId, "Wren returns to the harbor.")
+      assert.deepStrictEqual(thinkingIn(fake.verdicts.at(-1)!.body), ["Thought 1.", "Thought 2."])
+
+      // Turn 4: Wren speaks -> receives ZERO thinking from Mira (neither Turn 1 nor Turn 3, whose
+      // thoughts could reference Turn 2 while Wren was away).
+      const wren4 = yield* replyAs(wren.entityId, "Wren, what do you notice?")
+      assert.deepStrictEqual(thinkingIn(fake.verdicts.at(-1)!.body), [])
+
+      // Turn 5: Mira speaks -> replays ALL 3 of Mira's own thoughts (skipping Wren's Turn 4 cleanly,
+      // and preserving Mira's own historyStart at depth 0 despite Wren's separate-context Turn 4 starting at depth 1!).
+      const mira5 = yield* replyAs(miraId, "Mira, reply back.")
+      assert.deepStrictEqual(thinkingIn(fake.verdicts.at(-1)!.body), ["Thought 1.", "Thought 2.", "Thought 3."])
+
+      // Turn 6: Wren speaks -> replays Wren's own Turn 4 thought cleanly (skipping Mira's Turn 5).
+      const wren6 = yield* replyAs(wren.entityId, "Wren, your turn again.")
+      assert.deepStrictEqual(thinkingIn(fake.verdicts.at(-1)!.body), ["Thought 4."])
+      assert.isTrue(clean(fake), JSON.stringify(fake.verdicts.map((v) => v.verdict)))
+
+      // NextContext for Mira (default first speaker) shows Mira's 4 turns preserved, Wren's turns as
+      // `speaker`, and zero `thinking_dropped` blockers.
+      const miraNext = yield* nextSends(api, chat)
+      const miraNextMap = new Map(
+        (miraNext?.items ?? []).filter((i) => i.part === "reasoning").map((i) => [i.versionId, i])
+      )
+      assert.strictEqual(miraNextMap.get(mira1.id)?.sent, true)
+      assert.strictEqual(miraNextMap.get(mira2.version.id)?.sent, true)
+      assert.strictEqual(miraNextMap.get(mira3.version.id)?.sent, true)
+      assert.strictEqual(miraNextMap.get(mira5.version.id)?.sent, true)
+      assert.strictEqual(miraNextMap.get(wren4.version.id)?.reason, "speaker")
+      assert.strictEqual(miraNextMap.get(wren6.version.id)?.reason, "speaker")
+      assert.strictEqual(miraNext?.health?.preservedCount, 4)
+      assert.strictEqual(miraNext?.health?.totalCount, 4)
+      assert.isFalse(miraNext?.health?.blockers.some((b) => b.code === "thinking_dropped"))
+
+      // With Mira away, NextContext previews Wren's separate context: Wren's 2 turns preserved,
+      // Mira's visible turns marked `speaker`, missed Turn 2 omitted, zero `thinking_dropped`.
+      yield* api.ChangeCast({
+        chatId: chat.id,
+        slotId: wren6.slotId,
+        change: { _tag: "Away", entityId: miraId, away: true }
+      })
+      const wrenNext = yield* nextSends(api, chat)
+      const wrenNextMap = new Map(
+        (wrenNext?.items ?? []).filter((i) => i.part === "reasoning").map((i) => [i.versionId, i])
+      )
+      assert.strictEqual(wrenNextMap.get(wren4.version.id)?.sent, true)
+      assert.strictEqual(wrenNextMap.get(wren6.version.id)?.sent, true)
+      assert.strictEqual(wrenNextMap.get(mira1.id)?.reason, "speaker")
+      assert.isUndefined(wrenNextMap.get(mira2.version.id), "missed Turn 2 is outside Wren's separate context")
+      assert.strictEqual(wrenNextMap.get(mira3.version.id)?.reason, "speaker")
+      assert.strictEqual(wrenNextMap.get(mira5.version.id)?.reason, "speaker")
+      assert.strictEqual(wrenNext?.health?.preservedCount, 2)
+      assert.strictEqual(wrenNext?.health?.totalCount, 2)
+      assert.isFalse(wrenNext?.health?.blockers.some((b) => b.code === "thinking_dropped"))
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+
+  it.live("card-swap in a shared group chat isolates thinking per character and preserves each character's own prefix-locked chain", () =>
+    Effect.gen(function* () {
+      const fake = numbered()
+      const mock = yield* mockOf(fake.handler)
+      const api = yield* client()
+      const { chat, events, version: mira1, characters } = yield* generateReply(api, {
+        connection: { kind: "anthropic", baseUrl: mock.url, apiKey: "sk-ant-made-up-for-tests-0000" },
+        modelKey: BOUND,
+        model: {},
+        characters: ["Wren"],
+        state: [
+          { key: "thinking.settings" as const, value: { mode: "all" as const, lastN: 10 } },
+          { key: "cards.rotation" as const, value: { on: true } }
+        ],
+        ...presetWith(3, 0, true)
+      })
+      const wren = characters[0]!
+      const cast = yield* api.GetCast({ chatId: chat.id, slotId: null })
+      const miraId = cast.participants.find((id) => id !== wren.entityId && !cast.playedByMe.includes(id))!
+
+      const replyAs = (speakerEntityId: typeof miraId, userText: string) =>
+        Effect.gen(function* () {
+          const cur = yield* api.GetChat({ chatId: chat.id })
+          const u = yield* posted(
+            api.SendMessage({ chatId: chat.id, parentSlotId: cur.activeLeafSlotId, branch: false, content: userText })
+          )
+          const g = yield* posted(
+            api.Generate({ chatId: chat.id, parentSlotId: u.entry.slotId, branch: false, speakerEntityId })
+          )
+          yield* eventually(() => finished(events, g.entry.version.id) !== undefined)
+          const done = finished(events, g.entry.version.id)!
+          assert.strictEqual(done.status, "complete", JSON.stringify(done.error))
+          return done
+        })
+
+      // Turn 2: Wren (only Wren's card in system prompt) skips Mira's Turn 1 thinking.
+      const wren2 = yield* replyAs(wren.entityId, "Wren speaks.")
+      assert.deepStrictEqual(thinkingIn(fake.verdicts.at(-1)!.body), [])
+
+      // Turn 3: Mira (only Mira's card in system prompt) replays Mira's Turn 1 thinking cleanly.
+      const mira3 = yield* replyAs(miraId, "Mira replies.")
+      assert.deepStrictEqual(thinkingIn(fake.verdicts.at(-1)!.body), ["Thought 1."])
+
+      // Turn 4: Wren replays Wren's Turn 2 thinking cleanly.
+      const wren4 = yield* replyAs(wren.entityId, "Wren answers.")
+      assert.deepStrictEqual(thinkingIn(fake.verdicts.at(-1)!.body), ["Thought 2."])
+      assert.isTrue(clean(fake), JSON.stringify(fake.verdicts.map((v) => v.verdict)))
+
+      // NextContext for Mira (default first speaker) shows Mira's 2 turns preserved, Wren's 2 turns
+      // as `speaker`, and zero `thinking_dropped` blockers.
+      const sends = yield* nextSends(api, chat)
+      const byVersion = new Map(
+        (sends?.items ?? []).filter((i) => i.part === "reasoning").map((i) => [i.versionId, i])
+      )
+      assert.strictEqual(byVersion.get(mira1.id)?.sent, true)
+      assert.strictEqual(byVersion.get(mira3.id)?.sent, true)
+      assert.strictEqual(byVersion.get(wren2.id)?.reason, "speaker")
+      assert.strictEqual(byVersion.get(wren4.id)?.reason, "speaker")
+      assert.strictEqual(sends?.health?.preservedCount, 2)
+      assert.strictEqual(sends?.health?.totalCount, 2)
+      assert.isFalse(sends?.health?.blockers.some((b) => b.code === "thinking_dropped"))
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
 })

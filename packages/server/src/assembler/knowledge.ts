@@ -311,3 +311,48 @@ export const layerKnown = (assembly: Assembly, leaf: string | null, cursorDepth:
     if (viewer === null || leaf === null || cursorDepth < 0 || !sources.knewThrough) return true
     return yield* sources.knewThrough(leaf, viewer, cursorDepth, assembly.knowledge?.aliases)
   })
+
+/**
+ * Whether this request isolates provider thinking to the speaking character's own turns:
+ * - Separate contexts (`context.per_speaker !== "shared"`): characters must not read another
+ *   character's private reasoning (which may reference turns the speaker was away for), and
+ *   isolating by speaker keeps each character's own prefix-bound chain unbroken before and after
+ *   divergences without false Thinking Health drops.
+ * - Card-swap (`cards.rotation` / `speakerCardOnly` in a multi-character group): each speaker
+ *   gets only its own card in the system prompt, so every character has a distinct prefix.
+ * Never applies to Workshops or non-reply workflow stages (e.g. Research).
+ */
+export const speakerIsolatesThinking = (assembly: Assembly): boolean => {
+  if (assembly.request.agent?.workshop || assembly.request.agent?.stageKind === "stage") return false
+  const cast = assembly.cast
+  if (!cast?.speaker) return false
+  if (assembly.knowledge !== undefined && assembly.knowledge.view !== "shared") return true
+  const cardSwap = assembly.mode?.cardsRotation === true || assembly.request.agent?.speakerCardOnly === true
+  return cardSwap && cast.characters.length > 1
+}
+
+/**
+ * Whether `entry` was written by a different speaker than the current replying character
+ * (honoring `card.swap` identity aliases so a character keeps its own thinking after card swap).
+ */
+export const isOtherSpeakerEntry = (
+  assembly: Assembly,
+  entry: { readonly speaker: string | null; readonly side?: "user" | "assistant" }
+): boolean => {
+  const cast = assembly.cast
+  const speaker = cast?.speaker?.entity ?? null
+  if (speaker === null) return false
+  const entrySpeaker =
+    entry.speaker ??
+    (entry.side === "user" ? cast?.personas[0]?.entity : cast?.characters[0]?.entity) ??
+    null
+  if (entrySpeaker === null) return false
+  if (entrySpeaker === speaker) return false
+  const aliases =
+    assembly.knowledge?.viewer === speaker
+      ? assembly.knowledge.aliases
+      : assembly.knowledge?.stretch?.viewer === speaker
+        ? assembly.knowledge.stretch.aliases
+        : identitiesOf((assembly.events ?? []).map((e) => e.event)).get(speaker)
+  return !aliases?.includes(entrySpeaker)
+}

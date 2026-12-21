@@ -257,8 +257,11 @@ export const extractSnapshotMeta = (parsed: unknown): string => {
     meta.agentAssembly = { workshop: parsed.agentAssembly.workshop }
   }
 
-  if (isRecord(parsed.inputs) && parsed.inputs.model !== undefined) {
-    meta.inputs = { model: parsed.inputs.model }
+  if (isRecord(parsed.inputs)) {
+    const inputs: Record<string, unknown> = {}
+    if (parsed.inputs.model !== undefined) inputs.model = parsed.inputs.model
+    if (parsed.inputs.viewer !== undefined) inputs.viewer = parsed.inputs.viewer
+    if (Object.keys(inputs).length > 0) meta.inputs = inputs
   }
 
   if (isRecord(parsed.request) && parsed.request.names !== undefined) {

@@ -98,7 +98,10 @@ export class AssemblySources extends Context.Service<
     readonly viewLayers?: true
     readonly target: Effect.Effect<Target, SourceError>
     readonly historyRevision: (leaf: string | null, before: number) => Effect.Effect<number, SourceError>
-    readonly historyStart: (leaf: string | null) => Effect.Effect<HistoryStart | null, SourceError>
+    readonly historyStart: (
+      leaf: string | null,
+      scope?: { readonly separate: boolean; readonly identities: ReadonlyArray<string> | null }
+    ) => Effect.Effect<HistoryStart | null, SourceError>
     /** The events that apply at `slotId` (null: the chat's initial state), in fold order. */
     readonly events: (slotId: string | null) => Effect.Effect<ReadonlyArray<PositionedEvent>, SourceError>
     /** The window of at most `limit` messages ending at `leaf`. */

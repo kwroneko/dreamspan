@@ -670,9 +670,9 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
       }),
     target: "next" in settings ? nextTarget : versionTarget(settings.slotId, settings.versionId),
 
-    historyStart: (leaf) =>
+    historyStart: (leaf, scope) =>
       Effect.map(
-        Effect.flatMap(display(leaf), (shown) => previousStartIn(sql, userId, chatId, leaf, shown)),
+        Effect.flatMap(display(leaf), (shown) => previousStartIn(sql, userId, chatId, leaf, shown, scope)),
         (row) => {
           pins.historyStart = row
             ? {

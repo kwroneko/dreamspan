@@ -31,6 +31,7 @@ import {
   keyOf,
   replayTerms
 } from "../providers/thinkingBinding.ts"
+import { isOtherSpeakerEntry, speakerIsolatesThinking } from "./knowledge.ts"
 import { AssemblySources, need, type AssemblerStage, type Assembly } from "./pipeline.ts"
 import type { ModelInput, RequestMessage } from "./types.ts"
 
@@ -698,10 +699,12 @@ export const reasoningReplayStage = (
       const traceDecisionsOldestFirst: Array<{ readonly versionId: string; readonly sent: boolean }> = []
       const traceVersions = new Set<string>()
       const sources = yield* AssemblySources
+      const isolateSpeaker = speakerIsolatesThinking(assembly)
       if (persistentTrace && !summary) {
         const result = need(assembly, "result")
         const placedMessages = need(assembly, "messages")
         const resolvedEntries = need(assembly, "resolved")
+        const entryByVersion = new Map(resolvedEntries.map(({ entry }) => [entry.versionId, entry]))
         const placedVersionIds = new Set<string>()
         const assistantPlacedVersionIds = new Set<string>()
         const orderedAssistantVersions: Array<string> = []
@@ -713,7 +716,9 @@ export const reasoningReplayStage = (
             placedVersionIds.add(s.version)
             if (msg.role === "assistant") {
               assistantPlacedVersionIds.add(s.version)
-              if (!seenOrder.has(s.version)) {
+              const entry = entryByVersion.get(s.version)
+              const otherSpeaker = isolateSpeaker && entry !== undefined && isOtherSpeakerEntry(assembly, entry)
+              if (!otherSpeaker && !seenOrder.has(s.version)) {
                 seenOrder.add(s.version)
                 orderedAssistantVersions.push(s.version)
               }
@@ -731,14 +736,19 @@ export const reasoningReplayStage = (
           const rawHadThinking = entry.workshopHistory.some((m) => workshopAssistantHasThinking(m))
           if (!rawHadThinking) continue
           traceVersions.add(versionId)
+          const otherSpeaker = isolateSpeaker && isOtherSpeakerEntry(assembly, entry)
           const rankFromEnd = rankFromEndByVersion.get(versionId)
           const omittedByLastN =
-            resolved.mode === "last_n" && rankFromEnd !== undefined && rankFromEnd >= resolved.lastN
+            !otherSpeaker &&
+            resolved.mode === "last_n" &&
+            rankFromEnd !== undefined &&
+            rankFromEnd >= resolved.lastN
           if (omittedByLastN) continue
           const hidden = Boolean(entry.thinkingHidden?.includes("reasoning"))
           const isAssistantPlaced = assistantPlacedVersionIds.has(versionId)
           const keptThinking =
             isAssistantPlaced &&
+            !otherSpeaker &&
             placedMessages.some((m) => {
               if (m.role !== "assistant" || m.workshopMessage?.role !== "assistant") return false
               if (!workshopAssistantHasThinking(m.workshopMessage)) return false
@@ -765,10 +775,12 @@ export const reasoningReplayStage = (
           } else if (n > 0) {
             const reason: ThinkingSendReason = !isAssistantPlaced
               ? "user_role"
-              : entry.workshopEdited && assembly.request.agent?.stageKind !== "stage"
-                ? "unrecorded"
-                : "model"
-            if (reason !== "user_role") traceDecisionsOldestFirst.push({ versionId, sent: false })
+              : otherSpeaker
+                ? "speaker"
+                : entry.workshopEdited && assembly.request.agent?.stageKind !== "stage"
+                  ? "unrecorded"
+                  : "model"
+            if (reason !== "user_role" && reason !== "speaker") traceDecisionsOldestFirst.push({ versionId, sent: false })
             items.push({ versionId: versionId as ThinkingSend["versionId"], part: "reasoning", sent: false, reason })
           }
         }
@@ -878,10 +890,19 @@ export const reasoningReplayStage = (
       const placedPlain = need(assembly, "resolved")
         .map(({ entry }) => entry)
         .filter((entry) => !traceVersions.has(entry.versionId) && at.has(entry.versionId))
-      // Newest first across every assistant-role message in the request (never split by speaker, so
-      // group chats and persona impersonation preserve continuous prefix-bound thinking chains).
-      const candidates = placedPlain.filter((entry) => at.get(entry.versionId) !== "user_role").reverse()
       const userRoleEntries = placedPlain.filter((entry) => at.get(entry.versionId) === "user_role")
+      const otherSpeakerEntries = isolateSpeaker
+        ? placedPlain.filter(
+            (entry) => at.get(entry.versionId) !== "user_role" && isOtherSpeakerEntry(assembly, entry)
+          )
+        : []
+      const otherSpeakerIds = new Set(otherSpeakerEntries.map((entry) => entry.versionId))
+      // Newest first across eligible assistant-role messages: in shared contexts, all speakers share
+      // one continuous prefix-bound chain; in separate contexts or card-swap, isolate to the speaking
+      // character so private thoughts never leak across characters or trigger false prefix breaks.
+      const candidates = placedPlain
+        .filter((entry) => at.get(entry.versionId) !== "user_role" && !otherSpeakerIds.has(entry.versionId))
+        .reverse()
       const chosen: Array<{ entry: (typeof candidates)[number]; native: string | null }> = []
       for (let from = 0; from < candidates.length && chosen.length < n; from += BATCH) {
         const batch = candidates.slice(from, from + BATCH)
@@ -927,6 +948,24 @@ export const reasoningReplayStage = (
             part: "reasoning",
             sent: false,
             reason: entry.thinkingHidden?.includes("reasoning") ? "hidden" : "user_role"
+          })
+        }
+      }
+      // Under Separate contexts or Card-swap, other characters' turns stay out of this character's
+      // thinking replay (`speaker`) without consuming `last_n` slots or inflating Thinking Health drops.
+      for (let from = 0; from < otherSpeakerEntries.length; from += BATCH) {
+        const batch = otherSpeakerEntries.slice(from, from + BATCH)
+        const read = new Map(
+          (yield* sources.nativeReasoning(batch.map((entry) => entry.versionId))).map((row) => [row.versionId, row])
+        )
+        for (const entry of batch) {
+          const found = read.get(entry.versionId)
+          if (!found?.reasoning) continue
+          items.push({
+            versionId: entry.versionId as ThinkingSend["versionId"],
+            part: "reasoning",
+            sent: false,
+            reason: entry.thinkingHidden?.includes("reasoning") ? "hidden" : "speaker"
           })
         }
       }

@@ -49,7 +49,7 @@ import {
 } from "@dreamspan/shared/endOfRequest.ts"
 import { schemaPrefillBudget } from "./prefill.ts"
 import { lcmStage, summaryBlock } from "./lcm.ts"
-import { knowledgeStage, withoutUnknown } from "./knowledge.ts"
+import { isOtherSpeakerEntry, knowledgeStage, speakerIsolatesThinking, withoutUnknown } from "./knowledge.ts"
 import { imageTokensStage, limitImageEstimates } from "./imageTokens.ts"
 import { configurationOf, previousStart } from "./cutState.ts"
 import { assemblyBudget, contextBudget, contextLimit, loreAllowance, loreBudget } from "./budget.ts"
@@ -774,7 +774,16 @@ const historyStage: AssemblerStage = {
       const target = need(assembly, "target")
       const cast = need(assembly, "cast")
       const runner = need(assembly, "scripts")
-      assembly.previousHistoryStart = yield* sources.historyStart(historyLeafOf(target))
+      const viewerScope =
+        assembly.knowledge && assembly.knowledge.view !== "shared"
+          ? {
+              separate: true,
+              identities: assembly.knowledge.viewer
+                ? (assembly.knowledge.aliases ?? [assembly.knowledge.viewer])
+                : null
+            }
+          : undefined
+      assembly.previousHistoryStart = yield* sources.historyStart(historyLeafOf(target), viewerScope)
       assembly.historyRevision = yield* sources.historyRevision(
         historyLeafOf(target),
         assembly.previousHistoryStart?.depth ?? 0
@@ -1760,12 +1769,14 @@ const chatLine = (
       assistantRankFromEnd !== undefined &&
       assistantRankFromEnd >= thinking.lastN)
   const editedForStage = !isNonReplyStage && Boolean(projected.entry.workshopEdited)
+  const otherSpeaker =
+    !isNonReplyStage && speakerIsolatesThinking(assembly) && isOtherSpeakerEntry(assembly, projected.entry)
   const trace =
     persistentTrace && projected.role === "assistant" && model && projected.entry.workshopHistory?.length
       ? (forTarget(
           projected.entry.workshopHistory,
           { api: model.api, key: model.key, kind: model.kind },
-          editedForStage || Boolean(projected.entry.thinkingHidden?.includes("reasoning")) || stripByPolicy
+          editedForStage || Boolean(projected.entry.thinkingHidden?.includes("reasoning")) || stripByPolicy || otherSpeaker
         ) as Array<WorkshopMessage>)
       : undefined
   // Only replace the final assistant message on edit for Reply/Workshop traces — never clobber a
@@ -2832,10 +2843,13 @@ const composeStage = sync("compose", (assembly) => {
   let reservedPlacement = actualPlacement
   // Rank assistant turns from the end (0 = newest assistant turn) so Thinking Preservation `last_n`
   // trims older workshop rollout thinking consistently.
+  const isolateSpeaker = speakerIsolatesThinking(assembly)
   const assistantRank = new Map<number, number>()
   let rank = 0
   for (let idx = projected.length - 1; idx >= 0; idx--) {
-    if (projected[idx]!.role === "assistant" && !projected[idx]!.system) assistantRank.set(idx, rank++)
+    const p = projected[idx]!
+    if (p.role === "assistant" && !p.system && !(isolateSpeaker && isOtherSpeakerEntry(assembly, p.entry)))
+      assistantRank.set(idx, rank++)
   }
   const lastProjectedUserIndex =
     projected.length > 0 && projected.at(-1)!.role === "user" && !projected.at(-1)!.system

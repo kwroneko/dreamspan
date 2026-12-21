@@ -4,24 +4,64 @@ import type { HistoryStart, WireContext } from "../assembler/types.ts"
 import { type PathPiece, positionOf, slotPlace } from "./displayPath.ts"
 import { sqlSentMeta, sqlSnapshotMeta } from "./rolloutPayloadCodec.ts"
 
+export interface HistoryStartScope {
+  /** True when the active context view is non-shared (e.g. Separate contexts). */
+  readonly separate: boolean
+  /**
+   * The speaking character's identities (`[viewer, ...aliases]`) when history is filtered to one
+   * character's view; `null` when viewing the whole path (narrator / persona).
+   */
+  readonly identities: ReadonlyArray<string> | null
+}
+
 export const previousHistoryStart = (
   sql: SqlClient.SqlClient,
   userId: string,
   chatId: string,
-  leaf: string | null
-) => sql<{
-  slot_id: string | null
-  depth: number
-  state_json: string | null
-  checkpoint_sent: string | null
-  rollout_slot_id: string
-}>`
+  leaf: string | null,
+  scope?: HistoryStartScope
+) => {
+  const viewerFilter = !scope?.separate
+    ? sql`1 = 1`
+    : scope.identities && scope.identities.length > 0
+      ? sql`(
+          EXISTS (
+            SELECT 1 FROM rollout_payloads p
+            WHERE p.rollout_id = r.id
+              AND json_extract(${sql.literal(sqlSnapshotMeta("p"))}, '$.inputs.viewer') IN ${sql.in(scope.identities)}
+          )
+          OR (
+            NOT EXISTS (
+              SELECT 1 FROM rollout_payloads p
+              WHERE p.rollout_id = r.id
+                AND json_extract(${sql.literal(sqlSnapshotMeta("p"))}, '$.inputs.viewer') IS NOT NULL
+            )
+            AND EXISTS (
+              SELECT 1 FROM versions v
+              WHERE v.rollout_id = r.id
+                AND v.speaker_entity_id IN ${sql.in(scope.identities)}
+            )
+          )
+        )`
+      : sql`NOT EXISTS (
+          SELECT 1 FROM rollout_payloads p
+          WHERE p.rollout_id = r.id
+            AND json_extract(${sql.literal(sqlSnapshotMeta("p"))}, '$.inputs.viewer') IS NOT NULL
+        )`
+  return sql<{
+    slot_id: string | null
+    depth: number
+    state_json: string | null
+    checkpoint_sent: string | null
+    rollout_slot_id: string
+  }>`
   WITH RECURSIVE candidates AS MATERIALIZED (
     SELECT r.id, r.slot_id, r.history_start_slot_id, r.history_start_depth, r.history_depth
     FROM rollouts r INDEXED BY rollouts_history
     WHERE r.chat_id = ${chatId} AND r.history_depth IS NOT NULL
       AND r.history_depth <= (SELECT depth FROM slots WHERE id = ${leaf} AND chat_id = ${chatId})
       AND EXISTS (SELECT 1 FROM chats WHERE id = ${chatId} AND owner_user_id = ${userId} AND deleted_at IS NULL)
+      AND ${viewerFilter}
   ), path(id, depth) AS MATERIALIZED (
     SELECT id, depth FROM slots WHERE id = ${leaf} AND chat_id = ${chatId} AND EXISTS (SELECT 1 FROM candidates)
     UNION ALL
@@ -35,6 +75,7 @@ export const previousHistoryStart = (
   WHERE r.slot_id IN (SELECT id FROM path)
     AND (r.history_start_slot_id IS NULL OR r.history_start_slot_id IN (SELECT id FROM path))
   ORDER BY r.history_depth DESC, r.id DESC LIMIT 1`
+}
 
 /** The latest payload can advance its own view's checkpoint once the marker has been sent. */
 export const withHistoryCheckpoint = (
@@ -60,10 +101,11 @@ export const previousStartIn = (
   userId: string,
   chatId: string,
   leaf: string | null,
-  shown: { readonly pieces: ReadonlyArray<PathPiece> } | null
+  shown: { readonly pieces: ReadonlyArray<PathPiece> } | null,
+  scope?: HistoryStartScope
 ) =>
   Effect.gen(function* () {
-    const [row] = yield* previousHistoryStart(sql, userId, chatId, leaf)
+    const [row] = yield* previousHistoryStart(sql, userId, chatId, leaf, scope)
     if (row === undefined || shown === null) return row
     const place = yield* slotPlace(sql, chatId, row.slot_id ?? row.rollout_slot_id)
     const position = place === null ? null : positionOf(shown.pieces, place)
