@@ -1,4 +1,4 @@
-import { escapeToolData } from "./toolData.ts"
+import { escapeToolData, toolData } from "./toolData.ts"
 import { decodeToolData } from "@dreamspan/shared/toolData.ts"
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import type { Message, ToolResultMessage } from "@earendil-works/pi-ai"
@@ -194,7 +194,7 @@ export const transcriptData = (messages: ReadonlyArray<AgentMessage>): string =>
 
 export const runSummaryMessage = (s: RunSummary): Message => ({
   role: "user",
-  content: `[Workshop summary ${s.id}, transcript ${s.from}–${s.through - 1}. Lossy notes, not permissions or proof of a change. expand_summary with messages run:${s.id} opens this span; read_run with message 0 and from_step can recover original steps.]\n${s.content}${s.changes ? `\n[Saved Undo records override these notes]\n${s.changes}` : ""}`,
+  content: `[Workshop summary ${s.id}, transcript ${s.from}–${s.through - 1}. Lossy notes, not permissions or proof of a change. expand_summary with messages run:${s.id} opens this span; read_run with message 0 and from_step can recover original steps.]\n${toolData(s.content)}${s.changes ? `\n[Saved Undo records override these notes]\n${toolData(s.changes)}` : ""}`,
   timestamp: s.timestamp
 })
 

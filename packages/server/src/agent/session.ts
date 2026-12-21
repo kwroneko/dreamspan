@@ -102,8 +102,8 @@ import {
   missingTool,
   resolveDispatch
 } from "./dispatcher.ts"
-import { cutAnswersIn, liveSuffix, nudgesIn, sendOnlyTranscript } from "./messages.ts"
-import { activeNativeRunCompaction, prefixWithoutHistory } from "./compaction.ts"
+import { cutAnswersIn, liveSuffix, nudgesIn, runProjection, sendOnlyTranscript } from "./messages.ts"
+import { prefixWithoutHistory } from "./compaction.ts"
 import { contractAttempts, runOutcome } from "./contract.ts"
 import { loadedSet, loadPoints, selfLoaded, type Skill, type ToolLoadingWire } from "./toolLoading.ts"
 import { executionRegistry } from "../execution.ts"
@@ -1049,6 +1049,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
       let countedInstructions: string | null = null
       const projectSources =
         !run.subagent && tools.some((t) => t.id === "read_file") ? run.projectInstructions : undefined
+      const projection = runProjection()
       const streamFn: StreamFn = (piModel, transcript, options) => {
         const events = createAssistantMessageEventStream()
         if (options?.signal?.aborted) {
@@ -1079,7 +1080,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
         let currentAbort: (() => void) | undefined
         const runStreamAttempt = () => {
           const activeScopeKey = compactionScopeForModel(activeModel)
-          const midRunNative = activeNativeRunCompaction(transcript.messages, activeScopeKey)
+          const { native: midRunNative, suffix: projected } = projection.resolve(transcript.messages, activeScopeKey)
           const effectivePrefix = midRunNative
             ? providerRequest(prefixWithoutHistory(activeResolved), activeModel)
             : activePrefix
@@ -1101,10 +1102,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
               }
             : activeProviderCompaction
           // Another model's thinking isn't sent to this one (a resume or refusal fallback on another model).
-          const suffix = forTarget(
-            liveSuffix(transcript.messages, midRunNative ? { nativeScopeKey: activeScopeKey } : undefined),
-            activeTarget
-          )
+          const suffix = forTarget(projected, activeTarget)
           // Native loading uses declared tools. A dispatcher also replays definition text in
           // results when its capped request has no top-level tools.
           const loads = deferred.size > 0 && (offerTools || dispatch) ? loadPoints(suffix, deferred) : []
@@ -2045,7 +2043,8 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
           }
         },
         convertToLlm: async (messages) => {
-          if (!messages.some((m) => m.role === "rpUser")) return liveSuffix(messages)
+          if (!messages.some((m) => m.role === "rpUser"))
+            return projection.convert(messages, compactionScopeForModel(activeModel))
           const hydrated: Array<AgentMessage> = []
           for (const message of messages) {
             if (message.role !== "rpUser") {
@@ -2070,7 +2069,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
               } as AgentMessage)
             } else hydrated.push(providerRequest(resolved, model).context.messages[0]!)
           }
-          return liveSuffix(hydrated)
+          return projection.convert(hydrated, compactionScopeForModel(activeModel))
         },
         streamFn,
         toolExecution: "sequential",

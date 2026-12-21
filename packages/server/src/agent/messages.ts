@@ -1,7 +1,7 @@
 // Custom transcript messages are shared by the live loop and the pure resume/step helpers.
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import type { Message } from "@earendil-works/pi-ai"
-import { compactedTranscript, type RunSummary } from "./compaction.ts"
+import { activeNativeRunCompaction, compactedTranscript, type RunSummary } from "./compaction.ts"
 
 declare module "@earendil-works/pi-agent-core" {
   interface CustomAgentMessages {
@@ -95,6 +95,26 @@ export const liveSuffix = (
       if (m.role === "assistant" || m.role === "toolResult" || m.role === "user") return [m]
       return []
     })
+}
+
+/** Pi calls convertToLlm once before streamFn. Keep the unprojected, hydrated
+ * transcript for native retries because Pi's Message[] cannot carry rpCompaction.
+ * Each session has just one in-flight model turn. */
+export const runProjection = () => {
+  let original: ReadonlyArray<AgentMessage> | undefined
+  return {
+    convert(messages: ReadonlyArray<AgentMessage>, scopeKey: string) {
+      original = messages.some((m) => m.role === "rpCompaction" && m.nativeCompaction) ? messages : undefined
+      return liveSuffix(messages, { nativeScopeKey: scopeKey })
+    },
+    resolve(projected: ReadonlyArray<Message>, scopeKey: string) {
+      const native = original ? activeNativeRunCompaction(original, scopeKey) : null
+      return {
+        native,
+        suffix: original ? liveSuffix(original, { nativeScopeKey: scopeKey }) : projected
+      }
+    }
+  }
 }
 
 /**
