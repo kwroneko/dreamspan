@@ -1953,6 +1953,24 @@ const matrix: { readonly [Tag in Rpc.Tag<AppRpcs>]: Entry } = {
   ListAttachedWorkshops: {
     probe: (actor, owner) => refused(actor.api.ListAttachedWorkshops({ chatId: owner.chat.chatId }), "NotFound")
   },
+  ListProjectInstructions: {
+    probe: (actor, owner) =>
+      refused(actor.api.ListProjectInstructions({ chatId: owner.chat.chatId, slotId: null, forkId: null }), "NotFound")
+  },
+  SetProjectInstructionTrust: {
+    probe: (actor, owner) =>
+      refused(
+        actor.api.SetProjectInstructionTrust({
+          chatId: owner.chat.chatId,
+          slotId: null,
+          forkId: null,
+          path: "/files/AGENTS.md",
+          digest: null,
+          revision: 0
+        }),
+        "NotFound"
+      )
+  },
   WorkshopFolderChoices: {
     probe: (actor, owner) =>
       refused(actor.api.WorkshopFolderChoices({ chatId: owner.chat.chatId, stored: null, cardId: null }), "NotFound")

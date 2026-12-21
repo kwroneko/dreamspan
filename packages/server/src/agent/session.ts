@@ -111,6 +111,8 @@ import { resolveEffectiveWireApi } from "@dreamspan/shared/providerWire.ts"
 
 /** What an agent turn needs beyond a plain reply's. */
 export interface AgentRun {
+  /** Live user-approved files, never stored in the frozen prefix or the agent transcript. */
+  readonly projectInstructions?: Effect.Effect<string | null>
   readonly allowsOutside?: boolean
   readonly checkpoints?: ReadonlyArray<number>
   /** Verbatim history already inside the frozen prefix, counted by assembly. */
@@ -1041,6 +1043,8 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
       /** Whether this turn streamed any output into the body. */
       const body = { text: false }
       let partialSavedAt = Date.now()
+      const instructionTail =
+        !run.subagent && tools.some((t) => t.id === "read_file") ? run.projectInstructions : undefined
       const streamFn: StreamFn = (piModel, transcript, options) => {
         const events = createAssistantMessageEventStream()
         if (options?.signal?.aborted) {
@@ -1116,24 +1120,6 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                 }
               : undefined
           const requestSuffix = dispatch ? dispatcherMessages(suffix, deferredDefinitions) : suffix
-          const wire = rolloutRequest(
-            effectivePrefix,
-            activeModel.api,
-            carried === undefined
-              ? requestSuffix
-              : [...requestSuffix, { ...emptyAssistant(piModel), content: [{ type: "text", text: carried }] }],
-            offerTools ? piTools : undefined,
-            {
-              explicitTail: activeModel.cacheBreakpoints === "explicit",
-              replayReasoning: background,
-              reasoningTarget: activeTarget,
-              ...(dispatch &&
-              (activeModel.kind === "deepseek" ||
-                (activeModel.kind === "openrouter" && activeModel.key.startsWith("deepseek/")))
-                ? { requireReasoning: true }
-                : {})
-            }
-          )
           // Text streams into the body as it comes; a tool call in the same turn makes it an
           // intermediate step, and the body starts over (DESIGN §7.2: not the message).
           body.text = false
@@ -1147,58 +1133,85 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
             content: carried === undefined ? [] : [{ type: "text", text: carried }]
           }
           let saveTimer: ReturnType<typeof setTimeout> | undefined
+          const withInstructions = (instructions: string | null) => {
+            const tail: ReadonlyArray<Message> = instructions
+              ? [...requestSuffix, { role: "user", content: instructions, timestamp: 0 }]
+              : requestSuffix
+            const wire = rolloutRequest(
+              effectivePrefix,
+              activeModel.api,
+              carried === undefined
+                ? tail
+                : [...tail, { ...emptyAssistant(piModel), content: [{ type: "text", text: carried }] }],
+              offerTools ? piTools : undefined,
+              {
+                explicitTail: activeModel.cacheBreakpoints === "explicit",
+                replayReasoning: background,
+                reasoningTarget: activeTarget,
+                ...(dispatch &&
+                (activeModel.kind === "deepseek" ||
+                  (activeModel.kind === "openrouter" && activeModel.key.startsWith("deepseek/")))
+                  ? { requireReasoning: true }
+                  : {})
+              }
+            )
+            return providers.stream({
+              userId: request.userId,
+              connectionId: activeModel.connectionId as ConnectionId,
+              modelId: activeModel.modelId as ModelId,
+              context: wire.context,
+              inspection: {
+                request: generation.request,
+                model: activeModel,
+                display: generation.inspection,
+                ...(stageRun
+                  ? {
+                      stage: stageRun.stage,
+                      ...(stageRun.stage.phase ? { phase: stageRun.stage.phase } : {})
+                    }
+                  : splitPhase
+                    ? { phase: splitPhase.kind }
+                    : {})
+              },
+              options: {
+                ...(activePrefix.cacheRetention ? { cacheRetention: activePrefix.cacheRetention } : {}),
+                ...(request.outputBudget ? { outputBudget: request.outputBudget } : {}),
+                ...(activePrefix.temperature !== undefined ? { temperature: activePrefix.temperature } : {}),
+                ...(activePrefix.maxTokens !== undefined ? { maxTokens: activePrefix.maxTokens } : {}),
+                ...(replyRoom !== undefined ? { replyRoom } : {}),
+                ...(activePrefix.reasoning ? { reasoning: activePrefix.reasoning } : {}),
+                ...(generation.request.replayReasoning ? { replayReasoning: true } : {}),
+                ...(effectiveProviderCompaction ? { providerCompaction: effectiveProviderCompaction } : {}),
+                // Inline provider summaries could persist a revocable source.
+                ...(activeInlineCompaction && !instructions
+                  ? {
+                      inlineCompaction: {
+                        ...activeInlineCompaction,
+                        ...(request.forkId !== undefined ? { forkId: request.forkId } : {})
+                      }
+                    }
+                  : {}),
+                sessionId: request.chatId,
+                payload: cappedWithTools ? { ...wire.payload, ...finalRequest } : wire.payload,
+                breakpoints: wire.breakpoints,
+                ...(run.checkpoints?.length ? { preserveBreakpoints: true } : {}),
+                ...(wire.stable ? { stable: wire.stable } : {}),
+                ...(toolLoading ? { toolLoading } : {}),
+                ...(request.excludeRoutes?.length ? { excludeRoutes: request.excludeRoutes } : {})
+              },
+              attribution: {
+                purpose: input.purpose ?? "generation",
+                chatId: request.chatId,
+                rolloutId,
+                versionId: working.versionId
+              }
+            })
+          }
+          const response = instructionTail
+            ? Stream.unwrap(Effect.map(instructionTail, withInstructions))
+            : withInstructions(null)
           const fiber = runFork(
-            providers
-              .stream({
-                userId: request.userId,
-                connectionId: activeModel.connectionId as ConnectionId,
-                modelId: activeModel.modelId as ModelId,
-                context: wire.context,
-                inspection: {
-                  request: generation.request,
-                  model: activeModel,
-                  display: generation.inspection,
-                  ...(stageRun
-                    ? {
-                        stage: stageRun.stage,
-                        ...(stageRun.stage.phase ? { phase: stageRun.stage.phase } : {})
-                      }
-                    : splitPhase
-                      ? { phase: splitPhase.kind }
-                      : {})
-                },
-                options: {
-                  ...(activePrefix.cacheRetention ? { cacheRetention: activePrefix.cacheRetention } : {}),
-                  ...(request.outputBudget ? { outputBudget: request.outputBudget } : {}),
-                  ...(activePrefix.temperature !== undefined ? { temperature: activePrefix.temperature } : {}),
-                  ...(activePrefix.maxTokens !== undefined ? { maxTokens: activePrefix.maxTokens } : {}),
-                  ...(replyRoom !== undefined ? { replyRoom } : {}),
-                  ...(activePrefix.reasoning ? { reasoning: activePrefix.reasoning } : {}),
-                  ...(generation.request.replayReasoning ? { replayReasoning: true } : {}),
-                  ...(effectiveProviderCompaction ? { providerCompaction: effectiveProviderCompaction } : {}),
-                  ...(activeInlineCompaction
-                    ? {
-                        inlineCompaction: {
-                          ...activeInlineCompaction,
-                          ...(request.forkId !== undefined ? { forkId: request.forkId } : {})
-                        }
-                      }
-                    : {}),
-                  sessionId: request.chatId,
-                  payload: cappedWithTools ? { ...wire.payload, ...finalRequest } : wire.payload,
-                  breakpoints: wire.breakpoints,
-                  ...(run.checkpoints?.length ? { preserveBreakpoints: true } : {}),
-                  ...(wire.stable ? { stable: wire.stable } : {}),
-                  ...(toolLoading ? { toolLoading } : {}),
-                  ...(request.excludeRoutes?.length ? { excludeRoutes: request.excludeRoutes } : {})
-                },
-                attribution: {
-                  purpose: input.purpose ?? "generation",
-                  chatId: request.chatId,
-                  rolloutId,
-                  versionId: working.versionId
-                }
-              })
+            response
               .pipe(
                 Stream.runForEach((event) =>
                   Effect.gen(function* () {
@@ -1936,8 +1949,12 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
           const compactor = execution.runCompactors.get("workshop")
           if (!compactor) throw new Error("Workshop summaries are unavailable.")
           try {
+            // Count the live text as fixed overhead only. Revalidate it after
+            // compaction, which may take a long time or involve another model.
+            const instructions = instructionTail ? await runPromise(instructionTail, { signal }) : null
             const compacted = await runPromise(
               compactor.compact({
+                ...(instructions ? { instructions } : {}),
                 reader: run.reader,
                 providers,
                 request,

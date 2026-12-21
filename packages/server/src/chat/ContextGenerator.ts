@@ -179,6 +179,18 @@ export const layer = Layer.effect(
         })
         .reduce((stream, { parse, fresh }) => throughParse(stream, parse, fresh), reply)
 
+    const projectInstructions = (request: GenerationRequest, generation: Generation, kind: string) =>
+      workshopFiles && kind === "workshop"
+        ? {
+            projectInstructions: workshopFiles.projectInstructions.prompt({
+              userId: request.userId,
+              chatId: request.chatId,
+              forkId: request.forkId ?? null,
+              slotId: generation.leafSlotId as import("@dreamspan/shared/chat.ts").SlotId | null
+            })
+          }
+        : {}
+
     const branchMcpNow = (request: GenerationRequest) =>
       Effect.gen(function* () {
         const events = yield* reader.StateEventsAt({
@@ -330,6 +342,7 @@ export const layer = Layer.effect(
             allowsOutside: profile.allowsOutside,
             tools,
             offered: frozen.tools,
+            ...projectInstructions(request, generation, chat.kind),
             kind: chat.kind,
             cardSkills: frozen.cardSkills ?? [],
             ...(loadingWireFor(execution, model) ? { loadingWire: loadingWireFor(execution, model)! } : {}),
@@ -1106,6 +1119,7 @@ export const layer = Layer.effect(
                       allowsOutside: profile.allowsOutside,
                       tools: offer.tools,
                       offered: frozenTools,
+                      ...projectInstructions(request, generation, chat.kind),
                       kind: chat.kind,
                       cardSkills,
                       ...(loadingWireFor(execution, model) ? { loadingWire: loadingWireFor(execution, model)! } : {}),

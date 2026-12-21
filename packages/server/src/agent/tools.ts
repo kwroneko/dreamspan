@@ -374,6 +374,7 @@ export const USER_ONLY_WRITES = [
   "SetPluginPins",
   "CompletePluginUndo",
   "SetWorkshopGrant",
+  "WriteInstructionTrust",
   "ClearCapabilityGrants",
   "AnswerToolApproval",
   "RequestToolApproval",

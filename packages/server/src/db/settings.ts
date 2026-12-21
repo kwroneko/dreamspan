@@ -28,6 +28,7 @@ import { SlotBindingsDoc } from "@dreamspan/shared/workflowResolution.ts"
 import { StaleWrite } from "@dreamspan/shared/errors.ts"
 import { StorageError } from "./ops.ts"
 
+export const INSTRUCTION_TRUST = "workshop.instructionTrust"
 /** Allow always for an assistant card, and in every workshop (spec/WORKSHOP-CARDS.md §2.5). */
 export const CARD_GRANTS = "workshop.cardGrants"
 export const ALWAYS_GRANTS = "workshop.alwaysGrants"
@@ -37,6 +38,7 @@ export const CUSTOM_CSS_COPIES = "display.customCssCopies"
 export const USER_ONLY_SETTINGS: ReadonlySet<string> = new Set([
   CARD_GRANTS,
   ALWAYS_GRANTS,
+  INSTRUCTION_TRUST,
   CUSTOM_CSS_COPIES,
   BLIND_CHATS_KEY,
   "refusal.retry",
@@ -120,6 +122,11 @@ const definitions: ReadonlyArray<SettingDefinition> = [
     id: CARD_GRANTS,
     scope: "user",
     schema: Schema.Record(Schema.String, Schema.Record(Schema.String, Schema.Literal("allow")))
+  },
+  {
+    id: INSTRUCTION_TRUST,
+    scope: "user",
+    schema: Schema.Record(Schema.String, Schema.Record(Schema.String, Schema.String))
   },
   { id: ALWAYS_GRANTS, scope: "user", schema: Schema.Record(Schema.String, Schema.Literal("allow")) },
   { id: "generation.model", scope: "user", schema: Schema.NullOr(ModelChoice) },

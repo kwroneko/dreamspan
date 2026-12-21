@@ -31,6 +31,8 @@ it.live("classifies every RPC and registered command; a new unclassified operati
       "CheckForUpdates",
       "ApplyServerUpdate",
       "SetWorkshopGrant",
+      "ListProjectInstructions",
+      "SetProjectInstructionTrust",
       "AnswerToolApproval",
       "SetRegexApproval",
       "SetHtmlApproval",

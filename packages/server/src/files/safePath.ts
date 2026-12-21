@@ -109,11 +109,14 @@ const kindOf = (info: Stats): EntryKind =>
 export const readRegularFile = async (
   root: string,
   segments: ReadonlyArray<string>,
-  maxBytes: number
+  maxBytes: number,
+  expectedParentInode: number | null = null
 ): Promise<{ readonly bytes: Buffer; readonly info: Stats; readonly truncated: boolean }> => {
   const { parent, name } = split(segments)
   const dir = await openFolder(root, parent)
   try {
+    if (expectedParentInode !== null && (await dir.stat()).ino !== expectedParentInode)
+      throw new FilePathRefused("The folder has changed.")
     const file = await open(at(dir, name), O_RDONLY | O_NOFOLLOW | O_NONBLOCK).catch((e) => refuseLinks(e, name))
     try {
       const info = await file.stat()

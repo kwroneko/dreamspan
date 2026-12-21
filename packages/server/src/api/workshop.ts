@@ -630,6 +630,26 @@ export const makeWorkshopHandlers = Effect.gen(function* () {
       Effect.flatMap(CurrentUser, (user) => writer.SetWorkshopPersona({ userId: user.id, persona })).pipe(
         internal("SetWorkshopPersona")
       ),
+    ListProjectInstructions: (input) =>
+      Effect.flatMap(CurrentUser, (user) => files.projectInstructions.list({ ...input, userId: user.id })).pipe(
+        internal("ListProjectInstructions")
+      ),
+    SetProjectInstructionTrust: ({ path, digest, revision, ...position }) =>
+      Effect.gen(function* () {
+        const userId = (yield* CurrentUser).id
+        if (digest !== null) {
+          const { sources } = yield* files.projectInstructions.list({ ...position, userId })
+          if (!sources.some((s) => s.path === path && s.current?.digest === digest))
+            return yield* new GrantRefused({ message: "The file changed or is no longer available. Review it again." })
+        }
+        yield* writer
+          .WriteInstructionTrust({ userId, chatId: position.chatId, path, digest, revision })
+          .pipe(
+            Effect.catchTag("StaleWrite", () =>
+              Effect.fail(new GrantRefused({ message: "Trust changed in another window. Review the list again." }))
+            )
+          )
+      }).pipe(internal("SetProjectInstructionTrust")),
     WorkshopFolderChoices: ({ chatId, stored, cardId }) =>
       Effect.gen(function* () {
         const userId = (yield* CurrentUser).id

@@ -28,6 +28,7 @@ import { writePlaceValue } from "../../usePlaceParam.ts"
 import type { ComposerControlContext } from "../chat/composerControls.tsx"
 import { ChipText, chipClass, LoadingChip } from "../chat/nextReplyStrip.tsx"
 import type { ChatSession } from "../chat/session.ts"
+import { InstructionReview } from "./ProjectInstructions.tsx"
 import { FolderTree } from "./FolderTree.tsx"
 import { onFolderChanged } from "./live.ts"
 import { useFilesSource } from "./source.ts"
@@ -96,7 +97,7 @@ export const useFolderChoices = (session: ChatSession, enabled = true) => {
   }
 }
 
-export function FolderChip({ session }: ComposerControlContext) {
+export function FolderChip({ session, view }: ComposerControlContext) {
   const folder = useFolderChoices(session)
   const source = useFilesSource()
   const router = useRouter()
@@ -108,6 +109,7 @@ export function FolderChip({ session }: ComposerControlContext) {
   const [naming, setNaming] = useOpenPlace(newFolderPlace)
   const typedName = useDurableText(newFolderPlace, "Name", "New folder")
   const [pending, setPending] = useState(false)
+  const [reviewing, setReviewing] = useState(false)
   const [browsing, setBrowsing] = useState(false)
   const [hostPick, setHostPick] = useState<string | null>(null)
   const capabilities = useAtomValue(capabilitiesAtom(session.chatId))
@@ -210,6 +212,17 @@ export function FolderChip({ session }: ComposerControlContext) {
               </>
             )}
           </p>
+          {AsyncResult.isSuccess(capabilities) && capabilities.value.some((c) => c.id === "files") && (
+            <Button
+              hint="Review and manage AGENTS.md files for this workshop."
+              onClick={() => {
+                close()
+                setReviewing(true)
+              }}
+            >
+              Project instructions…
+            </Button>
+          )}
           {card && (
             <FolderRow
               path={card}
@@ -329,6 +342,21 @@ export function FolderChip({ session }: ComposerControlContext) {
           </p>
         </div>
       </Popover>
+      <Dialog
+        open={reviewing}
+        onOpenChange={setReviewing}
+        title="Project instructions"
+        placement="top"
+        description="Review AGENTS.md before trusting it. Trusted versions go to this workshop’s model on any branch where the file is in the working folder or an ancestor within Files. Server folders use only the chosen folder. Changes need fresh approval."
+      >
+        {reviewing && (
+          <InstructionReview
+            key={JSON.stringify([view.forkId, view.leafSlotId, current])}
+            position={{ chatId: session.chatId, slotId: view.leafSlotId, forkId: view.forkId }}
+            folder={current}
+          />
+        )}
+      </Dialog>
       <Dialog
         open={browsing}
         onOpenChange={setBrowsing}
