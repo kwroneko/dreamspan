@@ -2716,6 +2716,12 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
           (run.subagent !== undefined && requests >= cap)
         )
           break
+        // Pi skips prepareNextTurnWithContext on the first request of every continue().
+        // Check before clearing the partial report or taking the child's unread mail.
+        const limitNote = run.subagent?.beforeNextRequest
+          ? yield* Effect.promise(run.subagent.beforeNextRequest)
+          : undefined
+        if (run.subagent?.stopping?.()) return yield* Effect.interrupt
         // The text its model ended with is a message of its own, and the run goes on in a new
         // one; under the other contracts it becomes a step, and the reply is what comes next.
         if (body.text) {
@@ -2758,6 +2764,8 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
           showSteps(false)
           break
         }
+        if (limitNote !== undefined)
+          agent.state.messages = [...agent.state.messages, { role: "rpApp", content: limitNote, timestamp: Date.now() }]
         yield* Effect.promise(() => flush())
         showSteps(false)
       }

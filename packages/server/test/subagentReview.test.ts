@@ -100,6 +100,150 @@ const withCheap = (main: ReturnType<typeof scripted>, cheap: ReturnType<typeof s
   })
 
 describe("subagents after review", () => {
+  it.live("a plain report that exhausts spend leaves queued mail unread without another generation", () =>
+    Effect.gen(function* () {
+      const main = scripted({
+        parent: (messages) => {
+          if (reported(messages)) return "Summed up."
+          const done = toolsDone(messages)
+          if (done === 1) return until(main.isHeld).then(() => message("msg", "Unread follow-up"))
+          return done === 0 ? spawn("spawn", { background: true, model: "priced" }) : "Waiting."
+        },
+        child: () => "Partial report.",
+        usage: { prompt_tokens: 3000, completion_tokens: 0, total_tokens: 3000 }
+      })
+      main.holdChild(0)
+      const { api, chat, events, mock } = yield* workshop(main.handler)
+      const connectionId = (yield* api.GetGenerationDefaults()).model!.connection
+      const model = yield* (yield* Writer).AddUserModel({
+        userId: (yield* api.GetSession()).user.id,
+        connectionId,
+        key: "priced-model",
+        overrides: {},
+        upstream: { price: { input: 100, output: 0 } }
+      })
+      const pick = `${connectionId} ${model.id}`
+      yield* api.ChangeSubagentSettings({
+        picks: ["same", pick],
+        rows: { [pick]: { alias: "priced", note: "" } },
+        limits: { cost: 0.1, runCostTimes: 1 }
+      })
+      yield* task(api, chat, "settled spend")
+      yield* eventually(() => stepsEvents(events).some((e) => e.waitingFor === 1))
+      main.holdChild(null)
+      yield* eventually(() => summedUp(events))
+      assert.lengthOf(children(mock.requests()), 1)
+      const report = parents(mock.requests())
+        .at(-1)!
+        .messages.find((m) => m.role === "user" && text(m).includes("Subagent research-1"))!
+      assert.include(text(report), "Stopped at its limit")
+      assert.include(text(report), "Partial report.")
+      assert.include(text(report), "It ended before reading your message")
+      assert.include(text(report), "Unread follow-up")
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+
+  it.live("unselecting a queued child's model prevents its first request when the slot opens", () =>
+    Effect.gen(function* () {
+      const main = scripted({
+        parent: (messages) => {
+          const done = toolsDone(messages)
+          if (done === 0) return spawn("first", { background: true })
+          if (done === 1) return spawn("second", { model: "cheap", name: "queued", references: ["PRIVATE REFERENCE"] })
+          return "Done."
+        },
+        child: () => "Held."
+      })
+      const cheap = scripted({ parent: () => "", child: () => "Unexpected." })
+      main.holdChild(0)
+      const { api, chat, events, mock, second } = yield* withCheap(main, cheap)
+      yield* api.ChangeSubagentSettings({ limits: { runConcurrent: 1 } })
+      const id = yield* task(api, chat, "queue")
+      yield* eventually(() => main.isHeld() && liveRow(events, "second")?.status === "queued")
+      yield* api.ChangeSubagentSettings({ picks: ["same"] })
+      main.holdChild(null)
+      yield* eventually(() => finished(events, id)?.status === "complete")
+      assert.isEmpty(children(second.requests()))
+      assert.lengthOf(children(mock.requests()), 1)
+      assert.include(toolResults(parents(mock.requests()).at(-1)!.messages)[1]!, "model is no longer allowed")
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+
+  it.live("approving a child's read after model revocation never sends the result to that model", () =>
+    Effect.gen(function* () {
+      let storyId = ""
+      const main = scripted({
+        parent: (messages) => (toolsDone(messages) === 0 ? spawn("spawn", { model: "cheap" }) : "Done."),
+        child: () => "Unexpected."
+      })
+      const cheap = scripted({
+        parent: () => "",
+        child: (messages) =>
+          toolsDone(messages) === 0
+            ? { call: { name: "read_chat", args: { chat: storyId }, id: "read" } }
+            : "Unexpected."
+      })
+      const { api, chat, events, mock, second, story } = yield* withCheap(main, cheap)
+      storyId = story.id
+      const id = yield* task(api, chat, "approval")
+      const prompt = () =>
+        liveRow(events, "spawn")?.steps?.flatMap((step) =>
+          step.kind === "tool" && step.approval ? [step.approval] : []
+        )[0]
+      yield* eventually(() => !!prompt())
+      yield* api.ChangeSubagentSettings({ picks: ["same"] })
+      yield* answer(api, prompt()!, "allow")
+      yield* eventually(() => finished(events, id)?.status === "complete")
+      assert.lengthOf(children(second.requests()), 1)
+      assert.isEmpty(children(mock.requests()))
+      assert.include(toolResults(parents(mock.requests()).at(-1)!.messages)[0]!, "model is no longer allowed")
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+
+  for (const dangling of [false, true]) {
+    it.live(`cancel interrupts restart approval during ${dangling ? "dangling call" : "background"} recovery`, () => {
+      const config = testConfig()
+      return Effect.gen(function* () {
+        const cancel = gate()
+        const main = scripted({
+          parent: async (messages) => {
+            if (toolsDone(messages) === 0) return spawn("spawn", { background: true })
+            if (toolsDone(messages) === 1) {
+              await cancel.promise
+              return { call: { name: "cancel_agent", id: "cancel", args: { agent: "research-1" } } }
+            }
+            return "Done."
+          },
+          child: once("Unexpected.")
+        })
+        main.holdChild(1)
+        const { api, chat, events, mock } = yield* workshop(main.handler)
+        const id = yield* task(api, chat, "cancel during startup")
+        yield* eventually(() => main.isHeld() && parents(mock.requests()).length >= 2)
+        yield* api.StopGeneration({ versionId: id })
+        yield* eventually(() => finished(events, id) !== undefined)
+        main.holdChild(null)
+        const sent = children(mock.requests()).length
+        if (dangling) yield* cutAfterCall(config.dataDir, id, "spawn")
+        yield* fixtureSql(config.dataDir, [
+          {
+            sql: "UPDATE rollout_payloads SET transcript_json = NULL WHERE rollout_id = (SELECT id FROM rollouts WHERE spawned_by_rollout_id = (SELECT rollout_id FROM versions WHERE id = ?))",
+            params: [id]
+          }
+        ])
+        const resumed = yield* resume(api, chat, id)
+        yield* prompted(events, "spawn", (p) => !!p.restart)
+        cancel.open()
+        yield* eventually(() => finished(events, resumed)?.status === "complete")
+        assert.lengthOf(children(mock.requests()), sent)
+        assert.lengthOf(yield* childRollouts(config.dataDir), 1)
+        const last = parents(mock.requests()).at(-1)!.messages
+        assert.include(toolResults(last).at(-1)!, "stopped")
+        assert.include(JSON.stringify(last), "Cancelled by the parent before resuming")
+      }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
+    })
+  }
+
   // Finding 1.
   it.live("a message to a subagent whose model was unpicked since is refused, and nothing is sent to it", () => {
     const config = testConfig()

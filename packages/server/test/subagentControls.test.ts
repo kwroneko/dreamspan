@@ -60,6 +60,36 @@ describe("Workshop parent controls and fork budgets", () => {
     }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
   )
 
+  it.live("a cancelled queued fork cannot continue from the parent request alone", () =>
+    Effect.gen(function* () {
+      const script = scripted(
+        [
+          spawn("held", { background: true }),
+          spawn("queued", { background: true, context: "fork" }),
+          control("agent_status", "research-2"),
+          control("cancel_agent", "research-2"),
+          control("cancel_agent"),
+          { name: "message_agent", args: { agent: "research-2", message: "FORK FOLLOW-UP" } }
+        ],
+        {}
+      )
+      script.hold("held", 0)
+      const { api, chat, events, mock } = yield* filesWorkshop(script.handler)
+      yield* api.ChangeSubagentSettings({ limits: { runConcurrent: 1 } })
+      const id = yield* startTask(api, chat, "queued fork")
+      yield* eventually(() => finished(events, id)?.status === "complete")
+      script.release()
+      const results = parentResults(mock.requests()).map(unquoteToolData)
+      assert.include(results[2]!, '"status":"queued"')
+      assert.include(results[3]!, '"status":"stopped"')
+      assert.include(results[5]!, "fork task wasn't saved")
+      assert.isEmpty(childOf(mock.requests(), "queued"))
+      assert.isFalse(
+        mock.requests().some((r) => JSON.stringify(r.body).includes("Message from the assistant that started you:"))
+      )
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+
   it.live("Stop interrupts a targeted wait and Resume cannot deadlock on the carried child's startup", () =>
     Effect.gen(function* () {
       const script = scripted([spawn("held", { background: true }), control("wait_agent"), list], {})

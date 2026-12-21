@@ -34,6 +34,7 @@ import { LIMIT_STOP, type ResolvedLimits } from "@dreamspan/shared/subagents.ts"
 import { Cause, Deferred, Effect, Exit, Fiber, Option, Result, type Scope, Stream } from "effect"
 import type { AssembledRequest, Generation, ModelInput } from "../assembler/types.ts"
 import { GenerationFailed, type GenerationRequest } from "../chat/Generator.ts"
+import { providerError } from "../providers/errors.ts"
 import { defaultReplyOutput } from "../chat/replyOutput.ts"
 import {
   COPY_CALL,
@@ -637,6 +638,16 @@ const modelsAt = (
       Effect.catchCause((cause) => Effect.logWarning("reading subagent models failed", cause).pipe(Effect.as(null)))
     )
 
+const childModels = (ctx: ToolContext, host: Host) =>
+  modelsAt({
+    reader: ctx.reader,
+    userId: ctx.userId,
+    chatId: ctx.chatId,
+    forkId: ctx.forkId,
+    leafSlotId: ctx.leafSlotId,
+    ...(host.run.subagentModelPicks ? { subagentModelPicks: host.run.subagentModelPicks } : {})
+  })
+
 /**
  * The current entry authorizing the saved model (§5.1, §5.2): unpicking
  * a model withdraws the consent to send to it, so a subagent started on it is never sent to again,
@@ -720,14 +731,11 @@ const already = (
     if (!same) return prior.value.spawnedBy === ctx.rolloutId ? refuse(REUSED) : null
     if (prior.value.row.detached) return detachedStarted(prior.value.row)
     if (background && host.background) {
-      const found = prior.value
-      host.background(
-        ctx.toolCallId,
-        carryOn(ctx, host, found).pipe(Effect.map((out) => reportOf(ctx, found.row, out)))
-      )
-      return started(found.row, true)
+      backgroundCarry(ctx, host, prior.value)
+      return started(prior.value.row, true)
     }
-    return yield* carryOn(ctx, host, prior.value)
+    const prepared = yield* prepareCarry(ctx, host, prior.value)
+    return "launch" in prepared ? yield* prepared.launch : prepared
   })
 
 /** What a background start returns at once (§3.2): its handle, and that its report comes later. */
@@ -953,14 +961,7 @@ const runSubagent = (ctx: ToolContext, args: AgentArgs): Effect.Effect<ToolOutpu
     }
     // The chat's subagent models now (§5.1): a model turned off since the reply started isn't used.
     // With them, the user's types now (§10): a type turned off since isn't started.
-    const at = yield* modelsAt({
-      reader,
-      userId,
-      chatId,
-      forkId: ctx.forkId,
-      leafSlotId: ctx.leafSlotId,
-      ...(host.run.subagentModelPicks ? { subagentModelPicks: host.run.subagentModelPicks } : {})
-    })
+    const at = yield* childModels(ctx, host)
     if (at === null) return refuse("The app couldn't read which models subagents may use. Try again.")
     const types = offeredTypes(execution.subagentTypes.list(), at.types, kind)
     const type = types.find((t) => t.id === args.type)
@@ -1323,7 +1324,7 @@ interface ChildSnapshot {
  * call that may have happened asking again; one whose run can't be carried on asks the user
  * whether to start its task again, listing what its first attempt changed.
  */
-const carryOn = (
+const prepareCarry = (
   ctx: ToolContext,
   host: Host,
   prior: Prior,
@@ -1336,10 +1337,10 @@ const carryOn = (
     readonly onRunning: () => void
     readonly ready?: Effect.Effect<void>
   }
-): Effect.Effect<ToolOutput, never, Scope.Scope> =>
+): Effect.Effect<ToolOutput | { launch: Effect.Effect<ToolOutput, never, Scope.Scope> }, never, Scope.Scope> =>
   Effect.gen(function* () {
     const { userId, writer } = ctx
-    host.show(prior.row)
+    if (!carry) host.show(prior.row)
     const answer = (status: string, body: string, note: string, isError: boolean) =>
       Effect.gen(function* () {
         const text = format(
@@ -1379,14 +1380,7 @@ const carryOn = (
     if (prior.spawnedBy === ctx.rolloutId || !snapshot?.request || !model)
       return yield* answer("not_resumed", (prior.partial ?? "").slice(0, REPORT_CHARS), NOT_RESUMED, true)
     // The chat's subagent models now (§5.1): one unpicked since it started isn't sent to again.
-    const at = yield* modelsAt({
-      reader: ctx.reader,
-      userId,
-      chatId: ctx.chatId,
-      forkId: ctx.forkId,
-      leafSlotId: ctx.leafSlotId,
-      ...(host.run.subagentModelPicks ? { subagentModelPicks: host.run.subagentModelPicks } : {})
-    })
+    const at = yield* childModels(ctx, host)
     if (at === null) return refuse("The app couldn't read which models subagents may use. Try again.")
     const entry = allowedEntry(at, host, model)
     if (!entry) return refuse(modelGone(prior, host, model))
@@ -1467,51 +1461,64 @@ const carryOn = (
         `${NOT_RESUMED} ${prepared.error}`,
         true
       )
-    const rolloutId = uuidv7()
-    carry?.saving(rolloutId)
-    const resumed = yield* writer
-      .ResumeSubagent({
-        userId,
-        parentRolloutId: ctx.rolloutId,
-        callId: ctx.toolCallId,
-        sourceRolloutId: prior.rolloutId,
-        rolloutId,
-        transcript: JSON.stringify(plan.transcript),
-        steps: countSteps(plan.transcript),
-        keptCalls: plan.keptCalls,
-        branch: plan.cut.length > 0 ? { messages: JSON.stringify(plan.cut) } : null,
-        versionId: ctx.versionId
-      })
-      .pipe(Effect.option)
-    if (Option.isNone(resumed) || "refused" in resumed.value || resumed.value.existing) {
-      // A copy made again for it goes again unchanged; one a child of it uses stays.
-      if (Option.isSome(resumed) && !("refused" in resumed.value && resumed.value.refused !== "running"))
+    // Only preparation can be interrupted by a startup cancellation. Once
+    // persistence begins, register and stop the actual run so it closes normally.
+    return {
+      launch: Effect.gen(function* () {
+        const rolloutId = uuidv7()
+        carry?.saving(rolloutId)
+        const resumed = yield* writer
+          .ResumeSubagent({
+            userId,
+            parentRolloutId: ctx.rolloutId,
+            callId: ctx.toolCallId,
+            sourceRolloutId: prior.rolloutId,
+            rolloutId,
+            transcript: JSON.stringify(plan.transcript),
+            steps: countSteps(plan.transcript),
+            keptCalls: plan.keptCalls,
+            branch: plan.cut.length > 0 ? { messages: JSON.stringify(plan.cut) } : null,
+            versionId: ctx.versionId
+          })
+          .pipe(Effect.option)
+        if (Option.isNone(resumed) || "refused" in resumed.value || resumed.value.existing) {
+          // A copy made again for it goes again unchanged; one a child of it uses stays.
+          if (Option.isSome(resumed) && !("refused" in resumed.value && resumed.value.refused !== "running"))
+            prepared.keepCopy()
+          return refuse("The subagent couldn't be carried on. Call agent again if you still need the task done.")
+        }
         prepared.keepCopy()
-      return refuse("The subagent couldn't be carried on. Call agent again if you still need the task done.")
+        return yield* runChild(ctx, host, {
+          rolloutId: resumed.value.rolloutId,
+          handle: prior.handle,
+          row: {
+            ...prior.row,
+            rolloutId: resumed.value.rolloutId,
+            status: "running",
+            ms: null,
+            cost: null,
+            resumed: true
+          },
+          generation: prepared.generation,
+          tools: prepared.tools,
+          frozen: prepared.frozen,
+          skills: prepared.skills,
+          limits: prepared.limits,
+          resume: {
+            transcript: plan.transcript,
+            ...(plan.continuation === undefined ? {} : { continuation: plan.continuation }),
+            // Its limits count what it spends from here on (§8), its turns included.
+            historical: plan.transcript.length
+          },
+          // The parent's messages the stop kept it from reading reach it first (§4).
+          ...(unread.length > 0 ? { inbox: unread.map(fromParent) } : {}),
+          ...(carry ? { onRunning: carry.onRunning, background: true } : {}),
+          ...(carry?.ready ? { ready: carry.ready } : {}),
+          ...(prepared.fork ? { fork: prepared.fork } : {}),
+          ...(prepared.workspace ? { workspace: prepared.workspace } : {})
+        })
+      })
     }
-    prepared.keepCopy()
-    return yield* runChild(ctx, host, {
-      rolloutId: resumed.value.rolloutId,
-      handle: prior.handle,
-      row: { ...prior.row, rolloutId: resumed.value.rolloutId, status: "running", ms: null, cost: null, resumed: true },
-      generation: prepared.generation,
-      tools: prepared.tools,
-      frozen: prepared.frozen,
-      skills: prepared.skills,
-      limits: prepared.limits,
-      resume: {
-        transcript: plan.transcript,
-        ...(plan.continuation === undefined ? {} : { continuation: plan.continuation }),
-        // Its limits count what it spends from here on (§8), its turns included.
-        historical: plan.transcript.length
-      },
-      // The parent's messages the stop kept it from reading reach it first (§4).
-      ...(unread.length > 0 ? { inbox: unread.map(fromParent) } : {}),
-      ...(carry ? { onRunning: carry.onRunning } : {}),
-      ...(carry?.ready ? { ready: carry.ready } : {}),
-      ...(prepared.fork ? { fork: prepared.fork } : {}),
-      ...(prepared.workspace ? { workspace: prepared.workspace } : {})
-    })
   })
 
 const parseChildSnapshot = (raw: string | null): ChildSnapshot | null => {
@@ -1832,40 +1839,56 @@ const runChild = (ctx: ToolContext, host: Host, start: ChildStart): Effect.Effec
       }
     })()
     /** At a limit, stops it; `warn`: at 80% of one, the one-time wrap-up note to send. */
+    const checkSpend = (warn: boolean) =>
+      Effect.gen(function* () {
+        const spend = yield* reader.SubagentSpend({ userId, rolloutId }).pipe(Effect.option)
+        if (Option.isNone(spend)) {
+          stopAtLimit()
+          return undefined
+        }
+        const s = spend.value
+        const tokens = start.fork ? s.tokens - s.cacheRead : s.tokens
+        const shares = [
+          tokens / caps.tokens,
+          // A model with no known price is held to its token limit alone.
+          caps.cost > 0 ? s.cost / caps.cost : 0,
+          clock.elapsed() / limitMs,
+          // Known charges still count toward the combined limit.
+          runCost > 0 ? s.runCost / runCost : 0
+        ]
+        if (shares.some((share) => share >= 1)) {
+          stopAtLimit()
+          return undefined
+        }
+        if (!warn) return undefined
+        const budget = start.fork
+          ? `Fork usage: ${s.requests}/${caps.requests} requests, ${tokens}/${caps.tokens} new tokens, ${s.cacheRead} cached input. Priced cost ${s.cost.toFixed(5)}/${caps.cost || "uncapped"}, shared ${s.runCost.toFixed(5)}/${runCost || "uncapped"}${s.runUnpriced ? " (some usage unpriced)" : ""}. ${Math.ceil((limitMs - clock.elapsed()) / 1000)} seconds left.`
+          : undefined
+        if (!warned && Math.max(...shares, s.requests / caps.requests) >= 0.8) {
+          warned = true
+          return budget ? budget + "\n" + WRAP_UP : WRAP_UP
+        }
+        return budget
+      })
     const limitCheck = (signal?: AbortSignal, warn = true) =>
-      runPromise(
-        Effect.gen(function* () {
-          const spend = yield* reader.SubagentSpend({ userId, rolloutId }).pipe(Effect.option)
-          if (Option.isNone(spend)) {
-            stopAtLimit()
-            return undefined
-          }
-          const s = spend.value
-          const tokens = start.fork ? s.tokens - s.cacheRead : s.tokens
-          const shares = [
-            tokens / caps.tokens,
-            // A model with no known price is held to its token limit alone.
-            caps.cost > 0 ? s.cost / caps.cost : 0,
-            clock.elapsed() / limitMs,
-            // Known charges still count toward the combined limit.
-            runCost > 0 ? s.runCost / runCost : 0
-          ]
-          if (shares.some((share) => share >= 1)) {
-            stopAtLimit()
-            return undefined
-          }
-          if (!warn) return undefined
-          const budget = start.fork
-            ? `Fork usage: ${s.requests}/${caps.requests} requests, ${tokens}/${caps.tokens} new tokens, ${s.cacheRead} cached input. Priced cost ${s.cost.toFixed(5)}/${caps.cost || "uncapped"}, shared ${s.runCost.toFixed(5)}/${runCost || "uncapped"}${s.runUnpriced ? " (some usage unpriced)" : ""}. ${Math.ceil((limitMs - clock.elapsed()) / 1000)} seconds left.`
-            : undefined
-          if (!warned && Math.max(...shares, s.requests / caps.requests) >= 0.8) {
-            warned = true
-            return budget ? budget + "\n" + WRAP_UP : WRAP_UP
-          }
-          return budget
-        }),
-        signal ? { signal } : undefined
-      ).catch(() => undefined)
+      runPromise(checkSpend(warn), signal ? { signal } : undefined).catch(() => undefined)
+    // A queued run, a tool approval and the provider's own queues/retries can all
+    // outlive consent. Resolve the same live picks for the child's entire lifetime.
+    const consent = childModels(ctx, host).pipe(
+      Effect.map((at) =>
+        at === null
+          ? "The app couldn't read which models subagents may use. Try again."
+          : generation.model && stillAllowed(at, host, generation.model)
+            ? null
+            : `${handle}'s model is no longer allowed for subagents in this chat.`
+      )
+    )
+    const validateSend = Effect.gen(function* () {
+      const refusal = yield* consent
+      if (refusal) return refusal
+      yield* checkSpend(false)
+      return atLimit ? LIMIT_STOP : null
+    })
     const output = defaultReplyOutput.create({ prefix: null, request: childRequest, generation, rolloutId })
     const agentRun = runAgent(
       {
@@ -1875,7 +1898,21 @@ const runChild = (ctx: ToolContext, host: Host, start: ChildStart): Effect.Effec
         generation,
         rolloutId,
         output,
-        providers: input.providers
+        // Include summary streams as well as generation. The transport runs
+        // validateSend again for each attempt, after any provider-side wait.
+        providers: {
+          ...input.providers,
+          stream: (request) => {
+            const guarded = { ...request, validateSend }
+            return Stream.unwrap(
+              validateSend.pipe(
+                Effect.map((reason) =>
+                  reason === null ? input.providers.stream(guarded) : Stream.fail(providerError("unusable", reason))
+                )
+              )
+            )
+          }
+        }
       },
       childRun
     )
@@ -1911,9 +1948,10 @@ const runChild = (ctx: ToolContext, host: Host, start: ChildStart): Effect.Effec
       // Its time counts from here, and its wall-time limit stops it even mid-request.
       startedAt = Date.now()
       yield* Effect.acquireRelease(Effect.sync(clock.start), () => Effect.sync(clock.stop))
-      // A sibling may have spent the shared budget while this child was queued.
-      yield* Effect.promise((signal) => limitCheck(signal, false))
+      // Recheck before any resumed tool execution or mailbox delivery.
+      const refusal = yield* validateSend
       if (atLimit) return yield* Effect.interrupt
+      if (refusal) return yield* new GenerationFailed({ class: "unusable", message: refusal })
       yield* agentRun.pipe(
         Stream.runForEach((chunk) =>
           Effect.sync(() => {
@@ -2255,52 +2293,85 @@ const resumeBackground = (ctx: ToolContext, tool: RolloutTool<never>, args: unkn
       host.background(ctx.toolCallId, Effect.succeed(reportOf(ctx, prior.row, { ...receipt, subagent: prior.row })))
       return
     }
-    // A message to it meanwhile (a dangling message_agent) waits until it runs again, so the same
-    // subagent is never carried on twice (once here, once as the message's continuation). The mark
-    // is on the stopped run and on the run carrying it on (from just before that run is saved), and
-    // stays until the carry ends: whichever of the two a lookup finds, however late it comes back,
-    // the message waits for the run to be in place.
-    const carried = Deferred.makeUnsafe<void>()
-    const marked = [prior.rolloutId]
-    carrying.set(prior.rolloutId, carried)
-    const release = () => Deferred.doneUnsafe(carried, Effect.void)
-    const end = () => {
-      for (const id of marked) if (carrying.get(id) === carried) carrying.delete(id)
-      release()
-    }
-    host.background(
-      ctx.toolCallId,
-      Effect.gen(function* () {
-        // Carrying it on sends again: under Ask first it asks, as a resumed call in the run does.
-        const permit = host.run.permit
-          ? yield* host.run.permit({ tool, context: ctx, args, dangling: true, onWaiting: host.wait })
-          : ({ run: true } as const)
-        if (!permit.run) return reportOf(ctx, prior.row, { text: permit.text, isError: true })
-        const out = yield* carryOn(ctx, host, prior, {
-          saving: (rolloutId) => {
-            marked.push(rolloutId)
-            carrying.set(rolloutId, carried)
-          },
-          onRunning: release,
-          ...(host.dangled ? { ready: host.dangled } : {})
-        })
-        return reportOf(ctx, prior.row, out)
-      }).pipe(Effect.ensuring(Effect.sync(end)))
-    )
+    backgroundCarry(ctx, host, prior, { tool, args })
   })
 
-/**
- * Subagents a resumed reply is carrying on in the background, by the stopped run's rollout and
- * the carrying run's: each resolves once the run that carries it on is in place, and goes when
- * that carry ends.
- */
-const carrying = new Map<string, Deferred.Deferred<void>>()
+// Lookups can observe either rollout during recovery. Keep the mapping local to
+// this parent, even if another branch resumes the same stopped rollout.
+interface Carry {
+  readonly ready: Deferred.Deferred<void>
+  readonly cancel: () => void
+}
+const carrying = new WeakMap<Host["children"], Map<string, Carry>>()
+
+/** Register before returning a background result, including a replayed dangling call.
+ * The latter already passed its permit in the ordinary tool execution path. */
+const backgroundCarry = (
+  ctx: ToolContext,
+  host: Host,
+  prior: Prior,
+  permit?: { tool: RolloutTool<never>; args: unknown }
+) => {
+  const calls = carrying.get(host.children) ?? new Map<string, Carry>()
+  carrying.set(host.children, calls)
+  const ready = Deferred.makeUnsafe<void>()
+  const cancel = Deferred.makeUnsafe<void>()
+  const pending = { ready, cancel: () => Deferred.doneUnsafe(cancel, Effect.void) }
+  let saved: string | undefined
+  calls.set(prior.rolloutId, pending)
+  host.show({ ...prior.row, status: "queued" })
+  const release = () => Deferred.doneUnsafe(ready, Effect.void)
+  const end = () => {
+    if (calls.get(prior.rolloutId) === pending) calls.delete(prior.rolloutId)
+    if (saved && calls.get(saved) === pending) calls.delete(saved)
+    release()
+  }
+  const prepare = Effect.gen(function* () {
+    if (permit && host.run.permit) {
+      const result = yield* host.run.permit({ ...permit, context: ctx, dangling: true, onWaiting: host.wait })
+      if (!result.run) return refuse(result.text)
+    }
+    return yield* prepareCarry(ctx, host, prior, {
+      saving: (id) => {
+        saved = id
+        calls.set(id, pending)
+      },
+      onRunning: () => {
+        if (saved && Deferred.isDoneUnsafe(cancel)) stopSubagent(ctx.userId, saved, true)
+        release()
+      },
+      ...(host.dangled ? { ready: host.dangled } : {})
+    })
+  })
+  host.background!(
+    ctx.toolCallId,
+    Effect.gen(function* () {
+      // Interrupt approval waiters and wait for their cleanup. Never race a
+      // database write or an installed child against a disappearing waiter.
+      const result = yield* Effect.raceFirst(prepare, Deferred.await(cancel))
+      if (result === undefined || Deferred.isDoneUnsafe(cancel)) {
+        const text = format(ctx, prior.partial ?? "", "Cancelled by the parent before resuming.")
+        yield* receiptOf(ctx, text, false)
+        host.show(prior.row)
+        return reportOf(ctx, prior.row, { text })
+      }
+      const out = "launch" in result ? yield* result.launch : result
+      if (!Deferred.isDoneUnsafe(ready)) host.show(prior.row)
+      return reportOf(ctx, prior.row, out)
+    }).pipe(Effect.ensuring(Effect.sync(end)))
+  )
+}
 
 export const controlTools = makeControlTools(
   (ctx, callId, row) =>
     Effect.gen(function* () {
-      const pending = carrying.get(row.rolloutId)
-      if (pending) yield* Deferred.await(pending)
+      const host = ctx.subagentHost
+      const pending = host && carrying.get(host.children)?.get(row.rolloutId)
+      if (pending && !Deferred.isDoneUnsafe(pending.ready)) {
+        pending.cancel()
+        yield* Deferred.await(pending.ready)
+        return true
+      }
       const target = ctx.subagentHost?.children.get(callId)
       if (!target || target.handle !== row.handle) return false
       if (target.status !== "running" && target.status !== "waiting" && target.status !== "queued") return true
@@ -2450,9 +2521,9 @@ const messageSubagent = (ctx: ToolContext, args: MessageArgs): Effect.Effect<Too
     if (found.value === "ambiguous") return refuse(ambiguous)
     if (found.value === null) return refuse(`No subagent ${name} in this conversation.`)
     // Being carried on with the resumed reply: the message goes to the run that carries it on.
-    const pending = carrying.get(found.value.rolloutId)
+    const pending = carrying.get(host.children)?.get(found.value.rolloutId)
     if (pending) {
-      yield* Deferred.await(pending)
+      yield* Deferred.await(pending.ready)
       found = yield* find
       if (Option.isNone(found)) return refuse("The app couldn't look the subagent up. Try again.")
       if (found.value === "ambiguous") return refuse(ambiguous)
@@ -2499,14 +2570,7 @@ const continueChild = (
     if (!snapshot?.request || !model)
       return refuse(`${prior.handle} can't be carried on. Start a new subagent with agent if you still need it.`)
     // The chat's subagent models now (§5.1): one unpicked since it ran isn't sent to again.
-    const at = yield* modelsAt({
-      reader: ctx.reader,
-      userId,
-      chatId: ctx.chatId,
-      forkId: ctx.forkId,
-      leafSlotId: ctx.leafSlotId,
-      ...(host.run.subagentModelPicks ? { subagentModelPicks: host.run.subagentModelPicks } : {})
-    })
+    const at = yield* childModels(ctx, host)
     if (at === null) return refuse("The app couldn't read which models subagents may use. Try again.")
     const entry = allowedEntry(at, host, model)
     if (!entry) return refuse(modelGone(prior, host, model))
@@ -2528,6 +2592,10 @@ const continueChild = (
         )
       transcript = plan.transcript
     }
+    // A queued fork may have saved no transcript. planResume synthesizes rpRequest,
+    // which would send only the parent's request. A follow-up cannot supply the original seed.
+    if (snapshot.subagent?.context === "fork" && !transcript.some(isForkTask))
+      return refuse(`${prior.handle}'s fork task wasn't saved. Start a new subagent with agent if you still need it.`)
     if (!transcript.some((m) => m.role === "rpRequest"))
       return refuse(`${prior.handle} can't be carried on. Start a new subagent with agent if you still need it.`)
     const execution = yield* executionRegistry
