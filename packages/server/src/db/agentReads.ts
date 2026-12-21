@@ -16,6 +16,10 @@ import { prepareTextTokens } from "../assembler/textTokens.ts"
 import { providerRequest } from "../assembler/wire.ts"
 import type { AssembledRequest, ModelInput, StageWire, WireContext } from "../assembler/types.ts"
 import { sliceTranscriptStages, stageBoundaryMessage } from "../agent/workflowEngine.ts"
+import { activeNativeRunCompaction, prefixWithoutHistory } from "../agent/compaction.ts"
+import { compactionScopeForModel } from "../providers/compaction.ts"
+import { activePathSlots } from "./thinkingPreservation.ts"
+import { resolveThinkingPreservation } from "@dreamspan/shared/thinkingPreservation.ts"
 import { liveSuffix } from "../agent/messages.ts"
 import { forTarget, rolloutRequest } from "../agent/wire.ts"
 import type { Tool } from "@earendil-works/pi-ai"
@@ -728,8 +732,16 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
         const base = yield* Effect.map(AssemblySources, (s) => s).pipe(Effect.provide(sources.layer))
         const state = foldState((yield* base.events(leafSlotId)).map((e) => e.event))
         const account = yield* base.lcmDefaults!()
+        const thinkingDefaults = base.thinkingDefaults ? yield* base.thinkingDefaults() : null
+        const thinkingMode = resolveThinkingPreservation(true, state.thinkingSettings, thinkingDefaults).mode
         const settings = resolveLcm(state.lcm, account)
         const { model } = yield* resolveSummaryModel(base, state.modelBindings)
+        const pathSlots = leafSlotId === null ? [] : yield* activePathSlots(sql, chatId, leafSlotId)
+        const pathInputs = pathSlots.flatMap((slot) =>
+          slot.visibleVersionId !== null
+            ? [{ slotId: slot.slotId, versionId: slot.visibleVersionId, amendCount: slot.amendCount }]
+            : []
+        )
         const candidates = yield* sql<{
           rollout: string
           call: string
@@ -814,6 +826,8 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
               enabled: settings.enabled,
               withPreset: settings.withPreset,
               providerCompaction: settings.providerCompaction,
+              thinkingMode,
+              pathInputs,
               target: settings.leafTarget,
               recentTarget: settings.recentTarget,
               recentMax: settings.recentMax,
@@ -835,18 +849,22 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
         const declared = dispatch ? definitions.filter((t) => !t.deferred) : definitions
         const assembled = JSON.parse(request) as AssembledRequest
         const history = JSON.parse(transcript) as Array<AgentMessage>
+        const scopeKey = compactionScopeForModel(target)
+        const nativeActive = activeNativeRunCompaction(history, scopeKey)
+        const effectiveAssembled = nativeActive ? prefixWithoutHistory(assembled) : assembled
         const images = [
-          ...assembled.messages.flatMap((m) => m.images ?? []),
+          ...effectiveAssembled.messages.flatMap((m) => m.images ?? []),
           ...history.flatMap((m) => (m.role === "rpUser" ? (m.message.images ?? []) : []))
         ]
         const imageTokens = images.reduce((n, image) => n + budgetTokens(image.estimate), 0)
+        const suffixOpts = nativeActive ? { nativeScopeKey: scopeKey } : undefined
         const wire = rolloutRequest(
-          providerRequest(assembled, target),
+          providerRequest(effectiveAssembled, target),
           target.api,
           forTarget(
             dispatch
               ? dispatcherMessages(
-                  liveSuffix(history),
+                  liveSuffix(history, suffixOpts),
                   definitions
                     .filter((t) => t.deferred)
                     .map((t) => ({
@@ -855,7 +873,7 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
                       parameters: t.parameters as Tool["parameters"]
                     }))
                 )
-              : liveSuffix(history),
+              : liveSuffix(history, suffixOpts),
             target
           ),
           declared as ReadonlyArray<Tool>,
@@ -869,8 +887,12 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
                 content: m.content,
                 ...(m.role === "toolResult" ? { toolCallId: m.toolCallId, isError: m.isError } : {})
               }))
+        const nativeCompactionTokens = nativeActive
+          ? (nativeActive.compaction.tokenCount ?? Math.ceil(nativeActive.compaction.payloadJson.length / 4))
+          : 0
         return (
           imageTokens +
+          nativeCompactionTokens +
           count(JSON.stringify(messages)) +
           count(wire.context.systemPrompt ?? "") +
           count(JSON.stringify(declared)) +

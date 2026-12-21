@@ -1,16 +1,31 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import type { AssistantMessage, ToolResultMessage, UserMessage } from "@earendil-works/pi-ai"
 import type { RecordedAssistant } from "../providers/thinkingBinding.ts"
-import { activeRunSummaries, runSummaryMessage } from "./compaction.ts"
+import { activeRunSummaries, runSummaryMessage, type NativeRunCompaction, type RunSummary } from "./compaction.ts"
 import { isNudge } from "./messages.ts"
 import { messageBounds, NO_REPLY, SEND_MESSAGE } from "./steps.ts"
 
 export type WorkshopMessage = RecordedAssistant | ToolResultMessage | UserMessage
 
+/** Latest active mid-run native compaction recorded inside `versionId`'s rollout slice, if any. */
+export const latestNativeRunCompaction = (
+  transcript: ReadonlyArray<AgentMessage>,
+  versionId: string
+): { readonly summary: RunSummary; readonly compaction: NativeRunCompaction } | null => {
+  const { after, through } = messageBounds(transcript, versionId, true)
+  const summaries = activeRunSummaries(transcript).filter((s) => s.from > after && s.through <= through + 1)
+  for (let i = summaries.length - 1; i >= 0; i--) {
+    const s = summaries[i]!
+    if (s.nativeCompaction) return { summary: s, compaction: s.nativeCompaction }
+  }
+  return null
+}
+
 /** A selected reply's own trace, including legacy versions posted by a multi-message run. */
 export const workshopHistory = (
   transcript: ReadonlyArray<AgentMessage>,
-  versionId: string
+  versionId: string,
+  options?: { readonly nativeScopeKey?: string | null; readonly ignoreNativeCompaction?: boolean }
 ): ReadonlyArray<WorkshopMessage> => {
   const { after, through } = messageBounds(transcript, versionId, true)
   const summaries = activeRunSummaries(transcript).filter((s) => s.from > after && s.through <= through + 1)
@@ -19,9 +34,24 @@ export const workshopHistory = (
   for (let i = Math.max(0, after); i <= through && i < transcript.length; i++) {
     const compacted = summaryAt.get(i)
     if (compacted) {
-      output.push(runSummaryMessage(compacted) as WorkshopMessage)
-      i = compacted.through - 1
-      continue
+      if (compacted.nativeCompaction) {
+        if (options?.ignoreNativeCompaction) {
+          // Invalidated mid-run compaction: replay raw steps verbatim.
+        } else if (options?.nativeScopeKey && compacted.nativeCompaction.scopeKey === options.nativeScopeKey) {
+          // Same-scope native compaction is injected at messages[0] / input[leadingSystem..].
+          i = compacted.through - 1
+          continue
+        } else if (compacted.content.trim().length > 0) {
+          output.push(runSummaryMessage(compacted) as WorkshopMessage)
+          i = compacted.through - 1
+          continue
+        }
+        // Opaque foreign compaction (e.g. OpenAI encrypted on another model): fall through to raw steps.
+      } else {
+        output.push(runSummaryMessage(compacted) as WorkshopMessage)
+        i = compacted.through - 1
+        continue
+      }
     }
     const turn = transcript[i]!
     if (turn.role === "rpApp" && i > after && turn.report) {

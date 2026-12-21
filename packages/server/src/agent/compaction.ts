@@ -2,7 +2,26 @@ import { escapeToolData } from "./toolData.ts"
 import { decodeToolData } from "@dreamspan/shared/toolData.ts"
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import type { Message } from "@earendil-works/pi-ai"
+import type { ProviderCompactionFormat } from "@dreamspan/shared/thinkingPreservation.ts"
+import type { AssembledRequest } from "../assembler/types.ts"
 import { loadedBy } from "./toolLoading.ts"
+
+export interface NativeCompactionInputStamp {
+  readonly slotId: string
+  readonly versionId: string
+  readonly amendCount: number
+}
+
+export interface NativeRunCompaction {
+  readonly format: ProviderCompactionFormat
+  readonly scopeKey: string
+  readonly providerKind: string
+  readonly payloadJson: string
+  readonly coveredPrefixHash: string | null
+  readonly tokenCount: number | null
+  /** Visible chat slots before this reply at the moment the mid-run compaction ran (for edit/swipe validation). */
+  readonly coveredInputs: ReadonlyArray<NativeCompactionInputStamp>
+}
 
 export interface RunSummary {
   readonly role: "rpCompaction"
@@ -15,6 +34,8 @@ export interface RunSummary {
   readonly model?: string
   /** Server-read Undo state, independent of generated notes. */
   readonly changes?: string
+  /** Provider-native compaction artifact covering prefix + `from..through`, when compacted natively mid-run. */
+  readonly nativeCompaction?: NativeRunCompaction | undefined
   readonly timestamp: number
 }
 
@@ -189,37 +210,134 @@ export const activeRunSummaries = (messages: ReadonlyArray<AgentMessage>): Reado
   return active.toSorted((a, b) => a.from - b.from)
 }
 
+/** Latest active mid-run native compaction matching `scopeKey` (or any scope when omitted). */
+export const activeNativeRunCompaction = (
+  messages: ReadonlyArray<AgentMessage>,
+  scopeKey?: string | null
+): { readonly summary: RunSummary; readonly compaction: NativeRunCompaction } | null => {
+  const summaries = activeRunSummaries(messages)
+  for (let i = summaries.length - 1; i >= 0; i--) {
+    const s = summaries[i]!
+    if (!s.nativeCompaction) continue
+    if (scopeKey !== undefined && scopeKey !== null && s.nativeCompaction.scopeKey !== scopeKey) continue
+    return { summary: s, compaction: s.nativeCompaction }
+  }
+  return null
+}
+
+/** Validates that a mid-run native compaction's prior chat slots still match the active branch path. */
+export const nativeRunCompactionMatchesPath = (
+  coveredInputs: ReadonlyArray<NativeCompactionInputStamp> | undefined,
+  visibleBeforeSlot: ReadonlyArray<NativeCompactionInputStamp>
+): boolean => {
+  if (!coveredInputs) return false
+  if (coveredInputs.length !== visibleBeforeSlot.length) return false
+  for (let i = 0; i < coveredInputs.length; i++) {
+    const a = coveredInputs[i]!
+    const b = visibleBeforeSlot[i]!
+    if (a.slotId !== b.slotId || a.versionId !== b.versionId || a.amendCount !== b.amendCount) return false
+  }
+  return true
+}
+
+/**
+ * Retains only the leading static system-prompt messages that become the API's `system` / leading
+ * `developer` head, removing conversation/summary/pinned messages already folded into a native
+ * mid-run compaction block.
+ */
+export const prefixWithoutHistory = (request: AssembledRequest): AssembledRequest => {
+  const messages = request.messages ?? []
+  const pinnedAt = request.pinnedStart ?? Infinity
+  const summaryAt = request.summaryStart ?? Infinity
+  const limit = Math.min(messages.length, pinnedAt, summaryAt)
+  let first = 0
+  while (
+    first < limit &&
+    messages[first]!.role === "system" &&
+    !messages[first]!.images?.length &&
+    (messages[first]!.kind === undefined || messages[first]!.kind === "prefix")
+  ) {
+    first++
+  }
+  const kept = messages.slice(0, first)
+  const { summaryStart: _s, pinnedStart: _p, providerCompaction: _c, inlineCompaction: _i, ...rest } = request
+  return {
+    ...rest,
+    messages: kept,
+    breakpoints: (request.breakpoints ?? []).filter((b) => b.message < kept.length)
+  }
+}
+
 /** Model projection only. Tools, Undo, replay and step editing read the full transcript. */
-export const compactedTranscript = (messages: ReadonlyArray<AgentMessage>): Array<AgentMessage> => {
+export const compactedTranscript = (
+  messages: ReadonlyArray<AgentMessage>,
+  options?: { readonly nativeScopeKey?: string | null; readonly ignoreNativeCompaction?: boolean }
+): Array<AgentMessage> => {
   const summaries = activeRunSummaries(messages)
   const starts = new Map(summaries.map((s) => [s.from, s]))
   const output: Array<AgentMessage> = []
   for (let at = 0; at < messages.length; at++) {
     const summary = starts.get(at)
     if (summary) {
-      output.push(runSummaryMessage(summary))
-      // Deferred-tool declarations must retain a real call/result load point on the wire.
-      // Keep just the loading call (never unrelated calls from that assistant turn).
-      const range = messages.slice(summary.from, summary.through)
-      for (let n = 0; n < range.length; n++) {
-        const result = range[n]!
-        if (result.role !== "toolResult" || loadedBy(result).length === 0) continue
-        const assistant = range
-          .slice(0, n)
-          .findLast(
-            (m) => m.role === "assistant" && m.content.some((p) => p.type === "toolCall" && p.id === result.toolCallId)
-          )
-        if (assistant?.role === "assistant")
-          output.push(
-            {
-              ...assistant,
-              content: assistant.content.filter((p) => p.type === "toolCall" && p.id === result.toolCallId)
-            },
-            result
-          )
+      if (summary.nativeCompaction) {
+        if (options?.ignoreNativeCompaction) {
+          // Invalidated mid-run compaction: replay original steps verbatim.
+        } else if (options?.nativeScopeKey && summary.nativeCompaction.scopeKey === options.nativeScopeKey) {
+          // Native compaction block is injected via `providerCompaction` at messages[0] / input[leadingSystem..]:
+          // omit text summary wrapper and synthetic loaders so `coveredPrefixHash` stays intact.
+          at = summary.through - 1
+          continue
+        } else if (summary.content.trim().length > 0) {
+          // Readable cross-provider handoff (e.g. Anthropic compaction text on another model).
+          output.push(runSummaryMessage(summary))
+          const range = messages.slice(summary.from, summary.through)
+          for (let n = 0; n < range.length; n++) {
+            const result = range[n]!
+            if (result.role !== "toolResult" || loadedBy(result).length === 0) continue
+            const assistant = range
+              .slice(0, n)
+              .findLast(
+                (m) =>
+                  m.role === "assistant" && m.content.some((p) => p.type === "toolCall" && p.id === result.toolCallId)
+              )
+            if (assistant?.role === "assistant")
+              output.push(
+                {
+                  ...assistant,
+                  content: assistant.content.filter((p) => p.type === "toolCall" && p.id === result.toolCallId)
+                },
+                result
+              )
+          }
+          at = summary.through - 1
+          continue
+        }
+        // Opaque foreign compaction (e.g. OpenAI encrypted on another provider): fall through to raw steps.
+      } else {
+        output.push(runSummaryMessage(summary))
+        // Deferred-tool declarations must retain a real call/result load point on the wire.
+        // Keep just the loading call (never unrelated calls from that assistant turn).
+        const range = messages.slice(summary.from, summary.through)
+        for (let n = 0; n < range.length; n++) {
+          const result = range[n]!
+          if (result.role !== "toolResult" || loadedBy(result).length === 0) continue
+          const assistant = range
+            .slice(0, n)
+            .findLast(
+              (m) => m.role === "assistant" && m.content.some((p) => p.type === "toolCall" && p.id === result.toolCallId)
+            )
+          if (assistant?.role === "assistant")
+            output.push(
+              {
+                ...assistant,
+                content: assistant.content.filter((p) => p.type === "toolCall" && p.id === result.toolCallId)
+              },
+              result
+            )
+        }
+        at = summary.through - 1
+        continue
       }
-      at = summary.through - 1
-      continue
     }
     const message = messages[at]!
     if (

@@ -75,9 +75,12 @@ declare module "@earendil-works/pi-agent-core" {
 }
 
 /** The messages the model sees after the frozen request: its turns, tool results and the app's notes. */
-export const liveSuffix = (messages: ReadonlyArray<AgentMessage | Message>): Array<Message> => {
+export const liveSuffix = (
+  messages: ReadonlyArray<AgentMessage | Message>,
+  options?: { readonly nativeScopeKey?: string | null; readonly ignoreNativeCompaction?: boolean }
+): Array<Message> => {
   const start = messages.findIndex((m) => m.role === "rpRequest")
-  return compactedTranscript(messages as ReadonlyArray<AgentMessage>)
+  return compactedTranscript(messages as ReadonlyArray<AgentMessage>, options)
     .slice(start < 0 ? 0 : 1)
     .flatMap((m): Array<Message> => {
       if (m.role === "rpUser")

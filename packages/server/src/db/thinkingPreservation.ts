@@ -13,6 +13,9 @@ import type {
   TurnReminder,
   TurnReminderKind
 } from "@dreamspan/shared/thinkingPreservation.ts"
+import type { AgentMessage } from "@earendil-works/pi-agent-core"
+import { nativeRunCompactionMatchesPath } from "../agent/compaction.ts"
+import { latestNativeRunCompaction } from "../agent/workshopHistory.ts"
 import { tokensOf } from "../assembler/st.ts"
 import type { ContextSnapshot } from "../assembler/types.ts"
 import { windowPieces } from "./displayPath.ts"
@@ -225,6 +228,65 @@ export const validCompactionsOnPath = (
     return valid
   })
 
+export const findValidMidRunCompactionOnPath = (
+  sql: SqlClient.SqlClient,
+  path: ReadonlyArray<PathSlotInfo>,
+  scopeKey: string,
+  afterDepth: number,
+  options?: { readonly sameScopeOnly?: boolean; readonly slotId?: string }
+) =>
+  Effect.gen(function* () {
+    const candidates = path.filter(
+      (p) =>
+        p.position > afterDepth &&
+        p.visibleVersionId !== null &&
+        p.amendCount === 0 &&
+        (options?.slotId === undefined || p.slotId === options.slotId)
+    )
+    if (candidates.length === 0) return null
+    const versionIds = candidates.map((p) => p.visibleVersionId!)
+    const rows = yield* sql<{ version_id: string; transcript_json: string }>`
+      SELECT v.id AS version_id, p.transcript_json
+      FROM json_each(${JSON.stringify(versionIds)}) wanted
+      JOIN versions v ON v.id = wanted.value
+      JOIN rollout_payloads p ON p.rollout_id = v.rollout_id
+      WHERE p.transcript_json IS NOT NULL
+        AND instr(p.transcript_json, '"nativeCompaction"') > 0`
+    if (rows.length === 0) return null
+    const byVersion = new Map(rows.map((r) => [r.version_id, r.transcript_json]))
+    for (let i = path.length - 1; i >= 0; i--) {
+      const slot = path[i]!
+      if (slot.position <= afterDepth || slot.visibleVersionId === null || slot.amendCount > 0) continue
+      if (options?.slotId !== undefined && slot.slotId !== options.slotId) continue
+      const transcriptJson = byVersion.get(slot.visibleVersionId)
+      if (!transcriptJson) continue
+      const raw = JSON.parse(transcriptJson) as Array<AgentMessage>
+      const found = latestNativeRunCompaction(raw, slot.visibleVersionId)
+      if (!found) continue
+      const sameScope = found.compaction.scopeKey === scopeKey
+      if (options?.sameScopeOnly && !sameScope) continue
+      if (!sameScope && !found.summary.content.trim()) continue
+      const visibleBefore = path.slice(0, i).flatMap((p) =>
+        p.visibleVersionId !== null
+          ? [{ slotId: p.slotId, versionId: p.visibleVersionId, amendCount: p.amendCount }]
+          : []
+      )
+      if (!nativeRunCompactionMatchesPath(found.compaction.coveredInputs, visibleBefore)) continue
+      const prev = i > 0 ? path[i - 1]! : null
+      return {
+        slotIndex: i,
+        slotId: slot.slotId,
+        precedingSlotId: prev?.slotId ?? null,
+        precedingPosition: prev?.position ?? -1,
+        visibleBefore,
+        summary: found.summary,
+        compaction: found.compaction,
+        sameScope
+      }
+    }
+    return null
+  })
+
 /** Read turn reminders attached to active slots/versions along `path` (optionally after `afterSlotId`). */
 export const readPathTurnReminders = (
   sql: SqlClient.SqlClient,
@@ -323,7 +385,7 @@ export const makeThinkingPreservationWriteHandlers = (bin: Bin) =>
           yield* ownedChat(sql, userId, chatId)
           const now = Date.now()
           const inserted: Array<string> = []
-          const UPSERT_KINDS = new Set<TurnReminderKind>(["stage_handoff", "direction", "turn_cue"])
+          const UPSERT_KINDS = new Set<TurnReminderKind>(["stage_handoff", "direction", "turn_cue", "ephemeral_tail"])
           for (const item of reminders) {
             if (item.dedupeKey != null) {
               const [existing] = yield* sql<{ id: string }>`
@@ -534,10 +596,24 @@ export const makeThinkingPreservationWriteHandlers = (bin: Bin) =>
               ...validInputs.filter((v) => !seen.has(v.slotId))
             ]
           } else {
-            // Standalone native compaction must cover from the beginning of visible history.
+            // Standalone native compaction must cover from the beginning of visible history,
+            // unless `job.first_slot_id` carries a valid same-scope mid-run native compaction
+            // that already folded all earlier visible slots on the path.
             const uncoveredBefore = path.slice(0, jFirstIdx).some((p) => p.visibleVersionId !== null)
-            if (uncoveredBefore)
-              return yield* refused("Standalone provider compaction must cover from the start of history")
+            if (uncoveredBefore) {
+              const midRun = yield* findValidMidRunCompactionOnPath(sql, path, scopeKey, -1, {
+                sameScopeOnly: true,
+                slotId: job.first_slot_id
+              })
+              if (!midRun || midRun.visibleBefore.length === 0)
+                return yield* refused("Standalone provider compaction must cover from the start of history")
+              effectiveFirstSlotId = midRun.visibleBefore[0]!.slotId
+              const seen = new Set(midRun.visibleBefore.map((p) => p.slotId))
+              combinedInputs = [
+                ...midRun.visibleBefore,
+                ...validInputs.filter((v) => !seen.has(v.slotId))
+              ]
+            }
           }
           const id = uuidv7()
           const now = Date.now()

@@ -231,10 +231,19 @@ export function makeSummarizer(pool: boolean) {
               })
               .pipe(Effect.orElseSucceed(() => []))
             // Standalone native compaction must start at root (precedingSlotId === null);
-            // chained native compaction must directly follow an active same-scope predecessor.
+            // chained native compaction must directly follow an active same-scope predecessor
+            // (either a DB `provider_compactions` row or a valid mid-run native compaction on `firstSlotId`).
             const priorRow =
               precedingSlotId === null ? undefined : priorRows.find((r) => r.lastSlotId === precedingSlotId)
-            const canCompact = precedingSlotId === null || priorRow !== undefined
+            const midRunPrior =
+              priorRow === undefined &&
+              precedingSlotId !== null &&
+              generation.request.providerCompaction &&
+              !generation.request.providerCompaction.degraded &&
+              generation.request.providerCompaction.scopeKey === targetScope
+                ? generation.request.providerCompaction
+                : undefined
+            const canCompact = precedingSlotId === null || priorRow !== undefined || midRunPrior !== undefined
             if (canCompact) {
               // Remove only the explicit LCM summary instruction message by its piece identity,
               // never blindly slicing off a real transcript message.
@@ -297,7 +306,7 @@ export function makeSummarizer(pool: boolean) {
                     tokenCount: priorRow.tokenCount,
                     degraded: false
                   }
-                : undefined
+                : midRunPrior
               const compacted = yield* providers
                 .compact({
                   userId: job.userId,
@@ -327,7 +336,7 @@ export function makeSummarizer(pool: boolean) {
                   scopeKey: compacted.value.scopeKey,
                   providerKind: compacted.value.providerKind,
                   modelId: model.modelId,
-                  ...(priorCompaction ? { parentCompactionId: priorCompaction.id } : {}),
+                  ...(priorRow ? { parentCompactionId: priorRow.id } : {}),
                   format: compacted.value.format,
                   contentText: compacted.value.contentText,
                   payloadJson: compacted.value.payloadJson,

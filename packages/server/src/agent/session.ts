@@ -101,11 +101,12 @@ import {
   resolveDispatch
 } from "./dispatcher.ts"
 import { cutAnswersIn, liveSuffix, nudgesIn, sendOnlyTranscript } from "./messages.ts"
+import { activeNativeRunCompaction, prefixWithoutHistory } from "./compaction.ts"
 import { contractAttempts, runOutcome } from "./contract.ts"
 import { loadedSet, loadPoints, selfLoaded, type Skill, type ToolLoadingWire } from "./toolLoading.ts"
 import { executionRegistry } from "../execution.ts"
 import { DEFAULT_MAX_IMAGES } from "../assembler/images.ts"
-import { compactionScopeForModel } from "../providers/compaction.ts"
+import { compactionScopeForModel, type ActiveProviderCompaction } from "../providers/compaction.ts"
 import { resolveEffectiveWireApi } from "@dreamspan/shared/providerWire.ts"
 
 /** What an agent turn needs beyond a plain reply's. */
@@ -482,6 +483,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
       const prefix = run.checkpoints?.length
         ? { ...basePrefix, breakpoints: [...new Set([...basePrefix.breakpoints, ...run.checkpoints])] }
         : basePrefix
+      let activeResolved = resolved
       let activePrefix = prefix
       let activeProviderCompaction = generation.request.providerCompaction
       let activeInlineCompaction = generation.request.inlineCompaction
@@ -592,6 +594,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
           } else {
             activeProviderCompaction = origComp
           }
+          activeResolved = resolvedForAttempt
           const nextBase = providerRequest(resolvedForAttempt, nextModel)
           activePrefix = run.checkpoints?.length
             ? { ...nextBase, breakpoints: [...new Set([...nextBase.breakpoints, ...run.checkpoints])] }
@@ -1067,8 +1070,33 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
         events.push({ type: "start", partial: emptyAssistant(piModel) })
         let currentAbort: (() => void) | undefined
         const runStreamAttempt = () => {
+          const activeScopeKey = compactionScopeForModel(activeModel)
+          const midRunNative = activeNativeRunCompaction(transcript.messages, activeScopeKey)
+          const effectivePrefix = midRunNative
+            ? providerRequest(prefixWithoutHistory(activeResolved), activeModel)
+            : activePrefix
+          const effectiveProviderCompaction: ActiveProviderCompaction | undefined = midRunNative
+            ? {
+                id: midRunNative.summary.id,
+                scopeKey: midRunNative.compaction.scopeKey,
+                providerKind: midRunNative.compaction.providerKind,
+                format: midRunNative.compaction.format,
+                firstSlotId: "",
+                lastSlotId: "",
+                slotCount: midRunNative.compaction.coveredInputs.length,
+                contentText: midRunNative.summary.content || null,
+                payloadJson: midRunNative.compaction.payloadJson,
+                coveredPrefixHash: midRunNative.compaction.coveredPrefixHash,
+                tokenCount: midRunNative.compaction.tokenCount,
+                triggerKind: "on_demand",
+                degraded: false
+              }
+            : activeProviderCompaction
           // Another model's thinking isn't sent to this one (a resume or refusal fallback on another model).
-          const suffix = forTarget(liveSuffix(transcript.messages), activeTarget)
+          const suffix = forTarget(
+            liveSuffix(transcript.messages, midRunNative ? { nativeScopeKey: activeScopeKey } : undefined),
+            activeTarget
+          )
           // Native loading uses declared tools. A dispatcher also replays definition text in
           // results when its capped request has no top-level tools.
           const loads = deferred.size > 0 && (offerTools || dispatch) ? loadPoints(suffix, deferred) : []
@@ -1089,7 +1117,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
               : undefined
           const requestSuffix = dispatch ? dispatcherMessages(suffix, deferredDefinitions) : suffix
           const wire = rolloutRequest(
-            activePrefix,
+            effectivePrefix,
             activeModel.api,
             carried === undefined
               ? requestSuffix
@@ -1147,7 +1175,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                   ...(replyRoom !== undefined ? { replyRoom } : {}),
                   ...(activePrefix.reasoning ? { reasoning: activePrefix.reasoning } : {}),
                   ...(generation.request.replayReasoning ? { replayReasoning: true } : {}),
-                  ...(activeProviderCompaction ? { providerCompaction: activeProviderCompaction } : {}),
+                  ...(effectiveProviderCompaction ? { providerCompaction: effectiveProviderCompaction } : {}),
                   ...(activeInlineCompaction
                     ? {
                         inlineCompaction: {

@@ -1,4 +1,5 @@
-import { workshopHistory } from "../agent/workshopHistory.ts"
+import { latestNativeRunCompaction, workshopHistory } from "../agent/workshopHistory.ts"
+import { nativeRunCompactionMatchesPath } from "../agent/compaction.ts"
 import { sliceTranscriptStages } from "../agent/workflowEngine.ts"
 import { sqlSnapshotMeta } from "./rolloutPayloadCodec.ts"
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
@@ -768,7 +769,7 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
         return kept.map(({ scope, data, depth }): PositionedEvent => ({ depth, event: { scope, data } }))
       }),
 
-    history: (leaf, limit, after) =>
+    history: (leaf, limit, after, nativeScopeKey) =>
       Effect.gen(function* () {
         const selected = yield* shown(leaf, "s")
         const fork = yield* viewAt(sql, chatId, leaf)
@@ -868,40 +869,73 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
           FROM display_slots path CROSS JOIN slots s ON s.id = path.id ${joins}
           WHERE ${owned}
           ORDER BY path.position`
-        const read = rows
-          .filter((row) => row.slot_deleted === 0)
-          .map((row): HistoryEntry & { amends: number } => ({
-            slotId: row.slot_id,
-            versionId: row.version_id,
-            depth: row.depth,
-            ...(row.inserted === 1 ? { inserted: true as const } : {}),
-            speaker: row.speaker_entity_id,
-            side: row.first_writer === "human" && row.first_origin !== "greeting" ? "user" : "assistant",
-            content: row.content,
-            ...(row.workshop_transcript
-              ? (() => {
-                  const raw = JSON.parse(row.workshop_transcript) as Array<AgentMessage>
-                  const segments = sliceTranscriptStages(raw)
-                  let trace: ReadonlyArray<import("../agent/workshopHistory.ts").WorkshopMessage>
-                  if (segments.length > 0) {
-                    if (settings.stageKind === "stage" && settings.stageId) {
-                      const own = segments.find((seg) => seg.stageId === settings.stageId)
-                      trace = own ? workshopHistory(own.messages, row.version_id) : []
-                    } else {
-                      const replySeg = segments.find((seg) => seg.kind === "reply")
-                      trace = replySeg ? workshopHistory(replySeg.messages, row.version_id) : []
-                    }
-                  } else {
-                    trace = settings.stageKind === "stage" ? [] : workshopHistory(raw, row.version_id)
-                  }
-                  return trace.length > 0
-                    ? {
-                        workshopHistory: trace,
-                        ...(row.amend_count > 0 ? { workshopEdited: true as const } : {})
+        const visibleRows = rows.filter((row) => row.slot_deleted === 0)
+        const hasNativeMidRun = visibleRows.some((r) => r.workshop_transcript?.includes('"nativeCompaction"'))
+        const pathBeforeSlots = hasNativeMidRun ? yield* activePathSlots(sql, chatId, leaf) : null
+        const read = visibleRows.map((row): HistoryEntry & { amends: number } => ({
+          slotId: row.slot_id,
+          versionId: row.version_id,
+          depth: row.depth,
+          ...(row.inserted === 1 ? { inserted: true as const } : {}),
+          speaker: row.speaker_entity_id,
+          side: row.first_writer === "human" && row.first_origin !== "greeting" ? "user" : "assistant",
+          content: row.content,
+          ...(row.workshop_transcript
+            ? (() => {
+                const raw = JSON.parse(row.workshop_transcript) as Array<AgentMessage>
+                const segments = sliceTranscriptStages(raw)
+                const stageTranscript =
+                  segments.length > 0
+                    ? settings.stageKind === "stage" && settings.stageId
+                      ? (segments.find((seg) => seg.stageId === settings.stageId)?.messages ?? null)
+                      : (segments.find((seg) => seg.kind === "reply")?.messages ?? null)
+                    : settings.stageKind === "stage"
+                      ? null
+                      : raw
+                if (!stageTranscript) return {}
+                const nativeComp =
+                  settings.stageKind !== "stage" && row.amend_count === 0
+                    ? latestNativeRunCompaction(stageTranscript, row.version_id)
+                    : null
+                let validNative: HistoryEntry["nativeRunCompaction"] | undefined
+                if (nativeComp && pathBeforeSlots) {
+                  const selfIdx = pathBeforeSlots.findIndex((p) => p.slotId === row.slot_id)
+                  if (selfIdx >= 0) {
+                    const visibleBefore = pathBeforeSlots.slice(0, selfIdx).flatMap((p) =>
+                      p.visibleVersionId !== null
+                        ? [{ slotId: p.slotId, versionId: p.visibleVersionId, amendCount: p.amendCount }]
+                        : []
+                    )
+                    if (nativeRunCompactionMatchesPath(nativeComp.compaction.coveredInputs, visibleBefore)) {
+                      validNative = {
+                        summaryId: nativeComp.summary.id,
+                        format: nativeComp.compaction.format,
+                        scopeKey: nativeComp.compaction.scopeKey,
+                        providerKind: nativeComp.compaction.providerKind,
+                        contentText: nativeComp.summary.content || null,
+                        payloadJson: nativeComp.compaction.payloadJson,
+                        coveredPrefixHash: nativeComp.compaction.coveredPrefixHash,
+                        tokenCount: nativeComp.compaction.tokenCount,
+                        coveredSlotCount: visibleBefore.length,
+                        firstCoveredSlotId: visibleBefore[0]?.slotId ?? null,
+                        lastCoveredSlotId: visibleBefore.at(-1)?.slotId ?? null
                       }
-                    : {}
-                })()
-              : {}),
+                    }
+                  }
+                }
+                const trace = workshopHistory(stageTranscript, row.version_id, {
+                  ...(nativeScopeKey !== undefined ? { nativeScopeKey } : {}),
+                  ...(nativeComp && !validNative ? { ignoreNativeCompaction: true } : {})
+                })
+                return trace.length > 0 || validNative
+                  ? {
+                      ...(trace.length > 0 ? { workshopHistory: trace } : {}),
+                      ...(validNative ? { nativeRunCompaction: validNative } : {}),
+                      ...(row.amend_count > 0 ? { workshopEdited: true as const } : {})
+                    }
+                  : {}
+              })()
+            : {}),
             ...sectionsOf(row.reply_sections),
             ...(row.hidden_thinking ? { thinkingHidden: hiddenParts(row.hidden_thinking) } : {}),
             ...(row.images_json !== "[]" ? { images: JSON.parse(row.images_json) } : {}),
@@ -1536,7 +1570,7 @@ const replaySources = (
         })
       }),
 
-    history: (leaf, limit, after) =>
+    history: (leaf, limit, after, nativeScopeKey) =>
       Effect.gen(function* () {
         const window = yield* pinned(pins.history, keyOf(leaf, limit, after ?? null), "part of the chat")
         const ids = window.entries.map((e) => e.versionId)

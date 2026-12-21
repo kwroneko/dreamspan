@@ -3,7 +3,7 @@ import { resolveSummaryModel } from "../assembler/summaryModel.ts"
 import { workshopText, workshopTranscript } from "./workshopTranscript.ts"
 import { chatKinds } from "@dreamspan/shared/chatKinds.ts"
 import { hydratePayloadValue } from "./rolloutPayloadCodec.ts"
-import { activePathSlots, validCompactionsOnPath } from "./thinkingPreservation.ts"
+import { activePathSlots, findValidMidRunCompactionOnPath, validCompactionsOnPath } from "./thinkingPreservation.ts"
 import {
   compactionScopeForModel,
   nativeCompactionStrategy,
@@ -229,6 +229,16 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
               if (compDepth > layer.cursorDepth) {
                 layer = { ...layer, cursor: selectedComp.lastSlotId as SlotId, cursorDepth: compDepth }
               }
+            }
+          }
+          // Account for a valid mid-run native compaction recorded on a Workshop turn after
+          // `layer.cursorDepth` so LCM does not re-summarize turns already folded into it.
+          const midRun = yield* findValidMidRunCompactionOnPath(sql, fullPath, scope, layer.cursorDepth)
+          if (midRun && midRun.precedingSlotId !== null && midRun.precedingPosition > layer.cursorDepth) {
+            layer = {
+              ...layer,
+              cursor: midRun.precedingSlotId as SlotId,
+              cursorDepth: midRun.precedingPosition
             }
           }
         }

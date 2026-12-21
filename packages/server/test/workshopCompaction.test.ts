@@ -2,13 +2,18 @@ import { assert, it } from "@effect/vitest"
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import { Effect, Stream } from "effect"
 import {
+  activeNativeRunCompaction,
   activeRunSummaries,
   compactionBoundaries,
   compactedTranscript,
+  nativeRunCompactionMatchesPath,
+  prefixWithoutHistory,
   summarySafeText,
   transcriptData
 } from "../src/agent/compaction.ts"
 import { liveSuffix } from "../src/agent/messages.ts"
+import { latestNativeRunCompaction, workshopHistory } from "../src/agent/workshopHistory.ts"
+import { compactionScopeForModel } from "../src/providers/compaction.ts"
 import { planResume, planStepResume, StepNotResumable } from "../src/agent/resume.ts"
 import { loadedSet } from "../src/agent/toolLoading.ts"
 import { DISPATCH_DEFINITIONS, dispatcherMessages } from "../src/agent/dispatcher.ts"
@@ -284,3 +289,274 @@ it("preserves ordinary card prose using Bearer and Basic while scrubbing authori
   ])
     assert.notInclude(summarySafeText(text), text.split(" ").at(-1)!)
 })
+
+it.effect("uses on-demand native compaction mid-run, preserves post-cut steps, and falls back to text on error", () =>
+  Effect.gen(function* () {
+    const model = {
+      connectionId: "conn-ant",
+      modelId: "mod-claude",
+      api: "anthropic-messages",
+      kind: "anthropic",
+      key: "claude-opus-5-5",
+      context: 8192,
+      maxOutput: 2048,
+      samplers: {},
+      cacheBreakpoints: "auto"
+    } as never
+    const scopeKey = compactionScopeForModel(model)
+    const compactCalls: Array<unknown> = []
+    const streamCalls: Array<unknown> = []
+    const count = (text: string) => Math.ceil(text.length / 4)
+    const prefix = {
+      workshop: true,
+      useSystemPrompt: true,
+      messages: [
+        { role: "system", content: "Workshop system prompt.", kind: "prefix" },
+        { role: "user", content: "Earlier turn user request.", kind: "history" },
+        { role: "assistant", content: "Earlier turn reply.", kind: "history" }
+      ],
+      breakpoints: [{ message: 0, reason: "prefix" }],
+      prefill: null,
+      samplers: {
+        temperature: 1,
+        frequency_penalty: 0,
+        presence_penalty: 0,
+        top_p: 1,
+        top_k: 0,
+        top_a: 0,
+        min_p: 0,
+        repetition_penalty: 1,
+        max_tokens: 1024,
+        seed: -1
+      },
+      names: { user: "User", char: "Assistant", group: [] }
+    } as never
+    const pathInputs = [
+      { slotId: "slot-1", versionId: "ver-1", amendCount: 0 },
+      { slotId: "slot-2", versionId: "ver-2", amendCount: 0 }
+    ]
+    const reader = {
+      CountRolloutContext: (input: { text?: string; request: string; transcript: string }) => {
+        if (input.text !== undefined) return Effect.succeed(count(input.text))
+        const req = JSON.parse(input.request)
+        const hist = JSON.parse(input.transcript)
+        const nativeActive = activeNativeRunCompaction(hist, scopeKey)
+        const effReq = nativeActive ? prefixWithoutHistory(req) : req
+        const suffix = liveSuffix(hist, nativeActive ? { nativeScopeKey: scopeKey } : undefined)
+        const nativeTokens = nativeActive ? (nativeActive.compaction.tokenCount ?? 64) : 0
+        return Effect.succeed(
+          nativeTokens + count(JSON.stringify(effReq.messages)) + count(JSON.stringify(suffix))
+        )
+      },
+      WorkshopSummaryContext: () =>
+        Effect.succeed(
+          JSON.stringify({
+            enabled: true,
+            withPreset: "current",
+            providerCompaction: "auto",
+            thinkingMode: "all",
+            pathInputs,
+            target: 128,
+            changes: "[]",
+            tail: null,
+            model
+          })
+        )
+    } as unknown as Reader["Service"]
+
+    const compactSuccessProviders = {
+      compact: (req: unknown) => {
+        compactCalls.push(req)
+        return Effect.succeed({
+          format: "anthropic_compaction" as const,
+          scopeKey,
+          providerKind: "anthropic",
+          contentText: "Native summary of prior turns and early tool calls.",
+          payloadJson: JSON.stringify({
+            type: "compaction",
+            content: "Native summary of prior turns and early tool calls.",
+            signature: "sig-native-mid-run"
+          }),
+          coveredPrefixHash: "v2:head-digest:chain-hash",
+          tokenCount: 40,
+          inputTokens: 6000
+        })
+      },
+      stream: (req: unknown) => {
+        streamCalls.push(req)
+        return Stream.succeed({ type: "text", delta: "Fallback text summary." })
+      }
+    } as unknown as Providers["Service"]
+
+    const compacted = yield* workshopCompactor.compact({
+      reader,
+      providers: compactSuccessProviders,
+      request: { userId: "synthetic", chatId: "workshop" } as never,
+      rolloutId: "run-native",
+      model,
+      prefix,
+      messages: longTranscript,
+      tools: [],
+      leafSlotId: "slot-2" as never,
+      reserve: 2048
+    })
+    assert.lengthOf(compactCalls, 1, "calls providers.compact() on Anthropic direct")
+    assert.lengthOf(streamCalls, 0, "does not stream a text summary when native compaction succeeds")
+    const native = activeNativeRunCompaction(compacted, scopeKey)
+    assert.isNotNull(native)
+    assert.strictEqual(native!.compaction.format, "anthropic_compaction")
+    assert.strictEqual(native!.compaction.coveredPrefixHash, "v2:head-digest:chain-hash")
+    assert.deepStrictEqual(native!.compaction.coveredInputs, pathInputs)
+
+    // Same-scope liveSuffix omits text summary wrapper and skips compacted steps.
+    const sameScopeSuffix = liveSuffix(compacted, { nativeScopeKey: scopeKey })
+    assert.notInclude(JSON.stringify(sameScopeSuffix), "Workshop summary")
+    assert.isBelow(sameScopeSuffix.length, liveSuffix(longTranscript).length)
+
+    // prefixWithoutHistory strips prior history turns while preserving leading static system prompt.
+    const strippedPrefix = prefixWithoutHistory(prefix)
+    assert.lengthOf(strippedPrefix.messages, 1)
+    assert.strictEqual(strippedPrefix.messages[0]!.role, "system")
+
+    // workshopHistory projections: same scope (no wrapper), different scope readable (handoff),
+    // different scope opaque (raw steps), and invalidated (raw steps).
+    const finalized: Array<AgentMessage> = [
+      ...compacted,
+      { role: "rpPosted", versionId: "ver-3", timestamp: 0 }
+    ]
+    assert.isNotNull(latestNativeRunCompaction(finalized, "ver-3"))
+    const traceSame = workshopHistory(finalized, "ver-3", { nativeScopeKey: scopeKey })
+    assert.notInclude(JSON.stringify(traceSame), "Workshop summary")
+    const traceCrossReadable = workshopHistory(finalized, "ver-3", { nativeScopeKey: "other-scope" })
+    assert.include(JSON.stringify(traceCrossReadable), "Native summary of prior turns and early tool calls.")
+    const traceInvalidated = workshopHistory(finalized, "ver-3", {
+      nativeScopeKey: scopeKey,
+      ignoreNativeCompaction: true
+    })
+    assert.isAbove(traceInvalidated.length, traceSame.length)
+
+    // Opaque OpenAI native compaction restores raw steps when projected to a different scope.
+    const opaqueFinalized: Array<AgentMessage> = [
+      ...longTranscript,
+      {
+        role: "rpCompaction",
+        id: "opaque-1",
+        from: 1,
+        through: 5,
+        content: "",
+        nativeCompaction: {
+          format: "openai_encrypted",
+          scopeKey: "openai-scope",
+          providerKind: "openai-responses",
+          payloadJson: JSON.stringify([{ type: "compaction", encrypted_content: "enc-blob" }]),
+          coveredPrefixHash: "v2:h:c",
+          tokenCount: 50,
+          coveredInputs: pathInputs
+        },
+        timestamp: 0
+      },
+      { role: "rpPosted", versionId: "ver-3", timestamp: 0 }
+    ]
+    const traceCrossOpaque = workshopHistory(opaqueFinalized, "ver-3", { nativeScopeKey: "other-scope" })
+    assert.notInclude(JSON.stringify(traceCrossOpaque), "Workshop summary")
+    assert.strictEqual(
+      traceCrossOpaque.length,
+      workshopHistory([...longTranscript, { role: "rpPosted", versionId: "ver-3", timestamp: 0 }], "ver-3").length
+    )
+
+    // Path validation catches edits, swipes, and deletions of pre-compaction slots.
+    assert.isTrue(nativeRunCompactionMatchesPath(pathInputs, pathInputs))
+    assert.isFalse(
+      nativeRunCompactionMatchesPath(pathInputs, [
+        { slotId: "slot-1", versionId: "ver-1", amendCount: 1 },
+        { slotId: "slot-2", versionId: "ver-2", amendCount: 0 }
+      ])
+    )
+    assert.isFalse(nativeRunCompactionMatchesPath(pathInputs, [pathInputs[0]!]))
+
+    // Provider compact failure falls back cleanly to KV-cached text RunSummary.
+    const failingCompactProviders = {
+      compact: () => Effect.fail(new Error("Synthetic compact endpoint unavailable")),
+      stream: (req: unknown) => {
+        streamCalls.push(req)
+        return Stream.succeed({ type: "text", delta: "Fallback text summary after compact error." })
+      }
+    } as unknown as Providers["Service"]
+    const fallback = yield* workshopCompactor.compact({
+      reader,
+      providers: failingCompactProviders,
+      request: { userId: "synthetic", chatId: "workshop" } as never,
+      rolloutId: "run-fallback",
+      model,
+      prefix,
+      messages: longTranscript,
+      tools: [],
+      leafSlotId: "slot-2" as never,
+      reserve: 2048
+    })
+    assert.isNull(activeNativeRunCompaction(fallback, scopeKey))
+    assert.isAbove(streamCalls.length, 0)
+    assert.include(activeRunSummaries(fallback)[0]!.content, "Fallback text summary")
+  })
+)
+
+it.effect("defers mid-run text compaction on OpenRouter inline_threshold while below hard 90% ceiling", () =>
+  Effect.gen(function* () {
+    const model = {
+      connectionId: "conn-or",
+      modelId: "mod-or-claude",
+      api: "anthropic-messages",
+      kind: "openrouter",
+      provider: "openrouter",
+      key: "anthropic/claude-opus-5-5",
+      context: 64_000,
+      maxOutput: 4096,
+      samplers: {},
+      cacheBreakpoints: "auto"
+    } as never
+    let streamCalled = 0
+    const reader = {
+      CountRolloutContext: (input: { text?: string; transcript: string }) => {
+        if (input.text !== undefined) return Effect.succeed(Math.ceil(input.text.length / 4))
+        const hist = JSON.parse(input.transcript) as Array<AgentMessage>
+        // Exceeds recentMax (10_000) but stays well below 90% of room (60_000 * 0.9 = 54_000).
+        return Effect.succeed(hist.length <= 1 ? 500 : 20_000)
+      },
+      WorkshopSummaryContext: () =>
+        Effect.succeed(
+          JSON.stringify({
+            enabled: true,
+            withPreset: "current",
+            providerCompaction: "auto",
+            thinkingMode: "all",
+            recentTarget: 2_000,
+            recentMax: 10_000,
+            target: 256,
+            changes: "[]",
+            tail: null,
+            model
+          })
+        )
+    } as unknown as Reader["Service"]
+    const providers = {
+      stream: () => {
+        streamCalled++
+        return Stream.succeed({ type: "text", delta: "Should not run." })
+      }
+    } as unknown as Providers["Service"]
+    const out = yield* workshopCompactor.compact({
+      reader,
+      providers,
+      request: { userId: "synthetic", chatId: "workshop" } as never,
+      rolloutId: "run-or-inline",
+      model,
+      prefix: { messages: [], breakpoints: [], samplers: {} } as never,
+      messages: longTranscript,
+      tools: [],
+      leafSlotId: null,
+      reserve: 4096
+    })
+    assert.strictEqual(streamCalled, 0, "defers to OpenRouter inline compaction below 90% hard safety ceiling")
+    assert.deepStrictEqual(out, longTranscript)
+  })
+)

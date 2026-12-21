@@ -102,7 +102,12 @@ export class AssemblySources extends Context.Service<
     /** The events that apply at `slotId` (null: the chat's initial state), in fold order. */
     readonly events: (slotId: string | null) => Effect.Effect<ReadonlyArray<PositionedEvent>, SourceError>
     /** The window of at most `limit` messages ending at `leaf`. */
-    readonly history: (leaf: string, limit: number, after?: string) => Effect.Effect<HistoryWindow, SourceError>
+    readonly history: (
+      leaf: string,
+      limit: number,
+      after?: string,
+      nativeScopeKey?: string | null
+    ) => Effect.Effect<HistoryWindow, SourceError>
     /** Each card as a participant uses it: its binding, else this chat's override, else its upstream. */
     readonly cards: (
       entities: ReadonlyArray<string>,

@@ -3,6 +3,7 @@ import {
   supportsAnthropicClearAt,
   supportsOpenAIEphemeralInstructions
 } from "../providers/ephemeralTail.ts"
+import { compactionScopeForModel } from "../providers/compaction.ts"
 import { ELIDE_TRIGGER, elidedResultText } from "../agent/continuity.ts"
 import { workshopMessageText, type WorkshopMessage } from "../agent/workshopHistory.ts"
 import { resolveSummaryModel } from "./summaryModel.ts"
@@ -758,12 +759,19 @@ const historyStage: AssemblerStage = {
       let leaf = historyLeafOf(target)
       let tokens = 0
       let depth = 0
+      const nativeScopeKey = assembly.model ? compactionScopeForModel(assembly.model) : null
+      const usableMidRun = (entry: HistoryEntry): boolean => {
+        const nc = entry.nativeRunCompaction
+        if (!nc) return false
+        return (nativeScopeKey !== null && nc.scopeKey === nativeScopeKey) || Boolean(nc.contentText?.trim())
+      }
+      let hitMidRunCompaction = false
       while (
         leaf !== null &&
         leaf !== assembly.lcm?.cursor &&
         (tokens < budget || depth < (assembly.loreScanDepth ?? 0))
       ) {
-        const read = yield* sources.history(leaf, HISTORY_WINDOW, assembly.lcm?.cursor ?? undefined)
+        const read = yield* sources.history(leaf, HISTORY_WINDOW, assembly.lcm?.cursor ?? undefined, nativeScopeKey)
         // In a separate context, what the speaker missed is left out before the budget counts it.
         const window = { ...read, entries: yield* withoutUnknown(assembly, read.entries) }
         windows.push(window.entries)
@@ -789,16 +797,47 @@ const historyStage: AssemblerStage = {
           scripted.set(entry.versionId, { ...result, depth })
           tokens += tokensOf({ content: result.text }, assembly.countText)
         })
+        if (!assembly.request.rewrite && assembly.model && window.entries.some(usableMidRun)) {
+          hitMidRunCompaction = true
+          break
+        }
         leaf = window.older
       }
-      const entries: Array<HistoryEntry> = []
+      let entries: Array<HistoryEntry> = []
       for (let i = windows.length - 1; i >= 0; i--) {
         const chunk = windows[i]!
         for (let j = 0; j < chunk.length; j++) entries.push(chunk[j]!)
       }
-      assembly.history = entries
-      assembly.historyOmitted =
+      let historyOmitted =
         leaf === null ? 0 : Math.max(0, (entries[0]?.depth ?? target.depth) - (assembly.lcm?.cursorDepth ?? -1) - 1)
+      if (!assembly.request.rewrite && assembly.model && (hitMidRunCompaction || entries.some(usableMidRun))) {
+        const midIdx = entries.findLastIndex(usableMidRun)
+        if (midIdx >= 0) {
+          const entry = entries[midIdx]!
+          const nc = entry.nativeRunCompaction!
+          const sameScope = nativeScopeKey !== null && nc.scopeKey === nativeScopeKey
+          entries = entries.slice(midIdx)
+          if (assembly.lcm) assembly.lcm = { ...assembly.lcm, summaries: [] }
+          assembly.providerCompaction = {
+            id: nc.summaryId,
+            scopeKey: nc.scopeKey,
+            providerKind: nc.providerKind,
+            format: nc.format,
+            firstSlotId: nc.firstCoveredSlotId ?? entry.slotId,
+            lastSlotId: nc.lastCoveredSlotId ?? entry.slotId,
+            slotCount: nc.coveredSlotCount,
+            contentText: nc.contentText,
+            payloadJson: nc.payloadJson,
+            coveredPrefixHash: nc.coveredPrefixHash,
+            tokenCount: nc.tokenCount,
+            triggerKind: "on_demand",
+            degraded: !sameScope
+          }
+          historyOmitted = 0
+        }
+      }
+      assembly.history = entries
+      assembly.historyOmitted = historyOmitted
       assembly.scripted = scripted
       return assembly
     })

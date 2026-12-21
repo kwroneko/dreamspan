@@ -1,6 +1,7 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import type { ConnectionId, ModelId } from "@dreamspan/shared/providers.ts"
 import { WORKSHOP_SUMMARY_INSTRUCTION } from "@dreamspan/shared/workshopLcm.ts"
+import { effectiveProviderCompaction } from "@dreamspan/shared/lcmSettings.ts"
 import { uuidv7 } from "@dreamspan/shared/id.ts"
 import { Effect, Option, Stream } from "effect"
 import { SummaryChecks } from "../lcm/OutputChecks.ts"
@@ -10,13 +11,22 @@ import { GenerationFailed, type GenerationRequest } from "../chat/Generator.ts"
 import type { Reader } from "../db/Database.ts"
 import type { Providers } from "../providers/Providers.ts"
 import {
+  compactionScopeForModel,
+  nativeCompactionStrategy,
+  type ActiveProviderCompaction
+} from "../providers/compaction.ts"
+import {
+  activeNativeRunCompaction,
   activeRunSummaries,
   runSummaryMessage,
   compactionBoundaries,
+  prefixWithoutHistory,
   transcriptData,
+  type NativeCompactionInputStamp,
   type RunSummary
 } from "./compaction.ts"
 import { liveSuffix } from "./messages.ts"
+import { loadPoints } from "./toolLoading.ts"
 import { forTarget, rolloutRequest } from "./wire.ts"
 import type { FrozenTool } from "./tools.ts"
 
@@ -55,13 +65,14 @@ export const workshopCompactor: RunCompactor = {
       // those are its fixed prefix, like the frozen request, never summarized.
       const forkAt = messages.findIndex((m) => m.role === "rpApp" && (m as { fork?: unknown }).fork === true)
       const floor = forkAt >= 0 ? forkAt + 1 : 1
-      const count = (history: ReadonlyArray<AgentMessage>) =>
+      const countWithPrefix = (req: AssembledRequest, history: ReadonlyArray<AgentMessage>) =>
         reader.CountRolloutContext({
           model: JSON.stringify(model),
-          request: JSON.stringify(prefix),
+          request: JSON.stringify(req),
           transcript: JSON.stringify(history),
           tools: JSON.stringify(tools)
         })
+      const count = (history: ReadonlyArray<AgentMessage>) => countWithPrefix(prefix, history)
       const fixed = yield* count(
         forkAt >= 0 ? messages.slice(0, floor) : messages.filter((m) => m.role === "rpRequest")
       )
@@ -91,12 +102,30 @@ export const workshopCompactor: RunCompactor = {
         enabled: boolean
         withPreset?: string
         providerCompaction?: import("@dreamspan/shared/lcmSettings.ts").CompactionMode | boolean
+        thinkingMode?: "off" | "last_n" | "all"
+        pathInputs?: ReadonlyArray<NativeCompactionInputStamp>
         changes: string
         tail: string | null
         recentTarget?: number
         recentMax?: number
         layerMax?: number
       }
+      const scopeKey = compactionScopeForModel(model)
+      const nativeStrategy = nativeCompactionStrategy(model)
+      const useProviderCompaction =
+        forkAt < 0 &&
+        settings.model.modelId === model.modelId &&
+        settings.model.connectionId === model.connectionId &&
+        settings.withPreset !== "raw" &&
+        effectiveProviderCompaction(settings.providerCompaction ?? "auto", settings.thinkingMode ?? "all")
+      const useOnDemandNative = useProviderCompaction && nativeStrategy?.mode === "on_demand"
+      const staticFixed =
+        useOnDemandNative || activeNativeRunCompaction(messages, scopeKey) !== null
+          ? yield* countWithPrefix(prefixWithoutHistory(prefix), [{ role: "rpRequest", timestamp: 0 }])
+          : fixed
+      const staticAvailable = Math.max(0, room - staticFixed)
+      const staticTrigger = staticFixed + staticAvailable * 0.9
+      const staticKeep = staticFixed + staticAvailable * 0.6
       const latest = activeRunSummaries(messages).at(-1)
       if (latest && latest.changes !== settings.changes)
         messages = messages.map((m) => (m === latest ? { ...m, changes: settings.changes } : m))
@@ -114,26 +143,60 @@ export const workshopCompactor: RunCompactor = {
       // envelopes still count against the actual model window, even with a tiny recent band.
       const measure = Effect.fnUntraced(function* (history: ReadonlyArray<AgentMessage>) {
         const total = yield* count(history)
+        const nativeActive = activeNativeRunCompaction(history, scopeKey)
+        if (nativeActive) {
+          const layerTokens =
+            nativeActive.compaction.tokenCount ?? Math.ceil(nativeActive.compaction.payloadJson.length / 4)
+          return {
+            total,
+            layer: layerTokens,
+            recent: Math.max(0, total - staticFixed - layerTokens),
+            hasNative: true
+          }
+        }
         const layer = activeRunSummaries(history).map(runSummaryMessage)
         const layerTokens = layer.length ? (yield* count([{ role: "rpRequest", timestamp: 0 }, ...layer])) - fixed : 0
-        return { total, layer: layerTokens, recent: (input.recentPrefix ?? 0) + total - fixed - layerTokens }
+        return {
+          total,
+          layer: layerTokens,
+          recent: (input.recentPrefix ?? 0) + total - fixed - layerTokens,
+          hasNative: false
+        }
       })
-      // In-run summaries can't lower the prefix's own verbatim part. Between replies it grows
-      // up to the recent maximum before summarizing, so a prefix past the target moves the pair
-      // up with it, keeping its gap: the run then compacts in batches, not on every request.
+      // In-run summaries can't lower the prefix's own verbatim part unless native compaction folds
+      // the prefix too. Between replies it grows up to the recent maximum before summarizing, so
+      // a prefix past the target moves the pair up with it, keeping its gap.
       const prefixRecent = input.recentPrefix ?? 0
-      const recentTarget = Math.max(settings.recentTarget ?? Infinity, prefixRecent)
-      const recentMax = Math.max(
-        settings.recentMax ?? Infinity,
-        prefixRecent + (settings.recentMax ?? Infinity) - (settings.recentTarget ?? 0)
-      )
-      const fits = (m: { total: number; layer: number; recent: number }, target: boolean) =>
-        m.total <= (target ? keep : trigger) &&
-        m.recent <= (target ? recentTarget : recentMax) &&
-        m.layer <= (settings.layerMax ?? Infinity)
-      if (fits(yield* measure(messages), false)) return messages
-      // A fixed prefix cannot be replaced by a transcript summary. Never pay for an unusable one.
-      if (fixed >= room)
+      const recentTargetFor = (hasNative: boolean) =>
+        hasNative ? (settings.recentTarget ?? Infinity) : Math.max(settings.recentTarget ?? Infinity, prefixRecent)
+      const recentMaxFor = (hasNative: boolean) =>
+        hasNative
+          ? (settings.recentMax ?? Infinity)
+          : Math.max(
+              settings.recentMax ?? Infinity,
+              prefixRecent + (settings.recentMax ?? Infinity) - (settings.recentTarget ?? 0)
+            )
+      const fits = (m: { total: number; layer: number; recent: number; hasNative: boolean }, target: boolean) => {
+        const totalLimit = m.hasNative ? (target ? staticKeep : staticTrigger) : target ? keep : trigger
+        return (
+          m.total <= totalLimit &&
+          m.recent <= (target ? recentTargetFor(m.hasNative) : recentMaxFor(m.hasNative)) &&
+          m.layer <= (settings.layerMax ?? Infinity)
+        )
+      }
+      const initialMeasured = yield* measure(messages)
+      if (fits(initialMeasured, false)) return messages
+      // When OpenRouter inline threshold compaction is active, defer to the server's inline
+      // compaction unless we are breaching the hard 90% room safety ceiling.
+      if (
+        useProviderCompaction &&
+        nativeStrategy?.mode === "inline_threshold" &&
+        initialMeasured.total <= (initialMeasured.hasNative ? staticTrigger : trigger)
+      ) {
+        return messages
+      }
+      // A fixed prefix cannot be replaced by a text transcript summary (native compaction can fold it).
+      if ((useOnDemandNative ? staticFixed : fixed) >= room)
         return yield* new GenerationFailed({
           class: "budget",
           message:
@@ -187,6 +250,119 @@ export const workshopCompactor: RunCompactor = {
         description: t.description,
         parameters: t.parameters as import("@earendil-works/pi-ai").Tool["parameters"]
       }))
+      const deferredTools = tools.filter((t) => t.deferred === true)
+      const deferredNames = new Set(deferredTools.map((d) => d.name))
+      /**
+       * Opportunistic on-demand provider-native compaction (Anthropic `compact-2026-09-04` /
+       * OpenAI `/responses/compact`): compacts the live prefix + in-run steps `0..through` in one
+       * native block so kept mid-run thinking after `through` survives via `coveredPrefixHash`.
+       * Returns `"held"` if `beforeSummary` vetoed, `"fallback"` if the provider call failed.
+       */
+      const compactNative = Effect.fnUntraced(function* (through: number) {
+        if (input.beforeSummary && !(yield* input.beforeSummary())) return { _tag: "held" as const }
+        const prevNative = activeNativeRunCompaction(messages, scopeKey)
+        const baseReq = prevNative ? prefixWithoutHistory(prefix) : prefix
+        const priorCompaction: ActiveProviderCompaction | undefined = prevNative
+          ? {
+              id: prevNative.summary.id,
+              scopeKey: prevNative.compaction.scopeKey,
+              providerKind: prevNative.compaction.providerKind,
+              format: prevNative.compaction.format,
+              firstSlotId: "",
+              lastSlotId: "",
+              slotCount: prevNative.compaction.coveredInputs.length,
+              contentText: prevNative.summary.content || null,
+              payloadJson: prevNative.compaction.payloadJson,
+              coveredPrefixHash: prevNative.compaction.coveredPrefixHash,
+              tokenCount: prevNative.compaction.tokenCount,
+              triggerKind: "on_demand",
+              degraded: false
+            }
+          : prefix.providerCompaction &&
+              !prefix.providerCompaction.degraded &&
+              prefix.providerCompaction.scopeKey === scopeKey
+            ? prefix.providerCompaction
+            : undefined
+        const targetInfo = { api: model.api, key: model.key, kind: model.kind }
+        const slice = messages.slice(0, through)
+        const suffix = forTarget(
+          liveSuffix(slice, prevNative ? { nativeScopeKey: scopeKey } : undefined),
+          targetInfo
+        )
+        const baseWire = providerRequest({ ...baseReq, prefill: null }, model)
+        const compactReq = rolloutRequest(
+          baseWire,
+          model.api,
+          suffix,
+          livePiTools.length > 0 ? livePiTools : undefined,
+          { replayReasoning: true, reasoningTarget: targetInfo }
+        )
+        const loads = deferredTools.length > 0 ? loadPoints(compactReq.context.messages, deferredNames) : []
+        const loaderByCall = new Map(
+          loads.length === 0
+            ? []
+            : compactReq.context.messages.flatMap((m) =>
+                m.role === "toolResult" ? [[m.toolCallId, m.toolName] as const] : []
+              )
+        )
+        const toolLoading =
+          deferredTools.length > 0
+            ? {
+                api: model.api,
+                deferred: deferredTools.map(({ name, description, parameters }) => ({
+                  name,
+                  description,
+                  parameters
+                })),
+                loads: loads.map((point) => ({
+                  ...point,
+                  loader: loaderByCall.get(point.toolCallId) ?? "a loading call"
+                }))
+              }
+            : undefined
+        const compacted = yield* providers
+          .compact({
+            userId: request.userId,
+            connectionId: model.connectionId as ConnectionId,
+            modelId: model.modelId as ModelId,
+            context: compactReq.context,
+            payload: compactReq.payload,
+            ...(toolLoading ? { toolLoading } : {}),
+            ...(priorCompaction ? { priorCompaction } : {}),
+            instructions: instruction,
+            attribution: { chatId: request.chatId, rolloutId }
+          })
+          .pipe(
+            Effect.tapError((error) =>
+              Effect.logWarning(
+                `Mid-run provider-native compaction unavailable for ${model.key} (${model.kind}); falling back to text summary`,
+                error.message
+              )
+            ),
+            Effect.option
+          )
+        if (compacted._tag === "None") return { _tag: "fallback" as const }
+        const summary: RunSummary = {
+          role: "rpCompaction",
+          id: uuidv7(),
+          from: floor,
+          through,
+          content: compacted.value.contentText ?? "",
+          model: model.key,
+          changes: settings.changes,
+          nativeCompaction: {
+            format: compacted.value.format,
+            scopeKey: compacted.value.scopeKey,
+            providerKind: compacted.value.providerKind,
+            payloadJson: compacted.value.payloadJson,
+            coveredPrefixHash: compacted.value.coveredPrefixHash,
+            tokenCount: compacted.value.tokenCount,
+            coveredInputs: settings.pathInputs ?? []
+          },
+          timestamp: Date.now()
+        }
+        return { _tag: "ok" as const, summary }
+      })
       const summarizeLive = Effect.fnUntraced(function* (slice: ReadonlyArray<AgentMessage>) {
         if (input.beforeSummary && !(yield* input.beforeSummary())) return null
         const targetInfo = { api: summaryModel.api, key: summaryModel.key, kind: summaryModel.kind }
@@ -317,36 +493,56 @@ export const workshopCompactor: RunCompactor = {
         }
         return chunks.join("\n")
       })
+      let nativeFailed = false
       // A stand-in about as long as a summary: a span is chosen only if covering it still saves
       // room once its summary is written.
       const pending = "[Summary pending]" + " summary".repeat(target)
       for (let pass = 0; pass < 32; pass++) {
         const active = activeRunSummaries(messages)
         const measured = yield* measure(messages)
+        const tryNative = useOnDemandNative && !nativeFailed && nativeStrategy?.mode === "on_demand"
+        const activeTrigger = measured.hasNative ? staticTrigger : trigger
         // Condensing shrinks only the summaries, so it runs for their size or for the model's
         // room, never for the recent maximum (which it can't lower).
         const condense =
-          measured.layer > Math.min(room / 8, settings.layerMax ?? Infinity) ||
-          (active.length > 0 &&
-            measured.total > trigger &&
-            !compactionBoundaries(messages, active.at(-1)!.through).length)
-        const from = Math.max(floor, condense ? floor : (active.at(-1)?.through ?? floor))
-        const boundaries = compactionBoundaries(messages, from)
+          !tryNative &&
+          (measured.layer > Math.min(room / 8, settings.layerMax ?? Infinity) ||
+            (active.length > 0 &&
+              measured.total > activeTrigger &&
+              !compactionBoundaries(messages, active.at(-1)!.through).length))
+        const from = Math.max(floor, tryNative || condense ? floor : (active.at(-1)?.through ?? floor))
+        const boundaryStart = tryNative ? Math.max(floor, active.at(-1)?.through ?? floor) : from
+        const boundaries = compactionBoundaries(messages, boundaryStart)
         // Keep the newest group (results the model hasn't read yet). Only the model's room can
         // make a huge one compactable; the recent and summary limits never do.
-        const candidates = boundaries.length > 1 ? boundaries.slice(0, -1) : measured.total > trigger ? boundaries : []
+        const candidates =
+          boundaries.length > 1 ? boundaries.slice(0, -1) : measured.total > activeTrigger ? boundaries : []
+        const makeTrial = (throughIdx: number): RunSummary => ({
+          role: "rpCompaction",
+          id: "pending",
+          from,
+          through: throughIdx,
+          content: pending,
+          ...(tryNative && nativeStrategy
+            ? {
+                nativeCompaction: {
+                  format: nativeStrategy.format,
+                  scopeKey,
+                  providerKind: model.kind,
+                  payloadJson: "{}",
+                  coveredPrefixHash: null,
+                  tokenCount: target,
+                  coveredInputs: settings.pathInputs ?? []
+                }
+              }
+            : {}),
+          timestamp: 0
+        })
         let lo = 0,
           hi = candidates.length - 1
         while (lo < hi) {
           const mid = Math.floor((lo + hi) / 2)
-          const trial: RunSummary = {
-            role: "rpCompaction",
-            id: "pending",
-            from,
-            through: candidates[mid]!,
-            content: pending,
-            timestamp: 0
-          }
+          const trial = makeTrial(candidates[mid]!)
           if (fits(yield* measure([...messages, trial]), true)) hi = mid
           else lo = mid + 1
         }
@@ -362,7 +558,7 @@ export const workshopCompactor: RunCompactor = {
           })
         }
         // Never pay for a summary that can't shorten the request.
-        const trial: RunSummary = { role: "rpCompaction", id: "pending", from, through, content: pending, timestamp: 0 }
+        const trial = makeTrial(through)
         if ((yield* count([...messages, trial])) >= measured.total) {
           if (measured.total <= room) return messages
           return yield* new GenerationFailed({
@@ -371,33 +567,44 @@ export const workshopCompactor: RunCompactor = {
               "These tool steps can't be shortened enough for this model. Choose a model with more room, then resume."
           })
         }
-        const liveSlice = messages.slice(0, through)
-        const liveFits =
-          canReuseLivePrefix &&
-          (yield* count(liveSlice)) + (yield* countText(instruction)) + target * 2 + 128 <=
-            (summaryModel.context ?? 128_000)
-        let content = liveFits
-          ? yield* summarizeLive(liveSlice)
-          : yield* summarize(transcriptData(compactedTranscriptRange(messages, from, through)))
-        if (content === null) return yield* held(messages)
-        for (let reduction = 0; reduction < 8 && (yield* countText(content)) > target * 2; reduction++) {
-          content = yield* summarize(content)
-          if (content === null) return yield* held(messages)
+        let summary: RunSummary | null = null
+        if (tryNative) {
+          const nativeResult = yield* compactNative(through)
+          if (nativeResult._tag === "held") return yield* held(messages)
+          if (nativeResult._tag === "ok") summary = nativeResult.summary
+          else nativeFailed = true
         }
-        if ((yield* countText(content)) > target * 2)
-          return yield* new GenerationFailed({
-            class: "budget",
-            message: "The summary is too long. Resume to try again."
-          })
-        const summary: RunSummary = {
-          role: "rpCompaction",
-          id: uuidv7(),
-          from,
-          through,
-          content,
-          model: settings.model.key,
-          changes: settings.changes,
-          timestamp: Date.now()
+        if (summary === null) {
+          const textFrom = Math.max(floor, condense ? floor : (active.at(-1)?.through ?? floor))
+          const liveSlice = messages.slice(0, through)
+          const liveFits =
+            canReuseLivePrefix &&
+            !activeNativeRunCompaction(messages, scopeKey) &&
+            (yield* count(liveSlice)) + (yield* countText(instruction)) + target * 2 + 128 <=
+              (summaryModel.context ?? 128_000)
+          let content = liveFits
+            ? yield* summarizeLive(liveSlice)
+            : yield* summarize(transcriptData(compactedTranscriptRange(messages, textFrom, through)))
+          if (content === null) return yield* held(messages)
+          for (let reduction = 0; reduction < 8 && (yield* countText(content)) > target * 2; reduction++) {
+            content = yield* summarize(content)
+            if (content === null) return yield* held(messages)
+          }
+          if ((yield* countText(content)) > target * 2)
+            return yield* new GenerationFailed({
+              class: "budget",
+              message: "The summary is too long. Resume to try again."
+            })
+          summary = {
+            role: "rpCompaction",
+            id: uuidv7(),
+            from: textFrom,
+            through,
+            content,
+            model: settings.model.key,
+            changes: settings.changes,
+            timestamp: Date.now()
+          }
         }
         const next = [...messages, summary]
         const before = yield* count(messages),

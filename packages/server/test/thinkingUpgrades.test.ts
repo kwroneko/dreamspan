@@ -3,7 +3,8 @@
 // OpenRouter inline threshold compaction, `thinkingBinding` post-reset recovery, delete/fork/swipe
 // thinking recovery, reference-point reset, and Thinking Health 1-click CTAs.
 import { assert, describe, it } from "@effect/vitest"
-import { Effect } from "effect"
+import { Effect, Stream } from "effect"
+import type { ChatEvent } from "@dreamspan/shared/chatApi.ts"
 import { SqliteClient } from "@effect/sql-sqlite-node"
 import { SqlClient } from "effect/sql"
 import type { ServerResponse } from "node:http"
@@ -25,6 +26,7 @@ import {
 } from "@dreamspan/shared/providerWire.ts"
 import {
   applyInlineThresholdCompaction,
+  compactionScopeForModel,
   computeCoveredPrefixHash,
   createInlineCompactionCollector,
   injectNativeCompaction,
@@ -1409,6 +1411,283 @@ describe("4. Thinking recovery, post-reset latch fix, reference-point reset & Th
           "signed/summarized Gemini thinking is NOT forwarded to DeepSeek Direct"
         )
         assert.isUndefined(dsOrTurn?.reasoning_details, "cross-provider carryover sends plain reasoning_content, not foreign reasoning_details")
+      }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+
+  it.live(
+    "persists Workshop ephemeral_tail on the assistant reply so Anthropic clear_at preserves thinking on Turn 2, and replays/invalidates mid-run native compactions cleanly",
+    () =>
+      Effect.gen(function* () {
+        let turn = 0
+        const seenBodies: Array<AnthropicBody> = []
+        const fake = enforcingAnthropic({
+          reply: (body) => {
+            seenBodies.push(structuredClone(body))
+            turn++
+            return { thinking: `Workshop thinking turn ${turn}.`, text: `Workshop reply ${turn}.` }
+          }
+        })
+        const mock = yield* Effect.acquireRelease(
+          Effect.promise(() => startMockProvider(fake.handler)),
+          (m) => Effect.promise(() => m.close())
+        )
+        const api = yield* client()
+        const reader = yield* Reader
+        const writer = yield* Writer
+        const user = yield* api.Whoami()
+
+        const conn = yield* api.CreateConnection({
+          kind: "anthropic",
+          provider: "anthropic",
+          settings: {
+            name: "Anthropic Workshop",
+            baseUrl: mock.url,
+            compat: {},
+            cacheTtlS: null,
+            maxConcurrent: null,
+            presetOverrideRefId: null
+          },
+          apiKey: "sk-ant-made-up-for-tests-0000"
+        })
+        const claude = yield* api.AddUserModel({
+          connectionId: conn.id,
+          key: "claude-opus-5-5",
+          overrides: { reasoning: true }
+        })
+        const otherClaude = yield* api.AddUserModel({
+          connectionId: conn.id,
+          key: "claude-sonnet-4-6",
+          overrides: { reasoning: true }
+        })
+        const created = yield* api.CreateWorkshop({})
+        const chatId = created.id
+        yield* writer.AddStateEvent({
+          userId: user.id,
+          chatId,
+          slotId: null,
+          versionId: null,
+          scope: null,
+          data: { key: "model.binding", value: { connection: conn.id, model: claude.id } }
+        })
+        const events: Array<ChatEvent> = []
+        yield* api.SubscribeChat({ chatId }).pipe(
+          Stream.runForEach((batch) => Effect.sync(() => events.push(...batch))),
+          Effect.forkScoped
+        )
+        yield* eventually(() => events.length > 0)
+        const initial = yield* api.ReadPath({ chatId, leafSlotId: null, range: { _tag: "Bottom" }, limit: 10 })
+        const rootSlot = initial.entries.at(-1)!.slotId
+
+        // Turn 1 with one-turn direction (creates an Anthropic `clear_at` ephemeral_tail in Workshop).
+        const m1 = yield* posted(api.SendMessage({ chatId, parentSlotId: rootSlot, branch: false, content: "Help check card layout." }))
+        const r1 = yield* posted(
+          api.Generate({
+            chatId,
+            parentSlotId: m1.entry.slotId,
+            branch: false,
+            direction: "Keep answer concise."
+          })
+        )
+        yield* eventually(() => finished(events, r1.entry.version.id) !== undefined)
+
+        // Verify ephemeral_tail was persisted on the ASSISTANT reply slot (not the user slot).
+        const remindersAfter1 = yield* reader.ListTurnReminders({
+          userId: user.id,
+          chatId,
+          forkId: null,
+          leafSlotId: r1.entry.slotId,
+          stageId: ""
+        })
+        const tailRem = remindersAfter1.find((r) => r.kind === "ephemeral_tail")
+        assert.isDefined(tailRem, "Workshop ephemeral_tail must be persisted")
+        assert.strictEqual(tailRem!.slotId, r1.entry.slotId, "ephemeral_tail must attach to the assistant reply slot")
+        assert.strictEqual(tailRem!.versionId, r1.entry.version.id)
+
+        // Turn 2: Anthropic enforcing mock must receive Turn 1's cleared `clear_at` block + Turn 1's signed thinking!
+        const m2 = yield* posted(api.SendMessage({ chatId, parentSlotId: r1.entry.slotId, branch: false, content: "Follow up question." }))
+        const r2 = yield* posted(api.Generate({ chatId, parentSlotId: m2.entry.slotId, branch: false }))
+        yield* eventually(() => finished(events, r2.entry.version.id) !== undefined)
+
+        const r2Done = finished(events, r2.entry.version.id)
+        assert.strictEqual(
+          seenBodies.length,
+          2,
+          `expected 2 Anthropic calls, got ${seenBodies.length}; r2=${JSON.stringify(r2Done)}, verdicts=${JSON.stringify(fake.verdicts.map((v) => v.verdict))}`
+        )
+        const turn2Msgs = (seenBodies[1]!.messages ?? []) as Array<Record<string, unknown>>
+        const clearedReplayed = turn2Msgs.find((m) => m.role === "system" && m.clear_at === "next_user_message")
+        assert.isDefined(clearedReplayed, "Turn 2 replays Turn 1's cleared ephemeral_tail system message")
+        const turn1Asst = turn2Msgs.find(
+          (m) =>
+            m.role === "assistant" &&
+            Array.isArray(m.content) &&
+            (m.content as Array<Record<string, unknown>>).some((b) => b.type === "thinking")
+        )
+        assert.isDefined(turn1Asst, "Turn 1 signed thinking survives on Turn 2 in Workshop with ephemeral_tail")
+
+        // Now test Turn T+1 mid-run native compaction projection, PlanSummaries cursor advancement,
+        // cross-provider readable handoff, and pre-compaction edit invalidation.
+        const pathAfter2 = yield* api.ReadPath({ chatId, leafSlotId: null, range: { _tag: "Bottom" }, limit: 10 })
+        const r2Entry = pathAfter2.entries.find((e) => e.slotId === r2.entry.slotId)!
+        const beforeR2 = pathAfter2.entries
+          .slice(0, pathAfter2.entries.findIndex((e) => e.slotId === r2.entry.slotId))
+          .map((e) => ({ slotId: e.slotId, versionId: e.version.id, amendCount: 0 }))
+        const workshopAgent = { instructions: "", speakerCardOnly: false, workshop: true as const }
+        const nextBefore = yield* reader.AssembleContext({
+          userId: user.id,
+          chatId,
+          slotId: r2.entry.slotId,
+          versionId: r2.entry.version.id,
+          forkId: null,
+          now: Date.now(),
+          timeZone: "UTC",
+          frozen: null,
+          agent: workshopAgent,
+          model: { connection: conn.id, model: claude.id }
+        })
+        const assembledModel = JSON.parse(nextBefore.snapshot).inputs.model
+        const scopeKey = compactionScopeForModel(assembledModel)
+        const rolloutMat = yield* reader.RolloutMaterial({ userId: user.id, versionId: r2Entry.version.id })
+        const origTranscript = JSON.parse(rolloutMat.transcript!) as Array<Record<string, unknown>>
+        const firstStepIdx = origTranscript.findIndex((m) => m.role === "assistant")
+        assert.isAtLeast(firstStepIdx, 1)
+        const patchedTranscript = [
+          ...origTranscript.slice(0, firstStepIdx),
+          {
+            role: "assistant",
+            api: "anthropic-messages",
+            provider: "anthropic",
+            model: "claude-opus-5-5",
+            stopReason: "toolUse",
+            timestamp: 0,
+            usage: {
+              input: 0,
+              output: 0,
+              cacheRead: 0,
+              cacheWrite: 0,
+              totalTokens: 0,
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }
+            },
+            content: [{ type: "toolCall", id: "call-early", name: "list_library", arguments: {} }]
+          },
+          {
+            role: "toolResult",
+            toolCallId: "call-early",
+            toolName: "list_library",
+            content: [{ type: "text", text: "EARLY_STEP_RESULT" }],
+            details: null,
+            isError: false,
+            timestamp: 0
+          },
+          ...origTranscript.slice(firstStepIdx),
+          {
+            role: "rpCompaction",
+            id: "midrun-native-1",
+            from: firstStepIdx,
+            through: firstStepIdx + 2,
+            content: "Mid-run Anthropic compaction covering early turns and list_library.",
+            nativeCompaction: {
+              format: "anthropic_compaction",
+              scopeKey,
+              providerKind: "anthropic",
+              payloadJson: JSON.stringify({
+                type: "compaction",
+                content: "Mid-run Anthropic compaction covering early turns and list_library.",
+                signature: "sig-midrun-test"
+              }),
+              coveredPrefixHash: "v2:h:c",
+              tokenCount: 42,
+              coveredInputs: beforeR2
+            },
+            timestamp: Date.now()
+          }
+        ]
+        yield* writer.SaveRolloutTranscript({
+          userId: user.id,
+          rolloutId: rolloutMat.rolloutId,
+          transcript: JSON.stringify(patchedTranscript),
+          steps: 2
+        })
+
+        // Same-scope Turn 3 assembly: drops pre-r2 slots, sets active native providerCompaction, skips early tool step.
+        const m3 = yield* posted(api.SendMessage({ chatId, parentSlotId: r2.entry.slotId, branch: false, content: "Continue after mid-run compaction." }))
+        const sameScopeAsm = yield* reader.AssembleContext({
+          userId: user.id,
+          chatId,
+          slotId: m3.entry.slotId,
+          versionId: m3.entry.version.id,
+          forkId: null,
+          now: Date.now(),
+          timeZone: "UTC",
+          frozen: null,
+          agent: workshopAgent,
+          model: { connection: conn.id, model: claude.id }
+        })
+        const sameGen = JSON.parse(sameScopeAsm.generation)
+        assert.isDefined(sameGen.request.providerCompaction)
+        assert.strictEqual(sameGen.request.providerCompaction.degraded, false)
+        assert.strictEqual(sameGen.request.providerCompaction.id, "midrun-native-1")
+        const sameMsgsJson = JSON.stringify(sameGen.request.messages)
+        assert.notInclude(sameMsgsJson, "Help check card layout.", "pre-compaction slots are dropped for same-scope Turn 3")
+        assert.notInclude(sameMsgsJson, "EARLY_STEP_RESULT", "compacted early in-run tool steps are omitted")
+        assert.include(sameMsgsJson, "Workshop reply 2.", "kept post-compaction reply remains verbatim")
+
+        // PlanSummaries does not re-summarize pre-compaction slots already folded into r2's mid-run compaction.
+        const plan = yield* reader.PlanSummaries({
+          userId: user.id,
+          chatId,
+          leafSlotId: m3.entry.slotId,
+          forkId: null,
+          reason: "reply"
+        })
+        for (const chunk of plan.chunks) {
+          assert.isFalse(
+            chunk.inputs.some((i) => i.slotId === m1.entry.slotId || i.slotId === r1.entry.slotId),
+            "PlanSummaries must not re-plan slots already covered by r2's mid-run native compaction"
+          )
+        }
+
+        // Cross-model readable handoff (switching to Sonnet 4.6): degrades readable Anthropic compaction without losing context.
+        const crossAsm = yield* reader.AssembleContext({
+          userId: user.id,
+          chatId,
+          slotId: m3.entry.slotId,
+          versionId: m3.entry.version.id,
+          forkId: null,
+          now: Date.now(),
+          timeZone: "UTC",
+          frozen: null,
+          agent: workshopAgent,
+          model: { connection: conn.id, model: otherClaude.id }
+        })
+        const crossGen = JSON.parse(crossAsm.generation)
+        assert.isDefined(crossGen.request.providerCompaction)
+        assert.strictEqual(crossGen.request.providerCompaction.degraded, true)
+        assert.include(JSON.stringify(crossGen.request.messages), "Mid-run Anthropic compaction covering early turns")
+
+        // Amending an earlier pre-compaction slot invalidates the mid-run compaction and restores raw history + raw steps!
+        yield* api.AmendVersion({
+          versionId: m1.entry.version.id,
+          content: "Edited Turn 1 user prompt.",
+          expectedRowVersion: m1.entry.version.rowVersion
+        })
+        const invalidatedAsm = yield* reader.AssembleContext({
+          userId: user.id,
+          chatId,
+          slotId: m3.entry.slotId,
+          versionId: m3.entry.version.id,
+          forkId: null,
+          now: Date.now(),
+          timeZone: "UTC",
+          frozen: null,
+          agent: workshopAgent,
+          model: { connection: conn.id, model: claude.id }
+        })
+        const invGen = JSON.parse(invalidatedAsm.generation)
+        assert.isUndefined(invGen.request.providerCompaction, "editing a pre-compaction slot invalidates mid-run compaction")
+        const invJson = JSON.stringify(invGen.request.messages)
+        assert.include(invJson, "Edited Turn 1 user prompt.", "edited earlier slot is restored")
+        assert.include(invJson, "EARLY_STEP_RESULT", "raw in-run steps are restored when mid-run compaction is invalidated")
       }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
   )
 })

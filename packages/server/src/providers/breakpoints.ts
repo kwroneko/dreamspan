@@ -158,6 +158,9 @@ const firstMarker = (value: unknown): unknown => {
  * adds nothing when pi placed none (caching off), and stops at Anthropic's limit.
  * Returns the transcript indices that got a marker.
  */
+const isClearAtMessage = (message: WireMessage | undefined): boolean =>
+  Boolean(message && (message as { readonly clear_at?: unknown }).clear_at !== undefined)
+
 export const applyAnthropicBreakpoints = (
   payload: Record<string, unknown>,
   transcript: ReadonlyArray<Message>,
@@ -178,8 +181,10 @@ export const applyAnthropicBreakpoints = (
   const placed: Array<number> = []
   for (const index of breakpoints) {
     if (budget <= 0) break
-    const target = aligned[index]
+    let target = aligned[index]
     if (target === null || target === undefined) continue
+    while (target >= 0 && isClearAtMessage(wire[target])) target--
+    if (target < 0) continue
     const message = wire[target]!
     if (typeof message.content === "string") message.content = [{ type: "text", text: message.content }]
     // Thinking blocks can't carry a marker; the last cacheable block covers the message.
@@ -298,19 +303,23 @@ export const applyAnthropicStableEndpoint = (
     if ((systemMarked || aligned[prefix] != null) && Array.isArray(payload.tools))
       for (const tool of payload.tools) if (Predicate.isObject(tool)) delete tool.cache_control
     const repeat = capabilities.lookback === false ? (previousTail ?? (previous >= 0 ? previous : summary)) : summary
+    const lastCacheable = wire.findLastIndex((m) => !isClearAtMessage(m))
     let budget = Math.min(MAX_ANTHROPIC_BREAKPOINTS, capabilities.maxMarkers ?? 4) - countMarkers(payload)
-    for (const index of new Set([
+    for (const rawIndex of new Set([
       target,
-      wire.length - 1,
+      lastCacheable >= 0 ? lastCacheable : undefined,
       systemMarked ? undefined : aligned[prefix],
       aligned[repeat]
     ])) {
-      if (budget <= 0 || index == null) continue
+      if (budget <= 0 || rawIndex == null) continue
+      let index = rawIndex
+      while (index >= 0 && isClearAtMessage(wire[index])) index--
+      if (index < 0) continue
       const message = wire[index]
       if (!message) continue
       if (typeof message.content === "string") message.content = [{ type: "text", text: message.content }]
       const last = message.content.findLast((block) => !String(block.type).includes("thinking"))
-      if (!last) continue
+      if (!last || last.cache_control) continue
       last.cache_control = marker
       budget--
     }
@@ -320,7 +329,10 @@ export const applyAnthropicStableEndpoint = (
     const at = aligned[i]
     if (at !== null && at !== undefined && at !== target) unmark(wire[at]!)
   }
-  const message = wire[target]!
+  let safeTarget = target
+  while (safeTarget >= 0 && isClearAtMessage(wire[safeTarget])) safeTarget--
+  if (safeTarget < 0) return false
+  const message = wire[safeTarget]!
   if (typeof message.content === "string") message.content = [{ type: "text", text: message.content }]
   const last = message.content.findLast((block) => !String(block.type).includes("thinking"))
   if (!last) return false

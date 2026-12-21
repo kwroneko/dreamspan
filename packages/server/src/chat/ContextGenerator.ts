@@ -815,7 +815,7 @@ export const layer = Layer.effect(
                 }
               }
               if (toPersist.length > 0) {
-                const WORKSHOP_REPLY_BOUND = new Set<TurnReminderKind>(["stage_handoff", "direction", "turn_cue"])
+                const WORKSHOP_REPLY_BOUND = new Set<TurnReminderKind>(["stage_handoff", "direction", "turn_cue", "ephemeral_tail"])
                 const userBound = toPersist.filter((r) => !WORKSHOP_REPLY_BOUND.has(r.kind))
                 const replyBound = toPersist.filter((r) => WORKSHOP_REPLY_BOUND.has(r.kind))
                 const pendingList: Array<{
@@ -917,7 +917,7 @@ export const layer = Layer.effect(
             let snapshot: ContinuousSnapshot = JSON.parse(assembled.snapshot) as ContinuousSnapshot
             // Persist assembler-generated Workshop reminders (append-on-trigger lore / mid-epoch note updates).
             if (snapshot.pendingPersistReminders?.length) {
-              const WORKSHOP_REPLY_BOUND = new Set<TurnReminderKind>(["stage_handoff", "direction", "turn_cue"])
+              const WORKSHOP_REPLY_BOUND = new Set<TurnReminderKind>(["stage_handoff", "direction", "turn_cue", "ephemeral_tail"])
               const userBound = snapshot.pendingPersistReminders.filter((r) => !WORKSHOP_REPLY_BOUND.has(r.kind))
               const replyBound = snapshot.pendingPersistReminders.filter((r) => WORKSHOP_REPLY_BOUND.has(r.kind))
               if (userBound.length > 0) {

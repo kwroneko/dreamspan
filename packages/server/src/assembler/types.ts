@@ -934,6 +934,20 @@ export interface PersistedTurnReminder {
 export interface HistoryEntry {
   readonly workshopHistory?: ReadonlyArray<import("../agent/workshopHistory.ts").WorkshopMessage>
   readonly workshopEdited?: true
+  /** Valid mid-run provider-native compaction recorded on this turn's rollout transcript. */
+  readonly nativeRunCompaction?: {
+    readonly summaryId: string
+    readonly format: import("@dreamspan/shared/thinkingPreservation.ts").ProviderCompactionFormat
+    readonly scopeKey: string
+    readonly providerKind: string
+    readonly contentText: string | null
+    readonly payloadJson: string
+    readonly coveredPrefixHash: string | null
+    readonly tokenCount: number | null
+    readonly coveredSlotCount: number
+    readonly firstCoveredSlotId: string | null
+    readonly lastCoveredSlotId: string | null
+  }
   /** Persisted immutable `<system-reminder>` blocks attached to this message slot/version. */
   readonly reminders?: ReadonlyArray<PersistedTurnReminder>
   /** A merge's join message (spec/CHAT-MERGE.md); absent on any other message. */
