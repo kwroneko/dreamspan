@@ -41,7 +41,7 @@ const sinceTask = (messages: ReadonlyArray<Message>) =>
 export const toolResults = (messages: ReadonlyArray<Message>) => messages.filter((m) => m.role === "tool").map(text)
 export const toolsDone = (messages: ReadonlyArray<Message>) => messages.filter((m) => m.role === "tool").length
 
-const toolCall = (call: Call, usage: Record<string, unknown>) => [
+export const toolCall = (call: Call, usage: Record<string, unknown>) => [
   {
     id: "cmpl-tool",
     object: "chat.completion.chunk",
