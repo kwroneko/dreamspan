@@ -41,12 +41,20 @@ import { Badge, EmptyState } from "../../ui/Surface.tsx"
 import { showToast } from "../../ui/Toast.tsx"
 import { Tooltip } from "../../ui/Tooltip.tsx"
 import { useTitle } from "../shell.tsx"
-import { useOpenBesideThis } from "../workshop/storyLink.tsx"
 import { TurnWorkSummaries, useOpenHistoryLink } from "./AgentHistory.tsx"
-import { agentHistoryHref, HISTORY_STAGE_PARAM, historyPlace, type HistoryPlace } from "./agentHistoryPlace.ts"
+import {
+  agentHistoryHref,
+  HISTORY_STAGE_PARAM,
+  historyJumpIndex,
+  historyPlace,
+  type HistoryPlace,
+  historyScope,
+  historyTarget,
+  matchesHistoryTurn
+} from "./agentHistoryPlace.ts"
+import { useSummariesOfUrl } from "./SummaryViewer.tsx"
 import {
   activityOf,
-  eventKey,
   type HistoryRow,
   HistoryReader,
   historyRows,
@@ -124,7 +132,7 @@ export function AgentHistoryPage() {
     )
   return (
     <OpenBrowser
-      key={`${chatId}:${place.fork ?? ""}`}
+      key={JSON.stringify([chatId, place.fork, place.viewer])}
       chatId={chatId}
       place={place}
       view={search.view === "summaries" ? "summaries" : "history"}
@@ -148,13 +156,15 @@ function OpenBrowser({ chatId, place, view }: { chatId: ChatId; place: HistoryPl
   const registry = useContext(RegistryContext)
   const userId = useSession().user.id
   const [session, setSession] = useState<ChatSession | null>(null)
-  const { fork } = place
+  const { fork, viewer } = place
   useEffect(() => {
     const next = new ChatSession(chatId, fork, registry, userId, (title) => showToast({ title }))
+    // The first layer and its in-turn markers must already be for the linked character.
+    next.setLcmViewer(viewer ?? null)
     next.start(null)
     setSession(next)
     return () => next.dispose()
-  }, [chatId, fork, registry, userId])
+  }, [chatId, fork, viewer, registry, userId])
   if (session === null)
     return (
       <Frame>
@@ -167,7 +177,7 @@ function OpenBrowser({ chatId, place, view }: { chatId: ChatId; place: HistoryPl
 }
 
 /** The agents of the branch, read again when the chat's state or runs change. */
-function useAgents(session: ChatSession, forkId: HistoryPlace["fork"]) {
+function useAgents(session: ChatSession, { fork: forkId, viewer }: HistoryPlace) {
   const [state, setState] = useState<{
     readonly agents: ReadonlyArray<HistoryAgent> | null
     readonly error: AppError | null
@@ -178,7 +188,7 @@ function useAgents(session: ChatSession, forkId: HistoryPlace["fork"]) {
     const read = () => {
       timer = null
       void session
-        .call((client) => client("ListHistoryAgents", { chatId: session.id, forkId }))
+        .call((client) => client("ListHistoryAgents", { chatId: session.id, forkId, ...(viewer ? { viewer } : {}) }))
         .then((result) => {
           if (!live) return
           setState((before) =>
@@ -197,7 +207,7 @@ function useAgents(session: ChatSession, forkId: HistoryPlace["fork"]) {
       if (timer !== null) clearTimeout(timer)
       off()
     }
-  }, [session, forkId])
+  }, [session, forkId, viewer])
   return state
 }
 
@@ -222,7 +232,8 @@ function Browser({
       }),
     [navigate]
   )
-  const { agents, error } = useAgents(session, place.fork)
+  useSummariesOfUrl(session)
+  const { agents, error } = useAgents(session, place)
   useEffect(() => {
     session.setLcmStage(place.stageId)
   }, [session, place.stageId])
@@ -290,14 +301,11 @@ function Browser({
   )
 }
 
-/** A chosen attempt's turn in place of the shown swipe's; null while it is read or when it's the shown one. */
+/** A chosen attempt replaces the page's turn. A pending read and a missing attempt differ for jumps. */
 function useAttempt(session: ChatSession, place: HistoryPlace, turns: ReadonlyArray<HistoryTurn>) {
-  const { fork, stageId, turn: slotId, version, attempt } = place
+  const { fork, stageId, viewer, turn: slotId, version, attempt } = place
   const base = turns.find((t) => t.slotId === slotId)
-  const asked =
-    base !== undefined &&
-    version !== undefined &&
-    (version !== base.versionId || (attempt !== undefined && attempt !== base.run?.rolloutId))
+  const asked = base !== undefined && version !== undefined && !matchesHistoryTurn(place, base)
   // The turn's attempts change as they run, so the read follows them.
   const state = base?.attempts.map((a) => `${a.rolloutId}:${a.status}`).join() ?? ""
   const key = asked ? [slotId, version, attempt ?? "", state].join("/") : null
@@ -310,6 +318,7 @@ function useAttempt(session: ChatSession, place: HistoryPlace, turns: ReadonlyAr
         client("ReadAgentHistoryTurn", {
           chatId: session.id,
           forkId: fork,
+          ...(viewer ? { viewer } : {}),
           stageId,
           slotId,
           versionId: version,
@@ -320,8 +329,11 @@ function useAttempt(session: ChatSession, place: HistoryPlace, turns: ReadonlyAr
     return () => {
       live = false
     }
-  }, [key, session, fork, stageId, slotId, version, attempt, base])
-  return key !== null && read?.key === key ? read.turn : null
+  }, [key, session, fork, viewer, stageId, slotId, version, attempt, base])
+  return {
+    turn: key !== null && read?.key === key ? read.turn : null,
+    pending: key !== null && read?.key !== key
+  }
 }
 
 /** Subscribe to each running attempt, including background runs started on earlier messages. */
@@ -369,13 +381,15 @@ function History({
 }) {
   "use no memo"
   const chat = useSyncExternalStore(session.subscribe, session.snapshot)
-  const { fork, stageId } = place
+  const { fork, stageId, viewer } = place
   const reader = useMemo(
     () =>
       new HistoryReader((range) =>
-        session.call((client) => client("ReadAgentHistory", { chatId: session.id, forkId: fork, stageId, range }))
+        session.call((client) =>
+          client("ReadAgentHistory", { chatId: session.id, forkId: fork, stageId, range, ...(viewer ? { viewer } : {}) })
+        )
       ),
-    [session, fork, stageId]
+    [session, fork, stageId, viewer]
   )
   const view = useSyncExternalStore(reader.subscribe, reader.snapshot)
   const list = useRef<HTMLDivElement>(null)
@@ -383,20 +397,20 @@ function History({
   /** What the reader had seen when they left the end; null while they are there. */
   const [left, setLeft] = useState<string | null>(null)
   /** The row a link named, until it has been scrolled to. */
-  const wanted = useRef<string | null>(null)
+  const wanted = useRef<HistoryPlace | null>(null)
+  const positioned = useRef(0)
   /** The place this page wrote itself: moving there would take the reader's scroll position. */
   const own = useRef<string | null>(null)
-  const target = place.turn === undefined ? null : `${place.turn}/${place.event ?? ""}`
+  const target = historyTarget(place)
 
   useEffect(() => {
     if (own.current !== null && own.current === target) return
     own.current = null
-    wanted.current =
-      place.turn === undefined ? null : place.event === undefined ? place.turn : eventKey(place.turn, place.event)
+    wanted.current = place.turn === undefined ? null : place
     setPinned(place.turn === undefined)
     setLeft(null)
     void reader.open(place.turn ?? null)
-    // The target names the turn and event.
+    // The target names the turn, version, attempt and event.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reader, target])
 
@@ -417,7 +431,7 @@ function History({
     })
   }, [session, reader, stageId])
 
-  const attempt = useAttempt(session, place, view.turns)
+  const { turn: attempt, pending } = useAttempt(session, place, view.turns)
   const inspected = useMemo(
     () =>
       attempt === null
@@ -460,21 +474,16 @@ function History({
 
   // A window just opened shows the place asked for, or its end.
   useLayoutEffect(() => {
-    if (view.opened === 0 || rows.length === 0) return
-    const key = wanted.current
-    if (key === null) {
-      if (view.newer === null) virtualizer.scrollToEnd()
-      return
-    }
-    const slot = key.split("/")[0]!
-    const exact = rows.findIndex((r) => r.key === key)
-    const at = exact >= 0 ? exact : rows.findIndex((r) => r.key === slot)
+    if (view.loading || view.opened === positioned.current || rows.length === 0) return
+    const jump = wanted.current
+    if (jump !== null && historyTarget(jump) !== target) return
+    const at = jump === null ? -1 : historyJumpIndex(rows, jump, pending)
+    if (at === null) return
+    positioned.current = view.opened
     wanted.current = null
     if (at >= 0) virtualizer.scrollToIndex(at, { align: "start" })
-    else virtualizer.scrollToEnd()
-    // Only an opened window is positioned; later reads keep the reader's place.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [view.opened])
+    else if (jump !== null || view.newer === null) virtualizer.scrollToEnd()
+  }, [view.opened, view.loading, view.newer, target, rows, pending, virtualizer])
 
   // Streaming grows the last row without adding one.
   useLayoutEffect(() => {
@@ -485,10 +494,10 @@ function History({
   const firstShown = items[0]?.index ?? 0
   const lastShown = items.at(-1)?.index ?? 0
   useEffect(() => {
-    if (rows.length === 0 || view.paging !== null || view.loading) return
+    if (rows.length === 0 || view.paging !== null || view.loading || pending) return
     if (view.older !== null && firstShown < EDGE_ROWS) void reader.page("older")
     else if (view.newer !== null && lastShown >= rows.length - EDGE_ROWS) void reader.page("newer")
-  }, [reader, rows.length, view.paging, view.loading, view.older, view.newer, firstShown, lastShown])
+  }, [reader, rows.length, view.paging, view.loading, view.older, view.newer, firstShown, lastShown, pending])
 
   const scrolled = useRef(0)
   const onScroll = () => {
@@ -496,6 +505,8 @@ function History({
     if (element === null) return
     const up = element.scrollTop < scrolled.current
     scrolled.current = element.scrollTop
+    // The base window can reach the end before the requested attempt arrives.
+    if (wanted.current !== null) return
     const atEnd = view.newer === null && element.scrollHeight - element.scrollTop - element.clientHeight <= END_PX
     // Only going up leaves the end: work arriving moves the end away by itself.
     if (atEnd === pinned || (!atEnd && !up)) return
@@ -503,17 +514,17 @@ function History({
     setLeft(atEnd ? null : activity)
   }
   const toEnd = () => {
+    wanted.current = null
     setLeft(null)
     setPinned(true)
     if (view.newer === null) return virtualizer.scrollToEnd()
-    wanted.current = null
     void reader.open(null)
   }
   /** Notes the place in the URL without moving the reader. */
   const note: Go = (change) => {
-    const turn = "turn" in change ? change.turn : place.turn
-    const event = "event" in change ? change.event : place.event
-    own.current = turn === undefined ? null : `${turn}/${event ?? ""}`
+    wanted.current = null
+    positioned.current = view.opened
+    own.current = historyTarget({ ...place, ...change })
     go(change)
   }
 
@@ -657,13 +668,18 @@ function TurnHeader({
 }) {
   const { open } = useOpenHistoryLink()
   const fork = place.fork ?? session.snapshot().forkId
-  const forkQuery = fork === null ? "" : `fork=${encodeURIComponent(fork)}&`
-  const story = `/chats/${session.id}?${forkQuery}slot=${encodeURIComponent(turn.slotId)}&version=${encodeURIComponent(turn.versionId)}&timeline=originals`
+  const storyParams = historyScope({ ...place, fork })
+  storyParams.set("slot", turn.slotId)
+  storyParams.set("version", turn.versionId)
+  storyParams.set("timeline", "originals")
+  const story = `/chats/${session.id}?${storyParams}`
   const run = turn.run
+  const requestParams = historyScope({ ...place, fork })
+  if (run?.requestStageId) requestParams.set("stageId", run.requestStageId)
   const request =
     run?.hasRequest !== true
       ? null
-      : `/chats/${session.id}/context/${run.versionId}?${forkQuery}${run.requestStageId === null ? "" : `stageId=${encodeURIComponent(run.requestStageId)}`}`
+      : `/chats/${session.id}/context/${run.versionId}${requestParams.size ? `?${requestParams}` : ""}`
   const shown = turn.attempts.find((a) => a.rolloutId === run?.rolloutId && a.versionId === turn.versionId)
   const noSelectedRun = !turn.attempts.some((a) => a.selected)
   return (
@@ -785,7 +801,7 @@ function EventRow({
   onPlace: Go
 }) {
   // The place is in the URL, so an opened event is open again after a reload or scrolling away.
-  const open = place.turn === turn.slotId && place.event === event.id
+  const open = matchesHistoryTurn(place, turn) && place.event === event.id
   const opaque = event.compaction?.opaque === true
   const canOpen = !opaque && (event.kind === "tool" || event.text.trim() !== "")
   // Saved text changes when a run ends or a message is edited: what's open is read again then.
@@ -796,7 +812,7 @@ function EventRow({
     readonly error: AppError | null
   } | null>(null)
   const needed = open && event.live === undefined && (event.truncated || event.kind === "tool")
-  const { fork, stageId } = place
+  const { fork, stageId, viewer } = place
   const { slotId, versionId } = turn
   const rolloutId = turn.run?.rolloutId
   useEffect(() => {
@@ -807,6 +823,7 @@ function EventRow({
         client("ReadAgentHistoryEvent", {
           chatId: session.id,
           forkId: fork,
+          ...(viewer ? { viewer } : {}),
           stageId,
           slotId,
           versionId,
@@ -827,7 +844,7 @@ function EventRow({
     }
     // `version` stands for the turn and event as saved.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [needed, session, fork, stageId, slotId, versionId, rolloutId, event.id, version])
+  }, [needed, session, fork, viewer, stageId, slotId, versionId, rolloutId, event.id, version])
   const read = detail?.key === version ? detail : null
   const text = event.live?.text ?? read?.value?.text ?? event.text
   const args = event.live !== undefined ? event.live.args : jsonArgs(read?.value?.args ?? null)
@@ -941,6 +958,7 @@ function OtherEnd({
   const navigate = useNavigate()
   const href = agentHistoryHref(session.id, {
     fork: place.fork,
+    viewer: place.viewer ?? null,
     stageId,
     turn: turn.slotId,
     version: turn.versionId
@@ -961,7 +979,7 @@ function OtherEnd({
 
 function Summaries({ session, stageId, fork }: { session: ChatSession; stageId: string; fork: HistoryPlace["fork"] }) {
   const view = useSyncExternalStore(session.subscribe, session.snapshot)
-  const { open } = useOpenBesideThis()
+  const { open } = useOpenHistoryLink()
   const lcm = view.lcmShown === stageId && view.lcmStage === stageId ? view.lcm : null
   const [native, setNative] = useState<{
     readonly stageId: string
@@ -995,7 +1013,8 @@ function Summaries({ session, stageId, fork }: { session: ChatSession; stageId: 
       </div>
     )
   const forkId = fork ?? view.forkId
-  const query = forkId === null ? "" : `fork=${encodeURIComponent(forkId)}&`
+  const scope = { fork: forkId, stageId, viewer: view.lcmViewer }
+  const requestParams = historyScope(scope)
   const compactions = own.rows.filter((c) => c.status !== "superseded")
   const through = lcm.cursorPosition ?? lcm.cursorDepth
   return (
@@ -1009,9 +1028,12 @@ function Summaries({ session, stageId, fork }: { session: ChatSession; stageId: 
           <EmptyState title="Nothing is summarized yet">The agent reads its history in full.</EmptyState>
         )}
         {lcm.layer.map((summary) => {
-          const history=agentHistoryHref(session.id,{stageId,fork:forkId,turn:summary.firstSlotId})
-          const details = `/chats/${session.id}?${query}summaryStage=${encodeURIComponent(stageId)}&panel=summaries&summary=${encodeURIComponent(summary.id)}`
-          const request = `/chats/${session.id}/summaries/${summary.id}/request${forkId === null ? "" : `?fork=${encodeURIComponent(forkId)}`}`
+          const history = agentHistoryHref(session.id, { ...scope, turn: summary.firstSlotId })
+          const params = historyScope(scope)
+          params.set("panel", "summaries")
+          params.set("summary", summary.id)
+          const details = `/chats/${session.id}?${params}`
+          const request = `/chats/${session.id}/summaries/${summary.id}/request${requestParams.size ? `?${requestParams}` : ""}`
           return (
             <section
               key={summary.id}

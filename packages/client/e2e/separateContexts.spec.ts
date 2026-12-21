@@ -613,6 +613,19 @@ const summarizedChat = async () => {
   return { chatId, forkId: forkId as never, ids, opening, shared, own }
 }
 
+test("agent history shows the linked character's summaries and keeps that character on both links", async ({ page }) => {
+  await look(page, 1440, "light")
+  const { chatId, ids, own, shared } = await summarizedChat()
+  await page.goto(`${server().url}/chats/${chatId}/history?view=summaries&summariesOf=${ids.wren}`)
+  const summary = page.locator(`[data-agent-summary="${own.id}"]`)
+  await expect(summary).toBeVisible()
+  await expect(page.locator(`[data-agent-summary="${shared.id}"]`)).toHaveCount(0)
+  for (const name of ["Covered turns", "Details"]) {
+    const href = await summary.getByRole("link", { name }).getAttribute("href")
+    expect(new URL(href!, page.url()).searchParams.get("summariesOf")).toBe(ids.wren)
+  }
+})
+
 for (const width of [1440])
   for (const theme of ["light"] as const) {
     test(`the Summaries panel shows a character's own summaries at ${width} ${theme}`, async ({ page }, info) => {

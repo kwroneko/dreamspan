@@ -2,7 +2,7 @@
 // merged with what is saved, and what the next run gets of an earlier turn.
 import type { HistoryEvent, HistoryPage, HistoryRange, HistoryTurn } from "@dreamspan/shared/agentHistoryApi.ts"
 import type { RolloutStep } from "@dreamspan/shared/agent.ts"
-import type { ChatId, SlotId, VersionId } from "@dreamspan/shared/chat.ts"
+import type { ChatId, EntityId, SlotId, VersionId } from "@dreamspan/shared/chat.ts"
 import { describe, expect, it, vi } from "vitest"
 import {
   HistoryReader,
@@ -15,7 +15,14 @@ import {
   stepsOfAgent,
   WINDOW_TURNS
 } from "../src/features/chat/agent/historyReader.ts"
-import { agentHistoryHref, historyPlace } from "../src/features/chat/agentHistoryPlace.ts"
+import {
+  agentHistoryHref,
+  historyJumpIndex,
+  historyPlace,
+  historyScope,
+  historyTarget,
+  matchesHistoryTurn
+} from "../src/features/chat/agentHistoryPlace.ts"
 
 const slot = (n: number) => `slot-${n}` as SlotId
 const event = (id: string, kind: HistoryEvent["kind"], text = id): HistoryEvent => ({
@@ -280,18 +287,50 @@ describe("rows", () => {
   })
 })
 
-it("a place survives its URL, and parts of a missing turn are ignored", () => {
+it("waits for the linked attempt even when a running rerun has the same event id", () => {
+  const saved = turn(4, {
+    events: [event("story", "story"), event("s0", "thinking"), event("run:1", "compaction")]
+  })
+  const rerun = turn(4, {
+    run: { ...saved.run!, rolloutId: "rerun", status: "running" },
+    events: [event("run:1", "compaction")]
+  })
   const place = {
     fork: null,
     stageId: "research",
+    turn: saved.slotId,
+    version: saved.versionId,
+    attempt: saved.run!.rolloutId,
+    event: "run:1"
+  }
+  const rows = (t: HistoryTurn) => historyRows([t], { continuity: "persistent", persistentFrom: null, through: -1 })
+  expect(historyTarget(place)).not.toBe(historyTarget({ ...place, attempt: "rerun" }))
+  expect(matchesHistoryTurn(place, rerun)).toBe(false)
+  expect(historyJumpIndex(rows(rerun), place, true)).toBeNull()
+  expect(historyJumpIndex(rows(saved), place, false)).toBe(3)
+  // A failed attempt read or a missing event can still land on the turn.
+  expect(historyJumpIndex(rows(rerun), place, false)).toBe(0)
+  expect(historyJumpIndex(rows(saved), { ...place, event: "gone" }, false)).toBe(0)
+  expect(historyJumpIndex(rows(turn(5)), place, false)).toBe(-1)
+})
+
+it("a character's compaction link survives its URL, and parts of a missing turn are ignored", () => {
+  const place = {
+    fork: null,
+    stageId: "research",
+    viewer: "wren" as EntityId,
     turn: slot(4),
     version: "v" as VersionId,
     attempt: "r",
-    event: "call:c1"
+    event: "run:1"
   }
   const url = new URL(agentHistoryHref("chat" as ChatId, place), "http://test.invalid")
   expect(url.pathname).toBe("/chats/chat/history")
+  expect(url.searchParams.get("summariesOf")).toBe("wren")
   expect(historyPlace(Object.fromEntries(url.searchParams))).toEqual(place)
+  expect(Object.fromEntries(historyScope(place))).toEqual({ summaryStage: "research", summariesOf: "wren" })
+  expect(historyPlace({ summariesOf: "wren" })).toEqual({ fork: null, stageId: "", viewer: "wren" })
+  expect(historyScope({ ...place, viewer: null }).has("summariesOf")).toBe(false)
   expect(historyPlace({ version: "v", attempt: "r", event: "e", summaryStage: "../x" })).toEqual({
     fork: null,
     stageId: ""

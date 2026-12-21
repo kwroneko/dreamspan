@@ -13,11 +13,10 @@ import { useEffect, useSyncExternalStore } from "react"
 import { usePlaceParam } from "../../usePlaceParam.ts"
 import { Field } from "../../ui/Field.tsx"
 import { Select } from "../../ui/Select.tsx"
+import { SUMMARIES_OF } from "./agentHistoryPlace.ts"
 import type { ChatSession } from "./session.ts"
 
 const SHARED = "shared"
-/** The URL's key for whose summaries are shown; absent: the shared ones. */
-const SUMMARIES_OF = "summariesOf"
 
 /**
  * The characters that can have summaries of their own: not a narrator or a persona. None in a

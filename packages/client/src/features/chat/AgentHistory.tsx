@@ -2,9 +2,9 @@
 // a link, so it opens in a new browser tab too.
 import type { TurnCompaction } from "@dreamspan/shared/lcm.ts"
 import type { HistoryEventDetail } from "@dreamspan/shared/agentHistoryApi.ts"
-import type { ForkId, SlotId, VersionId } from "@dreamspan/shared/chat.ts"
+import type { EntityId, ForkId, SlotId, VersionId } from "@dreamspan/shared/chat.ts"
 import { useNavigate } from "@tanstack/react-router"
-import { useEffect, useState } from "react"
+import { useEffect, useState, useSyncExternalStore } from "react"
 import { ErrorAlert } from "../../actions.tsx"
 import { usePlaceParam } from "../../usePlaceParam.ts"
 import { Dialog } from "../../ui/Dialog.tsx"
@@ -14,7 +14,7 @@ import { Disclosure } from "../../ui/Surface.tsx"
 import { useCanOpenBeside } from "../workbench/OpenBeside.tsx"
 import { useWorkbench, useWorkbenchTab } from "../workbench/tab.tsx"
 import { useChatPlaceKey } from "./chatPlace.ts"
-import { agentHistoryHref } from "./agentHistoryPlace.ts"
+import { agentHistoryHref, SUMMARIES_OF } from "./agentHistoryPlace.ts"
 import type { ChatSession, ChatView, Outcome } from "./session.ts"
 
 /** A tab may already be showing this chat or agent at a different place. Always visit the new URL. */
@@ -50,10 +50,12 @@ export function OpenAgentHistory({
   event?: string
 }) {
   const { open, wide } = useOpenHistoryLink()
+  const viewer = useSyncExternalStore(session.subscribe, () => session.snapshot().lcmViewer)
   const view = session.snapshot()
   const turn = slotId ?? view.entries.find((e) => e.version.id === versionId)?.slotId
   const href = agentHistoryHref(session.id, {
     fork: view.forkId,
+    viewer,
     stageId,
     ...(turn && versionId ? { turn, version: versionId } : {}),
     ...(attempt ? { attempt } : {}),
@@ -143,13 +145,15 @@ export function TurnWorkSummaries({
 export function HistoryMessage({ session, view }: { session: ChatSession; view: ChatView }) {
   const [slot] = usePlaceParam(useChatPlaceKey("slot"), "")
   const [version, setVersion] = usePlaceParam(useChatPlaceKey("version"), "")
-  if (!slot || !version || !view.forkId) return null
+  const [viewer] = usePlaceParam(SUMMARIES_OF, "")
+  if (!slot || !version || !view.forkId || viewer !== (view.lcmViewer ?? "")) return null
   const entry = view.entries.find((e) => e.slotId === slot)
   if (!entry || entry.version.id === version) return null
   return (
     <HistorySwipe
-      key={`${view.forkId}/${slot}/${version}`}
+      key={`${view.forkId}/${slot}/${version}/${viewer}`}
       session={session}
+      viewer={view.lcmViewer}
       forkId={view.forkId}
       slotId={entry.slotId}
       versionId={version as VersionId}
@@ -160,12 +164,14 @@ export function HistoryMessage({ session, view }: { session: ChatSession; view: 
 
 function HistorySwipe({
   session,
+  viewer,
   forkId,
   slotId,
   versionId,
   close
 }: {
   session: ChatSession
+  viewer: EntityId | null
   forkId: ForkId
   slotId: SlotId
   versionId: VersionId
@@ -176,7 +182,15 @@ function HistorySwipe({
     let active = true
     void session
       .call((client) =>
-        client("ReadAgentHistoryEvent", { chatId: session.id, forkId, slotId, versionId, stageId: "", eventId: "story" })
+        client("ReadAgentHistoryEvent", {
+          chatId: session.id,
+          forkId,
+          ...(viewer ? { viewer } : {}),
+          slotId,
+          versionId,
+          stageId: "",
+          eventId: "story"
+        })
       )
       .then((result) => {
         if (active) setRead(result)
@@ -184,7 +198,7 @@ function HistorySwipe({
     return () => {
       active = false
     }
-  }, [session, forkId, slotId, versionId])
+  }, [session, forkId, viewer, slotId, versionId])
   return (
     <Dialog
       open
