@@ -756,6 +756,28 @@ describe("detached workshop work", () => {
     }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
   })
 
+  it.live("a completed parent without the retained launch cannot authorize another request", () => {
+    const config = testConfig()
+    return Effect.gen(function* () {
+      const script = scripted({ parent, child: () => "Finished." })
+      const { api, chat, events } = yield* workshop(script.handler)
+      yield* api.SetWorkshopGrant({ chatId: chat.id, capability: grant, mode: "allow" })
+      const { versionId } = yield* task(api, chat, "launch")
+      yield* eventually(() => finished(events, versionId)?.status === "complete")
+      const row = yield* terminal(api, versionId)
+      const reader = yield* Reader
+      const userId = (yield* api.Whoami()).id
+      const { rolloutId } = yield* reader.RolloutMaterial({ userId, versionId })
+      const check = () =>
+        reader.DetachedPosition({ userId, versionId, rolloutId, childId: row.rolloutId, verifiedVersion: null })
+      assert.isNotNull(yield* check())
+      yield* fixtureSql(config.dataDir, [
+        { sql: "UPDATE rollout_payloads SET transcript_json='[]' WHERE rollout_id=?", params: [rolloutId] }
+      ])
+      assert.isNull(yield* check())
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
+  })
+
   it.live("a forged detached flag cannot bypass the default Off permission", () => {
     const config = testConfig()
     return Effect.gen(function* () {
@@ -768,7 +790,65 @@ describe("detached workshop work", () => {
     }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
   })
 
-  it.live("restart interrupts without rerunning and only the origin fork receives its terminal report", () => {
+  it.live("an edited and amended launch keeps running and pages a failed report without losing the tail", () => {
+    const config = testConfig()
+    return Effect.gen(function* () {
+      const script = scripted({
+        parent,
+        child: (messages) =>
+          toolTexts(messages).length
+            ? "First line " + "<".repeat(4200) + " last line"
+            : { call: { name: "report_progress", args: { text: "Working" }, id: "progress" } }
+      })
+      script.hold(0)
+      const { api, chat, events, mock } = yield* workshop(script.handler)
+      yield* api.SetWorkshopGrant({ chatId: chat.id, capability: grant, mode: "allow" })
+      const { versionId, slotId } = yield* task(api, chat, "launch")
+      yield* eventually(() => finished(events, versionId)?.status === "complete" && script.isHeld(), 5000)
+      const entry = yield* api.SelectVersion({ slotId, versionId, expectedVersionId: versionId })
+      const block = entry.version.blocks?.find((b) => b.kind === "text")
+      assert(block?.kind === "text")
+      const edited = yield* api.EditVersion({
+        slotId,
+        sourceVersionId: versionId,
+        expectedRowVersion: entry.rowVersion,
+        blockEdits: [{ message: block.message, part: block.part, text: "Edited." }]
+      })
+      yield* api.AmendVersion({
+        versionId: edited.version.id,
+        expectedRowVersion: edited.version.rowVersion,
+        blockEdits: [{ message: block.message, part: block.part, text: "Amended." }]
+      })
+      script.hold(null)
+      const row = yield* terminal(api, versionId)
+      assert.strictEqual(row.status, "done")
+      // A failure after a text turn can end with an empty assistant message.
+      yield* fixtureSql(config.dataDir, [
+        { sql: "UPDATE rollouts SET status='failed', error='Synthetic <error>' WHERE id=?", params: [row.rolloutId] },
+        {
+          sql: `UPDATE rollout_payloads SET transcript_json=json_insert(transcript_json,'$[#]',json('{"role":"assistant","content":[]}')) WHERE rollout_id=?`,
+          params: [row.rolloutId]
+        }
+      ])
+      for (const prompt of ["first page", "second page", "no more"]) {
+        const next = yield* task(api, chat, prompt)
+        yield* eventually(() => finished(events, next.versionId)?.status === "complete")
+        const messages = JSON.stringify(parents(mock.requests()).at(-1)!.messages)
+        assert.include(messages, "1 pending")
+        assert.include(messages, "Synthetic &lt;error&gt;")
+        assert.lengthOf(messages.match(/First line/g) ?? [], 1)
+        if (prompt === "first page") {
+          assert.include(messages, "Report continues")
+          assert.notInclude(messages, "last line")
+        } else {
+          assert.lengthOf(messages.match(/last line/g) ?? [], 1)
+          assert.lengthOf(messages.match(/&lt;/g) ?? [], 4201)
+        }
+      }
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
+  })
+
+  it.live("restart interrupts without rerunning and forks inherit only already finished tasks", () => {
     const config = testConfig()
     return Effect.gen(function* () {
       const script = scripted({ parent, child: () => "Partial stanza" })
@@ -781,13 +861,17 @@ describe("detached workshop work", () => {
       yield* fixtureSql(config.dataDir, [
         { sql: "UPDATE rollouts SET status = 'running', completed_at = NULL WHERE id = ?", params: [row.rolloutId] }
       ])
-      yield* (yield* Writer).InterruptRollouts()
-      assert.strictEqual((yield* terminal(api, versionId)).status, "stopped")
       const main = chat.currentForkId!
       const sibling = yield* api.CreateFork({ chatId: chat.id, fromForkId: main, atSlotId: slotId })
+      yield* (yield* Writer).InterruptRollouts()
+      assert.strictEqual((yield* terminal(api, versionId)).status, "stopped")
       const other = yield* task(api, sibling.chat, "sibling")
       yield* eventually(() => finished(events, other.versionId)?.status === "complete")
       assert.notInclude(JSON.stringify(parents(mock.requests()).at(-1)!.messages), "Partial stanza")
+      const later = yield* api.CreateFork({ chatId: chat.id, fromForkId: main, atSlotId: slotId })
+      const inherited = yield* task(api, later.chat, "later branch")
+      yield* eventually(() => finished(events, inherited.versionId)?.status === "complete")
+      assert.include(JSON.stringify(parents(mock.requests()).at(-1)!.messages), "Partial stanza")
       const sent = yield* posted(
         api.SendMessage({
           chatId: chat.id,

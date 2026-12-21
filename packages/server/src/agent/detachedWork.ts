@@ -40,6 +40,7 @@ export const detachedAllowed = (
   let verifiedVersion: string | null = null
   return Effect.gen(function* () {
     const { userId, chatId, rolloutId, versionId, reader } = ctx
+    const parentModel = ctx.subagentHost?.input.generation.model
     const position = yield* reader.DetachedPosition({ userId, rolloutId, versionId, childId, verifiedVersion })
     if (!position || !(yield* detachedGrant(ctx, registries))) return false
     verifiedVersion = position.verifiedVersion
@@ -49,11 +50,11 @@ export const detachedAllowed = (
         chatId,
         forkId: position.forkId,
         leafSlotId: position.leafSlotId,
-        ...(ctx.subagentHost?.input.generation.model
+        ...(parentModel
           ? {
               sameBinding: {
-                connection: ctx.subagentHost.input.generation.model.connectionId,
-                model: ctx.subagentHost.input.generation.model.modelId
+                connection: parentModel.connectionId,
+                model: parentModel.modelId
               }
             }
           : {})
@@ -63,7 +64,7 @@ export const detachedAllowed = (
       typeAllowed(at) &&
       at.entries.some((e) => {
         // "same" refers to the launching reply, independent of later model switches.
-        const allowed = e.model ?? ctx.subagentHost?.input.generation.model
+        const allowed = e.model ?? parentModel
         return allowed?.modelId === model.modelId && allowed.connectionId === model.connectionId
       })
     )
@@ -87,17 +88,22 @@ export const detachedStarted = (row: SubagentRow): ToolOutput => ({
 export const detachedReports = (reader: Reader["Service"], userId: ToolContext["userId"], rolloutId: string) =>
   reader.DetachedReports({ userId, rolloutId }).pipe(
     Effect.map((rows) =>
-      rows.map(({ id, handle, status, text }): AgentMessage => ({
-        role: "rpApp",
-        timestamp: Date.now(),
-        detachedReport: id,
-        report: { callId: id, handle },
-        content: toolDataPage(text, {
-          frame: `Detached task ${handle} (${status}).`,
+      rows.map(({ id, handle, status, text, pending, offset }, index): AgentMessage => {
+        const page = toolDataPage(text, {
+          frame: `Detached task ${handle} (${status}).${offset ? " Continued report." : ""}${index === 0 ? ` ${pending} pending, showing ${rows.length}.` : ""}`,
           limit: Math.floor(TOOL_RESULT_CHARS / rows.length),
-          more: () => "[Report shortened. The full report is in Steps.]"
-        }).text
-      }))
+          more: () => "[Report continues on a later reply. The full report is in Steps.]"
+        })
+        return {
+          role: "rpApp",
+          timestamp: Date.now(),
+          detachedReport: id,
+          detachedOffset: offset,
+          ...(page.end < text.length ? { detachedNext: offset + page.end } : {}),
+          report: { callId: id, handle },
+          content: page.text
+        }
+      })
     ),
-    Effect.orElseSucceed(() => [])
+    Effect.catchCause((cause) => Effect.logWarning("Reading detached task reports failed", cause).pipe(Effect.as([])))
   )

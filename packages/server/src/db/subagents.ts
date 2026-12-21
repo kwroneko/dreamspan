@@ -423,9 +423,10 @@ const statusOf = (status: string, steps: ReadonlyArray<ChildStep>, error: string
           : "stopped"
 
 /** The last text a transcript's model turns hold: what a subagent had of its report. */
-const lastText = (messages: ReadonlyArray<AgentMessage>): string | null => {
+export const lastText = (messages: ReadonlyArray<AgentMessage>): string | null => {
   // A fork's own turns only: before its task is its parent's conversation (spec/SUBAGENTS.md §2.3).
-  for (let i = messages.length - 1; i >= forkStart(messages); i--) {
+  const start = forkStart(messages)
+  for (let i = messages.length - 1; i >= start; i--) {
     const m = messages[i]!
     if (m.role !== "assistant") continue
     const text = m.content.flatMap((p) => (p.type === "text" && p.text.trim() ? [p.text] : [])).join("")
@@ -433,6 +434,9 @@ const lastText = (messages: ReadonlyArray<AgentMessage>): string | null => {
   }
   return null
 }
+
+export const detachedReportText = (messages: ReadonlyArray<AgentMessage>, status: string, error: string | null) =>
+  [status === "failed" && error ? `Error: ${error}` : null, lastText(messages)].filter(Boolean).join("\n\n")
 
 /**
  * A child as its row shows it, from its rollout, snapshot, transcript and ledger rows. `earlier`:
@@ -480,7 +484,9 @@ const rowOf = (r: ChildRecord, earlier: ReadonlyArray<ChildRecord> = []): Subage
     cost: running ? null : costOf([r, ...earlier]),
     ...(earlier.length > 0 ? { resumed: true } : {}),
     ...(line ? { progress: line } : {}),
-    ...(sub?.detached ? { detached: true, ...(!running ? { report: lastText(messages) ?? "" } : {}) } : {}),
+    ...(sub?.detached
+      ? { detached: true, ...(!running ? { report: detachedReportText(messages, r.status, r.error) } : {}) }
+      : {}),
     ...(sub?.background ? { background: true } : {}),
     ...(sub?.continued ? { continued: true } : {}),
     ...(sub?.context === "fork" ? { forked: true } : {}),

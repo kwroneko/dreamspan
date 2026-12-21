@@ -5123,6 +5123,7 @@ const WriteOpsLibraryOwn = RpcGroup.make(
       rolloutId: Schema.String,
       transcript: Schema.String,
       steps: Schema.Int,
+      detachedEvents: Schema.optionalKey(Schema.Boolean),
       contract: Schema.optionalKey(Schema.Struct({ outcome: Schema.NullOr(ContractOutcome), nudges: Schema.Int }))
     },
     success: Schema.Void,
@@ -7916,7 +7917,14 @@ const ReadOpsOwn = RpcGroup.make(
   Rpc.make("DetachedReports", {
     payload: { userId: UserId, rolloutId: Schema.String },
     success: Schema.Array(
-      Schema.Struct({ id: Schema.String, handle: Schema.String, status: Schema.String, text: Schema.String })
+      Schema.Struct({
+        id: Schema.String,
+        handle: Schema.String,
+        status: Schema.String,
+        text: Schema.String,
+        offset: Schema.Int,
+        pending: Schema.Int
+      })
     ),
     error: Schema.Union([NotFound, StorageError])
   }),

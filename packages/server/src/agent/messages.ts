@@ -48,6 +48,9 @@ declare module "@earendil-works/pi-agent-core" {
        * resumed run knows which reports it still waits for.
        */
       readonly detachedReport?: string
+      /** UTF-16 offsets into the original report. Only a contiguous prefix counts. */
+      readonly detachedOffset?: number
+      readonly detachedNext?: number
       readonly report?: { readonly callId: string; readonly handle: string }
       /** A background subagent's progress note (§4), by its handle. */
       readonly progress?: string

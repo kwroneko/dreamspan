@@ -106,7 +106,7 @@ import {
   missingTool,
   resolveDispatch
 } from "./dispatcher.ts"
-import { cutAnswersIn, forkStart, liveSuffix, nudgesIn, runProjection, sendOnlyTranscript } from "./messages.ts"
+import { cutAnswersIn, detachedLaunch, forkStart, liveSuffix, nudgesIn, runProjection, sendOnlyTranscript } from "./messages.ts"
 import { prefixWithoutHistory } from "./compaction.ts"
 import { contractAttempts, runOutcome } from "./contract.ts"
 import { loadedSet, loadPoints, selfLoaded, type Skill, type ToolLoadingWire } from "./toolLoading.ts"
@@ -2346,6 +2346,13 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                 rolloutId,
                 transcript: JSON.stringify(messages),
                 steps: countSteps(messages),
+                ...(final && workshop
+                  ? {
+                      detachedEvents: messages.some(
+                        (m) => detachedLaunch(m) || (m.role === "rpApp" && m.detachedReport)
+                      )
+                    }
+                  : {}),
                 ...(record && outcome ? { contract: { outcome, nudges: record.nudges } } : {})
               })
               .pipe(

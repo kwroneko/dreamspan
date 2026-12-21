@@ -12,6 +12,7 @@ import { inFork } from "./forkState.ts"
 import type { ReadOps } from "./ops.ts"
 import { sqlSnapshotMeta } from "./rolloutPayloadCodec.ts"
 import { activePathSlots } from "./thinkingPreservation.ts"
+import { detachedReportText } from "./subagents.ts"
 import { query } from "./tx.ts"
 
 export const makeDetachedReadHandlers = Effect.gen(function* () {
@@ -29,6 +30,7 @@ export const makeDetachedReadHandlers = Effect.gen(function* () {
         }>`
           SELECT c.id AS chat_id, f.id AS fork_id, f.tip_slot_id AS tip, v.slot_id, v.status, r.status AS parent
           FROM rollouts r JOIN chats c ON c.id = r.chat_id
+          JOIN users u ON u.id = c.owner_user_id AND u.disabled_at IS NULL
           JOIN forks f ON f.id = r.fork_id AND f.chat_id = c.id
           JOIN versions v ON v.rollout_id = r.id AND v.id = ${versionId}
           JOIN rollouts child ON child.spawned_by_rollout_id = r.id AND child.id = ${childId}
@@ -74,48 +76,86 @@ export const makeDetachedReadHandlers = Effect.gen(function* () {
           WHERE r.id = ${rolloutId} AND c.owner_user_id = ${userId} AND c.kind = 'workshop'
             AND c.deleted_at IS NULL AND f.deleted_at IS NULL AND r.spawned_by_rollout_id IS NULL`
         if (!run?.leaf_slot_id) return []
-        const jobs = yield* sql<{ id: string; handle: string; status: string; error: string | null }>`
-          SELECT r.id, r.agent_handle AS handle, r.status, r.error
-          FROM rollouts r JOIN rollout_payloads p ON p.rollout_id = r.id
-          WHERE r.chat_id = ${run.chat_id} AND r.fork_id = ${run.fork_id}
-            AND r.spawned_by_rollout_id IS NOT NULL AND r.status NOT IN ('running','created')
+        // A fork inherits a finished job only if the first split from its origin
+        // happened after completion. A later split cannot revive an earlier omission.
+        const jobs = yield* sql<{
+          id: string
+          handle: string
+          status: string
+          error: string | null
+          slot_id: string
+          ended: number
+        }>`
+          WITH RECURSIVE lineage(id, cutoff) AS (
+            SELECT ${run.fork_id}, NULL
+            UNION ALL
+            SELECT f.parent_fork_id, f.created_at FROM forks f JOIN lineage l ON l.id = f.id
+            WHERE f.parent_fork_id IS NOT NULL AND f.chat_id = ${run.chat_id}
+          )
+          SELECT r.id, r.agent_handle AS handle, r.status, r.error, parent.slot_id,
+            coalesce(r.completed_at, r.updated_at) AS ended
+          FROM rollouts r JOIN lineage l ON l.id = r.fork_id JOIN rollout_payloads p ON p.rollout_id = r.id
+          JOIN rollouts parent ON parent.id = r.spawned_by_rollout_id
+          WHERE r.chat_id = ${run.chat_id} AND r.status NOT IN ('running','created')
+            AND (l.cutoff IS NULL OR coalesce(r.completed_at, r.updated_at) < l.cutoff)
             AND json_extract(${sql.literal(sqlSnapshotMeta("p"))}, '$.subagent.detached') = 1
-          ORDER BY r.completed_at, r.id`
+          ORDER BY ended, r.id`
         if (!jobs.length) return []
         const path = yield* activePathSlots(sql, run.chat_id, run.leaf_slot_id).pipe(
           inFork(sql, run.chat_id, run.fork_id, run.leaf_slot_id)
         )
-        const versions = path.flatMap((p) => (p.visibleVersionId && !p.amendCount ? [p.visibleVersionId] : []))
+        const launchSlots = new Set(jobs.map((j) => j.slot_id))
+        if (!path.some((p) => p.visibleVersionId && launchSlots.has(p.slotId))) return []
+        const versions = path.flatMap((p) => (p.visibleVersionId ? [p.visibleVersionId] : []))
         const visible = new Set<string>()
-        const delivered = new Set<string>()
-        // Only app-owned fields count. A quoted handle, provider call id or model-generated
-        // text cannot claim a job. Resume keeps exactly the results it carried forward.
+        const receipts = new Map<string, Map<number, number | null>>()
+        // Check the selected transcript, including an edited copy or retained
+        // Resume. A different swipe has no launch. Skip unrelated earlier turns
+        // and use the final flush hint to avoid scanning large ordinary transcripts.
         for (const row of yield* sql<{ id: string; transcript_json: string }>`
           SELECT v.id, p.transcript_json FROM json_each(${JSON.stringify(versions)}) ids
           JOIN versions v ON v.id = ids.value JOIN rollout_payloads p ON p.rollout_id = v.rollout_id
-          WHERE instr(p.transcript_json, '"detached":true') OR instr(p.transcript_json, '"detachedReport":')`) {
+          WHERE (v.slot_id IN (SELECT value FROM json_each(${JSON.stringify([...launchSlots])}))
+            OR v.created_at >= ${jobs[0]!.ended})
+            AND coalesce(json_extract(p.sent_meta_json, '$.detachedEvents'),
+              instr(p.transcript_json, '"detached":true') OR instr(p.transcript_json, '"detachedReport":'))`) {
           const messages = JSON.parse(row.transcript_json) as AgentMessage[]
           const { after, through } = messageBounds(messages, row.id, true)
           for (const m of messages.slice(after + 1, through + 1)) {
-            if (m.role === "rpApp" && m.detachedReport) delivered.add(m.detachedReport)
-            if (m.role !== "toolResult" || m.toolName !== "agent" || m.isError) continue
-            const child = (m.details as { subagent?: { detached?: boolean; rolloutId: string } } | null)?.subagent
-            if (child?.detached) visible.add(child.rolloutId)
+            if (m.role === "rpApp" && m.detachedReport) {
+              let pages = receipts.get(m.detachedReport)
+              if (!pages) receipts.set(m.detachedReport, (pages = new Map()))
+              pages.set(m.detachedOffset ?? 0, m.detachedNext ?? null)
+            }
+            const child = detachedLaunch(m)
+            if (child) visible.add(child)
           }
         }
-        const pending = jobs.filter((j) => visible.has(j.id) && !delivered.has(j.id)).slice(0, 4)
-        return yield* Effect.forEach(pending, (job) =>
+        const pending = jobs.flatMap((job) => {
+          if (!visible.has(job.id)) return []
+          const pages = receipts.get(job.id)
+          let offset = 0
+          while (pages?.has(offset)) {
+            const next = pages.get(offset)
+            if (next === null) return []
+            if (next === undefined || next <= offset) break
+            offset = next
+          }
+          return [{ job, offset }]
+        })
+        return yield* Effect.forEach(pending.slice(0, 4), ({ job, offset }) =>
           Effect.gen(function* () {
             const [row] = yield* sql<{ transcript_json: string | null }>`
             SELECT transcript_json FROM rollout_payloads WHERE rollout_id = ${job.id}`
             const messages = JSON.parse(row?.transcript_json ?? "[]") as AgentMessage[]
-            const last = messages.findLast((m) => m.role === "assistant")
-            const text = last?.content.flatMap((p) => (p.type === "text" ? [p.text] : [])).join("") ?? ""
+            const text = detachedReportText(messages, job.status, job.error)
             return {
               id: job.id,
               handle: job.handle,
               status: job.error === LIMIT_STOP ? "limit" : job.status,
-              text: text.slice(0, TOOL_RESULT_CHARS + 1)
+              pending: pending.length,
+              offset,
+              text: text.slice(offset, offset + TOOL_RESULT_CHARS + 1)
             }
           })
         )
