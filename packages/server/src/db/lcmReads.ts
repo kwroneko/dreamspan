@@ -25,7 +25,7 @@ import { imagesMatch } from "./lcmImages.ts"
 import { lcmPath } from "./lcmPath.ts"
 import { firstStagePosition } from "./stageAudience.ts"
 import { stageDependencies, stageInputStamp } from "./stageInputs.ts"
-import { agentToken, audienceIds, knownVersions } from "./lcmAudience.ts"
+import { agentToken, audienceIds, inputsKnown, knownVersions } from "./lcmAudience.ts"
 
 const summaryRows = (
   sql: SqlClient.SqlClient,
@@ -856,7 +856,12 @@ export const readSummary = (
         let privateFrom: number | null | undefined
         for (const pin of dependency?.stagePrior ?? []) {
           if (!fresh) break
-          const prior = yield* read(pin.id).pipe(Effect.catchTag("NotFound", () => Effect.succeed(null)))
+          let prior = yield* read(pin.id).pipe(Effect.catchTag("NotFound", () => Effect.succeed(null)))
+          if (prior && !agentToken(prior.audience) && prior.revisionId !== pin.revision)
+            prior = yield* readSummary(sql, userId, pin.id, pin.revision, new Map(), shown).pipe(
+              Effect.catchTag("NotFound", () => Effect.succeed(null))
+            )
+          if (prior && !(yield* inputsKnown(sql, prior.id, audienceIds(row.audience_json!), fork))) fresh = false
           if (!prior?.fresh || prior.revisionId !== pin.revision || prior.status === "superseded") fresh = false
           else if (!agentToken(prior.audience)) {
             if (privateFrom === undefined)

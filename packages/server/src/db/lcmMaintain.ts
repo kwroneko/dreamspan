@@ -350,9 +350,17 @@ export const maintain = (
       ? layer.summaries.filter((s) => s.fresh && (!s.audience || audienceKey(s.audience) !== audience))
       : []
     for (const s of inherited) authorized?.add(s.id)
+    const layerCost = layer.summaries.reduce(
+      (n, summary) => n + (summary.content === "" ? 0 : tokensOf({ content: summaryBlock(summary) })),
+      0
+    )
+    const combine = inherited.length < layer.summaries.length || layerCost > options.budget.maximum
     const plan = options.planner.plan({
       ...(authorized ? { authorized } : {}),
-      summaries: [...candidates, ...inherited.map((s) => ({ ...s, protected: true, batchLive: false }))],
+      summaries: [
+        ...candidates,
+        ...(combine ? inherited : []).map((s) => ({ ...s, protected: true, batchLive: false }))
+      ],
       layer: layer.summaries,
       liveJobs: jobs.map((j) => ({
         level: j.level,
@@ -370,10 +378,7 @@ export const maintain = (
         eagerMinChildren: 2,
         absorbMaxChildren: fanout * 2,
         // Each summary is its own message (`summaryBlock`), as the assembly sends it.
-        layerCost: layer.summaries.reduce(
-          (n, summary) => n + (summary.content === "" ? 0 : tokensOf({ content: summaryBlock(summary) })),
-          0
-        ),
+        layerCost,
         layerTarget: options.budget.target,
         layerMax: options.budget.maximum,
         lastFinishedEager: last?.eager === 1

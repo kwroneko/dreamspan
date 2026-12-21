@@ -945,7 +945,13 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
           ...(row.images_json !== "[]" ? { images: JSON.parse(row.images_json) } : {}),
           ...(row.attachments_json !== "[]" ? { attachments: JSON.parse(row.attachments_json) } : {}),
           ...(row.library_json !== "[]" ? { library: JSON.parse(row.library_json) } : {}),
-          ...(row.reminders_json !== "[]" ? { reminders: JSON.parse(row.reminders_json) } : {}),
+          // A common summary must not inherit the persistent Writer's handoffs or private turn notes.
+          ...(row.reminders_json !== "[]" &&
+          (!settings.summaryBefore ||
+            settings.persistentHistory ||
+            (settings.workshopHistory && Boolean(row.workshop_transcript)))
+            ? { reminders: JSON.parse(row.reminders_json) }
+            : {}),
           macroMode: row.macro_mode,
           frozen: row.frozen_macros === null ? null : (JSON.parse(row.frozen_macros) as Record<string, string>),
           written: row.written === 1,
@@ -1377,7 +1383,7 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
       }),
     preset: (chain) =>
       Effect.gen(function* () {
-        if (settings.presetOverride) {
+        if (settings.presetOverride && !chain.summary) {
           const override = settings.presetOverride
           if (isBuiltinRef(override.ref)) {
             const builtin = getBuiltinPreset(override.ref)

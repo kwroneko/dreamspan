@@ -11,9 +11,9 @@ export const stageInputStamp = (sql: SqlClient.SqlClient, token: string, version
     const stage = tokenStage(token)
     const rows = yield* sql`SELECT v.id, r.rollout_id, v.rollout_id AS combined,
       (SELECT json_group_array(json_array(t.id,t.kind,t.content) ORDER BY t.created_at,t.id)
-        FROM turn_reminders t WHERE t.version_id=v.id AND t.slot_id=v.slot_id AND t.stage_id=${stage}) AS reminders
+        FROM turn_reminders t WHERE t.chat_id=s.chat_id AND t.version_id=v.id AND t.slot_id=v.slot_id AND t.stage_id=${stage}) AS reminders
     FROM json_each(${JSON.stringify(versions)}) j
-      JOIN versions v ON v.id=j.value
+      JOIN versions v ON v.id=j.value JOIN slots s ON s.id=v.slot_id
       LEFT JOIN stage_rollouts r ON r.version_id=v.id AND r.stage_id=${stage} ORDER BY j.key`
     return createHash("sha256")
       .update(JSON.stringify([token, rows]))

@@ -10,7 +10,7 @@ import type { Bin } from "./bin.ts"
 import { readSummary } from "./lcmReads.ts"
 import { requestImages, shownImages } from "./lcmImages.ts"
 import { stageInputStamp } from "./stageInputs.ts"
-import { agentToken, audienceIds } from "./lcmAudience.ts"
+import { agentToken, audienceIds, audienceKey, inputsKnown } from "./lcmAudience.ts"
 import { lcmPath } from "./lcmPath.ts"
 import { followsInDisplay, lcmView, placesOf, positionIn } from "./lcmDisplay.ts"
 import type { Summary } from "@dreamspan/shared/lcm.ts"
@@ -115,7 +115,14 @@ export const makeLcmWriteHandlers = (bin: Bin) =>
             if (stamp !== request.summaryJob.stageInputs)
               return yield* refused("The selected stage attempt changed during compaction")
             for (const pin of request.summaryJob.stagePrior ?? []) {
-              const prior = yield* readSummary(sql, userId, pin.id)
+              let prior = yield* readSummary(sql, userId, pin.id)
+              if (!agentToken(prior.audience) && prior.revisionId !== pin.revision)
+                prior = yield* readSummary(sql, userId, pin.id, pin.revision)
+              if (
+                stageIds &&
+                !(yield* inputsKnown(sql, prior.id, stageIds, yield* viewAt(sql, job.chat_id, job.last_slot_id)))
+              )
+                return yield* refused("The selected view changed during compaction")
               if (!prior.fresh || prior.revisionId !== pin.revision || prior.status === "superseded")
                 return yield* refused("The preceding agent summaries changed during compaction")
             }
@@ -328,6 +335,8 @@ export const makeLcmWriteHandlers = (bin: Bin) =>
           yield* sql`UPDATE summaries SET sealed = 1 WHERE id = ${id}`
           for (const summaryId of supersede) {
             const protectedSummary = yield* readSummary(sql, userId, summaryId)
+            if ((protectedSummary.audience ? audienceKey(protectedSummary.audience) : null) !== job.audience_json)
+              continue
             if (protectedSummary.origin === "user" || protectedSummary.origin === "imported") continue
             yield* choose(job.chat_id, summaryId, "summary_superseded", id)
           }

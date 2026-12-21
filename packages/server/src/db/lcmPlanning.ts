@@ -252,7 +252,7 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
         )
         const scopeModel = replyModel ?? usable
         const scope = compactionScopeForModel(scopeModel)
-        let layer = yield* selectSummaryLayer(sql, userId, chatId, leafSlotId, false, view, false, scope)
+        let layer = yield* selectSummaryLayer(sql, userId, chatId, leafSlotId, false, view, !!token, scope)
         // Account for valid active root provider-native compactions so LCM does not re-summarize turns
         // already covered by an active Anthropic signed or OpenAI encrypted compaction.
         // Disabled for speaker-restricted separate-context views (`audience !== null`).
@@ -430,7 +430,9 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
             : null
         const backlog = wide?.applies ? { leafInput: wide.chunk, target: wide.length } : undefined
         const partialBatch = total > windowMax
-        const available = partialBatch ? yield* selectSummaryLayer(sql, userId, chatId, leafSlotId, true, view) : layer
+        const available = partialBatch
+          ? yield* selectSummaryLayer(sql, userId, chatId, leafSlotId, true, view, !!token, scope)
+          : layer
         const remaining = path.filter((s) => s.position > Math.max(available.cursorDepth, layer.cursorDepth))
         const settled = (r: {
           chunks: ReadonlyArray<unknown>
@@ -492,6 +494,7 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
         const deferToInlineCompaction =
           !identities &&
           useNativeCompaction &&
+          (context || !contexts.some((c) => c.stage.kind === "reply" && c.stage.continuity === "persistent")) &&
           replyCompactionStrategy?.mode === "inline_threshold" &&
           (!context || (!result.over && windowMax >= replyCompactionStrategy.minThreshold))
         const keepTurnPairs = !identities && useNativeCompaction && replyCompactionStrategy?.mode === "on_demand"
@@ -593,7 +596,7 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
             SELECT input_child_ids FROM summarization_jobs WHERE id = ${jobId}`
           const selected =
             token && allIds
-              ? (yield* selectSummaryLayer(sql, userId, job.chatId, job.leafSlotId, true, { identities: allIds }))
+              ? (yield* selectSummaryLayer(sql, userId, job.chatId, job.leafSlotId, true, { identities: allIds }, true))
                   .summaries
               : []
           for (const id of JSON.parse(declared?.input_child_ids ?? "[]") as Array<string>)
@@ -609,7 +612,13 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
           if (token) {
             const privateFrom = yield* firstStagePosition(sql, job.chatId, job.lastSlotId, token)
             if (
-              children.some((s) => !s.fresh || (!agentToken(s.audience) && privateFrom !== null && s.to > privateFrom))
+              children.some(
+                (s) =>
+                  !s.fresh ||
+                  ((s.audience ? audienceKey(s.audience) : null) !== job.audience &&
+                    !selected.some((part) => part.id === s.id && part.revisionId === s.revisionId)) ||
+                  (!agentToken(s.audience) && privateFrom !== null && s.to > privateFrom)
+              )
             )
               return yield* new AssemblyFailed({
                 reason: "invalid_document",
@@ -686,7 +695,16 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
           replyModel.connectionId === summaryModel.connectionId
         const onDemandNativeSupported =
           replyModel !== null && nativeCompactionStrategy(replyModel)?.mode === "on_demand"
-        const liveCompactionPrefix = job.level === 1 && settings.withPreset !== "raw" && sameSummaryModel && !identities
+        // The common story still serves per-turn consumers of a workflow with a persistent Writer.
+        // Its plain summaries cannot use that Writer's private native prefix or declarations.
+        const ordinaryStoryOnly =
+          !token &&
+          !transcriptSummary &&
+          (yield* stageContexts(sql, userId, yield* stageStateAt(sql, job.chatId, job.leafSlotId))).some(
+            (c) => c.stage.kind === "reply" && c.stage.continuity === "persistent"
+          )
+        const liveCompactionPrefix =
+          !ordinaryStoryOnly && job.level === 1 && settings.withPreset !== "raw" && sameSummaryModel && !identities
         const liveWorkshopPrefix = transcriptSummary && liveCompactionPrefix
         const liveReplyCompaction =
           !transcriptSummary && liveCompactionPrefix && useNativeCompaction && onDemandNativeSupported

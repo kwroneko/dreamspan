@@ -115,6 +115,10 @@ lcmTest("a private parent can condense inherited parts and becomes stale when a 
     ])
     assert.isFalse((yield* parent()).fresh)
     assert.isTrue((yield* h.reader.GetSummary({ userId, summaryId: a.id })).fresh)
+    // The vanished coverage must be planned again from originals as soon as the agent needs room.
+    const extra = yield* h.append("Big next turn. ".repeat(1700))
+    const recovery = yield* h.reader.PlanSummaries({ ...position, leafSlotId: extra.slotId, audience, reason: "reply" })
+    assert.strictEqual(recovery.chunks[0]?.inputs[0]?.slotId, rows[0]!.slotId)
   })
 )
 
@@ -131,5 +135,18 @@ lcmTest("later prose coverage does not move a persistent stage's boundary when i
     const later = yield* plan()
     assert.deepStrictEqual(JSON.parse(later.maintenancePins!).inherited, [[a.id, a.revisionId]])
     assert.isEmpty(later.chunks)
+  })
+)
+
+lcmTest("activation alone never condenses inherited leaves at fanout when the layer fits", (server) =>
+  Effect.gen(function* () {
+    const { h, position, audience, rows, chat, userId } = yield* setup(server)
+    const inputs = rows.map((r) => ({ slotId: r.slotId, versionId: r.version.id, amendCount: 0 }))
+    for (const start of [0, 2, 4])
+      yield* completeFixture(h.dataDir, h.writer, userId, chat.id, inputs.slice(start, start + 2))
+    const plan = yield* h.reader.PlanSummaries({ ...position, audience, reason: "reply" })
+    assert.lengthOf(JSON.parse(plan.maintenancePins!).inherited, 3)
+    assert.isEmpty(plan.condensations)
+    assert.isEmpty(plan.chunks)
   })
 )
