@@ -7928,7 +7928,7 @@ const ReadOpsOwn = RpcGroup.make(
     error: StorageError
   }),
   Rpc.make("ListSelectedSubagents", {
-    payload: { userId: UserId, rolloutId: Schema.String },
+    payload: { userId: UserId, rolloutId: Schema.String, handle: Schema.optionalKey(Schema.String) },
     success: Schema.Array(SubagentRow),
     error: Schema.Union([NotFound, StorageError])
   }),

@@ -87,6 +87,9 @@ describe("persistent Workshop subagents", () => {
         [],
         " summarized marker"
       )
+      const listed = yield* turn({ call: { name: "list_agents", id: "1", args: {} } })
+      assert.include(listed.results[0], "research-1")
+      assert.include(listed.results[0], "scout")
       const last = yield* turn(message("third question"))
       assert.include(JSON.stringify(last.body.messages), "summarized marker")
       assert.notInclude(JSON.stringify(last.body.messages), "Middle report.")

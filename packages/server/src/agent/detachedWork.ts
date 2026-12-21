@@ -26,14 +26,19 @@ export const detachedGrant = (
     Effect.orElseSucceed(() => false)
   )
 
-export const detachedAllowed = (ctx: ToolContext, model: ModelInput, type: string, registries: CapabilityRegistries) =>
+export const detachedAllowed = (
+  ctx: ToolContext,
+  model: ModelInput,
+  typeAvailable: (types: SubagentModelsAt["types"]) => boolean,
+  registries: CapabilityRegistries
+) =>
   Effect.gen(function* () {
     const { userId, chatId, rolloutId, versionId, reader } = ctx
     const position = yield* reader.DetachedPosition({ userId, rolloutId, versionId })
     if (!position || !(yield* detachedGrant(ctx, registries))) return false
     const at = JSON.parse(yield* reader.SubagentModelsAt({ userId, chatId, ...position })) as SubagentModelsAt
     return (
-      !at.types.some((t) => t.id === type && t.off) &&
+      typeAvailable(at.types) &&
       at.entries.some((e) => {
         const allowed = e.model ?? at.same
         return allowed?.modelId === model.modelId && allowed.connectionId === model.connectionId

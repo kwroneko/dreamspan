@@ -305,6 +305,7 @@ const running = new Map<
   {
     readonly userId: string
     readonly stop: (byParent?: boolean) => void
+    readonly detachedRow?: () => SubagentRow
     readonly mailbox: Mailbox
     readonly done: Deferred.Deferred<void>
   }
@@ -1303,7 +1304,7 @@ interface ChildSnapshot {
   readonly agent?: { readonly tools?: ReadonlyArray<FrozenTool>; readonly cardSkills?: ReadonlyArray<Skill> }
   readonly subagent?: Pick<
     SubagentSnapshot,
-    "caps" | "type" | "context" | "fork" | "workspace" | "instructions" | "task"
+    "caps" | "type" | "context" | "fork" | "workspace" | "instructions" | "task" | "detached"
   >
 }
 
@@ -1655,7 +1656,13 @@ const runChild = (ctx: ToolContext, host: Host, start: ChildStart): Effect.Effec
     }
     const authorize =
       start.row.detached && generation.model
-        ? detachedAllowed(ctx, generation.model, start.row.type, execution)
+        ? detachedAllowed(
+            ctx,
+            generation.model,
+            (edits) =>
+              offeredTypes(execution.subagentTypes.list(), edits, "workshop").some((t) => t.id === start.row.type),
+            execution
+          )
         : undefined
     const childRun: AgentRun = {
       plan: { strategy: "agent", tools: tools.map((t) => t.id), contract: "final_text", turnCap: caps.requests },
@@ -1935,6 +1942,7 @@ const runChild = (ctx: ToolContext, host: Host, start: ChildStart): Effect.Effec
     const done = Deferred.makeUnsafe<void>()
     running.set(rolloutId, {
       userId,
+      ...(start.row.detached ? { detachedRow: () => row } : {}),
       stop: (byParent) => {
         if (!stopped) cancelled = byParent === true
         stopped = true
@@ -2275,15 +2283,28 @@ const resumeBackground = (ctx: ToolContext, tool: RolloutTool<never>, args: unkn
  */
 const carrying = new Map<string, Deferred.Deferred<void>>()
 
-export const controlTools = makeControlTools((ctx, callId, row) =>
-  Effect.gen(function* () {
-    const pending = carrying.get(row.rolloutId)
-    if (pending) yield* Deferred.await(pending)
-    const target = ctx.subagentHost?.children.get(callId)
-    if (!target || target.handle !== row.handle) return false
-    if (target.status !== "running" && target.status !== "waiting" && target.status !== "queued") return true
-    return stopSubagent(ctx.userId, target.rolloutId, true)
-  })
+export const controlTools = makeControlTools(
+  (ctx, callId, row) =>
+    Effect.gen(function* () {
+      const pending = carrying.get(row.rolloutId)
+      if (pending) yield* Deferred.await(pending)
+      const target = ctx.subagentHost?.children.get(callId)
+      if (!target || target.handle !== row.handle) return false
+      if (target.status !== "running" && target.status !== "waiting" && target.status !== "queued") return true
+      return stopSubagent(ctx.userId, target.rolloutId, true)
+    }),
+  (userId, id) => {
+    const child = running.get(id)
+    if (!child?.detachedRow || child.userId !== userId) return undefined
+    return {
+      row: child.detachedRow(),
+      finish: (cancel) =>
+        Effect.gen(function* () {
+          if (cancel) child.stop(true)
+          yield* Deferred.await(child.done)
+        })
+    }
+  }
 )
 
 interface MessageArgs {
@@ -2412,7 +2433,6 @@ const messageSubagent = (ctx: ToolContext, args: MessageArgs): Effect.Effect<Too
     if (found.value === "ambiguous")
       return refuse(`More than one subagent matches ${name}. Use a unique handle or name.`)
     if (found.value === null) return refuse(`No subagent ${name} in this conversation.`)
-    if (found.value.row.detached) return refuse("Detached tasks cannot accept messages or follow-ups.")
     // Being carried on with the resumed reply: the message goes to the run that carries it on.
     const pending = carrying.get(found.value.rolloutId)
     if (pending) {
@@ -2421,6 +2441,7 @@ const messageSubagent = (ctx: ToolContext, args: MessageArgs): Effect.Effect<Too
       if (Option.isNone(found) || found.value === null || found.value === "ambiguous")
         return refuse("The app couldn't look the subagent up. Try again.")
     }
+    if (found.value.row.detached) return refuse("Detached tasks cannot accept messages or follow-ups.")
     // A call carried on from before a stop may already have been delivered: it never is twice.
     if (carried(host, ctx.toolCallId) && readBy(found.value.transcript, message.call))
       return { text: `Delivered to ${found.value.handle}.` }

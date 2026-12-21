@@ -218,7 +218,7 @@ const selectedSubagents = Effect.fnUntraced(function* (sql: SqlClient.SqlClient,
       inFork(sql, parent.chat_id, parent.fork_id, parent.slot_id)
     )
     const versions = path.flatMap((s) =>
-      s.slotId !== parent.slot_id && s.visibleVersionId ? [s.visibleVersionId] : []
+      s.slotId !== parent.slot_id && !s.amendCount && s.visibleVersionId ? [s.visibleVersionId] : []
     )
     // Most calls are pinned to a version in the child's compact snapshot metadata. Keep
     // large transcripts out of both workers unless we need legacy or Resume evidence.
@@ -273,7 +273,16 @@ const selectedSubagents = Effect.fnUntraced(function* (sql: SqlClient.SqlClient,
     }
     return true
   })
-  return latest
+  if (!latest.length) return latest
+  // Detached work belongs to its launching fork, even when a sibling inherited
+  // the launch message. Also cover retained calls reached through Resume.
+  const excluded = yield* sql<{ id: string }>`
+    SELECT r.id FROM rollouts r JOIN rollout_payloads p ON p.rollout_id = r.id
+    WHERE r.id IN (SELECT value FROM json_each(${JSON.stringify(latest.map((c) => c.id))}))
+      AND r.fork_id IS NOT ${parent.fork_id}
+      AND json_extract(${sql.literal(sqlSnapshotMeta("p"))}, '$.subagent.detached') = 1`
+  const hidden = new Set(excluded.map((r) => r.id))
+  return latest.filter((c) => !hidden.has(c.id))
 })
 
 export const resolveSubagent = Effect.fnUntraced(function* (
@@ -615,9 +624,9 @@ export const makeSubagentReadHandlers = Effect.gen(function* () {
         }
       }).pipe(query("FindSubagent")),
 
-    ListSelectedSubagents: ({ userId, rolloutId }) =>
+    ListSelectedSubagents: ({ userId, rolloutId, handle }) =>
       Effect.gen(function* () {
-        const latest = yield* selectedSubagents(sql, userId, rolloutId)
+        const latest = (yield* selectedSubagents(sql, userId, rolloutId)).filter((c) => !handle || c.handle === handle)
         if (!latest.length) return []
         const children = yield* childrenOf(
           sql,
@@ -626,8 +635,8 @@ export const makeSubagentReadHandlers = Effect.gen(function* () {
           latest.map((c) => c.id)
         )
         return children.map((child) => {
-          const { steps: _steps, ...row } = rowOf(child)
-          return row
+          const { steps: _steps, report: _report, ...row } = rowOf(child)
+          return { ...row, task: row.task.slice(0, 240) }
         })
       }).pipe(query("ListSelectedSubagents")),
 

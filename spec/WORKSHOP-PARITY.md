@@ -1,8 +1,6 @@
 # Workshop agent sessions and shared agent execution
 
-**Status** B1 implemented and obsolete as a proposal (ARCHITECTURE.md §16, “Persistent Workshop subagents”). Other sections remain proposed, 2026-12-21. The owner approved the direction, requested parallel tool calls in RP as well, and wants configurable prompting. Each implemented section becomes obsolete as a proposal when recorded in ARCHITECTURE.md.
-
-**B2 status** Implemented for attached Workshop children and obsolete as a proposal. See ARCHITECTURE.md §16, “Workshop parent controls and fork budgets”. Cross-turn discovery belongs to B1 and detached execution to B3.
+**Status** Sections A and B are implemented and obsolete as proposals, 2026-12-21. See ARCHITECTURE.md §16 for persistent Workshop subagents, parent controls, fork budgets and detached tasks. Other sections remain proposed. The owner approved the direction, requested parallel tool calls in RP as well, and wants configurable prompting. Each implemented section becomes obsolete as a proposal when recorded in ARCHITECTURE.md.
 
 ## Goal
 

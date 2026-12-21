@@ -6411,6 +6411,22 @@ const storage: Record<
       }),
       "NotFound"
     ),
+  ListSelectedSubagents: (reader, actor, owner) =>
+    refused(reader.ListSelectedSubagents({ userId: actor.user.id, rolloutId: owner.chat.rolloutId }), "NotFound"),
+  DetachedReports: (reader, actor, owner) =>
+    Effect.gen(function* () {
+      assert.isEmpty(yield* reader.DetachedReports({ userId: actor.user.id, rolloutId: owner.chat.rolloutId }))
+    }),
+  DetachedPosition: (reader, actor, owner) =>
+    Effect.gen(function* () {
+      assert.isNull(
+        yield* reader.DetachedPosition({
+          userId: actor.user.id,
+          rolloutId: owner.chat.rolloutId,
+          versionId: owner.chat.generatingId
+        })
+      )
+    }),
   FindSubagentByHandle: (reader, actor, owner) =>
     refused(
       reader.FindSubagentByHandle({

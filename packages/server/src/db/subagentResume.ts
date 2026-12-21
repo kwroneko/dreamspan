@@ -8,7 +8,7 @@ import { SqlClient } from "effect/sql"
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import { ownedModel } from "./generationSettings.ts"
 import { NotFound, type WriteOps } from "./ops.ts"
-import { cloneRolloutPayload } from "./rolloutPayloadCodec.ts"
+import { cloneRolloutPayload, sqlSnapshotMeta } from "./rolloutPayloadCodec.ts"
 import { chainOf, replySubagents, resolveSubagent, spendOf } from "./subagents.ts"
 import { transaction } from "./tx.ts"
 
@@ -58,8 +58,11 @@ export const makeSubagentResumeHandlers = Effect.gen(function* () {
         // Only this call's own subagent, started on the run this one carries on from.
         const chain = yield* chainOf(sql, parentRolloutId)
         const [source] = yield* sql<Source>`
-          SELECT agent_handle, status, connection_id, model_id FROM rollouts
-          WHERE id = ${sourceRolloutId} AND chat_id = ${parent.chat_id} AND spawned_by_call_id = ${callId}
+          SELECT agent_handle, status, connection_id, model_id FROM rollouts r
+          JOIN rollout_payloads p ON p.rollout_id = r.id
+          WHERE r.id = ${sourceRolloutId} AND r.chat_id = ${parent.chat_id}
+            AND json_extract(${sql.literal(sqlSnapshotMeta("p"))}, '$.subagent.detached') IS NOT 1
+            AND spawned_by_call_id = ${callId}
             AND spawned_by_rollout_id IN (SELECT value FROM json_each(${JSON.stringify(chain)}))`
         if (!source) return { refused: "not_found" as const }
         // One still running is carried on by nothing else (a message's continuation, say).
@@ -142,8 +145,11 @@ export const makeSubagentResumeHandlers = Effect.gen(function* () {
         // A swipe, a new continuation or a changed selection between read and write
         // invalidates the earlier lookup. Never trust a caller-supplied source id alone.
         const [source] = yield* sql<Source>`
-          SELECT agent_handle, status, connection_id, model_id FROM rollouts
-          WHERE id = ${sourceRolloutId} AND chat_id = ${parent.chat_id} AND role = 'subagent'`
+          SELECT agent_handle, status, connection_id, model_id FROM rollouts r
+          JOIN rollout_payloads p ON p.rollout_id = r.id
+          WHERE r.id = ${sourceRolloutId} AND r.chat_id = ${parent.chat_id}
+            AND json_extract(${sql.literal(sqlSnapshotMeta("p"))}, '$.subagent.detached') IS NOT 1
+            AND role = 'subagent'`
         if (!source) return { refused: "not_found" as const }
         const selected = yield* resolveSubagent(sql, userId, parentRolloutId, target ?? source.agent_handle)
         if (!selected || selected === "ambiguous" || selected.id !== sourceRolloutId)

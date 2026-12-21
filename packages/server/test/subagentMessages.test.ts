@@ -17,6 +17,7 @@ import { Reader, Writer } from "../src/db/Database.ts"
 import { client, posted, serverLayer, testConfig } from "./support/config.ts"
 import { eventually, finished, generateReply } from "./support/generation.ts"
 import { fixtureSql } from "./support/lcmFixtures.ts"
+import { unquoteToolData } from "./support/toolData.ts"
 import { completionChunks, type Recorded, sse, startMockProvider } from "./support/mockProvider.ts"
 
 type Api = Effect.Success<ReturnType<typeof client>>
@@ -566,6 +567,119 @@ describe("detached workshop work", () => {
       }
     }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
   })
+  it.live("the launching reply can cancel detached work and cannot pass inherited skills", () => {
+    const config = testConfig()
+    return Effect.gen(function* () {
+      const script = scripted({
+        parent: (messages) => {
+          switch (toolTexts(messages).length) {
+            case 0:
+              return {
+                call: { ...detached.call, id: "inherit", args: { ...detached.call.args, inherit_skills: ["cards"] } }
+              }
+            case 1:
+              return detached
+            case 2:
+              return { call: { name: "cancel_agent", args: { agent: "general-1" }, id: "cancel" } }
+            default:
+              return "Done."
+          }
+        },
+        child: () => "Never sent."
+      })
+      script.hold(0)
+      const { api, chat, events, mock } = yield* workshop(script.handler)
+      yield* api.SetWorkshopGrant({ chatId: chat.id, capability: grant, mode: "allow" })
+      const { versionId } = yield* task(api, chat, "launch")
+      yield* eventually(() => finished(events, versionId)?.status === "complete")
+      const results = toolTexts(parents(mock.requests()).at(-1)!.messages).map(unquoteToolData)
+      assert.include(results[0]!, "Detached work takes task text only")
+      assert.include(results[2]!, '"status":"stopped"')
+      assert.equal((yield* terminal(api, versionId)).status, "stopped")
+      script.hold(null)
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
+  })
+  for (const action of ["cancel_agent", "wait_agent"] as const) {
+    it.live(`a later reply can list and ${action} a detached task, without enabling follow-ups`, () => {
+      const config = testConfig()
+      return Effect.gen(function* () {
+        const commands = ["list_agents", "agent_status", action, "message_agent", "agent_status"]
+        const script = scripted({
+          parent: (messages) => {
+            if (text(messages[0]!).includes("launch")) return parent(messages)
+            const index = toolTexts(messages).length
+            const name = commands[index]
+            if (!name) return "Finished controls."
+            const args =
+              name === "list_agents"
+                ? {}
+                : { agent: "general-1", ...(name === "message_agent" ? { message: "Use more tools." } : {}) }
+            return { call: { name, args, id: index === 0 ? "spawn" : "control-" + index } }
+          },
+          child: (messages) =>
+            toolTexts(messages).length
+              ? "Finished stanza."
+              : { call: { name: "report_progress", args: { text: "Drafting" }, id: "progress" } }
+        })
+        script.hold(1)
+        const { api, chat, events, mock } = yield* workshop(script.handler)
+        yield* api.SetWorkshopGrant({ chatId: chat.id, capability: grant, mode: "allow" })
+        const { versionId } = yield* task(api, chat, "launch")
+        yield* eventually(() => finished(events, versionId)?.status === "complete" && script.isHeld(), 5000)
+        const next = yield* task(api, chat, "controls")
+        if (action === "wait_agent") {
+          yield* eventually(() =>
+            steps(events).some(
+              (e) => e.versionId === next.versionId && e.steps.some((s) => s.kind === "tool" && s.tool === action)
+            )
+          )
+          assert.isUndefined(finished(events, next.versionId))
+          script.hold(null)
+        }
+        yield* eventually(() => finished(events, next.versionId)?.status === "complete")
+        const results = toolTexts(sinceTask(parents(mock.requests()).at(-1)!.messages)).map(unquoteToolData)
+        assert.include(results[0]!, '"agent":"general-1"')
+        assert.include(results[0]!, '"detached":true')
+        assert.include(results[1]!, '"progress":"Drafting"')
+        const status = action === "wait_agent" ? "done" : "stopped"
+        assert.include(results[2]!, `"status":"${status}"`)
+        assert.include(results[3]!, "Detached tasks cannot accept messages or follow-ups")
+        assert.include(results[4]!, `"status":"${status}"`)
+        assert.strictEqual((yield* terminal(api, versionId)).status, status)
+        assert.lengthOf(completions(mock.requests()).filter(isChild), 2)
+        script.hold(null)
+      }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
+    })
+  }
+  it.live("an inherited launch on a sibling fork grants no detached control", () => {
+    const config = testConfig()
+    return Effect.gen(function* () {
+      const script = scripted({
+        parent: (messages) => {
+          if (text(messages[0]!).includes("launch")) return parent(messages)
+          const count = toolTexts(messages).length
+          if (!count) return { call: { name: "list_agents", args: {}, id: "list" } }
+          if (count === 1) return { call: { name: "cancel_agent", args: { agent: "general-1" }, id: "stop" } }
+          return "Done."
+        },
+        child: () => "Original report."
+      })
+      script.hold(0)
+      const { api, chat, events, mock } = yield* workshop(script.handler)
+      yield* api.SetWorkshopGrant({ chatId: chat.id, capability: grant, mode: "allow" })
+      const { versionId, slotId } = yield* task(api, chat, "launch")
+      yield* eventually(() => finished(events, versionId)?.status === "complete" && script.isHeld(), 5000)
+      const sibling = yield* api.CreateFork({ chatId: chat.id, fromForkId: chat.currentForkId, atSlotId: slotId })
+      const next = yield* task(api, sibling.chat, "controls")
+      yield* eventually(() => finished(events, next.versionId)?.status === "complete")
+      const results = toolTexts(sinceTask(parents(mock.requests()).at(-1)!.messages)).map(unquoteToolData)
+      assert.notInclude(results[0]!, "general-1")
+      assert.include(results[1]!, "Unknown subagent")
+      script.hold(null)
+      assert.equal((yield* terminal(api, versionId)).status, "done")
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
+  })
+
   it.live("a forged detached flag cannot bypass the default Off permission", () => {
     const config = testConfig()
     return Effect.gen(function* () {
@@ -617,7 +731,7 @@ describe("detached workshop work", () => {
       assert.lengthOf(completions(mock.requests()).filter(isChild), 1)
     }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
   })
-  for (const action of ["cancel", "revoke", "unpick"] as const) {
+  for (const action of ["cancel", "revoke", "unpick", "disable", "ask"] as const) {
     it.live(`a detached task stops after the reply on ${action}`, () => {
       const config = testConfig()
       return Effect.gen(function* () {
@@ -631,6 +745,8 @@ describe("detached workshop work", () => {
         if (action === "cancel")
           assert.isTrue((yield* api.StopSubagent({ versionId, rolloutId: row.rolloutId })).stopped)
         if (action === "revoke") yield* api.SetWorkshopGrant({ chatId: chat.id, capability: grant, mode: "off" })
+        if (action === "disable") yield* api.ChangeSubagentType({ id: "general", edit: { id: "general", off: true } })
+        if (action === "ask") yield* api.SetWorkshopGrant({ chatId: chat.id, capability: "subagents", mode: "ask" })
         if (action === "unpick") yield* api.ChangeSubagentSettings({ picks: [] })
         assert.strictEqual((yield* terminal(api, versionId)).status, "stopped")
         script.hold(null)
