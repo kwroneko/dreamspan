@@ -42,7 +42,7 @@ import { showToast } from "../../ui/Toast.tsx"
 import { Tooltip } from "../../ui/Tooltip.tsx"
 import { useTitle } from "../shell.tsx"
 import { useOpenBesideThis } from "../workshop/storyLink.tsx"
-import { useOpenHistoryLink } from "./AgentHistory.tsx"
+import { TurnWorkSummaries, useOpenHistoryLink } from "./AgentHistory.tsx"
 import { agentHistoryHref, HISTORY_STAGE_PARAM, historyPlace, type HistoryPlace } from "./agentHistoryPlace.ts"
 import {
   activityOf,
@@ -1004,7 +1004,8 @@ function Summaries({ session, stageId, fork }: { session: ChatSession; stageId: 
         <ErrorAlert error={own.error} />
         <HistoryBudget session={session} stageId={stageId}/>
 
-        {lcm.layer.length === 0 && compactions.length === 0 && (
+        <TurnWorkSummaries session={session} stageId={stageId} turns={lcm.turnCompactions} />
+        {lcm.layer.length === 0 && compactions.length === 0 && !lcm.turnCompactions?.length && (
           <EmptyState title="Nothing is summarized yet">The agent reads its history in full.</EmptyState>
         )}
         {lcm.layer.map((summary) => {

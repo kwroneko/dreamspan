@@ -59,6 +59,7 @@ interface RunCompactorInput {
 }
 /** A workflow stage running as a persistent agent (spec/PERSISTENT-AGENTS.md). */
 export interface PersistentStage {
+  readonly noteInputs?: ReadonlyArray<string> | undefined
   /** The raw stage id; `""` for the Writer. */
   readonly stageId: string
   readonly stageName: string
@@ -264,7 +265,9 @@ export const workshopCompactor: RunCompactor = {
           text
         })
       const base = input.stage ? STAGE_SUMMARY_INSTRUCTION : WORKSHOP_SUMMARY_INSTRUCTION
-      const story = input.stage ? { story: true as const } : {}
+      const story = input.stage
+        ? { story: true as const, ...(input.stage.noteInputs ? { noteInputs: input.stage.noteInputs } : {}) }
+        : {}
       const instruction = (
         base + (settings.tail && settings.tail !== base ? `\nUser's summary preference: ${settings.tail}` : "")
       ).replaceAll("{{words}}", String(Math.floor(target * 0.75)))

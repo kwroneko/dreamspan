@@ -1,5 +1,6 @@
 // The way into the history browser (AgentHistoryPage.tsx) from a stage card or the Summaries tab:
 // a link, so it opens in a new browser tab too.
+import type { TurnCompaction } from "@dreamspan/shared/lcm.ts"
 import type { HistoryEventDetail } from "@dreamspan/shared/agentHistoryApi.ts"
 import type { ForkId, SlotId, VersionId } from "@dreamspan/shared/chat.ts"
 import { useNavigate } from "@tanstack/react-router"
@@ -9,6 +10,7 @@ import { usePlaceParam } from "../../usePlaceParam.ts"
 import { Dialog } from "../../ui/Dialog.tsx"
 import { LinkButton } from "../../ui/Button.tsx"
 import { Icon } from "../../ui/Icon.tsx"
+import { Disclosure } from "../../ui/Surface.tsx"
 import { useCanOpenBeside } from "../workbench/OpenBeside.tsx"
 import { useWorkbench, useWorkbenchTab } from "../workbench/tab.tsx"
 import { useChatPlaceKey } from "./chatPlace.ts"
@@ -36,12 +38,16 @@ export function OpenAgentHistory({
   session,
   stageId,
   versionId,
-  slotId
+  slotId,
+  attempt,
+  event
 }: {
   session: ChatSession
   stageId: string
   versionId?: VersionId | undefined
   slotId?: SlotId | undefined
+  attempt?: string
+  event?: string
 }) {
   const { open, wide } = useOpenHistoryLink()
   const view = session.snapshot()
@@ -49,7 +55,9 @@ export function OpenAgentHistory({
   const href = agentHistoryHref(session.id, {
     fork: view.forkId,
     stageId,
-    ...(turn && versionId ? { turn, version: versionId } : {})
+    ...(turn && versionId ? { turn, version: versionId } : {}),
+    ...(attempt ? { attempt } : {}),
+    ...(event ? { event } : {})
   })
   return (
     <LinkButton
@@ -60,8 +68,74 @@ export function OpenAgentHistory({
       hint={`Opens what this agent received and did${turn === undefined ? " on this branch" : ", at this reply"}, updated as it works${wide ? ", beside the chat" : ""}.`}
     >
       <Icon name="history" size={11} />
-      Agent history
+      {event ? "Open agent history" : "Agent history"}
     </LinkButton>
+  )
+}
+
+interface TurnWorkProps {
+  session: ChatSession
+  stageId: string
+  agent: string
+  turn: TurnCompaction
+}
+
+/** One marker for a turn, even if the agent compacted between several exchanges. */
+export function TurnWorkMarker({ session, stageId, agent, turn }: TurnWorkProps) {
+  return (
+    <div className="flex flex-wrap items-center gap-x-1 px-3 text-xs text-muted">
+      <span>
+        {agent} compacted earlier steps{turn.events.length > 1 ? ` ×${turn.events.length}` : ""}
+        {turn.events.every((event) => !event.preview) && " (provider text private)"}
+      </span>
+      <OpenAgentHistory
+        session={session}
+        stageId={stageId}
+        slotId={turn.slotId}
+        versionId={turn.versionId}
+        attempt={turn.rolloutId}
+        event={turn.events[0]!.id}
+      />
+    </div>
+  )
+}
+
+/** The history link opens the full event among the original calls and results. */
+export function TurnWorkSummaries({
+  session,
+  stageId,
+  turns
+}: Pick<TurnWorkProps, "session" | "stageId"> & { turns: readonly TurnCompaction[] | undefined }) {
+  if (!turns?.length) return null
+  return (
+    <section aria-label="In-turn summaries" className="flex flex-col gap-2">
+      <h3 className="text-sm font-semibold">Earlier steps within turns</h3>
+      <p className="text-xs text-muted">Open a summary in agent history to see the original steps alongside it.</p>
+      {turns.map((turn) => (
+        <Disclosure
+          key={turn.versionId}
+          lazy
+          className="rounded-md border border-border px-3 py-2 text-sm"
+          title={`Message ${turn.number} · ${turn.events.length === 1 ? "1 compaction" : `${turn.events.length} compactions`}`}
+        >
+          {turn.events.map((event) => (
+            <div key={event.id} className="mt-2 border-t border-border pt-2">
+              <p className="whitespace-pre-wrap break-words">
+                {event.preview || "The provider kept this summary private."}
+              </p>
+              <OpenAgentHistory
+                session={session}
+                stageId={stageId}
+                slotId={turn.slotId}
+                versionId={turn.versionId}
+                attempt={turn.rolloutId}
+                event={event.id}
+              />
+            </div>
+          ))}
+        </Disclosure>
+      ))}
+    </section>
   )
 }
 

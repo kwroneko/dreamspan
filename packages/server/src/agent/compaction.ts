@@ -43,6 +43,7 @@ export interface RunSummary {
   readonly story?: true
   /** An unverified resume marker keeps its index but cannot replace messages. */
   readonly invalidated?: true
+  readonly noteInputs?: ReadonlyArray<string>
   readonly timestamp: number
 }
 

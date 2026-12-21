@@ -1,4 +1,4 @@
-import { OpenAgentHistory } from "./AgentHistory.tsx"
+import { OpenAgentHistory, TurnWorkSummaries } from "./AgentHistory.tsx"
 import { isPendingChat, notStarted } from "./chatStarted.ts"
 import { usePlaceParam } from "../../usePlaceParam.ts"
 import { showToast } from "../../ui/Toast.tsx"
@@ -845,6 +845,7 @@ export function SummaryPanel({
           </ul>
         </section>
       )}
+      <TurnWorkSummaries session={session} stageId={stageId} turns={lcm.turnCompactions} />
       {(lcm.runSummaries?.length ?? 0) > 0 && (
         <section aria-label="Run summaries" className="flex flex-col gap-2">
           {heading(
@@ -975,7 +976,7 @@ export function SummaryPanel({
           </ul>
         </section>
       ) : (
-        !lcm.runSummaries?.length && (
+        !lcm.turnCompactions?.length && !lcm.runSummaries?.length && (
           <p className="text-sm text-muted">
             Nothing is summarized yet. Summaries appear as the chat outgrows what the model is sent.
           </p>

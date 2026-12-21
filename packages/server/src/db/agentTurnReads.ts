@@ -206,10 +206,9 @@ const workOf = (
 ): ReadonlyArray<FullEvent> => {
   const boundary = stageBoundaryMessage({ stageId: segment.stageId, stageName: segment.stageName, kind: segment.kind })
   const placed = placedSteps([boundary, ...segment.messages], tools, final, versionId)
-  // A stage's run is stored without its request marker, which its compactions' indexes count.
-  const shift = segment.messages.some((m) => m.role === "rpRequest") ? 0 : 1
+  // withoutRunRequests already reindexes each span into the stored stage segment.
   const compactions = segment.messages.flatMap((m, index) =>
-    m.role === "rpCompaction" ? [{ m, index, from: m.from - shift, through: Math.min(m.through - shift, index) }] : []
+    m.role === "rpCompaction" ? [{ m, index, from: m.from, through: Math.min(m.through, index) }] : []
   )
   const events = placed.map((p, ordinal) => {
     const at = p.message - 1
@@ -255,6 +254,7 @@ interface VersionRow {
   readonly speaker_entity_id: string | null
   readonly hidden_thinking: number
   readonly rollout_id: string | null
+  readonly recorded_id: string | null
   readonly rollout_status: string | null
   readonly started_at: number | null
   readonly has_sent: number
@@ -315,26 +315,35 @@ export const makeAgentTurnReadHandlers = Effect.gen(function* () {
     sql<SidecarRow>`
       SELECT r.id, r.spawned_by_rollout_id AS parent, r.status, r.agent_handle, r.started_at,
         json_extract(${sql.literal(snapshotMeta)}, '$.sidecar') AS meta
-      FROM json_each(${JSON.stringify(rolloutIds)}) wanted
+      FROM json_each(${JSON.stringify([...new Set(rolloutIds)])}) wanted
       JOIN rollouts r ON r.spawned_by_rollout_id = wanted.value AND r.role = 'sidecar'
       LEFT JOIN rollout_payloads p ON p.rollout_id = r.id
       ORDER BY r.started_at, r.id`.pipe(Effect.map((rows) => rows.map(toSidecar)))
 
   /** The messages' live swipes, a branch's edited copy standing in for the swipe it replaced. */
-  const swipesOf = (chatId: string, slots: ReadonlyArray<PathSlotInfo>) =>
+  const swipesOf = (chatId: string, stageId: string, slots: ReadonlyArray<PathSlotInfo>) =>
     Effect.gen(function* () {
       const fork = yield* viewAt(sql, chatId, null)
       const rows = yield* sql<VersionRow>`
         SELECT v.id, v.slot_id, v.status, v.writer, v.speaker_entity_id,
           ${thinkingHiddenIn(sql, fork, "o.id")} AS hidden_thinking,
-          v.rollout_id, r.status AS rollout_status, r.started_at,
-          (p.sent_context_blob IS NOT NULL OR p.sent_context_json IS NOT NULL) AS has_sent,
+          r.id AS rollout_id, recorded.id AS recorded_id, r.status AS rollout_status, r.started_at,
+          (r.id=v.rollout_id AND (p.sent_context_blob IS NOT NULL OR p.sent_context_json IS NOT NULL)) AS has_sent,
           json_extract(${sql.literal(sentMeta)}, '$.stages') AS stages,
           json_extract(${sql.literal(sentMeta)}, '$.phases') AS phases
         FROM json_each(${JSON.stringify(slots.map((s) => s.slotId))}) wanted
         JOIN versions o ON o.slot_id = wanted.value AND o.fork_id IS NULL
         ${shownJoin(sql, fork)}
-        LEFT JOIN rollouts r ON r.id = v.rollout_id
+        -- Continue carries earlier stage records onto the new version. Its own
+        -- plain continuation transcript has neither their events nor their children.
+        LEFT JOIN stage_rollouts sr ON sr.stage_id=${stageId} AND sr.version_id=CASE
+          WHEN v.id<>o.id AND NOT EXISTS (
+            SELECT 1 FROM stage_rollouts own WHERE own.version_id=v.id AND own.stage_id=${stageId}
+          ) THEN o.id ELSE v.id END
+        LEFT JOIN rollouts recorded ON recorded.id=sr.rollout_id AND recorded.chat_id=${chatId}
+        LEFT JOIN rollouts r ON r.id=coalesce(
+          CASE WHEN recorded.role='sidecar' THEN recorded.spawned_by_rollout_id ELSE recorded.id END,
+          v.rollout_id)
         LEFT JOIN rollout_payloads p ON p.rollout_id = r.id
         WHERE NOT ${versionDeletedIn(sql, fork, "o")}
         ORDER BY o.ordinal, o.seq`
@@ -387,7 +396,7 @@ export const makeAgentTurnReadHandlers = Effect.gen(function* () {
   ) =>
     Effect.gen(function* () {
       const fork = yield* viewAt(sql, chatId, null)
-      const swipes = yield* swipesOf(chatId, slots)
+      const swipes = yield* swipesOf(chatId, stageId, slots)
       const sidecars = Map.groupBy(
         yield* sidecarsOf([...swipes.values()].flat().flatMap((v) => (v.rollout_id === null ? [] : [v.rollout_id]))),
         (s) => s.parent
@@ -436,7 +445,7 @@ export const makeAgentTurnReadHandlers = Effect.gen(function* () {
             }))
           }
           const stages = stagesOf(v.stages, v.phases)
-          const ran = stageId === "" ? true : metaOf(stages, stageId) !== null
+          const ran = stageId === "" || v.recorded_id === v.rollout_id || metaOf(stages, stageId) !== null
           return ran
             ? [
                 {
@@ -452,10 +461,14 @@ export const makeAgentTurnReadHandlers = Effect.gen(function* () {
         })
         const own = attempts.filter((a) => a.versionId === shown.id)
         const chosenRollout = options.chosen?.rolloutId
+        // Follow a running rerun live, even before it replaces the previous completed attempt.
+        const latest = own.at(-1)
         const attempt =
-          chosenRollout === undefined
-            ? (own.find((a) => a.selected) ?? own.at(-1) ?? null)
-            : (own.find((a) => a.rolloutId === chosenRollout) ?? null)
+          chosenRollout !== undefined
+            ? (own.find((a) => a.rolloutId === chosenRollout) ?? null)
+            : latest?.status === "running"
+              ? latest
+              : (own.find((a) => a.selected) ?? latest ?? null)
         if (chosenRollout !== undefined && attempt === null)
           return yield* new NotFound({ entity: "rollout", id: chosenRollout })
 

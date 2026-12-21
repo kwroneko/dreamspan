@@ -1557,6 +1557,8 @@ export class ChatSession {
           }
         } else {
           if (status === "done") {
+            // A manual rerun can replace a stage's selected work without moving the leaf.
+            if (stageId === this.view.lcmStage) this.scheduleLcm()
             storedStepReads.delete(versionId)
             const revAtom = storedStepsRevision(versionId)
             this.registry.set(revAtom, this.registry.get(revAtom) + 1)

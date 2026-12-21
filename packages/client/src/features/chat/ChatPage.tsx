@@ -1,3 +1,4 @@
+import { TurnWorkMarker } from "./AgentHistory.tsx"
 import { WorkflowTurnProvider } from "./workflowTurn.tsx"
 import { SlowSubmit } from "./SlowSubmit.tsx"
 import { ChatBackdrop } from "./ChatBackdrop.tsx"
@@ -316,6 +317,10 @@ export function MessageList({
     [groupsOn, layer, railRows]
   )
   const agent = agentShown ? stages.agents.find((a) => a.id === view.lcmShown)?.name : undefined
+  const partialTurns = useMemo(
+    () => new Map(lcm?.turnCompactions?.map((turn) => [turn.versionId, turn] as const)),
+    [lcm?.turnCompactions]
+  )
   const timelineContext = useMemo(
     () => ({
       view,
@@ -1062,6 +1067,14 @@ export function MessageList({
         onBranch={onBranch}
         onScrollIntoView={syncOffset}
       />
+      {view.lcmShown === view.lcmStage && partialTurns.has(entry.version.id) && (
+        <TurnWorkMarker
+          session={session}
+          stageId={view.lcmShown}
+          agent={agent ?? (view.lcmShown || "Writer")}
+          turn={partialTurns.get(entry.version.id)!}
+        />
+      )}
       <SlotOutlet slot={messageStream} props={{ entry, session, place: "below" }} />
     </>
   )

@@ -123,6 +123,16 @@ export const LcmJob = Schema.Struct({
 })
 export type LcmJob = typeof LcmJob.Type
 
+/** Read-only markers in one selected attempt. An empty preview denotes opaque content. */
+export const TurnCompaction = Schema.Struct({
+  slotId: SlotId,
+  versionId: VersionId,
+  rolloutId: Schema.String,
+  number: Schema.Int,
+  events: Schema.Array(Schema.Struct({ id: Schema.String, preview: Schema.String }))
+})
+export type TurnCompaction = typeof TurnCompaction.Type
+
 /**
  * What stands in for older history on the path to a leaf (DESIGN §8): the layer in use,
  * in path order; failed summaries and jobs on the path; and the cursor, the last message the
@@ -134,7 +144,9 @@ export class LcmState extends Schema.Class<LcmState>("LcmState")({
   leafSlotId: SlotId,
   enabled: Schema.Boolean,
   layer: Schema.Array(LcmSummary),
-  /** In-run summaries on this path; read-only, originals remain in the run inspector. */
+  /** Partial story turns never participate in layer substitution or cursor movement. */
+  turnCompactions: Schema.optionalKey(Schema.Array(TurnCompaction)),
+  /** Workshop in-run summaries on this path; read-only, originals remain in the run inspector. */
   runSummaries: Schema.optionalKey(
     Schema.Array(
       Schema.Struct({

@@ -8,6 +8,7 @@ import { type ForkId, NewVersion } from "@dreamspan/shared/chat.ts"
 import { builtinModelSlot, builtinPresetSlot } from "@dreamspan/shared/builtins/slots.ts"
 import { uuidv7 } from "@dreamspan/shared/id.ts"
 import { newChatNote } from "@dreamspan/shared/editing.ts"
+import { uuidv7 } from "@dreamspan/shared/id.ts"
 import { stageToken } from "@dreamspan/shared/agentAudience.ts"
 import { WORKFLOW_SCHEMA_VERSION, type WorkflowStage } from "@dreamspan/shared/docs/workflow.ts"
 import type { ContextSnapshot } from "../src/assembler/types.ts"
@@ -386,14 +387,7 @@ lcmTest("a late manual attempt exposes the originals under an edited story copy"
         params: [rolloutId, h.chat.id]
       }
     ])
-    yield* h.writer.RecordStageRollout({
-      userId: h.userId,
-      chatId: h.chat.id,
-      slotId: h.rows[1]!.slotId,
-      versionId: h.rows[1]!.version.id,
-      stageId: "research",
-      rolloutId
-    })
+    yield* fixtureSql(h.dataDir,[{sql:"INSERT INTO stage_rollouts(chat_id,slot_id,version_id,stage_id,rollout_id,continuity,created_at) VALUES (?,?,?,'research',?,'persistent',1)",params:[h.chat.id,h.rows[1]!.slotId,h.rows[1]!.version.id,rolloutId]}])
     const stale = yield* h.api.GetSummary({ summaryId: summary.id, forkId: main, stageId: "research" })
     assert.isFalse(stale.fresh)
     assert.isEmpty(yield* layer("research"))
@@ -810,5 +804,42 @@ lcmTest("a later turn can withdraw a queued condensation part before dispatch", 
     const error = yield* Effect.flip(h.reader.AssembleSummary({ userId: h.userId, jobId: job.id, attempt: job.epoch }))
     assert.strictEqual(error._tag, "AssemblyFailed")
     assert.include(error.message, "audience for a condensation input changed")
+  })
+)
+
+lcmTest("in-run boundaries follow only the recorded attempt and its note audience", (server) =>
+  Effect.gen(function* () {
+    const { h, state, note, route, ref } = yield* withSummaryNote(server)
+    const source = h.rows[5]!
+    const attempt = (content: string) =>
+      Effect.gen(function* () {
+        const rolloutId = uuidv7()
+        yield* fixtureSql(h.dataDir, [
+          {
+            sql: `INSERT INTO rollouts(id,chat_id,kind,status,role,request_class,created_at,updated_at)
+              VALUES(?,?,'generation','completed','assistant','interactive',1,1)`,
+            params: [rolloutId, h.chat.id]
+          },
+          {
+            sql: "INSERT INTO rollout_payloads(rollout_id,transcript_json) VALUES(?,?)",
+            params: [rolloutId, JSON.stringify([{ role: "rpCompaction", id: rolloutId, content, noteInputs: [note] }])]
+          },
+          {
+            sql: `INSERT INTO stage_rollouts(chat_id,slot_id,version_id,stage_id,rollout_id,workflow_key,created_at)
+              SELECT ?,?,?,'research',?,entity_id,1 FROM entity_refs WHERE id=?
+              ON CONFLICT(version_id,stage_id) DO UPDATE SET rollout_id=excluded.rollout_id`,
+            params: [h.chat.id, source.slotId, source.version.id, rolloutId, ref]
+          }
+        ])
+      })
+    yield* attempt("Superseded")
+    yield* attempt("Recorded")
+    const markers = (stage = "research") => Effect.map(state(stage), (s) => s.turnCompactions ?? [])
+    assert.deepEqual((yield* markers()).flatMap((t) => t.events.map((e) => e.preview)), ["Recorded"])
+    assert.isEmpty(yield* markers("critic"))
+    yield* route(["main"])
+    assert.isEmpty(yield* markers())
+    yield* route([`${ref}/research`])
+    assert.lengthOf(yield* markers(), 1)
   })
 )

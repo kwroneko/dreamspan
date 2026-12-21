@@ -16,6 +16,7 @@ import { readingOnce, readSummary } from "./lcmReads.ts"
 import { NotFound, type ReadOps } from "./ops.ts"
 import { hydratePayloadValue } from "./rolloutPayloadCodec.ts"
 import { query } from "./tx.ts"
+import { turnCompactions } from "./runBoundaries.ts"
 import { lcmPath } from "./lcmPath.ts"
 import { activeRunSummaries } from "../agent/compaction.ts"
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
@@ -575,6 +576,9 @@ export const makeLcmUiReadHandlers = Effect.gen(function* () {
           enabled,
           layer: yield* toRows(layer.summaries, true, token),
           ...(runSummaries ? { runSummaries } : {}),
+          ...(token && identities && kind?.kind === "rp"
+            ? { turnCompactions: yield* turnCompactions(sql, chatId, leafSlotId, fork, shown, token, identities) }
+            : {}),
           failed: yield* toRows(failed, true, token),
           jobs: jobIds.map((j): LcmJob => ({
             id: j.id,

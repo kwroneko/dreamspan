@@ -552,6 +552,60 @@ describe("persistent stage replay", () => {
       assert.include(JSON.stringify(ownReply.request), serialized)
       assert.notInclude(history(yield* own.assemble(key, "reply", "per_turn")), "BRIEF.")
       assert.notInclude(history(yield* own.assemble("unrelated", "dice")), "PRIVATE_CUE")
+
+      // The continued version points back to Dice's combined run. Two boundaries in
+      // that part leave the story cursor alone and link to that exact attempt.
+      yield* writer.AddStateEvent({
+        userId,
+        chatId,
+        slotId: null,
+        versionId: null,
+        scope: null,
+        data: { key: "lcm.settings", value: { enabled: true } }
+      })
+      const marker = (id: string, content: string, from: number) => ({
+        role: "rpCompaction",
+        id,
+        content,
+        from,
+        through: from + 1,
+        story: true,
+        timestamp: 0
+      })
+      yield* writer.SaveRolloutTranscript({
+        userId,
+        rolloutId: dice!.rolloutId,
+        steps: 0,
+        transcript: JSON.stringify([
+          boundary("dice"),
+          said("Original"),
+          marker("one", "First", 0),
+          said("More"),
+          { ...marker("two", "", 2), nativeCompaction: { payloadJson: "OPAQUE" } },
+          boundary("reply", "reply"),
+          said("Writer"),
+          marker("writer", "Writer only", 0)
+        ])
+      })
+      const at = { chatId, leafSlotId: slotId, stageId: "dice", viewer: first.mira.entityId }
+      const state = yield* api.GetLcmState(at)
+      assert.strictEqual(state.cursorDepth, -1)
+      assert.isEmpty(state.layer)
+      assert.lengthOf(state.turnCompactions!, 1)
+      const turn = state.turnCompactions![0]!
+      assert.strictEqual(turn.versionId, continued.version.id)
+      assert.strictEqual(turn.rolloutId, dice!.rolloutId)
+      assert.deepEqual(turn.events, [{ id: "run:one", preview: "First" }, { id: "run:two", preview: "" }])
+      assert.isEmpty((yield* api.GetLcmState({ ...at, viewer: first.characters[0]!.entityId })).turnCompactions!)
+      const detail = yield* api.ReadAgentHistoryEvent({
+        chatId,
+        slotId,
+        stageId: "dice",
+        versionId: turn.versionId,
+        rolloutId: turn.rolloutId,
+        eventId: turn.events[0]!.id
+      })
+      assert.strictEqual(detail.text, "First")
     }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
   )
 

@@ -801,6 +801,7 @@ export interface Generation {
     readonly stamp: string
     readonly inputs: ReadonlyArray<import("../agent/compaction.ts").NativeCompactionInputStamp>
   }
+  readonly noteInputs?: ReadonlyArray<string>
   readonly agentToolState?: Readonly<Record<string, unknown>>
   /** The request speaker, independent of history visibility. */
   readonly speaker?: string | null
@@ -839,6 +840,7 @@ export const generationOf = (snapshot: ContextSnapshot): Generation => {
   const written = new Map((snapshot.templateWrites ?? []).map((t) => [t.version, t.writes]))
   return {
     ...(snapshot.agentToolState ? { agentToolState: snapshot.agentToolState } : {}),
+    ...(snapshot.noteInputs ? { noteInputs: snapshot.noteInputs } : {}),
     leafSlotId: snapshot.inputs.leafSlotId,
     speaker: snapshot.inputs.speaker,
     ...(snapshot.noteAgent === undefined ? {} : { noteAgent: snapshot.noteAgent }),

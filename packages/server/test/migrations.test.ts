@@ -633,7 +633,9 @@ it.effect("fresh defaults include composer guidance, branch additions and global
       "0053_unified_routers_and_ephemeral_tail",
       "0054_workshop_inputs",
       "0055_summary_sources",
-      "0056_stage_provenance", "0057_lcm_note_inputs"
+      "0056_stage_provenance",
+      "0057_lcm_note_inputs",
+      "0058_run_boundaries"
     ])
   }).pipe(Effect.provide(layer()))
 )

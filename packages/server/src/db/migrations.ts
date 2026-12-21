@@ -1,6 +1,7 @@
 import { SqliteClient, SqliteMigrator } from "@effect/sql-sqlite-node"
 import { Context, Effect, Layer } from "effect"
 import { SqlClient } from "effect/sql"
+import { runBoundariesMigration } from "./migrationRunBoundaries.ts"
 import { baseline } from "./baseline.ts"
 import { filesMigration } from "./migrationFiles.ts"
 import { previewMacroMigration } from "./migrationPreviewMacro.ts"
@@ -857,7 +858,8 @@ export const migrationDefinitions = {
       `ALTER TABLE summaries ADD COLUMN note_ids_json TEXT CHECK (note_ids_json IS NULL OR json_valid(note_ids_json))`,
       `ALTER TABLE provider_compactions ADD COLUMN note_ids_json TEXT CHECK (note_ids_json IS NULL OR json_valid(note_ids_json))`
     ]
-  }
+  },
+  "0058_run_boundaries": { statements: runBoundariesMigration }
 } satisfies Readonly<Record<string, MigrationDefinition>>
 
 const runAll = (statements: ReadonlyArray<string>) =>
