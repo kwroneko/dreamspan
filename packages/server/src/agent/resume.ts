@@ -13,6 +13,7 @@ import {
 } from "@earendil-works/pi-ai"
 import { isDeepStrictEqual } from "node:util"
 import { isNudge } from "./messages.ts"
+import { TOOL_RESULT_CHARS, toolDataPage } from "./toolData.ts"
 import { placedSteps } from "./steps.ts"
 import type { FrozenTool } from "./tools.ts"
 
@@ -43,6 +44,22 @@ export type StepEdit =
   | { readonly kind: "text"; readonly text: string }
   | { readonly kind: "arguments"; readonly arguments: Readonly<Record<string, unknown>> }
   | { readonly kind: "result"; readonly text: string }
+
+// A replacement invalidates the old projection, but not side effects such as loaded tools.
+const editedResult = (message: ToolResultMessage, text: string): ToolResultMessage => {
+  const details = { ...(message.details as Record<string, unknown> | null) }
+  delete details.sentText
+  if (text.length > TOOL_RESULT_CHARS)
+    details.sentText = toolDataPage(text, {
+      more: () => "[Edited result shortened. Full edit saved in the run transcript.]"
+    }).text
+  return {
+    ...message,
+    content: [{ type: "text", text }],
+    details: Object.keys(details).length ? details : null,
+    isError: false
+  }
+}
 
 const kickoff = (): AgentMessage => ({ role: "rpRequest", timestamp: Date.now() })
 
@@ -254,9 +271,7 @@ export const planStepResume = (
       kept = [...messages.slice(0, at), { ...turn, content }, ...resultsAfter((id) => before.has(id))]
     } else if (edit === undefined || edit.kind === "result") {
       const results = resultsAfter((id) => before.has(id) || id === part.id).map((m) =>
-        m.toolCallId === part.id && edit !== undefined
-          ? { ...m, content: [{ type: "text" as const, text: edit.text }], isError: false }
-          : m
+        m.toolCallId === part.id && edit !== undefined ? editedResult(m, edit.text) : m
       )
       if (!results.some((m) => m.toolCallId === part.id))
         return new StepNotResumable("That tool call has no result to carry on from.")

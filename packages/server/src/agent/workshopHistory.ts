@@ -3,7 +3,7 @@ import type { AssistantMessage, ToolResultMessage, UserMessage } from "@earendil
 import type { RecordedAssistant } from "../providers/thinkingBinding.ts"
 import {
   activeRunSummaries,
-  runSummaryMessage,
+  readableRunSummary,
   visibleToolResult,
   type NativeRunCompaction,
   type RunSummary
@@ -37,6 +37,14 @@ export const workshopHistory = (
   const summaries = activeRunSummaries(transcript).filter((s) => s.from > after && s.through <= through + 1)
   const summaryAt = new Map(summaries.map((s) => [s.from, s]))
   const output: Array<WorkshopMessage> = []
+  const appendSummary = (summary: RunSummary) => {
+    for (const part of readableRunSummary(transcript, summary)) {
+      if (part.role === "toolResult") {
+        const { details: _details, ...message } = part
+        output.push(message)
+      } else output.push(part)
+    }
+  }
   for (let i = Math.max(0, after); i <= through && i < transcript.length; i++) {
     const compacted = summaryAt.get(i)
     if (compacted) {
@@ -48,13 +56,13 @@ export const workshopHistory = (
           i = compacted.through - 1
           continue
         } else if (compacted.content.trim().length > 0) {
-          output.push(runSummaryMessage(compacted) as WorkshopMessage)
+          appendSummary(compacted)
           i = compacted.through - 1
           continue
         }
         // Opaque foreign compaction (e.g. OpenAI encrypted on another model): fall through to raw steps.
       } else {
-        output.push(runSummaryMessage(compacted) as WorkshopMessage)
+        appendSummary(compacted)
         i = compacted.through - 1
         continue
       }

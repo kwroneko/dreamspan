@@ -6,7 +6,13 @@ import { writeFileSync } from "node:fs"
 import type { ChatEvent } from "@dreamspan/shared/chatApi.ts"
 import { client, posted, serverLayer, testConfig } from "./support/config.ts"
 import { eventually, finished, generateReply } from "./support/generation.ts"
-import { anthropicSse, completionChunks, sse, startMockProvider } from "./support/mockProvider.ts"
+import {
+  anthropicChunks as anthropic,
+  anthropicSse,
+  completionChunks,
+  sse,
+  startMockProvider
+} from "./support/mockProvider.ts"
 
 const captures: Record<string, unknown> = {}
 const call = (id: string, name: string, args: unknown) => [
@@ -32,36 +38,6 @@ const call = (id: string, name: string, args: unknown) => [
     choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }]
   }
 ]
-const anthropic = (tool?: { id: string; name: string; input: unknown }) => [
-  {
-    type: "message_start",
-    message: {
-      id: "fixture",
-      type: "message",
-      role: "assistant",
-      model: "claude-sonnet-4-5",
-      content: [],
-      stop_reason: null,
-      usage: { input_tokens: 1, output_tokens: 1 }
-    }
-  },
-  {
-    type: "content_block_start",
-    index: 0,
-    content_block: tool ? { type: "tool_use", id: tool.id, name: tool.name, input: {} } : { type: "text", text: "" }
-  },
-  {
-    type: "content_block_delta",
-    index: 0,
-    delta: tool
-      ? { type: "input_json_delta", partial_json: JSON.stringify(tool.input) }
-      : { type: "text_delta", text: "Ready." }
-  },
-  { type: "content_block_stop", index: 0 },
-  { type: "message_delta", delta: { stop_reason: tool ? "tool_use" : "end_turn" }, usage: { output_tokens: 1 } },
-  { type: "message_stop" }
-]
-
 for (const scenario of [
   "story-plain",
   "story-tools",

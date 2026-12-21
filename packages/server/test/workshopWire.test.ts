@@ -4,12 +4,14 @@ import type { ChatEvent } from "@dreamspan/shared/chatApi.ts"
 import { Effect, Stream } from "effect"
 import { client, posted, serverLayer, testConfig } from "./support/config.ts"
 import { eventually, finished, generateReply } from "./support/generation.ts"
-import { completionChunks, sse, startMockProvider } from "./support/mockProvider.ts"
+import { ExecutionRegistry, toolForKind } from "../src/execution.ts"
+import { OPEN_LIBRARY } from "./support/libraryGrants.ts"
+import { anthropicChunks, anthropicSse, completionChunks, sse, startMockProvider } from "./support/mockProvider.ts"
 
 const reasoning = [
   { type: "reasoning.encrypted", id: "reason_1", data: "opaque-reasoning", format: "anthropic-claude-v1", index: 0 }
 ]
-for (const kind of ["openrouter", "openai-responses", "google"] as const)
+for (const kind of ["openrouter", "openai-responses", "google", "anthropic"] as const)
   it.live(`${kind}: preserves the user checkpoint and replays the previous tool trace`, () => {
     const config = testConfig()
     return Effect.gen(function* () {
@@ -27,9 +29,18 @@ for (const kind of ["openrouter", "openai-responses", "google"] as const)
                 ? JSON.stringify(last).includes("functionResponse")
                 : kind === "openai-responses"
                   ? last.type === "function_call_output"
-                  : last.role === "tool"
+                  : kind === "anthropic"
+                    ? JSON.stringify(last).includes('"type":"tool_result"')
+                    : last.role === "tool"
             const useTool = (tools?.length ?? 0) > 0 && !answered
             const n = ++serial
+            if (kind === "anthropic")
+              return anthropicSse(
+                res,
+                anthropicChunks(
+                  useTool ? { id: `toolu_${n}`, name: "read_card", input: { card: "Assistant" } } : undefined
+                )
+              )
             if (kind === "google")
               return sse(
                 res,
@@ -140,18 +151,39 @@ for (const kind of ["openrouter", "openai-responses", "google"] as const)
         (m) => Effect.promise(() => m.close())
       )
       const api = yield* client()
+      const registry = yield* ExecutionRegistry
+      yield* registry.kindTools.register({
+        id: "workshop:read_card",
+        tool: {
+          ...toolForKind(registry, "workshop", "read_card")!,
+          execute: () => Effect.succeed({ text: "PAGE-START " + "sample ".repeat(4400) + "ARCHIVE-END" })
+        }
+      })
       yield* generateReply(api, {
-        connection: { kind, baseUrl: mock.url, apiKey: "synthetic-key" },
+        connection: {
+          kind,
+          baseUrl: mock.url,
+          apiKey: "sk-ant-made-up-for-tests-0000",
+          providerSettings: { toolLoading: "every" }
+        },
         modelKey:
-          kind === "google" ? "gemini-2.5-pro" : kind === "openrouter" ? "anthropic/claude-sonnet-4" : "mock-model",
+          kind === "anthropic"
+            ? "claude-sonnet-4-5"
+            : kind === "google"
+              ? "gemini-2.5-pro"
+              : kind === "openrouter"
+                ? "anthropic/claude-sonnet-4"
+                : "mock-model",
         // This fixture intentionally emulates OpenRouter Chat Completions, including reasoning_details.
         model: {
+          context: 200_000,
           cacheBreakpoints: "explicit",
           ...(kind === "openrouter" ? { settings: { wireApi: "openai-completions" as const } } : {})
         },
-        preset: { openai_max_context: 32768 }
+        preset: { openai_max_context: 200_000 }
       })
-      const chat = yield* api.CreateWorkshop({})
+      const chat = yield* api.CreateWorkshop({ grants: OPEN_LIBRARY })
+      yield* api.ChangeLcmSettings({ chatId: chat.id, change: { enabled: false } })
       const events: Array<ChatEvent> = []
       yield* api.SubscribeChat({ chatId: chat.id }).pipe(
         Stream.runForEach((batch) => Effect.sync(() => events.push(...batch))),
@@ -174,7 +206,13 @@ for (const kind of ["openrouter", "openai-responses", "google"] as const)
       const key = kind === "openai-responses" ? "input" : kind === "google" ? "contents" : "messages"
       assert.include(
         JSON.stringify(previous[key]),
-        kind === "openrouter" ? "opaque-reasoning" : kind === "google" ? "c2lnbmVkLWNhbGw=" : "opaque-responses",
+        kind === "anthropic"
+          ? "toolu_"
+          : kind === "openrouter"
+            ? "opaque-reasoning"
+            : kind === "google"
+              ? "c2lnbmVkLWNhbGw="
+              : "opaque-responses",
         "opaque provider replay metadata survives the first tool round trip"
       )
       const before = mock.requests().length
@@ -190,6 +228,11 @@ for (const kind of ["openrouter", "openai-responses", "google"] as const)
         withoutMarker(prefix),
         "provider cache prefix bytes"
       )
+      const page = JSON.stringify(previous[key]).match(/PAGE-START (?:sample )+/)?.[0]
+      assert.isDefined(page)
+      assert.isAbove(page!.length, 1000)
+      assert.strictEqual(JSON.stringify(next[key]).match(/PAGE-START (?:sample )+/)?.[0], page)
+      for (const body of [previous, next]) assert.notInclude(JSON.stringify(body[key]), "ARCHIVE-END")
       assert.include(JSON.stringify(next[key]), "New user request.")
       const run = yield* api.GetRunContext({ versionId: second.entry.version.id })
       assert.isUndefined(run.continuity?.parentVersionId)

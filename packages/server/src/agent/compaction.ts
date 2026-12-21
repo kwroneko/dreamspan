@@ -279,6 +279,25 @@ export const visibleToolResult = (result: ToolResultMessage): ToolResultMessage 
   return { ...result, content: [{ type: "text", text: page }, ...rest] }
 }
 
+/** Retain real load points beside readable summaries, without replaying unrelated calls
+ * or binding the shortened assistant turn to its original thinking record. */
+export const readableRunSummary = (messages: ReadonlyArray<AgentMessage>, summary: RunSummary): Message[] => {
+  const output = [runSummaryMessage(summary)]
+  let turn: Extract<AgentMessage, { role: "assistant" }> | undefined
+  for (const message of messages.slice(summary.from, summary.through)) {
+    if (message.role === "assistant") turn = message
+    if (!turn || message.role !== "toolResult" || loadedBy(message).length === 0) continue
+    const content = turn.content.filter((part) => part.type === "toolCall" && part.id === message.toolCallId)
+    if (!content.length) continue
+    const { api, model, provider, usage, timestamp } = turn
+    output.push(
+      { role: "assistant", api, model, provider, usage, timestamp, stopReason: "toolUse", content },
+      visibleToolResult(message)
+    )
+  }
+  return output
+}
+
 /** Model projection only. Tools, Undo, replay and step editing read the full transcript. */
 export const compactedTranscript = (
   messages: ReadonlyArray<AgentMessage>,
@@ -300,53 +319,13 @@ export const compactedTranscript = (
           continue
         } else if (summary.content.trim().length > 0) {
           // Readable cross-provider handoff (e.g. Anthropic compaction text on another model).
-          output.push(runSummaryMessage(summary))
-          const range = messages.slice(summary.from, summary.through)
-          for (let n = 0; n < range.length; n++) {
-            const result = range[n]!
-            if (result.role !== "toolResult" || loadedBy(result).length === 0) continue
-            const assistant = range
-              .slice(0, n)
-              .findLast(
-                (m) =>
-                  m.role === "assistant" && m.content.some((p) => p.type === "toolCall" && p.id === result.toolCallId)
-              )
-            if (assistant?.role === "assistant")
-              output.push(
-                {
-                  ...assistant,
-                  content: assistant.content.filter((p) => p.type === "toolCall" && p.id === result.toolCallId)
-                },
-                visibleToolResult(result)
-              )
-          }
+          output.push(...readableRunSummary(messages, summary))
           at = summary.through - 1
           continue
         }
         // Opaque foreign compaction (e.g. OpenAI encrypted on another provider): fall through to raw steps.
       } else {
-        output.push(runSummaryMessage(summary))
-        // Deferred-tool declarations must retain a real call/result load point on the wire.
-        // Keep just the loading call (never unrelated calls from that assistant turn).
-        const range = messages.slice(summary.from, summary.through)
-        for (let n = 0; n < range.length; n++) {
-          const result = range[n]!
-          if (result.role !== "toolResult" || loadedBy(result).length === 0) continue
-          const assistant = range
-            .slice(0, n)
-            .findLast(
-              (m) =>
-                m.role === "assistant" && m.content.some((p) => p.type === "toolCall" && p.id === result.toolCallId)
-            )
-          if (assistant?.role === "assistant")
-            output.push(
-              {
-                ...assistant,
-                content: assistant.content.filter((p) => p.type === "toolCall" && p.id === result.toolCallId)
-              },
-              visibleToolResult(result)
-            )
-        }
+        output.push(...readableRunSummary(messages, summary))
         at = summary.through - 1
         continue
       }

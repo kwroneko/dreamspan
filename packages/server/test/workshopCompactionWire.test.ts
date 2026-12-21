@@ -73,7 +73,7 @@ for (const api of ["openai-completions", "openai-responses", "anthropic-messages
         content: [
           { type: "text", text: denied ? "User declined. No change was made." : "Read keeper card id card-7." }
         ],
-        details: name === "load_skill" ? { loaded: ["edit_card"] } : null
+        details: name === "load_skill" ? { loaded: ["edit_card"], sentText: "paged loader" } : null
       })
       const messages: AgentMessage[] = [
         { role: "rpRequest", timestamp: 0 },
@@ -92,6 +92,10 @@ for (const api of ["openai-completions", "openai-responses", "anthropic-messages
           timestamp: 0
         }
       ]
+      const rebuilt = JSON.stringify(workshopHistory(messages, "version"))
+      assert.include(rebuilt, "paged loader")
+      assert.notInclude(rebuilt, "sentText")
+      assert.notInclude(rebuilt, '"old"')
       const pending = [...messages, turn("pending", "edit_card")]
       assert.notInclude(compactionBoundaries(pending, 1), pending.length)
       assert.include(JSON.stringify(liveSuffix(pending)), '"id":"pending"')
@@ -125,6 +129,7 @@ for (const api of ["openai-completions", "openai-responses", "anthropic-messages
       assert.isDefined(payload)
       const sent = JSON.stringify(payload)
       assert.include(sent, "card-7")
+      assert.include(sent, "paged loader")
       assert.include(sent, "User declined. No change was made.")
       assert.notInclude(sent, '"old"')
       const calls: string[] = [],
@@ -258,6 +263,17 @@ for (const [api, provider, id] of [
     assert.notInclude(stripped, "opaque_reasoning")
     assert.notInclude(stripped, signed)
     if (provider === "openai") assert.match(stripped, /commentary.*page_b.*final_answer/)
+    const switched = JSON.stringify(
+      forTarget(
+        trace,
+        provider === "google"
+          ? { api: "anthropic-messages", provider: "anthropic", key: "claude-sonnet-4-6" }
+          : { api: "google-generative-ai", provider: "google", key: "gemini-3-pro-preview" }
+      )
+    )
+    assert.match(switched, /page_a.*page_b/)
+    for (const confidential of [signed, "opaque_reasoning", "archived-only", "out-of-band", "textSignature"])
+      assert.notInclude(switched, confidential)
     assert.deepStrictEqual(saved, messages)
   })
 

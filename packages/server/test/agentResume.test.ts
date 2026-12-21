@@ -12,6 +12,8 @@ import { Deferred, Effect } from "effect"
 import { DatabaseSync } from "node:sqlite"
 import type { ServerResponse } from "node:http"
 import type { RunTranscript } from "@dreamspan/shared/agent.ts"
+import { liveSuffix } from "../src/agent/messages.ts"
+import { workshopHistory } from "../src/agent/workshopHistory.ts"
 import { planResume, planStepResume, StepNotResumable } from "../src/agent/resume.ts"
 import type { RolloutTool } from "../src/agent/tools.ts"
 import { databaseFile } from "../src/db/connection.ts"
@@ -190,6 +192,27 @@ describe("resume policies", () => {
     assert.deepStrictEqual(roles(plan.transcript), ["rpRequest", "assistant", "toolResult"])
     assert.deepInclude(plan.transcript[2], { toolCallId: "c1", content: [{ type: "text", text: "Mott." }] })
     assert.deepStrictEqual(plan.keptCalls, ["c1"])
+  })
+
+  it("projects the edited result on Resume and later turns, retaining loader state", () => {
+    const saved = json([
+      kickoff,
+      turn([call("c1")]),
+      result("c1", "Full", { sentText: "OLD PAGE", loaded: ["edit_card"] })
+    ])
+    for (const text of ["USER EDIT", "USER EDIT".repeat(3000)]) {
+      const plan = planStepResume(saved, tools, 0, { kind: "result", text }, "new")
+      if (plan instanceof StepNotResumable) return assert.fail(plan.message)
+      const edited = plan.transcript[2]!
+      if (edited.role !== "toolResult") return assert.fail("Expected the replacement result")
+      assert.deepStrictEqual(edited.content, [{ type: "text", text }])
+      assert.deepInclude(edited.details, { loaded: ["edit_card"] })
+      const live = liveSuffix(plan.transcript).at(-1)?.content
+      assert.deepStrictEqual(workshopHistory(plan.transcript, "version").at(-1)?.content, live)
+      assert.include(JSON.stringify(live), "USER EDIT")
+      assert.notInclude(JSON.stringify(live), "OLD PAGE")
+      assert.isBelow(JSON.stringify(live).length, 16100)
+    }
   })
 
   it("only copies receipts and effects through the chosen result in a multi-call turn", () => {
