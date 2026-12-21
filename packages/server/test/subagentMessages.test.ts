@@ -726,6 +726,36 @@ describe("detached workshop work", () => {
     }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
   })
 
+  it.live("queued tasks are visible, count across replies and can be stopped before spending", () => {
+    const config = testConfig()
+    return Effect.gen(function* () {
+      const script = scripted({ parent, child: () => "Finished." })
+      script.hold(0)
+      const { api, chat, events, mock } = yield* workshop(script.handler)
+      yield* api.ChangeSubagentSettings({ limits: { accountConcurrent: 2 } })
+      yield* api.SetWorkshopGrant({ chatId: chat.id, capability: grant, mode: "allow" })
+      const launch = () =>
+        Effect.gen(function* () {
+          const { versionId } = yield* task(api, chat, "launch")
+          yield* eventually(() => finished(events, versionId)?.status === "complete")
+          return { versionId, row: spawnRow(yield* api.GetRolloutSteps({ versionId }), "spawn") }
+        })
+      const first = yield* launch()
+      yield* eventually(script.isHeld)
+      const second = yield* launch()
+      assert.strictEqual(second.row?.status, "queued")
+      assert.isUndefined((yield* launch()).row)
+      assert.include(JSON.stringify(parents(mock.requests()).at(-1)?.messages), "queue is full")
+      assert.isTrue(
+        (yield* api.StopSubagent({ versionId: second.versionId, rolloutId: second.row!.rolloutId })).stopped
+      )
+      assert.strictEqual((yield* terminal(api, second.versionId)).status, "stopped")
+      script.hold(null)
+      assert.strictEqual((yield* terminal(api, first.versionId)).status, "done")
+      assert.lengthOf(completions(mock.requests()).filter(isChild), 1)
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
+  })
+
   it.live("a forged detached flag cannot bypass the default Off permission", () => {
     const config = testConfig()
     return Effect.gen(function* () {

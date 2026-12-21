@@ -470,7 +470,7 @@ const rowOf = (r: ChildRecord, earlier: ReadonlyArray<ChildRecord> = []): Subage
     alias: sub?.alias ?? "same",
     model: sub?.model ?? "",
     ...(sub?.effort ? { effort: sub.effort } : {}),
-    status: statusOf(r.status, steps, r.error),
+    status: sub?.detached && r.status === "created" ? "queued" : statusOf(r.status, steps, r.error),
     steps,
     count: r.step_count,
     ms:
@@ -780,7 +780,17 @@ const startRefusal = (
 export const makeSubagentWriteHandlers = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
   return {
+    AdmitDetachedSubagent: ({ userId, rolloutId }) =>
+      Effect.gen(function* () {
+        const now = Date.now()
+        const rows = yield* sql`UPDATE rollouts SET status = 'running', started_at = ${now}, updated_at = ${now}
+        WHERE id = ${rolloutId} AND status = 'created' AND spawned_by_rollout_id IS NOT NULL
+          AND chat_id IN (SELECT id FROM chats WHERE owner_user_id = ${userId} AND deleted_at IS NULL)
+        RETURNING id`
+        return rows.length === 1
+      }).pipe(transaction(sql, "AdmitDetachedSubagent")),
     StartSubagent: ({
+      detached,
       userId,
       parentRolloutId,
       callId,
@@ -817,6 +827,18 @@ export const makeSubagentWriteHandlers = Effect.gen(function* () {
         if (refused !== null) return { refused }
         // A fresh run can have no cached prefix. Reserve numbers across sibling forks and
         // swipes too, including gaps and duplicate legacy numbers. Type ids can contain "_".
+        // Admission remains atomic across simultaneous calls and across replies.
+        if (detached) {
+          // Match the partial rollouts_live index, then drop interrupted jobs.
+          const active = yield* sql<{ chat_id: string }>`
+            SELECT r.chat_id FROM rollouts r JOIN chats c ON c.id = r.chat_id
+            JOIN rollout_payloads p ON p.rollout_id = r.id
+            WHERE r.status IN ('created','running','interrupted') AND r.status <> 'interrupted'
+              AND r.spawned_by_rollout_id IS NOT NULL AND c.owner_user_id = ${userId}
+              AND json_extract(${sql.literal(sqlSnapshotMeta("p"))}, '$.subagent.detached') = 1 LIMIT 4`
+          if (active.length >= 4 || active.filter((r) => r.chat_id === parent.chat_id).length >= 2)
+            return { refused: "queue_full" as const }
+        }
         const [same] = yield* sql<{ n: number }>`
           SELECT coalesce(max(cast(substr(agent_handle, ${type.length + 2}) AS INTEGER)), 0) AS n
           FROM rollouts WHERE chat_id = ${parent.chat_id} AND role = 'subagent'
@@ -829,7 +851,7 @@ export const makeSubagentWriteHandlers = Effect.gen(function* () {
           chat_id: parent.chat_id,
           fork_id: parent.fork_id,
           kind: parent.kind,
-          status: "running",
+          status: detached ? "created" : "running",
           slot_id: null,
           leaf_slot_id: parent.leaf_slot_id,
           role: "subagent",
@@ -838,7 +860,7 @@ export const makeSubagentWriteHandlers = Effect.gen(function* () {
           model_id: modelId,
           request_class: "interactive",
           created_at: now,
-          started_at: now,
+          started_at: detached ? null : now,
           updated_at: now,
           spawned_by_rollout_id: parentRolloutId,
           spawned_by_call_id: callId,

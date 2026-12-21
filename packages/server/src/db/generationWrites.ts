@@ -497,7 +497,7 @@ export const makeGenerationWriteHandlers = Effect.gen(function* () {
           usage_input_tokens = ${usage!.input}, usage_output_tokens = ${usage!.output},
           usage_cache_read_tokens = ${usage!.cache_read}, usage_cache_write_tokens = ${usage!.cache_write},
           usage_cost = ${usage!.cost}, completed_at = ${now}, updated_at = ${now}
-          WHERE id = ${rolloutId} AND status = 'running'`
+          WHERE id = ${rolloutId} AND (status = 'running' OR (status = 'created' AND spawned_by_rollout_id IS NOT NULL))`
         if (versionId === null) return
         // Resolve the root rollout so child rollouts (including after_write & manual sidecars)
         // roll up into the version's total usage/cost alongside the parent rollout and siblings.

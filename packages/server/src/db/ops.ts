@@ -4993,6 +4993,11 @@ const WriteOpsLibraryOwn = RpcGroup.make(
     }),
     error: Schema.Union([NotFound, StorageError])
   }),
+  Rpc.make("AdmitDetachedSubagent", {
+    payload: { userId: UserId, rolloutId: Schema.String },
+    success: Schema.Boolean,
+    error: StorageError
+  }),
   /**
    * A subagent's rollout (spec/SUBAGENTS.md §2.2, §11), in one transaction: a child of the running
    * rollout `parentRolloutId`, started by its call `callId`, in the same chat, kind and position
@@ -5011,6 +5016,7 @@ const WriteOpsLibraryOwn = RpcGroup.make(
       connectionId: ConnectionId,
       modelId: ModelId,
       snapshot: Schema.String,
+      detached: Schema.optionalKey(Schema.Boolean),
       /** The most a run may start (`subagents.limits` `perRun`, §6.2); absent: `SUBAGENTS_PER_RUN`. */
       perRun: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 64 }))),
       /** What the run's subagents may cost together; reached, no more start (`spent`). */
@@ -5022,7 +5028,7 @@ const WriteOpsLibraryOwn = RpcGroup.make(
        * `limit`: the run has started as many as it may; `spent`: its subagents have spent what
        * they may together; `not_running`: it has ended.
        */
-      Schema.Struct({ refused: Schema.Literals(["limit", "spent", "not_running", "nested"]) })
+      Schema.Struct({ refused: Schema.Literals(["limit", "spent", "not_running", "nested", "queue_full"]) })
     ]),
     error: Schema.Union([NotFound, StorageError])
   }),

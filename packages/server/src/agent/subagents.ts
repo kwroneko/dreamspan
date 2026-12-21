@@ -1129,6 +1129,7 @@ const runSubagent = (ctx: ToolContext, args: AgentArgs): Effect.Effect<ToolOutpu
         callId: ctx.toolCallId,
         rolloutId,
         type: type.id,
+        detached,
         connectionId: model.connectionId as ConnectionId,
         modelId: model.modelId as ModelId,
         snapshot: JSON.stringify({
@@ -1166,7 +1167,7 @@ const runSubagent = (ctx: ToolContext, args: AgentArgs): Effect.Effect<ToolOutpu
         alias: entry.alias,
         model: model.key,
         ...(effort ? { effort } : {}),
-        status: "running",
+        status: detached ? "queued" : "running",
         ...(detached ? { detached: true } : {}),
         steps: [],
         count: 0,
@@ -1233,14 +1234,16 @@ const runSubagent = (ctx: ToolContext, args: AgentArgs): Effect.Effect<ToolOutpu
   )
 
 /** Why a reply can't start another subagent, as the assistant reads it. */
-const startRefused = (refused: "limit" | "spent" | "nested" | "not_running") =>
-  refused === "limit"
-    ? "This reply has started as many subagents as it may. Do the rest yourself."
-    : refused === "spent"
-      ? "This reply's subagents have spent what they may together. Do the rest yourself."
-      : refused === "nested"
-        ? "A subagent can't start subagents of its own."
-        : "This reply has ended."
+const startRefused = (refused: "limit" | "spent" | "nested" | "not_running" | "queue_full") =>
+  refused === "queue_full"
+    ? "The detached task queue is full. Finish this work yourself."
+    : refused === "limit"
+      ? "This reply has started as many subagents as it may. Do the rest yourself."
+      : refused === "spent"
+        ? "This reply's subagents have spent what they may together. Do the rest yourself."
+        : refused === "nested"
+          ? "A subagent can't start subagents of its own."
+          : "This reply has ended."
 
 /** Whether the run carries this call on from the run it resumes (its seed transcript holds it). */
 const carried = (host: Host, toolCallId: string) =>
@@ -1966,8 +1969,25 @@ const runChild = (ctx: ToolContext, host: Host, start: ChildStart): Effect.Effec
           })
         )
       }
-      yield* enter(ctx.rolloutId, start.limits.runConcurrent, queued)
-      yield* enter(userId, start.limits.accountConcurrent, queued)
+      const { runConcurrent, accountConcurrent } = start.limits
+      if (start.row.detached) {
+        // Reserve room for joined work where possible. Wait outside the shared
+        // gates, so a detached waiter cannot block the joined queue's head.
+        const expiry = yield* Effect.forkScoped(Effect.sleep("1 minute").pipe(Effect.andThen(Effect.sync(stopAtLimit))))
+        yield* enter("detached:" + ctx.rolloutId, Math.max(1, runConcurrent - 1), queued)
+        yield* enter("detached:" + userId, Math.max(1, accountConcurrent - 1), queued)
+        yield* enter(ctx.rolloutId, runConcurrent, queued)
+        yield* enter(userId, accountConcurrent, queued)
+        if (!(yield* writer.AdmitDetachedSubagent({ userId, rolloutId })))
+          return yield* new GenerationFailed({
+            class: "unavailable",
+            message: "The queued task is no longer available."
+          })
+        yield* Fiber.interrupt(expiry)
+      } else {
+        yield* enter(ctx.rolloutId, runConcurrent, queued)
+        yield* enter(userId, accountConcurrent, queued)
+      }
       if (row.status === "queued") {
         row = { ...row, status: "running" }
         host.show(row)
