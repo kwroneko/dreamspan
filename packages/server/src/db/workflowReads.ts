@@ -463,6 +463,7 @@ export const WORKFLOW_STATE_KEYS = [
 const decodeFoldableEvent = Schema.decodeUnknownResult(FoldableEvent)
 
 export interface WorkflowThinkingInfo {
+  readonly workflowKey: string
   readonly replyContinuity: ContinuityMode
   readonly replyHasTools: boolean
   readonly replyStageName: string | null

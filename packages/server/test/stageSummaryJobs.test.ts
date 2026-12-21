@@ -138,7 +138,7 @@ const scheduler = (plans: Record<string, Plan | "fails">) =>
         })
     }
     const writer = {
-      ResetSummaryJobs: () => Effect.succeed([]),
+      ResetSummaryJobs: () => Effect.succeed([] as never),
       ReconcileSummaryJobs: () => Effect.void,
       ClaimSummaryJob: () => Effect.succeed(null),
       SaveLcmMaintenance: () => Effect.void,
@@ -537,7 +537,7 @@ it.live(
           FindActiveProviderCompactions: (input) =>
             Effect.sync(() => {
               looked.push(input.stageId)
-              return []
+              return [] as never
             })
         }),
         Writer.of({

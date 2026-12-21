@@ -1,5 +1,4 @@
 import { agentToken } from "@dreamspan/shared/agentAudience.ts"
-import { stateWorkflowRef } from "@dreamspan/shared/stageLcm.ts"
 import { compactionScopeForModel, selectActiveCompaction } from "../providers/compaction.ts"
 import { workshopMessageCost } from "../agent/workshopHistory.ts"
 import { estimateImage } from "../assembler/imageTokens.ts"
@@ -325,7 +324,7 @@ export const makeLcmEnableReadHandlers = Effect.gen(function* () {
                 }))
               }
             : {}),
-          ...(agent
+          ...(agent && stageId !== MAIN_STAGE
             ? {
                 stage: {
                   id: agent.id,

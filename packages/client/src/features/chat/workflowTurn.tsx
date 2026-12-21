@@ -12,6 +12,7 @@ interface BackgroundOption {
 }
 
 interface Turn {
+  hasWorkflowHistory?: boolean
   spoilerSafe: boolean
   background: readonly WorkflowStage[]
   backgroundPlans: readonly BackgroundOption[]
@@ -33,6 +34,7 @@ export function WorkflowTurnProvider({ session, children }: { session: ChatSessi
       return {
         spoilerSafe: doc.spoiler_safe === true,
         agents: persistentAgents(doc),
+        hasWorkflowHistory: doc.stages.some(s=>s.enabled && (s.kind!=="reply" || s.continuity==="persistent")),
         background: plan.backgroundStages.map((p) => p.stage),
         backgroundPlans: plan.backgroundStages.map((p) => ({
           stage: p.stage,

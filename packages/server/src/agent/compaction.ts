@@ -52,7 +52,7 @@ export const withoutRunRequests = (messages: ReadonlyArray<AgentMessage>): Array
   })
   if (dropped.length === 0) return [...messages]
   const moved = (index: number) => index - dropped.filter((at) => at < index).length
-  return messages.flatMap((m) =>
+  return messages.flatMap<AgentMessage>((m) =>
     m.role === "rpRequest"
       ? []
       : m.role === "rpCompaction"

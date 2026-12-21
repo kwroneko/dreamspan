@@ -6,7 +6,8 @@ import { SlotOutlet } from "../../slots.tsx"
 // The summaries in use on the path shown (DESIGN §8.1, ARCHITECTURE §16): by level and
 // range, each with its state, its swipes (spec/LCM-SWIPES.md) and what can be done to it.
 // Nothing here generates: asking for a new swipe is a request the planner finds with the next reply.
-import { useSyncExternalStore, useEffect, useMemo, useRef, useState } from "react"
+import { WorkflowTurnContext } from "./workflowTurn.tsx"
+import { useContext, useSyncExternalStore, useEffect, useMemo, useRef, useState } from "react"
 import type { SlotId } from "@dreamspan/shared/chat.ts"
 import type { LcmBackfill, LcmJob, LcmState, LcmSummary, RerunTarget } from "@dreamspan/shared/lcm.ts"
 import { MAIN_STAGE } from "@dreamspan/shared/stageLcm.ts"
@@ -549,11 +550,11 @@ export function SummariesTab({ session, view, focus, onJump, onEnable }: PanelPr
   const settings = hasSettings && open
   const [visited, setVisited] = useState(settings)
   if (settings && !visited) setVisited(true)
-  const {agents}=useSummaryStage(session)
+  const {hasWorkflowHistory}=useContext(WorkflowTurnContext)
   return (
     <>
       <SummaryStageTabs session={session} />
-      {agents.length>0&&<div className="shrink-0 px-3 pt-1"><OpenAgentHistory session={session} stageId={view.lcmStage} /></div>}
+      {hasWorkflowHistory&&<div className="shrink-0 px-3 pt-1"><OpenAgentHistory session={session} stageId={view.lcmStage} /></div>}
       {hasSettings && (
         <div className="shrink-0 px-4 pt-3 pb-2">
           <Segmented

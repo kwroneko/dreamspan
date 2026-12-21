@@ -322,7 +322,7 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
         const path = context
           ? yield* stageCosts(sources, costedStory, replyModel ?? usable, !context.stageId)
           : costedStory
-        const onPath = new Set(path.map((s) => s.id))
+        const onPath = new Set<string>(path.map((s) => s.id))
         // Condensations and refreshes can be entirely before the raw window.
         if (jobs.some(j=>!onPath.has(j.lastSlotId)))
           for(const row of yield* activePathSlots(sql,chatId,leafSlotId)) onPath.add(row.slotId)

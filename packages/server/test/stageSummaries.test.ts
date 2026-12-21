@@ -465,6 +465,10 @@ lcmTest("copies follow the exact source group and character even over identical 
     const { h, main, leafSlotId, layer } = yield* setup(server)
     const [shared] = yield* layer()
     const base = { chatId: h.chat.id, forkId: main, stageId: "research" }
+    yield* fixtureSql(h.dataDir,[{
+      sql:"UPDATE version_records SET cast_json=? WHERE slot_id IN (SELECT id FROM slots WHERE chat_id=?)",
+      params:[JSON.stringify(["Wren","Mira"]),h.chat.id]
+    }])
     for (const [id, character] of [
       ["one", "Wren"],
       ["two", "Mira"],

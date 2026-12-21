@@ -11,6 +11,8 @@ import type {
   HistoryRunStatus,
   HistoryTurn
 } from "@dreamspan/shared/agentHistoryApi.ts"
+import {agentToken} from "@dreamspan/shared/agentAudience.ts"
+import {stageView} from "./stageAudience.ts"
 import type { RolloutStep } from "@dreamspan/shared/agent.ts"
 import type { SlotId, VersionId } from "@dreamspan/shared/chat.ts"
 import type { UserId } from "@dreamspan/shared/domain.ts"
@@ -359,9 +361,10 @@ export const makeAgentTurnReadHandlers = Effect.gen(function* () {
     })
 
   /** Resolve coverage once for the whole read, even when Around reads in two directions. */
-  const coverage = (chatId: string, stageId: string, path: ReadonlyArray<PathSlotInfo>) =>
+  const coverage = (userId:UserId,chatId: string, stageId: string, path: ReadonlyArray<PathSlotInfo>) =>
     Effect.gen(function* () {
-      const rows = yield* validCompactionsOnPath(sql, chatId, path, { stageId, activeOnly: true })
+      const scope=yield* stageView(sql,userId,chatId,path.at(-1)?.slotId??null,stageId)
+      const rows = yield* validCompactionsOnPath(sql, chatId, path, { stageId:agentToken(scope?.identities)??stageId, activeOnly: true })
       const positions = new Map(path.map((slot) => [slot.slotId, slot.position]))
       const spans = rows.map((row) => [positions.get(row.first_slot_id)!, positions.get(row.last_slot_id)!] as const)
       return {
@@ -501,8 +504,8 @@ export const makeAgentTurnReadHandlers = Effect.gen(function* () {
               }
             : null)
         if (ranAs !== null) {
-          const continuity = yield* sql<{ rollout_id: string }>`
-            SELECT rollout_id FROM stage_rollouts
+          const continuity = yield* sql<{ continuity: "persistent" | "per_turn" }>`
+            SELECT continuity FROM stage_rollouts
             WHERE version_id = ${ranAs.versionId} AND rollout_id = ${ranAs.rolloutId}
               AND stage_id IN (${stageId}, ${stageId === "" ? (reply?.stageId ?? "") : stageId})`
           const meta = metaOf(stages, stageId)
@@ -513,11 +516,7 @@ export const makeAgentTurnReadHandlers = Effect.gen(function* () {
             model: segment === null ? null : modelOf(segment.messages),
             // Only blocking stages always record a persistent run, so only there does its absence say anything.
             continuity:
-              continuity.length > 0
-                ? "persistent"
-                : stageId !== "" && ranAs.sidecar === null && ranAs.status !== "running"
-                  ? "per_turn"
-                  : null,
+              continuity[0]?.continuity ?? (stageId !== "" && ranAs.sidecar === null && ranAs.status !== "running" ? "per_turn" : null),
             requestStageId: stageId === "" ? (reply?.stageId ?? null) : stageId,
             background: ranAs.sidecar !== null,
             // The inspector shows a background agent's latest run only.
@@ -690,7 +689,7 @@ export const makeAgentTurnReadHandlers = Effect.gen(function* () {
       if (slot === undefined) return yield* new NotFound({ entity: "message", id: input.slotId })
       const native =
         input.eventId === undefined || input.eventId.startsWith("native:")
-          ? yield* coverage(input.chatId, input.stageId, path)
+          ? yield* coverage(input.userId,input.chatId, input.stageId, path)
           : null
       const [turn] = yield* turnsAt(input.chatId, input.stageId, native, [slot], {
         eventId: input.eventId,
@@ -725,7 +724,7 @@ export const makeAgentTurnReadHandlers = Effect.gen(function* () {
         const sidecars = Map.groupBy(yield* sidecarsOf(rows.map((r) => r.rollout_id)), (s) => s.parent)
         const persistent = yield* sql<{ version_id: string; stage_id: string }>`
           SELECT sr.version_id, sr.stage_id FROM json_each(${JSON.stringify([...places.keys()])}) wanted
-          JOIN stage_rollouts sr ON sr.version_id = wanted.value ORDER BY wanted.key`
+          JOIN stage_rollouts sr ON sr.version_id = wanted.value AND sr.continuity='persistent' ORDER BY wanted.key`
         const replyIds = new Map(rows.map((r) => [r.id, metaOf(stagesOf(r.stages, r.phases), "")?.stageId]))
         const first = new Map<string, HistoryAgent["persistentFrom"]>()
         for (const row of persistent) {
@@ -754,7 +753,7 @@ export const makeAgentTurnReadHandlers = Effect.gen(function* () {
     ReadAgentHistory: ({ userId, chatId, forkId, stageId, range }) =>
       Effect.gen(function* () {
         const path = yield* branch(userId, chatId)
-        const native = yield* coverage(chatId, stageId, path)
+        const native = yield* coverage(userId,chatId, stageId, path)
         const at = (slotId: string) => {
           const index = path.findIndex((p) => p.slotId === slotId)
           return index < 0 ? Effect.fail(new NotFound({ entity: "message", id: slotId })) : Effect.succeed(index)
