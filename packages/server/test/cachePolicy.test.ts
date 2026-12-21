@@ -223,6 +223,9 @@ for (const [providerId, api, model, payload, ttl] of [
   ["unorouter", "anthropic-messages", "claude-opus-4-6", hour, 3600],
   ["unorouter", "openai-completions", "gpt-4.1-mini", {}, 300],
   ["unorouter", "openai-completions", "uno.gpt-5.6", {}, 1800],
+  ["unorouter", "openai-responses", "gpt-6.3-astra", {}, 1800],
+  ["unorouter", "openai-responses", "or-gpt-6.3-astra", {}, 1800],
+  ["unorouter", "openai-completions", "or-gemini-4-neon", {}, 180],
   ["unorouter", "openai-completions", "deepseek-v3.2", {}, null],
   // No documented lifetime: unknown, so the chip shows only a changed prefix.
   ["deepseek", "openai-completions", "deepseek-custom", {}, null],

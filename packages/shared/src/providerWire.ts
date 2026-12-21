@@ -21,7 +21,7 @@ export const WIRE_API_LABELS: Readonly<Record<RouterWireApi, string>> = {
 
 const ROUTER_WIRE_OPTIONS: Readonly<Record<string, ReadonlyArray<RouterWireApi>>> = {
   openrouter: ["anthropic-messages", "openai-responses", "openai-completions"],
-  unorouter: ["openai-completions", "anthropic-messages"],
+  unorouter: ["anthropic-messages", "openai-responses", "openai-completions"],
   inferhub: ["anthropic-messages", "openai-responses", "openai-completions", "google-generative-ai"],
   naga: ["anthropic-messages", "openai-responses", "openai-completions"]
 }
@@ -68,15 +68,21 @@ const isClaudeRouterKey = (key: string): boolean => {
   )
 }
 
+const stripRouterModelPrefix = (key: string): string => {
+  const lower = key.trim().toLowerCase()
+  const afterSlash = lower.includes("/") ? lower.slice(lower.lastIndexOf("/") + 1) : lower
+  return afterSlash.replace(/^(?:uno\.|or-)/, "")
+}
+
 const isOpenAIResponsesRouterKey = (key: string): boolean => {
   const lower = key.trim().toLowerCase()
-  const bare = lower.includes("/") ? lower.slice(lower.lastIndexOf("/") + 1) : lower
+  const bare = stripRouterModelPrefix(key)
   const isOpenAI =
     /^~?openai\//.test(lower) ||
-    /^(?:gpt-(?:5|6|7|8|9)|o[134](?:-|$)|codex)/.test(bare)
+    /^(?:gpt-[5-9](?:[-.:]|$)|o[134](?:[-.:]|$)|codex)/.test(bare)
   if (!isOpenAI) return false
   // GPT-5+, GPT-6+, o1/o3/o4, and Codex models use Responses API natively on routers.
-  return /^(?:gpt-(?:[5-9])|o[134](?:-|$)|codex)/i.test(bare)
+  return /^(?:gpt-[5-9](?:[-.:]|$)|o[134](?:[-.:]|$)|codex)/i.test(bare)
 }
 
 const isGeminiRouterKey = (key: string): boolean => {
@@ -114,8 +120,11 @@ export const defaultRouterWireApi = (input: {
     return "openai-completions"
   }
   // UnoRouter omits inline cache-write counts on Messages without an Account Access Token, so
-  // Auto stays on Chat Completions while still allowing per-model `anthropic-messages` override.
+  // Auto keeps Claude/other models on Chat Completions (per-model `anthropic-messages` override
+  // still available), while OpenAI GPT-5/6+/o-series/Codex models automatically use Responses
+  // for encrypted reasoning replay and GPT-6.2+ ephemeral `instructions`.
   if (router === "unorouter") {
+    if (isOpenAIResponsesRouterKey(input.key)) return "openai-responses"
     return "openai-completions"
   }
   return input.api

@@ -22,6 +22,7 @@ import {
 import {
   defaultRouterWireApi,
   resolveEffectiveWireApi,
+  routerWireOptions,
   wireBaseUrl
 } from "@dreamspan/shared/providerWire.ts"
 import {
@@ -64,9 +65,19 @@ describe("1. Unified router wire dispatch & OpenRouter Anthropic Messages", () =
     assert.strictEqual(def("openrouter", "openai/o3-mini"), "openai-responses")
     assert.strictEqual(def("openrouter", "deepseek/deepseek-r1"), "openai-completions")
     assert.strictEqual(def("unorouter", "claude-fable-5-2"), "openai-completions")
+    assert.strictEqual(def("unorouter", "gpt-6.3-astra"), "openai-responses")
+    assert.strictEqual(def("unorouter", "uno.gpt-6.3-astra"), "openai-responses")
+    assert.strictEqual(def("unorouter", "or-gpt-6.3-astra"), "openai-responses")
+    assert.strictEqual(def("unorouter", "gpt-5.6-sol"), "openai-responses")
+    assert.strictEqual(def("unorouter", "gpt-6:free"), "openai-responses")
+    assert.strictEqual(def("unorouter", "o3-mini"), "openai-responses")
+    assert.strictEqual(def("unorouter", "gpt-oss-120b:free"), "openai-completions")
+    assert.strictEqual(def("unorouter", "gpt-4.1:free"), "openai-completions")
+    assert.strictEqual(def("unorouter", "or-gemini-4-neon"), "openai-completions")
     assert.strictEqual(def("inferhub", "cc/claude-sonnet-5"), "anthropic-messages")
     assert.strictEqual(def("inferhub", "google/gemini-3-pro"), "google-generative-ai")
     assert.strictEqual(def("naga", "gpt-5.4"), "openai-responses")
+    assert.include(routerWireOptions("unorouter", "unorouter") ?? [], "openai-responses")
 
     // Explicit per-model wireApi override takes precedence over automatic detection
     assert.strictEqual(
@@ -88,6 +99,26 @@ describe("1. Unified router wire dispatch & OpenRouter Anthropic Messages", () =
         wireApi: "anthropic-messages"
       }),
       "anthropic-messages"
+    )
+    assert.strictEqual(
+      resolveEffectiveWireApi({
+        provider: "unorouter",
+        kind: "unorouter",
+        api: "openai-completions",
+        key: "gpt-6.3-astra",
+        wireApi: "openai-completions"
+      }),
+      "openai-completions"
+    )
+    assert.strictEqual(
+      resolveEffectiveWireApi({
+        provider: "unorouter",
+        kind: "unorouter",
+        api: "openai-completions",
+        key: "gpt-4.1:free",
+        wireApi: "openai-responses"
+      }),
+      "openai-responses"
     )
     assert.strictEqual(
       resolveEffectiveWireApi({
@@ -184,6 +215,215 @@ describe("1. Unified router wire dispatch & OpenRouter Anthropic Messages", () =
       // No Anthropic clear_at beta header sent to OpenRouter (OpenRouter auto-attaches)
       const betaHeader = String(seen[0]!.headers["anthropic-beta"] ?? "")
       assert.notInclude(betaHeader, "mid-conversation-system-clear-at-2026-08-21")
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+
+  it.live("dispatches GPT-6.3 Astra on a unified UnoRouter connection to /v1/responses with ephemeral instructions and encrypted thinking replay", () =>
+    Effect.gen(function* () {
+      const seen: Array<{ path: string; headers: Record<string, string | string[] | undefined>; body: Record<string, unknown> }> = []
+      let turn = 0
+      const mock = yield* Effect.acquireRelease(
+        Effect.promise(() =>
+          startMockProvider((req, res) => {
+            const path = req.path.split("?")[0]!
+            if (path === "/api/pricing/catalog/model") {
+              return json(res, 200, {
+                model_name: "gpt-6.3-astra",
+                online: true,
+                model_ratio: 5,
+                completion_ratio: 5,
+                cache_ratio: 0.1,
+                enable_groups: ["CX-pro-ts1-gpt-6.3-astra"],
+                auto_chain: ["CX-pro-ts1-gpt-6.3-astra"],
+                group_ratio: { "CX-pro-ts1-gpt-6.3-astra": 0.5 }
+              })
+            }
+            if (path === "/v1/responses") {
+              seen.push({ path, headers: req.headers, body: (req.body ?? {}) as Record<string, unknown> })
+              turn += 1
+              const rsId = `rs_uno_${turn}`
+              const enc = `enc_uno_astra_${turn}`
+              const itemId = `msg_uno_${turn}`
+              const text = `Astra reply ${turn}.`
+              return responsesSse(res, [
+                { type: "response.created", response: { id: `resp_uno_${turn}`, status: "in_progress" } },
+                {
+                  type: "response.output_item.added",
+                  output_index: 0,
+                  item: { type: "reasoning", id: rsId, summary: [] }
+                },
+                {
+                  type: "response.output_item.done",
+                  output_index: 0,
+                  item: {
+                    type: "reasoning",
+                    id: rsId,
+                    encrypted_content: enc,
+                    summary: [{ type: "summary_text", text: `Astra thought ${turn}` }]
+                  }
+                },
+                {
+                  type: "response.output_item.added",
+                  output_index: 1,
+                  item: { type: "message", id: itemId, role: "assistant", status: "in_progress", content: [] }
+                },
+                {
+                  type: "response.content_part.added",
+                  output_index: 1,
+                  content_index: 0,
+                  part: { type: "output_text", text: "" }
+                },
+                {
+                  type: "response.output_text.delta",
+                  output_index: 1,
+                  content_index: 0,
+                  delta: text
+                },
+                {
+                  type: "response.output_item.done",
+                  output_index: 1,
+                  item: {
+                    type: "message",
+                    id: itemId,
+                    role: "assistant",
+                    status: "completed",
+                    content: [{ type: "output_text", text }]
+                  }
+                },
+                {
+                  type: "response.completed",
+                  response: {
+                    id: `resp_uno_${turn}`,
+                    status: "completed",
+                    usage: { input_tokens: 100, output_tokens: 20, total_tokens: 120 },
+                    output: [
+                      {
+                        type: "reasoning",
+                        id: rsId,
+                        encrypted_content: enc,
+                        summary: [{ type: "summary_text", text: `Astra thought ${turn}` }]
+                      },
+                      {
+                        type: "message",
+                        id: itemId,
+                        role: "assistant",
+                        status: "completed",
+                        content: [{ type: "output_text", text }]
+                      }
+                    ]
+                  }
+                }
+              ])
+            }
+            return json(res, 404, { error: `unexpected path ${req.path}` })
+          })
+        ),
+        (m) => Effect.promise(() => m.close())
+      )
+      const api = yield* client()
+      const first = yield* generateReply(api, {
+        connection: {
+          kind: "unorouter",
+          provider: "unorouter",
+          baseUrl: `${mock.url}/v1`,
+          apiKey: "sk-uno-test-0000",
+          providerSettings: {
+            unorouter: {
+              routingMode: "managed",
+              protection: "off",
+              only: ["CX-pro-ts1-gpt-6.3-astra"]
+            }
+          }
+        },
+        modelKey: "gpt-6.3-astra",
+        model: { reasoning: true, settings: { samplers: { reasoning_effort: "medium" } } },
+        content: "Turn 1 on UnoRouter.",
+        presetFields: {
+          prompts: [
+            {
+              identifier: "main",
+              name: "Main",
+              role: "system",
+              content: "You are a steady harbor chronicler.",
+              system_prompt: true,
+              marker: false,
+              injection_position: "relative" as const,
+              injection_depth: 4,
+              injection_order: 100,
+              injection_trigger: [],
+              forbid_overrides: false
+            },
+            {
+              identifier: "chatHistory",
+              name: "Chat History",
+              role: "system",
+              content: "",
+              system_prompt: false,
+              marker: true,
+              injection_position: "relative" as const,
+              injection_depth: 4,
+              injection_order: 100,
+              injection_trigger: [],
+              forbid_overrides: false
+            },
+            {
+              identifier: "tail_rule",
+              name: "End of request",
+              role: "system",
+              content: "Stay concise and vivid.",
+              system_prompt: false,
+              marker: false,
+              injection_position: "relative" as const,
+              injection_depth: 4,
+              injection_order: 100,
+              injection_trigger: [],
+              forbid_overrides: false
+            }
+          ],
+          order: [
+            { identifier: "main", enabled: true },
+            { identifier: "chatHistory", enabled: true },
+            { identifier: "tail_rule", enabled: true }
+          ]
+        },
+        before: (c) =>
+          api.ChangeThinkingSettings({
+            chatId: c.id,
+            change: { mode: "all" }
+          })
+      })
+      assert.strictEqual(
+        first.version.content,
+        "Astra reply 1.",
+        JSON.stringify({ status: first.version.status, error: first.version.error, seen })
+      )
+      assert.lengthOf(seen, 1)
+      assert.strictEqual(seen[0]!.path, "/v1/responses", "UnoRouter GPT-6.3 Astra must auto-dispatch to /v1/responses")
+      assert.strictEqual(seen[0]!.headers["x-group"], "CX-pro-ts1-gpt-6.3-astra", "X-Group header must be sent on Responses")
+      assert.include(String(seen[0]!.body.instructions ?? ""), "Stay concise and vivid.", "End-of-request preset prompt routes to top-level instructions")
+      assert.deepStrictEqual(seen[0]!.body.reasoning, { effort: "medium", summary: "auto", context: "all_turns" })
+
+      const branch1 = yield* api.ReadPath({ chatId: first.chat.id, leafSlotId: null, range: { _tag: "Bottom" }, limit: 10 })
+      const leaf1 = branch1.entries.at(-1)!
+      const health = (yield* api.GetNextContext({ chatId: first.chat.id, leafSlotId: leaf1.slotId })).thinking?.health
+      assert.isDefined(health)
+      assert.strictEqual(health!.binding, "prefix_bound")
+      assert.strictEqual(health!.preservedCount, 1)
+      assert.strictEqual(health!.totalCount, 1)
+      assert.isFalse(
+        health!.blockers.some((b) => b.code === "volatile_tail"),
+        `UnoRouter GPT-6.3 Astra must not warn about volatile_tail, got: ${JSON.stringify(health!.blockers)}`
+      )
+
+      // Turn 2 replays Turn 1's encrypted reasoning cleanly on /v1/responses
+      const m2 = yield* posted(
+        api.SendMessage({ chatId: first.chat.id, parentSlotId: leaf1.slotId, branch: false, content: "Turn 2." })
+      )
+      const r2 = yield* posted(api.Generate({ chatId: first.chat.id, parentSlotId: m2.entry.slotId, branch: false }))
+      yield* eventually(() => finished(first.events, r2.entry.version.id) !== undefined)
+      assert.lengthOf(seen, 2)
+      assert.strictEqual(seen[1]!.path, "/v1/responses")
+      assert.include(JSON.stringify(seen[1]!.body.input), "enc_uno_astra_1", "Turn 1 encrypted reasoning must replay on Turn 2")
     }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
   )
 

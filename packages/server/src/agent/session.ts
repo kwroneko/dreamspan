@@ -456,9 +456,21 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
       const execution = yield* executionRegistry
       const model = generation.model!
       const registry = yield* Effect.serviceOption(ProviderRegistry)
+      const effectivePiProvider = (kind: string, api: string, fallback: string | undefined) =>
+        kind === "anthropic-bedrock" || kind === "anthropic-vertex"
+          ? fallback
+          : api === "anthropic-messages"
+            ? "anthropic"
+            : api === "google-generative-ai"
+              ? "google"
+              : fallback
       const target = {
         ...model,
-        provider: Option.isSome(registry) ? registry.value.kinds.get(model.kind)?.piProvider : undefined
+        provider: effectivePiProvider(
+          model.kind,
+          model.api,
+          Option.isSome(registry) ? registry.value.kinds.get(model.kind)?.piProvider : undefined
+        )
       }
       // Mutable serving model/prefix/target for Mikuswarm sticky mid-rollout refusal fallback
       // (spec/REFUSAL-RETRY.md §3.3). Starts as the rollout's own model and pins on fallback.
@@ -552,12 +564,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
           activeModel = nextModel
           activeTarget = {
             ...nextModel,
-            provider:
-              nextApi === "anthropic-messages"
-                ? "anthropic"
-                : nextApi === "google-generative-ai"
-                  ? "google"
-                  : kindEntry?.piProvider
+            provider: effectivePiProvider(conn.kind, nextApi, kindEntry?.piProvider)
           }
           // Reconcile native provider compaction when refusal retry switches connection/model/scope:
           // never inject an artifact into a mismatched scope; degrade readable Anthropic compactions

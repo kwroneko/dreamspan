@@ -118,7 +118,7 @@ export const documentedCachePolicy = (target: Target, payload: Record<string, un
     return null
   }
   if (provider === "unorouter") {
-    const key = model.replace(/^uno\./, "").split(":", 1)[0]!
+    const key = model.replace(/^(?:uno\.|or-)/, "").split(":", 1)[0]!
     if (target.api === "anthropic-messages") return policy(hour ? 3600 : 300, unoRouterSource)
     if (/^(?:anthropic\/)?claude/.test(key)) return explicit ? policy(hour ? 3600 : 300, unoRouterSource) : null
     if (/^(?:google\/)?gemini/.test(key)) return policy(explicit ? 300 : 180, unoRouterSource)
@@ -228,7 +228,7 @@ export const documentedCacheMinimum = (target: Target): number | null => {
   // routerSource: Gemini Pro 4,096, Flash 1,024.
   if (provider === "openrouter" && /^google\/gemini/.test(model)) return /pro/.test(model) ? 4096 : 1024
   if (provider === "unorouter") {
-    const key = model.replace(/^uno\./, "").split(":", 1)[0]!
+    const key = model.replace(/^(?:uno\.|or-)/, "").split(":", 1)[0]!
     if (/^(?:google\/)?gemini/.test(key)) return /pro/.test(key) ? 4096 : 1024
     if (knownOpenAI(key)) return 1024
   }
@@ -253,7 +253,7 @@ export const bestEffortCache = (target: Target): boolean => {
   // on Chat Completions, which takes no markers there, and models before GPT-5.6 on Responses.
   if (provider === "amazon-bedrock" && bedrockOpenAI(model, target.api))
     return target.api === "openai-completions" || !newerGPT(model)
-  if (provider === "unorouter") return knownOpenAI(model.replace(/^uno\./, "").split(":", 1)[0]!)
+  if (provider === "unorouter") return knownOpenAI(model.replace(/^(?:uno\.|or-)/, "").split(":", 1)[0]!)
   if (provider === "inferhub" || provider === "naga") {
     const bare = model.includes("/") ? model.slice(model.lastIndexOf("/") + 1) : model
     return knownOpenAI(bare)

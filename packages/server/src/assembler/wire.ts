@@ -385,14 +385,14 @@ export const rolloutPrefix = (request: AssembledRequest, model: ModelInput): Pro
   const base = withReplay(native, model, baseProviderRequest(native, model))
   const settings = model.settings
   const preserveCrossTurn = request.replayReasoning === true
-  const isGlmThinking = /(?:^|[./:_])glm-(?:4\.7|5)/i.test(model.key)
+  const isGlmThinking = /(?:^|[-./:_])glm-(?:4\.7|5)/i.test(model.key)
   // Emit OpenAI Responses `reasoning.context` on GPT-5.4+/6+ across OpenAI Responses APIs
   // (direct OpenAI, OpenRouter Responses, Bedrock Responses — live-verified: gpt-5.4/5.4-mini+
   // accept `"all_turns"` and echo it back, whereas gpt-5.2 rejects `"all_turns"` with 400).
   const supportsResponsesContext =
     model.api === "openai-responses" &&
     model.mapping?.reasoning !== false &&
-    /(?:^|[./:_])gpt-(?:5\.[4-9]|[6-9])/.test(model.key)
+    /(?:^|[-./:_])gpt-(?:5\.[4-9]|[6-9])/.test(model.key)
   const responsesContext = supportsResponsesContext
     ? preserveCrossTurn
       ? ("all_turns" as const)

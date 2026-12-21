@@ -314,7 +314,7 @@ export const builtinProviders: ReadonlyArray<ProviderDefinition> = [
         id: "unorouter",
         label: "UnoRouter",
         about:
-          "Unified UnoRouter connection: defaults to Chat Completions for inline cache-write reporting, with per-model Messages (Anthropic) override in Model Settings."
+          "Unified UnoRouter connection: automatically routes OpenAI GPT-5/6+/o-series via Responses and other models via Chat Completions (overridable per model, including Messages (Anthropic))."
       }
     ],
     baseUrl: "https://api.unorouter.com/v1",
