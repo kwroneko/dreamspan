@@ -18,7 +18,7 @@ const without = <A>(map: ReadonlyMap<string, A>, id: string): ReadonlyMap<string
 
 export function useNoteAudiences({
   session,
-  tab,
+  tab: picked,
   notes,
   refresh
 }: {
@@ -32,6 +32,8 @@ export function useNoteAudiences({
   const workflow = useWorkflowSelection(session)
   const { ref, doc, workshop } = workflow
   const agents = useMemo(() => (workshop || !doc ? [] : namedAgents(noteAgentsOf(ref, doc))), [workshop, ref, doc])
+  const tab = agents.length > 1 ? picked : ALL_NOTES
+  const fork = workflow.forkId
   /** Chosen here and not read back yet, by note. */
   const [edits, setEdits] = useState<ReadonlyMap<string, NoteAudience>>(new Map())
   const [errors, setErrors] = useState<ReadonlyMap<string, AppError>>(new Map())
@@ -46,10 +48,17 @@ export function useNoteAudiences({
   const [seen, setSeen] = useState({ notes, tab, fork: workflow.forkId })
   if (seen.notes !== notes || seen.tab !== tab || seen.fork !== workflow.forkId) {
     setSeen({ notes, tab, fork: workflow.forkId })
+    if (seen.fork !== fork) {
+      writes.current = new Map()
+      setWriting(new Map())
+      setEdits(new Map())
+      setTouched(new Set())
+      setErrors(new Map())
+    }
     // Another tab, or branch, starts from what the agent receives there.
     const same = seen.tab === tab && seen.fork === workflow.forkId
     let rows = same ? kept : new Map<string, KeptNote>()
-    if (seen.notes !== notes && notes !== null) {
+    if (seen.fork === fork && seen.notes !== notes && notes !== null) {
       // Taken from this tab's agent in another pane: what's open here stays under the user's hand.
       if (same && tab !== ALL_NOTES)
         for (const note of notes) {
@@ -70,6 +79,10 @@ export function useNoteAudiences({
   }
   const write = async (note: ChatNote, agents: NoteAudience, expected: NoteAudience, row: KeptNote | undefined) => {
     const id = note.ref.id
+    const queue = writes.current
+    const leaf = session.snapshot().leafSlotId
+    const currentBranch = () => queue===writes.current && session.snapshot().forkId===fork
+    if (!currentBranch()) return
     const settle = (map: ReadonlyMap<string, number>) => {
       const left = (map.get(id) ?? 1) - 1
       return left > 0 ? new Map(map).set(id, left) : without(map, id)
@@ -80,8 +93,9 @@ export function useNoteAudiences({
     setTouched((current) => new Set(current).add(id))
     // A click made on a choice that was then refused goes with it.
     const mine = (writes.current.get(id) ?? Promise.resolve(true)).then(async (ok) => {
-      if (!ok) return false
+      if (!ok || !currentBranch() || session.snapshot().leafSlotId !== leaf) return false
       const outcome = await session.changeCast({ _tag: "NoteAudience", entityId: note.ref.entityId, agents, expected })
+      if (!currentBranch()) return false
       if (outcome.ok) return true
       // What the server has shows again, with why; the note's text and place stay.
       setErrors((current) => new Map(current).set(id, outcome.error))
@@ -91,6 +105,7 @@ export function useNoteAudiences({
     })
     writes.current.set(id, mine)
     await mine
+    if (!currentBranch()) return
     setWriting(settle)
     if (writes.current.get(id) === mine) writes.current.delete(id)
     refresh()

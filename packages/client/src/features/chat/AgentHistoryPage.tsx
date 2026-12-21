@@ -323,7 +323,7 @@ function useLive(
   stageId: string
 ): { readonly versionId: VersionId; readonly events: ReadonlyArray<ShownEvent> } | null {
   const at =
-    turns.findLast((t) => t.generating || t.run?.status === "running") ?? turns.findLast((t) => t.writer === "model")
+    [...turns].reverse().find((t) => t.generating || t.run?.status === "running") ?? [...turns].reverse().find((t) => t.writer === "model")
   const versionId = at?.versionId ?? ("" as VersionId)
   const steps = useAtomValue(liveSteps(versionId))
   const text = useAtomValue(liveText(versionId))

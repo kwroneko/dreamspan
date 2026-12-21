@@ -50,9 +50,8 @@ export function WorkflowStages(props: Props) {
   }
   function add(source: WorkflowStage, action: Parameters<typeof addStage>[1]) {
     if (!store) return
-    let n = 1
-    while (stages.some((s) => s.id === `stage-${n}`)) n++
-    const stage = addStage(source, action, `stage-${n}`, anchor)
+    // A deleted stage can still own notes, summaries and saved attempts.
+    const stage = addStage(source, action, `stage-${crypto.randomUUID()}`, anchor)
     const label = stage.name
     let name = label
     for (let i = 2; stages.some((s) => s.name === name); i++) name = label.slice(0, 97) + " " + i

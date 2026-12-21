@@ -245,7 +245,7 @@ export const historyRows = (
     readonly through: number
   }
 ): ReadonlyArray<HistoryRow> => {
-  const native = turns.findLast((t) => t.events.some((e) => e.compaction?.scope === "provider"))?.position ?? -1
+  const native = [...turns].reverse().find((t) => t.events.some((e) => e.compaction?.scope === "provider"))?.position ?? -1
   const through = Math.max(options.through, native)
   return turns.flatMap((turn): ReadonlyArray<HistoryRow> => {
     const replay: Replay | null =
