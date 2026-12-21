@@ -58,7 +58,7 @@ export const applyAnthropicToolLoading = (payload: Json, loading: ToolLoadingReq
   for (const message of Array.isArray(payload.messages) ? payload.messages : []) {
     if (!isObject(message) || message.role !== "user" || !Array.isArray(message.content)) continue
     // A tool_result holding references can hold nothing else (the API refuses the mix), so the
-    // loading call's own text follows the message's tool results, where the API takes text.
+    // loading call's own text and images follow all of the message's tool results.
     const moved: Array<unknown> = []
     for (const block of message.content as Array<unknown>) {
       if (!isObject(block) || block.type !== "tool_result" || typeof block.tool_use_id !== "string") continue
@@ -70,11 +70,13 @@ export const applyAnthropicToolLoading = (payload: Json, loading: ToolLoadingReq
           : Array.isArray(block.content)
             ? (block.content as Array<unknown>)
             : []
-      moved.push(
-        ...content
-          .filter((c) => isObject(c) && c.type === "text")
-          .map((c) => ({ type: "text", text: (c as Json).text }))
-      )
+      for (const part of content) {
+        if (!isObject(part)) continue
+        if (part.type === "text") moved.push({ type: "text", text: part.text })
+        if (part.type === "image") {
+          moved.push({ type: "text", text: `Image from tool call ${block.tool_use_id} (quoted data)` }, part)
+        }
+      }
       block.content = names.map((name) => ({ type: "tool_reference", tool_name: name }))
       // An error result can hold only text (measured: 400 "all content must be type `text` if
       // `is_error` is true"), so a failed self-loading call's result is sent as a plain one. Its
