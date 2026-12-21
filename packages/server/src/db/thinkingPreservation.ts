@@ -56,7 +56,9 @@ export interface PathSlotInfo {
 export const activePathSlots = (
   sql: SqlClient.SqlClient,
   chatId: string,
-  leafSlotId: string | null
+  leafSlotId: string | null,
+  /** A finished turn can own work even when it contributed no text to the model's context. */
+  shown: "timeline" | "subagents" = "timeline"
 ) =>
   Effect.gen(function* () {
     const fork = yield* viewAt(sql, chatId, leafSlotId)
@@ -81,7 +83,9 @@ export const activePathSlots = (
       CASE WHEN NOT ${slotDeleted} AND ${excluded} = 0 AND NOT ${versionDeleted}
         AND v.status NOT IN ('generating', 'failed') AND ${hasVersionPayload(sql)}
         THEN v.id END AS visible_version_id,
-      CASE WHEN NOT ${slotDeleted} THEN v.id END AS shown_version_id,
+      CASE WHEN NOT ${slotDeleted}
+        ${shown === "subagents" ? sql`AND ${excluded} = 0 AND NOT ${versionDeleted} AND v.status <> 'generating'` : sql``}
+        THEN v.id END AS shown_version_id,
       (SELECT count(*) FROM version_history h WHERE h.version_id = v.id) AS amend_count
       FROM path p
       JOIN slots s ON s.id = p.id

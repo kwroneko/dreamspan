@@ -7,7 +7,7 @@ import type { ChildStep, SubagentRow, SubagentStatus } from "@dreamspan/shared/a
 import type { UserId } from "@dreamspan/shared/domain.ts"
 import type { VersionId } from "@dreamspan/shared/chat.ts"
 import { Effect } from "effect"
-import { SqlClient } from "effect/sql"
+import { SqlClient, type Statement } from "effect/sql"
 import { forkStart } from "../agent/messages.ts"
 import { callsFrom, stepsOf } from "../agent/steps.ts"
 import type { FrozenTool } from "../agent/tools.ts"
@@ -24,7 +24,7 @@ import { WorkerAssembler } from "../assembler/assembler.ts"
 import type { ModelInput } from "../assembler/types.ts"
 import { prepareTextTokens } from "../assembler/textTokens.ts"
 import { type CapturedRequestTools, toolText } from "../providers/requestTools.ts"
-import { retainedChildRuns, resumeLineage } from "./subagentEffects.ts"
+import { retainedChildRuns } from "./subagentEffects.ts"
 import { LIMIT_STOP } from "@dreamspan/shared/subagents.ts"
 import { NotFound, type ReadOps, type WriteOps } from "./ops.ts"
 import { inFork } from "./forkState.ts"
@@ -114,9 +114,28 @@ export interface SubagentCopyRecord {
  */
 export const COPY_CALL = "subagent-copy"
 
-/** Only Resume belongs to the same reply. A cached Workshop prefix can repeat every call id. */
+/**
+ * A plain parent_rollout_id can be a prefix from a different turn. Only an explicit
+ * same-slot Resume or edit clone carries a reply's children. Edits keep the entire
+ * trace, while a Resume can cut it, so record where retained-call evidence is needed.
+ */
+const replyVersions = (sql: SqlClient.SqlClient, roots: Statement.Fragment) => sql`
+  WITH RECURSIVE lineage(selected, owner, version, run, resumed, depth) AS (
+    SELECT v.id, v.rollout_id, v.id, v.rollout_id, v.origin = 'resumed', 0
+    FROM versions v WHERE v.rollout_id IS NOT NULL AND ${roots}
+    UNION ALL
+    SELECT l.selected, l.owner, src.id, src.rollout_id, l.resumed OR src.origin = 'resumed', l.depth + 1
+    FROM lineage l
+    JOIN versions v ON v.id = l.version AND v.origin IN ('edited', 'resumed')
+    JOIN versions src ON src.id = v.source_version_id AND src.slot_id = v.slot_id
+    JOIN rollouts clone ON clone.id = l.run AND clone.parent_rollout_id = src.rollout_id
+    WHERE l.depth < 64
+  )`
+
 export const chainOf = (sql: SqlClient.SqlClient, rolloutId: string) =>
-  resumeLineage(sql, rolloutId).pipe(Effect.map((rows) => rows.map((r) => r.id)))
+  sql<{ id: string }>`${replyVersions(sql, sql`v.rollout_id = ${rolloutId}`)}
+    SELECT run AS id FROM lineage WHERE depth > 0 AND run <> ${rolloutId}
+    GROUP BY run ORDER BY min(depth)`.pipe(Effect.map((rows) => [rolloutId, ...rows.map((r) => r.id)]))
 
 /**
  * The calls a run's transcript holds, for a causal lookup (§4): each with whether it has a result
@@ -174,7 +193,7 @@ const causal = (children: ReadonlyArray<ChildRecord>, rolloutId: string, calls: 
  * on from an earlier step takes its subagents with it. `resumed`: a run carrying one of them on
  * with the reply (§8), the same subagent, counted once but spending its own.
  */
-export const replySubagents = (sql: SqlClient.SqlClient, rolloutId: string) =>
+export const replySubagents = (sql: SqlClient.SqlClient, rolloutId: string, transcript?: ReadonlyArray<AgentMessage>) =>
   Effect.gen(function* () {
     const runs = yield* chainOf(sql, rolloutId)
     const rows = yield* sql<SubagentLink & { resumed: number }>`
@@ -184,6 +203,7 @@ export const replySubagents = (sql: SqlClient.SqlClient, rolloutId: string) =>
           AND s.spawned_by_rollout_id IN (SELECT value FROM json_each(${JSON.stringify(runs)}))) AS resumed
       FROM rollouts r WHERE r.role = 'subagent' AND r.spawned_by_rollout_id IN (SELECT value FROM json_each(${JSON.stringify(runs)}))`
     if (runs.length <= 1 || rows.every((r) => r.spawned_by_rollout_id === rolloutId)) return rows
+    if (transcript) return yield* retainedChildRuns(sql, runs, rows, transcript)
     const [own] = yield* sql<{ transcript: string | null }>`
       SELECT transcript_json AS transcript FROM rollout_payloads WHERE rollout_id = ${rolloutId}`
     return yield* retainedChildRuns(sql, runs, rows, parse<ReadonlyArray<AgentMessage>>(own?.transcript ?? null, []))
@@ -195,6 +215,12 @@ interface SubagentLink {
   readonly parent_rollout_id: string | null
   readonly spawned_by_rollout_id: string
   readonly spawned_by_call_id: string
+}
+
+interface PriorLink extends SubagentLink {
+  readonly selected: string
+  readonly owner: string
+  readonly check_calls: number
 }
 
 /** Use the same evidence in the reader and in the transaction that creates the continuation. */
@@ -211,42 +237,36 @@ const selectedSubagents = Effect.fnUntraced(function* (sql: SqlClient.SqlClient,
   if (!parent) return yield* new NotFound({ entity: "rollout", id: rolloutId })
   if (parent.spawned_by_rollout_id !== null) return []
 
-  const visible = new Map<string, SubagentLink>()
+  const current = yield* replySubagents(sql, rolloutId)
+  let prior: ReadonlyArray<PriorLink> = []
   if (parent.kind === "workshop" && parent.slot_id !== null) {
     // Stop before this reply's slot, including on an earlier-message retry or Resume.
-    const path = yield* activePathSlots(sql, parent.chat_id, parent.slot_id).pipe(
+    const path = yield* activePathSlots(sql, parent.chat_id, parent.slot_id, "subagents").pipe(
       inFork(sql, parent.chat_id, parent.fork_id, parent.slot_id)
     )
-    const versions = path.flatMap((s) =>
-      s.slotId !== parent.slot_id && !s.amendCount && s.visibleVersionId ? [s.visibleVersionId] : []
-    )
-    // Most calls are pinned to a version in the child's compact snapshot metadata. Keep
-    // large transcripts out of both workers unless we need legacy or Resume evidence.
-    const prior = yield* sql<{
-      version: string
-      run: string
-      resumed: number
-      id: string | null
-      handle: string
-      parent_rollout_id: string | null
-      spawned_by_call_id: string
-      pinned: string | null
-    }>`SELECT v.id AS version, v.rollout_id AS run, v.origin = 'resumed' AS resumed,
-        r.id, r.agent_handle AS handle, r.parent_rollout_id, r.spawned_by_call_id,
-        json_extract(${sql.literal(sqlSnapshotMeta("p"))}, '$.subagent.versionId') AS pinned
-      FROM json_each(${JSON.stringify(versions)}) wanted CROSS JOIN versions v ON v.id = wanted.value
-      LEFT JOIN rollouts r ON r.spawned_by_rollout_id = v.rollout_id AND r.role = 'subagent'
+    const versions = path.flatMap((s) => (s.slotId !== parent.slot_id && s.shownVersionId ? [s.shownVersionId] : []))
+    const pins = sql`json_extract(${sql.literal(sqlSnapshotMeta("p"))}, '$.subagent.versionId')`
+    prior = yield* sql<PriorLink>`
+      ${replyVersions(sql, sql`v.id IN (SELECT value FROM json_each(${JSON.stringify(versions)}))`)}
+      SELECT l.selected, l.owner, l.resumed OR ${pins} IS NULL AS check_calls,
+        r.id, r.agent_handle AS handle, r.spawned_by_rollout_id, r.parent_rollout_id, r.spawned_by_call_id
+      FROM lineage l CROSS JOIN rollouts r ON r.spawned_by_rollout_id = l.run AND r.role = 'subagent'
       LEFT JOIN rollout_payloads p ON p.rollout_id = r.id
-      WHERE v.rollout_id IS NOT NULL AND (r.id IS NOT NULL OR v.origin = 'resumed')`
+      WHERE l.resumed OR ${pins} IS NULL OR ${pins} = l.version`
+  }
+
+  // Check compact links first. A long Workshop may have many resumed replies with
+  // large transcripts, most of which never ran the requested subagent.
+  const latestFor = Effect.fnUntraced(function* (handles: ReadonlySet<string>) {
+    const visible = new Map<string, SubagentLink>()
     const check = new Map<string, Set<string>>()
     for (const row of prior) {
-      if (row.resumed || !row.pinned) {
-        const selected = check.get(row.run) ?? new Set<string>()
-        selected.add(row.version)
-        check.set(row.run, selected)
-      } else if (row.id && row.pinned === row.version) {
-        visible.set(row.id, { ...row, id: row.id, spawned_by_rollout_id: row.run })
-      }
+      if (!handles.has(row.handle)) continue
+      if (row.check_calls) {
+        const selected = check.get(row.owner) ?? new Set<string>()
+        selected.add(row.selected)
+        check.set(row.owner, selected)
+      } else visible.set(row.id, row)
     }
     for (const [run, selected] of check) {
       const [payload] = yield* sql<{ transcript_json: string | null }>`
@@ -254,25 +274,26 @@ const selectedSubagents = Effect.fnUntraced(function* (sql: SqlClient.SqlClient,
       if (!payload?.transcript_json) continue
       const transcript = JSON.parse(payload.transcript_json) as ReadonlyArray<AgentMessage>
       const ids = new Set([...selected].flatMap((v) => [...callsFrom(transcript, v, { final: true }).keys()]))
-      for (const child of yield* replySubagents(sql, run))
-        if (ids.has(child.spawned_by_call_id)) visible.set(child.id, child)
+      for (const child of yield* replySubagents(sql, run, transcript))
+        if (handles.has(child.handle) && ids.has(child.spawned_by_call_id)) visible.set(child.id, child)
     }
-  }
-  for (const child of yield* replySubagents(sql, rolloutId)) visible.set(child.id, child)
+    for (const child of current) if (handles.has(child.handle)) visible.set(child.id, child)
 
-  // A continuation retains its predecessor's full history. Require that history to be
-  // selected too, so hiding an earlier message cannot expose it via a later continuation.
-  const extended = new Set([...visible.values()].map((c) => c.parent_rollout_id))
-  const latest = [...visible.values()].filter((child) => {
-    if (extended.has(child.id)) return false
-    let at = child
-    for (let i = 0; at.parent_rollout_id !== null; i++) {
-      const prev = visible.get(at.parent_rollout_id)
-      if (!prev || prev.handle !== child.handle || i >= visible.size) return false
-      at = prev
-    }
-    return true
+    // A continuation retains its predecessor's full history. Require that history to be
+    // selected too, so hiding an earlier message cannot expose it via a later continuation.
+    const extended = new Set([...visible.values()].map((c) => c.parent_rollout_id))
+    return [...visible.values()].filter((child) => {
+      if (extended.has(child.id)) return false
+      let at = child
+      for (let i = 0; at.parent_rollout_id !== null; i++) {
+        const prev = visible.get(at.parent_rollout_id)
+        if (!prev || prev.handle !== child.handle || i >= visible.size) return false
+        at = prev
+      }
+      return true
+    })
   })
+  const latest = yield* latestFor(new Set([...current, ...prior].map((c) => c.handle)))
   if (!latest.length) return latest
   // Detached work belongs to its launching fork, even when a sibling inherited
   // the launch message. Also cover retained calls reached through Resume.

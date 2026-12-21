@@ -5,6 +5,7 @@ import { Reader, Writer } from "../src/db/Database.ts"
 import { ExecutionRegistry } from "../src/execution.ts"
 import { serverLayer, testConfig } from "./support/config.ts"
 import { eventually, finished } from "./support/generation.ts"
+import { json } from "./support/mockProvider.ts"
 import { completeFixture, fixtureSql } from "./support/lcmFixtures.ts"
 import {
   childRollouts,
@@ -46,7 +47,23 @@ const setup = (child: Parameters<typeof scripted>[0]["child"] = () => "Original 
         const body = parents(mock.requests()).at(-1)!
         return { versionId, results: toolResults(body.messages).slice(-next.length), body }
       })
-    return { api, chat, events, mock, turn, userId: (yield* api.Whoami()).id }
+    const interrupt = (reply: Reply, status: "failed" | "stopped") =>
+      Effect.gen(function* () {
+        calls = [reply]
+        let waiting = false
+        mock.setHandler((request, res) => {
+          if (parents([request])[0]?.messages.at(-1)?.role !== "tool") return script.handler(request, res)
+          waiting = true
+          if (status === "failed") json(res, 400, { error: { message: "Synthetic failure" } })
+        })
+        const versionId = yield* task(api, chat, "Interrupted.")
+        yield* eventually(() => waiting)
+        if (status === "stopped") yield* api.StopGeneration({ versionId })
+        yield* eventually(() => finished(events, versionId)?.status === status)
+        mock.setHandler(script.handler)
+        return versionId
+      })
+    return { api, chat, events, mock, turn, interrupt, userId: (yield* api.Whoami()).id }
   })
 
 describe("persistent Workshop subagents", () => {
@@ -114,6 +131,61 @@ describe("persistent Workshop subagents", () => {
         const step = (yield* api.GetRolloutSteps({ versionId: version.versionId }))[0]!
         assert.isTrue(step.kind === "tool" && step.subagent?.rolloutId === rolloutId && !step.subagent.resumed)
       }
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
+  })
+
+  it.live("keeps the newest work when the parent stops or fails without any text", () => {
+    const config = testConfig()
+    return Effect.gen(function* () {
+      const { chat, api, mock, turn, interrupt, userId } = yield* setup()
+      yield* turn(spawn())
+      const original = (yield* api.GetChat({ chatId: chat.id })).activeLeafSlotId!
+      yield* interrupt(message("work before stop"), "stopped")
+      yield* interrupt(message("work before failure"), "failed")
+      yield* turn(message("finish the work"))
+      const requests = children(mock.requests())
+      assert.lengthOf(requests, 4)
+      assert.include(JSON.stringify(requests[2]!.messages), "work before stop")
+      assert.include(JSON.stringify(requests[3]!.messages), "work before failure")
+      const rows = yield* childRollouts(config.dataDir)
+      assert.deepStrictEqual(
+        rows.slice(1).map((r) => r["parent_rollout_id"]),
+        rows.slice(0, -1).map((r) => r["id"])
+      )
+      yield* (yield* Writer).SetSlotHidden({ userId, slotId: original, hidden: true })
+      assert.include((yield* turn(message("hidden"))).results[0], "No subagent research-1")
+      assert.lengthOf(children(mock.requests()), 4)
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
+  })
+
+  it.live("follows repeated edits for inspection, status and follow-up without cloning the child", () => {
+    const config = testConfig()
+    return Effect.gen(function* () {
+      const { chat, api, turn, userId } = yield* setup()
+      yield* turn(spawn())
+      const reader = yield* Reader
+      const slotId = (yield* api.GetChat({ chatId: chat.id })).activeLeafSlotId!
+      const rolloutId = String((yield* childRollouts(config.dataDir))[0]!["id"])
+      for (const text of ["First edit.", "Another edit."]) {
+        const { entry } = yield* reader.GetSlot({ userId, slotId })
+        const block = entry.version.blocks?.find((b) => b.kind === "text")
+        assert(block)
+        const edited = yield* api.EditVersion({
+          slotId,
+          sourceVersionId: entry.version.id,
+          expectedRowVersion: entry.rowVersion,
+          blockEdits: [{ message: block.message, part: block.part, text }]
+        })
+        const versionId = edited.version.id
+        const step = (yield* api.GetRolloutSteps({ versionId }))[0]!
+        assert(step.kind === "tool" && step.subagent?.rolloutId === rolloutId && !step.subagent.resumed)
+        assert.strictEqual((yield* api.GetSubagentRun({ versionId, rolloutId })).row.handle, "research-1")
+        assert.strictEqual(yield* reader.SubagentStatus({ userId, versionId, rolloutId }), "completed")
+      }
+      assert.include((yield* turn(message("after edits", "scout"))).results[0], "Original report.")
+      const rows = yield* childRollouts(config.dataDir)
+      assert.lengthOf(rows, 2)
+      assert.strictEqual(rows[1]!["parent_rollout_id"], rolloutId)
     }).pipe(Effect.scoped, Effect.provide(serverLayer(config)))
   })
 
