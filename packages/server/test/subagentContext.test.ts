@@ -23,6 +23,7 @@ interface Message {
   readonly content?: unknown
 }
 interface Body {
+  readonly tool_choice?: string
   readonly model?: string
   readonly messages: ReadonlyArray<Message>
   readonly tools?: ReadonlyArray<{ readonly function: { readonly name: string } }>
@@ -58,7 +59,8 @@ const toolCall = (name: string, args: unknown, id: string) => [
 ]
 
 const text = (body: Body) => JSON.stringify(body.messages)
-const isSummary = (body: Body) => !Array.isArray(body.tools) || body.tools.length === 0
+// Cached summaries keep tool definitions in the prefix but disable calls.
+const isSummary = (body: Body) => body.tool_choice === "none" || !Array.isArray(body.tools) || body.tools.length === 0
 const isChild = (body: Body) => !isSummary(body) && JSON.stringify(body.messages[0]?.content ?? "").includes(CHILD)
 
 const workshop = (handler: (request: Recorded, res: ServerResponse) => void) =>

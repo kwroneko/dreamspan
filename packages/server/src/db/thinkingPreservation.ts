@@ -813,7 +813,7 @@ export const makeThinkingPreservationReadHandlers = Effect.gen(function* () {
       Effect.gen(function* () {
         yield* ownedChat(sql, userId, chatId)
         const path = yield* activePathSlots(sql, chatId, leafSlotId ?? null)
-        let effectiveAfter = afterSlotId ?? null
+        let effectiveAfter: string | null = afterSlotId ?? null
         if (afterCompaction && path.length > 0) {
           const leaf = leafSlotId ?? path.at(-1)!.slotId
           let cutPos = -1
