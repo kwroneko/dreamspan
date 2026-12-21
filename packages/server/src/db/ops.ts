@@ -6504,6 +6504,18 @@ const ReadOpsOwn = RpcGroup.make(
     success: Schema.NullOr(Schema.Struct({ id: VersionId, speakerEntityId: Schema.NullOr(EntityId) })),
     error: Schema.Union([NotFound, StorageError])
   }),
+  /** Selected, visible versions at the source run's slots on this path, including Resume replacements. */
+  Rpc.make("ReadPathRunVersions", {
+    payload: {
+      userId: UserId,
+      chatId: ChatId,
+      forkId: Schema.NullOr(ForkId),
+      leafSlotId: SlotId,
+      rolloutId: Schema.String
+    },
+    success: Schema.Array(Schema.Struct({ id: VersionId, speakerEntityId: Schema.NullOr(EntityId) })),
+    error: Schema.Union([NotFound, StorageError])
+  }),
   /** One of the user's live versions: not in the bin, nor its message or chat. */
   Rpc.make("GetVersion", {
     payload: { userId: UserId, versionId: VersionId },

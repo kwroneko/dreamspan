@@ -16,6 +16,8 @@ The selected conversation path defines what happened. Stop, Resume, edits, retri
 
 On an unchanged path, a previous tool exchange must have the same model-visible contents during the run, after Resume and in the next reply. Use the saved shortened page when present. Keep the complete result available to the inspector and retrieval tools. Do not lose attachments or leak internal details. Test oversized results and multi-call ordering at the provider boundary. Cover GPT Responses commentary/final phases and reasoning, Claude signed thinking and grouped results, and Gemini part signatures. Test after reconstruction and compaction, including provider switches. Mid-run native compaction already exists for eligible sessions. Preserve its validation, readable fallback and opaque restore paths.
 
+Review follow-up implemented. Shortened results and page cursors now resolve by saved result identity across posts, Resume and later turns on the selected path. Receipt-only Resume bounds the provider page and preserves the archive. See ARCHITECTURE.md, “Recovery after review”.
+
 ## B. Persistent delegation
 
 B1. A handle identifies one child across ordinary Workshop turns. A completed child can take follow-ups with its own retained history. Resolve the latest continuation visible on the selected path, including after summarization, and reject ambiguous legacy matches. Avoid collisions even when provider call IDs repeat. Branches inherit only prior work. A follow-up on one branch stays there. Respect current permissions and model picks, keep costs per reply and attribute effects to the responsible version.

@@ -1,3 +1,4 @@
+import { newResultRef, resultRecovery } from "./resultRecovery.ts"
 import { detachedReports } from "./detachedWork.ts"
 import { workshopBlocks } from "./workshopBlocks.ts"
 import { placedSteps } from "./steps.ts"
@@ -47,7 +48,7 @@ import {
 import { declaredTools, replyRoomFor, type ReplyRoom } from "./replyRoom.ts"
 import { effectiveContextBudget } from "@dreamspan/shared/modelSettings.ts"
 import type { AgentPlan } from "./modes.ts"
-import { countSteps, NO_REPLY, SEND_MESSAGE, stepsOf } from "./steps.ts"
+import { countSteps, NO_REPLY, SEND_MESSAGE } from "./steps.ts"
 import {
   FINISH_POST,
   FINISH_PREP,
@@ -1414,24 +1415,79 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
         admitsEffect({ allowsOutside: run.allowsOutside === true, outsideClasses }, effect)
       const cache = new Map<string, unknown>()
       const deliveredContent = new WeakSet<object>()
+      const fitResult = async (initial: string, recovery: string, page: (limit: number, marker: string) => string) => {
+        if (!execution.chatKinds.get(run.kind ?? "")?.summaryTranscript) return initial
+        const turn = agent.state.messages.findLastIndex((m) => m.role === "assistant")
+        if (agent.state.messages[turn] !== resultTurn) {
+          resultTurn = agent.state.messages[turn]
+          resultTokens = 0
+          chargedThrough = turn
+        }
+        // Charge each prior model page once, including a durable prefix on
+        // Resume, receipt replays and errors produced by the engine itself.
+        for (const earlier of agent.state.messages.slice(chargedThrough + 1)) {
+          if (earlier.role !== "toolResult") continue
+          const page = (earlier.details as { sentText?: string } | null)?.sentText
+          resultTokens += await textTokens(
+            page ?? earlier.content.flatMap((p) => (p.type === "text" ? [p.text] : [])).join("")
+          )
+        }
+        chargedThrough = agent.state.messages.length - 1
+        const quota = Math.max(128, Math.floor(room / 4))
+        const remaining = Math.max(0, quota - resultTokens)
+
+        if ((await textTokens(initial)) <= remaining) return initial
+        const marker = (await textTokens("\n" + recovery)) <= remaining ? "\n" + recovery : ""
+        let lo = 0,
+          hi = Math.min(TOOL_RESULT_CHARS, initial.length)
+        while (lo < hi) {
+          const mid = Math.ceil((lo + hi) / 2)
+          if ((await textTokens(page(mid, marker))) <= remaining) lo = mid
+          else hi = mid - 1
+        }
+        // Keep the address even after exhausting the payload allowance.
+        return page(lo, marker) || recovery
+      }
+      // A receipt-only Resume uses the same quota as an executed result.
+      const receiptDetails = async (text: string, callId: string, mcp: boolean) => {
+        if (!workshopData && !mcp) return null
+        const body = toolDataParts(text)
+        if (!workshopData)
+          return text.length <= TOOL_RESULT_CHARS
+            ? null
+            : { sentText: storyMcpResultPage(body.text, callId, body.frame) }
+        const resultRef = newResultRef(rolloutId)
+        const recovery = resultRecovery(resultRef)
+        const page = (limit: number) => toolDataPage(body.text, { limit, frame: body.frame, more: () => recovery }).text
+        const sentText = await fitResult(
+          text.length <= TOOL_RESULT_CHARS ? text : page(TOOL_RESULT_CHARS) || recovery,
+          recovery,
+          page
+        )
+        return sentText === text ? { resultRef } : { resultRef, sentText }
+      }
       // The engine itself produces unknown-tool, schema and thrown-execution errors,
       // bypassing both the registered executor and its before/after hooks. Quote these
       // at completion, before the engine constructs its durable result message.
-      const quoteRuntimeFailure = (result: AgentToolResult<unknown>, isError: boolean, call: string) => {
+      const quoteRuntimeFailure = (result: AgentToolResult<unknown>, isError: boolean) => {
         if (!workshopData || !isError || deliveredContent.has(result.content)) return
         const text = result.content.flatMap((p) => (p.type === "text" ? [p.text] : [])).join("")
         // Fixed refusals with syntax-constrained identifiers contain no retrieved prose.
-        if (text === BAD_ARGS || /^Tool [a-zA-Z0-9_-]{1,150} not found$/.test(text)) return
+        const resultRef = newResultRef(rolloutId)
+        if (text === BAD_ARGS || /^Tool [a-zA-Z0-9_-]{1,150} not found$/.test(text)) {
+          result.details = { ...(result.details as object | null), resultRef }
+          return
+        }
         const full = toolData(text)
-        const step =
-          stepsOf(agent.state.messages, frozen, false)
-            .filter((s) => s.kind === "tool")
-            .findLastIndex((s) => s.id === call) + 1
-        const recovery = `[Result shortened. read_run with message 0 and from_step=${Math.max(1, step)} recovers it; follow its page cursors for the rest.]`
+        const recovery = resultRecovery(resultRef)
         const sent =
-          full.length > TOOL_RESULT_CHARS ? toolDataPage(full, { more: () => recovery }).text || recovery : full
+          full.length > TOOL_RESULT_CHARS ? toolDataPage(text, { more: () => recovery }).text || recovery : full
         result.content = [{ type: "text", text: full }]
-        if (sent !== full) result.details = { ...(result.details as object | null), sentText: sent }
+        result.details = {
+          ...(result.details as object | null),
+          resultRef,
+          ...(sent !== full ? { sentText: sent } : {})
+        }
         deliveredContent.add(result.content)
       }
       const baseContext = (toolCallId: string) => ({
@@ -1737,59 +1793,24 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
             if (tool.effect === "library" && !result.isError && !raw.replayed) run.onLibraryChanged?.()
             // Keep the complete original in the transcript. Only its model projection is bounded.
             const fullText = serverData ? result.text : budgetResult(result.text)
-            const stepNumber =
-              stepsOf(agent.state.messages, frozen, false)
-                .filter((step) => step.kind === "tool")
-                .findLastIndex((step) => step.id === toolCallId) + 1
-            const recovery = `[Result shortened. read_run with message 0 and from_step=${Math.max(1, stepNumber)} recovers it; follow its page cursors for the rest.]`
-            // Page the original, not the envelope this wrapped it in: paging the envelope quoted it twice.
-            const pageSource = result !== raw ? raw.text : fullText
-            let sentText =
-              quote && fullText.length > TOOL_RESULT_CHARS
+            const resultRef = workshopData ? newResultRef(rolloutId) : undefined
+            const recovery = resultRef ? resultRecovery(resultRef) : "[Result shortened.]"
+            const source =
+              workshopData && result === raw ? toolDataParts(fullText) : { text: raw.text, frame: raw.frame }
+            const page = (limit: number) =>
+              toolDataPage(source.text, { limit, frame: source.frame, more: () => recovery }).text
+            const quoted = quote || (workshopData && raw.replayed)
+            const initial =
+              quoted && fullText.length > TOOL_RESULT_CHARS
                 ? workshopData
-                  ? toolDataPage(pageSource, { frame: raw.frame, more: () => recovery }).text || recovery
-                  : storyMcpResultPage(pageSource, toolCallId, raw.frame)
+                  ? page(TOOL_RESULT_CHARS) || recovery
+                  : storyMcpResultPage(source.text, toolCallId, source.frame)
                 : fullText
-            if (execution.chatKinds.get(run.kind ?? "")?.summaryTranscript && !raw.replayed) {
-              const turn = agent.state.messages.findLastIndex((m) => m.role === "assistant")
-              if (agent.state.messages[turn] !== resultTurn) {
-                resultTurn = agent.state.messages[turn]
-                resultTokens = 0
-                chargedThrough = turn
-              }
-              // Charge each prior model page once, including a durable prefix on
-              // Resume, receipt replays and errors produced by the engine itself.
-              for (const earlier of agent.state.messages.slice(chargedThrough + 1)) {
-                if (earlier.role !== "toolResult") continue
-                const page = (earlier.details as { sentText?: string } | null)?.sentText
-                resultTokens += await textTokens(
-                  page ?? earlier.content.flatMap((p) => (p.type === "text" ? [p.text] : [])).join("")
-                )
-              }
-              chargedThrough = agent.state.messages.length - 1
-              const quota = Math.max(128, Math.floor(room / 4))
-              const remaining = Math.max(0, quota - resultTokens)
-              if ((await textTokens(sentText)) > remaining) {
-                let marker = `\n${recovery}`
-                if ((await textTokens(marker)) > remaining) marker = ""
-                const page =
-                  raw.renderPage ??
-                  ((limit: number) =>
-                    quote
-                      ? toolDataPage(pageSource, { limit, frame: raw.frame, more: () => recovery }).text
-                      : fullText.slice(0, limit) + marker)
-                let lo = 0,
-                  hi = Math.min(TOOL_RESULT_CHARS, sentText.length)
-                while (lo < hi) {
-                  const mid = Math.ceil((lo + hi) / 2)
-                  if ((await textTokens(page(mid))) <= remaining) lo = mid
-                  else hi = mid - 1
-                }
-                // Always retain the recovery direction, even when the payload quota is spent.
-                // This small app-owned framing cost may exceed the aggregate payload quota.
-                sentText = page(lo) || recovery
-              }
-            }
+            const sentText = await fitResult(
+              initial,
+              recovery,
+              raw.renderPage ?? (quoted ? page : (limit, marker) => fullText.slice(0, limit) + marker)
+            )
             // A server's images, for a model that takes them (spec/MCP.md §9). Past the model's
             // image limit the provider layer sends the newest, leaving out the oldest: an edit to
             // an earlier turn, which a model that binds its thinking to what came before refuses.
@@ -1806,6 +1827,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
               content,
               // What a loading call loaded is part of the transcript: replay derives the loaded set from it.
               details:
+                resultRef ||
                 sentText !== fullText ||
                 selfLoads ||
                 result.loaded?.length ||
@@ -1813,6 +1835,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                 result.subagent ||
                 result.background
                   ? {
+                      ...(resultRef ? { resultRef } : {}),
                       ...(sentText !== fullText ? { sentText } : {}),
                       ...(selfLoads
                         ? { loaded: [tool.id] }
@@ -2406,7 +2429,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
         }
       }
       agent.subscribe((event) => {
-        if (event.type === "tool_execution_end") quoteRuntimeFailure(event.result, event.isError, event.toolCallId)
+        if (event.type === "tool_execution_end") quoteRuntimeFailure(event.result, event.isError)
         if (event.type === "turn_end" || event.type === "agent_end")
           void flush(event.type === "agent_end").then(() =>
             showSteps(event.type === "agent_end" && (!background || (mailbox.waitingFor === 0 && !mailbox.hasMail)))
@@ -2523,7 +2546,6 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
           const tool = agentTools.find((t) => t.name === call.name)
           const receipt = receipts.get(call.id) ?? null
           const mcpReceipt = receipt !== null && !workshopData && frozen.some((t) => t.name === call.name && t.mcp)
-          const receiptPage = mcpReceipt && receipt.text.length > TOOL_RESULT_CHARS ? toolDataParts(receipt.text) : null
           const refusal = terminalRefusal() ?? dispatchRefusal(call)
           const result = receipt
             ? {
@@ -2533,9 +2555,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                     text: workshopData || mcpReceipt ? receipt.text : budgetResult(receipt.text)
                   }
                 ],
-                details: receiptPage
-                  ? { sentText: storyMcpResultPage(receiptPage.text, call.id, receiptPage.frame) }
-                  : null,
+                details: yield* Effect.promise(() => receiptDetails(receipt.text, call.id, mcpReceipt)),
                 isError: receipt.isError
               }
             : refusal && (!dispatch || refusal !== BAD_ARGS)
@@ -2555,7 +2575,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                     details: null,
                     isError: true
                   }
-          if (!receipt) quoteRuntimeFailure(result, result.isError === true, call.id)
+          if (!receipt) quoteRuntimeFailure(result, result.isError === true)
           agent.state.messages = [
             ...agent.state.messages,
             {

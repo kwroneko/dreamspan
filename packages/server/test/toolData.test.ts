@@ -14,6 +14,7 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import type { ToolContext } from "../src/agent/tools.ts"
 import { budgetResult } from "../src/agent/tools.ts"
 import { toolData, toolDataBody, toolDataPage, toolResultFrame, TOOL_DATA_NOTICE } from "../src/agent/toolData.ts"
+import { newResultRef, resultRecovery } from "../src/agent/resultRecovery.ts"
 import { runTools } from "../src/agent/tools/runs.ts"
 import { readResultTool } from "../src/agent/tools/mcp.ts"
 import { toolSearch } from "../src/agent/tools/loading.ts"
@@ -96,6 +97,83 @@ const context = (messages: ReadonlyArray<AgentMessage>) =>
     storyReadOf: () => "conversation"
   }) as unknown as ToolContext
 const read = (ctx: ToolContext, args: unknown) => runTools[0]!.execute(ctx, args as never)
+
+it.effect("a result and its cursor survive posts, Resume and later turns, only on the selected path", () =>
+  Effect.gen(function* () {
+    const source = "01234567-89ab-cdef-0123-456789abcdef"
+    const ref = newResultRef(source)
+    const result = "EARLIER " + hostile.repeat(40) + " END"
+    const messages = [
+      ...transcript("before post"),
+      { role: "rpPosted", versionId: "first", timestamp: 3 },
+      ...transcript(toolData(result)).map((m) => (m.role === "toolResult" ? { ...m, details: { resultRef: ref } } : m)),
+      { role: "rpPosted", versionId: "second", timestamp: 4 },
+      ...transcript("after post"),
+      { role: "assistant", content: [{ type: "text", text: "Done." }] }
+    ] as AgentMessage[]
+    const live = context(messages)
+    const args = { message: 0, call: resultRecovery(ref).match(/call "([^"]+)"/)![1]!, max_tokens: 200 }
+    const first = yield* read(live, args)
+    assert.include(first.text, '<step n="2"')
+    assert.include(first.text, "EARLIER")
+    const cursor = first.text.match(/call "(page:v3:[^"]+)"/)![1]!
+    const resumed = yield* read({ ...live, rolloutId: "resumed" }, { message: 0, call: cursor })
+    assert.isUndefined(resumed.isError)
+    const later = (versions: string[], stored = messages) =>
+      ({
+        ...context(transcript("unrelated current step")),
+        leafSlotId: "leaf",
+        viewers: ["assistant"],
+        reader: {
+          ReadPathRunVersions: () => Effect.succeed(versions.map((id) => ({ id, speakerEntityId: "assistant" }))),
+          RolloutMaterial: () =>
+            Effect.succeed({
+              status: "completed",
+              transcript: JSON.stringify(stored),
+              snapshot: "{}"
+            })
+        }
+      }) as unknown as ToolContext
+    const selected = later(["first", "second"])
+    const again = yield* read(selected, args)
+    assert.include(again.text, '<step n="1"')
+    assert.strictEqual(unquote(again.text), unquote(first.text))
+    const continued = yield* read(selected, { message: 0, call: cursor })
+    assert.strictEqual(unquote(continued.text), unquote(resumed.text))
+    assert.notInclude(continued.text, "after post")
+    for (const ctx of [
+      later([]),
+      later(["first"]),
+      { ...selected, viewers: ["other"] },
+      later(["second"], [...transcript("swiped")])
+    ]) {
+      for (const call of [ref, cursor]) {
+        const refused = yield* read(ctx, { message: 0, call })
+        assert.isTrue(refused.isError)
+        assert.notInclude(refused.text, "EARLIER")
+        assert.notInclude(refused.text, "unrelated")
+      }
+    }
+    const side: ToolContext = {
+      ...selected,
+      storyReadOf: () => "positioned",
+      reader: {
+        ...selected.reader,
+        StateEventsAt: () =>
+          Effect.succeed([{ scope: null, data: { key: "workshop.attached", value: { chat: "synthetic-story" } } }])
+      } as unknown as ToolContext["reader"]
+    }
+    const withheld = yield* read(side, args)
+    assert.notInclude(withheld.text, "EARLIER")
+    assert.include(withheld.text, "read it again")
+    assert.isTrue((yield* read(side, { message: 0, call: cursor })).isError)
+    const changed = later(["second"], JSON.parse(JSON.stringify(messages).replace("EARLIER", "changed")))
+    assert.isTrue((yield* read(changed, { message: 0, call: cursor })).isError)
+    for (const field of ["userId", "chatId"]) {
+      assert.isTrue((yield* read({ ...selected, [field]: "other" }, { message: 0, call: cursor })).isError)
+    }
+  })
+)
 
 it.effect("story MCP continuations use the offset basis of the first page saved before Resume", () =>
   Effect.gen(function* () {

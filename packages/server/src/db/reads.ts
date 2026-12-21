@@ -57,6 +57,7 @@ import {
   shownIn,
   shownJoin,
   shownVersionColumns,
+  shownVersionDeletedIn,
   slotDeletedIn,
   versionDeletedIn,
   versionDeletedInSql,
@@ -1077,6 +1078,30 @@ export const makeReadHandlers = Effect.gen(function* () {
             AND NOT ${contextExcludedIn(sql, fork.id)}`
         return version ?? null
       }).pipe(query("ReadPathVersionAt")),
+
+    ReadPathRunVersions: ({ userId, chatId, forkId, leafSlotId, rolloutId }) =>
+      Effect.gen(function* () {
+        const chat = yield* ownedChat(userId, chatId)
+        const fork = yield* liveFork(chat, forkId)
+        const shown = yield* displayTo(chatId, fork, leafSlotId)
+        // The source only locates candidate slots. Never read an unselected source version.
+        const rows = yield* sql<{
+          slotId: string
+          chainId: string
+          depth: number
+          id: VersionId
+          speakerEntityId: EntityId | null
+        }>`SELECT s.id AS slotId, s.chain_id AS chainId, s.depth, v.id, v.speaker_entity_id AS speakerEntityId
+          FROM versions source CROSS JOIN slots s ON s.id = source.slot_id
+          JOIN versions v ON v.id = ${shownIn(sql, fork.id, "s")}
+          WHERE source.rollout_id = ${rolloutId} AND s.chat_id = ${chatId}
+            AND NOT ${slotDeletedIn(sql, fork.id, "s")} AND NOT ${shownVersionDeletedIn(sql, fork.id, "v")}
+            AND NOT ${contextExcludedIn(sql, fork.id)}`
+        return rows.flatMap(({ id, speakerEntityId, slotId, chainId, depth }) => {
+          const position = positionOf(shown.pieces, { id: slotId, chainId, depth })
+          return position !== null && position <= shown.end ? [{ id, speakerEntityId }] : []
+        })
+      }).pipe(query("ReadPathRunVersions")),
 
     // --- Branches (DESIGN §3.2) and forks
     PreviewForkNotes: (payload) => previewFork(sql, payload).pipe(query("PreviewForkNotes")),
