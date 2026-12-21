@@ -9,7 +9,8 @@ import {
   nativeRunCompactionMatchesPath,
   prefixWithoutHistory,
   summarySafeText,
-  transcriptData
+  transcriptData,
+  validatedStageTranscript
 } from "../src/agent/compaction.ts"
 import { liveSuffix, runProjection } from "../src/agent/messages.ts"
 import { latestNativeRunCompaction, workshopHistory } from "../src/agent/workshopHistory.ts"
@@ -509,6 +510,36 @@ it.effect("uses on-demand native compaction mid-run, preserves post-cut steps, a
       ])
     )
     assert.isFalse(nativeRunCompactionMatchesPath(pathInputs, [pathInputs[0]!]))
+
+    // Only the same stage, assembled prefix and retained steps may replace a resumed request.
+    const story = yield* workshopCompactor.compact({
+      reader,
+      providers: compactSuccessProviders,
+      request: { userId: "synthetic", chatId: "story" } as never,
+      rolloutId: "run-story",
+      stage: { stageId: "scout", stageName: "Scout" },
+      stagePrefix: { stamp: "assembled", inputs: pathInputs },
+      model,
+      prefix,
+      messages: longTranscript,
+      tools: [],
+      leafSlotId: "slot-2" as never,
+      reserve: 2048
+    })
+    const saved = JSON.parse(JSON.stringify(story)) as AgentMessage[]
+    const matching = validatedStageTranscript(saved, "assembled")
+    assert.isNotNull(activeNativeRunCompaction(matching, scopeKey))
+    for (const stamp of [undefined, "replacement"]) {
+      const restored = validatedStageTranscript(saved, stamp)
+      assert.isNull(activeNativeRunCompaction(restored, scopeKey))
+      for (const nativeScopeKey of [scopeKey, "foreign"])
+        assert.deepStrictEqual(liveSuffix(restored, { nativeScopeKey }), liveSuffix(longTranscript))
+    }
+    const changed = saved.slice()
+    changed[2] = result("one", "Updated result")
+    assert.isNull(activeNativeRunCompaction(validatedStageTranscript(changed, "assembled"), scopeKey))
+    const retry = runProjection((messages) => validatedStageTranscript(messages, undefined))
+    assert.isNull(retry.resolve(retry.convert(matching, scopeKey), scopeKey).native)
 
     // Provider compact failure falls back cleanly to KV-cached text RunSummary.
     const failingCompactProviders = {

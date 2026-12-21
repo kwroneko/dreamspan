@@ -741,7 +741,8 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
           stage?.thinkingMode ?? resolveThinkingPreservation(!stage, state.thinkingSettings, thinkingDefaults).mode
         const settings = resolveLcm(state.lcm, account)
         const { model } = yield* resolveSummaryModel(base, state.modelBindings)
-        const pathSlots = leafSlotId === null ? [] : yield* activePathSlots(sql, chatId, leafSlotId)
+        // Story runs take the path and attempt pins frozen during assembly.
+        const pathSlots = stage || leafSlotId === null ? [] : yield* activePathSlots(sql, chatId, leafSlotId)
         const pathInputs = pathSlots.flatMap((slot) =>
           slot.visibleVersionId !== null
             ? [{ slotId: slot.slotId, versionId: slot.visibleVersionId, amendCount: slot.amendCount }]

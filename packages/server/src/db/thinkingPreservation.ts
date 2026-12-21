@@ -22,7 +22,6 @@ import type {
 } from "@dreamspan/shared/thinkingPreservation.ts"
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import { nativeRunCompactionMatchesPath } from "../agent/compaction.ts"
-import { sliceTranscriptStages } from "../agent/workflowEngine.ts"
 import { latestNativeRunCompaction } from "../agent/workshopHistory.ts"
 import { createHash } from "node:crypto"
 import { agentToken as persistentToken } from "@dreamspan/shared/agentAudience.ts"
@@ -41,7 +40,7 @@ import { hasVersionPayload } from "./libraryAttachments.ts"
 import { agentToken, audienceIds, characterIds } from "./lcmAudience.ts"
 import { NotFound, StorageError, type ReadOps, type WriteOps } from "./ops.ts"
 import { pathSegments } from "./pathSegments.ts"
-import { hydratePayloadValue } from "./rolloutPayloadCodec.ts"
+import { hydratePayloadValue, sqlSnapshotMeta } from "./rolloutPayloadCodec.ts"
 import { query, transaction } from "./tx.ts"
 import type { Bin } from "./bin.ts"
 import { makeGraphWrites } from "./graphWrites.ts"
@@ -359,6 +358,7 @@ export const findValidMidRunCompactionOnPath = (
       JOIN versions v ON v.id = wanted.value
       JOIN rollout_payloads p ON p.rollout_id = v.rollout_id
       WHERE p.transcript_json IS NOT NULL
+        AND json_extract(${sql.literal(sqlSnapshotMeta("p"))}, '$.agentAssembly.workshop') = 1
         AND instr(p.transcript_json, '"nativeCompaction"') > 0`
     if (rows.length === 0) return null
     const byVersion = new Map(rows.map((r) => [r.version_id, r.transcript_json]))
@@ -369,12 +369,9 @@ export const findValidMidRunCompactionOnPath = (
       const transcriptJson = byVersion.get(slot.visibleVersionId)
       if (!transcriptJson) continue
       const raw = JSON.parse(transcriptJson) as Array<AgentMessage>
-      // Several stages share a story run's transcript, and each compacts only its own part: this
-      // is the Writer's (spec/PERSISTENT-AGENTS.md).
-      const segments = sliceTranscriptStages(raw)
-      const own = segments.length === 0 ? raw : segments.find((s) => s.kind === "reply")?.messages
-      const found = own ? latestNativeRunCompaction(own, slot.visibleVersionId) : null
-      if (!found) continue
+      // Only a Workshop can advance ordinary coverage, including predecessor and reminder reads.
+      const found = latestNativeRunCompaction(raw, slot.visibleVersionId)
+      if (!found || found.summary.story || found.compaction.stageBinding) continue
       const sameScope = found.compaction.scopeKey === scopeKey
       if (options?.sameScopeOnly && !sameScope) continue
       if (!sameScope && !found.summary.content.trim()) continue

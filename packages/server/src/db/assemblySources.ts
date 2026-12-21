@@ -949,7 +949,10 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
               return { ...row, workshop_transcript: null, legacy_run: null, reminders_json: "[]" }
             })
         )
-        const hasNativeMidRun = visibleRows.some((r) => r.workshop_transcript?.includes('"nativeCompaction"'))
+        // A later story turn has a different prefix. Its assembly cannot establish that the
+        // earlier stage's native block still represents it, even for a readable handoff.
+        const hasNativeMidRun =
+          settings.workshopHistory && visibleRows.some((r) => r.workshop_transcript?.includes('"nativeCompaction"'))
         const pathBeforeSlots = hasNativeMidRun ? yield* activePathSlots(sql, chatId, leaf) : null
         const read = visibleRows.map((row): HistoryEntry & { amends: number } => ({
           slotId: row.slot_id,
@@ -980,7 +983,7 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
                     ? latestNativeRunCompaction(stageTranscript, posted)
                     : null
                 let validNative: HistoryEntry["nativeRunCompaction"] | undefined
-                if (nativeComp && pathBeforeSlots) {
+                if (nativeComp && !nativeComp.summary.story && !nativeComp.compaction.stageBinding && pathBeforeSlots) {
                   const selfIdx = pathBeforeSlots.findIndex((p) => p.slotId === row.slot_id)
                   if (selfIdx >= 0) {
                     const visibleBefore = pathBeforeSlots
@@ -1009,7 +1012,7 @@ export const sqlSources = (sql: SqlClient.SqlClient, settings: Settings, replay?
                 }
                 const trace = workshopHistory(stageTranscript, posted, {
                   ...(nativeScopeKey !== undefined ? { nativeScopeKey } : {}),
-                  ...(nativeComp && !validNative ? { ignoreNativeCompaction: true } : {})
+                  ...(!validNative ? { ignoreNativeCompaction: true } : {})
                 })
                 return trace.length > 0 || validNative
                   ? {

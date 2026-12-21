@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import { escapeToolData, toolData } from "./toolData.ts"
 import { decodeToolData } from "@dreamspan/shared/toolData.ts"
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
@@ -13,6 +14,8 @@ export interface NativeCompactionInputStamp {
 }
 
 export interface NativeRunCompaction {
+  /** Digest of a story stage's assembled prefix and the exact steps this block replaces. */
+  readonly stageBinding?: string
   readonly format: ProviderCompactionFormat
   readonly scopeKey: string
   readonly providerKind: string
@@ -38,6 +41,8 @@ export interface RunSummary {
   readonly nativeCompaction?: NativeRunCompaction | undefined
   /** A story stage's: it has no tools to open the summary or the run with, so it isn't told of any. */
   readonly story?: true
+  /** An unverified resume marker keeps its index but cannot replace messages. */
+  readonly invalidated?: true
   readonly timestamp: number
 }
 
@@ -220,7 +225,7 @@ export const transcriptData = (messages: ReadonlyArray<AgentMessage>): string =>
         if (m.role === "rpUser") return [{ role: "user", content: summarySafeText(m.message.content) }]
         if (m.role === "rpApp" && m.humanInput) return [{ role: "user", content: m.content }]
         if (m.role === "rpApp" || m.role === "user") return [{ role: m.role, content: m.content }]
-        if (m.role === "rpCompaction")
+        if (m.role === "rpCompaction" && !m.invalidated)
           return [{ role: "summary", content: m.content, from: m.from, through: m.through }]
         return []
       })
@@ -235,11 +240,35 @@ export const runSummaryMessage = (s: RunSummary): Message => ({
   timestamp: s.timestamp
 })
 
+/** The request marker itself is regenerated on staged resume. Its assembled content and
+ * the stage's tools are bound separately, while the original step indices stay stable. */
+export const stageNativeBinding = (stamp: string, messages: readonly AgentMessage[], from: number, through: number) =>
+  createHash("sha256")
+    .update(JSON.stringify([stamp, from, through, messages.slice(from, through)]))
+    .digest("hex")
+
+/** Fail closed for both opaque blocks and readable handoffs. Keep the marker so the
+ * indices of other summaries, receipts and step edits do not move. */
+export const validatedStageTranscript = (messages: readonly AgentMessage[], stamp: string | undefined) =>
+  messages.map((m, index): AgentMessage => {
+    if (m.role !== "rpCompaction" || !m.nativeCompaction || m.invalidated) return m
+    if (
+      stamp &&
+      m.story &&
+      m.from === 1 &&
+      m.through > m.from &&
+      m.through <= index &&
+      m.nativeCompaction.stageBinding === stageNativeBinding(stamp, messages, m.from, m.through)
+    )
+      return m
+    return { ...m, invalidated: true }
+  })
+
 /** New enclosing summaries supersede their children; disjoint summaries retain their bytes. */
 export const activeRunSummaries = (messages: ReadonlyArray<AgentMessage>): ReadonlyArray<RunSummary> => {
   const active: Array<RunSummary> = []
   for (const m of messages)
-    if (m.role === "rpCompaction") {
+    if (m.role === "rpCompaction" && !m.invalidated) {
       for (let i = active.length - 1; i >= 0; i--)
         if (active[i]!.from >= m.from && active[i]!.through <= m.through) active.splice(i, 1)
       active.push(m)

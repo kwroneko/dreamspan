@@ -19,6 +19,7 @@ import {
   activeNativeRunCompaction,
   activeRunSummaries,
   runSummaryMessage,
+  stageNativeBinding,
   compactionBoundaries,
   prefixWithoutHistory,
   transcriptData,
@@ -47,6 +48,7 @@ interface RunCompactorInput {
   readonly recentPrefix?: number | undefined
   /** A persistent story stage's run: its own summary settings, under its raw id (`""`: the Writer). */
   readonly stage?: PersistentStage | undefined
+  readonly stagePrefix?: import("../assembler/types.ts").Generation["stageNativePrefix"]
   /** The model's window, where the run's differs from `model.context`. */
   readonly window?: number
   /**
@@ -151,7 +153,9 @@ export const workshopCompactor: RunCompactor = {
         settings.model.connectionId === model.connectionId &&
         settings.withPreset !== "raw" &&
         effectiveProviderCompaction(settings.providerCompaction ?? "auto", settings.thinkingMode ?? "all")
-      const useOnDemandNative = useProviderCompaction && nativeStrategy?.mode === "on_demand"
+      const useOnDemandNative =
+        useProviderCompaction && nativeStrategy?.mode === "on_demand" && (!input.stage || !!input.stagePrefix)
+      const coveredInputs = input.stagePrefix?.inputs ?? settings.pathInputs ?? []
       const staticFixed =
         useOnDemandNative || (forkAt < 0 && activeNativeRunCompaction(messages, scopeKey) !== null)
           ? yield* countWithPrefix(prefixWithoutHistory(prefix), [{ role: "rpRequest", timestamp: 0 }])
@@ -393,13 +397,16 @@ export const workshopCompactor: RunCompactor = {
           model: model.key,
           changes: settings.changes,
           nativeCompaction: {
+            ...(input.stagePrefix
+              ? { stageBinding: stageNativeBinding(input.stagePrefix.stamp, messages, floor, through) }
+              : {}),
             format: compacted.value.format,
             scopeKey: compacted.value.scopeKey,
             providerKind: compacted.value.providerKind,
             payloadJson: compacted.value.payloadJson,
             coveredPrefixHash: compacted.value.coveredPrefixHash,
             tokenCount: compacted.value.tokenCount,
-            coveredInputs: settings.pathInputs ?? []
+            coveredInputs
           },
           ...story,
           timestamp: Date.now()
@@ -576,7 +583,7 @@ export const workshopCompactor: RunCompactor = {
                   payloadJson: "{}",
                   coveredPrefixHash: null,
                   tokenCount: target,
-                  coveredInputs: settings.pathInputs ?? []
+                  coveredInputs
                 }
               }
             : {}),

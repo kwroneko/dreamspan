@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import type { Message } from "@earendil-works/pi-ai"
 import { newResultRef, resultRecovery } from "./resultRecovery.ts"
 import { detachedReports } from "./detachedWork.ts"
@@ -115,7 +116,7 @@ import {
   resolveDispatch
 } from "./dispatcher.ts"
 import { cutAnswersIn, detachedLaunch, forkStart, nudgesIn, runProjection, sendOnlyTranscript } from "./messages.ts"
-import { prefixWithoutHistory, withoutRunRequests, withRunRequest } from "./compaction.ts"
+import { prefixWithoutHistory, validatedStageTranscript, withoutRunRequests, withRunRequest } from "./compaction.ts"
 import type { PersistentStage } from "./workshopCompactor.ts"
 import { taskSnapshot } from "@dreamspan/shared/workshopTasks.ts"
 import { taskListMessage, UPDATE_TASKS } from "./taskNote.ts"
@@ -1058,7 +1059,20 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
       })
       const carried = run.resume?.transcript as ReadonlyArray<AgentMessage> | undefined
       // A stage's part of a turn's transcript is kept without its request.
-      const seed = carried && stageRun ? withRunRequest(kickoff(), carried) : carried
+      const restored = carried && stageRun ? withRunRequest(kickoff(), carried) : carried
+      // Only a freshly assembled story prefix can justify replacing history. A frozen
+      // legacy resume has no current evidence, and a refusal retry can rebuild the prefix.
+      const story = !execution.chatKinds.get(run.kind ?? "")?.summaryTranscript
+      const stagePrefix =
+        run.persistentStage && generation.stageNativePrefix
+          ? {
+              ...generation.stageNativePrefix,
+              stamp: createHash("sha256")
+                .update(JSON.stringify([generation.stageNativePrefix.stamp, frozen, piTools]))
+                .digest("hex")
+            }
+          : undefined
+      const seed = story && restored ? validatedStageTranscript(restored, stagePrefix?.stamp) : restored
       // Subagent historical counts include its own resumed calls for spend accounting.
       // A follow-up starts new receipts after the inherited child history.
       const receiptStart = run.resume?.receiptStart ?? (run.subagent ? forkStart(seed ?? []) : historical)
@@ -1099,7 +1113,9 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
       let countedInstructions: string | null = null
       const projectSources =
         !run.subagent && tools.some((t) => t.id === "read_file") ? run.projectInstructions : undefined
-      const projection = runProjection()
+      const projection = runProjection((messages) =>
+        story && countedRequest !== generation.request ? validatedStageTranscript(messages, undefined) : messages
+      )
       const streamFn: StreamFn = (piModel, transcript, options) => {
         const events = createAssistantMessageEventStream()
         if (options?.signal?.aborted) {
@@ -2100,7 +2116,9 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
           )
           // A workshop's summaries keep its run within the room for the reply (workshopCompactor.ts),
           // and a persistent story stage's keep its own.
-          if (!execution.chatKinds.get(run.kind ?? "")?.summaryTranscript) {
+          if (story) {
+            if (countedRequest !== generation.request)
+              context.messages = validatedStageTranscript(context.messages, undefined)
             const reply = generation.request.samplers.max_tokens
             const stageCompactor = run.persistentStage && execution.runCompactors.get("workshop")
             let changed = false
@@ -2122,6 +2140,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
                     reserve: reply,
                     window: windowFor(activeModel, reply),
                     stage: run.persistentStage,
+                    stagePrefix: countedRequest === generation.request ? stagePrefix : undefined,
                     leafSlotId: generation.leafSlotId as import("@dreamspan/shared/chat.ts").SlotId | null
                   }),
                   { signal }

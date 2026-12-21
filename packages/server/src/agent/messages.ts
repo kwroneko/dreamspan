@@ -118,18 +118,21 @@ export const liveSuffix = (
 /** Pi calls convertToLlm once before streamFn. Keep the unprojected, hydrated
  * transcript for native retries because Pi's Message[] cannot carry rpCompaction.
  * Each session has just one in-flight model turn. */
-export const runProjection = () => {
+export const runProjection = (
+  validate: (messages: readonly AgentMessage[]) => readonly AgentMessage[] = (messages) => messages
+) => {
   let original: ReadonlyArray<AgentMessage> | undefined
   return {
     convert(messages: ReadonlyArray<AgentMessage>, scopeKey: string) {
       original = messages.some((m) => m.role === "rpCompaction" && m.nativeCompaction) ? messages : undefined
-      return liveSuffix(messages, { nativeScopeKey: scopeKey })
+      return liveSuffix(validate(messages), { nativeScopeKey: scopeKey })
     },
     resolve(projected: ReadonlyArray<Message>, scopeKey: string) {
-      const native = original ? activeNativeRunCompaction(original, scopeKey) : null
+      const current = original && validate(original)
+      const native = current ? activeNativeRunCompaction(current, scopeKey) : null
       return {
         native,
-        suffix: original ? liveSuffix(original, { nativeScopeKey: scopeKey }) : projected
+        suffix: current ? liveSuffix(current, { nativeScopeKey: scopeKey }) : projected
       }
     }
   }

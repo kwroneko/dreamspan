@@ -796,6 +796,11 @@ export interface InspectionNode {
 
 /** What generating needs of a snapshot, sent to the main thread apart from it. */
 export interface Generation {
+  /** Only a fresh assembly can authorize a story run to replace this prefix. */
+  readonly stageNativePrefix?: {
+    readonly stamp: string
+    readonly inputs: ReadonlyArray<import("../agent/compaction.ts").NativeCompactionInputStamp>
+  }
   readonly agentToolState?: Readonly<Record<string, unknown>>
   /** The request speaker, independent of history visibility. */
   readonly speaker?: string | null

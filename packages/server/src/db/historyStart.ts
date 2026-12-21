@@ -1,8 +1,13 @@
+import { DEFAULT_WORKFLOW_REF } from "@dreamspan/shared/builtins/workflows.ts"
 import { Effect } from "effect"
-import type { SqlClient, SqlError } from "effect/sql"
+import type { SqlClient, Statement } from "effect/sql"
 import type { HistoryStart, WireContext } from "../assembler/types.ts"
-import { type PathPiece, positionOf, slotPlace } from "./displayPath.ts"
-import { sqlSentMeta, sqlSnapshotMeta } from "./rolloutPayloadCodec.ts"
+import { displayLength, displayPositionSql, displaySlots, type PathPiece, positionOf, slotPlace } from "./displayPath.ts"
+import { originalSql, shownIn, shownVersionDeletedIn, slotDeletedIn, viewAt } from "./forkState.ts"
+import { hasVersionPayload } from "./libraryAttachments.ts"
+import { contextExcludedIn } from "./lcmVisibility.ts"
+import { pathSegments } from "./pathSegments.ts"
+import { hydratePayloadValue, sqlSentMeta, sqlSnapshotMeta } from "./rolloutPayloadCodec.ts"
 
 export interface HistoryStartScope {
   /** True when the active context view is non-shared (e.g. Separate contexts). */
@@ -18,7 +23,7 @@ export interface HistoryStartScope {
 export interface HistoryStartStage {
   readonly stageId: string
   readonly workflowKey: string | null
-  readonly persistent?: boolean
+  readonly persistent: boolean
 }
 
 interface HistoryStartRow {
@@ -29,8 +34,12 @@ interface HistoryStartRow {
   readonly rollout_slot_id: string
 }
 
-/** The rollouts `r` of the character's view in `scope`. */
-const viewerFilterOf = (sql: SqlClient.SqlClient, scope: HistoryStartScope | undefined) =>
+/** The rollouts `r` of the character's view in `scope`; `version` is the message each wrote or served. */
+const viewerFilterOf = (
+  sql: SqlClient.SqlClient,
+  scope: HistoryStartScope | undefined,
+  version = sql`v.rollout_id = r.id`
+) =>
   !scope?.separate
     ? sql`1 = 1`
     : scope.identities && scope.identities.length > 0
@@ -48,7 +57,7 @@ const viewerFilterOf = (sql: SqlClient.SqlClient, scope: HistoryStartScope | und
             )
             AND EXISTS (
               SELECT 1 FROM versions v
-              WHERE v.rollout_id = r.id
+              WHERE ${version}
                 AND v.speaker_entity_id IN ${sql.in(scope.identities)}
             )
           )
@@ -74,6 +83,7 @@ export const previousHistoryStart = (
     WHERE r.chat_id = ${chatId} AND r.history_depth IS NOT NULL
       AND r.history_depth <= (SELECT depth FROM slots WHERE id = ${leaf} AND chat_id = ${chatId})
       AND EXISTS (SELECT 1 FROM chats WHERE id = ${chatId} AND owner_user_id = ${userId} AND deleted_at IS NULL)
+      AND NOT EXISTS (SELECT 1 FROM stage_rollouts sr WHERE sr.rollout_id = r.id)
       AND ${viewerFilter}
   ), path(id, depth) AS MATERIALIZED (
     SELECT id, depth FROM slots WHERE id = ${leaf} AND chat_id = ${chatId} AND EXISTS (SELECT 1 FROM candidates)
@@ -90,86 +100,103 @@ export const previousHistoryStart = (
   ORDER BY r.history_depth DESC, r.id DESC LIMIT 1`
 }
 
-/**
- * A stage's own previous history start (spec/PERSISTENT-AGENTS.md): from the runs of that stage of
- * that workflow, so what another stage summarized or left out never moves it. The nearest one on
- * the path, in the version shown or in an alternative, as `previousHistoryStart` reads replies'.
- */
+/** The workflow a rollout's frozen snapshot names. Snapshots never change, so it's read once. */
+const snapshotWorkflowKeys = new WeakMap<SqlClient.SqlClient, Map<string, string | null>>()
+export const snapshotWorkflowKey = (sql: SqlClient.SqlClient, rolloutId: string) =>
+  Effect.gen(function* () {
+    let known = snapshotWorkflowKeys.get(sql)
+    if (!known) snapshotWorkflowKeys.set(sql, (known = new Map()))
+    const cached = known.get(rolloutId)
+    if (cached !== undefined) return cached
+    const [row] = yield* sql<{ json: string | null; blob: Uint8Array | null }>`
+      SELECT context_snapshot_json AS json, context_snapshot_blob AS blob FROM rollout_payloads WHERE rollout_id = ${rolloutId}`
+    const snapshot = yield* hydratePayloadValue<{ readonly workflow?: { readonly key?: unknown } }>(
+      sql,
+      row?.json,
+      row?.blob
+    )
+    const key = typeof snapshot?.workflow?.key === "string" ? snapshot.workflow.key : null
+    if (known.size >= 4096) known.clear()
+    known.set(rolloutId, key)
+    return key
+  })
+
+/** Used by replay and checkpoints. Prefer the shown copy's own run over the original's.
+ * SQLite's ORDER BY can't refer to the outer version directly. */
+export const selectedStageRun = (
+  sql: SqlClient.SqlClient,
+  stageId: string,
+  workflowKey: string | null,
+  continuity: "persistent" | "per_turn",
+  column: Statement.Fragment
+) => sql`(SELECT run.value FROM (SELECT ${column} AS value, sr.version_id = v.id AS own
+  FROM stage_rollouts sr JOIN rollouts r ON r.id = sr.rollout_id JOIN rollout_payloads p ON p.rollout_id = r.id
+  WHERE sr.version_id IN (v.id, o.id) AND sr.stage_id = ${stageId} AND sr.continuity = ${continuity}
+    AND (sr.workflow_key IS NULL OR sr.workflow_key = ${workflowKey})
+    AND r.status NOT IN ('created', 'running')) run
+  ORDER BY run.own DESC LIMIT 1)`
+
+/** Only the Writer running alone keeps its checkpoint on the enclosing rollout. Resolve
+ * both the attempt and its start on the fork's display path, including inserted slots. */
 const previousStageStart = (
   sql: SqlClient.SqlClient,
   userId: string,
   chatId: string,
-  leaf: string | null,
+  leaf: string,
+  shown: { readonly pieces: ReadonlyArray<PathPiece> } | null,
   stage: HistoryStartStage,
   scope?: HistoryStartScope
-) => {
-  // A single-stage Writer kept its start on the rollout. A continued version's own plain
-  // rollout has a different start, so follow the carried stage record to the original.
-  const writer = stage.stageId === ""
-  const depth = writer ? sql`coalesce(sr.history_depth, r.history_depth)` : sql`sr.history_depth`
-  const viewer = sql`json_extract(${sql.literal(sqlSnapshotMeta("p"))}, '$.inputs.viewer')`
-  const identities = scope?.identities
-  return sql<HistoryStartRow>`
-  WITH RECURSIVE candidates AS MATERIALIZED (
-    SELECT sr.rollout_id, sr.slot_id, ${depth} AS history_depth,
-      CASE WHEN sr.history_depth IS NULL THEN r.history_start_slot_id ELSE sr.history_start_slot_id END AS history_start_slot_id,
-      coalesce(sr.history_start_depth, r.history_start_depth) AS history_start_depth,
-      sr.history_state_json, sr.history_depth IS NULL AS use_rollout, sr.created_at
-    FROM stage_rollouts sr JOIN rollouts r ON r.id = sr.rollout_id
-    WHERE sr.chat_id = ${chatId} AND sr.stage_id = ${stage.stageId} AND sr.workflow_key = ${stage.workflowKey}
-      AND sr.continuity = ${stage.persistent ? "persistent" : "per_turn"}
-      AND ${depth} IS NOT NULL
-      AND ${depth} <= (SELECT depth FROM slots WHERE id = ${leaf} AND chat_id = ${chatId})
-      AND EXISTS (SELECT 1 FROM chats WHERE id = ${chatId} AND owner_user_id = ${userId} AND deleted_at IS NULL)
-      AND EXISTS (SELECT 1 FROM rollout_payloads p WHERE p.rollout_id = r.id
-        AND ${identities?.length ? sql`${viewer} IN ${sql.in(identities)}` : sql`${viewer} IS NULL`})
-  ), path(id, depth) AS MATERIALIZED (
-    SELECT id, depth FROM slots WHERE id = ${leaf} AND chat_id = ${chatId} AND EXISTS (SELECT 1 FROM candidates)
-    UNION ALL
-    SELECT s.parent_slot_id, p.depth - 1 FROM path p JOIN slots s ON s.id = p.id
-    WHERE p.depth > (SELECT min(min(history_depth, history_start_depth)) FROM candidates)
-  )
-  SELECT c.history_start_slot_id AS slot_id, c.history_start_depth AS depth, c.slot_id AS rollout_slot_id,
-    CASE WHEN c.use_rollout THEN
-      (SELECT json_extract(${sql.literal(sqlSnapshotMeta("p"))}, '$.historyStart.state') FROM rollout_payloads p
-        WHERE p.rollout_id = c.rollout_id)
-      ELSE c.history_state_json END AS state_json,
-    ${writer
-      ? sql`(SELECT json_extract(${sql.literal(sqlSentMeta("p"))}, '$.historyCheckpointSent') FROM rollout_payloads p
-          WHERE p.rollout_id = c.rollout_id)`
-      : sql`(SELECT e.value ->> '$.historyCheckpointSent' FROM rollout_payloads p,
-          json_each(${sql.literal(sqlSentMeta("p"))}, '$.stages') e
-          WHERE p.rollout_id = c.rollout_id AND e.key = ${stage.stageId})`} AS checkpoint_sent
-  FROM candidates c
-  WHERE c.slot_id IN (SELECT id FROM path)
-    AND (c.history_start_slot_id IS NULL OR c.history_start_slot_id IN (SELECT id FROM path))
-  ORDER BY c.history_depth DESC, c.created_at DESC, c.rollout_id DESC LIMIT 1`
-}
-
-/**
- * The previous start for `stage`. The Writer's is its reply's rollout's; in a workflow of several
- * stages that rollout is the whole turn's, and the Writer's own start is on its stage record.
- */
-const previousStartOf = (
-  sql: SqlClient.SqlClient,
-  userId: string,
-  chatId: string,
-  leaf: string | null,
-  scope: HistoryStartScope | undefined,
-  stage: HistoryStartStage | undefined
-): Effect.Effect<HistoryStartRow | undefined, SqlError.SqlError> =>
+) =>
   Effect.gen(function* () {
-    if (stage && (stage.stageId !== "" || stage.persistent))
-      return stage.workflowKey === null
-        ? undefined
-        : (yield* previousStageStart(sql, userId, chatId, leaf, stage, scope))[0]
-    const [row] = yield* previousHistoryStart(sql, userId, chatId, leaf, scope)
-    if (!row) return undefined
-    const [own] = yield* sql<Pick<HistoryStartRow, "slot_id" | "depth" | "state_json">>`
-      SELECT history_start_slot_id AS slot_id, history_start_depth AS depth, history_state_json AS state_json
-      FROM stage_rollouts WHERE rollout_id = ${row.rollout_id} AND stage_id = '' AND history_depth IS NOT NULL
-      ORDER BY created_at DESC LIMIT 1`
-    return own ? { ...row, ...own } : row
+    const fork = yield* viewAt(sql, chatId, leaf)
+    const { stageId, workflowKey, persistent } = stage
+    const selected = selectedStageRun(
+      sql,
+      stageId,
+      workflowKey,
+      persistent ? "persistent" : "per_turn",
+      sql`sr.version_id`
+    )
+    // Locate candidates by chain, without materializing the whole path for each request.
+    const path = shown
+      ? displaySlots(sql, shown.pieces, 0, displayLength(shown.pieces) - 1)
+      : pathSegments(sql, chatId, leaf, null)
+    const position = (alias: string) =>
+      sql.literal(shown
+        ? displayPositionSql(alias)
+        : `(SELECT ${alias}.depth FROM segments g
+             WHERE g.chain_id = ${alias}.chain_id AND ${alias}.depth BETWEEN g.lo AND g.hi)`)
+    const start = sql`CASE WHEN sr.history_depth IS NOT NULL THEN sr.history_start_slot_id ELSE r.history_start_slot_id END`
+    const candidate = (offset: number) => sql<HistoryStartRow & { rollout_id: string; workflow_key: string | null }>`
+      ${path}
+      SELECT x.id AS slot_id, coalesce(${position("x")}, ${position("s")}) AS depth, s.id AS rollout_slot_id,
+        sr.rollout_id, sr.workflow_key,
+        CASE WHEN sr.history_depth IS NOT NULL THEN sr.history_state_json
+          ELSE json_extract(${sql.literal(sqlSnapshotMeta("p"))}, '$.historyStart.state') END AS state_json,
+        coalesce((SELECT e.value ->> '$.historyCheckpointSent'
+          FROM json_each(${sql.literal(sqlSentMeta("p"))}, '$.stages') e
+          WHERE CASE WHEN ${stageId} = '' THEN e.value ->> '$.stageKind' = 'reply' ELSE e.key = ${stageId} END),
+          CASE WHEN ${stageId} = '' THEN json_extract(${sql.literal(sqlSentMeta("p"))}, '$.historyCheckpointSent') END
+        ) AS checkpoint_sent
+      FROM stage_rollouts sr JOIN slots s ON s.id = sr.slot_id
+        JOIN versions v ON v.id = ${shownIn(sql, fork, "s")}
+        JOIN versions o ON o.id = ${sql.literal(originalSql("v"))}
+        JOIN rollouts r ON r.id = sr.rollout_id JOIN rollout_payloads p ON p.rollout_id = r.id
+        LEFT JOIN slots x ON x.id = ${start}
+      WHERE sr.chat_id = ${chatId} AND sr.stage_id = ${stageId} AND sr.version_id = ${selected}
+        AND (sr.history_depth IS NOT NULL OR (${stageId} = '' AND r.history_depth IS NOT NULL))
+        AND ${position("s")} IS NOT NULL AND (${start} IS NULL OR ${position("x")} <= ${position("s")})
+        AND EXISTS (SELECT 1 FROM chats WHERE id = ${chatId} AND owner_user_id = ${userId} AND deleted_at IS NULL)
+        AND NOT ${slotDeletedIn(sql, fork, "s")} AND NOT ${shownVersionDeletedIn(sql, fork, "v")}
+        AND ${contextExcludedIn(sql, fork)} = 0
+        AND ((v.status <> 'failed' AND ${hasVersionPayload(sql)}) OR p.transcript_json IS NOT NULL)
+        AND ${viewerFilterOf(sql, scope, sql`v.id = sr.version_id`)}
+      ORDER BY ${position("s")} DESC LIMIT 1 OFFSET ${offset}`
+    // Only legacy records can require looking past the newest eligible attempt.
+    for (let offset = 0; ; offset++) {
+      const [row] = yield* candidate(offset)
+      if (!row || (row.workflow_key ?? (yield* snapshotWorkflowKey(sql, row.rollout_id))) === workflowKey) return row
+    }
   })
 
 /** The latest payload can advance its own view's checkpoint once the marker has been sent. */
@@ -201,7 +228,14 @@ export const previousStartIn = (
   stage?: HistoryStartStage
 ) =>
   Effect.gen(function* () {
-    const row = yield* previousStartOf(sql, userId, chatId, leaf, scope, stage)
+    if (leaf === null) return undefined
+    if (stage?.workflowKey) {
+      const own = yield* previousStageStart(sql, userId, chatId, leaf, shown, stage, scope)
+      if (own || stage.workflowKey !== DEFAULT_WORKFLOW_REF) return own
+    }
+    // Only ordinary replies and Workshops can inherit an unscoped legacy checkpoint.
+    if (stage && (stage.persistent || stage.stageId !== "")) return undefined
+    const [row] = yield* previousHistoryStart(sql, userId, chatId, leaf, scope)
     if (row === undefined || shown === null) return row
     const place = yield* slotPlace(sql, chatId, row.slot_id ?? row.rollout_slot_id)
     const position = place === null ? null : positionOf(shown.pieces, place)

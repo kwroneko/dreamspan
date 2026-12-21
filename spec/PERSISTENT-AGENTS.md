@@ -1,12 +1,6 @@
 # Persistent workflow agents, independent summaries and the agent history browser
 
-<<<<<<< HEAD
 **Status** — Implementation in progress. See [ARCHITECTURE.md](../ARCHITECTURE.md) for completed milestones.
-||||||| parent of f112cc1b0 (Resume interrupted workflow stages from durable transcripts and receipts)
-**Status** — Design draft, 2026-12-21. Partly implemented: which runs replay, per-stage history starts, compaction while a stage runs, resuming a turn of several stages, and split-swipe and manual-run records are in [ARCHITECTURE.md](../ARCHITECTURE.md) ("Persistent story stages"). The rest of this document is not implemented. This is the follow-up to [Thinking preservation §8.2](THINKING-PRESERVATION.md#82-phase-3--multi-stage-persistent-workflow-agents-dedicated-follow-up-design-p--o) and [Workflows](WORKFLOWS.md). It covers story workflows. [ARCHITECTURE.md](../ARCHITECTURE.md) records the current implementation.
-=======
-**Status** — Design draft, 2026-12-21. Partly implemented: which runs replay, per-stage history starts, compaction while a stage runs, resuming blocking and background stages from checkpoints, safe step edits, and split-swipe and manual-run records are in [ARCHITECTURE.md](../ARCHITECTURE.md) ("Persistent story stages"). The rest of this document is not implemented. This is the follow-up to [Thinking preservation §8.2](THINKING-PRESERVATION.md#82-phase-3--multi-stage-persistent-workflow-agents-dedicated-follow-up-design-p--o) and [Workflows](WORKFLOWS.md). It covers story workflows. [ARCHITECTURE.md](../ARCHITECTURE.md) records the current implementation.
->>>>>>> f112cc1b0 (Resume interrupted workflow stages from durable transcripts and receipts)
 
 **[D] Decided** records what the owner stated or confirmed on 2026-12-21. **[P] Proposed** covers implementation and interaction details. A heading's status applies to its section unless a paragraph has its own marker.
 

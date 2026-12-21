@@ -1,3 +1,8 @@
+import { createHash } from "node:crypto"
+import { stageToken } from "@dreamspan/shared/agentAudience.ts"
+import { nativeCompactionStrategy } from "../providers/compaction.ts"
+import { activePathSlots } from "./thinkingPreservation.ts"
+import { stageInputStamp } from "./stageInputs.ts"
 import { hiddenParts } from "./rows.ts"
 import { sectionsPrefix } from "@dreamspan/shared/replySections.ts"
 import { modelName } from "@dreamspan/shared/cardNames.ts"
@@ -22,7 +27,7 @@ import type { ChatId, EntityId, ForkId } from "@dreamspan/shared/chat.ts"
 import { chatKinds } from "@dreamspan/shared/chatKinds.ts"
 import { resolveThinkingPreservation } from "@dreamspan/shared/thinkingPreservation.ts"
 import type { ThinkingHealth } from "@dreamspan/shared/thinkingSends.ts"
-import { eventApplies, forkAt } from "./forkState.ts"
+import { eventApplies, forkAt, originalSql } from "./forkState.ts"
 import type { ConnectionId, ModelId } from "@dreamspan/shared/providers.ts"
 import { DEFAULT_MAX_IMAGES } from "../assembler/images.ts"
 import type { RefId } from "@dreamspan/shared/library.ts"
@@ -57,7 +62,7 @@ import {
 } from "../assembler/types.ts"
 import type { RequestImage } from "../assembler/types.ts"
 import { builtinPreset, sqlSources, readImageTokenFacts } from "./assemblySources.ts"
-import { previousStartIn } from "./historyStart.ts"
+import { previousStartIn, selectedStageRun } from "./historyStart.ts"
 import { historyGap, sentSummaryNotes } from "./historyGap.ts"
 import { displayThrough } from "./displayPath.ts"
 import { readDefaults, readGlobalRegex } from "./generationSettings.ts"
@@ -77,6 +82,45 @@ import { readingOnce } from "./lcmReads.ts"
 import { personaInStory, workshopDefaultsOf, workshopSpeaker } from "./workshopDefaults.ts"
 import { defaultSeed } from "./workshopSeeds.ts"
 import { unchanged } from "../assembler/scriptSources.ts"
+
+/** Freeze the prefix in the same read as the request. A later settings read can already
+ * see a replaced background attempt. Include runs inherited from original versions on a fork. */
+const stageNativePrefix = (
+  sql: SqlClient.SqlClient,
+  snapshot: ContextSnapshot,
+  workflowKey: string,
+  stageId: string
+) =>
+  Effect.gen(function* () {
+    const { chatId, slotId, leafSlotId, contextView, viewer, viewerAliases, stretchViewers } = snapshot.inputs
+    const path = leafSlotId === null ? [] : yield* activePathSlots(sql, chatId, leafSlotId)
+    const inputs = path.flatMap((p) =>
+      p.visibleVersionId === null ? [] : [{ slotId: p.slotId, versionId: p.visibleVersionId, amendCount: p.amendCount }]
+    )
+    const versions = path.flatMap((p) => (p.shownVersionId === null ? [] : [p.shownVersionId]))
+    const stage = yield* stageInputStamp(sql, stageToken(workflowKey, stageId), versions)
+    const attempts = yield* sql`SELECT ${selectedStageRun(sql, stageId, workflowKey, "persistent", sql`sr.rollout_id`)} AS run
+      FROM json_each(${JSON.stringify(versions)}) j JOIN versions v ON v.id = j.value
+        JOIN versions o ON o.id = ${sql.literal(originalSql("v"))} ORDER BY j.key`
+    const stamp = createHash("sha256")
+      .update(
+        JSON.stringify([
+          chatId,
+          slotId,
+          stage,
+          attempts,
+          inputs,
+          contextView,
+          viewer,
+          viewerAliases,
+          stretchViewers,
+          snapshot.lcm?.selected,
+          snapshot.request
+        ])
+      )
+      .digest("hex")
+    return { stamp, inputs }
+  })
 
 // Estimate and inspect the same inherited sections as dispatch. The tool offer and its
 // capability facts are only known at dispatch, so leave that part empty in the preview.
@@ -281,9 +325,20 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
                   ...(built.inputs.model ? { wire: wireContext(built.request, built.inputs.model) } : {})
                 }
                 const inspection = yield* inspectionInputs(sql, userId, snapshot, assembler)
+                const stageId = agent?.stageKind === "stage" ? agent.stageId : ""
+                const prefix =
+                  persistent &&
+                  workflowKey &&
+                  agent &&
+                  !agent.workshop &&
+                  stageId !== undefined &&
+                  snapshot.inputs.model &&
+                  nativeCompactionStrategy(snapshot.inputs.model)?.mode === "on_demand"
+                    ? yield* stageNativePrefix(sql, snapshot, workflowKey, stageId)
+                    : undefined
                 return {
                   snapshot: JSON.stringify(snapshot),
-                  generation: JSON.stringify({ ...generationOf(snapshot), inspection }),
+                  generation: JSON.stringify({ ...generationOf(snapshot), inspection, stageNativePrefix: prefix }),
                   used: usedEntries(snapshot),
                   message: (snapshot.sources?.target.depth ?? 0) + 1,
                   ...(loreDecision ? { loreDecision } : {})
@@ -496,7 +551,11 @@ export const makeAssemblyReadHandlers = Effect.gen(function* () {
                 userId,
                 chatId,
                 leaf,
-                yield* displayThrough(sql, chatId, yield* viewAt(sql, chatId, leaf), leaf)
+                yield* displayThrough(sql, chatId, yield* viewAt(sql, chatId, leaf), leaf),
+                undefined,
+                warmWorkflowInfo
+                  ? { stageId: "", workflowKey: warmWorkflowInfo.workflowKey, persistent: warmContinuity === "persistent" }
+                  : undefined
               )
             : undefined
         const fallback = recorded

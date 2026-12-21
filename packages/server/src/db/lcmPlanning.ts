@@ -255,6 +255,8 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
         const scopeModel = replyModel ?? usable
         const scope = compactionScopeForModel(scopeModel)
         let layer = yield* selectSummaryLayer(sql, userId, chatId, leafSlotId, false, view, !!token, scope)
+        const [chatRow] = yield* sql<{ kind: string }>`SELECT kind FROM chats WHERE id = ${chatId}`
+        const isWorkshop = chatKinds.get(chatRow?.kind ?? "")?.summaryTranscript === true
         // Account for valid active root provider-native compactions so LCM does not re-summarize turns
         // already covered by an active Anthropic signed or OpenAI encrypted compaction.
         // Disabled for speaker-restricted separate-context views (`audience !== null`).
@@ -299,7 +301,7 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
           }
           // Account for a valid mid-run native compaction recorded on a Workshop turn after
           // `layer.cursorDepth` so LCM does not re-summarize turns already folded into it.
-          const midRun = context
+          const midRun = context || !isWorkshop
             ? null
             : yield* findValidMidRunCompactionOnPath(sql, fullPath, scope, layer.cursorDepth)
           if (midRun && midRun.precedingSlotId !== null && midRun.precedingPosition > layer.cursorDepth) {
@@ -420,8 +422,6 @@ export const makeLcmPlanningHandlers = Effect.gen(function* () {
         const raw = path.filter((s) => s.position > layer.cursorDepth)
         const cost = slotCost
         const total = raw.reduce((n, s) => n + cost(s), 0)
-        const [chatRow] = yield* sql<{ kind: string }>`SELECT kind FROM chats WHERE id = ${chatId}`
-        const isWorkshop = chatKinds.get(chatRow?.kind ?? "")?.summaryTranscript === true
         const triggerFraction = isWorkshop ? WORKSHOP_AFTER_REPLY_TRIGGER : undefined
         const thresholds = leafThresholds(recent.target, recent.maximum, leafInput, triggerFraction)
         // Skip the extra model assembly when this pass only needs the running chat's chunk.
