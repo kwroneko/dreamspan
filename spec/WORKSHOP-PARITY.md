@@ -50,6 +50,8 @@ F4. Make web research, source references, browser interaction and visual checks 
 
 ## G. Evaluation
 
+**Status** Implemented 2026-12-21, obsolete as a proposal. See [Workshop behavioral evaluation](../ARCHITECTURE.md) for the commands, isolation and scoring.
+
 Supply a repeatable behavioral evaluation with synthetic tasks for code changes and tests, editing, research with evidence, delegation across turns, conflicting directions, interruption, compaction and tool failures. Compare task completion, unnecessary calls, recovery, cost, cache use and constraint retention. Provide offline checks and opt-in GPT, Claude and Gemini execution using explicit test credentials. Never use live user data. Report missing providers separately.
 
 ## Delivery

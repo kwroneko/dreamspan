@@ -36,7 +36,9 @@
     "test:st": "node packages/server/test/st/run.ts",
     "test:perf": "MIMALLOC_ALLOW_THP=0 VITE_PERF=1 npm run build && MIMALLOC_ALLOW_THP=0 playwright test -c packages/client/perf/playwright.config.ts",
     "measure:images": "node packages/client/perf/measure-images.mjs",
-    "smoke:image": "node scripts/image-smoke.ts"
+    "smoke:image": "node scripts/image-smoke.ts",
+    "eval:workshop": "vitest run --project server test/workshopEval.test.ts",
+    "eval:workshop:live": "RP_WORKSHOP_EVAL_LIVE=1 vitest run --project server-live test/live/workshopEval.test.ts"
   },
   "devDependencies": {
     "@effect/language-service": "0.87.3",
