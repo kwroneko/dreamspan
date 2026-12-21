@@ -13,7 +13,7 @@ import type { Chat, VersionId } from "@dreamspan/shared/chat.ts"
 import type { ChatEvent } from "@dreamspan/shared/chatApi.ts"
 import { GROUP_NUDGE } from "@dreamspan/shared/endOfRequest.ts"
 import { DEFAULT_SECTION_PAIRS } from "@dreamspan/shared/replySections.ts"
-import { Effect } from "effect"
+import { Effect, Stream } from "effect"
 import type { ServerResponse } from "node:http"
 import type { RolloutTool } from "../src/agent/tools.ts"
 import { Reader, Writer } from "../src/db/Database.ts"
@@ -970,6 +970,127 @@ describe("adversarial hardening regressions", () => {
       const next = yield* nextSends(api, workshop)
       const blockers = (next?.health?.blockers ?? []).map((b) => b.code)
       assert.notInclude(blockers, "volatile_tail", "Workshops must not emit RP GROUP_NUDGE volatile_tail blocker")
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+
+  it.live("group chat replies by another speaker emit reason 'speaker' instead of being omitted from thinkingSends", () =>
+    Effect.gen(function* () {
+      const fake = numbered({ relaxed: true })
+      const mock = yield* mockOf(fake.handler)
+      const api = yield* client()
+      const { chat, events, version: miraFirst, characters } = yield* generateReply(api, {
+        connection: { kind: "anthropic", baseUrl: mock.url, apiKey: "sk-ant-made-up-for-tests-0000" },
+        modelKey: EARLIER,
+        model: {},
+        characters: ["Ansel"],
+        state: [{ key: "thinking.settings" as const, value: { mode: "all" as const, lastN: 10 } }],
+        ...presetWith(3)
+      })
+      const ansel = characters[0]!
+      const current = yield* api.GetChat({ chatId: chat.id })
+      const reply = yield* posted(
+        api.Generate({
+          chatId: chat.id,
+          parentSlotId: current.activeLeafSlotId,
+          branch: false,
+          speakerEntityId: ansel.entityId
+        })
+      )
+      yield* eventually(() => finished(events, reply.entry.version.id) !== undefined)
+      const anselVersion = finished(events, reply.entry.version.id)!
+      assert.strictEqual(anselVersion.status, "complete")
+      // Next default speaker is Mira (first character): Mira's reply is sent, Ansel's is marked `speaker`.
+      const sends = yield* nextSends(api, chat)
+      const byVersion = new Map(
+        (sends?.items ?? []).filter((i) => i.part === "reasoning").map((i) => [i.versionId, i])
+      )
+      assert.deepStrictEqual(byVersion.get(miraFirst.id), {
+        versionId: miraFirst.id,
+        part: "reasoning",
+        sent: true,
+        reason: "sent"
+      })
+      assert.deepStrictEqual(byVersion.get(anselVersion.id), {
+        versionId: anselVersion.id,
+        part: "reasoning",
+        sent: false,
+        reason: "speaker"
+      })
+      assert.strictEqual(sends?.health?.preservedCount, 1)
+      assert.strictEqual(sends?.health?.totalCount, 1)
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+
+  it.live("Workshop Google Gemini turns with textSignature report sent: true, and unsigned/unrecorded Workshop reasoning reports unrecorded instead of being omitted", () =>
+    Effect.gen(function* () {
+      let n = 0
+      const mock = yield* mockOf((_req, res) => {
+        n++
+        // Turn 1: Gemini attaches thoughtSignature only on the final text part (normal Gemini behavior).
+        // Turn 2: Gemini returns visible thought text with NO signature on any part.
+        const parts =
+          n === 1
+            ? [
+                { text: "Gemini thought 1.", thought: true },
+                { text: "Workshop answer 1.", thoughtSignature: "Z2VtaW5pLXNpZy0x" }
+              ]
+            : [
+                { text: "Unsigned thought 2.", thought: true },
+                { text: "Workshop answer 2." }
+              ]
+        sse(res, [
+          {
+            responseId: `resp-${n}`,
+            candidates: [{ content: { role: "model", parts }, finishReason: "STOP" }],
+            usageMetadata: { promptTokenCount: 20, candidatesTokenCount: 10, thoughtsTokenCount: 5 }
+          }
+        ])
+      })
+      const api = yield* client()
+      const conn = yield* api.CreateConnection({
+        kind: "google",
+        provider: "google",
+        settings: {
+          name: "GemWs",
+          baseUrl: mock.url,
+          compat: {},
+          cacheTtlS: null,
+          maxConcurrent: null,
+          presetOverrideRefId: null
+        },
+        apiKey: "synthetic-google-key"
+      })
+      const model = yield* api.AddUserModel({
+        connectionId: conn.id,
+        key: "gemini-3-pro-preview",
+        overrides: { context: 64_000, maxOutput: 2048, reasoning: true }
+      })
+      yield* api.ChangeGenerationDefaults({ change: { model: { connection: conn.id, model: model.id } } })
+      const workshop = yield* api.CreateWorkshop({ grants: OPEN_LIBRARY })
+      const events: Array<ChatEvent> = []
+      yield* api.SubscribeChat({ chatId: workshop.id }).pipe(
+        Stream.runForEach((batch) => Effect.sync(() => events.push(...batch))),
+        Effect.forkScoped
+      )
+      yield* eventually(() => events.length > 0)
+      const first = yield* turn(api, workshop, events, "Check the first detail.")
+      const second = yield* turn(api, workshop, events, "Check the second detail.")
+      const sends = yield* nextSends(api, workshop)
+      const byVersion = new Map(
+        (sends?.items ?? []).filter((i) => i.part === "reasoning").map((i) => [i.versionId, i])
+      )
+      assert.deepStrictEqual(byVersion.get(first.version.id), {
+        versionId: first.version.id,
+        part: "reasoning",
+        sent: true,
+        reason: "sent"
+      })
+      assert.deepStrictEqual(byVersion.get(second.version.id), {
+        versionId: second.version.id,
+        part: "reasoning",
+        sent: false,
+        reason: "unrecorded"
+      })
     }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
   )
 })

@@ -23,7 +23,8 @@ const WHY: Record<Exclude<ThinkingSendReason, "sent" | "hidden">, string> = {
   provider: "this provider doesn't take earlier replies' reasoning",
   ignored: "this provider ignores earlier replies' reasoning",
   unrecorded: "there's nothing from the provider to send: it was edited, continued, imported or written in a tool run",
-  merged: "its message is joined with others in the request"
+  merged: "its message is joined with others in the request",
+  speaker: "another character wrote it, so it isn't sent on this character's turn"
 }
 
 const replies = (n: number, all: boolean) =>
@@ -35,8 +36,14 @@ export const thinkingStatus = (input: {
   readonly hidden: boolean
   readonly streaming: boolean
   readonly sends: ThinkingSends | null | undefined
+  /** Whether the message itself is hidden from context (excluded by user). */
+  readonly contextExcluded?: boolean | undefined
+  /** Whether the cached next-context snapshot lags behind the currently displayed leaf. */
+  readonly stale?: boolean | undefined
+  /** Whether the message's display position is actually before the active uncompacted history window. */
+  readonly outsideWindow?: boolean | undefined
 }): ThinkingStatus => {
-  const { version, kind, hidden, streaming, sends } = input
+  const { version, kind, hidden, streaming, sends, contextExcluded, stale, outsideWindow } = input
   const what = kind === "reasoning" ? "reasoning" : "thinking"
   const flip = " Click to flip it, for this thinking only."
   if (streaming && version.agent)
@@ -63,6 +70,12 @@ export const thinkingStatus = (input: {
   }
   if (item) return { sent: false, toggles: false, hint: `Not sent: ${WHY[item.reason as keyof typeof WHY]}.` }
   if (streaming) return { sent: false, toggles: false, hint: "Not sent yet: known once the reply is finished." }
+  if (contextExcluded)
+    return { sent: false, toggles: false, hint: "Not sent: this message is hidden from context." }
+  if (version.status === "failed")
+    return { sent: false, toggles: false, hint: "Not sent: this reply failed, so it isn't sent to the model." }
+  if (stale)
+    return { sent: false, toggles: false, hint: "Not sent yet: updating the next request." }
   const n = kind === "reasoning" ? (sends?.reasoning ?? 0) : (sends?.sections ?? 0)
   if (n === 0 || (kind === "reasoning" && sends?.mode === "off"))
     return {
@@ -83,7 +96,10 @@ export const thinkingStatus = (input: {
     return {
       sent: false,
       toggles: false,
-      hint: "Not sent: this reply is outside the current uncompacted history window."
+      hint:
+        outsideWindow === false
+          ? "Not sent: this reply's reasoning isn't included in the next request."
+          : "Not sent: this reply is outside the current uncompacted history window."
     }
   const whose = n === 1 ? "the last reply's" : `the last ${n} replies'`
   return { sent: false, toggles: false, hint: `Not sent: the preset sends back only ${whose} ${what}.` }

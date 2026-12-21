@@ -26,13 +26,32 @@ describe("thinking status", () => {
   })
 
   it("for each reason the settings keep it out: not sent, says why, and isn't clickable", () => {
-    for (const reason of ["changed", "model", "provider", "ignored", "unrecorded", "merged"] as const) {
+    for (const reason of ["changed", "model", "provider", "ignored", "unrecorded", "merged", "speaker"] as const) {
       const status = of({ sends: sends(reason) })
       expect(status.sent).toBe(false)
       expect(status.toggles).toBe(false)
       expect(status.hint).toMatch(/^Not sent: .+\.$/)
       expect(status.hint).not.toContain("Click")
     }
+  })
+
+  it("in all-turns mode, only blames the uncompacted history window when the reply is actually outside it", () => {
+    const all: ThinkingSends = { sections: 0, reasoning: 10_000, mode: "all", items: [] }
+    expect(of({ sends: all, outsideWindow: true }).hint).toBe(
+      "Not sent: this reply is outside the current uncompacted history window."
+    )
+    expect(of({ sends: all, outsideWindow: false }).hint).toBe(
+      "Not sent: this reply's reasoning isn't included in the next request."
+    )
+    expect(of({ sends: all, contextExcluded: true, outsideWindow: false }).hint).toBe(
+      "Not sent: this message is hidden from context."
+    )
+    expect(of({ version: { id, status: "failed" } as Version, sends: all, outsideWindow: false }).hint).toBe(
+      "Not sent: this reply failed, so it isn't sent to the model."
+    )
+    expect(of({ sends: all, stale: true, outsideWindow: false }).hint).toBe(
+      "Not sent yet: updating the next request."
+    )
   })
 
   it("left out by the user: not sent, and a click sends it again where the preset allows", () => {

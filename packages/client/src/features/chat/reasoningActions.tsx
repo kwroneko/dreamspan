@@ -72,9 +72,29 @@ export const registerReasoningActions = () => [
 function HideThinking({ version, kind, hidden, streaming, session }: ReasoningActionProps) {
   const [busy, setBusy] = useState(false)
   const hintId = useId()
-  const read = () => session.snapshot().history?.thinking
-  const sends = useSyncExternalStore(session.subscribe, read, read)
-  const status = thinkingStatus({ version, kind, hidden, streaming, sends })
+  const readHistory = () => session.snapshot().history
+  const history = useSyncExternalStore(session.subscribe, readHistory, readHistory)
+  const readLeaf = () => session.snapshot().leafSlotId
+  const leafSlotId = useSyncExternalStore(session.subscribe, readLeaf, readLeaf)
+  const readEntry = () => session.snapshot().entries.find((e) => e.version.id === version.id)
+  const entry = useSyncExternalStore(session.subscribe, readEntry, readEntry)
+  const stale = history != null && leafSlotId != null && history.leafSlotId !== leafSlotId
+  const place = entry === undefined ? undefined : (entry.position ?? entry.depth)
+  const outsideWindow =
+    history != null && !stale && place !== undefined
+      ? (history.summarizedThrough !== null && place <= history.summarizedThrough) ||
+        (history.historyStart !== null && place < history.historyStart.depth)
+      : undefined
+  const status = thinkingStatus({
+    version,
+    kind,
+    hidden,
+    streaming,
+    sends: history?.thinking,
+    contextExcluded: entry?.contextExcluded,
+    stale,
+    outsideWindow
+  })
   const run = async () => {
     const entry = session.snapshot().entries.find((e) => e.version.id === version.id)
     if (!entry || busy || !status.toggles) return

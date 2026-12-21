@@ -887,10 +887,22 @@ const replySectionsStage = sync("reply-sections", (assembly) => {
   // What the thinking panels show as sent or not (`reasoning-replay` records it).
   const sent: Array<import("@dreamspan/shared/thinkingSends.ts").ThinkingSend> = []
   for (const entry of [...need(assembly, "history")].reverse()) {
-    if (left === 0) break
-    // Another card's (both known and different) are skipped without counting.
+    // Another card's (both known and different) are skipped without counting, and recorded as `speaker`.
     if (!entry.inContext || !entry.replySections?.sections.length) continue
-    if (speaker !== null && entry.speaker !== null && entry.speaker !== speaker) continue
+    if (speaker !== null && entry.speaker !== null && entry.speaker !== speaker) {
+      sent.push({
+        versionId: entry.versionId as import("@dreamspan/shared/chat.ts").VersionId,
+        part: "sections",
+        sent: false,
+        reason: entry.thinkingHidden?.includes("sections")
+          ? "hidden"
+          : entry.side === "user"
+            ? "unrecorded"
+            : "speaker"
+      })
+      continue
+    }
+    if (left === 0) continue
     const read = scripted.get(entry.versionId)
     if (!read) continue
     // Thinking the user hid stays out, and only it: it still counts as one of the replies that
