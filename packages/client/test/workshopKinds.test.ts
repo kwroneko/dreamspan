@@ -34,6 +34,7 @@ import {
   modeText,
   type WorkshopCapability
 } from "../src/features/workshop/capabilities.ts"
+import { pickLabel, subagentRowTooltip, subagentsAllowed } from "../src/features/workshop/subagentModels.ts"
 import { register as registerWorkshop } from "../src/features/workshop/index.tsx"
 import { workshopLook } from "../src/features/workshop/kinds.ts"
 
@@ -85,7 +86,6 @@ describe("chat kind looks", () => {
     expect(strip("workshop")).toEqual([
       "composer.model",
       "composer.refusalRetry",
-      "workshop.subagent-models",
       "composer.preset",
       "composer.context",
       "composer.cache",
@@ -278,5 +278,23 @@ describe("the capability chip", () => {
     expect(choicesOf({ ...capability("x", "ask"), modes: ["allow", "off", "ask"] })).toEqual(["off", "ask", "allow"])
     expect(choicesOf({ ...capability("x", "ask"), modes: ["ask", "off"] })).toEqual(["off", "ask"])
     expect(choicesOf(capability("library.read", "allow", true))).toEqual(["allow"])
+  })
+
+  it("gates workshop subagent models on the subagents capability and formats labels and consent tooltips", () => {
+    expect(subagentsAllowed([capability("subagents", "allow")])).toBe(true)
+    expect(subagentsAllowed([capability("subagents", "ask")])).toBe(true)
+    expect(subagentsAllowed([capability("subagents", "off")])).toBe(false)
+    expect(subagentsAllowed([capability("files", "allow")])).toBe(false)
+
+    const choices = [{ value: "c1 m1", label: "Router · mini", connectionName: "Router" }]
+    expect(pickLabel("same", choices)).toBe("Same as this chat's model")
+    expect(pickLabel("summary", choices)).toBe("This chat's summary model")
+    expect(pickLabel("c1 m1", choices)).toBe("Router · mini")
+    expect(pickLabel("c1 gone", choices)).toBe("Model not found")
+
+    expect(subagentRowTooltip(choices[0]!, false, false)).toContain("Lets subagents use it.")
+    expect(subagentRowTooltip(choices[0]!, false, false)).toContain("Router.")
+    expect(subagentRowTooltip(choices[0]!, true, false)).toContain("Untick to stop.")
+    expect(subagentRowTooltip(choices[0]!, false, true)).toMatch(/^At most \d+ models\.$/)
   })
 })

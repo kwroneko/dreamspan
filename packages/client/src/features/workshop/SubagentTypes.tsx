@@ -26,7 +26,7 @@ import { Select } from "../../ui/Select.tsx"
 import { Alert, Badge, Card, CardHeader } from "../../ui/Surface.tsx"
 import { ReasoningEffortSelect } from "../connections/ReasoningEffort.tsx"
 import { useDurableForm } from "../editor/durable.tsx"
-import { SUBAGENT_SETTINGS_KEY, subagentSettingsAtom } from "./SubagentModelsChip.tsx"
+import { SUBAGENT_SETTINGS_KEY, subagentSettingsAtom } from "./subagentModels.ts"
 
 const TYPES_KEY = "subagent-types"
 const KEYS = ["settings", SUBAGENT_SETTINGS_KEY, TYPES_KEY]

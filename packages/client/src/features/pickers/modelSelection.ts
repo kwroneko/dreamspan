@@ -17,6 +17,16 @@ const unused: ReadonlyMap<string, number> = new Map()
 
 export interface ModelSelection {
   readonly selectedValues?: ReadonlySet<string>
+  /** Optional custom lock hint overriding the default model lock explanation. */
+  readonly lockHint?: string | undefined
+  /** Optional per-row tooltip override (e.g. subagent consent text). */
+  readonly rowTooltip?: ((choice: ModelChoice, checked: boolean, disabled: boolean) => string) | undefined
+  /** Optional warning notice rendered beneath `Lock for this chat` and above search. */
+  readonly notice?: string | undefined
+  /** Optional `data-subagent-add` attribute on unticked catalog rows in multi-select mode. */
+  readonly rowDataAttr?: "subagent-add" | undefined
+  /** Optional test/layout container attribute. */
+  readonly dataAttr?: "subagent-model-picker" | undefined
   /** False until the account's choice and the model lists are read. */
   readonly lock?: { readonly locked: boolean; readonly disabled: boolean; readonly change: (locked: boolean) => void }
   readonly loaded: boolean
@@ -45,7 +55,8 @@ export function useModelSelection(session: ChatSession | null, picks?: readonly 
   const locked = view?.cast?.model != null
   const chosen = view?.cast?.model ?? (AsyncResult.isSuccess(defaults) ? defaults.value.model : undefined)
   const value = chosen ? modelValue(chosen.connection, chosen.model) : null
-  const { choices, loaded } = useModelChoiceList(true, picks ?? value)
+  const keep = picks ? (value ? [value, ...picks] : picks) : value
+  const { choices, loaded } = useModelChoiceList(true, keep)
   return {
     ...(session
       ? {

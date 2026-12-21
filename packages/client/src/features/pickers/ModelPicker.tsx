@@ -45,7 +45,7 @@ export interface ModelPickerProps extends PickerBodyProps {
   /** Optional `data-subagent-add` attribute on unticked catalog rows in multi-select mode. */
   readonly rowDataAttr?: "subagent-add" | undefined
   /** Optional test/layout container attribute. */
-  readonly dataAttr?: "subagent-model-picker" | "prep-model-picker" | undefined
+  readonly dataAttr?: "subagent-model-picker" | undefined
 }
 
 /** The registered model picker body (`model.picker`); a plugin may replace or add to it. */
@@ -229,7 +229,6 @@ export function ModelPicker({
     <div
       data-model-picker=""
       {...(dataAttr === "subagent-model-picker" ? { "data-subagent-model-picker": "" } : {})}
-      {...(dataAttr === "prep-model-picker" ? { "data-prep-model-picker": "" } : {})}
       className="flex min-h-0 flex-1 flex-col gap-2"
     >
       {lockHint && selection.lock ? (
@@ -245,6 +244,7 @@ export function ModelPicker({
         <ChatLock lock={selection.lock} kind="model" />
       )}
       {header}
+      {selection.notice && <p className="shrink-0 text-xs text-warning">{selection.notice}</p>}
       <Field label="Find a model" labelHidden className="shrink-0">
         <PickerSearch
           label="Find a model"
@@ -466,7 +466,16 @@ export function ModelPickerPopover({
           <SlotOutlet
             key={`${opening}:${scopeKey ?? ""}`}
             slot={modelPickers}
-            props={{ ...body, selection, selectedValues: selection.selectedValues, maxSelected: MAX_PICKS }}
+            props={{
+              ...body,
+              selection,
+              selectedValues: selection.selectedValues,
+              maxSelected: MAX_PICKS,
+              lockHint: selection.lockHint,
+              rowTooltip: selection.rowTooltip,
+              rowDataAttr: selection.rowDataAttr,
+              dataAttr: selection.dataAttr
+            }}
           />
         </>
       )}

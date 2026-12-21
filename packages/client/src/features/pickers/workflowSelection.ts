@@ -9,15 +9,17 @@ import {
   type ToolSlotItem
 } from "@dreamspan/shared/docs/workflow.ts"
 import type { Doc, LibraryRef, RefId, RevisionId } from "@dreamspan/shared/library.ts"
-import { MAX_PICKS } from "@dreamspan/shared/subagents.ts"
+import { MAX_PICKS, parseModelPick, SAME } from "@dreamspan/shared/subagents.ts"
 import type { BuiltinWorkflowInfo } from "@dreamspan/shared/workflowApi.ts"
 import {
   effectiveStageTrigger,
   EMPTY_SLOT_BINDINGS,
+  formatModelSlotPick,
   manualSkippedBackgroundIds,
   planWorkflowStages,
   resolveWorkflowSlots,
   SLOT_SAME,
+  type ModelSlotChoice,
   type ResolvedModelSlot,
   type ResolvedPresetSlot,
   type ResolvedToolSlot
@@ -30,9 +32,16 @@ import { describeCause } from "../../errors.ts"
 import { useAction } from "../../actions.tsx"
 import { onLibraryChange } from "../../libraryChanges.ts"
 import { AppClient } from "../../rpc.ts"
+import type { ModelChoice } from "../chat/modelChoices.ts"
 import type { ChatSession } from "../chat/session.ts"
 import { connectionsAtom } from "../connections/data.ts"
 import { libraryListAtom } from "../library/queries.ts"
+import {
+  SUBAGENT_TRACKING,
+  subagentRowTooltip,
+  useWorkshopSubagentSlot,
+  WORKSHOP_SUBAGENTS_SCOPE_KEY
+} from "../workshop/subagentModels.ts"
 import { defaultsAtom, noSubscribe, useRefreshOnContext } from "./defaults.ts"
 import { useModelSelection, type ModelSelection } from "./modelSelection.ts"
 import { duplicatePresetLabel } from "./presetList.ts"
@@ -455,18 +464,112 @@ export function useActiveWorkflowSlots(session: ChatSession | null) {
   }
 }
 
+export interface ActiveModelSlot extends ResolvedModelSlot {
+  /** True when a slot has no model picked and requires attention (e.g. workshop subagents empty). */
+  readonly needsSetup?: boolean
+  /** Accessible label for the warning indicator when `needsSetup` is true. */
+  readonly warningLabel?: string
+}
+
+const SUBAGENT_LOCK_HINT = "This chat keeps these subagent models when you change them elsewhere."
+
 export function useModelSlots(session: ChatSession | null) {
-  const { models, presets, tools, ready, action, error, workflow } = useActiveWorkflowSlots(session)
+  const { models, presets, tools, ready, action, error, workflow, resolved } = useActiveWorkflowSlots(session)
+  const workshopSubagents = useWorkshopSubagentSlot(session, workflow.workshop)
+  const slots: ReadonlyArray<ActiveModelSlot> = useMemo(() => {
+    if (!workflow.workshop || !workshopSubagents.allowed) return models
+    const mainChoice = resolved.models.main?.models[0] ?? null
+    const concrete: Array<ModelSlotChoice> = []
+    const seen = new Set<string>()
+    for (const pick of workshopSubagents.picks) {
+      const parsed = pick === SAME ? mainChoice : parseModelPick(pick)
+      const choice: ModelSlotChoice | null = parsed
+        ? {
+            connection: parsed.connection as ModelSlotChoice["connection"],
+            model: parsed.model as ModelSlotChoice["model"]
+          }
+        : null
+      if (!choice) continue
+      const key = formatModelSlotPick(choice)
+      if (seen.has(key)) continue
+      seen.add(key)
+      concrete.push(choice)
+    }
+    const subagentsSlot: ActiveModelSlot = {
+      slot: {
+        id: "subagents",
+        scope: "builtin",
+        label: "Subagents",
+        cardinality: "multi",
+        description: "The assistant picks one of these for each subagent it starts."
+      },
+      scopeKey: WORKSHOP_SUBAGENTS_SCOPE_KEY,
+      models: concrete,
+      rawPicks: workshopSubagents.picks,
+      source: workshopSubagents.locked ? "chat" : "account",
+      locked: workshopSubagents.locked,
+      isFollowingMain: workshopSubagents.picks.length === 1 && workshopSubagents.picks[0] === SAME,
+      needsSetup: workshopSubagents.picks.length === 0,
+      warningLabel: "No models picked"
+    }
+    return [...models, subagentsSlot]
+  }, [
+    workflow.workshop,
+    workshopSubagents.allowed,
+    workshopSubagents.picks,
+    workshopSubagents.locked,
+    models,
+    resolved.models.main
+  ])
   const main = useModelSelection(
     session,
-    models.flatMap((m) => m.rawPicks.filter((p) => p !== SLOT_SAME))
+    slots.flatMap((m) => m.rawPicks.filter((p) => p.includes(" ")))
   )
-  function selection({ slot, scopeKey, locked, rawPicks }: ResolvedModelSlot): ModelSelection {
-    if (slot.id === "main") return main
+  function selection({ slot, scopeKey, locked, rawPicks }: ActiveModelSlot): ModelSelection {
+    if (slot.id === "main") {
+      return {
+        ...main,
+        models: main.models.filter((m) => !m.hidden || m.value === main.value)
+      }
+    }
+    if (scopeKey === WORKSHOP_SUBAGENTS_SCOPE_KEY) {
+      const picks = workshopSubagents.picks
+      const picked = new Set(picks)
+      const known = new Set(main.models.map((c) => c.value))
+      const missing = picks
+        .filter((p) => p.includes(" ") && !known.has(p))
+        .map((value): ModelChoice => ({ value, label: "Model not found", description: "Its connection is gone" }))
+      const catalog = main.models.filter((c) => c.value.includes(" ") && (!c.hidden || picked.has(c.value)))
+      const allChoices = [...SUBAGENT_TRACKING, ...missing, ...catalog]
+      return {
+        loaded: main.loaded && !workshopSubagents.loading,
+        value: picks[0] ?? null,
+        current: allChoices.find((c) => picked.has(c.value)),
+        models: allChoices,
+        selectedValues: picked,
+        used: main.used,
+        ...(workshopSubagents.lock ? { lock: workshopSubagents.lock } : {}),
+        lockHint: SUBAGENT_LOCK_HINT,
+        rowTooltip: subagentRowTooltip,
+        rowDataAttr: "subagent-add",
+        dataAttr: "subagent-model-picker",
+        ...(picks.length === 0 ? { notice: "No model is picked, so the assistant can't start any subagents." } : {}),
+        choose: async (pick) => {
+          const on = !picked.has(pick)
+          if (on && picks.length >= MAX_PICKS) return false
+          return workshopSubagents.choose(
+            on ? [...picks.filter((p) => p !== pick), pick] : picks.filter((p) => p !== pick)
+          )
+        },
+        refresh: main.refresh,
+        error: workshopSubagents.error
+      }
+    }
     const multi = slot.cardinality === "multi"
+    const visibleModels = main.models.filter((m) => !m.hidden || rawPicks.includes(m.value))
     const missing = multi
       ? rawPicks
-          .filter((pick) => pick !== SLOT_SAME && !main.models.some((m) => m.value === pick))
+          .filter((pick) => pick !== SLOT_SAME && !visibleModels.some((m) => m.value === pick))
           .map((value) => ({
             value,
             label: "Model not found",
@@ -475,14 +578,22 @@ export function useModelSlots(session: ChatSession | null) {
       : []
     const choices = [
       { value: SLOT_SAME, label: "Same as Main", description: main.current?.label ?? "Follow the main model" },
-      ...main.models
+      ...visibleModels
     ]
     return {
       ...main,
       models: [...choices, ...missing],
       value: rawPicks[0] ?? null,
       current: choices.find((m) => rawPicks.includes(m.value)),
-      ...(multi ? { selectedValues: new Set(rawPicks) } : {}),
+      ...(multi
+        ? {
+            selectedValues: new Set(rawPicks),
+            lockHint: SUBAGENT_LOCK_HINT,
+            rowTooltip: subagentRowTooltip,
+            rowDataAttr: "subagent-add" as const,
+            dataAttr: "subagent-model-picker" as const
+          }
+        : {}),
       ...(session
         ? {
             lock: {
@@ -508,7 +619,16 @@ export function useModelSlots(session: ChatSession | null) {
       }
     }
   }
-  return { slots: models, main, selection, workflow, presets, tools, ready }
+  return {
+    slots,
+    main,
+    selection,
+    workflow,
+    presets,
+    tools,
+    ready: ready && !workshopSubagents.loading,
+    loading: workflow.loading || workshopSubagents.loading
+  }
 }
 
 export function usePresetCatalog(session: ChatSession | null) {

@@ -77,15 +77,19 @@ export function PresetTabPicker({ selection }: { selection: PresetSelection }) {
 }
 
 export function ModelTabPicker({ selection }: { selection: ModelSelection }) {
-  const { current, value, loaded, models } = selection
+  const { current, value, loaded, models, selectedValues } = selection
+  const multi = selectedValues !== undefined
+  const emptyMulti = multi && selectedValues.size === 0
   const text =
-    selection.selectedValues && selection.selectedValues.size > 1
-      ? `${selection.selectedValues.size} models`
-      : current
-        ? current.label
-        : value !== null
-          ? "Model not found"
-          : "Choose a model"
+    multi && selectedValues.size > 1
+      ? `${selectedValues.size} models`
+      : emptyMulti
+        ? "None"
+        : current
+          ? current.label
+          : value !== null
+            ? "Model not found"
+            : "Choose a model"
   return (
     <section aria-label="Choose the model" className="mb-3 flex flex-col gap-1.5 border-b border-border pb-3">
       {!loaded ? (
@@ -96,20 +100,30 @@ export function ModelTabPicker({ selection }: { selection: ModelSelection }) {
           side="bottom"
           triggerClassName={dropdown}
           triggerLabel={
-            current || selection.selectedValues ? `Model for the next reply: ${text}. Change it` : "Choose a model"
+            multi
+              ? `Subagent models: ${emptyMulti ? "none" : text}. Change them`
+              : current
+                ? `Model for the next reply: ${text}. Change it`
+                : "Choose a model"
           }
           hint={
             selection.lock?.locked
-              ? "Change the model for this chat only"
-              : "Change the model for every chat without a lock"
+              ? multi
+                ? "Change the subagent models for this chat only"
+                : "Change the model for this chat only"
+              : multi
+                ? "Change the subagent models for every chat without a lock"
+                : "Change the model for every chat without a lock"
           }
-          trigger={<Trigger text={text} muted={current === undefined} />}
+          trigger={<Trigger text={text} muted={emptyMulti || current === undefined} />}
         />
       )}
       {loaded && models.length === 0 ? (
         <p className="text-sm text-muted">
           No connection lists a model yet. <ConnectionsLink className={linkClass}>Add a connection…</ConnectionsLink>
         </p>
+      ) : loaded && emptyMulti ? (
+        <p className="text-sm text-warning">No model is picked for subagents, so the assistant can't start any.</p>
       ) : loaded && value === null ? (
         <p className="text-sm text-muted">
           No model is chosen: choose the one that writes replies. Its settings show below.

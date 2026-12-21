@@ -1,4 +1,6 @@
+import { SUMMARY } from "@dreamspan/shared/subagents.ts"
 import { formatModelSlotPick, SLOT_SAME } from "@dreamspan/shared/workflowResolution.ts"
+import { Link, useNavigate } from "@tanstack/react-router"
 import { useActiveSlot, useModelSlots, usePresetSlots, useWorkflowSelection } from "../pickers/workflowSelection.ts"
 import { SlotTabs } from "../pickers/SlotTabs.tsx"
 import { WorkflowPickerPopover } from "../pickers/WorkflowPicker.tsx"
@@ -8,6 +10,7 @@ import { ErrorAlert, useAction } from "../../actions.tsx"
 // Account selections: the strip's model and preset chips, and their side panel tabs.
 import type { Model } from "@dreamspan/shared/providers.ts"
 import { Icon } from "../../ui/Icon.tsx"
+import { Tooltip } from "../../ui/Tooltip.tsx"
 import { useEffect, useState } from "react"
 
 import { ModelSettingsEditor } from "../connections/models.tsx"
@@ -33,23 +36,34 @@ export function ModelChip({
   view: ChatView
   onSettings: (tab: "model") => void
 }) {
+  const navigate = useNavigate()
   const modelPanel = useIsPanelTab("model", view)
-  const { slots, selection: forSlot, main, workflow } = useModelSlots(session)
+  const { slots, selection: forSlot, main, workflow, loading: slotsLoading } = useModelSlots(session)
   const tabs = useActiveSlot(slots, workflow.scope)
   const selection = forSlot(tabs.active)
-  const count = slots.filter((s) => s.slot.id !== "main" && !s.isFollowingMain).length
+  const isSubagentsTab = tabs.active.slot.id === "subagents"
+  const warning = slots.some((s) => s.needsSetup === true)
+  const count = slots.filter((s) => s.slot.id !== "main" && !s.isFollowingMain && !s.needsSetup).length
+  const formatPick = (pick: string) =>
+    pick === SLOT_SAME
+      ? workflow.workshop
+        ? "Same as this chat's model"
+        : "Same as Main"
+      : pick === SUMMARY
+        ? "This chat's summary model"
+        : (main.models.find((m) => m.value === pick)?.label ?? "Unavailable")
   const breakdown = slots.map((s) => (
     <div key={s.scopeKey}>
       {s.slot.label} ·{" "}
-      {s.rawPicks
-        .map((p) =>
-          p === SLOT_SAME ? "Same as Main" : (main.models.find((m) => m.value === p)?.label ?? "Unavailable")
-        )
-        .join(", ") || "No model"}
+      {s.rawPicks.length > 0
+        ? s.rawPicks.map(formatPick).join(", ")
+        : s.needsSetup
+          ? "None (assistant can't start any)"
+          : "No model"}
     </div>
   ))
   const { current: chosen, value: current, loaded } = main
-  if (view.loading || !loaded || workflow.loading) return <LoadingChip label="Model" />
+  if (view.loading || !loaded || slotsLoading) return <LoadingChip label="Model" />
   // A model no list has (its connection gone, say) says so, and the chip still opens to choose one.
   const short = chosen
     ? chosen.label.slice(chosen.label.indexOf(" · ") + 3)
@@ -58,7 +72,7 @@ export function ModelChip({
       : "Choose a model"
   return (
     <ModelPickerPopover
-      tabs={<SlotTabs {...tabs} />}
+      tabs={<SlotTabs {...tabs} label={workflow.workshop ? "Model slots" : "Workflow slots"} />}
       scopeKey={tabs.active.scopeKey}
       selection={selection}
       triggerLabel={chosen ? `Model: ${chosen.label}. Change the model` : "Choose a model"}
@@ -71,7 +85,7 @@ export function ModelChip({
               ? "Your model isn't in any connection's list now: choose another"
               : "No model chosen yet"
       }
-      triggerClassName={chipClass()}
+      triggerClassName={chipClass(warning ? "warning" : "neutral")}
       trigger={
         <>
           {main.lock?.locked && (
@@ -79,23 +93,44 @@ export function ModelChip({
               <Icon name="lock" size={12} />
             </span>
           )}
+          {warning && (
+            <span
+              role="img"
+              aria-label="No subagent models picked"
+              className="size-1.5 shrink-0 rounded-full bg-warning"
+            />
+          )}
           <ChipText>
             {short}
             {count > 0 && <span className="text-muted"> · +{count}</span>}
           </ChipText>
         </>
       }
-      {...(modelPanel
+      {...(modelPanel || isSubagentsTab
         ? {
             footer: (close: () => void) => (
-              <PopoverRow
-                onClick={() => {
-                  close()
-                  onSettings("model")
-                }}
-              >
-                Model settings…
-              </PopoverRow>
+              <>
+                {isSubagentsTab && (
+                  <PopoverRow
+                    onClick={() => {
+                      close()
+                      void navigate({ to: "/settings/assistant-tools" })
+                    }}
+                  >
+                    Subagent settings…
+                  </PopoverRow>
+                )}
+                {modelPanel && (
+                  <PopoverRow
+                    onClick={() => {
+                      close()
+                      onSettings("model")
+                    }}
+                  >
+                    Model settings…
+                  </PopoverRow>
+                )}
+              </>
             )
           }
         : {})}
@@ -198,7 +233,7 @@ export function WorkflowChip({
 }
 
 export function GenerationSettingsPanel({ session }: { session: ChatSession | null }) {
-  const { slots, selection: forSlot, main, workflow } = useModelSlots(session)
+  const { slots, selection: forSlot, main, workflow, loading: slotsLoading } = useModelSlots(session)
   const tabs = useActiveSlot(slots, workflow.scope)
   const { active } = tabs
   const selection = forSlot(active)
@@ -208,15 +243,32 @@ export function GenerationSettingsPanel({ session }: { session: ChatSession | nu
   const choices = active.models.map((m) => formatModelSlotPick(m))
   const value = choices.find((v) => v === picked?.value && scope === picked.scope) ?? choices[0]
   const model = main.models.find((m) => m.value === value)
-  if (workflow.loading) return <p role="status">Loading model…</p>
+  if (slotsLoading) return <p role="status">Loading model…</p>
   return (
     <>
       <div className="flex flex-col gap-3">
-        <SlotTabs {...tabs} />
+        <SlotTabs {...tabs} label={workflow.workshop ? "Model slots" : "Workflow slots"} />
         <ModelTabPicker key={scope} selection={selection} />
       </div>
+      {active.slot.id === "subagents" && (
+        <p className="mb-3 text-xs text-muted">
+          Aliases, notes, limits and subagent types live in{" "}
+          <Tooltip label="Open Settings → Assistant tools to edit subagent aliases, notes, limits and types; Back returns to this chat">
+            <Link
+              to="/settings/assistant-tools"
+              className="rounded-sm text-accent underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-focus"
+            >
+              Subagent settings
+            </Link>
+          </Tooltip>
+          .
+        </p>
+      )}
       {active.isFollowingMain && (
         <p className="mb-2 text-sm text-muted">Following Main ({main.current?.label ?? "no model chosen"})</p>
+      )}
+      {!active.isFollowingMain && active.rawPicks.includes(SUMMARY) && choices.length === 0 && (
+        <p className="mb-2 text-sm text-muted">Follows this chat's summary model when summaries are on.</p>
       )}
       {choices.length > 1 && (
         <div className="mb-2 overflow-x-auto">

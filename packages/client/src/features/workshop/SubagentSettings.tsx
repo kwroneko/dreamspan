@@ -27,7 +27,7 @@ import { Alert, Card, CardHeader, Disclosure } from "../../ui/Surface.tsx"
 import { useModelChoiceList } from "../chat/modelChoices.ts"
 import { ReasoningEffortSelect } from "../connections/ReasoningEffort.tsx"
 import { useDurableForm } from "../editor/durable.tsx"
-import { pickLabel, SUBAGENT_SETTINGS_KEY, subagentSettingsAtom } from "./SubagentModelsChip.tsx"
+import { pickLabel, SUBAGENT_SETTINGS_KEY, subagentSettingsAtom } from "./subagentModels.ts"
 
 const KEYS = ["settings", SUBAGENT_SETTINGS_KEY]
 
@@ -445,7 +445,7 @@ export function SubagentModelsSection() {
     <Card>
       <CardHeader
         title="Subagent models"
-        description="Pick them with the subagent chip beside the model chip in a workshop, or in a story whose tools allow the story helper."
+        description="Pick them on the Subagents tab in the model picker (in workshops where subagents are enabled, or in stories using a workflow with a Subagents slot)."
         about="The assistant chooses one of the picked models for each subagent it starts, by its name, reading the line beside it. Picking a model lets subagents send what they read to its connection."
       />
       {settings ? <ModelsForm settings={settings} /> : <p className="text-sm text-muted">Loading…</p>}

@@ -21,8 +21,7 @@ import { replyGuards } from "../chat/replyGuards.ts"
 import { appTools } from "../shell.tsx"
 import { CapabilityChip } from "./CapabilityChip.tsx"
 import { CHANGES } from "./effects.ts"
-import { CAPABILITY_CHIP, SUBAGENT_MODELS_CHIP, workshopLook } from "./kinds.ts"
-import { SavedSubagentModelsChip } from "./SubagentModelsChip.tsx"
+import { CAPABILITY_CHIP, workshopLook } from "./kinds.ts"
 import { SubagentLimitsSection, SubagentModelsSection } from "./SubagentSettings.tsx"
 import { SubagentTypesSection } from "./SubagentTypes.tsx"
 import { CardLibraryGrants, LibraryGrantsSection } from "./LibraryGrants.tsx"
@@ -134,14 +133,6 @@ export const register = () => [
   assistantToolsSections.register({ id: "subagent-types", order: 30, component: SubagentTypesSection }),
   // Every Allow always of the library classes, and Remove (spec/WORKSHOP-CARDS.md §2.5).
   assistantToolsSections.register({ id: "library-grants", order: 5, component: LibraryGrantsSection }),
-  // Right after the model chip, whose extension it is, while subagents are allowed here (spec/SUBAGENTS.md §5.1a).
-  composerControls.register({
-    id: SUBAGENT_MODELS_CHIP,
-    order: 25,
-    placement: "strip",
-    available: ({ view }) => kindShows(view.chat?.kind, SUBAGENT_MODELS_CHIP),
-    component: ({ session }) => <SavedSubagentModelsChip session={session} />
-  }),
 
   // What the reply may do: after the request's size and before the workshop's working folder.
   composerControls.register({
