@@ -14,7 +14,8 @@ const RESUMABLE = new Set<Version["status"]>(["stopped", "failed", "interrupted"
 export const resumeOffer = (version: Version): { readonly disabled: string | null } | null => {
   if (version.agent !== true || version.writer !== "model") return null
   const unfinished = version.stages?.some(
-    (s) => s.position === "background" && (s.status === "failed" || s.status === "stopped")
+    (s) =>
+      (s.position === "background" || s.position === "downstream") && (s.status === "failed" || s.status === "stopped")
   )
   if (!RESUMABLE.has(version.status) && !(version.status === "complete" && unfinished)) return null
   if (version.stages?.some((s) => s.position === "background" && s.status === "running"))

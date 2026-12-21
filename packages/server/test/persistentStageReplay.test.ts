@@ -18,8 +18,8 @@ import {
   withRunRequest
 } from "../src/agent/compaction.ts"
 import { StepNotResumable } from "../src/agent/resume.ts"
-import { backgroundCheckpoint, planStagedResume, stagedStep } from "../src/agent/stageResume.ts"
-import { stageBoundaryMessage } from "../src/agent/workflowEngine.ts"
+import { backgroundCheckpoint, joinStages, planStagedResume, stagedStep } from "../src/agent/stageResume.ts"
+import { sliceTranscriptStages, stageBoundaryMessage } from "../src/agent/workflowEngine.ts"
 import type { ContextSnapshot } from "../src/assembler/types.ts"
 import { Reader, Writer } from "../src/db/Database.ts"
 import { client, outcome, posted, serverLayer, testConfig } from "./support/config.ts"
@@ -212,25 +212,41 @@ const workflow = (stages: ReadonlyArray<WorkflowStage>): WorkflowDoc => ({
 })
 
 const DICE = "SYNTHETIC_DICE_STAGE"
+const SCRIBE = "SYNTHETIC_NOTE_STAGE"
+const FINISH = "SYNTHETIC_FINISH_STAGE"
 const RECEIVER = "SYNTHETIC_BRIEF_RECEIVER"
 /** The dice stage rolls once and sends a brief. Its recipient can be held while the inputs change. */
 const setup = (doc: WorkflowDoc, receive?: (body: AnthropicBody) => Promise<void>) =>
   Effect.gen(function* () {
     const requests: Array<AnthropicBody> = []
-    const control = { failAfterRoll: false, text: "Mira looks up." }
+    const control = { failAfterTool: false, text: "Mira looks up." }
+    const postRequests: Array<AnthropicBody> = []
     let rolls = 0
     // Text can follow a tool's result, so this run's roll is the last call made, not the last message.
-    const rolledNow = (body: AnthropicBody) => {
+    const justCalled = (body: AnthropicBody, name: string) => {
       const last = body.messages.findLast((m) => m.role === "assistant")
-      return Array.isArray(last?.content) && last.content.some((b) => b.type === "tool_use" && b.name === "roll_dice")
+      return Array.isArray(last?.content) && last.content.some((b) => b.type === "tool_use" && b.name === name)
     }
     const fake = enforcingAnthropic({
       reply: (body) => {
-        if (receive && JSON.stringify(body).includes(RECEIVER))
-          return { thinking: "Read the brief.", call: { name: "finish_stage", input: {} } }
-        if (!JSON.stringify(body).includes(DICE)) return { thinking: "Reply thought.", text: control.text }
+          if (receive && JSON.stringify(body).includes(RECEIVER)) return { thinking:"Read the brief.", call: {name:"finish_stage",input:{}} }
+        const prompt = JSON.stringify(body)
+        if (prompt.includes(SCRIBE) || prompt.includes(FINISH)) {
+          postRequests.push(body)
+          if (prompt.includes(SCRIBE) && !justCalled(body, "write_note"))
+            return {
+              thinking: "Record the crossing.",
+              call: {
+                name: "write_note",
+                input: { title: "Bridge", content: "Mira crossed.", hud: true, summary: "Crossed" }
+              }
+            }
+          return { thinking: "Done.", call: { name: "finish_stage", input: {} } }
+        }
+        if (!prompt.includes(DICE)) return { thinking: "Reply thought.", text: control.text }
         requests.push(body)
-        if (rolledNow(body)) return { thinking: "Done.", call: { name: "finish_stage", input: { brief: "BRIEF." } } }
+        if (justCalled(body, "roll_dice"))
+          return { thinking: "Done.", call: { name: "finish_stage", input: { brief: "BRIEF." } } }
         rolls++
         return {
           thinking: "Roll.",
@@ -243,7 +259,11 @@ const setup = (doc: WorkflowDoc, receive?: (body: AnthropicBody) => Promise<void
         startMockProvider(async (request, res) => {
           const body = request.body as unknown as AnthropicBody
           if (receive && JSON.stringify(body).includes(RECEIVER)) await receive(body)
-          if (control.failAfterRoll && JSON.stringify(body).includes(DICE) && rolledNow(body))
+          if (
+            control.failAfterTool &&
+            ((JSON.stringify(body).includes(DICE) && justCalled(body, "roll_dice")) ||
+              (JSON.stringify(body).includes(SCRIBE) && justCalled(body, "write_note")))
+          )
             return json(res, 400, {
               type: "error",
               error: { type: "invalid_request_error", message: "Synthetic failure" }
@@ -256,7 +276,7 @@ const setup = (doc: WorkflowDoc, receive?: (body: AnthropicBody) => Promise<void
     const api = yield* client()
     const wf = yield* api.CreateWorkflow({ label: "Synthetic", doc })
     const start = (failing = false, separate = false) => {
-      control.failAfterRoll = failing
+      control.failAfterTool = failing
       return generateReply(api, {
         connection: { kind: "anthropic", baseUrl: mock.url, apiKey: "sk-ant-made-up-for-tests-0000" },
         modelKey: "claude-opus-5-5",
@@ -343,7 +363,7 @@ const setup = (doc: WorkflowDoc, receive?: (body: AnthropicBody) => Promise<void
             .pipe(Effect.map(({ snapshot }) => JSON.parse(snapshot) as ContextSnapshot))
         return { at, assemble }
       })
-    return { api, control, requests, start, userId, recorded, chainAt, target, writer }
+    return { api, control, requests, postRequests, start, userId, recorded, chainAt, target, writer }
   })
 
 /** The rolls a request shows as calls the stage made. */
@@ -914,6 +934,135 @@ describe("persistent stage replay", () => {
       }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
     )
 
+  for (const answered of [false, true])
+    it.live(`keeps a recovered Writer send (result saved: ${answered}) through the next stage's flush`, () =>
+      Effect.gen(function* () {
+        const { api, requests, postRequests, start, userId, writer } = yield* setup(
+          workflow([
+            stage({ id: "reply", name: "Writer", kind: "reply", builtinTools: ["roll_dice"], instructions: DICE }),
+            stage({ id: "post", name: "Post", after: ["reply"], instructions: FINISH })
+          ])
+        )
+        const reader = yield* Reader
+        const first = yield* start(true)
+        assert.strictEqual(first.version.status, "failed")
+        const versionId = first.version.id
+        const source = yield* reader.SplitSwipeMaterial({ userId, versionId })
+        const messages = JSON.parse(source.transcript!) as Array<AgentMessage>
+        const rolled = messages.findIndex((m) => m.role === "toolResult" && m.toolName === "roll_dice")
+        assert.isAtLeast(rolled, 0)
+        // Process death just before or just after the terminal result, before saving the version body.
+        yield* writer.SaveRolloutTranscript({
+          userId,
+          rolloutId: source.rolloutId,
+          transcript: JSON.stringify([
+            ...messages.slice(0, rolled + 1),
+            call("send", "send_message", { message: "Mira crossed." }),
+            ...(answered ? [result("send", "send_message")] : [])
+          ]),
+          steps: 1
+        })
+        const { entry } = yield* reader.GetSlot({ userId, slotId: first.version.slotId })
+        const resumed = yield* api.ResumeVersion({ versionId, expectedRowVersion: entry.rowVersion })
+        yield* eventually(() => finished(first.events, resumed.version.id)?.status === "complete")
+        assert.strictEqual(finished(first.events, resumed.version.id)!.content, "Mira crossed.")
+        assert.lengthOf(requests, 1)
+        assert.lengthOf(postRequests, 1)
+        const after = yield* reader.SplitSwipeMaterial({ userId, versionId: resumed.version.id })
+        const parts = sliceTranscriptStages(JSON.parse(after.transcript!))
+        assert.deepEqual(
+          parts.map((s) => s.stageId),
+          ["reply", "post"]
+        )
+        assert.deepEqual(JSON.parse(after.sentContext!).stages.reply, JSON.parse(source.sentContext!).stages.reply)
+        assert.deepEqual(
+          parts[0]!.messages.flatMap((m) => (m.role === "toolResult" ? [m.toolName] : [])),
+          ["roll_dice", "send_message"]
+        )
+      }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+    )
+
+  it.live("recovers a failed parallel stage's note without repeating its write, sibling or later wave", () =>
+    Effect.gen(function* () {
+      const { api, control, postRequests, start, userId, writer } = yield* setup(
+        workflow([
+          stage({ id: "reply", name: "Writer", kind: "reply" }),
+          stage({
+            id: "scribe",
+            name: "Scribe",
+            after: ["reply"],
+            builtinTools: ["write_note"],
+            instructions: SCRIBE
+          }),
+          stage({ id: "peer", name: "Peer", after: ["reply"], instructions: FINISH }),
+          stage({ id: "later", name: "Later", after: ["peer"], instructions: FINISH })
+        ])
+      )
+      const reader = yield* Reader
+      const first = yield* start(true)
+      assert.strictEqual(first.version.status, "complete")
+      const versionId = first.version.id
+      const { entry } = yield* reader.GetSlot({ userId, slotId: first.version.slotId })
+      assert.strictEqual(entry.version.stages?.find((s) => s.id === "scribe")?.status, "failed")
+      assert.lengthOf(postRequests, 3)
+      const source = yield* reader.SplitSwipeMaterial({ userId, versionId })
+      const parts = sliceTranscriptStages(JSON.parse(source.transcript!))
+      assert.deepEqual(
+        parts.map((s) => s.stageId),
+        ["scribe", "peer", "later"]
+      )
+      const scribe = parts[0]!
+      const index = scribe.messages.findIndex((m) => m.role === "toolResult" && m.toolName === "write_note")
+      const note = scribe.messages[index]
+      if (note?.role !== "toolResult") return assert.fail("Missing synthetic note")
+      assert.isFalse(note.isError)
+      const resume = { versionId, expectedRowVersion: entry.rowVersion }
+      const replace = (saved: typeof parts) =>
+        writer.SaveRolloutTranscript({
+          userId,
+          rolloutId: source.rolloutId,
+          transcript: JSON.stringify(joinStages(saved)),
+          steps: 3
+        })
+      // Older turns could lose the entire failed segment. Never guess what actions it took.
+      yield* replace(parts.slice(1))
+      assert.strictEqual((yield* Effect.flip(api.ResumeVersion(resume)))._tag, "NotResumable")
+      yield* replace([{ ...scribe, messages: [call("unknown", "write_note")] }, ...parts.slice(1)])
+      assert.strictEqual((yield* Effect.flip(api.ResumeVersion(resume)))._tag, "NotResumable")
+      // Losing only the result is recoverable from the stage-scoped receipt.
+      yield* replace([{ ...scribe, messages: scribe.messages.slice(0, index) }, ...parts.slice(1)])
+      control.failAfterTool = false
+      const resumed = yield* api.ResumeVersion(resume)
+      yield* eventually(() => finished(first.events, resumed.version.id)?.status === "complete")
+      assert.strictEqual(finished(first.events, resumed.version.id)!.content, first.version.content)
+      assert.lengthOf(postRequests, 4)
+      assert.include(JSON.stringify(postRequests[3]!.messages), "Wrote HUD note")
+      const after = yield* reader.SplitSwipeMaterial({ userId, versionId: resumed.version.id })
+      const recovered = sliceTranscriptStages(JSON.parse(after.transcript!))
+      assert.deepEqual(
+        recovered.map((s) => s.stageId),
+        ["scribe", "peer", "later"]
+      )
+      assert.deepEqual(recovered.slice(1), parts.slice(1))
+      assert.deepEqual(
+        recovered[0]!.messages.flatMap((m) => (m.role === "toolResult" ? [m.toolName] : [])),
+        ["write_note", "finish_stage"]
+      )
+      const cast = yield* api.GetCast({
+        chatId: first.chat.id,
+        forkId: first.chat.currentForkId,
+        slotId: first.version.slotId
+      })
+      assert.deepEqual(cast.hudNotes?.map((n) => n.summary), ["Crossed"])
+      const done = yield* reader.GetSlot({ userId, slotId: first.version.slotId })
+      assert.strictEqual(done.entry.version.stages?.find((s) => s.id === "scribe")?.status, "done")
+      const again = yield* Effect.flip(
+        api.ResumeVersion({ versionId: resumed.version.id, expectedRowVersion: done.entry.rowVersion })
+      )
+      assert.strictEqual(again._tag, "NotResumable")
+    }).pipe(Effect.scoped, Effect.provide(serverLayer(testConfig())))
+  )
+
   it.live("carries on a failed background after the Writer finished, resolving a committed call from its receipt", () =>
     Effect.gen(function* () {
       const { api, control, requests, start, userId, recorded } = yield* setup(
@@ -963,7 +1112,7 @@ describe("persistent stage replay", () => {
         toolCallId: roll.toolCallId,
         result: "COMMITTED_ROLL"
       })
-      control.failAfterRoll = false
+      control.failAfterTool = false
       const resumed = yield* api.ResumeVersion(resume)
       yield* eventually(() => finished(first.events, resumed.version.id)?.status === "complete")
       const [recovered] = yield* recorded(first.chat.id, first.version.slotId, 1)
@@ -1006,7 +1155,7 @@ describe("persistent stage replay", () => {
         assert.strictEqual(stopped.version.status, "failed")
         assert.lengthOf(requests, 1)
 
-        control.failAfterRoll = false
+        control.failAfterTool = false
         const at = { versionId: stopped.version.id, expectedRowVersion: stopped.rowVersion }
         const roll = (yield* api.GetRolloutSteps({ versionId: at.versionId })).findIndex(
           (s) => s.kind === "tool" && s.tool === "roll_dice"

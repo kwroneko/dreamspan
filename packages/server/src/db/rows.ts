@@ -256,7 +256,8 @@ export const versionExtras = (alias: string) =>
   (SELECT json_object(
       'stages', json_extract(${sqlSentMeta("p")}, '$.stages'),
       'order', json_extract(${sqlSentMeta("p")}, '$.stageOrder'),
-      'counts', json_extract(${sqlSentMeta("p")}, '$.stageStepCounts')
+      'counts', json_extract(${sqlSentMeta("p")}, '$.stageStepCounts'),
+      'recorded', json((SELECT json_group_array(sr.stage_id) FROM stage_rollouts sr WHERE sr.rollout_id = p.rollout_id))
     )
     FROM rollout_payloads p
     WHERE p.rollout_id = ${alias}.rollout_id
@@ -572,8 +573,10 @@ export const toVersion = (row: VersionRow) =>
             >
             readonly order?: ReadonlyArray<string>
             readonly counts?: Record<string, unknown> | null
+            readonly recorded?: ReadonlyArray<string>
           }
           const map = parsed.stages ?? {}
+          const recorded = new Set(parsed.recorded)
           const counts = parsed.counts && typeof parsed.counts === "object" ? parsed.counts : null
           const order = Array.isArray(parsed.order) && parsed.order.length > 0 ? parsed.order : Object.keys(map)
           const replyIdx = order.findIndex((id) => map[id]?.stageKind === "reply")
@@ -602,12 +605,20 @@ export const toVersion = (row: VersionRow) =>
                 : counts !== null
                   ? 0
                   : undefined
+            // The Writer can complete despite a downstream failure. Its own record ("") distinguishes
+            // workflows that record stage completion from legacy turns with no such records.
+            const failed =
+              row.status === "complete" &&
+              position === "downstream" &&
+              recorded.has("") &&
+              !recorded.has(entry.stageId ?? id) &&
+              rawCount !== undefined
             stages.push({
               id: entry.stageId ?? id,
               name: entry.stageName ?? id,
               kind,
               position,
-              status: blockingStatus,
+              status: failed ? "failed" : blockingStatus,
               ...(stepCount !== undefined ? { stepCount } : {}),
               ...(after && after.length > 0 ? { after } : {}),
               hasContext: true

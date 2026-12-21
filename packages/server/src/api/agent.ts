@@ -286,7 +286,7 @@ const agentVersionResumer = Effect.gen(function* () {
       )
         return yield* refuse("The Writer already used this stage. Run the stage again to replace its work.")
       if (at.completed && !chosen && !plan.replied)
-        return yield* refuse("There is no written reply to restore for the background stages.")
+        return yield* refuse("There is no written reply to restore for the remaining stages.")
       const model =
         at.model ??
         (yield* shownModel(reader, { userId, chatId, slotId, forkId })) ??
@@ -325,10 +325,6 @@ const agentVersionResumer = Effect.gen(function* () {
         if (attempt.status !== "stale") continue
         staleBackground.push(id)
         pending.delete(id)
-      }
-      if (at.completed && !chosen && pending.size === 0) {
-        if (staleBackground.length) return yield* refuse("The background inputs changed. Run the stage again.")
-        return yield* refuse("It finished. Run a stage again instead.")
       }
       if (pending.size && !sidecarRunner) return yield* refuse("Background stages are unavailable on this server.")
       const backgrounds: Array<{
@@ -373,11 +369,35 @@ const agentVersionResumer = Effect.gen(function* () {
       ])
       if (plan.replied && graph.upstreamWaves.flat().some((s) => !kept.has(s.stage.id)))
         return yield* refuse("An upstream stage has no reliable checkpoint for the written reply.")
-      if (at.completed && !chosen && graph.downstreamWaves.flat().some((s) => !kept.has(s.stage.id)))
-        return yield* refuse(
-          "A finished downstream stage has no reliable checkpoint. Resuming could repeat its actions."
+      if (at.completed) {
+        // A complete reply may have failed downstream work. Never start a missing stage from
+        // scratch here: older turns could lose its checkpoint after committing an effect.
+        const downstream = graph.downstreamWaves.flat()
+        let hasUnfinishedStage = false
+        for (const { stage } of downstream) {
+          if (stage.id === chosen?.stageId) continue
+          const saved = segments.some((s) => s.stageId === stage.id)
+          const status = source.stages?.find((s) => s.id === stage.id)?.status
+          const done = kept.has(stage.id)
+          if (!saved || (status === "done" && !done) || (status === "failed" && done))
+            return yield* refuse(`Stage “${stage.name}” has no reliable checkpoint. Resuming could repeat its actions.`)
+          if (!done) hasUnfinishedStage = true
+        }
+        if (!chosen && !pending.size && !hasUnfinishedStage)
+          return yield* refuse(staleBackground.length ? "The background inputs changed. Run the stage again." : "It finished. Run a stage again instead.")
+      }
+      // A restored ending may complete without sending a new request. Keep the request that
+      // produced the call for the inspector, independently of whether the stage needs to run.
+      const keepContext = new Set(kept)
+      for (const [id, messages] of Object.entries(unfinished)) {
+        const last = messages.findLast((m) => m.role === "assistant")
+        if (
+          last?.role === "assistant" &&
+          last.content.some((p) => p.type === "toolCall" && [FINISH_STAGE, "send_message", "no_reply"].includes(p.name))
         )
-      const keptSent = Object.fromEntries(Object.entries(sentStages).filter(([id]) => kept.has(id)))
+          keepContext.add(id)
+      }
+      const keptSent = Object.fromEntries(Object.entries(sentStages).filter(([id]) => keepContext.has(id)))
       const order = (
         Array.isArray(sent.stageOrder) ? (sent.stageOrder as Array<string>) : Object.keys(sentStages)
       ).filter((id) => keptSent[id] !== undefined)
@@ -417,7 +437,7 @@ const agentVersionResumer = Effect.gen(function* () {
         prepTranscript: JSON.stringify(checkpoint),
         prepSteps: countSteps(checkpoint),
         keptSentContext: JSON.stringify(
-          plan.replied
+          plan.replied || (reply !== undefined && keepContext.has(reply))
             ? { ...sent, stages: keptSent, stageOrder: order }
             : {
                 ...(order[0] ? keptSent[order[0]] : {}),

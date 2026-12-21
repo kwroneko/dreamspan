@@ -50,14 +50,13 @@ import {
   reconstructStageHandoff,
   resolveStageTools,
   sliceTranscriptStages,
-  stageBoundaryMessage,
   stageContractText,
   synthesizeLegacySingleStageWorkflow,
   type CompletedStageResult,
   type StageHandoffPayload
 } from "../agent/workflowEngine.ts"
 import { withoutRunRequests } from "../agent/compaction.ts"
-import { matchesStageGraph, stageGraph } from "../agent/stageResume.ts"
+import { joinStages, matchesStageGraph, stageGraph } from "../agent/stageResume.ts"
 import { SidecarRunner } from "./SidecarRunner.ts"
 import { PLAIN_WORKFLOW_KEY, backgroundSources, type StageBrief, stageBriefs, stageResultRecord } from "./stageRuns.ts"
 import type { StageAssembly } from "../agent/session.ts"
@@ -1987,7 +1986,8 @@ export const layer = Layer.effect(
           }
           const snapshotLiveStages = (): ReadonlyArray<VersionStage> => [...liveStages.values()]
           const chatStateMutex = yield* Semaphore.make(1)
-          let accumulatedMessages: Array<AgentMessage> = []
+          const keptMessages = (request.splitSwipe?.keptMessages ?? []) as ReadonlyArray<AgentMessage>
+          const keptSegments = sliceTranscriptStages(keptMessages)
           let accumulatedSteps: Array<RolloutStep> = []
           const launchedBackground = new Set(request.splitSwipe?.staleBackground)
           const startedBeforeReply = new Set<string>()
@@ -1998,10 +1998,8 @@ export const layer = Layer.effect(
 
           if (request.splitSwipe) {
             const sw = request.splitSwipe
-            accumulatedMessages = [...(sw.keptMessages as ReadonlyArray<AgentMessage>)]
             accumulatedSteps = [...sw.keptSteps]
             const keptTools = sw.keptTools as ReadonlyArray<FrozenTool>
-            const keptSegments = sliceTranscriptStages(accumulatedMessages)
             const replySegIdx = keptSegments.findIndex((s) => s.kind === "reply")
             for (let i = 0; i < keptSegments.length; i++) {
               const seg = keptSegments[i]!
@@ -2166,9 +2164,8 @@ export const layer = Layer.effect(
           const executeBlockingStage = (opts: {
             readonly plannedStage: PlannedStage
             readonly position: "upstream" | "downstream"
-            readonly deferTranscriptSave: boolean
-            readonly onSteps?: (ownSteps: ReadonlyArray<RolloutStep>) => void
-            readonly saveTranscript?: (messages: ReadonlyArray<AgentMessage>) => Promise<boolean>
+            readonly onSteps: (ownSteps: ReadonlyArray<RolloutStep>) => void
+            readonly saveTranscript: (messages: ReadonlyArray<AgentMessage>) => Promise<boolean>
           }): Effect.Effect<
             {
               readonly stream: Stream.Stream<GenerationChunk, GenerationFailed>
@@ -2177,7 +2174,7 @@ export const layer = Layer.effect(
             GenerationFailed
           > =>
             Effect.gen(function* () {
-              const { plannedStage, position, deferTranscriptSave, onSteps, saveTranscript } = opts
+              const { plannedStage, position, onSteps, saveTranscript } = opts
               const { stage } = plannedStage
               const stageModelChoice = resolvedSlots.models[stage.modelSlot]?.models[0] ?? effectiveMainModel
               const stagePresetChoice = resolvedSlots.presets[stage.presetSlot]?.preset
@@ -2409,24 +2406,9 @@ export const layer = Layer.effect(
                     },
                     plannedStage,
                     allowPass,
-                    priorSteps: deferTranscriptSave ? [] : accumulatedSteps,
-                    priorMessages: deferTranscriptSave ? [] : accumulatedMessages,
-                    deferTranscriptSave,
-                    liveStages: (ownSteps) => {
-                      setLiveStage({
-                        id: stage.id,
-                        name: stage.name,
-                        kind: "stage",
-                        position,
-                        status: "running",
-                        stepCount: ownSteps.length,
-                        ...(plannedStage.effectiveAfter.length > 0 ? { after: [...plannedStage.effectiveAfter] } : {}),
-                        hasContext: true
-                      })
-                      return snapshotLiveStages()
-                    },
-                    ...(onSteps ? { onSteps } : {}),
-                    ...(saveTranscript ? { saveTranscript } : {}),
+                    deferTranscriptSave: true,
+                    onSteps,
+                    saveTranscript,
                     onDone: (res) => {
                       donePayload = { handoff: res.handoff, messages: res.messages, steps: res.steps }
                     }
@@ -2454,7 +2436,57 @@ export const layer = Layer.effect(
               }
             })
 
-          /** Runs one wave of blocking stages (sequentially for 1 stage, concurrently for N > 1 stages). */
+          // A retry can have unfinished work in several waves. The first flush must retain all of it.
+          // Manual splits can have an unmarked legacy prefix, which we carry verbatim.
+          const resuming = request.splitSwipe?.mode === "resume"
+          const stageParts = new Map((resuming ? keptSegments : []).map((part) => [part.stageId, part]))
+          for (const { stage } of allBlockingStages) {
+            const seed = carriedOn(stage.id).resume?.transcript
+            if (seed && stage.kind !== "reply")
+              stageParts.set(stage.id, { stageId: stage.id, stageName: stage.name, kind: stage.kind, messages: seed })
+          }
+          const checkpointStage = (stage: WorkflowStage, messages: ReadonlyArray<AgentMessage>) => {
+            stageParts.set(stage.id, {
+              stageId: stage.id,
+              stageName: stage.name,
+              kind: stage.kind,
+              messages: withoutRunRequests(messages)
+            })
+          }
+          const turnMessages = () => [
+            ...(resuming ? [] : keptMessages),
+            ...joinStages(
+              allBlockingStages.flatMap(({ stage }) => {
+                const part = stageParts.get(stage.id)
+                return part ? [part] : []
+              })
+            )
+          ]
+          // Serialize sibling saves, including the final wave snapshot, in checkpoint order.
+          let saving = Promise.resolve(true)
+          const saveTurn = () => {
+            const messages = turnMessages()
+            saving = saving.then(() =>
+              Effect.runPromise(
+                writer
+                  .SaveRolloutTranscript({
+                    userId,
+                    rolloutId,
+                    transcript: JSON.stringify(messages),
+                    steps: countSteps(messages)
+                  })
+                  .pipe(
+                    Effect.as(true),
+                    Effect.catchCause((error) =>
+                      Effect.as(Effect.logWarning("Saving a workflow wave's steps failed", error), false)
+                    )
+                  )
+              )
+            )
+            return saving
+          }
+
+          /** Runs one wave of blocking stages. A single downstream retry uses the same checkpoint path as its wave. */
           const runBlockingWaveStream = (
             wave: ReadonlyArray<PlannedStage>,
             position: "upstream" | "downstream"
@@ -2464,182 +2496,8 @@ export const layer = Layer.effect(
                 if (turnPassed) return Stream.empty
                 if (position === "downstream" && tracker.text().trim() === "") return Stream.empty
 
-                if (wave.length === 1) {
-                  const plannedStage = wave[0]!
-                  setLiveStage({
-                    id: plannedStage.stage.id,
-                    name: plannedStage.stage.name,
-                    kind: "stage",
-                    position,
-                    status: "running",
-                    stepCount: 0,
-                    ...(plannedStage.effectiveAfter.length > 0 ? { after: [...plannedStage.effectiveAfter] } : {}),
-                    hasContext: true
-                  })
-                  const prepared = yield* executeBlockingStage({
-                    plannedStage,
-                    position,
-                    deferTranscriptSave: false
-                  }).pipe(
-                    Effect.map((v) => ({ ok: true as const, value: v })),
-                    Effect.catch((err) => {
-                      setLiveStage({
-                        id: plannedStage.stage.id,
-                        name: plannedStage.stage.name,
-                        kind: "stage",
-                        position,
-                        status: "failed",
-                        stepCount: 0,
-                        ...(plannedStage.effectiveAfter.length > 0 ? { after: [...plannedStage.effectiveAfter] } : {}),
-                        hasContext: true
-                      })
-                      return position === "downstream"
-                        ? Effect.logWarning(`Stage "${plannedStage.stage.name}" assembly failed`, err).pipe(
-                            Effect.tap(() =>
-                              Effect.sync(() =>
-                                request.onNotice?.(`Stage "${plannedStage.stage.name}" failed; your reply was kept.`)
-                              )
-                            ),
-                            Effect.as({ ok: false as const })
-                          )
-                        : Effect.fail(err)
-                    })
-                  )
-                  if (!prepared.ok) {
-                    return Stream.succeed<GenerationChunk>({
-                      steps: accumulatedSteps,
-                      stages: snapshotLiveStages()
-                    })
-                  }
-
-                  let failed = false
-                  const stageStream =
-                    position === "downstream"
-                      ? prepared.value.stream.pipe(
-                          Stream.catch((err) =>
-                            Stream.unwrap(
-                              Effect.logWarning(`Stage "${plannedStage.stage.name}" failed`, err).pipe(
-                                Effect.tap(() =>
-                                  Effect.sync(() => {
-                                    failed = true
-                                    setLiveStage({
-                                      id: plannedStage.stage.id,
-                                      name: plannedStage.stage.name,
-                                      kind: "stage",
-                                      position,
-                                      status: "failed",
-                                      ...(plannedStage.effectiveAfter.length > 0
-                                        ? { after: [...plannedStage.effectiveAfter] }
-                                        : {}),
-                                      hasContext: true
-                                    })
-                                    request.onNotice?.(
-                                      `Stage "${plannedStage.stage.name}" failed; your reply was kept.`
-                                    )
-                                  })
-                                ),
-                                Effect.as(
-                                  Stream.succeed<GenerationChunk>({
-                                    steps: accumulatedSteps,
-                                    stages: snapshotLiveStages()
-                                  })
-                                )
-                              )
-                            )
-                          )
-                        )
-                      : prepared.value.stream
-
-                  return Stream.succeed<GenerationChunk>({
-                    steps: accumulatedSteps,
-                    stages: snapshotLiveStages()
-                  }).pipe(
-                    Stream.concat(stageStream),
-                    Stream.concat(
-                      Stream.unwrap(
-                        Effect.gen(function* () {
-                          if (failed) return Stream.empty
-                          const res = prepared.value.getResult()
-                          completed.set(res.stageId, res)
-                          accumulatedMessages = [
-                            ...accumulatedMessages,
-                            stageBoundaryMessage({ stageId: res.stageId, stageName: res.stageName, kind: "stage" }),
-                            ...withoutRunRequests(res.messages)
-                          ]
-                          accumulatedSteps = [...accumulatedSteps, ...res.steps]
-                          setLiveStage({
-                            id: res.stageId,
-                            name: res.stageName,
-                            kind: "stage",
-                            position,
-                            status: "done",
-                            stepCount: res.steps.length,
-                            ...(plannedStage.effectiveAfter.length > 0
-                              ? { after: [...plannedStage.effectiveAfter] }
-                              : {}),
-                            hasContext: true
-                          })
-                          if (
-                            position === "upstream" &&
-                            res.handoff.pass === true &&
-                            plannedStage.stage.allowPass === true &&
-                            !passedHere
-                          ) {
-                            turnPassed = true
-                            yield* cancelBeforeReplyBackgrounds()
-                            return Stream.fromIterable<GenerationChunk>([
-                              { steps: accumulatedSteps, stages: snapshotLiveStages() },
-                              { silent: true }
-                            ])
-                          }
-                          yield* launchReadyBackgroundStages()
-                          return Stream.succeed<GenerationChunk>({
-                            steps: accumulatedSteps,
-                            stages: snapshotLiveStages()
-                          })
-                        })
-                      )
-                    )
-                  )
-                }
-
-                // Parallel wave (N > 1 stages): run all stages concurrently via Effect.all({ concurrency: "unbounded" })
                 const queue = yield* Queue.unbounded<GenerationChunk, GenerationFailed | Cause.Done>()
                 const perStageSteps = new Map<string, ReadonlyArray<RolloutStep>>()
-                const waveMessages = new Map<string, ReadonlyArray<AgentMessage>>()
-                // The first fast sibling to flush must not erase the others' saved steps.
-                for (const { stage } of wave) {
-                  const seed = carriedOn(stage.id).resume?.transcript
-                  if (seed) waveMessages.set(stage.id, seed)
-                }
-                /** The turn's transcript with what each stage of the wave has done so far. */
-                const saveWave = () => {
-                  const messages = [
-                    ...accumulatedMessages,
-                    ...wave.flatMap(({ stage }) => {
-                      const own = waveMessages.get(stage.id)
-                      return own
-                        ? [
-                            stageBoundaryMessage({ stageId: stage.id, stageName: stage.name, kind: "stage" }),
-                            ...withoutRunRequests(own)
-                          ]
-                        : []
-                    })
-                  ]
-                  return writer
-                    .SaveRolloutTranscript({
-                      userId,
-                      rolloutId,
-                      transcript: JSON.stringify(messages),
-                      steps: countSteps(messages)
-                    })
-                    .pipe(
-                      Effect.as(true),
-                      Effect.catch((error) =>
-                        Effect.as(Effect.logWarning("Saving a workflow wave's steps failed", error), false)
-                      )
-                    )
-                }
                 for (const plannedStage of wave) {
                   setLiveStage({
                     id: plannedStage.stage.id,
@@ -2667,10 +2525,9 @@ export const layer = Layer.effect(
                           const exec = yield* executeBlockingStage({
                             plannedStage,
                             position,
-                            deferTranscriptSave: true,
                             saveTranscript: (own) => {
-                              waveMessages.set(plannedStage.stage.id, own)
-                              return Effect.runPromise(saveWave())
+                              checkpointStage(plannedStage.stage, own)
+                              return saveTurn()
                             },
                             onSteps: (ownSteps) => {
                               perStageSteps.set(plannedStage.stage.id, ownSteps)
@@ -2691,6 +2548,7 @@ export const layer = Layer.effect(
                           })
                           yield* Stream.runDrain(exec.stream)
                           const done = exec.getResult()
+                          checkpointStage(plannedStage.stage, done.messages)
                           perStageSteps.set(plannedStage.stage.id, done.steps)
                           setLiveStage({
                             id: plannedStage.stage.id,
@@ -2713,12 +2571,15 @@ export const layer = Layer.effect(
                               Effect.logWarning(`Stage "${plannedStage.stage.name}" failed`, err).pipe(
                                 Effect.tap(() =>
                                   Effect.sync(() => {
+                                    // Assembly can fail before the first flush. Preserve any older seed.
+                                    if (!stageParts.has(plannedStage.stage.id)) checkpointStage(plannedStage.stage, [])
                                     setLiveStage({
                                       id: plannedStage.stage.id,
                                       name: plannedStage.stage.name,
                                       kind: "stage",
                                       position,
                                       status: "failed",
+                                      stepCount: perStageSteps.get(plannedStage.stage.id)?.length ?? 0,
                                       ...(plannedStage.effectiveAfter.length > 0
                                         ? { after: [...plannedStage.effectiveAfter] }
                                         : {}),
@@ -2744,12 +2605,6 @@ export const layer = Layer.effect(
                     for (const res of results) {
                       if (res === null) continue
                       completed.set(res.stageId, res)
-                      accumulatedMessages = [
-                        ...accumulatedMessages,
-                        stageBoundaryMessage({ stageId: res.stageId, stageName: res.stageName, kind: "stage" }),
-                        ...withoutRunRequests(res.messages)
-                      ]
-                      accumulatedSteps = [...accumulatedSteps, ...res.steps]
                       const planned = plan.byId[res.stageId]
                       if (
                         position === "upstream" &&
@@ -2761,14 +2616,11 @@ export const layer = Layer.effect(
                       }
                     }
 
-                    yield* writer
-                      .SaveRolloutTranscript({
-                        userId,
-                        rolloutId,
-                        transcript: JSON.stringify(accumulatedMessages),
-                        steps: countSteps(accumulatedMessages)
-                      })
-                      .pipe(Effect.catch(() => Effect.void))
+                    accumulatedSteps = [
+                      ...accumulatedSteps,
+                      ...wave.flatMap((s) => perStageSteps.get(s.stage.id) ?? [])
+                    ]
+                    yield* Effect.promise(saveTurn)
                     void Queue.offerUnsafe(queue, { steps: accumulatedSteps, stages: snapshotLiveStages() })
 
                     if (anyPassed) {
@@ -3043,7 +2895,7 @@ export const layer = Layer.effect(
                           after: plan.reply.effectiveAfter
                         },
                         priorSteps: accumulatedSteps,
-                        priorMessages: accumulatedMessages,
+                        priorMessages: turnMessages(),
                         liveStages: (ownSteps) => {
                           setLiveStage({
                             id: replyStage.id,
@@ -3058,7 +2910,8 @@ export const layer = Layer.effect(
                           return snapshotLiveStages()
                         },
                         onDone: (res) => {
-                          accumulatedMessages = [...res.messages]
+                          const part = sliceTranscriptStages(res.messages).find((s) => s.stageId === replyStage.id)
+                          if (part) stageParts.set(part.stageId, part)
                           accumulatedSteps = [...res.steps]
                         }
                       }

@@ -2480,8 +2480,11 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
         return deliveredInputs.length ? { deliveredInputs } : {}
       }
       const flush = (final = false) => {
-        if (stageRun?.role === "stage" && stageRun.deferTranscriptSave)
-          return stageRun.saveTranscript?.(agent.state.messages.slice()) ?? Promise.resolve(true)
+        if (stageRun?.role === "stage" && stageRun.deferTranscriptSave) {
+          const saved = stageRun.saveTranscript?.(agent.state.messages.slice()) ?? Promise.resolve(true)
+          flushing = saved.then(() => undefined)
+          return saved
+        }
         const ownMessages = agent.state.messages.slice()
         const messages = combineMessages(ownMessages)
         const record =
@@ -2520,11 +2523,15 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
       }
       /** The turn being streamed, saved after the turns before it, as a stop would leave it. */
       const savePartial = (turn: AssistantMessage) => {
-        if (stageRun?.role === "stage" && stageRun.deferTranscriptSave) return
-        const messages = combineMessages([
+        const partial = [
           ...agent.state.messages,
           { ...turn, stopReason: "aborted" as const, errorMessage: "The app stopped while this turn was written." }
-        ])
+        ]
+        if (stageRun?.role === "stage" && stageRun.deferTranscriptSave) {
+          void stageRun.saveTranscript?.(partial)
+          return
+        }
+        const messages = combineMessages(partial)
         flushing = flushing.then(() =>
           runPromise(
             writer
@@ -2814,12 +2821,48 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
       }
       Deferred.doneUnsafe(dangled, Effect.void)
       showSteps(false)
+      // A restored ending must publish the same transcript and steps to the workflow as a new one.
+      const finishStage = () => {
+        if (stageRun?.role === "stage") {
+          let handoff: StageHandoffPayload
+          if (stageHandoff !== undefined) {
+            handoff = stageHandoff
+          } else {
+            const fallbackText = lastUnsent(agent.state.messages).trim()
+            const singleTarget =
+              stageRun.plannedStage.outboundHandoffs.length === 1 ? stageRun.plannedStage.outboundHandoffs[0]! : null
+            handoff = singleTarget && fallbackText ? { briefs: { [singleTarget.to]: fallbackText } } : { briefs: {} }
+          }
+          stageRun.onDone?.({
+            handoff,
+            messages: agent.state.messages.slice(),
+            steps: lastOwnSteps,
+            wireTools: piTools
+          })
+        } else if (stageRun?.role === "reply") {
+          stageRun.onDone?.({
+            messages: combineMessages(agent.state.messages.slice()),
+            steps: latestSteps,
+            wireTools: piTools
+          })
+        } else if (splitPhase?.kind === "prep") {
+          const handoff: PrepHandoff = prepHandoff ?? { brief: lastUnsent(agent.state.messages) }
+          splitPhase.onDone({ handoff, messages: agent.state.messages.slice(), steps: latestSteps, wireTools: piTools })
+        } else if (splitPhase?.kind === "write") {
+          splitPhase.onDone({
+            messages: combineMessages(agent.state.messages.slice()),
+            steps: latestSteps,
+            wireTools: piTools
+          })
+        }
+      }
       // The call carried on was the message itself (or the pass).
       if (sent !== undefined || passed) {
         settled = true
         yield* Effect.promise(() => flushing)
         mailbox.close()
         showSteps(true)
+        finishStage()
         return yield* Queue.end(queue)
       }
       /** What arrived for the run: into its transcript, before the next request. */
@@ -3014,38 +3057,7 @@ export const runAgent = (input: AgentStrategyInput, run: AgentRun): Stream.Strea
       mailbox.close()
       yield* Effect.promise(() => flushing)
       showSteps(true)
-      if (stageRun?.role === "stage") {
-        let handoff: StageHandoffPayload
-        if (stageHandoff !== undefined) {
-          handoff = stageHandoff
-        } else {
-          const fallbackText = lastUnsent(agent.state.messages).trim()
-          const singleTarget =
-            stageRun.plannedStage.outboundHandoffs.length === 1 ? stageRun.plannedStage.outboundHandoffs[0]! : null
-          handoff = singleTarget && fallbackText ? { briefs: { [singleTarget.to]: fallbackText } } : { briefs: {} }
-        }
-        stageRun.onDone?.({
-          handoff,
-          messages: agent.state.messages.slice(),
-          steps: lastOwnSteps,
-          wireTools: piTools
-        })
-      } else if (stageRun?.role === "reply") {
-        stageRun.onDone?.({
-          messages: combineMessages(agent.state.messages.slice()),
-          steps: latestSteps,
-          wireTools: piTools
-        })
-      } else if (splitPhase?.kind === "prep") {
-        const handoff: PrepHandoff = prepHandoff ?? { brief: lastUnsent(agent.state.messages) }
-        splitPhase.onDone({ handoff, messages: agent.state.messages.slice(), steps: latestSteps, wireTools: piTools })
-      } else if (splitPhase?.kind === "write") {
-        splitPhase.onDone({
-          messages: combineMessages(agent.state.messages.slice()),
-          steps: latestSteps,
-          wireTools: piTools
-        })
-      }
+      finishStage()
       yield* Queue.end(queue)
     })
   )
