@@ -26,6 +26,7 @@ import { assert, it } from "@effect/vitest"
 import { Effect } from "effect"
 import { vi } from "vitest"
 import type { CapabilityMode } from "@dreamspan/shared/workshopApi.ts"
+import { withWorkshopMediaQuota } from "../src/agent/tools/workshopMediaQuota.ts"
 import { makeFileTools } from "../src/agent/tools/files.ts"
 import { birthOf } from "../src/files/sharedFolders.ts"
 import {
@@ -152,6 +153,7 @@ const world = (
                 ? []
                 : [...state.grants].map(([capability, mode]) => ({ capability, mode }))
           ),
+    WorkshopOperationInfo: ({ userId }: { userId: string }) => Effect.succeed({ user: user(userId) }),
     StateEventsAt: () => Effect.succeed([]),
     WorkshopFolderMemory: () => Effect.succeed({ moves: [] }),
     FileSharesGrantedTo: ({ userId }: { userId: string }) =>
@@ -317,7 +319,7 @@ const world = (
       }
       return "still running"
     })
-  return { files, state, versions, changed, quotaCalls, run, tool, context, root, share, idOf, ended, dataDir }
+  return { files, quota, state, versions, changed, quotaCalls, run, tool, context, root, share, idOf, ended, dataDir }
 }
 
 it("does not attribute a second workshop's write to a command already running", async () => {
@@ -882,3 +884,69 @@ it("never falls back from an unsupported terminal to an ordinary command", async
   assert.isTrue(refused.isError)
   assert.strictEqual(held.runs(), 0)
 })
+
+it.each([true, false])(
+  "refuses competing writes across writable trees until release (interactive: %s)",
+  async (interactive) => {
+    const held = heldSandbox()
+    const w = world({ sandbox: { ...held.sandbox, inputModes: ["pipe"] } })
+    w.state.grants.set("files", "allow")
+    await w.share("edit")
+    const run = (user: string, name: string, args: Record<string, unknown>) =>
+      Effect.runPromise(w.run(user, name, args))
+    const id = w.idOf((await run("ben", "bash", { command: "wait", run_in_background: true, interactive })).text)
+    try {
+      for (const user of ["ben", "mara"]) {
+        for (const result of [
+          await run(user, "bash", { command: "true" }),
+          await run(user, "write_file", { path: "busy", content: "x" })
+        ]) {
+          assert.isTrue(result.isError)
+          assert.include(result.text, "timeout is at")
+          if (user === "ben") assert.include(result.text, id)
+          else {
+            assert.notInclude(result.text, id)
+            assert.notInclude(result.text, "bash_stop")
+          }
+        }
+        const ctx = w.context(user)
+        const error = await Effect.runPromise(
+          Effect.flip(
+            withWorkshopMediaQuota(ctx, w.quota, [{ sha256: "hash", byteSize: 1 }], "save", () =>
+              Effect.die("unexpected save")
+            )
+          )
+        )
+        assert.include((error as Error).message, "timeout is at")
+        assert.isNull(
+          await Effect.runPromise(
+            w.files.saveGeneratedImage(ctx, { bytes: Buffer.from("x"), mime: "image/png", mediaId: "synthetic" })
+          )
+        )
+      }
+      for (const [change, where] of [
+        [{ rolloutId: "other" }, "another reply"],
+        [{ chatId: "elsewhere" }, "another workshop"]
+      ] as const) {
+        const result = await Effect.runPromise(
+          w.tool("bash").execute({ ...w.context("ben"), ...change } as ToolContext, { command: "true" })
+        )
+        assert.include(result.text, where)
+        if (interactive) assert.notInclude(result.text, "bash_input")
+      }
+      assert.strictEqual(held.runs(), 1)
+    } finally {
+      await run("ben", "bash_stop", { id })
+    }
+    assert.isNotTrue((await run("mara", "write_file", { path: "free", content: "x" })).isError)
+    assert.isNotNull(
+      await Effect.runPromise(
+        w.files.saveGeneratedImage(w.context("ben"), {
+          bytes: Buffer.from("x"),
+          mime: "image/png",
+          mediaId: "synthetic"
+        })
+      )
+    )
+  }
+)

@@ -1018,7 +1018,6 @@ export const makeFileTools = (deps: FileToolDeps) => {
     /** `create`: a new file only, refused when one is there. */
     kind: "write" | "edit" | "create"
   ) => {
-    interactiveBlock(env.userId)
     return withFileTree(
       env.userId,
       Effect.gen(function* () {
@@ -1067,7 +1066,8 @@ export const makeFileTools = (deps: FileToolDeps) => {
           }
         ]
         return { before, written, effects }
-      })
+      }),
+      ctx
     )
   }
 
@@ -1351,7 +1351,8 @@ export const makeFileTools = (deps: FileToolDeps) => {
             }
           ]
           return { path: chosenResolved.full, effects }
-        })
+        }),
+        ctx
       )
     }).pipe(Effect.catch(() => Effect.succeed(null)))
 
@@ -1951,15 +1952,6 @@ export const makeFileTools = (deps: FileToolDeps) => {
     }
   }
 
-  // An interactive shell holds the tree lock until it exits. A second command or file
-  // write in the same agent loop cannot queue behind a prompt only that loop can answer.
-  const interactiveBlock = (userId: string) => {
-    if (jobsOf(userId).some((job) => job.input))
-      throw new FilePathRefused(
-        "An interactive command is using these files. Finish it with bash_input or bash_stop first."
-      )
-  }
-
   // --- bash
   const bashTool: RolloutTool<Record<string, unknown>> = {
     source: import.meta.url,
@@ -1974,7 +1966,7 @@ export const makeFileTools = (deps: FileToolDeps) => {
       "Run a bash command in a sandbox. It sees your files at /files (read and write), its own home folder at /home/user (kept between runs: pip install --user and npm install -g go there), a private /tmp, and the app's source for this version at /app-source (read-only: SOURCE.md says what it holds). Folders other accounts shared with you are at /files/Shared/<owner>/<folder> (read-only unless shared to edit). Nothing else of the server is there.",
       "Available: bash and the usual command-line tools, git, python3, node and npm, and rg where the server has them; no system package manager (apt) and no root.",
       "The working directory carries over between calls in this run (cd works); each new message starts in the working folder. timeout_ms defaults to 120000 (at most 600000); then the command and everything it started are stopped.",
-      "run_in_background: true starts it and returns at once with its id; read what it writes with bash_output and stop it with bash_stop (it's stopped after 2 hours). Use it for servers, watchers and long builds. At most 4 run in the background at once.",
+      "run_in_background: true starts it and returns at once with its id; read what it writes with bash_output and stop it with bash_stop (it's stopped after 2 hours). Writable jobs block file writes and other commands on all writable trees until they finish. At most 4 run in the background at once.",
       "interactive: true starts a background session with stdin; tty: true requests a real terminal instead. Use bash_input to send exact text or close stdin and bash_output to read prompts. Finish before other commands or file writes. Sessions stop at reply end or timeout_ms. Job completions are announced during the reply.",
       "Network: when Internet from commands is on, HTTP and HTTPS reach public internet addresses through a proxy (curl, git clone https://…, pip, npm work); this server, the local network and other machines can't be reached, and raw TCP, UDP and SSH don't work.",
       "The result has the exit code, the directory after the call and the output (long output keeps its start and end; the whole output is kept, and bash_output pages through it). Files the command changed are listed; they can't be undone, so be careful with rm."
@@ -2026,7 +2018,6 @@ export const makeFileTools = (deps: FileToolDeps) => {
           }
         const input: Job["input"] = mode ? { mode, stream: null, ready: Promise.withResolvers<void>() } : null
         const background = args.run_in_background === true || !!mode
-        interactiveBlock(env.userId)
         if (background && !deps.outputs)
           return { isError: true, text: "Commands can't run in the background here. Run it in the foreground." }
         // Without a sandbox, a background command must be held together so it can be stopped.
@@ -2111,10 +2102,44 @@ export const makeFileTools = (deps: FileToolDeps) => {
           const endOutput = (bytes: number) =>
             Effect.promise(async () => void (await sink?.end(bytes).catch(() => undefined)))
           const notStarted = (why: string) => ({ isError: true, text: `Not started: ${why}.` })
-          const lockTrees = lockFileTrees([
-            env.userId,
-            ...setup.places.flatMap(({ owner }) => (owner ? [owner.userId] : []))
-          ]).pipe(Effect.provideService(Scope.Scope, treeScope))
+          const owners = [
+            ...new Set([env.userId, ...setup.places.flatMap(({ owner }) => (owner ? [owner.userId] : []))])
+          ]
+          const reservation = background
+            ? {
+                userId: env.userId,
+                chatId: ctx.chatId,
+                rolloutId: ctx.rolloutId,
+                id: sink!.id,
+                interactive: !!input,
+                deadline: null as number | null
+              }
+            : undefined
+          const lockTrees = lockFileTrees(owners, ctx, reservation).pipe(
+            Effect.provideService(Scope.Scope, treeScope),
+            // Setup may predate another writer's final measurement. Never start with
+            // a writable mount whose owner has since gone over quota.
+            Effect.andThen(
+              Effect.forEach(
+                owners,
+                (owner) =>
+                  deps.quota
+                    ? deps.quota
+                        .check(owner, 0, "run commands")
+                        .pipe(
+                          Effect.mapError((error) =>
+                            owner === env.userId
+                              ? error
+                              : new FilePathRefused(
+                                  "A shared folder is now over its owner's storage limit. Retry to mount it read-only."
+                                )
+                          )
+                        )
+                    : Effect.void,
+                { discard: true }
+              )
+            )
+          )
 
           if (background) {
             const { before, why } = yield* lockTrees.pipe(
@@ -2131,6 +2156,7 @@ export const makeFileTools = (deps: FileToolDeps) => {
               )
             )
             if (why !== null) return notStarted(why)
+            reservation!.deadline = Date.now() + timeoutMs
             let untrack: (() => void) | undefined
             const session = ctx.commandSession
             let status = "could not run"
@@ -2215,7 +2241,7 @@ export const makeFileTools = (deps: FileToolDeps) => {
             handedOver = true
             slot?.release()
             return {
-              text: `Started in the background as ${job.id}, in ${cwd}. Read what it writes with bash_output (id: ${job.id}); stop it with bash_stop. ${input ? `Send ${input.mode === "tty" ? "terminal" : "stdin"} input with bash_input. Finish before file writes or more commands. Stops when the reply ends or after ${timeoutMs} ms.` : `Stops after ${timeoutMs} ms.`}${setup.network === "none" ? "\nInternet from commands is off in this workshop." : ""}${readOnlyText ? `\n${readOnlyText.trimEnd()}` : ""}`,
+              text: `Started in the background as ${job.id}, in ${cwd}. Read what it writes with bash_output (id: ${job.id}); stop it with bash_stop. ${input ? `Send ${input.mode === "tty" ? "terminal" : "stdin"} input with bash_input. Finish before file writes or more commands. Stops when the reply ends or after ${timeoutMs} ms.` : `Finish before file writes or more commands. Stops after ${timeoutMs} ms.`}${setup.network === "none" ? "\nInternet from commands is off in this workshop." : ""}${readOnlyText ? `\n${readOnlyText.trimEnd()}` : ""}`,
               effects: [
                 {
                   kind: "shell.run",
