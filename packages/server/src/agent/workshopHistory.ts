@@ -1,3 +1,4 @@
+import { budgetTokens } from "@dreamspan/shared/imageTokens.ts"
 import type { AgentMessage } from "@earendil-works/pi-agent-core"
 import type { AssistantMessage, ToolResultMessage, UserMessage } from "@earendil-works/pi-ai"
 import type { RecordedAssistant } from "../providers/thinkingBinding.ts"
@@ -135,7 +136,11 @@ export const workshopMessageText = (message: WorkshopMessage): string =>
     : message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("")
 
 /** Include the call arguments in the budget even on assistant turns with no prose. */
-export const workshopMessageCost = (message: WorkshopMessage, count: (text: string) => number): number =>
+export const workshopMessageCost = (
+  message: WorkshopMessage,
+  count: (text: string) => number,
+  imageCost = budgetTokens(undefined)
+): number =>
   3 +
   (typeof message.content === "string"
     ? count(message.content)
@@ -148,6 +153,6 @@ export const workshopMessageCost = (message: WorkshopMessage, count: (text: stri
               ? count(part.name + JSON.stringify(part.arguments))
               : part.type === "thinking"
                 ? count(part.thinking)
-                : 0),
+                : imageCost),
         0
       ))

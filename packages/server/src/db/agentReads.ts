@@ -7,22 +7,17 @@ import {
   sqlSentMeta,
   sqlSnapshotMeta
 } from "./rolloutPayloadCodec.ts"
-import { CALL_TOOL, dispatcherMessages } from "../agent/dispatcher.ts"
+import { rolloutBudget } from "../agent/rolloutBudget.ts"
 import { recoveredOperationText } from "./operationReceipts.ts"
 import { continuityEffectsReason, toRolloutEffect } from "./workshopEffects.ts"
-import { budgetTokens } from "@dreamspan/shared/imageTokens.ts"
 import { WorkerAssembler } from "../assembler/assembler.ts"
 import { prepareTextTokens } from "../assembler/textTokens.ts"
-import { providerRequest } from "../assembler/wire.ts"
 import type { AssembledRequest, ModelInput, StageWire, WireContext } from "../assembler/types.ts"
 import { sliceTranscriptStages, stageBoundaryMessage } from "../agent/workflowEngine.ts"
 import { activeNativeRunCompaction, prefixWithoutHistory } from "../agent/compaction.ts"
 import { compactionScopeForModel } from "../providers/compaction.ts"
 import { activePathSlots } from "./thinkingPreservation.ts"
 import { resolveThinkingPreservation } from "@dreamspan/shared/thinkingPreservation.ts"
-import { liveSuffix } from "../agent/messages.ts"
-import { forTarget, rolloutRequest } from "../agent/wire.ts"
-import type { Tool } from "@earendil-works/pi-ai"
 // Agent rollouts' reads (spec/AGENTIC.md §5): a version's steps, projected from its stored
 // transcript with the tools its snapshot froze, as the live display projects the running one;
 // the same transcript verbatim for the run inspector; and a chat's Activity, its model work
@@ -845,56 +840,26 @@ export const makeAgentReadHandlers = Effect.gen(function* () {
         const count = yield* prepareTextTokens(assembler.textCounters.list(), target)
         if (text !== undefined) return count(text)
         const definitions = JSON.parse(tools) as ReadonlyArray<FrozenTool>
-        const dispatch = definitions.some((t) => t.name === CALL_TOOL)
-        const declared = dispatch ? definitions.filter((t) => !t.deferred) : definitions
         const assembled = JSON.parse(request) as AssembledRequest
         const history = JSON.parse(transcript) as Array<AgentMessage>
         const scopeKey = compactionScopeForModel(target)
         const nativeActive = activeNativeRunCompaction(history, scopeKey)
         const effectiveAssembled = nativeActive ? prefixWithoutHistory(assembled) : assembled
-        const images = [
-          ...effectiveAssembled.messages.flatMap((m) => m.images ?? []),
-          ...history.flatMap((m) => (m.role === "rpUser" ? (m.message.images ?? []) : []))
-        ]
-        const imageTokens = images.reduce((n, image) => n + budgetTokens(image.estimate), 0)
-        const suffixOpts = nativeActive ? { nativeScopeKey: scopeKey } : undefined
-        const wire = rolloutRequest(
-          providerRequest(effectiveAssembled, target),
-          target.api,
-          forTarget(
-            dispatch
-              ? dispatcherMessages(
-                  liveSuffix(history, suffixOpts),
-                  definitions
-                    .filter((t) => t.deferred)
-                    .map((t) => ({
-                      name: t.name,
-                      description: t.description,
-                      parameters: t.parameters as Tool["parameters"]
-                    }))
-                )
-              : liveSuffix(history, suffixOpts),
-            target
-          ),
-          declared as ReadonlyArray<Tool>,
-          { replayReasoning: true, reasoningTarget: target }
+        const { imageTokens, messagesText, systemPrompt, declared } = rolloutBudget(
+          target,
+          effectiveAssembled,
+          history,
+          definitions,
+          nativeActive ? scopeKey : undefined
         )
-        const messages =
-          target.api === "openai-completions"
-            ? wire.payload.messages
-            : wire.context.messages.map((m) => ({
-                role: m.role,
-                content: m.content,
-                ...(m.role === "toolResult" ? { toolCallId: m.toolCallId, isError: m.isError } : {})
-              }))
         const nativeCompactionTokens = nativeActive
           ? (nativeActive.compaction.tokenCount ?? Math.ceil(nativeActive.compaction.payloadJson.length / 4))
           : 0
         return (
           imageTokens +
           nativeCompactionTokens +
-          count(JSON.stringify(messages)) +
-          count(wire.context.systemPrompt ?? "") +
+          count(messagesText) +
+          count(systemPrompt) +
           count(JSON.stringify(declared)) +
           (continuation === undefined ? 0 : count(JSON.stringify({ role: "assistant", content: continuation })) + 3)
         )

@@ -6,7 +6,7 @@ import { uuidv7 } from "@dreamspan/shared/id.ts"
 import { Effect, Option, Stream } from "effect"
 import { SummaryChecks } from "../lcm/OutputChecks.ts"
 import type { AssembledRequest, ModelInput } from "../assembler/types.ts"
-import { providerRequest } from "../assembler/wire.ts"
+import { providerRequest, rolloutPrefix } from "../assembler/wire.ts"
 import { GenerationFailed, type GenerationRequest } from "../chat/Generator.ts"
 import type { Reader } from "../db/Database.ts"
 import type { Providers } from "../providers/Providers.ts"
@@ -296,14 +296,17 @@ export const workshopCompactor: RunCompactor = {
             : undefined
         const targetInfo = { api: model.api, key: model.key, kind: model.kind }
         const slice = messages.slice(0, through)
-        const suffix = forTarget(liveSuffix(slice, prevNative ? { nativeScopeKey: scopeKey } : undefined), targetInfo)
-        const baseWire = providerRequest({ ...baseReq, prefill: null }, model)
+        const suffix = forTarget(
+          liveSuffix(slice, prevNative ? { nativeScopeKey: scopeKey } : undefined),
+          targetInfo
+        )
+        const baseWire = rolloutPrefix({ ...baseReq, prefill: null }, model)
         const compactReq = rolloutRequest(
           baseWire,
           model.api,
           suffix,
           livePiTools.length > 0 ? livePiTools : undefined,
-          { replayReasoning: true, reasoningTarget: targetInfo }
+          { ...model, replayReasoning: true, reasoningTarget: targetInfo }
         )
         const loads = deferredTools.length > 0 ? loadPoints(compactReq.context.messages, deferredNames) : []
         const loaderByCall = new Map(
@@ -375,7 +378,7 @@ export const workshopCompactor: RunCompactor = {
         if (input.beforeSummary && !(yield* input.beforeSummary())) return null
         const targetInfo = { api: summaryModel.api, key: summaryModel.key, kind: summaryModel.kind }
         const suffix = forTarget(liveSuffix(slice), targetInfo)
-        const baseWire = providerRequest(
+        const baseWire = rolloutPrefix(
           { ...prefix, prefill: null, samplers: { ...prefix.samplers, max_tokens: target * 2 } },
           summaryModel
         )
@@ -383,7 +386,8 @@ export const workshopCompactor: RunCompactor = {
           baseWire,
           summaryModel.api,
           [...suffix, { role: "user", content: instruction, timestamp: Date.now() }],
-          livePiTools.length > 0 ? livePiTools : undefined
+          livePiTools.length > 0 ? livePiTools : undefined,
+          summaryModel
         )
         const payload =
           livePiTools.length > 0
@@ -399,7 +403,7 @@ export const workshopCompactor: RunCompactor = {
             connectionId: summaryModel.connectionId as ConnectionId,
             modelId: summaryModel.modelId as ModelId,
             context: wire.context,
-            options: { ...baseWire, payload, sessionId: request.chatId },
+            options: { ...wire, payload, sessionId: request.chatId },
             inspection: { request: prefix, model: summaryModel },
             attribution: { purpose: "summarize", chatId: request.chatId, rolloutId }
           })

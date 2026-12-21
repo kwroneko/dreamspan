@@ -13,7 +13,7 @@ import { Effect } from "effect"
 import { AssemblySources, need, type AssemblerStage, type ImageTokenFacts } from "./pipeline.ts"
 import type { ContextImage } from "@dreamspan/shared/inspectorApi.ts"
 import type { AssembledRequest, ModelInput, RequestImage, RequestMessage, WireContext } from "./types.ts"
-import { newestImages } from "./images.ts"
+import { imageSelection, type ImageMessage } from "./images.ts"
 
 /** The detail level our requests send (OpenAI's `auto`; others have none), which counts key on. */
 const SENT_DETAIL = "auto"
@@ -63,13 +63,11 @@ export const estimateImage = (
 const NO_FACTS: ImageTokenFacts = { counts: [], samples: [] }
 
 /** Match dispatch's cap in final message order, including a moved Newest message marker. */
-export const limitImageEstimates = <T extends { readonly images?: ReadonlyArray<RequestImage> }>(
-  messages: ReadonlyArray<T>,
-  max: number
-): Array<T> => {
-  const newest = newestImages(messages, max)
+export const limitImageEstimates = <T extends ImageMessage>(messages: ReadonlyArray<T>, max: number): Array<T> => {
+  const { kept: newest, traceCounts } = imageSelection(messages, max)
   return messages.map((message, m) => ({
     ...message,
+    ...(message.workshopHistory ? { workshopImageCount: traceCounts.get(m) ?? 0 } : {}),
     ...(message.images
       ? {
           images: message.images.map((image, i) => {

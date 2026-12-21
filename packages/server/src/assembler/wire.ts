@@ -1,4 +1,4 @@
-import { completionsMessage, forTarget } from "../agent/wire.ts"
+import { completionsMessage, forTarget, rolloutRequest } from "../agent/wire.ts"
 import type { StableEndpoint } from "../providers/registry.ts"
 // The provider-neutral request mapped per provider, as ST 1.19 maps its sources (ARCHITECTURE §15).
 import { convertResponsesMessages } from "@earendil-works/pi-ai/api/openai-responses-shared"
@@ -145,7 +145,7 @@ const text = (content: string) => ({ type: "text" as const, text: content })
 const baseProviderRequest = (request: AssembledRequest, model: ModelInput): ProviderRequest => {
   if (request.prefill && model.prefill === "tool_schema") {
     // A schema encodes the prefix, rather than sending a completed assistant history turn.
-    const ordinary = providerRequest(
+    const ordinary = rolloutPrefix(
       {
         ...request,
         // The outer call sends the reasoning back, once.
@@ -176,14 +176,17 @@ const baseProviderRequest = (request: AssembledRequest, model: ModelInput): Prov
     const messages = withPrefill(request)
     return {
       context: {
-        messages: messages.map(
-          (m) =>
-            m.workshopMessage ?? {
-              role: request.workshop && m.role === "system" ? "system" : "user",
-              content: m.content,
-              timestamp: 0
-            }
-        )
+        messages: messages.map((m): Message => {
+          if (m.workshopMessage) return m.workshopMessage
+          if (request.workshop && m.role === "system" && !m.images?.length)
+            return { role: "system", content: m.content, timestamp: 0 }
+          return {
+            role: "user",
+            content: m.images?.some((image) => image.data) ? [text(m.content), ...imageBlocks(m)] : m.content,
+            ...(m.name ? { name: m.name } : {}),
+            timestamp: 0
+          }
+        })
       },
       payload: chatCompletionsFields(request, model.kind, model.key),
       breakpoints: model.cacheBreakpoints === "explicit" ? request.breakpoints.map((b) => b.message) : [],
@@ -368,7 +371,7 @@ const withReplay = (request: AssembledRequest, model: ModelInput, wire: Provider
 }
 
 /** Apply model-owned provider options after prompt composition. */
-export const providerRequest = (request: AssembledRequest, model: ModelInput): ProviderRequest => {
+export const rolloutPrefix = (request: AssembledRequest, model: ModelInput): ProviderRequest => {
   const target = { api: model.api, key: model.key, kind: model.kind }
   const native = request.workshop
     ? {
@@ -460,6 +463,10 @@ export const providerRequest = (request: AssembledRequest, model: ModelInput): P
   }
 }
 
+/** Standalone requests have no later turns to add to the image budget. */
+export const providerRequest = (request: AssembledRequest, model: ModelInput): ProviderRequest =>
+  rolloutRequest(rolloutPrefix(request, model), model.api, [], undefined, model)
+
 /** The mapped request for inspection and cache comparison, with source indices only. */
 export const wireContext = (request: AssembledRequest, model: ModelInput): WireContext => {
   if (request.prefill && model.prefill === "tool_schema") {
@@ -488,7 +495,7 @@ export const wireContext = (request: AssembledRequest, model: ModelInput): WireC
     }
   }
   // The inspector shows the messages' text; earlier replies' reasoning isn't part of it.
-  const wire = providerRequest({ ...request, replay: undefined }, model)
+  const wire = rolloutPrefix({ ...request, replay: undefined }, model)
   const input = withPrefill(request)
   const samplers: Record<string, number> = {}
   for (const [key, value] of Object.entries(wire.payload)) {

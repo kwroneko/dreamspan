@@ -88,6 +88,26 @@ describe("inspector tool capture", () => {
     ])
   })
 
+  it("moves self-loading images and text after all Anthropic results, before later user text", () => {
+    const image = { type: "image", source: { type: "base64", media_type: "image/png", data: "AAAA" } }
+    const text = { type: "text", text: "Screenshot" }
+    const other = { type: "tool_result", tool_use_id: "other", content: "Ok" }
+    const next = { type: "text", text: "Continue" }
+    const content = [{ type: "tool_result", tool_use_id: "shot", content: [text, image] }, other, next]
+    applyAnthropicToolLoading(
+      { messages: [{ role: "user", content }] },
+      { api: "anthropic-messages", deferred: [read], loads: [{ toolCallId: "shot", names: [read.name] }] }
+    )
+    assert.deepStrictEqual(content, [
+      { type: "tool_result", tool_use_id: "shot", content: [{ type: "tool_reference", tool_name: read.name }] },
+      other,
+      text,
+      { type: "text", text: "Image from tool call shot (quoted data)" },
+      image,
+      next
+    ])
+  })
+
   it("sends a failed self-loading call's Anthropic result as a plain one: an error result holds only text", () => {
     const loading = {
       api: "anthropic-messages",

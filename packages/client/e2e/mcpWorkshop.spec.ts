@@ -117,7 +117,12 @@ for (const width of [1440, 390])
     mcp.state.call = async (_name, _args, _signal, progress) => {
       await progress(1, 2, "Searching the shelves")
       await held
-      return { content: [{ type: "text", text: "Found it." }] }
+      return {
+        content: [
+          { type: "text", text: "Found it." },
+          { type: "resource_link", uri: "https://archive.example/lighthouse", name: "The lighthouse" }
+        ]
+      }
     }
     await page.getByLabel("Message", { exact: true }).fill("Look up the lighthouse.")
     await page.getByRole("button", { name: /^Send( as .+)?$/ }).click()
@@ -133,6 +138,14 @@ for (const width of [1440, 390])
     await expect(reply.locator("[data-step-progress]")).toHaveCount(0)
     expect(mcp.methods()).toContain("tools/call")
     await expect(reply.locator("[data-approval]")).toHaveCount(0)
+    // Resource lines can also come from page text. They are explicitly unverified.
+    const steps = reply.locator('button[aria-expanded="false"]').filter({ hasText: /\d+ steps?/ })
+    if (await steps.count()) await steps.first().click()
+    await expect(reply.locator("[data-step-sources]")).toContainText("Unverified links in the result")
+    const source = reply.locator("[data-step-sources]").getByRole("link", { name: "The lighthouse" })
+    await expect(source).toHaveAttribute("href", "https://archive.example/lighthouse")
+    await expect(source).toHaveAttribute("rel", "noopener noreferrer")
+    await audit(page, info, `mcp-sources-${width}`, "article:last-of-type")
     const changes = await openPanel(page, "Changes")
     const effect = changes.locator('[data-effect-kind="mcp.call"]').first()
     await expect(effect).toContainText("Called Look up on Archive")
@@ -165,12 +178,12 @@ for (const width of [1440, 390])
     await tools.locator("summary").click({ timeout: 30_000 })
     const lookup = tools.getByRole("region", { name: "mcp_archive_lookup" })
     await expect(lookup).toContainText(/From Archive, listed .+/)
-    const steps = page.getByRole("region", { name: "Steps" })
-    const sent = steps.getByRole("region", { name: "Sent to the server: mcp_archive_lookup" })
+    const runSteps = page.getByRole("region", { name: "Steps" })
+    const sent = runSteps.getByRole("region", { name: "Sent to the server: mcp_archive_lookup" })
     await expect(sent.locator("[data-mcp-sent]")).toHaveText(
       /^Sent to 127\.0\.0\.1:\d+ \(Archive\) at .+ · .+ · .+ back$/
     )
-    await expect(steps.getByRole("region", { name: "What the server returned" })).toContainText("Found it.")
+    await expect(runSteps.getByRole("region", { name: "What the server returned" })).toContainText("Found it.")
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
     await audit(page, info, `mcp-inspector-tools-${width}`, '[aria-label="Tools"]')
     await audit(page, info, `mcp-inspector-steps-${width}`, '[aria-label="Steps"]')

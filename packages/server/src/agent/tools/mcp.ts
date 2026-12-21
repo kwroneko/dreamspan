@@ -221,17 +221,13 @@ const sizeLabel = (bytes: number) =>
 const base64Bytes = (data: string) => Math.floor((data.replace(/=+$/, "").length * 3) / 4)
 
 /**
- * A `tools/call` result as the model is given it (spec/MCP.md §9): text as text, an image as an
- * image when the model takes images (at most 4, each at most 5 MB), anything else as a short line.
+ * A `tools/call` result as the model is given it (spec/MCP.md §9): text as text, an image as a
+ * canonical block for projection at dispatch (at most 4, each at most 5 MB), anything else as a short line.
  * The text is cut at 4 MiB, saying how much the server sent.
  */
-const resultOf = (
-  raw: unknown,
-  vision: boolean
-): {
+const resultOf = (raw: unknown): {
   readonly text: string
   readonly images: ReadonlyArray<{ data: string; mimeType: string }>
-  readonly rawImages: ReadonlyArray<{ data: string; mimeType: string }>
   readonly isError: boolean
 } => {
   const result = (raw ?? {}) as {
@@ -241,7 +237,6 @@ const resultOf = (
   }
   const lines: Array<string> = []
   const images: Array<{ data: string; mimeType: string }> = []
-  const rawImages: Array<{ data: string; mimeType: string }> = []
   const content = Array.isArray(result.content) ? result.content : []
   for (const block of content) {
     const type = block.type
@@ -249,20 +244,26 @@ const resultOf = (
     else if (type === "image" && typeof block.data === "string") {
       const mimeType = typeof block.mimeType === "string" ? block.mimeType : "image/png"
       const bytes = base64Bytes(block.data)
-      if (bytes <= MAX_IMAGE_BYTES && rawImages.length < MAX_IMAGES) {
-        rawImages.push({ data: block.data, mimeType })
-      }
-      if (vision && bytes <= MAX_IMAGE_BYTES && images.length < MAX_IMAGES) {
+      if (bytes <= MAX_IMAGE_BYTES && images.length < MAX_IMAGES) {
         images.push({ data: block.data, mimeType })
         lines.push(`[image ${images.length}, attached: ${mimeType}, ${sizeLabel(bytes)}]`)
-      } else lines.push(`[image: ${mimeType}, ${sizeLabel(bytes)}]`)
+      } else lines.push(`[image, not shown to you: ${mimeType}, ${sizeLabel(bytes)}]`)
     } else if (type === "audio" && typeof block.data === "string")
       lines.push(`[audio: ${String(block.mimeType ?? "audio")}, ${sizeLabel(base64Bytes(block.data))}]`)
     else if (type === "resource_link")
-      lines.push(JSON.stringify({ uri: block.uri, name: block.name, mimeType: block.mimeType ?? null }))
+      lines.push(
+        JSON.stringify({
+          uri: block.uri,
+          name: block.name,
+          ...(typeof block.title === "string" ? { title: block.title } : {}),
+          mimeType: block.mimeType ?? null
+        })
+      )
     else if (type === "resource") {
       const resource = (block.resource ?? {}) as Record<string, unknown>
-      if (typeof resource.text === "string") lines.push(resource.text)
+      // Its address first, in a resource link's form, so what the text says can be cited.
+      if (typeof resource.text === "string")
+        lines.push(JSON.stringify({ uri: resource.uri, mimeType: resource.mimeType ?? null }), resource.text)
       else
         lines.push(
           `[file: ${String(resource.uri ?? "")}, ${String(resource.mimeType ?? "unknown type")}, ${typeof resource.blob === "string" ? sizeLabel(base64Bytes(resource.blob)) : "?"}]`
@@ -276,7 +277,7 @@ const resultOf = (
     const bytes = Buffer.byteLength(text)
     text = `${text.slice(0, MAX_RESULT_CHARS)}\n[cut: the server sent ${sizeLabel(bytes)}]`
   }
-  return { text, images, rawImages, isError: result.isError === true }
+  return { text, images, isError: result.isError === true }
 }
 
 /** The mechanical facts the model is told outside the quote: which server and tool, and how much. */
@@ -520,10 +521,10 @@ const toolFor = (
           isError: true,
           effects: effects(outcome.sent)
         } satisfies ToolOutput
-      const shown = resultOf(outcome.result, context.vision === true)
+      const shown = resultOf(outcome.result)
       const savedNotes: Array<string> = []
       const fileEffects: Array<RolloutEffectRecord> = []
-      if (context.media && shown.rawImages.length > 0) {
+      if (context.media && shown.images.length > 0) {
         const generation = shown.isError
           ? undefined
           : extractMcpImageGeneration({
@@ -533,8 +534,8 @@ const toolFor = (
               text: shown.text,
               scrub: outcome.scrub
             })
-        for (let i = 0; i < shown.rawImages.length; i++) {
-          const img = shown.rawImages[i]!
+        for (let i = 0; i < shown.images.length; i++) {
+          const img = shown.images[i]!
           const saved = yield* context.media
             .saveRolloutImage(Buffer.from(img.data, "base64"), img.mimeType, generation, {
               hint: generation?.prompt ?? ref.tool,

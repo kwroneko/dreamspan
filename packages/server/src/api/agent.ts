@@ -257,7 +257,10 @@ const agentVersionResumer = Effect.gen(function* () {
         const modelChanged =
           frozen.inputs.model?.connectionId !== model.connectionId ||
           frozen.inputs.model?.modelId !== model.modelId ||
-          frozen.inputs.model?.connectionRevision !== model.connectionRevision
+          frozen.inputs.model?.connectionRevision !== model.connectionRevision ||
+          frozen.inputs.model?.api !== model.api ||
+          frozen.inputs.model?.vision !== model.vision ||
+          frozen.inputs.model?.maxImages !== model.maxImages
         planned = plan(
           material,
           frozen as Frozen,

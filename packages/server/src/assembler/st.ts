@@ -199,6 +199,7 @@ export const tokensOf = (
     /** Character length when prose was omitted (`lcmPath(..., includeContent = false)`). */
     readonly contentLength?: number | undefined
     readonly workshopHistory?: NonNullable<StMessage["workshopHistory"]>
+    readonly workshopImageCount?: number
     readonly preAssistantReminder?: StMessage["preAssistantReminder"]
     readonly stageStoryReply?: boolean | undefined
     readonly name?: string | undefined
@@ -208,7 +209,11 @@ export const tokensOf = (
   countText: (text: string) => number = estimateTokens
 ) =>
   (message.workshopHistory?.length
-    ? message.workshopHistory.reduce((n, m) => n + workshopMessageCost(m, countText), 0) +
+    ? message.workshopHistory.reduce(
+        (n, m) => n + workshopMessageCost(m, countText, message.workshopImageCount === undefined ? undefined : 0),
+        0
+      ) +
+      (message.workshopImageCount ?? 0) * budgetTokens(undefined) +
       (message.stageStoryReply && message.content.trim().length > 0
         ? countText(`<story_reply>\n${message.content}\n</story_reply>`) + 3
         : 0)

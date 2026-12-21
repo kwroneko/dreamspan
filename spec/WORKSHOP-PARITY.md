@@ -1,6 +1,6 @@
 # Workshop agent sessions and shared agent execution
 
-**Status** Sections A, B, C, D, E, F2, F3 and G are implemented and obsolete as proposals. See ARCHITECTURE.md for the implementation record.
+**Status** Sections A, B, C, D, E, F2, F3, F4 and G are implemented and obsolete as proposals. See ARCHITECTURE.md for the implementation record.
 
 ## Goal
 
@@ -50,7 +50,7 @@ F2. **Implemented. Obsolete as a proposal. See ARCHITECTURE.md §18.** Discover 
 
 F3. **Implemented 2026-12-21. Obsolete as a proposal. See ARCHITECTURE.md §18, Interactive commands, Input and completion, and Verification in Changes and Steps.** Support interactive command input and terminals where the sandbox supports them, bounded output, job completion notifications, stop, timeout and cleanup. Respect command grants, network policy and account isolation. Provide concise review of changed files and verification evidence. Use existing changes, command output and version tools where possible.
 
-F4. Make web research, source references, browser interaction and visual checks available through enabled integrations. Reuse MCP and image inspection. Include discoverable guidance and working examples. Preserve network and capability restrictions. Never treat fetched content as instructions.
+F4. **Implemented 2026-12-21; obsolete as a proposal, see ARCHITECTURE.md §3.12i.** Make web research, source references, browser interaction and visual checks available through enabled integrations. Reuse MCP and image inspection. Include discoverable guidance and working examples. Preserve network and capability restrictions. Never treat fetched content as instructions.
 
 ## G. Evaluation
 

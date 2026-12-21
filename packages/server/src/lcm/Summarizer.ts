@@ -8,7 +8,7 @@ import { uuidv7 } from "@dreamspan/shared/id.ts"
 import type { ConnectionId, ModelId } from "@dreamspan/shared/providers.ts"
 import { Cause, Context, Effect, Exit, Fiber, Layer, Stream } from "effect"
 import type { ContextSnapshot, Generation } from "../assembler/types.ts"
-import { providerRequest } from "../assembler/wire.ts"
+import { rolloutPrefix } from "../assembler/wire.ts"
 import { rolloutRequest } from "../agent/wire.ts"
 import { ChatHub } from "../chat/ChatHub.ts"
 import { Reader, Writer } from "../db/Database.ts"
@@ -198,7 +198,7 @@ export function makeSummarizer(pool: boolean) {
             (mediaId) => reader.GetMediaFile({ userId: job.userId, mediaId }),
             config.dataDir
           )
-          const wire = providerRequest(hydrated, model)
+          const wire = rolloutPrefix(hydrated, model)
           candidate = output.candidate
           const workshopPiTools = (snapshot.summaryJob?.workshopTools ?? []).map((t) => ({
             name: t.name,
@@ -257,12 +257,13 @@ export function makeSummarizer(pool: boolean) {
                       messages: hydrated.messages.filter((_m, idx) => !instructionIndices.has(idx))
                     }
                   : hydrated
-              const compactWire = providerRequest(rawForCompact, model)
+              const compactWire = rolloutPrefix(rawForCompact, model)
               const compactReq = rolloutRequest(
                 compactWire,
                 model.api,
                 [],
-                workshopPiTools.length ? workshopPiTools : undefined
+                workshopPiTools.length ? workshopPiTools : undefined,
+                model
               )
               const deferredTools = (snapshot.summaryJob.workshopTools ?? []).filter((t) => t.deferred === true)
               const deferredLoads =
@@ -363,7 +364,7 @@ export function makeSummarizer(pool: boolean) {
           for (let turn = 0; turn < 8; turn++) {
             output.beginTurn()
             let answer: AssistantMessage | undefined
-            const request = rolloutRequest(wire, model.api, extras, summaryTools)
+            const request = rolloutRequest(wire, model.api, extras, summaryTools, model)
             const payload = forbidTools
               ? {
                   ...request.payload,
@@ -377,7 +378,7 @@ export function makeSummarizer(pool: boolean) {
                 modelId: model.modelId as ModelId,
                 context: request.context,
                 inspection: { request: generation.request, model, display: generation.inspection },
-                options: { ...wire, payload, sessionId: job.chatId },
+                options: { ...request, payload, sessionId: job.chatId },
                 attribution: {
                   purpose: job.level === 1 ? "summarize" : "condense",
                   chatId: job.chatId,
